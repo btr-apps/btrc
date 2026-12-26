@@ -7,7 +7,8 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Gtk.RawGtk;
-import Library.UI.Tree.ViewTree;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 
 const f64 LEVEL_WARNING_RATIO = 0.75;
@@ -251,8 +252,22 @@ void putChoiceAtEnd(GtkObject picker) {
 	}
 }
 
+/// Where the lines of the label or the field `widget` lie. GTK changes the sides itself for a language that is read from the right.
+void alignText(GtkObject widget, bool isLabel, TextAlign align) {
+	f32 before = align == TextAlign.Center ? 0.5 : align == TextAlign.End ? 1.0 : 0.0;
+	if (isLabel) {
+		gtk_label_set_xalign(widget, before);
+		gtk_label_set_justify(widget, code(align == TextAlign.Center ? GTK_JUSTIFY_CENTER() : align == TextAlign.End ? GTK_JUSTIFY_RIGHT() : GTK_JUSTIFY_LEFT()));
+	} else {
+		gtk_editable_set_alignment(widget, before);
+	}
+}
+
 /// Gives the properties in `dirtyMask` to `widget`, which is the one control of a node.
 void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject widget, u64 dirtyMask) {
+	if ((dirtyMask & PROP_BIT_TEXT_ALIGN) != 0 && (kind == ControlKind.Label || isGtkField(kind))) {
+		alignText(widget, kind == ControlKind.Label, textAlignOf(tree, node) || TextAlign.Start);
+	}
 	if (kind == ControlKind.Label) {
 		if ((dirtyMask & PROP_BIT_TEXT) != 0) {
 			gtk_label_set_text(widget, tree.textOf(node));

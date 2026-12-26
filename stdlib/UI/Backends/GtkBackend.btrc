@@ -14,7 +14,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Question;
@@ -576,38 +576,11 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (host == null || peer == null || self.syncing > 0 || !host.tree.isValid(handle)) {
 			return;
 		}
-		ControlKind kind = peer.kind;
-		if (kind == ControlKind.Button) {
-			host.dispatchClick(handle);
-		} else if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
-			bool isOn = isOnNow(kind, peer.widget);
-			if (host.tree.isChecked(handle) == isOn) {
-				host.withQuiet(() => {
-					host.tree.setChecked(handle, !isOn);
-				});
-			}
-			host.dispatchToggle(handle);
-		} else if (kind == ControlKind.Slider) {
+		if (peer.kind == ControlKind.Slider) {
 			self.sliders.move(handle, peer);
-			host.dispatchSlider(handle, gtk_range_get_value(peer.widget), false);
 			self.askForFrame();
-		} else if (kind == ControlKind.Picker) {
-			u32 chosen = gtk_drop_down_get_selected(peer.widget);
-			if (chosen != NOTHING_CHOSEN) {
-				host.dispatchSelect(handle, i64(chosen));
-			}
-		} else if (kind == ControlKind.SegmentedControl) {
-			SegmentPeer? segments = peer.segments;
-			i64 chosen = segments == null ? -1 : segments.chosen;
-			if (chosen >= 0 && chosen != host.tree.selectedIndexOf(handle)) {
-				host.dispatchSelect(handle, chosen);
-			}
-		} else if (isGtkField(kind)) {
-			string text = gtk_editable_get_text(peer.widget) || "";
-			if (text != host.tree.textOf(handle)) {
-				host.dispatchSetText(handle, text);
-			}
 		}
+		useControl(host, handle, peer);
 	}
 
 	/// Ends the change of a text when a person leaves its field.
@@ -884,6 +857,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			speak(peer.widget, readerNameOf(tree, handle, kind));
 		}
 		syncControl(tree, handle, kind, peer.widget, dirtyMask);
+		peer.syncHeading(tree, handle, dirtyMask);
 		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_MOST_LINES | PROP_BIT_TEXT | PROP_BIT_FONT)) != 0) {
 			peer.mostLines = tree.mostLinesOf(handle);
 			self.limitLines(handle, peer);
@@ -924,8 +898,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		showBars(peer.widget, tree, handle);
 		f64 zoom = tree.viewportZoomOf(handle);
-		Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
-		self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+		self.showContent(handle, scroll, contentSizeOf(tree, handle), Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 	}
 
 	private void showNode(Handle<View> handle, NodePeer peer, bool isShown) {

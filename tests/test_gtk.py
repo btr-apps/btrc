@@ -26,6 +26,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
+import Library.Testing.UI.ValueEnds;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
 import Library.UI.FrameBuffer;
 import Library.UI.Services.{Clipboard, Menu};
@@ -66,6 +67,24 @@ FrameBuffer pictureOf(UISession session) {
 	return frame;
 }
 
+/// The rows of the form whose values are seen, and whether all values end at one edge.
+string endsOf(UISession session) {
+	f64 least = Math.inf();
+	f64 most = 0.0;
+	string rows = "";
+	for end in valueEndsOf(session) {
+		rows += f"{end.label}, ";
+		least = Math.min(least, end.room);
+		most = Math.max(most, end.room);
+	}
+	return rows + (most - least < 2.0 ? "one edge" : f"from {least} to {most}");
+}
+
+/// The labels that a screen reader calls headings.
+string headingsOf(GtkBackend backend, UISession session) {
+	return string.join(session.inspectTree().filter((node) => backend.shown.speaksHeading(node.handle)).map<string>((node) => node.shownText), ", ");
+}
+
 /// Shows a form in `window`, and uses it as a person does.
 void use(GtkWindow window, GtkBackend backend) {
 	Commands commands = Commands();
@@ -75,10 +94,12 @@ void use(GtkWindow window, GtkBackend backend) {
 	Field<bool> muted = commands.flag("sound.muted", "Start Muted", false);
 	Command add = commands.action("count.add", "Add One", () => { count.value += 1; }, "Primary+J", "Count");
 	Command never = commands.action("count.never", "Not Now", () => { count.value += 100; }, "", "Count", isEnabled = () => false);
-	window.setContentSize(420.0, 360.0);
+	Field<string> name = commands.text("sound.name", "Name", "Studio");
+	Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
+	window.setContentSize(420.0, 480.0);
 	backend.attachWindow(window);
 	var (_rate, scale) = window.display;
-	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, backend, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
+	UISession session = UISession.withBackend(backend, 420.0, 480.0, 1.0, backend, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
 	try {
 		MenuBar bar = MenuBar(commands);
 		try {
@@ -87,9 +108,9 @@ void use(GtkWindow window, GtkBackend backend) {
 			View label = UI.label(f"Pressed {count.value} times").menu([add, never]);
 			View button = UI.button(add);
 			View toggle = UI.toggle(muted);
-			UI.window("Widgets", 420.0, 360.0).body(UI.form([
+			UI.window("Widgets", 420.0, 480.0).body(UI.form([
 				UI.section("Count", [label, button]),
-				UI.section("Sound", [slider.labeled("Volume"), toggle])
+				UI.section("Sound", [slider.labeled("Volume"), UI.picker(device), UI.textField(name), toggle])
 			])).mount(session.host);
 			session.sync();
 			backend.attachSession(session);
@@ -101,6 +122,7 @@ void use(GtkWindow window, GtkBackend backend) {
 			Console.print(f"the picture before it's shown is the one after that: {unseen.surface.bytes == pictureOf(session).surface.bytes}");
 			Console.print(f"a rate of its own: {session.displayRefreshHz > 1.0}");
 			Console.print(f"places: {places(backend, session)}");
+			Console.print(f"ends: {endsOf(session)}. Headings: {headingsOf(backend, session)}");
 			Console.print(f"spoken: {backend.shown.speaks(slider.handle, "Volume")}, a wrong name: {backend.shown.speaks(slider.handle, "Something")}");
 			backend.shown.click(toggle.handle);
 			backend.shown.click(button.handle);
@@ -487,7 +509,8 @@ class GtkTests(test_stdlib_ui.UiProgram):
 
     def test_the_widgets_show_the_app_and_a_person_changes_it(self):
         self.assertEqual(self.lines(WIDGETS), [
-            "the picture before it's shown is the one after that: true", "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
+            "the picture before it's shown is the one after that: true", "a rate of its own: true", "places: true, wrong:",
+            "ends: Volume, Output Device, Name, Start Muted, one edge. Headings: Count, Sound", "spoken: true, a wrong name: false",
             "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5, spoken as 50%: true",
             "menu bar: true, a row that can't run: false, menu of the label: true", "count 2", "clipboard: ½ of it",
             "larger texts: 1.5, places: true, wrong:", "a font of its own, places: true, wrong:",

@@ -171,6 +171,12 @@ public struct GtkReader {
 		return found;
 	}
 
+	/// Whether a screen reader says that the widget of `handle` is a heading.
+	public bool speaksHeading(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && i64(gtk_accessible_get_accessible_role(peer.widget)) == GTK_ACCESSIBLE_ROLE_HEADING();
+	}
+
 	/// Whether the widget of `handle` has GTK's focus, which is where a screen reader reads.
 	public bool hasFocus(Handle<View> handle) {
 		NodePeer? peer = self.peerOf(handle);
