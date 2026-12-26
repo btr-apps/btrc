@@ -200,8 +200,8 @@ class Program(Embedded, EffectQueries, Stages):
                     (caller, called) for called in reached([key], callers) for caller in callers(called)
                     if table["owner"][table["names"][caller[0]]] == own), None)
                 if user is not None:
-                    errors = [(code, f"{text} ({said}:{line})") for said, line, _, code, text in self.format_diags(
-                        path, parsed, errors)]
+                    errors = [(code.strip(), f"{text} ({said}:{line})") for said, line, _, code, text in
+                              self.format_diags(path, parsed, errors, " ")]
                     path = table["names"][user[0][0]]
                     place = yield from self.call_in(path, *user[0][1:3], user[1])
                     [parsed], errors = (yield [("parse", path)]), [(*place, *one) for one in errors]
