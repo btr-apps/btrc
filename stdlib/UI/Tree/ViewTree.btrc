@@ -10,6 +10,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Canvas;
@@ -50,6 +51,8 @@ public class ViewTree {
 	const NodeStorage storage;
 	public i64 nodeCount { get; private set; } = 0;
 	public i64 dirtyNodeCount { get; private set; } = 0;
+	/// Runs when a node has changed and none had before, so that the window asks for a frame.
+	@noThrow @ui Function<void()>? onFirstChange = null;
 	/// Counts what can move or resize a node, so that a layout is solved again only after such a change.
 	i64 layoutChanges = 0;
 	bool reconciling = false;
@@ -127,13 +130,26 @@ public class ViewTree {
 		}
 	}
 
-	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
+	@noThrow private void tellOfChange() {
+		@noThrow @ui Function<void()>? tell = self.onFirstChange;
+		if (tell != null) {
+			tell();
+		}
+	}
+
+	@inline @ui void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
 		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
+		if ((mask & SIZING_BITS) != 0 && ((mask & SIZING_BITS) != PROP_BIT_TEXT || !controlIsTyped(self.storage.kinds[slot]))) {
+			self.storage.laidTexts[slot] = LaidText();
+		}
 		if (self.storage.inDirty[slot] == 0) {
 			self.storage.inDirty[slot] = 1;
 			self.storage.dirtyQueue[self.dirtyNodeCount] = slot;
 			self.dirtyNodeCount += 1;
+			if (self.dirtyNodeCount == 1) {
+				self.tellOfChange();
+			}
 		}
 	}
 
@@ -409,6 +425,14 @@ public class ViewTree {
 	public ControlKind kindOf(Handle<View> handle) {
 		return self.storage.kinds[self.requireSlot(handle)];
 	}
+	/// Whether no visible node stands before `handle` in its parent, as for the first row of a section of a form.
+	public bool isFirstChild(Handle<View> handle) {
+		i64 before = self.storage.prevSiblings[self.requireSlot(handle)];
+		while (before >= 0 && (self.storage.flags[before] & NODE_FLAG_VISIBLE) == 0) {
+			before = self.storage.prevSiblings[before];
+		}
+		return before < 0;
+	}
 	public string tagOf(Handle<View> handle) {
 		return self.storage.tags[self.requireSlot(handle)];
 	}
@@ -451,8 +475,12 @@ public class ViewTree {
 	public f64 cornerRadiusOf(Handle<View> handle) {
 		return self.storage.cornerRadii[self.requireSlot(handle)];
 	}
-	public f64 fontSizeOf(Handle<View> handle) {
-		return self.storage.fontSizes[self.requireSlot(handle)];
+	/// The most lines that a label shows, or 0 without a limit.
+	public i64 mostLinesOf(Handle<View> handle) {
+		return self.storage.mostLines[self.requireSlot(handle)];
+	}
+	public TextFont fontOf(Handle<View> handle) {
+		return self.storage.fonts[self.requireSlot(handle)];
 	}
 	public i64 selectedIndexOf(Handle<View> handle) {
 		return self.storage.selectedIndices[self.requireSlot(handle)];
@@ -503,6 +531,14 @@ public class ViewTree {
 	public Color? foregroundOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
 		return (self.storage.flags[s] & NODE_FLAG_HAS_FG) != 0 ? self.storage.fgColors[s] : null;
+	}
+	/// What the color of `foregroundOf` is for, so that a backend can take the system's own. Null for one of the app's own.
+	public Ink? foregroundInkOf(Handle<View> handle) {
+		return self.storage.fgInks[self.requireSlot(handle)];
+	}
+	/// What the color of `backgroundOf` is for, or null for one of the app's own.
+	public Ink? backgroundInkOf(Handle<View> handle) {
+		return self.storage.bgInks[self.requireSlot(handle)];
 	}
 	public Color? borderColorOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
@@ -580,6 +616,7 @@ public class ViewTree {
 			throw InvalidArgumentError("minValue must be <= maxValue");
 		}
 		i64 s = self.requireSlot(handle);
+
 		self.storage.minVals[s] = minValue;
 		self.storage.maxVals[s] = maxValue;
 		self.storage.values[s] = Math.clamp(self.storage.values[s], minValue, maxValue);
@@ -652,10 +689,13 @@ public class ViewTree {
 		}
 	}
 
-	public void setBackground(Handle<View> handle, Color color) {
+	/// Shows `color` behind the node. `ink` says what the color is for, if it's the one that `host.look.colorOf` gave for that.
+	public void setBackground(Handle<View> handle, Color color, Ink? ink = null) {
+		self.storage.bgInks[self.requireSlot(handle)] = ink;
 		self.setColorProp(handle, self.storage.bgColors, color, NODE_FLAG_HAS_BG, PROP_BIT_BACKGROUND);
 	}
-	public void setForeground(Handle<View> handle, Color color) {
+	public void setForeground(Handle<View> handle, Color color, Ink? ink = null) {
+		self.storage.fgInks[self.requireSlot(handle)] = ink;
 		self.setColorProp(handle, self.storage.fgColors, color, NODE_FLAG_HAS_FG, PROP_BIT_FOREGROUND);
 	}
 	public void setBorderColor(Handle<View> handle, Color color) {
@@ -668,12 +708,24 @@ public class ViewTree {
 		self.setNonNegProp(handle, self.storage.cornerRadii, radius, "cornerRadius", PROP_BIT_CORNER_RADIUS);
 	}
 
-	public void setFontSize(Handle<View> handle, f64 sizePt) {
-		ViewTree.requireNonNeg(sizePt, "fontSize");
-		if (sizePt < 1.0) {
-			throw InvalidArgumentError("fontSize must be >= 1.0");
+	public void setFont(Handle<View> handle, TextFont font) {
+		i64 s = self.requireSlot(handle);
+		if (self.storage.fonts[s] != font) {
+			self.storage.fonts[s] = font;
+			self.markDirtySlot(s, PROP_BIT_FONT | PROP_BIT_LAYOUT);
 		}
-		self.setNonNegProp(handle, self.storage.fontSizes, sizePt, "fontSize", PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
+	}
+
+	/// Lets a label show at most `most` lines, or any number of them with 0.
+	public void setMostLines(Handle<View> handle, i64 most) {
+		if (most < 0) {
+			throw InvalidArgumentError("a label can't have less than no lines");
+		}
+		i64 s = self.requireSlot(handle);
+		if (self.storage.mostLines[s] != most) {
+			self.storage.mostLines[s] = most;
+			self.markDirtySlot(s, PROP_BIT_MOST_LINES | PROP_BIT_LAYOUT);
+		}
 	}
 
 	public void setMaterial(Handle<View> handle, MaterialKind material) {
@@ -688,7 +740,7 @@ public class ViewTree {
 		i64 s = self.requireSlot(handle);
 		if (self.storage.icons[s] != icon) {
 			self.storage.icons[s] = icon;
-			self.markDirtySlot(s, PROP_BIT_ICON);
+			self.markDirtySlot(s, PROP_BIT_ICON | PROP_BIT_LAYOUT);
 		}
 	}
 
@@ -697,6 +749,11 @@ public class ViewTree {
 		i64 s = self.requireSlot(handle);
 		self.storage.imageFits[s] = fit;
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
+	}
+
+	/// How the picture of an image fills the node. It's stretched when nobody has said how.
+	public ImageFit imageFitOf(Handle<View> handle) {
+		return self.storage.imageFits[self.requireSlot(handle)] || ImageFit.Stretch;
 	}
 
 	/// The shapes that a canvas shows, or `null` when it shows a picture.

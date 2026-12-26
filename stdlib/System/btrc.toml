@@ -19,6 +19,10 @@ modules = [
 	{ module = "Library.System.ProcessBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessPosix.btrc" },
 	{ module = "Library.System.ProcessBackend", os = ["windows"], file = "ProcessWindows.btrc" },
 	{ module = "Library.System.ProcessBackend", os = ["web"], file = "ProcessWeb.btrc" },
+	{ module = "Library.System.SignalBackend", os = ["macos", "ios", "ipados"], file = "SignalsApple.btrc" },
+	{ module = "Library.System.SignalBackend", os = ["linux", "android"], file = "SignalsLinux.btrc" },
+	{ module = "Library.System.SignalBackend", os = ["windows"], file = "SignalsWindows.btrc" },
+	{ module = "Library.System.SignalBackend", os = ["web"], file = "SignalsWeb.btrc" },
 	{ module = "Library.System.ChildPipeBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ChildPipePosix.btrc" },
 	{ module = "Library.System.ChildPipeBackend", os = ["windows"], file = "ChildPipeWindows.btrc" },
 	{ module = "Library.System.ChildPipeBackend", os = ["web"], file = "ChildPipeWeb.btrc" },
@@ -63,6 +67,8 @@ modules = [
 	{ module = "Library.System.SpawnTarget", os = ["android"], file = "SpawnAndroid.btrc" },
 	{ module = "Library.System.SpawnFolder", os = ["macos", "linux"], file = "SpawnFolder.btrc" },
 	{ module = "Library.System.SpawnFolder", os = ["ios", "ipados", "android"], file = "SpawnFolderMobile.btrc" },
+	{ module = "Library.System.SpawnSignals", os = ["macos", "ios", "ipados"], file = "SpawnSignalsApple.btrc" },
+	{ module = "Library.System.SpawnSignals", os = ["linux", "android"], file = "SpawnSignalsLinux.btrc" },
 	{ module = "Library.System.OpenDescriptors", os = ["linux", "android"], file = "OpenDescriptors.btrc" },
 	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
 	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessSpawn.btrc" },
@@ -97,6 +103,18 @@ status = "none"
 [native.bindings.overrides.task_info.parameters]
 arg2 = "handle:mach_task_basic_info_data_t"
 arg3 = "inout"
+
+# What the system does with a signal. C has a struct `sigaction` too, which keeps the name.
+[[native.bindings]]
+module = "Library.System.RawAppleSignals"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["signal.h", "sys/event.h", "sys/sysctl.h"]
+symbols = ["setAction", "sigignore", "EVFILT_SIGNAL", "readProcess", "CTL_KERN", "KERN_PROC", "KERN_PROC_PID"]
+
+[native.bindings.overrides]
+setAction = { of = "sigaction", parameters = { arg1 = "nullable_handle:sigaction", arg2 = "nullable_handle:sigaction" } }
+readProcess = { of = "sysctl", parameters = { arg0 = "raw_buffer", arg2 = "handle:kinfo_proc", arg3 = "inout", arg4 = "null" } }
 
 [[native.bindings]]
 module = "Library.System.RawPosixMetrics"
@@ -187,7 +205,7 @@ conventions = "posix"
 sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "posix_spawnattr_setsigdefault", "POSIX_SPAWN_SETSIGDEF", "AT_EACCESS",
 	"posix_spawn_file_actions_addchdir_np", "posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
 
@@ -198,6 +216,7 @@ posix_spawn_file_actions_adddup2.status = "nonZero"
 posix_spawn_file_actions_addopen.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
+posix_spawnattr_setsigdefault = { status = "nonZero", parameters = { arg1 = "raw_buffer" } }
 posix_spawn_file_actions_addchdir_np.status = "nonZero"
 posix_spawn_file_actions_addinherit_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
@@ -210,7 +229,7 @@ conventions = "posix"
 sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "posix_spawnattr_setsigdefault", "POSIX_SPAWN_SETSIGDEF", "AT_EACCESS",
 	"posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
 
@@ -221,6 +240,7 @@ posix_spawn_file_actions_adddup2.status = "nonZero"
 posix_spawn_file_actions_addopen.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
+posix_spawnattr_setsigdefault = { status = "nonZero", parameters = { arg1 = "raw_buffer" } }
 posix_spawn_file_actions_addinherit_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
@@ -229,11 +249,11 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["linux"]
 conventions = "posix"
-sdk-header = ["spawn.h", "fcntl.h"]
+sdk-header = ["spawn.h", "signal.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
-	"posix_spawn_file_actions_addchdir_np",
+	"posix_spawn_file_actions_addchdir_np", "posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "pthread_sigmask", "sigdelset", "SIG_BLOCK",
 ]
 
 [native.bindings.overrides]
@@ -244,6 +264,8 @@ posix_spawn_file_actions_addopen.status = "nonZero"
 posix_spawn_file_actions_addclose.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
+posix_spawnattr_setsigmask.status = "nonZero"
+pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
 posix_spawn_file_actions_addchdir_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
@@ -252,10 +274,11 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["spawn.h"]
+sdk-header = ["spawn.h", "signal.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "pthread_sigmask", "sigdelset", "SIG_BLOCK",
 ]
 
 [native.bindings.overrides]
@@ -266,6 +289,8 @@ posix_spawn_file_actions_addopen.status = "nonZero"
 posix_spawn_file_actions_addclose.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
+posix_spawnattr_setsigmask.status = "nonZero"
+pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
 
@@ -609,6 +634,22 @@ name = "WinAttributeList"
 handle = "WinProcHandle"
 handle-pattern = '^LPPROC_THREAD_ATTRIBUTE_LIST$'
 handle-c-type = "LPPROC_THREAD_ATTRIBUTE_LIST"
+
+# Windows calls it on a thread that it starts for the event.
+[[native.bindings]]
+module = "Library.System.RawWinSignals"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = ["CTRL_C_EVENT", "CTRL_BREAK_EVENT", "CTRL_CLOSE_EVENT", "CTRL_LOGOFF_EVENT", "CTRL_SHUTDOWN_EVENT"]
+
+[[native.bindings.callbacks]]
+name = "ConsoleHandler"
+thread = "worker"
+contextless = true
+c-result = "BOOL"
+result = "i32"
+params = [{ name = "event", c-type = "DWORD", type = "u32" }]
+calls = [{ name = "takeConsoleEvents", symbol = "SetConsoleCtrlHandler", fn = "arg0" }]
 
 [[native.bindings]]
 module = "Library.System.RawWinMapping"

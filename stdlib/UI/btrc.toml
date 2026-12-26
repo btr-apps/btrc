@@ -5,28 +5,41 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Windows"]
 
-# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
+# The application of each system, the modules that only one system has, and what macOS gives in AppKit.
+
 
 [[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
+module = "Library.UI.Backends.PlatformApplication"
 os = ["macos"]
-file = "Services/AppKitServices.btrc"
+file = "Backends/AppKitApplication.btrc"
 
 [[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
-file = "Services/FallbackServices.btrc"
+module = "Library.UI.Backends.PlatformApplication"
+os = ["windows"]
+file = "Backends/Win32Application.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["ios", "ipados", "linux", "android", "web"]
+file = "Backends/MissingApplication.btrc"
 
 [[platform.modules]]
 os = ["macos"]
 modules = [
+	"Backends/AppKitFrames.btrc",
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
+	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc",
 	"Backends/AppKitBackend.btrc",
 	"Backends/AppKitWake.btrc",
+	"Backends/AppKitWindow.btrc",
+	"Backends/AppKitKeys.btrc",
+	"Backends/AppKitInput.btrc",
+	"Backends/AppKitReader.btrc",
+	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
@@ -46,26 +59,41 @@ sdk-header = [
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
-	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h",
+	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h",
+	"Foundation/NSNull.h", "Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
-	"AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
+	"AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSLayoutConstraint.h", "AppKit/NSCell.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
 	"AppKit/NSTextField.h", "AppKit/NSSearchField.h", "AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h", "AppKit/NSPopUpButton.h", "AppKit/NSSegmentedControl.h",
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
 	"AppKit/NSImageRep.h", "AppKit/NSImage.h",
-	"AppKit/NSImageView.h", "AppKit/NSFont.h",
+	"AppKit/NSImageView.h", "AppKit/NSFont.h", "AppKit/NSFontDescriptor.h", "AppKit/NSColorSpace.h",
 	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
+	"AppKit/NSEvent.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
+	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
 	"CGDataProviderCreateWithCFData", "CGImageCreate",
 	"CGBitmapContextCreate", "CGContextSetFillColorWithColor", "CGContextFillRect", "CGContextFlush",
-	"CGContextTranslateCTM", "CGContextScaleCTM",
+	"CGContextTranslateCTM", "CGContextScaleCTM", "CGContextSaveGState", "CGContextRestoreGState", "CGContextClipToRect",
+	"CGContextMoveToPoint", "CGContextAddLineToPoint", "CGContextAddArcToPoint", "CGContextAddRect", "CGContextClosePath",
+	"CGContextFillPath", "CGContextStrokePath", "CGContextSetLineWidth", "CGContextSetStrokeColorWithColor",
+	"CGContextDrawImage", "CGContextSetTextPosition",
+	"CGColorSpaceCreateWithName", "kCGColorSpaceSRGB",
+	"CTLineCreateWithAttributedString", "CTLineGetTypographicBounds", "CTLineGetTrailingWhitespaceWidth", "CTLineDraw",
+	"CTTypesetterCreateWithAttributedString", "CTTypesetterSuggestLineBreak", "CTTypesetterCreateLine", "NSAttributedString.length",
+	"NSControl.setLineBreakMode:", "NSControl.cell", "NSCell.setTruncatesLastVisibleLine:", "NSTextField.setMaximumNumberOfLines:",
+	"NSView.intrinsicContentSize", "NSView.alignmentRectInsets", "NSView.frameForAlignmentRect:", "NSView.setClipsToBounds:", "NSApplication.userInterfaceLayoutDirection",
+	"kCTFontAttributeName", "kCTForegroundColorFromContextAttributeName",
+	"NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:", "NSMutableDictionary.dictionaryWithCapacity:",
+	"NSMutableDictionary.setObject:forKey:", "NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:",
+	"NSNumber.numberWithBool:", "NSNull.null",
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
@@ -73,9 +101,16 @@ symbols = [
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
 	"NSDate.distantPast", "NSDate.dateWithTimeIntervalSinceNow:",
 	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
-	"NSApplication.postEvent:atStart:",
+	"NSApplication.postEvent:atStart:", "NSApplication.currentEvent", "NSApplication.mainMenu", "NSApplication.isFullKeyboardAccessEnabled",
+	"NSEvent.type", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
+	"NSEvent.charactersIgnoringModifiers", "NSEvent.magnification", "NSEvent.doubleClickInterval", "NSString.characterAtIndex:",
+	"NSText.delegate", "NSText.cut:", "NSText.copy:", "NSText.paste:", "NSText.selectAll:", "NSTextInputClient.hasMarkedText",
+	"NSStandardKeyBindingResponding.insertText:",
+	"NSWindow.windowNumber", "NSWindow.isKeyWindow", "NSWindow.fieldEditor:forObject:", "NSWindow.makeFirstResponder:",
+	"NSView.convertPoint:fromView:", "NSControl.tag", "NSControl.setTag:", "NSTextField.setDelegate:",
+	"NSMenu.performKeyEquivalent:",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
-	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
+	"NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication", "NSApplication.mainWindow", "NSApplication.isRunning", "NSApplication.activationPolicy",
 	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.setMainMenu:",
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
@@ -107,15 +142,32 @@ symbols = [
 	"NSImage.alloc", "NSImage.initWithCGImage:size:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
-	"NSFont.systemFontOfSize:", "NSColor.colorWithSRGBRed:green:blue:alpha:",
+	"NSFont.systemFontOfSize:weight:", "NSFontWeightRegular", "NSFontWeightMedium", "NSFontWeightSemibold", "NSFontWeightBold",
+	"NSFont.preferredFontForTextStyle:options:", "NSFontTextStyleCaption1", "NSFontTextStyleBody", "NSFontTextStyleSubheadline",
+	"NSFontTextStyleHeadline", "NSFontTextStyleTitle1", "NSFontTextStyleLargeTitle",
+	"NSColor.colorWithSRGBRed:green:blue:alpha:", "NSColor.colorUsingColorSpace:", "NSColorSpace.sRGBColorSpace",
+	"NSColor.redComponent", "NSColor.greenComponent", "NSColor.blueComponent", "NSColor.alphaComponent",
+	"NSColor.windowBackgroundColor", "NSColor.labelColor", "NSColor.secondaryLabelColor",
+	"NSColor.controlAccentColor", "NSColor.alternateSelectedControlTextColor", "NSColor.separatorColor", "NSColor.systemRedColor",
+	"NSColor.systemOrangeColor", "NSColor.systemGreenColor", "NSColor.unemphasizedSelectedContentBackgroundColor",
+	"NSColor.quaternarySystemFillColor", "NSColor.tertiarySystemFillColor", "NSSystemColorsDidChangeNotification",
+	"NSAppearance.performAsCurrentDrawingAppearance:", "NSAppearanceCustomization.effectiveAppearance",
+	"NSControl.setControlSize:", "NSControlSizeMini", "NSControl.setAlignment:", "NSTextAlignmentRight",
+	"NSTextField.setBezeled:", "NSTextField.setDrawsBackground:", "NSView.setFocusRingType:", "NSFocusRingTypeNone",
+	"NSButton.setBordered:", "NSValue.valueWithNonretainedObject:", "NSValue.nonretainedObjectValue",
 	"NSVisualEffectView.setMaterial:", "NSVisualEffectView.setBlendingMode:", "NSVisualEffectView.setState:",
 	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
 	"NSScrollView.setHasVerticalScroller:", "NSScrollView.setHasHorizontalScroller:", "NSScrollView.setAutohidesScrollers:",
-	"NSScrollView.setDrawsBackground:", "NSScrollView.setAllowsMagnification:", "NSScrollView.magnification",
-	"NSScrollView.setMagnification:", "NSScrollView.setMinMagnification:", "NSScrollView.setMaxMagnification:",
-	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.maximumFramesPerSecond",
+	"NSScrollView.setDrawsBackground:",
+	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.minimumRefreshInterval", "NSWindow.screen", "NSWindow.setDelegate:",
+	"NSNotificationCenter.defaultCenter", "NSNotificationCenter.addObserver:selector:name:object:",
+	"NSNotificationCenter.removeObserver:", "NSApplicationDidChangeScreenParametersNotification",
 	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
+	"CALayer.layer", "CALayer.setDelegate:", "CALayer.setActions:", "CALayer.setNeedsDisplay", "CALayer.setNeedsDisplayOnBoundsChange:",
+	"CALayer.setContents:", "CALayer.setContentsScale:", "CALayer.contentsScale", "CALayer.contentsAreFlipped", "CALayer.bounds",
+	"CALayer.setFrame:", "CALayer.addSublayer:", "CALayer.setMasksToBounds:", "CALayer.setMagnificationFilter:",
+	"kCAFilterNearest", "kCAFilterLinear", "NSView.setLayer:",
 	"CALayer.renderInContext:", "CATransaction.begin", "CATransaction.commit", "CATransaction.setDisableActions:",
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
 	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
@@ -133,18 +185,33 @@ symbols = [
 	"NSSavePanel.beginSheetModalForWindow:completionHandler:", "NSSavePanel.URL",
 	"NSStatusBar.systemStatusBar", "NSStatusBar.statusItemWithLength:", "NSStatusBar.removeStatusItem:",
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
+	"NSWindow.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.setPaused:",
+	"CADisplayLink.targetTimestamp", "CADisplayLink.invalidate", "NSRunLoop.mainRunLoop", "NSRunLoopCommonModes",
+	"CFRunLoopGetMain", "CFRunLoopWakeUp", "CFRunLoopAddObserver", "CFRunLoopObserverCreateWithHandler", "kCFRunLoopCommonModes",
+	"kCFRunLoopBeforeWaiting", "kCFRunLoopAfterWaiting",
+	"NSDefaultRunLoopMode", "NSDate.distantFuture", "NSApplication.effectiveAppearance",
+	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
 ]
 
 [native.bindings.resources]
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
+CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", release = "CFRelease" }
 NSView = { types = [
 	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField",
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
 	"NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
+	"NSText", "NSTextInputClient", "NSStandardKeyBindingResponding",
 ] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
-NSString = { types = ["NSString"] }
+NSString = { types = ["NSString", "CFStringRef"] }
+NSFont = { types = ["NSFont"] }
+NSCell = { types = ["NSCell"] }
+NSNumber = { types = ["NSNumber"] }
+NSValue = { types = ["NSValue"] }
+NSNull = { types = ["NSNull"] }
+NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }
+NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
 NSMenuItem = { types = ["NSMenuItem"] }
 NSURL = { types = ["NSURL"] }
 NSData = { types = ["NSData", "CFDataRef"] }
@@ -154,6 +221,7 @@ CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 [native.bindings.overrides]
 CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
 class_createInstance = { result = "nullable_handle:NSView" }
+CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoopObserver" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }
 "NSControl.setTarget:" = { parameters = { target = "nullable_handle:UIActionTarget" } }
@@ -162,7 +230,26 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSApplication.sendAction:to:from:" = { parameters = { target = "nullable_handle:UIMenuItemTarget", sender = "nullable_handle:NSMenuItem" } }
 "NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
+"NSAppearance.performAsCurrentDrawingAppearance:" = { parameters = { block = "callback_fn:UIWithAppearance" } }
+"NSValue.valueWithNonretainedObject:" = { parameters = { anObject = "handle:UIAppearanceWatch" } }
+"NSValue.nonretainedObjectValue" = { result = "nullable_handle:NSView" }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
+"NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
+"NSWindow.setDelegate:" = { parameters = { delegate = "nullable_handle:UIWindowEvents" } }
+"NSNotificationCenter.addObserver:selector:name:object:" = { parameters = { observer = "handle:UIWindowEvents", anObject = "nullable_handle:NSView" } }
+"NSNotificationCenter.removeObserver:" = { parameters = { observer = "handle:UIWindowEvents" } }
+"NSNotificationCenter.removeObserver:name:object:" = { parameters = { observer = "handle:UIWindowEvents", anObject = "nullable_handle:NSView" } }
+"NSWindow.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIRefreshTarget" } }
+CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
+"CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UICanvasPainter" } }
+"CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
+# All three put a value into a dictionary. Each has one type of value here.
+"NSMutableDictionary.setObject:forKey:" = { parameters = { anObject = "handle:NSFont", aKey = "handle:NSString" } }
+"NSMutableDictionary.setValue:forKey:" = { parameters = { value = "nullable_handle:NSNumber" } }
+"NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:NSNull", key = "handle:NSString" } }
+"NSText.delegate" = { result = "nullable_handle:NSView" }
+"NSWindow.fieldEditor:forObject:" = { parameters = { object = "nullable_handle:NSView" } }
+"NSStandardKeyBindingResponding.insertText:" = { parameters = { insertString = "handle:NSString" } }
 
 [[native.bindings.delegates]]
 name = "HostViewController"
@@ -194,6 +281,16 @@ methods = [
 	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", params = [] },
 ]
 
+# AppKit calls it on the main thread when the window has another appearance: light, dark, or one with more contrast.
+[[native.bindings.delegates]]
+name = "UIAppearanceWatch"
+objc-name = "BtrcUiAppearanceWatch"
+thread = "ui"
+super = "NSView"
+methods = [
+	{ name = "onChanged", selector = "viewDidChangeEffectiveAppearance", c-result = "void", result = "void", params = [] },
+]
+
 [[native.bindings.delegates]]
 name = "UILaunchMarker"
 objc-name = "BtrcUiAppLaunched"
@@ -202,6 +299,27 @@ super = "NSObject"
 methods = [
 	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
 ]
+
+# The main thread's run loop calls it before it sleeps and after it. The functions of the app that get values may use a lock.
+[[native.bindings.callbacks]]
+name = "UILoopObserver"
+thread = "caller"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "handle", handle = "CFRunLoopObserver" },
+	{ name = "activity", c-type = "CFRunLoopActivity", type = "u64" },
+]
+
+# AppKit calls it at once, on the main thread.
+[[native.bindings.callbacks]]
+name = "UIWithAppearance"
+thread = "ui"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = []
 
 # AppKit calls it once on the main thread, when the user has closed a panel.
 [[native.bindings.callbacks]]
@@ -242,6 +360,82 @@ methods = [
 	] },
 ]
 
+# AppKit calls both on the main thread: for each change that a person makes in a field, and when they leave it.
+[[native.bindings.delegates]]
+name = "UIFieldEvents"
+objc-name = "BtrcUiFieldEvents"
+thread = "ui"
+super = "NSObject"
+protocols = ["NSTextFieldDelegate"]
+methods = [
+	{ name = "onChanged", selector = "controlTextDidChange:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onEnded", selector = "controlTextDidEndEditing:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# AppKit calls it on the main thread for each refresh of the window's display, while the program waits for the next event. A frame
+# takes the values of other threads, whose functions may use a lock.
+[[native.bindings.delegates]]
+name = "UIRefreshTarget"
+objc-name = "BtrcUiRefreshTarget"
+thread = "caller"
+super = "NSObject"
+methods = [
+	{ name = "onRefresh", selector = "onRefresh:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "link", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# AppKit calls all of them on the main thread: the window has another size, is on another display, that has another scale, the
+# settings of the displays are others, the person has chosen other colors, a view has scrolled, and the window closes. While a person pulls at the edge of a window or
+# at a scroll bar, only these are called.
+[[native.bindings.delegates]]
+name = "UIWindowEvents"
+objc-name = "BtrcUiWindowEvents"
+thread = "ui"
+super = "NSObject"
+protocols = ["NSWindowDelegate"]
+methods = [
+	{ name = "onResized", selector = "windowDidResize:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onMoved", selector = "windowDidChangeScreen:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onScaled", selector = "windowDidChangeBackingProperties:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onDisplaysSet", selector = "onDisplaysSet:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onColorsSet", selector = "onColorsSet:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onScrolled", selector = "onScrolled:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onClosing", selector = "windowWillClose:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# Core Animation calls it on the main thread when a canvas has to be drawn.
+[[native.bindings.delegates]]
+name = "UICanvasPainter"
+objc-name = "BtrcUiCanvasPainter"
+thread = "ui"
+super = "NSObject"
+protocols = ["CALayerDelegate"]
+methods = [
+	{ name = "onDraw", selector = "drawLayer:inContext:", c-result = "void", result = "void", encoding = "v@:@^v", params = [
+		{ name = "layer", c-type = "uintptr_t", type = "u64" },
+		{ name = "context", c-type = "struct CGContext *", role = "handle", handle = "CGContext" },
+	] },
+]
+
 # AppKit calls it on the main thread, inside its run loop, when a person uses a control.
 [[native.bindings.delegates]]
 name = "UIActionTarget"
@@ -255,3 +449,454 @@ methods = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
 	] },
 ]
+
+# Windows: the windows, controls and drawing of Win32Backend.
+
+[[platform.modules]]
+os = ["windows"]
+modules = [
+	"Backends/Win32Areas.btrc",
+	"Backends/Win32Backend.btrc",
+	"Backends/Win32Capture.btrc",
+	"Backends/Win32Constants.btrc",
+	"Backends/Win32ControlLook.btrc",
+	"Backends/Win32Controls.btrc",
+	"Backends/Win32Drawing.btrc",
+	"Backends/Win32Frames.btrc",
+	"Backends/Win32Input.btrc",
+	"Backends/Win32Keys.btrc",
+	"Backends/Win32Look.btrc",
+	"Backends/Win32Menus.btrc",
+	"Backends/Win32Palette.btrc",
+	"Backends/Win32Peers.btrc",
+	"Backends/Win32Program.btrc",
+	"Backends/Win32Scroll.btrc",
+	"Backends/Win32Text.btrc",
+	"Backends/Win32Window.btrc",
+	"Services/Win32FileDialog.btrc",
+	"Services/Win32Services.btrc",
+	"Services/Win32Tray.btrc",
+]
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawWin32"]
+system = "uxtheme"
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawDirect2D"]
+system = "d2d1"
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawDirectWrite"]
+system = "dwrite"
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawRegistry"]
+system = "advapi32"
+
+# Windows 11 has the clock of the compositor. Before, the library lacks it, and `Win32Frames` waits for the desktop's.
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawCompositor"]
+load = ["dcomp.dll"]
+
+# Version 6 of the common controls, which Windows opens only for a program that asks for it. So the program opens it itself,
+# after `Win32Program` has asked.
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawCommonControls"]
+load = ["comctl32.dll"]
+
+[[native.bindings]]
+module = "Library.UI.RawWin32"
+os = ["windows"]
+sdk-header = ["windows.h", "winuser.h", "wingdi.h", "winbase.h", "libloaderapi.h", "memoryapi.h", "processthreadsapi.h", "dwmapi.h", "uxtheme.h", "commctrl.h"]
+symbols = [
+	"CreateActCtxW", "GetSystemDirectoryW", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW", "createControl",
+	"DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen",
+	"ScreenToClient", "AdjustWindowRectExForDpi", "GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW",
+	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
+	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
+	"InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus",
+	"GetForegroundWindow", "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "putBack", "DeleteObject",
+	"deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush", "FillRect", "fillWith", "colorText", "colorGround",
+	"CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme",
+	"MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture",
+	"ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar",
+	"GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW", "DeleteMenu",
+	"GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect", "GetCurrentProcess",
+	"SetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "programIcon",
+	"RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO",
+	"DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
+]
+
+[native.bindings.resources]
+# "The handle can be used by any thread": another thread posts messages to a window.
+HWND = { ownership = "borrowed", nullable = false, send = true }
+Win32DPIContext = { types = ["DPI_AWARENESS_CONTEXT"], ownership = "borrowed" }
+Win32Menu = { types = ["HMENU"], ownership = "borrowed" }
+Win32Cursor = { types = ["HCURSOR"], ownership = "borrowed" }
+Win32Icon = { types = ["HICON"], ownership = "borrowed" }
+Win32Brush = { types = ["HBRUSH"], ownership = "borrowed" }
+Win32Bitmap = { types = ["HBITMAP"], ownership = "borrowed" }
+Win32Object = { types = ["HGDIOBJ"], ownership = "borrowed" }
+Win32Font = { types = ["HFONT"], ownership = "borrowed" }
+Win32Monitor = { types = ["HMONITOR"], ownership = "borrowed" }
+# The choice of the common controls, which stays until the program ends, and the number that stands for this process.
+Win32Handle = { types = ["HANDLE"], ownership = "borrowed" }
+
+[native.bindings.fields]
+cbSize = "size"
+dmSize = "size"
+"WNDCLASSEXW.lpszClassName" = "text"
+"ACTCTXW.lpSource" = "text"
+"ACTCTXW.lpAssemblyDirectory" = "text"
+"MENUITEMINFOW.dwTypeData" = "text"
+
+[native.bindings.overrides]
+CreateActCtxW = { status = "invalidWin" }
+GetSystemDirectoryW = { status = "none", parameters = { arg0 = "buffer:arg1" } }
+SetProcessDpiAwarenessContext = { status = "none", parameters = { arg0 = "as:u64" } }
+GetClassInfoExW = { parameters = { arg0 = "null", arg1 = "wide_text", arg2 = "handle:WNDCLASSEXW" } }
+RegisterClassExW = { status = "none", parameters = { arg0 = "handle:WNDCLASSEXW" } }
+CreateWindowExW = { status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nullable", arg9 = "null", arg10 = "null", arg11 = "null" } }
+createControl = { of = "CreateWindowExW", status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nonnull", arg9 = "as:u64", arg10 = "null", arg11 = "null" } }
+DestroyWindow = { status = "none" }
+IsWindowVisible = { status = "none" }
+IsIconic = { status = "none" }
+ShowWindow = { status = "none" }
+SetWindowPos = { status = "none", parameters = { arg1 = "as:u64" } }
+GetClientRect = { parameters = { arg1 = "out" } }
+GetWindowRect = { parameters = { arg1 = "out" } }
+ClientToScreen = { parameters = { arg1 = "raw_buffer" } }
+ScreenToClient = { parameters = { arg1 = "raw_buffer" } }
+AdjustWindowRectExForDpi = { parameters = { arg0 = "raw_buffer" } }
+DefWindowProcW = { parameters = { arg0 = "as:u64" } }
+GetComboBoxInfo = { status = "none", parameters = { arg1 = "handle:COMBOBOXINFO" } }
+SetWindowTextW = { status = "none", parameters = { arg1 = "wide_text" } }
+GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
+GetWindowTextLengthW = { status = "none" }
+GetClassNameW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
+SetWindowLongPtrW = { status = "none" }
+# The number of a window that a message has in its `LPARAM`.
+dataOf = { of = "GetWindowLongPtrW", parameters = { arg0 = "as:u64" } }
+SetParent = { status = "none", result = "nullable_handle:HWND", parameters = { arg1 = "nullable" } }
+GetAncestor = { status = "none", result = "nullable_handle:HWND" }
+GetParent = { status = "none", result = "nullable_handle:HWND" }
+PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
+TranslateMessage = { status = "none", parameters = { arg0 = "handle:MSG" } }
+DispatchMessageW = { parameters = { arg0 = "handle:MSG" } }
+MsgWaitForMultipleObjectsEx = { status = "none", blocking = "", parameters = { arg1 = "null" } }
+InvalidateRect = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null" } }
+ValidateRect = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null" } }
+UpdateWindow = { status = "none" }
+RedrawWindow = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null", arg2 = "null" } }
+BeginPaint = { status = "nullWin", parameters = { arg1 = "handle:PAINTSTRUCT" } }
+EndPaint = { status = "none", parameters = { arg1 = "handle:PAINTSTRUCT" } }
+EnableWindow = { status = "none" }
+SetFocus = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable" } }
+GetFocus = { status = "none", result = "nullable_handle:HWND" }
+GetForegroundWindow = { status = "none", result = "nullable_handle:HWND" }
+GetDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
+ReleaseDC = { status = "none", parameters = { arg0 = "nullable" } }
+CreateCompatibleDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
+DeleteDC = { status = "none" }
+CreateDIBSection = { status = "nullWin", parameters = { arg0 = "nullable", arg1 = "handle:BITMAPINFO", arg3 = "out_view:ForeignWriteView", arg4 = "null" } }
+SelectObject = { status = "none", result = "nullable_handle:Win32Object", parameters = { arg1 = "handle:Win32Bitmap" } }
+putBack = { of = "SelectObject", status = "none", result = "nullable_handle:Win32Object" }
+DeleteObject = { status = "none", parameters = { arg0 = "handle:Win32Bitmap" } }
+deleteFont = { of = "DeleteObject", status = "none", parameters = { arg0 = "handle:Win32Font" } }
+deleteBrush = { of = "DeleteObject", status = "none", parameters = { arg0 = "handle:Win32Brush" } }
+BitBlt = { status = "none", parameters = { arg5 = "nonnull" } }
+PrintWindow = { status = "none" }
+GdiFlush = { status = "none" }
+CreateSolidBrush = { status = "nullWin" }
+FillRect = { status = "none", parameters = { arg1 = "raw_buffer" } }
+# Messages have a device context as a number.
+fillWith = { of = "FillRect", status = "none", parameters = { arg0 = "as:u64", arg1 = "raw_buffer" } }
+colorText = { of = "SetTextColor", status = "none", parameters = { arg0 = "as:u64" } }
+colorGround = { of = "SetBkColor", status = "none", parameters = { arg0 = "as:u64" } }
+CreateFontW = { status = "nullWin", parameters = { arg13 = "wide_text" } }
+DwmSetWindowAttribute = { status = "none", parameters = { arg2 = "raw_buffer" } }
+DwmExtendFrameIntoClientArea = { status = "none" }
+DwmFlush = { status = "none", blocking = "threadWait", thread = "worker" }
+DwmGetCompositionTimingInfo = { status = "none", parameters = { arg0 = "null", arg1 = "handle:DWM_TIMING_INFO" } }
+SetWindowTheme = { status = "none", parameters = { arg1 = "nullable_wide_text", arg2 = "nullable_wide_text" } }
+MonitorFromWindow = { status = "none", result = "nullable_handle:Win32Monitor" }
+GetMonitorInfoW = { status = "none", parameters = { arg1 = "handle:MONITORINFOEXW" } }
+EnumDisplaySettingsW = { status = "none", parameters = { arg0 = "nullable_wide_text", arg2 = "handle:DEVMODEW" } }
+SystemParametersInfoW = { status = "none", parameters = { arg2 = "raw_buffer" } }
+SetCapture = { status = "none", result = "nullable_handle:HWND" }
+ReleaseCapture = { status = "none" }
+GetCapture = { status = "none", result = "nullable_handle:HWND" }
+GetCursorPos = { status = "none", parameters = { arg0 = "raw_buffer" } }
+arrowCursor = { of = "LoadCursorW", status = "nullWin", parameters = { arg0 = "null", arg1 = "constant:IDC_ARROW" } }
+SetCursor = { status = "none", result = "nullable_handle:Win32Cursor" }
+SetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
+GetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
+ShowScrollBar = { status = "none" }
+TrackMouseEvent = { status = "none", parameters = { arg0 = "handle:TRACKMOUSEEVENT" } }
+CreateMenu = { status = "nullWin" }
+CreatePopupMenu = { status = "nullWin" }
+InsertMenuItemW = { parameters = { arg3 = "handle:MENUITEMINFOW" } }
+DeleteMenu = { status = "none" }
+GetMenuItemCount = { status = "none" }
+DestroyMenu = { status = "none" }
+SetMenu = { status = "none", parameters = { arg1 = "nullable" } }
+DrawMenuBar = { status = "none" }
+SetMenuInfo = { status = "none", parameters = { arg1 = "handle:MENUINFO" } }
+# It handles the messages of the app until the menu is closed.
+TrackPopupMenuEx = { status = "none", blocking = "", parameters = { arg5 = "null" } }
+ExcludeClipRect = { status = "none", parameters = { arg0 = "as:u64" } }
+SetForegroundWindow = { status = "none" }
+GetActiveWindow = { status = "none", result = "nullable_handle:HWND" }
+RegisterWindowMessageW = { status = "none", parameters = { arg0 = "wide_text" } }
+GetSystemMetricsForDpi = { status = "none" }
+CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
+DestroyIcon = { status = "none" }
+programIcon = { of = "LoadIconW", status = "nullWin", parameters = { arg0 = "null", arg1 = "constant:IDI_APPLICATION" } }
+GetPointerType = { status = "none", parameters = { arg1 = "out" } }
+GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
+
+[[native.bindings]]
+module = "Library.UI.RawWin32Events"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = ["CreateEventW", "SetEvent", "WaitForSingleObject", "VirtualAlloc"]
+
+[native.bindings.resources]
+# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"). An event closes when neither thread has it
+# any more.
+WinEvent = { types = ["HANDLE"], release = "CloseHandle", closes = false, send = true }
+
+[native.bindings.overrides]
+CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nullable_wide_text" } }
+SetEvent = { status = "none" }
+VirtualAlloc = { status = "nullWin", result = "view:ForeignWriteView", parameters = { arg0 = "null" } }
+WaitForSingleObject = { status = "none", blocking = "threadWait", thread = "worker" }
+
+[[native.bindings]]
+module = "Library.UI.RawRegistry"
+os = ["windows"]
+sdk-header = ["windows.h", "winreg.h"]
+symbols = ["RegGetValueW"]
+
+[native.bindings.overrides]
+RegGetValueW = { status = "none", parameters = { arg0 = "constant:HKEY_CURRENT_USER", arg1 = "wide_text", arg2 = "wide_text", arg4 = "null", arg5 = "raw_buffer", arg6 = "raw_buffer" } }
+
+# What a message has in its `LPARAM` can be the address of a question in this process. A process can read and write its own memory with
+# these, and gets an error for an address that is wrong. In each module the type of an address stands for a number.
+[[native.bindings]]
+module = "Library.UI.RawMessageReading"
+os = ["windows"]
+sdk-header = ["windows.h", "memoryapi.h"]
+symbols = ["ReadProcessMemory"]
+
+[native.bindings.resources]
+Win32Handle.module = "Library.UI.RawWin32"
+Win32ReadAddress = { types = ["LPCVOID"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+ReadProcessMemory = { status = "none", parameters = { arg1 = "as:u64", arg2 = "raw_buffer", arg4 = "null" } }
+
+[[native.bindings]]
+module = "Library.UI.RawMessageWriting"
+os = ["windows"]
+sdk-header = ["windows.h", "memoryapi.h"]
+symbols = ["WriteProcessMemory"]
+
+[native.bindings.resources]
+Win32Handle.module = "Library.UI.RawWin32"
+Win32WriteAddress = { types = ["LPVOID"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+WriteProcessMemory = { status = "none", parameters = { arg1 = "as:u64", arg2 = "raw_buffer", arg4 = "null" } }
+
+[[native.bindings]]
+module = "Library.UI.RawClipboard"
+os = ["windows"]
+sdk-header = ["windows.h", "winuser.h", "winbase.h"]
+symbols = [
+	"OpenClipboard", "CloseClipboard", "EmptyClipboard", "IsClipboardFormatAvailable", "GetClipboardData", "SetClipboardData",
+	"GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalSize", "GlobalFree",
+]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.RawWin32"
+# The clipboard owns what it has got and what it gives.
+Win32Memory = { types = ["HANDLE", "HGLOBAL"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+OpenClipboard = { status = "none", parameters = { arg0 = "nullable" } }
+CloseClipboard = { status = "none" }
+EmptyClipboard = { status = "none" }
+IsClipboardFormatAvailable = { status = "none" }
+GetClipboardData = { status = "none", result = "nullable_handle:Win32Memory" }
+SetClipboardData = { status = "none", result = "nullable_handle:Win32Memory" }
+GlobalAlloc = { status = "nullWin" }
+GlobalLock = { status = "nullWin", result = "view:ForeignWriteView" }
+GlobalUnlock = { status = "none" }
+GlobalSize = { status = "none" }
+GlobalFree = { status = "none", result = "nullable_handle:Win32Memory" }
+
+[[native.bindings]]
+module = "Library.UI.RawShell"
+os = ["windows"]
+sdk-header = ["windows.h", "combaseapi.h", "shellapi.h", "shobjidl.h", "oleacc.h"]
+symbols = [
+	"CoInitializeEx", "makeNames", "IAccPropServices_SetHwndPropStr", "makeFileDialog", "freeShellText", "SHCreateItemFromParsingName", "Shell_NotifyIconW", "NOTIFYICONDATAW", "COMDLG_FILTERSPEC",
+	"IFileDialog_SetOptions", "IFileDialog_SetTitle", "IFileDialog_SetFileName", "IFileDialog_SetFileTypes", "IFileDialog_SetDefaultExtension",
+	"IFileDialog_SetFolder", "IFileDialog_Show", "IFileDialog_GetResult", "IFileOpenDialog_GetResults",
+	"IShellItemArray_GetCount", "IShellItemArray_GetItemAt", "IShellItem_GetDisplayName",
+]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.RawWin32"
+Win32Icon.module = "Library.UI.RawWin32"
+# A dialog to open files is a dialog for files. The header for C doesn't say so.
+FileDialog = { types = ["IFileDialog *", "IFileOpenDialog *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+
+[native.bindings.fields]
+cbSize = "size"
+"COMDLG_FILTERSPEC.pszName" = "text"
+"COMDLG_FILTERSPEC.pszSpec" = "text"
+
+[native.bindings.overrides]
+CoInitializeEx = { status = "none", parameters = { arg0 = "null" } }
+makeNames = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:IAccPropServices" } }
+IAccPropServices_SetHwndPropStr = { parameters = { arg5 = "wide_text" } }
+makeFileDialog = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:FileDialog" } }
+freeShellText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView" } }
+SHCreateItemFromParsingName = { parameters = { arg0 = "wide_text", arg1 = "null", arg3 = "out_handle:IShellItem" } }
+Shell_NotifyIconW = { status = "none", parameters = { arg1 = "handle:NOTIFYICONDATAW" } }
+IFileDialog_SetTitle = { parameters = { arg1 = "wide_text" } }
+IFileDialog_SetFileName = { parameters = { arg1 = "wide_text" } }
+IFileDialog_SetDefaultExtension = { parameters = { arg1 = "wide_text" } }
+IFileDialog_SetFileTypes = { parameters = { arg2 = "handle:COMDLG_FILTERSPEC" } }
+# It handles the messages of the app until the person has answered.
+IFileDialog_Show = { status = "none", blocking = "", parameters = { arg1 = "nullable" } }
+IFileDialog_GetResult = { parameters = { arg1 = "out_handle:IShellItem" } }
+IFileOpenDialog_GetResults = { parameters = { arg1 = "out_handle:IShellItemArray" } }
+IShellItemArray_GetCount = { parameters = { arg1 = "out" } }
+IShellItemArray_GetItemAt = { parameters = { arg2 = "out_handle:IShellItem" } }
+IShellItem_GetDisplayName = { parameters = { arg2 = "out_view:ForeignWriteView" } }
+
+[[native.bindings]]
+module = "Library.UI.RawCompositor"
+os = ["windows"]
+sdk-header = ["dcomp.h"]
+declarations = ["compositor.toml"]
+symbols = ["DCompositionWaitForCompositorClock"]
+
+[native.bindings.overrides]
+DCompositionWaitForCompositorClock = { status = "none", blocking = "threadWait", thread = "worker", parameters = { arg1 = "null" } }
+
+[[native.bindings]]
+module = "Library.UI.RawCommonControls"
+os = ["windows"]
+sdk-header = ["windows.h", "commctrl.h"]
+symbols = ["InitCommonControlsEx", "DefSubclassProc", "INITCOMMONCONTROLSEX"]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.RawWin32"
+
+[native.bindings.fields]
+dwSize = "size"
+
+[native.bindings.overrides]
+InitCommonControlsEx = { status = "none", parameters = { arg0 = "handle:INITCOMMONCONTROLSEX" } }
+
+# Windows calls it on the thread of the window with each message for one of the program's windows.
+[[native.bindings.callbacks]]
+name = "Win32Messages"
+thread = "ui"
+contextless = true
+c-result = "LRESULT"
+result = "i64"
+params = [
+	{ name = "window", c-type = "HWND", type = "u64" },
+	{ name = "message", c-type = "UINT", type = "u32" },
+	{ name = "first", c-type = "WPARAM", type = "u64" },
+	{ name = "second", c-type = "LPARAM", type = "i64" },
+	{ name = "id", c-type = "UINT_PTR", type = "u64" },
+	{ name = "own", c-type = "DWORD_PTR", type = "u64" },
+]
+calls = [{ name = "followMessages", symbol = "SetWindowSubclass", fn = "pfnSubclass" }]
+
+# The same for the one window to which other threads post: that a refresh of the display has come, or that they have values for the
+# main thread. The functions that get those may use a lock.
+[[native.bindings.callbacks]]
+name = "Win32Calls"
+thread = "caller"
+contextless = true
+c-result = "LRESULT"
+result = "i64"
+params = [
+	{ name = "window", c-type = "HWND", type = "u64" },
+	{ name = "message", c-type = "UINT", type = "u32" },
+	{ name = "first", c-type = "WPARAM", type = "u64" },
+	{ name = "second", c-type = "LPARAM", type = "i64" },
+	{ name = "id", c-type = "UINT_PTR", type = "u64" },
+	{ name = "own", c-type = "DWORD_PTR", type = "u64" },
+]
+calls = [{ name = "followCalls", symbol = "SetWindowSubclass", fn = "pfnSubclass" }]
+
+[[native.bindings]]
+module = "Library.UI.RawDirectWrite"
+os = ["windows"]
+sdk-header = ["windows.h", "dwrite.h"]
+symbols = [
+	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
+	"IDWriteTextFormat_SetTrimming", "IDWriteFactory_CreateEllipsisTrimmingSign", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetWordWrapping",
+	"IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics", "IDWriteTextLayout_GetLineMetrics",
+	"IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
+]
+
+[native.bindings.overrides]
+DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }
+IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "null", arg7 = "wide_text", arg8 = "out_handle:IDWriteTextFormat" } }
+IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_handle:IDWriteTextLayout" } }
+IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:IDWriteInlineObject" } }
+IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:IDWriteFontCollection" } }
+IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
+IDWriteTextLayout_GetMetrics = { parameters = { arg1 = "out" } }
+IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg1 = "nullable_raw_buffer", arg3 = "out" } }
+
+[[native.bindings]]
+module = "Library.UI.RawDirect2D"
+os = ["windows"]
+sdk-header = ["windows.h", "d2d1.h"]
+symbols = [
+	"D2D1CreateFactory", "ID2D1Factory_CreateHwndRenderTarget", "ID2D1Factory_CreateDCRenderTarget", "ID2D1HwndRenderTarget_Resize",
+	"ID2D1DCRenderTarget_BindDC", "ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi",
+	"ID2D1RenderTarget_SetTransform", "ID2D1RenderTarget_CreateSolidColorBrush", "ID2D1RenderTarget_CreateBitmap", "ID2D1RenderTarget_DrawBitmap",
+	"ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle", "ID2D1RenderTarget_DrawRectangle",
+	"ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle", "ID2D1RenderTarget_FillEllipse",
+	"ID2D1RenderTarget_DrawEllipse", "ID2D1RenderTarget_DrawLine", "ID2D1RenderTarget_DrawTextLayout", "ID2D1RenderTarget_PushAxisAlignedClip",
+	"ID2D1RenderTarget_PopAxisAlignedClip", "ID2D1SolidColorBrush_SetColor",
+]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.RawWin32"
+IDWriteTextLayout.module = "Library.UI.RawDirectWrite"
+# What draws into a window or a device context is a render target, and the brush of one color a brush. The header for C doesn't say so.
+D2DTarget = { types = ["ID2D1RenderTarget *", "ID2D1HwndRenderTarget *", "ID2D1DCRenderTarget *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+D2DBrush = { types = ["ID2D1Brush *", "ID2D1SolidColorBrush *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+
+[native.bindings.overrides]
+D2D1CreateFactory = { parameters = { arg2 = "null", arg3 = "out_handle:ID2D1Factory" } }
+ID2D1Factory_CreateHwndRenderTarget = { parameters = { arg3 = "out_handle:D2DTarget" } }
+ID2D1Factory_CreateDCRenderTarget = { parameters = { arg2 = "out_handle:D2DTarget" } }
+ID2D1DCRenderTarget_BindDC = { parameters = { arg1 = "as:u64", arg2 = "raw_buffer" } }
+ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:D2DBrush" } }
+ID2D1RenderTarget_CreateBitmap = { parameters = { arg2 = "nullable_raw_buffer", arg5 = "out_handle:ID2D1Bitmap" } }
+ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "null" } }
+ID2D1RenderTarget_DrawRectangle = { parameters = { arg4 = "null" } }
+ID2D1RenderTarget_DrawRoundedRectangle = { parameters = { arg4 = "null" } }
+ID2D1RenderTarget_DrawEllipse = { parameters = { arg4 = "null" } }
+ID2D1RenderTarget_DrawLine = { parameters = { arg5 = "null" } }
+ID2D1RenderTarget_EndDraw = { status = "none", parameters = { arg1 = "null", arg2 = "null" } }

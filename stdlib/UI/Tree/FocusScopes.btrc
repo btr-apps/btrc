@@ -1,0 +1,199 @@
+//! FocusScopes: which node the keyboard writes to, and how a dialog or a popover keeps the focus and gives it back.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutEngine;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// A dialog or a popover that is open, and the node that had the focus before it opened.
+struct FocusScope {
+	const Handle<View> layer;
+	const Handle<View> before;
+}
+
+/// Whether a node of this `kind` lies over the rest of the window: a dialog or a popover.
+@inline @realtime bool isLayer(ControlKind kind) {
+	return kind == ControlKind.Dialog || kind == ControlKind.Popover;
+}
+
+/// The focus of one window. While a dialog is open, only what is in it takes input, so Tab stays in it. When a dialog or a
+/// popover closes that has the focus, the focus goes back to where it was before.
+class FocusScopes {
+	Handle<View> focused = Handle();
+	/// The dialog that opened last and is still open, or none.
+	Handle<View> dialog = Handle();
+	/// Whether Tab goes to every control, or only to what a person types in. That is a setting of macOS.
+	bool reachesAll = true;
+	/// All dialogs and popovers of the window, and those of them that are open, in the order in which they opened.
+	private Vector<Handle<View>> layers = [];
+	private Vector<FocusScope> open = [];
+
+	/// Remembers a new dialog or popover.
+	void add(Handle<View> layer) {
+		self.layers.push(layer);
+	}
+
+	/// Forgets a node that has ended. `follow` gives the focus back after that.
+	void forget(Handle<View> node, ControlKind kind) {
+		self.focused = self.focused == node ? Handle() : self.focused;
+		if (!isLayer(kind)) {
+			return;
+		}
+		for (i64 i = 0; i < self.layers.length; i += 1) {
+			if (self.layers[i] == node) {
+				self.layers.removeAt(i);
+				return;
+			}
+		}
+	}
+
+	private bool isOpen(Handle<View> layer) {
+		for scope in self.open {
+			if (scope.layer == layer) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Notices which dialogs and popovers have opened or closed since the last call. A dialog that opened gets the focus, and
+	/// where a closed one had it, it goes back.
+	void follow(ControlHost host) {
+		if (self.layers.isEmpty && self.open.isEmpty) {
+			return;
+		}
+		bool isChanged = false;
+		Handle<View> back = Handle();
+		for (i64 i = self.open.length - 1; i >= 0; i -= 1) {
+			FocusScope closed = self.open[i];
+			if (host.isShown(closed.layer)) {
+				continue;
+			}
+			self.open.removeAt(i);
+			isChanged = true;
+			if (i < self.open.length && !host.isShown(self.open[i].before)) {
+				// The one that opened from it is still open, and goes back to where this one would.
+				self.open[i] = FocusScope(self.open[i].layer, closed.before);
+			} else {
+				back = closed.before;
+			}
+		}
+		for layer in self.layers {
+			if (host.isShown(layer) && !self.isOpen(layer)) {
+				self.open.push(FocusScope(layer, host.isShown(self.focused) ? self.focused : back));
+				isChanged = true;
+			}
+		}
+		if (!isChanged) {
+			return;
+		}
+		self.dialog = Handle();
+		for scope in self.open {
+			self.dialog = host.tree.kindOf(scope.layer) == ControlKind.Dialog ? scope.layer : self.dialog;
+		}
+		if (self.canFocus(host, self.focused)) {
+			return;
+		}
+		if (!self.canFocus(host, back)) {
+			back = self.dialog.isNone ? Handle() : self.firstIn(host, self.dialog);
+		}
+		if (back != self.focused) {
+			host.setFocus(back);
+		}
+	}
+
+	/// Whether `node` is `outer` or in it.
+	static bool isIn(ViewTree tree, Handle<View> node, Handle<View> outer) {
+		i64 slot = tree.slotOf(node) || -1;
+		i64 wanted = tree.slotOf(outer) || -1;
+		while (slot >= 0 && slot != wanted) {
+			slot = tree.storage.parentSlots[slot];
+		}
+		return slot >= 0;
+	}
+
+	/// Whether `node` can take the focus now.
+	bool canFocus(ControlHost host, Handle<View> node) {
+		return host.isInteractable(node) && controlIsFocusable(host.tree.kindOf(node));
+	}
+
+	/// Whether Tab stops at `node`.
+	private bool isStop(ControlHost host, Handle<View> node) {
+		if (!self.canFocus(host, node)) {
+			return false;
+		}
+		ControlKind kind = host.tree.kindOf(node);
+		return self.reachesAll || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Viewport || kind == ControlKind.WebView;
+	}
+
+	/// The first control in `outer` where Tab stops, or else the first view there that scrolls, or none.
+	private Handle<View> firstIn(ControlHost host, Handle<View> outer) {
+		ViewTree tree = host.tree;
+		NodeStorage nodes = tree.storage;
+		Handle<View> scrolling = Handle();
+		i64 end = tree.slotOf(outer) || -1;
+		i64 slot = end >= 0 ? nodes.firstChildren[end] : -1;
+		while (slot >= 0) {
+			Handle<View> node = tree.handleAtSlot(slot);
+			if (self.isStop(host, node)) {
+				if (!controlIsContainer(tree.kindOf(node))) {
+					return node;
+				}
+				scrolling = scrolling.isNone ? node : scrolling;
+			}
+			i64 next = nodes.firstChildren[slot];
+			while (next < 0 && slot != end) {
+				next = nodes.nextSiblings[slot];
+				slot = nodes.parentSlots[slot];
+			}
+			slot = next;
+		}
+		return scrolling;
+	}
+
+	/// Moves the focus `step` (1 or -1) on in paint order, past nodes that can't take it and around the ends.
+	Handle<View> move(ControlHost host, i64 step) {
+		self.follow(host);
+		LayoutFrame painted = host.layout.frame;
+		i64 count = painted.visibleNodeCount;
+		i64 place = step > 0 ? -1 : count;
+		for (i64 i = 0; i < count && !self.focused.isNone; i += 1) {
+			if (host.tree.handleAtSlot(painted.topoSlotAt(i)) == self.focused) {
+				place = i;
+				break;
+			}
+		}
+		for (i64 tried = 0; tried < count; tried += 1) {
+			place = (place + step + count) % count;
+			Handle<View> next = host.tree.handleAtSlot(painted.topoSlotAt(place));
+			if (self.isStop(host, next)) {
+				host.setFocus(next);
+				return next;
+			}
+		}
+		host.setFocus(Handle());
+		return Handle();
+	}
+
+	/// Leaves the dialog or the popover that opened last, as Escape does. False when none is open, or when it doesn't say what
+	/// that means.
+	bool dismiss(ControlHost host) {
+		self.follow(host);
+		if (self.open.isEmpty) {
+			return false;
+		}
+		@ui Function<void()>? leave = host.handlers[self.open[self.open.length - 1].layer].dismiss;
+		if (leave != null) {
+			leave();
+		}
+		return leave != null;
+	}
+
+	/// Whether the text of `field` is changed in the dialog or popover that Escape leaves, so that the change ends with it.
+	bool isInFront(ControlHost host, Handle<View> field) {
+		return !self.open.isEmpty && FocusScopes.isIn(host.tree, field, self.open[self.open.length - 1].layer);
+	}
+}

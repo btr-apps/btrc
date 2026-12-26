@@ -147,6 +147,8 @@ i32 main(Vector<string> args) {
 			scrollThrough(shown, session, UI.items<string>(list, (song) => UI.label(f"Track {100000 + song.index}").describe(f"{100000 + song.index}"), ItemLayout.Rows(40.0)), false, f64(rows) * 40.0, 100, 3);
 		} else if (shown == "filtered") {
 			Filtered<string> some = list.filtered((song) => song.endsWith("7"));
+			// The filter has looked at every song before the scroll begins, so that only the scroll is measured.
+			i64 _all = some.length;
 			scrollThrough(shown, session, UI.items<string>(some, cell, ItemLayout.Rows(40.0), Selection()), false, f64(rows) * 4.0, 40);
 		} else if (shown == "grid") {
 			scrollThrough(shown, session, UI.items<string>(list, cell, ItemLayout.Grid(150.0), Selection(), 8.0), false, f64(rows / 2) * 164.0, 40);
@@ -500,7 +502,7 @@ void main() {
         self.assertEqual(self.lines("""import Library.Testing.Measure;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.StateList;
-import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
@@ -532,7 +534,7 @@ void main() {
 			backend.attachWindow(win);
 			UISession session = UISession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
 			try {
-				backend.attachHost(session.host);
+				backend.attachSession(session);
 				Handle<View> root = session.host.createNode(ControlKind.Window, "window");
 				session.tree.setPreferredSize(root, 320.0, 200.0);
 				Vector<string> songs = Vector<string>();

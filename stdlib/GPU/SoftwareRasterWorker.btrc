@@ -265,12 +265,13 @@ class SoftwareRasterWorker {
 		SoftwareDraw draw = self.draw;
 		i64 width = i64(draw.width);
 		if (width > self.room) {
-			self.room = width;
 			self.columns = MemoryRange.allocate<i32>(width);
 			self.covers = MemoryRange.allocate<u32>(width);
 			self.colors = MemoryRange.allocate<f32x4>(width * i64(MAX_COLOR_ATTACHMENTS));
 			self.bits = MemoryRange.allocate<u32x4>(width * i64(MAX_COLOR_ATTACHMENTS));
 			self.blockLevels = MemoryRange.allocate<f32>(0);
+			// Last, since there may be no memory for one of them.
+			self.room = width;
 		}
 		self.usesLevels = false;
 		self.input.beginDraw(draw.pixelBound, draw.colorCount, draw.integerTargets, draw.vertices.floatMask, draw.vertices.bitMask, draw.flat);
@@ -463,9 +464,10 @@ class SoftwareRasterWorker {
 	@send private void loadLevels(@send Function<void(SoftwareFragmentInput)> pixel, SoftwareShape shape, i32 blockX, i32 blockY) {
 		if (self.blockLevels.length == 0) {
 			i64 blocks = self.room / 2 + 1;
-			self.blockLevels = MemoryRange.allocate<f32>(blocks * SW_MAX_LEVEL_SAMPLES);
 			self.blockKeys = MemoryRange.allocate<i64>(blocks);
 			self.blockKeys.fill(-1);
+			// Last, since there may be no memory for one of them.
+			self.blockLevels = MemoryRange.allocate<f32>(blocks * SW_MAX_LEVEL_SAMPLES);
 		}
 		i64 first = i64(blockX) * SW_MAX_LEVEL_SAMPLES;
 		i64 key = self.shapeNumber * 65536 + i64(blockY);

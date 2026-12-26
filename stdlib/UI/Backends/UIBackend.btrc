@@ -1,0 +1,220 @@
+//! UIBackend: what a system does for the windows of an app, and how it talks to them. `AppKitBackend` is the example.
+//!
+//! The app describes its views once. `ControlHost` keeps them as nodes, solves the layout and tells the backend what has changed.
+//! The backend makes one view of the system for each node, and tells the `UISession` of its window what a person does. Everything
+//! here runs on the main thread, and all lengths are in points from the top left corner of the window's content.
+//!
+//! **Events.** `session.dispatchEvent` takes a `UISyntheticEvent`. The controls of the system work by themselves: a backend only
+//! says what came of it. For all other views the session gets the pointer and the keys.
+//! - Pointer: `PointerDown` unless `host.hitTest` finds a control of the system there, or the click only brings the window to the
+//!   front. If the session has taken it, `PointerMove` until the one `PointerUp`, also outside of the window. If not, neither.
+//!   When the system takes the press away, such as for a scroll or a call, `PointerCancel` ends it. Two fingers send `Pinch` with the
+//!   factor since the last one. Each has the modifier keys, and the time in nanoseconds.
+//! - A button calls `host.dispatchClick`, a switch `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
+//!   change, but not for the characters that an input method still composes, and `host.endTextEditing` when the person leaves it. A
+//!   system that has changed a control already, such as a switch, sets the same in the tree with `host.withQuiet` before it asks, or
+//!   puts its view back.
+//! - A slider calls `dispatchSlider` with `false` for each movement, and once with `true` at the end, which is one step of undo. The
+//!   end is when no finger is on it and the knob has come to rest: a system can let it glide on after the finger has left, as an
+//!   iPhone does for almost half a second. Such a backend calls `host.commitSlider(node)` in the first frame in which both are so. Several
+//!   sliders can be dragged at once, one with each finger. A command that runs meanwhile ends all these drags first, each as a step
+//!   of its own, and a `commitSlider` that comes after that does nothing.
+//! - Scrolling: the system scrolls its own view, with its own momentum. The backend then gives the tree the new place with
+//!   `setViewportCamera` and calls `host.dispatchScroll`, at once and not after the gesture, or the rows stay empty. It never
+//!   answers a place that came from the system. `ScrollAxis` lets a system scroll a content that is longer than it can.
+//! - Keys: first the input method and the field that is edited, then the shortcuts of the system's menu, then `session.pressKey`,
+//!   and at last the system. What `pressKey` takes, the system doesn't get.
+//! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
+//!   field, the backend calls `host.setFocus`, and not for a move that it has made itself.
+//! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`.
+//!
+//! **Frames.** The display drives them. The session finds out by itself that something has changed, and then calls `askForFrame`.
+//! With the display's next refresh the backend calls `session.showFrame(time)`, once however often it was asked. While nobody asks,
+//! it takes no signal, so a window at rest costs nothing. The signal is the one of the system: `CADisplayLink`, `Choreographer`,
+//! `requestAnimationFrame`, `GdkFrameClock`, or the wait of the compositor on Windows. It goes on while the system has a loop
+//! of its own, as for an open menu or the edge of a window that is dragged.
+//!
+//! **Display.** `session.followWindow(size, hertz, scale, safeArea)` says all four at once whenever one may be another: the window is
+//! resized, is on another display, the settings are others, or a keyboard covers a part. Null for the rate and the scale of a window
+//! that is on no display. The backend doesn't answer the size that `resizeSurface` has set itself. A window can be larger or smaller
+//! than the app has asked for, since a system has limits of its own: the size that `followWindow` gives is the one that counts.
+//!
+//! **Look.** How things look belongs to the system. The app says what something is for, and the backend knows how it looks here, as the
+//! person has chosen it.
+//! - Colors: `colorOf` gives the system's color for an `Ink`. The tree keeps that color and what it's for, so a backend can also take a
+//!   color of the system that follows the appearance by itself, by `foregroundInkOf` and `backgroundInkOf`. A color of the app's own has
+//!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
+//!   contrast: `session.readColorsAgain()`.
+//! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size.
+//! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
+//!   `session.measureAgain()`. It reads `formLook` again as well.
+//! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
+//!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows.
+//!
+//! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
+//! the system calls anything, since that takes a lock. Woken up, the loop calls `takeValues()` of `Tree/Values.btrc`, whatever windows
+//! there are, also while they are hidden and have no frames, and wakes itself again if that returns false. The function has to be woken
+//! too while the system has a loop of its own, as for an open menu.
+//!
+//! **Without threads**, as in a browser, `IUIApplication.run` also gives `MainThread.tellOfJobs` an object, whose `onJobGiven` is called
+//! for each job, also while the window rests. The system then calls `session.runJobs` with the display's next refresh as the deadline,
+//! after a picture is painted and not in `showFrame`, or the picture would come late. As long as that returns true, jobs are left,
+//! and it calls it again after the events and the picture that come first.
+//!
+//! **Callbacks.** Those that call `showFrame`, `takeValues` or the functions of `IUIApplication.run` are declared with
+//! `thread = "caller"`, since the functions that get the values may use a lock. All others are declared with `thread = "ui"`, and
+//! what they reach never blocks.
+//!
+//! **Errors.** None goes through code of the system. A function that the system calls catches it and gives it to `session.report`.
+//! `showFrame`, `takeValues` and `followWindow` do that by themselves. Without a session it goes to `tellOfError`.
+//!
+//! **The end.** A backend holds its session with `@weak`, and the session holds the backend. When the person closes the window, the
+//! backend calls `session.closeAtOnce()`, in the callback or soon after it, and lets go of its views. That waits for nothing: the
+//! commands belong to the app and go on. When the app ends, `end` of `IUIApplication.run` waits for them. So the system's side calls
+//! it where it may wait: after its loop on a desktop, and in the last callback that a phone gives. A page in a browser gets none, so
+//! there nobody calls it, and nothing that matters may depend on it. `session.close()` is for tests. A node's slot is used again:
+//! `createNativeNode` for a slot that still has a view ends that one first.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Services.UIServices;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// The views of one window in the toolkit of a system, or drawn by ourselves.
+public interface IUIBackend {
+	/// Identifies this backend family.
+	UIBackendKind backendKind { get; }
+
+	/// Says how large texts and controls are here.
+	ITextMeasurer texts { get; }
+
+	/// The system's color for `ink` in the theme that `setThemeMode` has set last, without a change of the view.
+	Color colorOf(Ink ink);
+
+	/// How the system lays out a form. It can be another one after `setThemeMode` and `session.measureAgain()`, and is read again then.
+	FormLook formLook { get; }
+
+	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
+	void attachSession(UISession? session);
+
+	/// Asks the display for one frame, as "Frames" above says. It comes in the middle of a handler, a binding or `attachSession`,
+	/// so it does nothing else. Without a window, or while it's hidden, the frame waits until the window is seen.
+	@noThrow void askForFrame();
+
+	/// Shows the window, which has its first picture.
+	void showWindow();
+
+	/// Closes the window soon, as if the person had done it, because the app wants that. It comes in the middle of a handler of this very
+	/// window, so nothing ends yet. Where a window can't be closed, as on a phone, it does nothing.
+	void closeWindow();
+
+	/// Allocates the backend peer for retained node `handle`.
+	void createNativeNode(Handle<View> handle, ControlKind kind);
+
+	/// Releases the backend peer for `handle`.
+	void destroyNativeNode(Handle<View> handle);
+
+	/// Attaches `child`'s peer beneath `parent`'s peer.
+	void attachChild(Handle<View> parent, Handle<View> child);
+
+	/// Detaches `child`'s peer from `parent`'s peer.
+	void detachChild(Handle<View> parent, Handle<View> child);
+
+	/// Synchronizes only the dirty properties indicated by `dirtyMask`.
+	void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask);
+
+	/// Gives `handle`'s peer a menu, which the system opens for a right click there, or a long press, or takes it away if `shown` is
+	/// null. `shown` gives the commands each time, right before the menu opens. It gets the point of the window that was clicked, by
+	/// which a list knows the row, or null when the menu is opened with a key or by a screen reader. Without any command, or after
+	/// an error, no menu opens.
+	///
+	/// The backend keeps `shown` as long as the node has the menu, and the host keeps the backend. So `shown` holds the host
+	/// with `@weak(host)`, or neither ever ends.
+	void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands);
+
+	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.).
+	void beginBatchArrange();
+
+	/// Updates one node's solved frame inside an open batch arrange transaction. The place is that in the window, not in the parent.
+	/// It's what the person sees of the control or of the text, without a shadow or a margin that the system's view has around it.
+	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
+
+	/// Commits the open batched geometry transaction.
+	void endBatchArrange();
+
+	/// Updates the backend's active theme mode (`Light`, `Dark`, or `HighContrast`).
+	void setThemeMode(ThemeMode mode);
+
+	/// Makes the content of the window so large, for a test or the driver of the app (`UISyntheticEvent.Resize`). `followWindow` calls
+	/// it as well, with what the window has already. Where an app can't change its window, as on a phone, it does nothing.
+	void resizeSurface(f64 width, f64 height);
+
+	/// Draws the content with so many pixels for a point, also when the display has another scale, for a test or the driver
+	/// (`UISyntheticEvent.SetScale`). `followWindow` calls it as well, with the scale of the display.
+	void setBackingScale(f64 scale);
+}
+
+/// A window that a system has made, which isn't shown yet.
+public struct OpenedWindow {
+	public const IUIBackend backend;
+	/// What the content has: on a phone that of the display, whatever the app has asked for.
+	public const Size size;
+	public const f64 refreshHz;
+	public const f64 scale;
+	public const ThemeMode theme;
+	/// Takes pictures of the window, for a test and the driver of the app. Null where that can't be done.
+	public const IFrameCapture? capture;
+
+	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null) {
+		self.backend = backend;
+		self.size = size;
+		self.refreshHz = refreshHz;
+		self.scale = scale;
+		self.theme = theme;
+		self.capture = capture;
+	}
+}
+
+/// What an app needs of a system besides the views. `platformApplication()` in the module `Library.UI.Backends.PlatformApplication`
+/// picks the one for the program, once, at the first use. Where a program can run on two toolkits, it looks at what is there: at
+/// the desktop on Linux, for GTK or Qt, and at what is installed on Windows. It never throws: what is missing is an error of `run`.
+public interface IUIApplication {
+	/// The clipboard, files, menus and the like. They can be used before `run`, and without it.
+	IUIServices services { get; }
+
+	/// Whether shortcuts are written and pressed as on a Mac.
+	bool isApple { get; }
+
+	/// Starts the app, and calls `open` once on the main thread, as soon as the system lets it make windows.
+	///
+	/// Where the program has the loop, as on macOS, Windows and Linux, it runs until the last window is closed and then calls
+	/// `end`. Where the system has it, `run` returns at once, as on Android and the web, or never, as on an iPhone. `end` then
+	/// runs when the system says that the app ends, which it may not do.
+	void run(Function<void()> open, Function<void()> end);
+
+	/// Makes a window, which isn't shown yet.
+	///
+	/// A system can take a window from an app that goes on, and give it another one later, as Android does when the display is
+	/// turned. The session stays. The backend lets go of its views, and for the new window it calls `session.renewViews()`.
+	OpenedWindow openWindow(string title, f64 width, f64 height);
+}
+
+class HostReconcileSink implements IUIReconcileSink {
+	IUIBackend backend;
+
+	public HostReconcileSink(IUIBackend backend) {
+		self.backend = backend;
+	}
+
+	public void onNodeDirty(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		self.backend.updateProps(tree, handle, dirtyMask);
+	}
+}

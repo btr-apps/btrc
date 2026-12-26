@@ -178,6 +178,8 @@ class Pool {
 	/// Room for the one object that has the queues of the main thread.
 	private Storage<MainPosts> forMain = Storage.withRoom<MainPosts>(1);
 	private Storage<MainReceivers> forReceivers = Storage.withRoom<MainReceivers>(1);
+	/// Who hears of jobs where the pool has no threads, if anybody does.
+	private Storage<IJobWatcher> forJobs = Storage.withRoom<IJobWatcher>(1);
 
 	/// A pool for so many processors. A system without threads has none for it: there every loop runs where it is started, and
 	/// jobs wait for `runNextJob`, which needs a seat.
@@ -208,6 +210,11 @@ class Pool {
 		return Memory.read(Pool.ofProgram().forReceivers.start, 0);
 	}
 
+	/// The queues of the main thread, for a caller that knows that there is a pool.
+	static MainReceivers readyReceivers() {
+		return Memory.read(Pool.ready().forReceivers.start, 0);
+	}
+
 	/// The pool of the program, which stays as long as the program runs. The first thread that asks makes it. One that asks in
 	/// the few microseconds that this takes looks again until it's there, and doesn't sleep: so a handler can ask too.
 	@allocates static Pool ofProgram() {
@@ -231,9 +238,14 @@ class Pool {
 	/// can be there before them.
 	@noThrow @blocking(spawn) @allocates @send void begin() {
 		LineCells shared = LineCells(self.shared.start);
-		if (shared.get(PLACES_END, MemoryOrder.Relaxed) == 0) {
-			return;
+		if (shared.get(PLACES_END, MemoryOrder.Relaxed) != 0) {
+			self.beginAll();
 		}
+	}
+
+	/// Starts them also when there was no queue so far.
+	@noThrow @blocking(spawn) @allocates @send void beginAll() {
+		LineCells shared = LineCells(self.shared.start);
 		while (shared.get(STARTED, MemoryOrder.Relaxed) < self.helperCount) {
 			self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed));
 		}
@@ -345,9 +357,25 @@ class Pool {
 		return null;
 	}
 
+	/// Tells `watcher` of each job from now on, if the pool has no threads.
+	@send void tellOfJobs(@exclusive IJobWatcher watcher) {
+		if (self.forJobs.count == 1) {
+			self.forJobs.count = 0;
+			Memory.take(self.forJobs.start, 0);
+		}
+		Memory.put(self.forJobs, self.forJobs.start, 0, watcher);
+		self.forJobs.count = 1;
+	}
+
 	/// Wakes a thread to look for work, unless one is looking already. Returns false if none sleeps. This waits for no other
 	/// thread, so code that draws a frame can call it.
 	@noThrow @realtime @send bool wakeOne() {
+		if (self.helperCount == 0) {
+			if (self.forJobs.count == 1) {
+				Memory.read(self.forJobs.start, 0).onJobGiven();
+			}
+			return false;
+		}
 		LineCells shared = LineCells(self.shared.start);
 		if (shared.get(LOOKING, MemoryOrder.SequentiallyConsistent) != 0) {
 			return true;
@@ -490,6 +518,18 @@ class Pool {
 	/// Counts jobs that the queue at `place` has, so that a thread without work sees where there is any without going there.
 	@inline @noThrow @realtime @send void countWaiting(i64 place, i64 more) {
 		LineCells(self.waiting.start).add(place, more, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Whether a job waits in any queue.
+	@noThrow @realtime @send bool hasJobs() {
+		LineCells waiting = LineCells(self.waiting.start);
+		i64 end = LineCells(self.shared.start).get(PLACES_END, MemoryOrder.SequentiallyConsistent);
+		for (i64 place = 0; place < end; place += 1) {
+			if (waiting.get(place, MemoryOrder.SequentiallyConsistent) > 0) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/// Gives a queue a place. Whoever opens it sees to it that `begin` is called.

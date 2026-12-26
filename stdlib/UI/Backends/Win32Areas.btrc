@@ -1,0 +1,145 @@
+//! Win32Areas: the windows that this program draws: the window itself, and in it or over it one for each scroll view, popover and dialog.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.Backends.{Win32Constants, Win32Drawing};
+import Library.UI.{RawDirect2D, RawWin32};
+import Library.UI.View.View;
+
+/// Pixels of a window, relative to the one that it is in.
+struct PixelPlace {
+	const i32 left;
+	const i32 top;
+	const i32 width;
+	const i32 height;
+
+	/// The pixels of `rect` in a window that begins at `origin`. Edges that touch stay on the same pixel.
+	@realtime static PixelPlace of(Rect rect, Point origin, f64 scale) {
+		i32 startX = i32(Math.round(origin.x * scale));
+		i32 startY = i32(Math.round(origin.y * scale));
+		i32 left = i32(Math.round(rect.x * scale));
+		i32 top = i32(Math.round(rect.y * scale));
+		return PixelPlace(left - startX, top - startY, i32(Math.round(rect.right * scale)) - left, i32(Math.round(rect.bottom * scale)) - top);
+	}
+}
+
+/// What a window shows. It draws into the window's own target, which is lost when the graphics card is.
+class Win32Surface {
+	private const HWND window;
+	private const ID2D1Factory factory;
+	private Win32Painter? painter = null;
+	private D2D_SIZE_U size = D2D_SIZE_U(0, 0);
+
+	Win32Surface(HWND window, ID2D1Factory factory) {
+		self.window = window;
+		self.factory = factory;
+	}
+
+	/// Begins a picture of `width` by `height` pixels, with the point `origin` at its top left corner.
+	Win32Painter begin(u32 width, u32 height, Point origin, f64 scale) {
+		Win32Painter? known = self.painter;
+		D2D_SIZE_U wanted = D2D_SIZE_U(Math.max(1, width), Math.max(1, height));
+		if (known == null) {
+			D2D1_RENDER_TARGET_PROPERTIES how = D2D1_RENDER_TARGET_PROPERTIES();
+			how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+			D2D1_HWND_RENDER_TARGET_PROPERTIES at = D2D1_HWND_RENDER_TARGET_PROPERTIES();
+			at.hwnd = self.window;
+			at.pixelSize = wanted;
+			at.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY | D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS;
+			known = Win32Painter(self.targetFor(how, at));
+			self.painter = known;
+		} else if (wanted.width != self.size.width || wanted.height != self.size.height) {
+			ID2D1HwndRenderTarget_Resize(known.target, wanted);
+		}
+		self.size = wanted;
+		known.begin(origin, scale);
+		return known;
+	}
+
+	/// The graphics card draws, or the processor on a computer whose card can't.
+	private D2DTarget targetFor(D2D1_RENDER_TARGET_PROPERTIES how, D2D1_HWND_RENDER_TARGET_PROPERTIES at) {
+		try {
+			return ID2D1Factory_CreateHwndRenderTarget(self.factory, how, at);
+		} catch (PlatformError refused) {
+			D2D1_RENDER_TARGET_PROPERTIES slow = how;
+			slow.type = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
+			return ID2D1Factory_CreateHwndRenderTarget(self.factory, slow, at);
+		}
+	}
+
+	/// Shows the picture. False if the target was lost, and the picture has to be drawn again.
+	bool end() {
+		Win32Painter? painter = self.painter;
+		if (painter != null && !painter.end()) {
+			self.painter = null;
+			return false;
+		}
+		return true;
+	}
+}
+
+/// One window that this program draws.
+class Win32Area {
+	/// The node that it is for, or none for the window itself.
+	const Handle<View> node;
+	const HWND window;
+	/// Whether it stands over the window as a window of its own, as a popover does, and not in it.
+	const bool isPopup;
+	private const Win32Surface surface;
+	/// Where it is in the window, in points.
+	Rect rect = Rect();
+	bool isShown = false;
+	/// The part of it that has changed since it was drawn, in points of the window. Nothing has for an empty one.
+	Rect changed { get; private set; } = Rect();
+	private bool isAllChanged = true;
+	/// Draws in it, while a picture is made.
+	Win32Painter? painter = null;
+
+	Win32Area(Handle<View> node, HWND window, bool isPopup, ID2D1Factory factory) {
+		self.node = node;
+		self.window = window;
+		self.isPopup = isPopup;
+		self.surface = Win32Surface(window, factory);
+	}
+
+	bool isDirty { get => self.isAllChanged || !self.changed.isEmpty; }
+
+	/// Has `part` drawn again with the next picture.
+	@realtime void mark(Rect part) {
+		self.changed = self.changed.unionWith(part);
+	}
+
+	@realtime void markAll() {
+		self.isAllChanged = true;
+	}
+
+	/// Begins its picture, in which only what has changed is drawn.
+	void begin(f64 scale, Color ground) {
+		PixelPlace size = PixelPlace.of(self.rect, self.rect.origin, scale);
+		Win32Painter painter = self.surface.begin(u32(size.width), u32(size.height), self.rect.origin, scale);
+		// A curve and a letter can reach a pixel beyond the place of their view.
+		Rect part = self.changed;
+		self.changed = self.isAllChanged ? self.rect : Rect(Math.floor(part.x - 1.0), Math.floor(part.y - 1.0), Math.ceil(part.width + 3.0), Math.ceil(part.height + 3.0));
+		self.isAllChanged = false;
+		painter.clip(self.changed);
+		painter.clear(ground);
+		self.painter = painter;
+	}
+
+	/// Shows its picture, unless the graphics card is gone. Then it stays to be drawn.
+	void end() {
+		Win32Painter? painter = self.painter;
+		if (painter != null) {
+			self.painter = null;
+			self.changed = Rect();
+			painter.unclip();
+			self.isAllChanged = !self.surface.end();
+		}
+	}
+
+	/// Moves the window `child` in it.
+	void move(HWND child, PixelPlace place, u32 more) {
+		SetWindowPos(child, 0, place.left, place.top, place.width, place.height, SWP_NOZORDER | SWP_NOACTIVATE | more);
+	}
+}

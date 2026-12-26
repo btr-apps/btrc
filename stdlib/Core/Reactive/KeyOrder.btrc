@@ -3,6 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Error;
 import Library.Core.Math;
+import Library.Core.Memory.{Memory, Storage};
 import Library.Core.Vector;
 
 /// How many keys a block has room for.
@@ -26,6 +27,8 @@ class KeyOrder<T> {
 	private Vector<i64> cellOf = [];
 	/// The place in `order` of the block that was read last. The next read is mostly in the same one.
 	private i64 near = 0;
+	/// The keys behind those that `replace` takes out, while it writes over their cells.
+	private Vector<Handle<T>> rest = [];
 
 	i64 length { get; private set; } = 0;
 
@@ -39,6 +42,31 @@ class KeyOrder<T> {
 		return self.cells[self.order[rank] * BLOCK_ROOM + index - self.firsts[rank]];
 	}
 
+	/// Writes the keys from place `from` up to `end` into `keys`, the first of them to its slot `at`.
+	void copyTo(i64 from, i64 end, Storage<Handle<T>> keys, i64 at) {
+		if (from < 0 || end > self.length || at < 0 || at + end - from > keys.count) {
+			throw IndexError(end, self.length);
+		}
+		i64 place = from;
+		while (place < end) {
+			i64 rank = self.rankAt(place);
+			i64 cell = self.order[rank] * BLOCK_ROOM + place - self.firsts[rank];
+			i64 count = Math.min(end, self.firsts[rank] + self.counts[self.order[rank]]) - place;
+			Memory.move(Memory.offset(keys.start, at + place - from), Memory.offset(self.cells.storage.start, cell), count);
+			place += count;
+		}
+	}
+
+	/// Whether the keys from place `first` on are `keys`.
+	bool hasAt(i64 first, Vector<Handle<T>> keys) {
+		for (i64 i = 0; i < keys.length; i += 1) {
+			if (first + i >= self.length || self.at(first + i) != keys[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/// Where the key of `slot` is, or -1.
 	i64 placeOf(i64 slot) {
 		i64 cell = slot >= 0 && slot < self.cellOf.length ? self.cellOf[slot] : -1;
@@ -47,9 +75,19 @@ class KeyOrder<T> {
 
 	/// Makes room for `added` more keys of the first `slots` slots. `put` needs no memory then, also after keys were taken out.
 	void reserve(i64 added, i64 slots) {
-		self.cellOf.resize(Math.max(self.cellOf.length, slots), -1);
+		self.reserveSlots(slots);
 		i64 blocks = Math.max(self.order.length, KeyOrder.blocksFor<T>(self.length + added));
-		blocks += self.areMany(added) ? 1 : added;
+		self.reserveBlocks(blocks + (self.areMany(added) ? 1 : added));
+	}
+
+	/// Makes room for keys of the first `slots` slots.
+	void reserveSlots(i64 slots) {
+		if (slots > self.cellOf.length) {
+			self.cellOf.resize(slots, -1);
+		}
+	}
+
+	private void reserveBlocks(i64 blocks) {
 		if (blocks > self.counts.length) {
 			self.cells.reserve(blocks * BLOCK_ROOM);
 			self.counts.reserve(blocks);
@@ -93,6 +131,80 @@ class KeyOrder<T> {
 		self.closeGaps();
 	}
 
+	/// Puts `keys` in place of those from `first` up to `end`, without `end` itself. `reserveSlots` comes first.
+	void replace(i64 first, i64 end, Vector<Handle<T>> keys) {
+		if (first == end && keys.isEmpty) {
+			return;
+		}
+		self.reserveBlocks(self.order.length + KeyOrder.blocksFor<T>(keys.length) + 2);
+		self.rest.reserve(BLOCK_ROOM);
+		if (self.order.isEmpty) {
+			self.order.push(self.takeFree());
+			self.addUp(0);
+		}
+		i64 rank = first == self.length ? self.order.length - 1 : self.rankAt(first);
+		i64 last = end == first ? rank : self.rankAt(end - 1);
+		i64 kept = first - self.firsts[rank];
+		self.keepRest(last, end - self.firsts[last]);
+		for (i64 at = rank; at <= last; at += 1) {
+			i64 start = self.order[at] * BLOCK_ROOM;
+			for (i64 cell = start + (at == rank ? kept : 0); cell < start + self.counts[self.order[at]]; cell += 1) {
+				self.cellOf[self.cells[cell].slot] = -1;
+			}
+		}
+		for (i64 at = last; at > rank; at -= 1) {
+			self.drop(at);
+		}
+		self.counts[self.order[rank]] = kept;
+		i64 changed = rank;
+		rank = self.append(self.append(rank, keys), self.rest);
+		self.rest.clear();
+		self.length += keys.length - (end - first);
+		// Small neighbours become one block, as after `remove`.
+		if (self.counts[self.order[rank]] == 0) {
+			self.drop(rank);
+			rank -= 1;
+		}
+		if (rank >= 0) {
+			self.join(rank);
+		}
+		if (changed > 0 && changed < self.order.length) {
+			self.join(changed - 1);
+		}
+		self.addUp(Math.max(0, changed - 1));
+	}
+
+	/// Copies the keys of block number `rank` in the order from the one at `from` on.
+	private void keepRest(i64 rank, i64 from) {
+		i64 block = self.order[rank];
+		for (i64 i = from; i < self.counts[block]; i += 1) {
+			self.rest.push(self.cells[block * BLOCK_ROOM + i]);
+		}
+	}
+
+	/// Writes `keys` behind those of block number `rank` in the order, and into new blocks after it when that one is full.
+	/// Returns the number of the last block.
+	private i64 append(i64 rank, Vector<Handle<T>> keys) {
+		i64 done = 0;
+		while (true) {
+			i64 block = self.order[rank];
+			i64 part = Math.min(keys.length - done, BLOCK_ROOM - self.counts[block]);
+			i64 cell = block * BLOCK_ROOM + self.counts[block];
+			Memory.move(Memory.offset(self.cells.storage.start, cell), Memory.offset(keys.storage.start, done), part);
+			for (i64 i = 0; i < part; i += 1) {
+				self.cellOf[keys[done + i].slot] = cell + i;
+			}
+			self.counts[block] += part;
+			done += part;
+			if (done == keys.length) {
+				return rank;
+			}
+			rank += 1;
+			self.order.insert(rank, self.takeFree());
+		}
+		return rank;
+	}
+
 	private static i64 blocksFor(i64 keys) {
 		return (keys + BLOCK_ROOM - 1) / BLOCK_ROOM;
 	}
@@ -121,18 +233,8 @@ class KeyOrder<T> {
 			}
 			rank += 1;
 		}
-		i64 low = 0;
-		i64 high = last;
-		while (low < high) {
-			i64 middle = (low + high + 1) / 2;
-			if (self.firsts[middle] <= index) {
-				low = middle;
-			} else {
-				high = middle - 1;
-			}
-		}
-		self.near = low;
-		return low;
+		self.near = self.firsts.lowerBound(index + 1) - 1;
+		return self.near;
 	}
 
 	/// Notes the places of the blocks from number `rank` in the order on, after the number of keys in one has changed.
@@ -152,7 +254,8 @@ class KeyOrder<T> {
 		self.cellOf[key.slot] = cell;
 	}
 
-	private void insert(i64 index, Handle<T> key) {
+	/// Puts `key` in before the one at `index`, or at the end. `reserve` comes first.
+	void insert(i64 index, Handle<T> key) {
 		if (self.order.isEmpty) {
 			self.order.push(self.takeFree());
 			self.addUp(0);
@@ -185,7 +288,8 @@ class KeyOrder<T> {
 		self.addUp(rank);
 	}
 
-	private void remove(i64 slot) {
+	/// Takes out the key of `slot`, which is in the list. It needs no memory.
+	void remove(i64 slot) {
 		i64 cell = self.cellOf[slot];
 		i64 block = cell / BLOCK_ROOM;
 		i64 rank = self.rankOf[block];

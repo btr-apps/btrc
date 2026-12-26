@@ -11,11 +11,7 @@ class InputBuffer {
 
 	/// Where the next read goes: `atLeast` bytes or more.
 	MemoryRange<u8> room(i64 atLeast = 1) {
-		if (self.memory.length - self.length < atLeast) {
-			MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.satAdd(Math.satMul(self.memory.length, 2), atLeast));
-			larger.copyFrom(self.bytes());
-			self.memory = larger;
-		}
+		self.memory = self.memory.grown(Math.satAdd(self.length, atLeast));
 		return self.memory.sliceFrom(self.length);
 	}
 

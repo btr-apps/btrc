@@ -1,0 +1,165 @@
+//! Win32Palette: what a person has chosen in the settings of Windows for all apps, and the colors of Windows 11 that belong to it.
+
+import Library.Image.Color;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.Win32Constants;
+import Library.UI.{RawRegistry, RawWin32};
+import Library.UI.ThemeCatalog;
+
+const string THEME_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+const string ACCENT_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
+const string ACCESS_KEY = "Software\\Microsoft\\Accessibility";
+const u32 RRF_RT_REG_BINARY = 0x08;
+const u32 RRF_RT_REG_DWORD = 0x10;
+/// Eight colors, from light to dark, with the chosen one in the middle. Dark windows use the second, and light ones the fifth.
+const i64 ACCENTS_LENGTH = 32;
+const i64 ACCENT_IN_DARK = 4;
+const i64 ACCENT_IN_LIGHT = 16;
+const u32 HCF_HIGHCONTRASTON = 1;
+/// How long a `HIGHCONTRASTW` is.
+const u32 CONTRAST_LENGTH = 16;
+/// Of how many uses there are colors.
+const i64 INKS = 12;
+
+/// What the person has chosen for all apps.
+struct Win32Choices {
+	const ThemeMode theme;
+	const Color accentInLight;
+	const Color accentInDark;
+	/// How much larger the texts are than usual.
+	const f64 textScale;
+	/// The colors of a high contrast, which a person can choose one by one.
+	const Color ground;
+	const Color text;
+	const Color chosen;
+	const Color textOnChosen;
+	const Color link;
+	/// Whether the taskbar is light, which a person chooses apart from the apps.
+	const bool isTaskbarLight;
+
+	/// Asks Windows. What it doesn't know stays as it is without a choice. Before Windows 10 all apps are light.
+	static Win32Choices read() {
+		MemoryRange<u8>? accents = settingOf(ACCENT_KEY, "AccentPalette", RRF_RT_REG_BINARY, ACCENTS_LENGTH);
+		i64 isLight = numberOf(settingOf(THEME_KEY, "AppsUseLightTheme", RRF_RT_REG_DWORD, 4), 1);
+		i64 percent = numberOf(settingOf(ACCESS_KEY, "TextScaleFactor", RRF_RT_REG_DWORD, 4), 100);
+		ThemeMode theme = hasHighContrast() ? ThemeMode.HighContrast : (isLight == 0 ? ThemeMode.Dark : ThemeMode.Light);
+		return Win32Choices(theme, accentAt(accents, ACCENT_IN_LIGHT, Color.hex(0x005FB8FF)), accentAt(accents, ACCENT_IN_DARK, Color.hex(0x60CDFFFF)), f64(Math.clamp(percent, 100, 225)) / 100.0, windowsColor(COLOR_WINDOW), windowsColor(COLOR_WINDOWTEXT), windowsColor(COLOR_HIGHLIGHT), windowsColor(COLOR_HIGHLIGHTTEXT), windowsColor(COLOR_HOTLIGHT), numberOf(settingOf(THEME_KEY, "SystemUsesLightTheme", RRF_RT_REG_DWORD, 4), 0) != 0);
+	}
+}
+
+/// A setting of the person, or null if it isn't there.
+MemoryRange<u8>? settingOf(string key, string name, u32 kind, i64 length) {
+	MemoryRange<u8> value = MemoryRange.allocate<u8>(length);
+	MemoryRange<u32> given = MemoryRange.allocate<u32>(1);
+	given[0] = u32(length);
+	i32 failed = RegGetValueW(utf8ToWideNullTerminated(key), utf8ToWideNullTerminated(name), kind, value, given);
+	return failed == 0 && i64(given[0]) == length ? value : null;
+}
+
+i64 numberOf(MemoryRange<u8>? setting, i64 without) {
+	return setting == null ? without : i64(setting[0]) | i64(setting[1]) << 8 | i64(setting[2]) << 16;
+}
+
+Color accentAt(MemoryRange<u8>? accents, i64 place, Color without) {
+	return accents == null ? without : Color(accents[place], accents[place + 1], accents[place + 2], 255);
+}
+
+Color windowsColor(i32 number) {
+	u32 color = GetSysColor(number);
+	return Color(u8(color & 0xFF), u8((color >> 8) & 0xFF), u8((color >> 16) & 0xFF), 255);
+}
+
+bool hasHighContrast() {
+	MemoryRange<u32> contrast = MemoryRange.allocate<u32>(i64(CONTRAST_LENGTH / 4));
+	contrast[0] = CONTRAST_LENGTH;
+	return SystemParametersInfoW(SPI_GETHIGHCONTRAST, CONTRAST_LENGTH, contrast.asBytes(), 0) != 0 && (contrast[1] & HCF_HIGHCONTRASTON) != 0;
+}
+
+/// The colors of one window.
+class Win32Palette {
+	ThemeMode theme { get; private set; }
+	private Win32Choices choices;
+	/// One for each `Ink`, in its order.
+	private const Vector<Color> colors = [];
+
+	Win32Palette(ThemeMode theme, Win32Choices choices) {
+		self.theme = theme;
+		self.choices = choices;
+		self.fill();
+	}
+
+	@inline Color of(Ink ink) {
+		return self.colors[i64(ink)];
+	}
+
+	bool isDark { get => self.theme != ThemeMode.Light; }
+
+	void setTheme(ThemeMode theme) {
+		self.theme = theme;
+		self.fill();
+	}
+
+	void setChoices(Win32Choices choices) {
+		self.choices = choices;
+		self.fill();
+	}
+
+	private void fill() {
+		self.colors.clear();
+		for (i64 i = 0; i < INKS; i += 1) {
+			self.colors.push(self.colorFor(Ink(i)));
+		}
+	}
+
+	private Color colorFor(Ink ink) {
+		if (self.theme == ThemeMode.HighContrast) {
+			// A test can want this theme while the person hasn't chosen any colors for it.
+			return self.choices.theme == ThemeMode.HighContrast ? self.contrastFor(ink) : themeColor(self.theme, ink);
+		}
+		bool isDark = self.isDark;
+		switch (ink) {
+			case Ink.Canvas:
+				return isDark ? Color.hex(0x202020FF) : Color.hex(0xF3F3F3FF);
+			case Ink.Surface:
+				return isDark ? Color.hex(0x282828FF) : Color.hex(0xF9F9F9FF);
+			case Ink.Elevated:
+				return isDark ? Color.hex(0x2D2D2DFF) : Color.hex(0xFDFDFDFF);
+			case Ink.TextPrimary:
+				return isDark ? Color.hex(0xFFFFFFFF) : Color.hex(0x1A1A1AFF);
+			case Ink.TextSecondary:
+				return isDark ? Color.hex(0xCFCFCFFF) : Color.hex(0x5D5D5DFF);
+			case Ink.Accent:
+				return isDark ? self.choices.accentInDark : self.choices.accentInLight;
+			case Ink.AccentForeground:
+				return isDark ? Color.hex(0x000000FF) : Color.hex(0xFFFFFFFF);
+			case Ink.Border:
+				return isDark ? Color.hex(0x3D3D3DFF) : Color.hex(0xDEDEDEFF);
+			case Ink.Danger:
+				return isDark ? Color.hex(0xFF99A4FF) : Color.hex(0xC42B1CFF);
+			case Ink.Warning:
+				return isDark ? Color.hex(0xFCE100FF) : Color.hex(0x9D5D00FF);
+			case Ink.Success:
+				return isDark ? Color.hex(0x6CCB5FFF) : Color.hex(0x0F7B0FFF);
+			case Ink.Selection:
+				return isDark ? Color.hex(0xFFFFFF17) : Color.hex(0x0000000F);
+		}
+	}
+
+	private Color contrastFor(Ink ink) {
+		switch (ink) {
+			case Ink.Canvas, Ink.Surface, Ink.Elevated:
+				return self.choices.ground;
+			case Ink.Accent:
+				return self.choices.chosen;
+			case Ink.AccentForeground:
+				return self.choices.textOnChosen;
+			case Ink.Danger, Ink.Warning, Ink.Success:
+				return self.choices.link;
+			case Ink.Selection:
+				Color chosen = self.choices.chosen;
+				return Color(chosen.r, chosen.g, chosen.b, 0x40);
+			default:
+				return self.choices.text;
+		}
+	}
+}

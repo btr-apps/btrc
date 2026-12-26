@@ -1,0 +1,62 @@
+//! Win32Peers: what Windows has for one node: a control, a window that this program draws, or only a place in one.
+
+import Library.Geometry.Rect;
+import Library.UI.Services.Menu;
+import Library.UI.Backends.{Win32Areas, Win32Constants};
+import Library.UI.ControlCatalog;
+import Library.UI.RawWin32;
+
+/// One node as the backend keeps it.
+class Win32Peer {
+	const ControlKind kind;
+	/// The control of Windows, for a kind that has one.
+	const HWND? control;
+	/// The window that this program draws, for a scroll view, a popover and a dialog.
+	const Win32Area? area;
+	/// The window that the control is in.
+	Win32Area? around = null;
+	/// What a click with the right button opens.
+	KeptMenu? menu = null;
+	/// Where the layout has put it last, in points of the window.
+	Rect rect = Rect();
+	/// What Windows was told last of the control's place.
+	PixelPlace place = PixelPlace(0, 0, -1, -1);
+	bool isShown = false;
+	/// The last look at all places that has found it.
+	i64 seen = 0;
+
+	Win32Peer(ControlKind kind, HWND? control, Win32Area? area) {
+		self.kind = kind;
+		self.control = control;
+		self.area = area;
+	}
+}
+
+/// The class of Windows' control for `kind` and its style, or "" for a kind that this program draws.
+(string, u32) controlClassOf(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Button:
+			return ("BUTTON", WS_TABSTOP);
+		case ControlKind.Switch:
+			return ("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX);
+		case ControlKind.TextField, ControlKind.SearchField:
+			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL);
+		case ControlKind.Picker:
+			return ("COMBOBOX", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST);
+		case ControlKind.Slider:
+			return ("msctls_trackbar32", WS_TABSTOP | TBS_NOTICKS);
+		case ControlKind.SegmentedControl:
+			return ("SysTabControl32", WS_TABSTOP | TCS_FIXEDWIDTH);
+		default:
+			return ("", 0);
+	}
+}
+
+@realtime bool isWin32Field(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether the node is a window that this program draws.
+@realtime bool isDrawnArea(ControlKind kind) {
+	return kind == ControlKind.Viewport || kind == ControlKind.Popover || kind == ControlKind.Dialog;
+}

@@ -1,0 +1,355 @@
+//! AppKitWindow: a window of macOS that an `AppKitBackend` fills, and what the main display can do.
+
+import Library.Geometry.{Point, Rect};
+import Library.System.Env;
+import Library.UI.Backends.{AppKitControls, AppKitInput, AppKitLook, AppKitWake};
+import Library.UI.FrameBuffer;
+import Library.UI.RawAppKit;
+import Library.UI.ThemeCatalog;
+
+/// Safe non-WindowServer probe verifying live `Foundation` + `AppKit` linkage (`NSString` & `NSArray`).
+public bool probeAppKitRuntime() {
+	string probeToken = "btrc-appkit-ok";
+	NSString ns = makeAppKitString(probeToken);
+	string roundtrip = appKitText(ns);
+	u64 len = NSString_length(ns);
+	NSArray? empty = NSArray_array();
+	return roundtrip == probeToken && len == u64(probeToken.length) && empty != null;
+}
+
+/// Queries live main display `(backingScale, refreshHz?)`. Never invents a fallback refresh rate.
+public (f64, f64?) queryMainDisplayMetrics() {
+	NSScreen? screen = NSScreen_mainScreen();
+	if (screen == null) {
+		return (1.0, null);
+	}
+	f64 scale = NSScreen_backingScaleFactor(screen);
+	return (Math.isFinite(scale) && scale > 0.0 ? scale : 1.0, refreshRateOf(screen));
+}
+
+/// How many pictures a second `screen` shows at most, or null if it doesn't say.
+f64? refreshRateOf(NSScreen screen) {
+	f64 period = NSScreen_minimumRefreshInterval(screen);
+	return Math.isFinite(period) && period > 0.0 ? 1.0 / period : null;
+}
+
+/// Calls `changed` from AppKit, which can't take an error.
+@noThrow void quietly(@ui Function<void()> changed) {
+	try {
+		changed();
+	} catch (IError ignored) {}
+}
+
+/// `watch` as the view that it is.
+NSView? viewOfWatch(UIAppearanceWatch watch) {
+	NSValue? wrapped = NSValue_valueWithNonretainedObject(watch);
+	return wrapped != null ? NSValue_nonretainedObjectValue(wrapped) : null;
+}
+
+/// Owned macOS `NSWindow` + `HostViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
+public class AppKitWindow {
+	private NSView? win;
+	private HostViewController? controller;
+	/// The view that holds all others.
+	NSView? rootView;
+	private bool bgMode;
+	private UIWindowEvents? events = null;
+	private UIAppearanceWatch? watch = null;
+	public bool isClosed { get; private set; } = false;
+
+	private AppKitWindow(NSView window, @closes HostViewController controller, NSView rootView, bool backgroundMode) {
+		self.win = window;
+		self.controller = controller;
+		self.rootView = rootView;
+		self.bgMode = backgroundMode;
+	}
+
+	/// Creates a titled macOS AppKit window backed by a `HostViewController` and top-left-origin `BtrcUiFlippedView`.
+	public static AppKitWindow create(string title, ThemeMode theme = ThemeMode.Dark) {
+		ensureAppKitApplication();
+		ensureFlippedViewClass();
+		bool bg = Env.getBool("BTRC_GUI_BACKGROUND", false);
+		NSView? rootView = makeFlippedView("BtrcUiFlippedView");
+		if (rootView == null) {
+			throw PlatformError("BtrcUiFlippedView.init", -1);
+		}
+		NSView_setWantsLayer(rootView, true);
+		HostViewController vc = HostViewController(() => {}, () => {});
+		NSView? w = null;
+		try {
+			NSViewController_setView(vc, rootView);
+			w = NSWindow_windowWithContentViewController(vc);
+			if (w != null) {
+				NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
+				NSWindow_setTitle(w, makeAppKitString(title));
+				NSWindow_orderOut(w, null);
+			}
+		} catch (IError err) {
+			vc.close();
+			throw err;
+		}
+		if (w == null) {
+			vc.close();
+			throw PlatformError("NSWindow.windowWithContentViewController:", -1);
+		}
+		return AppKitWindow(w, vc, rootView, bg);
+	}
+
+	/// Current backing scale factor of this window.
+	public f64 backingScaleFactor {
+		get {
+			NSView? w = self.win;
+			if (self.isClosed || w == null) {
+				throw StateError("AppKitWindow is closed");
+			}
+			return NSWindow_backingScaleFactor(w);
+		}
+	}
+
+	/// The refresh rate and the scale of the display that most of the window is on, or null for both while it's on none.
+	public (f64?, f64?) display {
+		get {
+			NSView? w = self.win;
+			NSScreen? screen = w != null ? NSWindow_screen(w) : null;
+			f64? rate = screen != null ? refreshRateOf(screen) : null;
+			f64? scale = w != null && screen != null ? NSWindow_backingScaleFactor(w) : null;
+			return (rate, scale);
+		}
+	}
+
+	/// The size of its content.
+	Size contentSize {
+		get {
+			NSView? root = self.rootView;
+			CGSize size = root != null ? NSView_frame(root).size : CGSize(0.0, 0.0);
+			return Size(size.width, size.height);
+		}
+	}
+
+	/// Whether a person has closed the window, or the app wants it closed.
+	bool isLeft { get; private set; } = false;
+
+	/// Has the loop close the window once it's done with what it does now.
+	void leave() {
+		self.isLeft = true;
+		wakeAppKit();
+	}
+
+	/// The window for AppKit, or null after `close`.
+	NSView? handle { get => self.win; }
+
+	/// Tells of the scrolls of `clip` from now on, or no more.
+	void watchScrolls(NSView clip, bool isOn) {
+		UIWindowEvents? events = self.events;
+		if (events == null) {
+			return;
+		}
+		if (isOn) {
+			NSView_setPostsBoundsChangedNotifications(clip, true);
+			NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onScrolled:"), NSViewBoundsDidChangeNotification(), clip);
+		} else {
+			NSNotificationCenter_removeObserver_name_object(NSNotificationCenter_defaultCenter(), events, NSViewBoundsDidChangeNotification(), clip);
+		}
+	}
+
+	/// Calls `changed` when the window has another size, or its display another scale or rate, `scrolled` when one of the views of
+	/// `watchScrolls` has scrolled, and `recolored` when macOS has another appearance or other colors. Null ends that.
+	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null) {
+		UIWindowEvents? before = self.events;
+		self.events = null;
+		self.watch?.close();
+		self.watch = null;
+		NSView? w = self.win;
+		if (before != null) {
+			try {
+				if (w != null) {
+					NSWindow_setDelegate(w, null);
+				}
+				NSNotificationCenter_removeObserver(NSNotificationCenter_defaultCenter(), before);
+			} finally {
+				before.close();
+			}
+		}
+		if (changed == null || w == null) {
+			return;
+		}
+		UIWindowEvents events = UIWindowEvents((u64 _resized) => {
+			quietly(changed);
+		}, (u64 _moved) => {
+			quietly(changed);
+		}, (u64 _scaled) => {
+			quietly(changed);
+		}, (u64 _set) => {
+			quietly(changed);
+		}, (u64 _colors) => {
+			if (recolored != null) {
+				quietly(recolored);
+			}
+		}, (u64 _scrolled) => {
+			if (scrolled != null) {
+				quietly(scrolled);
+			}
+		}, (u64 _closing) => {
+			AppKitWindow? window = @weak(self);
+			if (window != null) {
+				window.isLeft = true;
+			}
+		});
+		self.events = events;
+		NSWindow_setDelegate(w, events);
+		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onDisplaysSet:"), NSApplicationDidChangeScreenParametersNotification(), null);
+		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onColorsSet:"), NSSystemColorsDidChangeNotification(), null);
+		NSView? root = self.rootView;
+		if (recolored != null && root != null) {
+			UIAppearanceWatch watch = UIAppearanceWatch(() => {
+				quietly(recolored);
+			});
+			self.watch = watch;
+			NSView? view = viewOfWatch(watch);
+			if (view != null) {
+				NSView_addSubview(root, view);
+			}
+		}
+	}
+
+	/// The number by which AppKit's events name the window.
+	i64 number {
+		get {
+			NSView? w = self.win;
+			return w != null ? NSWindow_windowNumber(w) : -1;
+		}
+	}
+
+	/// Whether a click does something. In a window behind others the first one only brings it to the front. A window that
+	/// works in the background never gets there.
+	bool takesClicks {
+		get {
+			NSView? w = self.win;
+			return w != null && (self.bgMode || NSWindow_isKeyWindow(w));
+		}
+	}
+
+	/// Where `event` was, from the top left corner of the window's content.
+	Point pointOf(NSEvent event) {
+		NSView? root = self.rootView;
+		CGPoint at = NSEvent_locationInWindow(event);
+		CGPoint place = root != null ? NSView_convertPoint_fromView(root, at, null) : at;
+		return Point(place.x, place.y);
+	}
+
+	/// The point of the window that is clicked now, or null when no click in the window is handled.
+	Point? clickedPoint {
+		get {
+			NSApplication? app = NSApplication_sharedApplication();
+			NSEvent? now = app != null ? NSApplication_currentEvent(app) : null;
+			if (now == null) {
+				return null;
+			}
+			u64 kind = NSEvent_type(now);
+			bool isClick = kind == APPKIT_MOUSE_DOWN || kind == APPKIT_RIGHT_MOUSE_DOWN;
+			return isClick && NSEvent_windowNumber(now) == self.number ? self.pointOf(now) : null;
+		}
+	}
+
+	/// The editor that AppKit puts into the field in which a person types, or null while there is no such field.
+	NSView? editor {
+		get {
+			NSView? w = self.win;
+			NSView? shared = w != null ? NSWindow_fieldEditor_forObject(w, false, null) : null;
+			return shared != null && NSText_delegate(shared) != null ? shared : null;
+		}
+	}
+
+	/// Sends the keys to `view`, or to none of the views.
+	void focus(NSView? view) {
+		NSView? w = self.win;
+		if (w != null) {
+			NSWindow_makeFirstResponder(w, view);
+		}
+	}
+
+	/// Updates the window title text.
+	public void setTitle(string title) {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		NSWindow_setTitle(w, makeAppKitString(title));
+	}
+
+	/// Shows the window and all its views in the appearance for `theme`.
+	public void setThemeMode(ThemeMode theme) {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
+	}
+
+	/// Shows the window (`makeKeyAndOrderFront:` interactively, or `orderBack:` under `BTRC_GUI_BACKGROUND=1`).
+	public void show() {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		if (self.bgMode) {
+			NSWindow_orderBack(w, null);
+		} else {
+			NSWindow_makeKeyAndOrderFront(w, null);
+		}
+		NSWindow_displayIfNeeded(w);
+	}
+
+	/// Resizes the window content area to logical `(width, height)`.
+	public void setContentSize(f64 width, f64 height) {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"AppKitWindow contentSize must be finite and in 1..{UI_MAX_SURFACE_DIM}");
+		}
+		NSWindow_setContentSize(w, CGSize(width, height));
+	}
+
+	/// Flushes pending display passes on the window and root container view.
+	public void displayIfNeeded() {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		NSWindow_displayIfNeeded(w);
+		NSView? rv = self.rootView;
+		if (rv != null) {
+			NSView_displayIfNeeded(rv);
+		}
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		try {
+			self.follow(null);
+		} catch (IError ignored) {}
+		NSView? w = self.win;
+		self.win = null;
+		self.rootView = null;
+		if (w != null) {
+			try {
+				NSWindow_orderOut(w, null);
+				NSWindow_close(w);
+			} catch (IError ignored) {}
+		}
+		HostViewController? vc = self.controller;
+		self.controller = null;
+		if (vc != null) {
+			vc.close();
+		}
+	}
+
+	~AppKitWindow() {
+		self.close();
+	}
+}

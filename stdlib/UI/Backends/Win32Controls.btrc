@@ -1,0 +1,317 @@
+//! Win32Controls: makes the controls of Windows, tells them what their nodes are now, and lets `Win32ControlLook` draw them.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.{RawCommonControls, RawWin32};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// Windows knows a control by the slot of its node and this.
+const i64 FIRST_CONTROL = 1;
+/// How many places Windows' slider has for the thumb. It counts in whole numbers.
+const i64 SLIDER_STEPS = 10000;
+/// Stands for the closed list where a message wants the number of a row, as -1 does.
+const u64 CLOSED_LIST = 0xFFFFFFFFFFFFFFFF;
+const u64 LARGE_STEP = 1000;
+const u64 SMALL_STEP = 100;
+
+struct ColoredBrush {
+	const u32 color;
+	const Win32Brush brush;
+}
+
+/// The controls of one window.
+class Win32Controls {
+	private const Win32Program program;
+	private const Win32TextMeasurer texts;
+	private const Win32ControlLook look;
+	private const Win32ControlCanvas canvas;
+	private const ControlFonts fonts;
+	private const Vector<ColoredBrush> brushes = [];
+	/// The open lists of the pickers, by their numbers.
+	private const Map<u64, HWND> lists = {};
+	private const Win32Palette colors;
+	/// Whether a control hears from here what it is now, which it then tells as if a person had done it.
+	bool isTelling { get; private set; } = false;
+	/// Windows tells once that the pointer has left a window, if it was asked.
+	private u64 asked = 0;
+	private const PAINTSTRUCT painting = PAINTSTRUCT();
+
+	Win32Controls(Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
+		self.program = program;
+		self.texts = texts;
+		self.colors = colors;
+		self.look = Win32ControlLook(texts, program.fonts, colors);
+		self.canvas = Win32ControlCanvas(program.drawing);
+		self.fonts = ControlFonts();
+	}
+
+	/// Makes the control for `kind` in `window`, which isn't shown yet. Null for a kind that Windows has none for.
+	HWND? open(ControlKind kind, HWND window, i64 owner, i64 slot) {
+		var (name, style) = controlClassOf(kind);
+		if (name.isEmpty) {
+			return null;
+		}
+		HWND made = self.program.openControl(name, style | WS_CHILD | WS_CLIPSIBLINGS, window, owner, slot, slot + FIRST_CONTROL);
+		if (kind == ControlKind.Slider) {
+			SendMessageW(made, TBM_SETRANGEMIN, 0, 0);
+			SendMessageW(made, TBM_SETRANGEMAX, 0, SLIDER_STEPS);
+			SendMessageW(made, TBM_SETLINESIZE, 0, i64(SMALL_STEP));
+			SendMessageW(made, TBM_SETPAGESIZE, 0, i64(LARGE_STEP));
+		}
+		if (kind == ControlKind.Picker) {
+			HWND? list = self.listOf(made);
+			if (list != null) {
+				self.lists[list.rawAddress()] = list;
+				self.program.watch(list, owner, slot, true);
+				setWindowNumber(list, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
+			}
+		}
+		self.dress(made, kind);
+		return made;
+	}
+
+	/// Colors what Windows draws itself: the bars of an open list.
+	void dress(HWND control, ControlKind kind) {
+		if (kind == ControlKind.Picker) {
+			SetWindowTheme(control, !self.colors.isDark ? null : utf8ToWideNullTerminated("DarkMode_CFD"), null);
+		}
+	}
+
+	void setFont(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, f64 scale) {
+		if (isWin32Field(kind) || kind == ControlKind.Picker) {
+			SendMessageW(control, WM_SETFONT, self.fonts.of(self.program.fonts.of(tree.fontOf(node)), scale).rawAddress(), 1);
+		}
+		if (isWin32Field(kind)) {
+			SendMessageW(control, EM_SETMARGINS, 3, 0);
+		}
+	}
+
+	/// Tells `control` what has changed of its node.
+	void update(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, u64 changed, f64 scale) {
+		self.isTelling = true;
+		try {
+			self.tell(tree, node, kind, control, changed, scale);
+		} finally {
+			self.isTelling = false;
+		}
+	}
+
+	private void tell(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, u64 changed, f64 scale) {
+		if ((changed & PROP_BIT_ENABLED) != 0) {
+			EnableWindow(control, tree.isEnabled(node) ? 1 : 0);
+		}
+		if ((changed & PROP_BIT_FONT) != 0 || SendMessageW(control, WM_GETFONT, 0, 0) == 0) {
+			self.setFont(tree, node, kind, control, scale);
+		}
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0) {
+			string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
+			MemoryRange<u16> name = utf8ToWideNullTerminated((spoken.isEmpty ? tree.titleOf(node) : spoken).replace("\0", ""));
+			if (kind == ControlKind.Button || kind == ControlKind.Switch) {
+				// Nobody sees the text of a control that is drawn here, but a screen reader says it.
+				SetWindowTextW(control, name);
+			} else {
+				// The text of the others is their value, or they have none.
+				self.program.nameFor(control, name);
+			}
+		}
+		switch (kind) {
+			case ControlKind.Switch:
+				if ((changed & PROP_BIT_CHECKED) != 0) {
+					SendMessageW(control, BM_SETCHECK, tree.isChecked(node) ? 1 : 0, 0);
+				}
+			case ControlKind.TextField, ControlKind.SearchField:
+				self.tellField(tree, node, control, changed);
+			case ControlKind.Slider:
+				if ((changed & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
+					f64 low = tree.minValueOf(node);
+					f64 span = tree.maxValueOf(node) - low;
+					f64 part = span > 0.0 ? Math.clamp((tree.valueOf(node) - low) / span, 0.0, 1.0) : 0.0;
+					SendMessageW(control, TBM_SETPOS, 1, i64(Math.round(part * f64(SLIDER_STEPS))));
+				}
+			case ControlKind.Picker:
+				self.tellOptions(tree, node, control, changed, CB_RESETCONTENT, CB_SETCURSEL);
+			case ControlKind.SegmentedControl:
+				self.tellOptions(tree, node, control, changed, TCM_DELETEALLITEMS, TCM_SETCURSEL);
+			default:
+				return;
+		}
+	}
+
+	private void tellField(ViewTree tree, Handle<View> node, HWND control, u64 changed) {
+		if ((changed & PROP_BIT_TEXT) != 0) {
+			string text = tree.textOf(node);
+			// What a person has typed is there already, and setting it again would move the cursor.
+			if (windowText(control) != text) {
+				SetWindowTextW(control, utf8ToWideNullTerminated(text.replace("\0", "")));
+			}
+		}
+		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
+			self.program.send(control, EM_SETCUEBANNER, 1, tree.placeholderOf(node));
+		}
+	}
+
+	private void tellOptions(ViewTree tree, Handle<View> node, HWND control, u64 changed, u32 clear, u32 choose) {
+		if ((changed & PROP_BIT_OPTIONS) != 0) {
+			SendMessageW(control, clear, 0, 0);
+			Vector<string> options = tree.optionsOf(node);
+			for (i64 i = 0; i < options.length; i += 1) {
+				if (clear == CB_RESETCONTENT) {
+					self.program.send(control, CB_ADDSTRING, 0, options[i]);
+				} else {
+					self.program.sendTab(control, i, options[i]);
+				}
+			}
+		}
+		if ((changed & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
+			SendMessageW(control, choose, u64(tree.selectedIndexOf(node)), 0);
+		}
+	}
+
+	/// Where the text of a field is in the field, which is drawn around it.
+	Rect fieldRect(ControlKind kind, TextFont font, Rect rect) {
+		f64 before = kind == ControlKind.SearchField ? SEARCH_ROOM : FIELD_INSET;
+		f64 high = Math.min(rect.height, Math.ceil(self.program.fonts.of(font).lineHeight) + 1.0);
+		return Rect(rect.x + before, rect.y + Math.floor((rect.height - high) * 0.5), Math.max(0.0, rect.width - before - FIELD_INSET), high);
+	}
+
+	/// Fits the parts of a control that has another size now.
+	void fit(HWND control, ControlKind kind, PixelPlace place, i64 count) {
+		if (kind == ControlKind.Picker) {
+			// Windows gives the height of the text in the closed list, and adds its edges.
+			SendMessageW(control, CB_SETITEMHEIGHT, CLOSED_LIST, i64(place.height));
+			i32 made = GetWindowRect(control).bottom - GetWindowRect(control).top;
+			SendMessageW(control, CB_SETITEMHEIGHT, CLOSED_LIST, i64(Math.max(1, 2 * place.height - made)));
+			SendMessageW(control, CB_SETITEMHEIGHT, 0, i64(place.height));
+		} else if (kind == ControlKind.SegmentedControl && count > 0) {
+			// Windows leaves two pixels free on both sides, and would show arrows if a tab had no room.
+			SendMessageW(control, TCM_SETITEMSIZE, 0, Math.max(1, i64(place.width) / count - 2) | i64(place.height) << 16);
+		}
+	}
+
+	/// Whether the pointer or Space presses a button now, or a list is open.
+	bool isPressed(HWND control, ControlKind kind) {
+		if (kind == ControlKind.Picker) {
+			return SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
+		}
+		bool isButton = kind == ControlKind.Button || kind == ControlKind.Switch;
+		return isButton && (u64(SendMessageW(control, BM_GETSTATE, 0, 0)) & BST_PUSHED) != 0;
+	}
+
+	/// Asks Windows to tell when the pointer leaves `window`.
+	void tellLeave(HWND window) {
+		if (self.asked == window.rawAddress()) {
+			return;
+		}
+		self.asked = window.rawAddress();
+		TRACKMOUSEEVENT wanted = TRACKMOUSEEVENT();
+		wanted.dwFlags = TME_LEAVE;
+		wanted.hwndTrack = window;
+		TrackMouseEvent(wanted);
+	}
+
+	/// Draws `control` into the device context that Windows has for it.
+	void paint(ViewTree tree, Handle<View> node, HWND control, PixelPlace place, f64 scale, Color ground, ControlState state) {
+		self.paintWith(control, place.width, place.height, scale, (painter, area) => {
+			self.look.draw(painter, tree, node, area, ground, state);
+		});
+	}
+
+	private void paintWith(HWND window, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
+		HDC context = BeginPaint(window, self.painting);
+		try {
+			self.drawIn(context.rawAddress(), width, height, scale, draw);
+		} finally {
+			EndPaint(window, self.painting);
+		}
+	}
+
+	private void drawIn(u64 context, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
+		Win32Painter painter = self.canvas.begin(context, width, height, scale);
+		try {
+			draw(painter, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale));
+		} finally {
+			self.canvas.end();
+		}
+	}
+
+	/// The open list of a picker. Windows makes it with the picker.
+	HWND? listOf(HWND control) {
+		COMBOBOXINFO about = COMBOBOXINFO();
+		return GetComboBoxInfo(control, about) != 0 ? about.hwndList : null;
+	}
+
+	/// Handles a message for the open list of a picker, which is drawn here as the one of Windows 11.
+	i64? answerList(ViewTree tree, Handle<View> node, u64 number, u32 message, u64 first, i64 second, f64 scale) {
+		HWND? control = self.lists[number];
+		if (control == null) {
+			return null;
+		}
+		switch (message) {
+			case WM_ERASEBKGND:
+				return 1;
+			case WM_PAINT, WM_PRINTCLIENT:
+				RECT size = GetClientRect(control);
+				i64 top = passToControl(control, LB_GETTOPINDEX, 0, 0);
+				i64 chosen = passToControl(control, LB_GETCURSEL, 0, 0);
+				f64 row = f64(passToControl(control, LB_GETITEMHEIGHT, 0, 0)) / scale;
+				if (message == WM_PAINT) {
+					self.paintWith(control, size.right, size.bottom, scale, (painter, area) => {
+						self.look.list(painter, tree, node, area, top, chosen, row);
+					});
+				} else {
+					// Windows lets the list slide open with a picture of it, and doesn't ask for another one afterwards.
+					self.drawIn(first, size.right, size.bottom, scale, (painter, area) => {
+						self.look.list(painter, tree, node, area, top, chosen, row);
+					});
+					InvalidateRect(control, 0);
+				}
+				return 0;
+			case WM_MOUSEMOVE, WM_KEYDOWN, WM_VSCROLL, WM_MOUSEWHEEL, LB_SETCURSEL, LB_SETTOPINDEX:
+				// The list would draw the row that it changes at once, as Windows 95 did.
+				passToControl(control, WM_SETREDRAW, 0, 0);
+				i64 answer = passToControl(control, message, first, second);
+				passToControl(control, WM_SETREDRAW, 1, 0);
+				InvalidateRect(control, 0);
+				return answer;
+			default:
+				return null;
+		}
+	}
+
+	/// Sets the colors with which Windows draws a text into `context`, and returns the brush for its ground as a message wants it.
+	i64 colorWith(u64 context, Color ink, Color ground) {
+		colorText(context, gdiColor(ink));
+		colorGround(context, gdiColor(ground));
+		u32 color = gdiColor(ground);
+		for known in self.brushes {
+			if (known.color == color) {
+				return i64(known.brush.rawAddress());
+			}
+		}
+		Win32Brush made = CreateSolidBrush(color);
+		self.brushes.push(ColoredBrush(color, made));
+		return i64(made.rawAddress());
+	}
+
+	@noThrow void close() {
+		try {
+			for known in self.brushes {
+				deleteBrush(known.brush);
+			}
+			self.brushes.clear();
+			self.fonts.clear();
+		} catch (IError ignored) {}
+	}
+}
+
+/// A color as GDI has it.
+@realtime u32 gdiColor(Color color) {
+	return u32(color.r) | u32(color.g) << 8 | u32(color.b) << 16;
+}

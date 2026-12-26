@@ -7,6 +7,8 @@ import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.HeldKeys;
+import Library.UI.Layout.{TextLines, TextMeasurer};
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -16,12 +18,12 @@ public JSONValue rectJSON(Rect rect) {
 	return JSONValue.Object(sides);
 }
 
-/// How much of a control's width its text leaves free on each side.
+/// How much of a control's width its text leaves free on each side. A label is as large as its text.
 @inline @realtime public f64 textInsetOf(ControlKind kind) {
 	if (kind == ControlKind.Button) {
 		return 8.0;
 	}
-	return kind == ControlKind.Label ? 2.0 : 6.0;
+	return kind == ControlKind.Label ? 0.0 : 6.0;
 }
 
 /// What a screen reader says for a control instead of the text it shows: its accessibility label, or else the title of a
@@ -58,8 +60,9 @@ public class UIInspectNode {
 	public const string placeholder;
 	/// The option that a picker or a segmented control has chosen, or empty.
 	public const string choice;
+	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null) {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -81,6 +84,22 @@ public class UIInspectNode {
 		self.ariaLabel = ariaLabel;
 		self.placeholder = placeholder;
 		self.choice = choice;
+		self.measured = textSize;
+	}
+
+	/// How wide the text is before it's broken into lines, and how high it is in the width that the node has: as the layout has
+	/// measured it, or else in the drawn font.
+	public Size textSize {
+		get {
+			if (self.measured != null) {
+				return self.measured;
+			}
+			TextExtent whole = drawnTextExtent(self.shownText, self.fontSize);
+			f64 room = self.frame.width - 2.0 * textInsetOf(self.kind);
+			bool breaks = self.kind == ControlKind.Label && room > 0.0 && room < whole.width - COLUMN_EPS;
+			i64 lines = breaks ? countTextLines(self.shownText, drawnColumns(room, self.fontSize)) : whole.lines;
+			return Size(whole.width, f64(lines) * whole.lineHeight);
+		}
 	}
 
 	/// The text that the control draws, or empty when it draws none.
@@ -132,18 +151,22 @@ public class UIInspectNode {
 
 /// Synthetic in-process UI events delivered directly through `IUIDriverTarget` (zero global HID injection).
 public enum UISyntheticEvent {
-	/// Direct click activation on `target`.
-	Click(Handle<View> target),
+	/// Direct click activation on `target`, with these modifier keys held.
+	Click(Handle<View> target, HeldKeys held = HeldKeys()),
 	/// Direct double-click activation on `target`.
 	DoubleClick(Handle<View> target),
 	/// Synthetic drag across `(startX, startY) -> (endX, endY)` with optional fine modifier and commit flag.
 	Drag(Handle<View> target, f64 startX, f64 startY, f64 endX, f64 endY, bool optionFine, bool commit),
-	/// Pointer button press at logical `(x, y)` with monotonic nanosecond timestamp.
-	PointerDown(f64 x, f64 y, i64 timestampNanos),
-	/// Pointer move at logical `(x, y)` with monotonic nanosecond timestamp.
-	PointerMove(f64 x, f64 y, i64 timestampNanos),
+	/// Pointer button press at logical `(x, y)` with monotonic nanosecond timestamp, and the modifier keys that are held.
+	PointerDown(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
+	/// Pointer move at logical `(x, y)` with monotonic nanosecond timestamp. A slider moves slower while Alt is held.
+	PointerMove(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
 	/// Pointer button release at logical `(x, y)` with monotonic nanosecond timestamp.
-	PointerUp(f64 x, f64 y, i64 timestampNanos),
+	PointerUp(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
+	/// The system takes the press away before it has ended, such as for a scroll or a call. Nothing is clicked, and a drag goes back.
+	PointerCancel(i64 timestampNanos),
+	/// Two fingers that move apart or together around `(x, y)`: what is there gets `factor` times as large as it is now.
+	Pinch(f64 x, f64 y, f64 factor),
 	/// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
 	KeyPress(string chord),
 	/// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.
@@ -164,6 +187,8 @@ public enum UISyntheticEvent {
 	SetTheme(ThemeMode mode),
 	/// Update display backing scale factor.
 	SetScale(f64 backingScale),
+	/// The window is on a display that shows `hertz` pictures a second.
+	SetRefreshRate(f64 hertz),
 }
 
 /// Unified in-process driver target consumed by `Library.Testing.UI` (`UIDriver`, `UIMonkey`, `LayoutAudit`).

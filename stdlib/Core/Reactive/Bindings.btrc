@@ -16,6 +16,7 @@
 //! ```
 
 import Library.Core.Collections.Heap;
+import Library.Core.Concurrency.{MainReceivers, Pool};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
@@ -73,9 +74,8 @@ public class Bindings {
 	/// Those that have to run, the oldest first, as `Heap` orders them.
 	Vector<Binding> marked = [];
 	i64 made = 0;
-	/// How many are open, and how many `marked` has room for: all of them, so that marking needs no memory.
+	/// How many are open. `marked` has room for all of them, so that marking needs no memory.
 	i64 open = 0;
-	i64 room = 0;
 	/// Those that threw. There is room for all here too.
 	Vector<Binding> failed = [];
 	/// Every write until this one has marked its readers.
@@ -85,14 +85,22 @@ public class Bindings {
 	/// Without any function yet.
 	public Bindings() {}
 
+	/// Tells `watcher`, as long as it exists, of the first write of any state after some `Bindings` has looked for changes. So a
+	/// window that rests asks for a frame. It can't write a state itself.
+	public static void watchWrites(IWriteWatcher watcher) {
+		Pool.receivers().addWatcher(watcher);
+		Writes.isWatched = true;
+	}
+
+	/// Whether the function of a binding here has read `state`, and runs again after a write.
+	public bool isRead<T>(State<T> state) {
+		return self.readers.has(state.id);
+	}
+
 	/// Runs `work` now, and again in `runChanged` after a state that it read has changed. When it throws now, it isn't added.
 	public Binding add(@ui Function<void()> work) {
-		if (self.open == self.room) {
-			i64 room = Math.max(16, self.room * 2);
-			self.marked.reserve(room);
-			self.failed.reserve(room);
-			self.room = room;
-		}
+		self.marked.reserve(self.open + 1);
+		self.failed.reserve(self.open + 1);
 		Binding binding = Binding(self, work, self.made);
 		self.made += 1;
 		self.open += 1;

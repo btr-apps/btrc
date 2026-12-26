@@ -4,6 +4,7 @@
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Core.Text.TextBuffer;
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -22,7 +23,7 @@ public class View {
 	string tag = "";
 	/// What a form writes beside the view, or nothing.
 	string caption = "";
-	/// Whether the view is a section of a form: its caption is a heading, and its children are lines of the form.
+	/// Whether the view is a section of a form: its caption is a heading, and its children are rows of the form.
 	bool isSection = false;
 	f64 fixedWidth = 0.0;
 	f64 fixedHeight = 0.0;
@@ -62,7 +63,8 @@ public class View {
 		return self.bind<string>(() => buffer.write(read), show);
 	}
 
-	/// Makes the view `width` points wide. Without it, the view is as wide as its content.
+	/// Makes the view `width` points wide. Without it, the view is as wide as its content. A view with a text gets wider when the
+	/// person has larger texts.
 	public View width(f64 width) {
 		self.fixedWidth = width;
 		return self;
@@ -168,28 +170,72 @@ public class View {
 		});
 	}
 
-	/// The size and weight of the view's text.
-	public View font(Font font) {
+	/// Runs `command` when a person double clicks the view, unless it's disabled.
+	///
+	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has
+	/// selected the item already, so the command acts on the selection.
+	public View opens(Command command) {
 		return self.with((host, node) => {
-			host.tree.setFontSize(node, typeScaleSize(font));
+			host.onDoubleClick(node, (_node) => {
+				@weak(host).commands?.press(command.name);
+			});
 		});
 	}
 
-	/// The color of the view's text.
+	/// What the view's text is for, such as a title. Its size and its weight are the ones that the system has for that, and follow what
+	/// the person has chosen.
+	public View font(Font font) {
+		return self.with((host, node) => {
+			host.tree.setFont(node, TextFont.of(font));
+		});
+	}
+
+	/// A size and a weight of the app's own for the view's text, in points. It grows with the person's text size as well.
+	public View textSize(f64 points, FontWeight weight = FontWeight.Regular) {
+		return self.with((host, node) => {
+			host.tree.setFont(node, TextFont(points, weight));
+		});
+	}
+
+	/// Shows at most `most` lines of a label's text, and three dots where there is more of it. Without this a label breaks at
+	/// words into as many lines as its width needs. With less height than that, it shows the lines that fit.
+	public View lines(@range(min = 1) i64 most) {
+		return self.with((host, node) => {
+			host.tree.setMostLines(node, most);
+		});
+	}
+
+	/// The color of the view's text: the one that the system has for `ink`.
 	public View color(@lazy @ui Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setForeground(node, themeColor(live.themeMode, ink()));
+				Ink now = ink();
+				live.tree.setForeground(node, live.look.colorOf(now), now);
 			});
 		});
 	}
 
-	/// The color behind the view.
+	/// The color behind the view: the one that the system has for `ink`.
 	public View background(@lazy @ui Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setBackground(node, themeColor(live.themeMode, ink()));
+				Ink now = ink();
+				live.tree.setBackground(node, live.look.colorOf(now), now);
 			});
+		});
+	}
+
+	/// A color of the app's own for the view's text, such as the one of a track. It's the same in every theme.
+	public View ownColor(@lazy @ui Function<Color()> color) {
+		return self.bind<Color>(color, (host, node, now) => {
+			host.tree.setForeground(node, now);
+		});
+	}
+
+	/// A color of the app's own behind the view. It's the same in every theme.
+	public View ownBackground(@lazy @ui Function<Color()> color) {
+		return self.bind<Color>(color, (host, node, now) => {
+			host.tree.setBackground(node, now);
 		});
 	}
 

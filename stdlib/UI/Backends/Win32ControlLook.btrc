@@ -1,0 +1,195 @@
+//! Win32ControlLook: how the controls of Windows look here: as the ones of Windows 11, in the colors of the theme.
+//!
+//! The controls are Windows' own, which handle the pointer, the keys and screen readers. Only their picture is made here, since the common
+//! controls know neither dark windows nor the accent color.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.Backends.{Win32Drawing, Win32Look, Win32Palette, Win32Text};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// What a person does with a control now.
+struct ControlState {
+	const bool isHovered;
+	const bool isPressed;
+}
+
+const f64 CONTROL_RADIUS = 4.0;
+const f64 KNOB = 6.0;
+/// The radius of a slider's thumb, and how high its track is.
+const f64 THUMB = 10.0;
+const f64 TRACK = 4.0;
+/// The mark beside the chosen row of an open list, and how far its texts are moved in.
+const f64 MARK_WIDTH = 3.0;
+const f64 MARK_HEIGHT = 16.0;
+const f64 LIST_INSET = 14.0;
+const u64 DOWN_ARROW = 0xE70D;
+
+/// `top` over `below`, with so much of its color.
+@realtime Color mixed(Color top, f64 part, Color below) {
+	return Color(top.r, top.g, top.b, u8(Math.round(Math.clamp(part, 0.0, 1.0) * 255.0))).over(below);
+}
+
+/// Draws one control at a time.
+class Win32ControlLook {
+	private const Win32TextMeasurer texts;
+	private const SystemFonts fonts;
+	private const Win32Palette colors;
+	private const SetText arrow;
+
+	Win32ControlLook(Win32TextMeasurer texts, SystemFonts fonts, Win32Palette colors) {
+		self.colors = colors;
+		self.texts = texts;
+		self.fonts = fonts;
+		self.arrow = SetText(fonts.factory, characterOf(i32(DOWN_ARROW)), fonts.symbolsOf(CHEVRON));
+	}
+
+	/// Draws the control of `node` in `area`, which begins at 0. `ground` is the color behind it.
+	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state) {
+		painter.clear(ground);
+		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
+		switch (tree.kindOf(node)) {
+			case ControlKind.Button:
+				self.button(painter, tree, node, area, state, opacity);
+			case ControlKind.Switch:
+				self.toggle(painter, tree, node, area, state, opacity);
+			case ControlKind.Slider:
+				self.slider(painter, tree, node, area, ground, state, opacity);
+			case ControlKind.Picker:
+				self.picker(painter, tree, node, area, state, opacity);
+			case ControlKind.SegmentedControl:
+				self.segments(painter, tree, node, area, state, opacity);
+			default:
+				return;
+		}
+	}
+
+	/// The box of a button or a picker, which gets lighter or darker with the pointer.
+	private void box(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
+		Color? own = tree.backgroundOf(node);
+		Color ink = self.colors.of(Ink.TextPrimary);
+		Color rest = own || self.colors.of(Ink.Elevated);
+		Color fill = state.isPressed ? mixed(ink, 0.12, rest) : (state.isHovered ? mixed(ink, 0.06, rest) : rest);
+		f64 radius = tree.cornerRadiusOf(node);
+		f64 round = radius > 0.0 ? radius : CONTROL_RADIUS;
+		painter.fill(area, round, fill, opacity);
+		if (own == null || tree.borderColorOf(node) != null) {
+			painter.outline(area, round, Math.max(1.0, tree.borderWidthOf(node)), tree.borderColorOf(node) || self.colors.of(Ink.Border), opacity);
+		}
+	}
+
+	private void button(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
+		self.box(painter, tree, node, area, state, opacity);
+		Color ink = tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary);
+		f64 shown = opacity * (state.isPressed ? 0.75 : 1.0);
+		string title = tree.titleOf(node);
+		IconKind icon = tree.iconOf(node);
+		TextFont font = tree.fontOf(node);
+		SetText? sign = icon == IconKind.None ? null : self.texts.setPart(node, 0, symbolOf(icon), self.fonts.symbolsOf(self.fonts.of(font).size + 2.0));
+		f64 before = sign == null ? 0.0 : sign.naturalWidth + (title.isEmpty ? 0.0 : ICON_GAP);
+		SetText? text = title.isEmpty ? null : self.texts.setText(node, title, font);
+		f64 room = Math.max(1.0, area.width - before - 2.0 * CONTROL_RADIUS);
+		f64 wide = text == null ? 0.0 : Math.min(room, text.naturalWidth);
+		f64 x = area.x + Math.max(CONTROL_RADIUS, (area.width - before - wide) * 0.5);
+		if (sign != null) {
+			painter.text(sign, Point(x, area.y + (area.height - sign.font.lineHeight) * 0.5), ink, shown);
+		}
+		if (text != null) {
+			text.fit(room, text.font.lineHeight, 1);
+			painter.text(text, Point(x + before, area.y + (area.height - text.font.lineHeight) * 0.5), ink, shown);
+		}
+	}
+
+	private void toggle(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
+		bool isOn = tree.isChecked(node);
+		Rect track = Rect(area.x, area.y + (area.height - SWITCH_HEIGHT) * 0.5, Math.min(area.width, SWITCH_WIDTH), SWITCH_HEIGHT);
+		Color ink = self.colors.of(Ink.TextPrimary);
+		Color quiet = self.colors.of(Ink.TextSecondary);
+		if (isOn) {
+			Color accent = self.colors.of(Ink.Accent);
+			painter.fill(track, SWITCH_HEIGHT * 0.5, state.isHovered ? mixed(ink, 0.1, accent) : accent, opacity);
+		} else {
+			painter.fill(track, SWITCH_HEIGHT * 0.5, state.isHovered ? mixed(ink, 0.06, self.colors.of(Ink.Elevated)) : self.colors.of(Ink.Elevated), opacity);
+			painter.outline(track, SWITCH_HEIGHT * 0.5, 1.0, quiet, opacity);
+		}
+		f64 knob = KNOB + (state.isHovered || state.isPressed ? 1.0 : 0.0);
+		f64 half = SWITCH_HEIGHT * 0.5;
+		painter.circle(Point(isOn ? track.right - half : track.x + half, track.y + half), knob, isOn ? self.colors.of(Ink.AccentForeground) : quiet, opacity);
+	}
+
+	private void slider(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state, f64 opacity) {
+		f64 low = tree.minValueOf(node);
+		f64 span = tree.maxValueOf(node) - low;
+		f64 part = span > 0.0 ? Math.clamp((tree.valueOf(node) - low) / span, 0.0, 1.0) : 0.0;
+		f64 middle = area.y + area.height * 0.5;
+		f64 x = area.x + THUMB + (area.width - 2.0 * THUMB) * part;
+		Color accent = self.colors.of(Ink.Accent);
+		painter.fill(Rect(area.x, middle - TRACK * 0.5, area.width, TRACK), TRACK * 0.5, mixed(self.colors.of(Ink.TextSecondary), 0.5, ground), opacity);
+		painter.fill(Rect(area.x, middle - TRACK * 0.5, x - area.x, TRACK), TRACK * 0.5, accent, opacity);
+		painter.circle(Point(x, middle), THUMB, self.colors.of(Ink.Border));
+		painter.circle(Point(x, middle), THUMB - 1.0, self.colors.of(Ink.Elevated));
+		painter.circle(Point(x, middle), state.isPressed ? KNOB - 1.0 : (state.isHovered ? KNOB + 1.0 : KNOB), accent, opacity);
+	}
+
+	private void picker(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
+		self.box(painter, tree, node, area, state, opacity);
+		Color ink = tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary);
+		string chosen = tree.chosenOptionOf(node);
+		if (!chosen.isEmpty) {
+			SetText text = self.texts.setText(node, chosen, tree.fontOf(node));
+			text.fit(Math.max(1.0, area.width - 3.0 * ICON_GAP - CHEVRON), text.font.lineHeight, 1);
+			painter.text(text, Point(area.x + ICON_GAP + 2.0, area.y + (area.height - text.font.lineHeight) * 0.5), ink, opacity);
+		}
+		painter.text(self.arrow, Point(area.right - ICON_GAP - CHEVRON, area.y + (area.height - self.arrow.font.lineHeight) * 0.5), self.colors.of(Ink.TextSecondary), opacity);
+	}
+
+	/// The open list of a picker: `area` begins with the row `top`, and `chosen` is the one under the pointer.
+	void list(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, i64 top, i64 chosen, f64 row) {
+		Color ground = self.colors.of(Ink.Elevated);
+		Color ink = self.colors.of(Ink.TextPrimary);
+		painter.clear(ground);
+		Vector<string> options = tree.optionsOf(node);
+		SystemFont font = self.fonts.of(tree.fontOf(node));
+		f64 y = area.y;
+		for (i64 i = Math.max(0, top); i < options.length && y < area.bottom; i += 1) {
+			if (i == chosen) {
+				painter.fill(Rect(area.x + 4.0, y + 2.0, area.width - 8.0, row - 4.0), CONTROL_RADIUS, mixed(ink, 0.09, ground));
+				painter.fill(Rect(area.x + 4.0, y + (row - MARK_HEIGHT) * 0.5, MARK_WIDTH, MARK_HEIGHT), MARK_WIDTH * 0.5, self.colors.of(Ink.Accent));
+			}
+			SetText text = SetText(self.fonts.factory, options[i], font);
+			text.fit(Math.max(1.0, area.width - 2.0 * LIST_INSET), font.lineHeight, 1);
+			painter.text(text, Point(area.x + LIST_INSET, y + (row - font.lineHeight) * 0.5), ink);
+			y += row;
+		}
+	}
+
+	private void segments(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
+		Vector<string> options = tree.optionsOf(node);
+		Color ink = self.colors.of(Ink.TextPrimary);
+		Color ground = self.colors.of(Ink.Elevated);
+		painter.fill(area, CONTROL_RADIUS, ground, opacity);
+		painter.outline(area, CONTROL_RADIUS, 1.0, self.colors.of(Ink.Border), opacity);
+		if (options.isEmpty) {
+			return;
+		}
+		f64 wide = area.width / f64(options.length);
+		SystemFont font = self.fonts.of(tree.fontOf(node));
+		for (i64 i = 0; i < options.length; i += 1) {
+			bool isChosen = i == tree.selectedIndexOf(node);
+			Rect part = Rect(area.x + f64(i) * wide, area.y, wide, area.height);
+			if (isChosen) {
+				painter.fill(Rect(part.x + 3.0, part.y + 3.0, part.width - 6.0, part.height - 6.0), CONTROL_RADIUS - 1.0, mixed(ink, 0.12, ground), opacity);
+				painter.fill(Rect(part.x + part.width * 0.5 - 8.0, part.bottom - 5.0, 16.0, 2.0), 1.0, self.colors.of(Ink.Accent), opacity);
+			}
+			SetText text = self.texts.setPart(node, i, options[i], font);
+			text.fit(Math.max(1.0, wide - 2.0 * ICON_GAP), font.lineHeight, 1);
+			f64 room = Math.min(text.naturalWidth, Math.max(1.0, wide - 2.0 * ICON_GAP));
+			painter.text(text, Point(part.x + (wide - room) * 0.5, part.y + (part.height - font.lineHeight) * 0.5), isChosen ? ink : self.colors.of(Ink.TextSecondary), opacity);
+		}
+	}
+}

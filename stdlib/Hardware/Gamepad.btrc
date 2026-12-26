@@ -76,7 +76,7 @@ public struct RumbleCommand {
 
 /// Applies radial deadzone and circular outer clamping to a thumbstick pair `(x, y)`.
 @realtime public (f32, f32) applyRadialDeadzone(f32 x, f32 y, f32 inner, f32 outer = 1.0) {
-	if (!Math.isFinite(f64(x)) || !Math.isFinite(f64(y)) || Math.isNaN(f64(inner)) || Math.isNaN(f64(outer))) {
+	if (!Math.isFinite(x) || !Math.isFinite(y) || Math.isNaN(f64(inner)) || Math.isNaN(f64(outer))) {
 		return (f32(0.0), f32(0.0));
 	}
 	f32 lo = Math.clamp(inner, f32(0.0), f32(0.99));

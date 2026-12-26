@@ -12,11 +12,12 @@
 //! }
 //! ```
 
-import Library.Core.Collections.{Handle, HandleTable};
+import Library.Core.Collections.Handle;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
-import Library.Core.Reactive.{Filtered, KeyOrder, Outline};
+import Library.Core.Memory.Storage;
+import Library.Core.Reactive.{Filtered, ItemSource, ItemTable, KeyOrder, Outline};
 import Library.Core.Reactive.Selection;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
@@ -31,6 +32,12 @@ public interface IItems<T> extends IIterable<T> {
 
 	/// Where the item with this key is, or -1.
 	i64 placeOf(Handle<T> key);
+
+	/// These items for a view that can't wait. It shows them from the one at `first` on and has room for `count`, also if there are fewer.
+	/// Those that it shows are right, and the others as far as they're known while a new filter still looks at them. For anything but a
+	/// `Filtered` it's these items themselves. `UI.items` calls it, and nothing else has to: all other members give the whole answer,
+	/// however long it takes.
+	IItems<T> soFar(i64 first, i64 count);
 }
 
 /// What keeps the steps of undo for a list. The commands of a program do.
@@ -48,13 +55,13 @@ public interface IUndoLog {
 /// Items that a change puts into a list or takes out of it.
 class ListPart<T> {
 	/// Has the items, in the list or not.
-	private HandleTable<T> table;
+	private ItemTable<T> table;
 	/// Where the items are when they're in the list, in rising order.
 	Vector<i64> places = [];
 	Vector<Handle<T>> keys = [];
 	bool isIn = false;
 
-	ListPart(HandleTable<T> table, i64 count) {
+	ListPart(ItemTable<T> table, i64 count) {
 		self.table = table;
 		self.places.reserve(count);
 		self.keys.reserve(count);
@@ -93,13 +100,12 @@ class ListValues<T> {
 ///
 /// An item stays where it is in memory, and only its key moves, in blocks. So reading an item, finding one by its key, putting
 /// one in and taking one out take about as long in a list of 1,000 items as in one of 100,000.
-public class StateList<T> implements IItems<T> {
-	private HandleTable<T> table = HandleTable<T>();
+public class StateList<T> extends ItemSource<T> implements IItems<T> {
 	private KeyOrder<T> order = KeyOrder<T>();
 	/// The last change of the item in each slot of the table.
 	private Vector<i64> revisions = [];
-	private State<i64> version = State(0);
-	private i64 changes = 0;
+	/// The number of the last change.
+	private i64 lastChange = 0;
 	@weak IUndoLog? log;
 	/// The last change of values, and the step of undo that it's in, to keep the values only once in each step.
 	@weak ListValues<T>? lastValues = null;
@@ -107,17 +113,21 @@ public class StateList<T> implements IItems<T> {
 
 	/// Starts with `items`. With a `log`, each change is recorded there.
 	public StateList(Vector<T> items = [], IUndoLog? log = null) {
+		super();
 		self.log = log;
 		// The items that it starts with are no step of undo.
 		self.putIn(self.partOf(items, 0));
 	}
 
-	private void follow() {
-		i64 _version = self.version.value;
-	}
-
-	private void changed() {
-		self.version.value = self.changes;
+	/// Tells the readers that the items with these keys have changed.
+	private void changed(Vector<Handle<T>> keys, bool isMove) {
+		ChangeRecord? changes = self.changes;
+		if (changes != null && changes.takes(keys.length)) {
+			for key in keys {
+				changes.add(key.bits, isMove);
+			}
+		}
+		self.version.value = self.lastChange;
 	}
 
 	/// How many items there are.
@@ -141,17 +151,28 @@ public class StateList<T> implements IItems<T> {
 		return self.itemAt(index);
 	}
 
-	/// The item at a place, for a reader that follows the list already.
-	T itemAt(i64 index) {
+	private T itemAt(i64 index) {
 		return self.valueOf(self.order.at(index));
 	}
 
-	private T valueOf(Handle<T> key) {
-		T? item = self.table[key];
-		if (item == null) {
-			throw StateError("a list lost an item, which is an error in StateList");
-		}
-		return item;
+	override i64 count() {
+		return self.order.length;
+	}
+
+	override Handle<T> at(i64 place) {
+		return self.order.at(place);
+	}
+
+	override void copyKeys(i64 from, i64 end, Storage<Handle<T>> keys, i64 at) {
+		self.order.copyTo(from, end, keys, at);
+	}
+
+	override i64 revisionOf(Handle<T> key) {
+		return self.revisions[key.slot];
+	}
+
+	override i64 lastRevision() {
+		return self.lastChange;
 	}
 
 	public Handle<T> keyAt(i64 index) {
@@ -161,7 +182,7 @@ public class StateList<T> implements IItems<T> {
 
 	public i64 revisionAt(i64 index) {
 		self.follow();
-		return self.revisions[self.order.at(index).slot];
+		return self.revisionOf(self.order.at(index));
 	}
 
 	public i64 placeOf(Handle<T> key) {
@@ -169,7 +190,12 @@ public class StateList<T> implements IItems<T> {
 		return self.find(key);
 	}
 
-	private i64 find(Handle<T> key) {
+	/// These items, which are always known in full.
+	public IItems<T> soFar(i64 first, i64 count) {
+		return self;
+	}
+
+	override i64 find(Handle<T> key) {
 		return self.table.isValid(key) ? self.order.placeOf(key.slot) : -1;
 	}
 
@@ -285,7 +311,14 @@ public class StateList<T> implements IItems<T> {
 
 	/// The items for which `isShown` is true. They're followed, and so are the states that `isShown` reads.
 	public Filtered<T> filtered(@ui Function<bool(T)> isShown) {
-		return Filtered<T>(self, isShown);
+		return Filtered.onMain<T>(self, isShown);
+	}
+
+	/// The items that the function lets through which `filter` returns: `photos.filteredBy(() => { string word = typed.value; return
+	/// (photo) => photo.name.contains(word); })`. `filter` runs on the main thread when a state that it reads has changed. The
+	/// function that it returns can run on every thread, so a long list is looked through in the background.
+	public Filtered<T> filteredBy(@ui Function<@ui @send Function<bool(T)>()> filter) {
+		return Filtered.onThreads<T>(self, filter);
 	}
 
 	/// The items as the rows of a tree. `numberOf` returns the number of a node, from 0, and `parentOf` that of the node above
@@ -358,17 +391,18 @@ public class StateList<T> implements IItems<T> {
 
 	/// Gives the items the values of `step`, which keeps the ones they had. So it undoes and redoes.
 	private void swap(ListValues<T> step) {
-		self.changes += 1;
+		self.table.prepare(step.keys);
+		self.lastChange += 1;
 		for (i64 i = 0; i < step.keys.length; i += 1) {
 			Handle<T> key = step.keys[i];
 			if (self.find(key) >= 0) {
 				T now = self.valueOf(key);
 				self.table.set(key, step.values[i]);
-				self.revisions[key.slot] = self.changes;
+				self.revisions[key.slot] = self.lastChange;
 				step.values[i] = now;
 			}
 		}
-		self.changed();
+		self.changed(step.keys, isMove = false);
 	}
 
 	/// New items for the places from `first` on. They have keys, and aren't in the list yet.
@@ -438,13 +472,13 @@ public class StateList<T> implements IItems<T> {
 		if (part.isIn || part.keys.isEmpty) {
 			return;
 		}
-		self.changes += 1;
+		self.lastChange += 1;
 		self.order.put(part.places, part.keys);
 		for key in part.keys {
-			self.revisions[key.slot] = self.changes;
+			self.revisions[key.slot] = self.lastChange;
 		}
 		part.isIn = true;
-		self.changed();
+		self.changed(part.keys, isMove = true);
 	}
 
 	/// Takes the items of `part` out. The table keeps them, with the values that they have now.
@@ -457,7 +491,7 @@ public class StateList<T> implements IItems<T> {
 		}
 		self.order.takeOut(part.keys);
 		part.isIn = false;
-		self.changes += 1;
-		self.changed();
+		self.lastChange += 1;
+		self.changed(part.keys, isMove = true);
 	}
 }

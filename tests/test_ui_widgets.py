@@ -23,8 +23,11 @@ import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ViewTree;
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
@@ -39,6 +42,11 @@ class Failing implements IUIBackend {
 		if (self.calls == self.at) { throw StateError("no more views"); }
 	}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
 		self.count();
 		self.nodes.add(handle);
@@ -46,12 +54,14 @@ class Failing implements IUIBackend {
 	public void destroyNativeNode(Handle<View> handle) { self.nodes.remove(handle); }
 	public void attachChild(Handle<View> _parent, Handle<View> _child) { self.count(); }
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.count(); }
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
 	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }
@@ -117,12 +127,15 @@ import Library.Core.Data.JSON;
 import Library.Core.Math.Curve;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
 import Library.Geometry.{PanZoom, Point, Rect};
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.Motion.Animator;
 import Library.UI.ThemeCatalog;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.{FormLook, TextMeasurer};
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -194,16 +207,23 @@ void inHost(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make, Ve
 class Quiet implements IUIBackend {
 	public Quiet() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) {}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
 	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }

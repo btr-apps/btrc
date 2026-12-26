@@ -185,6 +185,9 @@ public class Background<T> {
 	/// Whether the newest work isn't done yet.
 	public bool isRunning { get => self.running.value; }
 
+	/// The same, without following it.
+	bool isBusy { get => self.current != null; }
+
 	/// Why the newest work failed, or "".
 	public string error { get => self.problem.value; }
 

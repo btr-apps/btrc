@@ -24,9 +24,17 @@ View raised(ControlKind kind, MaterialKind material, View content) {
 	});
 }
 
-/// A dialog with `content`, in the middle of a layer that keeps all input from what is below.
-View dialogView(View content) {
-	return UI.layers([raised(ControlKind.Dialog, MaterialKind.Sheet, content).align(LayoutAlign.Center)]);
+/// A dialog with `content`, in the middle of a layer that keeps all input from what is below. `leave` takes it away when a
+/// person presses Escape.
+View dialogView(View content, @ui Function<void()> leave) {
+	return UI.layers([dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave).align(LayoutAlign.Center)]);
+}
+
+/// Calls `leave` when a person leaves `layer` with Escape.
+View dismissed(View layer, @ui Function<void()> leave) {
+	return layer.with((host, node) => {
+		host.onDismissed(node, leave);
+	});
 }
 
 View answerButton(string label, Ink background, Ink ink, @ui Function<void()> choose) {
@@ -42,14 +50,15 @@ View answerButton(string label, Ink background, Ink ink, @ui Function<void()> ch
 /// label calls `run`. Both buttons take the dialog away.
 Handle<View> askBefore(ControlHost host, Command command, @ui Function<void()> run) {
 	Handle<View> question = Handle();
-	View no = answerButton("Cancel", Ink.Elevated, Ink.TextPrimary, () => {
+	@ui Function<void()> leave = () => {
 		@weak(host)?.destroySubtree(question);
-	});
+	};
+	View no = answerButton("Cancel", Ink.Elevated, Ink.TextPrimary, leave);
 	View yes = answerButton(command.label, command.destructive ? Ink.Danger : Ink.Accent, Ink.AccentForeground, () => {
 		@weak(host)?.destroySubtree(question);
 		run();
 	});
-	question = overWindow(host, f"{command.label}?", command.description, [no, yes]);
+	question = overWindow(host, f"{command.label}?", command.description, [no, yes], leave);
 	// Return gives the answer that does no harm.
 	host.setFocus(command.destructive ? no.handle : yes.handle);
 	return question;
@@ -58,22 +67,23 @@ Handle<View> askBefore(ControlHost host, Command command, @ui Function<void()> r
 /// Tells in a dialog over the window why `command` failed, and returns the dialog's node. Its button takes the dialog away.
 Handle<View> tellFailure(ControlHost host, Command command, string error) {
 	Handle<View> dialog = Handle();
-	View close = answerButton("OK", Ink.Accent, Ink.AccentForeground, () => {
+	@ui Function<void()> leave = () => {
 		@weak(host)?.destroySubtree(dialog);
-	});
-	dialog = overWindow(host, f"{command.label} didn't work", error, [close]);
+	};
+	View close = answerButton("OK", Ink.Accent, Ink.AccentForeground, leave);
+	dialog = overWindow(host, f"{command.label} didn't work", error, [close], leave);
 	host.setFocus(close.handle);
 	return dialog;
 }
 
 /// Shows a dialog with a title, a text and buttons over all that the window has.
-Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons) {
+Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons, @ui Function<void()> leave) {
 	Vector<View> parts = [UI.label(title).font(Font.Title)];
 	if (!text.isEmpty) {
 		parts.push(UI.label(text).color(Ink.TextSecondary));
 	}
 	parts.push(UI.row(buttons));
-	return dialogView(UI.column(parts).width(QUESTION_WIDTH)).with((_host, node) => {
+	return dialogView(UI.column(parts).width(QUESTION_WIDTH), leave).with((_host, node) => {
 		host.tree.setGridPlacement(node, 0, 0);
 		host.tree.setZIndex(node, QUESTION_LEVEL);
 	}).mount(host, host.root);

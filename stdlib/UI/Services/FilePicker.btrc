@@ -2,7 +2,9 @@
 
 import Library.Core.Reactive.Background;
 import Library.System.Path;
-import Library.UI.Services.PlatformServices;
+import Library.UI.Services.{PickedFile, UIServices};
+
+const string CANCELED = "canceled";
 
 @inline @noThrow bool fpHasNUL(string s) {
 	for (i64 i = 0; i < s.length; i += 1) {
@@ -54,7 +56,7 @@ string fpNormalizeExtension(string raw) {
 	return ext;
 }
 
-Vector<string> fpValidateOptions(string title, bool canChooseFiles, bool canChooseDirectories, Vector<string> allowedExtensions, string defaultFileName, string initialDirectory, bool requireOpenSelection) {
+Vector<string> fpValidateOptions(string title, bool canChooseFiles, bool canChooseDirectories, Vector<string> allowedExtensions, string defaultFileName, string initialDirectory) {
 	if (fpHasNUL(title)) {
 		throw InvalidArgumentError("FilePicker title must not contain NUL bytes");
 	}
@@ -69,9 +71,6 @@ Vector<string> fpValidateOptions(string title, bool canChooseFiles, bool canChoo
 	}
 	if (!initialDirectory.isEmpty && fpHasParentTraversal(initialDirectory)) {
 		throw InvalidArgumentError("FilePicker initialDirectory must not contain '..' segments");
-	}
-	if (requireOpenSelection && !canChooseFiles && !canChooseDirectories) {
-		throw InvalidArgumentError("FilePicker open options must allow choosing files or directories");
 	}
 	Vector<string> cleaned = Vector<string>(allowedExtensions.length);
 	for ext in allowedExtensions {
@@ -92,7 +91,7 @@ public struct FilePickerOptions {
 
 	public FilePickerOptions(string title = "", bool canChooseFiles = true, bool canChooseDirectories = false, bool allowsMultipleSelection = false, Vector<string>? allowedExtensions = null, string defaultFileName = "", string initialDirectory = "") {
 		Vector<string> srcExts = allowedExtensions != null ? allowedExtensions : Vector<string>();
-		Vector<string> cleanExts = fpValidateOptions(title, canChooseFiles, canChooseDirectories, srcExts, defaultFileName, initialDirectory, false);
+		Vector<string> cleanExts = fpValidateOptions(title, canChooseFiles, canChooseDirectories, srcExts, defaultFileName, initialDirectory);
 		self.title = title;
 		self.canChooseFiles = canChooseFiles;
 		self.canChooseDirectories = canChooseDirectories;
@@ -103,73 +102,79 @@ public struct FilePickerOptions {
 	}
 }
 
-/// The settings that a panel has which was made without showing it.
-public struct FilePickerResult {
-	public Vector<string> paths;
-	public bool accepted;
-
-	public FilePickerResult(bool accepted, Vector<string> paths) {
-		self.accepted = accepted;
-		self.paths = paths;
-	}
-
-	public string? firstPath { get => self.paths.isEmpty ? null : self.paths[0]; }
-}
-
-/// Gives `chosen` the paths, and ends `run`: as canceled if there are none, or with an error if `chosen` fails.
-void endChoice(Run run, Vector<string> paths, @ui Function<void(Vector<string>)> chosen) {
-	if (paths.isEmpty) {
-		run.end("canceled", isCanceled = true);
+/// Gives `chosen` the files, and ends `run`: with `none` if there are none, or with an error if `chosen` fails.
+void endChoice(Run run, Vector<PickedFile> files, string none, @ui Function<void(Vector<PickedFile>)> chosen) {
+	if (files.isEmpty) {
+		run.end(none, isCanceled = none == CANCELED);
 	} else {
 		run.end(run.use(() => {
-			chosen(paths);
+			chosen(files);
 		}));
 	}
 }
 
-/// The system's dialogs for files: `NSOpenPanel` and `NSSavePanel` on macOS. Other systems have none yet, and there a
-/// question is a `PlatformError`.
+FilePickerOptions checkedForOpen(FilePickerOptions options) {
+	if (!options.canChooseFiles && !options.canChooseDirectories) {
+		throw InvalidArgumentError("FilePicker open options must allow choosing files or directories");
+	}
+	return options;
+}
+
+/// The system's dialogs for files, such as `NSOpenPanel` and `NSSavePanel` on macOS. On a system that has none yet, a question is a
+/// `PlatformError`.
 ///
-/// Nothing waits for the user. A question returns at once with a `Run`, which ends when they have answered. It `isCanceled` if
+/// Nothing waits for the person. A question returns at once with a `Run`, which ends when they have answered. It `isCanceled` if
 /// they chose nothing. A command can return that `Run` as its own, and what `chosen` changes is then a part of the command.
 public class FilePicker {
-	/// Asks for files or folders to open, and calls `chosen` with their paths.
-	public static Run open(FilePickerOptions options, @ui Function<void(Vector<string>)> chosen) {
-		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
+	/// Asks for files or folders to open, and calls `chosen` with them.
+	public static Run open(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> chosen) {
 		Run run = Run();
-		platformAskOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, (paths) => {
-			endChoice(run, paths, chosen);
+		servicesOfProgram().askOpen(checkedForOpen(options), (files) => {
+			endChoice(run, files, CANCELED, chosen);
 		});
 		return run;
 	}
 
-	/// Asks where to save a file, and calls `chosen` with its path.
-	public static Run save(FilePickerOptions options, @ui Function<void(string)> chosen) {
-		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
+	/// Asks where to save a file. `write` writes the content into the file that it gets, and returns the `Run` of that. When the file is
+	/// where the person wants it, `saved` is called with it, so that the app can write there again.
+	///
+	/// `write` may run before the person has chosen: an iPhone asks where a file goes that is there already, and a browser downloads
+	/// it. If they cancel then, the bytes are thrown away and `saved` isn't called. So what an app does after saving, such as marking
+	/// the document as saved, stands in `saved`.
+	///
+	/// ```btrc
+	/// import Library.UI.Services.FilePicker;
+	///
+	/// void main() {
+	/// 	FilePickerOptions options = FilePickerOptions(defaultFileName = "Song.txt");
+	/// 	FilePicker.save(options, (file) => file.writeText("La la la"), (file) => {
+	/// 		Console.print(file.name);
+	/// 	});
+	/// }
+	/// ```
+	public static Run save(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile)> saved) {
 		Run run = Run();
-		platformAskSave(options.title, exts, options.defaultFileName, options.initialDirectory, (paths) => {
-			endChoice(run, paths, (chosenPaths) => {
-				chosen(chosenPaths[0]);
+		servicesOfProgram().askSave(options, write, (file, error) => {
+			if (file == null) {
+				run.end(error != "" ? error : CANCELED, isCanceled = error == "");
+			} else {
+				run.end(run.use(() => {
+					saved(file);
+				}));
+			}
+		});
+		return run;
+	}
+
+	/// Opens the file again that gave the text `kept` with `PickedFile.keep`, and calls `found` with it. The system may ask the person
+	/// whether the app may have it. If it's gone, the `Run` ends with an error.
+	public static Run reopen(string kept, @ui Function<void(PickedFile)> found) {
+		Run run = Run();
+		servicesOfProgram().reopen(kept, (files) => {
+			endChoice(run, files, "the file isn't there any more, or the app may not open it", (foundFiles) => {
+				found(foundFiles[0]);
 			});
 		});
 		return run;
-	}
-
-	/// Makes a panel for opening files without showing it, and reads its settings.
-	public static FilePickerResult probeOpenPanel(FilePickerOptions options) {
-		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
-		var (ok, info) = platformProbeOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory);
-		return FilePickerResult(ok, info);
-	}
-
-	/// Makes a panel for saving a file without showing it, and reads its settings.
-	public static FilePickerResult probeSavePanel(FilePickerOptions options) {
-		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
-		var (ok, name) = platformProbeSave(options.title, exts, options.defaultFileName, options.initialDirectory);
-		Vector<string> out = Vector<string>();
-		if (name != null) {
-			out.push(name);
-		}
-		return FilePickerResult(ok, out);
 	}
 }

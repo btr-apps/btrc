@@ -55,7 +55,7 @@ public class AudioBusControls {
 	@dsp @send public f32 gainDb {
 		get => self.gain.get();
 		set {
-			if (Math.isFinite(f64(value))) {
+			if (Math.isFinite(value)) {
 				self.gain.set(Math.clamp(value, AUDIO_MIN_DB, AUDIO_MAX_DB));
 			}
 		}
@@ -236,7 +236,7 @@ public class AudioBusMixer {
 	/// Creates a new bus optionally routed into `parentBus` (`null` routes directly to the master output)
 	/// and returns its generational handle.
 	public Handle<AudioBus> createBus(string name = "", Handle<AudioBus>? parentBus = null, f32 defaultGainDb = 0.0) {
-		if (!Math.isFinite(f64(defaultGainDb))) {
+		if (!Math.isFinite(defaultGainDb)) {
 			throw InvalidArgumentError("AudioBusMixer.createBus: defaultGainDb must be finite");
 		}
 		AudioBus? parent = parentBus == null ? null : self.busTable[parentBus];
@@ -274,17 +274,9 @@ public class AudioBusMixer {
 	/// Takes `bus`, which has no children, out of everything. Its nodes go last: a processor may end with one of them, and the
 	/// program's destructor of it finds a mixer without the bus.
 	private void drop(AudioBus bus) {
-		for (i64 i = self.buses.length - 1; i >= 0; i -= 1) {
-			if (self.buses[i] === bus) {
-				self.buses.removeAt(i);
-			}
-		}
+		self.buses.removeWhere((each) => each === bus);
 		self.busTable.remove(bus.handle);
-		for (i64 i = self.duckRules.length - 1; i >= 0; i -= 1) {
-			if (self.duckRules[i].trigger === bus || self.duckRules[i].target === bus) {
-				self.duckRules.removeAt(i);
-			}
-		}
+		self.duckRules.removeWhere((rule) => rule.trigger === bus || rule.target === bus);
 		self.graph.removeNode(bus.source.handle);
 		self.graph.removeNode(bus.gate.handle);
 		self.graph.removeNode(bus.sum.handle);
@@ -423,13 +415,13 @@ public class AudioBusMixer {
 		if (triggerBus == targetBus) {
 			throw InvalidArgumentError("sidechain ducking triggerBus and targetBus must differ");
 		}
-		if (!Math.isFinite(f64(duckDb)) || duckDb > 0.0) {
+		if (!Math.isFinite(duckDb) || duckDb > 0.0) {
 			throw InvalidArgumentError("sidechain duckDb must be finite and <= 0.0");
 		}
-		if (!Math.isFinite(f64(thresholdLinear)) || thresholdLinear < 0.0) {
+		if (!Math.isFinite(thresholdLinear) || thresholdLinear < 0.0) {
 			throw InvalidArgumentError("sidechain thresholdLinear must be finite and non-negative");
 		}
-		if (!Math.isFinite(f64(attackMs)) || attackMs <= 0.0 || !Math.isFinite(f64(releaseMs)) || releaseMs <= 0.0) {
+		if (!Math.isFinite(attackMs) || attackMs <= 0.0 || !Math.isFinite(releaseMs) || releaseMs <= 0.0) {
 			throw InvalidArgumentError("sidechain attackMs and releaseMs must be finite and positive");
 		}
 		self.duckRules.push(SidechainDuckRule(trigger, target, thresholdLinear, dbToLinear(duckDb), attackMs, releaseMs));
@@ -515,7 +507,7 @@ public class AudioBusMixerPlayer implements IStereoSource {
 		i64 step = plan.voicesOf(busHandle);
 		NodePlayer? voices = plan.graph.take(step);
 		if (voices != null) {
-			if (Math.isFinite(f64(leftGain)) && Math.isFinite(f64(rightGain))) {
+			if (Math.isFinite(leftGain) && Math.isFinite(rightGain)) {
 				addScaled(voices.left, srcL, count, leftGain);
 				addScaled(voices.right, srcR, count, rightGain);
 			}

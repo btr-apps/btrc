@@ -4,27 +4,28 @@
 import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{JobQueue, MainQueue};
+import Library.Core.Concurrency.{JobQueue, MainQueue, MainReceivers};
+import Library.Core.Reactive.Bindings;
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
-import Library.UI.Input.GestureRecognizer;
-import Library.UI.Input.Keymap;
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ControlHost, Display, FocusScopes, RunningApp, Values, ViewRenewal, ViewTree};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
+/// How far an arrow key scrolls.
+const f64 KEY_SCROLL = 40.0;
 const f64 NANOS_PER_SECOND = 1.0e9;
 /// How long a window that closes waits for the commands that still work in the background.
 const i64 CLOSING_NANOS = 5000000000;
@@ -33,7 +34,7 @@ const i64 JOB_LENGTH_FADE = 8;
 
 /// Backend-agnostic UI session (`@closes`, `IUIDriverTarget`) wiring `ControlHost`, `Commands`,
 /// `Keymap`, `GestureRecognizer` and `Animator`.
-public class UISession implements IUIDriverTarget, IFrameCapture {
+public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher {
 	public const IUIBackend backend;
 	IFrameCapture? frameCapture;
 	public const ControlHost host;
@@ -48,8 +49,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	public const Animator animator;
 	f64 viewportW;
 	f64 viewportH;
-	public f64 displayRefreshHz { get; private set; }
-	public f64 backingScale { get; private set; }
+	/// The display that the window is on.
+	public const Display display;
 	public ThemeMode themeMode { get; private set; }
 	public const bool isAppleShortcuts;
 	public bool isClosed { get; private set; } = false;
@@ -60,8 +61,15 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	bool hasThreads = Runtime.hasThreads();
 	/// How long a job is expected to run on this thread.
 	i64 jobNanos = 0;
+	/// Whether the backend has been asked for a frame that hasn't come, and whether one is made now.
+	private bool isAsked = false;
+	private bool isInFrame = false;
+	/// Whether the last frame has asked for the next one, because something moves.
+	private bool isMoving = false;
+	/// The app that has opened the window with `UI.run`.
+	@weak RunningApp? app = null;
 
-	private UISession(IUIBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
+	private UISession(IUIBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple, Commands commands) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 			throw InvalidArgumentError(f"UISession dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
 		}
@@ -71,42 +79,71 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
 			throw InvalidArgumentError(f"UISession backingScale must be finite and in (0, {UI_MAX_BACKING_SCALE}]");
 		}
-		ConsoleOutput.useThread();
 		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
 		self.backend = backend;
 		self.frameCapture = capture;
 		self.host = host;
-		self.commands = Commands();
+		self.commands = commands;
 		self.keymap = Keymap();
 		self.gestures = GestureRecognizer();
 		self.animator = Animator();
 		self.viewportW = width;
 		self.viewportH = height;
-		self.displayRefreshHz = displayRefreshHz;
-		self.backingScale = backingScale;
+		self.display = Display(displayRefreshHz, host.pixels);
 		self.themeMode = theme;
 		self.isAppleShortcuts = isApple;
 		host.commands = self.commands;
+		host.isApple = isApple;
 		self.keymap.bindShortcuts(self.commands);
+		self.takeCommands();
+		host.tree.onFirstChange = () => {
+			@weak(self)?.askForFrame();
+		};
+		self.animator.onFirstMotion = () => {
+			@weak(self)?.askForFrame();
+		};
+		Bindings.watchWrites(self);
+	}
+
+	/// Lets the commands ask their questions and tell their errors in this window. Of the windows of an app, that is the one that
+	/// was used last.
+	void takeCommands() {
 		self.commands.askFirst = (command, run) => {
 			@weak(self)?.ask(command, run);
 		};
 		self.commands.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
 		};
+		self.commands.hasDialog = () => {
+			return @weak(self).host.hasDialog == true;
+		};
+		self.commands.previewsKept = () => {
+			UISession? session = @weak(self);
+			if (session != null) {
+				session.host.endSliderGesture();
+			}
+		};
 	}
+
+	/// How many pictures a second the display shows that the window is on.
+	public f64 displayRefreshHz { get => self.display.refreshHz; }
+
+	/// How many pixels it has for each point.
+	public f64 backingScale { get => self.display.scale; }
 
 	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
 	public static UISession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
+		ConsoleOutput.useThread();
 		DrawnUIBackend sdf = DrawnUIBackend(width, height, theme, backingScale);
-		UISession ses = UISession(sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+		UISession ses = UISession(sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple, Commands());
 		sdf.bindScene(ses.host.tree, ses.host.layout);
 		return ses;
 	}
 
-	/// Creates a session over any caller-supplied `IUIBackend` (such as `AppKitBackend`) and optional `IFrameCapture`.
-	public static UISession withBackend(IUIBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
-		return UISession(backend, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+	/// Creates a session over any caller-supplied `IUIBackend` (such as `AppKitBackend`) and optional `IFrameCapture`. Windows of one
+	/// app can share their `commands`.
+	public static UISession withBackend(IUIBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false, Commands? commands = null) {
+		return UISession(backend, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple, commands || Commands());
 	}
 
 	@inline @realtime public ViewTree tree { get => self.host.tree; }
@@ -137,10 +174,83 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.question = tellFailure(self.host, command, error);
 	}
 
+	/// Hears that a state was written. The window's bindings may show it.
+	@noThrow public void onStateWritten() {
+		self.askForFrame();
+	}
+
+	/// Asks the backend for a frame, unless it has been asked already. What changes while a frame is made is in that frame, or it
+	/// asks at its end.
+	@noThrow private void askForFrame() {
+		if (!self.isAsked && !self.isInFrame && !self.isClosing && !self.isClosed) {
+			self.isAsked = true;
+			self.backend.askForFrame();
+		}
+	}
+
+	/// Whether something has to be shown or moved now.
+	private bool needsFrame { get => self.animator.activeCount > 0 || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+
+	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
+	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
+	/// an app never does. If something still moves, it asks for the next one. An error goes to `report`.
+	public void showFrame(i64 seenAt) {
+		if (self.isClosed || self.isInFrame) {
+			return;
+		}
+		self.isInFrame = true;
+		self.isAsked = false;
+		try {
+			i64 passed = self.display.passTo(seenAt, self.host.bindings);
+			takeValues();
+			// Another window may have written what this one doesn't show.
+			if (self.needsFrame) {
+				// The first picture after a rest moves an animation by one period, and not by the whole rest.
+				self.moveOn(self.isMoving ? Math.max(0.0, f64(passed) / NANOS_PER_SECOND) : 1.0 / self.display.rate.peek());
+			}
+		} catch (IError error) {
+			self.report(error);
+		}
+		self.isInFrame = false;
+		self.isMoving = !self.isClosed && self.needsFrame;
+		if (self.isMoving || !self.isClosed && MainThread.hasLeft()) {
+			self.askForFrame();
+		}
+	}
+
+	/// Tells of an error that no function of the app can catch, because the system has called: the standard error says it.
+	@noThrow public void report(IError error) {
+		tellOfError(error);
+	}
+
+	/// Measures all texts and controls again and shows them in their new sizes, for a backend whose system has other ones now, such
+	/// as after a person has chosen larger text. The colors and the look of a form are read again as well.
+	public void measureAgain() {
+		self.ensureOpen();
+		self.host.layout.forgetTextScale();
+		changeAll(self.host, PROP_BIT_FONT | PROP_BIT_LAYOUT);
+		self.host.look.readAgain();
+	}
+
+	/// Shows the system's colors as they are now, for a backend whose person has chosen another accent color or more contrast. A switch
+	/// between light and dark is `SetTheme`.
+	public void readColorsAgain() {
+		self.ensureOpen();
+		self.host.look.readAgain();
+	}
+
+	/// Makes the views of all nodes again, for a backend that got another window from the system and has let go of the old views.
+	/// What the window shows, its focus and its places in lists stay.
+	public void renewViews() {
+		self.ensureOpen();
+		renewViewsOf(self.host);
+		self.sync();
+	}
+
 	/// Does one frame, and returns how many nodes were arranged: takes what other threads have for the main thread, such as the
 	/// results of a `Background`, moves the animations by `dtSeconds`, shows what has changed, and calls `draw`, which draws the
-	/// window and gives it to the display. Call it when the display begins a new refresh. An error in a function that takes a
-	/// result is thrown at the end of the frame.
+	/// window. A test calls it. In an app the display does, through `showFrame`. An error in a function that takes a result is
+	/// thrown at the end of the frame.
 	///
 	/// On a system without threads, such as the web, the time that is left until the next refresh goes to the jobs that wait
 	/// in the program's queues. Elsewhere its threads do them.
@@ -153,12 +263,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		} catch (IError error) {
 			failed = error;
 		}
-		self.animator.tick(dtSeconds);
-		i64 arranged = self.sync();
+		i64 arranged = self.moveOn(dtSeconds);
 		draw();
 		if (!self.hasThreads) {
 			// A frame that took too long has missed its refresh, and the time until the one after that is free.
-			i64 period = i64(NANOS_PER_SECOND / self.displayRefreshHz);
+			i64 period = i64(NANOS_PER_SECOND / self.display.rate.peek());
 			i64 missed = period > 0 ? (Clock.monotonicNanos() - begin) / period : 0;
 			self.runJobs(begin + (missed + 1) * period);
 		}
@@ -168,9 +277,19 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		return arranged;
 	}
 
+	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
+	private i64 moveOn(f64 seconds) {
+		self.isAsked = false;
+		self.animator.tick(seconds);
+		return self.sync();
+	}
+
 	/// Does the jobs that wait until `deadline`. A job only begins if one as long as the last ones would end in time. What is
-	/// known about their length fades with each frame, so a long job gets its turn after some frames.
-	private void runJobs(i64 deadline) {
+	/// known about their length fades with each call, so a long job gets its turn after some. Returns whether jobs are left.
+	///
+	/// Only a system without threads needs it. There the backend calls it after the picture is painted, or while the window rests, with
+	/// the display's next refresh as the deadline.
+	public bool runJobs(i64 deadline) {
 		self.jobNanos -= self.jobNanos / JOB_LENGTH_FADE;
 		i64 now = Clock.monotonicNanos();
 		while (now + self.jobNanos < deadline && runNextJob()) {
@@ -178,6 +297,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 			self.jobNanos = Math.max(self.jobNanos, end - now);
 			now = end;
 		}
+		return MainThread.hasJobs();
 	}
 
 	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions. It doesn't take the
@@ -261,15 +381,28 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		return taken;
 	}
 
+	/// Says that this is the window that a person uses now, if the app has several.
+	private void useCommands() {
+		RunningApp? app = self.app;
+		if (app != null) {
+			app.use(self);
+		}
+	}
+
 	/// Presses the node at `(x, y)`, and returns whether the press is for something: a slider that can now be dragged, or
 	/// a node that takes a click.
 	private bool press(f64 x, f64 y) {
 		ControlHost host = self.host;
+		self.useCommands();
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
 			return false;
 		}
-		host.setFocus(hit);
+		host.focusAt(hit);
+		if (!host.isInteractable(hit)) {
+			// The change of a text has ended, and its handler took the node away.
+			return false;
+		}
 		self.draggedNode = self.dragTakerOf(hit);
 		self.dragStart = Point(x, y);
 		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
@@ -311,21 +444,48 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		if (phase != DragPhase.Move) {
 			self.draggedNode = Handle();
 		}
-		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, at));
+		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, at, self.host.held));
 	}
 
-	/// Cancels what a person is doing, as Escape does: the question about a command, a drag, or the change of a field's text.
+	/// Sends two fingers that move apart or together around `(x, y)` to the nearest view from there outwards that zooms, as
+	/// far as its window, popover or dialog, and returns whether there is one.
+	private bool pinch(f64 x, f64 y, f64 factor) {
+		ViewTree tree = self.host.tree;
+		Handle<View> node = Math.isFinite(factor) && factor > 0.0 ? self.host.hitTest(x, y) : Handle();
+		while (self.host.isInteractable(node)) {
+			@ui Function<void(Handle<View>, Point, f64)>? zoom = self.host.handlers[node].pinch;
+			if (zoom != null) {
+				zoom(node, Point(x, y), factor);
+				return true;
+			}
+			ControlKind kind = tree.kindOf(node);
+			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : tree.parentOf(node);
+		}
+		return false;
+	}
+
+	/// Cancels what a person is doing, as Escape does: a drag, or else the dialog or popover in front with the change of a text
+	/// in it, or the change of a field's text.
 	private bool cancel() {
-		if (self.host.tree.isValid(self.question)) {
-			self.host.destroySubtree(self.question);
+		if (self.cancelPress()) {
 			return true;
 		}
+		self.host.focus.follow(self.host);
+		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
+		bool edited = self.host.cancelTextEditing();
+		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
+	}
+
+	/// Ends the press that is going on as if it had never been, and returns whether there was one.
+	private bool cancelPress() {
 		bool moved = self.gestures.phase == GesturePhase.Dragging;
 		bool pressed = self.gestures.cancel() != GestureActionKind.None;
 		// Where the drag began, so nothing is moved.
 		bool dragged = moved && self.drag(DragPhase.Cancel, self.dragStart);
 		self.draggedNode = Handle();
-		return self.host.cancelSliderGesture() || dragged || pressed || self.host.cancelTextEditing();
+		Handle<View> held = self.host.capturedHandle;
+		self.host.capturedHandle = Handle();
+		return self.host.cancelSliderGesture(held) || dragged || pressed;
 	}
 
 	/// The node that is pressed now, or none.
@@ -346,16 +506,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		GestureActionKind ended = self.gestures.pointerUp(x, y, timestampNanos);
 		host.capturedHandle = Handle();
 		if (pressed.isNone) {
-			host.endSliderGesture();
+			host.endSliderGesture(self.gestures.activeTarget);
 			return false;
 		}
 		if (host.tree.kindOf(pressed) == ControlKind.Slider) {
 			if (ended == GestureActionKind.DragCommit) {
 				bool committed = host.dispatchSlider(pressed, self.gestures.previewValue, true);
-				host.endSliderGesture();
+				host.endSliderGesture(pressed);
 				return committed;
 			}
-			host.endSliderGesture();
+			host.endSliderGesture(pressed);
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
 		}
 		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
@@ -396,10 +556,63 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 	}
 
+	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
+	/// given to this.
+	bool pressKey(KeyChord pressed) {
+		self.useCommands();
+		switch (self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog)) {
+			case KeyDispatchOutcome.FocusNext:
+				return !self.host.focusNext().isNone;
+			case KeyDispatchOutcome.FocusPrev:
+				return !self.host.focusPrev().isNone;
+			case KeyDispatchOutcome.Cancel:
+				return self.cancel();
+			case KeyDispatchOutcome.Activate:
+				return self.activateFocused() || self.host.dispatchKey(pressed);
+			case KeyDispatchOutcome.Unhandled:
+				return self.host.dispatchKey(pressed) || self.scrollByKey(pressed);
+			default:
+				return true;
+		}
+	}
+
+	/// Scrolls the view that has the focus with an arrow key, a page key, Home or End.
+	private bool scrollByKey(KeyChord pressed) {
+		Handle<View> node = self.host.focusedHandle;
+		Rect? shown = self.host.layout.frame.rectOf(self.host.tree, node);
+		if (shown == null || self.host.tree.kindOf(node) != ControlKind.Viewport || pressed.held(self.isAppleShortcuts) != HeldKeys()) {
+			return false;
+		}
+		bool isSideways = self.host.tree.viewportModeOf(node) == ViewportMode.ScrollX;
+		f64 page = Math.max(KEY_SCROLL, (isSideways ? shown.width : shown.height) - KEY_SCROLL);
+		f64 all = isSideways ? self.host.tree.viewportContentWidthOf(node) : self.host.tree.viewportContentHeightOf(node);
+		switch (pressed.move) {
+			case MoveKey.Up:
+				return self.scrollFrom(node, 0.0, -KEY_SCROLL);
+			case MoveKey.Down:
+				return self.scrollFrom(node, 0.0, KEY_SCROLL);
+			case MoveKey.Left:
+				return self.scrollFrom(node, -KEY_SCROLL, 0.0);
+			case MoveKey.Right:
+				return self.scrollFrom(node, KEY_SCROLL, 0.0);
+			case MoveKey.PageUp:
+				return self.scrollFrom(node, isSideways ? -page : 0.0, isSideways ? 0.0 : -page);
+			case MoveKey.PageDown:
+				return self.scrollFrom(node, isSideways ? page : 0.0, isSideways ? 0.0 : page);
+			case MoveKey.Home:
+				return self.scrollFrom(node, isSideways ? -all : 0.0, isSideways ? 0.0 : -all);
+			case MoveKey.End:
+				return self.scrollFrom(node, isSideways ? all : 0.0, isSideways ? 0.0 : all);
+			case MoveKey.None:
+				return false;
+		}
+	}
+
 	public bool dispatchEvent(UISyntheticEvent ev) {
 		self.ensureOpen();
 		switch (ev) {
-			case UISyntheticEvent.Click(target):
+			case UISyntheticEvent.Click(target, held):
+				self.host.held = held;
 				return self.host.dispatchClick(target);
 			case UISyntheticEvent.DoubleClick(target):
 				if (!self.host.tree.isValid(target)) {
@@ -425,14 +638,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 					return self.host.dispatchSlider(target, self.gestures.previewValue, true);
 				}
 				return self.host.dispatchSlider(target, self.gestures.previewValue, false);
-			case UISyntheticEvent.PointerDown(x, y, _ts):
+			case UISyntheticEvent.PointerDown(x, y, _ts, held):
+				self.host.held = held;
 				return self.press(x, y);
-			case UISyntheticEvent.PointerMove(x, y, _ts):
+			case UISyntheticEvent.PointerMove(x, y, _ts, held):
+				self.host.held = held;
 				Handle<View> active = self.pressedNode;
 				if (active.isNone) {
 					return false;
 				}
-				GestureActionKind moveAct = self.gestures.pointerMove(x, y);
+				GestureActionKind moveAct = self.gestures.pointerMove(x, y, held.alt);
 				if (moveAct == GestureActionKind.DragPreview && self.host.tree.kindOf(active) == ControlKind.Slider) {
 					return self.host.dispatchSlider(active, self.gestures.previewValue, false);
 				}
@@ -440,43 +655,20 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 					self.drag(DragPhase.Move, Point(x, y));
 				}
 				return true;
-			case UISyntheticEvent.PointerUp(x, y, ts):
+			case UISyntheticEvent.PointerUp(x, y, ts, held):
+				self.host.held = held;
 				return self.release(x, y, ts);
+			case UISyntheticEvent.PointerCancel(_ts):
+				return self.cancelPress();
+			case UISyntheticEvent.Pinch(x, y, factor):
+				return self.pinch(x, y, factor);
 			case UISyntheticEvent.KeyPress(chord):
 				KeyChord? pressed = KeyChord.parse(chord);
-				if (pressed == null || self.typesInField(pressed)) {
-					return false;
-				}
-				KeyDispatchOutcome res = self.keymap.press(pressed, self.commands, self.isAppleShortcuts);
-				switch (res) {
-					case KeyDispatchOutcome.FocusNext:
-						return !self.host.focusNext().isNone;
-					case KeyDispatchOutcome.FocusPrev:
-						return !self.host.focusPrev().isNone;
-					case KeyDispatchOutcome.Cancel:
-						return self.cancel();
-					case KeyDispatchOutcome.Command:
-						return true;
-					case KeyDispatchOutcome.Undo:
-						return true;
-					case KeyDispatchOutcome.Redo:
-						return true;
-					case KeyDispatchOutcome.Activate:
-						return self.activateFocused();
-					case KeyDispatchOutcome.Unhandled:
-						return false;
-				}
+				return pressed != null && !self.typesInField(pressed) && self.pressKey(pressed);
 			case UISyntheticEvent.Scroll(target, deltaX, deltaY):
 				return Math.isFinite(deltaX) && Math.isFinite(deltaY) && self.host.isInteractable(target) && self.scrollFrom(target, deltaX, deltaY);
 			case UISyntheticEvent.Resize(width, height):
-				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
-					return false;
-				}
-				self.backend.resizeSurface(width, height);
-				self.viewportW = width;
-				self.viewportH = height;
-				self.host.syncFrame(width, height);
-				return true;
+				return self.fit(Size(width, height), null, null);
 			case UISyntheticEvent.TextInput(target, text):
 				return self.host.dispatchSetText(target, text);
 			case UISyntheticEvent.SetSlider(target, value, commit):
@@ -493,15 +685,56 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 				self.host.themeMode = themeMode;
 				return true;
 			case UISyntheticEvent.SetScale(backingScale):
-				if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
-					return false;
-				}
-				self.backend.setBackingScale(backingScale);
-				self.backingScale = backingScale;
-				self.host.backingScale = backingScale;
-				self.host.syncFrame(self.viewportW, self.viewportH);
-				return true;
+				return self.fit(null, null, backingScale);
+			case UISyntheticEvent.SetRefreshRate(hertz):
+				return self.fit(null, hertz, null);
 		}
+	}
+
+	/// Shows the content for a window whose content is `size` large, on a display that shows `refreshHz` pictures a second and has
+	/// `scale` pixels for a point. A backend calls it whenever the system says that one of the three may be another one, and it's all in
+	/// one frame. A window can be on no display for a moment, after its display was unplugged. Then these are null, and the last ones
+	/// stay until it's on the next one.
+	///
+	/// `safeArea` is the room at the edges that the content has to leave free: for a notch, round corners, the bars of the system and
+	/// the keyboard.
+	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets()) {
+		self.ensureOpen();
+		bool isResized = size.width != self.viewportW || size.height != self.viewportH;
+		try {
+			if (safeArea != self.host.safeArea) {
+				leaveFree(self.host, safeArea);
+			}
+			self.fit(isResized ? size : null, refreshHz == self.display.rate.peek() ? null : refreshHz, scale == self.display.pixels.peek() ? null : scale);
+		} catch (IError error) {
+			self.report(error);
+		}
+	}
+
+	/// Takes the values that aren't null, unless one of them is impossible, and arranges the window for them. False if it took none.
+	private bool fit(Size? size, f64? refreshHz, f64? scale) {
+		if (refreshHz != null && (!Math.isFinite(refreshHz) || refreshHz <= 0.0) || scale != null && (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE)) {
+			return false;
+		}
+		if (size != null && (!Math.isFinite(size.width) || !Math.isFinite(size.height) || size.width < 1.0 || size.height < 1.0 || size.width > UI_MAX_SURFACE_DIM || size.height > UI_MAX_SURFACE_DIM)) {
+			return false;
+		}
+		if (refreshHz != null) {
+			self.display.rate.value = refreshHz;
+		}
+		if (scale != null) {
+			self.backend.setBackingScale(scale);
+			self.display.pixels.value = scale;
+		}
+		if (size != null) {
+			self.backend.resizeSurface(size.width, size.height);
+			self.viewportW = size.width;
+			self.viewportH = size.height;
+		}
+		if (size != null || scale != null) {
+			self.host.syncFrame(self.viewportW, self.viewportH);
+		}
+		return size != null || scale != null || refreshHz != null;
 	}
 
 	public void captureFrame(FrameBuffer into) {
@@ -521,7 +754,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	/// Closes the window and returns at once, for a backend whose window was closed. The commands belong to the app: those that work in
+	/// the background go on, and the end of the app waits for them.
+	@noThrow public void closeAtOnce() {
 		if (self.isClosed) {
 			return;
 		}
@@ -530,6 +765,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.host.commands = null;
 		self.commands.askFirst = null;
 		self.commands.showError = null;
+		self.commands.hasDialog = null;
+		try {
+			self.app?.forget(self);
+		} catch (IError ignored) {}
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {
@@ -558,10 +797,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 				}
 			} catch (IError ignored) {}
 		}
-		self.closeInternal();
+		self.closeAtOnce();
 	}
 
 	~UISession() {
-		self.closeInternal();
+		self.closeAtOnce();
 	}
 }

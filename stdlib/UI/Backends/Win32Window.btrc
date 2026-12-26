@@ -1,0 +1,211 @@
+//! Win32Window: a window of Windows that a `Win32Backend` fills, and what the display can do that it is on.
+
+import Library.Geometry.{Point, Rect};
+import Library.Interop.Windows.WideString;
+import Library.System.Env;
+import Library.UI.Backends.{Win32Constants, Win32Program};
+import Library.UI.FrameBuffer;
+import Library.UI.RawWin32;
+import Library.UI.ThemeCatalog;
+
+/// How many pictures a second the display shows that most of `window` is on, or null if Windows doesn't say. The settings of a display
+/// have a whole number, such as 59 for 59.94. The window manager knows better when the two belong together.
+f64? refreshRateOf(HWND window) {
+	Win32Monitor? monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+	if (monitor == null) {
+		return null;
+	}
+	MONITORINFOEXW info = MONITORINFOEXW();
+	DEVMODEW mode = DEVMODEW();
+	if (GetMonitorInfoW(monitor, info) == 0) {
+		return null;
+	}
+	MemoryRange<u16> name = MemoryRange.allocate<u16>(i64(info.szDevice.length) + 1);
+	for (i64 i = 0; i < info.szDevice.length; i += 1) {
+		name[i] = info.szDevice[i];
+	}
+	// 0 and 1 stand for "the display's own rate".
+	f64 whole = EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, mode) != 0 && mode.dmDisplayFrequency > 1 ? f64(mode.dmDisplayFrequency) : 0.0;
+	DWM_TIMING_INFO timing = DWM_TIMING_INFO();
+	bool isKnown = DwmGetCompositionTimingInfo(timing) >= 0 && timing.rateRefresh.uiDenominator != 0;
+	f64 composed = isKnown ? f64(timing.rateRefresh.uiNumerator) / f64(timing.rateRefresh.uiDenominator) : 0.0;
+	if (composed > 1.0 && (whole == 0.0 || Math.abs(composed - whole) <= 1.0)) {
+		return composed;
+	}
+	return whole > 0.0 ? whole : null;
+}
+
+/// How many pixels a point has in `window`.
+f64 scaleOf(HWND window) {
+	u32 inch = GetDpiForWindow(window);
+	return inch > 0 ? f64(inch) / PIXELS_AN_INCH : 1.0;
+}
+
+/// Whether the program works beside the person at the computer, whose windows then stay in front and keep the keys.
+bool worksInBackground() {
+	return Env.getBool("BTRC_GUI_BACKGROUND", false);
+}
+
+/// A window with a title bar. Whoever makes it closes it.
+public class Win32Window {
+	private HWND? window = null;
+	private const Win32Program program;
+	private i64 owner = -1;
+	private bool isInBackground;
+	/// Whether a menu bar is between the title and the content.
+	bool hasBar = false;
+	/// Who takes the messages of the window before Windows does.
+	WindowHandler? follower = null;
+	/// Asks whether the window may close, when a person wants that. Without it, it closes.
+	public @ui Function<bool()>? onClose = null;
+	public bool isClosed { get; private set; } = false;
+	/// Whether the person or the app has closed the window, and only `close` is left to do.
+	bool isLeft { get; private set; } = false;
+
+	/// Has the loop close the window once it's done with what it does now.
+	void leave() {
+		self.isLeft = true;
+		PostMessageW(self.handle(), WM_NULL, 0, 0);
+	}
+
+	private Win32Window(Win32Program program, string title, bool isInBackground) {
+		self.program = program;
+		self.isInBackground = isInBackground;
+		self.owner = program.follow((window, message, first, second, place) => @weak(self)?.take(window, message, first, second, place));
+		try {
+			self.window = program.open(title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, null, self.owner, 0);
+		} catch (IError error) {
+			program.forget(self.owner);
+			throw error;
+		}
+	}
+
+	/// Opens a window whose content is `width` by `height` points large. `show` puts it on the display.
+	static Win32Window create(Win32Program program, string title, f64 width, f64 height, ThemeMode theme = ThemeMode.Dark) {
+		Win32Window made = Win32Window(program, title, worksInBackground());
+		try {
+			made.setThemeMode(theme);
+			made.setContentSize(width, height);
+		} catch (IError error) {
+			made.close();
+			throw error;
+		}
+		return made;
+	}
+
+	private i64? take(u64 window, u32 message, u64 first, i64 second, i64 place) {
+		WindowHandler? follower = self.follower;
+		i64? answer = follower != null && !self.isClosed ? follower(window, message, first, second, place) : null;
+		if (answer != null) {
+			return answer;
+		}
+		switch (message) {
+			case WM_ERASEBKGND:
+				return 1;
+			case WM_CLOSE:
+				// The program's loop closes it, since that waits for the commands that still work.
+				@ui Function<bool()>? mayClose = self.onClose;
+				self.isLeft = mayClose == null || mayClose();
+				return 0;
+			case WM_NCDESTROY:
+				// Windows takes a window away when the one that owns it goes.
+				self.window = null;
+				self.isLeft = true;
+				self.isClosed = true;
+				return null;
+			default:
+				return null;
+		}
+	}
+
+	/// The window as Windows knows it.
+	HWND handle() {
+		HWND? window = self.window;
+		if (self.isClosed || window == null) {
+			throw StateError("Win32Window is closed");
+		}
+		return window;
+	}
+
+	/// How many pixels a point has on the display that the window is on.
+	public f64 backingScaleFactor { get => scaleOf(self.handle()); }
+
+	/// The refresh rate and the scale of the display that most of the window is on. The rate is null if Windows doesn't say it.
+	public (f64?, f64) display {
+		get {
+			HWND window = self.handle();
+			return (refreshRateOf(window), scaleOf(window));
+		}
+	}
+
+	/// The size of its content.
+	public Size contentSize {
+		get {
+			HWND window = self.handle();
+			RECT size = GetClientRect(window);
+			f64 scale = scaleOf(window);
+			return Size(f64(size.right) / scale, f64(size.bottom) / scale);
+		}
+	}
+
+	bool isMinimized { get => IsIconic(self.handle()) != 0; }
+
+	/// Shows the window in front and gives it the keys. With `BTRC_GUI_BACKGROUND=1` it is shown behind the others.
+	public void show() {
+		HWND window = self.handle();
+		if (self.isInBackground) {
+			SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+		} else {
+			ShowWindow(window, SW_SHOW);
+		}
+		UpdateWindow(window);
+	}
+
+	public void setTitle(string title) {
+		SetWindowTextW(self.handle(), utf8ToWideNullTerminated(title.replace("\0", "")));
+	}
+
+	/// Colors the title bar for `theme`, and lets the desktop shine through it where Windows can.
+	public void setThemeMode(ThemeMode theme) {
+		HWND window = self.handle();
+		setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, theme == ThemeMode.Light ? 0 : 1);
+		setWindowNumber(window, DWMWA_SYSTEMBACKDROP_TYPE, theme == ThemeMode.HighContrast ? DWMSBT_NONE : DWMSBT_MAINWINDOW);
+	}
+
+	/// Makes the content `width` by `height` points large, and leaves the top left corner of the window where it is.
+	public void setContentSize(f64 width, f64 height) {
+		HWND window = self.handle();
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"the content of a window has to be 1 to {UI_MAX_SURFACE_DIM} points large");
+		}
+		u32 inch = GetDpiForWindow(window);
+		f64 scale = f64(inch) / PIXELS_AN_INCH;
+		MemoryRange<RECT> frame = MemoryRange.allocate<RECT>(1);
+		frame[0] = RECT(0, 0, i32(Math.round(width * scale)), i32(Math.round(height * scale)));
+		AdjustWindowRectExForDpi(frame, u32(GetWindowLongPtrW(window, GWL_STYLE)), self.hasBar ? 1 : 0, WS_EX_CONTROLPARENT, inch);
+		SetWindowPos(window, 0, 0, 0, frame[0].right - frame[0].left, frame[0].bottom - frame[0].top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+
+	/// Whether nothing of the program may take the keys away from another one.
+	bool staysBehind { get => self.isInBackground; }
+
+	@closes @noThrow public void close() {
+		HWND? window = self.window;
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.window = null;
+		self.follower = null;
+		try {
+			if (window != null) {
+				DestroyWindow(window);
+			}
+			self.program.forget(self.owner);
+		} catch (IError ignored) {}
+	}
+
+	~Win32Window() {
+		self.close();
+	}
+}

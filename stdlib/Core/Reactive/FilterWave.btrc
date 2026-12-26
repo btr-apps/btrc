@@ -1,0 +1,223 @@
+//! FilterWave: items that the program's threads look at with a new filter, those beside the view first.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue, Thread};
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Memory.{Memory, Storage};
+import Library.Core.Reactive.{ItemSource, ItemTable};
+import Library.Core.Time.Clock;
+import Library.Core.Vector;
+
+/// How many items a thread looks at before it says what it has found.
+const i64 PART = 256;
+/// For how long a thread goes on before more urgent jobs get their turn.
+const i64 TURN_NANOS = 1000000;
+
+/// What a part has in place of the number of its rows, plus one.
+const i64 NOT_YET = 0;
+const i64 HAS_FAILED = -1;
+
+/// Items on both sides of those that the main thread has looked at, and which of them the threads have picked.
+///
+/// The threads read the list's own blocks. So the list can change meanwhile, and nobody copies an item for them. Below and above the items
+/// are in parts, number 0 of each side beside those that were looked at.
+class FilterWave<T> {
+	private const @ui @send Function<bool(T)> isShown;
+	private const Vector<ItemBlock<T>> blocks;
+	/// The keys in the order of the list. In `found` each part has those that were picked at its beginning, and `counts` says how many.
+	private const Storage<Handle<T>> keys;
+	private const Storage<Handle<T>> found;
+	private const Storage<AtomicCell<i64>> counts;
+	/// How many parts have a thread.
+	private const Atomic<i64> given = Atomic<i64>(0);
+	/// Whether the main thread knows that there is something for it.
+	private const Atomic<bool> isTold = Atomic<bool>(false);
+
+	/// How many items there are above and below, and the place in the list that the first of each had when the threads got them.
+	const i64 above;
+	const i64 below;
+	const i64 placeAbove;
+	const i64 placeBelow;
+	/// The last change of an item, and how many changes the list had, at that time.
+	const i64 revision;
+	const i64 changeCount;
+
+	/// The `above` items before the place `from`, and the `below` items from `end` on.
+	FilterWave(ItemSource<T> items, @ui @send Function<bool(T)> isShown, i64 from, i64 end, i64 above, i64 below, i64 changeCount) {
+		Storage<Handle<T>> keys = Storage.withRoom<Handle<T>>(above + below);
+		keys.count = above + below;
+		items.copyKeys(from - above, from, keys, 0);
+		items.copyKeys(end, end + below, keys, above);
+		Storage<Handle<T>> found = Storage.withRoom<Handle<T>>(above + below);
+		found.count = above + below;
+		self.isShown = isShown;
+		self.keys = keys;
+		self.found = found;
+		self.counts = Storage.zeroed<AtomicCell<i64>>(FilterWave.partsOf<T>(below) + FilterWave.partsOf<T>(above));
+		self.above = above;
+		self.below = below;
+		self.placeAbove = from - above;
+		self.placeBelow = end;
+		self.revision = items.lastRevision();
+		self.changeCount = changeCount;
+		self.blocks = items.table.lend();
+	}
+
+	/// Whoever has this last gives the blocks back, on whatever thread.
+	~FilterWave() {
+		for block in self.blocks {
+			block.giveBack();
+		}
+	}
+
+	@inline @realtime @send private static i64 partsOf(i64 count) {
+		return (count + PART - 1) / PART;
+	}
+
+	@inline @realtime @send i64 partsBelow { get => FilterWave.partsOf<T>(self.below); }
+	@inline @realtime @send i64 partsAbove { get => FilterWave.partsOf<T>(self.above); }
+
+	/// Where the keys of a part begin and end.
+	@inline @realtime @send i64 startOf(bool isBelow, i64 part) {
+		return isBelow ? self.above + part * PART : Math.max(0, self.above - (part + 1) * PART);
+	}
+
+	@inline @realtime @send i64 endOf(bool isBelow, i64 part) {
+		return isBelow ? Math.min(self.above + self.below, self.above + (part + 1) * PART) : self.above - part * PART;
+	}
+
+	/// How many items of a part were picked, plus one, or `NOT_YET`, or `HAS_FAILED`.
+	@inline @realtime @send i64 countOf(bool isBelow, i64 part) {
+		return Memory.atomicLoad(Memory.read(self.counts.start, isBelow ? part : self.partsBelow + part), i32(MemoryOrder.SequentiallyConsistent));
+	}
+
+	/// The key at a place of `keys`.
+	@inline @realtime Handle<T> keyAt(i64 index) {
+		return Memory.read(self.keys.start, index);
+	}
+
+	/// Adds what was picked of a part to `into`.
+	void copyFound(bool isBelow, i64 part, Vector<Handle<T>> into) {
+		i64 length = into.length;
+		i64 count = self.countOf(isBelow, part) - 1;
+		into.resize(length + count, Handle<T>());
+		Memory.move(Memory.offset(into.storage.start, length), Memory.offset(self.found.start, self.startOf(isBelow, part)), count);
+	}
+
+	/// The main thread looks for what is new. A thread that finds something after this tells it again.
+	void listen() {
+		self.isTold.set(false, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// What each of the threads does: part after part until there is none left. Returns true if it stopped so that more urgent jobs get
+	/// their turn.
+	@send bool work(RunningJob job, MainSender<bool> news) {
+		i64 parts = self.partsBelow + self.partsAbove;
+		i64 until = Clock.monotonicNanos() + TURN_NANOS;
+		while (!job.isStale) {
+			i64 number = self.given.add(1, MemoryOrder.Relaxed);
+			if (number >= parts) {
+				return false;
+			}
+			// Both sides in turn, and then the rest of the longer one.
+			i64 both = Math.min(self.partsBelow, self.partsAbove);
+			bool isBelow = number < both * 2 ? number % 2 == 0 : self.partsBelow > self.partsAbove;
+			i64 part = number < both * 2 ? number / 2 : number - both;
+			i64 count = HAS_FAILED;
+			try {
+				count = self.look(self.startOf(isBelow, part), self.endOf(isBelow, part)) + 1;
+			} catch (IError forTheReader) {}
+			i64 cell = isBelow ? part : self.partsBelow + part;
+			Memory.atomicStore(Memory.read(self.counts.start, cell), count, i32(MemoryOrder.SequentiallyConsistent));
+			if (self.isTold.trySet(false, true, MemoryOrder.SequentiallyConsistent)) {
+				news.send(true);
+			}
+			if (Clock.monotonicNanos() >= until) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Looks at the items of some keys, and returns how many it has picked.
+	@send private i64 look(i64 start, i64 end) {
+		i64 count = 0;
+		i64 number = -1;
+		ItemBlock<T>? block = null;
+		for (i64 i = start; i < end; i += 1) {
+			Handle<T> key = Memory.read(self.keys.start, i);
+			if (key.slot / ITEM_BLOCK != number) {
+				number = key.slot / ITEM_BLOCK;
+				block = self.blocks[number];
+			}
+			T? item = block?.get(key.slot % ITEM_BLOCK);
+			if (item != null && self.isShown(item)) {
+				Memory.write(self.found.start, start + count, key);
+				count += 1;
+			}
+		}
+		return count;
+	}
+}
+
+/// The threads that look at waves, for one `Filtered`.
+///
+/// Only a `Filtered` with a filter that they can run knows more of them than this. They can be the last ones to have an item, so with them
+/// its destructor has to be one that every thread can run.
+interface IFilterThreads<T> {
+	/// Gives them the `above` items before the place `from`, and the `below` items from `end` on.
+	FilterWave<T> start(ItemSource<T> items, @ui @send Function<bool(T)> isShown, i64 from, i64 end, i64 above, i64 below, i64 changeCount);
+
+	/// Nobody needs what they look at now.
+	void stop();
+}
+
+/// A job, which knows the queue that it goes back to when it has had its turn, and where the main thread hears of what it finds.
+struct FilterJob<T> {
+	FilterWave<T> wave;
+	JobSlots<FilterJob<T>> jobs;
+	MainSender<bool> news;
+}
+
+class FilterThreads<T> implements IFilterThreads<T> {
+	private JobGroup group;
+	private JobSlots<FilterJob<T>> jobs;
+	private MainQueue<bool> news;
+
+	/// Calls `hear` on the main thread when a thread has found something.
+	FilterThreads(@ui Function<void()> hear) {
+		MainQueue<bool> news = MainQueue<bool>((_isNew) => {
+			hear();
+		});
+		JobGroup group = JobGroup();
+		JobSlots<FilterJob<T>> jobs = JobSlots<FilterJob<T>>(group, Thread.cpuCount(), (FilterJob<T> each, RunningJob job) => {
+			if (each.wave.work(job, each.news)) {
+				each.jobs.add(each, scoreOf(JobPriority.Visible, 0), 0, job.generation);
+			}
+		});
+		jobs.open();
+		self.group = group;
+		self.jobs = jobs;
+		self.news = news;
+	}
+
+	~FilterThreads() {
+		self.jobs.close();
+	}
+
+	public FilterWave<T> start(ItemSource<T> items, @ui @send Function<bool(T)> isShown, i64 from, i64 end, i64 above, i64 below, i64 changeCount) {
+		FilterWave<T> wave = FilterWave<T>(items, isShown, from, end, above, below, changeCount);
+		i64 generation = self.group.generation(0);
+		for (i64 i = Math.min(Thread.cpuCount(), wave.partsBelow + wave.partsAbove); i > 0; i -= 1) {
+			self.jobs.add(FilterJob<T>(wave, self.jobs, self.news.sender), scoreOf(JobPriority.Visible, 0), 0, generation);
+		}
+		return wave;
+	}
+
+	public void stop() {
+		self.group.startGeneration(0);
+		// They would have the room that the next ones need.
+		self.jobs.dropAll();
+	}
+}
