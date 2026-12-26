@@ -1,4 +1,5 @@
-//! Moved from test_const_fields.ConstFields.
+//! `public const` fields: only the constructors of their own type set them, and what a program has tested about one holds as long as the
+//! object does, also in another package.
 
 import Library.Testing.Test;
 

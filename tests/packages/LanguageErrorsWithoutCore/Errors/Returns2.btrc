@@ -1,4 +1,4 @@
-//! Moved from test_language.Errors.
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
 
 i32 f() {
 	return; // 2: error E0109: 'return' needs a value here: 'f' returns i32

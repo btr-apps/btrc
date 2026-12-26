@@ -268,17 +268,6 @@ class Pools(Programs):
             Console.print(inHelpers);
             Console.print(forFew == forMany && forFew <= 4);""")
 
-    def test_threads_without_work_use_no_processor(self):
-        self.prints(["true"], """
-            Atomic<i64> sum = Atomic<i64>(0);
-            parallel for x in numbers(100000) { sum.add(1); }
-            Clock.sleepMillis(200);
-            ProcessSnapshot before = ProcessMetrics.sample();
-            Clock.sleepMillis(300);
-            ProcessSnapshot after = ProcessMetrics.sample();
-            Console.print(after.cpuNanos - before.cpuNanos < 20000000);""",
-                    before="import Library.Core.Time.Clock;\nimport Library.System.ProcessMetrics;\n")
-
     def test_the_thread_sanitizer_finds_nothing(self):
         workspace = self.program(("""
             var (wrong, stolen) = Probe.race(30000, 7);

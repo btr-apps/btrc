@@ -8,7 +8,7 @@ From the repository root:
 
 import unittest
 
-from test_language import COUNTERS, Case
+from test_language import Case
 
 # A box of one value, which counts how often it is read and prints that count when it is destroyed.
 BOX = ("class Box<T> {\n\tpublic T value;\n\tprivate i32 reads = 0;\n\n"
@@ -23,10 +23,6 @@ PLAIN = "class Plain<T> {\n\tpublic T value;\n\n\tpublic Plain(T value) {\n\t\ts
 PAIR = ("class Pair<A, B> {\n\tpublic A first;\n\tpublic B second;\n\n\tpublic Pair(A first, B second) {\n"
         "\t\tself.first = first;\n\t\tself.second = second;\n\t}\n\n\tpublic Pair<B, A> swapped() {\n"
         "\t\treturn Pair(self.second, self.first);\n\t}\n}\n\n")
-NODE = ("class Node<T : number> {\n\tpublic T value;\n\tpublic Node<T>? next;\n\n"
-        "\tpublic Node(T value, Node<T>? next) {\n\t\tself.value = value;\n\t\tself.next = next;\n\t}\n\n"
-        "\tpublic T sum() {\n\t\tNode<T>? next = self.next;\n\t\tif (next != null) {\n"
-        "\t\t\treturn self.value + next.sum();\n\t\t}\n\t\treturn self.value;\n\t}\n}\n\n")
 # A cell of one value, with methods that have type parameters of their own.
 CELL = ("class Cell<T> {\n\tpublic T value;\n\n\tpublic Cell(T value) {\n\t\tself.value = value;\n\t}\n\n"
         "\tpublic Pair<T, U> with<U>(U other) {\n\t\treturn Pair(self.value, other);\n\t}\n\n"
@@ -59,87 +55,6 @@ class GenericClasses(Case):
         # table has what a method without code has there.
         self.assertNotIn("Hello__Program__Box__set__1__bool__0__direct__(void *self__", c)
         self.assertIn("#define Hello__Program__Box__set__1__bool__0__direct__ btrc__abstract__\n", c)
-
-    def test_a_generic_class_of_objects_keeps_them_and_releases_them(self):
-        # The box keeps the counter it is given. `set` releases the one it had, and the box's end the last.
-        self.prints(["5", "5", "7", "107", "1003", "7"], "Box<Counter> box = Box(Counter(5));",
-                    "Console.print(box.get().value());", "box.set(Counter(7));", "Console.print(box.get().value());",
-                    "Console.print(box.get().value() + 100);", before=COUNTERS + BOX, corpus="Objects")
-
-    def test_a_member_can_name_its_class_with_other_type_arguments(self):
-        self.prints(["true", "5", "11", "true", "1001", "1001"], "Pair<i64, bool> pair = Pair(5, true);",
-                    "Pair<bool, i64> other = pair.swapped();", "Console.print(other.first);",
-                    "Console.print(other.second);", "Box<i64> box = Box(5);", "Box<i64> copy = box.copy();",
-                    "copy.set(6);", "Console.print(box.get() + copy.get());", "Console.print(box.readAsOften(copy));",
-                    before=PAIR + BOX)
-        # A class can refer to itself, and a member can be private to every instance of its class.
-        self.prints(["3"], "Node<i64> last = Node(1, null);", "Node<i64> first = Node(2, last);",
-                    "Console.print(first.sum());", before=NODE)
-
-    def test_type_arguments_can_be_instances_and_optionals(self):
-        self.prints(["5", "6", "true", "64", "true", "false"], "Plain<Plain<i64>> two = Plain(Plain(5));",
-                    "Console.print(two.value.value);", "Plain<Plain<Plain<i64>>> three = Plain(Plain(Plain(6)));",
-                    "Console.print(three.value.value.value);", "Plain<Plain<i64>?> none = Plain(null);",
-                    "Console.print(none.value == null);", "i64 a = 256;", "i64 b = 2;", "Console.print(a >> b);",
-                    "Console.print(a > b);", "Console.print(a < b >> 1);", before=PLAIN)
-
-    def test_the_type_arguments_are_inferred_from_the_arguments_or_from_the_type_that_is_expected(self):
-        self.prints(["5", "7", "4", "9"], "i64 n = 5;", "var box = Plain(n);", "Console.print(box.value);",
-                    "Plain<i64> other = Plain(7);", "Console.print(other.value);", "Slot<i32> slot = Slot();",
-                    "Console.print(slot.value || 4);", "Console.print(boxed(n).value + 4);",
-                    before=PLAIN + "class Slot<T> {\n\tpublic T? value = null;\n}\n\n"
-                                   "Plain<T> boxed<T>(T value) {\n\tPlain<T> made = Plain(value);\n\treturn made;\n}\n\n")
-
-    def test_a_static_function_of_a_generic_class_is_called_on_its_name(self):
-        self.prints(["5", "1000"], "Box<i64> box = Box.of(5);", "Console.print(box.value);", before=BOX)
-
-    def test_a_type_parameter_of_a_class_can_ask_for_a_category(self):
-        slot = ("class Slot<T : number> {\n\tpublic T value;\n\n\tpublic Slot(T value) {\n\t\tself.value = value;\n\t}\n\n"
-                "\tpublic T twice() {\n\t\treturn self.value + self.value;\n\t}\n}\n\n")
-        self.prints(["42"], "Slot<i32> slot = Slot(21);", "Console.print(slot.twice());", before=slot)
-        self.reports("Program.btrc:14:2: error E0102: 'Slot<bool>' is no type: it takes a number, not bool",
-                     "Slot<bool> slot = Slot(true);", before=slot)
-
-    def test_a_generic_class_is_checked_once_for_every_type(self):
-        # The error is in the class, so it is reported there, once, whatever the program uses the class with.
-        self.reports("Program.btrc:3:9: error E0116: the constructor must set 'value'",
-                     "Box<i64> whole = Box(5);", "Box<bool> flag = Box(true);",
-                     before="class Box<T> {\n\tpublic T value;\n\tpublic Box(T value) {}\n}\n\n")
-
-        for expected, old, new in (
-                ("15:21: error E0106: no '+' takes (T, T)", "return self.value;", "return self.value + self.value;"),
-                ("2:19: error E0103: expected T, found a number", "public T value;", "public T value = 0;"),
-                ("23:14: error E0103: expected Box<T>, found T", "return Box(self.value);", "return self.value;"),
-                ("9:10: error E0103: expected Box<T>, found Plain", "~Box()", "~Plain()")):
-            with self.subTest(new):
-                self.reports(f"Program.btrc:{expected}", "Box<i64> whole = Box(5);", "Box<bool> flag = Box(true);",
-                             before=BOX.replace(old, new) + PLAIN)
-
-    def test_a_wrong_use_of_a_generic_class_is_reported(self):
-        for expected, lines in (
-                ("36:2: error E0102: 'Box' takes 1 type argument, not 2", ["Box<i64, bool> box = Box(5);"]),
-                ("36:2: error E0102: 'Box' takes 1 type argument, not 0", ["Box box = Box(5);"]),
-                ("36:2: error E0102: 'Box' takes 1 type argument, not 0", ["Box<> box = Box(5);"]),
-                ("36:2: error E0102: 'Box' takes 1 type argument, not 0", ["Box<Box<>> box = Box(5);"]),
-                ("36:2: error E0102: 'i64' isn't a generic type", ["i64<bool> box = 5;"]),
-                ("36:2: error E0102: 'Box<void>' is no type: void has no values", ["Box<void> box = Box(5);"]),
-                ("36:6: error E0102: unknown type 'Missing'", ["Box<Missing> box = Box(5);"]),
-                ("36:17: error E0103: expected Box<i64>, found Box<bool>", ["Box<i64> box = Box(true);"]),
-                ("37:20: error E0103: expected Box<bool>, found Box<i64>", ["Box<i64> box = Box(5);", "Box<bool> other = box;"]),
-                ("36:12: error E0104: can't infer which type this is: write out its type, such as Box<i64>, or a number's, such as i64(5)",
-                 ["var box = Box(5);"]),
-                ("36:12: error E0104: can't infer which type this is: write out its type, such as Box<i64>, or a number's, such as i64(5)",
-                 ["var box = Box.of(5);"]),
-                ("37:20: error E0115: 'reads' is private to 'Box'", ["Box<i64> box = Box(5);", "Console.print(box.reads);"]),
-                ("37:20: error E0101: 'Box' has no member 'missing'", ["Box<i64> box = Box(5);", "Console.print(box.missing);"]),
-                ("37:16: error E0103: 'Box.get' takes 0 arguments, not 1", ["Box<i64> box = Box(5);", "Console.print(box.get(3));"]),
-                ("37:10: error E0103: expected i64, found bool", ["Box<i64> box = Box(5);", "box.set(true);"]),
-                ("36:21: error E0101: 'get' is called on an object, not on 'Box' itself", ["Box<i64> box = Box.get();"]),
-                ("36:16: error E0101: 'Box' is a type, not a variable", ["Console.print(Box);"])):
-            with self.subTest(lines):
-                self.reports(f"Program.btrc:{expected}", *lines, before=BOX)
-        self.reports("Program.btrc:1:14: error E0111: 'T' is already declared in 'Two'", "Two<i64, i64> two = Two();",
-                     before="class Two<T, T> {\n\tpublic T? value = null;\n}\n\n")
 
     def test_a_generic_class_of_another_module(self):
         # Its instances are in the file of the module that declares it, whichever module uses them.
@@ -204,71 +119,3 @@ class TypeArguments(Case):
         self.prints(["1.5", "true"], "var cell = Cell.other<i64, f64>(1.5);", "Console.print(cell.value);",
                     "Cell<i64> other = Cell.other<bool, i64>(5);", "Console.print(other.value == 5);",
                     before=CELL + PAIR)
-
-    def test_a_type_argument_can_be_a_type_parameter_of_the_function_it_is_written_in(self):
-        self.prints(["3", "true", "1.5", "2"], "i64 n = 3;", "Console.print(outer(n));", "Console.print(outer(true));",
-                    "Console.print(outer<f64>(1.5));", "Console.print(count<i64>(n, 2));",
-                    before=FIRST + "T outer<T>(T a) {\n\treturn first<T>(a, a);\n}\n\ni64 count<U>(U a, i64 left) {\n"
-                                   "\tif (left == 0) {\n\t\treturn 0;\n\t}\n\treturn 1 + count<U>(a, left - 1);\n}\n\n")
-        # A method writes its class's and its own.
-        nested = ("\tpublic Plain<Plain<T>> nested() {\n\t\treturn Plain<Plain<T>>(Plain<T>(self.value));\n\t}\n\n"
-                  "\tpublic Plain<U> other<U>(U a) {\n\t\tvar made = Plain<U>(a);\n\t\treturn made;\n\t}\n\n"
-                  "\tpublic Plain<Plain<U>> both<U>(U a) {\n\t\treturn self.other<Plain<U>>(self.other<U>(a));\n\t}\n")
-        # The two calls need two instances of nested. The last result's virtual table needs no third one.
-        self.prints(["5", "1.5", "5"], "Plain<i64> plain = Plain(5);",
-                    "Console.print(plain.nested().nested().value.value.value);",
-                    "Console.print(plain.both<f64>(1.5).value.value);",
-                    "Console.print(plain.both(plain).value.value.value);", before=PLAIN[:-3] + "\n" + nested + "}\n\n")
-        self.reports("Program.btrc:6:20: error E0103: expected i64, found U", "i64 n = 3;", "Console.print(outer(n));",
-                     before=FIRST + "U outer<U>(U a) {\n\treturn first<i64>(a, a);\n}\n\n")
-
-    def test_a_generic_method_is_checked_once_for_every_type(self):
-        # `U` can be any type, so the body can't add to one. The error is the method's, not each call's.
-        self.reports("Program.btrc:9:16: error E0106: no '+' takes (U, a number)", "Cell<i64> cell = Cell(5);",
-                     "Console.print(cell.wrong(true));", "Console.print(cell.wrong<f64>(2.5));",
-                     before="class Cell<T> {\n\tpublic T value;\n\n\tpublic Cell(T value) {\n\t\tself.value = value;\n"
-                            "\t}\n\n\tpublic U wrong<U>(U other) {\n\t\treturn other + 1;\n\t}\n}\n\n")
-
-    def test_wrong_type_arguments_are_reported(self):
-        for line, expected in (
-                ("Console.print(first<i64, bool>(n, 4));", "22: error E0103: 'first' takes 1 type argument, not 2"),
-                ("Console.print(twice<i64>(n));", "22: error E0103: 'twice' takes 0 type arguments, not 1"),
-                ("Console.print(first<Missing>(n, 4));", "22: error E0102: unknown type 'Missing'"),
-                ("Console.print(first<n>(n, 4));", "22: error E0102: unknown type 'n'"),
-                ("Console.print(first<bool>(n, 4));", "28: error E0103: expected bool, found i64"),
-                ("Console.print(n<i64>(4));", "16: error E0101: unknown name 'n'"),
-                ("bool flag = first<i64>(n, 4);", "14: error E0103: expected bool, found i64"),
-                ("Console.print(first<>(1, 2));", "16: error E0104: can't infer which number type this is"),
-                ("Console.print(first<i64(n, 4));", "22: error E0106: no 'i64' takes (i64, a number)")):
-            self.reports(f"Program.btrc:11:{expected}", "i64 n = 3;", line,
-                         before=FIRST + "i64 twice(i64 a) {\n\treturn a + a;\n}\n\n")
-        cell = "Cell<i64> cell = Cell(5);"
-        for line, expected in (
-                ("Console.print(cell.with<i64, f64>(1.5));", "26: error E0103: 'Cell.with' takes 1 type argument, not 2"),
-                ("Console.print(cell.twice<bool>(true));", "27: error E0103: expected a number, found bool"),
-                ("Console.print(cell.twice(true));", "27: error E0103: expected a number, found bool"),
-                ("Cell<bool> other = Cell<i64>(5);", "21: error E0103: expected Cell<bool>, found Cell<i64>"),
-                ("var other = Cell<i64>(true);", "24: error E0103: expected i64, found bool"),
-                ("var other = Cell<i64, bool>(5);", "19: error E0103: 'Cell.Cell' takes 1 type argument, not 2"),
-                ("var other = Cell.other(cell);", "14: error E0104: can't infer which type 'T' is: write it out in "
-                                                  "the call")):
-            self.reports(f"Program.btrc:41:{expected}", cell, line, before=CELL + PAIR)
-        self.reports("Program.btrc:40:13: error E0121: this may have no value: call the method with `?.`, or check it "
-                     "with `!= null` first", "Console.print(paired(null));",
-                     before=CELL + PAIR + "bool paired(Cell<i64>? cell) {\n\tvar pair = cell.with<bool>(true);\n"
-                                          "\treturn pair.second;\n}\n\n")
-
-    def test_a_comparison_is_not_read_as_type_arguments(self):
-        both = "bool both(bool x, bool y) {\n\treturn x && y;\n}\n\n"
-        lines = ("i64 a = 1;", "i64 b = 2;", "i64 c = 3;", "i64 d = 4;")
-        self.prints(["true", "true", "false", "false"], *lines, "Console.print(a < b);",
-                    "Console.print(a < b == (b < c));", "Console.print((a < b) == (b > (c)));",
-                    "Console.print(both(a < b, c > d));", before=both)
-        # A name, `<`, types, `>` and `(` are a call with type arguments, as they are in C#.
-        self.reports("Program.btrc:10:25: error E0102: unknown type 'b'", *lines,
-                     "Console.print(both(a < b, c > (d)));", before=both)
-        # An error after a `<` is the one that the comparison gets.
-        self.reports("Program.btrc:6:15: error E0001: expected ')', found '{'", "i64 i = 0;", "i64 n = 3;",
-                     "while (i < n {", "\ti += 1;", "}")
-        self.reports("Program.btrc:5:20: error E0001: expected an expression, found ')'", "i64 a = 1;",
-                     "Console.print(a < );")

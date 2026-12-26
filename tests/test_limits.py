@@ -179,6 +179,12 @@ class Limits(unittest.TestCase):
             with self.subTest(check=name):
                 self.assertLessEqual(now, limit, f"{name} is over its limit: python3 -B tests/test_limits.py {name}")
 
+    def test_processes_end_by_their_numbers(self):
+        """A pattern that is empty, or wrong once, ends every process of this user: all that others run here, and the simulators."""
+        files = [path for path in hand_written() if path.relative_to(ROOT).parts[0] in ("stdlib", "tests", "tools")]
+        named = [str(path.relative_to(ROOT)) for path in files if re.search(rb"\b(p|kill)(kill|all)\b", path.read_bytes())]
+        self.assertEqual(named, [], "these end processes by a pattern in place of the number that the start gave")
+
 
 if __name__ == "__main__":
     today = measured()
