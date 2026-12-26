@@ -32,7 +32,7 @@ import Library.GPU.SoftwareRaster;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
 import Library.Game.Collider;
 import Library.Geometry.Camera3D;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 import Library.Game.SceneRenderer;

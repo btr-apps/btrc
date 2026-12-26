@@ -92,7 +92,7 @@ void requireDepthStencil(RenderPipelineDesc desc, GPUFeatures features) {
 		throw InvalidArgumentError(f"the DepthStencilState has a stencil test, and {webgpuFormatName(depth.format)} no stencil");
 	}
 	DepthBias bias = depth.depthBias;
-	if (!Math.isFinite(f64(bias.amount)) || !Math.isFinite(f64(bias.slopeScale)) || !Math.isFinite(f64(bias.clamp))) {
+	if (!Math.isFinite(bias.amount) || !Math.isFinite(bias.slopeScale) || !Math.isFinite(bias.clamp)) {
 		throw InvalidArgumentError("the numbers of a depth bias must be finite");
 	}
 	bool isTriangles = desc.topology == GPUTopology.TriangleList || desc.topology == GPUTopology.TriangleStrip;
@@ -262,7 +262,7 @@ void requireStages(GPUPipelineFacts? facts, GPULimits limits, GPUFeatures featur
 	// A format has 1, 2 or 4 channels, and each starts at a multiple of its size.
 	i64 channelBytes = size >> (channels >> 1);
 	i64 alignment = format == GPUFormat.RGB10A2Unorm ? 4 : (packed ? 1 : channelBytes);
-	return ((bytes + alignment - 1) & ~(alignment - 1)) + size;
+	return Math.alignUp(bytes, alignment) + size;
 }
 
 void requireSampleBytes(i64 bytes, GPULimits limits) {

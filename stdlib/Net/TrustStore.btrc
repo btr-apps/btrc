@@ -1,6 +1,7 @@
 //! TrustStore: the certificates that a peer's chain may end in: the system's own, or those that a program or a variable names in their place.
 
 import Library.Crypto.ASN1;
+import Library.Crypto.X509Anchors;
 import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
@@ -15,13 +16,16 @@ const i64 TRUST_MAX_REASONS = 4;
 
 /// The root certificates that are trusted, and those that never are. It checks a peer's chain against them.
 public class TrustStore implements ICertificateVerifier {
-	private Vector<X509Certificate> roots;
+	private X509AnchorList roots = X509AnchorList();
+	/// The same, ready for a search. It is made at the first one and again after a change.
+	private TrustAnchors? ready = null;
+	/// How long `skipped` was then.
+	private i64 readySkipped = 0;
 	/// Which certificates were found but not loaded: where each was, and why.
 	public Vector<string> skipped = Vector<string>();
 
 	/// Creates a store that trusts nobody until something is added.
 	public TrustStore() {
-		self.roots = Vector<X509Certificate>();
 	}
 
 	/// Creates a store of the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText`, as `addPEM` adds them.
@@ -201,21 +205,13 @@ public class TrustStore implements ICertificateVerifier {
 	@inline @realtime @range(min = 0) public i64 length { get => self.roots.length; }
 
 	/// Whether no certificates are loaded.
-	@inline @realtime public bool isEmpty { get => self.roots.isEmpty; }
+	@inline @realtime public bool isEmpty { get => self.roots.length == 0; }
 
-	/// Adds a parsed `X509Certificate` root CA, deduplicating by `rawDER` while merging any `TRUSTED CERTIFICATE` distrust OIDs.
+	/// Adds a root certificate as it is now, so what changes in `cert` later doesn't count here. If it is here already, it is rejected for
+	/// what either of the two is rejected for.
 	public void addRoot(X509Certificate cert) {
-		for existing in self.roots {
-			if (existing.rawDER == cert.rawDER) {
-				for rej in cert.auxRejectOIDs {
-					if (!existing.auxRejectOIDs.contains(rej)) {
-						existing.auxRejectOIDs.push(rej);
-					}
-				}
-				return;
-			}
-		}
-		self.roots.push(cert);
+		self.roots.add(cert);
+		self.ready = null;
 	}
 
 	/// Parses and adds a single DER-encoded root CA trust anchor (allowing legacy self-signed anchor signatures).
@@ -241,6 +237,51 @@ public class TrustStore implements ICertificateVerifier {
 		self.load(pemText.toBytes(), "the PEM text");
 	}
 
+	/// The certificates of this store as they are now, for a server whose threads all check their clients with them.
+	public TrustAnchors anchors() {
+		TrustAnchors? made = self.ready;
+		if (made != null && self.readySkipped == self.skipped.length) {
+			return made;
+		}
+		TrustAnchors fresh = TrustAnchors(self.roots.finish(), self.skipped.length);
+		self.ready = fresh;
+		self.readySkipped = self.skipped.length;
+		return fresh;
+	}
+
+	/// Parses `certChainDER` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
+	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		return self.anchors().verifyPeerChain(TrustAnchors.joined(certChainDER), serverName, nowUnixSeconds, requireServerAuth, requireClientAuth);
+	}
+}
+
+/// The certificates of a `TrustStore`, which nothing changes any more: any number of threads can check chains against them at the same time.
+/// A check parses the peer's certificates and the one or two of these that it needs, however many there are. What it takes and gives belongs to one
+/// side alone. So the compiler lets every thread put it into objects of its own.
+public class TrustAnchors {
+	private const X509Anchors roots;
+	/// How many certificates the store found but couldn't load, for its errors.
+	private const i64 leftOut;
+
+	TrustAnchors(X509Anchors roots, i64 leftOut) {
+		self.roots = roots;
+		self.leftOut = leftOut;
+	}
+
+	/// The certificates of a peer in DER, one behind the other, as `verifyPeerChain` takes them. The first one is the peer's own.
+	@exclusive public static MemoryRange<u8> joined(Vector<const MemoryRange<u8>> certChainDER) {
+		try {
+			// The compiler can't tell that nothing else has what was joined. Of a copy it can.
+			return ASN1.join(certChainDER).clone();
+		} catch (FormatError e) {
+			throw TrustAnchors.malformed(e);
+		}
+	}
+
+	private static TLSCertificateError malformed(FormatError why) {
+		return TLSCertificateError(f"malformed X.509 certificate from the peer: {why.message()}", X509VerifyStatus.MalformedCertificate);
+	}
+
 	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
 	/// a chain it proves nothing, so it is passed over.
 	private static bool isLegacyRoot(const MemoryRange<u8> der) {
@@ -252,10 +293,13 @@ public class TrustStore implements ICertificateVerifier {
 		}
 	}
 
-	/// Parses `certChainDER` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
-	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
-		if (certChainDER.isEmpty) {
-			throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
+	/// The certificates that a peer sent, without a root at their end that proves nothing.
+	private static Vector<X509Certificate> parsed(const MemoryRange<u8> certificates) {
+		Vector<const MemoryRange<u8>> certChainDER = [];
+		try {
+			certChainDER = ASN1.split(certificates);
+		} catch (FormatError e) {
+			throw TrustAnchors.malformed(e);
 		}
 		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDER.length);
 		for (i64 i = 0; i < certChainDER.length; i += 1) {
@@ -263,18 +307,27 @@ public class TrustStore implements ICertificateVerifier {
 			try {
 				chain.push(parsePeerCertificate(der));
 			} catch (TLSCertificateError e) {
-				if (i == 0 || !TrustStore.isLegacyRoot(der)) {
+				if (i == 0 || !TrustAnchors.isLegacyRoot(der)) {
 					throw e;
 				}
 			}
 		}
-		i64 nowSec = nowUnixSeconds || Clock.unixSeconds();
-		X509VerifyResult res = X509Chain.verify(chain, self.roots, certificateHost(serverName), nowSec, requireServerAuth, requireClientAuth);
-		if (!res.isValid) {
-			string left = res.status == X509VerifyStatus.UntrustedRoot && !self.skipped.isEmpty ? f" ({self.skipped.length} certificates of the trust store couldn't be loaded)" : "";
-			throw TLSCertificateError(f"{res.detail}{left}", res.status);
+		return chain;
+	}
+
+	/// Parses `chain`, which `joined` makes of the certificates that a peer sent, and verifies it against these certificates for `serverName`.
+	/// Returns the peer's own.
+	@exclusive @send public X509Certificate verifyPeerChain(@exclusive const MemoryRange<u8> chain, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		Vector<X509Certificate> certificates = TrustAnchors.parsed(chain);
+		if (certificates.isEmpty) {
+			throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 		}
-		return chain[0];
+		X509VerifyResult found = X509Chain.verifyWith(self.roots, certificates, certificateHost(serverName), nowUnixSeconds || Clock.unixSeconds(), requireServerAuth, requireClientAuth);
+		if (!found.isValid) {
+			string left = found.status == X509VerifyStatus.UntrustedRoot && self.leftOut > 0 ? f" ({self.leftOut} certificates of the trust store couldn't be loaded)" : "";
+			throw TLSCertificateError(f"{found.detail}{left}", found.status);
+		}
+		return certificates[0];
 	}
 }
 

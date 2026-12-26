@@ -1,8 +1,13 @@
 //! Linux target overlay extending `c`: ELF dynamic-export live flag, and Linux probe guard.
+//!
+//! `-z now` has the loader find all functions of the C library when a program starts. Without it, glibc finds each at its
+//! first call, and puts the caller's vector registers on the stack before it does. What a function computed from a secret
+//! would stay there, deeper than `@dataIndependentTiming` clears. With `-z relro` the loader then makes the table of these
+//! functions read-only, so that no wrong write can change where a call goes.
 
 @extends(c)
 @default(system = "Linux")
-@flags("-lpthread", "-ldl", stage = link)
+@flags("-lpthread", "-ldl", "-Wl,-z,relro,-z,now", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
 @flags("-shared", "-Wl,-soname,{file}", "-Wl,-Bsymbolic", stage = link, profile = shared, replace)
 @flags("-Wl,-rpath,$ORIGIN", stage = beside)

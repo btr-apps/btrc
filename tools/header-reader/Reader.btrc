@@ -76,6 +76,29 @@ class Reader extends Grammar {
 			self.begin(start);
 			self.skip();
 		}
+		self.keepWords(start, limit);
+	}
+
+	/// It can also be words that stand before a method or a property. Nothing is made of these.
+	override void readInside() {
+		i64 start = self.at;
+		i64 limit = self.packing();
+		Vector<string> around = self.stated;
+		self.stated = [];
+		try {
+			Said said = Said();
+			self.says(said);
+			if (self.names.isName(self.token)) {
+				self.readDeclaration(said);
+			}
+			self.keepWords(start, limit);
+		} finally {
+			self.stated = around;
+		}
+	}
+
+	/// Keeps the tokens since `start` for each name that they declare, if someone asks for them.
+	private void keepWords(i64 start, i64 limit) {
 		Map<string, Vector<i64>>? kept = self.found.statements;
 		if (kept == null) {
 			return;

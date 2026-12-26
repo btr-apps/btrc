@@ -146,7 +146,9 @@ Subject make(i64 kind, End end) {
 """
 
 
-class OutOfMemory(unittest.TestCase):
+class FailingMemory(unittest.TestCase):
+    """Programs that choose the storage that there is no memory for."""
+
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory(prefix="btrc-test-")
@@ -183,6 +185,8 @@ class OutOfMemory(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
+
+class OutOfMemory(FailingMemory):
     COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.Handle Core.Collections.HandleTable Core.Collections.Deque"
 
     def test_a_call_that_fails_changes_nothing(self):

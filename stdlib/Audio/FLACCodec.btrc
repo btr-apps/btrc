@@ -18,7 +18,7 @@
 
 import Library.Audio.ContainerHeaders;
 import Library.Audio.FLACFrameDecoder;
-import Library.Core.Bytes.BitStream;
+import Library.Core.Bytes.{BitStream, CRC8, CRC16};
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Crypto.Legacy;
@@ -149,7 +149,6 @@ public class FLACCodec {
 		out.write(FLACStreamInfoHeader(u16(longest), u16(longest), streamPacked = streamPacked));
 		out.writeBytes(FLACCodec.computeAudioMD5(audio));
 
-		FLACChecksums checksums = FLACChecksums();
 		i64 frameIdx = 0;
 		i64 offset = 0;
 		Vector<MemoryRange<i32>> channels = audio.channelPCM;
@@ -163,7 +162,7 @@ public class FLACCodec {
 			FLACCodec.writeCodedNumber(header, frameIdx);
 			header.writeU16BE(u16(count - 1));
 			MemoryRange<u8> headerBytes = header.toMemoryRange();
-			header.writeU8(checksums.ofHeader(headerBytes));
+			header.writeU8(CRC8.compute(headerBytes));
 
 			BitWriter body = BitWriter(16 + count * audio.channels * bpsBytes);
 			body.writeAlignedBytes(header.toMemoryRange());
@@ -177,7 +176,7 @@ public class FLACCodec {
 			}
 			MemoryRange<u8> frame = body.finishMSB();
 			out.writeBytes(frame);
-			out.writeU16BE(checksums.ofFrame(frame));
+			out.writeU16BE(CRC16.compute(frame));
 			offset += count;
 			frameIdx += 1;
 		}

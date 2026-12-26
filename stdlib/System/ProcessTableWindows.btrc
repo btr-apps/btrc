@@ -1,0 +1,57 @@
+//! What Windows tells about a process that this program didn't start.
+
+import Library.Interop.Windows.Raw;
+import Library.System.ProcessFacts;
+import Library.System.RawWinHandle;
+import Library.System.RawWinProc;
+import Library.System.Signal;
+import Library.System.WinOwnedHandle;
+import Library.System.WinProcessEnd;
+
+/// Opens `pid` for `access`. Throws if there is no such process, or if this program may not do that.
+WinOwnedHandle openWinProcess(i32 pid, u32 access) {
+	return WinOwnedHandle.of(OpenProcess(access | u32(PROCESS_QUERY_LIMITED_INFORMATION()) | u32(SYNCHRONIZE()), 0, u32(pid)));
+}
+
+/// What there is to know about a process that is open. Windows has no groups and sessions as POSIX has them.
+ProcessFacts factsOf(WinHandle process, i32 pid) {
+	var (started, _ended, _kernel, _user) = GetProcessTimes(process);
+	bool hasEnded = WaitForSingleObject(process, 0) == u32(WAIT_OBJECT_0());
+	return ProcessFacts(pid, 0, 0, 0, i64(started.dwHighDateTime) << 32 | i64(started.dwLowDateTime), hasEnded);
+}
+
+/// Reads what there is to know about `pid`, or returns `null` if it's gone or if Windows doesn't show it to this program.
+ProcessFacts? readProcessFacts(i32 pid) {
+	try {
+		WinOwnedHandle process = openWinProcess(pid, 0);
+		try {
+			// The numbers of processes are multiples of four, and Windows takes the three after one for the same.
+			return i32(GetProcessId(process.raw())) == pid ? factsOf(process.raw(), pid) : null;
+		} finally {
+			process.close();
+		}
+	} catch (PlatformError hidden) {
+		return null;
+	}
+}
+
+/// Ends the process `seen` for `sig` if it still runs. Throws if this program may not do that, or if `sig` doesn't end a process.
+void signalProcess(ProcessFacts seen, Signal sig, bool inGroup = false) {
+	u32 code = winExitCodeOf(sig, "OtherProcess.kill");
+	try {
+		WinOwnedHandle process = openWinProcess(seen.pid, u32(PROCESS_TERMINATE()));
+		try {
+			// As long as the handle is open, Windows gives the number to no other process.
+			if (factsOf(process.raw(), seen.pid) == seen) {
+				endWinProcess(process.raw(), code);
+			}
+		} finally {
+			process.close();
+		}
+	} catch (PlatformError e) {
+		ProcessFacts? now = readProcessFacts(seen.pid);
+		if (now != null && !now.hasEnded && now == seen) {
+			throw e;
+		}
+	}
+}

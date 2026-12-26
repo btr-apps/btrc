@@ -1,0 +1,67 @@
+//! AndroidPermissions: Android's names for what an app asks a person for. The words are the keys of `[app.asks]` in a btrc.toml. A
+//! program that runs asks by these names, and the tool that makes an APK writes them into its manifest.
+//! ```btrc
+//! import Library.Interop.Android.AndroidPermissions;
+//!
+//! void main() {
+//! 	for each in androidPermissions("photos") {
+//! 		if (each.isFor(29)) { Console.print(each.name); }
+//! 		// => android.permission.READ_EXTERNAL_STORAGE
+//! 	}
+//! }
+//! ```
+
+/// One permission of Android.
+public struct AndroidPermission {
+	public const string name;
+	/// The first version of Android that knows it, as an API level, or null for all.
+	public const i64? first;
+	/// The last version of Android that has to be asked for it, or null for all.
+	public const i64? last;
+	/// Whether the app says that it doesn't find out with it where a person is. Then Android doesn't ask for the place too.
+	public const bool isNotForPlace;
+
+	public AndroidPermission(string name, i64? first = null, i64? last = null, bool isNotForPlace = false) {
+		self.name = f"android.permission.{name}";
+		self.first = first;
+		self.last = last;
+		self.isNotForPlace = isNotForPlace;
+	}
+
+	/// Whether an app needs it on the Android with the API level `version`.
+	public bool isFor(i64 version) {
+		i64? first = self.first;
+		i64? last = self.last;
+		return (first == null || version >= first) && (last == null || version <= last);
+	}
+}
+
+/// What Android has to be told in the manifest of an app that asks for `word`. It throws for a word that `[app.asks]` can't have.
+public Vector<AndroidPermission> androidPermissions(string word) {
+	switch (word) {
+		case "microphone":
+			return [AndroidPermission("RECORD_AUDIO")];
+		case "camera":
+			return [AndroidPermission("CAMERA")];
+		case "photos":
+			// Since Android 14 a person can choose single pictures, and then an app has only the third of these.
+			return [
+				AndroidPermission("READ_MEDIA_IMAGES", first = 33), AndroidPermission("READ_MEDIA_VIDEO", first = 33),
+				AndroidPermission("READ_MEDIA_VISUAL_USER_SELECTED", first = 34), AndroidPermission("READ_EXTERNAL_STORAGE", last = 32),
+			];
+		case "location":
+			return [AndroidPermission("ACCESS_COARSE_LOCATION"), AndroidPermission("ACCESS_FINE_LOCATION")];
+		case "notifications":
+			return [AndroidPermission("POST_NOTIFICATIONS", first = 33)];
+		case "bluetooth":
+			// Before Android 12 a search for devices counted as a question for the place.
+			return [
+				AndroidPermission("BLUETOOTH_CONNECT", first = 31), AndroidPermission("BLUETOOTH_SCAN", first = 31, isNotForPlace = true),
+				AndroidPermission("BLUETOOTH", last = 30), AndroidPermission("BLUETOOTH_ADMIN", last = 30), AndroidPermission("ACCESS_FINE_LOCATION", last = 30),
+			];
+		case "local-network":
+			return []; // up to Android 16 the network is open to every app that has it at all
+		default:
+			throw FormatError(f"an app can't ask for '{word}'");
+	}
+}

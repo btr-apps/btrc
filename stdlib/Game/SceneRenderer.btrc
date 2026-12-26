@@ -375,50 +375,30 @@ public class SceneRenderer {
 		for block in self.instanceBlocks {
 			block.isDrawn = false;
 		}
-		i64 i = 0;
-		while (i < self.viewBlocks.length) {
-			ViewBlock view = self.viewBlocks[i];
+		for view in self.viewBlocks {
 			if (view.device !== device) {
 				view.device.queue.poll();
 			}
 			if (view.device.isClosed || view.isFree) {
 				view.instances = null;
-				if (view.device !== device) {
-					self.viewBlocks.removeAt(i);
-					continue;
-				}
 			}
 			InstanceBlock? drawn = view.instances;
 			if (drawn != null) {
 				drawn.isDrawn = true;
 			}
-			i += 1;
 		}
-		i = 0;
-		while (i < self.instanceBlocks.length) {
-			InstanceBlock block = self.instanceBlocks[i];
-			if (block.device !== device && !block.isDrawn) {
-				self.instanceBlocks.removeAt(i);
-				continue;
-			}
-			i += 1;
-		}
+		self.viewBlocks.removeWhere((view) => view.device !== device && (view.device.isClosed || view.isFree));
+		self.instanceBlocks.removeWhere((block) => block.device !== device && !block.isDrawn);
 	}
 
 	/// An instance buffer for all of `matrices` that no view needs any more.
 	private InstanceBlock freeInstanceBlock(GPUDevice device) {
 		i64 bytes = self.matrices.length * SCENE_INSTANCE_BYTES;
-		i64 i = 0;
-		while (i < self.instanceBlocks.length) {
-			InstanceBlock block = self.instanceBlocks[i];
+		self.instanceBlocks.removeWhere((block) => !block.isDrawn && block.buffer.byteLength < bytes);
+		for block in self.instanceBlocks {
 			if (!block.isDrawn) {
-				if (block.buffer.byteLength >= bytes) {
-					return block;
-				}
-				self.instanceBlocks.removeAt(i);
-				continue;
+				return block;
 			}
-			i += 1;
 		}
 		InstanceBlock block = InstanceBlock(device, bytes);
 		self.instanceBlocks.push(block);
@@ -431,9 +411,7 @@ public class SceneRenderer {
 		if (!self.instancesStale || count == 0) {
 			return;
 		}
-		if (count > self.matrices.length) {
-			self.matrices = MemoryRange.allocate<f32x4x4>(Math.max(count, Math.max(self.matrices.length * 2, FEWEST_MATRICES)));
-		}
+		self.matrices = self.matrices.grown(Math.max(count, FEWEST_MATRICES));
 		i64 next = 0;
 		for (i64 i = 0; i < self.slots.length; i += 1) {
 			if (self.states[i].isInView) {

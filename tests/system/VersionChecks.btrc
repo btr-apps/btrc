@@ -1,0 +1,65 @@
+//! The version of the system, compared with what the system's own programs say of it.
+
+import Library.Core.Time.Clock;
+import Library.System.{Env, Process, SystemVersion, TargetOS};
+import SystemChecks.Checks;
+
+string said(string program, Vector<string> args) {
+	return Process.run(program, args, timeoutMs = 60000).stdout.trim();
+}
+
+void checkVersions(Checks check) {
+	check.that(Version(14) < Version(14, 2) && Version(14, 2) < Version(14, 2, 1) && Version(9, 9, 9) < Version(10), "versions in order");
+	check.that(!(Version(14, 2) < Version(14, 2)) && Version(14, 2) == Version(14, 2, 0) && Version(14, 2) >= Version(14), "equal versions");
+	for text in ["6.12.3-arch1", "6.12.3.4", "6.12.3"] {
+		check.that(Version.parse(text) == Version(6, 12, 3), f"version {text}");
+	}
+	check.that(Version.parse("16") == Version(16) && Version.parse("8.1") == Version(8, 1) && Version.parse("8.") == Version(8), "short versions");
+	check.that(Version.parse("Baklava") == null && Version.parse("") == null && Version.parse(".1") == null, "a name is no version");
+
+	TargetOS os = PlatformInfo.current().target;
+	Version? macOS = SystemVersion.macOS();
+	Version? iOS = SystemVersion.iOS();
+	Version? windows = SystemVersion.windows();
+	Version? android = SystemVersion.android();
+	i64? level = SystemVersion.androidLevel();
+	Version? kernel = SystemVersion.linuxKernel();
+	string? distribution = SystemVersion.linuxDistribution();
+	check.that((macOS != null) == (os == TargetOS.MacOS) && (iOS != null) == (os == TargetOS.IOS || os == TargetOS.IPadOS), "Apple's versions are only there");
+	check.that((windows != null) == (os == TargetOS.Windows), "the version of Windows is only there");
+	check.that((android != null) == (os == TargetOS.Android) && (level != null) == (android != null), "Android's versions are only there");
+	check.that((kernel != null) == (os == TargetOS.Linux || os == TargetOS.Android), "the version of the kernel is only there");
+	if (macOS != null) {
+		string product = said("/usr/bin/sw_vers", ["-productVersion"]);
+		check.that(Version.parse(product) == macOS, f"macOS {macOS.toString()}, and it says {product}");
+	}
+	if (iOS != null) {
+		check.that(iOS >= Version(12), f"iOS {iOS.toString()}");
+	}
+	if (windows != null) {
+		string product = said("cmd.exe", ["/c", "ver"]);
+		check.that(product.contains(windows.toString()), f"Windows {windows.toString()}, and it says {product}");
+	}
+	if (kernel != null) {
+		string product = said("uname", ["-r"]);
+		check.that(Version.parse(product) == kernel, f"the kernel {kernel.toString()}, and it says {product}");
+	}
+	if (android != null && level != null) {
+		string product = said("getprop", ["ro.build.version.release"]);
+		string number = said("getprop", ["ro.build.version.sdk"]);
+		check.that(Version.parse(product) == android, f"Android {android.toString()}, and it says {product}");
+		check.that(number.parseI64() == level, f"API level {level}, and it says {number}");
+	}
+	if (os == TargetOS.Linux) {
+		string product = said("/bin/sh", ["-c", ". /etc/os-release; echo $PRETTY_NAME"]);
+		check.that(distribution == product, f"the distribution {distribution || "without a name"}, and it says {product}");
+	} else {
+		check.that(distribution == null, "a distribution is only there");
+	}
+	i64 began = Clock.monotonicNanos();
+	i64 found = 0;
+	for (i64 i = 0; i < 1000; i += 1) {
+		found += SystemVersion.macOS() != null || SystemVersion.windows() != null || SystemVersion.androidLevel() != null || SystemVersion.linuxKernel() != null ? 1 : 0;
+	}
+	Console.print(f"asking for the version takes {(Clock.monotonicNanos() - began) / 1000} ns, {found}");
+}

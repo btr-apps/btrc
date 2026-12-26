@@ -1,0 +1,82 @@
+//! AtomicArray: many numbers next to each other, each of which any number of threads can read and change at once, without a lock.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Error;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+
+/// A fixed number of values that work like an `Atomic` each, for one thing about each of many, such as the time at which a connection has
+/// to be looked at. They need no more memory than the values, and a thread that looks at all of them goes through memory from one end to
+/// the other.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{AtomicArray, Parallel};
+///
+/// void main() {
+/// 	AtomicArray<i64> hits = AtomicArray<i64>(3, 0);
+/// 	Parallel.forRange(0, 300, (i64 number) => { hits.add(number % 3, 1); });
+/// 	Console.print(f"{hits.get(0)} {hits.get(1)} {hits.get(2)}"); // => 100 100 100
+/// }
+/// ```
+///
+/// Threads that change values within the same 64 bytes slow each other down. A few counters that every thread changes all the time are
+/// better off further apart.
+public class AtomicArray<T : scalar> {
+	private const Storage<AtomicCell<T>> cells;
+	@range(min = 0) public const i64 length;
+
+	/// `length` values, each of which starts with `initial`.
+	@requires(length >= 0) public AtomicArray(i64 length, T initial) {
+		self.cells = Storage.zeroed<AtomicCell<T>>(length);
+		self.length = length;
+		for (i64 i = 0; i < length; i += 1) {
+			Memory.atomicStore(Memory.read(self.cells.start, i), initial, i32(MemoryOrder.Relaxed));
+		}
+	}
+
+	/// The value at `index`. Realtime code can use this and the others where the compiler can see that `index` is below `length`.
+	@proven(index < length => getUnchecked) @inline @send public T get(i64 index, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		self.check(index);
+		return self.getUnchecked(index, order);
+	}
+
+	/// Writes the value at `index`.
+	@proven(index < length => setUnchecked) @inline @send public void set(i64 index, T value, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		self.check(index);
+		self.setUnchecked(index, value, order);
+	}
+
+	/// Writes `desired` at `index` if `expected` is there, and returns whether it was.
+	@proven(index < length => trySetUnchecked) @inline @send public bool trySet(i64 index, T expected, T desired, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		self.check(index);
+		return self.trySetUnchecked(index, expected, desired, order);
+	}
+
+	/// Adds `delta` to the value at `index`, and returns what was there before.
+	@when(T : integer) @proven(index < length => addUnchecked) @inline @send public T add(i64 index, T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		self.check(index);
+		return self.addUnchecked(index, delta, order);
+	}
+
+	@inline @send private void check(i64 index) {
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
+		}
+	}
+
+	@inline @noThrow @realtime @send T getUnchecked(i64 index, MemoryOrder order) {
+		return Memory.atomicLoad(Memory.read(self.cells.start, index), i32(order));
+	}
+
+	@inline @noThrow @realtime @send void setUnchecked(i64 index, T value, MemoryOrder order) {
+		Memory.atomicStore(Memory.read(self.cells.start, index), value, i32(order));
+	}
+
+	@inline @noThrow @realtime @send bool trySetUnchecked(i64 index, T expected, T desired, MemoryOrder order) {
+		return Memory.atomicCompareExchange(Memory.read(self.cells.start, index), expected, desired, i32(order));
+	}
+
+	@when(T : integer) @inline @noThrow @realtime @send T addUnchecked(i64 index, T delta, MemoryOrder order) {
+		return Memory.atomicFetchAdd(Memory.read(self.cells.start, index), delta, i32(order));
+	}
+}
