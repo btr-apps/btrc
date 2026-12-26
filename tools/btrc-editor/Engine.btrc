@@ -229,11 +229,11 @@ class Engine {
 	Question? drop(JSONValue id) {
 		string wanted = JSON.stringify(id);
 		for number in self.waiting.keys() {
-			JSONValue? asked = self.waiting[number].id;
+			Question? question = self.waiting[number];
+			JSONValue? asked = question?.id;
 			if (asked != null && JSON.stringify(asked) == wanted) {
-				Question dropped = self.waiting[number];
 				self.waiting[number] = Question(QuestionKind.Text);
-				return dropped;
+				return question;
 			}
 		}
 		return null;

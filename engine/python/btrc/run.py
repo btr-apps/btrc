@@ -39,6 +39,14 @@ NATIVE = (  # in bind_gen.py and libraries.py
     "runtime", "runtime object")
 
 
+def settled(path: str, old: list | None) -> list | None:
+    """The stamp of a file, once it has a text. Many editors empty a file before they write the new one, so what was
+    emptied less than a second ago isn't taken for what somebody wants. `old` is its stamp in the last build."""
+    while (stamp := stamp_of(path)) and not stamp[0] and old and old[0] and abs(time.time_ns() - stamp[1]) < 10 ** 9:
+        time.sleep(0.002)
+    return stamp
+
+
 class BuildError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -180,16 +188,18 @@ class Run:
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
+            old = self.record["inputs"].get(path)
             if (path in self.digests and (path not in canonicalize or path in self.canon)
-                    or (stamp := stamp_of(path)) is None):
+                    or (stamp := settled(path, old)) is None):
                 continue
             want_canon = path in canonicalize
-            old = self.record["inputs"].get(path)
             if (old is not None and old[:3] == stamp and stamp[1] < self.record["saved"]
                     and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
                 raw_d = self.load(path)
+                while (now := settled(path, old)) not in (stamp, None):  # somebody has written it meanwhile
+                    stamp, raw_d = now, self.load(path)
                 self.stamps[path] = stamp + ([raw_d, digest(reader.canonical(self.loaded[path]))] if want_canon
                                              else [raw_d])
             self.digests[path] = self.stamps[path][3]
