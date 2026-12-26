@@ -529,6 +529,32 @@ string textOf(Edit edit) {
                 self.assertEqual([each.partition(": ")[2] for each in found],
                                  [f"error {'E0111' if 'declared' in message else 'E0135'}: {message}"])
 
+    def test_a_switch_over_a_string_with_constants(self):
+        """A constant that is a text in quotes, of the module or of another one."""
+        names = 'public const string PNG = "image/png";\nconst string CAFE = "caf\\u{e9}";\n'
+        before = """import Gallery.Names;
+
+const string GIF = "image/gif";
+i64 kindOf(string name) {
+	switch (name) {
+		case PNG, GIF: return 1;
+		case "text/plain", "text": return 2;
+		case CAFE: return 3;
+		default: return 0;
+	}
+}
+
+"""
+        self.prints(["1 1 2 2 3 0"], 'Console.print(f"{kindOf("image/png")} {kindOf(GIF)} {kindOf("text/plain")} '
+                                     '{kindOf("text")} {kindOf("café")} {kindOf("PNG")}");', before=before, corpus="Gallery",
+                    Names=names)
+        for label, message in (('PNG, "image/png"', 'duplicate value "image/png"'),
+                               ("LATER", "branch value must be a text in quotes")):
+            with self.subTest(label):
+                self.reports(f"Program.btrc:6:{7 + label.find(",") + 2 if "," in label else 7}: error E0135: {message}",
+                             'switch ("a") {', f"\tcase {label}: return;", "\tdefault: return;", "}", Names=names, corpus="Gallery",
+                             before='import Gallery.Names;\nconst string LATER = "a" + "b";\n\n')
+
     def test_a_switch_over_a_string(self):
         before = """string kindOf(string name) {
 	switch (name) {

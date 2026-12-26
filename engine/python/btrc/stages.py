@@ -228,7 +228,7 @@ class Stages(Annotations, Constants, Run):
         words = [word for word, each in sig["variables"].items() if each["whole"]]
         values = yield [("const value", path, word) for word in words]
         lengths = {word: {"access": sig["variables"][word]["access"], "length": value}
-                   for word, value in zip(words, values) if value is not None}
+                   for word, value in zip(words, values) if isinstance(value, int)}
         return {**lengths, **sig["aliases"], **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
 
     def module_variables(self, path: str):

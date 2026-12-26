@@ -31,18 +31,22 @@ def const_int(checker, core: Core) -> int | None:
     p, v = core.feature.parameters[0], core.values[0]
     if p.takes in ("Number", "Character") and v.text.isdecimal():
         return -int(v.text) if p.has("negative") else int(v.text)
-    if not isinstance(v, Local):
+    return found if isinstance(found := named_value(v), int) else None
+
+
+def named_value(constant) -> int | str | None:
+    """The whole number or the text in quotes that a constant of a module is."""
+    if not isinstance(constant, Local):
         return None
-    v.asked = True
-    return v.const_value
+    constant.asked = True
+    return constant.const_value
 
 
 def branch_value(checker, core: Core) -> int | str | None:
     """The number or the text in quotes that a branch is for."""
     core = unwrap_expr(core)
-    if core.feature.parameters[0].takes == "String":
-        return f'"{unescape(core.values[0].text)}"'
-    return const_int(checker, core)
+    value = core.values[0].text if core.feature.parameters[0].takes == "String" else named_value(core.values[0])
+    return f'"{unescape(value)}"' if isinstance(value, str) else const_int(checker, core)
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:

@@ -1,6 +1,7 @@
 """The build's queries for the constants of modules and of types, and for the other names of types.
 
-    const value(path, name)  the whole number that a constant is, for a length and for a proof about an index
+    const value(path, name)  the whole number that a constant is, for a length and for a proof about an index, or the
+                             text in quotes, for a branch of a `switch`
     alias(path, name)        the type that another name for one stands for
 
 And whether the target can write a value as data, for one that is stored so, and what the constants of a program need of
@@ -23,10 +24,12 @@ class Constants:
 
     def const_value(self, path: str, word: str, seen: tuple = ()):
         """The whole number that a constant of a module or of a type is, if it is written as numbers, other such
-        constants and the steps of @bounds, and none of them leaves the range of their types."""
+        constants and the steps of @bounds, and none of them leaves the range of their types. A text is as written."""
         [own] = yield [("module variables", path)]
         if (path, word) in seen or not (text := own.get(word, {}).get("whole")):
             return None
+        if text.startswith('"'):
+            return text
         names, files, others = type_names.names(text), [path], []
         if names:
             scope, table = yield [("scope", path), ("table",)]

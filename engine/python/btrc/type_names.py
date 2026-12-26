@@ -64,6 +64,13 @@ def constant(language: Language, node: list, leaf: Callable = name, context=None
     return ""
 
 
+def quoted(language: Language, node: list) -> str:
+    """The text in quotes that an expression is, or "" for another one."""
+    literal = language.grammar.patterns[node[1]][0]
+    takes = [parameter.takes for parameter in literal.parameters]
+    return node[4][0][2] if literal.result in language.texts and takes == ["String"] else ""
+
+
 def names(text: str) -> list[str]:
     """The constants and type parameters that a length has in it."""
     return sorted({each for each in TYPE_NAME.findall(text) if not each.isdecimal()})
