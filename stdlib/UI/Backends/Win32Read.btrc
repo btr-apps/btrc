@@ -22,3 +22,11 @@ interface IRead {
 	/// Whether some of `node` is seen, and not scrolled away.
 	bool readIsSeen(Handle<View> node);
 }
+
+/// The window that is only the element of `node`'s, or null when it's drawn into another one. For none it's the whole window.
+HWND? ownWindowOf(IRead? shown, Handle<View> node) {
+	if (shown == null) {
+		return null;
+	}
+	return node.isNone ? shown.readRoot : shown.readWindowOf(node);
+}

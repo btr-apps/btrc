@@ -159,6 +159,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				return painted;
 			case WM_GETOBJECT:
 				return self.answerReader(Handle(), first, second);
+			case WM_ACTIVATE:
+				self.takeActivation(session, first, second);
+				return null;
+			case WM_INITMENU:
+				// The rows can be others since the last time, such as the step that Undo names.
+				self.barMenu?.prepare();
+				return null;
 			case WM_INITMENUPOPUP:
 				self.bar?.refresh(first);
 				return null;
@@ -177,6 +184,15 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			default:
 				return self.answerArea(session, self.areas[0], message, first, second);
 		}
+	}
+
+	/// Hears that this window, or a popover or a dialog of it, has got the keys or lost them. `second` is the other window. While that is
+	/// one of this window's, it stays the active one.
+	private void takeActivation(UISession session, u64 first, i64 second) {
+		bool hasKeys = (first & 0xFFFF) != 0;
+		HWND? front = hasKeys ? null : GetForegroundWindow();
+		bool isOurs = second != 0 && front != null && GetAncestor(front, GA_ROOTOWNER)?.rawAddress() == self.window.handle().rawAddress();
+		session.setActive(hasKeys || isOurs);
 	}
 
 	/// Gives a screen reader the element of the window of `node`, or of the whole one.
@@ -198,6 +214,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		try {
 			if (message == WM_GETOBJECT) {
 				return self.answerReader(node, first, second);
+			}
+			if (message == WM_ACTIVATE) {
+				self.takeActivation(session, first, second);
+				return null;
 			}
 			Win32Area? area = peer.area;
 			if (area != null) {
@@ -546,7 +566,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if (now.textScale != before.textScale) {
 			session.measureAgain();
 			if (self.bar != null) {
-				self.showBar(self.barMenu);
+				self.showBar(self.barMenu, true);
 			}
 		} else {
 			session.readColorsAgain();
@@ -1102,9 +1122,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 	}
 
-	/// Shows `menu` as the bar of the window, or none.
-	void showBar(Win32MenuPeer? menu) {
-		if (self.isClosed || self.window.isClosed) {
+	/// Shows `menu` as the bar of the window, or none. With `isNew` Windows gets it once more, because it looks another way.
+	void showBar(Win32MenuPeer? menu, bool isNew = false) {
+		if (self.isClosed || self.window.isClosed || !isNew && menu != null && self.barMenu === menu && self.bar?.take(menu) == true) {
 			return;
 		}
 		Size size = self.window.contentSize;
@@ -1163,8 +1183,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			self.showFocus(handle, control, tree.isFocused(handle));
 		}
 		Win32Reader? reader = self.reader;
-		if ((dirtyMask & PROP_BIT_ITEM) != 0 && reader != null && session != null) {
-			reader.tellItem(session.host, handle);
+		if (reader != null && session != null) {
+			if ((dirtyMask & PROP_BIT_ITEM) != 0) {
+				reader.tellItem(session.host, handle);
+			}
+			if ((dirtyMask & (PROP_BIT_CHECKED | PROP_BIT_VALUE)) != 0) {
+				reader.tellValue(tree, handle);
+			}
 		}
 	}
 
@@ -1271,7 +1296,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			}
 		}
 		if (self.bar != null) {
-			self.showBar(self.barMenu);
+			self.showBar(self.barMenu, true);
 		}
 		self.isMoved = true;
 		self.markAll();

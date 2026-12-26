@@ -150,7 +150,7 @@ class Win32Reader {
 		Win32Element? known = node.isNone ? self.window : self.elements[node];
 		IRead? shown = self.shown;
 		ControlHost? host = shown == null ? null : shown.readHost;
-		u64? key = node.isNone || host == null ? null : itemAround(host, node)?.key;
+		u64? key = node.isNone || host == null ? null : itemAround(host, node).key;
 		if (known != null) {
 			if (known.key == key) {
 				return known;
@@ -308,6 +308,15 @@ class Win32Reader {
 		if (item != null && item.isSelected == true && self.told != item.key) {
 			self.told = item.key;
 			self.elementOf(cell).tell(UIA_ITEM_SELECTED);
+		}
+	}
+
+	/// Tells the readers that the switch or the slider with the keys is set to something else. The event for that has the new value as a
+	/// union, which a binding can't pass, so the element says once more that it has the keys, and is read with its value.
+	void tellValue(ViewTree tree, Handle<View> node) {
+		ControlKind kind = tree.kindOf(node);
+		if ((kind == ControlKind.Switch || kind == ControlKind.Slider) && tree.isFocused(node)) {
+			self.tellFocus(node);
 		}
 	}
 

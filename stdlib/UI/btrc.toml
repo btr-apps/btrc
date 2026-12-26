@@ -910,10 +910,14 @@ sdk-header = ["windows.h", "dwrite.h"]
 symbols = [
 	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
 	"IDWriteTextFormat_SetTrimming", "IDWriteTextFormat_SetLineSpacing", "DWRITE_LINE_METRICS", "IDWriteFactory_CreateEllipsisTrimmingSign",
-	"IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetWordWrapping", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight",
-	"IDWriteTextLayout_GetMetrics", "IDWriteTextLayout_GetLineMetrics", "IDWriteFactory_GetSystemFontCollection",
+	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetWordWrapping", "IDWriteTextLayout_SetMaxWidth",
+	"IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics", "IDWriteTextLayout_GetLineMetrics", "IDWriteFactory_GetSystemFontCollection",
 	"IDWriteFontCollection_FindFamilyName",
 ]
+
+[native.bindings.resources]
+# A text that changes often gets a new layout each time, so the one that keeps it lets go of it by hand and allocates nothing.
+IDWriteTextLayout = { types = ["IDWriteTextLayout *"], ownership = "borrowed" }
 
 [native.bindings.overrides]
 DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }
@@ -922,6 +926,7 @@ IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = 
 IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:IDWriteInlineObject" } }
 IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:IDWriteFontCollection" } }
 IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
+releaseLayout = { of = "IDWriteTextLayout_Release", status = "none" }
 IDWriteTextLayout_GetMetrics = { parameters = { arg1 = "out" } }
 IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg1 = "nullable_raw_buffer", arg3 = "out" } }
 

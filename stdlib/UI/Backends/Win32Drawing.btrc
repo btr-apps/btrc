@@ -87,6 +87,8 @@ const i64 MOST_SKIPPED = 8;
 class CanvasContent {
 	private Vector<SetText> lastTexts = [];
 	private Vector<SetText> texts = [];
+	/// Those of earlier drawings that show nothing now, for the next ones that are new.
+	private const Vector<SetText> spareTexts = [];
 	private Vector<DrawnPicture> lastPictures = [];
 	private Vector<DrawnPicture> pictures = [];
 	private i64 nextText = 0;
@@ -102,15 +104,28 @@ class CanvasContent {
 		SystemFont shown = self.fonts.of(wanted);
 		for (i64 i = self.nextText; i < Math.min(self.lastTexts.length, self.nextText + MOST_SKIPPED); i += 1) {
 			SetText known = self.lastTexts[i];
-			if (known.font === shown && known.text == text) {
+			if (known.shows(text, shown)) {
+				self.skipTo(i);
 				self.nextText = i + 1;
 				self.texts.push(known);
 				return known;
 			}
 		}
-		SetText made = SetText(self.fonts.factory, text, shown);
+		SetText? spare = self.spareTexts.isEmpty ? null : self.spareTexts.removeAt(self.spareTexts.length - 1);
+		spare?.set(text, shown);
+		SetText made = spare || SetText(self.fonts, text, shown);
 		self.texts.push(made);
 		return made;
+	}
+
+	/// Keeps the texts from the next one to `end`, which aren't shown any more, for new ones. There are never more than twice as many as
+	/// the drawing has.
+	private void skipTo(i64 end) {
+		for (i64 i = self.nextText; i < end; i += 1) {
+			if (self.spareTexts.length <= self.lastTexts.length) {
+				self.spareTexts.push(self.lastTexts[i]);
+			}
+		}
 	}
 
 	DrawnPicture pictureOf(Image picture) {
@@ -129,6 +144,7 @@ class CanvasContent {
 
 	/// Ends a drawing, and lets go of what it didn't use.
 	void finish() {
+		self.skipTo(self.lastTexts.length);
 		Vector<SetText> texts = self.lastTexts;
 		self.lastTexts = self.texts;
 		self.texts = texts;

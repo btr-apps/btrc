@@ -54,16 +54,8 @@ class Win32Element {
 	i64? answer(u64 first, i64 second) {
 		self.begin();
 		SimpleSink? simple = self.simple;
-		HWND? window = self.windowIn(self.reader.shown);
+		var window = ownWindowOf(self.reader.shown, self.node);
 		return simple == null || window == null ? null : giveReader(window, first, second, simple);
-	}
-
-	/// The window that is only this element's, or null when it's drawn into another one.
-	private HWND? windowIn(IRead? shown) {
-		if (shown == null) {
-			return null;
-		}
-		return self.node.isNone ? shown.readRoot : shown.readWindowOf(self.node);
 	}
 
 	/// Tells the readers that something has happened to the element.
@@ -129,7 +121,7 @@ class Win32Element {
 			if (host == null || self.node.isNone) {
 				return host;
 			}
-			return !host.tree.isValid(self.node) || itemAround(host, self.node)?.key != self.key ? null : host;
+			return !host.tree.isValid(self.node) || itemAround(host, self.node).key != self.key ? null : host;
 		}
 	}
 
@@ -157,27 +149,32 @@ class Win32Element {
 	/// The other interfaces of the same element. btrc asks until it has the one that Windows wants.
 	@noThrow private i32 givePart(ForeignWriteView result) {
 		i64 part = self.partsGiven;
-		if (part > (self.windowIn(self.reader.shown) != null ? 2 : 0)) {
-			return HAS_NO_PART;
-		}
-		i32 done = self.with((reader, host) => {
+		bool isGiven = false;
+		self.with((reader, host) => {
 			if (part == 0) {
 				self.writeFragment(reader, result);
-			} else if (part == 1) {
-				self.writeRoot(reader, result);
-			} else {
-				self.writeWindows(reader, result);
+				isGiven = true;
+			} else if (part <= 2 && ownWindowOf(reader.shown, self.node) != null) {
+				if (part == 1) {
+					self.writeRoot(reader, result);
+				} else {
+					self.writeWindows(reader, result);
+				}
+				isGiven = true;
 			}
 		});
+		if (!isGiven) {
+			return HAS_NO_PART;
+		}
 		self.partsGiven = part + 1;
-		return done == DONE ? IS_PART : HAS_NO_PART;
+		return IS_PART;
 	}
 
 	/// The window of a control says what Windows knows of it, such as its process.
 	@noThrow private i32 giveHost(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			HWND? window = self.windowIn(reader.shown);
+			var window = ownWindowOf(reader.shown, self.node);
 			if (window != null) {
 				hostOfWindow(window, result.rawAddress());
 			}
@@ -246,7 +243,7 @@ class Win32Element {
 				if (!children.isEmpty) {
 					reader.give(children[way == UIA_FIRST_CHILD ? 0 : children.length - 1], result);
 				}
-			} else if (self.windowIn(reader.shown) == null) {
+			} else if (ownWindowOf(reader.shown, self.node) == null) {
 				reader.giveBeside(host, self.node, way, result);
 			}
 			// What is around and beside a window comes from Windows, or from the element that is placed for it.
@@ -264,7 +261,7 @@ class Win32Element {
 	@noThrow private i32 giveNumber(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			if (self.windowIn(reader.shown) != null) {
+			if (ownWindowOf(reader.shown, self.node) != null) {
 				// It has the number of its window.
 				return;
 			}

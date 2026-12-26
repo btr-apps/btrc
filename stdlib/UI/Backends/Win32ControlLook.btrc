@@ -46,7 +46,7 @@ class Win32ControlLook {
 		self.colors = colors;
 		self.texts = texts;
 		self.fonts = fonts;
-		self.arrow = SetText(fonts.factory, characterOf(i32(DOWN_ARROW)), fonts.symbolsOf(CHEVRON));
+		self.arrow = SetText(fonts, characterOf(i32(DOWN_ARROW)), fonts.symbolsOf(CHEVRON));
 	}
 
 	/// Draws the control of `node` in `area`, which begins at 0. `ground` is the color behind it.
@@ -163,7 +163,7 @@ class Win32ControlLook {
 				painter.fill(Rect(area.x + 4.0, y + 2.0, area.width - 8.0, row - 4.0), CONTROL_RADIUS, mixed(ink, 0.09, ground));
 				painter.fill(Rect(area.x + 4.0, y + (row - MARK_HEIGHT) * 0.5, MARK_WIDTH, MARK_HEIGHT), MARK_WIDTH * 0.5, self.colors.of(Ink.Accent));
 			}
-			SetText text = SetText(self.fonts.factory, options[i], font);
+			SetText text = SetText(self.fonts, options[i], font);
 			text.fit(Math.max(1.0, area.width - 2.0 * LIST_INSET), font.lineHeight, 1);
 			painter.text(text, Point(area.x + LIST_INSET, y + (row - font.lineHeight) * 0.5), ink);
 			y += row;

@@ -206,7 +206,8 @@ class Win32Look {
 		SystemFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
 		string sign = symbolOf(icon);
 		SetText? known = self.icons[node];
-		SetText set = known != null && known.font === font && known.text == sign ? known : SetText(self.fonts.factory, sign, font);
+		SetText set = known || SetText(self.fonts, sign, font);
+		set.set(sign, font);
 		self.icons[node] = set;
 		painter.text(set, Point(area.x + (area.width - set.naturalWidth) * 0.5, area.y + (area.height - font.lineHeight) * 0.5), color, opacity);
 	}

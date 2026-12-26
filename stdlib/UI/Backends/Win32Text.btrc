@@ -39,6 +39,8 @@ const f64 SWITCH_HEIGHT = 20.0;
 const f64 ICON_GAP = 8.0;
 /// How large the arrow of a picker is.
 const f64 CHEVRON = 12.0;
+/// How many units of UTF-16 there is room for at first, enough for nearly every label.
+const i64 FIRST_UNITS = 256;
 /// Wider and higher than any text.
 const f32 ENDLESS = 1.0e6;
 /// The changes after which a label has another text to break.
@@ -63,21 +65,16 @@ class SystemFont {
 		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
 		// A label of Windows has lines of whole pixels, each as high as the font, and no room between them. So lines are evenly far
 		// apart, and the leading is 0.
-		IDWriteTextLayout line = layoutOf(factory, "x", format);
+		IDWriteTextLayout line = IDWriteFactory_CreateTextLayout(factory, utf8ToWideNullTerminated("x").sliceTo(1), format, ENDLESS, ENDLESS);
 		MemoryRange<DWRITE_LINE_METRICS> about = MemoryRange.allocate<DWRITE_LINE_METRICS>(1);
 		IDWriteTextLayout_GetLineMetrics(line, about, 1);
+		releaseLayout(line);
 		f64 lineHeight = Math.round(f64(about[0].height));
 		IDWriteTextFormat_SetLineSpacing(format, DWRITE_LINE_SPACING_METHOD_UNIFORM, f32(lineHeight), about[0].baseline);
 		self.format = format;
 		self.ellipsis = IDWriteFactory_CreateEllipsisTrimmingSign(factory, format);
 		self.lineHeight = lineHeight;
 	}
-}
-
-/// `text` as DirectWrite sets it in one font.
-IDWriteTextLayout layoutOf(IDWriteFactory factory, string text, IDWriteTextFormat format) {
-	MemoryRange<u16> units = utf8ToWideNullTerminated(text.replace("\0", ""));
-	return IDWriteFactory_CreateTextLayout(factory, units.sliceTo(units.length - 1), format, ENDLESS, ENDLESS);
 }
 
 struct KnownFont {
@@ -126,6 +123,8 @@ class SystemFonts {
 	private const string symbols;
 	private const Vector<KnownFont> fonts = [];
 	private const Vector<SystemFont> symbolFonts = [];
+	/// Where a text is written in UTF-16 before DirectWrite reads it. It grows to the longest one.
+	private MemoryRange<u16> units = MemoryRange.allocate<u16>(FIRST_UNITS);
 	/// How much larger the person wants the texts than usual.
 	f64 textScale { get; private set; } = 1.0;
 
@@ -140,6 +139,15 @@ class SystemFonts {
 	private static bool has(IDWriteFontCollection known, string family) {
 		var (_index, exists) = IDWriteFontCollection_FindFamilyName(known, utf8ToWideNullTerminated(family));
 		return exists != 0;
+	}
+
+	/// `text` as DirectWrite sets it in `font`. Whoever keeps it calls `releaseLayout`.
+	IDWriteTextLayout layoutOf(string text, SystemFont font) {
+		if (self.units.length < text.length) {
+			self.units = MemoryRange.allocate<u16>(text.length * 2);
+		}
+		i64 length = writeWideText(text, self.units);
+		return IDWriteFactory_CreateTextLayout(self.factory, self.units.sliceTo(length), font.format, ENDLESS, ENDLESS);
 	}
 
 	/// The person wants the texts `scale` times as large as usual. What was set before keeps its font.
@@ -176,24 +184,56 @@ class SystemFonts {
 	}
 }
 
-/// A text that is set. It keeps the last width, so asking again for the same one costs nothing.
+/// A text that is set. It keeps the last width, so asking again for the same one costs nothing. A view keeps one for as long as it lives,
+/// and gives it the next text, so that a row which shows another item allocates nothing here.
 class SetText {
-	const string text;
-	const SystemFont font;
-	const IDWriteTextLayout layout;
+	private const SystemFonts fonts;
+	string text { get; private set; }
+	SystemFont font { get; private set; }
+	IDWriteTextLayout layout { get; private set; }
 	private f64 width = f64(ENDLESS);
 	private f64 height = f64(ENDLESS);
-	private i64 lines;
+	private i64 lines = 1;
 	/// How wide its widest line is when only its own breaks count.
-	const f64 naturalWidth;
+	f64 naturalWidth { get; private set; } = 0.0;
 	private bool isTrimmed = false;
 
-	SetText(IDWriteFactory factory, string text, SystemFont font) {
+	SetText(SystemFonts fonts, string text, SystemFont font) {
+		self.fonts = fonts;
 		self.text = text;
 		self.font = font;
-		IDWriteTextLayout layout = layoutOf(factory, text, font.format);
-		self.layout = layout;
-		DWRITE_TEXT_METRICS size = IDWriteTextLayout_GetMetrics(layout);
+		self.layout = fonts.layoutOf(text, font);
+		self.measure();
+	}
+
+	~SetText() {
+		try {
+			releaseLayout(self.layout);
+		} catch (IError ignored) {}
+	}
+
+	bool shows(string text, SystemFont font) {
+		return self.font === font && self.text == text;
+	}
+
+	/// Sets `text` in `font` from now on. Nothing happens if it does so already.
+	void set(string text, SystemFont font) {
+		if (self.shows(text, font)) {
+			return;
+		}
+		IDWriteTextLayout next = self.fonts.layoutOf(text, font);
+		releaseLayout(self.layout);
+		self.layout = next;
+		self.text = text;
+		self.font = font;
+		self.width = f64(ENDLESS);
+		self.height = f64(ENDLESS);
+		self.isTrimmed = false;
+		self.measure();
+	}
+
+	private void measure() {
+		DWRITE_TEXT_METRICS size = IDWriteTextLayout_GetMetrics(self.layout);
 		self.naturalWidth = Math.ceil(f64(size.width));
 		self.lines = i64(size.lineCount);
 	}
@@ -270,7 +310,7 @@ class Win32TextMeasurer implements ITextMeasurer {
 	private f64 widestOption(ViewTree tree, Handle<View> control, SystemFont font) {
 		f64 widest = 0.0;
 		for option in tree.optionsOf(control) {
-			widest = Math.max(widest, SetText(self.fonts.factory, option, font).naturalWidth);
+			widest = Math.max(widest, SetText(self.fonts, option, font).naturalWidth);
 		}
 		return widest;
 	}
@@ -288,26 +328,25 @@ class Win32TextMeasurer implements ITextMeasurer {
 	SetText setText(Handle<View> label, string text, TextFont wanted) {
 		SystemFont font = self.fonts.of(wanted);
 		SetText? known = self.texts[label];
-		if (known != null && known.font === font && known.text == text) {
+		if (known != null) {
+			known.set(text, font);
 			return known;
 		}
-		SetText made = SetText(self.fonts.factory, text, font);
+		SetText made = SetText(self.fonts, text, font);
 		self.texts[label] = made;
 		return made;
 	}
 
 	/// The text of the part `index` of a control that has several, such as its segments. Each stays set until it is another one.
 	SetText setPart(Handle<View> control, i64 index, string text, SystemFont font) {
-		Vector<SetText> parts = self.parts[control] || [];
-		if (index < parts.length && parts[index].font === font && parts[index].text == text) {
-			return parts[index];
+		Vector<SetText>? known = self.parts[control];
+		if (known != null && index < known.length) {
+			known[index].set(text, font);
+			return known[index];
 		}
-		SetText made = SetText(self.fonts.factory, text, font);
-		if (index < parts.length) {
-			parts[index] = made;
-		} else {
-			parts.push(made);
-		}
+		SetText made = SetText(self.fonts, text, font);
+		Vector<SetText> parts = known || [];
+		parts.push(made);
 		self.parts[control] = parts;
 		return made;
 	}
