@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -28,8 +29,9 @@ from . import HOME, Device, Streams, alone, through
 STORE = Path("/nix/store")
 SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
 # Everyone on this computer shares two phones and their adb server. A run that has to be alone names a folder of its own with
-# BTRC_DEVICES_HOME, and other ports with BTRC_DEVICES_PORT, an even number up to 5680.
+# BTRC_DEVICES_HOME, and other ports with BTRC_DEVICES_PORT, an even number up to 5680. An emulator takes that one and the next.
 PORT = int(os.environ.get("BTRC_DEVICES_PORT") or 5600)
+SERVER = 5641 if PORT == 5600 else PORT + 101  # the port of the adb server, which is no emulator's for a phone of one's own
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
 BUSY = 600  # seconds that a phone may take for an answer, while this computer gives its time to others
@@ -97,7 +99,7 @@ class Emulator(Device):
         # `adb` has a server of its own, and so no phone that is plugged into this computer.
         self.variables = {**os.environ, "ANDROID_HOME": str(self.sdk), "ANDROID_SDK_ROOT": str(self.sdk), "HOME": str(self.home),
                           "ANDROID_USER_HOME": str(self.home), "ANDROID_AVD_HOME": str(self.home / "avd"),
-                          "ANDROID_ADB_SERVER_PORT": str(PORT + 41)}
+                          "ANDROID_ADB_SERVER_PORT": str(SERVER)}
 
     def found(self) -> dict[str, Path | None]:
         """The folders of an SDK, as the emulator looks for them, each from its own package. A look through the whole store
@@ -189,6 +191,11 @@ class Emulator(Device):
             "image.sysdir.1": f"system-images/android-{self.level}/google_apis/x86_64/"}.items()))
         said, process = self.home / f"{self.name}.log", self.home / f"{self.name}.pid"
         if not self.booting(process):  # who began it can have been ended meanwhile
+            for port in (self.port, self.port + 1):
+                with socket.socket() as other:
+                    if other.connect_ex(("127.0.0.1", port)) == 0:
+                        raise RuntimeError(f"there can't be a phone at {self.port}, since another program has port {port}: "
+                                           "BTRC_DEVICES_PORT names other ones")
             if said.exists():  # why the last one ended
                 said.replace(self.home / f"{self.name}.{time.strftime('%m%d-%H%M%S', time.localtime(said.stat().st_mtime))}.log")
                 for old in sorted(self.home.glob(f"{self.name}.*-*.log"))[:-20]:
