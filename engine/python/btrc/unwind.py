@@ -94,6 +94,11 @@ class Control(TypeWriter):
         self.asks.add(text := replaced.asking(names, calls))
         return f"\1{text}\1"
 
+    def final(self, function: dict) -> str:
+        """The text that is 1 if no class overrides a method. A new version of a program that runs can do so."""
+        return "0" if self.reached is None else self.asked((), [(
+            function["module"], function.get("declared_in", function["name"]) + "#", function["n"])])
+
     def hold_temp(self, type_name: str, text: str, retain: bool, stays: str = "") -> str:
         """Keeps an object expression alive in a statement temporary until the statement ends, unless its place does."""
         self.temporaries += 1
@@ -142,7 +147,7 @@ class Control(TypeWriter):
         self.includes.update(h_emit.includes)
         void, function = core.type is None or self.types[core.type].void, releases.called(core)
         known = function and not core.feature.default_argument and not any(function.get(each) for each in (
-            "virtual", "abstract", "overrides", "inline", "constructor", "names"))
+            "abstract", "overrides", "inline", "constructor", "names"))
         name = next((self.value(core, p, v, Slot(p.name))[0] for p, v in zip(
             core.feature.parameters, core.values) if known and v is function), "")
         failed = self.fill(h_emit.named["failed"])  # what it needs comes before this function, which can be inline
@@ -150,7 +155,8 @@ class Control(TypeWriter):
             h_emit.named["flagged" if flag else "known"], n=num, expr=name)
         fails, self.fails = self.fails, set()
         unwind = self.unwind(False) if throws else []
-        if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:
+        if name and self.fails and function["module"] == self.own["module"] and not (
+                function["generics"] or function.get("virtual")):
             self.fails = {(function.get("declared_in", function["name"]), function["n"])}
         self.fails |= fails
         del self.statements[-1][1][:len(given)]

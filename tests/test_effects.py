@@ -241,6 +241,59 @@ class Name implements IHashable {
                 workspace.write("Program.btrc", f"{before}{code}\nvoid main() {{}}\n")
                 self.assertEqual([each.partition(" error E0136: ")[2] for each in workspace.build().diagnostics], [expected])
 
+    def test_a_call_counts_the_overrides_of_the_class_that_its_object_can_have(self):
+        items = """
+        class Box {}
+        class Item {
+            public Function<void()>? end = null;
+            ~Item() {
+                try { Function<void()>? end = self.end; if (end != null) { end(); } } catch (IError error) {}
+            }
+        }
+        class Named<V> extends Map<string, V> { public Named() { super(); } }
+        @ui void fill(Map<i64, {0}> all, {0} one) {{ all[1] = one; }}
+        @ui void empty(Map<i64, {0}> all) {{ all.clear(); }}
+        @ui void emptyNamed(Named<{0}> all) {{ all.clear(); }}
+        """
+        widgets = """
+        import Library.Core.Time.Clock;
+        abstract class Widget {
+            public Widget() {}
+            abstract void draw();
+            public void refresh() { self.draw(); }
+            public void refreshTwice() { self.refresh(); self.refresh(); }
+        }
+        class Label extends Widget {
+            public i64 drawn = 0;
+            public Label() { super(); }
+            override void draw() { self.drawn += 1; }
+            @ui public void set() { self.refresh(); super.refreshTwice(); }
+        }
+        class Title extends Label { public Title() { super(); } }
+        class Slow extends Widget {
+            public Slow() { super(); }
+            override void draw() { Clock.waitMillis(1); }
+        }
+        class Slower extends Slow { public Slower() { super(); } }
+        @ui void show(Label label, %s other) { label.refreshTwice(); label.set(); other.refresh(); }
+        """
+
+        def fill(name: str) -> str:
+            return items.replace("{0}", name).replace("{{", "{").replace("}}", "}")
+        lines = ("Map<i64, Item> all = {}; all[1] = Item(); Named<Item> named = Named<Item>(); named[\"a\"] = Item();",
+                 "fill({}, %s()); empty({}); emptyNamed(Named<%s>()); Console.print(all.length + named.length);")
+        self.prints(["2"], lines[0], lines[1] % ("Box", "Box"), before=fill("Box"), corpus="Gallery")
+        found = self.program((lines[0], lines[1] % ("Item", "Item")), fill("Item"), "Gallery", {}).build().diagnostics
+        clear = "KeyTable.clear > KeyTable.endValues > Map.endValues"
+        for name, way, each in zip(("fill", "empty", "emptyNamed"), ("Map.operator []=", clear, clear), found, strict=True):
+            self.assertIn(f"'{name}' forbids 'blocks', reached unguaranteed call via {name} > {way} > ", each)
+        lines = "Label label = Label(); show(label, %s()); Slow().refresh(); Console.print(label.drawn);"
+        self.prints(["5"], lines % "Title", before=widgets % "Title", corpus="Gallery")
+        for name in ("Slow", "Slower", "Widget"):
+            [found] = self.program((lines % name.replace("Widget", "Slow"),), widgets % name,
+                                   "Gallery", {}).build().diagnostics
+            self.assertIn("via show > Widget.refresh > Widget.draw > Slow.draw > Clock.waitMillis", found)
+
     def test_a_generic_function_that_nothing_uses_can_use_a_list_or_a_set(self):
         self.prints(["1"], "Console.print(i64(1));", before="""
             class Chosen {

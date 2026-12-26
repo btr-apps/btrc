@@ -312,7 +312,7 @@ class X509PathSearch {
 			return X509VerifyResult(X509VerifyStatus.SignatureBudgetExceeded, "X.509 chain verification exceeded signature budget");
 		}
 		self.signaturesLeft -= 1;
-		if (!issuer.publicKey.verifySignature(current.signatureAlgorithm, current.tbsRaw, current.signatureBytes, current.pssSaltLen, false)) {
+		if (!issuer.publicKey.verifySignature(current.signatureAlgorithm, current.tbsRaw, current.signatureBytes, current.pssSaltLen)) {
 			return X509VerifyResult(X509VerifyStatus.BadSignature, f"certificate signature verification failed against {what}");
 		}
 		X509VerifyResult? wrong = self.checkIssuerConstraints(issuer, nonSelfIssued, isRoot);

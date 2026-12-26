@@ -1,8 +1,7 @@
 //! Linux ALSA (`alsa/asoundlib.h`): sound cards without a sound server in between.
 //!
-//! One worker thread drives a stream. It waits for the device, reads, calls back and writes. ALSA doesn't say which of its
-//! calls lock, so they stay outside of what the compiler checks as realtime code: `DeviceCallback.process`, which is
-//! everything between the read and the write.
+//! One worker thread drives a stream. It waits for the device, reads, calls back and writes. All that comes after the
+//! wait is realtime code for the compiler, from the read to the write. A device that has missed a block is started again outside of that.
 
 import Library.Core.Concurrency.Task;
 import Library.Audio.Devices.AudioDevice;
@@ -170,6 +169,8 @@ class ALSAPump {
 	private const i64 bufferFrames;
 	private const DeviceCallback callback;
 	private const ALSARun wish;
+	/// Whether the last block was read, or needed no reading. An error after that is the output's.
+	private bool hasRead = false;
 
 	@noThrow ALSAPump(ALSADevice? output, ALSADevice? input, DeviceFormat format, i64 bufferFrames, DeviceCallback callback, ALSARun wish) {
 		self.output = output;
@@ -220,18 +221,18 @@ class ALSAPump {
 	}
 
 	/// How long the frames take that `pcm` holds, in nanoseconds, and `more` frames.
-	private i64 lengthOf(ALSADevice pcm, i64 more) {
+	@realtime private i64 lengthOf(ALSADevice pcm, i64 more) {
 		var (status, held) = snd_pcm_delay(pcm);
 		return i64(f64((status < 0 ? 0 : Math.max(held, 0)) + more) * 1000000000.0 / self.format.sampleRate);
 	}
 
-	/// Queues the first `frames` frames of `samples`. It returns a negative error when ALSA does.
-	private i64 write(ALSADevice pcm, const MemoryRange<u8> samples, i64 frames) {
+	/// Queues the first `frames` frames of `samples` without the first `begun` of them, and returns how many it has then. It returns a negative
+	/// error when ALSA does.
+	private i64 write(ALSADevice pcm, const MemoryRange<u8> samples, i64 frames, i64 begun = 0) {
 		i64 stride = self.format.outputChannels * 4;
-		i64 done = snd_pcm_writei(pcm, samples, u64(frames));
-		// A signal can cut a write short.
-		while (done >= 0 && done < frames && self.wish.isWanted.get(MemoryOrder.Acquire)) {
-			i64 more = snd_pcm_writei(pcm, samples.subrange(done * stride, (frames - done) * stride), u64(frames - done));
+		i64 done = begun;
+		while (done < frames && self.wish.isWanted.get(MemoryOrder.Acquire)) {
+			i64 more = writeWithRoom(pcm, samples.subrange(done * stride, (frames - done) * stride), u64(frames - done));
 			if (more < 0) {
 				return more;
 			}
@@ -242,7 +243,6 @@ class ALSAPump {
 
 	/// Handles one block, or returns `false` when the device is gone.
 	private bool runBlock() {
-		DeviceCallback callback = self.callback;
 		ALSADevice? output = self.output;
 		ALSADevice? input = self.input;
 		ALSADevice? paced = input || output;
@@ -256,27 +256,35 @@ class ALSAPump {
 		if (ready == 0 || !self.wish.isWanted.get(MemoryOrder.Acquire)) {
 			return true;
 		}
+		var (frames, moved) = self.move(input, output);
+		i64 done = moved;
+		if (output != null && done >= 0 && done < frames) {
+			done = self.write(output, self.callback.outputBytes, frames, done); // A signal can cut a write short.
+		}
+		return done >= 0 || self.recover(self.hasRead ? output || paced : paced, done);
+	}
+
+	/// Moves one block, which is all that this thread does after it has waited. It returns how many frames it has, and how many of them are
+	/// moved, or a negative error when ALSA does.
+	@noThrow @realtime private (i64, i64) move(ALSADevice? input, ALSADevice? output) {
+		DeviceCallback callback = self.callback;
 		i64 frames = self.format.bufferFrames;
 		i64 now = Clock.monotonicNanos();
 		i64 inputTime = 0;
+		self.hasRead = false;
 		if (input != null) {
-			i64 read = snd_pcm_readi(input, callback.inputBytes, u64(frames));
+			i64 read = readWithSound(input, callback.inputBytes, u64(frames));
 			if (read < 0) {
-				return self.recover(input, read);
+				return (0, read);
 			}
 			frames = read;
 			now = Clock.monotonicNanos();
 			inputTime = now - self.lengthOf(input, read);
 		}
 		i64 outputTime = output == null ? 0 : now + self.lengthOf(output, 0);
+		self.hasRead = true;
 		callback.process(frames, now, inputTime, outputTime);
-		if (output != null) {
-			i64 written = self.write(output, callback.outputBytes, frames);
-			if (written < 0) {
-				return self.recover(output, written);
-			}
-		}
-		return true;
+		return (frames, output == null ? frames : writeWithRoom(output, callback.outputBytes, u64(frames)));
 	}
 
 	/// Moves blocks until the stream is stopped, or returns `false` when the device is gone.

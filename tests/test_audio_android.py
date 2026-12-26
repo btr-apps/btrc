@@ -77,7 +77,7 @@ class Person(threading.Thread):
         installed.wait()  # Android 10 can hang when it's asked something while it gets the app
         done, orders = 0, {
             "HEADPHONES": "su 0 am broadcast -a android.media.AUDIO_BECOMING_NOISY", "AWAY": "input keyevent HOME",
-            "DARK": "cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
+            "DARK": "su 0 cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
         while not self.isOver:
             lines = self.shell(f"su 0 cat /data/data/{NAME}/output 2> /dev/null").splitlines()
             for line in lines[done:]:
@@ -124,7 +124,7 @@ class AndroidAppTests(unittest.TestCase):
                 person.isOver = True
                 installed.set()
                 person.join()
-                adb(phone, "shell", "cmd uimode night", colors or "no", check=False)
+                adb(phone, "shell", "su 0 cmd uimode night", colors or "no", check=False)
         print(done.output, person.seen, sep="\n")
         # The emulator's own driver of OpenGL writes there too.
         said = [each for each in done.output.splitlines() if not each.startswith("s_gl")]
@@ -135,7 +135,7 @@ class AndroidAppTests(unittest.TestCase):
         self.assertRegex(done.output, r"(?m)^late: \d+ of [1-9]\d* for music, \d+ of [1-9]\d* for an instrument$")
         paused, stopped, runs = (f"AudioStreamState.{state} ''" for state in ("Interrupted", "Stopped", "Running"))
         self.assertEqual((done.exit, [each for each in said if not each.startswith(("output ", "input ", "late: "))]), (0, [
-            "0 devices before the app", "another app asks for the sound: 1", f"{paused}, {paused}",
+            "0 devices before the app", "packed for many windows: false", "another app asks for the sound: 1", f"{paused}, {paused}",
             "another app asks for the sound: 1", f"{stopped}, {runs}", "AWAY", f"away: {runs}, {runs}, plays on: true", "BACK",
             f"back: {runs}, {runs}", "HEADPHONES", f"{stopped}, {runs}", "TAP Don.t allow|Deny",
             "MicrophoneAccess.Refused 'this program may not record: the user can allow it in the settings of the system, under "

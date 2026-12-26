@@ -1,14 +1,42 @@
 //! SystemRandom: OS-backed cryptographically secure pseudorandom number generator.
 
 import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Atomic;
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
 import Library.Crypto.RandomBackend;
 
 /// Cryptographically secure OS random source (`arc4random_buf` on Apple, `getrandom` on Linux/Android, `BCryptGenRandom` on Windows, `crypto.getRandomValues` on Web).
 public class SystemRandom {
-	/// Fills `out` with cryptographically secure random bytes from the operating system.
+	/// Whether this process has seen random numbers from its source.
+	private static Atomic<bool> isSeen = Atomic<bool>(false);
+
+	/// Throws if the source answers without random numbers, as one that somebody has replaced may do. Two draws of 32 bytes are never the same by
+	/// chance, and neither is zero.
+	private static void requireRandomNumbers() {
+		MemoryRange<u8> drawn = MemoryRange.allocate<u8>(64);
+		MemoryRange<u8> first = drawn.subrange(0, 32);
+		MemoryRange<u8> second = drawn.subrange(32, 32);
+		MemoryRange<u8> zero = MemoryRange.allocate<u8>(32);
+		try {
+			fillPlatformRandom(first);
+			fillPlatformRandom(second);
+			if (ConstantTime.equals(first, zero) || ConstantTime.equals(second, zero) || ConstantTime.equals(first, second)) {
+				throw RandomSourceError("the system's random source gives numbers that aren't random");
+			}
+		} finally {
+			drawn.wipe();
+		}
+		SystemRandom.isSeen.set(true, MemoryOrder.Relaxed);
+	}
+
+	/// Fills `out` with cryptographically secure random bytes from the operating system. The first call of a process looks whether they are random.
 	public static void fill(MemoryRange<u8> out) {
 		if (out.length == 0) {
 			return;
+		}
+		if (!SystemRandom.isSeen.get(MemoryOrder.Relaxed)) {
+			SystemRandom.requireRandomNumbers();
 		}
 		fillPlatformRandom(out);
 	}

@@ -27,28 +27,22 @@ public class PBKDF2 {
 		HMAC mac = HMAC(algo, password);
 		MemoryRange<u8> intBlock = MemoryRange.allocate<u8>(4);
 		MemoryRange<u8> acc = MemoryRange.allocate<u8>(hLen);
-		MemoryRange<u8> u = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> u = MemoryRange.allocate<u8>(hLen);
 		try {
 			i64 written = 0;
 			for (i64 b = 1; b <= blockCount; b += 1) {
 				Bytes.writeU32BE(intBlock, 0, u32(b));
-				mac.reset();
 				mac.update(salt);
 				mac.update(intBlock);
-				u = mac.finish();
+				mac.finishInto(u);
 				acc.copyFrom(u);
 				for (i64 iter = 2; iter <= iterations; iter += 1) {
-					mac.reset();
 					mac.update(u);
-					MemoryRange<u8> next = mac.finish();
-					u.wipe();
-					u = next;
+					mac.finishInto(u);
 					for (i64 i = 0; i < hLen; i += 1) {
 						acc[i] ^= u[i];
 					}
 				}
-				u.wipe();
-				u = MemoryRange.allocate<u8>(0);
 				i64 take = Math.min(dkLen - written, hLen);
 				dk.copyRange(written, acc, 0, take);
 				written += take;
