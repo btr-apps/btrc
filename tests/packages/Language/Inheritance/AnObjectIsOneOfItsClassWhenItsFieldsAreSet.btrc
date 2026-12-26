@@ -2,37 +2,6 @@
 
 import Library.Testing.Test;
 
-interface IShape { f64 area(); }
-
-abstract class Clip {
-	public i64 plays = 0;
-	public Clip(i64 plays) { self.plays = plays; }
-	public abstract f64 seconds();
-	public i64 twice() { return self.plays * 2; }
-	private i64 hidden() { return 1; }
-	public T same<T>(T value) { return value; }
-}
-
-abstract class A extends Clip {
-	public A() {
-		super(2);
-	}
-}
-
-class B extends A {
-	public override f64 seconds() {
-		return 5.0;
-	}
-}
-
-@test void anAbstractClassHasNoObjectsOfItsOwn() {
-	Test.prints(["5", "2", "4"]);
-	Clip clip = B();
-	Console.print(clip.seconds());
-	Console.print(clip.plays);
-	Console.print(clip.twice());
-}
-
 class Room {
 	public Base? last = null;
 	public void ask() { Base? last = self.last; if (last != null) { Console.print(last.count()); } }

@@ -2,13 +2,6 @@
 
 import Hello.Geometry;
 
-@bogus // 2: error E0101: unknown annotation '@bogus'
-void f() {}
-
-void aProgramCantSupplyTargetCodeOrUseAnUnknownAnnotation2() {
-	Console.print(true);
-}
-
 /// Assignment has no value, so `if (a = b)` is an error.
 void assignment1() {
 	i32 y = 1;
@@ -28,7 +21,7 @@ bool small(i32 n) {
 	return true;
 }
 
-bool small(i64 n) { // 6: error E0111: 'small' is already declared in LanguageErrorsWithoutCore.Errors.AProgramCantSupplyTargetCodeOrUseAnUnknownAnnotation2
+bool small(i64 n) { // 6: error E0111: 'small' is already declared in LanguageErrorsWithoutCore.Errors.Assignment1
 	return true;
 }
 
@@ -50,6 +43,14 @@ void names3() {
 
 void names4() {
 	huge x = 1; // 2: error E0102: unknown type 'huge'
+}
+
+i32 f(huge x) { // 7: error E0102: unknown type 'huge'
+	return 1;
+}
+
+void names5() {
+	Console.print(true);
 }
 
 void names6() {

@@ -1,6 +1,31 @@
-//! Moved from test_errors.Errors.
+//! Moved from test_language.Errors.
 
 import Library.Testing.Test;
+
+interface INamed { i64 id(); }
+
+class Box implements INamed {
+	i64 v;
+	public Box(i64 v) { self.v = v; }
+	public i64 id() { return self.v; }
+	public bool operator ==(Box other) { return self.v == other.v; }
+}
+
+@realtime @noThrow bool checkRt(Box a, Box b, Box? opt) { return a === b && opt !== b; }
+
+@test void referenceIdentityOperators() {
+	Test.prints(["true", "false", "true", "true", "false", "true", "true", "false", "true"]);
+	Box a = Box(7); Box b = Box(7); Box alias = a; INamed iface = a; Box? none = null; Box? some = a;
+	Console.print(a == b);
+	Console.print(a === b);
+	Console.print(a !== b);
+	Console.print(a === alias);
+	Console.print(a !== alias);
+	Console.print(iface === a);
+	Console.print(some === a);
+	Console.print(none === a);
+	Console.print(checkRt(a, alias, none));
+}
 
 i64 pick(Vector<i64> numbers, i64 at) {
 	i64 failed = 1;
@@ -326,29 +351,4 @@ i64 innerLoopBreakOk() {
 	Test.prints(["arith", "err"]);
 	try { @raise(ArithmeticError("arith"), Error.report) } catch (IError e) { Console.print(e.message()); }
 	try { throw Error("err"); } catch (IError e) { Console.print(e.message()); }
-}
-
-interface INamed { i64 id(); }
-
-class Box implements INamed {
-	i64 v;
-	public Box(i64 v) { self.v = v; }
-	public i64 id() { return self.v; }
-	public bool operator ==(Box other) { return self.v == other.v; }
-}
-
-@realtime @noThrow bool checkRt(Box a, Box b, Box? opt) { return a === b && opt !== b; }
-
-@test void referenceIdentityOperators() {
-	Test.prints(["true", "false", "true", "true", "false", "true", "true", "false", "true"]);
-	Box a = Box(7); Box b = Box(7); Box alias = a; INamed iface = a; Box? none = null; Box? some = a;
-	Console.print(a == b);
-	Console.print(a === b);
-	Console.print(a !== b);
-	Console.print(a === alias);
-	Console.print(a !== alias);
-	Console.print(iface === a);
-	Console.print(some === a);
-	Console.print(none === a);
-	Console.print(checkRt(a, alias, none));
 }
