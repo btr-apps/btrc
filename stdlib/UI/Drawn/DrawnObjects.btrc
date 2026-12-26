@@ -38,17 +38,35 @@ class ShownObject {
 public class DrawnObjects {
 	const ModelTiles tiles;
 	private const Map<i64, ShownObject> shown = {};
+	private const bool isAtOnce;
+	/// Whether a control has asked for an object and got none, because the GPU wasn't ready.
+	private bool isAwaited = false;
 
-	/// Pictures in `layers` of `texture`, which has the format RGBA8Unorm and can be drawn into.
-	public DrawnObjects(GPUDevice device, GPUTexture texture, Vector<i32> layers) {
+	/// Pictures in `layers` of `texture`, which has the format RGBA8Unorm and can be drawn into. With `isAtOnce` the first `show` makes all that
+	/// the GPU needs, however long that takes, as for a picture without a display. Without it `prepare` does that, a pipeline at a time.
+	public DrawnObjects(GPUDevice device, GPUTexture texture, Vector<i32> layers, bool isAtOnce = false) {
 		self.tiles = ModelTiles(device, texture, layers);
+		self.isAtOnce = isAtOnce;
+	}
+
+	/// Whether `prepare` has something to do.
+	public bool isPreparing { get => self.isAwaited; }
+
+	/// Makes one of the things that the GPU needs for the objects. Call it between two frames while `isPreparing`. True means that all is there
+	/// now: the controls that show an outline in the meantime ask for their objects again.
+	public bool prepare() {
+		if (!self.isAwaited || self.tiles.prepareNext()) {
+			return false;
+		}
+		self.isAwaited = false;
+		return true;
 	}
 
 	/// Shows the object of `glyph` for the control in `slot`. It moves once when `isChosen` becomes true, and a little when `isNear` does. With
 	/// `isStill` it's at its end at once, and so is one that a control shows for the first time.
 	///
-	/// Null if `glyph` is no object, if every layer is in use, or if the picture is larger than a layer. The control draws the outline of the
-	/// icon then.
+	/// Null if `glyph` is no object, if every layer is in use, if the picture is larger than a layer, or while the GPU isn't ready. The control
+	/// draws the outline of the icon then.
 	public ObjectSpot? show(i64 slot, Glyph glyph, f64 pixelsPerPoint, bool isDark, bool isChosen, bool isNear, bool isStill = false) {
 		Model? model = glyph.model;
 		if (model == null) {
@@ -60,6 +78,13 @@ public class DrawnObjects {
 		if (isFirst) {
 			self.hide(slot);
 			if (!self.tiles.isLargeEnoughFor(model, glyph.size, pixelsPerPoint)) {
+				return null;
+			}
+			self.tiles.load(model);
+			if (self.isAtOnce) {
+				while (self.tiles.prepareNext()) {}
+			} else if (!self.tiles.isReady) {
+				self.isAwaited = true;
 				return null;
 			}
 			Handle<ModelTile>? tile = self.tiles.open(model, glyph.size, pixelsPerPoint, lightFor(isDark));
@@ -134,7 +159,7 @@ public class CopiedObjects {
 			layers.push(i32(first + i));
 			copied.push(0);
 		}
-		self.objects = DrawnObjects(device, drawn.texture, layers);
+		self.objects = DrawnObjects(device, drawn.texture, layers, isAtOnce = true);
 		self.device = device;
 		self.drawn = drawn;
 		self.pictures = pictures;

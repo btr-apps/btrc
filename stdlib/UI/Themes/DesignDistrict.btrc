@@ -170,9 +170,9 @@ public class DesignDistrict extends DrawnTheme {
 			case Piece.Checkbox, Piece.Radio:
 				return Room(24.0, 0.0, width = 24.0);
 			case Piece.SwitchTrack:
-				return isSmall ? Room(24.0, 3.0, width = 42.0) : Room(35.0, 4.0, width = 64.0);
+				return isSmall ? Room(24.0, 3.0, width = 42.0) : Room(35.0, 4.0, gap = 11.0, width = 91.0, hasWords = true);
 			case Piece.SwitchThumb:
-				return isSmall ? Room(18.0, 0.0, width = 24.0) : Room(27.0, 0.0, width = 36.0);
+				return isSmall ? Room(18.0, 0.0, width = 24.0) : Room(28.0, 0.0, width = 40.0);
 			case Piece.SliderThumb:
 				return Room(isSmall ? 24.0 : 35.0, 0.0, width = isSmall ? 24.0 : 35.0);
 			case Piece.SegmentTrack:
@@ -299,7 +299,8 @@ public class DesignDistrict extends DrawnTheme {
 	public override Look switchTrack(Part part) {
 		f64 round = part.height / 2.0;
 		Paint ground = part.isOn ? self.brand(part) : self.ink(part, OFF_FILL);
-		return self.usable(self.ringed(Look.on(ground, Paint.flat(Color.white), round).shadowed(part.isOn ? self.switchOn : self.switchOff), part), part);
+		Paint word = part.isOn ? Paint.flat(self.onBrand(part)) : self.ink(part, TEXT);
+		return self.usable(self.ringed(Look.on(ground, word, round).shadowed(part.isOn ? self.switchOn : self.switchOff), part), part);
 	}
 
 	/// It gets smaller while it's held.
@@ -501,6 +502,8 @@ public class DesignDistrict extends DrawnTheme {
 						return part.scale == Scale.Small ? self.set(14.0, 18.0, 500.0) : self.set(16.0, 20.0, 500.0);
 					case Piece.Field, Piece.SearchField, Piece.Picker:
 						return part.scale == Scale.Small ? self.set(14.0, 18.0, 400.0) : self.set(16.0, 20.0, 400.0);
+					case Piece.SwitchTrack:
+						return self.set(14.0, 18.0, 700.0);
 					case Piece.Segment, Piece.Tab, Piece.Row, Piece.Message:
 						return self.set(14.0, 18.0, 500.0);
 					default:

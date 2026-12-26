@@ -16,6 +16,8 @@ import Library.UI.Models.{Finish, Mesh, Model, ModelLight, ModelMotion, Shading}
 
 const u32 DRAWN_AND_READ = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED;
 const i32 SAMPLES = 4;
+/// How many pipelines a picture needs: what the lights see, the model, its shadow on the floor, and the small picture of the large one.
+const i64 PIPELINES = 4;
 
 /// Bytes of a model in the memory of the GPU, for as long as this object lives.
 class ModelBytes {
@@ -145,6 +147,7 @@ public class ModelTiles {
 	const ModelTarget large;
 	const RenderPassDesc litPass;
 	const RenderPassDesc largePass;
+	private i64 prepared = 0;
 
 	/// Pictures in `layers` of `texture`, an array in the format RGBA8Unorm that can be drawn into.
 	public ModelTiles(GPUDevice device, GPUTexture texture, Vector<i32> layers) {
@@ -210,6 +213,30 @@ public class ModelTiles {
 	/// Puts `model` into the memory of the GPU, unless it's there. `open` does it too, and this does it earlier.
 	public void load(Model model) {
 		self.loadedOf(model);
+	}
+
+	/// Whether `draw` has all the pipelines that it needs. Before that it makes them itself, and that can take longer than a frame.
+	public bool isReady { get => self.prepared == PIPELINES; }
+
+	/// Makes the next pipeline, and returns whether another one is missing. It needs a model that is loaded, and does nothing before that.
+	public bool prepareNext() {
+		if (self.loaded.isEmpty || self.isReady) {
+			return false;
+		}
+		LoadedModel any = self.loaded[0];
+		ModelScene scene = sceneOf(ModelMotion(any.model), ModelLight.Day, 1, 1);
+		switch (self.prepared) {
+			case 0:
+				self.shaders.prepareDraw(GPU.call(depthPlace, any.corners.buffer.argument(), any.points.buffer.argument(), any.parts.buffer.argument(), scene, u32(0)), GPU.call(depthColor), [GPUFormat.R32Float], GPUFormat.D32Float);
+			case 1:
+				self.shaders.prepareDraw(GPU.call(modelPlace, any.corners.buffer.argument(), any.points.buffer.argument(), any.parts.buffer.argument(), scene), GPU.call(modelColor, any.parts.buffer.argument(), self.lit.texture.argument(), scene), [GPUFormat.RGBA8Unorm], GPUFormat.D32Float, SAMPLES);
+			case 2:
+				self.shaders.prepareDraw(GPU.call(floorPlace, scene), GPU.call(floorColor, self.lit.texture.argument(), scene), [GPUFormat.RGBA8Unorm], GPUFormat.D32Float, SAMPLES);
+			default:
+				self.shaders.prepareDraw(GPU.call(tilePlace), GPU.call(tileColor, self.large.texture.argument()), [GPUFormat.RGBA8Unorm]);
+		}
+		self.prepared += 1;
+		return !self.isReady;
 	}
 
 	private LoadedModel loadedOf(Model model) {

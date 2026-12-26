@@ -1,4 +1,4 @@
 # Draws the small lit objects of Library.UI.Models into a picture, without a display.
 [package]
 name = "ModelLook"
-stdlib = ["Library.Core", "Library.GPU", "Library.Image", "Library.System", "Library.UI.Models"]
+stdlib = ["Library.Core", "Library.GPU", "Library.Image", "Library.System", "Library.Testing", "Library.UI.Models"]

@@ -3,13 +3,14 @@
 //!
 //!     PYTHONPATH=engine/python python3 -B -m btrc.cli run tests/model_look -- <file.png> native
 //!
-//! It says how many triangles each has and how long the drawing took.
+//! It says how many triangles each has, how long the drawing took, and how many allocations 60 frames need while all of them move.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Time.Clock;
 import Library.GPU.{CommandEncoder, Device, Format, NativeDevice, Queue, RenderPassDesc, Settings};
 import Library.Image.{Color, Image, PNGCodec};
 import Library.System.File;
+import Library.Testing.Measure;
 import Library.UI.Models.{Model, ModelLight, ModelTiles};
 import Library.UI.Models.Objects;
 
@@ -57,5 +58,23 @@ void main(Vector<string> args) {
 			}
 		}
 		File.writeBytes(args[1], PNGCodec.encode(sheet));
+		for handle in all { tiles.change(handle, false, false); }
+		GPUCommandEncoder again = device.createCommandEncoder();
+		i64 moving = 0;
+		i64 sending = 0;
+		for (i64 frame = 0; frame < 61; frame += 1) {
+			again.reset();
+			tiles.change(all[0], frame % 20 < 10, false);
+			i64 first = Measure.allocations();
+			tiles.advance(1.0 / 120.0);
+			tiles.draw(again);
+			i64 drawn = Measure.allocations();
+			device.queue.submit(again.finish());
+			device.queue.waitIdle();
+			// The first frame may allocate.
+			moving += frame == 0 ? 0 : drawn - first;
+			sending += frame == 0 ? 0 : Measure.allocations() - drawn;
+		}
+		Console.print(f"60 frames in motion: {moving} allocations for moving and drawing, {sending} for sending to the device");
 	} finally { pictures.close(); } } finally { device.close(); }
 }
