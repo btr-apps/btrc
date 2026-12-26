@@ -14,7 +14,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrags, AppKitDrawing, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -567,9 +567,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			if (idx >= 0) {
 				host.dispatchSelect(handle, idx);
 			}
-		} else if (isAppKitField(k)) {
+		} else if (controlIsTyped(k)) {
 			// A search field also sends its action when its text is cleared.
-			self.takeText(host, handle, v);
+			takeText(host, handle, v);
 			if (k == ControlKind.TextField && !self.input.isAfterReturn) {
 				host.endTextEditing();
 			}
@@ -581,16 +581,6 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		UISession? session = self.session;
 		if (session != null && !session.isClosed) {
 			session.sync();
-		}
-	}
-
-	/// Gives the host the text of the field `handle`, unless it has it. AppKit shows a broken character as another one, and that alone
-	/// changes nothing.
-	private void takeText(ControlHost host, Handle<View> handle, NSView field) {
-		string text = appKitText(NSControl_stringValue(field));
-		string known = host.tree.textOf(handle);
-		if (known != text && appKitText(makeAppKitString(known)) != text) {
-			host.dispatchSetText(handle, text);
 		}
 	}
 
@@ -607,7 +597,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			// An input method composes a character, which isn't typed yet.
 			return;
 		}
-		self.takeText(host, handle, field);
+		takeText(host, handle, field);
 		if (isEnd && host.editedNode == handle) {
 			host.endTextEditing();
 		}
@@ -652,7 +642,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			try {
 				@weak(self)?.handleNativeAction(handle);
 			} catch (IError ignored) {}
-		}), isAppKitField(kind) ? self.typingIn(handle) : null);
+		}), controlIsTyped(kind) ? self.typingIn(handle) : null);
 		try {
 			self.peers[handle] = NodePeer(kind, made, called, null);
 			if (self.colors.isThemed) {
@@ -840,7 +830,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
+		syncControlVisualProps(self.eventHost, tree, handle, kind, v, shownBits, self.colors);
 		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
 			tellSliderValue(self.eventHost, handle, v);
 		}

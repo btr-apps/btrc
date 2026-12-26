@@ -327,6 +327,16 @@ public class View {
 	}
 
 
+	/// Runs `command` when a person presses Return in this field, unless it's disabled. The key of a phone's keyboard says "Go" then.
+	public View submits(Command command) {
+		return self.with((host, node) => {
+			host.handlersFor(node).submit = () => {
+				@weak(host).commands?.press(command.name);
+			};
+			host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
+		});
+	}
+
 	/// Runs `command` when a person double clicks the view, unless it's disabled.
 	///
 	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has

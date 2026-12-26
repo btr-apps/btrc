@@ -288,7 +288,13 @@ public class AppKitWindow {
 		get {
 			NSView? w = self.win;
 			NSView? shared = w != null ? NSWindow_fieldEditor_forObject(w, false, null) : null;
-			return shared != null && NSText_delegate(shared) != null ? shared : null;
+			if (shared != null && NSText_delegate(shared) != null) {
+				return shared;
+			}
+			// A field for a password has an editor of its own.
+			NSView? first = w != null ? NSWindow_firstResponder(w) : null;
+			ObjcClass? texts = objc_lookUpClass("NSText");
+			return first != null && texts != null && NSView_isKindOfClass(first, texts) && NSText_isFieldEditor(first) ? first : null;
 		}
 	}
 

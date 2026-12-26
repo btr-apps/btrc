@@ -176,7 +176,7 @@ class DriverTools {
 			CommandParameter("y", ParameterKind.Number, false, "From the top of the node, or its middle"), held,
 		]), (args) => tools.drop(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
-			Handle<View> node = tools.inputNode(args, ControlKind.TextField, ControlKind.SearchField);
+			Handle<View> node = tools.inputNode(args, [ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField]);
 			return tools.sendTo(node, UISyntheticEvent.TextInput(node, args.text("text")));
 		});
 		made.register(Command("keyPress", description = "Presses keys such as Primary+Z or Tab", parameters = [CommandParameter("chord")]), (args) => {
@@ -190,7 +190,7 @@ class DriverTools {
 		made.register(Command("scroll", description = "Scrolls the view that is named, or the only one", parameters = [
 			CommandParameter("deltaY", ParameterKind.Number), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag,
 		]), (args) => {
-			Handle<View> node = tools.inputNode(args, ControlKind.Viewport);
+			Handle<View> node = tools.inputNode(args, [ControlKind.Viewport]);
 			return tools.sendTo(node, UISyntheticEvent.Scroll(node, args.number("deltaX"), args.number("deltaY")));
 		});
 		made.register(Command("setTheme", description = "Switches the appearance", parameters = [CommandParameter("mode", description = "light, dark or high_contrast")]), (args) => tools.setTheme(args.text("mode")));
@@ -199,7 +199,7 @@ class DriverTools {
 			CommandParameter("value", ParameterKind.Number),
 			CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag,
 		]), (args) => {
-			Handle<View> node = tools.inputNode(args, ControlKind.Slider);
+			Handle<View> node = tools.inputNode(args, [ControlKind.Slider]);
 			f64 value = args.number("value");
 			bool commit = args.flag("commit");
 			return tools.sendTo(node, UISyntheticEvent.SetSlider(node, value, commit), {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)});
@@ -268,7 +268,7 @@ class DriverTools {
 
 	/// The node that an input is for: the one the request names, or else the one of `kind` that has the focus, or the only
 	/// one there is. It is an error when that leaves none, or several to guess from.
-	private Handle<View> inputNode(CommandArguments args, ControlKind kind, ControlKind? other = null) {
+	private Handle<View> inputNode(CommandArguments args, Vector<ControlKind> kinds) {
 		Handle<View> named = self.namedNode(args);
 		if (!named.isNone) {
 			return named;
@@ -276,7 +276,7 @@ class DriverTools {
 		i64 found = 0;
 		Handle<View> only = Handle();
 		for node in self.target.inspectTree() {
-			if (node.kind == kind || (other != null && node.kind == other)) {
+			if (kinds.contains(node.kind)) {
 				if (node.focused) {
 					return node.handle;
 				}
@@ -285,8 +285,8 @@ class DriverTools {
 			}
 		}
 		if (found == 0) {
-			string kinds = other != null ? f"{controlKindName(kind)} or {controlKindName(other)}" : controlKindName(kind);
-			throw InvalidArgumentError(f"the app shows no {kinds}");
+			string names = string.join(kinds.map<string>((kind) => controlKindName(kind)), " or ");
+			throw InvalidArgumentError(f"the app shows no {names}");
 		}
 		if (found > 1) {
 			throw InvalidArgumentError(f"the app shows {found} nodes that this could be for: name one with 'tag' or 'handle'");
@@ -416,7 +416,7 @@ class DriverTools {
 
 	/// Toggles a switch. One that is already as `checked` says stays as it is.
 	private JSONValue toggle(CommandArguments args) {
-		Handle<View> node = self.inputNode(args, ControlKind.Switch);
+		Handle<View> node = self.inputNode(args, [ControlKind.Switch]);
 		Map<string, JSONValue> answer = {"handle": JSONValue.Int(i64(node.bits))};
 		if (args.has("checked")) {
 			bool wanted = args.flag("checked");
