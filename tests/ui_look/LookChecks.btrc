@@ -291,6 +291,13 @@ public class Checks {
 			Rect area = isButton ? seen.insetBy(Insets.uniform(5.0)) : seen;
 			f64 found = self.shot.contrast(area);
 			self.expect(found >= least, f"'{node.shownText}' has a contrast of {Math.round(found * 10.0) / 10.0} on {written(self.shot.ground(area))}");
+			if (!isButton && self.session.tree.backgroundInkOf(node.handle) != null) {
+				// The middle of the words and the room before them have one ground.
+				Point middle = Point(seen.x + seen.width / 2.0, seen.y + seen.height / 2.0);
+				Color behind = self.shot.ground(Rect(middle.x - 10.0, middle.y - 8.0, 20.0, 16.0));
+				Color beside = self.shot.color(seen.x + 5.0, middle.y);
+				self.expect(isNear(behind, beside, 3), f"'{node.shownText}' stands on {written(behind)} in a view with the ground {written(beside)}");
+			}
 		}
 	}
 
