@@ -53,6 +53,12 @@ const f64 LOST_AT_EDGES = 0.3;
 const u8 BUTTON_ALPHA = 0x29;
 /// How much darker or lighter a color gets at once that can't be read.
 const i32 SHARE_STEP = 8;
+/// The corner of the system's button, the room above and below it in its view, and a unit of the room at its sides and in it, in points.
+const f64 BUTTON_CORNER = 4.0;
+const f64 BUTTON_ROOM_DOWN = 6.0;
+const f64 BUTTON_PART = 4.0;
+/// How wide the line around a button is in a high contrast.
+const f64 OUTLINE = 1.5;
 /// How much of its color the title of a button has that can't be pressed, by Material.
 const u8 DISABLED_ALPHA = 0x61;
 
@@ -367,6 +373,24 @@ class AndroidLook {
 			made = end.withAlpha(u8(share)).over(color.over(ground));
 		}
 		return made;
+	}
+
+	/// The shape of the system's button, in the room that the system leaves around it and with that around its title.
+	private Drawable buttonShape(Color ground, Color line) {
+		Drawable shape = GradientDrawable_new();
+		GradientDrawable_setColor(shape, argbOf(ground));
+		GradientDrawable_setStroke(shape, i32(Math.max(1.0, Math.round(OUTLINE * self.density))), argbOf(line));
+		GradientDrawable_setCornerRadius(shape, f32(BUTTON_CORNER * self.density));
+		i32 least = i32(Math.round(BUTTON_PART * self.density));
+		GradientDrawable_setPadding(shape, 2 * least, least, 2 * least, least);
+		i32 down = i32(Math.round(BUTTON_ROOM_DOWN * self.density));
+		return InsetDrawable_new_1(shape, least, down, least, down);
+	}
+
+	/// What is behind a button in a high contrast: the color of the window with a line around it, since only that shows where the button is.
+	Drawable outlinedButton(Color line) {
+		ColorStateList pressed = ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection)));
+		return RippleDrawable_new(pressed, self.buttonShape(self.buttonGround, line), self.buttonShape(Color.white, Color.white));
 	}
 
 	private Drawable circle(Color color, f64 room) {

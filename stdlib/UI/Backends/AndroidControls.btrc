@@ -249,7 +249,11 @@ void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLoo
 		Color ink = tree.foregroundOf(handle) || look.colorOf(tree.isDestructive(handle) ? Ink.Danger : isPlain ? Ink.Accent : Ink.TextPrimary);
 		Color shown = isPlain ? ink : look.readable(ink, look.buttonGround);
 		TextView_setTextColor(view, argbOf(share == 0xFF ? shown : shown.withAlpha(share)));
-		View_setBackgroundTintList(view, isPlain ? null : ColorStateList_valueOf(argbOf(look.buttonGround.withAlpha(share))));
+		if (!isPlain && look.mode == ThemeMode.HighContrast) {
+			View_setBackground(view, look.outlinedButton(shown.withAlpha(share)));
+		} else {
+			View_setBackgroundTintList(view, isPlain ? null : ColorStateList_valueOf(argbOf(look.buttonGround.withAlpha(share))));
+		}
 	}
 }
 
