@@ -553,6 +553,34 @@ class Exclusive(Programs):
             Console.print("branch");
             Console.print("end");""", before=ENDING)
 
+    def test_a_variable_gets_what_was_made_of_its_own_object(self):
+        self.prints(["ended", "b", "ended", "round 0", "ended", "round 1", "ended", "branch", "ended", "ended", "c", "failed", "8",
+                     "ended", "refused", "end", "ended", "ended"], """
+            Item item = Item("a");
+            item = renamed(item, "b");
+            Console.print(item.name);
+            for (i64 at = 0; at < 2; at += 1) {
+                item = renamed(item, f"round {at}");
+                Console.print(item.name);
+            }
+            item = item.size == 3 ? renamed(item, "branch") : item;
+            Console.print(item.name);
+            item = renamed(renamed(item, "never"), "c");
+            Console.print(item.name);
+            try { item = renamed(item, f"{fail()}"); } catch (IError error) { Console.print(error.message()); }
+            Sealed sealed = Sealed();
+            i64 both = sealed.length();
+            sealed = same(sealed);
+            both += sealed.length();
+            Console.print(both);
+            Item other = Item("other");
+            try { other = refused(other); } catch (IError error) { Console.print(error.message()); }
+            Console.print("end");""", before=ENDING + """
+@exclusive Item renamed(@exclusive Item old, string name) { return Item(name); }
+@exclusive Item refused(@exclusive Item old) { throw InvalidArgumentError("refused"); }
+@exclusive Sealed same(@exclusive Sealed sealed) { return sealed; }
+""")
+
     def test_an_object_ends_on_every_way_through_a_function(self):
         self.prints(["ended", "taken", "ended", "left", "4", "ended", "round", "4", "ended", "round", "4", "ended", "caught",
                      "4", "ended", "closure", "4", "used", "4", "end", "ended", "ended"], """
