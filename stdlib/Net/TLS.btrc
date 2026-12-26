@@ -256,7 +256,7 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// Goes on with a server's handshake until it's over. Without `waits` it does only what the client's messages allow that have come, and
-	/// returns whether that is all. After an error the stream is closed.
+	/// returns whether that is all. After an error the caller has to close the stream.
 	///
 	/// What the server sends in the handshake is a few thousand bytes, for which a new connection has room. So that never waits either.
 	bool shakeHands(bool waits) {
