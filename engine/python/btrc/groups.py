@@ -267,7 +267,7 @@ class Groups:
     def keeps(self, type: str, reached: set[Local]) -> bool:
         """Whether a value that any thread can use may have in it what it was given, and its methods read what other
         code can change."""
-        return (self.starts or self.passes) and not reached <= {*self.ending.values()} and (
+        return (self.starts or self.results is not None) and not reached <= {*self.ending.values()} and (
             self.hides(type) and self.supposed(self.language.present(type)))
 
     def given(self, value: Core | Local) -> bool:
