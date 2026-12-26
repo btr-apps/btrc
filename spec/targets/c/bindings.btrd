@@ -139,6 +139,11 @@ irreducible externPtrParam;
 @include("stdint.h")
 irreducible externUnionParam;
 
+@emit("{type} {name}", name = "{name}", arg = "(*({cType} *)(uintptr_t){name})", abi = "{cType}",
+	objcArg = "(*({cType} *)(uintptr_t){name})", objcAbi = "{cType}", pre = "", post = "")
+@include("stdint.h")
+irreducible externInsideParam;
+
 @emit("{type} {name}", name = "{name}", arg = "{value}", abi = "void *", objcArg = "{value}", objcAbi = "void *",
 	pre = "", post = "")
 @include("stddef.h")

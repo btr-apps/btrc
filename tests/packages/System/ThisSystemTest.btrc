@@ -1,0 +1,23 @@
+//! The devices of the system that a program runs on. Written by hand: the builds for other systems in test_stdlib_audio_hw_xplat only
+//! compile the same calls.
+
+import Library.Hardware.Backends.HardwareHost;
+import Library.Hardware.Backends.Providers;
+import Library.Testing.{Expect, Test};
+
+/// A system lists its devices, which can be none, or says why a program can't have any.
+void lists(Function<i64()> count) {
+	try {
+		Expect.greaterOrEqual(count(), 0);
+	} catch (HardwareUnsupportedError e) {
+		Expect.isFalse(e.message().isEmpty);
+	}
+}
+
+@test void theSystemListsItsHidDevicesOrSaysWhyNot() {
+	lists(() => HardwareHost.system().hidProvider.enumerateDevices().length);
+}
+
+@test void theSystemListsItsUsbDevicesOrSaysWhyNot() {
+	lists(() => HardwareHost.system().usbProvider.enumerateDevices().length);
+}

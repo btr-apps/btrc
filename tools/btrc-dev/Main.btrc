@@ -1,7 +1,7 @@
-//! btrc-dev: the commands `live`, `watch`, `debug` and `bundle` of `btrc-build`.
+//! btrc-dev: the commands `new`, `live`, `watch`, `debug` and `bundle` of `btrc-build`.
 
 import AppleApp.AppSignature;
-import BtrcDev.Bundle;
+import BtrcDev.{Bundle, NewPackage};
 import EngineClient.{EngineClient, LiveSession, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.{JSON, JSONNode};
@@ -59,7 +59,9 @@ i32 runLive(CommandArguments args) {
 		EngineClient engine = EngineClient(args.text("package"));
 		try {
 			string log = args.text("log");
-			LiveSession session = LiveSession(engine, File.realPath(args.text("package")), (event, more) => { note(log, event, more); });
+			LiveSession session = LiveSession(engine, File.realPath(args.text("package")), (event, more) => {
+				note(log, event, more);
+			});
 			try {
 				session.update();
 				if (!session.hasProgram) {
@@ -219,6 +221,16 @@ i32 main(Vector<string> args) {
 	CommandParameter most = CommandParameter("maxCycles", ParameterKind.Integer, description = "How often to look, or 0 for no end", fallback = JSONValue.Int(0));
 	CommandParameter processor = option("processor", "", "A processor that the target names");
 	CommandParameter library = option("as", "", "Build a library of this kind");
+	line.register(Command("new", description = "Writes an app with a window and a test, to start from", parameters = [
+		CommandParameter("folder", description = "The folder to make. Its name is the app's, such as MyApp", positional = true),
+	]), (given) => {
+		string folder = given.text("folder");
+		for file in writePackage(folder) {
+			Console.print(file);
+		}
+		Console.print(f"Now run `btrc-build live {folder}`, and `btrc-build test {Path.join(folder, "tests")}` for its test.");
+		return JSONValue.Null;
+	});
 	line.register(Command("live", description = "Runs a package's program, and puts edits of its functions into it while it runs", parameters = [
 		package, interval, most, option("log", "", "A file that gets a line of JSON for each start, patch and error"),
 	]), (given) => {

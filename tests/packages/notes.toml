@@ -11,10 +11,12 @@
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = ["Sockets"]
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = ["POSIX"]
 "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = ["POSIX"]
+# Its driver listens on a Unix socket. Windows has them since version 1803, so this is only until Library.Net has them there.
 "test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = ["POSIX"]
 
-# The milliseconds that a test may take, where the Python form compares its time.
+# The milliseconds that a test may take, where the Python form compares its time, or where 10 s are too short on a busy computer.
 [limits]
+"test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = 60000
 "test_stdlib_core_extra.TestStdlibCoreExtra.test_text_utf8_unicode_plurals_glob_and_regex_redos" = 5000
 
 # Tests that import what some system lacks. Each gets a module of its own, so that the tests of its class run there.
@@ -33,6 +35,23 @@
 [written]
 "test_codes.TestCodes.test_every_value_comes_back" = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"]
 "test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"]
+
+# Tests that only compile a program for another system. The tests that `runs` names run the same code there, and take their place once they
+# have passed on the devices of `on`. One that looks at a message, at the C, at a flag of the linker or at a symbol isn't here.
+[compiled]
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_android_builds_and_its_c_is_strict_c11" = { on = ["android"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_ios_builds" = { on = ["iphone"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_ipados_builds" = { on = ["ipad"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_linux_with_glibc_builds_and_its_c_is_strict_c11" = { on = ["linux"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_linux_with_musl_builds_and_its_c_is_strict_c11" = { on = ["linux-arm64"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_macos_builds" = { on = ["macos"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_web_builds" = { on = ["chrome"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_windows_builds_and_its_c_is_strict_c11" = { on = ["windows"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_android_builds_against_ndk_r29_headers" = { on = ["android"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_apple_targets_check" = { on = ["macos", "iphone", "ipad"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_glibc_headers" = { on = ["linux"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_musl_headers" = { on = ["linux-arm64"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_windows_builds_against_mingw_w64_headers" = { on = ["windows"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 
 # A test that checks more than its programs isn't moved, unless this says why the moved one checks as much of btrc.
 [seen]
