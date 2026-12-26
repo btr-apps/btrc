@@ -206,6 +206,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "looks at this computer: the editor's program starts the compiler and lldb"
+on = ["iphone", "android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_debugger.Debugger",
+]
+
+[[cannot]]
 why = "looks at this computer: starts its ffmpeg"
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
