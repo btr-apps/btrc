@@ -104,6 +104,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
 	public bool reducesMotion { get => !ValueAnimator_areAnimatorsEnabled(); }
+	public bool hasHighContrast { get => false; } // Android isn't asked yet. An app that asks for it itself gets it.
 
 	/// The size of the content, in points.
 	Size size {

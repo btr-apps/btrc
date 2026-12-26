@@ -15,12 +15,16 @@ public struct MenuEntry {
 	public const string shortcut;
 	/// The menu that the row opens. `IUIServices.newMenu` has made it.
 	public const IMenuPeer? submenu;
+	/// Whether the command takes something away that a person may want back. A system that has a look for that shows the row in it, such as
+	/// red on an iPhone.
+	public const bool isDestructive;
 
-	public MenuEntry(string name = "", string label = "", string shortcut = "", IMenuPeer? submenu = null) {
+	public MenuEntry(string name = "", string label = "", string shortcut = "", IMenuPeer? submenu = null, bool isDestructive = false) {
 		self.name = name;
 		self.label = label;
 		self.shortcut = shortcut;
 		self.submenu = submenu;
+		self.isDestructive = isDestructive;
 	}
 
 	public bool isLine { get => self.label.isEmpty && self.submenu == null; }
