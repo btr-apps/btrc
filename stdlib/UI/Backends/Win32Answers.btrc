@@ -153,6 +153,10 @@ class Win32Answers {
 				self.hover(session, Handle());
 				return null;
 			case WM_LBUTTONDOWN:
+				session.closeBeside(node);
+				if (!session.host.tree.isValid(node)) {
+					return 0;
+				}
 				if (peer.kind == ControlKind.Slider) {
 					self.views.dragged = node;
 					SetFocus(control);

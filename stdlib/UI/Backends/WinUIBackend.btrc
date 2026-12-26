@@ -46,7 +46,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	private const WinUIAnswers answers;
 	private const WinUIReading reading;
 	private const WinUIPictures pictures;
-	private const WinUIInput input = WinUIInput();
+	const WinUIInput input = WinUIInput();
 	private const Win32Frames frames;
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
@@ -258,6 +258,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 				self.focusShown = node;
 				self.isFocusLeft = false;
 				session.host.setFocus(node);
+				self.input.useControl(session, node);
 			} else if (!hasKeys && session.host.editedNode == node) {
 				session.host.endTextEditing();
 			}

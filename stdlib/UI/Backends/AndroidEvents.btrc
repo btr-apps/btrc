@@ -10,6 +10,8 @@ import Library.UI.ControlCatalog;
 class AndroidEvents {
 	const AndroidClicks clicks;
 	const AndroidTouches touches;
+	/// For Android's own controls, which then do with the touch what they are for.
+	const AndroidTouches presses;
 	/// For the lists of a sheet.
 	const AndroidTouches pulls;
 	const AndroidFocus focus;
@@ -27,6 +29,10 @@ class AndroidEvents {
 			@weak(backend)?.use(view);
 		});
 		self.touches = AndroidTouches((view, event) => @weak(backend)?.touch(view, event) == true);
+		self.presses = AndroidTouches((view, event) => {
+			@weak(backend)?.pressControl(view, event);
+			return false;
+		});
 		self.pulls = AndroidTouches((view, event) => @weak(backend)?.pullList(view, event) == true);
 		self.focus = AndroidFocus((view, isHere) => {
 			@weak(backend)?.followFocus(view, isHere);
@@ -64,6 +70,9 @@ class AndroidEvents {
 
 	/// Has `view`, which shows a control of this `kind`, tell what a person does with it.
 	void listen(AndroidView view, ControlKind kind) {
+		if (isUsedControl(kind)) {
+			View_setOnTouchListener(view, self.presses);
+		}
 		switch (kind) {
 			case ControlKind.Canvas, ControlKind.Image, ControlKind.Viewport:
 				View_setAccessibilityDelegate(view, self.speech);
@@ -98,6 +107,7 @@ class AndroidEvents {
 	@closes @noThrow void close() {
 		self.clicks.close();
 		self.touches.close();
+		self.presses.close();
 		self.pulls.close();
 		self.focus.close();
 		self.typing.close();

@@ -447,8 +447,9 @@ public class UI {
 		});
 	}
 
-	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it. In a narrow
-	/// window, as on a phone, it's a sheet at the lower edge of the window, as high as its content.
+	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it,
+	/// and so does a press beside it, which also does what it does otherwise. Only what has opened the popover doesn't open it again with that press.
+	/// What was changed in it stays changed. In a narrow window, as on a phone, it's a sheet at the lower edge of the window, as high as its content.
 	/// When it closes and has the focus, the focus goes back to where it was before.
 	public static View popover(View content, State<bool> isOpen) {
 		return dismissed(raised(ControlKind.Popover, MaterialKind.Popover, content), () => {

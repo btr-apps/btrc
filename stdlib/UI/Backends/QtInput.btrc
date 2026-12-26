@@ -118,6 +118,7 @@ class QtInput {
 			return self.hasPress;
 		}
 		if (backend.isControl(node)) {
+			session.closeBeside(node);
 			if (isSecond) {
 				backend.takeDoubleClick(node);
 			}

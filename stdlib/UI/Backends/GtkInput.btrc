@@ -92,8 +92,7 @@ class GtkInput {
 			if (gdk_button_event_get_button(event) != LEFT_BUTTON) {
 				return;
 			}
-			bool isTheirs = !self.isContent(at) || backend.isControl(session.host.hitTest(at.x, at.y));
-			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+			self.hasPress = self.isForSession(backend, session, at) && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
 		} else if (kind == code(GDK_MOTION_NOTIFY())) {
 			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
 		} else if (gdk_button_event_get_button(event) == LEFT_BUTTON) {
@@ -103,6 +102,16 @@ class GtkInput {
 				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
 			}
 		}
+	}
+
+	/// Whether a press at `at` is for the session, and for neither a control of GTK nor a scroll bar, which get it by themselves.
+	private bool isForSession(GtkBackend backend, UISession session, Point at) {
+		Handle<View> pressed = session.host.hitTest(at.x, at.y);
+		if (self.isContent(at) && !backend.isControl(pressed)) {
+			return true;
+		}
+		session.closeBeside(pressed);
+		return false;
 	}
 
 	/// Whether the content is at the point `at`, with neither a scroll bar over it nor the shade beside an open sheet.
@@ -130,7 +139,8 @@ class GtkInput {
 			backend.endSlides();
 		}
 		if (kind == code(GDK_TOUCH_BEGIN())) {
-			if (!self.isTouched && self.isContent(at) && !backend.isControl(session.host.hitTest(at.x, at.y))) {
+			self.touchedAt = self.isContent(at) ? at : null;
+			if (!self.isTouched && self.isForSession(backend, session, at)) {
 				self.isTouched = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
 			}
 		} else if (!self.isTouched) {

@@ -9,6 +9,7 @@ import Library.UI.Backends.{Win32Constants, Win32Input, Win32Keys, Win32Scroll, 
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.Tree.Session;
+import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
 const i64 NANOS_IN_A_MICROSECOND = 1000;
@@ -21,10 +22,13 @@ class WinUIInput {
 	private Pointer? held = null;
 	/// Whether a key was the last thing that a person used. Then the control with the keys has a ring around it.
 	bool isByKey { get; private set; } = false;
+	/// Whether the pointer was, which WinUI also says when it only moves over a control.
+	bool isByPointer { get; private set; } = true;
 
 	WinUIInput() {}
 
 	void take(PointerStep step, UISession session, UIElement root, PointerRoutedEventArgs event) {
+		self.isByPointer = true;
 		switch (step) {
 			case PointerStep.Press:
 				self.press(session, root, event);
@@ -36,6 +40,14 @@ class WinUIInput {
 				self.cancel(session, root, event);
 			case PointerStep.Wheel:
 				self.wheel(session, root, event);
+		}
+	}
+
+	/// Follows a control of WinUI that a person uses now. A control keeps its presses, so the session hears of one only when the control gets the
+	/// focus, or does what it's for.
+	void useControl(UISession session, Handle<View> node) {
+		if (self.isByPointer) {
+			session.closeBeside(node);
 		}
 	}
 
@@ -97,6 +109,7 @@ class WinUIInput {
 		var (number, isExtended) = numberOfKey(event);
 		// Shift, Control and Alt alone do nothing yet.
 		self.isByKey = self.isByKey || number < 0x10 || number > 0x12;
+		self.isByPointer = false;
 		KeyChord? pressed = number == VK_PROCESSKEY ? null : chordOf(number, isExtended ? KEY_IS_EXTENDED : 0);
 		if (pressed == null) {
 			return false;

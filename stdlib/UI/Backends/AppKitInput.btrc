@@ -71,7 +71,11 @@ class AppKitInput {
 		session.host.held = held;
 		i64 time = i64(NSEvent_timestamp(event) * NANOS_IN_A_SECOND);
 		if (kind == APPKIT_MOUSE_DOWN) {
-			bool isTheirs = !window.takesClicks || backend.isControl(session.host.hitTest(at.x, at.y));
+			Handle<View> pressed = session.host.hitTest(at.x, at.y);
+			bool isTheirs = !window.takesClicks || backend.isControl(pressed);
+			if (isTheirs && window.takesClicks) {
+				session.closeBeside(pressed);
+			}
 			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
 		} else if (self.hasPress && kind == APPKIT_MOUSE_DRAGGED) {
 			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));

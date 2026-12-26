@@ -727,6 +727,15 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		return true;
 	}
 
+	/// Follows a touch on the control `view`, before the control has it.
+	@noThrow void pressControl(AndroidView? view, MotionEvent? event) {
+		if (event != null && MotionEvent_getActionMasked(event) == TOUCH_DOWN) {
+			self.tell((session) => {
+				session.closeBeside(self.nodeOf(view));
+			});
+		}
+	}
+
 	/// Android tells next what a finger touches. That's nothing that only fades, and a list of the sheet in front says what the finger does.
 	void expectTouch() {
 		UISession? session = self.live;
@@ -813,6 +822,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.tell((session) => {
 			Handle<View> handle = self.nodeOf(view);
 			if (!self.isShowing && session.host.tree.isValid(handle) && index >= 0 && index != session.host.tree.selectedIndexOf(handle)) {
+				session.closeBeside(handle);
 				session.host.dispatchSelect(handle, index);
 			}
 		});

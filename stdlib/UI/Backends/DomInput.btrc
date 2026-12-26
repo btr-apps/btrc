@@ -209,7 +209,11 @@ class DomInput {
 		self.pressedAt = time;
 		HeldKeys held = heldIn(event);
 		session.host.held = held;
-		bool isTheirs = live.isControl(session.host.hitTest(at.x, at.y));
+		Handle<View> pressed = session.host.hitTest(at.x, at.y);
+		bool isTheirs = live.isControl(pressed);
+		if (isTheirs) {
+			session.closeBeside(pressed);
+		}
 		self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
 		self.pressing = pointer;
 		if (self.hasPress && PointerEvent_pointerType(event) != "touch") {

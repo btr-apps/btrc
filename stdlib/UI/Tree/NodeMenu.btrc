@@ -14,8 +14,10 @@ class NodeMenu {
 			return [];
 		}
 		Handle<View> clicked = at != null ? host.hitTest(at.x, at.y) : node;
-		if (NodeMenu.selectAround(host, NodeMenu.isIn(host, clicked, node) ? clicked : node)) {
-			// The system draws no frame of the window while the menu is open, so the new selection has to be on screen before.
+		bool isChanged = at != null && host.focus.closeBeside(host, clicked);
+		host.focus.beginInput(); // a menu isn't a click, so the next one on the same view counts
+		if (NodeMenu.selectAround(host, NodeMenu.isIn(host, clicked, node) ? clicked : node) || isChanged) {
+			// The system draws no frame of the window while the menu is open, so what has changed has to be on screen before.
 			host.syncFrame(host.viewportWidth, host.viewportHeight);
 			if (!host.isInteractable(node)) {
 				return [];

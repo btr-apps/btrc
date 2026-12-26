@@ -683,7 +683,7 @@ public class ControlHost {
 
 	/// Whether a control of this `kind` does something with a click by itself: a field takes the focus, a switch turns. A
 	/// button and a canvas only do what a handler does.
-	@inline private static bool actsAlone(ControlKind kind) {
+	@inline static bool actsAlone(ControlKind kind) {
 		return controlIsInteractive(kind) && !controlIsContainer(kind) && kind != ControlKind.Button && kind != ControlKind.Canvas;
 	}
 
@@ -700,7 +700,7 @@ public class ControlHost {
 	private bool callClickHandler(Handle<View> target, bool isDouble) {
 		Handle<View> node = self.handledBy(target, isDouble);
 		@ui Function<void(Handle<View>)>? handler = self.handlers[node]?.forClick(isDouble);
-		if (handler != null && self.quietDepth == 0) {
+		if (handler != null && self.quietDepth == 0 && self.focus.click(node)) {
 			handler(node);
 		}
 		return handler != null;
@@ -866,7 +866,7 @@ public class ControlHost {
 			return true;
 		}
 		@ui Function<void(Handle<View>, bool)>? cb = self.handlers[target].toggle;
-		if (cb != null) {
+		if (cb != null && self.focus.click(target)) {
 			cb(target, next);
 		}
 		return true;

@@ -43,6 +43,7 @@ class WinUIAnswers {
 		bool isOpener = peer.kind == ControlKind.Disclosure;
 		button?.onClick(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			@weak(self)?.answer((session) => {
+				@weak(self).backend.input?.useControl(session, node);
 				if (isOpener) {
 					session.host.dispatchToggle(node);
 				} else {
@@ -119,6 +120,7 @@ class WinUIAnswers {
 		self.answer((session) => {
 			ViewTree tree = session.host.tree;
 			if (tree.isValid(node) && toggle.isOn != tree.isChecked(node)) {
+				self.backend.input?.useControl(session, node);
 				session.host.dispatchToggle(node);
 				if (tree.isValid(node) && toggle.isOn != tree.isChecked(node)) {
 					toggle.isOn = tree.isChecked(node);
