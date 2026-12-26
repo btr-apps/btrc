@@ -29,7 +29,7 @@ string cssInk(Ink ink) {
 /// What a browser has no name for is made of its colors for a window and for text. Danger, warning and success have none at all.
 string inkRules() {
 	return string.join([
-		":root{--ink0:Canvas;--ink1:light-dark(Canvas,color-mix(in srgb,CanvasText 9%,Canvas));--ink2:color-mix(in srgb,CanvasText 4%,Canvas);--ink3:CanvasText;--ink4:color-mix(in srgb,CanvasText 66%,Canvas);--ink7:color-mix(in srgb,CanvasText 16%,transparent);--ink11:color-mix(in srgb,var(--ink5) 25%,transparent);",
+		":root{--ink0:Canvas;--ink1:light-dark(Canvas,color-mix(in srgb,CanvasText 9%,Canvas));--ink2:Canvas;--form:color-mix(in srgb,CanvasText 4%,Canvas);--ink3:CanvasText;--ink4:color-mix(in srgb,CanvasText 66%,Canvas);--ink7:color-mix(in srgb,CanvasText 16%,transparent);--ink11:color-mix(in srgb,var(--ink5) 25%,transparent);",
 		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}\}",
 		"@supports (color:AccentColor){:root{--ink5:AccentColor;--ink6:AccentColorText}}",
 		":root[data-contrast]{--ink4:CanvasText;--ink7:CanvasText}",
@@ -51,11 +51,11 @@ string themeRules(Theme? theme) {
 		Color? light = theme.colorOf(ink, ThemeMode.Light);
 		Color? dark = theme.colorOf(ink, ThemeMode.Dark);
 		if (light != null && dark != null) {
-			usual.append(f"--ink{number}:light-dark({cssColor(light)},{cssColor(dark)});");
+			usual.append(f"--ink{number}:light-dark({cssColor(light)},{cssColor(dark)});{ink == Ink.Canvas ? "--form:var(--ink2);" : ""}");
 		}
 		Color? sharp = theme.colorOf(ink, ThemeMode.HighContrast);
 		if (sharp != null) {
-			strong.append(f"--ink{number}:{cssColor(sharp)};");
+			strong.append(f"--ink{number}:{cssColor(sharp)};{ink == Ink.Canvas ? "--form:var(--ink2);" : ""}");
 		}
 	}
 	bool isMarked = theme.colorOf(Ink.Accent, ThemeMode.Light) != null;
@@ -80,14 +80,14 @@ string domSheet() {
 	return string.join([
 		inkRules(),
 		"@supports (font:-apple-system-body){@media (pointer:coarse){html{font:-apple-system-body}}}",
-		"html{background:var(--ink0);color:var(--ink3);accent-color:var(--ink5)}",
+		"html{background:var(--ink2);color:var(--ink3);accent-color:var(--ink5)}",
 		"html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}",
 		"main,main *,.ruler *{box-sizing:border-box}",
 		"main{position:fixed;inset:0;overflow:clip;contain:strict;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}",
 		".n{position:absolute;margin:0;font-family:inherit}",
 		".n:not([style]){display:none}",
 		"input.n,select.n,button.n{-webkit-user-select:auto;user-select:auto}",
-		"form.n{background:var(--ink2)}",
+		"form.n{background:var(--form)}",
 		"fieldset.n{min-width:0;padding:0;border:0}",
 		".section{background:var(--ink1);border-radius:var(--corner);outline:1px solid var(--ink7);outline-offset:-1px}",
 		".row.below::before{content:'';position:absolute;inset:0 14px auto 14px;height:1px;background:var(--ink7)}",
