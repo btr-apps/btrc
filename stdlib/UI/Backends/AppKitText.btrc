@@ -172,6 +172,10 @@ class AppKitTextMeasurer implements ITextMeasurer {
 		return made;
 	}
 
+	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 _fontSize) {
+		return desktopControlExtent(kind);
+	}
+
 	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
 		SetText set = SetText(text, self.fontOf(fontSize));
 		self.texts[label] = set;

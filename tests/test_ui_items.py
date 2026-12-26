@@ -175,25 +175,28 @@ import Library.Core.Reactive.{Selection, StateList};
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ItemLayout;
 import Library.UI.ThemeCatalog;
+import Library.Geometry.Point;
 import Library.UI.Backends.UIBackend;
 import Library.UI.Layout.TextMeasurer;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
 /// Shows nothing, and keeps the function of each menu.
 class Menus implements IUIBackend {
-	public Vector<@ui Function<Vector<Command>()>> shown = [];
+	public Vector<@ui Function<Vector<Command>(Point?)>> shown = [];
 	public i64 updates = 0;
 	public Menus() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? shown, Commands _commands) {
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? shown, Commands _commands) {
 		if (shown != null) { self.shown.push(shown); }
 	}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.updates += 1; }
@@ -228,13 +231,13 @@ void use(Menus menus) {
 	host.syncFrame(200.0, 100.0);
 	host.syncFrame(200.0, 100.0);
 	i64 before = menus.updates;
-	Console.print(f"{menus.shown.length} menus, {menus.shown[1]().length} command, drawn {menus.updates > before}");
+	Console.print(f"{menus.shown.length} menus, {menus.shown[1](null).length} command, drawn {menus.updates > before}");
 	selection.setAll<string>([list.keyAt(0), list.keyAt(2)]);
 	host.syncFrame(200.0, 100.0);
-	menus.shown[2]();
-	menus.shown[1]();
+	menus.shown[2](null);
+	menus.shown[1](null);
 	host.tree.setEnabled(root, false);
-	Console.print(f"disabled: {menus.shown[0]().length}");
+	Console.print(f"disabled: {menus.shown[0](null).length}");
 	host.tree.setEnabled(root, true);
 	commands.execute("item.trash");
 	host.syncFrame(200.0, 100.0);

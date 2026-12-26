@@ -20,7 +20,7 @@ import Library.UI.Tree.NodeHandlers;
 import Library.UI.Tree.NodeMenu;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.SizeHandlers;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// How many destroyed views `ControlHost` remembers to notice one being built again.
@@ -62,6 +62,8 @@ public class ControlHost {
 	SizeHandlers sizeHandlers = SizeHandlers();
 	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
 	public const Bindings bindings = Bindings();
+	/// The room at the edges of the window that `leaveFree` keeps free.
+	Insets safeArea = Insets();
 	/// The field whose text was changed, until the change has ended.
 	Handle<View> editedNode = Handle();
 	string textBefore = "";
@@ -188,6 +190,7 @@ public class ControlHost {
 		}
 		if (self.rootNode.isNone && kind == ControlKind.Window) {
 			self.rootNode = h;
+			leaveFree(self, self.safeArea);
 			self.countRebuild(Handle(), h);
 		}
 		return h;
@@ -466,12 +469,23 @@ public class ControlHost {
 		}
 		if (shown == null) {
 			self.backend.setMenu(handle, null, commands);
+			self.handlersFor(handle).menu = null;
 			return;
 		}
-		@ui Function<Vector<Command>()> asked = shown;
-		self.backend.setMenu(handle, () => {
+		self.handlersFor(handle).menu = shown;
+		self.giveMenu(handle);
+	}
+
+	/// Gives the backend the menu of `handle`, if it has one.
+	void giveMenu(Handle<View> handle) {
+		@ui Function<Vector<Command>()>? asked = self.handlers[handle].menu;
+		Commands? commands = self.commands;
+		if (asked == null || commands == null) {
+			return;
+		}
+		self.backend.setMenu(handle, (at) => {
 			ControlHost? host = @weak(self);
-			return host != null ? NodeMenu.commandsAt(host, handle, asked) : Vector<Command>();
+			return host != null ? NodeMenu.commandsAt(host, handle, at, asked) : Vector<Command>();
 		}, commands);
 	}
 

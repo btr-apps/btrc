@@ -295,7 +295,6 @@ public class LayoutAudit {
 			}
 		}
 
-
 		f64 minContrast = themeMinContrast(themeMode);
 		Vector<LayoutViolation> violations = Vector<LayoutViolation>();
 		i64 interactiveCount = 0;

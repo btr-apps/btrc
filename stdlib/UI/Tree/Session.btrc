@@ -4,8 +4,8 @@
 import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{JobQueue, MainQueue};
-
+import Library.Core.Concurrency.{JobQueue, MainQueue, MainReceivers};
+import Library.Core.Reactive.Bindings;
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
@@ -17,7 +17,7 @@ import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, FocusScopes, ViewTree};
+import Library.UI.Tree.{ControlHost, Display, FocusScopes, RunningApp, ViewRenewal, ViewTree};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -34,7 +34,7 @@ const i64 JOB_LENGTH_FADE = 8;
 
 /// Backend-agnostic UI session (`@closes`, `IUIDriverTarget`) wiring `ControlHost`, `Commands`,
 /// `Keymap`, `GestureRecognizer` and `Animator`.
-public class UISession implements IUIDriverTarget, IFrameCapture {
+public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher {
 	public const IUIBackend backend;
 	IFrameCapture? frameCapture;
 	public const ControlHost host;
@@ -61,8 +61,17 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	bool hasThreads = Runtime.hasThreads();
 	/// How long a job is expected to run on this thread.
 	i64 jobNanos = 0;
+	/// Whether jobs were left at the end of the last frame.
+	private bool hasJobs = false;
+	/// Whether the backend has been asked for a frame that hasn't come, and whether one is made now.
+	private bool isAsked = false;
+	private bool isInFrame = false;
+	/// Whether the last frame has asked for the next one, because something moves.
+	private bool isMoving = false;
+	/// The app that has opened the window with `UI.run`.
+	@weak RunningApp? app = null;
 
-	private UISession(IUIBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
+	private UISession(IUIBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple, Commands commands) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 			throw InvalidArgumentError(f"UISession dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
 		}
@@ -72,12 +81,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
 			throw InvalidArgumentError(f"UISession backingScale must be finite and in (0, {UI_MAX_BACKING_SCALE}]");
 		}
-		ConsoleOutput.useThread();
 		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
 		self.backend = backend;
 		self.frameCapture = capture;
 		self.host = host;
-		self.commands = Commands();
+		self.commands = commands;
 		self.keymap = Keymap();
 		self.gestures = GestureRecognizer();
 		self.animator = Animator();
@@ -89,6 +97,19 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		host.commands = self.commands;
 		host.isApple = isApple;
 		self.keymap.bindShortcuts(self.commands);
+		self.takeCommands();
+		host.tree.onFirstChange = () => {
+			@weak(self)?.askForFrame();
+		};
+		self.animator.onFirstMotion = () => {
+			@weak(self)?.askForFrame();
+		};
+		Bindings.watchWrites(self);
+	}
+
+	/// Lets the commands ask their questions and tell their errors in this window. Of the windows of an app, that is the one that
+	/// was used last.
+	void takeCommands() {
 		self.commands.askFirst = (command, run) => {
 			@weak(self)?.ask(command, run);
 		};
@@ -108,15 +129,17 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 
 	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
 	public static UISession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
+		ConsoleOutput.useThread();
 		DrawnUIBackend sdf = DrawnUIBackend(width, height, theme, backingScale);
-		UISession ses = UISession(sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+		UISession ses = UISession(sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple, Commands());
 		sdf.bindScene(ses.host.tree, ses.host.layout);
 		return ses;
 	}
 
-	/// Creates a session over any caller-supplied `IUIBackend` (such as `AppKitBackend`) and optional `IFrameCapture`.
-	public static UISession withBackend(IUIBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
-		return UISession(backend, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+	/// Creates a session over any caller-supplied `IUIBackend` (such as `AppKitBackend`) and optional `IFrameCapture`. Windows of one
+	/// app can share their `commands`.
+	public static UISession withBackend(IUIBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false, Commands? commands = null) {
+		return UISession(backend, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple, commands || Commands());
 	}
 
 	@inline @realtime public ViewTree tree { get => self.host.tree; }
@@ -147,10 +170,94 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.question = tellFailure(self.host, command, error);
 	}
 
+	/// Hears that a state was written. The window's bindings may show it.
+	@noThrow public void onStateWritten() {
+		self.askForFrame();
+	}
+
+	/// Asks the backend for a frame, unless it has been asked already. What changes while a frame is made is in that frame, or it
+	/// asks at its end.
+	@noThrow private void askForFrame() {
+		if (!self.isAsked && !self.isInFrame && !self.isClosing && !self.isClosed) {
+			self.isAsked = true;
+			self.backend.askForFrame();
+		}
+	}
+
+	/// Whether something is left to do, or to move, after a frame.
+	private bool needsFrame { get => self.animator.activeCount > 0 || self.hasJobs || MainThread.hasLeft() || self.host.tree.dirtyNodeCount > 0 || self.host.bindings.hasChanged || self.host.bindings.isRead(self.display.time); }
+
+	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
+	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
+	/// an app never does. If something still moves, it asks for the next one. An error goes to `report`.
+	public void showFrame(i64 seenAt) {
+		if (self.isClosed || self.isInFrame) {
+			return;
+		}
+		// The first picture after a rest moves an animation by one period, and not by the whole rest.
+		f64 seconds = self.isMoving ? f64(seenAt - self.display.time.peek()) / NANOS_PER_SECOND : 1.0 / self.display.rate.peek();
+		self.isInFrame = true;
+		self.isMoving = false;
+		try {
+			self.display.time.value = seenAt;
+			// Looks at once, so that the next write of another state is told to the other windows.
+			self.host.bindings.hasChanged;
+			self.takeValues();
+			self.moveOn(Math.max(0.0, seconds));
+			if (!self.hasThreads) {
+				self.hasJobs = self.runJobs(seenAt);
+			}
+		} catch (IError error) {
+			self.report(error);
+		}
+		self.isInFrame = false;
+		if (!self.isClosed && self.needsFrame) {
+			self.isMoving = true;
+			self.askForFrame();
+		}
+	}
+
+	/// Gives the app what other threads have for the main thread, also while the window is hidden and has no frames. The backend
+	/// calls it when `MainThread.wakeWith` has woken the system's loop. An error goes to `report`.
+	///
+	/// It returns false if something is left because another thread was busy with it at that moment. Then the backend wakes the loop
+	/// once more.
+	public bool takeValues() {
+		try {
+			MainThread.takeAtOnce();
+		} catch (IError error) {
+			self.report(error);
+		}
+		return !MainThread.hasLeft();
+	}
+
+	/// Tells of an error that no function of the app can catch, because the system has called: the standard error says it.
+	@noThrow public void report(IError error) {
+		try {
+			Console.printError(error.message());
+		} catch (IError ignored) {}
+	}
+
+	/// Measures all texts and controls again and shows them in their new sizes, for a backend whose system has other ones now, such
+	/// as after a person has chosen larger text.
+	public void measureAgain() {
+		self.ensureOpen();
+		self.host.layout.forgetExtents();
+		changeAll(self.host, PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
+	}
+
+	/// Makes the views of all nodes again, for a backend that got another window from the system and has let go of the old views.
+	/// What the window shows, its focus and its places in lists stay.
+	public void renewViews() {
+		self.ensureOpen();
+		renewViewsOf(self.host);
+		self.sync();
+	}
+
 	/// Does one frame, and returns how many nodes were arranged: takes what other threads have for the main thread, such as the
 	/// results of a `Background`, moves the animations by `dtSeconds`, shows what has changed, and calls `draw`, which draws the
-	/// window and gives it to the display. Call it when the display begins a new refresh. An error in a function that takes a
-	/// result is thrown at the end of the frame.
+	/// window. A test calls it. In an app the display does, through `showFrame`. An error in a function that takes a result is
+	/// thrown at the end of the frame.
 	///
 	/// On a system without threads, such as the web, the time that is left until the next refresh goes to the jobs that wait
 	/// in the program's queues. Elsewhere its threads do them.
@@ -163,8 +270,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		} catch (IError error) {
 			failed = error;
 		}
-		self.animator.tick(dtSeconds);
-		i64 arranged = self.sync();
+		i64 arranged = self.moveOn(dtSeconds);
 		draw();
 		if (!self.hasThreads) {
 			// A frame that took too long has missed its refresh, and the time until the one after that is free.
@@ -178,16 +284,29 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		return arranged;
 	}
 
+	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
+	private i64 moveOn(f64 seconds) {
+		self.isAsked = false;
+		self.animator.tick(seconds);
+		return self.sync();
+	}
+
 	/// Does the jobs that wait until `deadline`. A job only begins if one as long as the last ones would end in time. What is
 	/// known about their length fades with each frame, so a long job gets its turn after some frames.
-	private void runJobs(i64 deadline) {
+	///
+	/// Returns false if none is left.
+	private bool runJobs(i64 deadline) {
 		self.jobNanos -= self.jobNanos / JOB_LENGTH_FADE;
 		i64 now = Clock.monotonicNanos();
-		while (now + self.jobNanos < deadline && runNextJob()) {
+		while (now + self.jobNanos < deadline) {
+			if (!runNextJob()) {
+				return false;
+			}
 			i64 end = Clock.monotonicNanos();
 			self.jobNanos = Math.max(self.jobNanos, end - now);
 			now = end;
 		}
+		return true;
 	}
 
 	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions. It doesn't take the
@@ -271,10 +390,19 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		return taken;
 	}
 
+	/// Says that this is the window that a person uses now, if the app has several.
+	private void useCommands() {
+		RunningApp? app = self.app;
+		if (app != null) {
+			app.use(self);
+		}
+	}
+
 	/// Presses the node at `(x, y)`, and returns whether the press is for something: a slider that can now be dragged, or
 	/// a node that takes a click.
 	private bool press(f64 x, f64 y) {
 		ControlHost host = self.host;
+		self.useCommands();
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
 			return false;
@@ -348,18 +476,24 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	/// Cancels what a person is doing, as Escape does: a drag, or else the dialog or popover in front with the change of a text
 	/// in it, or the change of a field's text.
 	private bool cancel() {
-		bool moved = self.gestures.phase == GesturePhase.Dragging;
-		bool pressed = self.gestures.cancel() != GestureActionKind.None;
-		// Where the drag began, so nothing is moved.
-		bool dragged = moved && self.drag(DragPhase.Cancel, self.dragStart);
-		self.draggedNode = Handle();
-		if (self.host.cancelSliderGesture() || dragged || pressed) {
+		if (self.cancelPress()) {
 			return true;
 		}
 		self.host.focus.follow(self.host);
 		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
 		bool edited = self.host.cancelTextEditing();
 		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
+	}
+
+	/// Ends the press that is going on as if it had never been, and returns whether there was one.
+	private bool cancelPress() {
+		bool moved = self.gestures.phase == GesturePhase.Dragging;
+		bool pressed = self.gestures.cancel() != GestureActionKind.None;
+		// Where the drag began, so nothing is moved.
+		bool dragged = moved && self.drag(DragPhase.Cancel, self.dragStart);
+		self.draggedNode = Handle();
+		self.host.capturedHandle = Handle();
+		return self.host.cancelSliderGesture() || dragged || pressed;
 	}
 
 	/// The node that is pressed now, or none.
@@ -433,6 +567,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
 	/// given to this.
 	bool pressKey(KeyChord pressed) {
+		self.useCommands();
 		switch (self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog)) {
 			case KeyDispatchOutcome.FocusNext:
 				return !self.host.focusNext().isNone;
@@ -531,6 +666,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 			case UISyntheticEvent.PointerUp(x, y, ts, held):
 				self.host.held = held;
 				return self.release(x, y, ts);
+			case UISyntheticEvent.PointerCancel(_ts):
+				return self.cancelPress();
 			case UISyntheticEvent.Pinch(x, y, factor):
 				return self.pinch(x, y, factor);
 			case UISyntheticEvent.KeyPress(chord):
@@ -566,10 +703,20 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	/// `scale` pixels for a point. A backend calls it whenever the system says that one of the three may be another one, and it's all in
 	/// one frame. A window can be on no display for a moment, after its display was unplugged. Then these are null, and the last ones
 	/// stay until it's on the next one.
-	public void followWindow(Size size, f64? refreshHz, f64? scale) {
+	///
+	/// `safeArea` is the room at the edges that the content has to leave free: for a notch, round corners, the bars of the system and
+	/// the keyboard.
+	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets()) {
 		self.ensureOpen();
 		bool isResized = size.width != self.viewportW || size.height != self.viewportH;
-		self.fit(isResized ? size : null, refreshHz == self.display.rate.peek() ? null : refreshHz, scale == self.display.pixels.peek() ? null : scale);
+		try {
+			if (safeArea != self.host.safeArea) {
+				leaveFree(self.host, safeArea);
+			}
+			self.fit(isResized ? size : null, refreshHz == self.display.rate.peek() ? null : refreshHz, scale == self.display.pixels.peek() ? null : scale);
+		} catch (IError error) {
+			self.report(error);
+		}
 	}
 
 	/// Takes the values that aren't null, unless one of them is impossible, and arranges the window for them. False if it took none.
@@ -615,7 +762,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	/// Closes the window without waiting for the commands that work in the background, for a callback of the system, which can't wait.
+	@noThrow public void closeAtOnce() {
 		if (self.isClosed) {
 			return;
 		}
@@ -625,6 +773,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.commands.askFirst = null;
 		self.commands.showError = null;
 		self.commands.hasDialog = null;
+		try {
+			self.app?.forget(self);
+		} catch (IError ignored) {}
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {
@@ -653,10 +804,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 				}
 			} catch (IError ignored) {}
 		}
-		self.closeInternal();
+		self.closeAtOnce();
 	}
 
 	~UISession() {
-		self.closeInternal();
+		self.closeAtOnce();
 	}
 }

@@ -1,0 +1,117 @@
+//! RunningApp: the app that `UI.run` has started, with its windows.
+
+import Library.Commands.Commands;
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Text.ConsoleOutput;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Services.Menu;
+import Library.UI.Tree.Session;
+import Library.UI.View.Window;
+
+struct OpenSession {
+	const UISession session;
+
+	@noThrow OpenSession(@closes UISession session) {
+		self.session = session;
+	}
+}
+
+/// The windows of an app and their sessions. The program keeps it until the app ends, since `main` can return before that.
+class RunningApp implements IKeptByProgram {
+	private const IUIApplication system;
+	private const Commands commands = Commands();
+	private const @ui Function<Vector<Window>(Commands)> make;
+	private const @ui Function<void()>? atEnd;
+	private Vector<OpenSession> windows = [];
+	/// The window that a person used last.
+	@weak private UISession? used = null;
+	private MenuBar? bar = null;
+	private bool hasEnded = false;
+
+	RunningApp(IUIApplication system, @ui Function<Vector<Window>(Commands)> make, @ui Function<void()>? atEnd) {
+		self.system = system;
+		self.make = make;
+		self.atEnd = atEnd;
+	}
+
+	/// Opens all windows, each with its content in the first picture.
+	void open() {
+		Vector<Window> wanted = self.make(self.commands);
+		if (wanted.isEmpty) {
+			throw InvalidArgumentError("UI.run needs at least one window");
+		}
+		MenuBar bar = MenuBar(self.commands);
+		self.bar = bar;
+		bar.install();
+		for window in wanted {
+			self.openWindow(window);
+		}
+	}
+
+	private void openWindow(Window window) {
+		OpenedWindow place = self.system.openWindow(window.title, window.width, window.height);
+		OpenSession made = OpenSession(UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, null, place.theme, place.scale, isApple = self.system.isApple, commands = self.commands));
+		UISession session = made.session;
+		self.windows.push(made);
+		session.app = self;
+		window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+	}
+
+	/// Lets the commands ask and tell in the window that a person uses now.
+	void use(UISession session) {
+		if (self.used !== session) {
+			self.used = session;
+			session.takeCommands();
+		}
+	}
+
+	/// Lets go of a window that is closed.
+	void forget(UISession session) {
+		for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
+			if (self.windows[i].session === session) {
+				self.windows.removeAt(i);
+			}
+		}
+		self.used = null;
+		if (!self.windows.isEmpty) {
+			self.use(self.windows[self.windows.length - 1].session);
+		}
+	}
+
+	void end() {
+		if (self.hasEnded) {
+			return;
+		}
+		self.hasEnded = true;
+		try {
+			@ui Function<void()>? atEnd = self.atEnd;
+			if (atEnd != null) {
+				atEnd();
+			}
+		} finally {
+			while (!self.windows.isEmpty) {
+				OpenSession last = self.windows[self.windows.length - 1];
+				self.windows.pop();
+				last.session.closeAtOnce();
+			}
+			self.bar?.close();
+			MainThread.letGo(self);
+		}
+	}
+}
+
+/// Starts an app on `system`, as `UI.run` says.
+void startApp(IUIApplication system, @ui Function<Vector<Window>(Commands)> make, @ui Function<void()>? atEnd) {
+	RunningApp app = RunningApp(system, make, atEnd);
+	MainThread.keep(app);
+	MainThread.startThreads();
+	ConsoleOutput.useThread();
+	system.run(() => {
+		@weak(app)?.open();
+	}, () => {
+		@weak(app)?.end();
+	});
+}
