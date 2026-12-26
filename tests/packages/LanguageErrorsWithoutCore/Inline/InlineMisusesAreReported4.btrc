@@ -1,4 +1,4 @@
-//! Moved from test_inline.Inline.
+//! @inline functions, methods, operators and properties across modules and interfaces.
 
 class A {
 	@inline public A() {} // 17: error E0122: '@inline' is only for value type constructors, not 'A'

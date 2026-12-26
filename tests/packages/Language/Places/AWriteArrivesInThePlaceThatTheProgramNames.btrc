@@ -1,4 +1,4 @@
-//! Moved from test_order.Places.
+//! What a node writes to, gives the address of or reads a part of is used where it is, and never in a copy.
 
 import Library.Core.Concurrency.Mutex;
 import Library.Core.MemoryRange;
@@ -34,6 +34,7 @@ class Holder {
 
 i64 step() { Box.at += 1; return Box.at; }
 
+/// Every kind of place, next to code that changes a variable or replaces the object that the place is in.
 @test void aWriteArrivesInThePlaceThatTheProgramNames() {
 	Test.prints([
 		"field 9", "lanes 4 11 7", "local 2 1 4 5", "static 7 0", "swap 2 100", "swap 103 100", "swap 100 100",
