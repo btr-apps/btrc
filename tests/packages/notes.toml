@@ -24,6 +24,12 @@
 
 # Tests that aren't moved although their programs are literal.
 [stays]
+"test_build" = "looks at which steps a build runs, and at what it keeps"
+"test_edits" = "compares builds after edits with whole ones, step by step"
+"test_package_cache" = "tests the engine's own cache of packages with repositories of git"
+"test_shared_store" = "tests the store that the Python tests share, and goes with the last of them"
+"test_test_runner" = "runs the test program over packages that it writes with every fault that it has to report"
+"test_tools" = "tests how the engine builds and keeps its tools"
 "test_cycles.Report.test_a_thread_has_nothing_of_the_program_once_its_task_is_over" = "it puts pauses of 0.4 s into the emitted C, before a thread lets go of its closure and after it has said that it is over"
 "test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "a program that ends right after it has joined a thread can say that C still has the thread's Ending, on a busy computer"
 
