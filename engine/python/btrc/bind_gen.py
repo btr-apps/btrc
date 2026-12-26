@@ -120,9 +120,10 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
     except reader.LanguageError as err:
         wrong.append(str(err))
     takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",)}
+    takes |= {"cxx": takes["c"], "winmd": takes["idl"]}
     wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
               if conv and entry.get(key) and key not in takes[conv.reader]]
-    if not wrong and conv.reader == "c":  # the C compiler finds the headers
+    if not wrong and takes[conv.reader] == takes["c"]:  # the compiler finds the headers
         files += [(name, key == "sdk-header", "") for key in takes["c"] for name in entry.get(key, ())]
         files += [(name, False, path) for name in entry.get("declarations", ())
                   for path in locate(name, f"there's no {name}, and `btrc-build bind` writes it")]
@@ -219,18 +220,18 @@ def note_files(source: bind_headers.Source, own: list[Path], names: list[str], s
                 seen[1][place] = None
 
 
-def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str], module="") -> list[bind_headers.Rows]:
-    """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
-    names, and the types that they need, or the files of a package with this name, each with its text."""
-    wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
-              "threads": conv.rules_of("thread"), "module": module}
-    return [*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", json.dumps(wanted).encode(), *(
-        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes()))))]
+def request_of(conv: conventions.Convention, names: list[str], module="") -> dict:
+    """What a tool has to know to read files that aren't C headers: the functions and constants with these names are
+    wanted, and the types that they need, or the files of a package with this name."""
+    return {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
+            "threads": conv.rules_of("thread"), "module": module}
 
 
 def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
     """The declarations in such files. No package that a tool is built from has a binding of one."""
-    return RawUnit(*ask_reader(conv, names, paths))
+    wanted = json.dumps(request_of(conv, names)).encode()
+    return RawUnit(*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", wanted, *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))))
 
 
 def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
@@ -427,6 +428,8 @@ def bindings(run, root: str):
     entries, shares, folder = {}, {}, bind_dir(run, root)
     for entry in active if not wrong else ():
         name = entry["module"]
+        if entry.get("declarations", ("",))[0].endswith("btrc.toml"):  # `btrc-build bind` makes this package
+            continue
         path = os.path.join(folder, f"{name}.{run.language.name}")
         if path in entries or run.unnamed(name.split(".")) is not None:
             wrong.append(f"{'duplicate binding module' if path in entries else 'invalid binding module name'} '{name}'")

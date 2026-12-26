@@ -562,7 +562,7 @@ Declaration externMethodFn<R>(String object, String table, String functions, Str
 
 /// Whether the object `of` has the function behind such a bridge.
 @extern @irreducible("@externMethodFound(object, table, functions, method, of)")
-bool externMethodFound(String object, String table, String functions, String method, Address<u8> of);
+bool externMethodFound<T>(String object, String table, String functions, String method, T of);
 
 /// Frees a C record allocated by `@externRecordAlloc`.
 @extern @irreducible("@externRecordFree(ptr);")
