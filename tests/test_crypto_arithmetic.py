@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import random
 import re
 import shutil
@@ -129,7 +130,7 @@ void main() {
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{BigInt, Errors, NISTCurve, X25519};
+import Library.Crypto.{BigInt, Ed25519, Errors, NISTCurve, X25519};
 
 string answer(string what, string a, string b, string c) {
 	switch (what.length == 0 ? 0 : i64(what.toBytes()[0])) {
@@ -141,6 +142,8 @@ string answer(string what, string a, string b, string c) {
 			MemoryRange<u8> key = Hex.decode(a);
 			bool good = key.length == 65 ? NISTCurve.p256().verifyDigest(key, Hex.decode(b), Hex.decode(c)) : NISTCurve.p384().verifyDigest(key, Hex.decode(b), Hex.decode(c));
 			return f"{good}";
+		case 101: // e: whether c is a signature of the text b under the Ed25519 key a
+			return f"{Ed25519.verify(Hex.decode(a), Hex.decode(b), Hex.decode(c))}";
 		case 120: // x: X25519
 			return Hex.encode(X25519.scalarMult(Hex.decode(a), Hex.decode(b)));
 		default: // powers: a^b modulo c, twice
@@ -243,6 +246,30 @@ class TestArithmetic(LimitsTestCase):
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         for case, answer, expected in zip(cases, done.stdout.splitlines(), wanted, strict=True):
             self.assertEqual(answer, expected, case)
+
+    def test_ed25519_signatures_whose_r_has_a_small_order(self) -> None:
+        """The equation `S B = R + k A` holds for all of these, so only a look at `R` itself refuses the ones where it has no other part."""
+        pick = random.Random(8)
+        y = int.from_bytes(bytes.fromhex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"), "little")
+        eighth = y * pow(2, (P25519 - 1) // 4, P25519) % P25519, y
+        self.assertEqual(edwards_times(4, eighth), (0, P25519 - 1))
+        cases, wanted = [], []
+        for part in range(8):
+            for nonce in (0, pick.randrange(1, N25519)):
+                private = pick.randrange(1, N25519)
+                key = edwards(edwards_times(private, B25519), eighth)
+                r = edwards(edwards_times(nonce, B25519), edwards_times(part, eighth))
+                text = 0
+                while True:
+                    k = int.from_bytes(hashlib.sha512(bytes.fromhex(edwards_bytes(r) + edwards_bytes(key)) + text.to_bytes(2)).digest(), "little") % N25519
+                    if (k + part) % 8 == 0:
+                        break
+                    text += 1
+                s = (nonce + k * private) % N25519
+                self.assertEqual(edwards_times(s, B25519), edwards(r, edwards_times(k, key)))
+                cases.append(("e", edwards_bytes(key), text.to_bytes(2).hex(), edwards_bytes(r) + s.to_bytes(32, "little").hex()))
+                wanted.append("true" if nonce else "false")
+        self.check(cases, wanted)
 
     def test_multiples_of_points(self) -> None:
         cases, wanted = [], []
