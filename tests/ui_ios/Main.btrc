@@ -115,7 +115,9 @@ void main() {
 			() => {},
 			() => {},
 			() => {},
-			() => { Console.print(f"> scenes: {titlesOfScenes()}"); },
+			() => {
+				Console.print(f"> scenes: {titlesOfScenes()}");
+			},
 		]) : hasColors ? Steps([
 			() => {},
 			() => {
@@ -123,7 +125,9 @@ void main() {
 				askForMoreContrast();
 			},
 			() => {},
-			() => { Console.print(f"> with more contrast: {sayColors()}"); },
+			() => {
+				Console.print(f"> with more contrast: {sayColors()}");
+			},
 		]) : hasPicture ? Steps([
 			() => {},
 			() => {},
@@ -171,7 +175,9 @@ void main() {
 				Console.print(f"> slider: {before}, then {Finger().valueOf("Volume")}");
 			},
 		]) : hasKeys ? Steps([
-			() => { Finger().focus("Name"); },
+			() => {
+				Finger().focus("Name");
+			},
 			() => {},
 			() => {},
 			() => {},
@@ -191,9 +197,13 @@ void main() {
 				Console.print(f"> back: {Finger().marked()}");
 				Finger().pressTab(isBack = true);
 			},
-			() => { Console.print(f"> back again: {Finger().marked()}, keyboard {Finger().hasKeyboard("Name")}"); },
+			() => {
+				Console.print(f"> back again: {Finger().marked()}, keyboard {Finger().hasKeyboard("Name")}");
+			},
 		]) : Steps([
-			() => { Finger().flip("Start Muted"); },
+			() => {
+				Finger().flip("Start Muted");
+			},
 			() => {
 				say("switch");
 				Finger().slide("Volume", [0.7, 0.5, 0.3]);
@@ -235,7 +245,9 @@ void main() {
 				sayRows("middle");
 				Finger().scroll(1.0);
 			},
-			() => { sayRows("end"); },
+			() => {
+				sayRows("end");
+			},
 		]);
 		Window phone = UI.window("Phone", 390.0, 800.0).body(UI.column([
 			UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
