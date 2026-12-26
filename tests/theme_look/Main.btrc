@@ -9,7 +9,7 @@
 //! - `film`: the pictures of a film, in which a person uses some of the controls.
 //! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
 //! - `typing`: every field as it looks while somebody types into it, with a caret or with a word that is selected.
-//! - `layers`: two menus and a question that lie over the window, in one picture.
+//! - `layers`: two menus, a question and a list that lie over the window, in one picture.
 //! - `contrast`: for a person who wants more contrast, in `SoMa-contrast.png`.
 //! - `large`: with texts one and a half times as large, in `SoMa-large-light.png`.
 
