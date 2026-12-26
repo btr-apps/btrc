@@ -38,6 +38,8 @@ class Debugger {
 		}).detach();
 	}
 
+	i64 pid { get => i64(self.child.pid); }
+
 	/// Sends a request without waiting, and returns its number.
 	i64 send(string command, Map<string, JSONValue> arguments) {
 		self.asked += 1;

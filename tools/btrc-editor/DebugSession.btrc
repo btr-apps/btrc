@@ -354,9 +354,9 @@ class DebugSession {
 		}
 		i64 thread = chosen["threadId"].integerOr(0);
 		Vector<Frame> top = self.framesOf(thread, 0, 1);
-		// The debugger has breakpoints of its own, with numbers below zero, and a pause can stop the program there.
+		// The debugger has breakpoints of its own, with numbers below zero or without one, and a pause can stop the program there.
 		JSONNode hit = chosen["hitBreakpointIds"];
-		bool isInternal = hit.exists && hit.items.length > 0 && hit.items[0].integerOr(0) < 0;
+		bool isInternal = hit.exists && (hit.items.length == 0 || hit.items[0].integerOr(0) < 0);
 		string? reason = self.reasonOf(isInternal ? "pause" : chosen["reason"].textOr(""), thread, top);
 		if (reason == null) {
 			return null;
@@ -412,7 +412,7 @@ class DebugSession {
 
 	/// Has a guard look after the program, which runs from now on.
 	void watch(i64 pid) {
-		self.guard = Guard(pid);
+		self.guard = Guard(pid, self.debugger.pid);
 	}
 
 	/// Ends the program if it still runs, and doesn't rely on the debugger for that.
