@@ -57,7 +57,7 @@
 	"__WCHAR_TYPE__=unsigned int", "__WCHAR_UNSIGNED__", "__WCHAR_WIDTH__=32", "__WINT_MAX__=4294967295U",
 	"__WINT_TYPE__=unsigned int", "__WINT_UNSIGNED__", "__WINT_WIDTH__=32", "__aarch64__",
 	"__clang_wide_literal_encoding__=\"UTF-32\"", "__linux", "__linux__", "__unix", "__unix__")
-@probe("#if !defined(__ANDROID__)\n#error not Android\n#endif\nint main(void) {\n\treturn 0;\n}\n")
+@probe("#if !defined(__ANDROID__)\n#error not Android\n#elif __ANDROID_API__ < 28\n#error the compiler is for a system that is older than API level 28\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target android;
 
 // `getentropy` is newer than some systems that btrc supports, and this one never fails.

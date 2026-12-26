@@ -25,7 +25,7 @@ CLANG = shutil.which("clang") or ""
 TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android28",
            "web": "wasm32-wasi", "linux aarch64": "aarch64-linux-gnu", "windows aarch64": "aarch64-windows-gnu"}
 if sys.platform == "darwin":
-    TRIPLES.update(macos="arm64-apple-macosx14.0", ios="arm64-apple-ios17.0")
+    TRIPLES.update(macos="arm64-apple-macosx", ios="arm64-apple-ios")  # the target's flags say which version
 # What depends on the version of a compiler or on its flags, and isn't in the tables. Zig, the compiler for Windows,
 # has other versions of Windows and its C library than clang.
 FLAGS = re.compile(r"_WIN32_WINNT|__MSVCRT_VERSION__|__(NO_INLINE|NO_MATH_ERRNO|PIC|PIE|pic|pie|VERSION|(clang|wasm)_\w+)__|__GCC_HAVE_DWARF2_CFI_ASM")
@@ -78,7 +78,9 @@ class AnotherSystem(unittest.TestCase):
     def clang(self, target: str, source: str, *flags: str) -> str:
         compiler, own = ("/usr/bin/clang", {}) if "apple" in TRIPLES[target] else (
             CLANG, {**os.environ, "NIX_HARDENING_ENABLE": ""})  # Apple's clang knows more than LLVM's
-        return subprocess.run([compiler, "-target", TRIPLES[target], "-std=c11", "-pedantic-errors", "-w", "-x", "c",
+        version = [flag for each in self.language.targets[target.split()[0]].target.all("flags") for flag in each.texts()
+                   if "-version-min=" in flag]
+        return subprocess.run([compiler, "-target", TRIPLES[target], *version, "-std=c11", "-pedantic-errors", "-w", "-x", "c",
                                "-E", *flags, "-"], input=source, capture_output=True, encoding="utf-8", errors="replace",
                               check=True, env=own).stdout
 
