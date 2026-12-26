@@ -45,8 +45,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// The view that a press was on or in and that takes a drag, and where the press was.
 	Handle<View> draggedNode = Handle();
 	Point dragStart = Point();
+	/// The mouse, finger or pen as the system has told of it last, also when no view wanted that.
+	public Pointer pointer { get; private set; } = Pointer();
 	/// The pointer that presses, as it was last.
-	private Pointer pointer = Pointer();
+	private Pointer pressing = Pointer();
 	/// The view that hears where the pointer is, while it is over it.
 	private Handle<View> hoveredNode = Handle();
 	/// The dialog that asks whether a command should run, or none.
@@ -473,12 +475,17 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
+	private void see(Pointer pointer) {
+		self.pointer = pointer;
+		self.host.held = pointer.held;
+	}
+
 	/// Presses the node below `pointer`, and returns whether the press is for something: a slider that can now be dragged, or a node that takes a
 	/// click. Another button than the primary one clicks nothing, and while one finger presses, the others are for the system's own gestures.
 	private bool press(Pointer pointer) {
 		ControlHost host = self.host;
 		self.useCommands();
-		if (pointer.button != MouseButton.Primary || pointer.finger != self.pointer.finger && !self.pressedNode.isNone) {
+		if (pointer.button != MouseButton.Primary || pointer.finger != self.pressing.finger && !self.pressedNode.isNone) {
 			return false;
 		}
 		f64 x = pointer.at.x;
@@ -494,7 +501,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		self.draggedNode = self.dragTakerOf(hit);
 		self.dragStart = pointer.at;
-		self.pointer = pointer;
+		self.pressing = pointer;
 		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
 			return false;
 		}
@@ -514,7 +521,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Whether `pointer` is the finger or the button that presses now.
 	private bool isPressing(Pointer pointer) {
-		return pointer.finger == self.pointer.finger && pointer.button == MouseButton.Primary;
+		return pointer.finger == self.pressing.finger && pointer.button == MouseButton.Primary;
 	}
 
 	/// The nearest view from `target` outwards that takes a drag, as far as its window, or none. A control around it, such
@@ -619,7 +626,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		bool moved = self.gestures.phase == GesturePhase.Dragging;
 		bool pressed = self.gestures.cancel() != GestureActionKind.None;
 		// Where the drag began, so nothing is moved.
-		Pointer now = self.pointer;
+		Pointer now = self.pressing;
 		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
 		self.draggedNode = Handle();
 		Handle<View> held = self.host.capturedHandle;
@@ -648,7 +655,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		f64 y = pointer.at.y;
 		Handle<View> pressed = self.pressedNode;
 		// Some systems count the clicks with the press alone.
-		GestureActionKind ended = self.gestures.pointerUp(x, y, pointer.time, Math.max(pointer.clicks, self.pointer.clicks));
+		GestureActionKind ended = self.gestures.pointerUp(x, y, pointer.time, Math.max(pointer.clicks, self.pressing.clicks));
 		host.capturedHandle = Handle();
 		if (pressed.isNone) {
 			host.endSliderGesture(self.gestures.activeTarget);
@@ -828,15 +835,15 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				}
 				return self.host.dispatchSlider(target, self.gestures.previewValue, false);
 			case UISyntheticEvent.PointerDown(pointer):
-				self.host.held = pointer.held;
+				self.see(pointer);
 				return self.press(pointer);
 			case UISyntheticEvent.PointerMove(pointer):
-				self.host.held = pointer.held;
+				self.see(pointer);
 				Handle<View> active = self.pressedNode;
 				if (active.isNone || !self.isPressing(pointer)) {
 					return false;
 				}
-				self.pointer = pointer;
+				self.pressing = pointer;
 				GestureActionKind moveAct = self.gestures.pointerMove(pointer.at.x, pointer.at.y, pointer.held.alt);
 				if (moveAct == GestureActionKind.DragPreview && self.host.tree.kindOf(active) == ControlKind.Slider) {
 					return self.host.dispatchSlider(active, self.gestures.previewValue, false);
@@ -846,14 +853,17 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				}
 				return true;
 			case UISyntheticEvent.PointerUp(pointer):
-				self.host.held = pointer.held;
+				self.see(pointer);
 				return self.release(pointer);
 			case UISyntheticEvent.PointerCancel(pointer):
 				return self.isPressing(pointer) && self.cancelPress();
 			case UISyntheticEvent.Hover(pointer):
+				if (pointer != null) {
+					self.see(pointer);
+				}
 				return self.hover(pointer);
 			case UISyntheticEvent.Wheel(pointer, x, y):
-				self.host.held = pointer.held;
+				self.see(pointer);
 				return self.wheel(pointer, x, y);
 			case UISyntheticEvent.Pinch(x, y, factor, turn, moved):
 				return self.pinch(Pinch(Point(x, y), factor, turn, moved));
