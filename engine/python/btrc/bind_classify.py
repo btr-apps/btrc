@@ -251,6 +251,9 @@ class Classifier:
                 c_abi = (h.c_type if fn.kind == "objc_msg"
                          else (h.raw_type if fn.kind in ("jvm_fn", "idl_fn") else (h.abi_type or self._c_abi(ref))))
                 return BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, is_null, own, h.name)
+            inside = None if po or ref.pointers else self._match_handle(f"{ref.raw} *", ref.c_tag)
+            if inside is not None and inside.ownership == "allocated":  # the C compiler passes the structure itself
+                return replace(self._handle_param(pname, ref, inside, False), check="inside")
             if (not po and not ref.sal_dir and p.name.lower() in self._out_names
                     and (bp := bv.classify_out(self, pname, ref, p, sym_key, nxt))):
                 return bp
