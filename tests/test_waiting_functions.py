@@ -98,7 +98,7 @@ SOUNDS_ONLY = """
     UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents
     UISheetPresentationController.setPrefersGrabberVisible: UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:
     adw_bottom_sheet_get_open adw_bottom_sheet_set_open g_application_get_dbus_connection g_signal_connect_closure g_signal_handler_disconnect
-    gtk_file_dialog_open_finish gtk_file_dialog_open_multiple_finish gtk_window_present
+    gtk_file_dialog_open_finish gtk_file_dialog_open_multiple_finish gtk_window_present adw_dialog_present
     android/os/Handler.sendEmptyMessage android/os/Handler.sendEmptyMessageDelayed android/view/View.sendAccessibilityEvent
     android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
