@@ -114,7 +114,7 @@ void main() {
                 out = real_headers.run_wasi(program, timeout=15)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
-                                 "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned")
+                                 "a page without threads can't wait for an answer")
 
     def test_pod_structs_ihashable_and_truststore_platform_list_sep(self):
         openssl_bin = None
