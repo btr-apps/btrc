@@ -73,6 +73,8 @@ class Run:
             if not self.check_only and self.inputs.cc and (self.last is None or self.last["compiles"]):
                 with suppress(OSError):
                     self.asked = toolchain.asked(self.inputs.cc)
+                    if self.last and self.last["direct"]:
+                        self.early = self.spare = toolchain.Early(self.last["direct"])
             self.identify()
             in_a_worker = self.setup()
             self.target_name = joined(self.target.name, self.inputs.processor)
@@ -113,8 +115,6 @@ class Run:
                     self.save(value, steps)
             finally:
                 pool.stop()
-                if self.early:
-                    self.early.end()
                 in_workers = pool.in_workers
             diagnostics, executable = value["diagnostics"], value["executable"]
         except Again as changed:
@@ -131,8 +131,11 @@ class Run:
                                 self.inputs.processor)
                 check = type(self)(self.package, str(self.store.root), self.jobs, inputs, self.keep_seconds, None)
                 diagnostics = check.run(started).diagnostics or diagnostics
-        if self.asked:
-            self.asked.communicate()  # what stopped this build came before the question
+        finally:
+            if self.early:
+                self.early.end()
+            if self.asked:
+                self.asked.communicate()  # what stopped this build came before the question
         return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
                       time.perf_counter() - started, in_workers, value.get("outputs", ()),
                       value.get("why", ""))
@@ -195,8 +198,8 @@ class Run:
         return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
 
     def start(self) -> None:
-        """Gives the leaves their values in this build, and reruns whatever wrote an output file that has since changed
-        on disk. If C may have to be compiled, a compiler starts for it."""
+        """Gives the leaves their values in this build, and reruns whatever wrote an output file that
+        has since changed on disk."""
         engine = self.engine
         for root in {*self.roots, *self.record.get("roots", ())}:
             engine.change(("files", root), self.listing.get(root, []))
@@ -206,14 +209,11 @@ class Run:
         if self.tools:
             engine.change(("compiler",), self.tools[2])
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
+        if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.tools[1]:
+            engine.force(("toolchain",))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
                 engine.force(entry[4])
-        if tools := engine.graph.get(("toolchain",)):
-            if tools[0]["said"] != self.tools[1]:
-                engine.force(("toolchain",))
-            elif tools[0]["compile"] and any(node[0] == "object" for node in engine.maybe):
-                self.early = self.spare = toolchain.Early(tools[0]["compile"])
 
     def save(self, value: dict, steps: list) -> None:
         """Saves the graph and the record, and deletes the outputs of nodes that are gone or that ran
@@ -238,7 +238,9 @@ class Run:
             "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools,
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
-            "diagnostics": value["diagnostics"], "executable": value["executable"]}
+            "diagnostics": value["diagnostics"], "executable": value["executable"], "direct": None}
+        if tools := graph.get(("toolchain",)):
+            record["direct"] = tools[0]["compile"]
         data = packed(record, (graph.packed(), self.engine.stale()))
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
