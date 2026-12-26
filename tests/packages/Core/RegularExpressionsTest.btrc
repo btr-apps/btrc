@@ -1,0 +1,25 @@
+//! Text in `Library.Core`: what `string` and the `Text` and `Data` modules do with text that is unusual or wrong.
+
+import Library.Core.Text.Regex;
+import Library.Testing.Test;
+
+@test void groupsAndReplacements() {
+	Test.prints([
+		"size=42 size=42 size 42 2", "index 3 out of range for length 3", "é: <42>, <none>.", "\\1 \\1", "-n-é-",
+		"true",
+	]);
+	Regex pair = Regex.compile("(\\w+)=(\\d+)?");
+	var match = pair.find("é: size=42, name=");
+	if (match != null) {
+		Console.print(f"{match.text} {match.group(0) || ""} {match.group(1) || ""} {match.group(2) || ""} {match.groupCount}");
+		try {
+			match.group(3);
+		} catch (IndexError error) {
+			Console.print(error.message());
+		}
+	}
+	Console.print(pair.replaceEach("é: size=42, name=.", (found) => f"<{found.group(2) || "none"}>"));
+	Console.print(pair.replaceAll("a=1 b=2", "\\1"));
+	Console.print(Regex.compile("").replaceAll("né", "-"));
+	Console.print(Regex.compile("\\bb").find("abb", 2) == null);
+}

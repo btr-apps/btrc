@@ -1,0 +1,345 @@
+//! HTTPServer: answers HTTP requests for a program, over TCP or TLS.
+//!
+//! An app says which function answers which path, and starts the server:
+//!
+//! ```btrc
+//! import Library.Core.Bytes.Hex;
+//! import Library.Crypto.SHA256;
+//! import Library.Net.{Broadcast, HTTP, HTTPClient, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr, WebSocket};
+//! import Library.System.Directory;
+//!
+//! void main() {
+//! 	string folder = Directory.makeTempDir("pictures_");
+//! 	Broadcast readers = Broadcast();
+//! 	Broadcast room = Broadcast();
+//! 	HTTPRoutes routes = HTTPRoutes();
+//! 	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
+//! 	routes.files("/pictures", folder);
+//! 	routes.upload(HTTPMethod.Put, "/pictures/{name}", (request) => HTTPUpload.toFile(folder, request.part("name"), () => HTTPResponse(201)));
+//! 	routes.upload(HTTPMethod.Post, "/digest", (request) => {
+//! 		SHA256 digest = SHA256();
+//! 		return HTTPUpload((bytes) => {
+//! 			digest.update(bytes);
+//! 		}, () => HTTPResponse.withText(200, Hex.encode(digest.finish())));
+//! 	});
+//! 	routes.events("/news", (request, events) => {
+//! 		readers.add(events);
+//! 	});
+//! 	routes.webSocket("/chat", (request, socket) => {
+//! 		room.add(socket);
+//! 		return WebSocketListener((message) => {
+//! 			room.send(message.text);
+//! 		});
+//! 	});
+//! 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+//! 	readers.send("The server runs.");
+//! 	Console.print(HTTPClient().get(f"http://{server.address}/hello/Ada").bodyText()); // => Hello, Ada!
+//! 	server.stop();
+//! 	Directory.removeAll(folder);
+//! }
+//! ```
+//!
+//! Port 0 is any that is free. A program that only serves names one, and calls `server.wait()` once the server has started.
+//!
+//! A function answers before it returns, and a connection waits for it. One that takes long, or that waits for something else, answers `later`
+//! and from any thread. What has to happen `before` all functions of a group, such as a login, stands in one place, and the routes of the
+//! group begin with its path:
+//!
+//! ```btrc
+//! import Library.Net.{HTTP, HTTPClient, HTTPRoutes, HTTPServer, HTTPService, SocketAddr};
+//!
+//! /// The user who has logged in with this cookie. An app looks that up where it keeps its sessions.
+//! string? userOf(string? cookie) {
+//! 	return cookie == "session=1" ? "Ada" : null;
+//! }
+//!
+//! void main() {
+//! 	HTTPRoutes routes = HTTPRoutes();
+//! 	routes.later(HTTPMethod.Get, "/report", (request, answer) => {
+//! 		spawn(() => {
+//! 			answer.send(HTTPResponse.withText(200, "a long report"));
+//! 		});
+//! 	});
+//! 	HTTPRoutes inner = routes.group("/inner");
+//! 	inner.before((request) => {
+//! 		string? user = userOf(request.headers["Cookie"]);
+//! 		return user == null ? HTTPCheck.Answer(HTTPResponse(401)) : HTTPCheck.User(user);
+//! 	});
+//! 	inner.get("/name", (request) => HTTPResponse.withText(200, request.user || ""));
+//! 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+//! 	HTTPClient client = HTTPClient();
+//! 	Console.print(client.get(f"http://{server.address}/report").bodyText()); // => a long report
+//! 	Console.print(client.get(f"http://{server.address}/inner/name").statusCode); // => 401
+//! 	HTTPHeaders headers = HTTPHeaders();
+//! 	headers.set("Cookie", "session=1");
+//! 	Console.print(client.get(f"http://{server.address}/inner/name", headers).bodyText()); // => Ada
+//! 	server.stop();
+//! }
+//! ```
+//!
+//! With `tls = TLSServerConfig.fromPEMFiles("chain.pem", "key.pem")` the server speaks TLS 1.3, and HTTP/2 with every client that can. `useTLS` gives it a new
+//! certificate while it runs.
+//!
+//! An answer that never changes is fastest with `always`: it's made once, and no function runs for it.
+
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Mutex, Slot};
+import Library.Core.Time.{Clock, Duration};
+import Library.Crypto.X509Certificate;
+import Library.Net.HTTP;
+import Library.Net.HTTPConnection;
+import Library.Net.HTTPConnectionTable;
+import Library.Net.HTTPRoutes;
+import Library.Net.HTTPServerConnection;
+import Library.Net.HTTPService;
+import Library.Net.IPAddr;
+import Library.Net.SocketAddr;
+import Library.Net.TCP;
+import Library.Net.TLSConfig;
+import Library.Net.TLSTerms;
+import Library.System.Poller;
+
+/// After an error of the system, such as too many open files, the server waits this long before it accepts another client.
+const i64 HTTP_ACCEPT_PAUSE_NANOS = 100000000;
+/// The place of the poller that has the listening socket. The others of the table have a connection each.
+const i64 HTTP_LISTENER_PLACE = 0;
+/// How many clients wait in the system's queue at most, which may have a lower limit of its own.
+const i32 HTTP_BACKLOG = 4096;
+
+/// The socket that clients connect to.
+class HTTPListener {
+	private TCPListener? tcp;
+	private const Slot<HTTPArrival> arrival = Slot<HTTPArrival>();
+	/// Whether the system had an error at the last call, for example because there are too many open files. That can be over soon.
+	bool hasFailed { get; private set; } = false;
+
+	HTTPListener(@closes TCPListener tcp) {
+		self.tcp = tcp;
+	}
+
+	~HTTPListener() {
+		self.tcp?.close();
+	}
+
+	SocketAddr address() {
+		TCPListener? tcp = self.tcp;
+		if (tcp == null) {
+			throw StateError("the server doesn't listen any more");
+		}
+		return tcp.localAddr();
+	}
+
+	i64 handle() {
+		TCPListener? tcp = self.tcp;
+		return tcp == null ? -1 : tcp.handle;
+	}
+
+	/// The next client that waits, or null if none does or if the system had an error.
+	@exclusive HTTPArrival? acceptNow() {
+		self.hasFailed = false;
+		try {
+			TCPListener? tcp = self.tcp;
+			TCPStream? client = tcp == null ? null : tcp.acceptNow();
+			if (client != null) {
+				self.arrival.put(HTTPArrival.accepted(client));
+			}
+		} catch (IError e) {
+			self.hasFailed = true;
+		}
+		return self.arrival.take();
+	}
+
+	/// Accepts no more clients.
+	void close() {
+		TCPListener? tcp = self.tcp;
+		self.tcp = null;
+		tcp?.close();
+	}
+}
+
+/// What the threads of the pool share: the connections, and where the next one goes.
+class HTTPServerCore extends HTTPConnectionTable {
+	private const HTTPServerLimits limits;
+	private const Atomic<i64> bodies;
+	private const @send Function<bool(const MemoryRange<u8>)> answersTo;
+	private const @send Function<HTTPRoute(HTTPMethod, const MemoryRange<u8>)> find;
+	private const @send Function<string(const MemoryRange<u8>)> allowed;
+	private const @send Function<void(HTTPRequest, IError)>? onError;
+	private const Atomic<bool> isStopping;
+	private const @send Function<TLSServerTerms?()> tls;
+	private const AtomicSlot<HTTPListener> listener = AtomicSlot<HTTPListener>();
+
+	HTTPServerCore(HTTPService service, @exclusive HTTPListener listener) {
+		super(service.limits.maxConnections, service.limits.maxConnectionsPerAddress);
+		self.limits = service.limits;
+		self.bodies = service.bodies;
+		self.answersTo = service.answersTo;
+		self.find = service.find;
+		self.allowed = service.allowed;
+		self.onError = service.onError;
+		self.isStopping = service.isStopping;
+		self.tls = service.tls;
+		self.listener.tryPut(listener);
+	}
+
+	/// Does what there is to do for one place of the poller.
+	@send PollInterest goOn(PollPlace place, Readiness ready) {
+		return place.index == HTTP_LISTENER_PLACE ? self.accept(place) : self.goOnWithConnection(place, ready);
+	}
+
+	/// Accepts the clients that wait, as long as there are free places. After that nothing waits for the next one until a place is free.
+	@send private PollInterest accept(PollPlace place) {
+		HTTPListener? listener = self.listener.tryTake();
+		if (listener == null) {
+			return PollInterest.Nothing;
+		}
+		if (self.isStopping.get()) {
+			place.unwatch();
+			listener.close();
+			return PollInterest.Nothing;
+		}
+		PollInterest next = PollInterest.Nothing;
+		while (self.hasRoom()) {
+			HTTPArrival? arrival = listener.acceptNow();
+			if (arrival == null) {
+				next = listener.hasFailed ? PollInterest.Nothing : PollInterest.Read;
+				break;
+			}
+			u64 key = arrival.clientKey();
+			i64? index = self.takePlace(key);
+			// An address that has too many connections already doesn't get this one.
+			if (index != null) {
+				self.welcome(place.other(index), arrival);
+			}
+		}
+		if (listener.hasFailed) {
+			place.callAt(Clock.monotonicNanos() + HTTP_ACCEPT_PAUSE_NANOS);
+		}
+		self.listener.tryPut(listener);
+		return next;
+	}
+
+	@exclusive @send override HTTPConnection make(PollPlace place) {
+		return HTTPServerConnection(HTTPService(self.limits, self.bodies, self.answersTo, self.find, self.allowed, self.onError, self.isStopping, self.tls), place);
+	}
+
+	/// Goes on accepting, which stops while all places are taken.
+	@send override void onRoom(PollPlace place) {
+		place.other(HTTP_LISTENER_PLACE).call();
+	}
+}
+
+/// What a server shakes hands with now, which can change while it runs.
+class HTTPServerTLS {
+	private const Mutex<TLSServerTerms?> terms;
+
+	HTTPServerTLS(TLSServerConfig? config) {
+		self.terms = Mutex<TLSServerTerms?>(config == null ? null : HTTPServerTLS.termsOf(config));
+	}
+
+	private static TLSServerTerms termsOf(TLSServerConfig config) {
+		TLSServerConfig own = config;
+		if (config.alpnProtocols.isEmpty) {
+			own.alpnProtocols = ["h2", "http/1.1"];
+		}
+		return TLSServerTerms(own);
+	}
+
+	@send TLSServerTerms? now() {
+		return self.terms.lock().value;
+	}
+
+	@send void change(TLSServerConfig config) {
+		TLSServerTerms fresh = HTTPServerTLS.termsOf(config);
+		MutexGuard<TLSServerTerms?> terms = self.terms.lock();
+		if (terms.value == null) {
+			throw StateError("a server that has begun without TLS stays without it");
+		}
+		terms.value = fresh;
+	}
+}
+
+/// A server for HTTP/1.1, HTTP/2 and web sockets. The functions of its routes run on the threads of the program's pool, and one connection
+/// waits for none of the others.
+public class HTTPServer {
+	private const HTTPService service;
+	private const HTTPServerCore core;
+	private const Poller poller;
+	private const SocketAddr bound;
+	private const Mutex<bool> over = Mutex<bool>(false);
+	private const CondVar ended = CondVar();
+	private const HTTPServerTLS tls;
+
+	private HTTPServer(HTTPService service, HTTPServerCore core, HTTPServerTLS tls, SocketAddr bound, i64 handle) {
+		self.tls = tls;
+		self.service = service;
+		self.core = core;
+		self.bound = bound;
+		Poller poller = Poller(service.limits.maxConnections + 1, (place, ready) => core.goOn(place, ready));
+		self.poller = poller;
+		poller.place(HTTP_LISTENER_PLACE).watch(handle);
+	}
+
+	public ~HTTPServer() {
+		try {
+			self.stop(0);
+		} catch (IError ignored) {}
+	}
+
+	/// Listens on `address` and answers requests with `routes` from now on. Port 0 is for any free one, which `address` tells.
+	///
+	/// Only programs on this computer reach `127.0.0.1` and `[::1]`. `0.0.0.0` is for everyone who reaches the computer over IPv4, and `[::]` over
+	/// IPv6. An app takes those only if others are to use it, and the firewall of Windows or macOS may ask the user about it.
+	///
+	/// `names` are the names that the server answers to, such as `example.org`, and `*` is for any. A request for another name gets status 421:
+	/// it comes from a page that has given its own name the address of this server. `localhost` is always one of them, and so is every address.
+	///
+	/// `onError` gets each error that a function of a route throws, other than an `HTTPError`. It can be called on several threads at once.
+	///
+	/// With `tls` the server speaks TLS 1.3 and shows the certificate that this has. The names of the certificate are the server's then, if
+	/// `names` is null. Clients that can speak HTTP/2 do so, unless `tls` has other `alpnProtocols`.
+	public static HTTPServer start(SocketAddr address, HTTPRoutes routes, Vector<string>? names = null, HTTPServerLimits limits = HTTPServerLimits(), @send Function<void(HTTPRequest, IError)>? onError = null, TLSServerConfig? tls = null) {
+		limits.check();
+		Vector<string> known = (names || Vector<string>()).clone();
+		if (names == null && tls != null) {
+			for name in X509Certificate.parseDER(tls.identity.chainDER[0]).sanDNSNames {
+				known.push(name);
+			}
+		}
+		known.push("localhost");
+		HTTPServerTLS security = HTTPServerTLS(tls);
+		HTTPHostNames hosts = HTTPHostNames(known);
+		HTTPRouteTable table = HTTPRouteTable(routes);
+		HTTPService service = HTTPService(limits, Atomic<i64>(0), (host) => hosts.has(host), (method, target) => table.find(method, target), (target) => table.allowed(target), onError, Atomic<bool>(false), () => security.now());
+		HTTPListener listener = HTTPListener(TCPListener.bind(address, HTTP_BACKLOG));
+		SocketAddr bound = listener.address();
+		i64 handle = listener.handle();
+		return HTTPServer(service, HTTPServerCore(service, listener), security, bound, handle);
+	}
+
+	/// The address that the server listens on.
+	public SocketAddr address { get => self.bound; }
+
+	/// Shows the certificate of `config` to all clients that connect from now on, for example a new one before the old one runs out. The others
+	/// go on as they are. The server keeps the names that it answers to.
+	@send public void useTLS(TLSServerConfig config) {
+		self.tls.change(config);
+	}
+
+	/// Waits until another thread has stopped the server.
+	@blocking(threadWait) @send public void wait() {
+		MutexGuard<bool> over = self.over.lock();
+		while (!over.value) {
+			self.ended.wait(over);
+		}
+	}
+
+	/// Accepts no more clients, lets the requests that are under way finish for up to `graceMillis`, and then ends all connections.
+	@blocking(threadWait) @send public void stop(i64 graceMillis = 5000) {
+		if (!self.service.isStopping.trySet(false, true)) {
+			return;
+		}
+		self.core.stop(self.poller, graceMillis);
+		self.over.lock().value = true;
+		self.ended.wakeAll();
+	}
+}

@@ -1,0 +1,135 @@
+//! macOS, iOS and iPadOS: waits for many handles with a kqueue.
+
+import Library.Core.Concurrency.{Atomic, AtomicArray};
+import Library.Core.Time.Duration;
+import Library.Interop.Posix.FileDescriptor;
+import Library.System.Poller;
+import Library.System.RawApplePoller;
+import Library.System.RawPosix;
+
+/// The number of the event that any thread can cause. It is of a kind of its own, so no descriptor has it.
+const u64 KQUEUE_WAKE = 0;
+
+/// The system's side of a `Poller`.
+class PlatformPoller {
+	@closes private const FileDescriptor queue;
+	private const Atomic<bool> isRung = Atomic<bool>(false);
+	/// The change that causes that event.
+	private const MemoryRange<kevent64_s> ring;
+
+	PlatformPoller(AtomicArray<i64> handles, PlaceLocks locks) {
+		MemoryRange<kevent64_s> ring = MemoryRange.allocate<kevent64_s>(1);
+		ring[0] = kevent64_s(KQUEUE_WAKE, i16(EVFILT_USER()), 0, u32(NOTE_TRIGGER()), 0, 0);
+		self.ring = ring;
+		FileDescriptor queue = FileDescriptor(kqueue());
+		try {
+			fcntl(queue.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
+			MemoryRange<kevent64_s> made = MemoryRange.allocate<kevent64_s>(1);
+			made[0] = kevent64_s(KQUEUE_WAKE, i16(EVFILT_USER()), u16(EV_ADD() | EV_CLEAR()), 0, 0, 0);
+			changeQueue(queue.raw(), made, 0, 0);
+		} catch (IError e) {
+			queue.close();
+			throw e;
+		}
+		self.queue = queue;
+	}
+
+	~PlatformPoller() {
+		self.close();
+	}
+
+	/// Makes a single change. Of several in one call the kernel would leave out all that come after the first one that fails.
+	@send private void change(i64 handle, i64 filter, i64 what, u64 token) {
+		MemoryRange<kevent64_s> one = MemoryRange.allocate<kevent64_s>(1);
+		one[0] = kevent64_s(u64(handle), i16(filter), u16(what), 0, 0, token);
+		changeQueue(self.queue.raw(), one, 0, 0);
+	}
+
+	/// Watches a handle for what it has to read and for its end. The kernel tells of each change once, so nothing has to be asked for again.
+	/// Returns what there is to tell at once, which is nothing here: the first event brings all that is so already.
+	@send i64 add(i64 handle, u32 place, u32 use) {
+		self.change(handle, EVFILT_READ(), EV_ADD() | EV_CLEAR(), (u64(use) << 32) | u64(place));
+		return 0;
+	}
+
+	/// Watches a handle for room, if its owner `wantsRoom`, until there is some. Watched for longer, it would tell of room after every write
+	/// that the other end has read. Of all else the kernel tells at each change. Returns what there is to tell at once: an end, if the other
+	/// end is gone already, which the kernel answers with EPIPE.
+	@send i64 awaitNext(i64 handle, u32 place, u32 use, bool wantsRead, bool wantsRoom) {
+		if (!wantsRoom) {
+			return 0;
+		}
+		try {
+			self.change(handle, EVFILT_WRITE(), EV_ADD() | EV_ONESHOT(), (u64(use) << 32) | u64(place));
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.BrokenPipe) {
+				throw e;
+			}
+			return POLL_END;
+		}
+		return 0;
+	}
+
+	/// Most handles aren't watched for room at the moment, so the second of these often finds nothing.
+	@noThrow @send void remove(i64 handle, u32 place) {
+		self.drop(handle, EVFILT_READ());
+		self.drop(handle, EVFILT_WRITE());
+	}
+
+	@noThrow @send private void drop(i64 handle, i64 filter) {
+		try {
+			self.change(handle, filter, EV_DELETE(), 0);
+		} catch (IError notWatched) {}
+	}
+
+	/// Ends the wait that runs, or else the next one. A bell that rings already isn't rung again. `PollCore.end` says why the order of that
+	/// look and of the write in `wait` matters.
+	@send void wake() {
+		if (self.isRung.trySet(false, true, MemoryOrder.SequentiallyConsistent)) {
+			changeQueue(self.queue.raw(), self.ring, 0, 0);
+		}
+	}
+
+	/// Room for what `wait` brings, which belongs to the thread that waits.
+	@send static MemoryRange<kevent64_s> room(i64 count) {
+		return MemoryRange.allocate<kevent64_s>(count);
+	}
+
+	/// Waits up to `nanos`, or without end if that's `null`. Returns how many events there are, and whether `wake` was called.
+	@send (i64, bool) wait(MemoryRange<kevent64_s> raw, MemoryRange<PollEvent> into, i64? nanos) {
+		PollerTimespec? time = null;
+		if (nanos != null) {
+			PollerTimespec limit = PollerTimespec();
+			limit.tv_sec = nanos / NANOS_PER_SECOND;
+			limit.tv_nsec = nanos % NANOS_PER_SECOND;
+			time = limit;
+		}
+		i64 count = 0;
+		try {
+			count = i64(kevent64(self.queue.raw(), raw.sliceTo(0), raw, 0, time));
+		} catch (PlatformError e) {
+			passInterrupted(e);
+		}
+		i64 kept = 0;
+		bool woken = false;
+		for (i64 i = 0; i < count; i += 1) {
+			kevent64_s event = raw[i];
+			if (event.filter == i16(EVFILT_USER())) {
+				self.isRung.set(false, MemoryOrder.SequentiallyConsistent);
+				woken = true;
+				continue;
+			}
+			i64 heard = event.filter == i16(EVFILT_READ()) ? POLL_READ : POLL_WRITE;
+			if ((event.flags & u16(EV_EOF() | EV_ERROR())) != 0) {
+				heard |= POLL_END;
+			}
+			into[kept] = PollEvent(u32(event.udata & 0xFFFFFFFF), u32(event.udata >> 32), heard);
+			kept += 1;
+		}
+		return (kept, woken);
+	}
+
+	@closes @noThrow @send void close() {
+		self.queue.close();
+	}
+}

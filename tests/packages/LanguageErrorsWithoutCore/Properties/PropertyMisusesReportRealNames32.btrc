@@ -1,0 +1,9 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	@inline @inline public i64 x { get { return 1; } set {} } // 10: error E0122: '@inline' is already on this declaration
+}
+
+void propertyMisusesReportRealNames32() {
+	Console.print(true);
+}

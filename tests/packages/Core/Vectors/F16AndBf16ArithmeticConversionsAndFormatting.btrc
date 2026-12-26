@@ -1,0 +1,133 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+import Hello.Geometry;
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Testing.Test;
+
+@test void f16AndBf16ArithmeticConversionsAndFormatting() {
+	Test.prints(["1.5", "-2.25", "3.5", "0.5", "true", "true", "true", "2.5", "1.5", "h=1.5 b=3.5", "1", "true", "nan"]);
+	f16 a = 1.5;
+	f16 b = -2.25;
+	f16 sum = a + 2.0;
+	f16 prod = a * b;
+	Console.print(a);
+	Console.print(b);
+	Console.print(sum);
+	Console.print(f16(1.0) / f16(2.0));
+	f16 nz = -0.0;
+	f16 pz = 0.0;
+	Console.print(nz == pz);
+	f16 inf = f16(65504.0) * f16(2.0);
+	Console.print(inf > f16(65504.0));
+	f16 nanv = pz / pz;
+	Console.print(nanv != nanv);
+	f32 wide = a + 1.0;
+	Console.print(wide);
+	bf16 bf = bf16(a);
+	Console.print(bf);
+	bf16 bf2 = 3.5;
+	Console.print(f"h={a} b={bf2}");
+	Console.print(i32(a));
+	u8 byte = 200;
+	f16 fromByte = byte;
+	Console.print(fromByte == 200.0);
+	Console.print(nanv);
+}
+
+const f32 B = A + 1.0;
+
+const f32 A = 2.0;
+
+const f32x4 V = f32x4(A + 1.0);
+
+const f32x4x4 M = f32x4x4(A);
+
+public @gpu(compute) void wrappedPub() {}
+
+@noThrow @gpu(compute) public void wrappedEff() {}
+
+/// Wrapped self-forbidding @gpu declarations (`public @gpu`, `@noThrow @gpu`) pass, while conflicting effects fail.
+@test void gpuEntryValidationAndBufferRestrictions() {
+	Test.prints(["true", "true"]);
+	Console.print(B == 3.0 && V.x == B && V.w == B);
+	Console.print(M == f32x4x4(2.0));
+}
+
+@gpu(vertex) public f32x4 place(@vertexInput(instance) f32x4 point) { return point; }
+
+@test void mainCanPrepareACallWithAnInstanceInput() {
+	Test.prints(["true"]);
+	ReadBuffer<f32x4> points = GPUArguments.buffer(Handle<f32x4>());
+	Console.print(GPUArguments.isVertex(GPU.call(place, points)));
+}
+
+@test void matricesMultiplyTransposeAndColumns() {
+	Test.prints(["true", "11", "22", "33", "1", "true", "true"]);
+	f32x4x4 id = f32x4x4(1.0);
+	f32x4 v = f32x4(1.0, 2.0, 3.0, 1.0);
+	Console.print(id * v == v);
+	f32x4x4 tr = f32x4x4(f32x4(1.0, 0.0, 0.0, 0.0), f32x4(0.0, 1.0, 0.0, 0.0), f32x4(0.0, 0.0, 1.0, 0.0), f32x4(10.0, 20.0, 30.0, 1.0));
+	f32x4 moved = matmul(tr, v);
+	Console.print(moved.x);
+	Console.print(moved.y);
+	Console.print(moved.z);
+	Console.print(moved.w);
+	f32x4x4 tt = transpose(tr);
+	Console.print(tt[0] == f32x4(1.0, 0.0, 0.0, 10.0));
+	Console.print(matmul(tr, id) == tr);
+}
+
+class Counter {
+	public i32 calls = 0;
+	public f32x4 next() {
+		self.calls += 1;
+		return f32x4(1.0, 2.0, 3.0, 4.0);
+	}
+}
+
+@test void vectorsSplatsBroadcastSwizzlesAndSingleEval1() {
+	Test.prints(["1", "4", "6", "10", "true", "true", "true", "1", "4", "3", "2", "1", "true", "14", "1", "true", "true"]);
+	f32x4 a = f32x4(1.0, 2.0, 3.0, 4.0);
+	f32x4 b = f32x4(2.0);
+	f32x4 c = a * 2.0 + b;
+	Console.print(a.x);
+	Console.print(c.x);
+	Console.print(c.y);
+	Console.print(c.w);
+	Console.print(a == f32x4(1.0, 2.0, 3.0, 4.0));
+	Console.print(a != b);
+	f32x4 d = 2.0 * a - 1.0;
+	Console.print(d == f32x4(1.0, 3.0, 5.0, 7.0));
+	Counter ctr = Counter();
+	f32x4 rev = ctr.next().abgr;
+	Console.print(ctr.calls);
+	Console.print(rev.x);
+	Console.print(rev.y);
+	Console.print(rev.z);
+	Console.print(rev.w);
+	a.r = 9.0;
+	a.g += 3.0;
+	Console.print(a.xy == f32x2(9.0, 5.0));
+	Console.print(dot(f32x3(1.0, 2.0, 3.0), f32x3(1.0, 2.0, 3.0)));
+	f32x3 cr = cross(f32x3(1.0, 0.0, 0.0), f32x3(0.0, 1.0, 0.0));
+	Console.print(cr.z);
+	f32x2 u = normalize(f32x2(3.0, 4.0));
+	Console.print(length(f32x2(3.0, 4.0)) == 5.0);
+	Console.print(u.x > 0.59 && u.x < 0.61 && u.y > 0.79 && u.y < 0.81);
+}
+
+/// Integer vector wrapping + half-precision vector math + Optional<f32x4> + tuples.
+@test void vectorsSplatsBroadcastSwizzlesAndSingleEval2() {
+	Test.prints(["-2147483648", "true", "true", "true", "3"]);
+	i32x2 iv = i32x2(2147483647, -2147483648);
+	i32x2 wrap = iv + i32x2(1, 0);
+	Console.print(wrap.x);
+	Console.print((-iv).y == -2147483648);
+	f16x4 h = f16x4(1.0, 2.0, 3.0, 4.0) + f16x4(0.5);
+	Console.print(h == f16x4(1.5, 2.5, 3.5, 4.5));
+	bf16x2 bh = bf16x2(2.0, 4.0) / bf16x2(2.0);
+	Console.print(bh == bf16x2(1.0, 2.0));
+	f32x4? maybe = f32x4(1.0, 2.0, 3.0, 4.0);
+	if (maybe != null) { Console.print(maybe.z); }
+}

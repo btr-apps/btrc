@@ -1,0 +1,8 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+void f() {
+}
+
+void types6() {
+	Console.print(f()); // 2: error E0106: no 'Console.print' takes (void)
+}

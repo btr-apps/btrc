@@ -1,0 +1,110 @@
+//! A change to a part of an element: a field of it, or a call of its @mut method.
+
+import Library.Testing.Test;
+
+struct Cell { public i32 n; public i32[3] row; }
+
+class Owner {
+	public i32 at = 0;
+	public i32[3] a = [1, 2, 3];
+	public Cell[2] cells = [Cell(5, [10, 20, 30]); 2];
+	public i32[3][2] rows = [[1, 2], [3, 4], [5, 6]];
+	public Owner() {}
+}
+
+i32 step(Owner o) { o.at += 1; return 9; }
+
+i32 fill(Owner o) { o.a = [7, 7, 7]; o.at = 2; return 9; }
+
+void show(string what, i32[3] a, i32 at) { Console.print(f"{what} {a[0]} {a[1]} {a[2]} at {at}"); }
+
+/// From left to right: the call changes the index, and one of them the whole array, after the place is known.
+@test void anIndexIsReadBeforeTheValue() {
+	Test.prints([
+		"local 9 2 3 at 1", "field 1 9 3 at 2", "in a struct 10 9 30 at 1", "the other 10 20 30 at 1", "part 9 5",
+		"rows 9 4", "add 10 9 3 at 1", "whole 9 7 7 at 2",
+	]);
+	Owner o = Owner();
+	i32[3] a = [1, 2, 3];
+	a[o.at] = step(o); show("local", a, o.at);
+	o.a[o.at] = step(o); show("field", o.a, o.at);
+	o.at = 0;
+	o.cells[o.at].row[o.at + 1] = step(o); show("in a struct", o.cells[0].row, o.at); show("the other", o.cells[1].row, o.at);
+	o.at = 0;
+	o.cells[o.at].n = step(o); Console.print(f"part {o.cells[0].n} {o.cells[1].n}");
+	o.at = 0;
+	o.rows[o.at][o.at] = step(o); Console.print(f"rows {o.rows[0][0]} {o.rows[1][1]}");
+	o.at = 0;
+	o.a[o.at] += step(o); show("add", o.a, o.at);
+	o.at = 0;
+	o.a[o.at] = fill(o); show("whole", o.a, o.at);
+}
+
+struct Slot {
+	public i64 n;
+	public Vector<i64> own = [];
+	public @mut i64 run(Function<void()> code) { code(); return self.n; }
+}
+
+void tell(string name, Function<void(Vector<Slot>)> code) {
+	Vector<Slot> all = [Slot(3), Slot(2), Slot(1)];
+	try { Console.print(f"{name} {all[0].run(() => { code(all); })}"); }
+	catch (RangeOpenError error) { Console.print(f"{name} refused {all.length} {all[0].n}"); }
+	all.push(Slot(4));
+}
+
+/// What moves or ends an element is an error then. What only stores others in the same places isn't.
+@test void theListKeepsItsLengthWhileAMethodChangesAnElement() {
+	Test.prints([
+		"push refused 3 3", "pop refused 3 3", "insert refused 3 3", "removeAt refused 3 3", "swapRemove refused 3 3",
+		"clear refused 3 3", "reserve refused 3 3", "resize refused 3 3", "sortBy refused 3 3", "exchange refused 3 3",
+		"exchange with refused 3 3", "reverse 1", "set 9",
+	]);
+	tell("push", (all) => { all.push(Slot(9)); });
+	tell("pop", (all) => { all.pop(); });
+	tell("insert", (all) => { all.insert(0, Slot(9)); });
+	tell("removeAt", (all) => { all.removeAt(0); });
+	tell("swapRemove", (all) => { all.swapRemove(0); });
+	tell("clear", (all) => { all.clear(); });
+	tell("reserve", (all) => { all.reserve(90); });
+	tell("resize", (all) => { all.resize(1, Slot(9)); });
+	tell("sortBy", (all) => { all.sortBy((a, b) => a.n - b.n); });
+	tell("exchange", (all) => { all.exchangeWith([Slot(9)]); });
+	tell("exchange with", (all) => { Vector<Slot> other = [Slot(9)]; other.exchangeWith(all); });
+	tell("reverse", (all) => { all.reverse(); });
+	tell("set", (all) => { all[0] = Slot(9); });
+}
+
+struct Body {
+	public f32 x;
+	public i32 hits = 0;
+	public f32[2] at = [0, 0];
+	@mut public void scale(f32 by) { self.x = self.x * by; }
+	@mut public i32 hit() { self.hits += 1; return self.hits; }
+	public f32 twice() { return self.x * 2; }
+}
+
+class World {
+	Vector<Body>? bodies = [Body(1), Body(2)];
+	public const Vector<Body> all = [Body(1), Body(2)];
+	public void first(i32? at, f32? by) {
+		if (at != null && by != null) {
+			self.all[at].x = by;
+			self.all[at].scale(by);
+			self.all[at].at[at] += by;
+		}
+		if (at == null) { return; }
+		self.all[at].hits += 1;
+		const Vector<Body>? bodies = self.bodies;
+		if (bodies != null) { bodies[at].hits = at + 6; Console.print(bodies[at].hits); }
+	}
+}
+
+@test void whatWasCheckedForNullIsStillChecked() {
+	Test.prints(["7", "7", "9 3 2 1"]);
+	var world = World();
+	world.first(1, 3);
+	world.first(null, 5);
+	world.first(1, null);
+	Console.print(f"{world.all[1].x} {world.all[1].at[1]} {world.all[1].hits} {world.all[0].x}");
+}

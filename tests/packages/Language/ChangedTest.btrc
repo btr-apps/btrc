@@ -1,0 +1,191 @@
+//! A private field that only its class's constructors assign never changes once the object is made, so a proof about it holds across a call
+//! and a loop reads it once.
+
+import Library.Testing.Test;
+
+class Block {
+    public MemoryRange<i32> data;
+    public Vector<i32> items = [];
+    public i64 at = 0;
+    public Block? next = null;
+    public Block(MemoryRange<i32> data) { self.data = data; }
+    public i64 shorten() { while (self.items.length > 1) { self.items.pop(); } return 1; }
+    public i64 half { get { self.at = 100; return 1; } }
+}
+
+struct Cursor {
+    @mut void go() { self.x += 10; }
+    i64 x = 0;
+    @mut void follow(Holder other) {
+        if (self.x < 0 || self.x >= other.data.length) { return; }
+        other.cursor = Cursor(100);
+        other.seen = other.data[self.x];
+    }
+    @mut void lead(Holder other) {
+        if (other.cursor.x < 0 || other.cursor.x >= other.data.length) { return; }
+        self.x = 100;
+        other.seen = other.data[other.cursor.x];
+    }
+}
+
+class Holder {
+    public MemoryRange<i32> data;
+    public Cursor cursor = Cursor(0);
+    public i32 seen = 0;
+    public Holder(MemoryRange<i32> data) { self.data = data; }
+}
+
+MemoryRange<i32> range(i64 length) {
+    var r = MemoryRange.allocate<i32>(length);
+    for (i64 i = 0; i < r.length; i += 1) { r[i] = i32(i); }
+    return r;
+}
+
+@range(min = 0) i64 drop(Vector<i32> v, i64 count) {
+    for (i64 i = 0; i < count; i += 1) { v.pop(); }
+    return 1;
+}
+
+@range(min = 100) i64 emptied(Vector<i32> v) { v.clear(); return 100; }
+
+class Counter {
+    public i64 n = 0;
+    public void add() { self.n += 1; }
+}
+
+class Cells implements IIterable<i32> {
+    private MemoryRange<i32> held;
+    private i64 extent;
+    public Cells(i64 extent) { self.held = range(extent); self.extent = extent; }
+    @inline @realtime public i64 length { get => self.extent; }
+    i32 getUnchecked(i64 index) { return index >= 0 && index < self.held.length ? self.held[index] : 0; }
+    void setUnchecked(i64 index, i32 value) { self.held.tryFillRange(value, index, 1); }
+    @proven(index < length => getUnchecked) @inline public i32 get(i64 index) { return self[index]; }
+    @proven(index < length => getUnchecked) @inline public i32 operator [](i64 index) {
+        if (index < 0 || index >= self.extent) { throw IndexError(index, self.extent); }
+        return self.getUnchecked(index);
+    }
+    @proven(index < length => setUnchecked) @inline public void operator []=(i64 index, i32 value) {
+        if (index < 0 || index >= self.extent) { throw IndexError(index, self.extent); }
+        self.setUnchecked(index, value);
+    }
+}
+
+class Table {
+    private Cells cells;
+    private Cells sums;
+    private i64 width;
+    public i64 reads = 0;
+    public Table(i64 width) {
+        self.width = width;
+        self.cells = Cells(width * width);
+        self.sums = Cells(width);
+    }
+    @inline @realtime public i64 size { get => self.width; }
+    public i32 total(Counter c) {
+        if (self.cells.length < 16 || self.sums.length < 4) { return -1; }
+        c.add();
+        for (i64 y = 0; y < 4; y += 1) {
+            i32 sum = 0;
+            for (i64 x = 0; x < 4; x += 1) { sum += self.cells[y * 4 + x]; c.add(); self.reads += 1; }
+            self.sums[y] = sum;
+        }
+        c.add();
+        return self.sums[3];
+    }
+}
+
+class Window {
+    private i64 size = 4;
+    private i64 count = 4;
+    private i64 steps = 4;
+    private i64 taken = 4;
+    private i64 late = 4;
+    public i64 open = 4;
+    private Cursor cursor = Cursor(4);
+    public Function<void()> grow;
+    public Window() {
+        self.grow = () => {};
+        self.grow = () => { self.late = 100; };
+    }
+    @inline @realtime public i64 width { get => self.size; }
+    @inline @realtime public i64 length { get => self.count; }
+    @inline @realtime public i64 stepped { get => self.steps; }
+    @inline @realtime public i64 given { get => self.taken; }
+    @inline @realtime public i64 closed { get => self.late; }
+    @inline @realtime public i64 at { get => self.cursor.x; }
+    public void assign() { self.size = 100; }
+    public void add() { self.count += 96; }
+    public void step() { for (i64 i = 0; i < 96; i += 1) { self.steps++; } }
+    public void give(Window other) { other.taken = 100; }
+    public void move(Holder h) { self.cursor.lead(h); }
+}
+
+class Early {
+    private i64 size;
+    public i32 seen = 0;
+    public Early(MemoryRange<i32> r) {
+        self.size = 4;
+        if (self.size <= r.length) { self.size = 100; self.seen = r[self.size - 1]; }
+    }
+}
+
+class Shown {
+    private i64 size;
+    public Shown(Function<void(Shown)> show) {
+        self.size = 4;
+        show(self);
+        self.size = 100;
+    }
+    @inline @realtime public i64 width { get => self.size; }
+}
+
+class Drawing {
+    private Cursor cursor = Cursor(1);
+    private i64 unused = 0;
+    @inline @realtime public i64 x { get => self.cursor.x; }
+    @inline public i64 next() { return self.cursor.x + 1; }
+    public void move() { self.cursor.go(); }
+    public i64 moved() {
+        i64 sum = 0;
+        for (i64 i = 0; i < 3; i += 1) { sum += self.next(); self.move(); }
+        return sum;
+    }
+}
+
+@test void aFieldThatTheConstructorAssignsAgain() {
+	Test.prints(["caught"]);
+	try { Early e = Early(range(8)); Console.print(e.seen); }
+	catch (IError e) { Console.print("caught"); }
+}
+
+@test void aStructureThatAMethodChangesInPlace() {
+	Test.prints(["36", "31", "2", "12", "22"]);
+	Drawing d = Drawing();
+	Console.print(d.moved());
+	Console.print(d.x);
+	Drawing other = Drawing();
+	for (i64 i = 0; i < 3; i += 1) { Console.print(other.next()); other.move(); }
+}
+
+i32 captured(Cells given) {
+    Cells r = given;
+    Function<void()> grow = () => { r = Cells(8); r[3] = 11; };
+    i32 sum = 0;
+    for (i64 i = 0; i < r.length && i < 4; i += 1) { if (i == 3) { grow(); } sum += r[i]; }
+    return sum;
+}
+
+i32 second(Cells given) {
+    Cells r = given;
+    i32 sum = 0;
+    for (i64 i = 0; i < 4; i += 1) { if (i == 3) { r = Cells(8); r[3] = 11; } sum += r[i]; }
+    return sum;
+}
+
+/// A closure that the loop calls can put another object in the variable, as the loop itself can.
+@test void aVariableThatOtherCodeAssignsDuringTheLoop() {
+	Test.prints(["14", "14"]);
+	Console.print(captured(Cells(4)));
+	Console.print(second(Cells(4)));
+}

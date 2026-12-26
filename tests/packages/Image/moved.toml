@@ -1,0 +1,46 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_image_jpeg.JpegFiles.test_the_coefficients_count_against_the_limit" = { digest = "080ce896c0b9aecc", tests = ["Image theCoefficientsCountAgainstTheLimit"] }
+"test_image_jpeg.ReducedSizes.test_a_reduced_jpeg_keeps_the_color_detail_of_the_file" = { digest = "2984f89b2a244ce7", tests = ["Image aReducedJpegKeepsTheColorDetailOfTheFile"] }
+"test_image_jpeg.ReducedSizes.test_colors_stored_at_half_the_width_keep_their_detail_at_half_the_size" = { digest = "43d519f8df9bb7d3", tests = ["Image colorsStoredAtHalfTheWidthKeepTheirDetailAtHalfTheSize"] }
+"test_image_files.HostileFiles.test_a_cut_interlaced_png_costs_less_than_a_whole_one" = { digest = "dca81b372bf282dc", tests = ["Image aCutInterlacedPngCostsLessThanAWholeOne"] }
+"test_image_files.HostileFiles.test_a_cut_interlaced_png_is_filled_from_the_left_and_above" = { digest = "61b3cd51a9b1f7e2", tests = ["Image aCutInterlacedPngIsFilledFromTheLeftAndAbove"] }
+"test_image_files.HostileFiles.test_only_one_description_of_a_profile_is_read" = { digest = "f7d82325a379922e", tests = ["Image onlyOneDescriptionOfAProfileIsRead"] }
+"test_image_files.DamagedExif.test_what_is_whole_is_read_and_the_rest_is_named" = { digest = "69257d327e1c4e1c", tests = ["Image whatIsWholeIsReadAndTheRestIsNamed"] }
+"test_image_files.DamagedPictures.test_images_made_from_a_damaged_one_say_so" = { digest = "fb96612e2d703be3", tests = ["Image imagesMadeFromADamagedOneSaySo"] }
+"test_image_color.ProfilesRead.test_jpeg_profiles_are_honored" = { digest = "0aa753c020e58ca5", tests = ["Image jpegProfilesAreHonored"] }
+"test_image_color.ProfilesRead.test_png_color_chunks_are_honored" = { digest = "9dd4b2cf86d8e39b", tests = ["Image pngColorChunksAreHonored"] }
+"test_image_color.ProfilesRead.test_png_profiles_are_honored" = { digest = "46f8932ed6bd9d87", tests = ["Image pngProfilesAreHonored"] }
+"test_image_color.ColorsWritten.test_a_profile_survives_editing_and_writing" = { digest = "2191625ec07058a0", tests = ["Image aProfileSurvivesEditingAndWriting"] }
+"test_image_color.ColorsWritten.test_encoders_convert_or_tag_every_color_space" = { digest = "952048ffebc15519", tests = ["Image encodersConvertOrTagEveryColorSpace"] }
+"test_image_color.JpegComponents.test_adobe_rgb_marked_in_exif_is_honored" = { digest = "23fc1e21aa30d0ef", tests = ["Image adobeRgbMarkedInExifIsHonored"] }
+"test_image_color.JpegComponents.test_rgb_jpegs_keep_their_colors" = { digest = "c6e198984ee1d7eb", tests = ["Image rgbJpegsKeepTheirColors"] }
+"test_image_color.PngTransparency.test_transparency_chunks_are_read" = { digest = "ad4199cbc63eb4db", tests = ["Image transparencyChunksAreRead"] }
+"test_image_color.ExifArrays.test_gps_positions_have_minutes_and_seconds" = { digest = "e48c0ea7f430c1a4", tests = ["Image gpsPositionsHaveMinutesAndSeconds"] }
+"test_image_color.ImageSizes.test_a_100_megapixel_float_image_fits_and_the_limit_is_a_parameter" = { digest = "6142dd59d1145eda", tests = ["Image a100MegapixelFloatImageFitsAndTheLimitIsAParameter"] }
+"test_image_color.ImageSizes.test_a_png_of_exactly_the_limit_is_read" = { digest = "71d29468ecd5cdf2", tests = ["Image aPngOfExactlyTheLimitIsRead"] }
+"test_image_color.FileStarts.test_the_start_of_a_file_tells_its_size_and_colors" = { digest = "17294fbfe74cddf2", tests = ["Image theStartOfAFileTellsItsSizeAndColors"] }
+"test_image_color.RowsAtATime.test_a_jpeg_written_in_strips_is_the_jpeg_of_the_whole_image" = { digest = "706ab474d1ca242e", tests = ["Image aJpegWrittenInStripsIsTheJpegOfTheWholeImage"] }
+"test_image_profiles.InkColors.test_the_colors_of_inks_count_against_the_limit" = { digest = "68d4ebd18addd299", tests = ["Image theColorsOfInksCountAgainstTheLimit"] }
+"test_image_profiles.ProfilesInPieces.test_a_photo_with_a_damaged_profile_is_shown" = { digest = "822e0137a1af75d3", tests = ["Image aPhotoWithADamagedProfileIsShown"] }
+"test_image_profiles.ProfilesInPieces.test_decode_and_read_info_say_the_same_about_inks" = { digest = "3d8aa2ff56b03f99", tests = ["Image decodeAndReadInfoSayTheSameAboutInks"] }
+"test_stdlib_jpeg.TestStdlibJpeg.test_an_image_of_another_format_becomes_rgba8" = { digest = "aab7268e5ef2ef04", tests = ["Image anImageOfAnotherFormatBecomesRgba8"] }
+"test_stdlib_jpeg.TestStdlibJpeg.test_jpeg_exif_icc_passthrough_and_exif_parse_jpeg" = { digest = "deb55e329a0d1eef", tests = ["Image jpegExifIccPassthroughAndExifParseJpeg"] }
+"test_stdlib_jpeg.TestStdlibJpeg.test_jpeg_malformed_truncated_and_oom_rejection" = { digest = "4d0b06c3bb78b14d", tests = ["Image jpegMalformedTruncatedAndOomRejection"] }
+"test_stdlib_jpeg.TestStdlibJpeg.test_jpeg_progressive_strictness_regressions" = { digest = "a7f4d0c5ef8f9959", tests = ["Image jpegProgressiveStrictnessRegressions"] }
+"test_stdlib_jpeg.TestStdlibJpeg.test_jpeg_roundtrip_444_420_grayscale_quality_psnr_and_odd_dims" = { digest = "8f3d71c7b81bbc54", tests = ["Image jpegRoundtrip444420GrayscaleQualityPsnrAndOddDims"] }
+"test_stdlib_jpeg.TestStdlibJpeg.test_lossless_samples_with_every_predictor" = { digest = "4f0c1848b10cf575", tests = ["Image losslessSamplesWithEveryPredictor"] }
+"test_image_drawing.AnyFile.test_a_file_is_opened_by_what_it_begins_with" = { digest = "3f012b731cda46d7", tests = ["Image aFileIsOpenedByWhatItBeginsWith"] }
+"test_text_bytes.BrokenText.test_a_broken_part_is_one_character_everywhere" = { digest = "1883dae830f5e387", tests = ["Image aBrokenPartIsOneCharacterEverywhere"] }
+"test_text_bytes.BrokenText.test_what_is_written_can_be_read_again" = { digest = "512ccbab3f3b465e", tests = ["Image whatIsWrittenCanBeReadAgain"] }
+"test_text_bytes.TextFromBytes.test_a_photo_with_a_latin_1_caption_opens" = { digest = "a7478d68cc0a70e4", tests = ["Image aPhotoWithALatin1CaptionOpens"] }
+"test_text_bytes.SystemText.test_a_symbol_keeps_its_bytes" = { digest = "9b87a48cdd4d61da", tests = ["Image aSymbolKeepsItsBytes"] }
+"test_stdlib_media_ml.TestStdlibMedia.test_color_spaces_transfers_native_f32x3x3_oklab_and_icc" = { digest = "3bf681c16f319c1d", tests = ["Image colorSpacesTransfersNativeF32x3x3OklabAndIcc"] }
+"test_stdlib_media_ml.TestStdlibMedia.test_data_driven_raw_demosaic" = { digest = "ba1bb8a10950c2bb", tests = ["Image dataDrivenRawDemosaic"] }
+"test_stdlib_media_ml.TestStdlibMedia.test_image_buffer_geometry_resampling_and_mipmaps" = { digest = "db9eae72267fc388", tests = ["Image imageBufferGeometryResamplingAndMipmaps"] }
+"test_stdlib_media_ml.TestStdlibMedia.test_qoi_codec_and_typed_exif_le_be_parsing" = { digest = "5f0991be51d46fd7", tests = ["Image qoiCodecAndTypedExifLeBeParsing"] }
+"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = { digest = "s8edf10410e32b88", tests = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"] }
+
+[left]

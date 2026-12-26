@@ -1,0 +1,6 @@
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
+
+/// Unescaped `}`, unclosed interpolation, and unclosed f-string are lex errors.
+void fStringErrorsAreReported3() {
+	Console.print(f"a } b"); // 20: error E0001: a '}' in a string is written '\}'
+}

@@ -1,0 +1,30 @@
+//! @noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures.
+
+import Library.Testing.Test;
+
+class Loud { ~Loud() { Console.print("end"); } }
+
+class Named { public string name = "n"; }
+
+struct Registered { public Named named = Named(); public Function<void()>? handler = null; }
+
+enum Kind { None, One(Registered item) }
+
+class Registry {
+	public Registered? last = Registered();
+	public Map<string, Registered> all = Map<string, Registered>();
+	public Vector<Registered> list = [Registered()];
+	public (Registered, i64) pair = (Registered(), 1);
+	public Kind kind = Kind.One(Registered());
+	public Named? get() { var (item, n) = self.pair; return item.named; }
+}
+
+@ui void draw(Registry all) { Named other = Named(); Named? mine = all.get(); }
+
+@test void anObjectReadFromAStructureKeepsItsType4() {
+	Test.prints(["drawn", "end"]);
+	Loud loud = Loud();
+	Function<void()> keep = () => { Loud kept = loud; };
+	draw(Registry());
+	Console.print("drawn");
+}

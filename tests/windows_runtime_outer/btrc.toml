@@ -1,0 +1,44 @@
+# An object of the program around a control that Windows itself has. tests/test_windows_runtime.py puts Windows' own metadata
+# beside this file.
+[package]
+name = "OuterChecks"
+stdlib = ["Library.Core", "Library.Interop.WindowsRuntime"]
+
+[dependencies]
+"OuterChecks.Classes" = { path = "Classes" }
+
+[[native.bindings]]
+module = "OuterChecks.Classes"
+os = ["windows"]
+conventions = "winrt"
+idl = ["Windows.UI.Xaml.winmd", "Windows.Foundation.winmd", "Windows.UI.winmd", "Windows.System.winmd", "Windows.ApplicationModel.winmd"]
+declarations = ["Classes/btrc.toml"]
+symbols = [
+	"Windows.UI.Xaml.Hosting.WindowsXamlManager.InitializeForCurrentThread",
+	"Windows.UI.Xaml.Hosting.WindowsXamlManager.Close",
+	"Windows.UI.Xaml.Controls.ContentControl",
+	"Windows.UI.Xaml.Controls.ContentControl.Content",
+	"Windows.UI.Xaml.Controls.ContentControl.OnContentChanged",
+	"Windows.UI.Xaml.Controls.ContentControl.OnContentTemplateChanged",
+	"Windows.UI.Xaml.Controls.ContentControl.OnContentTemplateSelectorChanged",
+	"Windows.UI.Xaml.Controls.StackPanel",
+	"Windows.UI.Xaml.Controls.Panel.Children",
+	"Windows.UI.Xaml.Controls.UIElementCollection.Append",
+	"Windows.UI.Xaml.Controls.UIElementCollection.Clear",
+	"Windows.UI.Xaml.Controls.UIElementCollection.Size",
+	"Windows.UI.Xaml.Controls.UIElementCollection.GetAt",
+	"Windows.UI.Xaml.Controls.Slider.OnCreateAutomationPeer",
+	"Windows.UI.Xaml.Controls.Primitives.RangeBase.Value",
+	"Windows.UI.Xaml.Automation.Peers.SliderAutomationPeer.GetPatternCore",
+	"Windows.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement",
+	"Windows.UI.Xaml.Automation.Peers.AutomationPeer.GetPattern",
+	"Windows.UI.Xaml.Automation.Peers.AutomationPeer.GetClassName",
+	"Windows.UI.Xaml.Automation.Peers.AutomationPeer.IsEnabled",
+	"Windows.UI.Xaml.Automation.Provider.IRangeValueProvider.Value",
+	"Windows.UI.Xaml.Automation.Provider.IValueProvider.IsReadOnly",
+	"Windows.UI.Xaml.Automation.Provider.IValueProvider.Value",
+	"Windows.UI.Xaml.Automation.Provider.IValueProvider.SetValue",
+	"implement Windows.UI.Xaml.Automation.Provider.IValueProvider",
+	"Windows.Foundation.PropertyValue.CreateString",
+	"Windows.Foundation.IPropertyValue.GetString",
+]

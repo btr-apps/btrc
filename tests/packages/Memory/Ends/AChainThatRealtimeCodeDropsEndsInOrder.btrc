@@ -1,0 +1,25 @@
+//! Objects that keep each other: a debug build lists them when the program ends, with what ends each ring. And what ends by itself: an
+//! object without references, also one that realtime code lets go of.
+
+import Library.Testing.Test;
+
+class Log { public static i64 before = 0; public static i64 last = 0; }
+
+class Node {
+    public i64 id;
+    public Node? next = null;
+    public Node(i64 id) { self.id = id; }
+    ~Node() { Log.before = Log.last; Log.last = self.id; }
+}
+
+class Holder { public Node? a = null; }
+
+@realtime i64 clearInRt(Holder h) { h.a = null; return Log.last; }
+
+@test void aChainThatRealtimeCodeDropsEndsInOrder() {
+	Test.prints(["0 901 902"]);
+	Holder h = Holder();
+	{ Node a = Node(901); a.next = Node(902); h.a = a; }
+	i64 inside = clearInRt(h);
+	Console.print(f"{inside} {Log.before} {Log.last}");
+}

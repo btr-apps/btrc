@@ -1,0 +1,291 @@
+//! Moved from test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Concurrency.{Atomic, JobQueue, Task};
+import Library.Core.Time.Clock;
+import Library.Crypto.{BLAKE2s, ConstantTime, Digest, Errors};
+import Library.System.ApplicationDirectories;
+import Library.System.Env;
+import Library.System.Path;
+import Library.System.PowerState;
+import Library.System.TargetOS;
+import Library.Testing.Test;
+
+@test void appDirsCrossPlatformLiveAndTraversalRejection() {
+	Test.prints([
+		"/Users/alice/Library/Application Support/btrvpn", "/Users/alice/Library/Caches/btrvpn",
+		"/Users/alice/Library/Application Support/btrvpn", "/Users/alice/Library/Application Support/btrvpn",
+		"/home/bob/.config/btrphoto", "/home/bob/.cache/btrphoto", "/home/bob/.local/share/btrphoto",
+		"/home/bob/.local/state/btrphoto", "/etc/xdg-user/btrphoto", "/var/tmp/bob-cache/btrphoto",
+		"/home/bob/.local/share/btrphoto", "/var/lib/bob-state/btrphoto", "C:\\Users\\carol\\AppData\\Roaming\\btrvpn",
+		"C:\\Users\\carol\\AppData\\Local\\btrvpn", "C:\\Users\\carol\\AppData\\Roaming\\btrvpn",
+		"C:\\Users\\carol\\AppData\\Local\\btrvpn", "true", "true",
+	]);
+	// Apple (macOS / iOS / iPadOS)
+	Map<string, string> macEnv = {"HOME": "/Users/alice"};
+	Console.print(ApplicationDirectories.configDir("btrvpn", TargetOS.MacOS, macEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrvpn", TargetOS.MacOS, macEnv));
+	Console.print(ApplicationDirectories.dataDir("btrvpn", TargetOS.MacOS, macEnv));
+	Console.print(ApplicationDirectories.stateDir("btrvpn", TargetOS.MacOS, macEnv));
+
+	// Linux default (~/.config, ~/.cache, ~/.local/share, ~/.local/state)
+	Map<string, string> linuxDefEnv = {"HOME": "/home/bob"};
+	Console.print(ApplicationDirectories.configDir("btrphoto", TargetOS.Linux, linuxDefEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrphoto", TargetOS.Linux, linuxDefEnv));
+	Console.print(ApplicationDirectories.dataDir("btrphoto", TargetOS.Linux, linuxDefEnv));
+	Console.print(ApplicationDirectories.stateDir("btrphoto", TargetOS.Linux, linuxDefEnv));
+
+	// Linux XDG overrides (absolute honored; relative ignored per XDG spec)
+	Map<string, string> xdgEnv = {
+		"HOME": "/home/bob",
+		"XDG_CONFIG_HOME": "/etc/xdg-user",
+		"XDG_CACHE_HOME": "/var/tmp/bob-cache",
+		"XDG_DATA_HOME": "relative/ignored",
+		"XDG_STATE_HOME": "/var/lib/bob-state"
+	};
+	Console.print(ApplicationDirectories.configDir("btrphoto", TargetOS.Linux, xdgEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrphoto", TargetOS.Linux, xdgEnv));
+	Console.print(ApplicationDirectories.dataDir("btrphoto", TargetOS.Linux, xdgEnv));
+	Console.print(ApplicationDirectories.stateDir("btrphoto", TargetOS.Linux, xdgEnv));
+
+	// Windows APPDATA / LOCALAPPDATA
+	Map<string, string> winEnv = {"APPDATA": "C:\\Users\\carol\\AppData\\Roaming", "LOCALAPPDATA": "C:\\Users\\carol\\AppData\\Local"};
+	Console.print(ApplicationDirectories.configDir("btrvpn", TargetOS.Windows, winEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrvpn", TargetOS.Windows, winEnv));
+	Console.print(ApplicationDirectories.dataDir("btrvpn", TargetOS.Windows, winEnv));
+	Console.print(ApplicationDirectories.stateDir("btrvpn", TargetOS.Windows, winEnv));
+
+	// The live call uses the process's own environment
+	string liveCfg = ApplicationDirectories.configDir("btrvpn");
+	TargetOS here = PlatformInfo.current().target;
+	string liveHome = here == TargetOS.Web ? "/config" : Env.getOr(here == TargetOS.Windows ? "APPDATA" : "HOME", "");
+	Console.print(!liveHome.isEmpty && liveCfg.startsWith(liveHome) && Path.fileName(liveCfg) == "btrvpn");
+
+	// Invalid / traversal appName rejection
+	Vector<string> badNames = ["", ".", "..", "a/b", "a\\b", "../escape", "foo..bar", "bad:name"];
+	bool allRejected = true;
+	for bad in badNames {
+		bool threw = false;
+		try {
+			ApplicationDirectories.configDir(bad, TargetOS.MacOS, macEnv);
+		} catch (InvalidArgumentError e) {
+			threw = true;
+		}
+		if (!threw) {
+			allRejected = false;
+		}
+	}
+	Console.print(allRejected);
+}
+
+@test void blake2sRfc7693VectorsKeyedStreamingAndErrors() {
+	Test.prints([
+		"69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9",
+		"508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982", "aa4938119b1dc7b87cbad0ffd200d0ae", "0d",
+		"a281f725754969a702f6fe36fc591b7def866e4b70173ece402fc01c064d6b65",
+		"48a8997da407876b3d79c0d92325ad3b89cbb754d86ab71aee047ad345fd2c49", "0eeaf3c5a051e2e8006a27f837f0fe3a",
+		"94f891316fcde484777af9907eb35a8b9308d74f254496053dabe7afb24e0269", "true", "true", "true", "true",
+	]);
+	// Official RFC 7693 Appendix B / hashlib reference vectors: empty, "abc", custom digest lengths.
+	Console.print(BLAKE2s.hashStringHex(""));
+	Console.print(BLAKE2s.hashStringHex("abc"));
+	Console.print(BLAKE2s.hashStringHex("abc", 16));
+	Console.print(BLAKE2s.hashHex("abc".toBytes(), 1));
+
+	// Keyed 32-byte digest (WireGuard MAC/KDF pattern) + keyed empty message + 16-byte MAC.
+	MemoryRange<u8> wgKey = MemoryRange.allocate<u8>(32);
+	for (i64 i = 0; i < 32; i += 1) {
+		wgKey[i] = u8(i);
+	}
+	Console.print(BLAKE2s.hashKeyedHex(wgKey, "abc".toBytes(), 32));
+	Console.print(BLAKE2s.hashKeyedHex(wgKey, "".toBytes(), 32));
+	Console.print(BLAKE2s.hashKeyedHex("wireguard-mac-key".toBytes(), "handshake-init".toBytes(), 16));
+
+	// Multi-block (> 64 bytes) one-shot vs byte-by-byte / chunked streaming + IDigest + finishInto + reset.
+	MemoryRange<u8> big = MemoryRange.allocate<u8>(200);
+	for (i64 i = 0; i < 200; i += 1) {
+		big[i] = u8((i * 37 + 13) & 0xFF);
+	}
+	string bigOneShot = BLAKE2s.hashHex(big, 32);
+	Console.print(bigOneShot);
+
+	BLAKE2s st = BLAKE2s(32);
+	st.update(big.subrange(0, 17));
+	st.update(big.subrange(17, 64));
+	st.update(big.subrange(81, 63));
+	st.update(big.subrange(144, 56));
+	MemoryRange<u8> outBuf = MemoryRange.allocate<u8>(32);
+	st.finishInto(outBuf);
+	Console.print(Hex.encode(outBuf) == bigOneShot);
+
+	// Reuse after finishInto (automatic reset) through IDigest interface.
+	IDigest asDigest = st;
+	asDigest.updateString("abc");
+	MemoryRange<u8> abcOut = asDigest.finish();
+	Console.print(asDigest.digestSize == 32 && asDigest.blockSize == 64 && Hex.encode(abcOut) == BLAKE2s.hashStringHex("abc"));
+
+	// Keyed streaming reuse across two messages.
+	BLAKE2s keyed = BLAKE2s(32, wgKey);
+	keyed.updateString("a");
+	keyed.updateString("bc");
+	string k1 = Hex.encode(keyed.finish());
+	keyed.updateString("abc");
+	string k2 = Hex.encode(keyed.finish());
+	Console.print(k1 == k2 && k1 == BLAKE2s.hashKeyedHex(wgKey, "abc".toBytes(), 32));
+
+	// Validation: invalid outLen (0, 33), invalid key (>32), short finishInto buffer.
+	bool badLenLo = false;
+	bool badLenHi = false;
+	bool badKey = false;
+	bool badOut = false;
+	try { BLAKE2s(0); } catch (InvalidArgumentError e) { badLenLo = true; }
+	try { BLAKE2s(33); } catch (InvalidArgumentError e) { badLenHi = true; }
+	try { BLAKE2s(32, MemoryRange.allocate<u8>(33)); } catch (InvalidKeyError e) { badKey = true; }
+	try { st.finishInto(MemoryRange.allocate<u8>(16)); } catch (InvalidArgumentError e) { badOut = true; }
+	Console.print(badLenLo && badLenHi && badKey && badOut);
+}
+
+class JobHolder {
+	public JobGroup group;
+	public JobQueue<i64> jobs;
+
+	public JobHolder(Atomic<i64> ran, BlockingQueue<i64> done) {
+		JobGroup group = JobGroup(2, 4);
+		self.group = group;
+		self.jobs = JobQueue<i64>(group, 8, (i64 v, RunningJob job) => {
+			ran.add(1, MemoryOrder.SequentiallyConsistent);
+			done.push(v);
+		});
+	}
+}
+
+class Seen {
+	@weak public JobHolder? holder = null;
+}
+
+@test void jobQueueDropBlockingQueueDualPathAndPowerState() {
+	Test.prints(["true", "true", "true", "true", "true"]);
+	// 1. A JobQueue in a field that nobody closes ends with its owner.
+	Seen seen = Seen();
+	Atomic<i64> ran = Atomic<i64>(0);
+	BlockingQueue<i64> done = BlockingQueue<i64>(4);
+	JobHolder? holder = JobHolder(ran, done);
+	if (holder != null) {
+		seen.holder = holder;
+		for (i64 i = 0; i < 4; i += 1) {
+			holder.jobs.add(i);
+		}
+		for (i64 i = 0; i < 4; i += 1) {
+			done.pop();
+		}
+		done.close();
+	}
+	holder = null;
+	Console.print(ran.get(MemoryOrder.Acquire) == 4 && seen.holder == null);
+
+	// 2. Bounded BlockingQueue built on @send Mutex + CondVar: multi-threaded producer/consumer + backpressure.
+	BlockingQueue<i64> bq = BlockingQueue<i64>(2);
+	bool capOk = bq.tryPush(10) && bq.tryPush(20) && !bq.tryPush(30) && bq.length == 2;
+	i64? p1 = bq.tryPop();
+	i64? p2 = bq.tryPop();
+	VoidTask prod = spawn(() => {
+		for (i64 i = 1; i <= 16; i += 1) {
+			bq.push(i);
+		}
+		bq.close();
+	});
+	i64 total = 0;
+	while (true) {
+		i64? item = bq.pop();
+		if (item == null) {
+			break;
+		}
+		total += item;
+	}
+	prod.join();
+	Console.print(capOk && p1 == 10 && p2 == 20 && total == 136 && bq.isClosed && bq.length == 0);
+
+	// A wait with a limit ends with the time, with an item, or with the queue.
+	BlockingQueue<i64> slow = BlockingQueue<i64>();
+	i64 asked = Clock.monotonicNanos();
+	bool noneCame = slow.popWithin(20000000) == null && Clock.monotonicNanos() - asked >= 20000000 && slow.popWithin(0) == null;
+	VoidTask later = spawn(() => {
+		Clock.sleepMillis(5);
+		slow.push(3);
+	});
+	i64? three = slow.popWithin(60000000000);
+	later.join();
+	slow.close();
+	Console.print(noneCame && three == 3 && slow.popWithin(60000000000) == null);
+
+	// 3. Windows drives, server shares and both separators, on any system when `PathStyle.Windows` asks for them.
+	bool pathOk = Path.isAbsolute("C:\\Users\\alice", PathStyle.Windows)
+		&& Path.isAbsolute("C:/Users/alice", PathStyle.Windows)
+		&& Path.isAbsolute("\\\\srv\\share", PathStyle.Windows)
+		&& Path.normalize("C:\\Users\\alice\\..\\bob\\file.txt", PathStyle.Windows) == "C:\\Users\\bob\\file.txt"
+		&& Path.normalize("\\\\srv\\share\\a\\..\\b", PathStyle.Windows) == "\\\\srv\\share\\b"
+		// UNC volume root cannot be popped by '..'
+		&& Path.normalize("\\\\server\\share\\..\\..\\evil", PathStyle.Windows) == "\\\\server\\share\\evil"
+		&& Path.normalize("\\\\server\\share\\..\\..", PathStyle.Windows) == "\\\\server\\share"
+		&& Path.parent("\\\\server\\share", PathStyle.Windows) == "\\\\server\\share"
+		&& Path.parent("\\\\server\\share\\file.txt", PathStyle.Windows) == "\\\\server\\share"
+		&& Path.fileName("\\\\server\\share", PathStyle.Windows) == "\\\\server\\share"
+		&& Path.withExtension("\\\\server\\share", "txt", PathStyle.Windows) == "\\\\server\\share"
+		&& Path.join("src", "a.c", PathStyle.Windows) == "src\\a.c"
+		&& Path.join("src", "a/b", PathStyle.Windows) == "src/a/b"
+		&& Path.join("C:/src", "a", PathStyle.Windows) == "C:/src/a"
+		&& Path.join("src", "a.c", PathStyle.Posix) == "src/a.c"
+		&& Path.join("C:\\Users\\carol", "AppData\\Roaming", PathStyle.Windows) == "C:\\Users\\carol\\AppData\\Roaming"
+		&& Path.fileName("C:\\Users\\alice\\doc.txt", PathStyle.Windows) == "doc.txt"
+		&& Path.parent("C:\\Users\\alice\\doc.txt", PathStyle.Windows) == "C:\\Users\\alice"
+		&& Path.parent("C:\\doc.txt", PathStyle.Windows) == "C:\\"
+		&& Path.hasTrailingSeparator("C:\\tmp\\", PathStyle.Windows)
+		&& Path.withExtension("C:\\dir\\app.old", "exe", PathStyle.Windows) == "C:\\dir\\app.exe"
+		// Case-insensitive drive letters in relativeTo
+		&& Path.relativeTo("C:\\a\\b", "c:\\a\\c", PathStyle.Windows) == "../b"
+		&& Path.relativeTo("C:\\", "c:\\", PathStyle.Windows) == "."
+		&& Path.relativeTo("C:\\a\\b", "D:\\a\\c", PathStyle.Windows) == "C:\\a\\b"
+		// UNC vs POSIX and distinct UNC roots in relativeTo
+		&& Path.relativeTo("\\\\srv1\\sh\\a", "\\\\srv2\\sh\\a", PathStyle.Windows) == "\\\\srv1\\sh\\a"
+		&& Path.relativeTo("\\\\srv\\sh1\\a", "\\\\srv\\sh2\\a", PathStyle.Windows) == "\\\\srv\\sh1\\a"
+		&& Path.relativeTo("\\\\srv\\sh\\a", "/a", PathStyle.Windows) == "\\\\srv\\sh\\a"
+		&& Path.relativeTo("\\\\srv\\sh\\a\\b", "\\\\SRV\\SH\\a\\c", PathStyle.Windows) == "../b"
+		&& Path.relativeTo("\\\\srv\\sh", "\\\\SRV\\SH", PathStyle.Windows) == "."
+		// Drive-relative prefix preservation in parent, withExtension, and relativeTo
+		&& Path.parent("C:foo", PathStyle.Windows) == "C:."
+		&& Path.parent("C:foo.txt", PathStyle.Windows) == "C:."
+		&& Path.parent("C:", PathStyle.Windows) == "C:."
+		&& Path.parent("C:dir\\foo.txt", PathStyle.Windows) == "C:dir"
+		&& Path.withExtension("C:foo.txt", "md", PathStyle.Windows) == "C:foo.md"
+		&& Path.withExtension("C:dir\\foo.txt", "md", PathStyle.Windows) == "C:dir\\foo.md"
+		&& Path.relativeTo("C:a", "c:b", PathStyle.Windows) == "../a"
+		&& Path.relativeTo("C:", "c:.", PathStyle.Windows) == "."
+		&& Path.relativeTo("C:a", "C:\\a", PathStyle.Windows) == "C:a"
+		&& Path.relativeTo("C:a", "D:a", PathStyle.Windows) == "C:a"
+		// `/` starts a server share too, and only Windows reads a backslash or a drive that way
+		&& Path.normalize("//srv/share/a/../b", PathStyle.Windows) == "\\\\srv\\share\\b"
+		&& Path.normalize("//srv/share/a/../b", PathStyle.Posix) == "/srv/share/b"
+		&& Path.parent("C:\\x", PathStyle.Posix) == "." && Path.fileName("a/C:\\x", PathStyle.Posix) == "C:\\x"
+		&& !Path.isAbsolute("C:/x", PathStyle.Posix) && !Path.isAbsolute("\\x", PathStyle.Posix)
+		&& !Path.isSafeRelative("a\\b")
+		&& !Path.isSafeRelative("C:\\foo");
+	Console.print(pathOk);
+
+	// 4. Repeated autorelease-free PowerState.current() queries + shared BatteryStatus enum.
+	bool powerOk = true;
+	for (i64 i = 0; i < 16; i += 1) {
+		PowerState ps = PowerState.current();
+		u8? pct = ps.percent;
+		bool pctValid = pct == null || pct <= 100;
+		bool statusValid = ps.status == BatteryStatus.Unknown
+			|| ps.status == BatteryStatus.Charging
+			|| ps.status == BatteryStatus.Discharging
+			|| ps.status == BatteryStatus.Full
+			|| ps.status == BatteryStatus.NotPresent;
+		if (!pctValid || !statusValid) {
+			powerOk = false;
+		}
+	}
+	Console.print(powerOk);
+}

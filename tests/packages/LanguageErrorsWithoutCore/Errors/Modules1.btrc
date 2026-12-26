@@ -1,0 +1,7 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+import Hello.Missing; // 8: error E0112: there's no module 'Hello.Missing'
+
+void modules1() {
+	Console.print(true);
+}

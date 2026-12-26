@@ -1,0 +1,116 @@
+//! Tests for `@lazy` parameters: an argument that the function reads whenever it calls the parameter.
+
+import Library.Testing.Test;
+
+class Label {
+    Function<string()> text;
+    public Label(@lazy Function<string()> text) { self.text = text; }
+    public void draw() { Console.print(self.text()); }
+    public void set(@lazy Function<string()> text) { self.text = text; }
+    public static Label of(@lazy Function<string()> text, i64 size = 3) { return Label(text); }
+}
+
+class Photo { public string name = "Lake"; public string? place = null; public Photo() {} }
+
+class Counter {
+    public i64 count = 0;
+    public Counter() {}
+    public i64 next() {
+        self.count += 1;
+        return self.count;
+    }
+}
+
+string title() { return "Photos"; }
+
+i64 number() { return 4; }
+
+i64 twice(@lazy Function<i64()> read) { return read() + read(); }
+
+f64 half(@lazy Function<f64()> read) { return read() / 2.0; }
+
+T first<T>(@lazy Function<T()> read) { return read(); }
+
+string maybe(@lazy Function<string()>? hint = null) { return hint == null ? "none" : hint(); }
+
+@test void aFunctionAndAMissingValuePassAsTheyAre() {
+	Test.prints(["Photos", "none", "none", "Lake"]);
+	Label(title).draw();
+	Console.print(maybe());
+	Console.print(maybe(null));
+	Console.print(maybe(hint = Photo().name));
+}
+
+@test void anArgumentIsReadAtEachCall() {
+	Test.prints(["Hill", "Hill!", "Hill", "3 2"]);
+	Photo photo = Photo();
+	Label name = Label(photo.name);
+	Label both = Label(f"{photo.name}!");
+	Label written = Label(() => photo.name);
+	photo.name = "Hill";
+	name.draw();
+	both.draw();
+	written.draw();
+	Counter counter = Counter();
+	i64 sum = twice(counter.next());
+	Console.print(f"{sum} {counter.count}");
+}
+
+@test void anArgumentSeesALaterValueOfAVariableAndWhatATestFound() {
+	Test.prints(["b", "Lake"]);
+	string word = "a";
+	Label later = Label(word);
+	word = "b";
+	later.draw();
+	Photo? photo = Photo();
+	if (photo != null) { Label(photo.name).draw(); }
+}
+
+interface IShown { string shown(@lazy Function<string()> text); }
+
+class Shown implements IShown {
+    public Shown() {}
+    public string shown(@lazy Function<string()> text) { return text(); }
+}
+
+@test void namedArgumentsOptionalCallsAndInterfaces() {
+	Test.prints(["Hill", "Hill", "Hill"]);
+	Photo photo = Photo();
+	Label label = Label.of(size = 4, text = photo.name);
+	Label? some = Label(title);
+	some?.set(photo.name);
+	IShown shown = Shown();
+	photo.name = "Hill";
+	label.draw();
+	some?.draw();
+	Console.print(shown.shown(photo.name));
+}
+
+@test void theResultSaysWhichTypeANumberHas() {
+	Test.prints(["1.5", "7", "Lake"]);
+	Console.print(f"{half(3)}");
+	i64 seven = first(7);
+	Console.print(f"{seven}");
+	Console.print(first(Photo().name));
+}
+
+class Panel {
+    string title = "Panel";
+    Label? label = null;
+    public Panel() {}
+    public void build() { self.label = Label(@weak(self).title || "none"); }
+    public void draw() {
+        self.title = "Panel 2";
+        self.label?.draw();
+    }
+    ~Panel() { Console.print("gone"); }
+}
+
+@test void weakInAnArgumentLetsTheObjectGo() {
+	Test.prints(["Panel 2", "gone"]);
+	{
+	    Panel panel = Panel();
+	    panel.build();
+	    panel.draw();
+	}
+}

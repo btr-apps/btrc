@@ -1,0 +1,7 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+enum Bad : f64 { A } // 12: error E0103: expected an integer, found f64
+
+/// Non-integer underlying type.
+void enumErrors2() {
+}

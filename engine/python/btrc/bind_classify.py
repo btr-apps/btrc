@@ -8,7 +8,7 @@ import re
 from dataclasses import replace
 
 from . import (bind_com as bcom, bind_handles as bhand, bind_memory as bmem, bind_shared as bshare, bind_rules as br,
-               bind_values as bv, bind_waits)
+               bind_load, bind_values as bv, bind_waits)
 from .bind_const import classify_const
 from .bind_headers import types_of
 from .bind_shared import check_bind, whole
@@ -158,6 +158,10 @@ class Classifier:
         check_bind(fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"),
                    f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
                    else f"variadic override on incompatible function '{sym_key}'")
+        if not ov.get("newer"):
+            bind_load.refuse(self.conv, sym_key, fn.availability,
+                             ". Is it asked for first? Then [native.bindings.overrides] of this module needs "
+                             f'"{sym_key}" = {{ newer = true }}')
         p_ov = {**ov.get("parameters", {}), **(given or {})}
         if self.facts is not None:
             p_ov |= self.facts.of_params(fn, p_ov, self)
@@ -247,6 +251,9 @@ class Classifier:
                 c_abi = (h.c_type if fn.kind == "objc_msg"
                          else (h.raw_type if fn.kind in ("jvm_fn", "idl_fn") else (h.abi_type or self._c_abi(ref))))
                 return BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, is_null, own, h.name)
+            inside = None if po or ref.pointers else self._match_handle(f"{ref.raw} *", ref.c_tag)
+            if inside is not None and inside.ownership == "allocated":  # the C compiler passes the structure itself
+                return replace(self._handle_param(pname, ref, inside, False), check="inside")
             if (not po and not ref.sal_dir and p.name.lower() in self._out_names
                     and (bp := bv.classify_out(self, pname, ref, p, sym_key, nxt))):
                 return bp
@@ -332,7 +339,8 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, status, params,
                          thread=thread, blocking=blocking, header=fn.header, safe_name=sname, realtime=is_rt,
                          emitted_result=bshare.together(self.surf, [kind for _, kind, _ in back], raw_void),
-                         length=length, method=fn.method)
+                         length=length, method=fn.method,
+                         newer=bind_load.newer(self.conv, fn.availability))
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
@@ -344,6 +352,7 @@ class Classifier:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 check_bind(inline and not (c.is_macro and whole(c.value) is not None),
                            f"C constant '{sym}' comes from non-C11 header '{c.header}'")
+                bind_load.refuse(self.conv, sym, c.availability)
                 consts.append(classify_const(self, c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:
                 under, variants = br.validate_choice_set(self, td, sym)
@@ -355,7 +364,7 @@ class Classifier:
                 funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
                 raise BindingError(f"symbol '{sym}' not found in declared headers/sources")
-        funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]
+        bcom.classify_calls(self, funcs)
         bmem.resolve_lengths(self.surf, self.conv, funcs, self.handles)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise BindingError(f"handle '{collide[0]}' collides with another symbol in module")

@@ -1,0 +1,11 @@
+//! The language, end to end: programs that build and what they print, and the error a wrong program gets. A part of the language with many
+//! tests has a file of its own, like test_optionals.py. test_language_files.py has what the language's own files can declare.
+
+A keep<A, B>(A a) {
+	return a;
+}
+
+void aCallGivesEveryTypeParameterOfItsFunctionAType2() {
+	i64 n = 3;
+	Console.print(keep(n)); // 16: error E0104: can't infer which type 'B' is: write it out in the call
+}

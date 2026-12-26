@@ -277,9 +277,13 @@ void answerRun(TCPStream stream, JSONNode asked) {
 /// The process that runs in the folder `parent` below the one whose name begins with `prefix`, or null if there's none.
 i32? processIn(string parent, string prefix) {
 	for each in Directory.list(parent) {
-		string pid = Path.join(Path.join(parent, each.name), "pid");
-		if (each.name.startsWith(prefix) && File.exists(pid)) {
-			return i32(File.readText(pid).parseI64() || 0);
+		if (!each.name.startsWith(prefix)) {
+			continue;
+		}
+		try {
+			return i32(File.readText(Path.join(Path.join(parent, each.name), "pid")).parseI64() || 0);
+		} catch (PlatformError error) {
+			// It hasn't started, or has just ended and its folder goes away.
 		}
 	}
 	return null;
@@ -320,8 +324,11 @@ void main() {
 	TCPListener listener = TCPListener.bind(SocketAddr.parse("127.0.0.1:0"));
 	try {
 		File.atomicWriteText(Runtime.arg(1), f"{listener.localAddr().port}");
-		while (listener.pollAcceptable(IDLE_MILLIS)) {
-			TCPStream stream = listener.accept();
+		while (true) {
+			TCPStream? stream = listener.accept(IDLE_MILLIS);
+			if (stream == null) {
+				return;
+			}
 			try {
 				stream.setNoDelay(true);
 				answer(stream);

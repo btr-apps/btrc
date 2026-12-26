@@ -1,0 +1,61 @@
+//! What a destructor adds to the container that is letting it go stays, and nothing ends twice.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	Vector<Item> list = Vector<Item>(4);
+	Counter ended = Counter();
+	for (i64 id = 1; id <= 4; id += 1) {
+		list.push(Item(id, (id) => {
+			for (i64 step = 0; step < 5; step += 1) {
+				list.push(Item(id * 10 + step, (added) => { ended.count += 1; }));
+			}
+		}));
+	}
+	list.clear();
+	Console.print(ids(list));
+	while (list.length > 0) { list.pop(); }
+	Console.print(ended.count);
+	list.clear(); // the item that stays has the list
+}
+
+class Counter { public i64 count = 0; }
+
+@test void pushingToAVectorThatIsClearedOrShortened1() {
+	Test.prints(["10 11 12 13 14 20 21 22 23 24 30 31 32 33 34 40 41 42 43 44 ", "20", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

@@ -1,0 +1,65 @@
+//! The container is as the call leaves it before the first destructor runs.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Collections.HandleMap;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	HandleAllocator<string> names = HandleAllocator<string>();
+	HandleMap<string, Item> map = HandleMap<string, Item>();
+	Handle<string> first = names.allocate();
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {map.length} {map.has(first)}"); };
+	map[first] = Item(1, see);
+	map[names.allocate()] = Item(2, see);
+	map[names.allocate()] = Item(3, see);
+	map[first] = Item(4, see);
+	Console.print("set");
+	map.remove(first);
+	i64 sum = 0;
+	for (i64 slot = 0; slot < map.slotCount; slot += 1) { sum += idOf(map.valueAt(slot)); }
+	Console.print(f"removed {sum} {idOf(map.valueAt(first.slot))} {idOf(map.valueAt(-1))}");
+	map.clear();
+	Console.print(f"cleared {map.length} {map.slotCount}");
+}
+
+@test void handleMap() {
+	Test.prints([
+		"1: 3 true", "set", "4: 2 false", "removed 5 0 0", "2: 0 false", "3: 0 false", "cleared 0 0",
+		"errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

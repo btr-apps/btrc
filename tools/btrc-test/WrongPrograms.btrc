@@ -1,0 +1,134 @@
+//! WrongPrograms: programs that the compiler has to refuse. A comment on the line of a mistake has the error that it gets:
+//!
+//! ```btrc ignore
+//! i64 half(i64 value) { return value / 2; }
+//! void tooMany() { half(1, 2); } // 22: error E0103: 'half' takes 1 argument, not 2
+//! ```
+//!
+//! The number in front is the column, which may be left out. An error that the compiler gives without a line, such as one about
+//! the whole program, is named by a comment in the package's btrc.toml, and so is one about that file. All of a package's errors
+//! come from one check, so that one package has hundreds of wrong programs, a declaration or a module for each.
+
+import BtrcTest.Report;
+import Library.Core.Text.Regex;
+
+/// Where an error's text starts in a comment.
+const string COMMENT = "(?://|#) (?:([0-9]+): )?error (E[0-9]{4}): ";
+/// How the compiler writes one.
+const string REPORT = "^(?:([^:]+)(?::([0-9]+):([0-9]+))?: )?error (E[0-9]{4}): ";
+
+/// An error, as a comment names it or as the compiler reports it.
+struct NamedError {
+	/// The file, from the package's folder, or an empty text.
+	const string file;
+	/// The numbers of the line and the column, or 0 where it has none.
+	const i64 line;
+	const i64 column;
+	const string code;
+	const string message;
+
+	/// The errors that the comments in a file's text name.
+	static Vector<NamedError> find(string text, string file) {
+		if (!text.contains(": ") || !text.contains("error E")) {
+			return [];
+		}
+		Regex comment = Regex.compile(COMMENT);
+		Vector<NamedError> found = [];
+		i64 number = 0;
+		for line in text.split("\n") {
+			number += 1;
+			if (!line.contains("error E")) {
+				continue;
+			}
+			Vector<RegexMatch> starts = comment.findAll(line);
+			for (i64 i = 0; i < starts.length; i += 1) {
+				RegexMatch start = starts[i];
+				string message = line.slice(start.end, i + 1 < starts.length ? starts[i + 1].start : line.length).trim();
+				found.push(NamedError(file, number, numberIn(start.group(1)), start.group(2) || "", message));
+			}
+		}
+		return found;
+	}
+
+	/// A line of code whose comments have the words of these errors, one for each.
+	static string reworded(string line, Vector<NamedError> errors) {
+		Vector<RegexMatch> starts = Regex.compile(COMMENT).findAll(line);
+		Vector<string> comments = [];
+		for (i64 i = 0; i < errors.length; i += 1) {
+			comments.push(line.slice(starts[i].start, starts[i].end) + oneLine(errors[i].message));
+		}
+		return line.slice(0, starts[0].start) + string.join(comments, " ");
+	}
+
+	/// An error from its line among the compiler's.
+	static NamedError reported(string text) {
+		RegexMatch? start = Regex.compile(REPORT).find(text);
+		if (start == null) {
+			return NamedError("", 0, 0, "", text);
+		}
+		return NamedError(start.group(1) || "", numberIn(start.group(2)), numberIn(start.group(3)), start.group(4) || "", text.sliceFrom(start.end));
+	}
+
+	/// Whether a comment that names this error means the one that the compiler has reported.
+	bool means(NamedError reported) {
+		bool isHere = self.file == reported.file && self.line == reported.line || reported.line == 0 && self.file == "btrc.toml" && (reported.file.isEmpty || reported.file == self.file);
+		return isHere && (self.column == 0 || self.column == reported.column) && self.says(reported);
+	}
+
+	/// Whether both have the same text. One of several lines stands in a comment with spaces between them.
+	private bool says(NamedError other) {
+		return self.code == other.code && self.message == oneLine(other.message);
+	}
+
+	/// The error without its place.
+	string text { get => f"error {self.code}: {oneLine(self.message)}"; }
+
+	/// The place, as a filter and the command of a failure have it.
+	string place { get => self.line == 0 ? self.file : f"{self.file}:{self.line}"; }
+}
+
+i64 numberIn(string? digits) {
+	return digits == null ? 0 : digits.parseI64() || 0;
+}
+
+/// What came of one error: where it is, and what is wrong with it, or null if the compiler reports what the comment names.
+struct WrongProgram {
+	const string place;
+	const string? wrong;
+}
+
+/// Compares the errors that comments name with those that the compiler has reported.
+Vector<WrongProgram> compared(Vector<NamedError> named, Vector<string> reports) {
+	Vector<NamedError> left = reports.map((text) => NamedError.reported(text));
+	Vector<WrongProgram> results = [];
+	Vector<NamedError> missing = [];
+	for each in named {
+		i64 at = 0;
+		while (at < left.length && !each.means(left[at])) {
+			at += 1;
+		}
+		if (at < left.length) {
+			left.removeAt(at);
+			results.push(WrongProgram(each.place, null));
+		} else {
+			missing.push(each);
+		}
+	}
+	for each in missing {
+		i64 at = 0;
+		while (at < left.length && left[at].place != each.place) {
+			at += 1;
+		}
+		string wanted = each.column == 0 ? each.text : f"{each.column}: {each.text}";
+		if (at < left.length) {
+			NamedError found = left.removeAt(at);
+			results.push(WrongProgram(each.place, f"expected {wanted}, got {found.column}: {found.text}"));
+		} else {
+			results.push(WrongProgram(each.place, f"expected {wanted}, got no error"));
+		}
+	}
+	for each in left {
+		results.push(WrongProgram(each.place, f"no comment names {each.column}: {each.text}"));
+	}
+	return results;
+}

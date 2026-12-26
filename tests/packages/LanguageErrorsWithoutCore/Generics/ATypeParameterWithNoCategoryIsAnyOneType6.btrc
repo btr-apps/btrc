@@ -1,0 +1,15 @@
+//! The language, end to end: programs that build and what they print, and the error a wrong program gets. A part of the language with many
+//! tests has a file of its own, like test_optionals.py. test_language_files.py has what the language's own files can declare.
+
+import Hello.Geometry;
+
+T broken<T>(T a) {
+	i32 b = a; // 10: error E0103: expected i32, found T
+	return a;
+}
+
+void aTypeParameterWithNoCategoryIsAnyOneType6() {
+	i32 small = 3;
+	i64 big = 3000000000;
+	Console.print(broken(small));
+}

@@ -1,0 +1,9 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors3() {
+	var (x, x) = pair(); // 10: error E0111: 'x' is already declared in this scope
+}

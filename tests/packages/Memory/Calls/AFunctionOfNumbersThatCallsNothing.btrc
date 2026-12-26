@@ -1,0 +1,54 @@
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
+
+import Library.Testing.Test;
+
+class Holder {
+    public Vector<i32> list = [1, 2, 3, 4];
+    public Vector<i32> less = Vector<i32>(16);
+    public Item? item = null;
+    public i64 made = 0;
+    public Holder() { self.less.push(9); }
+    public i32 shorten() { self.list = self.less; return 0; }
+    public i32 now { get { return self.shorten(); } }
+}
+
+class Plain { public i64 n = 0; public void take(i32 more) { self.n += more; } }
+
+class Item {
+    public Holder holder;
+    public Item(Holder holder) { self.holder = holder; }
+    ~Item() { self.holder.list = self.holder.less; }
+    public bool replaced(Slot slot, Holder other) { slot.item = Item(other); return true; }
+}
+
+class Slot { public Item item; public Slot(Holder h) { self.item = Item(h); } }
+
+i64 twice(i32 a) { return i64(a) * 2; }
+
+bool small(i64 a) { i64 b = 0; for (i64 i = 0; i < a; i += 1) { b += i; } return b < 9; }
+
+struct Numbers {
+    public i64 n = 0;
+    public static i64 half(i64 a) { return a >> 1; }
+    @mut public void add(i64 a) { self.n += a; }
+    public i64 plus(i64 a) { return self.n + a; }
+}
+
+class Bits { public static i64 low(i64 a) { return a & 7; } }
+
+@noThrow i32 read(Holder h) {
+    Numbers all = Numbers();
+    if (h.list.length < 4) { return -1; }
+    i64 n = twice(1);
+    if (small(n)) { n = Numbers.half(Bits.low(n)); }
+    all.add(n);
+    n = all.plus(n);
+    return h.list[3];
+}
+
+/// It needs no restriction of its own. `read` is @noThrow, so it is an error if its index is checked.
+@test void aFunctionOfNumbersThatCallsNothing() {
+	Test.prints(["4"]);
+	Holder h = Holder();
+	Console.print(read(h));
+}

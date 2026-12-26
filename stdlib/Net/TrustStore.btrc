@@ -8,6 +8,7 @@ import Library.Crypto.X509Key;
 import Library.Net.SystemTrust;
 import Library.Net.TLSKeySchedule;
 import Library.Net.TrustFiles;
+import Library.Core.Concurrency.Mutex;
 import Library.Core.Time.Clock;
 import Library.System.{Env, File};
 
@@ -15,7 +16,7 @@ import Library.System.{Env, File};
 const i64 TRUST_MAX_REASONS = 4;
 
 /// The root certificates that are trusted, and those that never are. It checks a peer's chain against them.
-public class TrustStore implements ICertificateVerifier {
+public class TrustStore {
 	private X509AnchorList roots = X509AnchorList();
 	/// The same, ready for a search. It is made at the first one and again after a change.
 	private TrustAnchors? ready = null;
@@ -25,8 +26,7 @@ public class TrustStore implements ICertificateVerifier {
 	public Vector<string> skipped = Vector<string>();
 
 	/// Creates a store that trusts nobody until something is added.
-	public TrustStore() {
-	}
+	public TrustStore() {}
 
 	/// Creates a store of the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText`, as `addPEM` adds them.
 	public static TrustStore fromPEM(string pemText) {
@@ -256,9 +256,9 @@ public class TrustStore implements ICertificateVerifier {
 }
 
 /// The certificates of a `TrustStore`, which nothing changes any more: any number of threads can check chains against them at the same time.
-/// A check parses the peer's certificates and the one or two of these that it needs, however many there are. What it takes and gives belongs to one
-/// side alone. So the compiler lets every thread put it into objects of its own.
-public class TrustAnchors {
+/// A check parses the peer's certificates and the one or two of these that it needs, however many there are. What it takes and gives belongs
+/// to one side alone. So the compiler lets every thread put it into objects of its own.
+public class TrustAnchors implements ICertificateVerifier {
 	private const X509Anchors roots;
 	/// How many certificates the store found but couldn't load, for its errors.
 	private const i64 leftOut;
@@ -274,12 +274,8 @@ public class TrustAnchors {
 			// The compiler can't tell that nothing else has what was joined. Of a copy it can.
 			return ASN1.join(certChainDER).clone();
 		} catch (FormatError e) {
-			throw TrustAnchors.malformed(e);
+			throw malformedPeerCertificate(e);
 		}
-	}
-
-	private static TLSCertificateError malformed(FormatError why) {
-		return TLSCertificateError(f"malformed X.509 certificate from the peer: {why.message()}", X509VerifyStatus.MalformedCertificate);
 	}
 
 	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
@@ -295,12 +291,7 @@ public class TrustAnchors {
 
 	/// The certificates that a peer sent, without a root at their end that proves nothing.
 	private static Vector<X509Certificate> parsed(const MemoryRange<u8> certificates) {
-		Vector<const MemoryRange<u8>> certChainDER = [];
-		try {
-			certChainDER = ASN1.split(certificates);
-		} catch (FormatError e) {
-			throw TrustAnchors.malformed(e);
-		}
+		Vector<const MemoryRange<u8>> certChainDER = splitPeerChain(certificates);
 		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDER.length);
 		for (i64 i = 0; i < certChainDER.length; i += 1) {
 			const MemoryRange<u8> der = certChainDER[i];
@@ -319,9 +310,6 @@ public class TrustAnchors {
 	/// Returns the peer's own.
 	@exclusive @send public X509Certificate verifyPeerChain(@exclusive const MemoryRange<u8> chain, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		Vector<X509Certificate> certificates = TrustAnchors.parsed(chain);
-		if (certificates.isEmpty) {
-			throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
-		}
 		X509VerifyResult found = X509Chain.verifyWith(self.roots, certificates, certificateHost(serverName), nowUnixSeconds || Clock.unixSeconds(), requireServerAuth, requireClientAuth);
 		if (!found.isValid) {
 			string left = found.status == X509VerifyStatus.UntrustedRoot && self.leftOut > 0 ? f" ({self.leftOut} certificates of the trust store couldn't be loaded)" : "";
@@ -331,25 +319,23 @@ public class TrustAnchors {
 	}
 }
 
-/// The OS's own trust for connections whose config names no verifier, parsed once and shared by the connections of one client.
+/// The system's own trust for connections whose configuration names no verifier. All connections of a client share one of these.
 class SystemTrustCache {
-	private TrustStore? store = null;
+	private const Mutex<TrustAnchors?> known = Mutex<TrustAnchors?>(null);
 
-	/// The OS verifier where there is one, else the parsed OS store. An active environment override replaces both and is never cached.
-	ICertificateVerifier verifier() {
+	/// The system's verifier where there is one, or else its certificates, which are read once. Those that a variable of the environment
+	/// names replace both, and they are read each time.
+	@send ICertificateVerifier verifier() {
 		if (TrustStore.hasEnvOverride()) {
-			return TrustStore.system();
+			return TrustStore.system().anchors();
 		}
 		ICertificateVerifier? platform = TrustStore.platformVerifier();
 		if (platform != null) {
 			return platform;
 		}
-		TrustStore? known = self.store;
-		if (known != null) {
-			return known;
-		}
-		TrustStore loaded = TrustStore.system();
-		self.store = loaded;
-		return loaded;
+		MutexGuard<TrustAnchors?> known = self.known.lock();
+		TrustAnchors anchors = known.value || TrustStore.system().anchors();
+		known.value = anchors;
+		return anchors;
 	}
 }

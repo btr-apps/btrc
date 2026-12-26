@@ -1,0 +1,6 @@
+//! Inheritance, end to end: a class that extends another, methods that replace the parent's, abstract classes and interfaces. Programs that
+//! build and what they print, and the error a wrong program gets.
+
+void aWrongOverrideIsReported16() {
+	Console.print(super.seconds()); // 16: error E0101: 'super.' is for a function that is called on an object
+}

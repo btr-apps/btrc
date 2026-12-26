@@ -1,0 +1,32 @@
+//! throw, try/catch/finally, checked / and %, Storage/Vector/string errors, and `as Type?`.
+
+i64 badBreak(i64 x) { // 5: error E0109: 'badBreak' returns i64, but it can reach its end without returning
+	switch (x) {
+		case 0:
+			try { return 1; } finally { break; }
+		default:
+			return 2;
+	}
+}
+
+/// 2. finally escaping with break cancels pending return: E0109 caught in btrc, outer RC local released!
+void step9SoundnessRegressions1() {
+	Console.print(badBreak(0));
+}
+
+class A { public static void f() {} }
+
+/// 4. @raise validates reporter signature and never collides across different error types.
+void step9SoundnessRegressions2() {
+	@raise(Error("x"), A.f) // 23: error E0103: 'A.f' takes 0 arguments, not 1
+}
+
+/// 5. @divideUnchecked / @remainderUnchecked are restricted to @native packages.
+void step9SoundnessRegressions3() {
+	Console.print(@divideUnchecked(i64(4), i64(2))); // 16: error E0123: only a package with `native = true` can use '@divideUnchecked'
+}
+
+void tryCastAsOptional() {
+	IError e = Error("x");
+	Error bad = e as Error; // 16: error E0121: type cast may fail: write `as Type?` with `?`
+}

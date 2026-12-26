@@ -1,0 +1,12 @@
+//! Text of bytes that aren't UTF-8: what a program reads, writes and shows of them.
+
+import Library.Core.Bytes.Hex;
+import Library.System.Symbols;
+import Library.Testing.Test;
+
+@test void aSymbolKeepsItsBytes() {
+	Test.prints(["16 66e9", "32 615f6c6f6e675f6e616d655fff"]);
+	for symbol in BinarySymbols.parse(Hex.decode("4d5a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000000050450000648600000000000058000000020000000000000066e90000000000001000000001000000020000000000040000002000000001000000020012000000615f6c6f6e675f6e616d655fff00")) {
+		Console.print(f"{symbol.address} {Hex.encode(symbol.name.toBytes())}");
+	}
+}

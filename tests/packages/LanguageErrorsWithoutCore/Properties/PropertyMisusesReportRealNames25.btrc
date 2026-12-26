@@ -1,0 +1,9 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	@get public i64 x(i64 a) { return a; } // 2: error E0122: '@get' is for an object property getter with no parameters
+}
+
+void propertyMisusesReportRealNames25() {
+	Console.print(true);
+}

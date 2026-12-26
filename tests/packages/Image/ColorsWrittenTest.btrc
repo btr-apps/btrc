@@ -1,0 +1,49 @@
+//! Colors, sizes and formats that Library.Image reads and writes, against files and values made here from the formats' rules.
+
+import Library.Image.ColorProfile;
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void aProfileSurvivesEditingAndWriting() {
+	Test.prints(["true", "Apple RGB, sRGB in name only", "218 122 68 255"]);
+	Image image = PNGCodec.decode(File.readBytes("data/AProfileSurvivesEditingAndWriting/apple.png"));
+	Image edited = image.toFormat(PixelFormat.RGBA32F).resized(8, 8).flipHorizontal().toFormat(PixelFormat.RGBA8);
+	var (_, metadata) = JPEGCodec.decodeWithMetadata(JPEGCodec.encode(edited, 100));
+	MemoryRange<u8>? written = metadata.iccProfile;
+	Console.print(written != null && written == File.readBytes("data/AProfileSurvivesEditingAndWriting/apple.icc"));
+	ColorProfile? again = PNGCodec.decode(PNGCodec.encode(edited)).profile;
+	Console.print(again == null ? "no profile" : again.name);
+	Console.print(pixel(edited.toColorSpace(ColorSpace.SRGB)));
+}
+
+@test void encodersConvertOrTagEveryColorSpace() {
+	Test.prints([
+		"Linear sRGB: sRGB 188 188 188 255, sRGB 188 188 188 255, Linear sRGB 128 128 128 255",
+		"Linear Display P3: Display P3 188 188 188 255, Display P3 188 188 188 255, sRGB 188 188 188 255",
+		"Display P3: Display P3 128 128 128 255, Display P3 128 128 128 255, sRGB 128 128 128 255",
+		"Adobe RGB (1998): Adobe RGB (1998) 128 128 128 255, Adobe RGB (1998) 128 128 128 255, sRGB 129 129 129 255",
+		"ProPhoto RGB: ProPhoto RGB 128 128 128 255, ProPhoto RGB 128 128 128 255, sRGB 146 146 146 255",
+		"Rec. 2020: Rec. 2020 128 128 128 255, Rec. 2020 128 128 128 255, sRGB 140 140 140 255",
+		"sRGB: sRGB 128 128 128 255, sRGB 128 128 128 255, sRGB 128 128 128 255",
+	]);
+	Vector<ColorSpace> spaces = [ColorSpace.LinearSRGB, ColorSpace.LinearDisplayP3, ColorSpace.DisplayP3, ColorSpace.AdobeRGB, ColorSpace.ProPhotoRGB, ColorSpace.Rec2020, ColorSpace.SRGB];
+	for s in spaces {
+		Image image = Image.allocate(8, 8, PixelFormat.RGB8, s);
+		for (i64 y = 0; y < 8; y += 1) { for (i64 x = 0; x < 8; x += 1) { image.setColorAt(x, y, Color(128, 128, 128)); } }
+		Image p = PNGCodec.decode(PNGCodec.encode(image));
+		Image j = JPEGCodec.decode(JPEGCodec.encode(image, 100));
+		Image q = QOICodec.decode(QOICodec.encode(image));
+		Console.print(f"{s.name}: {space(p)} {pixel(p)}, {space(j)} {pixel(j)}, {space(q)} {pixel(q)}");
+	}
+}

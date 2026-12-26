@@ -22,42 +22,6 @@ NOTE = (
 
 
 class Collections(Case):
-    def test_vector_literals_build_vectors_and_infer_types(self):
-        before = (
-            "i64 total(Vector<i64> xs) {\n"
-            "\ti64 sum = 0;\n"
-            "\tfor (i64 i = 0; i < xs.length; i += 1) {\n"
-            "\t\tsum += xs.get(i);\n"
-            "\t}\n"
-            "\treturn sum;\n"
-            "}\n\n"
-            "Vector<i64> empty() {\n"
-            "\treturn [];\n"
-            "}\n\n"
-        )
-        self.prints(
-            ["2", "kick", "snare", "6", "0", "30", "3", "true", "false", "10", "3", "2"],
-            'var names = ["kick", "snare"];',
-            "Console.print(names.length);",
-            "Console.print(names.get(0));",
-            "Console.print(names.get(1));",
-            "Vector<i64> numbers = [1, 2, 3];",
-            "Console.print(total(numbers));",
-            "Console.print(empty().length);",
-            "Console.print(total([10, 20]));",
-            "var widened = [i32(1), i64(2)];",
-            "Console.print(total(widened));",
-            "Vector<i64?> maybe = [1, null];",
-            "Console.print(maybe.get(0) != null);",
-            "Console.print(maybe.get(1) != null);",
-            "Vector<Vector<i64>> grid = [[1, 2], [3, 4]];",
-            "Console.print(total(grid.get(0)) + total(grid.get(1)));",
-            "Vector<i64>? optional = [1, 2, 3];",
-            "Console.print(optional.length);",
-            "numbers = [100, 200];",
-            "Console.print(numbers.length);",
-            before=before, corpus="Gallery")
-
     def test_a_list_in_a_call_takes_the_type_of_its_items_from_an_interface(self):
         self.prints(["3", "0"], "Console.print(sum([1, 2]));", "Console.print(sum([]));",
                     before="""i32 sum(IIterable<i32> items) {
@@ -181,7 +145,7 @@ class Collections(Case):
 
     def test_for_in_errors_and_narrowing_are_reported(self):
         # Non-iterable value, optional iterable, missing prelude, and narrowing inside loop body.
-        self.reports("Program.btrc:3:11: error E0103: expected an object, found i64",
+        self.reports("Program.btrc:3:11: error E0103: expected IIterable<T>, found i64",
                      "i64 n = 5;", "for x in n {", "\tConsole.print(x);", "}", before="", corpus="Gallery")
         self.reports("Program.btrc:3:11: error E0119: this may have no value: check it with `!= null` first",
                      "Vector<i64>? xs = null;", "for x in xs {", "\tConsole.print(x);", "}", before="",
@@ -249,8 +213,13 @@ class Collections(Case):
                            "void showBoxes() {\n"
                            '\tVector<(Box, string)> boxes = [(Box(1), "one"), (Box(2), "two")];\n'
                            '\tfor box, name in boxes { Console.print(f"{name} {box.size}"); }\n}', corpus="Gallery")
-        self.reports("Program.btrc:3:14: error E0103: expected an object, found Vector<(i64, i64, i64)>",
-                     "Vector<(i64, i64, i64)> list = [];", "for a, b in list { }", before="", corpus="Gallery")
+        # The error is the same with an empty store, with a full one, and when another function has used a map before.
+        lines = "Vector<(i64, i64, i64)> list = [];", "for a, b in list { }"
+        workspace = self.program(lines, "", "Gallery", {})
+        for before in ("", "", "i64 sum(Map<string, i64> all) { i64 n = 0; for k, v in all { n += v; } return n; }"):
+            workspace.main(*lines, before=before)
+            self.assertEqual([each.partition(": error ")[2] for each in workspace.build().diagnostics],
+                             ["E0103: expected Map<K, V>, found Vector<(i64, i64, i64)>"])
 
     def test_map_literal_and_map_loop_errors_are_reported(self):
         self.reports("Program.btrc:2:10: error E0104: can't infer which type this is",
@@ -269,7 +238,7 @@ class Collections(Case):
                      'var m = {"a" 1};', before="", corpus="Gallery")
         self.reports("Program.btrc:2:23: error E0001: expected an expression, found ','",
                      'var m = {"a": i64(1),, };', before="", corpus="Gallery")
-        self.reports("Program.btrc:3:14: error E0103: expected an object, found i64",
+        self.reports("Program.btrc:3:14: error E0103: expected Map<K, V>, found i64",
                      "i64 n = 5;", "for k, v in n {", "}", before="", corpus="Gallery")
         self.reports("Program.btrc:3:14: error E0119: this may have no value: check it with `!= null` first",
                      "Map<string, i64>? m = null;", "for k, v in m {", "}", before="", corpus="Gallery")

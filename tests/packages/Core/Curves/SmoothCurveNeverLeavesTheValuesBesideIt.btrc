@@ -1,0 +1,21 @@
+//! `Curve` and `ParameterRange` of `Library.Core.Math`.
+
+import Library.Core.Math.Curve;
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+@test void smoothCurveNeverLeavesTheValuesBesideIt() {
+	Test.prints(["true 0.9 0.9 0.4 0 1"]);
+	Curve tone = Curve.through([(0.0, 0.0), (0.1, 0.02), (0.15, 0.9), (0.6, 0.9), (0.8, 0.4), (1.0, 1.0)]);
+	Vector<CurvePoint> points = tone.points;
+	bool inside = true;
+	for (i64 i = 0; i + 1 < points.length; i += 1) {
+		f64 low = Math.min(points[i].y, points[i + 1].y);
+		f64 high = Math.max(points[i].y, points[i + 1].y);
+		for (i64 k = 0; k <= 100; k += 1) {
+			f64 y = tone.at(points[i].x + (points[i + 1].x - points[i].x) * f64(k) / 100.0);
+			inside = inside && y >= low - 1.0e-12 && y <= high + 1.0e-12;
+		}
+	}
+	Console.print(f"{inside} {tone.at(0.15)} {tone.at(0.3)} {tone.at(0.8)} {tone.at(-1.0)} {tone.at(7.0)}");
+}

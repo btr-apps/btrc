@@ -40,63 +40,6 @@ class ClosesCase(Case):
 
 
 class ClosesObligations(ClosesCase):
-    def test_valid_close_wait_return_store_optional_and_try_finally(self):
-        extra = """
-class Holder {
-    public GPUFence? saved = null;
-    public Holder() {}
-}
-
-@noThrow void adopt(@closes GPUFence f) {
-    f.close();
-}
-
-@noThrow GPUFence passThrough() {
-    var f = openFence(5);
-    safeStep(f);
-    return f;
-}
-"""
-        self.prints(
-            ["1", "2", "3", "4", "5", "6", "7", "done"],
-            # Direct close, alternate @closes method wait, @closes delegating to self.close()
-            "var f1 = openFence(1);",
-            "Console.print(f1.tag());",
-            "f1.close();",
-            "var f2 = openFence(2);",
-            "Console.print(f2.tag());",
-            "f2.wait(100);",
-            "var f3 = openFence(3);",
-            "Console.print(f3.tag());",
-            "f3.finish();",
-            # Reassign after closing
-            "f1 = openFence(4);",
-            "Console.print(f1.tag());",
-            "adopt(f1);",
-            # Returned resource
-            "var f5 = passThrough();",
-            "Console.print(f5.tag());",
-            "f5.close();",
-            # Stored in a field
-            "var h = Holder();",
-            "var f6 = openFence(6);",
-            "h.saved = f6;",
-            "Console.print(f6.tag());",
-            # Optional @closes: null init, if != null, optional call ?.close()
-            "GPUFence? opt = null;",
-            "if (true) { opt = maybeFence(true, 7); }",
-            "if (opt != null) { Console.print(opt.tag()); opt.close(); }",
-            "var opt2 = maybeFence(false, 8);",
-            "opt2?.close();",
-            # Throwing call protected by try/finally
-            "var f9 = openFence(9);",
-            "try { mayFail(false); } finally { f9.close(); }",
-            # Chained immediate close on temporary
-            "openFence(10).close();",
-            'Console.print("done");',
-            before=FENCE + extra,
-        )
-
     def test_interface_and_inheritance_closes_preservation(self):
         ok_code = """
 interface ICloseable {
@@ -170,7 +113,22 @@ class SubPipe extends Pipe {
         # Discarded temporary returning @closes type
         self.reports_code("E0141", "openFence(1);", before=FENCE)
         # Passed fresh temporary to non-@closes parameter
-        self.reports_code("E0141", "safeStep(openFence(1));", before=FENCE)
+        variable = "or have the 'GPUFence' in a variable and close it"
+        self.reports_code("E0141", "safeStep(openFence(1));", before=FENCE,
+                          contains="'safeStep' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 "
+                                   f"with '@closes' and close it there, {variable}")
+        stage = "class Stage { %s GPUFence dev; Stage(%s GPUFence dev) { self.dev = dev; } %s }\n"
+        self.reports_code("E0141", "Stage s = Stage(openFence(1));", before=FENCE + stage % ("private", "", ""),
+                          contains="'Stage' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 and "
+                                   f"the field that keeps it with '@closes', {variable}")
+        self.reports_code("E0141", "step(openFence(1));", before=FENCE + "void step(GPUFence? fence) {}\n",
+                          contains="'step' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 ")
+        # The marks alone aren't enough: the class needs code that closes the field, and what has the object calls it.
+        marked = FENCE + stage % ("@closes private", "@closes", "")
+        self.reports_code("E0141", "Stage s = Stage(openFence(1));", before=marked,
+                          contains="'Stage' has nothing that closes 'dev'")
+        closing = stage % ("@closes private", "@closes", "@closes @noThrow void close() { self.dev.close(); }")
+        self.prints([], "Stage s = Stage(openFence(1));", "s.close();", before=FENCE + closing)
         # Callee with @closes parameter forgets to close it
         self.reports_code(
             "E0141", "var f = openFence(1);", "badAdopt(f);",

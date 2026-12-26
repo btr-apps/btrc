@@ -1,0 +1,96 @@
+//! `public const` fields: only the constructors of their own type set them, and what a program has tested about one holds as long as the
+//! object does, also in another package.
+
+import Library.Testing.Test;
+
+class Twice {
+	public const i64 count;
+	public i64 seen = 0;
+
+	public Twice(i64 count) {
+		self.count = 1;
+		if (self.count == 1) {
+			self.count = count;
+		}
+		self.seen = self.count == 1 ? 100 : self.count;
+	}
+}
+
+@test void aConstructorCanSetOneAgainAndReadsWhatItSet() {
+	Test.prints(["7"]);
+	Console.print(Twice(7).seen);
+}
+
+class Track {
+	public const string name;
+	public const i64 plays = 3;
+	public i64 heard = 0;
+
+	public Track(string name, i64 plays = 3) {
+		self.name = name;
+		if (plays != 3) {
+			self.plays = plays;
+		}
+	}
+}
+
+struct Size {
+	public const i64 width;
+	public const i64 height = 2;
+}
+
+struct Spot {
+	public i64 x = 0;
+
+	@mut
+	public void move() {
+		self.x += 1;
+	}
+}
+
+class Holder {
+	public const Spot spot = Spot();
+	public const Vector<i64> list = [1, 2];
+	public const i64[3] cells = [1, 2, 3];
+
+	public Holder() {}
+}
+
+class Box<T> {
+	public const T value;
+
+	public Box(T value) {
+		self.value = value;
+	}
+}
+
+@test void aConstructorSetsThemAndOtherCodeReadsThem() {
+	Test.prints(["a 3 9", "4 5 2", "5 x"]);
+	Track first = Track("a");
+	Track second = Track("b", 9);
+	Console.print(f"{first.name} {first.plays} {second.plays}");
+	Size size = Size(4);
+	size = Size(4, 5);
+	Console.print(f"{size.width} {size.height} {Size(width = 1).height}");
+	Console.print(f"{Box<i64>(5).value} {Box<string>("x").value}");
+}
+
+i64 other(i64 count = 3) {
+	if (count != 3) {
+		return count;
+	}
+	return 0;
+}
+
+@test void aParameterWithADefaultValueCanHaveAnother() {
+	Test.prints(["9 0"]);
+	Console.print(f"{other(9)} {other()}");
+}
+
+@test void theObjectInOneCanChange() {
+	Test.prints(["3 7 2"]);
+	Holder holder = Holder();
+	holder.list.push(3);
+	holder.list[0] = 7;
+	Console.print(f"{holder.list.length} {holder.list[0]} {holder.cells[1]}");
+}

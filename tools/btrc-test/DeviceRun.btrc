@@ -1,0 +1,248 @@
+//! DeviceRun: tests that need another system, on the phones and browsers of the repository's tests/devices.
+
+import BtrcTest.{SuiteEvent, TestRun};
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.{Clock, Duration};
+import Library.System.{Env, File, Path, Process};
+
+/// The program of the repository that runs a package on a device, from the repository's folder.
+const string BRIDGE = "tests/packages/device.py";
+const string DEVICES = "tests/devices/__init__.py";
+/// How long a build for a device, its start and its tests may take together.
+const i32 DEVICE_MILLISECONDS = 1800000;
+/// The most time that one start of a program gets on a device.
+const i64 MOST_MILLISECONDS = 600000;
+/// How long a start and a list of tests may take there.
+const i64 START_MILLISECONDS = 60000;
+/// What a test without a limit of its own adds to the time of a start that runs many.
+const i64 USUAL_MILLISECONDS = 2000;
+
+/// The device that has what `need` names, or null if none does.
+@noThrow string? deviceFor(string need) {
+	switch (need) {
+		case "IPhone":
+			return "iphone";
+		case "Android":
+			return "android";
+		case "Browser":
+			return "chrome";
+		case "Windows":
+			return "windows";
+		default:
+			return null;
+	}
+}
+
+/// The bridge of the repository that has this package, or null if its repository has none.
+string? bridgeFor(string package) {
+	string folder = File.realPath(package);
+	while (Path.parent(folder) != folder) {
+		if (File.exists(Path.join(folder, BRIDGE)) && File.exists(Path.join(folder, DEVICES))) {
+			return Path.join(folder, BRIDGE);
+		}
+		folder = Path.parent(folder);
+	}
+	return null;
+}
+
+/// A device that isn't here.
+class MissingDeviceError extends Error {
+	MissingDeviceError(string why) {
+		super(why);
+	}
+}
+
+/// A module of a package that doesn't compile for a device, by its path in the package, and the first error.
+struct LeftModule {
+	const string path;
+	const string why;
+	/// What all of its tests say they need and the device lacks, with the reason, or empty.
+	const string need;
+}
+
+/// Tests of one package that run on one device. One program runs them all, since the start of a program takes a phone much longer than
+/// this computer.
+struct DeviceRun {
+	const i64 package;
+	const string folder;
+	const string need;
+	const string device;
+	const string bridge;
+	const Vector<TestRun> tests;
+	/// Parts of the names of the tests that `chosen` finds, or none for all.
+	const Vector<string> names = [];
+	/// The program that was built for the device before, or empty.
+	const string program = "";
+
+	private TestOutcome failed(string test, string why, string output) {
+		return TestOutcome(self.package, test, TestResult.Failed(f"on {self.device}: {why}"), 0, output, self.need);
+	}
+
+	/// Starts the package's program on the device, and returns what the bridge says about it. It builds the program if `program` is empty.
+	private JSONNode start(string program, Vector<string> arguments, i64 limit) {
+		Vector<string> words = ["-B", self.bridge, self.device, self.folder, program, f"{limit / 1000}"];
+		words.extend(arguments);
+		ProcessOutput ended = Process.run(JSON.read(Env.getOr("BTRC_ENGINE", "[\"python3\"]")).items[0].text, words, timeoutMs = DEVICE_MILLISECONDS, maxOutputBytes = MOST_OUTPUT);
+		if (!ended.isSuccess) {
+			throw StateError(linesOf(ended.stderr.trim()).last() || "the bridge to the device failed");
+		}
+		JSONNode answer = JSON.read(ended.stdout);
+		if (answer["missing"].exists) {
+			throw MissingDeviceError(answer["missing"].text);
+		}
+		return answer;
+	}
+
+	/// This run with the tests that the package's program has on the device, if their names have a part of `names`. Each module that
+	/// doesn't compile for the device goes into `left`.
+	DeviceRun chosen(Vector<LeftModule> left) {
+		JSONNode answer = self.start("", ["--list"], MOST_MILLISECONDS);
+		if (answer["late"].exists) {
+			throw StateError(f"on {self.device}: the program didn't list its tests in {Duration.fromMillis(MOST_MILLISECONDS)}");
+		}
+		if (answer["exit"].integerOr(1) != 0) {
+			throw StateError(f"on {self.device}: the program can't list its tests, and ended with exit code {answer["exit"].integerOr(1)}: {answer["errors"].textOr("")}{answer["output"].text}");
+		}
+		for each in answer["left"].fields {
+			left.push(LeftModule(each.key, each.value.text, lackedBy(File.readText(Path.join(self.folder, each.key)), answer["lacks"])));
+		}
+		Vector<string> lacks = [];
+		for each in answer["lacks"].fields {
+			lacks.push(each.key);
+		}
+		Vector<TestRun> found = [];
+		for line in linesOf(answer["output"].text) {
+			JSONNode test = JSON.read(line);
+			string name = test["test"].text;
+			if (self.names.isEmpty || self.names.filter((part) => name.contains(part)).length > 0) {
+				found.push(TestRun(self.package, name, "", self.folder, test["limit"].integerOr(USUAL_MILLISECONDS), string.join(lacks, ",")));
+			}
+		}
+		return DeviceRun(self.package, self.folder, self.need, self.device, self.bridge, found, self.names.clone(), answer["program"].textOr(""));
+	}
+
+	/// What came of each test. A test that ends the program is the last one of that start, and the others run in the next. One that fails
+	/// runs once more by itself, and that counts: the tests before it can have changed what it uses.
+	Vector<TestOutcome> run() {
+		if (self.tests.length < 2) {
+			return self.together();
+		}
+		Vector<TestOutcome> outcomes = [];
+		for outcome in self.together() {
+			switch (outcome.result) {
+				case TestResult.Failed(_):
+					Vector<TestRun> one = self.tests.filter((test) => test.name == outcome.name);
+					outcomes.extend(DeviceRun(self.package, self.folder, self.need, self.device, self.bridge, one, [], self.program).together());
+				default:
+					outcomes.push(outcome);
+			}
+		}
+		return outcomes;
+	}
+
+	private Vector<TestOutcome> together() {
+		Vector<TestOutcome> outcomes = [];
+		string program = self.program;
+		Vector<TestRun> left = self.tests.clone();
+		while (!left.isEmpty) {
+			i64 limit = Math.min(MOST_MILLISECONDS, left.reduce<i64>(START_MILLISECONDS, (sum, test) => sum + test.limitMilliseconds));
+			JSONNode answer = JSON.read("{}");
+			try {
+				Vector<string> words = ["--records", f"--without={left[0].missing}"];
+				words.extend(left.map((test) => test.name));
+				answer = self.start(program, words, limit);
+				program = answer["program"].textOr("");
+			} catch (MissingDeviceError error) {
+				outcomes.extend(left.map((test) => TestOutcome(self.package, test.name, TestResult.Needs(f"{self.need}: {error.message()}"), 0, "", self.need)));
+				return outcomes;
+			} catch (IError error) {
+				outcomes.extend(left.map((test) => self.failed(test.name, error.message(), "")));
+				return outcomes;
+			}
+			string output = answer["output"].text;
+			Vector<TestOutcome> ended = self.read(output, answer, answer["late"].exists ? f"it didn't end in {Duration.fromMillis(limit)}" : null);
+			if (ended.isEmpty) {
+				string why = f"the program ran no test and ended with exit code {answer["exit"].integerOr(0)}: {output}{answer["errors"].textOr("")}";
+				outcomes.extend(left.map((test) => self.failed(test.name, why, output)));
+				return outcomes;
+			}
+			outcomes.extend(ended);
+			left = left.filter((test) => ended.filter((outcome) => outcome.name == test.name).isEmpty);
+		}
+		return outcomes;
+	}
+
+	/// The tests that a program ran, from what it printed and what the bridge said about its end.
+	private Vector<TestOutcome> read(string output, JSONNode answer, string? late) {
+		Map<string, string> errors = {};
+		string lastErrors = answer["errors"].textOr("");
+		for part in lastErrors.split(MARK).sliceFrom(1) {
+			i64 line = part.indexOf("\n");
+			if (line >= 0) {
+				lastErrors = part.sliceFrom(line + 1);
+				errors[JSON.read(part.slice(0, line)).text] = lastErrors;
+			}
+		}
+		i32 exitCode = i32(answer["exit"].integerOr(0));
+		Vector<TestOutcome> outcomes = [];
+		Vector<string> parts = output.split(MARK);
+		i64 at = 1;
+		while (at < parts.length) {
+			if (!parts[at].contains("\n")) {
+				break; // the program ended while it wrote this record
+			}
+			string name = JSON.read(linesOf(parts[at])[0])["test"].textOr("");
+			i64 first = at;
+			at += 1;
+			while (at < parts.length && !parts[at].startsWith("{\"test\":")) {
+				at += 1;
+			}
+			bool isLast = at == parts.length;
+			string text = f"{MARK}{string.join(parts.slice(first, at), MARK)}";
+			string? own = isLast ? lastErrors : errors[name];
+			TestOutcome outcome = TestOutcome.read(self.package, name, ProcessText(text, own != null ? own : "", isLast ? exitCode : 0, 0), 0);
+			switch (outcome.result) {
+				case TestResult.Failed(why):
+					outcomes.push(self.failed(name, isLast && late != null ? late : why, outcome.output));
+				case TestResult.Needs(need):
+					string reason = answer["lacks"][need].textOr("");
+					outcomes.push(TestOutcome(self.package, name, TestResult.Needs(reason.isEmpty ? need : f"{need}: {reason}"), 0, "", outcome.needs));
+				default:
+					outcomes.push(outcome);
+			}
+		}
+		return outcomes;
+	}
+}
+
+/// What the tests in the text of a module need of what a device `lacks`, with the reason. It's empty if one of them doesn't say so: then
+/// it's a fault that the module doesn't compile there.
+string lackedBy(string module, JSONNode lacks) {
+	string need = "";
+	for test in module.split("@test").sliceFrom(1) {
+		string own = "";
+		for each in lacks.fields {
+			if (test.contains(f"Test.needs(TestNeed.{each.key});")) {
+				own = f"{each.key}: {each.value.text}";
+			}
+		}
+		if (own.isEmpty) {
+			return "";
+		}
+		need = own;
+	}
+	return need;
+}
+
+/// One device's work: it runs what comes into `runs`, until that is closed, and puts each result into `events`.
+void runAllOnDevice(BlockingQueue<DeviceRun> runs, BlockingQueue<SuiteEvent> events) {
+	DeviceRun? next = runs.pop();
+	while (next != null) {
+		for outcome in next.run() {
+			events.push(SuiteEvent.Ended(outcome));
+		}
+		next = runs.pop();
+	}
+}

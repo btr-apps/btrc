@@ -1,0 +1,160 @@
+//! TestRun: one test in a process of its own, and what the lines that it prints say about it.
+
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.{Clock, Duration};
+import Library.System.Process;
+
+/// The first character of a line that the test's program writes for its runner. `Library.Testing.Test` has the same.
+const string MARK = "\u{1e}";
+/// How long a test may take that has no limit of its own.
+public const i64 TEST_MILLISECONDS = 10000;
+/// More output than this ends a test.
+public const i64 MOST_OUTPUT = 16777216;
+
+/// How a test ended.
+public enum TestResult {
+	Passed,
+	Failed(string why),
+	/// Its time was up.
+	Late(string why),
+	/// It has to run where this need is met.
+	Needs(string need),
+}
+
+/// One test that is to run.
+struct TestRun {
+	/// The number of its package in the suite.
+	const i64 package;
+	const string name;
+	const string program;
+	/// The folder in which it runs, that of its package.
+	const string folder;
+	const i64 limitMilliseconds;
+	/// The names of the needs that this computer can't meet now, with commas between them.
+	const string missing;
+
+	/// Runs the test, and ends it and what it has started when its time is up.
+	TestOutcome run() {
+		i64 start = Clock.monotonicNanos();
+		try {
+			// glibc and macOS write other bytes over what is freed, so a use of it shows.
+			Map<string, string> environment = {"BTRC_REPORT": "fail", "MALLOC_PERTURB_": "165", "MallocScribble": "1"};
+			ProcessOutput ended = Process.run(self.program, ["--records", f"--without={self.missing}", self.name], environment, self.folder, timeoutMs = i32(self.limitMilliseconds), maxOutputBytes = MOST_OUTPUT);
+			return TestOutcome.read(self.package, self.name, ProcessText(ended.stdout, ended.stderr, ended.exitCode, ended.signal), Clock.monotonicNanos() - start);
+		} catch (PlatformError error) {
+			TestResult result = error.kind == ErrorKind.TimedOut ? TestResult.Late(f"it didn't end in {Duration.fromMillis(self.limitMilliseconds)}") : TestResult.Failed(error.message());
+			return TestOutcome(self.package, self.name, result, Clock.monotonicNanos() - start, "");
+		}
+	}
+}
+
+/// What a test's program printed, and how it ended.
+public struct ProcessText {
+	public const string output;
+	public const string errors;
+	public const i32 exitCode;
+	/// The signal that ended it, or 0.
+	public const i32 signal;
+}
+
+/// What came of a test.
+public struct TestOutcome {
+	public const i64 package;
+	public const string name;
+	public const TestResult result;
+	public const i64 nanos;
+	/// What it printed, with its errors at the end.
+	public const string output;
+	/// The names of what it said it needs, with commas between them.
+	public const string needs = "";
+
+	/// Reads what the test's program printed.
+	public static TestOutcome read(i64 package, string name, ProcessText ended, i64 nanos) {
+		StringBuilder own = StringBuilder();
+		Vector<string>? expected = null;
+		Vector<string> expectedErrors = [];
+		Vector<string> needs = [];
+		string end = "";
+		string why = "";
+		i64 took = nanos;
+		Vector<string> parts = ended.output.split(MARK);
+		own.append(parts[0]);
+		for part in parts.sliceFrom(1) {
+			i64 line = part.indexOf("\n");
+			if (line < 0) {
+				break; // the program ended while it wrote this record
+			}
+			JSONNode record = JSON.read(part.slice(0, line));
+			own.append(part.sliceFrom(line + 1));
+			for field in record.fields {
+				switch (field.key) {
+					case "needs":
+						needs.push(field.value.text);
+					case "prints":
+						expected = textsOf(field.value);
+					case "printsErrors":
+						expectedErrors = textsOf(field.value);
+					case "ended":
+						end = field.value.text;
+					case "why":
+						why = field.value.text;
+					case "nanos":
+						took = field.value.integerOr(nanos);
+					default:
+						continue;
+				}
+			}
+		}
+		string printed = own.toString();
+		string errors = ended.errors;
+		TestResult result = TestResult.Passed;
+		if (end == "elsewhere") {
+			result = TestResult.Needs(why);
+		} else if (end == "failed") {
+			result = TestResult.Failed(why);
+		} else if (ended.exitCode != 0 || ended.signal != 0 || end.isEmpty) {
+			string how = ended.signal != 0 ? f"signal {ended.signal} ended it" : f"it ended with exit code {ended.exitCode}";
+			result = TestResult.Failed(errors.trim().isEmpty ? how : f"{how}: {errors.trim()}");
+		} else {
+			string? other = expected == null ? null : difference(linesOf(printed), expected);
+			string? otherError = difference(linesOf(errors), expectedErrors);
+			if (other != null) {
+				result = TestResult.Failed(other);
+			} else if (otherError != null) {
+				result = TestResult.Failed(expectedErrors.isEmpty ? f"it writes to its error output: {errors.trim()}" : f"on its error output, {otherError}");
+			}
+		}
+		return TestOutcome(package, name, result, took, errors.isEmpty ? printed : f"{printed}{errors}", string.join(needs, ","));
+	}
+}
+
+/// The texts of a list in a record.
+Vector<string> textsOf(JSONNode list) {
+	Vector<string> texts = [];
+	for each in list.items {
+		texts.push(each.text);
+	}
+	return texts;
+}
+
+/// The lines of a text. A line end at its end starts no other one.
+public Vector<string> linesOf(string text) {
+	Vector<string> lines = text.split("\n");
+	if (lines.last() == "") {
+		lines.pop();
+	}
+	return lines;
+}
+
+/// The first line that a test printed and that isn't the expected one, or null if all are.
+string? difference(Vector<string> printed, Vector<string> expected) {
+	for (i64 i = 0; i < Math.min(printed.length, expected.length); i += 1) {
+		if (printed[i] != expected[i]) {
+			return f"line {i + 1} that it prints is \"{printed[i]}\", not \"{expected[i]}\"";
+		}
+	}
+	if (printed.length > expected.length) {
+		return f"it prints {printed.length} lines, not {expected.length}: \"{printed[expected.length]}\" is too much";
+	}
+	return printed.length < expected.length ? f"it prints {printed.length} lines, not {expected.length}: \"{expected[printed.length]}\" is missing" : null;
+}

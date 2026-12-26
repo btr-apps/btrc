@@ -1,0 +1,97 @@
+//! `Map` and `Set`, which share one table.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Round {
+	public bool calling = false;
+	public bool inside = false;
+	public i64 ended = 0;
+	public i64 made = 0;
+	public i64 wrong = 0;
+}
+
+Round play(i64 count) {
+	Round round = Round();
+	Map<i64, Item> map = Map<i64, Item>();
+	Function<void(i64)> end = (id) => { round.ended += 1; };
+	Function<void(i64)> change = (id) => {
+		round.inside = round.calling;
+		round.ended += id == 3 ? 1 : 0;
+		map.remove(1);
+		for (i64 id = 201; id <= 230; id += 1) {
+			map[id] = Item(id, end);
+			round.made += 1;
+		}
+	};
+	for (i64 id = 1; id <= count; id += 1) { map[id] = Item(id, id == 3 ? change : end); }
+	if (count > 8) { map.remove(2); }
+	round.made = count + 0;
+	Item? last = null;
+	// Makes an item, and ends another one before that.
+	Function<Item(i64)> made = (id) => {
+		last = null;
+		return Item(id, end);
+	};
+	round.calling = true;
+	map.clear();
+	round.calling = false;
+	for key, value in map {
+		if (value.id != key && value.id != 103 || idOf(map[key]) != value.id) { round.wrong += 1; }
+	}
+	if (idOf(map[230]) != 230 || map.has(1)) { round.wrong += 1; }
+	map.clear();
+	return round;
+}
+
+void run() {
+	bool inside = true;
+	i64 wrong = 0;
+	// These many entries fill the room, with the one that was removed.
+	Vector<i64> counts = [8, 12, 24];
+	for count in counts {
+		Round round = play(count);
+		inside = inside && round.inside;
+		wrong += round.wrong;
+		if (round.ended != round.made) { wrong += 1; }
+	}
+	Console.print(f"inside {inside}, wrong {wrong}");
+}
+
+@test void aMapThatADestructorChangesWhileItGrowsOrGivesUpAValue4() {
+	Test.prints(["inside true, wrong 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

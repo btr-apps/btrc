@@ -58,6 +58,7 @@ class Checker(Flow):
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
         # it relied on as ones that no closure assigns
         self.lasting: list = []  # the errors of lambdas that keep an object, unless another function clears a field
+        self.moved: set[Local] = set()  # the variables with a resource that this code gives to something that keeps it
         self.lent: list[tuple] = []  # each open resource in a closure that a call is given, as the error if it's kept
         self.root_tree: list = []  # declaration root tree for closure narrowing soundness
         self.root_exp: Expansion | None = None

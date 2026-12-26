@@ -9,9 +9,25 @@
     let
       lib = nixpkgs.lib;
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
+      # A binding can only have what Apple's SDK declares, so it's the newest one. The oldest macOS that a program runs on
+      # is the target's, in spec/targets/macos.btrd.
+      appleSdk = pkgs: pkgs.apple-sdk_26;
       # Where native bindings find the C library's headers on Linux. On macOS the SDK's own hook sets it.
       sdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "${pkgs.stdenv.cc.libc.dev}";
+      # The same with the headers of ALSA and PipeWire, for the tests of programs that open a sound device.
+      soundRoot = pkgs: pkgs.runCommand "btrc-next-headers" { } ''
+        mkdir -p $out/include
+        for from in ${pkgs.stdenv.cc.libc.dev}/include ${pkgs.alsa-lib.dev}/include \
+            ${pkgs.pipewire.dev}/include/pipewire-0.3 ${pkgs.pipewire.dev}/include/spa-0.2; do
+          cp -rsn --no-preserve=mode $from/. $out/include
+        done
+      '';
       wrapSdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "--set-default SDKROOT ${sdkRoot pkgs}";
+      # An installed btrc has no hook either. Its C compiler has an SDK of its own for when none is set.
+      installedCC = pkgs: if pkgs.stdenv.isLinux then pkgs.stdenv.cc else pkgs.wrapCCWith {
+        inherit (pkgs.stdenv.cc) cc bintools libcxx;
+        apple-sdk = appleSdk pkgs;
+      };
       each = body: lib.genAttrs systems (system:
         body (if lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs).legacyPackages.${system});
 
@@ -32,15 +48,15 @@
         # and by this engine, so that nobody's first build waits for them.
         engine = pkgs.runCommand "btrc-next-engine" {
           nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
-          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk ];
+          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ (appleSdk pkgs) ];
           SDKROOT = sdkRoot pkgs;
         } ''
           cp -r ${source} $out
           chmod -R u+w $out
           python3 -m compileall -q --invalidation-mode unchecked-hash $out/engine/python
           mkdir $out/built
-          for tool in header-reader declaration-readers packages declarations shader-writer formatter \
-              btrc-docs btrc-editor btrc-dev; do
+          for tool in binder declaration-readers packages declarations shader-writer formatter \
+              btrc-docs btrc-editor btrc-dev btrc-test; do
             program=$(PYTHONPATH=$out/engine/python python3 -B -S -c \
               'import sys; from btrc.tools import tool; print(tool(*sys.argv[1:]))' $TMPDIR/store $tool)
             cp $program $out/built/$tool
@@ -51,13 +67,13 @@
         # start than a build that changes nothing.
         btrcpy = pkgs.runCommand "btrcpy" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrcpy \
-            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} ${wrapSdkRoot pkgs} \
+            --prefix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc"
         '';
         btrc-build = pkgs.runCommand "btrc-build" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrc-build \
-            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} ${wrapSdkRoot pkgs} \
+            --prefix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc.cli"
         '';
@@ -67,7 +83,7 @@
       checks = each (pkgs: {
         tests = pkgs.runCommand "btrc-next-tests" {
           nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc pkgs.git ];
-          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk ];
+          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ (appleSdk pkgs) ];
           SDKROOT = sdkRoot pkgs;
         } ''
           cp -r ${checked} work
@@ -81,8 +97,12 @@
       devShells = each (pkgs: {
         default = pkgs.mkShell ({
           packages = [ pkgs.python314 ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.lldb;  # Xcode has it on a Mac
+        } // lib.optionalAttrs pkgs.stdenv.isDarwin {
+          buildInputs = [ (appleSdk pkgs) ];
         } // lib.optionalAttrs pkgs.stdenv.isLinux {
-          SDKROOT = sdkRoot pkgs;
+          buildInputs = [ pkgs.alsa-lib pkgs.pipewire ];
+          SDKROOT = soundRoot pkgs;
+          NIX_CFLAGS_COMPILE = "-idirafter ${soundRoot pkgs}/include";
           # For the tests that need clang beside gcc. As a package it would take the name `cc`.
           BTRC_CLANG = "${pkgs.llvmPackages.clang}/bin/clang";
           BTRC_LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";

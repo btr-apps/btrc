@@ -1,0 +1,9 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	@set public i64 x(i64 a) { return a; } // 2: error E0122: '@set' is for an object property void setter with one parameter
+}
+
+void propertyMisusesReportRealNames28() {
+	Console.print(true);
+}

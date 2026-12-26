@@ -1,0 +1,8 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+import Hello.Geometry;
+
+/// Out-of-range and inexact integer literals fail with E0105.
+void f16AndBf16ArithmeticConversionsAndFormatting1() {
+	f16 x = 70000.0; // 10: error E0105: 70000.0 doesn't fit in f16
+}

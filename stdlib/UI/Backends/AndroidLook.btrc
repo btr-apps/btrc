@@ -28,6 +28,8 @@ const f64 OPENER_CIRCLE = 40.0;
 const f64 LINE_IN_ROW = 24.0;
 /// How many points the shorter side of a display has at least that shows windows beside each other, by Android's own rule for tablets.
 const f64 TABLET_SIDE = 600.0;
+/// `View.LAYOUT_DIRECTION_RTL`.
+const i32 RIGHT_TO_LEFT = 1;
 /// `ViewGroup.LayoutParams.MATCH_PARENT`.
 const i32 AS_LARGE_AS_PARENT = -1;
 /// `Gravity.TOP | Gravity.LEFT`, also where the language is written from right to left.
@@ -53,6 +55,14 @@ const f64 LOST_AT_EDGES = 0.3;
 const u8 BUTTON_ALPHA = 0x29;
 /// How much darker or lighter a color gets at once that can't be read.
 const i32 SHARE_STEP = 8;
+/// The corner of the system's button, the room above and below it in its view, and a unit of the room at its sides and in it, in points.
+const f64 BUTTON_CORNER = 4.0;
+const f64 BUTTON_ROOM_DOWN = 6.0;
+const f64 BUTTON_PART = 4.0;
+/// How wide the line around a button is in a high contrast.
+const f64 OUTLINE = 1.5;
+/// `LayerDrawable.PADDING_MODE_STACK`: without it the room around the title counts once for each layer.
+const i32 LARGEST_PADDING = 1;
 /// How much of its color the title of a button has that can't be pressed, by Material.
 const u8 DISABLED_ALPHA = 0x61;
 
@@ -173,11 +183,9 @@ void dressFamily(AndroidView text, TextFont font) {
 T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
 	TypedArray values = Context_obtainStyledAttributes(context, intsOf([name]));
 	try {
-		T found = read(values);
-		TypedArray_recycle(values);
-		return found;
+		return read(values);
 	} finally {
-		values.close();
+		TypedArray_recycle(values);
 	}
 }
 
@@ -185,11 +193,9 @@ T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
 T styledIn<T>(Context context, i32 style, i32 name, Function<T(TypedArray)> read) {
 	TypedArray values = Context_obtainStyledAttributes_2(context, null, intsOf([name]), style, 0);
 	try {
-		T found = read(values);
-		TypedArray_recycle(values);
-		return found;
+		return read(values);
 	} finally {
-		values.close();
+		TypedArray_recycle(values);
 	}
 }
 
@@ -207,12 +213,16 @@ AndroidView makeText(Context context) {
 class AndroidLook {
 	const Context context;
 	const ThemeMode mode;
+	/// Whether the window is light. In a high contrast it's as light or as dark as the person has the device.
+	const bool isLight;
 	/// The look of the app's own, if it has one.
 	private const Theme? own;
 	/// How many pixels a point has.
 	const f64 density;
 	/// How much larger the person has the texts than usual.
 	const f64 textScale;
+	/// Whether the person's language is written from right to left.
+	const bool isMirrored;
 	private Vector<Color?> colors = [];
 	private const Vector<AndroidFont> fonts = [];
 	private FormLook? knownForm = null;
@@ -221,11 +231,16 @@ class AndroidLook {
 	/// `context` is that of the activity, or the one of the whole app before there is an activity.
 	AndroidLook(Context context, ThemeMode mode, Theme? own = null) {
 		self.own = own;
-		self.context = ContextThemeWrapper_new(context, mode == ThemeMode.Light ? Theme_DeviceDefault_Light_NoActionBar() : Theme_DeviceDefault_NoActionBar());
+		bool isLight = mode == ThemeMode.Light || mode == ThemeMode.HighContrast && AndroidLook.chosenIn(context) == ThemeMode.Light;
+		self.isLight = isLight;
+		self.context = ContextThemeWrapper_new(context, isLight ? Theme_DeviceDefault_Light_NoActionBar() : Theme_DeviceDefault_NoActionBar());
 		self.mode = mode;
 		f64 density = lengthIn(context, UNIT_POINT, 1.0);
 		self.density = density;
 		self.textScale = lengthIn(context, UNIT_TEXT, USUAL_TEXT) / (density * f64(USUAL_TEXT));
+		Resources? resources = Context_getResources(context);
+		Configuration? now = resources != null ? Resources_getConfiguration(resources) : null;
+		self.isMirrored = now != null && Configuration_getLayoutDirection(now) == RIGHT_TO_LEFT;
 	}
 
 	/// The theme that the person has now.
@@ -241,7 +256,7 @@ class AndroidLook {
 
 	/// The color that the theme has for the attribute `name`.
 	private Color attribute(i32 name, Ink other) {
-		i32 missing = argbOf(themeColor(self.mode, other));
+		i32 missing = argbOf(themeColor(self.isLight ? ThemeMode.Light : self.mode, other));
 		return colorOfARGB(attributeIn<i32>(self.context, name, (values) => TypedArray_getColor(values, 0, missing)));
 	}
 
@@ -274,6 +289,8 @@ class AndroidLook {
 		return found;
 	}
 
+	private f64 leastContrast { get => self.mode == ThemeMode.HighContrast ? HIGH_CONTRAST : ENOUGH_CONTRAST; }
+
 	/// The color that the app itself has for `ink`, or null.
 	Color? ownOf(Ink ink) {
 		return self.own?.colorOf(ink, self.mode);
@@ -297,7 +314,7 @@ class AndroidLook {
 			case Ink.AccentForeground:
 				Color text = self.attribute(textColorPrimaryInverse(), ink).withAlpha(255);
 				Color accent = self.colorOf(Ink.Accent);
-				return text.contrast(accent) >= ENOUGH_CONTRAST ? text : Color.white.contrast(accent) > Color.black.contrast(accent) ? Color.white : Color.black;
+				return text.contrast(accent) >= self.leastContrast ? text : Color.white.contrast(accent) > Color.black.contrast(accent) ? Color.white : Color.black;
 			case Ink.Border:
 				return self.colorOf(Ink.TextPrimary).withAlpha(HAIRLINE_ALPHA);
 			case Ink.Danger:
@@ -306,7 +323,7 @@ class AndroidLook {
 				return self.colorOf(Ink.Accent).withAlpha(SELECTION_ALPHA);
 			case Ink.Warning, Ink.Success:
 				// Android has none for these.
-				return themeColor(self.mode, ink);
+				return self.readable(themeColor(self.isLight ? ThemeMode.Light : self.mode, ink), self.colorOf(Ink.Canvas));
 		}
 	}
 
@@ -341,7 +358,7 @@ class AndroidLook {
 
 	/// The color of the system's palette that has this name in the light and this one in the dark theme, or null where Android has none.
 	private Color? palette(i32 light, i32 dark) {
-		return android_get_device_api_level() < NAMES_ITS_COLORS ? null : colorOfARGB(Context_getColor(self.context, self.mode == ThemeMode.Light ? light : dark));
+		return android_get_device_api_level() < NAMES_ITS_COLORS ? null : colorOfARGB(Context_getColor(self.context, self.isLight ? light : dark));
 	}
 
 	/// What is behind a row of a form that stands on a card, or null where forms are flat.
@@ -357,7 +374,7 @@ class AndroidLook {
 
 	/// `color`, or the nearest one that can be read on `ground`: a darker one on a light ground, and a lighter one on a dark ground.
 	Color readable(Color color, Color ground) {
-		f64 least = (self.mode == ThemeMode.HighContrast ? HIGH_CONTRAST : ENOUGH_CONTRAST) + LOST_AT_EDGES;
+		f64 least = self.leastContrast + LOST_AT_EDGES;
 		if (color.over(ground).contrast(ground) >= least) {
 			return color;
 		}
@@ -366,6 +383,26 @@ class AndroidLook {
 		for (i32 share = SHARE_STEP; share < 256 && made.contrast(ground) < least; share += SHARE_STEP) {
 			made = end.withAlpha(u8(share)).over(color.over(ground));
 		}
+		return made;
+	}
+
+	/// The shape of the system's button, in the room that the system leaves around it and with that around its title.
+	private Drawable buttonShape(Color ground, Color line) {
+		Drawable shape = GradientDrawable_new();
+		GradientDrawable_setColor(shape, argbOf(ground));
+		GradientDrawable_setStroke(shape, i32(Math.max(1.0, Math.round(OUTLINE * self.density))), argbOf(line));
+		GradientDrawable_setCornerRadius(shape, f32(BUTTON_CORNER * self.density));
+		i32 least = i32(Math.round(BUTTON_PART * self.density));
+		GradientDrawable_setPadding(shape, 2 * least, least, 2 * least, least);
+		i32 down = i32(Math.round(BUTTON_ROOM_DOWN * self.density));
+		return InsetDrawable_new_1(shape, least, down, least, down);
+	}
+
+	/// What is behind a button in a high contrast: the color of the window with a line around it, since only that shows where the button is.
+	Drawable outlinedButton(Color line) {
+		ColorStateList pressed = ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection)));
+		Drawable made = RippleDrawable_new(pressed, self.buttonShape(self.buttonGround, line), self.buttonShape(Color.white, Color.white));
+		LayerDrawable_setPaddingMode(made, LARGEST_PADDING);
 		return made;
 	}
 

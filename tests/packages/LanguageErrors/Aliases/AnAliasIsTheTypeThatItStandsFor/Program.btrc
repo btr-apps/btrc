@@ -1,0 +1,28 @@
+//! `alias Name = Type;`: another name for a type, which is the same type everywhere.
+
+import LanguageErrors.Aliases.AnAliasIsTheTypeThatItStandsFor.Kinds;
+
+class Leaf extends Root {
+	public Leaf(i64 n) {
+		super(n);
+	}
+}
+
+i64 run(Work work, i64 n) {
+	return work(n);
+}
+
+void anAliasIsTheTypeThatItStandsFor() {
+	Shade shade = Color.Green;
+	Console.print(shade == Shade.Green);
+	Row row = [1.0, 2.0, 3.0, 4.0];
+	Console.print(row[2]);
+	Console.print(run((n) => n + 1, 4));
+	Wholes pairs = [Whole(1, 2), Pair(3, 4)];
+	Console.print(pairs[0].second + pairs[1].first);
+	Vector<Pair<i64>> same = pairs; // 27: error E0103: expected Vector<Pair<i64>>, found Vector<Pair<f64>>
+	Console.print(same.length);
+	Root root = Leaf(5);
+	Console.print(root.n + Root(6).n);
+	Console.print(Whole.name);
+}

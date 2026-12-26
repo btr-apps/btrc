@@ -1,0 +1,24 @@
+//! First-class functions, arrow closures, captures, ARC, effects, and Vector functional methods.
+
+import Library.Testing.Test;
+
+@test void vectorMapFilterEachReduceAndChaining() {
+	Test.prints(["4", "5", "2", "12", "18", "10", "ab"]);
+	var names = ["kick", "snare"];
+	var lengths = names.map((string name) => name.length);
+	Console.print(lengths[0]);
+	Console.print(lengths[1]);
+	var inferred = names.map((n) => n.length);
+	Console.print(inferred.length);
+	Vector<i64> xs = [1, 2, 3, 4];
+	var evens = xs.filter((x) => x % 2 == 0).map((x) => x * 3);
+	Console.print(evens[1]);
+	i64 total = 0;
+	evens.map((x) => { total += x; return x; });
+	Console.print(total);
+	i64 summed = xs.reduce(0, (acc, x) => acc + x);
+	Console.print(summed);
+	var words = ["a", "b"];
+	var joined = words.reduce("", (acc, s) => f"{acc}{s}");
+	Console.print(joined);
+}

@@ -91,6 +91,20 @@ def wine() -> str | None:
     return next((program for program in found if program and sys.platform == "linux"), None)
 
 
+def wine_home(folder: Path) -> dict[str, str]:
+    """The environment for a Wine that has its home in `folder`."""
+    home = folder / "wine"
+    home.mkdir()
+    return {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": str(home),
+            "WINEPREFIX": str(home / "prefix"), "WINEDEBUG": "-all",
+            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
+
+
+def end_wine(runner: str, environment: dict[str, str]) -> None:
+    """Ends all processes of the Wine with that environment."""
+    subprocess.run([Path(runner).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
+
+
 def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: int) -> subprocess.CompletedProcess | None:
     """Runs a program for Windows on x86_64 in Wine, with a home of its own in `folder`, or in the guest that stands for Wine."""
     not_tested(f"{test.id()}: {'' if REAL_WINDOWS else 'real Windows, and '}Windows on Arm")
@@ -98,13 +112,10 @@ def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: i
     if runner is None:
         not_tested(f"{test.id()}: built, but there is no Wine to run it")
         return None
-    home = folder / "wine"
-    home.mkdir()
-    environment = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": str(home),
-                   "WINEPREFIX": str(home / "prefix"), "WINEDEBUG": "-all",
-                   "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
+    environment = wine_home(folder)
+    home = Path(environment["HOME"])
     # A run that is ended leaves the processes behind that Wine started for it.
-    test.addCleanup(subprocess.run, [Path(runner).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
+    test.addCleanup(end_wine, runner, environment)
     # Into files: one of those processes can go on for good, and would hold the end of a pipe.
     code = None
     with (home / "output").open("wb") as output, (home / "errors").open("wb") as errors, contextlib.suppress(subprocess.TimeoutExpired):
@@ -187,7 +198,7 @@ def _find(target: str, test: unittest.TestCase, root: Path, processor: str) -> S
         # Android 9, API level 28, is the first with `aligned_alloc` and `posix_spawn`.
         tools = ndk()
         return tools and System(test, tools / "sysroot", processor,
-                                [str(tools / "bin/clang"), f"--target={processor}-linux-android28", "-D_GNU_SOURCE"],
+                                [str(tools / "bin/clang"), f"--target={processor}-linux-android29", "-D_GNU_SOURCE"],
                                 ("-llog", "-ldl"))
     found = zig()
     if found is None:

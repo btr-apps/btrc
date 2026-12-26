@@ -27,7 +27,7 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.SystemRandom;
 import Library.Crypto.X509Identity;
-import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
+import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TLSRecord, TLSServer, TLSTerms, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
 
 /// A peer that acts whenever the side under test has read everything there is.
 interface IScript {
@@ -91,6 +91,8 @@ class Turns implements ITransport {
 		self.wire.writeAll(data);
 	}
 
+	public i64? readNow(MemoryRange<u8> buffer) { return self.readBefore(buffer, null); }
+	public (i64, bool) writeNow(const MemoryRange<u8> data) { return self.writeUntilReadable(data, null); }
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAllBefore(data, deadlineNs);
 		return (data.length, true);
@@ -365,9 +367,9 @@ class ScriptedServer extends Peer implements IScript {
 		self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), self.identity.chainDER));
 		TLSSignatureScheme scheme = TLSSignatureScheme.EcdsaSecp256r1Sha256;
 		if (self.twist == "signature for the other side") {
-			self.sendCertificateVerify(self.identity.privateKey, scheme, false);
+			self.sendCertificateVerify(TLSServerTerms(TLSServerConfig(self.identity)), scheme, false);
 		} else {
-			self.sendCertificateVerify(self.identity.privateKey, scheme, true);
+			self.sendCertificateVerify(TLSServerTerms(TLSServerConfig(self.identity)), scheme, true);
 		}
 		self.finishedWith(serverSecret);
 	}
@@ -581,7 +583,7 @@ class ScriptedClient extends Peer implements IScript {
 			self.finished = true;
 			self.rawHex("140303000101");
 			if (asked) {
-				self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<const MemoryRange<u8>>()));
+				self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<const MemoryRange<u8>>().memoryRange()));
 			}
 			self.finishedWith(clientSecret);
 			self.stream.changeWriteKey(clientAppSecret);
@@ -701,7 +703,7 @@ void readInParts(TLSConfig config, X509Identity identity) {
 }
 
 void main() {
-	X509Identity identity = X509Identity.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	X509Identity identity = TLSConfig.readIdentity(Runtime.arg(1), Runtime.arg(2));
 	TLSConfig config = TLSConfig.withPinnedRootPEM("localhost", File.readText(Runtime.arg(3)));
 	Vector<string> twists = [TWISTS];
 	for twist in twists {
@@ -730,7 +732,7 @@ void run(string name, string twist, TLSServerConfig config) {
 		ScriptedClient peer = ScriptedClient(mine, twist);
 		string outcome = "";
 		try {
-			TLSStream stream = TLSServer.handshakeOverTransport(Turns(mine, peer), config);
+			TLSStream stream = TLSStream.serverOverTransport(Turns(mine, peer), config);
 			try {
 				outcome = outcomeOf(stream);
 				outcome += stream.usedHelloRetryRequest ? f", retried for {peer.asked}" : "";
@@ -749,7 +751,7 @@ void run(string name, string twist, TLSServerConfig config) {
 }
 
 TLSServerConfig fresh() {
-	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	TLSServerConfig config = TLSServerConfig.fromPEMFiles(Runtime.arg(1), Runtime.arg(2));
 	config.alpnProtocols = ["h2"];
 	return config;
 }

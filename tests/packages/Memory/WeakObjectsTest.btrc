@@ -1,0 +1,59 @@
+//! Tests for `@weak(x)` in a lambda, which takes a variable's object without keeping it alive, and for the error of a lambda that keeps the
+//! object for good which stores it.
+
+import Library.Testing.Test;
+
+class Last {
+	public i64 way = 0;
+	public Last(i64 way) { self.way = way; }
+	~Last() {
+		try {
+			if (self.way == 0) { Last? same = self; Console.print(same != null); }
+			else if (self.way == 1) { Vector<Last> both = [self, self]; Console.print(both.length); }
+			else if (self.way == 2) { @weak Last? weak = self; Last? same = weak; Console.print(same != null); }
+			else if (self.way == 3) { Function<i64()> f = () => self.way; Console.print(f()); }
+			else { Function<i64()> f = () => @weak(self).way || -1; Console.print(f()); }
+		} catch (IError e) {}
+	}
+}
+
+void end(i64 way) { Last last = Last(way); Last same = last; }
+
+/// None of them keeps the object, and each is empty afterwards.
+@test void aDestructorThatMakesReferencesToItsObject() {
+	Test.prints(["true", "2", "true", "3", "4", "true", "2", "true", "3", "4"]);
+	for (i64 round = 0; round < 2; round += 1) {
+		for (i64 way = 0; way < 5; way += 1) { end(way); }
+	}
+}
+
+interface IShape { i64 area(); }
+
+struct Square implements IShape {
+	public i64 side;
+	public i64 area() { return self.side * self.side; }
+	public i64 inside() { IShape me = self; Function<i64()> f = () => @weak(me)?.area() || -1; return f(); }
+}
+
+@test void aStructBehindAnInterface() {
+	Test.prints(["4", "9"]);
+	IShape shape = Square(2);
+	Function<i64()> f = () => @weak(shape)?.area() || -1;
+	Console.print(f());
+	Console.print(Square(3).inside());
+}
+
+interface IValue { i64 read(); }
+
+struct NumberValue implements IValue {
+	public i64 number;
+	public i64 read() { return self.number; }
+}
+
+@test void boxingALocalGivesTheInterfaceAnObjectOfItsOwn() {
+	Test.prints(["7"]);
+	NumberValue n = NumberValue(7);
+	IValue value = n;
+	@weak IValue? seen = value;
+	Console.print(seen?.read() || -1);
+}

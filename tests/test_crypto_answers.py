@@ -282,7 +282,6 @@ void main() {
 BROKEN_SOURCE = """import Library.Core.Memory.Runtime;
 import Library.Crypto.{BigInt, Digest, Ed25519, Errors, NISTCurve, RSA, SecretStream, SystemRandom, X25519};
 import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer};
-import Library.System.File;
 
 string make(string what) {
 	try {
@@ -307,8 +306,8 @@ string make(string what) {
 				config.verifyCertificates = false;
 				TLSStream.clientOverTransport(TCPStream.connect(there), config, "localhost").close();
 			} else {
-				TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
-				TLSServer.handshakeOverTransport(TCPStream.connect(there), config).close();
+				TLSServerConfig config = TLSServerConfig.fromPEMFiles(Runtime.arg(2), Runtime.arg(3));
+				TLSStream.serverOverTransport(TCPStream.connect(there), config).close();
 			}
 		}
 		return "made";
@@ -611,7 +610,7 @@ void main() {
 class TestBrokenRandomSource(LimitsTestCase):
     def test_a_source_that_gives_no_random_numbers_is_refused(self) -> None:
         crypto = Path(shutil.copytree(ROOT / "stdlib" / "Crypto", self.tmp / "Listed" / "Crypto", ignore=shutil.ignore_patterns("build")))
-        for system in ("Apple", "Linux"):
+        for system in ("Apple", "Linux", "Web", "Windows"):
             (crypto / f"Random{system}.btrc").write_text(LISTED_SOURCE)
         program = self.build("DrawsTwice", DRAWS_TWICE, {"Library.Crypto": crypto}, uses="Core")
         # A process looks at its source once, and again only after it was refused.
@@ -624,7 +623,7 @@ class TestBrokenRandomSource(LimitsTestCase):
         copies = {}
         for name in ("Crypto", "Net"):
             copies[f"Library.{name}"] = Path(shutil.copytree(ROOT / "stdlib" / name, self.tmp / name, ignore=shutil.ignore_patterns("build")))
-        for system in ("Apple", "Linux"):
+        for system in ("Apple", "Linux", "Web", "Windows"):
             (self.tmp / f"Crypto/Random{system}.btrc").write_text(NO_SOURCE)
         text = (self.tmp / "Net/btrc.toml").read_text()
         self.assertEqual(text.count('"Library.Crypto", '), 1)

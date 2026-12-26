@@ -1,0 +1,8 @@
+//! The language, end to end: programs that build and what they print, and the error a wrong program gets. A part of the language with many
+//! tests has a file of its own, like test_optionals.py. test_language_files.py has what the language's own files can declare.
+
+import LanguageErrorsWithoutCore.Generics.ACallThatFitsNoTypeIsAnError3.Geometry;
+
+void aCallThatFitsNoTypeIsAnError3() {
+	Console.print(larger(1, 2)); // 16: error E0104: can't infer which number type this is
+}

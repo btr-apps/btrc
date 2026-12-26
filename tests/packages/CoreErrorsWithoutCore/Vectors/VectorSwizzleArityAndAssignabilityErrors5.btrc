@@ -1,0 +1,8 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+import Hello.Geometry;
+
+void vectorSwizzleArityAndAssignabilityErrors5() {
+	const f32x4 a = f32x4(1.0);
+	a.x = 2.0; // 2: error E0108: 'a' is a constant, so it can't be assigned
+}

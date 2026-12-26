@@ -1,0 +1,69 @@
+//! Methods of the library that run a function or a destructor of the program's, which changes the same object. And two after which it
+//! changes: a refinery that makes a payload, and a layout that grows.
+
+import Library.Commands.Commands;
+import Library.Testing.Test;
+
+/// What a change does, and how often one of the runs was wrong.
+class Places {
+	public static i64 changed = 0;
+	public static i64 wrong = 0;
+}
+
+/// Runs `call` and then `change`. `make` returns both and a check for one run.
+void inTurn(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
+	var (call, change, isRight) = make();
+	string error = "";
+	for step in [call, change] {
+		try {
+			step();
+		} catch (IError thrown) {
+			error = thrown.message();
+		}
+	}
+	if (!isRight()) {
+		Places.wrong += 1;
+		Console.print(f"{name}: wrong {error}");
+	}
+}
+
+void tell() { Console.print(f"wrong {Places.wrong}"); }
+
+class Done { public i64 made = 0; public i64 undone = 0; public i64 steps = 0; }
+
+void step(Commands commands, Done done) {
+	commands.record(() => { done.undone += 1; }, () => { done.made += 1; });
+	done.made += 1;
+}
+
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
+	Commands commands = Commands();
+	Done done = Done();
+	@ui Function<void()> change = () => { commands.transaction("inner", () => { step(commands, done); }); };
+	if (what == 1) { change = () => { step(commands, done); }; }
+	if (what == 2) { change = () => { commands.undo(); }; }
+	if (what == 3) { change = () => { commands.redo(); }; }
+	Function<void()> call = () => {
+		commands.transaction("outer", () => {
+			step(commands, done);
+			try { change(); } catch (IError error) {}
+			step(commands, done);
+			if (which == 1) { throw StateError("stop"); }
+		});
+	};
+	Function<bool()> isRight = () => {
+		if (commands.isRunning) { return false; }
+		while (commands.undo()) { done.steps += 1; }
+		// Each change is undone once, and the two of the transaction are one step.
+		return done.undone == done.made && done.made >= 2 && done.steps <= (what == 0 ? 2 : 1);
+	};
+	return (call, () => {}, isRight);
+}
+
+@test void aTransactionThatEnds() {
+	Test.prints(["wrong 0"]);
+	for (i64 which = 0; which < 2; which += 1) {
+		for (i64 what = 0; what < 4; what += 1) { inTurn(f"call {which} change {what}", () => run(which, what)); }
+	}
+	tell();
+}

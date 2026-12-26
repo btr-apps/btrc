@@ -1,0 +1,154 @@
+//! `==` of structs that don't define one, and of optionals: every field takes part, and a key of a map is found by the same fields.
+
+import Library.Core.MemoryRange;
+
+class Track {
+	public string name;
+	public Track(string name) { self.name = name; }
+	public bool operator ==(Track other) { return self.name == other.name; }
+}
+
+class Song extends Track { public Song(string name) { super(name); } }
+
+class Hashed implements IHashable {
+	public i64 row = 1;
+	public u64 hashCode() { return 1; }
+}
+
+struct Place {
+	public string text;
+	public i64 line;
+	public Place(string text, i64 line) { self.text = text; self.line = line; }
+	public bool operator ==(Place other) { return self.text == other.text; }
+}
+
+struct Cue { public i64 at; public Place? place; public Cue(i64 at) { self.at = at; self.place = null; } }
+
+struct Listed { public Vector<i64> all; public Listed(Vector<i64> all) { self.all = all; } }
+
+void aKeySaysWhichTypeInItLacksWhat1() {
+	Set<Place> all = Set<Place>(); // 2: error E0102: 'Set<Place>' is no type: it takes an IKey, not Place: 'Place' has an '==' of its own, but no 'IHashable.hashCode'
+}
+
+void aKeySaysWhichTypeInItLacksWhat2() {
+	Set<Song> all = Set<Song>(); // 2: error E0102: 'Set<Song>' is no type: it takes an IKey, not Song: 'Song' has an '==' of its own, but no 'IHashable.hashCode'
+}
+
+void aKeySaysWhichTypeInItLacksWhat3() {
+	Set<Cue> all = Set<Cue>(); // 2: error E0102: 'Set<Cue>' is no type: it takes an IKey, not Cue: 'Place' has an '==' of its own, but no 'IHashable.hashCode'
+}
+
+void aKeySaysWhichTypeInItLacksWhat4() {
+	Set<Place?> all = Set<Place?>(); // 2: error E0102: 'Set<Place?>' is no type: it takes an IKey, not Place?: 'Place' has an '==' of its own, but no 'IHashable.hashCode'
+}
+
+void aKeySaysWhichTypeInItLacksWhat5() {
+	Set<MemoryRange<Track>> all = Set<MemoryRange<Track>>(); // 2: error E0102: 'Set<MemoryRange<Track>>' is no type: it takes an IKey, not MemoryRange<Track>: 'Track' has an '==' of its own, but no 'IHashable.hashCode'
+}
+
+void aKeySaysWhichTypeInItLacksWhat6() {
+	Set<Hashed> all = Set<Hashed>(); // 2: error E0102: 'Set<Hashed>' is no type: it takes an IKey, not Hashed: 'Hashed' has no '=='
+}
+
+void aKeySaysWhichTypeInItLacksWhat7() {
+	Set<Listed> all = Set<Listed>(); // 2: error E0102: 'Set<Listed>' is no type: it takes an IKey, not Listed: 'Vector<i64>' has no '=='
+}
+
+void aKeySaysWhichTypeInItLacksWhat8() {
+	Map<Place, i64> all = {}; // 2: error E0102: 'Map<Place, i64>' is no type: it takes an IKey, not Place: 'Place' has an '==' of its own, but no 'IHashable.hashCode'
+}
+
+void aKeySaysWhichTypeInItLacksWhat9() {
+	Map<Track, i64> all = Map<Track, i64>(); // 2: error E0102: 'Map<Track, i64>' is no type: it takes an IKey, not Track: 'Track' has an '==' of its own, but no 'IHashable.hashCode'
+}
+
+void fill<T : IEquatable>(Set<T> all) { } // 27: error E0102: 'Set<T>' is no type: it takes an IKey, not T
+
+void aKeySaysWhichTypeInItLacksWhat10() {
+	Console.print(true);
+}
+
+struct Rows { public MemoryRange<(i32, i64)>? rows = null; public MemoryRange<i32>? line = null; }
+
+struct Line { public MemoryRange<i32> line; }
+
+void aStructCanHaveRangesWhoseElementsHaveNoEquality() {
+	Rows rows = Rows();
+	Console.print(rows == rows); // 21: error E0106: no '==' takes (Rows, Rows)
+}
+
+struct Name {
+	public string first;
+	public string? middle;
+	public i64 year;
+}
+
+struct Pair<A, B> {
+	public A left;
+	public B right;
+}
+
+struct Entry {
+	public Name name;
+	public i64? count;
+	public Pair<string, Name?> other;
+}
+
+class Thing {
+	public i64 x = 1;
+}
+
+struct Holder {
+	public i64 count;
+	public Thing thing;
+}
+
+struct Titled {
+	public string title;
+	public i64 plays;
+
+	public bool operator ==(Titled other) {
+		return self.title == other.title;
+	}
+}
+
+class Loud {
+	public i64 level;
+
+	public Loud(i64 level) {
+		self.level = level;
+	}
+
+	public bool operator ==(Loud other) {
+		if (other.level < 0) {
+			throw StateError("below");
+		}
+		return self.level == other.level;
+	}
+}
+
+struct Noise {
+	public Loud loud;
+}
+
+bool same<T : IEquatable>(T a, T b) {
+	return a == b;
+}
+
+void aStructWithAFieldThatHasNoEqualityHasNone1() {
+	Holder holder = Holder(1, Thing());
+	Pair<i64, Thing> pair = Pair<i64, Thing>(1, Thing());
+	Console.print(holder == holder); // 23: error E0106: no '==' takes (Holder, Holder)
+}
+
+void aStructWithAFieldThatHasNoEqualityHasNone2() {
+	Holder holder = Holder(1, Thing());
+	Pair<i64, Thing> pair = Pair<i64, Thing>(1, Thing());
+	Map<Holder, i64> map = {}; // 2: error E0102: 'Map<Holder, i64>' is no type: it takes an IKey, not Holder: 'Thing' has no '=='
+}
+
+void aStructWithAFieldThatHasNoEqualityHasNone3() {
+	Holder holder = Holder(1, Thing());
+	Pair<i64, Thing> pair = Pair<i64, Thing>(1, Thing());
+	Console.print(pair == pair); // 21: error E0106: no '==' takes (Pair<i64, Thing>, Pair<i64, Thing>)
+}

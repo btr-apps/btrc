@@ -1,0 +1,84 @@
+//! Code of the program that a call of a container runs, and that uses the same container.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Counts {
+	public static i64 made = 0;
+	public static i64 ended = 0;
+}
+
+void play(string name, Function<void(i64, Item)> put, Function<Item?(i64)> get, Function<void()> clear, Function<i64()> length) {
+	Counts.made = 0;
+	Counts.ended = 0;
+	i64 wrong = 0;
+	for (i64 id = 0; id < 30; id += 1) {
+		Counts.made += 1;
+		put(id, Item(id, (ended) => {
+			Counts.ended += 1;
+			for (i64 next = ended + 100; next <= ended + 200; next += 100) {
+				Counts.made += 1;
+				put(next, Item(next, (last) => { Counts.ended += 1; }));
+			}
+		}));
+	}
+	clear();
+	for (i64 id = 0; id < 30; id += 1) {
+		if (get(id) != null || idOf(get(id + 100)) != id + 100 || idOf(get(id + 200)) != id + 200) { wrong += 1; }
+	}
+	Console.print(f"{name} {length()}, made {Counts.made}, ended {Counts.ended}, wrong {wrong}");
+}
+
+void run() {
+	Map<i64, Item> map = {};
+	play("map", (key, item) => { map[key] = item; }, (key) => map[key], () => { map.clear(); }, () => map.length);
+	map.clear();
+	bool isAll = Counts.ended == 90;
+	WeightedCache<i64, Item> cache = WeightedCache<i64, Item>(1000);
+	play("cache", (key, item) => { cache.put(key, item); }, (key) => cache[key], () => { cache.clear(); }, () => cache.length);
+	cache.clear();
+	Console.print(isAll && Counts.ended == 90 ? "all ended" : "not all ended");
+}
+
+/// Each of the 30 values that end adds two entries, which the container keeps, and no value ends twice or never.
+@test void entriesThatAreAddedWhileClearEndsTheOthers() {
+	Test.prints([
+		"map 60, made 90, ended 30, wrong 0", "cache 60, made 90, ended 30, wrong 0", "all ended",
+		"errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

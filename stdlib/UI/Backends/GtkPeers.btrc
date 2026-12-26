@@ -1,0 +1,568 @@
+//! GtkPeers: what `GtkBackend` keeps for each node.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSheet, GtkSignals, GtkText};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Items.ShownItem;
+import Library.UI.MaterialCatalog;
+import Library.UI.Gtk.RawGtk;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, ValueText, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
+
+/// How long a document of a scroll view is at most. GTK draws what is in it with 32-bit numbers, which are exact to a
+/// sixteenth of a point up to here.
+const f64 LONGEST_DOCUMENT = 1000000.0;
+
+/// The properties that its colors, its border and its font are made from.
+const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_FONT | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_DESTRUCTIVE;
+
+/// What a scroll view has besides itself.
+class ScrollPeer {
+	/// What scrolls. The nodes in the scroll view are in it.
+	const PlacedBox document;
+	const GtkObject acrossPlace;
+	const GtkObject downPlace;
+	/// How the document, which has a limit, shows the content in both directions.
+	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+
+	ScrollPeer(GtkObject view, PlacingCalls calls) {
+		PlacedBox document = PlacedBox(calls);
+		gtk_scrolled_window_set_child(view, document.widget);
+		GtkObject? viewport = gtk_widget_get_parent(document.widget);
+		if (viewport != null) {
+			// The session scrolls to what has the focus.
+			gtk_viewport_set_scroll_to_focus(viewport, 0);
+		}
+		self.document = document;
+		self.acrossPlace = need(gtk_scrolled_window_get_hadjustment(view), "gtk_scrolled_window_get_hadjustment");
+		self.downPlace = need(gtk_scrolled_window_get_vadjustment(view), "gtk_scrolled_window_get_vadjustment");
+	}
+
+	/// Scrolls the document to where its axes say it is.
+	void scroll() {
+		setPlace(self.acrossPlace, self.across);
+		setPlace(self.downPlace, self.down);
+	}
+}
+
+/// Shows the scroll bars of `node` in its `view`. Bars that lie over the content belong to GTK, which shows them while a person scrolls.
+/// Those that take room are exactly the ones for which the layout has left it.
+void showBars(GtkObject view, ViewTree? tree, Handle<View> node) {
+	if (tree == null || !tree.isValid(node)) {
+		return;
+	}
+	bool takeRoom = GtkLooks.barsTakeRoom();
+	ViewportMode mode = tree.viewportModeOf(node);
+	var (isDown, isAcross) = tree.barsOf(node);
+	if (!takeRoom) {
+		isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
+		isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
+	}
+	i32 shown = code(takeRoom ? GTK_POLICY_ALWAYS() : GTK_POLICY_AUTOMATIC());
+	// EXTERNAL shows no bar, and still lets the program scroll. NEVER would make the view as wide as its content.
+	i32 hidden = code(GTK_POLICY_EXTERNAL());
+	gtk_scrolled_window_set_policy(view, isAcross ? shown : hidden, isDown ? shown : hidden);
+}
+
+/// Scrolls the document in the direction of `place` to where `axis` says. GTK learns the length of a document only when it places it,
+/// and would hold a later place back until then.
+void setPlace(GtkObject place, ScrollAxis axis) {
+	if (gtk_adjustment_get_upper(place) < axis.length) {
+		gtk_adjustment_set_upper(place, axis.length);
+	}
+	if (gtk_adjustment_get_value(place) != axis.document) {
+		gtk_adjustment_set_value(place, axis.document);
+	}
+}
+
+/// A sidebar beside the rest of its parent, as `AdwOverlaySplitView` shows it.
+class SidebarPeer {
+	const GtkObject widget;
+	/// Where the split is in the parent's own box, and the boxes on both sides of its edge.
+	const PlacedChild place;
+	const PlacedBox side;
+	const PlacedBox rest;
+	const Handle<View> sidebar;
+	private f64 width = 0.0;
+	private bool isShown = true;
+
+	SidebarPeer(Handle<View> sidebar, PlacedBox parent, PlacingCalls calls) {
+		self.sidebar = sidebar;
+		PlacedBox side = PlacedBox(calls);
+		PlacedBox rest = PlacedBox(calls);
+		GtkObject split = need(adw_overlay_split_view_new(), "adw_overlay_split_view_new");
+		adw_overlay_split_view_set_sidebar_width_unit(split, code(ADW_LENGTH_UNIT_PX()));
+		adw_overlay_split_view_set_sidebar(split, side.widget);
+		adw_overlay_split_view_set_content(split, rest.widget);
+		self.side = side;
+		self.rest = rest;
+		self.widget = split;
+		self.place = parent.add(split);
+	}
+
+	/// How much of the parent it takes now.
+	f64 shownWidth { get => self.isShown ? self.width : 0.0; }
+
+	/// Slides the sidebar in or out.
+	void show(bool isShown) {
+		self.isShown = isShown;
+		adw_overlay_split_view_set_show_sidebar(self.widget, isShown ? 1 : 0);
+	}
+
+	/// Makes the sidebar `width` wide, as the layout has it. False if it is already.
+	bool setWidth(f64 width) {
+		if (width == self.width) {
+			return false;
+		}
+		self.width = width;
+		// GTK wants the least never above the most.
+		adw_overlay_split_view_set_min_sidebar_width(self.widget, 0.0);
+		adw_overlay_split_view_set_max_sidebar_width(self.widget, width);
+		adw_overlay_split_view_set_min_sidebar_width(self.widget, width);
+		return true;
+	}
+
+	@noThrow void end() {
+		self.side.end();
+		self.rest.end();
+	}
+}
+
+/// What of `font` the theme doesn't say, in points of the screen, or null.
+TextFont? ownFontOf(TextFont font, f64 textScale) {
+	string? family = font.family != null ? familiesOf(font.family) : null;
+	return font.role == null ? TextFont(font.size * textScale, font.weight, family) : family == null ? null : font.withFamily(family);
+}
+
+/// What the backend keeps for a node as long as it exists.
+class NodePeer {
+	const ControlKind kind;
+	const GtkObject widget;
+	/// The box of a node that has children, and where they are in a scroll view.
+	const PlacedBox? box;
+	const ScrollPeer? scroll;
+	/// What a canvas or an image shows.
+	const GtkDrawing? drawing;
+	const SegmentPeer? segments;
+	/// The widget of an icon in an image, once there is one.
+	PlacedChild? icon = null;
+	/// The sidebar among its children, once there is one.
+	SidebarPeer? sidebar = null;
+	/// The sheet that a popover of a narrow window is in.
+	GtkSheet? sheet = null;
+	/// Whether it lies over the window, and is in the window's box instead of the one of a parent that scrolls and would cut it off.
+	bool isLifted { get; private set; } = false;
+	private HeaderShade? headerShade = null;
+	/// Whether the app shows it.
+	bool isShown { get; private set; } = true;
+	private bool isLeaving = false;
+	/// The most lines that a label may show, or 0 without a limit, and how many it shows now.
+	i64 mostLines = 0;
+	private i64 lines = -1;
+	/// What a right click on it opens.
+	KeptMenu? menu = null;
+	SharedLook? look = null;
+	/// The style sheet of a node with colors of its own, once it has had any.
+	private OwnLook? ownLook = null;
+	private string material = "";
+	/// The classes that say what its text is for, and in which color of the theme.
+	private string font = "";
+	private string ink = "";
+	/// The font of the app's own that a control has.
+	private TextFont? ownFont = null;
+	private string role = "";
+	private string action = "";
+	private string mark = "";
+	/// What GTK calls when a person uses the control.
+	private const Vector<KeptHandler> handlers = [];
+	/// The key of the item that a screen reader has been told of, if it shows one of a list.
+	u64? itemKey { get; private set; } = null;
+	/// Whether it has the role of a list or of a row.
+	private bool hasRole = false;
+	/// Whether that item is in the selection.
+	bool isChosen { get; private set; } = false;
+
+	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
+		self.kind = kind;
+		self.widget = widget;
+		// GTK takes a role only as long as nobody has asked for it.
+		i64? role = roleOf(kind);
+		if (role != null) {
+			setChoice(widget, "accessible-role", role);
+		}
+		self.box = box;
+		self.scroll = scroll;
+		self.drawing = drawing;
+		self.segments = segments;
+	}
+
+	/// Finds out whether it has to leave a parent that would cut it off. True if that is new.
+	bool lift(ViewTree tree, Handle<View> node) {
+		if (self.isLifted || self.kind != ControlKind.Popover && self.kind != ControlKind.Dialog && !tree.coversWindow(node)) {
+			return false;
+		}
+		Handle<View> around = tree.parentOf(node);
+		while (!around.isNone && tree.kindOf(around) != ControlKind.Viewport && !tree.coversWindow(around)) {
+			around = tree.parentOf(around);
+		}
+		self.isLifted = !around.isNone && tree.kindOf(around) == ControlKind.Viewport;
+		return self.isLifted;
+	}
+
+	/// Makes the header bar as dark as a layer that covers the window makes the content.
+	void syncShade(ViewTree tree, Handle<View> node, u64 dirtyMask, WindowCover? cover) {
+		if ((dirtyMask & (PROP_BIT_LAYOUT | PROP_BIT_OPACITY | PROP_BIT_BACKGROUND)) == 0 || cover == null || !tree.coversWindow(node)) {
+			return;
+		}
+		HeaderShade shade = self.headerShade || HeaderShade(cover, self.widget);
+		self.headerShade = shade;
+		Color? color = tree.backgroundOf(node);
+		shade.show(color == null ? 0.0 : f64(color.a) / 255.0 * tree.opacityOf(node));
+	}
+
+	/// Shows the options of a segmented control and the chosen one. `use` runs when a person chooses another.
+	void syncSegments(ViewTree tree, Handle<View> node, u64 dirtyMask, @ui Function<void()> use) {
+		SegmentPeer? segments = self.segments;
+		if (segments == null || (dirtyMask & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) == 0) {
+			return;
+		}
+		if ((dirtyMask & PROP_BIT_OPTIONS) != 0) {
+			segments.setOptions(tree.optionsOf(node));
+			if (segments.signal == null) {
+				self.hearNothing();
+				for button in segments.buttons {
+					self.hear(button, "toggled", use);
+				}
+			}
+		}
+		segments.chosen = tree.selectedIndexOf(node);
+	}
+
+	/// Says to a screen reader that it's a list, or a row of one. GTK takes that only from a widget that isn't in a window, so one that
+	/// comes while the window is shown leaves its box for a moment.
+	private void giveRole(i64 role) {
+		self.hasRole = true;
+		GtkObject? around = gtk_widget_get_realized(self.widget) == 0 ? null : gtk_widget_get_parent(self.widget);
+		GtkObject? before = around == null ? null : gtk_widget_get_prev_sibling(self.widget);
+		if (around != null) {
+			gtk_widget_unparent(self.widget);
+		}
+		setChoice(self.widget, "accessible-role", role);
+		if (around != null) {
+			// Back to its own place, since a later one is drawn over it.
+			gtk_widget_insert_after(self.widget, around, before);
+		}
+	}
+
+	/// Tells a screen reader which item of a list it shows, or that it shows none any more, when that has changed. True if it shows another
+	/// item than before, or one that has just been chosen.
+	bool syncItem(HandleMap<View, NodePeer> peers, ControlHost? host, Handle<View> node, u64 dirtyMask) {
+		if (host == null) {
+			return false;
+		}
+		if (self.scroll != null && !self.hasRole && isListOf(host, node)) {
+			self.giveRole(GTK_ACCESSIBLE_ROLE_LIST());
+		}
+		// A drag waits for its end, so it makes no texts.
+		if (self.kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0 && host.sliders.of(node) == null) {
+			speakValue(self.widget, valueTextOf(host, node));
+		}
+		if ((dirtyMask & PROP_BIT_ITEM) == 0) {
+			return false;
+		}
+		ShownItem? item = shownItemOf(host, node);
+		u64? before = self.itemKey;
+		if (item == null && before == null) {
+			return false;
+		}
+		bool wasChosen = self.isChosen;
+		self.isChosen = item.isSelected == true;
+		self.itemKey = item.key;
+		// For a screen reader the item before leaves the window, and another one comes. So its focus doesn't stay at the widget.
+		bool isOther = before != null && before != item.key;
+		if (isOther) {
+			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), true);
+		}
+		if (item != null && !self.hasRole) {
+			// GTK names these two by all texts in them when a screen reader asks, and a "list item" by none.
+			self.giveRole(item.level == null ? GTK_ACCESSIBLE_ROLE_OPTION() : GTK_ACCESSIBLE_ROLE_TREE_ITEM());
+			gtk_widget_set_focusable(self.widget, 1);
+		}
+		Handle<View> opener = item.level == null ? Handle() : openerIn(host.tree, node);
+		if (!opener.isNone) {
+			// The button that opens a row has a name with that of the row in it, which isn't a part of the row's.
+			GtkObject? content = peers[host.tree.nextSiblingOf(opener)].widget;
+			if (before == null && content != null) {
+				gtk_accessible_say_label(self.widget, code(GTK_ACCESSIBLE_RELATION_LABELLED_BY()), content, -1);
+			}
+			GtkObject? button = peers[opener].widget;
+			if (button != null) {
+				speak(button, readerNameOf(host.tree, opener, ControlKind.Disclosure));
+			}
+		}
+		speakItem(self.widget, item);
+		if (isOther) {
+			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), false);
+		}
+		return isOther || self.isChosen && !wasChosen;
+	}
+
+	/// Makes GTK's widgets for a node of `kind`. The node of a window takes the window's box `root`.
+	static NodePeer of(ControlKind kind, PlacedBox? root, GtkLooks looks, PlacingCalls calls) {
+		if (kind == ControlKind.Viewport) {
+			GtkObject view = need(gtk_scrolled_window_new(), "gtk_scrolled_window_new");
+			return NodePeer(kind, view, null, ScrollPeer(view, calls), null, null);
+		}
+		if (kind == ControlKind.Canvas) {
+			GtkDrawing drawing = GtkDrawing(looks);
+			gtk_widget_set_focusable(drawing.widget, 1);
+			return NodePeer(kind, drawing.widget, null, null, drawing, null);
+		}
+		if (kind == ControlKind.Image) {
+			PlacedBox box = PlacedBox(calls);
+			GtkDrawing drawing = GtkDrawing(looks);
+			box.add(drawing.widget);
+			return NodePeer(kind, box.widget, box, null, drawing, null);
+		}
+		if (kind == ControlKind.SegmentedControl) {
+			SegmentPeer segments = SegmentPeer();
+			return NodePeer(kind, segments.widget, null, null, null, segments);
+		}
+		if (controlIsContainer(kind) || kind == ControlKind.WebView) {
+			PlacedBox box = kind == ControlKind.Window && root != null ? root : PlacedBox(calls);
+			if (kind == ControlKind.Section) {
+				// What libadwaita makes its boxed lists from. The class `boxed-list` itself is only for a `GtkListBox`, which would place
+				// its rows itself.
+				gtk_widget_add_css_class(box.widget, "card");
+			}
+			return NodePeer(kind, box.widget, box, null, null, null);
+		}
+		return NodePeer(kind, makeControl(kind), null, null, null, null);
+	}
+
+	/// The box in which children are that aren't in a sidebar.
+	PlacedBox? inner { get => self.sidebar != null ? self.sidebar.rest : self.scroll != null ? self.scroll.document : self.box; }
+
+	/// Shows at most `lines` lines of a label, or all of them for 0.
+	void showLines(i64 lines) {
+		if (lines != self.lines) {
+			self.lines = lines;
+			gtk_label_set_lines(self.widget, lines == 0 ? -1 : i32(lines));
+		}
+	}
+
+	/// Shows `icon` in an image, or nothing for `None`.
+	void showIcon(IconKind icon) {
+		PlacedBox? box = self.box;
+		PlacedChild? known = self.icon;
+		if (box == null || known == null && icon == IconKind.None) {
+			return;
+		}
+		PlacedChild shown = known || box.add(need(gtk_image_new(), "gtk_image_new"));
+		self.icon = shown;
+		if (icon != IconKind.None) {
+			gtk_image_set_from_icon_name(shown.widget, symbolicName(icon));
+		}
+		gtk_widget_set_visible(shown.widget, icon == IconKind.None ? 0 : 1);
+	}
+
+	/// Makes the picture and the icon of an image as large as the image, which is `size` large.
+	void fillImage(Size size) {
+		PlacedBox? box = self.box;
+		if (box == null || self.kind != ControlKind.Image) {
+			return;
+		}
+		box.fill(Rect(0.0, 0.0, size.width, size.height));
+		PlacedChild? icon = self.icon;
+		if (icon != null && !size.isEmpty) {
+			gtk_image_set_pixel_size(icon.widget, i32(Math.min(size.width, size.height)));
+		}
+	}
+
+	void hear(GtkObject sender, string signal, @ui Function<void()> handle) {
+		self.handlers.push(KeptHandler(GtkHandler.tell(sender, signal, handle)));
+	}
+
+	/// Ends the handlers of the buttons of a segmented control, which are other ones now.
+	@noThrow void hearNothing() {
+		closeAll(self.handlers);
+	}
+
+	/// Whether it looks like a sidebar of the system.
+	bool isSidebar { get => self.kind == ControlKind.Surface && self.material == materialClass(ControlKind.Surface, MaterialKind.Sidebar); }
+
+	void setMaterial(string name) {
+		self.material = swapClass(self.widget, self.material, name);
+	}
+
+	/// Shows a text in the font of the class `name`, or in one of the app's `own`.
+	private void setFont(string name, TextFont? own) {
+		bool isOther = name != self.font || own != self.ownFont;
+		self.ownFont = own;
+		self.font = swapClass(self.widget, self.font, name);
+		if (isOther) {
+			tellOfFont(self.widget);
+		}
+	}
+
+	void setInk(string name) {
+		self.ink = swapClass(self.widget, self.ink, name);
+	}
+
+	/// Gives it the class of what it is in a form: a line above a row, or a button that is a row itself.
+	void setRole(string name) {
+		self.role = swapClass(self.widget, self.role, name);
+	}
+
+	/// The row of a form is the edge of a picker, and of a button that has the row for itself, as in `AdwComboRow` and `AdwButtonRow`.
+	void syncRow(ViewTree tree, Handle<View> node, u64 dirtyMask) {
+		bool isPicker = self.kind == ControlKind.Picker;
+		if (isPicker ? (dirtyMask & PROP_BIT_OPTIONS) == 0 : self.kind != ControlKind.Button || (dirtyMask & PROP_BIT_TITLE) == 0) {
+			return;
+		}
+		Handle<View> row = tree.parentOf(node);
+		bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row && (isPicker || tree.titleOf(row).isEmpty);
+		self.setRole(isInRow ? "flat" : "");
+		if (isInRow && isPicker) {
+			putChoiceAtEnd(self.widget);
+		}
+	}
+
+	/// Whether the mark of the focus is around it. GTK's own controls show that themselves.
+	void setMarked(bool isMarked) {
+		self.mark = swapClass(self.widget, self.mark, isMarked && (self.kind == ControlKind.Viewport || self.kind == ControlKind.Canvas) ? "btrc-focus" : "");
+	}
+
+	/// Whether it shows that it destroys something, as the theme does.
+	void setDestructive(bool isDestructive) {
+		self.action = swapClass(self.widget, self.action, isDestructive ? "destructive-action" : "");
+	}
+
+	/// Shows the node or hides it. The window is shown by itself.
+	void show(bool isShown) {
+		self.isShown = isShown;
+		if (self.kind != ControlKind.Window) {
+			self.sheet?.show(isShown);
+			gtk_widget_set_visible(self.widget, isShown || self.sheet != null ? 1 : 0);
+		}
+	}
+
+	/// A node that goes is seen until it has faded, and is gone before for the pointer and for a screen reader. A sheet goes by itself.
+	void setLeaving(bool isLeaving) {
+		if (isLeaving != self.isLeaving) {
+			self.isLeaving = isLeaving;
+			gtk_widget_set_can_target(self.widget, isLeaving ? 0 : 1);
+			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), isLeaving);
+			self.sheet?.show(self.isShown && !isLeaving);
+		}
+	}
+
+	/// Gives a node its colors, its border and its font. What the theme has for them comes as a class or by its name, and follows the
+	/// theme by itself.
+	void syncLook(ViewTree tree, Handle<View> node, u64 dirtyMask, GtkLooks looks) {
+		if ((dirtyMask & LOOK_BITS) == 0 || self.kind == ControlKind.Window) {
+			return;
+		}
+		TextFont font = tree.fontOf(node);
+		Color? textColor = tree.foregroundOf(node);
+		Ink? textInk = tree.foregroundInkOf(node);
+		bool isStrong = looks.isStrong;
+		bool isLabel = self.kind == ControlKind.Label;
+		if (isLabel) {
+			// A label has a color and a font of its own with its text, so that a color that changes all the time needs no style sheet.
+			self.setInk(inkClass(textInk));
+			gtk_label_set_attributes(self.widget, labelLooks(font, textInk == null ? textColor : null, looks.textScale));
+		}
+		string background = cssColorOf(tree.backgroundOf(node), tree.backgroundInkOf(node), false, isStrong);
+		Color? border = tree.borderColorOf(node);
+		// Only what the app draws has the app's corners. All else keeps the theme's.
+		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
+		// A container shows no text, and what is in it would inherit its font, but only hear with the next picture that it's another one.
+		bool hasText = !isLabel && !controlIsContainer(self.kind);
+		TextFont? own = hasText ? ownFontOf(font, looks.textScale) : null;
+		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, own);
+		self.setLook(looks, looks.take(look));
+		if (look.hasOwnColor && self.ownLook == null) {
+			self.ownLook = OwnLook(self.widget);
+		}
+		self.ownLook?.show(look.hasOwnColor ? look.rules() : "");
+		if (isLabel || hasText) {
+			self.setFont(fontClass(font), own);
+		}
+		self.setDestructive(self.kind == ControlKind.Button && tree.isDestructive(node) && background.isEmpty && textColor == null && textInk == null);
+	}
+
+	void setLook(GtkLooks looks, SharedLook? look) {
+		SharedLook? before = self.look;
+		self.look = look;
+		if (before !== look) {
+			if (before != null) {
+				gtk_widget_remove_css_class(self.widget, before.name);
+			}
+			if (look != null) {
+				gtk_widget_add_css_class(self.widget, look.name);
+			}
+		}
+		if (before != null) {
+			looks.drop(before);
+		}
+	}
+
+	/// Closes what GTK calls for the node, and its menu.
+	void end(GtkLooks looks) {
+		self.hearNothing();
+		self.menu.menu?.close();
+		self.menu = null;
+		self.sidebar?.end();
+		self.scroll.document?.end();
+		if (self.kind != ControlKind.Window) {
+			self.box?.end();
+		}
+		self.setLook(looks, null);
+		self.ownLook?.end();
+		self.sheet?.end();
+		self.sheet = null;
+		self.headerShade?.end();
+		self.headerShade = null;
+	}
+}
+
+/// Where a node is. Each arrange writes it.
+struct NodePlace {
+	const Handle<View> parent;
+	/// In the window, or null until it is arranged.
+	const Rect? rect;
+	/// Its widget in the box around it, or null while it's in none.
+	const PlacedChild? child;
+	const PlacedBox? box;
+}
+
+/// The button in `node` that opens and closes a row of a tree, or none.
+Handle<View> openerIn(ViewTree tree, Handle<View> node) {
+	if (tree.kindOf(node) == ControlKind.Disclosure) {
+		return node;
+	}
+	Handle<View> child = tree.firstChildOf(node);
+	while (tree.isValid(child)) {
+		Handle<View> found = openerIn(tree, child);
+		if (!found.isNone) {
+			return found;
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return Handle();
+}
+
+/// Tells a screen reader which items the widgets of `peers` show.
+void syncItems(HandleMap<View, NodePeer> peers, ControlHost host) {
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		peers.valueAt(slot)?.syncItem(peers, host, peers.handleAt(slot), PROP_BIT_ITEM | PROP_BIT_VALUE);
+	}
+}

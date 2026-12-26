@@ -1,0 +1,10 @@
+//! Classes. Their objects are reference counted: each is destroyed when its last reference is dropped.
+
+import LanguageTests.Classes.AClassWithoutAConstructorGetsOneThatTakesNothing.Shapes;
+import Library.Testing.Test;
+
+@test void aClassWithoutAConstructorGetsOneThatTakesNothing() {
+	Test.prints(["3"]);
+	Box box = Box();
+	Console.print(box.v);
+}

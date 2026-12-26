@@ -1,0 +1,186 @@
+//! CxxAnswers: what a C++ compiler said to the questions of `CxxQuestions`, read out of its assembly text.
+//!
+//! Each question has a letter and a number, `btrcF12`, and they are in the name of its label. After the label come the words of the
+//! answer. A constructor or a destructor has no address, so for these the answer is what a function that needs it calls.
+
+import DeclarationReaders.{CxxNames, CxxQuestions};
+import Library.Core.Bytes.ASCII;
+
+/// How a function of a class is called: by its name in the library, or by its place in the table of the class.
+public class CxxPlace {
+	public const string symbol;
+	/// The place in the table, or -1.
+	public const i64 slot;
+
+	public CxxPlace(string symbol, i64 slot) {
+		self.symbol = symbol;
+		self.slot = slot;
+	}
+}
+
+public class CxxAnswers {
+	private const Map<string, Vector<string>> data = {};
+	private const Map<string, Vector<string>> calls = {};
+	/// Every label in the text: what the library doesn't need to have.
+	private const Set<string> labels = Set<string>();
+
+	public CxxAnswers(string assembly) {
+		bool isApple = assembly.contains(".subsections_via_symbols"); // where each name of C has one more `_`
+		string label = "";
+		for line in assembly.split("\n") {
+			if (line == "" || line.startsWith(".L") || line.startsWith("L") || line.startsWith("#") || line.startsWith(";")) {
+				continue;
+			}
+			if (!ASCII.isSpace(line.byteAt(0))) {
+				i64 end = line.indexOf(":");
+				if (end > 0) {
+					label = plainSymbol(line.slice(0, end), isApple);
+					self.labels.add(label);
+				}
+				continue;
+			}
+			Vector<string> words = line.trim().replace("\t", " ").split(" ");
+			string first = words[0];
+			string rest = line.trim().sliceFrom(first.length).trim();
+			if (first == ".quad" || first == ".xword" || first == ".8byte") {
+				self.add(self.data, label, plainSymbol(rest, isApple));
+			} else if (first == ".zero" || first == ".space") {
+				for (i64 i = 0; i < (rest.split(",")[0].parseI64() || 0) / 8; i += 1) {
+					self.add(self.data, label, "0");
+				}
+			} else if (first == ".string" || first == ".asciz") {
+				self.add(self.data, label, rest.slice(1, rest.length - 1));
+			} else if (first == "call" || first == "callq" || first == "bl") {
+				self.add(self.calls, label, plainSymbol(rest.split("@")[0], isApple));
+			}
+		}
+	}
+
+	private void add(Map<string, Vector<string>> to, string label, string word) {
+		Vector<string> words = to[label] || [];
+		words.push(word);
+		to[label] = words;
+	}
+
+	/// The words of the label that has the name `asked` in it, and `part` after that.
+	private Vector<string> answer(string asked, string part = "") {
+		for name, words in self.data {
+			if (nameHas(name, asked) && name.contains(part)) {
+				return words;
+			}
+		}
+		throw FormatError(f"the compiler's answer has no '{asked}' {part}");
+	}
+
+	/// The numbers that a question got.
+	public Vector<i64> numbers(string asked) {
+		return self.answer(asked).map<i64>((each) => each.parseI64() || 0);
+	}
+
+	public string word(string asked) {
+		return self.answer(asked)[0];
+	}
+
+	public CxxType type(CxxUse use) {
+		return CxxNames.asked(use.isField ? self.answer(f"BtrcFieldILi{use.number}E", "btrcType")[0] : self.word(f"btrcT{use.number}"));
+	}
+
+	/// The numbers of `FACTS` for a type.
+	public Vector<i64> facts(CxxUse use) {
+		return use.isField ? self.answer(f"BtrcFieldILi{use.number}E", "btrcFacts").map<i64>((each) => each.parseI64() || 0) : self.numbers(f"btrcS{use.number}");
+	}
+
+	/// What a pointer to a function has in it. A pointer to one of a class has two words. For a virtual one, they are the place in
+	/// the table and one more on most processors, and on ARM twice what is added to the object, and one more.
+	public CxxPlace place(i64 number) {
+		return self.placeIn(f"btrcF{number}");
+	}
+
+	/// The place in the table that the support package has for a function has to be the one of these headers. `fact` is the function and
+	/// that place, and `number` the one of the question.
+	public void check(string fact, i64 number) {
+		i64 slot = self.placeIn(f"btrcP{number}").slot;
+		if (fact.split(" ")[1] != f"{slot}") {
+			throw FormatError(f"'{fact}' is what Library.Interop.Qt relies on, but these headers have it at {slot}");
+		}
+	}
+
+	private CxxPlace placeIn(string asked) {
+		Vector<string> words = self.answer(asked);
+		i64? place = words[0].parseI64();
+		if (place == null) {
+			return CxxPlace(words[0], -1);
+		}
+		bool isOnARM = ((words[1].parseI64() || 0) & 1) == 1;
+		return CxxPlace("", (isOnARM ? place : place - 1) / 8);
+	}
+
+	/// The offset of a field, by the number of its question.
+	public i64 field(i64 number) {
+		return self.answer(f"BtrcFieldILi{number}E", "btrcAt")[0].parseI64() || 0;
+	}
+
+	/// The constructor that the one with this number calls, or "" where the headers have all of it.
+	public string constructor(i64 number, string name) {
+		return self.called(f"BtrcTagILi{number}E", f"{mangled(name)}C2E");
+	}
+
+	/// The destructor of a class, or "" if it has none in the library.
+	public string end(i64 number, string name) {
+		return self.called(f"btrcEndILi{number}E", f"{mangled(name)}D1E");
+	}
+
+	/// The constructor that copies an object of a class, or "".
+	public string copy(i64 number, string name) {
+		return self.called(f"btrcCopyILi{number}E", f"{mangled(name)}C1E");
+	}
+
+	private string called(string asked, string start) {
+		for name, words in self.calls {
+			if (!nameHas(name, asked)) {
+				continue;
+			}
+			for word in words {
+				if (word.startsWith(start) && !self.labels.has(word)) {
+					return word;
+				}
+			}
+		}
+		return "";
+	}
+
+	/// Whether the headers have what a function does. The compiler then puts it in the file itself.
+	public bool isInHeaders(string symbol) {
+		return self.labels.has(symbol);
+	}
+
+	/// The functions in the table that every object of a class begins with, or nothing for a class without one.
+	public Vector<string> table(i64 number) {
+		string name = f"Btrc_{number}";
+		Vector<string> words = self.data[f"_ZTV{name.length}{name}"] || [];
+		Vector<string> slots = [];
+		for (i64 i = 2; i < words.length; i += 1) {
+			if (words[i].contains("btrcKey")) {
+				return slots;
+			}
+			slots.push(words[i]);
+		}
+		return slots;
+	}
+}
+
+/// Whether the name of a label has `asked` in it as a whole: `btrcF1` isn't in `btrcF12`.
+bool nameHas(string name, string asked) {
+	i64 at = name.indexOf(asked);
+	i64 end = at + asked.length;
+	return at >= 0 && (end == name.length || asked.endsWith("E") || !ASCII.isDigit(name.byteAt(end)));
+}
+
+string plainSymbol(string name, bool isApple) {
+	return isApple && name.startsWith("_") ? name.sliceFrom(1) : name;
+}
+
+/// How the name of a function of the class begins: `_ZN7QWidget` or `_ZN4pugi8xml_node`.
+public string mangled(string name) {
+	return f"_ZN{string.join(name.split("::").map<string>((each) => f"{each.length}{each}"), "")}";
+}

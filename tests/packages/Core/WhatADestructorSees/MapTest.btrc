@@ -1,0 +1,62 @@
+//! The container is as the call leaves it before the first destructor runs.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	Map<string, Item> map = Map<string, Item>();
+	Function<void(i64)> see = (id) => {
+		string first = f"{idOf(map["a"])}";
+		Console.print(f"{id}: {map.length} {map.has("b")} {first}");
+	};
+	map["a"] = Item(1, see);
+	map["a"] = Item(5, see);
+	Console.print("set");
+	map["b"] = Item(2, see);
+	map.remove("a");
+	Console.print("removed");
+	map["c"] = Item(3, see);
+	map.clear();
+	Console.print(f"cleared {map.length}");
+}
+
+@test void mapTest() {
+	Test.prints([
+		"1: 1 false 5", "set", "5: 1 true 0", "removed", "2: 0 false 0", "3: 0 false 0", "cleared 0",
+		"errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

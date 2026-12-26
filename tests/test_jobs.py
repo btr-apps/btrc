@@ -207,37 +207,62 @@ class Tally {
 	}
 }
 
-/// Closes a queue in each round, while `turns` jobs go back there after each run and `threads` threads outside give jobs. Prints how many
-/// jobs and queues are left, how many jobs the groups still count as waiting, and how many times more jobs were given than the groups
-/// and the handles say.
-void closeWhileJobsCome(i64 rounds, i64 turns, i64 threads) {
+/// The queues of a hundred rounds, which are open at once.
+class Rounds {
+	const Vector<JobGroup> groups = [];
+	const Vector<JobQueue<Turn>> queues = [];
+	const Vector<Atomic<i64>> came = [];
+	Rounds(Tally tally) {
+		for (i64 round = 0; round < 100; round += 1) {
+			Ends ofQueue = tally.make();
+			Atomic<i64> cameNow = Atomic<i64>(0);
+			JobGroup group = JobGroup();
+			self.groups.push(group);
+			self.came.push(cameNow);
+			self.queues.push(JobQueue<Turn>(group, 64, (Turn turn, RunningJob _job) => {
+				cameNow.add(1);
+				turn.run();
+				ofQueue.keep();
+			}));
+		}
+	}
+}
+
+/// Gives jobs to the queue of each round until it has closed.
+@send void giveToEach(Rounds all, Tally tally, Atomic<i64> closed) {
+	for (i64 round = 0; round < 100; round += 1) {
+		if (closed.get() <= round) { all.came[round].add(1); }
+		while (closed.get() <= round) { Turn(all.queues[round], tally, false).give(); }
+	}
+}
+
+/// Closes a queue in each round, up to a microsecond after a job has come: from two threads, which go on to the next queue then, or from
+/// one of `turns` jobs that go back after each run. Prints how many jobs and queues are left, how many jobs the groups still count as
+/// waiting, and how many times more jobs were given than the groups and the handles say.
+void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 	Tally tally = Tally();
 	i64 waiting = 0;
 	i64 counted = 0;
-	for (i64 round = 0; round < rounds; round += 1) {
-		JobGroup group = JobGroup();
-		Ends ofQueue = tally.make();
-		JobQueue<Turn> queue = JobQueue<Turn>(group, 64, (Turn turn, RunningJob _job) => {
-			turn.run();
-			ofQueue.keep();
-		});
-		for (i64 i = 0; i < turns; i += 1) { Turn(queue, tally, true).give(); }
-		Atomic<i64> begun = Atomic<i64>(0);
-		Vector<VoidTask> outside = [];
-		for (i64 i = 0; i < threads; i += 1) {
-			outside.push(spawn(() => {
-				begun.add(1);
-				for (i64 job = 0; job < 200; job += 1) { Turn(queue, tally, false).give(); }
-			}));
+	for (i64 done = 0; done < rounds; done += 100) {
+		Rounds all = Rounds(tally);
+		Atomic<i64> closed = Atomic<i64>(fromThreads ? 0 : 100);
+		VoidTask first = spawn(() => giveToEach(all, tally, closed));
+		VoidTask second = spawn(() => giveToEach(all, tally, closed));
+		for (i64 round = 0; round < 100; round += 1) {
+			for (i64 i = 0; i < turns; i += 1) { Turn(all.queues[round], tally, true).give(); }
+			while (all.came[round].get() == 0) {}
+			// Another moment in each round.
+			i64 until = Clock.monotonicNanos() + (done + round) * 37 % 1000;
+			while (Clock.monotonicNanos() < until) {}
+			all.queues[round].close();
+			closed.add(1);
 		}
-		while (begun.get() < threads) {}
-		// Another moment in each round.
-		i64 until = Clock.monotonicNanos() + round % 50 * 1000;
-		while (Clock.monotonicNanos() < until) {}
-		queue.close();
-		for each in outside { each.join(); }
-		waiting += group.waitingCount;
-		counted += group.doneCount + group.droppedCount;
+		first.join();
+		second.join();
+		for group in all.groups {
+			waiting += group.waitingCount;
+			counted += group.doneCount + group.droppedCount;
+		}
 	}
 	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) { Clock.sleepMillis(10); }
 	Console.print(f"{tally.made.get() - tally.ended.get()} {waiting} {tally.given.get() - counted - tally.refused.get()}");
@@ -249,135 +274,14 @@ class Jobs(Programs):
     def program(self, lines, before, corpus, modules):
         return super().program(lines, HELPERS + before, corpus, modules)
 
-    def test_moved_and_cancelled_jobs_run_in_the_order_of_a_model(self):
-        self.prints(["200"], "Console.print(countFine(200, (i64 seed) => againstModel(u64(seed) * 7919)));")
-
-    def test_each_job_runs_or_is_cancelled_once(self):
-        self.prints(["20"], "Console.print(countFine(20, (i64 round) => byThreads(20000)));")
-
-    def test_a_cancelled_job_frees_its_room_and_its_object(self):
-        self.prints(["true", "true", "2", "true", "false", "false", "false"], """
-            Atomic<i64> ends = Atomic<i64>(0);
-            Held held = Held(1);
-            JobQueue<TileJob> tiles = JobQueue<TileJob>(held.group, 1, (TileJob tile, RunningJob job) => {});
-            Handle<TileJob> tile = tiles.add(TileJob(Ends(ends), 1));
-            Console.print(tiles.add(TileJob(Ends(ends), 2)).isNone);
-            Console.print(tiles.cancel(tile));
-            Console.print(ends.get());
-            Handle<TileJob> again = tiles.add(TileJob(Ends(ends), 3));
-            Console.print(again.slot == tile.slot);
-            Console.print(tiles.move(tile, JobPriority.Critical) || tiles.cancel(tile));
-            Console.print(held.jobs.cancel(Handle<i64>(again.bits)));
-            Console.print(tiles.cancel(Handle<TileJob>()));
-            held.finish();""")
-
-    def test_a_moved_job_belongs_to_the_lanes_generation_of_now(self):
-        # Job 1 goes stale in the queue. Job 3 arrives stale. Only job 4 can use the last slot.
-        self.prints(["true", "true", "2", "2", "4", "2"], """
-            Held held = Held(3);
-            held.jobs.add(1, JobPriority.Background, 0, 1);
-            Handle<i64> renewed = held.jobs.add(2, JobPriority.Background, 5, 1);
-            i64 old = held.group.generation(1);
-            i64 now = held.group.startGeneration(1);
-            Console.print(held.jobs.move(renewed, JobPriority.Visible));
-            Console.print(held.jobs.add(3, JobPriority.Critical, 0, 1, old).isNone);
-            held.jobs.add(4, JobPriority.Background, 0, 1, now);
-            held.finish();
-            Console.print(held.ran.lock().value.length);
-            Console.print(held.ran.lock().value[0]);
-            Console.print(held.ran.lock().value[1]);
-            Console.print(held.group.droppedCount);""")
-
-    def test_jobs_and_ranges_allocate_nothing(self):
-        self.prints(["0", "0"], """
-            Held held = Held(2);
-            Handle<i64> one = held.jobs.add(2);
-            i64 before = Runtime.allocationCount();
-            for (i64 i = 0; i < 1000; i += 1) {
-                held.jobs.move(one, JobPriority.Visible, i);
-                held.jobs.cancel(one);
-                one = held.jobs.add(2, JobPriority.Prefetch, i);
-            }
-            Console.print(Runtime.allocationCount() - before);
-            held.finish();
-            Atomic<i64> sum = Atomic<i64>(0);
-            @send Function<void(i64)> add = (i64 i) => { sum.add(i); };
-            for (i64 i = 0; i < 100; i += 1) { Parallel.forRange(0, 1000, add); }
-            before = Runtime.allocationCount();
-            for (i64 i = 0; i < 100; i += 1) { Parallel.forRange(0, 1000, add); }
-            Console.print(Runtime.allocationCount() - before);""")
-
-    def test_closing_ends_the_jobs_that_run(self):
-        """`close` waits for them, except in a job of the same queue, which would wait for itself."""
-        self.prints(["true", "true", "1", "0"], """
-            Atomic<i64> running = Atomic<i64>(0);
-            Atomic<i64> done = Atomic<i64>(0);
-            JobQueue<i64> slow = JobQueue<i64>(JobGroup(2), 8, (i64 number, RunningJob job) => {
-                running.add(1);
-                Clock.sleepMillis(20);
-                done.add(1);
-            });
-            for (i64 i = 0; i < 8; i += 1) { slow.add(i); }
-            while (running.get() == 0) {}
-            slow.close();
-            Console.print(done.get() == running.get());
-            Console.print(slow.add(1).isNone);
-
-            JobGroup group = JobGroup(1);
-            Mutex<Vector<JobQueue<i64>>> queues = Mutex<Vector<JobQueue<i64>>>([]);
-            JobQueue<i64> own = JobQueue<i64>(group, 8, (i64 number, RunningJob job) => {
-                MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
-                for mine in guard.value { mine.close(); }
-            });
-            {
-                // The first job waits for the list until both are there.
-                MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
-                guard.value.push(own);
-                own.add(1);
-                own.add(2);
-            }
-            while (group.waitingCount > 0 || group.doneCount == 0) {}
-            Console.print(group.doneCount + group.droppedCount - 1);
-            Console.print(group.waitingCount);
-            queues.lock().value.clear();""", before="import Library.Core.Time.Clock;")
-
-    def test_no_job_stays_in_a_queue_that_closes_while_it_comes(self):
-        """From a job of the queue, and from threads outside."""
-        self.prints(["0 0 0", "0 0 0"], "closeWhileJobsCome(3000, 8, 0);", "closeWhileJobsCome(3000, 0, 2);", before=CLOSING)
-
     def test_the_thread_sanitizer_finds_nothing_while_queues_close(self):
         with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):
-            workspace = self.program(("closeWhileJobsCome(500, 8, 2);",), CLOSING, "Gallery", {})
+            workspace = self.program(("closeWhileJobsCome(500, 8, true);",), CLOSING, "Gallery", {})
             workspace.store = Path(folder) / "store"
             result = workspace.build()
             self.assertEqual(result.diagnostics, [])
             done = run_program(result.executable, seconds=200)
         self.assertEqual((done.stdout.split(), done.stderr, done.returncode), (["0"] * 3, "", 0))
-
-    def test_places_of_queues_are_used_again(self):
-        self.prints(["3000", "1000", "too many queues of jobs are open: there is room for 1024", "1025"], """
-            Atomic<i64> ran = Atomic<i64>(0);
-            for (i64 i = 0; i < 3000; i += 1) {
-                JobQueue<i64> one = JobQueue<i64>(JobGroup(), 1, (i64 number, RunningJob job) => { ran.add(number); });
-                one.add(1);
-                while (ran.get() <= i) { runNextJob(); }
-                one.close();
-            }
-            Console.print(ran.get());
-            JobGroup group = JobGroup();
-            Vector<JobQueue<i64>> all = [];
-            for (i64 i = 0; i < 1000; i += 1) {
-                all.push(JobQueue<i64>(group, 1, (i64 number, RunningJob job) => { ran.add(number); }));
-            }
-            for each in all { each.add(1); }
-            while (ran.get() < 4000) { runNextJob(); }
-            Console.print(ran.get() - 3000);
-            Function<JobQueue<i64>()> more = () => JobQueue<i64>(group, 1, (i64 number, RunningJob job) => {});
-            while (all.length < 1024) { all.push(more()); }
-            try { more(); } catch (StateError e) { Console.print(e.message()); }
-            all[500].close();
-            all.push(more());
-            Console.print(all.length);""")
 
 
 if __name__ == "__main__":

@@ -4,10 +4,16 @@ that a manifest adds because no header says them."""
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import unittest
 from unittest import mock
 
+import manifests
 from native_sdks import _script
-from test_interop_safety import Interop
+from test_interop_safety import BOX, ROOT, Interop
+
+from btrc import build
 
 PLAIN = """
 #include <stdbool.h>
@@ -24,6 +30,102 @@ static inline double mark_sum(const struct mark *m) {
 	return m->kind + m->at.x + m->at.y + m->sides[2] + (double)m->type;
 }
 static inline struct mark mark_moved(struct mark m, double by) { m.at.x += by; return m; }
+"""
+
+APPLE = """
+[[native.bindings]]
+module = "App.RawArtwork"
+conventions = "apple"
+sdk-header = ["CoreGraphics/CGGeometry.h", "Foundation/NSObject.h", "AppKit/NSImage.h", "MediaPlayer/MPMediaItem.h"]
+header = ["room.h"]
+symbols = [
+	"MPMediaItemArtwork.alloc", "MPMediaItemArtwork.initWithBoundsSize:requestHandler:", "MPMediaItemArtwork.imageWithSize:",
+	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.size", "CGRect", "room_in",
+]
+
+[native.bindings.resources]
+ObjectRef = { types = ["id", "MPMediaItemArtwork", "NSImage"], retain = "CFRetain", release = "CFRelease" }
+
+[native.bindings.overrides]
+"MPMediaItemArtwork.initWithBoundsSize:requestHandler:" = { parameters = { requestHandler = "callback_fn:DrawArtwork" } }
+
+[[native.bindings.callbacks]]
+name = "DrawArtwork"
+thread = "caller"
+mode = "objcBlock"
+c-result = "id"
+result = "nullable_handle:ObjectRef"
+params = [{ name = "size", c-type = "CGSize" }]
+
+[[native.bindings.delegates]]
+name = "Rooms"
+thread = "ui"
+super = "NSObject"
+protocols = ["RoomGiver"]
+handle-pattern = '^room_giver$'
+handle-c-type = "room_giver"
+methods = [
+	{ name = "room", selector = "roomIn:by:", encoding = "{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}d" },
+]
+"""
+
+ROOM = """#include <CoreGraphics/CGGeometry.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+typedef struct room_giver_object *room_giver;
+#if defined(__OBJC__)
+@protocol RoomGiver
+- (CGRect)roomIn:(CGRect)whole by:(CGFloat)by;
+@end
+#endif
+static inline CGRect room_in(room_giver giver, CGRect whole, CGFloat by) {
+#if defined(__x86_64__)
+	CGRect (*ask)(id, SEL, CGRect, CGFloat) = (CGRect (*)(id, SEL, CGRect, CGFloat))objc_msgSend_stret;
+#else
+	CGRect (*ask)(id, SEL, CGRect, CGFloat) = (CGRect (*)(id, SEL, CGRect, CGFloat))objc_msgSend;
+#endif
+	return ask((id)giver, sel_registerName("roomIn:by:"), whole, by);
+}
+"""
+
+APPLE_PROGRAM = """import App.RawArtwork;
+
+ObjectRef? emptyImage(CGSize size) {
+	try {
+		ObjectRef? empty = NSImage_alloc();
+		return empty == null ? null : NSImage_initWithSize(empty, size);
+	} catch (IError error) {
+		return null;
+	}
+}
+
+void showArtwork() {
+	DrawArtwork draw = DrawArtwork((size) => emptyImage(CGSize(size.width / 2.0, size.height * 2.0)));
+	try {
+		ObjectRef? empty = MPMediaItemArtwork_alloc();
+		ObjectRef? artwork = empty == null ? null
+			: MPMediaItemArtwork_initWithBoundsSize_requestHandler(empty, CGSize(600.0, 400.0), draw);
+		ObjectRef? shown = artwork == null ? null : MPMediaItemArtwork_imageWithSize(artwork, CGSize(64.0, 48.0));
+		if (shown != null) {
+			CGSize size = NSImage_size(shown);
+			Console.print(f"{size.width} by {size.height}");
+		}
+	} finally {
+		draw.close();
+	}
+}
+
+void main() {
+	showArtwork();
+	Rooms rooms = Rooms((whole, by) => CGRect(CGPoint(whole.origin.x + by, whole.origin.y + by),
+		CGSize(whole.size.width - 2.0 * by, whole.size.height - 2.0 * by)));
+	try {
+		CGRect left = room_in(rooms, CGRect(CGPoint(1.0, 2.0), CGSize(30.0, 40.0)), 0.5);
+		Console.print(f"{left.origin.x} {left.origin.y} {left.size.width} {left.size.height}");
+	} finally {
+		rooms.close();
+	}
+}
 """
 
 PACKED = """
@@ -235,6 +337,69 @@ class StructsOfAHeader(Interop):
             '{made.type} sum {mark_sum(made)}");\n'
             '\tConsole.print(f"{mark_moved(made, 5.0).at.x} {made.at.x} {mark().type}");\n}\n')
 
+    def test_c_gives_a_callback_structs_by_value_and_gets_one(self):
+        """A small one, one that is larger than two registers, and one with a tag alone. A closed callback gives zeros."""
+        header = (
+            "#include <stdint.h>\ntypedef struct spot { double x, y; } spot;\ntypedef struct area { spot from; spot to; int32_t id; } area;\n"
+            "struct pair { int32_t a; int32_t b; };\ntypedef spot (*middle_fn)(void *ctx, area of, spot more, struct pair last);\n"
+            "typedef area (*grown_fn)(void *ctx, area of, float by);\n"
+            "static inline spot middle_of(middle_fn f, void *ctx) { area a = {{1, 2}, {3, 6}, 7}; spot s = {10, 20};\n"
+            "\tstruct pair p = {100, 200}; return f(ctx, a, s, p); }\n"
+            "static grown_fn kept;\nstatic void *kept_ctx;\n"
+            "static inline area grown_again(void) { area a = {{1, 2}, {3, 6}, 7}; return kept(kept_ctx, a, 0.5f); }\n"
+            "static inline area grown(grown_fn f, void *ctx) { kept = f; kept_ctx = ctx; return grown_again(); }\n")
+        manifest = (
+            'symbols = ["grown_again"]\n[[native.bindings.callbacks]]\nname = "Middle"\nsig-type = "middle_fn"\nthread = "caller"\n'
+            'calls = [{ name = "middleOf", symbol = "middle_of", fn = "f", ctx = "ctx", fn-c-type = "middle_fn" }]\n'
+            '[[native.bindings.callbacks]]\nname = "Grown"\nthread = "caller"\nc-result = "area"\nresult = "area"\n'
+            'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "of", c-type = "area" }, { name = "by", c-type = "float" }]\n'
+            'calls = [{ name = "grownBy", symbol = "grown", fn = "f", ctx = "ctx", fn-c-type = "grown_fn" }]\n')
+        self.prints(["12 124, last 200", "0.5 1.5 3.5 6.5 14", "closed: 0 0"], manifest, header, """void main() {
+	i32 seen = 0;
+	spot found = spot();
+	area made = area();
+	Middle middle = Middle((of, more, last) => {
+		seen = last.b;
+		return spot((of.from.x + of.to.x) / 2.0 + more.x, (of.from.y + of.to.y) / 2.0 + more.y + f64(last.a));
+	});
+	try {
+		found = middleOf(middle);
+	} finally {
+		middle.close();
+	}
+	Grown grown = Grown((of, by) => {
+		f64 more = f64(by);
+		return area(spot(of.from.x - more, of.from.y - more), spot(of.to.x + more, of.to.y + more), of.id * 2);
+	});
+	try {
+		made = grownBy(grown);
+	} finally {
+		grown.close();
+	}
+	area empty = grown_again();
+	Console.print(f"{found.x} {found.y}, last {seen}");
+	Console.print(f"{made.from.x} {made.from.y} {made.to.x} {made.to.y} {made.id}");
+	Console.print(f"closed: {empty.to.y} {empty.id}");
+}
+""")
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+    def test_objective_c_gives_a_block_and_a_delegate_structs_by_value(self):
+        """The player asks for a track's picture of a size, and a method gets and gives a rectangle."""
+        named = manifests.manifest("App", folders={"Library.Core": ROOT / "stdlib" / "Core"})
+        package = self.folder / "App"
+        package.mkdir()
+        for name, text in (("btrc.toml", APPLE + named), ("room.h", ROOM), ("Program.btrc", APPLE_PROGRAM)):
+            (package / name).write_text(text)
+        made = build.build(package, self.folder / "store")
+        self.assertEqual([], made.diagnostics)
+        ran = subprocess.run([made.executable], capture_output=True, text=True, timeout=60)
+        self.assertEqual((0, ["32 by 96", "1.5 2.5 29 39"]), (ran.returncode, ran.stdout.splitlines()), ran.stderr)
+        head, _, encoding = APPLE.partition(', encoding = "')
+        (package / "btrc.toml").write_text(head + encoding.partition('"')[2] + named)
+        self.assertIn("'Rooms.room' has a structure by its value, so it needs an 'encoding'",
+                      "\n".join(build.build(package, self.folder / "store", check_only=True).diagnostics))
+
     def test_an_unnamed_zero_width_field_can_leave_the_layout_unchanged(self):
         self.prints(
             ["7 11"], 'symbols = ["get_pair"]\n[native.bindings.overrides.get_pair.parameters]\narg0 = "out"\n',
@@ -287,6 +452,44 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             "\tConsole.print(lk_total(kept));\n"
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
+    def test_c_gets_a_copy_of_a_struct_that_is_an_object(self):
+        """As the VARIANT of Windows: a kind, and a union with a text in it. What C writes stays in its own copy, and what the object
+        owns is still its own after a call, so it ends once."""
+        self.prints(
+            ["5", "40 2", "0", "half", "14", "close 7", "after"],
+            'symbols = ["difference", "kind_of", "text_of", "box_in", "box_open"]\n[native.bindings.fields]\n"Any.text" = "text"\n',
+            BOX + "typedef struct tagAny {\n\tuint16_t kind;\n\tuint16_t rest[3];\n"
+            "\tunion { int64_t number; double real; const char *text; Box *box; struct { void *a; void *b; } two; };\n} Any;\n"
+            "static inline double any_real(Any a) { return a.kind == 1 ? (double)a.number : a.real; }\n"
+            "static inline double difference(int32_t scale, Any before, const Any after) {\n"
+            "\tdouble made = scale * (any_real(after) - any_real(before));\n\tbefore.number = 99;\n\treturn made + (double)(before.number - 99);\n}\n"
+            "static inline uint16_t kind_of(struct tagAny value) { return value.kind; }\n"
+            "static inline const char *text_of(Any value) { return value.text; }\n"
+            "static inline int32_t box_in(Any value) { return value.box->value; }\n",
+            """void twice() {
+	Any held = Any();
+	held.box = box_open(7);
+	Console.print(box_in(held) + box_in(held));
+}
+
+void main() {
+	Any before = Any();
+	before.kind = 1;
+	before.number = 40;
+	Any after = Any();
+	after.kind = 2;
+	after.real = 42.5;
+	Console.print(difference(2, before, after));
+	Console.print(f"{before.number} {kind_of(after)}");
+	Console.print(kind_of(Any(0)));
+	Any text = Any();
+	text.text = "half";
+	Console.print(text_of(text) || "none");
+	twice();
+	Console.print("after");
+}
+""")
+
     def test_a_struct_owns_its_utf16_text(self):
         self.prints(
             ["1 72", "0", "true"], 'symbols = ["rich_rec_t"]\n[native.bindings.fields]\n"rich_rec_t.wtitle" = "text"\n',
@@ -328,6 +531,18 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
         self.refuses(
             "'family' has no setter", LENT_MANIFEST, LENT,
             "void change(ld_infoView info) { info.family = 9; }\nvoid main() {}\n")
+
+    def test_a_struct_of_windows_in_capital_letters_is_no_interface(self):
+        """INPUT_RECORD, INPUT and ICONINFO begin as the interfaces of COM do, whose names have small letters too."""
+        made = self.package(
+            'symbols = ["WriteRecords", "FirstRecord", "FirstThing"]\n',
+            "#include <stdint.h>\ntypedef int BOOL;\ntypedef uint32_t DWORD;\n"
+            "typedef struct _INPUT_RECORD { uint16_t EventType; DWORD Code; } INPUT_RECORD;\ntypedef struct IThing IThing;\n"
+            "BOOL WriteRecords(const INPUT_RECORD *records, DWORD count);\nINPUT_RECORD *FirstRecord(void);\nIThing *FirstThing(void);\n",
+            "void main() {\n\tINPUT_RECORDView? first = FirstRecord();\n\tif (first != null) {\n\t\tWriteRecords(first, 1);\n\t}\n"
+            "\tIThing? thing = FirstThing();\n}\n",
+            "//! Box rules.\n\n@extends(windows) @reader(c)\nconvention box;\n", "windows", check_only=True)
+        self.assertEqual([], made.diagnostics)
 
     def test_a_handle_has_no_view(self):
         """The header gives a `NodeRef`, which the module has as a handle, so it doesn't look at the struct behind it."""

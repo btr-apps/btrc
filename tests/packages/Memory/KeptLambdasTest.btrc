@@ -1,0 +1,59 @@
+//! A lambda that is kept for good by an object that it keeps is an error where one assignment shows it.
+
+import Library.Testing.Test;
+
+class Watcher {
+	@weak public View? view = null;
+}
+
+class Button {
+	public Function<void()>? onClick = null;
+	public Button() {}
+	public void click() {
+		Function<void()>? run = self.onClick;
+		if (run != null) { run(); }
+	}
+	~Button() { Console.print("button ends"); }
+}
+
+class View {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public View() {}
+	public void count() { self.clicks += 1; Console.print(self.clicks); }
+	~View() { Console.print("view ends"); }
+	public Watcher watcher = Watcher();
+	public Button? extra = null;
+	void run(Function<void()> f) { f(); }
+	public void more(Button other) {
+		Function<void()> once = () => self.count();
+		once();
+		other.onClick = () => self.count();
+		other.click();
+		other.onClick = null;
+		self.run(() => self.count());
+		self.watcher.view = self;
+		self.button.onClick = () => Console.print("not this one");
+		Button now = self.button;
+		now = other;
+		now.onClick = () => self.count();
+		now.click();
+		now.onClick = null;
+		Button made = Button();
+		made.onClick = () => self.count();
+		self.extra = made;
+	}
+}
+
+/// A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a
+/// while, one that is kept through a weak field, one that a call is given, whatever the call does with it, and one
+/// that takes two assignments to keep the view: clearing `extra` ends that button, and then the view can end.
+@test void whatBuilds() {
+	Test.prints(["1", "2", "3", "4", "button ends", "4", "button ends", "view ends", "button ends"]);
+	{
+		View view = View();
+		view.more(Button());
+		Console.print(view.clicks);
+		view.extra = null;
+	}
+}

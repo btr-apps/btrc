@@ -1,0 +1,164 @@
+//! Moved from test_testing_checks.Runs.
+
+import Library.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Testing.Goals;
+import Library.Testing.Measure;
+import Library.Testing.QASuite;
+import Library.Testing.QATables;
+import Library.Testing.Test;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.UIDriver;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+Handle<View> window(UISession session, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(made, width, height);
+	return made;
+}
+
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+string codes(Vector<QAViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	return codes.isEmpty ? "passes" : string.join(codes, " ");
+}
+
+Handle<View> node(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, width, height);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+/// Runs `work` with a session of its own, whose window is `root`.
+void opened(Function<void(UISession, Handle<View>)> work) {
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		work(session, window(session, 640.0, 400.0));
+	} finally {
+		session.close();
+	}
+}
+
+/// An app whose picture is one color, except for its last pixel when it isn't blank.
+class Picture implements IUIDriverTarget {
+	bool blank;
+	public Picture(bool blank) { self.blank = blank; }
+	public Vector<UIInspectNode> inspectTree() { return Vector<UIInspectNode>(); }
+	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Question? question { get => null; }
+	public Handle<View> pressedNode { get => Handle(); }
+	public bool dispatchEvent(UISyntheticEvent ev) { return false; }
+	private Commands none = Commands();
+	public Commands commands { get => self.none; }
+	public void captureFrame(FrameBuffer into) {
+		into.resize(64, 64);
+		into.surface.fill(Color(200, 200, 200, 200));
+		if (!self.blank) { into.surface.setColorAt(63, 63, Color(0, 200, 200, 200)); }
+	}
+	public i64 viewRebuildCount { get => 0; }
+	public f64 displayRefreshHz { get => 120.0; }
+	public f64 backingScale { get => 1.0; }
+	public ThemeMode themeMode { get => ThemeMode.Dark; }
+}
+
+void show(QACoverageReport report) {
+	Console.print(f"{report.passed} {codes(report.violations)} {report.executedSteps} {JSON.stringify(report.toJSONValue()).contains("\"edge_coverage_pct\": \"not measured\"")}");
+}
+
+@test void aRunThatDidNothingFails() {
+	Test.prints([
+		"false nothing_to_cover 0 true", "false walk_did_nothing 0 true", "false walk_did_nothing 0 false",
+		"true passes 50 false", "false 0", "true", "false",
+	]);
+	QASuite alone = QASuite("App", "here", () => {}, () => "here");
+	show(alone.verifyFullCoverage());
+	show(alone.runMonkey(1, 50));
+	alone.addEdge("here", "stay", "here", () => {});
+	show(alone.runMonkey(1, 0));
+	show(alone.runMonkey(1, 50));
+	GoalReport none = GoalRegistry().evaluate(Map<string, f64>());
+	Console.print(f"{none.allPassed} {none.progressPercent}");
+	Vector<bool> each = [true, false];
+	for blank in each {
+		Console.print(codes(UIMonkey.benchmarkPlayback(Picture(blank), 1, UITelemetry(120.0)).violations).contains("empty_framebuffer"));
+	}
+}
+
+@test void aStallSaysWhenNobodyGaveItsAddress() {
+	Test.prints(["true false true", "true false false"]);
+	Vector<u64> addresses = [0, 4096];
+	for address in addresses {
+		UIWatchdog dog = UIWatchdog(20, 5);
+		try {
+			dog.beatAt(1, 0, QAPhase.Present, address);
+			dog.beatAt(60000001, 1);
+			string shown = JSON.stringify(dog.toJSONValue(), sortKeys = true);
+			Console.print(f"{dog.stallCount > 0} {shown.contains("\"address\": 0")} {shown.contains("\"address\": \"not measured\"")}");
+		} finally {
+			dog.close();
+		}
+	}
+}
+
+void busy() {
+	i64 start = Measure.nanos() || 0;
+	while ((Measure.nanos() || 0) - start < 360000000) {}
+}
+
+QASuite suite(QABudget budget, bool slow) {
+	return QASuite("App", "here", () => {}, () => "here", budget).addEdge("here", "stay", "here", () => {
+		if (slow) {
+			busy();
+		}
+	});
+}
+
+@test void theHarnessHoldsEveryPartToTheBudget() {
+	Test.prints([
+		"fast: true passes 15", "true", "slow suite: false frame_budget hitch_count 15", "true",
+		"slow click: false frame_budget hitch_count 15", "true",
+	]);
+	QABudget budget = QABudget(10.0, null, 0, 0);
+	Vector<string> cases = ["fast", "slow suite", "slow click"];
+	for what in cases {
+		opened((UISession session, Handle<View> root) => {
+			Handle<View> play = node(session, root, ControlKind.Button, "play", 600.0, 380.0);
+			session.tree.setTitle(play, "Play");
+			session.host.onClick(play, (Handle<View> clicked) => {
+				if (what == "slow click") {
+					busy();
+				}
+			});
+			session.sync();
+			QASuite? steps = what == "slow click" ? null : suite(budget, what == "slow suite");
+			AutoQAReport report = AutoQAHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 12, null, budget, steps);
+			Console.print(f"{what}: {report.passed} {codes(report.violations)} {report.telemetryStats.sampleCount}");
+			Console.print(JSON.stringify(report.toJSONValue()).contains("\"watchdog_stalls\": \"not measured\""));
+		});
+	}
+}

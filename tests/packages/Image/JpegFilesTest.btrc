@@ -1,0 +1,30 @@
+//! JPEGs of every kind against the pixels of libjpeg, reduced sizes, and files that would take too long.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+void decode(string name, i64 most) {
+	try {
+		Console.print(JPEGCodec.decode(File.readBytes(f"data/TheCoefficientsCountAgainstTheLimit/{name}.jpg"), most).bytes.length);
+	} catch (OutOfMemory error) {
+		Console.print("too large");
+	}
+}
+
+@test void theCoefficientsCountAgainstTheLimit() {
+	Test.prints(["16384", "too large", "16384"]);
+	decode("one", 16384);
+	decode("many", 16384);
+	decode("many", 32768);
+}

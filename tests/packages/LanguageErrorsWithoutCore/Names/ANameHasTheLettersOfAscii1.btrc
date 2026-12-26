@@ -1,0 +1,8 @@
+//! Names: what a name is, and the names that C can't use as they are.
+
+import Hello.Geometry;
+
+void aNameHasTheLettersOfAscii1() {
+	i64 größe = 3; // 8: error E0001: nothing here starts with 'ö'
+	Console.print(größe);
+}

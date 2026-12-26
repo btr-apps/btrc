@@ -1,0 +1,78 @@
+//! Moved from test_ui_scrolling.Scrolling.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{State, StateList};
+import Library.Testing.Test;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// What runs once while the first text of a row is read.
+class Rows {
+	public State<string> name = State("a");
+	public i64 again = -1;
+	public @ui Function<void()> change = () => {};
+	public Rows() {}
+	public string first(i64 item) {
+		string name = self.name.value;
+		if (item == self.again) {
+			self.again = -1;
+			@ui Function<void()> now = self.change;
+			now();
+		}
+		return f"{name}{item}";
+	}
+}
+
+/// The rows that can be seen, from the top down.
+string seen(ControlHost host, View list) {
+	Vector<string> rows = [];
+	for (i64 y = 25; y < 100; y += 50) {
+		Handle<View> cell = host.tree.parentOf(host.hitTest(20.0, f64(y)));
+		Handle<View> one = host.tree.firstChildOf(cell);
+		rows.push(f"{host.tree.textOf(one)}/{host.tree.textOf(host.tree.nextSiblingOf(one))}");
+	}
+	return string.join(rows, " ");
+}
+
+@test void aRowThatChangesTheRowsEndsWithTheNewerText() {
+	Test.prints(["0: c0/c0 c1/c1", "1: c1/c1 c2/c2", "2: c10/c10 c11/c11", "failed", "3: c0/c0 c1/c1"]);
+	for (i64 way = 0; way < 4; way += 1) {
+		UISession session = UISession.headless(200, 100, 120.0);
+		try {
+			ControlHost host = session.host;
+			Rows rows = Rows();
+			StateList<i64> numbers = StateList<i64>();
+			for (i64 i = 0; i < 20; i += 1) {
+				numbers.add(i);
+			}
+			View list = UI.items<i64>(numbers, (item) => UI.column([UI.label(rows.first(item.value)), UI.label(f"{rows.name.value}{item.value}")], gap = 0.0), ItemLayout.Rows(50.0));
+			UI.window("Rows", 200, 100).body(list).mount(host);
+			session.sync();
+			// The rows stay, or go on by one, so that the cell gets another item, or go far away.
+			f64 to = way == 1 ? 50.0 : way == 2 ? 500.0 : 0.0;
+			rows.again = 1;
+			rows.change = () => {
+				rows.name.value = "c";
+				host.tree.setViewportCamera(list.handle, 0.0, to);
+				host.dispatchScroll(list.handle, 0.0, 0.0);
+				if (way == 3) {
+					throw StateError("failed");
+				}
+			};
+			rows.name.value = "b";
+			try {
+				session.sync();
+			} catch (StateError error) {
+				Console.print(error.message());
+			}
+			session.sync();
+			Console.print(f"{way}: {seen(host, list)}");
+			rows.change = () => {};
+		} finally {
+			session.close();
+		}
+	}
+}

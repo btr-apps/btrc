@@ -1,0 +1,13 @@
+//! Generic classes and the type arguments that a call writes out, end to end: programs that build and what they print, and the error a
+//! wrong program gets. test_language.py has generic functions and the rest of the language.
+
+/// An error after a `<` is the one that the comparison gets.
+import Hello.Geometry;
+
+void aComparisonIsNotReadAsTypeArguments2() {
+	i64 i = 0;
+	i64 n = 3;
+	while (i < n { // 15: error E0001: expected ')', found '{'
+		i += 1;
+	}
+}

@@ -15,6 +15,9 @@ syntax java_ui_thread;
 syntax java_worker_thread;
 @syntax("RequiresApi")
 syntax java_availability;
+// Beside an SDK's jar: the file that says since which version there is each class and member.
+@syntax("data/api-versions.xml")
+syntax java_versions;
 @syntax("java/io/Closeable", "java/lang/AutoCloseable")
 syntax java_closeable;
 @syntax(".class")
@@ -58,7 +61,8 @@ rule j_bytes_out;
 
 // JVM reference handle pattern (`L...;`): each returned jobject is promoted to an owned GlobalRef. For an AutoCloseable `closer`
 // calls Java's `close()` first. The program does that with `close()`. The destructor does it for an object that a constructor or a
-// method with one of the `owned` names made. Any other one somebody else goes on using, as with an object that a listener gets.
+// method with one of the `owned` names made. Any other one somebody else goes on using, as with an object that a listener gets. On an
+// older Android whose class isn't an AutoCloseable yet, as with TypedArray before 12, nothing is closed.
 @map(kind = "ownership_name", target = "jvm_fn", match = "prefix", owned = "<init>,open,create,new,obtain,acquire,build,copy,dup,from,adopt,accept,query,rawQuery", borrowed = "get")
 rule java_ownership;
 @map(pattern = "^L([A-Za-z0-9_/$]+);$", ownership = "unique", release = "jniRelease", closer = "jniClose", rawType = "Address<u8>")
@@ -86,6 +90,10 @@ handle jni_i64_array;
 handle jni_f32_array;
 @map(pattern = "^\\[D$", name = "F64Array", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "f64")
 handle jni_f64_array;
+
+// The API level that `@RequiresApi` names, and the macro of the target that has the oldest one that a program can run on.
+@map(kind = "system", systems = "android", name = "Android API level", since = "^api ([0-9]+)", least = "__ANDROID_MIN_SDK_VERSION__=")
+rule android_system;
 
 // Java exception status propagation -> PlatformError.
 @map(kind = "status", types = "*", check = "jniException")

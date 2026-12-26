@@ -1,0 +1,104 @@
+//! Moved from test_inheritance.Inheritance.
+
+import Library.Testing.Test;
+
+interface IShape {
+	f64 area();
+}
+
+interface INamed {
+	i64 id();
+}
+
+interface ISolid extends IShape {
+	f64 volume();
+}
+
+abstract class Shape implements IShape {
+	public i64 sides;
+
+	public Shape(i64 sides) {
+		self.sides = sides;
+	}
+
+	public abstract f64 scale();
+
+	public i64 corners() {
+		return self.sides;
+	}
+
+	public f64 scaled() {
+		return self.scale() * 2.0;
+	}
+}
+
+class Square extends Shape implements INamed {
+	public f64 side;
+
+	public Square(f64 side) {
+		super(4);
+		self.side = side;
+	}
+
+	public override f64 scale() {
+		return self.side;
+	}
+
+	public f64 area() {
+		return self.side * self.side;
+	}
+
+	public i64 id() {
+		return 7;
+	}
+}
+
+class Cube extends Square implements ISolid {
+	public Cube(f64 side) {
+		super(side);
+	}
+
+	public f64 volume() {
+		return self.side * self.side * self.side;
+	}
+
+	public override f64 area() {
+		return super.area() * 6.0;
+	}
+
+	public override i64 corners() {
+		return 8;
+	}
+}
+
+f64 measure(IShape shape) {
+	return shape.area();
+}
+
+f64 fill(ISolid solid) {
+	return solid.volume() + solid.area();
+}
+
+i64 named(INamed? named) {
+	return named != null ? named.id() : 0;
+}
+
+/// A call through an interface runs the method of the object's class. An interface can extend another,
+/// and a class implements what its parent implements.
+@test void aClassImplementsInterfaces1() {
+	Test.prints(["9", "24", "32", "4", "8", "7", "6", "24", "8"]);
+	Square square = Square(3.0);
+	Cube cube = Cube(2.0);
+	Console.print(measure(square));
+	Console.print(measure(cube));
+	Console.print(fill(cube));
+	Console.print(square.corners());
+	Shape shape = cube;
+	Console.print(shape.corners());
+	Console.print(named(cube));
+	Console.print(square.scaled());
+	IShape other = cube;
+	Console.print(other.area());
+	Shape? maybe = cube;
+	Console.print(maybe?.corners() || 0);
+}

@@ -1,0 +1,7 @@
+//! Tests for `@test` and `@tests()`: which functions can be one, what the list has, and which program has them.
+
+@test void works() {}
+
+void noCodeCallsATest() {
+	works(); // 2: error E0115: 'works' is a test, so no code can call it
+}

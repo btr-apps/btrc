@@ -32,7 +32,7 @@ from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, p
                     stdlib_files)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
-from .store import Store, digest, key, write
+from .store import Store, bring, digest, key, read_settled, settled, write
 
 NATIVE = (  # in bind_gen.py and libraries.py
     "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "c source", "exports", "header",
@@ -180,18 +180,18 @@ class Run:
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
+            old = self.record["inputs"].get(path)
             if (path in self.digests and (path not in canonicalize or path in self.canon)
-                    or (stamp := stamp_of(path)) is None):
+                    or (stamp := settled(path, old)) is None):
                 continue
             want_canon = path in canonicalize
-            old = self.record["inputs"].get(path)
             if (old is not None and old[:3] == stamp and stamp[1] < self.record["saved"]
                     and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
-                raw_d = self.load(path)
-                self.stamps[path] = stamp + ([raw_d, digest(reader.canonical(self.loaded[path]))] if want_canon
-                                             else [raw_d])
+                self.stamps[path] = read_settled(path, stamp, old, self.load)
+                if want_canon:
+                    self.stamps[path].append(digest(reader.canonical(self.loaded[path])))
             self.digests[path] = self.stamps[path][3]
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
@@ -232,9 +232,8 @@ class Run:
             if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
-        live_extra, live_absent = (
-            sorted({p for n, e in graph.items() if n[0] in ("bind entry", "libraries")
-                    for p in e[0].get(field, ())}) for field in ("deps", "absent"))
+        live_extra, live_absent = (sorted({p for n, e in graph.items() if n[0] in (
+            "bind entry", "libraries") for p in e[0].get(field, ())}) for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
@@ -336,7 +335,7 @@ class Run:
         answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots),
                          *(("libraries", r) for r in self.roots)]
         packages, bound, libraries = (answers[at:at + n] for at in range(0, 3 * n, n))
-        modules, names, owner, generated, companions = {}, {}, {}, {}, {}
+        modules, names, owner, generated, companions, others = {}, {}, {}, {}, {}, {}
         # For each package, the packages it depends on. One that isn't the package its folder has is an error.
         uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
@@ -352,6 +351,8 @@ class Run:
             for path, name in package["modules"] if package["name"] is not None else ():
                 if name := bound[index]["names"].get(path, name):  # a file for another system has none
                     add(path, name, index)
+            by_path = dict(package["modules"])
+            others |= {by_path.get(each, each): [index, why] for each, why in bound[index]["others"].items()}
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, (gname, *_) in binfo["entries"].items():
@@ -366,11 +367,10 @@ class Run:
             if outer in names:
                 inside.setdefault(names[outer], []).append(last)
         # Top-level modules of a @prelude package are imported unasked; subfolders remain opt-in.
-        preludes = [[path for path, _ in package["modules"]
-                     if path in modules and os.path.dirname(path) == self.roots[index]] * package["prelude"]
-                    for index, package in enumerate(packages)]
+        preludes = [[path for path, _ in package["modules"] if path in modules and os.path.dirname(path) == root]
+                    * package["prelude"] for root, package in zip(self.roots, packages)]
         named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's forms use
-        return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
+        return {"modules": modules, "names": names, "others": others, "owner": owner, "uses": uses, "inside": inside,
                 "language": [names[name] for name in sorted(named) if name in names],
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "generated": generated, "companions": companions, "packages": [p["name"] for p in packages],
@@ -391,16 +391,18 @@ class Run:
 
     def scope(self, path: str):
         """The modules that a module imports. It can import those of its own package and of the
-        packages that its package depends on, and has imported those of a prelude among them."""
+        packages that its package depends on, and has imported those of a prelude among them. `unknown` says what is
+        wrong with an import of any other."""
         imports, table = yield [("imports", path), ("table",)]
         own, missing = table["owner"][path], []
         visible = [*table["implicit"][own], *table.get("companions", {}).get(path, ())]
         for name, line, column in imports:
-            other = table["names"].get(name)
+            other, (index, why) = table["names"].get(name), table["others"].get(name, (None, ""))
             if other is not None and table["owner"][other] in (own, *table["uses"][own]):
                 visible.append(other)
             else:
-                missing.append([line, column, name])
+                missing.append([line, column, f"'{name}' isn't available for {why}" if index in (
+                    own, *table["uses"][own]) else f"there's no module '{name}'"])
         return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing,
                 "inside": table["inside"].get(path, [])}
 
@@ -467,12 +469,11 @@ class Run:
             self.answering = toolchain.Background(self.answer)  # while the first files compile
         early, self.spare = self.spare if self.early and self.early.command == job["command"] else None, None
         reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
-        output = yield Job("compile", made["label"],
-                           early.compile if early else lambda given: toolchain.compile_c([given])[0], job,
-                           key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
-                               [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs),
-                           process=True, reads=reads,
-                           several=toolchain.compile_c if job["command"] and not early else None)
+        output = yield Job(
+            "compile", made["label"], early.compile if early else lambda given: toolchain.compile_c([given])[0], job,
+            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["label"], made["digest"],
+                [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs), process=True,
+            reads=reads, several=toolchain.compile_c if job["command"] and not early else None)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
         out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)
@@ -481,7 +482,7 @@ class Run:
     def link(self, name: str, objects: list[dict], compiler: str):
         """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it. What is
         linked for a debugger can say where its objects are, as on macOS, so another folder's isn't the same."""
-        flags, more = yield [("link flags",), ("linked",)]
+        flags, more, said = yield [("link flags",), ("linked",), ("manifest", self.roots[-1])]
         archive = self.target.flags_of("archive", self.profile)
         objects = [*objects, *more["objects"]]
         [tools] = yield Peek([("toolchain",)])
@@ -500,6 +501,8 @@ class Run:
         kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
         location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)
+        if not library:
+            bring(said["data"].get("app", {}).get("files", ()), self.roots[-1], os.path.dirname(location))
         return location, more["beside"]
 
 

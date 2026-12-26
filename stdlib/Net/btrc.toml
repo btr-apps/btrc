@@ -1,20 +1,9 @@
 # Safe networking, URL, MIME, HTTP/1.1, DNS, TCP, and UDP standard library.
 [package]
 name = "Library.Net"
-stdlib = ["Library.Core", "Library.Crypto", "Library.System", "Library.Interop.Posix", "Library.Interop.Windows"]
+stdlib = ["Library.Core", "Library.Crypto", "Library.System", "Library.Interop.Posix", "Library.Interop.Web", "Library.Interop.Windows"]
 
 # The files of each system and the bindings to its headers, for Library.Net.
-
-[[native.bindings]]
-module = "Library.Net.RawHTTPWeb"
-os = ["web"]
-conventions = "web"
-idl = ["tables/web_http.webidl"]
-symbols = [
-	"XMLHttpRequest.constructor", "XMLHttpRequest.open", "XMLHttpRequest.setRequestHeader", "XMLHttpRequest.setTimeout",
-	"XMLHttpRequest.setResponseType", "XMLHttpRequest.send", "XMLHttpRequest.status", "XMLHttpRequest.statusText", "XMLHttpRequest.response",
-	"XMLHttpRequest.getAllResponseHeaders",
-]
 
 [[platform.modules]]
 module = "Library.Net.NetSocketBackend"
@@ -39,12 +28,12 @@ file = "HTTPTransportWeb.btrc"
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["macos", "ios", "ipados"]
-file = "UnixOSApple.btrc"
+file = "UnixSocketHooksApple.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["linux", "android"]
-file = "UnixOSLinux.btrc"
+file = "UnixSocketHooksLinux.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketBackend"
@@ -102,6 +91,22 @@ modules = [
 	"TLSRecord.btrc",
 	"TLS.btrc",
 	"TLSServer.btrc",
+	"TLSTerms.btrc",
+	"HTTPService.btrc",
+	"HTTPServerExchange.btrc",
+	"HTTP1Session.btrc",
+	"HTTP2Request.btrc",
+	"HTTP2ServerSession.btrc",
+	"HTTP2SharedConnection.btrc",
+	"HTTP2ClientStream.btrc",
+	"HTTP2ClientSession.btrc",
+	"HTTPSocket.btrc",
+	"HTTPKeptConnections.btrc",
+	"HTTPClientPoller.btrc",
+	"HTTPConnection.btrc",
+	"HTTPConnectionTable.btrc",
+	"HTTPServerConnection.btrc",
+	"HTTPServer.btrc",
 ]
 
 [[platform.modules]]
@@ -110,7 +115,7 @@ modules = ["ChainVerifierWindows.btrc"]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["NetOSAppleCommon.btrc"]
+modules = ["ChainVerifierApple.btrc"]
 
 [[native.bindings]]
 module = "Library.Net.RawNet"
@@ -456,7 +461,9 @@ symbols = [
 	"getsockopt",
 	"getsockname",
 	"getpeername",
+	"closesocket",
 	"ioctlsocket",
+	"WSAIoctl",
 	"WSAPoll",
 	"getaddrinfo",
 	"freeaddrinfo",
@@ -494,6 +501,10 @@ symbols = [
 	"SOCKADDR_IN",
 	"ADDRINFOA",
 ]
+
+# A number, as a file descriptor is one elsewhere. `PlatformRawSocket` closes it, once, from whichever thread does it first.
+[native.bindings.resources]
+Socket = { types = ["SOCKET"], ownership = "borrowed", send = true }
 
 # The two addresses and the port are bytes in the order of the network, and the first bytes of both structs are the same.
 [native.bindings.fields]
@@ -551,6 +562,9 @@ arg5 = "inout"
 [native.bindings.overrides.shutdown]
 status = "wsa"
 
+[native.bindings.overrides.closesocket]
+status = "wsa"
+
 [native.bindings.overrides.setsockopt]
 status = "wsa"
 [native.bindings.overrides.setsockopt.parameters]
@@ -577,6 +591,15 @@ arg2 = "inout"
 status = "wsa"
 [native.bindings.overrides.ioctlsocket.parameters]
 arg2 = "inout"
+
+[native.bindings.overrides.WSAIoctl]
+status = "wsa"
+[native.bindings.overrides.WSAIoctl.parameters]
+arg2 = "null"
+arg4 = "buffer:arg5"
+arg6 = "out"
+arg7 = "null"
+arg8 = "null"
 
 [native.bindings.overrides.WSAPoll]
 status = "wsa"

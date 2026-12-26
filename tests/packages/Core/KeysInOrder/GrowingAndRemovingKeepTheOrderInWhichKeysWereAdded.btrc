@@ -1,0 +1,71 @@
+//! `Map` and `Set`, which share one table.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	i64 wrong = 0;
+	Map<string, i64> map = Map<string, i64>();
+	Set<string> set = Set<string>();
+	for (i64 count = 1; count <= 700; count += 1) {
+		map[f"key {count * 7919 % 1000}"] = count;
+		set.add(f"key {count * 7919 % 1000}");
+		i64 expected = 0;
+		for key, value in map {
+			expected += 1;
+			if (value != expected || key != f"key {expected * 7919 % 1000}" || set.get(expected - 1) != key) { wrong += 1; }
+		}
+		if (expected != count) { wrong += 1; }
+	}
+	Console.print(f"wrong {wrong}");
+	Map<string, i64> small = {"a": 1, "b": 2, "c": 3};
+	// A new value leaves a key where it is, and a key that was removed comes back at the end.
+	small["b"] = 5;
+	small.remove("a");
+	small["a"] = 6;
+	Console.print(string.join(small.keys(), " "));
+	Set<i64> numbers = Set<i64>();
+	for (i64 i = 1; i <= 9; i += 1) { numbers.add(i); }
+	numbers.remove(1);
+	numbers.remove(2);
+	numbers.add(1);
+	Console.print(string.join(numbers.toVector().map<string>((number) => f"{number}"), " "));
+}
+
+@test void growingAndRemovingKeepTheOrderInWhichKeysWereAdded() {
+	Test.prints(["wrong 0", "b c a", "3 4 5 6 7 8 9 1", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

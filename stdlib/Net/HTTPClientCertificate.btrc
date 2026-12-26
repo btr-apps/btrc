@@ -1,0 +1,53 @@
+//! HTTPClientCertificate: what a server knows about a client by its certificate.
+
+import Library.Crypto.SHA256;
+import Library.Crypto.X509Certificate;
+
+/// The certificate of a client, which the server has checked against `TLSServerConfig.clientTrustStore`. The client has proved that it has the
+/// key for it. A function in `HTTPRoutes.before` can look at `request.certificate`, and answer 403 to a client whose `fingerprint` it doesn't
+/// know.
+///
+/// A name says as much as whoever signs certificates for `clientTrustStore`. The fingerprint stands for this one certificate, and a new one has
+/// another.
+public class HTTPClientCertificate {
+	private const string name;
+	private const Vector<string> hosts;
+	private const Vector<string> mails;
+	private const Vector<string> links;
+	private const string hash;
+
+	HTTPClientCertificate(X509Certificate certificate) {
+		self.name = certificate.subjectCommonName;
+		self.hosts = HTTPClientCertificate.listOf(certificate.sanDNSNames);
+		self.mails = HTTPClientCertificate.listOf(certificate.sanMailAddresses);
+		self.links = HTTPClientCertificate.listOf(certificate.sanURIs);
+		self.hash = SHA256.hashHex(certificate.rawDER);
+	}
+
+	private static Vector<string> listOf(const MemoryRange<string> names) {
+		Vector<string> list = Vector<string>(names.length);
+		list.extend(names);
+		return list;
+	}
+
+	/// The common name of the subject, or an empty text.
+	@send public string commonName { get => self.name; }
+
+	/// The DNS names that the certificate is for.
+	@exclusive @send public Vector<string> dnsNames() {
+		return self.hosts.clone();
+	}
+
+	/// The mail addresses that the certificate is for.
+	@exclusive @send public Vector<string> mailAddresses() {
+		return self.mails.clone();
+	}
+
+	/// The URIs that the certificate is for, which is how many services name themselves.
+	@exclusive @send public Vector<string> uris() {
+		return self.links.clone();
+	}
+
+	/// SHA-256 of the certificate, in small hexadecimal digits.
+	@send public string fingerprint { get => self.hash; }
+}

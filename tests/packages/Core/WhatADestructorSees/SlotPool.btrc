@@ -1,0 +1,59 @@
+//! The container is as the call leaves it before the first destructor runs.
+
+import Library.Core.Memory.SlotPool;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	SlotPool<Item> pool = SlotPool<Item>(1);
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {pool.length} {pool.keyOf(0)} {pool.findSlot(2)}"); };
+	var (slot, generation) = pool.acquireSlot(0);
+	pool.commit(slot, generation, Item(1, see));
+	pool.acquireSlot(1);
+	Console.print("evicted");
+	pool.releaseSlot(0);
+	var (again, next) = pool.acquireSlot(2);
+	pool.commit(again, next, Item(2, see));
+	pool.commit(again, next, Item(3, see));
+	Console.print("committed");
+	pool.releaseSlot(0);
+	Console.print("released");
+}
+
+@test void slotPool() {
+	Test.prints(["1: 1 1 -1", "evicted", "2: 1 2 0", "committed", "3: 0 -1 -1", "released", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

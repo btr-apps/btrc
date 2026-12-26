@@ -1,0 +1,20 @@
+//! A loop over an array reads it where it is stored, unless something can change it before the loop ends.
+
+import Library.Testing.Test;
+
+const u8[40000] ALL = [7; 40000];
+
+class Big {
+	public u8[40000] all = [1; 40000];
+	public Big() {}
+	public i64 sum() { i64 sum = 0; for each in self.all { sum += each; } return sum; }
+}
+
+i64 one(u8 n) { return i64(n); }
+
+@test void aLoopThatCopiesALargeArrayIsAnError() {
+	Test.prints(["280000 40000"]);
+	i64 sum = 0;
+	for each in ALL { sum += one(each); }
+	Console.print(f"{sum} {Big().sum()}");
+}

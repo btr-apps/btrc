@@ -1,0 +1,49 @@
+//! Generic classes and the type arguments that a call writes out, end to end: programs that build and what they print, and the error a
+//! wrong program gets. test_language.py has generic functions and the rest of the language.
+
+class Box<T> {
+	public T value;
+	private i32 reads = 0;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public ~Box() {
+		Console.print(1000 + self.reads);
+	}
+
+	public T get() {
+		self.reads += 1;
+		return self.value + self.value; // 21: error E0106: no '+' takes (T, T)
+	}
+
+	public void set(T value) {
+		self.value = value;
+	}
+
+	public Box<T> copy() {
+		return Box(self.value);
+	}
+
+	public bool readAsOften(Box<T> other) {
+		return self.reads == other.reads;
+	}
+
+	public static Box<T> of(T value) {
+		return Box(value);
+	}
+}
+
+class Plain<T> {
+	public T value;
+
+	public Plain(T value) {
+		self.value = value;
+	}
+}
+
+void aGenericClassIsCheckedOnceForEveryType2() {
+	Box<i64> whole = Box(5);
+	Box<bool> flag = Box(true);
+}

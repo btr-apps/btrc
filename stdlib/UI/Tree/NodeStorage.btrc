@@ -172,6 +172,8 @@ class NodeStorage {
 	MemoryRange<f64> padR;
 	MemoryRange<f64> padB;
 	MemoryRange<f64> gaps;
+	/// The room that a list leaves inside of both sides of a row. It's a part of `padL` and `padR`.
+	MemoryRange<f64> sides;
 	MemoryRange<i64> gridCol;
 	MemoryRange<i64> gridRow;
 	MemoryRange<i64> gridColSpan;
@@ -253,6 +255,7 @@ class NodeStorage {
 		self.padR = MemoryRange.allocate<f64>(capacity);
 		self.padB = MemoryRange.allocate<f64>(capacity);
 		self.gaps = MemoryRange.allocate<f64>(capacity);
+		self.sides = MemoryRange.allocate<f64>(capacity);
 		self.gridCol = MemoryRange.allocate<i64>(capacity);
 		self.gridRow = MemoryRange.allocate<i64>(capacity);
 		self.gridColSpan = MemoryRange.allocate<i64>(capacity);
@@ -374,6 +377,7 @@ class NodeStorage {
 		self.padR = NodeStorage.moved(self.padR, larger.padR);
 		self.padB = NodeStorage.moved(self.padB, larger.padB);
 		self.gaps = NodeStorage.moved(self.gaps, larger.gaps);
+		self.sides = NodeStorage.moved(self.sides, larger.sides);
 		self.gridCol = NodeStorage.moved(self.gridCol, larger.gridCol);
 		self.gridRow = NodeStorage.moved(self.gridRow, larger.gridRow);
 		self.gridColSpan = NodeStorage.moved(self.gridColSpan, larger.gridColSpan);
@@ -411,6 +415,13 @@ class NodeStorage {
 		self.prevSiblings[s] = -1;
 		self.nextSiblings[s] = -1;
 		self.childCounts[s] = 0;
+		self.tags[s] = tag;
+		self.setDefaults(s);
+	}
+
+	/// Gives the node in slot `s` what a new one of its kind has. Its kind, its tag and its place in the tree stay.
+	void setDefaults(i64 s) {
+		ControlKind kind = self.kinds[s];
 		self.flags[s] = NODE_FLAG_ENABLED | NODE_FLAG_VISIBLE;
 		self.values[s] = 0.0;
 		self.minVals[s] = 0.0;
@@ -444,6 +455,7 @@ class NodeStorage {
 		self.padR[s] = 0.0;
 		self.padB[s] = 0.0;
 		self.gaps[s] = 0.0;
+		self.sides[s] = 0.0;
 		self.gridCol[s] = -1;
 		self.gridRow[s] = -1;
 		self.gridColSpan[s] = 1;
@@ -460,7 +472,6 @@ class NodeStorage {
 		self.alignments[s] = LayoutAlign.Stretch;
 		self.selfAligns[s] = LayoutAlign.Stretch;
 		self.gridConfigs[s] = null;
-		self.tags[s] = tag;
 		self.titles[s] = "";
 		self.texts[s] = "";
 		self.placeholders[s] = "";

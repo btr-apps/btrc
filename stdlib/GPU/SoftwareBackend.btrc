@@ -284,9 +284,9 @@ public class SoftwareBackend implements IGPUBackend {
 		@send Function<void(SoftwareFragmentInput)>? pfn = softwarePixelFunction(pixel) || (pixel != null ? self.pixelShaders[pixel.entryPoint] : null);
 		GPUPipelineFacts facts = GPUPipelineFacts.ofRender(desc);
 		if (vfn == null) {
-			facts.missingShader = vertex.entryPoint;
+			facts.missingShader = vertex.name;
 		} else if (pfn == null) {
-			facts.missingShader = pixel.entryPoint;
+			facts.missingShader = pixel.name;
 		}
 		facts.isRegistered = vertex.cpu == null || (pixel != null && pixel.cpu == null);
 		Handle<GPURenderPipeline> id = self.resources.addRenderPipeline(facts);
@@ -309,7 +309,7 @@ public class SoftwareBackend implements IGPUBackend {
 		GPUPipelineFacts facts = GPUPipelineFacts();
 		facts.addNeeds(shader, BindingStage.First);
 		if (kernel == null && cpu == null) {
-			facts.missingShader = shader.entryPoint;
+			facts.missingShader = shader.name;
 		}
 		facts.isRegistered = kernel != null;
 		Vector<ShaderSpecConstant> merged = mergeSpecConstants(shader.specConstants, specializationConstants);

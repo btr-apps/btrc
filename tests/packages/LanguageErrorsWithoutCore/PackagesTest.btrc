@@ -1,0 +1,17 @@
+//! Packages: a package that depends on other packages, and what each can see of the others.
+
+class Token {
+	public i64 n;
+
+	private Token(i64 n) {
+		self.n = n;
+	}
+
+	public static Token of(i64 n) {
+		return Token(n);
+	}
+}
+
+void privateIsForTheClassItself() {
+	Token token = Token(3); // 16: error E0115: 'Token.Token' is private to 'Token'
+}

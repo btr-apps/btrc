@@ -1,0 +1,244 @@
+//! HTTP2SharedConnection: a client's connection over HTTP/2, as the threads see it that send their requests over it.
+
+import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue, Mutex, Slot};
+import Library.Core.Time.Clock;
+import Library.Net.HTTPCall;
+import Library.Net.SocketDeadline;
+import Library.System.Poller;
+
+/// How many servers a client remembers what they speak.
+const i64 HTTP_KNOWN_ORIGINS = 256;
+
+/// What became of a request: its answer, an error, or neither if the server hasn't dealt with it, so that it can go out again.
+class HTTP2Outcome {
+	private const Slot<HTTPCall> call = Slot<HTTPCall>();
+	/// What went wrong, or null. `kind` is null if the server has broken a rule.
+	private const string? problem;
+	private const ErrorKind? kind;
+
+	private HTTP2Outcome(string? problem, ErrorKind? kind) {
+		self.problem = problem;
+		self.kind = kind;
+	}
+
+	/// The call with its answer, or as it was before.
+	@exclusive static HTTP2Outcome of(@exclusive HTTPCall call) {
+		HTTP2Outcome outcome = HTTP2Outcome(null, null);
+		outcome.call.put(call);
+		return outcome;
+	}
+
+	@exclusive static HTTP2Outcome failed(string problem, ErrorKind? kind) {
+		return HTTP2Outcome(problem, kind);
+	}
+
+	/// The call, or the error that ended it.
+	@exclusive HTTPCall take(string url) {
+		string? problem = self.problem;
+		ErrorKind? kind = self.kind;
+		if (problem != null && kind != null) {
+			throw PlatformError("HTTPClient", path = url, kind = kind, detail = problem);
+		}
+		HTTPCall? call = self.call.take();
+		if (call == null) {
+			throw FormatError(problem || "a request without an answer");
+		}
+		return call;
+	}
+}
+
+/// A request that a thread waits for, until the connection has an outcome for it.
+class HTTP2Order {
+	private const AtomicSlot<HTTPCall> call = AtomicSlot<HTTPCall>();
+	private const BlockingQueue<HTTP2Outcome> outcome = BlockingQueue<HTTP2Outcome>();
+	private const Atomic<bool> givenUp = Atomic<bool>(false);
+
+	HTTP2Order(@exclusive HTTPCall call) {
+		self.call.tryPut(call);
+	}
+
+	/// The request, for the first who asks.
+	@exclusive @send HTTPCall? take() {
+		return self.call.tryTake();
+	}
+
+	@send void finish(@exclusive HTTP2Outcome outcome) {
+		self.outcome.push(outcome);
+	}
+
+	/// Whether nobody waits for it any more.
+	@noThrow @realtime @send bool isGivenUp { get => self.givenUp.get(); }
+
+	/// Waits for the outcome until `deadlineNs`, and gives the request up if there is none by then.
+	@exclusive @blocking(threadWait) @send HTTP2Outcome? await(i64? deadlineNs) {
+		if (deadlineNs == null) {
+			return self.outcome.pop();
+		}
+		HTTP2Outcome? outcome = self.outcome.popWithin(Math.max(deadlineNs - Clock.monotonicNanos(), 0));
+		if (outcome == null) {
+			self.givenUp.set(true);
+		}
+		return outcome;
+	}
+}
+
+/// The requests for one connection, which its session takes from here. Any thread can use it.
+class HTTP2SharedConnection {
+	private const PollPlace place;
+	private const BlockingQueue<HTTP2Order> orders = BlockingQueue<HTTP2Order>();
+	private const Atomic<bool> closed = Atomic<bool>(false);
+	private const Atomic<bool> hasGivenUp = Atomic<bool>(false);
+
+	HTTP2SharedConnection(PollPlace place) {
+		self.place = place;
+	}
+
+	/// Whether it takes requests.
+	@noThrow @realtime @send bool isOpen() {
+		return !self.closed.get(MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Has `call` answered. The call comes back without an answer if the server hasn't dealt with it.
+	@exclusive @blocking(threadWait) @send HTTPCall run(@exclusive HTTPCall call) {
+		string url = call.url.withoutSecrets();
+		i64? deadlineNs = call.deadlineNs;
+		HTTP2Order order = HTTP2Order(call);
+		self.orders.push(order);
+		// Either this sees that the connection has closed, or `close` finds the request.
+		if (!self.isOpen()) {
+			self.returnOrders();
+		}
+		self.place.call();
+		HTTP2Outcome? outcome = order.await(deadlineNs);
+		if (outcome == null) {
+			self.hasGivenUp.set(true);
+			self.place.call();
+			throw SocketDeadline.timeOut("HTTPClient", url);
+		}
+		return outcome.take(url);
+	}
+
+	/// The next request, or null if none waits. Only the session calls this and what follows.
+	@exclusive @send HTTP2Order? next() {
+		return self.orders.tryPop();
+	}
+
+	/// Whether a thread has given its request up since the last time.
+	@noThrow @realtime @send bool takeGivenUp() {
+		return self.hasGivenUp.trySet(true, false);
+	}
+
+	/// Takes no more requests, and gives those back that wait.
+	@send void close() {
+		self.closed.set(true, MemoryOrder.SequentiallyConsistent);
+		self.returnOrders();
+	}
+
+	@send private void returnOrders() {
+		HTTP2Order? order = self.orders.tryPop();
+		while (order != null) {
+			HTTPCall? call = order.take();
+			if (call != null) {
+				order.finish(HTTP2Outcome.of(call));
+			}
+			order = self.orders.tryPop();
+		}
+	}
+}
+
+/// What a client knows of a server: the connection over HTTP/2, or that somebody makes one now, or neither if it speaks only HTTP/1.1.
+struct HTTPOrigin {
+	const HTTP2SharedConnection? connection;
+	const bool isConnecting;
+}
+
+/// The servers of a client that it has asked for HTTP/2. If many threads want the same one at once, the first of them connects and the others
+/// wait for that, since one connection is enough for all.
+class HTTPOrigins {
+	private const Mutex<Map<string, HTTPOrigin>> origins = Mutex<Map<string, HTTPOrigin>>(Map<string, HTTPOrigin>());
+	private const CondVar settled = CondVar();
+
+	HTTPOrigins() {}
+
+	/// The open connection to `origin`, or null for a thread that makes one of its own, as an `HTTPConnecting`.
+	@blocking(threadWait) @send HTTP2SharedConnection? find(string origin, i64? deadlineNs) {
+		MutexGuard<Map<string, HTTPOrigin>> origins = self.origins.lock();
+		bool hasWaited = false;
+		while (true) {
+			HTTPOrigin? known = origins.value[origin];
+			HTTP2SharedConnection? connection = known == null ? null : known.connection;
+			if (connection != null && connection.isOpen()) {
+				return connection;
+			}
+			if (known != null && known.isConnecting) {
+				if (SocketDeadline.isOver(deadlineNs)) {
+					throw SocketDeadline.timeOut("HTTPClient");
+				}
+				self.settled.wait(origins, deadlineNs == null ? null : deadlineNs - Clock.monotonicNanos());
+				hasWaited = true;
+				continue;
+			}
+			// After an attempt that failed each thread tries by itself, or the last of them would wait for all the others.
+			if (!hasWaited && (known == null || connection != null)) {
+				if (origins.value.length >= HTTP_KNOWN_ORIGINS) {
+					HTTPOrigins.forgetClosed(origins);
+				}
+				origins.value[origin] = HTTPOrigin(null, true);
+			}
+			return null;
+		}
+		return null;
+	}
+
+	/// Forgets the servers that have no connection now.
+	@send private static void forgetClosed(MutexGuard<Map<string, HTTPOrigin>> origins) {
+		for name in origins.value.keys() {
+			HTTPOrigin? known = origins.value[name];
+			if (known != null && !known.isConnecting && known.connection?.isOpen() != true) {
+				origins.value.remove(name);
+			}
+		}
+	}
+
+	/// Notes how it went: there is a `connection` over HTTP/2, or null if the server `isOld`, or else the attempt failed.
+	@send void settle(string origin, HTTP2SharedConnection? connection, bool isOld) {
+		MutexGuard<Map<string, HTTPOrigin>> origins = self.origins.lock();
+		HTTPOrigin? known = origins.value[origin];
+		if (connection != null || (known != null && isOld)) {
+			// Two threads can have connected at once, after an attempt that failed. The later connection ends once it has nothing to do.
+			if (known == null || known.connection?.isOpen() != true) {
+				origins.value[origin] = HTTPOrigin(connection, false);
+			}
+		} else if (known != null && known.isConnecting) {
+			origins.value.remove(origin);
+		}
+		origins.unlock();
+		self.settled.wakeAll();
+	}
+}
+
+/// Whoever has it makes a connection to a server that others wait for. If it goes away without one, they hear of that.
+class HTTPConnecting {
+	private const HTTPOrigins origins;
+	private const string origin;
+	private bool isSettled = false;
+
+	HTTPConnecting(HTTPOrigins origins, string origin) {
+		self.origins = origins;
+		self.origin = origin;
+	}
+
+	~HTTPConnecting() {
+		if (!self.isSettled) {
+			try {
+				self.origins.settle(self.origin, null, false);
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Notes that there is a `connection` over HTTP/2, or null if the server speaks only HTTP/1.1.
+	void settle(HTTP2SharedConnection? connection) {
+		self.isSettled = true;
+		self.origins.settle(self.origin, connection, connection == null);
+	}
+}

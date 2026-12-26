@@ -1,0 +1,10 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+import LanguageTests.Properties.EditingPropertyAccessAndInitializerRebuildsCleanly2.Mod;
+import Library.Testing.Test;
+
+@test void editingPropertyAccessAndInitializerRebuildsCleanly2() {
+	Test.prints(["9"]);
+	Counter c = Counter();
+	Console.print(c.n);
+}

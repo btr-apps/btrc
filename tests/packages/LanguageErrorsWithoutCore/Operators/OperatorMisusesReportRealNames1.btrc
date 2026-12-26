@@ -1,0 +1,52 @@
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
+
+i64 operator +(i64 a) { // 5: error E0101: 'operator +' is for a member of a type
+	return a;
+}
+
+void operatorMisusesReportRealNames1() {
+	Console.print(true);
+}
+
+class Box {
+	public i64 v;
+	public Box(i64 v) {
+		self.v = v;
+	}
+}
+
+void operatorMisusesReportRealNames7() {
+	Console.print(Box(1) + Box(2)); // 23: error E0106: no '+' takes (Box, Box)
+}
+
+void operatorMisusesReportRealNames8() {
+	Console.print(Box(1) == Box(2)); // 23: error E0106: no '==' takes (Box, Box)
+}
+
+void operatorMisusesReportRealNames9() {
+	Console.print(Box(1) != Box(2)); // 23: error E0106: no '!=' takes (Box, Box)
+}
+
+void operatorMisusesReportRealNames10() {
+	Console.print(Box(1) % Box(2)); // 23: error E0106: no '%' takes (Box, Box)
+}
+
+void operatorMisusesReportRealNames11() {
+	Console.print(Box(1)[0]); // 22: error E0106: no '[' takes (Box, a number)
+}
+
+i64 pick() {
+	return 0;
+}
+
+void operatorMisusesReportRealNames15() {
+	pick() += 1; // 2: error E0108: '+=' needs an expression that can be assigned to
+}
+
+bool eq<T : IComparable>(T a, T b) {
+	return a == b; // 11: error E0106: no '==' takes (T, T)
+}
+
+void operatorMisusesReportRealNames18() {
+	Console.print(true);
+}

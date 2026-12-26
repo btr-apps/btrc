@@ -1,0 +1,22 @@
+//! Names: what a name is, and the names that C can't use as they are.
+
+import Hello.Geometry;
+import Library.Testing.Test;
+
+@test void aNameHasTheLettersOfAscii1() {
+	Test.prints(["7"]);
+	i64 _count9 = 3;
+	i64 Count = 4;
+	Console.print(_count9 + Count);
+}
+
+/// A comment can have any letter.
+@test void aNameHasTheLettersOfAscii2() {
+	Test.prints(["true"]);
+	Console.print(true); // größe über
+}
+
+@test void twoNamesAreNeverTheSameNameInC2() {
+	Test.prints(["true"]);
+	Console.print(true); // a_ b__c
+}

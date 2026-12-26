@@ -1,0 +1,52 @@
+//! Tests for `@lazy` parameters: an argument that the function reads whenever it calls the parameter.
+
+import Library.Testing.Test;
+
+class Label {
+    Function<string()> text;
+    public Label(@lazy Function<string()> text) { self.text = text; }
+    public void draw() { Console.print(self.text()); }
+    public void set(@lazy Function<string()> text) { self.text = text; }
+    public static Label of(@lazy Function<string()> text, i64 size = 3) { return Label(text); }
+}
+
+class Photo { public string name = "Lake"; public string? place = null; public Photo() {} }
+
+class Counter {
+    public i64 count = 0;
+    public Counter() {}
+    public i64 next() {
+        self.count += 1;
+        return self.count;
+    }
+}
+
+string title() { return "Photos"; }
+
+i64 number() { return 4; }
+
+i64 twice(@lazy Function<i64()> read) { return read() + read(); }
+
+f64 half(@lazy Function<f64()> read) { return read() / 2.0; }
+
+T first<T>(@lazy Function<T()> read) { return read(); }
+
+string maybe(@lazy Function<string()>? hint = null) { return hint == null ? "none" : hint(); }
+
+bool on(@lazy Function<bool()> isOn = false) { return isOn(); }
+
+string named(@lazy Function<string()> name = Photo().name) { return name(); }
+
+class Calls { public static i64 made = 0; public static i64 next() { Calls.made += 1; return Calls.made; } }
+
+i64 count(@lazy Function<i64()> read = Calls.next()) { return read(); }
+
+string hinted(@lazy Function<string()>? hint = "none") { return hint == null ? "null" : hint(); }
+
+@test void aDefaultValueIsReadAtEachCall() {
+	Test.prints(["false true", "Lake Hill", "1 2", "none"]);
+	Console.print(f"{on()} {on(true)}");
+	Console.print(f"{named()} {named("Hill")}");
+	Console.print(f"{count()} {count()}");
+	Console.print(hinted());
+}

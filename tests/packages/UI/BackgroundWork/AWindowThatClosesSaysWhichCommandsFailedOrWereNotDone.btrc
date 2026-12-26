@@ -1,0 +1,39 @@
+//! Background and MainQueue: work on other threads whose results come back to the main thread, in a program and in a window.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.Background;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+
+/// Closes a window whose command still works for `millis`, and waits for it for `patience` milliseconds.
+void closeWhile(i64 millis, string error, i64 patience) {
+	string saved = "nothing";
+	Background<i64> file = Background(0);
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		UI.window("Note", 320, 200).body(UI.label("Note")).mount(session.host);
+		session.closingNanos = patience * 1000000;
+		session.commands.registerBackground(Command("file.save", "Save"), (_args) => file.run(() => {
+			Clock.sleepMillis(millis);
+			if (error != "") {
+				throw StateError(error);
+			}
+			return 1;
+		}, (_made) => { saved = "the file"; }));
+		session.commands.press("file.save");
+		session.frame(0.008, () => {});
+	} finally {
+		session.close();
+	}
+	Console.print(f"saved {saved}");
+}
+
+@test void aWindowThatClosesSaysWhichCommandsFailedOrWereNotDone() {
+	Test.prints(["saved the file", "saved nothing", "saved nothing"]);
+	Test.printsErrors(["'Save' failed while its window closed: the disk is full", "the window closed while 'Save' still worked"]);
+	closeWhile(50, "", 30000);
+	closeWhile(50, "the disk is full", 30000);
+	closeWhile(2000, "", 50);
+}

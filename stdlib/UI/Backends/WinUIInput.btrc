@@ -1,0 +1,123 @@
+//! WinUIInput: what a person does in a window of WinUI, as events for its `UISession`.
+//!
+//! The controls of WinUI work by themselves and keep the presses on them. The session gets the presses on other views, and the keys.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.{Win32Constants, Win32Input, Win32Keys, Win32Scroll, WinUIViews};
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Inspection;
+import Library.UI.Tree.Session;
+import Library.UI.WinUI.Classes;
+
+const i64 NANOS_IN_A_MICROSECOND = 1000;
+
+/// What a pointer has done.
+enum PointerStep { Press, Move, Release, Cancel, Wheel }
+
+class WinUIInput {
+	/// The pointer whose press the session has now.
+	private Pointer? held = null;
+	/// Whether a key was the last thing that a person used. Then the control with the keys has a ring around it.
+	bool isByKey { get; private set; } = false;
+
+	WinUIInput() {}
+
+	void take(PointerStep step, UISession session, UIElement root, PointerRoutedEventArgs event) {
+		switch (step) {
+			case PointerStep.Press:
+				self.press(session, root, event);
+			case PointerStep.Move:
+				self.move(session, root, event);
+			case PointerStep.Release:
+				self.release(session, root, event);
+			case PointerStep.Cancel:
+				self.cancel(session, root, event);
+			case PointerStep.Wheel:
+				self.wheel(session, root, event);
+		}
+	}
+
+	/// Takes a press on a view that is no control of WinUI.
+	private void press(UISession session, UIElement root, PointerRoutedEventArgs event) {
+		self.isByKey = false;
+		PointerPoint? point = event.getCurrentPoint(root);
+		if (point == null || self.held != null || point.properties.isLeftButtonPressed != true) {
+			return;
+		}
+		var (x, y, micros) = placeOfPointer(point);
+		if (session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, micros * NANOS_IN_A_MICROSECOND, heldKeys()))) {
+			self.held = event.pointer;
+			root.capturePointer(event.pointer);
+			event.handled = true;
+		}
+	}
+
+	private void move(UISession session, UIElement root, PointerRoutedEventArgs event) {
+		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
+		if (point != null) {
+			var (x, y, micros) = placeOfPointer(point);
+			session.dispatchEvent(UISyntheticEvent.PointerMove(x, y, micros * NANOS_IN_A_MICROSECOND, heldKeys()));
+		}
+	}
+
+	private void release(UISession session, UIElement root, PointerRoutedEventArgs event) {
+		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
+		if (point != null) {
+			self.held = null;
+			root.releasePointerCapture(event.pointer);
+			var (x, y, micros) = placeOfPointer(point);
+			session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, micros * NANOS_IN_A_MICROSECOND, heldKeys()));
+		}
+	}
+
+	/// WinUI takes the pointer away, such as for a scroll with a finger.
+	private void cancel(UISession session, UIElement root, PointerRoutedEventArgs event) {
+		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
+		if (point != null) {
+			self.held = null;
+			var (_x, _y, micros) = placeOfPointer(point);
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(micros * NANOS_IN_A_MICROSECOND));
+		}
+	}
+
+	/// A turn of the wheel that no scroll view has taken. With Control it makes a content larger.
+	private void wheel(UISession session, UIElement root, PointerRoutedEventArgs event) {
+		PointerPoint? point = event.getCurrentPoint(root);
+		if (point != null && heldKeys().ctrl) {
+			var (x, y, _micros) = placeOfPointer(point);
+			f64 turn = f64(point.properties.mouseWheelDelta || 0);
+			event.handled = session.dispatchEvent(UISyntheticEvent.Pinch(x, y, Math.pow(ZOOM_NOTCH, turn / WHEEL_NOTCH)));
+		}
+	}
+
+	/// Gives a key to the session before WinUI gets it, and returns true if WinUI shouldn't. `field` is the field in which a person types now.
+	bool key(UISession session, TextBox? field, KeyRoutedEventArgs event) {
+		var (number, isExtended) = numberOfKey(event);
+		// Shift, Control and Alt alone do nothing yet.
+		self.isByKey = self.isByKey || number < 0x10 || number > 0x12;
+		KeyChord? pressed = number == VK_PROCESSKEY ? null : chordOf(number, isExtended ? KEY_IS_EXTENDED : 0);
+		if (pressed == null) {
+			return false;
+		}
+		if (field == null) {
+			return session.pressKey(pressed);
+		}
+		string name = pressed.key;
+		HeldKeys held = heldKeys();
+		bool isReturn = name == "return" || name == "enter";
+		bool isWriting = held.ctrl == held.alt && !held.meta;
+		if (isWriting && !isReturn && name != "escape" && name != "tab") {
+			return false;
+		}
+		if (held == HeldKeys(ctrl = true) && (name == "a" || name == "c" || name == "v" || name == "x" || name == "z")) {
+			return false;
+		}
+		bool isTaken = session.pressKey(pressed);
+		if (isReturn && !session.isClosed) {
+			field.selectAll();
+		}
+		return isTaken || isReturn;
+	}
+}

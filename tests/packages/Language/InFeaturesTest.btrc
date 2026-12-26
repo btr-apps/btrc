@@ -1,0 +1,35 @@
+//! An error that the program's own code throws where a feature runs it: a hash, a comparison, a text or the end of an object. Each program
+//! calls such a feature through functions that throw nothing themselves, in the same file and in another one, and has to reach its `catch`
+//! before the next statement runs.
+
+import Library.Testing.Test;
+
+class Calls { public static i64 made = 0; public static i64 at = -1; }
+
+class Key implements IHashable {
+    public i64 id;
+    public Key(i64 id) { self.id = id; }
+    public u64 hashCode() {
+        Calls.made += 1;
+        if (Calls.made == Calls.at) { throw StateError("x"); }
+        return u64(self.id);
+    }
+    public bool operator ==(Key other) { return self.id == other.id; }
+}
+
+/// At each of the calls that adding the ninth key makes.
+@test void aSetKeepsItsKeysWhenAHashThrows() {
+	Test.prints(["8 8 8 8 8 8 8 8 8 8 "]);
+	string found = "";
+	for (i64 at = 1; at <= 10; at += 1) {
+	Set<Key> s = Set<Key>();
+	for (i64 i = 0; i < 8; i += 1) { s.add(Key(i)); }
+	Calls.made = 0; Calls.at = at;
+	try { s.add(Key(8)); } catch (StateError e) { }
+	Calls.at = -1;
+	i64 kept = 0;
+	for (i64 i = 0; i < 8; i += 1) { if (s.has(Key(i))) { kept += 1; } }
+	found += f"{kept} ";
+	}
+	Console.print(found);
+}

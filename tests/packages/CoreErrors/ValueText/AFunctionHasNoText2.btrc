@@ -1,0 +1,8 @@
+//! Tests for the text of any value: `f"{value}"` with a struct, an enum, a list, or whatever a generic function has.
+
+class Mouse { public string where() { return "x"; } }
+
+void look(Mouse mouse, Function<i64(i64)> twice) { Console.print(f"{twice}"); } // 68: error E0121: a function has no text: call it, as in `title()`
+
+void aFunctionHasNoText2() {
+}

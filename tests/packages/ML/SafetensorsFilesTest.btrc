@@ -1,0 +1,60 @@
+//! GGUF and Safetensors against files built here by hand, byte by byte, from the two formats' own rules.
+
+import Library.ML.Safetensors;
+import Library.ML.{Safetensors, Tensor};
+import Library.System.File;
+import Library.System.{File, MappedFile};
+import Library.Testing.Test;
+
+@test void aNameThatIsThereTwiceIsRefused() {
+	Test.prints([
+		"Safetensors: duplicate tensor name 'b'", "Safetensors: duplicate metadata key 'k'",
+		"Safetensors: tensor 't' has two fields 'y'", "Safetensors: tensor 't' has two fields 'shape'",
+		"3 true true true",
+	]);
+	for (i64 i = 0; i < 5; i += 1) {
+		try {
+			SafetensorsFile file = SafetensorsCodec.decode(File.readBytes(f"data/ANameThatIsThereTwiceIsRefused/{i}.safetensors"));
+			Console.print(f"{file.length} {file.findTensor("") != null} {file.findTensor("b") != null} {file.findTensor("a") == null}");
+		} catch (FormatError e) {
+			Console.print(e.message());
+		}
+	}
+}
+
+@test void bytesThatBelongToNoTensorAreRefused() {
+	Test.prints([
+		"Safetensors: 4 bytes of data before tensor 'a' belong to no tensor",
+		"Safetensors: 4 bytes of data after the last tensor belong to no tensor",
+	]);
+	for path in ["data/BytesThatBelongToNoTensorAreRefused/hole.safetensors", "data/BytesThatBelongToNoTensorAreRefused/tail.safetensors"] {
+		try { Console.print(SafetensorsCodec.decode(File.readBytes(path)).length); } catch (FormatError e) { Console.print(e.message()); }
+	}
+}
+
+void show(SafetensorsFile file) {
+	Tensor half = file.tensorF32("half");
+	Console.print(f"{file.length} tensors, plain {file.tensorF32("plain")[0]}, half {half[0]} {half[1]} {half[2]}");
+	for name in ["mask", "steps", "none"] {
+		SafetensorsEntry? e = file.findTensor(name);
+		if (e != null) { Console.print(f"{name} {e.dtypeName} rank {e.shape.length}, {file.tensorBytes(name).length} bytes"); }
+		try { file.tensorF32(name); } catch (FormatError error) { Console.print(error.message()); }
+	}
+}
+
+@test void typesAndShapesThatATensorCannotHoldRefuseOnlyThemselves() {
+	Test.needs(TestNeed.Folders);
+	Test.prints([
+		"5 tensors, plain 7, half 1 -3 3.140625", "mask BOOL rank 1, 2 bytes",
+		"Safetensors: tensor 'mask' has type BOOL, which can't be loaded as f32", "steps I64 rank 0, 8 bytes",
+		"Safetensors: tensor 'steps' has type I64, which can't be loaded as f32", "none F32 rank 2, 0 bytes",
+		"Safetensors: tensor 'none' has no elements, which a Tensor can't hold",
+		"5 tensors, plain 7, half 1 -3 3.140625", "mask BOOL rank 1, 2 bytes",
+		"Safetensors: tensor 'mask' has type BOOL, which can't be loaded as f32", "steps I64 rank 0, 8 bytes",
+		"Safetensors: tensor 'steps' has type I64, which can't be loaded as f32", "none F32 rank 2, 0 bytes",
+		"Safetensors: tensor 'none' has no elements, which a Tensor can't hold",
+	]);
+	show(SafetensorsCodec.decode(File.readBytes("data/TypesAndShapesThatATensorCannotHoldRefuseOnlyThemselves/types.safetensors")));
+	MappedFile map = MappedFile.openRead("data/TypesAndShapesThatATensorCannotHoldRefuseOnlyThemselves/types.safetensors");
+	try { show(SafetensorsCodec.decodeMapped(map)); } finally { map.close(); }
+}

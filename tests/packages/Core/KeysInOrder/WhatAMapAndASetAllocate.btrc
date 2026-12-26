@@ -1,0 +1,101 @@
+//! `Map` and `Set`, which share one table.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Core.Memory.Runtime;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+i64 entries(i64 count, i64 room) {
+	i64 before = Runtime.allocationCount();
+	Map<i64, i64> map = Map<i64, i64>(room);
+	for (i64 i = 0; i < count; i += 1) { map[i] = i; }
+	return Runtime.allocationCount() - before;
+}
+
+i64 keys(i64 count, i64 room) {
+	i64 before = Runtime.allocationCount();
+	Set<i64> set = Set<i64>(room);
+	for (i64 i = 0; i < count; i += 1) { set.add(i); }
+	return Runtime.allocationCount() - before;
+}
+
+string each(Function<i64(i64)> count) {
+	return f"{count(0)} {count(1)} {count(4)} {count(5)} {count(8)} {count(9)}";
+}
+
+void run() {
+	Console.print(f"map {each((n) => entries(n, 0))}, with room {each((n) => entries(n, n))}");
+	Console.print(f"set {each((n) => keys(n, 0))}, with room {each((n) => keys(n, n))}");
+	Map<i64, i64> map = Map<i64, i64>();
+	for (i64 i = 0; i < 300; i += 1) { map[i] = i; }
+	i64 before = 0;
+	for (i64 i = 0; i < 10000; i += 1) {
+		// By then it has as much room as it needs for the entries and the gaps.
+		if (i == 1000) { before = Runtime.allocationCount(); }
+		map[i + 300] = i;
+		map.remove(i);
+	}
+	i64 count = Runtime.allocationCount() - before;
+	Console.print(f"removing and adding {count}");
+	before = Runtime.allocationCount();
+	for (i64 round = 0; round < 10; round += 1) {
+		map.clear();
+		for (i64 i = 0; i < 300; i += 1) { map[i] = i; }
+	}
+	count = Runtime.allocationCount() - before;
+	Console.print(f"clearing and filling {count}");
+	before = Runtime.allocationCount();
+	i64 sum = 0;
+	for (i64 i = 0; i < 300; i += 3) { map.remove(i); }
+	for key, value in map { sum += key - value; }
+	count = Runtime.allocationCount() - before + sum;
+	Console.print(f"a walk after removing {count}");
+	WeightedCache<i64, i64> cache = WeightedCache<i64, i64>(100);
+	for (i64 i = 0; i < 1000; i += 1) { cache.put(i, i); }
+	before = Runtime.allocationCount();
+	for (i64 i = 1000; i < 9000; i += 1) { cache.put(i, i); }
+	count = Runtime.allocationCount() - before;
+	Console.print(f"a full cache {count}");
+}
+
+/// The map itself, its keys and its values. Then more room for both, and from 9 entries on a table too.
+@test void whatAMapAndASetAllocate() {
+	Test.prints([
+		"map 1 3 3 5 5 8, with room 1 3 3 3 3 4", "set 1 2 2 3 3 5, with room 1 2 2 2 2 3", "removing and adding 0",
+		"clearing and filling 0", "a walk after removing 0", "a full cache 0", "errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

@@ -1,0 +1,7 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+import Hello.Geometry;
+
+void syntax5() {
+	i32 x; // 7: error E0001: expected '=', found ';'
+}

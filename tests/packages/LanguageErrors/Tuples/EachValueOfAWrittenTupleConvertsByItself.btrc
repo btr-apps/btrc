@@ -1,0 +1,7 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+const (i32, i32) plain = (1, 2);
+
+void eachValueOfAWrittenTupleConvertsByItself() {
+	(i32, i32?) converted = plain; // 26: error E0103: expected (i32, i32?), found (i32, i32)
+}

@@ -1,0 +1,184 @@
+//! Inheritance, end to end: a class that extends another, methods that replace the parent's, abstract classes and interfaces. Programs that
+//! build and what they print, and the error a wrong program gets.
+
+import Library.Testing.Test;
+
+class Base {
+	public i64 seen = 0;
+	public i64 first = 1;
+
+	public Base() {
+		self.seen = self.first;
+	}
+
+	public i64 value() {
+		return self.first;
+	}
+}
+
+class Derived extends Base {
+	public i64 second = 0;
+
+	public Derived() {
+		self.second = self.seen + 4;
+	}
+
+	public override i64 value() {
+		return self.second;
+	}
+}
+
+@test void aConstructorRunsTheParentsFirst1() {
+	Test.prints(["1", "5"]);
+	Derived derived = Derived();
+	Console.print(derived.seen);
+	Console.print(derived.value());
+}
+
+class First {
+	public i64 n = 0;
+
+	public First() {
+		self.n = 7;
+	}
+}
+
+class Middle extends First {
+	public Middle() {
+	}
+}
+
+class Last extends Middle {
+}
+
+class Lone {
+	public i64 n = 3;
+
+	public Lone() {
+		super();
+	}
+}
+
+/// A constructor without `super(...)` calls the parent's with no arguments, and so does the constructor
+/// that a class with none gets.
+@test void aConstructorRunsTheParentsFirst2() {
+	Test.prints(["7", "7", "3"]);
+	Console.print(Middle().n);
+	Console.print(Last().n);
+	Console.print(Lone().n);
+}
+
+interface IShape { f64 area(); }
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) { self.plays = plays; }
+	public abstract f64 seconds();
+	public i64 twice() { return self.plays * 2; }
+	private i64 hidden() { return 1; }
+	public T same<T>(T value) { return value; }
+}
+
+abstract class A extends Clip {
+	public A() {
+		super(2);
+	}
+}
+
+class B extends A {
+	public override f64 seconds() {
+		return 5.0;
+	}
+}
+
+@test void anAbstractClassHasNoObjectsOfItsOwn() {
+	Test.prints(["5", "2", "4"]);
+	Clip clip = B();
+	Console.print(clip.seconds());
+	Console.print(clip.plays);
+	Console.print(clip.twice());
+}
+
+class Animal {
+	public i64 legs = 4;
+	private i64 secret = 1;
+
+	public Animal(i64 legs) {
+		self.legs = legs;
+	}
+
+	public ~Animal() {
+		Console.print(1000 + self.legs);
+	}
+
+	public i64 speak(i64 times) {
+		return self.legs * times;
+	}
+
+	public i64 walk() {
+		return self.legs + self.pace();
+	}
+
+	private i64 pace() {
+		return self.secret;
+	}
+}
+
+class Dog extends Animal {
+	public i64 barks = 2;
+
+	public Dog() {
+		super(4);
+	}
+
+	public ~Dog() {
+		Console.print(2000 + self.barks);
+	}
+
+	public override i64 speak(i64 times) {
+		return self.barks * times + super.speak(times);
+	}
+}
+
+class Puppy extends Dog {
+	public override i64 speak(i64 times) {
+		return super.speak(times) + 1;
+	}
+}
+
+i64 heard(Animal animal) {
+	return animal.speak(2);
+}
+
+class Cat extends Animal {
+	public Cat() {
+		super(3);
+	}
+}
+
+Animal pick(bool first, Dog dog, Cat cat) {
+	if (first) {
+		return dog;
+	}
+	return cat;
+}
+
+@test void anObjectOfAChildClassGoesWhereTheParentIsExpected() {
+	Test.prints(["1001", "10", "3", "2002", "1004", "1003", "9", "12", "4", "12", "2002", "1004", "1003", "2002", "1004"]);
+	Animal animal = Animal(1);
+	animal = Dog();
+	Console.print(animal.speak(1) + animal.legs);
+	Console.print(pick(false, Dog(), Cat()).legs);
+	Animal? maybe = null;
+	maybe = Cat();
+	Console.print(maybe?.speak(3) || 0);
+	Dog? dog = Dog();
+	Animal? other = dog;
+	Console.print(other?.speak(2) || 0);
+	if (dog != null) {
+		Animal sure = dog;
+		Console.print(sure.legs);
+	}
+	bool flag = true;
+	Console.print((flag ? dog : animal).speak(2));
+}

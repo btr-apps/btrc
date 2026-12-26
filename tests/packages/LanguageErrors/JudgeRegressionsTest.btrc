@@ -1,0 +1,28 @@
+//! First-class functions, arrow closures, captures, ARC, effects, and Vector functional methods.
+
+class Box {
+	public i64 x;
+	public Box(i64 x) { self.x = x; }
+}
+
+/// Parenthesized `(b) = null;` inside a closure must still block narrowing -> E0119 (no SIGSEGV).
+void round2JudgeRegressions1() {
+	Box? b = Box(7);
+	var clear = () => { (b) = null; };
+	if (b != null) {
+		clear();
+		Console.print(b.x); // 18: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+/// Nested closure mutating outer closure's optional must also block narrowing -> E0119.
+void round2JudgeRegressions2() {
+	var outer = () => {
+		Box? b = Box(7);
+		var clear = () => { b = null; };
+		if (b != null) {
+			clear();
+			Console.print(b.x); // 19: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+		}
+	};
+}

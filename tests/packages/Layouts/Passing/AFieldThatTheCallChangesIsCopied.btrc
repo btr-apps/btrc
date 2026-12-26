@@ -1,0 +1,78 @@
+//! A struct or an array of more than 16 bytes goes to a function by its address, and is a copy all the same.
+
+import Library.Core.Collections.Array;
+import Library.Testing.Test;
+
+struct Matrix {
+	public f32[16] at = [0.0; 16];
+	public f32 first() { return self.at[0]; }
+	public f32 after(Shelf shelf) { shelf.empty(); return self.at[0]; }
+}
+
+struct Track { public string name = ""; public i64 plays = 0; public Matrix gain = Matrix(); }
+
+struct Scene { public i64 id = 0; public Matrix fixed = Matrix(); public Matrix moved = Matrix(); }
+
+interface IChange { void change(Shelf shelf); }
+
+class Mover implements IChange { public Mover() {} public void change(Shelf shelf) { shelf.scene.moved.at[0] = 7.0; } }
+
+class Box { public Matrix kept = Matrix(); public Box(f32 first) { self.kept.at[0] = first; } }
+
+class Shelf {
+	public Box box = Box(1.0);
+	public Scene scene = Scene();
+	public Track track = Track("Intro");
+	public Matrix still = Matrix();
+	public Shelf() { self.still.at[0] = 3.0; self.scene.fixed.at[0] = 4.0; }
+	public void empty() { self.box = Box(2.0); }
+	f32 replaced(Matrix m) { self.empty(); return m.at[0]; }
+	f32 swapped(Matrix m, IChange change) { change.change(self); return m.at[0]; }
+	string renamed(Track track) { self.track = Track("Outro" + f"{self.track.plays}", 5); return track.name; }
+	string named(Track track) { return track.name; }
+	public f32 run(IChange change) { return self.replaced(self.box.kept) + self.box.kept.after(self) * 10.0 + self.swapped(self.scene.moved, change) * 100.0; }
+	public f32 stay(IChange change) { return self.replaced(self.still) + self.swapped(self.scene.fixed, change) * 10.0 + self.still.first() * 100.0; }
+	public string names() { return self.renamed(self.track) + self.named(self.track) + self.renamed(self.track) + self.named(self.track); }
+}
+
+@test void aFieldThatTheCallChangesIsCopied() {
+	Test.prints(["21 343 IntroOutro0Outro0Outro5"]);
+	Shelf shelf = Shelf();
+	Console.print(f"{shelf.run(Mover())} {shelf.stay(Mover())} {shelf.names()}");
+}
+
+interface INamed { string named(i32 times); }
+
+struct Person implements INamed, IHashable {
+	public string name = ""; public i64 age = 0; public i64 height = 0; public string city = "";
+	public bool operator ==(Person other) { return self.age == other.age; }
+	public u64 hashCode() { return u64(self.age); }
+	public string named(i32 times) { return self.name + f"{times}"; }
+	public i64 operator [](i64 index) { return self.age * index; }
+	public i64 double { get { return self.age * 2; } }
+	public static Person of(string name) { return Person(name, 1, 2, ""); }
+}
+
+i64 ages(Vector<Person> all) { i64 sum = 0; for each in all { sum += each.age; } return sum; }
+
+string say(INamed named) { return named.named(3); }
+
+@test void membersThatGeneratedCodeCalls() {
+	Test.prints([
+		"true 1 false true 71", "true Person(name = \"Ann\", age = 30, height = 170, city = \"Bern\") 120 60 Ann3",
+		"Ann2 true 2", "Bob4 Ann5 Eve6", "2 Bob Bob1 Cid1",
+	]);
+	Person ann = Person("Ann", 30, 170, "Bern");
+	Person bob = Person("Bob", 40, 180, "Bonn");
+	Vector<Person> all = [ann, bob, Person.of("Cid")];
+	Console.print(f"{all.contains(bob)} {all.indexOf(bob)} {ann == bob} {ann == ann} {ages(all)}");
+	Map<Person, i64> map = {ann: 1, bob: 2}; Person? key = ann; i64? two = map[bob];
+	Console.print(f"{map.has(ann)} {ann} {bob[3]} {ann.double} {say(ann)}");
+	if (key != null && two != null) { Console.print(f"{key.named(2)} {all.contains(key)} {two}"); }
+	INamed boxed = bob; Function<string(i32)> bound = ann.named; ann.name = "Eve";
+	Console.print(f"{boxed.named(4)} {bound(5)} {ann.named(6)}");
+	Set<Person> set = Set(); set.add(ann); set.add(bob); set.add(ann);
+	all.sortBy((Person a, Person b) => b.age - a.age);
+	Vector<string> names = all.map((Person each) => each.named(1));
+	Console.print(f"{set.length} {all[0].name} {names[0]} {names[2]}");
+}

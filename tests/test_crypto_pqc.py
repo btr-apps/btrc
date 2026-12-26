@@ -308,14 +308,17 @@ void main() {
 		return;
 	}
 	if (mode == "server_default" || mode == "server_pq_only") {
-		TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
+		TLSServerConfig cfg = TLSServerConfig.fromPEMFiles(Runtime.arg(2), Runtime.arg(3));
 		if (mode == "server_pq_only") {
 			cfg.supportedGroups = [TLSNamedGroup.X25519MLKEM768];
 		}
 		TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 		try {
 			Stdio.writeStdout(f"{srv.localAddr().port}\n");
-			TLSStream s = srv.acceptAndHandshake();
+			TLSStream? s = srv.acceptAndHandshake();
+			if (s == null) {
+				throw StateError("no client");
+			}
 			try {
 				MemoryRange<u8> got = s.readExact(7);
 				s.writeText("pq:" + string.fromBytes(got));

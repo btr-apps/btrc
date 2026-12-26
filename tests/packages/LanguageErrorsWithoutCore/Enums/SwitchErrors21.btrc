@@ -1,0 +1,17 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// continue inside switch outside loop fails E0117.
+void switchErrors21() {
+	switch (Quality.Draft) {
+		case Quality.Draft: continue; // 23: error E0117: 'continue' is only for the body of a loop
+		case Quality.Full: Console.print(i64(1));
+	}
+}

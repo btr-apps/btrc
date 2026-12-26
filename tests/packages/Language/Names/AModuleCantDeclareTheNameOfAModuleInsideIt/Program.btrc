@@ -1,0 +1,15 @@
+//! Names: what a name is, and the names that C can't use as they are.
+
+import LanguageTests.Names.AModuleCantDeclareTheNameOfAModuleInsideIt.Program.Note;
+import Library.Testing.Test;
+
+class Tone {
+	public static i64 middle() {
+		return 60;
+	}
+}
+
+@test void aModuleCantDeclareTheNameOfAModuleInsideIt() {
+	Test.prints(["121"]);
+	Console.print(Tone.middle() + middle());
+}

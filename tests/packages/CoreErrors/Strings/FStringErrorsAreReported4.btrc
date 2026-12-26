@@ -1,0 +1,5 @@
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
+
+void fStringErrorsAreReported4() {
+	Console.print(f"a {1"); // 22: error E0001: a string is in double quotes on one line
+}

@@ -1,0 +1,61 @@
+//! The language, end to end: programs that build and what they print, and the error a wrong program gets. A part of the language with many
+//! tests has a file of its own, like test_optionals.py. test_language_files.py has what the language's own files can declare.
+
+import Library.Testing.Test;
+import Objects.Counters;
+
+i64 zero<T>() {
+	return 0;
+}
+
+@test void aCallGivesEveryTypeParameterOfItsFunctionAType1() {
+	Test.prints(["0"]);
+	Console.print(zero<bool>());
+}
+
+A keep<A, B>(A a) {
+	return a;
+}
+
+@test void aCallGivesEveryTypeParameterOfItsFunctionAType2() {
+	Test.prints(["3"]);
+	i64 n = 3;
+	Console.print(keep<i64, bool>(n));
+}
+
+T make<T : number>() {
+	return 7;
+}
+
+/// One that is only in the result is the type that is expected there.
+@test void aCallGivesEveryTypeParameterOfItsFunctionAType3() {
+	Test.prints(["7", "7.5"]);
+	i64 n = make();
+	Console.print(n);
+	f64 x = make() + 0.5;
+	Console.print(x);
+}
+
+T kept<T : object>(T a, T b) {
+	T held = a;
+	held = b;
+	return held;
+}
+
+@test void aGenericFunctionCantAssignAParameterThatCanBeAnObject() {
+	Test.prints(["5", "5", "1"]);
+	Counter c = Counter(1);
+	Counter d = kept(c, Counter(5));
+	Console.print(d.value());
+}
+
+T pick<T>(T? a, T b, T c) {
+	return a || c;
+}
+
+@test void aTypeParameterTakesTheWiderTypeBesideAnOptionalParameter() {
+	Test.prints(["5"]);
+	i32 k = 2;
+	i64 n = 5;
+	Console.print(pick(null, k, n));
+}

@@ -7,8 +7,8 @@ from collections.abc import Callable, Iterable
 from functools import cache
 
 from . import sharing
-from .effects import CLASS, OWN, SELF, STATIC, VALUE, WRITE
-from .restrictions import advice, covers, ends_later, matching_forbid, plain
+from .restrictions import CLASS, CLOSED, FACTS, HAS, KEPT, OWN, SELF, STATIC, VALUE, WRITE
+from .restrictions import CALLED_BY_C, advice, covers, ends_later, matching_forbid, plain
 
 
 def forward(path: str, made: dict):
@@ -41,11 +41,11 @@ def graph(modules: list[tuple[str, str, dict]]):
                 rows += [(key, row) for row in one.get("calls", ())]
             pairs += info.get("under", ())
 
-    def known(row: list) -> tuple[tuple, bool, bool, int | tuple]:
+    def known(row: list) -> tuple[tuple, bool, bool, int, int | tuple]:
         """The node that a call reaches, whether what it throws is caught, whether the code that calls it made all that
-        it gets, and the class of the object that has the method, if that isn't the method's own class: SELF for the
-        object of the code itself. A generic declaration's own node stands for an instance that the program has no code
-        of, which only a generic declaration that nothing uses can call."""
+        it gets, whether that code closes what it gives, and the class of the object that has the method, if that isn't
+        the method's own class: SELF for the object of the code itself. A generic declaration's own node stands for an
+        instance that the program has no code of, which only a generic declaration that nothing uses can call."""
         key = plainly(row, 1)
         if key not in nodes and key[1].endswith("'"):  # a function that is made a closure
             nodes[key] = {}
@@ -58,8 +58,8 @@ def graph(modules: list[tuple[str, str, dict]]):
             own = nodes[key[:3]]  # but for what it does with a value of a type parameter's type, which nobody knows
             nodes[key] = {**own, "vcalls": [each for each in own.get("vcalls", ()) if each[0].endswith("'")]}
             rows.extend((key, [*each[:5], *(each[5:] or key[3:])]) for each in own.get("calls", ()))
-        return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN), row[3] & (SELF | UNDER) or (
-            len(row) > 5 and row[-1][0] == CLASS and next(sharing.keys([row[-1][1:]])))
+        return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN), row[3] & CLOSED, (
+            row[3] & (SELF | UNDER) or len(row) > 5 and row[-1][0] == CLASS and next(sharing.keys([row[-1][1:]])))
 
     rows += [(known(base)[0], [*end[:3], UNDER, *end[4:]]) for base, end in pairs]
     return nodes, rows, pairs, known
@@ -243,7 +243,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                         state = GIVEN if risk else SENT if risk is None else PLAIN
                     reach = [*calls, *info.get("references", ())] if state is OWNED else calls
                     roots.append((what, forbid, state, (path, lbl, n), (opening, risk or "", forbids), (
-                        mod, lbl, n, *ctypes), reach))
+                        mod, lbl, n, *ctypes), [row for row in reach if forbid in shared or not row[3] & HAS]))
 
     both = [(plainly(base, 1), plainly(end, 1)) for base, end in pairs]
     below, above = sharing.ways(both), sharing.ways((end, base) for base, end in both)  # what extends or replaces what
@@ -262,7 +262,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         """What is known in a function that some code calls. An object that is released is no other thread's any more,
         but its destructor can change what it was given. A function that says itself that any thread can call it is
         checked by itself."""
-        if "given" in nodes.get(to, ()) and (forbid in shared or forbid == STATIC):  # it counts where it was made
+        if "given" in nodes.get(to, ()) and (forbid in shared or forbid in FACTS):  # it counts where it's made
             return None
         if to == VALUE and (state is not PLAIN or forbid in shared or not any(
                 covers(each, (forbid,)) for each in language.ends_later)):
@@ -308,7 +308,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     def search(forbid: str, changed: bool = False) -> dict[tuple, dict[tuple | None, tuple]]:
         """Every node that reaches one that breaks a restriction, with what is known there. For each class that its
         object has to be of for that, or None for any: the place in the search, and the next node on the way."""
-        states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (OWNED,) if forbid == STATIC else (PLAIN, LATER)
+        states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (OWNED,) if forbid in FACTS else (PLAIN, LATER)
         if forbid in entry and OWNED not in states:
             states += (OWNED,)
         todo = [(key, state, None) for state in states for key in suspects if broken(key, state, forbid, changed)]
@@ -317,9 +317,9 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             previous = callers(at[0])
             if forbid in entry and at[1] is OWNED:
                 previous = (*previous, *references(at[0]))
-            for key, caught, made, has in previous if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
-                if not fits(at[2], key, has):
-                    continue
+            for key, caught, made, closed, has in previous if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
+                if not fits(at[2], key, has) or closed and forbid == KEPT and broken(*at[:2], forbid):
+                    continue  # C doesn't have it any more when the code returns
                 type = at[2] or owners(at[0])[-1] if has == UNDER and not ends(key) else at[2] if has == SELF else None
                 for state in states:
                     if ({None, type}.isdisjoint(ahead.get((key, state), ())) and after(
@@ -355,9 +355,9 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         """Whether all that an error depends on is so: other code can change what any thread uses of a type or can run
         the closure in one of its fields, or a function changes what it's given or keeps a closure."""
         keys = [(plainly(key), field) for key, *field in what]
-        return all(keeps(key, *field) if field and isinstance(field[0], int) else
-                   (key if key in nodes else key[:3], OWNED) in search(STATIC, True) if field == [STATIC] else
-                   unsafe()(key, *field) if ends(key) else writes(key) for key, field in keys)
+        return all(keeps(to, *field) if field and isinstance(field[0], int) else (to if to in nodes else to[:3], OWNED)
+                   in search(*field, field == [STATIC]) if field and field[0] in FACTS else
+                   unsafe()(to, *field) if ends(to) else writes(to) for to, field in keys)
 
     for place, what, token, code, text in later:
         if holds(what):
@@ -367,7 +367,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         for what, own, given, (path, lbl, n), who, me, calls in starts:
             if own != forbid or not holds(what):
                 continue
-            ways = [(place, token, (*at, type)) for key, caught, made, has, token in calls
+            ways = [(place, token, (*at, type)) for key, caught, made, _, has, token in calls
                     if not (caught and forbid == err_eff) and (at := (key, after(given, key, made, forbid))) in ahead
                     for type, (place, _) in ahead[at].items() if fits(type, me, has)]
             if not ways:
@@ -383,7 +383,17 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(*last[:2], forbid, forbid in shared)[0]
-            why = why or ("" if call else advice(language, who[2], forbid))
+            helps = advice(language, who[2], forbid)
+            if covers((forbid,), language.waits) and [f"{WRITE}{key[0]}.{key[1]}", 0] in nodes.get(key, {}).get(
+                    "direct", ()):  # a static field
+                helps = (f": '{key[1]}' is made when it's first used, and another thread may be making it then: read "
+                         f"it before, and give this code the object in a variable or a field")
+            elif at := next((at for at, each in enumerate(chain) if each.startswith(CALLED_BY_C)), 0):
+                name, call = chain[at].removeprefix(CALLED_BY_C), []
+                chain = [*chain[:at - chain[at - 1].startswith(f"{name}.")], name]  # without the member that C gets
+                helps = helps and (f": C can call the closure of '{name}' then. If C calls it on the main thread, say "
+                                   f"thread = \"ui\" for that callback in btrc.toml")
+            why = why or ("" if call else helps)
             itself = forbid[0] == WRITE and forbid not in shared
             text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
                     f"{who[0]} {what} via {' > '.join([*chain, *call])}")

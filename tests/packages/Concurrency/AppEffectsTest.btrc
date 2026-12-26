@@ -1,0 +1,10 @@
+//! The rules are in one package, and the program that uses them in another.
+
+import Library.Testing.Test;
+
+@test void theWordsAreStillNames() {
+	Test.prints(["3"]);
+	i64 annotation = 1;
+	i64 forbids = 2;
+	Console.print(annotation + forbids);
+}

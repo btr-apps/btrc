@@ -7,6 +7,7 @@ import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.{Clock, Duration};
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
+import Library.System.FolderBackend;
 import Library.System.ProcFile;
 import Library.System.RawPosix;
 import Library.System.RawSignalMask;
@@ -19,6 +20,30 @@ u32 ignoredSignals() {
 
 MemoryRange<u8> ownStatus() {
 	return readProcFile("/proc/self/status", MemoryRange.allocate<u8>(STATUS_BYTES));
+}
+
+/// Whether there is a thread beside this one that doesn't hold back all of these signals.
+bool canAnotherThreadTake(Vector<Signal> signals) {
+	if (numberAfter(ownStatus(), "Threads:") <= 1) {
+		return false;
+	}
+	i64 wanted = 0;
+	for each in signals {
+		wanted |= i64(1) << i64(hostSignalNumber(each) - 1);
+	}
+	i64 own = numberAfter(readProcFile("/proc/thread-self/status", MemoryRange.allocate<u8>(STATUS_BYTES)), "Pid:");
+	for item in posixListFolder("/proc/self/task") {
+		if (item.name.parseI64() == own) {
+			continue;
+		}
+		try {
+			MemoryRange<u8> status = readProcFile(f"/proc/self/task/{item.name}/status", MemoryRange.allocate<u8>(STATUS_BYTES));
+			if ((numberAfter(status, "SigBlk:", 16) & wanted) != wanted) {
+				return true;
+			}
+		} catch (PlatformError ended) {}
+	}
+	return false;
 }
 
 /// The signals of one listener.
@@ -35,7 +60,7 @@ class PlatformSignalListener {
 		for each in signals {
 			sigaddset(self.set, hostSignalNumber(each));
 		}
-		if (numberAfter(ownStatus(), "Threads:") > 1) {
+		if (canAnotherThreadTake(signals)) {
 			throw StateError("make a SignalListener before the first thread: Linux gives a signal to any thread that doesn't hold it back");
 		}
 		pthread_sigmask(i32(SIG_BLOCK()), self.set, self.before);

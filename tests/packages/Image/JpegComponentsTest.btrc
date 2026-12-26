@@ -1,0 +1,25 @@
+//! Colors, sizes and formats that Library.Image reads and writes, against files and values made here from the formats' rules.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void adobeRgbMarkedInExifIsHonored() {
+	Test.prints(["Adobe RGB (1998)", "sRGB"]);
+	for name in ["r03", "r98"] { Console.print(space(JPEGCodec.decode(File.readBytes(f"data/AdobeRgbMarkedInExifIsHonored/{name}.jpg")))); }
+}
+
+@test void rgbJpegsKeepTheirColors() {
+	Test.prints(["254 10 20 255", "254 10 20 255", "254 0 0 255", "254 0 0 255"]);
+	for name in ["adobe", "names", "ycc", "jfif"] { Console.print(pixel(JPEGCodec.decode(File.readBytes(f"data/RgbJpegsKeepTheirColors/{name}.jpg")))); }
+}

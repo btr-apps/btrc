@@ -22,6 +22,7 @@ from pathlib import Path
 from btrc.build import build
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki, _run_ossl
 from manifests import manifest
+from patience import connection_of
 
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
@@ -104,6 +105,17 @@ def reads_slowly(conn: socket.socket, done: threading.Event) -> None:
         pass
 
 
+def certificate(test: unittest.TestCase, folder: Path) -> tuple[Path, Path]:
+    """A certificate for localhost that signs itself, and its key: `cert.pem` and `key.pem` in `folder`."""
+    openssl = _find_openssl3()
+    if openssl is None:
+        test.skipTest("needs OpenSSL 3 to make a certificate")
+    cert, key = folder / "cert.pem", folder / "key.pem"
+    _run_ossl(openssl, folder, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+              "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert))
+    return cert, key
+
+
 class LimitsTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -112,27 +124,26 @@ class LimitsTestCase(unittest.TestCase):
         cls.tmp = Path(cls._tmp.name)
 
     @classmethod
-    def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "", uses: str = "Core Crypto System Net") -> Path:
-        """Builds a program from `main`, which `uses` these libraries; `copies` are changed packages to use in place of the ones with these names."""
+    def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "", uses: str = "Core Crypto System Net", **target: str) -> Path:
+        """Builds a program from `main`, which `uses` these libraries; `copies` are changed packages to use in place of the ones with these names.
+        `target` can have the names `target` and `processor`."""
+        result = build(cls.package(name, main, copies, uses), cls.tmp / "store", jobs=4, profile=profile, **target)
+        if result.diagnostics:
+            raise AssertionError(result.diagnostics)
+        return result.executable
+
+    @classmethod
+    def package(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), uses: str = "Core Crypto System Net") -> Path:
+        """The folder of a new package with the program `main`, which `uses` these libraries."""
         package = cls.tmp / name
         package.mkdir()
         used = [f"Library.{other}" for other in uses.split() if f"Library.{other}" not in copies]
         (package / "btrc.toml").write_text(manifest(name, *used, folders=copies))
         (package / "Main.btrc").write_text(main)
-        result = build(package, cls.tmp / "store", jobs=4, profile=profile)
-        if result.diagnostics:
-            raise AssertionError(result.diagnostics)
-        return result.executable
+        return package
 
     def certificate(self) -> tuple[Path, Path]:
-        """A certificate for localhost that signs itself, and its key."""
-        openssl = _find_openssl3()
-        if openssl is None:
-            self.skipTest("needs OpenSSL 3 to make a certificate")
-        cert, key = self.tmp / "cert.pem", self.tmp / "key.pem"
-        _run_ossl(openssl, self.tmp, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-                  "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert))
-        return cert, key
+        return certificate(self, self.tmp)
 
     def tls(self, serve: Callable[[socket.socket, threading.Event], None]) -> Callable[[socket.socket, threading.Event], None]:
         """`serve` behind a TLS 1.3 handshake."""
@@ -176,7 +187,6 @@ DEFAULTS = """import Library.Core.Memory.Runtime;
 import Library.Crypto.Ed25519Keys;
 import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, Transport};
 import Library.Core.Time.Clock;
-import Library.System.File;
 
 /// Turned on, it leaves no room in the connection's buffer before the next write, whose time counts from `startNs`.
 class Stuffing {
@@ -247,6 +257,8 @@ class StuffedTransport implements ITransport {
 		self.tcp.writeAllBefore(data, deadlineNs == null ? null : deadlineNs + tookNs);
 	}
 
+	public i64? readNow(MemoryRange<u8> buffer) { return self.readBefore(buffer, null); }
+	public (i64, bool) writeNow(const MemoryRange<u8> data) { return self.writeUntilReadable(data, null); }
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAllBefore(data, deadlineNs);
 		return (data.length, true);
@@ -256,6 +268,17 @@ class StuffedTransport implements ITransport {
 
 	@closes @noThrow public void close() {
 		self.tcp.close();
+	}
+}
+
+/// `tcp`, once something has come from it. The time of a handshake begins then.
+TCPStream onceItSpeaks(@closes TCPStream tcp) {
+	try {
+		tcp.pollReadable(300000);
+		return tcp;
+	} catch (IError e) {
+		tcp.close();
+		throw e;
 	}
 }
 
@@ -292,12 +315,12 @@ void main() {
 			TLSStream.connect(peer, config).close();
 			report("shook hands", start, 0);
 		} else if (step == "tls-server") {
-			TLSServerConfig serving = TLSServerConfig.fromPEM(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+			TLSServerConfig serving = TLSServerConfig.fromPEMFiles(Runtime.arg(4), Runtime.arg(5));
 			if (limit > 0) {
 				serving.handshakeTimeoutMs = limit;
 			}
 			start = Clock.monotonicNanos();
-			TLSServer.handshakeOverTransport(TCPStream.connect(peer), serving).close();
+			TLSStream.serverOverTransport(TCPStream.connect(peer), serving).close();
 			report("shook hands", start, 0);
 		} else if (step == "channel") {
 			ChannelStream channel = limit > 0 ? ChannelStream.client(TCPStream.connect(peer), own, keys, limit) : ChannelStream.client(TCPStream.connect(peer), own, keys);
@@ -318,7 +341,7 @@ void main() {
 			report("closed", stuffing.startNs, limit > 0 ? limit : 2000);
 		} else {
 			// The other side of `channel-close`: after its handshake it waits until it is stopped.
-			ChannelStream channel = ChannelStream.server(TCPStream.connect(peer), own, keys);
+			ChannelStream channel = ChannelStream.server(onceItSpeaks(TCPStream.connect(peer)), own, keys);
 			try {
 				channel.receive();
 			} finally {
@@ -398,19 +421,22 @@ class TestDefaultDeadlines(LimitsTestCase):
 
     def test_channel_close_with_a_peer_that_stopped_reading(self) -> None:
         def shakes_hands_and_stops(conn: socket.socket, done: threading.Event) -> None:
-            with socket.create_server(("127.0.0.1", 0)) as listener:
-                other = subprocess.Popen([self.executable, "answer", str(listener.getsockname()[1]), "0"], stdout=subprocess.DEVNULL)
-                with listener.accept()[0] as answering:
-                    for source, target, count in ((conn, answering, 40), (answering, conn, 32), (conn, answering, 145), (answering, conn, 113)):
-                        while count > 0 and (data := source.recv(count)):
-                            target.sendall(data)
-                            count -= len(data)
-                    done.wait(KILL_AFTER)
-                other.kill()
-                other.wait()
+            for source, target, count in ((conn, answering, 40), (answering, conn, 32), (conn, answering, 145), (answering, conn, 113)):
+                while count > 0 and (data := source.recv(count)):
+                    target.sendall(data)
+                    count -= len(data)
+            done.wait(KILL_AFTER)
+
         for limit in (0, 300):
-            with self.subTest(limit=limit), peer(shakes_hands_and_stops) as port:
-                self.assertEqual(self.ends("channel-close", port, limit), "closed in time")
+            with self.subTest(limit=limit), socket.create_server(("127.0.0.1", 0)) as listener:
+                # This one is there first, since a program can take longer to start than a handshake may.
+                other = subprocess.Popen([self.executable, "answer", str(listener.getsockname()[1]), "0"], stdout=subprocess.DEVNULL)
+                try:
+                    with connection_of(other, listener, KILL_AFTER) as answering, peer(shakes_hands_and_stops) as port:
+                        self.assertEqual(self.ends("channel-close", port, limit), "closed in time")
+                finally:
+                    other.kill()
+                    other.wait()
 
 
 CHANNEL = """import Library.Core.Memory.Runtime;
@@ -445,12 +471,14 @@ void listen(ChannelStream channel) {
 void main() {
 	bool calls = Runtime.arg(1) == "client";
 	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
+	// What the client's handshake may take, in milliseconds.
+	i32 limit = i32(Runtime.arg(3).parseI64() || 0);
 	ChannelPairing attempt = ChannelPairing(identity(calls ? 1 : 2));
 	i64 start = Clock.monotonicNanos();
 	try {
 		TCPStream tcp = TCPStream.connect(peer, 5000);
 		tcp.setReadTimeout(10000);
-		ChannelStream channel = calls ? ChannelStream.pairAsClient(tcp, attempt, 500) : ChannelStream.pairAsServer(tcp, attempt, 5000);
+		ChannelStream channel = calls ? ChannelStream.pairAsClient(tcp, attempt, limit) : ChannelStream.pairAsServer(tcp, attempt, 10000);
 		try {
 			Console.print(channel.pairingCode);
 			Console.print(channel.peer == identity(calls ? 2 : 1).publicKey());
@@ -504,8 +532,8 @@ class TestChannelStream(LimitsTestCase):
         sent = bytearray()
         with socket.create_server(("127.0.0.1", 0)) as listener:
             def start(role: str) -> tuple[subprocess.Popen[str], socket.socket]:
-                process = subprocess.Popen([self.executable, role, str(listener.getsockname()[1])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                return process, listener.accept()[0]
+                process = subprocess.Popen([self.executable, role, str(listener.getsockname()[1]), "10000"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                return process, connection_of(process, listener, KILL_AFTER)
             server, to_server = start("server")
             client, to_client = start("client")
 
@@ -572,7 +600,7 @@ class TestChannelStream(LimitsTestCase):
     def test_the_handshake_has_one_deadline(self) -> None:
         for serve in (never_reads, drips):
             with self.subTest(serve.__name__), peer(serve) as port:
-                done = subprocess.run([self.executable, "client", str(port)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+                done = subprocess.run([self.executable, "client", str(port), "500"], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
                 self.assertEqual((done.returncode, done.stdout.splitlines()), (0, ["timed out in time"]), done.stderr)
 
 
@@ -650,16 +678,22 @@ string ask(SocketAddr address, string rootPem) {
 }
 
 void main() {
-	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2))));
+	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEMFiles(Runtime.arg(1), Runtime.arg(2)));
 	try {
 		SocketAddr address = server.localAddr();
 		string rootPem = File.readText(Runtime.arg(3));
 		TCPStream silent = TCPStream.connect(address);
 		try {
-			TLSPendingConnection first = server.accept();
+			TLSPendingConnection? first = server.accept();
+			if (first == null) {
+				throw StateError("no client");
+			}
 			try {
 				Task<string> answer = spawn(() => ask(address, rootPem));
-				TLSPendingConnection second = server.accept();
+				TLSPendingConnection? second = server.accept();
+				if (second == null) {
+					throw StateError("no client");
+				}
 				try {
 					Console.print(HANDSHAKE);
 					Console.print(answer.join());
@@ -691,7 +725,11 @@ SPAWN_CHANNEL = """TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Add
 				channel.close();
 			}
 		});
-		ChannelStream channel = ChannelStream.server(listener.accept(), key(2), trusting(key(1)));
+		TCPStream? accepted = listener.accept();
+		if (accepted == null) {
+			throw StateError("no client");
+		}
+		ChannelStream channel = ChannelStream.server(accepted, key(2), trusting(key(1)));
 		try {
 			channel.send(channel.receive() || MemoryRange.allocate<u8>(0));
 			Console.print(client.join());

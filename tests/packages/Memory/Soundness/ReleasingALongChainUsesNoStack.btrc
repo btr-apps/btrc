@@ -1,0 +1,27 @@
+//! What the compiler promises and must keep: a proven index stays in range, a restriction covers what a release runs, and releasing an
+//! object of any size works. Each program here broke one of those.
+
+import Library.Testing.Test;
+
+        class Node { public Node? next = null; }
+
+        class Link { public Function<bool()>? next = null; }
+
+@test void releasingALongChainUsesNoStack() {
+	Test.prints(["list", "closures"]);
+	
+        Node? head = null;
+        for (i64 i = 0; i < 1000000; i += 1) { Node n = Node(); n.next = head; head = n; }
+        head = null;
+        Console.print("list");
+        Link? last = null;
+        for (i64 i = 0; i < 300000; i += 1) {
+            Link made = Link();
+            Link? was = last;
+            made.next = () => was != null;
+            last = made;
+        }
+        last = null;
+        Console.print("closures");
+        
+}

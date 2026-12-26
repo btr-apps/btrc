@@ -1,0 +1,55 @@
+//! throw, try/catch/finally, checked / and %, Storage/Vector/string errors, and `as Type?`.
+
+import LanguageTests.Errors.ThrowTryCatchFinallyAndMultiCatch.Helper;
+import Library.Testing.Test;
+
+string probe(i64 kind) {
+	try {
+		i64 v = failWith(kind);
+		return f"ok:{v}";
+	} catch (ArithmeticError e) {
+		return f"arith:{e.message()}";
+	} catch (Error e) {
+		IError? c = e.cause;
+		string tail = c != null ? c.message() : "none";
+		return f"err:{e.message()}:{tail}";
+	} catch (IError e) {
+		return f"ierr:{e.message()}";
+	}
+}
+
+void rethrower() {
+	try {
+		failWith(1);
+	} catch (ArithmeticError e) {
+		Console.print("caught-inner");
+		throw e;
+	} finally {
+		Console.print("inner-finally");
+	}
+}
+
+@test void throwTryCatchFinallyAndMultiCatch() {
+	Test.prints([
+		"ok:42", "arith:bad math", "ierr:file:a.txt", "err:wrapped:root", "caught-inner", "inner-finally",
+		"outer:bad math", "fin-only", "caught-fin-only",
+	]);
+	Console.print(probe(0));
+	Console.print(probe(1));
+	Console.print(probe(2));
+	Console.print(probe(3));
+	try {
+		rethrower();
+	} catch (IError e) {
+		Console.print(f"outer:{e.message()}");
+	}
+	try {
+		try {
+			throw Error("fin-pass");
+		} finally {
+			Console.print("fin-only");
+		}
+	} catch (Error e) {
+		Console.print("caught-fin-only");
+	}
+}

@@ -1,0 +1,37 @@
+//! Inheritance, end to end: a class that extends another, methods that replace the parent's, abstract classes and interfaces. Programs that
+//! build and what they print, and the error a wrong program gets.
+
+import Library.Testing.Test;
+
+class Base {
+	public i64 n = 0;
+	Vector<Function<void()>> kept = [];
+
+	public Base() {
+		self.n = 1;
+		self.kept.push(() => { self.start(); });
+	}
+
+	public void start() {
+		self.n += 1;
+	}
+
+	public void later() {
+		self.n += 2;
+	}
+}
+
+class Kid extends Base {
+	public string name = "a";
+
+	public override void start() {
+		self.n = self.name.length;
+	}
+}
+
+@test void aConstructorUsesNoMethodThatAClassReplaces2() {
+	Test.prints(["1"]);
+	Kid kid = Kid();
+	Console.print(kid.n);
+	kid.kept.clear(); // its function has the kid
+}

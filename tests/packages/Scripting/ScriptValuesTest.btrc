@@ -1,0 +1,167 @@
+//! Values that the host, a script and another engine share: who keeps them, and what frees them.
+
+import Library.Core.Memory.WeakRef;
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.{Bytecode, Engine, Error, Opcode, Value};
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+@test void aBranchWithAnotherNumberOfOperandsIsRefused() {
+	Test.prints(["invalid bytecode: instruction 4 of '<script>' has 0 operands or 1"]);
+	// One way to instruction 4 leaves a value behind that the other one doesn't have.
+	CompiledFunction top = CompiledFunction("<script>");
+	Vector<ScriptInstruction> code = top.chunk.code;
+	// A literal condition would let the translator remove one of those paths.
+	i64 flag = top.chunk.addConstant(ScriptValue.ofText("flag"));
+	code.push(ScriptInstruction(ScriptOpcode.GetGlobal, flag, 0, 1));
+	code.push(ScriptInstruction(ScriptOpcode.JumpIfFalse, 4, 0, 1));
+	code.push(ScriptInstruction(ScriptOpcode.LoadNull, 0, 0, 1));
+	code.push(ScriptInstruction(ScriptOpcode.Nop, 0, 0, 1));
+	code.push(ScriptInstruction(ScriptOpcode.LoadNull, 0, 0, 1));
+	code.push(ScriptInstruction(ScriptOpcode.Return, 0, 0, 1));
+	try {
+		ScriptEngine engine = ScriptEngine();
+		engine.setGlobal("flag", ScriptValue.ofBool(true));
+		engine.run(CompiledScript([top]));
+		Console.print("ran");
+	} catch (ScriptRuntimeError e) {
+		Console.print(e.text);
+	}
+}
+
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	} catch (ScriptSandboxError e) {
+		return f"denied: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+/// Default permissions with every host function in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+ScriptEngine engineOf(i64 items) {
+	ScriptPermissions permissions = granting(["keep", "drop", "close"]);
+	permissions.maxInstructions = 100000000;
+	permissions.maxMemoryItems = items;
+	return ScriptEngine(permissions);
+}
+
+ScriptValue global(ScriptEngine engine, string name) {
+	return engine.getGlobal(name) || ScriptValue.ofNull();
+}
+
+@test void aListOfTheHostGoesWithTheScriptsThatHaveIt() {
+	Test.prints(["true", "[x, x, y]", "2 true"]);
+	ScriptEngine engine = engineOf(3000);
+	engine.eval("let last = null; fn frame(list, map) { let own = {list: list, map: map}; push(list, own); map.own = own; last = own; return len(list); }");
+	i64 most = 0;
+	for (i64 i = 0; i < 20000; i += 1) {
+		Vector<ScriptValue> list = [ScriptValue.ofInt(i)];
+		// Two values of one list, and the list of another one.
+		Map<string, ScriptValue> map = {"list": ScriptValue.ofList(list), "lists": ScriptValue.ofList([ScriptValue.ofList(list)])};
+		engine.call("frame", [ScriptValue.ofList(list), ScriptValue.ofMap(map)]);
+		most = Math.max(most, engine.memoryItemsUsed);
+	}
+	Console.print(most <= 3000);
+	// The last ones are still there, and still the same list.
+	Console.print(engine.eval("last.map.list[0] = 'x'; last.list[1].map.name = 'y'; str([last.list[0], last.map.lists[0][0], last.map.name])").toString());
+	// One that the host still has stays the host's.
+	Vector<ScriptValue> mine = [ScriptValue.ofInt(1)];
+	engine.call("frame", [ScriptValue.ofList(mine), ScriptValue.ofMap({})]);
+	engine.eval("last = null");
+	engine.eval("for (let i = 0; i < 3000; i += 1) { let r = [i]; r[0] = r; }");
+	mine[0] = ScriptValue.ofInt(2);
+	Console.print(f"{mine.length} {(mine[1].asMap()["list"] || ScriptValue.ofNull()).asList() === mine}");
+	mine.clear(); // it has a map that has it
+}
+
+@test void aScriptThatReturnsNearItsInstructionLimit() {
+	Test.prints(["42"]);
+	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(64, 8, 100));
+	Console.print(engine.eval("42").asInt());
+}
+
+/// How far a script gets with `budget` instructions, and what the engine can do after it.
+(string, i64) stopped(string source, i64 budget) {
+	ScriptPermissions permissions = ScriptPermissions();
+	permissions.maxInstructions = budget;
+	ScriptEngine engine = ScriptEngine(permissions);
+	engine.eval("let n = 0; let list = [0]; fn count() { for (let i = 0; i < 100000; i += 1) { n += 1; } } fn fail() { for (let i = 0; i < 100000; i += 1) { n += 1; if (i == 9) { let x = list[i]; } } }");
+	string result = attempt(engine, source);
+	i64 used = engine.instructionsUsed;
+	i64 reached = global(engine, "n").asInt();
+	string again = attempt(engine, "n = 0; 5");
+	return (f"{result} {used - budget} {reached} {again}", used);
+}
+
+@test void theBudgetEndsAtTheSameInstructionEveryTime() {
+	Test.prints(["true", "error: list index 9 out of range (length 1) 0 10 5", "true", "100 0 100 5", "true"]);
+	// The script gets to the end of the budget.
+	bool isSteady = true;
+	for (i64 budget = 400; budget < 500; budget += 1) {
+		var (line, _) = stopped("count()", budget);
+		isSteady = isSteady && line.startsWith(f"limit: instruction budget exceeded ({budget}) 1 ") && line.endsWith(" 5");
+	}
+	Console.print(isSteady);
+	// Give each path exactly the instructions it used, then stop it one instruction earlier.
+	for source in ["fail()", "try { fail(); } catch (e) { n = 100; } n"] {
+		var (_, cost) = stopped(source, 1000);
+		var (exact, _) = stopped(source, cost);
+		var (shorter, _) = stopped(source, cost - 1);
+		Console.print(exact);
+		Console.print(shorter.startsWith(f"limit: instruction budget exceeded ({cost - 1}) 1 ") && shorter.endsWith(" 5"));
+	}
+}
+
+void link(ScriptEngine a, ScriptEngine b) {
+	a.eval("let mine = {name: 'a', get: null}; mine.get = () => mine;");
+	b.eval("let mine = {name: 'b', get: null}; mine.get = () => mine;");
+	a.setGlobal("other", global(b, "mine"));
+	b.setGlobal("other", global(a, "mine"));
+	a.eval("mine.other = other;");
+	b.eval("mine.other = other; other = null;");
+}
+
+@test void valuesOfTwoEnginesThatReferToEachOtherAreFreed() {
+	Test.prints(["[b, a, a, a]", "changed1", "changed", "0 0", "b", "false"]);
+	ScriptEngine a = engineOf(3000);
+	ScriptEngine b = engineOf(3000);
+	link(a, b);
+	Console.print(a.eval("str([mine.other.name, mine.other.other.name, mine.other.get().other.name, other.other.get().name])").toString());
+	// A change of one engine is one for both.
+	b.eval("mine.other.name = 'changed'; push(mine.list = [], mine.other);");
+	Console.print(a.eval("mine.name + str(len(mine.other.list))").toString());
+	a.close();
+	Console.print(b.eval("mine.other.name").toString());
+	b.close();
+	Console.print(f"{a.memoryItemsUsed} {b.memoryItemsUsed}");
+
+	// What the host has of either keeps it, also after both engines are gone.
+	ScriptValue kept = ScriptValue.ofNull();
+	WeakRef<Map<string, ScriptValue>> seen = WeakRef<Map<string, ScriptValue>>({});
+	{
+		ScriptEngine c = engineOf(3000);
+		ScriptEngine d = engineOf(3000);
+		link(c, d);
+		kept = global(c, "mine");
+	}
+	Map<string, ScriptValue> map = kept.asMap();
+	Console.print(f"{(map["other"] || ScriptValue.ofNull()).asMap()["name"] || ScriptValue.ofNull()}");
+	seen = WeakRef<Map<string, ScriptValue>>(map);
+	map = {};
+	kept = ScriptValue.ofNull();
+	Console.print(seen.value != null);
+}

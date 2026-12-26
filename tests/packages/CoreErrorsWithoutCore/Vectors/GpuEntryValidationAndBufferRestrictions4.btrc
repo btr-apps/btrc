@@ -1,0 +1,8 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+@gpu(vertex) void b() {} // 14: error E0103: expected a gpuvertexoutput, found void
+
+/// A vertex shader returns a position or a struct with a field marked @position.
+void gpuEntryValidationAndBufferRestrictions4() {
+	
+}

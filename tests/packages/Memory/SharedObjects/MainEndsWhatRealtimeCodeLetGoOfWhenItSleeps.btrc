@@ -1,0 +1,196 @@
+//! Objects that other threads can reach, and what realtime code lets go of last. That waits until the realtime code is over or, if other
+//! threads could reach the object, until `main`'s thread ends an object that has a destructor, sleeps, or ends a call from C, and has no
+//! mutex locked.
+
+import Library.Core.Collections.{Array, Deque};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+class Log { public static Atomic<i64> gone = Atomic<i64>(0); }
+
+class Note { public Note() {} ~Note() { Log.gone.add(1); } }
+
+class Holder { public Note? held = Note(); @send @realtime public void clear() { self.held = null; } }
+
+@test void mainEndsWhatRealtimeCodeLetGoOfWhenItSleeps() {
+	Test.prints(["gone"]);
+	Holder holder = Holder();
+	VoidTask other = spawn(() => holder.clear());
+	while (Log.gone.get() == 0) { Clock.sleepMillis(1); }
+	Console.print("gone");
+}
+
+class Ended {
+	public MutexGuard<i64> guard = Mutex<i64>(0).lock();
+	public Atomic<i64> onMain = Atomic<i64>(0);
+	public Atomic<i64> elsewhere = Atomic<i64>(0);
+	public Ended() { self.guard.unlock(); }
+}
+
+class Part {
+	Ended ended;
+	i64 bit;
+	public Part(Ended ended, i64 number) { self.ended = ended; self.bit = 1 << number; }
+	~Part() {
+		try {
+			self.ended.guard.value = 0;
+		} catch (IError error) {
+			bool isMain = false;
+			try { isMain = !error.message().contains("another thread"); } catch (IError never) {}
+			(isMain ? self.ended.onMain : self.ended.elsewhere).add(self.bit);
+		}
+	}
+	public void touch() {}
+}
+
+struct Pair {
+	public i64 number;
+	public Part? part = null;
+	public Pair(i64 number) { self.number = number; }
+	@mut public void fill(Part part) { self.part = part; }
+	@mut public i64 give(Part part) { self.part = part; return self.number; }
+}
+
+struct Around {
+	public Pair pair = Pair(1);
+	@mut public void fill(Part part) { self.pair.fill(part); }
+}
+
+enum Kind { None, One(Part part) }
+
+class Inner {
+	public Part? part = null;
+}
+
+class Box {
+	public Ended ended = Ended();
+	public Part? field = null;
+	public Inner? inner = null;
+	public Pair pair = Pair(1);
+	public Pair? maybe = null;
+	public Around? around = null;
+	public (i64, Part)? both = null;
+	public Kind kind = Kind.None;
+	public Function<void(Kind)>? run = null; // no other closure has this type, since each of them would count here
+	public Vector<Part>? list = null;
+	public Vector<Part?>? slots = null;
+	public Map<string, Part>? map = null;
+	public Array<Inner>? array = null;
+	public Deque<Part>? deque = null;
+	public Vector<Pair>? pairs = null;
+	public Pair[1] fixed = [Pair(1)];
+	@send @realtime void clear() {
+		self.field = null;
+		self.inner = null;
+		self.pair.part = null;
+		self.maybe = null;
+		self.around = null;
+		self.both = null;
+		self.kind = Kind.None;
+		self.run = null;
+		self.list = null;
+		self.slots = null;
+		self.map = null;
+		self.array = null;
+		self.deque = null;
+		self.pairs = null;
+		self.fixed[0].part = null;
+	}
+}
+
+Function<void(Kind)> touches(Part part) { return (_kind) => part.touch(); }
+
+void fill(Box box) {
+	Ended ended = box.ended;
+	box.field = Part(ended, 0);
+	Inner inner = Inner();
+	box.inner = inner;
+	inner.part = Part(ended, 1);
+	box.pair.fill(Part(ended, 2));
+	Pair pair = Pair(1);
+	pair.give(Part(ended, 3));
+	box.maybe = pair;
+	Around around = Around();
+	around.fill(Part(ended, 4));
+	box.around = around;
+	box.both = (1, Part(ended, 5));
+	box.kind = Kind.One(Part(ended, 6));
+	box.run = touches(Part(ended, 7));
+	Vector<Part> list = Vector<Part>();
+	list.push(Part(ended, 8));
+	box.list = list;
+	list.push(Part(ended, 9));
+	list.insert(0, Part(ended, 10));
+	Vector<Part?> slots = Vector<Part?>();
+	slots.push(null);
+	box.slots = slots;
+	slots[0] = Part(ended, 11);
+	Map<string, Part> map = Map<string, Part>();
+	box.map = map;
+	map["a"] = Part(ended, 12);
+	Array<Inner> array = Array<Inner>(1, Inner());
+	box.array = array;
+	Inner other = Inner();
+	other.part = Part(ended, 13);
+	array[0] = other;
+	Deque<Part> deque = Deque<Part>();
+	box.deque = deque;
+	deque.pushBack(Part(ended, 14));
+	deque.pushFront(Part(ended, 15));
+	Vector<Pair> pairs = Vector<Pair>();
+	pairs.push(Pair(1));
+	box.pairs = pairs;
+	Pair last = Pair(2);
+	last.fill(Part(ended, 16));
+	pairs[0] = last;
+	box.fixed[0].part = Part(ended, 17);
+}
+
+@test void whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain1() {
+	Test.prints(["0", "262143", "0"]);
+	Mutex<Box> box = Mutex<Box>(Box());
+	MutexGuard<Box> writing = box.lock();
+	fill(writing.value);
+	Atomic<bool> started = Atomic<bool>(false);
+	Atomic<bool> over = Atomic<bool>(false);
+	VoidTask other = spawn(() => {
+	    started.set(true);
+	    box.lock().value.clear();
+	    over.set(true);
+	});
+	while (!started.get()) {}
+	
+	writing.unlock();
+	while (!over.get()) {}
+	i64 early = box.lock().value.ended.onMain.get();
+	{ Part own = Part(Ended(), 0); }
+	Console.print(early);
+	Console.print(box.lock().value.ended.onMain.get());
+	Console.print(box.lock().value.ended.elsewhere.get());
+}
+
+@test void whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2() {
+	Test.prints(["0", "262143", "0"]);
+	Mutex<Box> box = Mutex<Box>(Box());
+	MutexGuard<Box> writing = box.lock();
+	
+	Atomic<bool> started = Atomic<bool>(false);
+	Atomic<bool> over = Atomic<bool>(false);
+	VoidTask other = spawn(() => {
+	    started.set(true);
+	    box.lock().value.clear();
+	    over.set(true);
+	});
+	while (!started.get()) {}
+	fill(writing.value);
+	writing.unlock();
+	while (!over.get()) {}
+	i64 early = box.lock().value.ended.onMain.get();
+	{ Part own = Part(Ended(), 0); }
+	Console.print(early);
+	Console.print(box.lock().value.ended.onMain.get());
+	Console.print(box.lock().value.ended.elsewhere.get());
+}

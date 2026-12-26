@@ -357,7 +357,7 @@ void main() {
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
 import Library.Core.Data.JSON;
-import Library.System.{Env, ProcessMetrics};
+import Library.System.{Env, ProcessMetrics, TargetOS};
 import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
@@ -412,7 +412,8 @@ void main() {
 	jobs.close();
 	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && jobs.add(false).isNone);
 
-	// Resident memory is reported in bytes, a whole number of pages.
+	// Resident memory is reported in bytes, a whole number of pages. A page in a browser isn't told it, and says so.
+	bool isKnown = PlatformInfo.current().target != TargetOS.Web;
 	ProcessSnapshot s0 = ProcessMetrics.sample(10);
 	i64 burn = 0;
 	for (i64 i = 0; i < 50000; i += 1) { burn += i; }
@@ -420,8 +421,8 @@ void main() {
 	ProcessDelta d = ProcessMetrics.diff(s0, s1);
 	i64 page = Env.pageSize();
 	ProcessSnapshot unknown = ProcessSnapshot(null, null, s0.wallNanos);
-	Console.print(burn > 0 && s0.hasUsage && s1.hasUsage && !unknown.hasUsage
-		&& page > 0 && s0.rssBytes > 0 && s0.rssBytes % page == 0
+	Console.print(burn > 0 && s0.hasUsage == isKnown && s1.hasUsage == isKnown && !unknown.hasUsage
+		&& page > 0 && (s0.rssBytes > 0) == isKnown && s0.rssBytes % page == 0
 		&& s0.peakRSSBytes >= s0.rssBytes && s1.peakRSSBytes >= s0.peakRSSBytes
 		&& s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && JSON.stringify(s1.toJSONValue()).contains("rss_bytes"));
 }
@@ -514,7 +515,7 @@ void main() {
 			break;
 		}
 	}
-	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.ELF64) && selfSyms.length > 0 && foundMain);
+	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.ELF64 || selfFmt == BinaryFormat.PeCoff) && selfSyms.length > 0 && foundMain);
 }
 """, args=[str(elf_p), str(macho_p), str(pe_p), str(bad_elf_p), str(bad_pe_p)])
             self.assertEqual(lines, ["true"] * 9)
@@ -727,8 +728,7 @@ void main() {
 	SocketAddr sa4 = SocketAddr.parse("127.0.0.1:8080");
 	SocketAddr sa6 = SocketAddr.parse("[::1]:9000");
 	Console.print(sa4.toString() == "127.0.0.1:8080" && sa6.toString() == "[::1]:9000" && SocketAddr.tryParse("bad") == null);
-	Vector<string> locIps = DNS.resolve("localhost");
-	Console.print(locIps.contains("127.0.0.1"));
+	Console.print(DNS.resolveIPv4("localhost").contains(IPv4Addr.localhost()));
 	Vector<string> hostHits = DNS.parseHostsContent("# comment\\n10.0.0.5\\tapi.local mybox\\n", "API.LOCAL");
 	Console.print(hostHits.length == 1 && hostHits[0] == "10.0.0.5");
 
@@ -757,7 +757,10 @@ void main() {
 		TCPStream client = TCPStream.connect(bound);
 		try {
 			Console.print(!client.isClosed && listener.pollAcceptable(2000));
-			TCPStream server = listener.accept();
+			TCPStream? server = listener.accept();
+			if (server == null) {
+				throw StateError("no client");
+			}
 			try {
 				Console.print(!server.isClosed && client.peerAddr().port == bound.port && server.peerAddr().port == client.localAddr().port);
 				HTTPHeaders h = HTTPHeaders();
@@ -783,7 +786,10 @@ void main() {
 		MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
 		TCPStream c2 = TCPStream.connect(bound);
 		try {
-			TCPStream s2 = listener.accept();
+			TCPStream? s2 = listener.accept();
+			if (s2 == null) {
+				throw StateError("no client");
+			}
 			s2.close();
 			c2.pollReadable(2000);
 			c2.read(drain);
@@ -838,7 +844,7 @@ import Library.System.File;
 bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 	Task<bool> t = spawn(() => {
 		cli.sendLine("worker-line");
-		MemoryRange<u8>? fr = cli.recvFrame(1024, -1);
+		MemoryRange<u8>? fr = cli.recvFrame(1024, null);
 		if (fr != null) {
 			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
 		}
@@ -847,7 +853,7 @@ bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 	string? got = null;
 	bool workerOk = false;
 	try {
-		got = srv.recvLine(1024, -1);
+		got = srv.recvLine(1024, null);
 		srv.sendFrame("reply".toBytes());
 	} catch (IError error) {
 		srv.disconnect();
@@ -872,11 +878,11 @@ void main() {
 					string? gotLine = uServer.recvLine(1024, 2000);
 					uServer.sendFrame("bin-frame-42".toBytes());
 					MemoryRange<u8>? gotFrame = uClient.recvFrame(1024, 2000);
-					// Also verify -1 blocking delegation on read/recvLine/recvFrame and @send ops from worker thread.
+					// Also verify calls without a limit on read/recvLine/recvFrame and @send ops from worker thread.
 					uClient.sendLine("neg-timeout-line");
-					string? gotNegLine = uServer.recvLine(1024, -1);
+					string? gotNegLine = uServer.recvLine(1024, null);
 					uServer.sendFrame("neg-timeout-frame".toBytes());
-					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, -1);
+					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, null);
 					bool sendThreadOk = unixSendBlockingRoundTrip(uClient, uServer);
 					bool timedOut = false;
 					try {

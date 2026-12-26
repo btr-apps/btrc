@@ -1,12 +1,15 @@
 """usage: btrc-build <command> <path...> [options]
 
 Commands:
+  new <folder>      Write an app with a window and a test, to start from. The folder's name is the app's
   build <pkg>       Build a package's program, or with --as KIND a library for C. --target names another system, and
                     --processor one of its processors, such as aarch64
   run <pkg>         Build and run a package, with the arguments behind `--`
   check <pkg>       Type-check a package without C compilation or linking
-  test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples. It fails if objects of
-                    the program are left that keep each other, which a debug build lists when it ends
+  test <path...> [name...]        Run the tests of packages, or of those whose names have one of these parts, each in a
+                    process of its own. A test whose program hasn't changed since it passed doesn't run again, and one
+                    that leaves objects which keep each other fails. A package whose program lists no tests runs, with
+                    its fenced doc samples after it
   fmt <path...>     Format source files in place (or verify with --check)
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples, which can use Library.Core
@@ -42,8 +45,8 @@ from .build import ENGINE, LANGUAGE, Inputs, alone, build
 VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
           "--language": LANGUAGE, "--target": "", "--processor": "", "--profile": "", "--as": ""}
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
-TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "dap": "btrc-editor",
-         "live": "btrc-dev", "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
+TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-test", "lsp": "btrc-editor", "dap": "btrc-editor",
+         "new": "btrc-dev", "live": "btrc-dev", "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
 CHANGES = "add update".split()  # the commands that change what a package depends on
 
 

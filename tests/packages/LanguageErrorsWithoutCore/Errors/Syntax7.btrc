@@ -1,0 +1,7 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+import Hello.Geometry;
+
+void syntax7() {
+	Console.print(1 $ 2); // 18: error E0001: nothing here starts with '$'
+}

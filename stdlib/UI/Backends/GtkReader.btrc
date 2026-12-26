@@ -1,0 +1,179 @@
+//! GtkReader: what the widgets of GTK show, and a person's clicks, typing and scrolls, for tests of a real window.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkSliders, GtkText, GtkWindow};
+import Library.UI.ControlCatalog;
+import Library.UI.Gtk.RawGtk;
+import Library.UI.View.View;
+
+/// Reads the widgets that a `GtkBackend` has made, and uses them as a person does. Null and false stand for a node that has no such
+/// widget.
+public struct GtkReader {
+	private const GtkBackend backend;
+
+	GtkReader(GtkBackend backend) {
+		self.backend = backend;
+	}
+
+	private NodePeer? peerOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		return self.backend.peerOf(handle);
+	}
+
+	/// The text that GTK shows in a label, a button or a field, or null for another view.
+	public string? textOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null) {
+			return null;
+		}
+		if (peer.kind == ControlKind.Label) {
+			return gtk_label_get_text(peer.widget);
+		}
+		return peer.kind == ControlKind.Button ? gtk_button_get_label(peer.widget) : isGtkField(peer.kind) ? gtk_editable_get_text(peer.widget) : null;
+	}
+
+	/// Whether GTK's switch for `handle` is on, or its button that opens a row, or null for another view.
+	public bool? switchStateOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer == null || peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure ? null : isOnNow(peer.kind, peer.widget);
+	}
+
+	/// The number of the choice that GTK shows in a picker or a segmented control, or null for another view.
+	public i64? selectedIndexOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer != null && peer.kind == ControlKind.Picker) {
+			u32 chosen = gtk_drop_down_get_selected(peer.widget);
+			return chosen == NOTHING_CHOSEN ? -1 : i64(chosen);
+		}
+		SegmentPeer? segments = peer.segments;
+		return segments == null ? null : segments.chosen;
+	}
+
+	/// The value of GTK's slider, progress bar or level bar for `handle`, or null for another view.
+	public f64? valueOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null) {
+			return null;
+		}
+		if (peer.kind == ControlKind.ProgressIndicator) {
+			return gtk_progress_bar_get_fraction(peer.widget);
+		}
+		return peer.kind == ControlKind.LevelIndicator ? gtk_level_bar_get_value(peer.widget) : peer.kind == ControlKind.Slider ? gtk_range_get_value(peer.widget) : null;
+	}
+
+	/// Where the widget of `handle` is in the content of the window, as GTK has placed it, or null if it isn't shown.
+	public Rect? frameOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		GtkWindow? window = self.backend.window;
+		if (peer == null || window == null || window.isClosed) {
+			return null;
+		}
+		var (isFound, bounds) = gtk_widget_compute_bounds(peer.widget, window.root.widget);
+		return isFound == 0 ? null : Rect(f64(bounds.origin.x), f64(bounds.origin.y), f64(bounds.size.width), f64(bounds.size.height));
+	}
+
+	/// Whether a screen reader says `name` for the widget of `handle`. False if GTK has no way to a screen reader here.
+	public bool speaks(Handle<View> handle, string name) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && gtk_accessible_get_at_context(peer.widget) != null && gtk_test_accessible_check_text(peer.widget, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), name) == null;
+	}
+
+	/// Whether a screen reader says `value` for what the widget of `handle` is set to.
+	public bool speaksValue(Handle<View> handle, string value) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && gtk_accessible_get_at_context(peer.widget) != null && gtk_test_accessible_check_text(peer.widget, code(GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT()), value) == null;
+	}
+
+	/// Whether a screen reader says for the widget of `handle` that it's the item `place`, counted from 1, of `count`.
+	public bool speaksPlace(Handle<View> handle, i64 place, i64 count) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && gtk_accessible_get_at_context(peer.widget) != null && gtk_test_accessible_check_number(peer.widget, code(GTK_ACCESSIBLE_RELATION_POS_IN_SET()), i32(place)) == null && gtk_test_accessible_check_number(peer.widget, code(GTK_ACCESSIBLE_RELATION_SET_SIZE()), i32(count)) == null;
+	}
+
+	/// Whether a screen reader says that the widget of `handle` is a row of a list or of a tree.
+	public bool speaksRow(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		i64 role = peer == null ? -1 : i64(gtk_accessible_get_accessible_role(peer.widget));
+		return role == GTK_ACCESSIBLE_ROLE_OPTION() || role == GTK_ACCESSIBLE_ROLE_TREE_ITEM();
+	}
+
+	/// Whether the widget of `handle` has GTK's focus, which is where a screen reader reads.
+	public bool hasFocus(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		GtkWindow? window = self.backend.window;
+		return peer != null && window != null && gtk_window_get_focus(window.widget)?.rawAddress() == peer.widget.rawAddress();
+	}
+
+	/// Clicks the control `handle` through GTK, as Space does. False if it's no control.
+	public bool click(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && isGtkControl(peer.kind) && gtk_widget_activate(peer.widget) != 0;
+	}
+
+	/// Holds the knob of the slider `handle`, or lets go of it, for the movements that `slide` makes. False if it's no slider.
+	public bool hold(Handle<View> handle, bool isDown) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null || peer.kind != ControlKind.Slider) {
+			return false;
+		}
+		if (isDown) {
+			gtk_widget_add_css_class(peer.widget, HELD_STYLE);
+		} else {
+			gtk_widget_remove_css_class(peer.widget, HELD_STYLE);
+			self.backend.endSlides();
+		}
+		return true;
+	}
+
+	/// Moves the knob of the slider `handle` to `value` through GTK, as an arrow key does. False if it's no slider.
+	public bool slide(Handle<View> handle, f64 value) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null || peer.kind != ControlKind.Slider || !Math.isFinite(value)) {
+			return false;
+		}
+		gtk_range_set_value(peer.widget, value);
+		return true;
+	}
+
+	/// Shows all texts `scale` times as large as usual, as after a change in the settings of the desktop.
+	public void setTextScale(f64 scale) {
+		self.backend.ensureOpen();
+		setNumber(need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display"), "gtk-xft-dpi", i32(Math.round(USUAL_DPI * Math.clamp(scale, 0.5, 3.0))));
+	}
+
+	/// Opens the menu of `handle` below it, as Shift and F10 do. False if it has none, or none with a row.
+	public bool openMenu(Handle<View> handle) {
+		self.backend.ensureOpen();
+		return self.backend.openMenuOf(handle);
+	}
+
+	/// Opens the menu of the app through its button in the header bar. False while the app has none.
+	public bool openMainMenu() {
+		self.backend.ensureOpen();
+		return self.backend.window?.pressMenuButton() == true;
+	}
+
+	/// Types `text` into the field `handle` in place of its text. False if it's no field.
+	public bool type(Handle<View> handle, string text) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null || !isGtkField(peer.kind)) {
+			return false;
+		}
+		gtk_widget_grab_focus(peer.widget);
+		gtk_editable_set_text(peer.widget, text);
+		return true;
+	}
+
+	/// Scrolls the scroll view `handle` as a person does, with the point `(x, y)` of its document at the top left. The session
+	/// hears of it at once.
+	public bool scrollTo(Handle<View> handle, f64 x, f64 y) {
+		ScrollPeer? scroll = self.peerOf(handle).scroll;
+		if (scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
+			return false;
+		}
+		gtk_adjustment_set_value(scroll.acrossPlace, x);
+		gtk_adjustment_set_value(scroll.downPlace, y);
+		return true;
+	}
+}

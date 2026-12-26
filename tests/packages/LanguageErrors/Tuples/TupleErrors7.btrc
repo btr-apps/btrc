@@ -1,0 +1,10 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+/// Tuple requires at least 2 type arguments (rejects Tuple<> and Tuple<i64> without crashing or empty struct).
+void tupleErrors7() {
+	Tuple<> bad = (1, 2); // 2: error E0102: 'Tuple' takes at least 2 type arguments, not 0
+}

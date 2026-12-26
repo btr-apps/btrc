@@ -1,0 +1,31 @@
+//! Colors, sizes and formats that Library.Image reads and writes, against files and values made here from the formats' rules.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void a100MegapixelFloatImageFitsAndTheLimitIsAParameter() {
+	Test.prints(["1612800000", "refused", "refused", "160000"]);
+	Image image = Image.allocate(12000, 8400, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
+	Console.print(image.bytes.length);
+	try { Image.allocate(12000, 8400, PixelFormat.RGBA32F, ColorSpace.LinearSRGB, 1000000000); } catch (OutOfMemory e) { Console.print("refused"); }
+	Image small = Image.allocate(100, 100);
+	try { small.toFormat(PixelFormat.RGBA32F, 159999); } catch (OutOfMemory e) { Console.print("refused"); }
+	Console.print(small.toFormat(PixelFormat.RGBA32F, 160000).bytes.length);
+}
+
+@test void aPngOfExactlyTheLimitIsRead() {
+	Test.prints(["64", "refused"]);
+	Console.print(PNGCodec.decode(File.readBytes("data/APngOfExactlyTheLimitIsRead/limit.png"), 64).bytes.length);
+	try { PNGCodec.decode(File.readBytes("data/APngOfExactlyTheLimitIsRead/limit.png"), 63); } catch (OutOfMemory e) { Console.print("refused"); }
+}

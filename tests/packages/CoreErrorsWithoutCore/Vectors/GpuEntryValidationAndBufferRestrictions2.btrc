@@ -1,0 +1,8 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+@gpu(compute) void b(ReadBuffer<bool> x) {} // 22: error E0102: 'ReadBuffer<bool>' is no type: it takes a gpuelement, not bool
+
+/// A boolean cannot be the element type of a shader buffer.
+void gpuEntryValidationAndBufferRestrictions2() {
+	
+}

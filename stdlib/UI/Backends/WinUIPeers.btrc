@@ -1,0 +1,236 @@
+//! WinUIPeers: what the WinUI backend keeps for each node: its element, and where that is.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.{WinUISliders, WinUIViews};
+import Library.UI.ControlCatalog;
+import Library.UI.Services.Menu;
+import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+import Library.UI.WinUI.Classes;
+
+/// How long the content of a scroll view of WinUI is at most. XAML has places as numbers with 24 bits.
+const f64 LONGEST_CONTENT = 500000.0;
+/// The outer line of the mark around a view with the keys, as WinUI draws it around its controls.
+const f64 RING_WIDTH = 2.0;
+const f64 RING_RADIUS = 4.0;
+
+/// The scroll view of a node, and what it shows.
+class WinUIScroll {
+	const ScrollViewer view;
+	const Canvas document;
+	const ScrollAxis across = ScrollAxis(LONGEST_CONTENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_CONTENT);
+	/// Where WinUI had it last, or where it goes.
+	f64 knownX = 0.0;
+	f64 knownY = 0.0;
+	/// The nodes in it, which stay at their places in the document while it scrolls.
+	const Vector<Handle<View>> children = [];
+
+	WinUIScroll(ScrollViewer view, Canvas document) {
+		self.view = view;
+		self.document = document;
+	}
+}
+
+/// The mark around a view with the keys that is no control of WinUI: two lines, which are seen on a light ground and on a dark one.
+struct WinUIRing {
+	const Border outer;
+	const Border inner;
+
+	WinUIRing(Border outer, Border inner) {
+		self.outer = outer;
+		self.inner = inner;
+	}
+
+	/// Lays it around a view with this place in the window.
+	void fit(Rect place) {
+		resizeTo(self.outer, place);
+		resizeTo(self.inner, Rect(0.0, 0.0, Math.max(0.0, place.width - 2.0 * RING_WIDTH), Math.max(0.0, place.height - 2.0 * RING_WIDTH)));
+	}
+
+	/// Draws both lines in these colors, or not at all for 0.
+	void draw(WinUIViews views, u32 outer, u32 inner) {
+		views.dress(self.outer, 0, outer, RING_WIDTH, RING_RADIUS);
+		views.dress(self.inner, 0, inner, 1.0, RING_RADIUS - 1.0);
+	}
+}
+
+void resizeTo(FrameworkElement view, Rect frame) {
+	view.width = frame.width;
+	view.height = frame.height;
+}
+
+class WinUIPeer {
+	const ControlKind kind;
+	/// The control, the text or the picture of the node, or the canvas with the views in it.
+	const FrameworkElement core;
+	/// What stands for the node in the view around it: `core`, a canvas with it and what belongs to it, or `item` with these in it.
+	FrameworkElement view;
+	/// The canvas with `core` and what belongs to it, once it's needed.
+	private Canvas? wrapping = null;
+	/// What tells UI Automation of an item of a list, once the node has shown one. The canvas of a cell can't: WinUI shows only
+	/// controls, texts and pictures there.
+	ItemContainer? item = null;
+	/// Whether it was asked already if it shows an item.
+	bool isAsked = false;
+	/// Whether UI Automation knows it as a list, because the views in it are items, or as a tree.
+	bool isList = false;
+	bool isTree = false;
+	/// Where the views of other nodes in it are. A control has none.
+	const UIElementCollection? inside;
+	const WinUIScroll? scroll;
+	/// The box behind it, once it has a color or a border.
+	Border? box = null;
+	/// The mark around it, once it had the keys.
+	WinUIRing? ring = null;
+	/// How far it's seen from its place.
+	f64 shiftX = 0.0;
+	f64 shiftY = 0.0;
+	/// Whether it goes and is only seen until it has faded.
+	bool isLeaving = false;
+	/// Whether it's the dark layer behind a dialog, which is over the whole window and not only over the view around it.
+	bool coversWindow = false;
+	/// Whether the control has another color for its text than WinUI's.
+	bool hasOwnColor = false;
+	/// The sign in front of a search field, or the arrow of the button that opens a row.
+	FontIcon? sign = null;
+	/// What is behind a dialog and takes the presses there.
+	Canvas? shield = null;
+	/// What says the value of a slider.
+	SpokenSlider? spoken = null;
+	/// The knobs of a slider, once WinUI has made them.
+	Vector<Thumb> knobs = [];
+	/// What a click with the right button opens.
+	KeptMenu? menu = null;
+	/// What the control tells the session.
+	const RuntimeHandlers handlers = RuntimeHandlers();
+	Handle<View> parent = Handle();
+	/// Where the layout has put it, in points of the window.
+	Rect rect = Rect();
+	/// Where WinUI has it, in the view around it.
+	Rect frame = Rect(0.0, 0.0, -1.0, -1.0);
+	/// The size of its picture in pixels, once it's drawn.
+	i64 drawnWidth = 0;
+	i64 drawnHeight = 0;
+
+	WinUIPeer(ControlKind kind, FrameworkElement core, UIElementCollection? inside = null, WinUIScroll? scroll = null) {
+		self.kind = kind;
+		self.core = core;
+		self.view = core;
+		self.inside = inside;
+		self.scroll = scroll;
+	}
+
+	/// Whether it's over all other views of the window.
+	bool isLayer { get => self.coversWindow || self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
+
+	/// Whether it's drawn by the program, pixel by pixel.
+	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
+
+	/// Puts a canvas around it, so that a box or a sign can stand beside it. Its place among the other views stays.
+	Canvas wrap(WinUIViews views, UIElementCollection? around) {
+		Canvas? known = self.wrapping;
+		if (known != null) {
+			return known;
+		}
+		Canvas made = views.canvas();
+		self.wrapping = made;
+		ItemContainer? item = self.item;
+		if (item == null) {
+			self.standIn(views, made, around);
+		} else {
+			item.child = made;
+		}
+		made.children?.append(self.core);
+		self.frame = Rect(0.0, 0.0, -1.0, -1.0);
+		return made;
+	}
+
+	/// Puts what tells UI Automation of an item around it.
+	ItemContainer asItem(WinUIViews views, UIElementCollection? around) {
+		ItemContainer? known = self.item;
+		if (known != null) {
+			return known;
+		}
+		ItemContainer made = views.item();
+		UIElement inner = self.view;
+		self.item = made;
+		self.standIn(views, made, around);
+		made.child = inner;
+		return made;
+	}
+
+	/// Has `made` stand for the node in place of `view`, which is in nothing then.
+	private void standIn(WinUIViews views, FrameworkElement made, UIElementCollection? around) {
+		FrameworkElement before = self.view;
+		if (around != null) {
+			var (index, isThere) = around.indexOf(before);
+			if (isThere) {
+				around.removeAt(index);
+				around.insertAt(index, made);
+			}
+		}
+		views.standFor(made, before);
+		self.view = made;
+		self.frame = Rect(0.0, 0.0, -1.0, -1.0);
+	}
+}
+
+@realtime bool isWinUIField(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether WinUI has a control for `kind` that a person uses.
+@realtime bool isWinUIControl(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Makes the element for a node.
+WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Label:
+			return WinUIPeer(kind, views.text());
+		case ControlKind.Button:
+			return WinUIPeer(kind, views.button());
+		case ControlKind.Disclosure:
+			return WinUIPeer(kind, views.opener());
+		case ControlKind.Switch:
+			return WinUIPeer(kind, views.toggle());
+		case ControlKind.TextField, ControlKind.SearchField:
+			return WinUIPeer(kind, views.field());
+		case ControlKind.Slider:
+			SpokenSlider slider = views.slider();
+			WinUIPeer made = WinUIPeer(kind, slider.slider);
+			made.spoken = slider;
+			return made;
+		case ControlKind.Picker:
+			return WinUIPeer(kind, views.picker());
+		case ControlKind.SegmentedControl:
+			return WinUIPeer(kind, views.segmentBar());
+		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			return WinUIPeer(kind, views.level());
+		case ControlKind.Image, ControlKind.Canvas:
+			return WinUIPeer(kind, views.image());
+		case ControlKind.Viewport:
+			Canvas document = views.canvas();
+			ScrollViewer view = views.scroller(document);
+			WinUIPeer made = WinUIPeer(kind, view, document.children, WinUIScroll(view, document));
+			// The view tree scrolls to what has the keys. WinUI would do it a second time, and to another place.
+			document.onBringIntoViewRequested(made.handlers, (UIElement? _sender, BringIntoViewRequestedEventArgs? event) => {
+				if (event != null) {
+					event.handled = true;
+				}
+			});
+			return made;
+		default:
+			Canvas canvas = views.canvas();
+			return WinUIPeer(kind, canvas, canvas.children);
+	}
+}

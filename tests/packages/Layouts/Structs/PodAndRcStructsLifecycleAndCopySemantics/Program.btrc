@@ -1,0 +1,76 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+import LayoutsTests.Structs.PodAndRcStructsLifecycleAndCopySemantics.Geom;
+import Library.Testing.Test;
+
+class Tracker {
+	public static i64 drops = 0;
+	public string label;
+
+	public Tracker(string label) {
+		self.label = label;
+	}
+
+	~Tracker() {
+		Tracker.drops += 1;
+	}
+}
+
+class BoomError implements IError {
+	public string text;
+	public BoomError(string msg) { self.text = msg; }
+	@send public string message() { return self.text; }
+}
+
+struct RcNode {
+	public string name;
+	public Tracker tr;
+}
+
+struct ThrowingRc {
+	public Tracker first;
+	public Tracker second;
+
+	public ThrowingRc(bool boom) {
+		self.first = Tracker("a");
+		if (boom) {
+			throw BoomError("boom");
+		}
+		self.second = Tracker("b");
+	}
+}
+
+@test void podAndRcStructsLifecycleAndCopySemantics() {
+	Test.prints(["3,10,2,7,0,34|9|10,99|2,1,3"]);
+	// Memberwise ctor: full, trailing defaults, named arguments, and value-copy independence.
+	Vec2 a = Vec2(3.0, 4.0);
+	Vec2 b = a;
+	b.x = 10.0;
+	Vec2 c = Vec2(y = 7.0, x = 2.0);
+	Vec2 z = Vec2();
+	Secret s = Secret.make(4, 5);
+	Explicit ex = Explicit(99);
+
+	// RC struct copy, reassignment, self-assignment, and partial-ctor cleanup on throw.
+	{
+		RcNode n1 = RcNode("hi", Tracker("t1"));
+		RcNode n2 = n1;
+		n1 = n1;
+		n1.tr = n1.tr;
+		n2 = RcNode("bye", Tracker("t2"));
+		if (n1.name != "hi" || n2.name != "bye") {
+			Console.print("BAD");
+		}
+	}
+	i64 dropsAfterScope = Tracker.drops;
+	i64 caught = 0;
+	try {
+		ThrowingRc bad = ThrowingRc(true);
+		Console.print(bad.first.label);
+	} catch (BoomError e) {
+		caught = 1;
+	}
+	i64 dropsAfterThrow = Tracker.drops;
+	Console.print(f"{a.x},{b.x},{c.x},{c.y},{z.x},{a.dot(c)}|{s.sum()}|{ex.tag},{ex.val}|{dropsAfterScope},{caught},{dropsAfterThrow}");
+}

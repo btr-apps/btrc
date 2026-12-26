@@ -1,0 +1,14 @@
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
+
+class A {
+	public i64 operator +(i64 a) {
+		return a;
+	}
+	public i64 operator +(i64 b) { // 13: error E0111: 'A.operator +' is already declared in LanguageErrorsWithoutCore.Operators.OperatorMisusesReportRealNames13
+		return b;
+	}
+}
+
+void operatorMisusesReportRealNames13() {
+	Console.print(true);
+}

@@ -1,0 +1,8 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+enum Quality { Draft, Full }
+
+/// Plain enum is not an integer; bare enum name is not a variable; static vs instance field access.
+void enumErrors15() {
+	i32 x = Quality.Draft; // 17: error E0103: expected i32, found Quality
+}

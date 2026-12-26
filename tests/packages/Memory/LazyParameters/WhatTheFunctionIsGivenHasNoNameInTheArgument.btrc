@@ -1,0 +1,44 @@
+//! Tests for `@lazy` parameters: an argument that the function reads whenever it calls the parameter.
+
+import Library.Testing.Test;
+
+class Label {
+    Function<string()> text;
+    public Label(@lazy Function<string()> text) { self.text = text; }
+    public void draw() { Console.print(self.text()); }
+    public void set(@lazy Function<string()> text) { self.text = text; }
+    public static Label of(@lazy Function<string()> text, i64 size = 3) { return Label(text); }
+}
+
+class Photo { public string name = "Lake"; public string? place = null; public Photo() {} }
+
+class Counter {
+    public i64 count = 0;
+    public Counter() {}
+    public i64 next() {
+        self.count += 1;
+        return self.count;
+    }
+}
+
+string title() { return "Photos"; }
+
+i64 number() { return 4; }
+
+i64 twice(@lazy Function<i64()> read) { return read() + read(); }
+
+f64 half(@lazy Function<f64()> read) { return read() / 2.0; }
+
+T first<T>(@lazy Function<T()> read) { return read(); }
+
+string maybe(@lazy Function<string()>? hint = null) { return hint == null ? "none" : hint(); }
+
+string both(@lazy Function<string(i64)> read, string between = " ") {
+    return between == "" ? read(2) : read(1) + between + read(2);
+}
+
+@test void whatTheFunctionIsGivenHasNoNameInTheArgument() {
+	Test.prints(["4 4", "7"]);
+	Console.print(both(f"{number()}"));
+	Console.print(both((n) => f"{n + 5}", ""));
+}

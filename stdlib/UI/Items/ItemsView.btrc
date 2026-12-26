@@ -7,6 +7,7 @@ import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ScrollPosition, ShownItem};
+import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
 import Library.UI.View.View;
@@ -49,6 +50,7 @@ class ItemsView<T> {
 	@ui Function<ItemLayout()> layout;
 	Selection? selection;
 	f64 askedGap;
+	f64? askedMargin;
 	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
@@ -76,6 +78,10 @@ class ItemsView<T> {
 	/// How many pixels a point has, and the room between two lines in whole pixels.
 	private f64 scale = 1.0;
 	private f64 gap = 0.0;
+	/// How far a row stays from the sides of the list, and how far what it shows stays from its own sides.
+	private f64 outside = 0.0;
+	private f64 inside = 0.0;
+	private bool hasRows = false;
 	/// How much room the system's scroll bar takes beside the items, and whether it's there, since there are more than the view shows.
 	private f64 barRoom = 0.0;
 	private bool hasBar = false;
@@ -94,7 +100,7 @@ class ItemsView<T> {
 	private FlatIntMap slotOf = FlatIntMap();
 	private Vector<i64> free = [];
 
-	ItemsView(@ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @ui Function<ItemLayout()> layout, Selection? selection, f64 gap, @ui Function<bool()> followsEnd, ScrollPosition? position) {
+	ItemsView(@ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @ui Function<ItemLayout()> layout, Selection? selection, f64 gap, @ui Function<bool()> followsEnd, ScrollPosition? position, f64? margin) {
 		self.items = items;
 		self.cell = cell;
 		self.layout = layout;
@@ -102,6 +108,7 @@ class ItemsView<T> {
 		self.askedGap = gap;
 		self.followsEnd = followsEnd;
 		self.position = position;
+		self.askedMargin = margin;
 	}
 
 	/// Shows the items from `place` on, where a person has scrolled to.
@@ -123,6 +130,7 @@ class ItemsView<T> {
 		self.scale = host.backingScale;
 		self.gap = snapToBackingScale(self.askedGap, self.scale);
 		self.barRoom = host.look.view.barRoom;
+		self.findMargins(host, layout);
 		if (self.measurement != host.measurement) {
 			// The rows have another font, so none is as high as it was.
 			self.measurement = host.measurement;
@@ -201,6 +209,9 @@ class ItemsView<T> {
 		f64 highest = Math.inf();
 		for slot in self.slots {
 			host.tree.setVisible(slot.view.handle, slot.index >= 0 || slot.isHeld);
+			if (!slot.view.isControl) {
+				setSides(host.tree, slot.view.handle, self.inside);
+			}
 			if (slot.index >= 0) {
 				self.place(host, slot, places, from);
 				if (slot.start + slot.step > from && slot.start < highest) {
@@ -212,6 +223,28 @@ class ItemsView<T> {
 		// The slots that a scroll can need are made now, so a scroll makes none.
 		for (i64 i = self.slots.length; i < places.mostSeen; i += 1) {
 			host.tree.setVisible(self.slots[self.addSlot(host, items, first)].view.handle, false);
+		}
+	}
+
+	/// Finds how far the rows stay from the sides of the list. The items of a grid and of a strip go up to them.
+	private void findMargins(ControlHost host, ItemLayout layout) {
+		ViewLook look = host.look.view;
+		bool isRow = true;
+		switch (layout) {
+			case ItemLayout.Grid(_least):
+				isRow = false;
+			case ItemLayout.Strip(_width):
+				isRow = false;
+			default:
+				isRow = true;
+		}
+		f64 margin = isRow ? snapToBackingScale(self.askedMargin || look.rowMargin, self.scale) : 0.0;
+		self.outside = Math.min(margin, snapToBackingScale(look.selectionMargin, self.scale));
+		self.inside = margin - self.outside;
+		if (self.hasRows != margin > 0.0) {
+			// The cells of rows are made in another way.
+			self.hasRows = margin > 0.0;
+			self.removeSlots(host);
 		}
 	}
 
@@ -514,6 +547,11 @@ class ItemsView<T> {
 
 	private void place(ControlHost host, ItemSlot<T> slot, ItemPlaces places, f64 from) {
 		Rect at = places.at(slot.index);
+		// A row that is only a text or a control has nothing in it that could keep off its sides, so all of the margin is around it.
+		f64 side = self.outside + (slot.view.isControl ? self.inside : 0.0);
+		if (side > 0.0) {
+			at = Rect(at.x + side, at.y, Math.max(0.0, at.width - 2.0 * side), at.height);
+		}
 		slot.start = places.isSideways ? at.x : at.y;
 		slot.step = places.stepOf(slot.index);
 		Rect seen = (places.isSideways ? Rect(at.x - from, at.y, at.width, at.height) : Rect(at.x, at.y - from, at.width, at.height)).snapped(host.backingScale);
@@ -561,8 +599,16 @@ class ItemsView<T> {
 				return ShownItem(item.currentKey.bits, item.currentIndex, list != null ? list.count : 0, selection != null ? selection.has<T>(item.currentKey) : null, null, null);
 			};
 		});
+		if (self.hasRows) {
+			view.beRow();
+		}
 		self.reserve(self.slots.length + 1);
 		view.mount(host, self.node);
+		// The list says how large a cell is, also of one that would fill the room of a row.
+		host.tree.setFlexGrow(view.handle, 0.0);
+		if (!view.isControl) {
+			setSides(host.tree, view.handle, self.inside);
+		}
 		self.slots.push(ItemSlot<T>(item, view));
 		return self.slots.length - 1;
 	}
@@ -724,7 +770,7 @@ class ItemsView<T> {
 	/// Lets a click on a cell select its item, and shows whether it is. A cell that has its own handler or colour keeps it. A
 	/// menu selects the item in any case, unless it's one of those that are selected.
 	private void letSelect(View cell, Item<T> item, Selection selection) {
-		cell.withAll((host, node) => {
+		cell.onSurface((host, node) => {
 			host.onMenuOpened(node, () => {
 				bool isNew = !selection.has<T>(item.key);
 				if (isNew) {
@@ -742,7 +788,8 @@ class ItemsView<T> {
 				});
 			}
 			if (host.tree.backgroundOf(node) == null) {
-				if (host.tree.cornerRadiusOf(node) == 0.0) {
+				// A color that goes from one side of the list to the other has no corners.
+				if (host.tree.cornerRadiusOf(node) == 0.0 && host.look.view.selectionMargin > 0.0) {
 					takeCorner(host, node, Corner.Small);
 				}
 				host.bind(node, (live) => {

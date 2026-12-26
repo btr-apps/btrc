@@ -1,0 +1,19 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// Un-narrowed variable after one arm assigns null fails E0119.
+void switchErrors23() {
+	i64? maybe = 5;
+	switch (Quality.Draft) {
+		case Quality.Draft: maybe = null;
+		case Quality.Full: Console.print(maybe);
+	}
+	Console.print(maybe); // 16: error E0119: this may have no value: check it with `!= null` first
+}

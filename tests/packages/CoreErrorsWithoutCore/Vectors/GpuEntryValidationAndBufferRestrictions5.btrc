@@ -1,0 +1,7 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+@gpu(pixel) void b() {} // 13: error E0103: expected a gpucolor, found void
+
+void gpuEntryValidationAndBufferRestrictions5() {
+	
+}

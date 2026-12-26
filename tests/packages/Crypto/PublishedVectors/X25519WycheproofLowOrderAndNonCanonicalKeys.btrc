@@ -1,0 +1,39 @@
+//! Published vectors for `Library.Crypto`, and SecureChannel's handshake.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{Errors, X25519};
+import Library.Testing.Test;
+
+bool refuses(string key, string point) {
+	try {
+		X25519.scalarMult(Hex.decode(key), Hex.decode(point));
+	} catch (InvalidKeyError e) {
+		return true;
+	}
+	return false;
+}
+
+@test void x25519WycheproofLowOrderAndNonCanonicalKeys() {
+	Test.prints([
+		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+		"b4d10e832714972f96bd3382e4d082a21a8333a16315b3ffb536061d2482360d",
+		"9c034fcd8d3bf69964958c0105161fcb5d1ea5b8f8abb371491e42a7684c2322",
+		"ed18b06da512cab63f22d2d51d77d99facd3c4502e4abf4e97b094c20a9ddf10",
+		"e9db74bc88d0d9bf046ddd13f943bccbe6dbb47d49323f8dfeedc4a694991a3c",
+	]);
+	Console.print(refuses("88227494038f2bb811d47805bcdf04a2ac585ada7f2f23389bfd4658f9ddd45e", "0000000000000000000000000000000000000000000000000000000000000000"));
+	Console.print(refuses("48232e8972b61c7e61930eb9450b5070eae1c670475685541f0476217e48184f", "0100000000000000000000000000000000000000000000000000000000000000"));
+	Console.print(refuses("e0f978dfcd3a8f1a5093418de54136a584c20b7b349afdf6c0520886f95b1272", "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"));
+	Console.print(refuses("387355d995616090503aafad49da01fb3dc3eda962704eaee6b86f9e20c92579", "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"));
+	Console.print(refuses("c8fe0df92ae68a03023fc0c9adb9557d31be7feed0d3ab36c558143daf4dbb40", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"));
+	Console.print(refuses("c8d74acde5934e64b9895d5ff7afbffd7f704f7dfccff7ac28fa62a1e6410347", "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880"));
+	Console.print(refuses("b85649d5120e01e8ccaf7b2fb8d81b62e8ad6f3d5c0553fdde1906cb9d79c050", "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7"));
+	Console.print(refuses("2064b2f4c9dc97ec7cf58932fdfa3265ba6ea4d11f0259b8efc8afb35db88c48", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"));
+	Console.print(refuses("786a33a4f7af297a20e7642925932bf509e7070fa1bc36986af1eb13f4f50b55", "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"));
+	Console.print(refuses("786a33a4f7af297a20e7642925932bf509e7070fa1bc36986af1eb13f4f50b55", "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"));
+	Console.print(refuses("786a33a4f7af297a20e7642925932bf509e7070fa1bc36986af1eb13f4f50b55", "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"));
+	Console.print(Hex.encode(X25519.scalarMult(Hex.decode("0016b62af5cabde8c40938ebf2108e05d27fa0533ed85d70015ad4ad39762d54"), Hex.decode("efffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))));
+	Console.print(Hex.encode(X25519.scalarMult(Hex.decode("98c2b08cbac14e15953154e3b558d42bb1268a365b0ef2f22725129d8ac5cb7f"), Hex.decode("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))));
+	Console.print(Hex.encode(X25519.scalarMult(Hex.decode("c0697b6f05e0f3433b44ea352f20508eb0623098a7770853af5ca09727340c4e"), Hex.decode("0200000000000000000000000000000000000000000000000000000000000080"))));
+	Console.print(Hex.encode(X25519.scalarMult(Hex.decode("c85f08e60c845f82099141a66dc4583d2b1040462c544d33d0453b20b1a6377e"), Hex.decode("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))));
+}

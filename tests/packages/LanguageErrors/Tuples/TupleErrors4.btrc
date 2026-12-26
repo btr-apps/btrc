@@ -1,0 +1,10 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors4() {
+	(i64, string)? opt = null;
+	var (a, b) = opt; // 15: error E0119: this may have no value: check it with `!= null` first
+}

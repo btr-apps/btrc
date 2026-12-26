@@ -123,8 +123,11 @@ include-dirs = ["{path}"]
 "*" = "{text}"
 
 # A module that btrc writes from the declarations of a library. Without `conventions` it reads them by the rules of the
-# system's own headers. `thread` is for each of its functions, callbacks and delegates that says nothing else: a function
-# that waits, or that realtime code calls, is never one of the UI's thread alone.
+# system's own headers. `declarations` are files that `btrc-build bind` writes, and then a build needs no header. With `idl`
+# it's one, the btrc.toml of a package with the name `module`, which has classes over the declarations: for the metadata of the
+# Windows Runtime (`.winmd`, conventions = "winrt"), where `symbols` are classes and `Class.Member`. `thread` is for
+# each of its functions, callbacks and delegates that says nothing else: a function that waits, or that realtime code calls,
+# is never one of the UI's thread alone.
 [[native.bindings]]
 "module!" = "{module}"
 thread = "ui|caller|worker"
@@ -186,8 +189,11 @@ thread = "|ui|caller|worker"
 blocking = "|{blockingKinds}"
 length = "{text}"
 realtime = false
+newer = false
 variadic = ["{c-type}"]
 
+# `text` gives C the string's own bytes and a 0, or UTF-16 where C has units of 16 bits, or an object of the system for an
+# `NSString *` and a CFStringRef.
 [native.bindings.overrides."*".parameters]
 "*" = """
 text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw_buffer|nullable_raw_buffer\
@@ -213,6 +219,11 @@ c-type = "{c-type}"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 
+# A closure of the program that C calls.
+# C can run a closure of the thread "ui" or "caller" whenever that thread runs code of C. So while C has the callback, no
+# other thread can use an object that the closure changes (E0148).
+# A parameter can be a number, or a structure of numbers that C gives by its value: { name = "size", c-type = "CGSize" }.
+# Then a method for Objective-C says its `encoding`. A result can be such a structure too, but not from COM.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
 sig-type = "{text}"
@@ -223,7 +234,21 @@ closed-value = "{literal}"
 realtime = false
 contextless = false
 thread = "ui|caller|worker"
-calls = []
+
+# A C function that takes the closure: `fn` names the parameter for the function, and `ctx` the one for the context. An entry
+# with nothing but a `symbol` is one of the module's `symbols` that calls what an earlier function kept, as a run loop does, so
+# the closure counts for whoever calls that function too.
+[[native.bindings.callbacks.calls]]
+name = "{name}"
+"symbol!" = "{text}"
+fn = "{text}"
+ctx = "{text}"
+fn-c-type = "{text}"
+nullable = ["{text}"]
+
+# Where `fn` is a field, as in `events.removed`, what the other fields of that structure get.
+[native.bindings.callbacks.calls.values]
+"*" = "{literal}"
 
 [[native.bindings.callbacks.params]]
 name = "{name}"
@@ -279,6 +304,7 @@ length = "{text}"
 #        whatever the number is, and then a status below 0. All of that is on one thread, before another one has the object,
 #   else if there is no such interface: any status below 0. The caller gets E_NOINTERFACE.
 # A sink that was closed gives the method's `closed-value`, so that has to be below 0.
+# The parameters are as with a callback: one that Windows gives by its value, such as a PROPERTYKEY, has only its `c-type`.
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
 iids = ["{uuid}"]

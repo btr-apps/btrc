@@ -236,6 +236,42 @@ class BindCallbackTests(unittest.TestCase):
             res_alloc = build.build(pkg, tmp / "store", language=LANGUAGE)
             self.assertTrue(any("E0136" in d for d in res_alloc.diagnostics), res_alloc.diagnostics)
 
+    def test_each_result_of_a_callback_without_context(self):
+        """C calls a function of the program that gives a small and a large struct, a number or nothing, and calls it again
+        once it's closed. A struct has a template of its own, and so has nothing. Only a callback of Objective-C may give an object."""
+        kinds = {"small": ("small_t", "it.a * 100u + it.b"), "large": ("large_t", "it.a * 10000u + it.b * 100u + it.c"),
+                 "number": ("int64_t", "(uint64_t)(it + 100)")}
+        hdr = (
+            "#include <stdint.h>\n"
+            "typedef struct { uint8_t a; uint8_t b; } small_t;\ntypedef struct { uint64_t a; uint64_t b; uint64_t c; } large_t;\n"
+            + "".join(f"typedef {c} (*{name}_fn)(uint64_t at);\nstatic {name}_fn g_{name};\nstatic inline void set_{name}({name}_fn fn) {{ g_{name} = fn; }}\n"
+                      f"static inline uint64_t ask_{name}(uint64_t at) {{ {c} it = g_{name}(at); return {gives}; }}\n" for name, (c, gives) in kinds.items())
+            + "typedef void (*nothing_fn)(uint64_t at);\nstatic nothing_fn g_nothing;\nstatic inline void set_nothing(nothing_fn fn) { g_nothing = fn; }\n"
+              "static inline void ask_nothing(uint64_t at) { g_nothing(at); }\n"
+        )
+        names = [*kinds, "nothing"]
+        toml = (
+            '[[native.bindings]]\nmodule = "FormsApp.Raw"\nheader = ["forms.h"]\n'
+            f'symbols = ["small_t", "large_t", {", ".join(f"\"ask_{name}\"" for name in names)}]\n'
+            + "".join(f'[[native.bindings.callbacks]]\nname = "{name.capitalize()}Call"\nthread = "caller"\ncontextless = true\nsig-type = "{name}_fn"\n'
+                      + ('closed-value = "-7"\n' if name == "number" else 'closed-value = "0"\n')
+                      + f'calls = [{{ symbol = "set_{name}", fn = "fn" }}]\n' for name in names)
+        )
+        closures = {"small": "(u64 at) => small_t(u8(at), u8(at + 1))", "large": "(u64 at) => large_t(at, at + 1, at + 2)",
+                    "number": "(u64 at) => i64(at) * 2",
+                    "nothing": "(u64 at) => {\n\t\ttry { heard.push(at); } catch (IError ignored) {}\n\t}"}
+        main = "import FormsApp.Raw;\n"
+        for name, closure in closures.items():
+            tell = "ask_nothing(7);\n\tConsole.print(f\"{heard}\");" if name == "nothing" else f"Console.print(f\"{{ask_{name}(7)}}\");"
+            main += (f"void {name}() {{\n\tVector<u64> heard = [];\n\t{name.capitalize()}Call call = {name.capitalize()}Call({closure});\n"
+                     f"\ttry {{\n\tset_{name}(call);\n\t{tell}\n\t}} finally {{\n\t\tcall.close();\n\t}}\n\t{tell}\n}}\n")
+        main += "void main() {\n" + "".join(f"\t{name}();\n" for name in names) + "}\n"
+        with tempfile.TemporaryDirectory(prefix="btrc-forms-") as td:
+            pkg = _make_pkg(Path(td), "FormsApp", {"forms.h": hdr, "btrc.toml": toml, "Main.btrc": main})
+            res, out = _run_pkg(pkg, Path(td) / "store")
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(out, "708\n0\n70809\n0\n114\n93\n[7]\n[7]\n")
+
     def test_com_sink_and_its_methods_live_c11(self):
         """Live pure ISO C11 COM IUnknown sink (multi-IID QueryInterface, AddRef/Release,
         methods of its own), called by the names that the header gives the methods, with HRESULT status checks."""
@@ -643,7 +679,8 @@ class BindCallbackTests(unittest.TestCase):
     def test_concurrent_self_close_and_drain_live_pthreads(self):
         """Live multi-threaded pthread proof for Judge B B1 + M1:
         1) Mutual concurrent self-close by two foreign threads never deadlocks.
-        2) Non-self close() waits until foreign self-close finishes destructor AND live_threads > 0 throughout."""
+        2) Non-self close() of a "worker" callback waits until foreign self-close finishes destructor AND
+           live_threads > 0 throughout. One of a "caller" callback never waits."""
         hdr = (
             "#include <pthread.h>\n"
             "#include <stdatomic.h>\n"
@@ -688,14 +725,20 @@ class BindCallbackTests(unittest.TestCase):
             'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "kind", c-type = "int32_t", type = "i32" }]\n'
             'calls = [\n'
             '    { symbol = "run_mutual_self_close", fn = "fn", ctx = "ctx", fn-c-type = "ping_cb_t" },\n'
-            '    { symbol = "spawn_self_closer", fn = "fn", ctx = "ctx", fn-c-type = "ping_cb_t" },\n'
             ']\n'
+            '[[native.bindings.callbacks]]\nname = "WorkCb"\nthread = "worker"\nc-result = "void"\nresult = "void"\n'
+            'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "kind", c-type = "int32_t", type = "i32" }]\n'
+            'calls = [{ symbol = "spawn_self_closer", fn = "fn", ctx = "ctx", fn-c-type = "ping_cb_t" }]\n'
         )
         main_src = (
             "import ConcApp.Raw;\n"
-            "import Library.Core.Concurrency.Atomic;\n"
+            "import Library.Core.Concurrency.{Atomic, Mutex};\n"
+            "class Held {\n"
+            "\tWorkCb? made = null;\n"
+            "\tHeld() {}\n"
+            "}\n"
             "class SlowCap {\n"
-            "\tAtomic<i64> dtorDone;\n"
+            "\tconst Atomic<i64> dtorDone;\n"
             "\tpublic SlowCap(Atomic<i64> d) { self.dtorDone = d; }\n"
             "\t~SlowCap() {\n"
             "\t\tsleep_ms(40);\n"
@@ -716,23 +759,24 @@ class BindCallbackTests(unittest.TestCase):
             "\t// 2. Non-self close() must wait for slow destructor on self-closing foreign thread.\n"
             "\tAtomic<i64> entered2 = Atomic<i64>(0);\n"
             "\tAtomic<i64> dtorDone = Atomic<i64>(0);\n"
-            "\tPingCb? scb = null;\n"
+            "\tMutex<Held> held = Mutex<Held>(Held());\n"
             "\ttry {\n"
-            "\t\t{\n"
-            "\t\t\tSlowCap cap = SlowCap(dtorDone);\n"
-            "\t\t\tscb = PingCb((i32 k) => {\n"
-            "\t\t\t\tSlowCap keep = cap;\n"
-            "\t\t\t\tentered2.set(1);\n"
-            "\t\t\t\tif (scb != null) { scb.close(); }\n"
-            "\t\t\t});\n"
-            "\t\t}\n"
-            "\t\tif (scb != null) {\n"
-            "\t\t\tspawn_self_closer(scb);\n"
-            "\t\t\twhile (entered2.get() == 0) { sleep_ms(1); }\n"
-            "\t\t\tsleep_ms(10);\n"
-            "\t\t}\n"
+            "\t\tSlowCap cap = SlowCap(dtorDone);\n"
+            "\t\tvar first = held.lock();\n"
+            "\t\tfirst.value.made = WorkCb((i32 k) => {\n"
+            "\t\t\tSlowCap keep = cap;\n"
+            "\t\t\ttry {\n"
+            "\t\t\t\tvar own = held.lock();\n"
+            "\t\t\t\town.value.made?.close();\n"
+            "\t\t\t} catch (IError e) {}\n"
+            "\t\t\tentered2.set(1);\n"
+            "\t\t});\n"
+            "\t\tWorkCb? made = first.value.made;\n"
+            "\t\tif (made != null) { spawn_self_closer(made); }\n"
             "\t} finally {\n"
-            "\t\tif (scb != null) { scb.close(); }\n"
+            "\t\twhile (entered2.get() == 0) { sleep_ms(1); }\n"
+            "\t\tvar last = held.lock();\n"
+            "\t\tlast.value.made?.close();\n"
             "\t}\n"
             "\ti64 doneAtCloseReturn = dtorDone.get();\n"
             "\tjoin_self_closer();\n"

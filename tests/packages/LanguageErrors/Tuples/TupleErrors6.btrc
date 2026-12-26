@@ -1,0 +1,9 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors6() {
+	var (a, b) = (1, "a"); // 15: error E0104: can't infer which type this is: write out its type, such as (i64, string), or a number's, such as i64(1)
+}

@@ -1,14 +1,19 @@
 //! The terminal: styles, colors and commands as text, and the standard streams.
 
 import Library.Core.Bytes.ByteWriter;
-import Library.Core.Text.UTF8;
+import Library.Core.Text.{SecretText, UTF8};
+import Library.System.HiddenInput;
+import Library.System.HiddenInputBackend;
 import Library.System.StdioStream;
 import Library.System.TerminalBackend;
 
 const u8 ASCII_ESC = 0x1B;
+const i32 STDIN_FD = 0;
 const i32 STDOUT_FD = 1;
 const i64 DEFAULT_STDIN_CHUNK = 4096;
 const i64 MAX_CUT_BYTES = 3;
+const i64 DEFAULT_PASSWORD_BYTES = 1024;
+const u8 CARRIAGE_RETURN = 0x0D;
 /// What to add to the number of a color for the background.
 const i32 ANSI_BACKGROUND = 10;
 
@@ -139,6 +144,46 @@ public class Stdio {
 				return UTF8.decodeLossy(bytes.subrange(0, bytes.length - cutLength));
 			}
 		}
+	}
+
+	/// Asks for a password at the terminal, which shows nothing of what is typed, and returns it without the end of its line.
+	///
+	/// ```btrc
+	/// import Library.Core.Text.SecretText;
+	/// import Library.System.Terminal;
+	///
+	/// void main() {
+	/// 	SecretText? password = Stdio.readPassword("Password: ");
+	/// 	Console.print(password == null ? "nobody has typed one" : "thank you");
+	/// }
+	/// ```
+	///
+	/// `prompt` goes to standard error, so it doesn't end up in a file among the program's results. If standard input isn't a terminal, this
+	/// asks nothing and takes the next line: that's how another program gives a password.
+	///
+	/// Ctrl-C ends the program as ever, and Ctrl-Z stops it, which asks again when it goes on. If a `SignalListener` takes Ctrl-C, or if the
+	/// input is at its end, this returns `null`. In each of these cases the terminal is what it was before, and also when another thread
+	/// ends the program with an exit status. Only if another program ends this one, as `kill` does, the terminal goes on showing nothing until
+	/// the shell puts it right. A program that wants to prevent that takes `SIGTERM` with a `SignalListener`, and then ends itself.
+	///
+	/// Throws a `FormatError` for a password of more than `maxBytes`.
+	@blocking(threadWait) public static SecretText? readPassword(string prompt, i64 maxBytes = DEFAULT_PASSWORD_BYTES) {
+		MemoryRange<u8> typed = MemoryRange.allocate<u8>(maxBytes);
+		try {
+			i64? length = platformTerminalIsTTY(STDIN_FD) ? readHiddenLine(prompt, typed) : Stdio.readPlainLine(typed);
+			return length == null ? null : SecretText(typed.sliceTo(length));
+		} finally {
+			typed.wipe();
+		}
+	}
+
+	/// The length of the next line, without the carriage return that a program on Windows writes before its end.
+	private static i64? readPlainLine(MemoryRange<u8> into) {
+		SecretLine line = readSecretLine(into, "\n".toBytes());
+		if (line.isMissing) {
+			return null;
+		}
+		return line.length > 0 && into[line.length - 1] == CARRIAGE_RETURN ? line.length - 1 : line.length;
 	}
 }
 

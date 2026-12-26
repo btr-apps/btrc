@@ -1,0 +1,80 @@
+//! Tests for `Library.Scripting` and Round-2 value-struct layout, hashing, codec, and DSP invariants.
+
+import Library.Scripting.Value;
+import Library.Testing.Test;
+
+@test void scriptValueSplitmixExactIntFloatAndBoundedCyclicMapHash() {
+	Test.prints(["true", "true", "true"]);
+	// 1. Integer distribution across 512 consecutive integers (low 9 bits must spread widely, not cluster on 1 bucket).
+	Set<u64> fullHashes = Set<u64>();
+	Set<u64> lowBuckets = Set<u64>();
+	Map<ScriptValue, i64> svMap = Map<ScriptValue, i64>();
+	for (i64 i = -128; i < 384; i += 1) {
+		ScriptValue sv = ScriptValue.ofInt(i);
+		u64 h = sv.hashCode();
+		fullHashes.add(h);
+		lowBuckets.add(h & u64(511));
+		svMap[sv] = i * 3;
+	}
+	bool mapLookupOk = true;
+	for (i64 i = -32; i < 32; i += 1) {
+		if ((svMap[ScriptValue.ofFloat(f64(i))] || -999999) != i * 3) {
+			mapLookupOk = false;
+		}
+	}
+	Console.print(fullHashes.length == 512 && lowBuckets.length > 250 && mapLookupOk);
+
+	// 2. Exact Int/Float equality & hash consistency above 2^53 and at i64 boundaries.
+	i64 p53 = 9007199254740992;
+	i64 p53p1 = 9007199254740993;
+	ScriptValue iP53 = ScriptValue.ofInt(p53);
+	ScriptValue iP53p1 = ScriptValue.ofInt(p53p1);
+	ScriptValue fP53 = ScriptValue.ofFloat(9007199254740992.0);
+	ScriptValue iZero = ScriptValue.ofInt(0);
+	ScriptValue fNegZero = ScriptValue.ofFloat(-0.0);
+	ScriptValue iMin = ScriptValue.ofInt(-9223372036854775807 - 1);
+	ScriptValue fMin = ScriptValue.ofFloat(-9223372036854775808.0);
+	ScriptValue iMax = ScriptValue.ofInt(9223372036854775807);
+	ScriptValue fTwo63 = ScriptValue.ofFloat(9223372036854775808.0);
+	bool eqExact = iP53 == fP53 && fP53 == iP53 && !(iP53p1 == fP53) && !(fP53 == iP53p1)
+		&& iZero == fNegZero && fNegZero == iZero
+		&& iMin == fMin && fMin == iMin && !(iMax == fTwo63) && !(fTwo63 == iMax);
+	bool hashExact = iP53.hashCode() == fP53.hashCode() && iP53p1.hashCode() != iP53.hashCode()
+		&& iZero.hashCode() == fNegZero.hashCode() && iMin.hashCode() == fMin.hashCode();
+	Map<ScriptValue, i64> bigMap = Map<ScriptValue, i64>();
+	bigMap[iP53] = 100;
+	bigMap[iP53p1] = 200;
+	bool bigMapOk = (bigMap[fP53] || -1) == 100 && (bigMap[iP53p1] || -1) == 200 && bigMap.length == 2;
+	Console.print(eqExact && hashExact && bigMapOk);
+
+	// 3. Cyclic ScriptData.Map hashing stays strictly bounded & order-independent (including > 16 entries).
+	Map<string, ScriptValue> cyc = Map<string, ScriptValue>();
+	ScriptValue cycVal = ScriptValue.ofMap(cyc);
+	for (i64 i = 0; i < 16; i += 1) {
+		cyc[f"k{i}"] = cycVal;
+	}
+	u64 cycHash = cycVal.hashCode();
+	Map<string, ScriptValue> m1 = Map<string, ScriptValue>();
+	Map<string, ScriptValue> m2 = Map<string, ScriptValue>();
+	m1["a"] = ScriptValue.ofInt(1);
+	m1["b"] = ScriptValue.ofFloat(2.0);
+	m2["b"] = ScriptValue.ofInt(2);
+	m2["a"] = ScriptValue.ofFloat(1.0);
+	ScriptValue vm1 = ScriptValue.ofMap(m1);
+	ScriptValue vm2 = ScriptValue.ofMap(m2);
+	Map<string, ScriptValue> big1 = Map<string, ScriptValue>();
+	Map<string, ScriptValue> big2 = Map<string, ScriptValue>();
+	for (i64 i = 0; i < 20; i += 1) {
+		big1[f"e{i}"] = ScriptValue.ofInt(i);
+		big2[f"e{19 - i}"] = ScriptValue.ofInt(19 - i);
+	}
+	ScriptValue vBig1 = ScriptValue.ofMap(big1);
+	ScriptValue vBig2 = ScriptValue.ofMap(big2);
+	bool scalarFastOk = ScriptValue.ofNull().toString() == "null" && ScriptValue.ofBool(true).toString() == "true"
+		&& ScriptValue.ofInt(42).toString() == "42" && ScriptValue.ofText("hi").toString() == "hi"
+		&& ScriptValue.ofFunc(3).toString() == "<fn#3>" && ScriptValue.ofNative("abs").toString() == "<native:abs>"
+		&& ScriptValue.ofFunc(3) == ScriptValue.ofFunc(3) && ScriptValue.ofNative("abs") == ScriptValue.ofNative("abs");
+	Console.print(cycHash != u64(0) && vm1 == vm2 && vm1.hashCode() == vm2.hashCode()
+		&& vBig1 == vBig2 && vBig1.hashCode() == vBig2.hashCode() && scalarFastOk);
+	cyc.clear(); // it has itself
+}

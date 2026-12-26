@@ -78,9 +78,10 @@ def android(test: unittest.TestCase) -> Sdk:
 def android_app(test: unittest.TestCase, folder: Path) -> Sdk:
     """One folder with the headers of `android` and the classes of Android 16, for a binding that names some of these."""
     ndk, classes = android(test), _found(CLASSES) or _missing(test, f"classes of Android 16 in their Nix store ({CLASSES})")
-    jar = folder / "platforms" / classes.parent.name / classes.name
-    jar.parent.mkdir(parents=True)
-    shutil.copyfile(classes, jar)  # a link would lead out of the folder, and a binding reads nothing outside of it
+    platform = folder / "platforms" / classes.parent.name
+    (platform / "data").mkdir(parents=True)
+    for name in (classes.name, "data/api-versions.xml"):  # a link would lead out of the folder, and a binding reads nothing outside of it
+        shutil.copyfile(classes.parent / name, platform / name)
     (folder / "usr").symlink_to(ndk.root / "usr")
     return Sdk(folder, ndk.compiler)
 

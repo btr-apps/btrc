@@ -1,0 +1,18 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// Duplicate variant.
+void switchErrors2() {
+	switch (Quality.Draft) {
+		case Quality.Draft: Console.print(i64(1));
+		case Quality.Draft: Console.print(i64(2)); // 8: error E0135: duplicate 'Quality.Draft'
+		case Quality.Full: Console.print(i64(3));
+	}
+}

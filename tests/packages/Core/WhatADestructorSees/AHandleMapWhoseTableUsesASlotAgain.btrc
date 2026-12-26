@@ -1,0 +1,83 @@
+//! The container is as the call leaves it before the first destructor runs.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Collections.HandleMap;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void change(HandleMap<string, Item> map, Handle<string> handle, Item item) {
+	try { map[handle] = item; } catch (StateError error) { Console.print(error.message()); }
+}
+
+void run() {
+	HandleAllocator<string> names = HandleAllocator<string>();
+	HandleMap<string, Item> map = HandleMap<string, Item>();
+	Handle<string> first = names.allocate();
+	map[first] = Item(1);
+	names.release(first);
+	Handle<string> second = names.allocate();
+	Console.print(f"{second.slot == first.slot} {idOf(map[first])} {idOf(map[second])} {map.has(Handle<string>())}");
+	map[second] = Item(2, (id) => { Console.print(f"ends {id}"); });
+	change(map, first, Item(9));
+	Console.print(f"{idOf(map[first])} {idOf(map[second])} {map.length}");
+	names.release(second);
+	Handle<string> third = names.allocate();
+	map[third] = Item(3);
+	Console.print(f"{idOf(map[first])} {idOf(map[second])} {idOf(map[third])} {map.length}");
+	Handle<string> far = third;
+	for (i64 i = 0; i < 100; i += 1) { far = names.allocate(); }
+	i64 before = idOf(map[far]);
+	map[far] = Item(4);
+	Console.print(f"{before} {idOf(map[third])} {idOf(map[far])} {map.length}");
+	Item? gone = map.remove(far);
+	Console.print(f"{idOf(gone)} {idOf(map[far])} {map.length}");
+	Handle<string> other = HandleAllocator<string>().allocate();
+	change(map, other, Item(9));
+	change(map, Handle<string>(), Item(9));
+	Console.print(f"{idOf(map[other])} {idOf(map[Handle<string>()])} {map.length}");
+	map.remove(third);
+	map[other] = Item(5);
+	Console.print(f"{idOf(map[third])} {idOf(map[other])} {map.length}");
+}
+
+@test void aHandleMapWhoseTableUsesASlotAgain() {
+	Test.prints([
+		"true 1 0 false", "the handle was removed, and its slot has another one", "0 2 1", "ends 2", "0 0 3 1",
+		"0 3 4 2", "4 0 1", "the handle belongs to another table", "the handle is missing", "0 0 1", "0 5 1",
+		"errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

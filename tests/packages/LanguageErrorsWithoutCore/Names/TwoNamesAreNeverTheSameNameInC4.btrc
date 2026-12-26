@@ -1,0 +1,7 @@
+//! Names: what a name is, and the names that C can't use as they are.
+
+import Hello.Geometry;
+
+void twoNamesAreNeverTheSameNameInC4() {
+	i32 __ = 1; // 6: error E0001: a name can't contain `__` or end with `_`
+}

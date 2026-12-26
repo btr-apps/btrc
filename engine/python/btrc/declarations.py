@@ -1,8 +1,9 @@
 """`btrc-build bind`: writes the C declarations that a binding uses into TOML, so that a build needs no header."""
 
 import json
+from pathlib import Path
 
-from . import bind_com, bind_gen, bind_structs, conventions, jobs, tools
+from . import bind_com, bind_gen, bind_headers, bind_structs, conventions, jobs, tools
 from .run import BuildError, describe
 
 
@@ -24,7 +25,7 @@ def bind(workspace) -> list[str]:
     here = [each for each in manifest["data"].get("native", {}).get("bindings", ()) if system in (
         each.get("os") or [system])]
     for entry, whole in zip(here, active):
-        if "declarations" not in whole:
+        if "declarations" not in whole or not whole.keys() & {"header", "sdk-header", "idl"}:  # written by hand
             continue
         del whole["declarations"]
         whole["include-dirs"] = [*whole.get("include-dirs", ()), *libraries["includes"].get(entry["module"], ())]
@@ -34,8 +35,16 @@ def bind(workspace) -> list[str]:
         if (foreign := run.target.foreign) and other and any(is_sdk for _, is_sdk, _ in found):
             raise BuildError("E0147", bind_gen.not_for(run, system, run.advice))
         read = {}
-        job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not foreign)
         try:
+            conv = conventions.load_conventions(loaded).get(whole.get("conventions"))
+            if conv and conv.reader != "c":  # the tool writes a package: the declarations, and classes over them
+                asked.append({
+                    "package": str(Path(root, entry["declarations"][0]).parent), "cc": run.inputs.cc,
+                    "wanted": bind_gen.request_of(conv, whole.get("symbols", ()), whole["module"]),
+                    "files": [path for *_, path in found],
+                    "lines": "" if "idl" in whole else bind_headers.includes(conv, found)})
+                continue
+            job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not foreign)
             conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
         except conventions.BindingError as error:
             raise BuildError(error.code, f"{entry['module']}: {error}") from None

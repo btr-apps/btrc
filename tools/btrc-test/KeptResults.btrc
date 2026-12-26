@@ -1,0 +1,107 @@
+//! KeptResults: what came of the tests of a program, kept in the store under the hash of the program.
+
+import BtrcTest.OwnFiles;
+import Library.Core.Bytes.Hex;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, Env, File, Path};
+
+const i64 KEEP_SECONDS = 2592000;
+
+/// A test of a program, and what came of it the last time.
+public struct KnownTest {
+	public const string name;
+	/// Its own limit in milliseconds, or 0.
+	const i64 limit;
+	/// How long it took, or 0 if it hasn't run yet.
+	i64 nanos = 0;
+	/// The names of what it said it needs, with commas between them.
+	string needs = "";
+	/// Whether this very program has passed it. One that needs something never counts as passed, because what it tests isn't all in
+	/// the program.
+	bool hasPassed = false;
+
+	JSONValue toJSON() {
+		return JSONValue.Object({
+			"name": JSONValue.Text(self.name), "limit": JSONValue.Int(self.limit), "nanos": JSONValue.Int(self.nanos), "needs": JSONValue.Text(self.needs),
+			"passed": JSONValue.Bool(self.hasPassed),
+		});
+	}
+
+	static KnownTest read(JSONNode node) {
+		return KnownTest(node["name"].text, node["limit"].integer, node["nanos"].integer, node["needs"].text, node["passed"].boolean);
+	}
+}
+
+/// The files in the store that have the results of tests.
+public class KeptResults {
+	private const string programs;
+	private const string packages;
+
+	public KeptResults(string store) {
+		self.programs = ownFolder(store, ["tests", "programs"]);
+		self.packages = ownFolder(store, ["tests", "packages"]);
+	}
+
+	/// The hash of a program and of the files that its tests read.
+	@send static string hashOf(string program, Vector<string> data) {
+		SHA256 hash = SHA256();
+		hash.update(File.readBytes(program));
+		for file in data {
+			MemoryRange<u8> bytes = File.readBytes(file);
+			hash.updateString(f"\n{Path.fileName(file)} {bytes.length}\n");
+			hash.update(bytes);
+		}
+		return Hex.encode(hash.finish());
+	}
+
+	private static Vector<KnownTest>? read(string file) {
+		if (!File.exists(file)) {
+			return null;
+		}
+		try {
+			Vector<KnownTest> tests = [];
+			for each in JSON.read(File.readText(file)).items {
+				tests.push(KnownTest.read(each));
+			}
+			return tests;
+		} catch (IError damaged) { // an older version wrote it, or the disk was full
+			return null;
+		}
+	}
+
+	/// The tests of the program with this hash, or null if it never ran.
+	public Vector<KnownTest>? ofProgram(string hash) {
+		return KeptResults.read(Path.join(self.programs, hash));
+	}
+
+	/// The tests of a package when it last ran, with whatever program.
+	public Vector<KnownTest> ofPackage(string name) {
+		return KeptResults.read(Path.join(self.packages, name)) || [];
+	}
+
+	public void keep(string hash, string package, Vector<KnownTest> tests) {
+		string text = JSON.stringify(JSONValue.Array(tests.map((test) => test.toJSON())));
+		KeptResults.put(self.programs, hash, text);
+		KeptResults.put(self.packages, package, text);
+	}
+
+	/// Puts a file in place of another in one step, for others that read it now. It doesn't wait for the disk as `File.atomicWriteText`
+	/// does, which takes minutes on a computer with a busy one: a file that a power failure damages counts as none.
+	private static void put(string folder, string name, string text) {
+		string path = ownFile(folder, name);
+		string made = ownFile(folder, f"{name}.{Clock.monotonicNanos()}");
+		File.writeText(made, text);
+		File.rename(made, path);
+	}
+
+	/// Deletes the results of programs that nobody has built for a month.
+	public void sweep(i64 nowSeconds) {
+		for each in Directory.list(self.programs) {
+			if (each.isFile && File.info(each.path).modifiedSec < nowSeconds - KEEP_SECONDS) {
+				File.remove(ownFile(self.programs, each.name));
+			}
+		}
+	}
+}

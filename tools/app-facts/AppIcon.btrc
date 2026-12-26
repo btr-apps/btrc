@@ -1,6 +1,6 @@
 //! AppIcon: the picture of an app in the sizes that a system wants.
 
-import Library.Image.{Image, PNGCodec};
+import Library.Image.{Color, Image, PNGCodec, PixelFormat};
 import Library.System.File;
 
 /// How many pixels a picture needs on each side, so that no system has to make it larger. macOS wants the most.
@@ -16,6 +16,14 @@ public class AppIcon {
 			throw FormatError(f"the icon {source} is {picture.width} by {picture.height} pixels, and has to be square with at least {LEAST_PIXELS} on each side");
 		}
 		self.picture = picture;
+	}
+
+	/// The color in the middle of its upper edge, for what a system shows around it. Where the picture is clear, white is behind it.
+	public u32 edgeColor {
+		get {
+			Color found = Color.of(self.picture.toFormat(PixelFormat.RGBA8).pixelAt(self.picture.width / 2, 0)).over(Color.white);
+			return 0xFF000000 | u32(found.r) << 16 | u32(found.g) << 8 | u32(found.b);
+		}
 	}
 
 	/// The picture with so many pixels on each side, as a PNG.

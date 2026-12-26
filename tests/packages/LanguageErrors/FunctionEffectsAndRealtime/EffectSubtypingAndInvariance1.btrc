@@ -1,0 +1,29 @@
+//! First-class functions, arrow closures, captures, ARC, effects, and Vector functional methods.
+
+@realtime i64 rt(i64 x) { return x + 1; }
+
+@noThrow @alloc(none) i64 nt(i64 x) { return x + 2; }
+
+i64 plain(i64 x) { return x + 3; }
+
+i64 callPlain(Function<i64(i64)> f, i64 x) { return f(x); }
+
+@noThrow i64 callNoThrow(@noThrow Function<i64(i64)> f, i64 x) { return f(x); }
+
+i64 callOpt(Function<i64(i64)>? f, i64 x) { return f != null ? f(x) : 0; }
+
+/// A realtime callback defers destruction to its caller. A noThrow callback gives no such warning.
+void effectSubtypingAndInvariance1() {
+	Console.print(callNoThrow(rt, 10)); // 28: error E0103: expected @noThrow Function<i64(i64)>, found @realtime Function<i64(i64)>
+}
+
+void run(@realtime Function<i64(i64)> cb) {}
+
+void bad() {
+	var f = (i64 x) => x;
+	run(f); // 6: error E0103: expected @realtime Function<i64(i64)>, found Function<i64(i64)>
+}
+
+void effectSubtypingAndInvariance3() {
+	Console.print(i64(0));
+}

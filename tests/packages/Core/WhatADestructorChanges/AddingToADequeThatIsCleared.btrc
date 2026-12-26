@@ -1,0 +1,62 @@
+//! What a destructor adds to the container that is letting it go stays, and nothing ends twice.
+
+import Library.Core.Collections.Deque;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	Deque<Item> deque = Deque<Item>();
+	for (i64 id = -5; id <= 3; id += 1) {
+		// The first few move the front, so that the values that are cleared go around the end of the ring.
+		if (id <= 0) {
+			deque.pushBack(Item(id));
+			deque.popFront();
+			continue;
+		}
+		deque.pushBack(Item(id, (id) => {
+			deque.pushBack(Item(id * 10 + 1));
+			deque.pushFront(Item(-id));
+			deque.pushBack(Item(id * 10 + 2));
+		}));
+	}
+	deque.clear();
+	Console.print(ids(deque));
+}
+
+@test void addingToADequeThatIsCleared() {
+	Test.prints(["-3 -2 -1 11 12 21 22 31 32 ", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

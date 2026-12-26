@@ -1,0 +1,9 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	@set public void x(void value) {} // 26: error E0103: 'x' can't be void, which has no values
+}
+
+void propertyMisusesReportRealNames30() {
+	Console.print(true);
+}

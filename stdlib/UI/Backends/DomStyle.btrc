@@ -18,6 +18,9 @@ import Library.UI.Virtual.ViewportMode;
 /// The font of the system that the browser runs on.
 const string SYSTEM_FONT = "system-ui, sans-serif";
 
+/// A section of a form with a button and nothing else.
+const string BUTTON_SECTION = ".section:has(>.row:only-child>div.n:first-child+button.n:last-child)";
+
 /// How many kinds of `Ink` there are.
 const i64 INK_COUNT = 12;
 
@@ -26,14 +29,15 @@ string cssInk(Ink ink) {
 	return f"var(--ink{i64(ink)})";
 }
 
-/// What a browser has no name for is made of its colors for a window and for text. Danger, warning and success have none at all.
+/// What a browser has no name for is made of its colors for a window and for text. Danger, warning and success have none at all: with more
+/// contrast they have some of the text's color in them. The accent color is the person's own, so it stays as it is.
 string inkRules() {
 	return string.join([
 		":root{--ink0:Canvas;--ink1:light-dark(Canvas,color-mix(in srgb,CanvasText 9%,Canvas));--ink2:Canvas;--form:color-mix(in srgb,CanvasText 4%,Canvas);--ink3:CanvasText;--ink4:color-mix(in srgb,CanvasText 66%,Canvas);--ink7:color-mix(in srgb,CanvasText 16%,transparent);--ink11:color-mix(in srgb,var(--ink5) 25%,transparent);",
 		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}\}",
 		"@supports (color:AccentColor){:root{--ink5:AccentColor;--ink6:AccentColorText}}",
-		":root{--line:color-mix(in srgb,var(--ink3) 26%,transparent)}",
-		":root[data-contrast]{--ink4:CanvasText;--ink7:CanvasText;--line:CanvasText}",
+		":root{--line:color-mix(in srgb,var(--ink3) 26%,transparent);--strong4:color-mix(in srgb,var(--ink4) 50%,var(--ink3))}",
+		f":root[data-contrast]\{--ink4:CanvasText;--ink7:CanvasText;--line:CanvasText;--ink8:{sharpOf(Ink.Danger)};--ink9:{sharpOf(Ink.Warning)};--ink10:{sharpOf(Ink.Success)}\}",
 		":root{--mark:Highlight;--markText:HighlightText;--chosen:Canvas;--chosenText:CanvasText}",
 		"@media (forced-colors:active){:root{--ink5:Highlight;--ink6:HighlightText;--ink8:CanvasText;--ink9:CanvasText;--ink10:CanvasText;--ink11:color-mix(in srgb,Highlight 40%,Canvas)}}",
 	], "");
@@ -76,9 +80,15 @@ string bothOf(Ink ink) {
 	return f"light-dark({cssColor(themeColor(ThemeMode.Light, ink))},{cssColor(themeColor(ThemeMode.Dark, ink))})";
 }
 
+/// `ink` for a person who wants more contrast: darker on a light page and lighter on a dark one.
+string sharpOf(Ink ink) {
+	return f"color-mix(in srgb,{bothOf(ink)} 50%,CanvasText)";
+}
+
 /// How a button, a picker and a field look in a browser that paints them as plain boxes. They stay its own controls, with its menu of a
-/// picker. Safari has the ones of the system, so they stay as they are, and so do all of them where a person has forced the colors.
+/// picker. Safari has the ones of the system, so nearly all stay as they are there, and so do all of them where a person has forced the colors.
 string boxRules() {
+	string alone = f"{BUTTON_SECTION}>.row>button.n";
 	string box = ":is(button.n:not(.disclosure),select.n,input.n:is([type=text],[type=search]))";
 	string pressed = ":is(button.n:not(.disclosure),select.n)";
 	return string.join([
@@ -86,13 +96,21 @@ string boxRules() {
 		f"{box}\{border:1px solid var(--line);border-radius:6px;background-color:var(--ink2)\}{box}:enabled\{color:var(--ink3)\}",
 		f"{box}:focus-visible\{outline:2px solid var(--ink5);outline-offset:0\}",
 		f"{pressed}\{background-color:color-mix(in srgb,var(--ink3) 4%,var(--ink1))\}",
+		f"{alone}\{background-color:var(--ink1)\}",
 		// The shade lies over the background, which can also be one of the app.
 		f"@media (hover:hover)\{{pressed}:enabled:hover\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 5%,transparent)\}\}",
 		f"{pressed}:enabled:active\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 12%,transparent)\}",
 		"input.n:is([type=text],[type=search]){padding:0 8px}",
-		// The two halves of an arrow in the color of the text. `base-select` could draw one too, but with that an arrow key opens the menu.
+		// The two halves of an arrow in the color of the text. `appearance: base-select` could draw one too, but with that an arrow key opens
+		// the menu and no longer changes the value.
 		"select.n{appearance:none;-webkit-appearance:none;padding:0 26px 0 8px;background-repeat:no-repeat;background-size:5px 5px;background-position:right 14px center,right 9px center;",
 		"background-image:linear-gradient(45deg,transparent 42%,currentColor 42% 58%,transparent 58%),linear-gradient(135deg,transparent 42%,currentColor 42% 58%,transparent 58%)}",
+		"}}",
+		// Safari's own button is gray with a white edge, which only fits on a white page. Where it's alone in a section, it is the card.
+		// Its text would be blue then, which few can read on white.
+		"@supports (font:-apple-system-body){@media (forced-colors:none){",
+		f"{alone}\{border:1px solid var(--ink7);border-radius:var(--corner);background-color:var(--ink1)\}{alone}:enabled:not(.danger)\{color:var(--ink3)\}",
+		f"{alone}:enabled:active\{background-color:color-mix(in srgb,var(--ink3) 12%,var(--ink1))\}",
 		"}}",
 	], "");
 }
@@ -113,6 +131,8 @@ string domSheet() {
 		inkRules(),
 		placeRules(),
 		"@supports (font:-apple-system-body){@media (pointer:coarse){html{font:-apple-system-body}}}",
+		// In the dark, Chrome gives a control the light track if the accent color has less than 3 to 1 on its dark one, #3B3B3B. A color on
+		// which white can be read, with 4.5 to 1, has 2.49 there at most. So no blue has both, and the track of a slider stays light.
 		"html{background:var(--ink2);color:var(--ink3);accent-color:var(--ink5)}",
 		"html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}",
 		"main,main *,.ruler *{box-sizing:border-box}",
@@ -123,11 +143,14 @@ string domSheet() {
 		"form.n{background:var(--form)}",
 		"fieldset.n{min-width:0;padding:0;border:0}",
 		".section{background:var(--ink1);border-radius:var(--corner);outline:1px solid var(--ink7);outline-offset:-1px}",
+		// A button that is alone in a section needs no card around it.
+		f"{BUTTON_SECTION}\{background:none;outline:none\}",
 		".row.below::before{content:'';position:absolute;inset:0 14px auto 14px;height:1px;background:var(--ink7)}",
 		".label{overflow:hidden;white-space:pre;text-overflow:ellipsis;align-content:center}",
 		".label[data-end]{text-align:end}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
-		"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
+		// The layout has given a button its room, so the padding has to be less than that of the ruler. Safari's own is more, and cut the text.
+		"button.n{padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
 		"button.n.both svg{margin-inline-end:.4em}",
 		boxRules(),
@@ -136,7 +159,8 @@ string domSheet() {
 		".disclosure::before{content:'';display:block;width:.4em;height:.4em;margin:auto;border:solid;border-width:1.5px 1.5px 0 0;rotate:45deg;transition:rotate .15s}",
 		".disclosure[aria-expanded=true]::before{rotate:135deg}",
 		"svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}",
-		".scroll{overflow-anchor:none;scrollbar-width:thin}",
+		".scroll{overflow-anchor:none}",
+		".scroll,.bar{scrollbar-width:thin}",
 		".document{position:relative;overflow:clip;contain:strict}",
 		".scroll:focus:not(:focus-visible),canvas:focus:not(:focus-visible){outline:none}",
 		"dialog.n{position:fixed;right:auto;bottom:auto;padding:0;border:0;max-width:none;max-height:none;overflow:clip;color:inherit;box-shadow:0 12px 40px #0006}",
@@ -155,16 +179,18 @@ string domSheet() {
 		".image{overflow:hidden}",
 		".image>*{position:absolute}",
 		".image>svg{inset:0;width:100%;height:100%}",
-		".segments{display:flex;border:0;padding:2px;border-radius:8px;background:color-mix(in srgb,currentColor 12%,transparent)}",
-		".segments label{position:relative;flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:center;border-radius:6px;overflow:hidden}",
+		".segments{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);border:0;padding:2px;border-radius:8px;background:color-mix(in srgb,currentColor 12%,transparent)}",
+		".segments label{position:relative;min-width:0;display:flex;align-items:center;justify-content:center;border-radius:6px;overflow:hidden}",
 		".segments input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0}",
 		".segments span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px}",
 		".segments label:has(:checked){background:var(--chosen);color:var(--chosenText);box-shadow:0 1px 3px #0004}",
 		".segments label:has(:focus-visible){outline:2px solid var(--mark)}",
+		":is([aria-selected=true],[aria-current=true]){--ink4:var(--strong4)}",
 		// The app's own colors go when a person has forced others, and nobody would see what is selected.
 		"@media (forced-colors:active){:is([aria-selected=true],[aria-current=true]){forced-color-adjust:none;background:var(--ink11)!important}:is([aria-selected=true],[aria-current=true]) .label{color:var(--ink3)!important}}",
-		"@supports not (selector(::-webkit-switch-track)){input.switch,.ruler input.switch{width:40px;height:22px}input.switch{appearance:none;-webkit-appearance:none;max-width:40px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:var(--ink5)}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
-		"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}",
+		// Safari has a switch of its own since 17.4, and no older one can show this page.
+		"@supports not (font:-apple-system-body){input.switch,.ruler input.switch{width:40px;height:22px}input.switch{appearance:none;-webkit-appearance:none;max-width:40px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:var(--ink5)}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
+		"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{left:1px;top:1px;background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}",
 		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before,.n.sheet,.disclosure::before{transition:none}}",
 		".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:var(--ink1);color:var(--ink3);box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}",
 		".menu button{display:flex;width:100%;gap:6px;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}",
@@ -172,13 +198,14 @@ string domSheet() {
 		".menu button:disabled{opacity:.45}",
 		".menu button::before{content:'';width:1em}",
 		".menu button.on::before{content:'✓'}",
+		".menu button.danger:enabled:not(:hover,:focus){color:var(--ink8)}",
 		".menu kbd{margin-inline-start:auto;font:inherit;opacity:.6}",
 		".menu .name{padding:4px 10px;opacity:.6}",
 		".menu hr{border:0;border-top:1px solid color-mix(in srgb,CanvasText 20%,transparent);margin:4px 6px}",
 		".edges{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}",
 		".ruler{position:fixed;left:0;top:0;visibility:hidden;contain:layout style;width:0;height:0;overflow:clip}",
 		".ruler>*,.ruler .n{position:absolute}",
-		".ruler .n{width:auto;height:auto}",
+		".ruler .n{width:max-content;height:auto}",
 		".ruler button.n.disclosure{min-width:0;min-height:0;padding:0;width:auto;height:1.5rem}",
 		".ruler button.n{min-width:4rem;padding-inline:.875rem}",
 		".ruler :is(button.n,select.n,input[type=text],input[type=search],.segments){min-height:1.75rem}",
@@ -188,7 +215,7 @@ string domSheet() {
 	], "");
 }
 
-/// What `styleOf` depends on, but for the way in which a view scrolls. That is part of the layout, which changes with each scroll.
+/// What `styleOf` depends on.
 const u64 STYLE_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX;
 
 /// `color` as a style writes it, such as `#1A1E26D8`.
@@ -223,8 +250,13 @@ string familiesOf(TextFont font) {
 	return 400 + 100 * i64(weight);
 }
 
-/// How far a content goes that the app has made wider or higher than its view.
-string overflowOf(ViewportMode mode) {
+/// How a view scrolls. Where the bars take room, it has the `bars` that the layout has left room for, beside the content and below it. They
+/// are null where the bars lie over the content.
+string overflowOf(ViewportMode mode, (bool, bool)? bars) {
+	if (bars != null) {
+		var (isDown, isAcross) = bars;
+		return isDown ? isAcross ? "overflow:scroll;" : "overflow:hidden scroll;" : isAcross ? "overflow:scroll hidden;" : "overflow:hidden;";
+	}
 	switch (mode) {
 		case ViewportMode.ScrollX:
 			return "overflow:auto hidden;";
@@ -237,7 +269,7 @@ string overflowOf(ViewportMode mode) {
 	}
 }
 
-/// How the app wants the view of `node` to look, but not where it is, not whether it's seen, and not how far it has faded.
+/// How the app wants the view of `node` to look, but not where it is, not whether it's seen, not how it scrolls, and not how far it has faded.
 string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme, DomLook look) {
 	StringBuilder style = StringBuilder();
 	i64 level = tree.zIndexOf(node);
@@ -255,9 +287,6 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 		if (ink != null && role != Ink.TextPrimary) {
 			style.append(f"color:{cssPaint(ink, role)};");
 		}
-	}
-	if (kind == ControlKind.Viewport) {
-		style.append(overflowOf(tree.viewportModeOf(node)));
 	}
 	MaterialKind material = tree.materialOf(node);
 	Color? behind = tree.backgroundOf(node);

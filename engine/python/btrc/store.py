@@ -29,6 +29,7 @@ import json
 import os
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -69,6 +70,38 @@ def changed(path: str, known: list | None) -> bool:
             return digest(file.read()) != known[3]
     except OSError:
         return True
+
+
+def settled(path: str, old: list | None) -> list | None:
+    """The stamp of a file, once it has a text. Many editors empty a file before they write the new one, so what was
+    emptied less than a second ago isn't taken for what somebody wants. `old` is its stamp in the last build."""
+    while (stamp := stamp_of(path)) and not stamp[0] and old and old[0] and abs(time.time_ns() - stamp[1]) < 10 ** 9:
+        time.sleep(0.002)
+    return stamp
+
+
+def read_settled(path: str, stamp: list, old: list | None, load: Callable[[str], str]) -> list:
+    """The stamp of a file with the hash that `load` gives. If somebody writes it meanwhile, it's read again."""
+    read = load(path)
+    while (now := settled(path, old)) not in (stamp, None):
+        stamp, read = now, load(path)
+    return [*stamp, read]
+
+
+def bring(files: list[str], package: str, beside: str) -> None:
+    """Makes the folder `Files` beside a program have a link to each file and folder of the package that `files` names,
+    and no other link. The program finds there what the app brings, and a change in one of them needs no build.
+    A computer with Windows refuses links unless its Developer Mode is on, and then the build fails with its error."""
+    for at, _, _ in os.walk(folder := os.path.join(beside, "Files"), topdown=False):
+        for each in [entry.path for entry in os.scandir(at) if entry.is_symlink()]:
+            os.unlink(each)
+        if not os.listdir(at):
+            os.rmdir(at)
+    names = {each.rstrip("/") for each in files}
+    for name in names:
+        if not any(name.startswith(f"{each}/") for each in names):
+            os.makedirs(os.path.dirname(place := os.path.join(folder, name)), exist_ok=True)
+            os.symlink(os.path.join(package, name), place)
 
 
 def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | None:

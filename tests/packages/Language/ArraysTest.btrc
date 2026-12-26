@@ -1,0 +1,11 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+import Library.Testing.Test;
+
+@test void aPackageWithNoPreludeHasArraysWhereOneIsExpected() {
+	Test.prints(["7"]);
+	i32[2] n = [1, 2];
+	i32 total = 0;
+	for each in n { total += each + n[1]; }
+	Console.print(total);
+}

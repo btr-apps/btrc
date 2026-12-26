@@ -1,0 +1,41 @@
+//! What the compiler promises and must keep: a proven index stays in range, a restriction covers what a release runs, and releasing an
+//! object of any size works. Each program here broke one of those.
+
+import Library.Core.Memory.Runtime;
+import Library.Testing.Test;
+import MemoryTests.Soundness.AStringLiteralAllocatesNothing.Kinds;
+
+        class Named { public string name = "none"; @weak public string? last = null; }
+
+        @realtime string label(i64 size) { return size > 9 ? "long" : "short"; }
+
+        i64 measure(string text) { return text.length; }
+
+@test void aStringLiteralAllocatesNothing() {
+	Test.prints(["0", "0", "true", "short", "last"]);
+	
+        Named named = Named();
+        string text = "first";
+        i64 before = Runtime.allocationCount();
+        i64 total = 0;
+        for (i64 i = 0; i < 3; i += 1) {
+            total += measure("some text") + measure(Kinds.of(i));
+            if (text == "first" || text == "") { text = "second"; }
+            named.name = "a name";
+            named.name = text;
+        }
+        Console.print(Runtime.allocationCount() - before);
+        before = Runtime.allocationCount();
+        { string made = f"{total}"; }
+        i64 plain = Runtime.allocationCount() - before;
+        before = Runtime.allocationCount();
+        { string made = f"in all {total} bytes"; }
+        Console.print(Runtime.allocationCount() - before - plain);
+        named.last = "last";
+        Console.print(named.last != null);
+        { string made = f"{total}"; named.last = made; }
+        Console.print(named.last || label(1));
+        named.last = "last";
+        Console.print(named.last || "none");
+        
+}

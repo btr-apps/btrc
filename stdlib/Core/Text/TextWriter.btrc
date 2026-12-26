@@ -246,8 +246,18 @@ struct TextWriter {
 		self.first = false;
 	}
 
-	/// The text so far. What is appended later goes to another string, because a string never changes.
+	/// The text so far. What is appended later goes to another string, because a string never changes. If there is room to
+	/// spare, the text is a copy, because a copy of this writer can have written on in the same memory.
 	@mut public string finish() {
+		if (self.room > self.count && self.count > 0) {
+			self.move(self.count);
+		}
+		return self.finishHere();
+	}
+
+	/// The text in the memory where it was written, for a writer that has no copy. The 0 behind it would stand in the
+	/// middle of what a copy wrote.
+	@mut string finishHere() {
 		i64 count = self.count;
 		if (count == 0) {
 			return "";
@@ -257,7 +267,7 @@ struct TextWriter {
 			if (self.room == 0 || self.room - count > Math.max(MAX_SPARE_ROOM, count / 4)) {
 				self.move(count);
 			}
-			self.text.bytes = count;
+			self.text.endAt(count);
 		}
 		return self.text;
 	}

@@ -1,19 +1,20 @@
 //! HTTPReader: reads the head, the lines and the body of an HTTP/1.1 message (RFC 9112), from a connection or from bytes that are all there.
 
-import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.ByteQueue;
 import Library.Core.Text.UTF8;
 import Library.Net.HTTP;
-import Library.Net.ReceiveBuffer;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
 const i64 HTTP_READ_AHEAD_BYTES = 16384;
-const i64 HTTP_BODY_INIT_CAPACITY = 4096;
+/// The most that one read takes of a body whose length is known.
+const i64 HTTP_LARGE_READ_BYTES = 262144;
 
 /// Reads each byte of a message once, looking for line ends only in what is new.
 class HTTPReader {
 	private ITransport? transport;
-	private ReceiveBuffer buffer;
+	private ByteQueue buffer;
 	private i64 readAhead;
 	private i64? deadlineNs;
 	private bool isLate = false;
@@ -27,13 +28,13 @@ class HTTPReader {
 		self.transport = transport;
 		self.deadlineNs = deadlineNs;
 		self.readAhead = readAhead;
-		self.buffer = ReceiveBuffer(readAhead);
+		self.buffer = ByteQueue(readAhead);
 	}
 
 	/// Reads a message that has arrived in full.
-	static HTTPReader over(MemoryRange<u8> message) {
-		HTTPReader reader = HTTPReader(null, 0);
-		reader.buffer = ReceiveBuffer.over(message);
+	static HTTPReader over(const MemoryRange<u8> message) {
+		HTTPReader reader = HTTPReader(null, message.length);
+		reader.buffer.push(message);
 		return reader;
 	}
 
@@ -55,19 +56,21 @@ class HTTPReader {
 
 	/// The status line of the head that `hasHead` has found, which stays unread.
 	string firstLine() {
-		return HTTPReader.over(self.buffer.waiting()).readLine(self.buffered);
+		return HTTPReader.startLine(self.buffer.waiting());
 	}
 
-	/// Waits for more bytes, until `untilNs` at most. Returns `false` once there are none.
-	bool fill(i64? untilNs = null) {
+	/// Waits for more bytes, until `untilNs` at most. Returns `false` once there are none. `wanted` says how many the message still has, if
+	/// that is known: then it takes no byte more, and reads a long body in large pieces.
+	bool fill(i64? untilNs = null, i64? wanted = null) {
 		ITransport? from = self.transport;
 		if (from == null) {
 			return false;
 		}
 		// The buffer grows with a long head, but what one read may take doesn't.
-		MemoryRange<u8> room = self.buffer.room(1);
-		i64 count = self.read(from, room.sliceTo(Math.min(room.length, self.readAhead)), untilNs);
-		self.buffer.add(Math.max(count, 0));
+		i64 most = wanted == null ? self.readAhead : Math.min(wanted, HTTP_LARGE_READ_BYTES);
+		MemoryRange<u8> room = self.buffer.room(wanted == null ? 1 : most);
+		i64 count = self.read(from, room.sliceTo(Math.min(room.length, most)), untilNs);
+		self.buffer.keep(Math.max(count, 0));
 		return count > 0;
 	}
 
@@ -89,98 +92,28 @@ class HTTPReader {
 		throw FormatError("unreachable");
 	}
 
-	/// The start line and header lines, without the empty line that ends them. Their text is ASCII or, in old header values, Latin-1 or
-	/// anything else: what isn't UTF-8 becomes U+FFFD, which no header name and no request target may contain.
-	Vector<string> readHead(i64 maxBytes) {
-		return UTF8.decodeLossy(self.readUntil("\r\n\r\n", maxBytes, "HTTP header")).split("\r\n");
+	/// The start line and header lines, without the empty line that ends them. They are a slice that the next read overwrites.
+	MemoryRange<u8> readHead(i64 maxBytes) {
+		return self.readUntil("\r\n\r\n", maxBytes, "HTTP header");
 	}
 
-	private string readLine(i64 maxBytes) {
-		return UTF8.decodeLossy(self.readUntil("\r\n", maxBytes, "HTTP chunk line"));
-	}
-
-	private void readInto(MemoryRange<u8> body) {
-		i64 done = self.buffer.moveTo(body);
-		ITransport? from = self.transport;
-		while (done < body.length) {
-			i64 count = from == null ? 0 : self.read(from, body.sliceFrom(done));
-			if (count <= 0) {
-				throw FormatError(f"truncated HTTP body: expected {body.length} bytes, got {done}");
-			}
-			done += count;
+	/// How long the first line of `bytes` is.
+	static i64 lineLength(const MemoryRange<u8> bytes) {
+		i64 at = 0;
+		while (at < bytes.length && !(bytes[at] == '\r' && at + 1 < bytes.length && bytes[at + 1] == '\n')) {
+			at += 1;
 		}
+		return at;
 	}
 
-	/// Adds `count` bytes to `body`, or all that follow for null, in which case there may be at most `maxBytes`.
-	private void append(ByteWriter body, i64? count, i64 maxBytes) {
-		i64 left = count || maxBytes;
-		while (true) {
-			i64 take = Math.min(left, self.buffered);
-			if (count == null && self.buffered > left) {
-				throw FormatError(f"HTTP body exceeds {maxBytes} bytes");
-			}
-			body.writeBytes(self.buffer.take(take));
-			left -= take;
-			if (count != null && left == 0) {
-				return;
-			}
-			if (!self.fill()) {
-				if (count == null) {
-					return;
-				}
-				throw FormatError("truncated HTTP chunk");
-			}
-		}
-	}
-
-	/// Reads a chunked body with its trailer lines, which are checked and dropped.
-	MemoryRange<u8> readChunked(i64 maxBodyBytes, i64 maxTrailerBytes) {
-		ByteWriter body = ByteWriter(HTTP_BODY_INIT_CAPACITY);
-		MemoryRange<u8> lineEnd = MemoryRange.allocate<u8>(2);
-		i64 metaLeft = maxTrailerBytes;
-		while (true) {
-			string line = self.readLine(maxTrailerBytes);
-			validateHeaderValue(line);
-			i64 extensions = line.indexOf(";");
-			string sizeText = extensions < 0 ? line : HTTPReader.trimEnd(line.slice(0, extensions));
-			i64 extra = (extensions >= 0 ? line.length - extensions : 0) + (sizeText.length > 16 ? sizeText.length - 16 : 0);
-			if (extra > metaLeft) {
-				throw FormatError(f"HTTP chunk extensions exceed {maxTrailerBytes} bytes");
-			}
-			metaLeft -= extra;
-			i64 size = HTTPCodec.parseHexSize(sizeText, maxBodyBytes);
-			if (size == 0) {
-				break;
-			}
-			if (size > maxBodyBytes - body.length) {
-				throw FormatError(f"HTTP chunked body exceeds {maxBodyBytes} bytes");
-			}
-			self.append(body, size, maxBodyBytes);
-			self.readInto(lineEnd);
-			if (lineEnd[0] != '\r' || lineEnd[1] != '\n') {
-				throw FormatError("missing CRLF after HTTP chunk data");
-			}
-		}
-		i64 left = maxTrailerBytes;
-		HTTPHeaders trailer = HTTPHeaders();
-		while (true) {
-			string line = self.readLine(left);
-			if (line.isEmpty) {
-				return body.toMemoryRange();
-			}
-			left = Math.max(left - line.length - 2, 0);
-			HTTPReader.addHeaderLine(line, trailer);
-		}
-		throw FormatError("unreachable");
-	}
-
-	private static bool isBlank(u8 ch) {
-		return ch == ' ' || ch == '\t';
+	/// The first line of a head from `readHead`. What isn't UTF-8 in it becomes U+FFFD, which no request target may contain.
+	static string startLine(MemoryRange<u8> head) {
+		return UTF8.decodeLossy(head.sliceTo(HTTPReader.lineLength(head)));
 	}
 
 	private static string trimEnd(string text) {
 		i64 end = text.length;
-		while (end > 0 && HTTPReader.isBlank(text.byteAt(end - 1))) {
+		while (end > 0 && isBlank(text.byteAt(end - 1))) {
 			end -= 1;
 		}
 		return text.slice(0, end);
@@ -189,79 +122,119 @@ class HTTPReader {
 	/// `text` without the blanks that RFC 9110, 5.6.3 allows around a value: spaces and tabs, and no other control character.
 	static string trimBlanks(string text) {
 		i64 start = 0;
-		while (start < text.length && HTTPReader.isBlank(text.byteAt(start))) {
+		while (start < text.length && isBlank(text.byteAt(start))) {
 			start += 1;
 		}
 		return HTTPReader.trimEnd(text.sliceFrom(start));
 	}
 
-	private static void addHeaderLine(string line, HTTPHeaders headers) {
-		i64 colon = line.indexOf(":");
-		if (colon <= 0) {
-			throw FormatError(f"malformed HTTP header line '{line}'");
+	static void addHeaderLine(MemoryRange<u8> line, HTTPHeaders headers) {
+		i64 colon = 0;
+		while (colon < line.length && line[colon] != ':') {
+			colon += 1;
 		}
-		// The name isn't trimmed: RFC 9112, 5.1 forbids blanks before the colon, and `add` refuses them.
-		headers.add(line.slice(0, colon), HTTPReader.trimBlanks(line.sliceFrom(colon + 1)));
+		if (colon == 0 || colon == line.length) {
+			throw FormatError("a line of an HTTP header has no name before a ':'");
+		}
+		// The name isn't trimmed: RFC 9112, 5.1 forbids blanks before the colon, and `addBytes` refuses them.
+		headers.addBytes(line.sliceTo(colon), withoutBlanks(line.sliceFrom(colon + 1)));
 	}
 
-	/// The headers of a head from `readHead`. A line that continues the one before (RFC 9112, 5.2) becomes one with it if `joinsLines`, as a
-	/// client has to, and is an error otherwise.
-	static HTTPHeaders headersOf(Vector<string> head, bool joinsLines) {
-		HTTPHeaders headers = HTTPHeaders();
-		string line = "";
-		for (i64 i = 1; i < head.length; i += 1) {
-			string next = head[i];
-			if (!next.isEmpty && HTTPReader.isBlank(next.byteAt(0))) {
-				if (!joinsLines || line.isEmpty) {
-					throw FormatError("HTTP header line starts with a blank");
-				}
-				line = f"{HTTPReader.trimEnd(line)} {HTTPReader.trimBlanks(next)}";
-				continue;
-			}
-			if (!line.isEmpty) {
-				HTTPReader.addHeaderLine(line, headers);
-			}
-			if (next.isEmpty) {
+	/// Adds the headers of a head from `readHead` to `headers`, which allocates nothing if there's room. A line that continues the one before
+	/// (RFC 9112, 5.2) becomes one with it if `joinsLines`, as a client has to, and is an error otherwise.
+	static void readHeaders(MemoryRange<u8> head, HTTPHeaders headers, bool joinsLines) {
+		i64 had = headers.length;
+		// Every line but the last has its end behind it.
+		i64 at = HTTPReader.lineLength(head) + 2;
+		while (at <= head.length) {
+			MemoryRange<u8> rest = head.sliceFrom(at);
+			MemoryRange<u8> line = rest.sliceTo(HTTPReader.lineLength(rest));
+			at += line.length + 2;
+			if (line.isEmpty) {
 				throw FormatError("empty HTTP header line");
 			}
-			line = next;
+			if (!isBlank(line[0])) {
+				HTTPReader.addHeaderLine(line, headers);
+			} else if (joinsLines && headers.length > had) {
+				headers.goOn(withoutBlanks(line));
+			} else {
+				throw FormatError("HTTP header line starts with a blank");
+			}
 		}
-		if (!line.isEmpty) {
-			HTTPReader.addHeaderLine(line, headers);
-		}
+	}
+
+	/// The headers of a head from `readHead`, as `readHeaders` reads them.
+	static HTTPHeaders headersOf(MemoryRange<u8> head, bool joinsLines) {
+		HTTPHeaders headers = HTTPHeaders();
+		HTTPReader.readHeaders(head, headers, joinsLines);
 		return headers;
 	}
 
-	/// The body of a message, whose head says how long it is (RFC 9112, 6.3). A head that says so twice or in a way that this program doesn't
-	/// know is an error, since the next reader might understand it differently. Without a length a response goes on until the connection ends,
-	/// and a request has no body.
-	MemoryRange<u8> readBody(HTTPHeaders headers, string version, bool untilEnd, i64 maxBodyBytes, i64 maxTrailerBytes) {
+	/// How long the body is that comes after `headers`, or null for a chunked one. `otherwise` is for headers that don't say it.
+	///
+	/// A head that says it twice or in a way that this program doesn't know is an error, since the next reader might understand it differently
+	/// (RFC 9112, 6.3).
+	private static i64? bodyLength(HTTPHeaders headers, string version, i64 otherwise) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		if (headers.has("Transfer-Encoding")) {
 			if (!lengths.isEmpty || version == "HTTP/1.0") {
 				throw FormatError("HTTP message has a Transfer-Encoding next to a Content-Length or in HTTP/1.0");
 			}
 			validateChunked(headers);
-			return self.readChunked(maxBodyBytes, maxTrailerBytes);
+			return null;
 		}
 		if (lengths.length > 1) {
 			throw FormatError("HTTP message contains duplicate Content-Length headers");
 		}
-		if (lengths.length == 1) {
-			i64 length = HTTPCodec.parseDecimalLength(lengths[0], "Content-Length");
-			if (length > maxBodyBytes) {
-				throw FormatError(f"HTTP body of {length} bytes exceeds {maxBodyBytes} bytes");
+		return lengths.isEmpty ? otherwise : HTTPCodec.parseDecimalLength(lengths[0], "Content-Length");
+	}
+
+	/// Whether a response with `headers` goes on until the connection ends.
+	static bool goesToEnd(HTTPHeaders headers) {
+		return !headers.has("Transfer-Encoding") && !headers.has("Content-Length");
+	}
+
+	/// The body of a message with `headers`. Without a length a response goes on until the connection ends, which `untilEnd` says, and a request
+	/// has no body.
+	@exclusive MemoryRange<u8> readBody(HTTPHeaders headers, string version, bool untilEnd, i64 maxBodyBytes, i64 maxTrailerBytes) {
+		bool toEnd = untilEnd && HTTPReader.goesToEnd(headers);
+		i64? length = HTTPReader.bodyLength(headers, version, toEnd ? I64_MAX : 0);
+		if (length != null && !toEnd && length > maxBodyBytes) {
+			throw FormatError(f"HTTP body of {length} bytes exceeds {maxBodyBytes} bytes");
+		}
+		HTTPBodyDecoder decoder = HTTPBodyDecoder(maxTrailerBytes);
+		decoder.start(length);
+		// The body gets its bytes from views of the buffer, so nothing of it belongs to the reader.
+		i64 most = Math.min(length || I64_MAX, maxBodyBytes);
+		MemoryRange<u8> body = MemoryRange.allocate<u8>(Math.min(most, HTTP_BODY_FIRST_BYTES));
+		i64 used = 0;
+		while (!decoder.isOver) {
+			const MemoryRange<u8>? part = decoder.next(self.buffer);
+			if (part != null) {
+				if (part.length > maxBodyBytes - used) {
+					throw FormatError(f"HTTP body exceeds {maxBodyBytes} bytes");
+				}
+				if (part.length > body.length - used) {
+					bool isKnown = length != null && !toEnd;
+					MemoryRange<u8> larger = MemoryRange.allocate<u8>(isKnown ? most : Math.min(most, Math.max(2 * body.length, used + part.length)));
+					larger.copyRange(0, body, 0, used);
+					body = larger;
+				}
+				body.copyRange(used, part, 0, part.length);
+				used += part.length;
+			} else if (!decoder.isOver && !self.fill(null, decoder.wanted())) {
+				if (toEnd) {
+					break;
+				}
+				throw FormatError("truncated HTTP body");
 			}
-			MemoryRange<u8> body = MemoryRange.allocate<u8>(length);
-			self.readInto(body);
-			return body;
 		}
-		if (!untilEnd) {
-			return MemoryRange.allocate<u8>(0);
-		}
-		ByteWriter body = ByteWriter(HTTP_BODY_INIT_CAPACITY);
-		self.append(body, null, maxBodyBytes);
-		return body.toMemoryRange();
+		return body.sliceTo(used);
+	}
+
+	/// The bytes that have come behind the message.
+	@exclusive MemoryRange<u8> rest() {
+		return self.buffer.waiting().clone();
 	}
 
 	/// Throws if anything follows the message, which would otherwise be lost without a word.

@@ -1,0 +1,33 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+import Library.Testing.Test;
+
+class Tracked {
+	public i64 id;
+	public Tracked(i64 id) { self.id = id; }
+	~Tracked() { Console.print(-self.id); }
+}
+
+const (i64, i64) ORIGIN = (3, 4);
+
+(i64, Tracked)? maybePair(bool ok) {
+	return ok ? (i64(7), Tracked(7)) : null;
+}
+
+@test void moduleConstTupleAndOptionalTupleFallback() {
+	Test.prints(["3", "4", "7", "7", "9", "9", "5", "-10", "-9", "-7", "-5"]);
+	var (ox, oy) = ORIGIN;
+	Console.print(ox);
+	Console.print(oy);
+	var a = maybePair(true) || (i64(8), Tracked(8));
+	var (an, at) = a;
+	Console.print(an);
+	Console.print(at.id);
+	a = (i64(0), Tracked(5));
+	var b = maybePair(false) || (i64(9), Tracked(9));
+	var (bn, bt) = b;
+	Console.print(bn);
+	Console.print(bt.id);
+	bt = Tracked(10);
+	Console.print(i64(5));
+}

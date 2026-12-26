@@ -1,0 +1,83 @@
+//! Pictures that differ and layouts with faults: what `ImageDiff` and `LayoutAudit` of `Library.Testing.UI` say about them.
+
+import Library.Core.Data.JSON;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.Testing.Expect;
+import Library.Testing.Test;
+import Library.Testing.UI.ImageDiff;
+import Library.UI.FrameBuffer;
+
+@test void imageDiff() {
+	Test.prints(["true", "true", "true"]);
+	Image fA = Image.allocate(8, 8).forDisplay(2.0);
+	Image fB = Image.allocate(8, 8).forDisplay(2.0);
+	fA.fill(Color.hex(0x285078FF));
+	fB.fill(Color.hex(0x285078FF));
+
+	// 1. PNG round-trip
+	MemoryRange<u8> pngA = PNGCodec.encode(fA);
+	MemoryRange<u8> pngB0 = PNGCodec.encode(fB);
+	ImageDiffResult same = ImageDiff.compare(PNGCodec.decode(pngA), PNGCodec.decode(pngB0));
+	Expect.equal(same.changedPixels, 0);
+	Expect.equal(same.totalPixels, 64);
+	Expect.equal(same.beforeSha256.length, 64);
+	Expect.equal(same.beforeSha256, same.afterSha256);
+	Image imgA = fA.clone();
+	Image imgB = fB.clone();
+	ImageDiff.assertNoJump(imgA, imgB, 0.0);
+	Expect.throws(() => { ImageDiff.assertVisualChange(imgA, imgB, 0.01); }, "assertVisualChange");
+	Console.print(true);
+
+	// 2. Mutate 4x4 top-left quadrant (16/64 = 0.25) and verify ROI + diff image
+	for (i64 y = 0; y < 4; y += 1) {
+		for (i64 x = 0; x < 4; x += 1) {
+			fB.setColorAt(x, y, Color.hex(0x8C5078FF));
+		}
+	}
+	ImageDiffResult diff = ImageDiff.compare(fA, fB);
+	Expect.equal(diff.changedPixels, 16);
+	Expect.near(diff.changedFraction, 0.25, 1e-6);
+	Expect.equal(diff.maxChannelDelta, 100);
+	Expect.notEqual(diff.beforeSha256, diff.afterSha256);
+	Color atMr = diff.diffImage.colorAt(1, 1); u8 mr = atMr.r; u8 mg = atMr.g; u8 mb = atMr.b; u8 ma = atMr.a;
+	Expect.isTrue(mr == 255 && mg == 0 && mb == 200 && ma == 255);
+	ImageDiffResult roiQuiet = ImageDiff.compare(fA, fB, Rect(4.0, 4.0, 4.0, 4.0));
+	Expect.equal(roiQuiet.changedPixels, 0);
+	Expect.throws(() => { ImageDiff.compare(fA, fB, Rect(6.0, 6.0, 4.0, 4.0)); }, "exceeds image bounds");
+	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
+	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
+	Console.print(true);
+
+	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
+	Image imgB2 = fB;
+	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
+	Expect.equal(z.width, 4);
+	Expect.equal(z.height, 4);
+	Color atR00 = z.colorAt(0, 0); u8 r00 = atR00.r;
+	Color atR22 = z.colorAt(2, 2); u8 r22 = atR22.r;
+	Expect.isTrue(r00 == 140 && r22 == 40);
+	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
+	Image decoded = PNGCodec.decode(PNGCodec.encode(sheet));
+	Expect.equal(decoded.width, sheet.width);
+	Expect.equal(decoded.height, sheet.height);
+	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels, whole-glyph truncation with zero sheared overflow)
+	i64 tileStepX = 36 + 2 + 8;
+	i64 ink0 = 0;
+	i64 bg0 = 0;
+	bool headerDiffers = false; bool sheared = false;
+	for (i64 ly = 8; ly < 19; ly += 1) {
+		for (i64 lx = 0; lx < 36; lx += 1) {
+			Color atR0 = sheet.colorAt(8 + lx, ly); u8 r0 = atR0.r; u8 g0 = atR0.g; u8 b0 = atR0.b;
+			Color atR1 = sheet.colorAt(8 + tileStepX + lx, ly); u8 r1 = atR1.r; u8 g1 = atR1.g; u8 b1 = atR1.b;
+			if (r0 == 235 && g0 == 240 && b0 == 248) { ink0 += 1; if (lx >= 32) { sheared = true; } }
+			if (r0 == 34 && g0 == 38 && b0 == 46) { bg0 += 1; }
+			if (r0 != r1 || g0 != g1 || b0 != b1) { headerDiffers = true; }
+		}
+	}
+	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers && !sheared);
+	Expect.throws(() => { ImageDiff.compare(imgA, Image.allocate(4, 4)); }, "mismatch");
+	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
+	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");
+	Console.print(true);
+}

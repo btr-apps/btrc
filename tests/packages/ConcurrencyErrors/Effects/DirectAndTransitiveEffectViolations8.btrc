@@ -1,0 +1,10 @@
+//! @noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures.
+
+@realtime
+void bad() {
+	Console.print(i64(1)); // 2: error E0136: 'Console.print' has effect 'allocates', forbidden here (allocates)
+}
+
+void directAndTransitiveEffectViolations8() {
+	bad();
+}

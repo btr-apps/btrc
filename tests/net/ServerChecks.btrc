@@ -1,0 +1,126 @@
+import Library.Core.Concurrency.{Atomic, Mutex, Task};
+import Library.Core.Time.Clock;
+import Library.Crypto.X509Certificate;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr, TLSConfig, WebSocket};
+import Library.System.{Directory, File, Path};
+import Library.Testing.Expect;
+import NetChecks.HTTPChecks;
+import NetChecks.Report;
+
+const i64 THREADS = 20;
+const i64 REQUESTS = 25;
+const i64 LONG_BYTES = 1000000;
+
+HTTPRoutes routesOfChecks() {
+	HTTPRoutes routes = HTTPRoutes();
+	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"{request.version} {request.part("name")}"));
+	routes.get("/long", (request) => HTTPResponse.withText(200, letters(LONG_BYTES)));
+	routes.upload(HTTPMethod.Post, "/count", (request) => {
+		i64 count = 0;
+		return HTTPUpload((bytes) => {
+			count += bytes.length;
+		}, () => HTTPResponse.withText(200, f"{count}"));
+	});
+	routes.webSocket("/echo", (request, socket) => WebSocketListener((message) => {
+		socket.send(message.text);
+	}));
+	return routes;
+}
+
+/// Asks a server for much at once, for a long answer and with a long body. Throws at the first answer that's wrong.
+void checkRequests(HTTPClient client, string url, string version) {
+	Vector<Task<i64>> asking = [];
+	for (i64 i = 0; i < THREADS; i += 1) {
+		i64 thread = i;
+		asking.push(spawn(() => {
+			i64 good = 0;
+			for (i64 j = 0; j < REQUESTS; j += 1) {
+				if (client.get(f"{url}/hello/{thread}-{j}").bodyText() == f"{version} {thread}-{j}") {
+					good += 1;
+				}
+			}
+			return good;
+		}));
+	}
+	i64 good = 0;
+	for each in asking {
+		good += each.join();
+	}
+	Expect.equal(good, THREADS * REQUESTS);
+	string got = client.get(f"{url}/long").bodyText();
+	Expect.isTrue(got == letters(LONG_BYTES), f"{got.length} bytes");
+	Expect.equal(client.postText(f"{url}/count", letters(LONG_BYTES)).bodyText(), f"{LONG_BYTES}");
+}
+
+/// Sends messages over a web socket, one when the answer to the one before has come.
+void checkWebSocket(HTTPClient client, string url) {
+	Mutex<Vector<string>> got = Mutex<Vector<string>>([]);
+	Atomic<bool> isClosed = Atomic<bool>(false);
+	WebSocketSender socket = client.webSocket(url, (socket) => WebSocketListener((message) => {
+		got.lock().value.push(message.text);
+		if (message.text.length < 4) {
+			socket.send(message.text + "x");
+		} else {
+			socket.close();
+		}
+	}, (code, reason) => {
+		isClosed.set(true);
+	}));
+	socket.send("a");
+	i64 end = Clock.monotonicMillis() + i64(LIMIT_MS);
+	while (!isClosed.get() && Clock.monotonicMillis() < end) {
+		Clock.sleepMillis(1);
+	}
+	Expect.equal(string.join(got.lock().value, " "), "a ax axx axxx");
+}
+
+/// A folder that a server hands out has a link to a file beside it and one to the folder around it, which this program made.
+void checkLinks() {
+	string top = Directory.makeTempDir("net_links_");
+	try {
+		string folder = Path.join(top, "shown");
+		Directory.create(folder);
+		File.writeText(Path.join(folder, "a.txt"), "shown");
+		File.writeText(Path.join(top, "secret.txt"), "secret");
+		File.symlink(Path.join(top, "secret.txt"), Path.join(folder, "file.txt"));
+		File.symlink(top, Path.join(folder, "around"));
+		HTTPRoutes routes = HTTPRoutes();
+		routes.files("/files", folder, listsFolders = true);
+		HTTPServer server = HTTPServer.start(ownAddress(false), routes);
+		HTTPClient client = HTTPClient();
+		string url = f"http://{server.address}/files";
+		Expect.equal(client.get(f"{url}/a.txt").bodyText(), "shown");
+		for path in ["file.txt", "around/", "around/secret.txt"] {
+			Expect.equal(client.get(f"{url}/{path}").statusCode, 404, path);
+		}
+		// This one goes out and comes back in, to the file that is there for all.
+		Expect.equal(client.get(f"{url}/around/shown/a.txt").bodyText(), "shown");
+		client.stop();
+		server.stop(LIMIT_MS);
+	} finally {
+		Directory.removeAll(top);
+	}
+}
+
+public void checkServer(Report report) {
+	report.check("server: a link that leads out of its folder", checkLinks);
+	report.check("server: HTTP/1.1 and a web socket", () => {
+		HTTPServer server = HTTPServer.start(ownAddress(false), routesOfChecks());
+		HTTPClient client = HTTPClient();
+		checkRequests(client, f"http://{server.address}", "HTTP/1.1");
+		checkWebSocket(client, f"ws://{server.address}/echo");
+		client.stop();
+		server.stop(LIMIT_MS);
+	});
+	report.check("server: HTTP/2 and a web socket over TLS", () => {
+		string certificate = File.readText(CERTIFICATE);
+		HTTPServer server = HTTPServer.start(ownAddress(false), routesOfChecks(), tls = TLSServerConfig.fromPEMFiles(CERTIFICATE, KEY));
+		HTTPClientConfig config = HTTPClientConfig();
+		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(certificate)[0].rawDER];
+		HTTPClient client = HTTPClient(config);
+		checkRequests(client, f"https://localhost:{server.address.port}", "HTTP/2");
+		checkWebSocket(client, f"wss://localhost:{server.address.port}/echo");
+		client.stop();
+		server.stop(LIMIT_MS);
+	});
+}

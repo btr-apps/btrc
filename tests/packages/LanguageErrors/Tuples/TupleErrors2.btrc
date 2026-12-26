@@ -1,0 +1,9 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors2() {
+	var (a, b) = i64(42); // 15: error E0103: expected a tuple, found i64
+}

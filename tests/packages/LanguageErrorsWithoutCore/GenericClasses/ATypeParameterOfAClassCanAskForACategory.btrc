@@ -1,0 +1,18 @@
+//! Generic classes and the type arguments that a call writes out, end to end: programs that build and what they print, and the error a
+//! wrong program gets. test_language.py has generic functions and the rest of the language.
+
+class Slot<T : number> {
+	public T value;
+
+	public Slot(T value) {
+		self.value = value;
+	}
+
+	public T twice() {
+		return self.value + self.value;
+	}
+}
+
+void aTypeParameterOfAClassCanAskForACategory() {
+	Slot<bool> slot = Slot(true); // 2: error E0102: 'Slot<bool>' is no type: it takes a number, not bool
+}

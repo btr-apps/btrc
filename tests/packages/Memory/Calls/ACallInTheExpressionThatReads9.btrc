@@ -1,0 +1,51 @@
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
+
+import Library.Testing.Test;
+
+class Holder {
+    public Vector<i32> list = [1, 2, 3, 4];
+    public Vector<i32> less = Vector<i32>(16);
+    public Item? item = null;
+    public i64 made = 0;
+    public Holder() { self.less.push(9); }
+    public i32 shorten() { self.list = self.less; return 0; }
+    public i32 now { get { return self.shorten(); } }
+}
+
+class Plain { public i64 n = 0; public void take(i32 more) { self.n += more; } }
+
+class Item {
+    public Holder holder;
+    public Item(Holder holder) { self.holder = holder; }
+    ~Item() { self.holder.list = self.holder.less; }
+    public bool replaced(Slot slot, Holder other) { slot.item = Item(other); return true; }
+}
+
+class Slot { public Item item; public Slot(Holder h) { self.item = Item(h); } }
+
+i32 read(Holder h) { if (h.list.length >= 4) { h.list[3] = h.shorten(); } return -1; }
+
+/// An assignment keeps the list that it started with, which still has its four items.
+@test void aCallInTheExpressionThatReads9() {
+	Test.prints(["-1"]);
+	Holder h = Holder();
+	try { Console.print(read(h)); }
+	catch (IndexError e) { Console.print("caught"); }
+}
+
+class Part {
+    public i64 n = 0;
+    Part? next = null;
+    public Part(bool more = true) { if (more) { self.next = Part(false); } }
+    @noThrow public void add() { self.n += 1; }
+    public i64 below() { Part? next = self.next; return next == null ? -1 : next.n; }
+    @noThrow public static void addAll(Vector<Part> v) { for (i64 i = 0; i < v.length; i += 1) { v[i].next?.add(); } }
+}
+
+/// It runs after its object is read, and before its own arguments are.
+@test void aCallOnWhatMayBeMissing1() {
+	Test.prints(["1 1"]);
+	Vector<Part> parts = [Part(), Part()];
+	Part.addAll(parts);
+	Console.print(f"{parts[0].below()} {parts[1].below()}");
+}

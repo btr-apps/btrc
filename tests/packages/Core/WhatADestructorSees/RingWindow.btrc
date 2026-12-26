@@ -1,0 +1,55 @@
+//! The container is as the call leaves it before the first destructor runs.
+
+import Library.Core.Collections.RingWindow;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	RingWindow<Item> window = RingWindow<Item>(2);
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(window)}({window.totalPushed})"); };
+	for (i64 id = 1; id <= 3; id += 1) {
+		window.push(Item(id, see));
+	}
+	Console.print("pushed");
+	window.clear();
+	Console.print(f"cleared {window.length}");
+}
+
+/// clear drops the oldest item first. After the realtime call, the last item dropped ends first.
+@test void ringWindow() {
+	Test.prints(["1: 2 3 (3)", "pushed", "3: (0)", "2: (0)", "cleared 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

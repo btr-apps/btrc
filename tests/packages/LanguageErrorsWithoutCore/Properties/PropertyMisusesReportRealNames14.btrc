@@ -1,0 +1,13 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	public i64 x { get; set; } = 0;
+}
+
+class B extends A {
+	public i64 x { get; set; } = 1; // 13: error E0127: 'x' is already a member of 'A': a member that replaces it says 'override'
+}
+
+void propertyMisusesReportRealNames14() {
+	Console.print(true);
+}

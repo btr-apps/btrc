@@ -1,0 +1,7 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+enum Quality { Draft, Full }
+
+void enumErrors16() {
+	Console.print(Quality); // 16: error E0101: 'Quality' is a type, not a variable
+}

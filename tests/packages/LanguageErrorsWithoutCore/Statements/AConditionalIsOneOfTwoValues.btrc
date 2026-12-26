@@ -1,0 +1,57 @@
+//! Loops, the conditional and constants.
+
+import Hello.Geometry;
+
+void aConditionalIsOneOfTwoValues() {
+	i32 a = 3;
+	Console.print(a > 2 ? a : true); // 22: error E0106: no '?' takes (bool, i32, bool)
+}
+
+void aConstantIsNeverAssigned2() {
+	const i32 local = 4;
+	local += 1; // 2: error E0108: 'local' is a constant, so it can't be assigned
+}
+
+const u8 BIG = 256; // 16: error E0105: 256 doesn't fit in u8
+
+void aConstantIsNeverAssigned3() {
+}
+
+const i32 AREA = square(3); // 18: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+void aConstantIsNeverAssigned5() {
+}
+
+class A {
+	public static i64 n = 1;
+}
+
+const i64 B = A.n; // 16: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+void aConstantIsNeverAssigned6() {
+}
+
+void aDoLoopRunsItsBodyBeforeItChecks() {
+	do {
+		i32 x = 1;
+	} while (x < 3); // 11: error E0101: unknown name 'x'
+}
+
+void breakLeavesALoopAndContinueGoesOnWithItsNextRound1() {
+	break; // 2: error E0117: 'break' is only for a loop or a branch
+}
+
+void breakLeavesALoopAndContinueGoesOnWithItsNextRound2() {
+	if (true) {
+		continue; // 3: error E0117: 'continue' is only for the body of a loop
+	}
+}
+
+void incrementAndDecrementStandAlone1() {
+	5++; // 2: error E0108: '++' needs an expression that can be assigned to
+}
+
+void incrementAndDecrementStandAlone2() {
+	i32 i = 0;
+	i32 j = i++ + 1; // 14: error E0106: no '+' takes (void, a number)
+}

@@ -1,0 +1,25 @@
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
+
+import Library.Testing.Test;
+
+(i8, (u16, f32)) nested() {
+	return (1, (2, 3));
+}
+
+(i64, (i64, string)) deep() {
+	return (5, (6, "hi"));
+}
+
+@test void nestedTuplesAndDeferredLiteralInference() {
+	Test.prints(["1", "2", "3", "5", "6", "hi"]);
+	var (a, inner) = nested();
+	var (b, c) = inner;
+	Console.print(a);
+	Console.print(b);
+	Console.print(c);
+	var (x, rest) = deep();
+	var (y, s) = rest;
+	Console.print(x);
+	Console.print(y);
+	Console.print(s);
+}

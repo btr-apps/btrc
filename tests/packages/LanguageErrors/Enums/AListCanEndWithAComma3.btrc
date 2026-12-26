@@ -1,0 +1,5 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+void aListCanEndWithAComma3() {
+	sum(1,; // 8: error E0001: expected an expression, found ';'
+}

@@ -1,0 +1,31 @@
+//! Tests for atomic ARC and `@weak` optional heap-object fields and locals.
+
+import Library.Testing.Test;
+import MemoryTests.WeakReferences.WeakCrossModuleThrowingInitAndGenericMethod.Lib;
+
+Target? maybeMake(bool fail) {
+    if (fail) { throw Error("boom"); }
+    return Target("ok");
+}
+
+@test void weakCrossModuleThrowingInitAndGenericMethod() {
+	Test.prints(["t1", "t1", "t1", "gone", "caught:boom", "ok", "ok_expired"]);
+	var h = Holder();
+	var wb = WeakBox<Target>(null);
+	{
+	    var t = Target("t1");
+	    h.ref = t;
+	    wb.item = t;
+	    Console.print(h.ref.name || "gone");
+	    Console.print(wb.get().name || "gone");
+	}
+	Console.print(h.ref.name || "gone");
+	try {
+	    @weak Target? bad = maybeMake(true);
+	    Console.print(bad.name || "unreachable");
+	} catch (Error e) {
+	    Console.print(f"caught:{e.message()}");
+	}
+	@weak Target? eph = maybeMake(false);
+	if (eph == null) { Console.print("ok_expired"); }
+}

@@ -5,6 +5,7 @@ import Library.Crypto.ConstantTime;
 import Library.Net.IPAddr;
 import Library.Net.TLSBlocks;
 import Library.Net.TLSKeySchedule;
+import Library.Net.TLSMessageQueue;
 import Library.Net.TLSWireTable;
 import Library.Net.TLSWireTypes;
 
@@ -611,19 +612,37 @@ class TLSWireCodec {
 		return out.take();
 	}
 
-	/// A `Certificate` message without extensions.
-	static MemoryRange<u8> buildCertificate(const MemoryRange<u8> requestContext, Vector<const MemoryRange<u8>> certsDER) {
-		TLSWriter out = TLSWriter();
-		out.writeMessage(TLSHandshakeType.Certificate, () => {
-			out.writeBytesBlock(1, requestContext);
-			out.writeBlock(3, () => {
-				for certificate in certsDER {
-					out.writeBytesBlock(3, certificate);
-					out.writeU16BE(0);
-				}
-			});
-		});
-		return out.take();
+	/// Writes a length in three bytes.
+	@send private static void writeLength(MemoryRange<u8> out, i64 at, i64 length) {
+		out[at] = u8(length >> 16);
+		Bytes.writeU16BE(out, at + 1, u16(length & 0xFFFF));
+	}
+
+	/// A `Certificate` message without extensions. Any thread can build this one, so it has no writer, which a thread can't hand to a closure.
+	@send static MemoryRange<u8> buildCertificate(const MemoryRange<u8> requestContext, const MemoryRange<const MemoryRange<u8>> certsDER) {
+		i64 listBytes = 0;
+		for certificate in certsDER {
+			listBytes += 3 + certificate.length + 2;
+		}
+		i64 bodyBytes = 1 + requestContext.length + 3 + listBytes;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(TLS_HANDSHAKE_HEADER_BYTES + bodyBytes);
+		if (requestContext.length > 255 || bodyBytes >= 1 << 24) {
+			throw InvalidArgumentError("the certificates are too long for TLS");
+		}
+		out[0] = u8(TLSHandshakeType.Certificate);
+		TLSWireCodec.writeLength(out, 1, bodyBytes);
+		out[4] = u8(requestContext.length);
+		out.copyRange(5, requestContext, 0, requestContext.length);
+		i64 at = 5 + requestContext.length;
+		TLSWireCodec.writeLength(out, at, listBytes);
+		at += 3;
+		for certificate in certsDER {
+			TLSWireCodec.writeLength(out, at, certificate.length);
+			out.copyRange(at + 3, certificate, 0, certificate.length);
+			Bytes.writeU16BE(out, at + 3 + certificate.length, 0);
+			at += 3 + certificate.length + 2;
+		}
+		return out;
 	}
 
 	static MemoryRange<u8> buildCertificateVerify(TLSSignatureScheme scheme, const MemoryRange<u8> signature) {

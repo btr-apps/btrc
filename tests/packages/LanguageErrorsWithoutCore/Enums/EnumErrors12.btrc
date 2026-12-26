@@ -1,0 +1,7 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+enum Direct { Wrap(Direct x), End } // 6: error E0134: 'Direct' contains itself by value
+
+/// Value-type containment cycles (direct, mutual, through tuple, through optional).
+void enumErrors12() {
+}

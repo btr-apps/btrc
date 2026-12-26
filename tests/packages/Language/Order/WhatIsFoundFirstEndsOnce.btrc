@@ -1,0 +1,42 @@
+//! Operands and arguments run in the order that they are written in, with every C compiler: C itself promises none.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Testing.Test;
+
+        class Entry {
+            public i64 n;
+            Atomic<i64> live;
+            public Entry(i64 n, Atomic<i64> live) { self.n = n; self.live = live; live.add(1); }
+            ~Entry() { self.live.add(-1); }
+            public bool operator <(Entry other) { return self.n < other.n; }
+        }
+
+        class Shelf {
+            Atomic<i64> live;
+            Entry entry;
+            public Shelf(Atomic<i64> live) { self.live = live; self.entry = Entry(1, live); }
+            public Entry key { get => Entry(self.entry.n, self.live); }
+            @noThrow public Entry quiet() { return self.entry; }
+            public i64 bump() { self.entry = Entry(self.entry.n + 1, self.live); return self.entry.n; }
+        }
+
+        i64 two(Entry a, i64 b) { return a.n + b; }
+
+        i64 of(Entry a, Entry b) { return a.n + b.n; }
+
+        i64 once(Shelf b) {
+            i64 x = 0;
+            x = (b.key > b.key ? i64(1) : i64(2)) + two(b.quiet(), b.bump()) + of(b.key, b.key);
+            return x;
+        }
+
+/// The result of a call that is put before its statement was taken for one that had ended, whose place in the
+/// compiler's memory it had. So it was kept once more.
+@test void whatIsFoundFirstEndsOnce() {
+	Test.prints(["2010 1"]);
+	Atomic<i64> live = Atomic<i64>(0);
+	Shelf b = Shelf(live);
+	i64 all = 0;
+	for (i64 i = 0; i < 30; i += 1) { all += once(b); }
+	Console.print(f"{all} {live.get()}");
+}

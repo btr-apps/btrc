@@ -1,0 +1,13 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	public i64 x { get; set; } = 0;
+}
+
+class B extends A {
+	public override i64 x { get => 1; } // 22: error E0128: 'x' must match 'x' of 'A': the same type and the same access
+}
+
+void propertyMisusesReportRealNames15() {
+	Console.print(true);
+}

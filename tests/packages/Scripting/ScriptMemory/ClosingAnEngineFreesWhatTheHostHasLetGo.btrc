@@ -1,0 +1,123 @@
+//! The memory of script values that refer to each other. Each program runs on a worker thread.
+
+import Library.Core.Memory.WeakRef;
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	} catch (ScriptSandboxError e) {
+		return f"denied: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+/// Default permissions with every host function in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+string ringSource() { return "fn ring(n) { let first = {name: 0}; let last = first; for (let i = 1; i < n; i += 1) { let m = {name: i, back: last}; last.next = m; last = m; } last.next = first; first.back = last; return first; } fn churn(n) { for (let i = 0; i < n; i += 1) { ring(4); } return n; } "; }
+
+ScriptEngine engineOf(i64 items) {
+	ScriptPermissions permissions = granting(["keep", "close"]);
+	permissions.maxInstructions = 100000000;
+	permissions.maxMemoryItems = items;
+	return ScriptEngine(permissions);
+}
+
+void closeEmpty(ScriptEngine engine) {
+	engine.close();
+	if (engine.memoryItemsUsed != 0) {
+		throw StateError(f"close left {engine.memoryItemsUsed} memory items in use");
+	}
+}
+
+/// Let the script read a text so the collector has a slot to look for in the host's list.
+void keepForSearch(ScriptEngine engine, Vector<ScriptValue> list) {
+	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	if (!list.isEmpty) {
+		list[0] = ScriptValue.ofText("first");
+		engine.eval("numbers[0]");
+	}
+}
+
+/// The names of a ring of maps from `first` on, until it comes back to it.
+string around(ScriptValue first) {
+	StringBuilder names = StringBuilder();
+	ScriptValue at = first;
+	for (i64 i = 0; i < 20; i += 1) {
+		names.append((at.asMap()["name"] || ScriptValue.ofNull()).toString());
+		at = at.asMap()["next"] || ScriptValue.ofNull();
+		if (at.asMap() === first.asMap()) {
+			return names.toString();
+		}
+	}
+	return names.toString() + " and no end";
+}
+
+WeakRef<Vector<ScriptValue>> cycleIn(ScriptEngine engine) {
+	return WeakRef<Vector<ScriptValue>>(engine.eval("fn own() { let a = [1]; let f = () => a; a[0] = f; return a; } let kept = own(); kept").asList());
+}
+
+WeakRef<Vector<ScriptValue>> dropped() {
+	return cycleIn(ScriptEngine());
+}
+
+string failing(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (StateError e) {
+		return e.text;
+	}
+}
+
+void test() {
+	// A host function refers to its engine, which therefore never ends by itself.
+	ScriptEngine engine = engineOf(2000);
+	engine.eval(ringSource());
+	engine.registerHostFunction("close", (args) => { engine.close(); return ScriptValue.ofNull(); });
+	WeakRef<Vector<ScriptValue>> cycle = cycleIn(engine);
+	Console.print(f"{cycle.value != null} {failing(engine, "1; close(); 2")} {failing(engine, "3")}");
+	ScriptValue ring = engine.eval("print('line'); ring(4)");
+	engine.close();
+	Console.print(f"{cycle.value != null} {engine.memoryItemsUsed > 0} {around(ring)} {engine.output().length} {engine.getGlobal("kept") == null}");
+	Console.print(failing(engine, "1"));
+	ring = ScriptValue.ofNull();
+	engine.close();
+	Console.print(engine.memoryItemsUsed);
+	// An engine that nothing refers to closes itself.
+	Console.print(dropped().value != null);
+
+	// Only a global first defined by the script counts. Closing twice leaves the list the host still has.
+	ScriptEngine mixed = ScriptEngine();
+	mixed.setGlobal("given", ScriptValue.ofInt(7));
+	ScriptValue held = mixed.eval("[given]");
+	i64 listItems = mixed.memoryItemsUsed;
+	mixed.eval("let own = given;");
+	mixed.setGlobal("own", ScriptValue.ofInt(8));
+	Console.print(mixed.memoryItemsUsed == listItems + 1);
+	mixed.close();
+	Console.print(f"{mixed.getGlobal("given") == null} {mixed.getGlobal("own") == null} {mixed.memoryItemsUsed == listItems}");
+	mixed.close();
+	Console.print(f"{mixed.memoryItemsUsed == listItems} {held.asList()[0]}");
+}
+
+@test void closingAnEngineFreesWhatTheHostHasLetGo() {
+	Test.prints([
+		"true a script is running 3", "false true 0123 0 true", "the script engine is closed", "0", "false", "true",
+		"true true true", "true 7",
+	]);
+	spawn(() => { test(); }).join();
+}

@@ -1,0 +1,35 @@
+//! Optionals, end to end: programs that build and what they print, and the error a wrong program gets. test_language.py has the rest of the
+//! language.
+
+import Library.Testing.Test;
+import Objects.Counters;
+
+T orElse<T>(T? value, T other) {
+	return value || other;
+}
+
+T? twice<T>(T?? value) {
+	return value;
+}
+
+/// The type parameter takes its type from the value, and the wider type if a later argument has one.
+@test void aValueGoesWhereAGenericFunctionTakesAnOptional1() {
+	Test.prints(["5", "5", "2", "2", "5", "5"]);
+	i64 n = 5;
+	i64? none = null;
+	i32 k = 2;
+	Console.print(orElse(n, n));
+	Console.print(orElse(none, n));
+	Console.print(orElse(n, 2) - 3);
+	Console.print(orElse(k, n));
+	Console.print(twice(n) || 1);
+	Console.print(twice(none) || 5);
+}
+
+@test void aValueGoesWhereAGenericFunctionTakesAnOptional2() {
+	Test.prints(["3", "3", "3"]);
+	Counter counter = Counter(3);
+	Counter? none = null;
+	Console.print(orElse(counter, counter).value());
+	Console.print(orElse(none, counter).value());
+}

@@ -1,0 +1,115 @@
+//! Inheritance, end to end: a class that extends another, methods that replace the parent's, abstract classes and interfaces. Programs that
+//! build and what they print, and the error a wrong program gets.
+
+import Library.Testing.Test;
+
+class Base {
+	public i64 n = 0;
+
+	public Base() {
+		self.start();
+	}
+
+	public void start() {
+		self.n += 1;
+	}
+
+	public void later() {
+		self.n += 2;
+	}
+}
+
+class Kid extends Base {
+	public string name = "a";
+
+	public override void later() {
+		self.n = self.name.length;
+	}
+}
+
+@test void aConstructorUsesNoMethodThatAClassReplaces1() {
+	Test.prints(["1", "1"]);
+	Kid kid = Kid();
+	Console.print(kid.n);
+	kid.later();
+	Console.print(kid.n);
+}
+
+interface IStore<T> {
+	T load();
+	void save(T value);
+}
+
+class Box<T> implements IStore<T> {
+	public T value;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public T load() {
+		return self.value;
+	}
+
+	public void save(T value) {
+		self.value = value;
+	}
+
+	public T get() {
+		return self.value;
+	}
+}
+
+class Counted<T> extends Box<T> {
+	public i64 loads = 0;
+
+	public Counted(T value) {
+		super(value);
+	}
+
+	public override T load() {
+		self.loads = self.loads + 1;
+		return super.load();
+	}
+}
+
+class Whole extends Counted<i64> {
+	public Whole() {
+		super(40);
+	}
+
+	public override i64 get() {
+		return self.value + 2;
+	}
+}
+
+i64 read(IStore<i64> store) {
+	return store.load();
+}
+
+T first<T>(Box<T> box) {
+	return box.get();
+}
+
+/// A generic class can extend an instance of another and implement an instance of a generic interface.
+/// A type parameter takes its type from a type that the argument inherits from.
+@test void genericClassesAndInterfacesInherit() {
+	Test.prints(["5", "1", "40", "42", "42", "3", "1", "2.5", "42", "9"]);
+	Counted<i64> counted = Counted(5);
+	Console.print(read(counted));
+	Console.print(counted.loads);
+	Whole whole = Whole();
+	Console.print(read(whole));
+	Console.print(first(whole));
+	Box<i64> box = whole;
+	Console.print(box.get());
+	box.save(1);
+	Console.print(whole.get());
+	Console.print(whole.loads);
+	IStore<f64> other = Box<f64>(2.5);
+	Console.print(other.load());
+	Box<i64>? maybe = Whole();
+	Console.print(maybe?.get() || 0);
+	IStore<i64>? none = null;
+	Console.print(none?.load() || 9);
+}

@@ -1,0 +1,124 @@
+//! `Map` and `Set`, which share one table.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+/// What the next call of `==`, or of `hashCode`, does before it answers.
+class Hook {
+	public Function<void()>? once = null;
+	public bool isAtHash = false;
+	public void call(bool isHash) {
+		Function<void()>? call = self.once;
+		if (call != null && isHash == self.isAtHash) {
+			self.once = null;
+			call();
+		}
+	}
+}
+
+class Key implements IHashable {
+	public i64 id;
+	Hook hook;
+	public Key(i64 id, Hook hook) {
+		self.id = id;
+		self.hook = hook;
+	}
+	public u64 hashCode() {
+		self.hook.call(true);
+		return 1;
+	}
+	public bool operator ==(Key other) {
+		self.hook.call(false);
+		return self.id == other.id;
+	}
+}
+
+void add(Map<Key, Item> map, Hook hook, i64 from, i64 to) {
+	for (i64 id = from; id <= to; id += 1) { map[Key(id, hook)] = Item(id); }
+}
+
+Map<Key, Item> filled(Hook hook, i64 count) {
+	Map<Key, Item> map = Map<Key, Item>();
+	add(map, hook, 1, count);
+	return map;
+}
+
+void run() {
+	Hook hook = Hook();
+	Map<Key, Item> map = filled(hook, 3);
+	hook.once = () => { add(map, hook, 4, 40); };
+	i64 found = idOf(map[Key(2, hook)]);
+	Console.print(f"found {found}, {map.length} entries");
+	hook.once = () => { map.clear(); };
+	found = idOf(map[Key(2, hook)]);
+	Console.print(f"found {found}, {map.length} entries");
+	map = filled(hook, 3);
+	hook.once = () => {
+		map.remove(Key(1, hook));
+		map.remove(Key(3, hook));
+	};
+	found = idOf(map[Key(2, hook)]);
+	Console.print(f"found {found}, {map.length} entries");
+	hook.once = () => { add(map, hook, 3, 41); };
+	map[Key(1, hook)] = Item(2);
+	Console.print(f"added {idOf(map[Key(1, hook)])}, {map.length} entries");
+	// The ninth key makes the table, for which each of the other keys gives its hash once more.
+	map = filled(hook, 8);
+	hook.isAtHash = true;
+	i64 calls = 0;
+	Function<void()>? again = null;
+	again = () => {
+		calls += 1;
+		if (calls == 4) { add(map, hook, 10, 49); }
+		if (calls < 4) { hook.once = again; }
+	};
+	hook.once = again;
+	map[Key(9, hook)] = Item(9);
+	Console.print(f"grown {idOf(map[Key(9, hook)])}, {map.length} entries");
+	i64 wrong = 0;
+	for key, value in map { if (key.id != value.id || idOf(map[key]) != key.id) { wrong += 1; } }
+	Console.print(f"wrong {wrong}");
+	again = null; // the function has the variable that has it
+}
+
+/// `==` and `hashCode` are the program's, and a search calls them.
+@test void aKeyWhoseOwnCodeChangesTheMap() {
+	Test.prints([
+		"found 2, 40 entries", "found 0, 0 entries", "found 2, 1 entries", "added 2, 41 entries", "grown 9, 49 entries",
+		"wrong 0", "errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

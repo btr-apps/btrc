@@ -1,0 +1,13 @@
+//! @inline functions, methods, operators and properties across modules and interfaces.
+
+class A {
+	@inline public i64 p { get => 1; }
+}
+
+class B extends A {
+	public override i64 p { get => 2; } // 22: error E0128: 'p' replaces nothing: no type that 'B' extends has a property 'p' that can be replaced
+}
+
+void inlineMisusesAreReported8() {
+	Console.print(true);
+}

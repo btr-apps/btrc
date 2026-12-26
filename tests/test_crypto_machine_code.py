@@ -1,5 +1,5 @@
-"""Secrets decide no jump in the finished machine code of `Library.Crypto`: qemu writes down each block of it that a program runs, for one
-secret and another. test_crypto_branches counts the branches of the C source, and can't see one that a C compiler adds.
+"""Secrets decide no jump in the finished machine code of `Library.Crypto`, `SecretText` and of TLS's keys: qemu writes down each block of it that a program
+runs, for one secret and another. test_crypto_branches counts the branches of the C source, and can't see one that a C compiler adds.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_machine_code
 
@@ -32,6 +32,8 @@ from tests.devices import device
 # that isn't one in C, and those are what test_crypto_branches counts.
 LEVELS = sorted({*re.findall(r'^@flags\("(-O\w)"', (ROOT / "spec/targets/c.btrd").read_text(), re.M), "-O3"} - {"-O0"})
 FLAGS = ("-std=c11", "-D_GNU_SOURCE", "-w")
+# The modules whose code is looked at
+MODULES = ("Library.Core.Text.SecretText.", "Library.Crypto.", "Library.Net.TLSKeySchedule.")
 CRYPTO, CONSTANT_TIME = "Library__Crypto__", "Library__Crypto__ConstantTime__ConstantTime__"
 # In Windows' code, what each of these calls for a mask or for the end of a comparison.
 CALLS = {("X25519", "X25519Ladder__swapIf"): "mask", ("BigInt", "MontgomeryContext__settle"): "mask",
@@ -90,7 +92,7 @@ class TestNoJumpOnSecrets(unittest.TestCase):
     def package(cls, name: str) -> Path:
         package = cls.folder / name
         package.mkdir()
-        (package / "btrc.toml").write_text(manifest(name, "Library.Core", "Library.Crypto"))
+        (package / "btrc.toml").write_text(manifest(name, "Library.Core", "Library.Crypto", "Library.Net"))
         (package / "Main.btrc").write_text(SECRET_OPERATIONS)
         return package
 
@@ -101,14 +103,14 @@ class TestNoJumpOnSecrets(unittest.TestCase):
 
     @classmethod
     def made(cls, name: str, compiler: list[str], headers: Path | None, package: Path) -> dict[str, Path]:
-        """A program for each level. Only the files of Library.Crypto are compiled with each, and the others once with -O2."""
+        """A program for each level. Only the files of these modules are compiled with each, and the others once with -O2."""
         env, jobs, objects = cls.variables(headers), [], {level: [] for level in LEVELS}
         for number, source in enumerate(sorted((package / "build").rglob("*.c"))):
-            of_crypto = source.name.startswith("Library.Crypto.")
-            for level in LEVELS if of_crypto else ["-O2"]:
+            is_own = source.name.startswith(MODULES)
+            for level in LEVELS if is_own else ["-O2"]:
                 made = cls.folder / f"{name}{level}.{number}.o"
                 jobs.append([*compiler, *FLAGS, level, "-c", source, "-o", made])
-                for each in [level] if of_crypto else LEVELS:
+                for each in [level] if is_own else LEVELS:
                     objects[each].append(made)
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(lambda command: run(command, env=env), jobs))
@@ -118,10 +120,10 @@ class TestNoJumpOnSecrets(unittest.TestCase):
         return programs
 
     def blocks(self, name: str, operation: str, secrets: tuple[str, ...]) -> list[int]:
-        """The address of each block of Library.Crypto that ran, in their order."""
+        """The address of each block of these modules that ran, in their order."""
         qemu, program, functions = self.programs[name]
         starts, log = [at for at, _ in functions], self.folder / "log"
-        own = {at for at, function in functions if CRYPTO in function}
+        own = {at for at, function in functions if any(module.replace(".", "__") in function for module in MODULES)}
         code = f"{min(own):#x}..{starts[bisect.bisect_right(starts, max(own))]:#x}"
         run([qemu, "-d", "exec,nochain", "-D", log, "-dfilter", code, program, operation, *secrets], timeout=600)
         ran = [int(at, 16) for at in re.findall(r"^Trace \d+: \S+ \[[0-9a-f]+/([0-9a-f]+)/", log.read_text(), re.M)]
@@ -154,11 +156,18 @@ class TestNoJumpOnSecrets(unittest.TestCase):
         for operation, places in of_operations.items():
             key, text = pick.randbytes(32).hex(), pick.randbytes(100).hex()
             self.same_way(operation, *((key, text, f"{place:02x}") for place in places))
+        # The last message of TLS's handshake, with another secret each time as well
+        self.same_way("finished", *((pick.randbytes(32).hex(), f"{place:02x}") for place in (0, 7, 8, 31)))
 
     def test_sealing(self) -> None:
         pick = random.Random(14)
         for operation in ("aes", "chacha", "stream"):
             self.same_way(operation, *((pick.randbytes(32).hex(), pick.randbytes(3000).hex()) for _ in range(2)))
+
+    def test_hashes_with_a_key_or_a_password(self) -> None:
+        pick = random.Random(15)
+        self.same_way("macs", *((pick.randbytes(3000).hex(), pick.randbytes(3000).hex()) for _ in range(2)))
+        self.same_way("password", *((pick.randbytes(12).hex(),) for _ in range(3)))
 
     def test_mlkem(self) -> None:
         """Another message and another key for wrong texts, and a text that somebody changed. The matrix is public, and so is its seed."""

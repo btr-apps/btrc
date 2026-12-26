@@ -13,9 +13,9 @@ const i32 OWN_SEAT = 2;
 const i32 OWN_POOL = 3;
 /// A random odd number, a `u64`: the same one for as long as the program runs, and another one in the next run.
 const i32 OWN_SEED = 4;
-/// 17 cells of `i64` about the tasks that still run and that nothing can join any more: how many there are, and the addresses
-/// of the names of the functions that started 15 of them. The last cell counts the jobs that wait for the pool's first thread.
-/// The program names both when it ends.
+/// 18 cells of `i64`. The first 16 are about the tasks that still run and that nothing can join any more: how many there are, and
+/// the addresses of the names of the functions that started 15 of them. One counts the jobs that wait for the pool's first thread.
+/// The program names both when it ends. The last cell counts the threads that go on alone: see `Ending.leave`.
 const i32 OWN_TASKS = 5;
 /// An `i64` for each thread, which says how many bytes there are after it for the text of an error that nothing caught. A
 /// program has none, and a library has them while the C program that called it waits for the text.
@@ -31,6 +31,8 @@ const i32 OWN_THREADS = 9;
 /// The function that waits until the pool's threads have nothing of the program any more, a `PoolRest`, or 0 without a pool. When
 /// `main` has returned, the report of a debug build calls it, and then looks for objects that are never freed.
 const i32 OWN_REST = 13;
+/// How many patches live reload has brought into the program, a cell of `i64`. It's -1 in a program that doesn't run under live reload.
+const i32 OWN_PATCHES = 14;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;

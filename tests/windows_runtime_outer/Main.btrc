@@ -1,0 +1,99 @@
+//! Main: an object of the program around a control of Windows, which calls the program's functions in place of its own.
+
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import OuterChecks.Classes.Classes;
+
+string said(RuntimeObject? object) {
+	return object == null ? "nothing" : PropertyValueInterface(object.object).getString();
+}
+
+ContentControl control(Vector<string> seen, Vector<RuntimeObject> also) {
+	return ContentControlStatics().makeWith(
+		(RuntimeObject? old, RuntimeObject? now) => {
+			seen.push(f"{said(old)} to {said(now)}");
+		},
+		(DataTemplate? old, DataTemplate? now) => {
+			seen.push("template");
+		},
+		(DataTemplateSelector? old, DataTemplateSelector? now) => {
+			seen.push("selector");
+		},
+		also,
+	);
+}
+
+/// The control in the panel has no owner in the program when this returns.
+void fill(StackPanel panel, Vector<string> seen) {
+	PropertyValueStatics values = PropertyValueStatics();
+	RuntimeObject? added = values.createString("of the object that was added");
+	ContentControl made = control(seen, added == null ? [] : [added]);
+	made.content = values.createString("one");
+	made.content = values.createString("two");
+	Console.print(f"{made.runtimeClass} {said(made.content)}");
+	Console.print(said(made));
+	panel.children?.append(made);
+}
+
+/// A slider whose value a screen reader gets as a text too, beside the number that the class gives it.
+class SpokenSlider {
+	const SliderAutomationPeerStatics peers = SliderAutomationPeerStatics();
+	const ValueProvider text;
+	Slider? slider = null;
+	/// What Windows asks. It asks the slider for it once.
+	SliderAutomationPeer? peer = null;
+
+	SpokenSlider(@ui Function<string()> value, @ui Function<void(string)> change) {
+		self.text = makeValueProvider(() => false, value, change);
+	}
+
+	AutomationPeer? makePeer() {
+		ValueProvider text = self.text;
+		SliderAutomationPeer made = self.peers.makeWith(self.slider, (PatternInterface asked) => asked == PatternInterface.Value ? text : null, []);
+		self.peer = made;
+		return made;
+	}
+}
+
+void ask() {
+	Vector<string> written = [];
+	SpokenSlider spoken = SpokenSlider(() => "-6 dB", (string text) => {
+		written.push(text);
+	});
+	Slider slider = SliderStatics().makeWith(() => @weak(spoken)?.makePeer(), []);
+	spoken.slider = slider;
+	slider.value = 40.0;
+	AutomationPeer? peer = FrameworkElementAutomationPeerStatics().createPeerForElement(slider);
+	if (peer == null) {
+		Console.print("the slider has no peer");
+		return;
+	}
+	ValueProvider? text = valueProviderOf(peer.getPattern(PatternInterface.Value).object);
+	RangeValueProvider? number = rangeValueProviderOf(peer.getPattern(PatternInterface.RangeValue).object);
+	text?.setValue("-3 dB");
+	Console.print(f"{peer.getClassName()} {peer.isEnabled()} {text.value} {text.isReadOnly} {number.value} {written}");
+	Console.print(f"{peer.getPattern(PatternInterface.Grid) == null}");
+}
+
+void main() {
+	withRuntime(true, () => {
+		WindowsXamlManager? manager = WindowsXamlManagerStatics().initializeForCurrentThread();
+		ask();
+		Vector<string> seen = [];
+		StackPanel panel = StackPanelStatics().make();
+		fill(panel, seen);
+		UIElementCollection? children = panel.children;
+		if (children != null) {
+			// The control is still one of Windows, but the program's functions ended with the program's object.
+			UIElement? left = children.getAt(0);
+			ContentControl? same = contentControlOf(left.object);
+			if (same != null) {
+				Console.print(f"{children.size} {said(same.content)}");
+				same.content = null;
+			}
+			children.clear();
+		}
+		Console.print(f"{seen}");
+		manager?.close();
+	});
+	Console.print("left");
+}

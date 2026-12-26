@@ -1,6 +1,19 @@
-"""What the restrictions of a function, such as `throws` and `blocks`, say of an effect and of each other."""
+"""What the restrictions of a function, such as `throws` and `blocks`, say of an effect and of each other, and the signs
+in the summaries that effects.py writes and effect_graph.py reads."""
 
 from collections.abc import Iterable
+
+WRITE = "="  # in a summary, beside the effects of the code: it changes an object
+STATIC = "~"  # what a function does that reaches a static field whose object the program changes
+KEPT = "^"  # C gets a closure that can change objects, and calls it on the thread that gave it
+CALLED = "!"  # it calls such a closure
+FACTS = KEPT, CALLED, STATIC  # what it takes for some errors that a function reaches one of these
+VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
+OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
+CLOSED = 16  # the same: the code that calls it closes what it gives
+HAS = 32  # the same, for a static field: the code has what the field leads to, and doesn't read the field itself
+CALLED_BY_C = "_tramp_"  # before a callback's name, in the name of the function that C calls for it
+CLASS = ":"  # before the class of the object that a call has, as the last of its type arguments. No type starts so
 
 
 def plain(effect: str) -> str:

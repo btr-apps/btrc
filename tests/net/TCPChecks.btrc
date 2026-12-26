@@ -1,6 +1,7 @@
-import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
+import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.Net.{SocketAddr, TCP};
+import Library.Net.{IPAddr, SocketAddr, TCP};
+import Library.System.{Env, TargetOS};
 import Library.Testing.Expect;
 import NetChecks.Report;
 
@@ -8,6 +9,7 @@ const i64 LARGE_BYTES = 8000000;
 /// No divisor of the pattern's length or of the size of a socket's buffers.
 const i64 PART_BYTES = 70001;
 const i64 PATTERN = 251;
+const i64 CLOSED_PORTS = 500;
 
 MemoryRange<u8> pattern(i64 length) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(length);
@@ -176,6 +178,24 @@ void refuses(bool ipv6) {
 	Expect.throws(() => TCPListener.bind(ownAddress(ipv6), 0).close(), "backlog must be positive");
 }
 
+/// Windows can say that a connection has ended before it says why, which once passed for a connection.
+void alwaysRefuses(bool ipv6) {
+	for (i64 i = 0; i < CLOSED_PORTS; i += 1) {
+		SocketAddr address = freedAddress(ipv6);
+		Expect.equal(failureOf(() => {
+			TCPStream made = TCPStream.connect(address, LIMIT_MS);
+			try {
+				// A system may give the caller this very port, and then it's connected to itself.
+				if (made.localAddr() == address) {
+					throw PlatformError("connect", kind = ErrorKind.ConnectionRefused);
+				}
+			} finally {
+				made.close();
+			}
+		}), "connection refused", f"port {i}");
+	}
+}
+
 public void checkTCP(Report report, bool ipv6) {
 	string over = ipv6 ? "over IPv6" : "over IPv4";
 	report.check(f"TCP {over}: connect, and both sides talk", () => withPair(ipv6, talks));
@@ -184,38 +204,34 @@ public void checkTCP(Report report, bool ipv6) {
 	report.check(f"TCP {over}: a peer that closes", () => withPair(ipv6, closes));
 	report.check(f"TCP {over}: a peer that resets", () => resets(ipv6));
 	report.check(f"TCP {over}: a refused port, and one that is taken", () => refuses(ipv6));
+	report.check(f"TCP {over}: many ports that were just closed", () => alwaysRefuses(ipv6));
 }
 
-/// Serves until `stop` is set. A `TCPListener` belongs to the thread that made it, so another thread stops it with a flag and one last connection.
-i64 serve(BlockingQueue<SocketAddr> addresses, Atomic<bool> stop) {
-	TCPListener listener = TCPListener.bind(ownAddress(false));
+/// Serves until somebody stops the listener.
+i64 serve(TCPListener listener) {
 	i64 served = 0;
-	try {
-		addresses.push(listener.localAddr());
-		while (true) {
-			TCPStream client = listener.accept();
-			try {
-				if (stop.get()) {
-					return served;
-				}
-				client.writeText("served");
-				served += 1;
-			} finally {
-				client.close();
-			}
+	while (true) {
+		TCPStream? client = listener.accept();
+		if (client == null) {
+			return served;
 		}
-	} finally {
-		listener.close();
+		try {
+			client.writeText("served");
+			served += 1;
+		} finally {
+			client.close();
+		}
 	}
 	return served;
 }
 
-void stops() {
-	BlockingQueue<SocketAddr> addresses = BlockingQueue<SocketAddr>();
-	Atomic<bool> stop = Atomic<bool>(false);
-	Task<i64> serving = spawn(() => serve(addresses, stop));
-	SocketAddr address = Expect.notNull(addresses.pop());
-	for (i64 i = 0; i < 3; i += 1) {
+/// Has four threads wait in `accept` of one listener, and stops it once they have served nine clients.
+void stopsFour(TCPListener listener, SocketAddr address) {
+	Vector<Task<i64>> serving = [];
+	for (i64 i = 0; i < 4; i += 1) {
+		serving.push(spawn(() => serve(listener)));
+	}
+	for (i64 i = 0; i < 9; i += 1) {
 		TCPStream client = connectTo(address);
 		try {
 			Expect.equal(string.fromBytes(client.readAll()), "served");
@@ -223,13 +239,42 @@ void stops() {
 			client.close();
 		}
 	}
-	Expect.isFalse(serving.waitFor(200000000), "the server waits for a client");
-	stop.set(true);
-	connectTo(address).close();
-	Expect.equal(serving.join(), 3);
-	Expect.equal(failureOf(() => connectTo(address).close()), "connection refused", "after the end");
+	Expect.isFalse(serving[0].waitFor(200000000), "it waits for a client");
+	listener.stop();
+	i64 served = 0;
+	for each in serving {
+		served += each.join();
+	}
+	Expect.equal(served, 9);
+	TCPStream? late = listener.accept();
+	if (late != null) {
+		late.close();
+		throw StateError("a client is accepted after the end");
+	}
+}
+
+void stops(SocketAddr address) {
+	TCPListener listener = TCPListener.bind(address);
+	u16 port = 0;
+	try {
+		port = listener.localAddr().port;
+		stopsFour(listener, ownAddress(false, port));
+	} finally {
+		listener.close();
+	}
+	Expect.equal(failureOf(() => connectTo(ownAddress(false, port)).close()), "connection refused", "after the end");
 }
 
 public void checkStopping(Report report) {
-	report.check("TCP: a listener that is stopped while another thread waits in accept", stops);
+	report.check("TCP: a listener that is stopped while four threads wait in accept", () => {
+		stops(ownAddress(false));
+		// `stop` wakes one that listens on all addresses in another way. Windows and macOS would ask their user about that program, and an iPhone's
+		// simulator listens on the Mac itself.
+		TargetOS target = PlatformInfo.current().target;
+		if (target == TargetOS.Linux || target == TargetOS.Android) {
+			stops(SocketAddr.v4(IPv4Addr.any(), 0));
+		} else {
+			report.leaveOut("a listener on all addresses, about which the system would ask its user");
+		}
+	});
 }

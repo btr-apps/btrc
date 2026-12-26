@@ -1,0 +1,13 @@
+//! The language, end to end: programs that build and what they print, and the error a wrong program gets. A part of the language with many
+//! tests has a file of its own, like test_optionals.py. test_language_files.py has what the language's own files can declare.
+
+import Objects.Counters;
+
+T other<T : object>(T a, T b) {
+	a = b; // 2: error E0108: 'a' borrows its object from the caller, so it can't be assigned; copy it into a variable first
+	return a;
+}
+
+void aGenericFunctionCantAssignAParameterThatCanBeAnObject() {
+	Counter c = other(Counter(1), Counter(5));
+}

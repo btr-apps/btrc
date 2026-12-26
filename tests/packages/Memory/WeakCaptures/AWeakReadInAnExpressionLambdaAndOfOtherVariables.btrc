@@ -1,0 +1,39 @@
+//! Tests for `@weak(x)` in a lambda, which takes a variable's object without keeping it alive, and for the error of a lambda that keeps the
+//! object for good which stores it.
+
+import Library.Testing.Test;
+
+class Button {
+	public Function<void()>? onClick = null;
+	public Button() {}
+	public void click() {
+		Function<void()>? run = self.onClick;
+		if (run != null) { run(); }
+	}
+	~Button() { Console.print("button ends"); }
+}
+
+class View {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public View() {}
+	public void count() { self.clicks += 1; Console.print(self.clicks); }
+	~View() { Console.print("view ends"); }
+}
+
+@test void aWeakReadInAnExpressionLambdaAndOfOtherVariables() {
+	Test.prints(["1", "2", "0", "3", "view ends", "button ends", "none"]);
+	Function<i64()> read = () => 0;
+	{
+		View view = View();
+		View? maybe = view;
+		view.button.onClick = () => @weak(view)?.count();
+		view.button.click();
+		view.button.onClick = () => @weak(maybe)?.count();
+		view.button.click();
+		Console.print(read());
+		read = () => @weak(view).clicks || -1;
+		view.count();
+	}
+	if (read() == -1) { Console.print("none"); }
+}

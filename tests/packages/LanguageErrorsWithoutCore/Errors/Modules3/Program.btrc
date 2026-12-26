@@ -1,0 +1,8 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+import LanguageErrorsWithoutCore.Errors.Modules3.Geometry;
+
+/// An unknown type in a signature is reported once, where it is written, and not at each call.
+void modules3() {
+	Console.print(g());
+}

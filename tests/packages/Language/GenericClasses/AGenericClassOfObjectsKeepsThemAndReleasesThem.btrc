@@ -1,0 +1,149 @@
+//! Generic classes and the type arguments that a call writes out, end to end: programs that build and what they print, and the error a
+//! wrong program gets. test_language.py has generic functions and the rest of the language.
+
+import Library.Testing.Test;
+import Objects.Counters;
+
+class Box<T> {
+	public T value;
+	private i32 reads = 0;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public ~Box() {
+		Console.print(1000 + self.reads);
+	}
+
+	public T get() {
+		self.reads += 1;
+		return self.value;
+	}
+
+	public void set(T value) {
+		self.value = value;
+	}
+
+	public Box<T> copy() {
+		return Box(self.value);
+	}
+
+	public bool readAsOften(Box<T> other) {
+		return self.reads == other.reads;
+	}
+
+	public static Box<T> of(T value) {
+		return Box(value);
+	}
+}
+
+/// The box keeps the counter it is given. `set` releases the one it had, and the box's end the last.
+@test void aGenericClassOfObjectsKeepsThemAndReleasesThem() {
+	Test.prints(["5", "5", "7", "107", "1003", "7"]);
+	Box<Counter> box = Box(Counter(5));
+	Console.print(box.get().value());
+	box.set(Counter(7));
+	Console.print(box.get().value());
+	Console.print(box.get().value() + 100);
+}
+
+class Pair<A, B> {
+	public A first;
+	public B second;
+
+	public Pair(A first, B second) {
+		self.first = first;
+		self.second = second;
+	}
+
+	public Pair<B, A> swapped() {
+		return Pair(self.second, self.first);
+	}
+}
+
+@test void aMemberCanNameItsClassWithOtherTypeArguments1() {
+	Test.prints(["true", "5", "11", "true", "1001", "1001"]);
+	Pair<i64, bool> pair = Pair(5, true);
+	Pair<bool, i64> other = pair.swapped();
+	Console.print(other.first);
+	Console.print(other.second);
+	Box<i64> box = Box(5);
+	Box<i64> copy = box.copy();
+	copy.set(6);
+	Console.print(box.get() + copy.get());
+	Console.print(box.readAsOften(copy));
+}
+
+class Node<T : number> {
+	public T value;
+	public Node<T>? next;
+
+	public Node(T value, Node<T>? next) {
+		self.value = value;
+		self.next = next;
+	}
+
+	public T sum() {
+		Node<T>? next = self.next;
+		if (next != null) {
+			return self.value + next.sum();
+		}
+		return self.value;
+	}
+}
+
+/// A class can refer to itself, and a member can be private to every instance of its class.
+@test void aMemberCanNameItsClassWithOtherTypeArguments2() {
+	Test.prints(["3"]);
+	Node<i64> last = Node(1, null);
+	Node<i64> first = Node(2, last);
+	Console.print(first.sum());
+}
+
+@test void aStaticFunctionOfAGenericClassIsCalledOnItsName() {
+	Test.prints(["5", "1000"]);
+	Box<i64> box = Box.of(5);
+	Console.print(box.value);
+}
+
+class Slot<T : number> {
+	public T value;
+
+	public Slot(T value) {
+		self.value = value;
+	}
+
+	public T twice() {
+		return self.value + self.value;
+	}
+}
+
+@test void aTypeParameterOfAClassCanAskForACategory() {
+	Test.prints(["42"]);
+	Slot<i32> slot = Slot(21);
+	Console.print(slot.twice());
+}
+
+class Plain<T> {
+	public T value;
+
+	public Plain(T value) {
+		self.value = value;
+	}
+}
+
+@test void typeArgumentsCanBeInstancesAndOptionals() {
+	Test.prints(["5", "6", "true", "64", "true", "false"]);
+	Plain<Plain<i64>> two = Plain(Plain(5));
+	Console.print(two.value.value);
+	Plain<Plain<Plain<i64>>> three = Plain(Plain(Plain(6)));
+	Console.print(three.value.value.value);
+	Plain<Plain<i64>?> none = Plain(null);
+	Console.print(none.value == null);
+	i64 a = 256;
+	i64 b = 2;
+	Console.print(a >> b);
+	Console.print(a > b);
+	Console.print(a < b >> 1);
+}

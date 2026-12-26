@@ -1,0 +1,7 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+import Hello.Geometry;
+
+void syntax9() {
+	i32 x = 0b102; // 10: error E0001: '0b102' isn't a number
+}

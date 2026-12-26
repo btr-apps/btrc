@@ -1,0 +1,89 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+import Library.Testing.Test;
+
+struct Inner {
+	public i64 v;
+
+	@mut public void bump(i64 d) {
+		self.v += d;
+	}
+}
+
+struct Rect {
+	public static const i64 SCALE = 2;
+	public static i64 created = 0;
+
+	public Inner inner;
+	public i64 w;
+	public i64 h;
+
+	public Rect(i64 v, i64 w, i64 h) {
+		self.inner = Inner(v);
+		self.w = w;
+		self.h = h;
+		Rect.created += 1;
+	}
+
+	@mut public void grow(i64 dw, i64 dh) {
+		self.w += dw;
+		self.h += dh;
+	}
+
+	public i64 area {
+		get { return self.w * self.h; }
+	}
+
+	public i64 width {
+		get { return self.w; }
+		set { self.w = value; }
+	}
+
+	public i64 operator [](i64 i) {
+		return i == 0 ? self.w : self.h;
+	}
+
+	@mut public void operator []=(i64 i, i64 val) {
+		if (i == 0) {
+			self.w = val;
+		} else {
+			self.h = val;
+		}
+	}
+
+	public Rect operator +(Rect o) {
+		return Rect(self.inner.v + o.inner.v, self.w + o.w, self.h + o.h);
+	}
+
+	public bool operator ==(Rect o) {
+		return self.w == o.w && self.h == o.h;
+	}
+
+	public bool operator <(Rect o) {
+		return self.area < o.area;
+	}
+}
+
+@test void mutMethodsPropertiesOperatorsStaticsAndClosures() {
+	Test.prints(["10,6,7,42,7,8|true,true|2,4|11"]);
+	Rect r = Rect(1, 3, 4);
+	r.grow(2, 1);
+	r.inner.bump(9);
+	r.width = 6;
+	r[1] = 7;
+	Rect s = r + Rect(0, 1, 1);
+	bool eq = (r == Rect(0, 6, 7));
+	bool lt = (r < s);
+
+	// Closure mutating outer struct local boxes it cleanly.
+	Inner boxMe = Inner(5);
+	var inc = () => {
+		boxMe.v += 1;
+		boxMe.bump(2);
+	};
+	inc();
+	inc();
+
+	Console.print(f"{r.inner.v},{r.w},{r.h},{r.area},{s[0]},{s[1]}|{eq},{lt}|{Rect.SCALE},{Rect.created}|{boxMe.v}");
+}

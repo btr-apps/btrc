@@ -1,0 +1,45 @@
+//! A large field goes to a function by its address, which keeps what it was given whatever changes the field during the call: one test for
+//! each way to change it.
+
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+struct Camera {
+	public i32[16] at = [1; 16];
+	public i32 after(Scene scene) { scene.change(); return self.at[1]; }
+	@mut public void turn() { self.at[1] = 9; }
+}
+
+class Scene {
+	public i32[16] marks = [1; 16];
+	public Camera camera = Camera();
+	void deeper() { self.marks[1] = 9; self.camera.turn(); }
+	void run(Function<void()> way) { way(); }
+	public void change() { self.marks[1] = 9; self.camera.turn(); }
+	i32 array(i32[16] marks) { self.change(); return marks[1]; }
+	i32 whole(Camera camera) { self.change(); return camera.at[1]; }
+	public i32 one() { return self.array(self.marks); }
+	public i32 two() { return self.whole(self.camera); }
+	public i32 three() { return self.camera.after(self); }
+	public i32 four() { Camera was = self.camera; self.change(); return was.at[1]; }
+	public i32 five() { i32 sum = 0; for each in self.marks { self.change(); sum += each; } return sum; }
+	public i32 now() { return self.marks[1] + self.camera.at[1] * 10; }
+}
+
+i32 through(i32[16] marks, MemoryRange<i32> open) { open[1] = 9; return marks[1]; }
+
+i32 sum(Scene scene, MemoryRange<i32> open) { i32 all = 0; for each in scene.marks { open[1] = 9; all += each; } return all; }
+
+/// The range is made before the call, so nothing in the call names the field.
+@test void aRangeOverItChangesIt() {
+	Test.prints(["1 1 1 1 16", "99", "1 9", "16 9"]);
+	Scene scene = Scene();
+	Console.print(f"{Scene().one()} {Scene().two()} {Scene().three()} {Scene().four()} {Scene().five()}");
+	scene.change();
+	Console.print(f"{scene.now()}");
+	
+	Scene first = Scene(); MemoryRange<i32> open = @memoryRange(first.marks);
+	Console.print(f"{through(first.marks, open)} {first.marks[1]}");
+	Scene other = Scene();
+	Console.print(f"{sum(other, @memoryRange(other.marks))} {other.marks[1]}");
+}

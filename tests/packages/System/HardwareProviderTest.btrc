@@ -1,0 +1,45 @@
+//! What `Library.Hardware` reads from a device: gamepad layouts, HID usages, and systems without devices.
+
+import Library.Core.Bytes.Hex;
+import Library.Hardware.Backends.HardwareHost;
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.Bluetooth;
+import Library.Hardware.HID;
+import Library.Testing.Test;
+
+@test void aBluetoothNameThatIsNotUtf8ReadsWithReplacementCharacters() {
+	Test.prints(["506164efbfbd", "506164efbfbd"]);
+	// A complete and a shortened local name, each "Pad" with a byte that no UTF-8 text has.
+	string complete = BLEAdvPacket.parseAdPayload(Hex.decode("0509506164FF")).localName;
+	string shortened = BLEAdvPacket.parseAdPayload(Hex.decode("0508506164C3")).localName;
+	Console.print(Hex.encode(complete.toBytes()));
+	Console.print(Hex.encode(shortened.toBytes()));
+}
+
+@test void aSystemWithoutDevicesThrowsInsteadOfListingNone() {
+	Test.prints(["no HID here", "no USB here"]);
+	HardwareHost host = HardwareHost(UnsupportedHIDProvider(HardwareBackendKind.AppleMobile, "no HID here"), UnsupportedUSBProvider(HardwareBackendKind.AppleMobile, "no USB here"));
+	try {
+		Console.print(host.hidProvider.enumerateDevices().length);
+	} catch (HardwareUnsupportedError e) {
+		Console.print(e.message());
+	}
+	try {
+		Console.print(host.usbProvider.enumerateDevices().length);
+	} catch (HardwareUnsupportedError e) {
+		Console.print(e.message());
+	}
+}
+
+void show(string descriptor) {
+	var (page, usage) = HIDReportDescriptorParser.topLevelUsage(Hex.decode(descriptor));
+	Console.print(f"{page} {usage}");
+}
+
+@test void topLevelUsageSaysWhatAHidDeviceIs() {
+	Test.prints(["1 2", "65280 1", "0 0"]);
+	// A mouse, a usage of four bytes that carries its own page, and a descriptor without a collection.
+	show("05010902A1010901A100050919012903150025019503750181029501750581010501093009311581257F750895028106C0C0");
+	show("0B010000FFA101C0");
+	show("05010902");
+}

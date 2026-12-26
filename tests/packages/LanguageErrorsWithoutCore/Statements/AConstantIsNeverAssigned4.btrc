@@ -1,0 +1,8 @@
+//! Loops, the conditional and constants.
+
+const u8 BIG = 25;
+
+const u8 BIG = 26; // 10: error E0111: 'BIG' is already declared in LanguageErrorsWithoutCore.Statements.AConstantIsNeverAssigned4
+
+void aConstantIsNeverAssigned4() {
+}

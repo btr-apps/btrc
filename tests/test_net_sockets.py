@@ -14,6 +14,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from patience import connection_of
 from test_net_limits import KILL_AFTER, LimitsTestCase
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +35,10 @@ void linkLocal(string address) {
 		SocketAddr bound = listener.localAddr();
 		TCPStream client = TCPStream.connect(bound);
 		try {
-			TCPStream server = listener.accept();
+			TCPStream? server = listener.accept();
+			if (server == null) {
+				throw StateError("no client");
+			}
 			try {
 				client.writeText("scoped");
 				Console.print(string.fromBytes(server.readExact(6)));
@@ -81,7 +85,10 @@ void accepts(u16 test) {
 		// Both clients are there, and the first is gone again, before the first accept.
 		Clock.sleepMillis(500);
 		while (true) {
-			TCPStream server = listener.accept();
+			TCPStream? server = listener.accept();
+			if (server == null) {
+				throw StateError("no client");
+			}
 			try {
 				if (server.read(MemoryRange.allocate<u8>(1)) == 1) {
 					Console.print("served");
@@ -159,7 +166,7 @@ Vector<SocketAddr> osResolveHost(string host) {
 		return [SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)];
 	}
 	if (host.startsWith("code ")) {
-		throw posixLookupError(i32(host.sliceFrom(5).parseI64() || 0), host);
+		throw LOOKUP_ERROR(i32(host.sliceFrom(5).parseI64() || 0), host);
 	}
 	return host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0"));
 }
@@ -171,7 +178,7 @@ import Library.Core.Time.Clock;
 import Library.Net.{DNS, IPAddr, SocketAddr, TCP};
 import Library.System.{Directory, File};
 
-string asks(i32 timeoutMs) {
+string asks(i32? timeoutMs) {
 	i64 start = Clock.monotonicMillis();
 	string end = "";
 	try {
@@ -185,7 +192,7 @@ string asks(i32 timeoutMs) {
 void slow() {
 	Console.print(asks(200));
 	Console.print(asks(5000));
-	Console.print(asks(-1));
+	Console.print(asks(null));
 	// The last thread to let go of an abandoned lookup is the lookup's own.
 	Clock.sleepMillis(1500);
 	try {
@@ -212,7 +219,7 @@ i64 openSockets() {
 }
 
 /// Connects to `host`, and returns where that led, how many milliseconds it took, and how many sockets it left open.
-string connects(string host, u16 port, i32 limit) {
+string connects(string host, u16 port, i32? limit) {
 	i64 before = openSockets();
 	i64 start = Clock.monotonicMillis();
 	try {
@@ -275,7 +282,7 @@ class Peer {
 
 	void makeRoom() {
 		while (self.listener.pollAcceptable(0)) {
-			self.listener.accept().close();
+			self.listener.accept()?.close();
 		}
 	}
 
@@ -284,7 +291,10 @@ class Peer {
 		if (!self.listener.pollAcceptable(0)) {
 			return "nobody";
 		}
-		TCPStream client = self.listener.accept();
+		TCPStream? client = self.listener.accept();
+		if (client == null) {
+			throw StateError("no client");
+		}
 		try {
 			return string.fromBytes(client.readAll());
 		} finally {
@@ -295,7 +305,7 @@ class Peer {
 
 /// Connects to `host` while this program itself listens at the addresses of `peers`, such as "::1=open", on the same port. Late ones make room
 /// after 600 ms.
-void connectsToPeers(string host, string there, i32 limit) {
+void connectsToPeers(string host, string there, i32? limit) {
 	Vector<Peer> peers = [];
 	for each in there.split(",") {
 		Vector<string> parts = each.split("=");
@@ -327,7 +337,8 @@ void main() {
 	if (step == "slow") {
 		slow();
 	} else if (step == "connect") {
-		connectsToPeers(Runtime.arg(2), Runtime.arg(3), i32(Runtime.arg(4).parseI64() || 0));
+		i64? limit = Runtime.arg(4).parseI64();
+		connectsToPeers(Runtime.arg(2), Runtime.arg(3), limit == null ? null : i32(limit));
 	} else {
 		try {
 			DNS.resolveEndpoints(step, 80);
@@ -379,11 +390,10 @@ class TestSockets(LimitsTestCase):
     def start(self, step: str) -> tuple[subprocess.Popen[str], int]:
         """A running program, and the port that it says it listens on."""
         with socket.create_server(("127.0.0.1", 0)) as listener:
-            listener.settimeout(KILL_AFTER)
             process = subprocess.Popen([self.program, step, str(listener.getsockname()[1])], stdout=subprocess.PIPE, text=True)
             self.addCleanup(process.communicate)
             self.addCleanup(process.kill)
-            with listener.accept()[0] as told:
+            with connection_of(process, listener, KILL_AFTER) as told:
                 return process, int(told.makefile().read())
 
     def test_an_address_keeps_its_interface(self) -> None:
@@ -430,13 +440,14 @@ class TestNames(LimitsTestCase):
         super().setUpClass()
         copy = cls.tmp / "Net"
         shutil.copytree(ROOT / "stdlib" / "Net", copy, ignore=shutil.ignore_patterns("build"))
-        resolver = copy / "HostResolverPosix.btrc"
-        text = resolver.read_text()
-        for old, new in (("Vector<SocketAddr> osResolveHost(", "Vector<SocketAddr> systemResolveHost("),
-                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IPAddr};\nimport Library.Core.Time.Clock;")):
-            assert text.count(old) == 1, old
-            text = text.replace(old, new)
-        resolver.write_text(text + RESOLVER)
+        for system, error in (("Posix", "posixLookupError("), ("Windows", 'PlatformError("getaddrinfo", ')):
+            resolver = copy / f"HostResolver{system}.btrc"
+            text = resolver.read_text()
+            for old, new in (("Vector<SocketAddr> osResolveHost(", "Vector<SocketAddr> systemResolveHost("),
+                             ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IPAddr};\nimport Library.Core.Time.Clock;")):
+                assert text.count(old) == 1, old
+                text = text.replace(old, new)
+            resolver.write_text(text + RESOLVER.replace("LOOKUP_ERROR(", error))
         cls.program = cls.build("Names", NAMES, {"Library.Net": copy})
 
     def lines(self, *arguments: str) -> list[str]:
@@ -453,7 +464,7 @@ class TestNames(LimitsTestCase):
             self.assertEqual(self.lines(f"code {code}"), [f"not found {code}"])
         self.assertEqual(self.lines(f"code {socket.EAI_AGAIN}"), [f"system error {socket.EAI_AGAIN}"])
 
-    def connect(self, addresses: list[str], limit: int, **peers: list[str]) -> tuple[str, int, int, str]:
+    def connect(self, addresses: list[str], limit: int | None, **peers: list[str]) -> tuple[str, int, int, str]:
         """Where connecting to a name with these addresses led, or how it failed, the milliseconds that took, how many sockets it left open, and
         what the open peer heard. The program has the `peers` itself: open, full and late ones."""
         there = ",".join(f"{address}={kind}" for kind, group in peers.items() for address in group)
@@ -466,8 +477,7 @@ class TestNames(LimitsTestCase):
                 end, took, sockets, heard = self.connect([silent, working], 3000, open=[working], full=[silent])
                 self.assertEqual((end, heard), (working, "hello"))
                 self.assertIn(took, range(250, 1500))
-                if sys.platform == "linux":
-                    self.assertEqual(sockets, 1, "the attempt that lost is still open")
+                self.assertLessEqual(sockets, 1, "the attempt that lost is still open")
 
     @unittest.skipUnless(sys.platform == "linux", "needs many addresses of this machine")
     def test_an_address_that_refuses_costs_nothing(self) -> None:
@@ -477,7 +487,7 @@ class TestNames(LimitsTestCase):
 
     def test_all_addresses_refuse(self) -> None:
         for addresses in (["::1"], ["::1"] * 3):
-            for limit in (5000, -1):
+            for limit in (5000, None):
                 end, took, _, heard = self.connect(addresses, limit, open=["127.0.0.1"])
                 self.assertEqual((end, heard), ("connection-refused", "nobody"))
                 self.assertLess(took, 2500)

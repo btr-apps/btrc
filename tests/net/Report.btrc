@@ -7,6 +7,9 @@ import Library.Testing.Expect;
 
 /// How long one step of a check may take. The machine can be busy with other tests.
 public const i32 LIMIT_MS = 60000;
+/// The certificate for localhost that the test makes, and its key.
+public const string CERTIFICATE = "cert.pem";
+public const string KEY = "key.pem";
 
 public class Report {
 	private i64 passed = 0;
@@ -30,6 +33,11 @@ public class Report {
 		Stdio.writeStdout(f"{end} {what} ({Clock.monotonicMillis() - start} ms){why}\n");
 	}
 
+	/// Says what a check that passes hasn't tested here.
+	public void leaveOut(string what) {
+		Stdio.writeStdout(f"NOT TESTED: {what}\n");
+	}
+
 	/// Prints the last line, and returns the program's exit code.
 	public i32 end() {
 		Stdio.writeStdout(f"{self.passed} passed, {self.failed} failed\n");
@@ -45,7 +53,10 @@ public SocketAddr ownAddress(bool ipv6, u16 port = 0) {
 /// The next client of `listener`. It is an error if none comes.
 public TCPStream nextClient(TCPListener listener) {
 	Expect.isTrue(listener.pollAcceptable(LIMIT_MS), "no client came");
-	TCPStream client = listener.accept();
+	TCPStream? client = listener.accept();
+	if (client == null) {
+		throw StateError("no client");
+	}
 	client.setReadTimeout(LIMIT_MS);
 	client.setWriteTimeout(LIMIT_MS);
 	return client;

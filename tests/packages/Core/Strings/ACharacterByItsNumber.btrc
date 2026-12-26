@@ -1,0 +1,43 @@
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
+
+import Library.Testing.Test;
+
+@test void aCharacterByItsNumber() {
+	Test.prints(["A", "2", "aéb", "😀", "4", "x€y 7", "27", "\\u{41}", "\"'\\{}\t.", "'{7}"]);
+	Console.print("\u{41}");
+	Console.print("\u{e9}".length);
+	Console.print("a\u{00E9}b");
+	Console.print("\u{1F600}");
+	Console.print("\u{10FFFF}".length);
+	i64 seven = 7;
+	Console.print(f"x\u{20ac}y {seven}");
+	Console.print('\u{1b}');
+	Console.print("\\u\{41\}");
+	Console.print("\"\'\\\{\}\t.");
+	Console.print(f"\'\{{seven}\}");
+}
+
+class string {
+	public i64 n = 7;
+}
+
+@test void aProgramsOwnTypeDoesNotChangeWhatALiteralMeans() {
+	Test.prints(["7", "hello"]);
+	string mine = string();
+	Console.print(mine.n);
+	var text = "hello";
+	Console.print(text);
+}
+
+class Plain {
+	public i64 n = 1;
+	public void clear() {}
+}
+
+/// Every value has a text: an object that doesn't implement IFormattable its type's name, and a missing one "null".
+@test void fStringErrorsAreReported() {
+	Test.prints(["p=Plain n=null"]);
+	Plain p = Plain();
+	i64? n = null;
+	Console.print(f"p={p} n={n}");
+}

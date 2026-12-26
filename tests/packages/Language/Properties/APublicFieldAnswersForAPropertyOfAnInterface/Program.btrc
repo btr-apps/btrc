@@ -1,0 +1,48 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+import LanguageTests.Properties.APublicFieldAnswersForAPropertyOfAnInterface.Mod;
+import Library.Testing.Test;
+
+class Thing implements INamed { public const i64 name; public Thing(i64 name) { self.name = name; } }
+
+class Both implements ICounted, ISized {
+	public i64 count = 0;
+	public i64 name = 7;
+	@range(min = 0) public const i64 length;
+
+	public Both(@range(min = 0) i64 length) { self.length = length; }
+}
+
+class Sub extends Thing { public Sub() { super(8); } }
+
+struct Spot implements INamed, IBoxed<i64> { public const i64 name; public const i64 item; }
+
+class Box<T> implements IBoxed<T> { public const T item; public Box(T item) { self.item = item; } }
+
+i64 named(INamed one) { return one.name; }
+
+i64 add(ICounted one) { one.count += 2; one.count = one.count * 3; return one.count; }
+
+i64 sized(ISized one) { return one.length; }
+
+T boxed<T>(IBoxed<T> one) { return one.item; }
+
+@test void aPublicFieldAnswersForAPropertyOfAnInterface() {
+	Test.prints(["1", "8", "8", "9", "9", "4", "7", "6", "2", "3", "5"]);
+	Both both = Both(4);
+	both.count = 1;
+	Console.print(named(Thing(1)));
+	Console.print(named(Sub()));
+	Console.print(Sub().name);
+	Console.print(add(both));
+	Console.print(both.count);
+	Console.print(sized(both));
+	ICounted counted = both;
+	Console.print(counted.name);
+	both.name = 6;
+	Console.print(counted.name);
+	Spot spot = Spot(2, 3);
+	Console.print(named(spot));
+	Console.print(boxed<i64>(spot));
+	Console.print(boxed<i64>(Box<i64>(5)));
+}

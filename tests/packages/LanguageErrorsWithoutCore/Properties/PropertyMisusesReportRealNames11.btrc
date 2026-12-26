@@ -1,0 +1,13 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+interface IX {
+	i64 x { get; set; }
+}
+
+class A implements IX { // 7: error E0130: 'A' needs code for 'x' of 'IX'
+	public i64 x { get => 1; }
+}
+
+void propertyMisusesReportRealNames11() {
+	Console.print(true);
+}

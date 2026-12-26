@@ -1,0 +1,7 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+import Hello.Geometry;
+
+void gpuEntryValidationAndBufferRestrictions1() {
+	GPU.waitForWorkgroup(); // 2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop there, where every thread of a workgroup comes
+}

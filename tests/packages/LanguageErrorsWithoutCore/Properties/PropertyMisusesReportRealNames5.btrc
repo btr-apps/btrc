@@ -1,0 +1,10 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	public i64 plays { get; set; }
+	public A() {} // 9: error E0116: the constructor must set 'plays'
+}
+
+void propertyMisusesReportRealNames5() {
+	Console.print(true);
+}

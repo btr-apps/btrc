@@ -1,0 +1,6 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+void propertyMisusesReportRealNames() {
+	Vector<i64> xs = [1, 2];
+	Console.print(xs.length()); // 19: error E0101: 'length' is a property of 'Vector', not a function
+}

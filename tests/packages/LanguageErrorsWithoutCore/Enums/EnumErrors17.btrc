@@ -1,0 +1,9 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+class Note {
+	public i64 pitch = 1;
+}
+
+void enumErrors17() {
+	var x = Note.pitch; // 15: error E0101: 'pitch' is a field of an object, not of 'Note' itself
+}

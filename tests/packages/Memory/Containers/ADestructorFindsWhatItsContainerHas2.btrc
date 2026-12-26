@@ -1,0 +1,51 @@
+//! What a container promises: its values end once, each destructor finds the container whole, and it takes no more memory or time than it
+//! needs. And what a destructor can do to other objects.
+
+import Library.Core.Collections.RingWindow;
+import Library.Testing.Test;
+
+        class Count { public static i64 found = 0; public static bool right = true; public static i64 left = 0; }
+
+        class Node {
+            public RingWindow<Node> peers = RingWindow<Node>(2);
+            i64 id;
+            public Node(i64 id) { self.id = id; Count.left += 1; }
+            ~Node() {
+                Count.left -= 1;
+                try {
+                    Node? taken = self.peers.newest(); self.peers.clear();
+                    if (taken != null) { Count.found += 1; Count.right = Count.right && taken.id == 3 - self.id; }
+                } catch (IError error) {}
+            }
+        }
+
+        void pair() { Node one = Node(1); Node two = Node(2); one.peers.push(two); }
+
+@test void aDestructorFindsWhatItsContainerHas2() {
+	Test.prints(["10 true", "0"]);
+	for (i64 i = 0; i < 10; i += 1) { pair(); }
+	Console.print(f"{Count.found} {Count.right}");
+	Console.print(Count.left);
+}
+
+        class Ring {
+            public static i64 ended = 0;
+            public static i64 most = 0;
+            static i64 running = 0;
+            i64 left;
+            public Ring(i64 left) { self.left = left; }
+            public static void leave(i64 left) { Ring ring = Ring(left); }
+            ~Ring() {
+                Ring.running += 1;
+                Ring.most = Math.max(Ring.most, Ring.running);
+                Ring.ended += 1;
+                for (i64 i = 0; i < 3; i += 1) { if (self.left > 0) { Ring.leave(self.left - 1); } }
+                Ring.running -= 1;
+            }
+        }
+
+@test void anObjectMadeInADestructorEndsInsideIt() {
+	Test.prints(["800 4"]);
+	for (i64 i = 0; i < 20; i += 1) { Ring.leave(3); }
+	Console.print(f"{Ring.ended} {Ring.most}");
+}

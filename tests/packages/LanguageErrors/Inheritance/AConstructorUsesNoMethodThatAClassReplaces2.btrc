@@ -1,0 +1,35 @@
+//! Inheritance, end to end: a class that extends another, methods that replace the parent's, abstract classes and interfaces. Programs that
+//! build and what they print, and the error a wrong program gets.
+
+class Base {
+	public i64 n = 0;
+
+	public Base() {
+		self.begin();
+	}
+
+	private void begin() {
+		self.start();
+	}
+
+	public void start() {
+		self.n += 1;
+	}
+
+	public void later() {
+		self.n += 2;
+	}
+}
+
+class Kid extends Base {
+	public string name = "a";
+
+	public override void start() { // 2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because 'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or let 'Base.Base' use a private member function
+		self.n = self.name.length;
+	}
+}
+
+/// So it is if a private method calls it for the constructor. What a closure calls that the object keeps is right.
+void aConstructorUsesNoMethodThatAClassReplaces2() {
+	Console.print(Kid().n);
+}

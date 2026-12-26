@@ -1,0 +1,11 @@
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
+
+class A {
+	public T operator +<T>(T a) { // 11: error E0103: 'operator +' can't have type parameters of its own
+		return a;
+	}
+}
+
+void operatorMisusesReportRealNames17() {
+	Console.print(true);
+}

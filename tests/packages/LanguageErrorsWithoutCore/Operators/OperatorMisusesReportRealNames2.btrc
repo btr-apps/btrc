@@ -1,0 +1,90 @@
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
+
+class A {
+	public i64 operator +(i64 a, i64 b) { // 13: error E0103: 'operator +' takes 1 parameter, not 2
+		return a + b;
+	}
+}
+
+void operatorMisusesReportRealNames2() {
+	Console.print(true);
+}
+
+class Secret {
+	public i64 v;
+	public Secret(i64 v) {
+		self.v = v;
+	}
+	private bool operator ==(Secret other) {
+		return self.v == other.v;
+	}
+}
+
+void operatorMisusesReportRealNames6() {
+	Console.print(Secret(1) == Secret(1)); // 26: error E0115: 'operator ==' is private to 'Secret'
+}
+
+class ReadOnly {
+	public i64 operator [](i64 index) {
+		return index;
+	}
+}
+
+void operatorMisusesReportRealNames12() {
+	ReadOnly()[0] = 5; // 16: error E0108: '[' can't be assigned
+}
+
+class Gain {
+	public f64 db;
+
+	public Gain(f64 db) {
+		self.db = db;
+	}
+
+	public Gain operator +(Gain other) {
+		return Gain(self.db + other.db);
+	}
+
+	public Gain operator -(Gain other) {
+		return Gain(self.db - other.db);
+	}
+
+	public Gain operator -() {
+		return Gain(-self.db);
+	}
+
+	public Gain operator *(f64 scale) {
+		return Gain(self.db * scale);
+	}
+
+	public Gain operator /(f64 divisor) {
+		return Gain(self.db / divisor);
+	}
+
+	public Gain operator %(Gain wrap) {
+		f64 v = self.db;
+		while (v >= wrap.db) {
+			v -= wrap.db;
+		}
+		return Gain(v);
+	}
+
+	public bool operator ==(Gain other) {
+		return self.db == other.db;
+	}
+
+	public bool operator <(Gain other) {
+		return self.db < other.db;
+	}
+}
+
+void operatorMisusesReportRealNames19() {
+	Gain? a = null;
+	Console.print((a + Gain(2.0)).db); // 17: error E0119: this may have no value: check it with `!= null` first
+}
+
+void operatorMisusesReportRealNames20() {
+	Gain a = Gain(1.0);
+	Gain? b = null;
+	Console.print((a + b).db); // 21: error E0119: this may have no value: check it with `!= null` first
+}

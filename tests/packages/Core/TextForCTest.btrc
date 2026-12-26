@@ -1,0 +1,36 @@
+//! C ends text at its first NUL, so text with one inside would reach C cut short.
+
+import Library.Core.Text.UTF8;
+import Library.Testing.Test;
+
+@test void textGoesWholeToAnInterfaceThatTakesItsLength() {
+	Test.prints(["0:", "3: 97 0 98", "2: 65533 98", "3: 26085 55356 57255"]);
+	for text in ["", "a\0b", "é".slice(0, 1) + "b", "日🎧"] {
+		string units = "";
+		for unit in UTF8.encodeUTF16Units(text) { units += f" {i64(unit)}"; }
+		Console.print(f"{UTF8.encodeUTF16Units(text).length}:{units}");
+	}
+}
+
+@test void textWithANulIsRefusedWhereCWouldCutIt() {
+	Test.prints([
+		"4", "1", "4", "C would end this text at the NUL in byte 1", "C would end this text at the NUL in byte 1",
+		"C would end this text at the NUL in byte 0", "C would end this text at the NUL in byte 0",
+		"C would end this text at the NUL in byte 3", "C would end this text at the NUL in byte 3",
+	]);
+	Console.print("abc".toNullTerminatedBytes().length);
+	Console.print("".toNullTerminatedBytes().length);
+	Console.print(UTF8.encodeUTF16UnitsNullTerminated("abc").length);
+	for text in ["a\0b", "\0", "né\0"] {
+		try {
+			Console.print(text.toNullTerminatedBytes().length);
+		} catch (NULError error) {
+			Console.print(error.message());
+		}
+		try {
+			Console.print(UTF8.encodeUTF16UnitsNullTerminated(text).length);
+		} catch (NULError error) {
+			Console.print(error.message());
+		}
+	}
+}

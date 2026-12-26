@@ -1,0 +1,11 @@
+//! The language, end to end: programs that build and what they print, and the error a wrong program gets. A part of the language with many
+//! tests has a file of its own, like test_optionals.py. test_language_files.py has what the language's own files can declare.
+
+T pick<T, T>(T a, T b) { // 11: error E0111: 'T' is already declared in 'pick'
+	return a;
+}
+
+void aTypeParameterThatIsDeclaredTwiceIsAnError() {
+	i64 n = 5;
+	Console.print(pick(n, n));
+}

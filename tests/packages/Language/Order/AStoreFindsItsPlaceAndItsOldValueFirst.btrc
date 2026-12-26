@@ -1,0 +1,250 @@
+//! Operands and arguments run in the order that they are written in, with every C compiler: C itself promises none.
+
+import Library.Testing.Test;
+
+class Leaf { public i64 n; public Leaf(i64 n) { self.n = n; } public i64 plus(i64 k) { return self.n * 10 + k; } }
+
+class Key {
+    public i64 n;
+    public Key(i64 n) { self.n = n; }
+    public i64 plus(i64 k) { return self.n * 10 + k; }
+    public bool operator <(Key other) { return self.n < other.n; }
+    public Key operator +(Key other) { return Key(self.n * 10 + other.n); }
+}
+
+class Box {
+    public i64 n = 1;
+    public string name = "a";
+    public Leaf leaf = Leaf(1);
+    public Vector<i64> items = [10, 20, 30];
+    public i64 size { get => self.n; set { self.n = value; } }
+    public Key key { get => Key(self.n); }
+    public i64 bump() { self.n += 1; self.name = self.name + "b"; self.leaf = Leaf(self.n); return self.n; }
+    public i64 seven() { self.n = 2; self.items[1] = 40; return 7; }
+    public i64 fail() { self.bump(); throw Error("no"); }
+    public Spot spot = Spot();
+    public Pin pin = Pin();
+    @noThrow public i64 slide() { self.spot.x += 1; self.pin.spot.x += 1; return self.spot.x; }
+    public i64 shift() { return self.slide(); }
+    public i64 more(i64 k) { return self.n * 100 + k; }
+    public Leaf newLeaf() { self.bump(); return self.leaf; }
+    public Key newKey() { self.bump(); return self.key; }
+    public string longer() { self.bump(); return self.name; }
+    @noThrow public i64 calm() { self.n += 1; return self.n; }
+    @noThrow public Leaf quiet() { self.n += 10; return self.leaf; }
+}
+
+class Shared { public static i64 total = 1; public static i64 add() { Shared.total += 1; return Shared.total; } }
+
+struct Spot {
+    public i64 x = 1;
+    public i64 y = 0;
+    @mut public i64 move() { self.x += 1; return self.x; }
+    @mut public i64 sum(Box b) { self.y = 1; return self.x + b.shift(); }
+    @mut public i64 calm(Box b) { self.y = 1; return pair(self.x, b.slide()); }
+    @mut public i64 whole(Box b) { self.y = 1; return left(self, b.shift()); }
+    @mut public i64 own(Box b) { self.y = 1; return pair(self.get(), b.shift()); }
+    @mut public i64 after(Function<i64()> work) { self.y = 1; return pair(self.x, work()); }
+    @mut public i64 add(Box b) { self.x += b.shift(); return self.x; }
+    @mut public void put(Box b) { self.y = 1; b.items[self.x] = b.shift(); }
+    @mut public i64 sends(Box b) { return self.plus(b.slide()) + self.plus(self.move()); }
+    @noThrow public i64 plus(i64 k) { return self.x * 10 + k; }
+    public i64 get() { return self.x; }
+    public i64 copied(Box b) { return self.x + b.shift(); }
+}
+
+struct Many<T : number> {
+    public T x;
+    public T plus(T k) { return self.x * 10 + k; }
+    @mut public T set(T k) { self.x = k; return k; }
+}
+
+struct Pin {
+    public Spot spot = Spot();
+    public i64 y = 0;
+    @mut public i64 deep(Box b) { self.y = 1; return pair(self.spot.x, b.shift()); }
+}
+
+struct Two { public i64 a; public i64 b; }
+
+struct Both { public Leaf a; public Leaf b; }
+
+enum Shape { None, Leaves(Leaf a, Leaf b) }
+
+i64 pair(i64 a, i64 b) { return a * 10 + b; }
+
+i64 left(Spot a, i64 b) { return a.x * 10 + b; }
+
+i64 three(i64 a, i64 b = Shared.add(), i64 c = Shared.total) { return a * 100 + b * 10 + c; }
+
+i64 ends(Leaf a, i64 k, Leaf b) { return a.n * 100 + k * 10 + b.n; }
+
+i64 say(string text, i64 n) { Console.print(text); return n; }
+
+class Grid {
+    public i64 at = 0;
+    public string name = "a";
+    public Leaf leaf = Leaf(1);
+    public Vector<i64> list = [1, 2, 3];
+    public Vector<i64> where = [0, 1, 2];
+    public Vector<Vector<i64>> rows = [[1, 2, 3], [4, 5, 6]];
+    public Vector<Leaf> leaves = [Leaf(1), Leaf(2)];
+    public Map<string, i64> map = {"a": 1};
+    public MemoryRange<i64> range = MemoryRange.allocate<i64>(3);
+    public Grid? next = null;
+    public static i64 total = 0;
+    public i64 size { get => self.at; }
+    public i64 move() { self.at = 1; self.name = "b"; self.where = [2, 2, 2]; Grid.total = 1; return 40; }
+    public i64 swap() {
+        self.list = [7, 8, 9]; self.rows = [[7, 8, 9], [7, 8, 9]]; self.leaf = Leaf(7); self.leaves = [Leaf(7), Leaf(8)];
+        self.map = {"a": 7}; self.range = MemoryRange.allocate<i64>(3); self.next = null;
+        return 40;
+    }
+    public i64 step() { self.move(); return self.swap(); }
+    public void put(i64 index, i64 value) { self.list[index] = value; }
+}
+
+class Hold { public Grid grid = Grid(); public i64 step() { self.grid.step(); self.grid = Grid(); return 40; } }
+
+i64 step(Grid o) { return o.step(); }
+
+i64 move(Grid o) { return o.move(); }
+
+i64 swap(Grid o) { return o.swap(); }
+
+string show(Vector<i64> v) { return f"{v[0]} {v[1]} {v[2]}"; }
+
+@test void aStoreFindsItsPlaceAndItsOldValueFirst() {
+	Test.prints(["8", "8", "27", "100", "250", "5"]);
+	{ Box b = Box(); b.n += b.seven(); Console.print(b.n); }
+	{ Box b = Box(); b.size += b.seven(); Console.print(b.n); }
+	{ Box b = Box(); b.items[1] += b.seven(); Console.print(b.items[1]); }
+	{ Box b = Box(); b.items[b.n] = b.seven(); Console.print(pair(b.items[1], b.items[2])); }
+	{ Box b = Box(); b.items[b.n] += b.bump(); Console.print(pair(b.items[1], b.items[2])); }
+	{ Box b = Box(); b.items[b.n] = b.n + b.bump() * b.n; Console.print(b.items[1]); }
+}
+
+@test void aStructThatAMethodHasTheAddressOfIsReadFirst() {
+	Test.prints(["3", "12", "12", "12", "3", "3", "3", "50", "12", "12", "12"]);
+	{ Box b = Box(); Console.print(b.spot.sum(b)); }
+	{ Box b = Box(); Console.print(b.spot.calm(b)); }
+	{ Box b = Box(); Console.print(b.spot.whole(b)); }
+	{ Box b = Box(); Console.print(b.spot.own(b)); }
+	{ Box b = Box(); Console.print(b.spot.add(b)); Console.print(b.spot.x); }
+	{ Box b = Box(); Console.print(b.spot.copied(b)); }
+	{ Box b = Box(); b.spot.put(b); Console.print(pair(b.items[1], b.items[2])); }
+	{ Box b = Box(); Console.print(b.pin.deep(b)); }
+	{ Box b = Box(); Console.print(b.pin.spot.calm(b)); }
+	{ Box b = Box(); Spot s = Spot(); Console.print(s.after(() => { s.x += 1; return s.x; })); }
+}
+
+@test void argumentsRunInTheOrderThatTheyAreWrittenIn() {
+	Test.prints([
+		"12", "12", "22", "202", "12", "12", "122", "211", "b", "a", "12", "221", "122", "132", "122", "12", "23",
+		"1 2 2 2", "12", "12", "12", "12", "12",
+	]);
+	{ Box b = Box(); Console.print(pair(b.n, b.bump())); }
+	{ Box b = Box(); Console.print(pair(b.n, b.calm())); }
+	{ Box b = Box(); Console.print(pair(b.n, pair(b.n, b.bump()))); }
+	{ Box b = Box(); Console.print(b.more(b.bump())); }
+	{ Box b = Box(); Console.print(b.leaf.plus(b.bump())); }
+	{ Box b = Box(); Console.print(b.key.plus(b.bump())); }
+	{ Box b = Box(); Console.print(ends(b.leaf, b.bump(), b.leaf)); }
+	{ Box b = Box(); Console.print(ends(b.quiet(), b.n, b.leaf)); }
+	{ Box b = Box(); Console.print(pair(b = say("b", 2), a = say("a", 1))); }
+	{ Box b = Box(); Console.print(three(c = b.n, a = b.bump(), b = b.n)); }
+	{ Box b = Box(); Shared.total = 1; Console.print(three(Shared.total)); }
+	{ Box b = Box(); Shared.total = 1; Console.print(three(Shared.total, c = Shared.add())); }
+	{ Box b = Box(); Vector<i64> v = [b.n, b.bump(), b.n]; Console.print(v[0] * 100 + v[1] * 10 + v[2]); }
+	{ Box b = Box(); Vector<Leaf> v = [b.leaf, b.newLeaf()]; Console.print(pair(v[0].n, v[1].n)); }
+	{ Box b = Box(); Map<i64, i64> m = {b.n: b.bump(), b.n: b.bump()}; Console.print(pair(m[1] || 0, m[2] || 0)); }
+	{ Box b = Box(); Console.print(f"{b.n} {b.bump()} {b.n} {b.leaf.n}"); }
+	{ Box b = Box(); Two t = Two(b.n, b.bump()); Console.print(pair(t.a, t.b)); }
+	{ Box b = Box(); var (one, two) = (b.n, b.bump()); Console.print(pair(one, two)); }
+	{ Box b = Box(); Both t = Both(b.leaf, b.newLeaf()); Console.print(pair(t.a.n, t.b.n)); }
+	{ Box b = Box(); Shape s = Shape.Leaves(b.leaf, b.newLeaf()); switch (s) { case Shape.Leaves(one, two): Console.print(pair(one.n, two.n)); default: } }
+	{ Box b = Box(); Function<i64(i64, i64)> f = (i64 p, i64 q) => p * 10 + q; Console.print(f(b.n, b.bump())); }
+}
+
+@test void operandsRunInTheOrderThatTheyAreWrittenIn() {
+	Test.prints([
+		"3", "-1", "3", "122", "52", "aabab", "122", "false", "false", "false", "true", "false", "true", "3", "true",
+		"3", "3", "3", "2", "4", "0", "1", "2",
+	]);
+	{ Box b = Box(); Console.print(b.n + b.bump()); }
+	{ Box b = Box(); Console.print(b.n - b.bump()); }
+	{ Box b = Box(); Console.print(b.n + b.calm()); }
+	{ Box b = Box(); Console.print(b.n * 100 + b.calm() * 10 + b.n); }
+	{ Box b = Box(); Console.print(b.items[b.n] + b.items[b.bump()] + b.n); }
+	{ Box b = Box(); Console.print(b.name + b.longer() + b.name); }
+	{ Box b = Box(); Console.print((b.key + b.newKey() + b.key).n); }
+	{ Box b = Box(); Console.print(b.n == b.bump()); }
+	{ Box b = Box(); Console.print(b.n < b.bump() - 1); }
+	{ Box b = Box(); Console.print(b.newKey() > b.key); }
+	{ Box b = Box(); Console.print(b.newKey() <= b.key); }
+	{ Box b = Box(); Console.print(b.key > b.newKey()); }
+	{ Box b = Box(); Console.print(b.newKey() >= b.key); }
+	{ Box b = Box(); Console.print(b.n + (b.n > 0 ? b.bump() : 0)); }
+	{ Box b = Box(); Console.print(b.n > 0 && b.n + b.bump() == 3); }
+	{ Box b = Box(); Spot s = Spot(); Console.print(s.x + s.move()); }
+	{ Box b = Box(); i64 x = 1; Function<i64()> next = () => { x += 1; return x; }; Console.print(x + next()); }
+	{ Box b = Box(); Shared.total = 1; Console.print(Shared.total + Shared.add()); }
+	{ Box b = Box(); try { Console.print(b.n + b.fail()); } catch (IError e) { Console.print(b.n); } }
+	{ Box b = Box(); i64 i = 0; while (i < 3 && b.n + b.bump() < 8) { i += 1; } Console.print(b.n); }
+	{ Box b = Box(); for (i64 i = 0; i + b.n < b.bump() + 2; i += b.n - b.bump() + 2) { Console.print(i); } }
+}
+
+@test void theNewValueCanReplaceWhatItsPlaceWasFoundWith() {
+	Test.prints([
+		"40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3",
+		"40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "40 2 3", "41 2 3", "41 2 3",
+		"2 2 3", "10 2 3", "40 2 3", "40", "41", "40", "400", "400", "400", "40", "41", "40 2 3", "40 2 3", "40 2 3",
+	]);
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.at] = step(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.at] = move(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.at] = swap(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.at] = o.step(); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.where[o.at]] = step(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.where[o.at]] = move(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.where[o.at]] = swap(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.where[o.at]] = o.step(); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.size] = step(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.size] = move(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.size] = swap(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.size] = o.step(); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[Grid.total] = step(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[Grid.total] = move(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[Grid.total] = swap(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[Grid.total] = o.step(); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.rows[0]; o.rows[o.at][o.where[o.at]] = step(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.rows[0]; o.rows[o.at][o.where[o.at]] = move(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.rows[0]; o.rows[o.at][o.where[o.at]] = swap(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.rows[0]; o.rows[o.at][o.where[o.at]] = o.step(); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.at] += step(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.at] += move(o); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.at]++; Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; o.list[o.step() - 40] = o.at + 9; Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> old = o.list; for (i64 i = 0; i < o.list.length; i += 1) { o.list[i] = step(o); } Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Leaf old = o.leaf; o.leaf.n = step(o); Console.print(old.n); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Leaf old = o.leaf; o.leaf.n += step(o); Console.print(old.n); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Leaf old = o.leaves[0]; o.leaves[o.at].n = step(o); Console.print(old.n); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Map<string, i64> old = o.map; o.map[o.name] = step(o); Console.print(pair(old["a"] || 0, old["b"] || 0)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; MemoryRange<i64> old = o.range; o.range[o.at] = step(o); Console.print(pair(old[0], old[1])); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; MemoryRange<i64> old = o.range; o.range[o.at] += step(o); Console.print(pair(old[0], old[1])); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Hold h = Hold(); Leaf old = h.grid.leaf; h.grid.leaf.n = h.step(); Console.print(old.n); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Hold h = Hold(); Leaf old = h.grid.leaf; h.grid.leaf.n += h.step(); Console.print(old.n); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Hold h = Hold(); Vector<i64> old = h.grid.list; h.grid.list[h.grid.at] = h.step(); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Grid one = Grid(); o.next = one; Vector<i64> old = one.list; o.next?.put(o.at, step(o)); Console.print(show(old)); }
+	{ Box b = Box(); Grid o = Grid(); Grid.total = 0; Vector<i64> v = [1, 2, 3]; i64 i = 0; Function<i64()> go = () => { i = 1; v = [7, 8, 9]; return 40; }; Vector<i64> old = v; v[i] = go(); Console.print(show(old)); }
+}
+
+@test void whatAMethodIsCalledOnIsReadBeforeItsArguments() {
+	Test.prints(["12", "22", "35", "15", "12", "12", "12"]);
+	{ Box b = Box(); Spot s = Spot(); Console.print(s.plus(s.move())); }
+	{ Box b = Box(); Spot s = Spot(); Console.print(s.plus(s.plus(s.move()))); }
+	{ Box b = Box(); Console.print(b.spot.sends(b)); }
+	{ Box b = Box(); Many<i64> m = Many<i64>(1); Console.print(m.plus(m.set(5))); }
+	{ Box b = Box(); Leaf c = Leaf(1); Function<i64()> change = () => { c = Leaf(5); return 2; }; Console.print(c.plus(change())); }
+	{ Box b = Box(); Leaf c = Leaf(1); @noThrow Function<i64()> change = () => { c = b.leaf; return 2; }; b.leaf = Leaf(5); Console.print(c.plus(change())); }
+	{ Box b = Box(); Function<i64(i64)> f = (i64 n) => n + 10; Function<i64()> change = () => { f = (i64 n) => n + 50; return 2; }; Console.print(f(change())); }
+}

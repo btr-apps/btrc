@@ -7,12 +7,13 @@ what has changed since. The state's profile is `editor`, which no target has.
 """
 
 import os
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 
 from .build import Inputs, read_target, state_path
 from .lexer import Tokens, lex
 from .program import Program
-from .queries import ACTIONS, DEPENDENTS, FIRST, VALUE, Engine
+from .queries import ACTIONS, DEPENDENCIES, DEPENDENTS, FIRST, VALUE, Engine
 from .reading import Reading
 from .scheduler import Job, Pool
 from .store import key
@@ -31,6 +32,7 @@ class Turns(Engine):
     def __init__(self, *given, stops: Callable[[], bool]):
         super().__init__(*given)
         self.stops, self.asked = stops, False
+        self.other: dict[tuple, object] | None = None  # while `run` answers for other texts: the values of queries then
 
     def begin(self) -> None:
         """The files can change now, if somebody has asked since the last time."""
@@ -68,6 +70,8 @@ class Turns(Engine):
         super().step(task, sent)
 
     def run(self, root: tuple, first: tuple = FIRST):
+        if self.other is not None:
+            return self.tried(root)
         self.asked = True
         try:
             return super().run(root, first)
@@ -77,6 +81,37 @@ class Turns(Engine):
                 each.clear()
             self.pool.running = 0
             self.mark([each for nodes in held.values() for node in nodes for each in self.graph[node][DEPENDENTS]])
+
+    def tried(self, node: tuple):
+        """The value that a query has with those in `other`. It isn't saved, so all that somebody asks for later is as
+        if nobody had tried this. Only what reads another value is worked out."""
+        if node not in self.other:
+            known = self.graph[node][VALUE] if node in self.graph else None
+            if node not in self.graph or node in self.maybe and node not in self.done or any(
+                    self.tried(each) is not self.graph[each][VALUE] for each in self.graph[node][DEPENDENCIES]):
+                self.pause()
+                before, self.current = self.current, node
+                value = self.follow(self.rules[node[0]](*node[1:]), {}, whole=True)
+                known, self.current = known if value == known else value, before
+            self.other[node] = known
+        return self.other[node]
+
+    def follow(self, rule: Generator, instead: dict[tuple, object], whole: bool = False):
+        """Runs a rule outside of the graph, with other values for some queries: up to its first job, which it returns,
+        or to its end."""
+        answer = None
+        while True:
+            try:
+                asked = rule.send(answer)
+            except StopIteration as end:
+                return end.value
+            if not isinstance(asked, Job):
+                answer = [instead[node] if node in instead else self.run(node) for node in asked]
+            elif not whole:
+                return asked
+            elif (answer := self.store.find(asked.key)) is None:
+                answer = asked.run(asked.input)
+                self.store.keep(asked.key, answer)
 
 
 class OverlayProgram(Program):
@@ -180,22 +215,26 @@ class OverlayProgram(Program):
         self.engine.run(("parse", path))
         place = path, each["label"], each["n"]
         if "tree" not in each:  # as the graph has it
-            return self.started(self.check(*place), {})
-        declared = self.started(self.declaration(*place), {("parse", path): {"declarations": [each]}})
-        trees, self.trees = self.trees, {path: {place[1:]: each["tree"]}}
+            return self.engine.follow(self.check(*place), {})
+        declared = self.engine.follow(self.declaration(*place), {("parse", path): {"declarations": [each]}})
+        trees, self.trees[path] = self.trees.get(path, {}), {place[1:]: each["tree"]}
         try:
-            return self.started(self.check(*place), {("declaration", *place): declared})
+            return self.engine.follow(self.check(*place), {("declaration", *place): declared})
         finally:
-            self.trees = trees
+            self.trees[path] = trees  # and not those of other files, which can be new
 
-    def started(self, rule: Generator, instead: dict[tuple, object]):
-        """Runs a rule with other values for some queries, up to its first job, which it returns, or to its end."""
-        answer = None
-        while True:
-            try:
-                asked = rule.send(answer)
-            except StopIteration as end:
-                return end.value
-            if isinstance(asked, Job):
-                return asked
-            answer = [instead[node] if node in instead else self.engine.run(node) for node in asked]
+    @contextmanager
+    def instead(self, texts: dict[str, str]) -> Iterator[None]:
+        """Answers what is asked for in here as if some files had other texts. All stays as it was."""
+        kept = [(each, {path: each[path] for path in texts if path in each})
+                for each in (self.overlays, self.readings, self.trees)]
+        self.overlays.update(texts)
+        self.engine.other = {("file", path): text for path, text in texts.items()}
+        try:
+            yield
+        finally:
+            self.engine.other = None
+            for each, before in kept:
+                for path in texts:
+                    each.pop(path, None)
+                each.update(before)

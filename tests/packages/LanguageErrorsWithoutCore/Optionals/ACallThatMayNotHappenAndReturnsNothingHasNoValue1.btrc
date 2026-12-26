@@ -1,0 +1,196 @@
+//! A `T?` is a T or no value. Every other type always has a value.
+
+import Hello.Geometry;
+import Objects.Counters;
+
+class Node {
+	public i64 value = 0;
+	public Node? next = null;
+
+	public Node(i64 value) {
+		self.value = value;
+	}
+
+	~Node() {
+		Console.print(-self.value);
+	}
+
+	public i64 twice() {
+		return self.value * 2;
+	}
+
+	public void show() {
+		Console.print(self.value);
+	}
+
+	public void add(i64 more) {
+		self.value += more;
+	}
+
+	public Node? following() {
+		return self.next;
+	}
+
+	public Node made() {
+		return Node(self.value + 1);
+	}
+}
+
+Node? find(bool some) {
+	if (some) {
+		return Node(7);
+	}
+	return null;
+}
+
+i64 loud() {
+	Console.print(i64(100));
+	return 1;
+}
+
+void aCallThatMayNotHappenAndReturnsNothingHasNoValue1() {
+	Node? node = find(true);
+	var x = node?.show(); // 6: error E0103: 'x' can't be void?, which has no values
+}
+
+void aCallThatMayNotHappenAndReturnsNothingHasNoValue2() {
+	Node? node = find(true);
+	i64 x = node?.show(); // 14: error E0103: expected i64, found void?
+}
+
+void aCallThatMayNotHappenAndReturnsNothingHasNoValue3() {
+	Node? node = find(true);
+	if (node?.show() != null) { // 19: error E0106: no '!=' takes (void?)
+	}
+}
+
+void aCallThatMayNotHappenAndReturnsNothingHasNoValue4() {
+	Node? node = find(true);
+	node?.show() || node?.show(); // 15: error E0106: no '||' takes (void?, void?)
+}
+
+void aCallThatMayNotHappenAndReturnsNothingHasNoValue5() {
+	Node? node = find(true);
+	node?.add(node?.show()); // 16: error E0103: expected i64, found void?
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen1() {
+	Node? node = find(true);
+	node.show(); // 2: error E0121: this may have no value: call the method with `?.`, or check it with `!= null` first
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen2() {
+	Node? node = find(true);
+	(node).show(); // 8: error E0121: this may have no value: call the method with `?.`, or check it with `!= null` first
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen3() {
+	find(true).show(); // 12: error E0121: this may have no value: call the method with `?.`
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen4() {
+	Node head = Node(1);
+	head.next.show(); // 11: error E0121: this may have no value: call the method with `?.`
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen5() {
+	Node node = Node(1);
+	node?.show(); // 6: error E0106: no '?.' takes (Node)
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen6() {
+	Node? node = find(true);
+	node?.add(); // 6: error E0103: 'Node.add' takes 1 argument, not 0
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen7() {
+	Node? node = find(true);
+	node?.add(true); // 12: error E0103: expected i64, found bool
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen8() {
+	Node? node = find(true);
+	node?.hide(); // 8: error E0101: 'Node' has no member 'hide'
+}
+
+void aMethodCallOnAnOptionalSaysThatItMayNotHappen9() {
+	Node? node = find(true);
+	node?.value(); // 8: error E0101: 'value' is a field of 'Node', not a function
+}
+
+i64? pick(bool some) {
+	if (some) {
+		return 5;
+	}
+	return null;
+}
+
+void aVariableIsNarrowedAfterATestThatLeavesOtherwise() {
+	i64? a = pick(true);
+	if (a == null) {
+		Console.print(false);
+	}
+	Console.print(a); // 16: error E0119: this may have no value: check it with `!= null` first
+}
+
+void anExpressionInParenthesesCanTestAVariableItself() {
+	i64? next = 5;
+	if (next != null) {
+		next = null;
+		Console.print((next)); // 18: error E0119: this may have no value: check it with `!= null` first
+	}
+}
+
+void anOptionalIsntItsValue1() {
+	i64 a = null; // 10: error E0103: expected i64, found an optional
+}
+
+void anOptionalIsntItsValue2() {
+	i64? a = true; // 11: error E0103: expected i64?, found bool
+}
+
+void anOptionalIsntItsValue3() {
+	var a = null; // 10: error E0104: can't infer which type this is
+}
+
+void anOptionalIsntItsValue4() {
+	void? a = null; // 6: error E0102: 'void?' is no type: void has no values
+}
+
+void anOptionalIsntItsValue5() {
+	Missing? a = null; // 2: error E0102: unknown type 'Missing'
+}
+
+void anOptionalIsntItsValue6() {
+	Counter? c = 5; // 15: error E0103: expected Counter?, found a number
+}
+
+void nullAsOneValueOfAConditionalMakesItAnOptional1() {
+	bool flag = true;
+	var a = flag ? 3 : null; // 15: error E0104: can't infer which type this is
+}
+
+void nullAsOneValueOfAConditionalMakesItAnOptional2() {
+	bool flag = true;
+	i64 a = flag ? 3 : null; // 15: error E0103: expected i64, found an optional
+}
+
+void onlyAVariableIsNarrowed2() {
+	Console.print(pick(true) + 1); // 16: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+}
+
+i64 both(i64? a, i64 b) {
+	return b;
+}
+
+void theErrorIsAtTheFirstOptionalThatHasToBeChecked1() {
+	i64? a = pick(true);
+	i64? b = pick(true);
+	Console.print(both(a, b)); // 24: error E0119: this may have no value: check it with `!= null` first
+}
+
+void theErrorIsAtTheFirstOptionalThatHasToBeChecked2() {
+	i64? a = pick(true);
+	i64? b = pick(true);
+	Console.print(a + b); // 16: error E0119: this may have no value: check it with `!= null` first
+}

@@ -1,0 +1,117 @@
+//! Methods of the library that run a function or a destructor of the program's, which changes the same object. And two after which it
+//! changes: a refinery that makes a payload, and a layout that grows.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// What a change does, and how often one of the runs was wrong.
+class Places {
+	public static i64 changed = 0;
+	public static i64 wrong = 0;
+}
+
+/// Runs `call` and then `change`. `make` returns both and a check for one run.
+void inTurn(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
+	var (call, change, isRight) = make();
+	string error = "";
+	for step in [call, change] {
+		try {
+			step();
+		} catch (IError thrown) {
+			error = thrown.message();
+		}
+	}
+	if (!isRight()) {
+		Places.wrong += 1;
+		Console.print(f"{name}: wrong {error}");
+	}
+}
+
+void tell() { Console.print(f"wrong {Places.wrong}"); }
+
+/// Whether every node is in a slot of its own, with its own text, and is found by its tag.
+bool isWhole(ViewTree tree, Vector<string> tags) {
+	Set<i64> slots = Set<i64>();
+	i64 live = 0;
+	for tag in tags {
+		Handle<View> handle = tree.findByTag(tag);
+		if (handle.isNone) { continue; }
+		live += 1;
+		i64 slot = tree.slotOf(handle) || -1;
+		if (!slots.add(slot) || tree.handleAtSlot(slot) != handle || tree.tagOf(handle) != tag || tree.textOf(handle) != tag) {
+			return false;
+		}
+	}
+	return live == tree.nodeCount;
+}
+
+Handle<View> add(ViewTree tree, string tag) {
+	Handle<View> node = tree.createNode(tag.startsWith("box") ? ControlKind.Grid : ControlKind.Label, tag);
+	tree.setText(node, tag);
+	return node;
+}
+
+/// Belongs to a binding, and makes a change when that ends.
+class Ending {
+	@ui Function<void()> change;
+	public Ending(@ui Function<void()> change) { self.change = change; }
+	~Ending() {
+		try {
+			@ui Function<void()> call = self.change;
+			call();
+		} catch (IError error) {}
+	}
+}
+
+void follow(Bindings bindings, ViewTree tree, Handle<View> node, @ui Function<void()> change) {
+	Ending ending = Ending(change);
+	tree.attachBinding(node, bindings.add(() => { Ending same = ending; }));
+}
+
+@test void aSubtreeWhoseBindingsUseTheTreeWhenTheyEnd() {
+	Test.prints(["wrong 0"]);
+	Vector<string> tags = ["box", "box 2", "in box", "in box 2", "late 1", "late 2", "late 3", "late 4", "more 0", "more 1", "more 2", "more 3"];
+	for (i64 what = 0; what < 4; what += 1) {
+		Bindings bindings = Bindings();
+		ViewTree tree = ViewTree(4);
+		Handle<View> box = add(tree, "box");
+		Handle<View> inner = add(tree, "box 2");
+		Handle<View> leaf = add(tree, "in box");
+		Handle<View> deep = add(tree, "in box 2");
+		tree.appendChild(box, inner);
+		tree.appendChild(box, leaf);
+		tree.appendChild(inner, deep);
+		Places.changed = 0;
+		@ui Function<void()> change = () => {
+			Places.changed += 1;
+			add(tree, f"late {Places.changed}");
+		};
+		if (what == 1) { change = () => { tree.destroySubtree(box); }; }
+		if (what == 2) { change = () => { tree.destroySubtree(inner); }; }
+		if (what == 3) {
+			change = () => {
+				Places.changed += 1;
+				tree.appendChild(box, add(tree, f"late {Places.changed}"));
+			};
+		}
+		for node in [box, inner, leaf, deep] { follow(bindings, tree, node, change); }
+		bool isRight = true;
+		try {
+			tree.destroySubtree(box);
+			for (i64 index = 0; index < 4; index += 1) { add(tree, f"more {index}"); }
+			isRight = isWhole(tree, tags) && !tree.isValid(box) && !tree.isValid(deep);
+		} catch (IError error) {
+			isRight = false;
+		}
+		if (!isRight) {
+			Places.wrong += 1;
+			Console.print(f"change {what}: wrong");
+		}
+	}
+	tell();
+}

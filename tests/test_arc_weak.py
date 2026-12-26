@@ -29,74 +29,6 @@ class View {
 
 
 class WeakCaptures(WeakCase):
-    def test_a_lambda_that_an_object_stores_reads_the_object_and_doesnt_keep_it(self):
-        self.prints(["1", "view ends", "gone", "button ends"],
-                    "Button? kept = null;", "{", "\tView view = View();", "\tview.listen();", "\tkept = view.button;",
-                    "\tkept.click();", "}", "kept?.click();", before=BUTTON + """
-	public void listen() {
-		self.button.onClick = () => {
-			View? me = @weak(self);
-			if (me == null) { Console.print("gone"); return; }
-			me.count();
-		};
-	}
-}
-""")
-
-    def test_a_weak_read_in_an_expression_lambda_and_of_other_variables(self):
-        self.prints(["1", "2", "0", "3", "view ends", "button ends", "none"],
-                    "Function<i64()> read = () => 0;", "{", "\tView view = View();", "\tView? maybe = view;",
-                    "\tview.button.onClick = () => @weak(view)?.count();", "\tview.button.click();",
-                    "\tview.button.onClick = () => @weak(maybe)?.count();", "\tview.button.click();",
-                    "\tConsole.print(read());",
-                    "\tread = () => @weak(view).clicks || -1;", "\tview.count();", "}",
-                    'if (read() == -1) { Console.print("none"); }', before=BUTTON + "}\n")
-
-    def test_lambdas_in_lambdas(self):
-        # The outer lambda has no reference of its own to `self` in the first, and one in the second.
-        self.prints(["1", "view ends", "button ends", "inner ends with", "-1", "1", "2", "view ends", "button ends",
-                     "-1"],
-                    "Vector<Function<i64()>> made = [];",
-                    "{", "\tView view = View();", "\tFunction<Function<i64()>()> outer = view.weakOuter();",
-                    "\tmade.push(outer());", "\tConsole.print(made[0]());", "}", 'Console.print("inner ends with");',
-                    "Console.print(made[0]());",
-                    "{", "\tFunction<Function<i64()>()> keeps = View().strongOuter();", "\tmade.push(keeps());",
-                    "\tConsole.print(made[1]());", "\tConsole.print(made[1]());", "}", "Console.print(made[1]());",
-                    before=BUTTON + """
-	public i64 more() { self.clicks += 1; return self.clicks; }
-	public Function<Function<i64()>()> weakOuter() {
-		return () => {
-			Function<i64()> inner = () => @weak(self)?.more() || -1;
-			return inner;
-		};
-	}
-	public Function<Function<i64()>()> strongOuter() {
-		return () => {
-			i64 before = self.clicks;
-			return () => @weak(self)?.more() || -1 - before;
-		};
-	}
-}
-""")
-
-    def test_an_object_that_ends_while_the_lambda_runs(self):
-        # `me` keeps the view until the lambda has returned, although the lambda drops the last other reference to it.
-        self.prints(["1", "still 1", "view ends", "button ends", "after", "button ends"],
-                    "Vector<View> views = [View()];", "Button button = Button();",
-                    "button.onClick = views[0].dropper(views);", "button.click();", "button.click();",
-                    'Console.print("after");', before=BUTTON + """
-	public Function<void()> dropper(Vector<View> views) {
-		return () => {
-			View? me = @weak(self);
-			if (me == null) { return; }
-			me.count();
-			views.clear();
-			Console.print(f"still {me.clicks}");
-		};
-	}
-}
-""")
-
     def test_what_isnt_a_weak_capture(self):
         view, twice = "View x = View();", "'@weak' does nothing here, since this lambda has 'x' without it too"
         lambda_with = "Function<void()> f = () => {{ {} }};".format
@@ -117,30 +49,6 @@ class WeakCaptures(WeakCase):
                 self.reports_code(code, *lines, before=BUTTON + "}\n", contains=why)
 
 
-INTERFACE = """
-interface IShape { i64 area(); }
-struct Square implements IShape {
-	public i64 side;
-	public i64 area() { return self.side * self.side; }
-	public i64 inside() { IShape me = self; Function<i64()> f = () => @weak(me)?.area() || -1; return f(); }
-}
-"""
-ENDS = """
-class Last {
-	public i64 way = 0;
-	public Last(i64 way) { self.way = way; }
-	~Last() {
-		try {
-			if (self.way == 0) { Last? same = self; Console.print(same != null); }
-			else if (self.way == 1) { Vector<Last> both = [self, self]; Console.print(both.length); }
-			else if (self.way == 2) { @weak Last? weak = self; Last? same = weak; Console.print(same != null); }
-			else if (self.way == 3) { Function<i64()> f = () => self.way; Console.print(f()); }
-			else { Function<i64()> f = () => @weak(self).way || -1; Console.print(f()); }
-		} catch (IError e) {}
-	}
-}
-void end(i64 way) { Last last = Last(way); Last same = last; }
-"""
 FILE = """
 class File {
 	public bool open = true;
@@ -153,26 +61,6 @@ class Holder { public File? file = null; @weak public File? seen = null; public 
 
 
 class WeakObjects(WeakCase):
-    def test_boxing_a_local_gives_the_interface_an_object_of_its_own(self):
-        self.prints(["7"], "NumberValue n = NumberValue(7);", "IValue value = n;",
-                    "@weak IValue? seen = value;", "Console.print(seen?.read() || -1);", before="""
-interface IValue { i64 read(); }
-struct NumberValue implements IValue {
-	public i64 number;
-	public i64 read() { return self.number; }
-}
-""")
-
-    def test_a_struct_behind_an_interface(self):
-        self.prints(["4", "9"], "IShape shape = Square(2);", "Function<i64()> f = () => @weak(shape)?.area() || -1;",
-                    "Console.print(f());", "Console.print(Square(3).inside());", before=INTERFACE)
-
-    def test_a_destructor_that_makes_references_to_its_object(self):
-        # None of them keeps the object, and each is empty afterwards.
-        self.prints(["true", "2", "true", "3", "4", "true", "2", "true", "3", "4"],
-                    "for (i64 round = 0; round < 2; round += 1) {",
-                    "\tfor (i64 way = 0; way < 5; way += 1) { end(way); }", "}", before=ENDS)
-
     def test_an_object_that_must_be_closed(self):
         for code, error in (
                 ("Function<void()> f = () => @weak(file)?.close(); f(); file.close();",
@@ -281,39 +169,6 @@ class Download {
         self.prints(["1", "view ends", "button ends"], *lines, before=view, **files)
         files["Done"] = files["Done"].replace("null", "() => {}")
         self.reports_code("E0140", *lines, before=view, contains=KEEPS("self", "onClick"), **files)
-
-    def test_what_builds(self):
-        # A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a
-        # while, one that is kept through a weak field, one that a call is given, whatever the call does with it, and one
-        # that takes two assignments to keep the view: clearing `extra` ends that button, and then the view can end.
-        self.prints(["1", "2", "3", "4", "button ends", "4", "button ends", "view ends", "button ends"],
-                    "{", "\tView view = View();", "\tview.more(Button());", "\tConsole.print(view.clicks);",
-                    "\tview.extra = null;", "}", before="""class Watcher {
-	@weak public View? view = null;
-}
-""" + BUTTON + """	public Watcher watcher = Watcher();
-	public Button? extra = null;
-	void run(Function<void()> f) { f(); }
-	public void more(Button other) {
-		Function<void()> once = () => self.count();
-		once();
-		other.onClick = () => self.count();
-		other.click();
-		other.onClick = null;
-		self.run(() => self.count());
-		self.watcher.view = self;
-		self.button.onClick = () => Console.print("not this one");
-		Button now = self.button;
-		now = other;
-		now.onClick = () => self.count();
-		now.click();
-		now.onClick = null;
-		Button made = Button();
-		made.onClick = () => self.count();
-		self.extra = made;
-	}
-}
-""")
 
 
 if __name__ == "__main__":

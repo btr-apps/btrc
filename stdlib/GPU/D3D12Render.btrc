@@ -140,7 +140,7 @@ class D3D12Encoder {
 		self.discarded = one;
 	}
 
-	/// Lets go of every resource in a record, which a swapchain needs before it can resize.
+	/// Lets go of every resource in a record, so that closed ones end, and a swapchain can resize.
 	void forget() {
 		self.copy.forget();
 		self.sync.forget();
@@ -352,12 +352,10 @@ class D3D12Encoder {
 	/// over the cleared texels.
 	private void clearColor(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, D3D12_CPU_DESCRIPTOR_HANDLE target, ColorAttachmentDesc c) {
 		D3D12TextureEntry tex = self.entries.texture(c.textureId);
-		f64x4 clear = c.clearColor;
-		bool whole = isInteger(tex.format);
-		u32x4 bits = integerClear(clear, tex.format);
-		self.fillColor(whole ? integerToFloat(bits, isSignedInteger(tex.format)) : f32x4(f32(clear.x), f32(clear.y), f32(clear.z), f32(clear.w)));
+		u32x4 bits = integerClear(c.clearColor, tex.format);
+		self.fillColor(d3d12ClearColor(c.clearColor, tex.format));
 		ID3D12GraphicsCommandList_ClearRenderTargetView(cl, target, self.color, 0);
-		if (whole && !fitsFloats(bits, tex.format)) {
+		if (isInteger(tex.format) && !fitsFloats(bits, tex.format)) {
 			self.sync.nextCommand();
 			self.copy.fill(cl, slot.pushes, tex, TextureRegion(c.textureId, 0, 0, self.passWidth, self.passHeight, c.mipLevel, c.arrayLayer), bits);
 			self.sync.nextCommand();
@@ -420,6 +418,7 @@ class D3D12Encoder {
 		for r in self.resolves {
 			ID3D12GraphicsCommandList_ResolveSubresource(cl, r.target.live(), u32(r.targetSubresource), r.source.live(), u32(r.sourceSubresource), dxgiFormat(r.source.format));
 		}
+		self.resolves.clear();
 	}
 
 	private void setViewport(ID3D12GraphicsCommandList cl, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {

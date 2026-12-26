@@ -1,0 +1,10 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	public i64 plays { get; set; } = 0;
+}
+
+void propertyMisusesReportRealNames17() {
+	i64? v = null;
+	A().plays = v; // 14: error E0119: this may have no value: check it with `!= null` first
+}

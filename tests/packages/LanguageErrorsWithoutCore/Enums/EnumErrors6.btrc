@@ -1,0 +1,7 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+enum Dup { A, A } // 15: error E0111: 'A' is already declared in 'Dup'
+
+/// Duplicate variant names and values.
+void enumErrors6() {
+}

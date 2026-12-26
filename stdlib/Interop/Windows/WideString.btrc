@@ -7,49 +7,14 @@
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 
-const u8 SURROGATE_FIRST_BYTE = 0xED;
 /// What `readWideText` tries first, enough for nearly every path.
 const i64 WIDE_TEXT_ROOM = 512;
 
-/// Whether the three bytes of half a surrogate pair are at `offset`.
-@inline bool isSurrogateHalf(string text, i64 offset) {
-	return offset + 2 < text.length && text.byteAt(offset) == SURROGATE_FIRST_BYTE && text.byteAt(offset + 1) >= 0xA0 && text.byteAt(offset + 1) <= 0xBF && (text.byteAt(offset + 2) & 0xC0) == 0x80;
-}
-
-/// `text` as UTF-16 with a NUL at the end. Bytes that are no UTF-8 become U+FFFD. Throws `NULError` for text with a NUL in it.
+/// `text` as UTF-16 with a NUL at the end. Bytes that are no UTF-8 become U+FFFD. Throws `NULError` for text with a NUL in it. A
+/// function whose parameter is a `text` in its binding takes the string itself and needs no memory for a short one.
 public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
-	bool hasHalf = false;
-	for (i64 i = 0; i < text.length && !hasHalf; i += 1) {
-		hasHalf = isSurrogateHalf(text, i);
-	}
-	if (!hasHalf) {
-		return UTF8.encodeUTF16UnitsNullTerminated(text);
-	}
-	for (i64 at = 0; at < text.length; at += 1) {
-		if (text.byteAt(at) == 0) {
-			throw NULError(at);
-		}
-	}
-	Vector<u16> units = Vector<u16>(text.length + 1);
-	i64 i = 0;
-	while (i < text.length) {
-		if (isSurrogateHalf(text, i)) {
-			units.push(u16(0xD000 | (u16(text.byteAt(i + 1) & 0x3F) << 6) | u16(text.byteAt(i + 2) & 0x3F)));
-			i += 3;
-			continue;
-		}
-		var (decoded, step) = UTF8.decodeNextString(text, i);
-		i32 char = decoded < 0 ? 0xFFFD : decoded;
-		i += Math.max(1, step);
-		if (char < 0x10000) {
-			units.push(u16(char));
-		} else {
-			units.push(u16(0xD800 | ((char - 0x10000) >> 10)));
-			units.push(u16(0xDC00 | ((char - 0x10000) & 0x3FF)));
-		}
-	}
-	units.push(0);
-	return units.memoryRange();
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(text.length + 1);
+	return units.sliceTo(UTF8.writeUTF16(text, units) + 1);
 }
 
 /// Writes `text` as UTF-16 into `into`, without a NUL at the end, and returns how many units that are. It allocates nothing, for a text that
@@ -98,12 +63,21 @@ public string readWideText(Function<u32(MemoryRange<u16>)> write) {
 
 /// The text of `wide` up to its first NUL, or all of it.
 @send public string wideToUTF8(const MemoryRange<u16> wide) {
-	ByteWriter out = ByteWriter(wide.length);
+	MemoryRange<u8> bytes = wideToBytes(wide);
+	return string.fromSystemBytes(bytes, bytes.length);
+}
+
+/// The text of `wide` up to its first NUL, or all of it, in UTF-8. The only copy that this makes is what it returns.
+@send public MemoryRange<u8> wideToBytes(const MemoryRange<u16> wide) {
+	i64 end = wide.indexOf(0);
+	i64 length = end < 0 ? wide.length : end;
+	// No unit needs more than three bytes, so the writer never takes more memory.
+	ByteWriter out = ByteWriter(3 * length);
 	i64 i = 0;
-	while (i < wide.length && wide[i] != 0) {
+	while (i < length) {
 		i32 char = i32(wide[i]);
 		i += 1;
-		if (char >= 0xD800 && char < 0xDC00 && i < wide.length && wide[i] >= 0xDC00 && wide[i] <= 0xDFFF) {
+		if (char >= 0xD800 && char < 0xDC00 && i < length && wide[i] >= 0xDC00 && wide[i] <= 0xDFFF) {
 			char = 0x10000 + ((char - 0xD800) << 10) + (i32(wide[i]) - 0xDC00);
 			i += 1;
 		}
@@ -123,6 +97,5 @@ public string readWideText(Function<u32(MemoryRange<u16>)> write) {
 			out.writeU8(u8(0x80 | (char & 0x3F)));
 		}
 	}
-	MemoryRange<u8> bytes = out.toMemoryRange();
-	return string.fromSystemBytes(bytes, bytes.length);
+	return out.take();
 }

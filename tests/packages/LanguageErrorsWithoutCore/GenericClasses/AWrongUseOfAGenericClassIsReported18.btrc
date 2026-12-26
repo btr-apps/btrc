@@ -1,0 +1,10 @@
+//! Generic classes and the type arguments that a call writes out, end to end: programs that build and what they print, and the error a
+//! wrong program gets. test_language.py has generic functions and the rest of the language.
+
+class Two<T, T> { // 14: error E0111: 'T' is already declared in 'Two'
+	public T? value = null;
+}
+
+void aWrongUseOfAGenericClassIsReported18() {
+	Two<i64, i64> two = Two();
+}

@@ -9,7 +9,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts};
+import Library.UI.Tree.{ControlHost, LookParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
@@ -45,6 +45,8 @@ public class View {
 	/// is then a box of its own with the control in it.
 	private bool hasRoom = false;
 	private f64? room = null;
+	/// Whether all of the view answers a person or has a color, and not only the text or the control in it.
+	private bool isSurface = false;
 
 	/// A view of `kind` with `children` in it. Apps call the functions of `UI`.
 	View(ControlKind kind, Vector<View> children = []) {
@@ -70,7 +72,13 @@ public class View {
 
 	/// Adds a step about what is behind the view. A control has a color and corners of its own, and the room around it has none.
 	private View withBehind(@ui Function<void(ControlHost, Handle<View>)> step) {
-		return controlHasText(self.kind) && self.kind != ControlKind.Label ? self.with(step) : self.withAll(step);
+		return controlHasText(self.kind) && self.kind != ControlKind.Label ? self.with(step) : self.onSurface(step);
+	}
+
+	/// Adds a step after which all of the view answers a person or has a color.
+	View onSurface(@ui Function<void(ControlHost, Handle<View>)> step) {
+		self.isSurface = true;
+		return self.withAll(step);
 	}
 
 	/// Shows what `read` returns with `show`, now and whenever a state that `read` has read changes.
@@ -171,6 +179,25 @@ public class View {
 		});
 	}
 
+	/// Takes all the room of a row or a column, for a view that has no size of its own. The size and the place that the app gives count.
+	View fill() {
+		return self.grow().withAll((host, node) => {
+			fillAcross(host.tree, node);
+		});
+	}
+
+	/// Makes the view a row of a list. A text that a person can press or that has a color behind it stands in a box then, which reaches from
+	/// side to side. Any other text or control is the row itself.
+	void beRow() {
+		if (self.isSurface && self.isControl) {
+			self.hasRoom = true;
+			self.room = 0.0;
+		}
+	}
+
+	/// Whether the view's node is a text or a control, with no box around it.
+	bool isControl { get => !controlIsContainer(self.kind) && !self.hasRoom; }
+
 	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves. A text, a picture
 	/// or a control gets the room around it, and the view is larger by that. What `background` gives a text is behind that room too.
 	public View pad(f64? points = null) {
@@ -251,7 +278,7 @@ public class View {
 	/// }
 	/// ```
 	public View menu(@lazy @ui Function<Vector<Command>()> shown) {
-		return self.withAll((host, node) => {
+		return self.onSurface((host, node) => {
 			host.setMenu(node, shown);
 		});
 	}
@@ -261,7 +288,7 @@ public class View {
 	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has
 	/// selected the item already, so the command acts on the selection.
 	public View opens(Command command) {
-		return self.withAll((host, node) => {
+		return self.onSurface((host, node) => {
 			host.onDoubleClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
 			});
@@ -363,52 +390,107 @@ public class View {
 		return self;
 	}
 
+	/// Turns a view with room around its control into a box with the control in it, before the view gets its node.
+	private void begin() {
+		if (!self.handle.isNone) {
+			throw StateError("the view is mounted already");
+		}
+		if (!self.hasRoom) {
+			return;
+		}
+		View control = View(self.kind, self.children);
+		control.tag = self.tag;
+		control.caption = self.caption;
+		control.steps = self.steps.filter((step) => !step.isAboutAll);
+		Vector<ViewStep> steps = self.steps.filter((step) => step.isAboutAll);
+		self.kind = ControlKind.Grid;
+		self.children = [control.grow()];
+		self.tag = "";
+		self.caption = "";
+		self.hasRoom = false;
+		self.steps = [ViewStep(true, (host, box) => {
+			host.tree.setHorizontal(box, true);
+			host.tree.setAlign(box, LayoutAlign.Stretch);
+			leaveRoom(host, box, self.room);
+		})];
+		for step in steps {
+			self.steps.push(step);
+		}
+	}
+
+	/// Sets up the node of the view, but not what is in it. The bindings are the node's then, so what they captured goes with the node and
+	/// not with this object.
+	private void setUp(ControlHost host, Handle<View> node) {
+		self.giveSize(host, node);
+		if (self.kind != ControlKind.Label && self.kind != ControlKind.Button) {
+			// What `describe` says comes after it.
+			host.tree.setARIALabel(node, self.caption);
+		}
+		for step in self.steps {
+			step.run(host, node);
+		}
+		self.steps.clear();
+		self.givenWidth = null;
+		self.givenHeight = null;
+	}
+
 	/// Makes the node of this view and those of its children at the end of `parent`. After an error none of them is there.
 	/// A view is mounted once: a second mount is an error. An app opens a window instead. This is for a test, and for a
 	/// screen that still makes some of its nodes itself.
 	public Handle<View> mount(ControlHost host, Handle<View> parent) {
-		if (!self.handle.isNone) {
-			throw StateError("the view is mounted already");
-		}
-		Handle<View> made = !self.hasRoom ? self.mountControl(host, parent) : host.createChild(parent, ControlKind.Grid, "", (box) => {
-			self.giveSize(host, box);
-			host.tree.setHorizontal(box, true);
-			host.tree.setAlign(box, LayoutAlign.Stretch);
-			leaveRoom(host, box, self.room);
-			for step in self.steps {
-				if (step.isAboutAll) {
-					step.run(host, box);
-				}
-			}
-			host.tree.setFlexGrow(self.mountControl(host, box), 1.0);
-		});
-		self.handle = made;
-		// The bindings are the node's now, so what they captured goes with the node and not with this object.
-		self.steps.clear();
-		self.givenWidth = null;
-		self.givenHeight = null;
-		return made;
-	}
-
-	/// Makes the node of what the view shows. The room around it is there already, and has the size that the view has to have.
-	private Handle<View> mountControl(ControlHost host, Handle<View> parent) {
-		return host.createChild(parent, self.kind, self.tag, (node) => {
-			if (!self.hasRoom) {
-				self.giveSize(host, node);
-			}
-			if (self.kind != ControlKind.Label && self.kind != ControlKind.Button) {
-				// What `describe` says comes after it.
-				host.tree.setARIALabel(node, self.caption);
-			}
-			for step in self.steps {
-				if (!self.hasRoom || !step.isAboutAll) {
-					step.run(host, node);
-				}
-			}
+		self.begin();
+		self.handle = host.createChild(parent, self.kind, self.tag, (node) => {
+			self.setUp(host, node);
 			for child in self.children {
 				child.mount(host, node);
 			}
 		});
+		return self.handle;
+	}
+
+	/// Takes the place of `old`, the last view of its parent, which is an older version of this one. A view takes the node of the old one if
+	/// that is of its kind and has its id, and the views in it look for theirs in the same way, from the first to the last. What a person
+	/// does in a node that is taken goes on. All others are made and ended.
+	void replace(ControlHost host, View old) {
+		self.begin();
+		if (self.fits(host.tree, old.handle)) {
+			self.takeOver(host, old.handle);
+		} else {
+			self.mount(host, host.tree.parentOf(old.handle));
+			host.destroySubtree(old.handle);
+		}
+	}
+
+	private bool fits(ViewTree tree, Handle<View> node) {
+		return tree.kindOf(node) == self.kind && tree.tagOf(node) == self.tag;
+	}
+
+	private void takeOver(ControlHost host, Handle<View> node) {
+		Vector<Handle<View>> left = childrenOf(host.tree, node);
+		Vector<Handle<View>> taken = [];
+		for child in self.children {
+			child.begin();
+			i64 found = 0;
+			while (found < left.length && !child.fits(host.tree, left[found])) {
+				found += 1;
+			}
+			taken.push(found < left.length ? left.removeAt(found) : Handle());
+		}
+		for each in left {
+			host.destroySubtree(each);
+		}
+		refill(host, node, (same) => {
+			self.setUp(host, same);
+		});
+		self.handle = node;
+		for (i64 i = 0; i < taken.length; i += 1) {
+			if (taken[i].isNone) {
+				self.children[i].mount(host, node);
+			} else {
+				self.children[i].takeOver(host, taken[i]);
+			}
+		}
+		orderChildren(host.tree, node, self.children.map((child) => child.handle));
 	}
 
 	/// Takes the view and its children off the screen, and ends their bindings.

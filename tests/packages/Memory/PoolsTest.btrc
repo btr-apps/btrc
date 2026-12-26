@@ -1,0 +1,42 @@
+//! The threads that run `parallel for`: the deque they steal from, who takes part, how a loop ends, and what it costs.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Time.Clock;
+import Library.System.ProcessMetrics;
+import Library.Testing.Test;
+
+class Bad extends Error { public Bad(string text) { super(text); } }
+
+Vector<i64> numbers(i64 count) {
+    Vector<i64> all = Vector<i64>(count);
+    for (i64 i = 0; i < count; i += 1) { all.push(i); }
+    return all;
+}
+
+/// A place where threads wait until `count` of them have come.
+class Meeting {
+    private Mutex<i64> missing;
+    private CondVar changed = CondVar();
+    public Meeting(i64 count) { self.missing = Mutex<i64>(count); }
+    @send public bool come() {
+        MutexGuard<i64> guard = self.missing.lock();
+        guard.value -= 1;
+        if (guard.value == 0) { self.changed.wakeAll(); }
+        i64 left = 60000000000;
+        while (guard.value > 0 && left > 0) { left = self.changed.wait(guard, left); }
+        return guard.value <= 0;
+    }
+}
+
+@test void threadsWithoutWorkUseNoProcessor() {
+	Test.prints(["true"]);
+	
+            Atomic<i64> sum = Atomic<i64>(0);
+            parallel for x in numbers(100000) { sum.add(1); }
+            Clock.sleepMillis(200);
+            ProcessSnapshot before = ProcessMetrics.sample();
+            Clock.sleepMillis(300);
+            ProcessSnapshot after = ProcessMetrics.sample();
+            Console.print(after.cpuNanos - before.cpuNanos < 20000000);
+}

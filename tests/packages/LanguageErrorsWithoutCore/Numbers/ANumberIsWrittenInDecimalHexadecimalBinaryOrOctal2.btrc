@@ -1,0 +1,6 @@
+//! Numbers. Every type says its size, a number written in a program takes the type its context expects, a narrower number widens by itself,
+//! and narrowing is written out.
+
+void aNumberIsWrittenInDecimalHexadecimalBinaryOrOctal2() {
+	i64 a = 1_; // 10: error E0001: '1_' isn't a number
+}

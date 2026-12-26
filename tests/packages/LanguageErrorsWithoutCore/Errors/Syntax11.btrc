@@ -1,0 +1,7 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+import Hello.Geometry;
+
+void syntax11() {
+	u8 x = 'ab'; // 9: error E0001: a character is one character in single quotes, like 'a'
+}

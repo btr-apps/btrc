@@ -34,19 +34,35 @@ void main(Vector<string> args) {
 	File.writeText(Path.join(args[1], "Info.plist"), writeInfoPlist(app, "songs", "iPhoneOS", "17.0"));
 	File.writeText(Path.join(args[1], "app.desktop"), writeDesktopEntry(app, args[2]));
 	JavaClass activity = JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem");
-	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, false, false));
+	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, 29, false, false));
 }
 """
 PACKER = """
+import AndroidPackage.{Archive, JavaClass, Manifest, Resources};
 import AppFacts.AppFacts;
-import Library.System.Path;
+import Library.Core.Bytes.ByteWriter;
+import Library.System.{File, Path};
 import LinuxApp.LinuxFolder;
 import WindowsApp.WindowsFolder;
 
-/// Makes the app in the folder `args[1]` for both systems, from the programs that are there.
+/// What an APK has beside its classes and libraries.
+MemoryRange<u8> partsForAndroid(AppFacts app) {
+	Archive archive = Archive();
+	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), false, false));
+	addIcon(archive, app.icon);
+	MemoryRange<u8> directory = archive.directory();
+	ByteWriter whole = ByteWriter();
+	whole.writeBytes(archive.contents);
+	whole.writeBytes(directory);
+	whole.writeBytes(archive.end(archive.contents.length, directory.length));
+	return whole.toMemoryRange();
+}
+
+/// Makes the app in the folder `args[1]` for each system, from the programs that are there.
 void main(Vector<string> args) {
 	string folder = args[1];
 	AppFacts app = AppFacts(folder);
+	File.writeBytes(Path.join(folder, "songs.apk"), partsForAndroid(app));
 	writeLinuxApp(app, Path.join(folder, "songs"), [Path.join(folder, "libtune.so")], Path.join(folder, app.fileName));
 	writeWindowsApp(app, Path.join(folder, "songs.exe"), [Path.join(folder, "tune.dll")], Path.join(folder, folderNameOf(app)));
 }
@@ -210,7 +226,7 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
 
 
 class PackedAppTests(unittest.TestCase):
-    """The apps for Linux and Windows. What a system itself makes of them isn't tested here."""
+    """The apps for Android, Linux and Windows. What a system itself makes of them isn't tested here."""
 
     @classmethod
     def setUpClass(cls):
@@ -220,7 +236,7 @@ class PackedAppTests(unittest.TestCase):
         (package := room / "packer").mkdir()
         (package / "Main.btrc").write_text(PACKER)
         (package / "btrc.toml").write_text('[package]\nname = "Packer"\nstdlib = ["Library.Core", "Library.System"]\n\n[dependencies]\n' + "".join(
-            f'{name} = {{ path = "{ROOT / "tools" / path}" }}\n' for name, path in {"AppFacts": "app-facts", "LinuxApp": "linux-app", "WindowsApp": "windows-app"}.items()))
+            f'{name} = {{ path = "{ROOT / "tools" / path}" }}\n' for name, path in {"AndroidPackage": "android-package", "AppFacts": "app-facts", "LinuxApp": "linux-app", "WindowsApp": "windows-app"}.items()))
         made = build(package, room / "store", jobs=2)
         assert not made.diagnostics, made.diagnostics
         cls.app = room / "songs"
@@ -233,6 +249,37 @@ class PackedAppTests(unittest.TestCase):
         (cls.app / "songs.exe").write_bytes(windows_program())
         (cls.app / "tune.dll").write_bytes(b"a library")
         subprocess.run([made.executable, cls.app], check=True, timeout=120)
+
+    def test_an_app_for_android_has_its_icon_for_each_kind_of_display(self):
+        with zipfile.ZipFile(self.app / "songs.apk") as archive:
+            self.assertIsNone(archive.testzip())
+            found = {each: archive.read(each) for each in archive.namelist()}
+        application = next(values for name, values in elements(found["AndroidManifest.xml"]) if name == "application")
+        self.assertEqual(application["icon"], 0x7F010000)
+        table = found["resources.arsc"]
+        size, count, _, _, texts = struct.unpack_from("<5I", table, 16)
+        paths = []
+        for i in range(count):
+            at = 12 + texts + struct.unpack_from("<I", table, 40 + 4 * i)[0]
+            paths.append(table[at + 2:at + 2 + 2 * struct.unpack_from("<H", table, at)[0]].decode("utf-16-le"))
+        # Which file each entry has on which kind of display: the table has a part for each.
+        chosen, at = {}, 12 + size + 288
+        while at < len(table):
+            kind, head, length = struct.unpack_from("<HHI", table, at)
+            if kind == 0x0201:
+                entries, start = struct.unpack_from("<II", table, at + 12)
+                display, = struct.unpack_from("<H", table, at + 34)
+                for number, place in enumerate(struct.unpack_from(f"<{entries}I", table, at + head)):
+                    if place != 0xFFFFFFFF:
+                        chosen[number, display] = paths[struct.unpack_from("<I", table, at + start + place + 12)[0]]
+            at += length
+        self.assertEqual([*chosen], [(0, 0), *((1, display) for display in (160, 240, 320, 480, 640))])
+        for (number, display), path in chosen.items():
+            if number == 1:
+                self.assertEqual(struct.unpack_from(">II", found[path], 16), (72 * display // 160,) * 2)
+        # The launcher looks a color up again by its number if it's an attribute of the background, and a color has none.
+        icon = elements(found[chosen[0, 0]])
+        self.assertEqual(icon[:3], [("adaptive-icon", {}), ("background", {}), ("color", {"color": 0xFFFF0000})])
 
     def test_an_app_for_linux_can_be_unpacked_into_the_folders_of_a_system(self):
         name = "Songs & <Sounds>"
@@ -263,6 +310,25 @@ class PackedAppTests(unittest.TestCase):
         self.assertIn("ProductName\0\0" + "Songs & <Sounds>\0", version.decode("utf-16-le"))
 
 
+SINGER = """\
+import Library.System.App;
+
+void main() {
+	try {
+		Console.print(f"Own.otf is {App.file("Own.otf").readBytes().length} bytes long");
+		Console.print(App.file("help/more/first.txt").readText());
+		App.file("help/none.txt").readBytes();
+	} catch (PlatformError error) {
+		Console.print(error.message());
+	}
+}
+"""
+
+
+def printed(program: str | Path) -> str:
+    return subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout
+
+
 @unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")
 class AppleAppTests(unittest.TestCase):
     def test_a_bundle_has_the_finished_app_with_its_icon_and_files(self):
@@ -271,12 +337,12 @@ class AppleAppTests(unittest.TestCase):
             room = Path(folder)
             (package := room / "songs").mkdir()
             (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"\nfiles = ["Own.otf", "help/"]').replace(
-                '"Songs"\n', '"Songs"\nstdlib = ["Library.Core"]\n', 1))
+                '"Songs"\n', '"Songs"\nstdlib = ["Library.Core", "Library.System"]\n', 1))
             (package / "songs.png").write_bytes(square(1024))
             (package / "Own.otf").write_text("a font")
             (package / "help/more").mkdir(parents=True)
             (package / "help/more/first.txt").write_text("how to sing")
-            (package / "Main.btrc").write_text('void main() {\n\tConsole.print("a song");\n}\n')
+            (package / "Main.btrc").write_text(SINGER)
             bundle = ["bundle", str(package), "--store", str(room / "store"), "--identity", "-", "--out"]
             self.assertEqual(cli.main([*bundle, str(room / "out")]), 0)
             app = room / "out/Songs & <Sounds>.app"
@@ -288,10 +354,17 @@ class AppleAppTests(unittest.TestCase):
             seen = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", icon], capture_output=True, text=True, check=True).stdout
             self.assertIn("pixelWidth: 1024", seen)
             program = app / "Contents/MacOS" / plist["CFBundleExecutable"]
-            self.assertEqual(subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout, "a song\n")
+            songs = "Own.otf is 6 bytes long\nhow to sing\n"
+            self.assertEqual(printed(program), f"{songs}App.file 'help/none.txt': the app brings no such file. It has Own.otf, help/more/first.txt\n")
             files = {each["name"] for each in json.loads((room / "out/bundle.json").read_text())["outputs"]}
             self.assertEqual(files, {str(each.relative_to(room / "out")) for each in app.rglob("*") if each.is_file()})
             subprocess.run(["/usr/bin/codesign", "--verify", "--strict", app], check=True, timeout=60)
+            built = build(package, room / "store", jobs=2).executable
+            self.assertTrue(printed(built).startswith(songs))
+            (package / "help/more/first.txt").write_text("how to hum")
+            self.assertIn("\nhow to hum\n", printed(built))
+            (package / "btrc.toml").write_text((package / "btrc.toml").read_text().replace('files = ["Own.otf", "help/"]', 'files = ["help/more/"]'))
+            self.assertIn("App.file 'Own.otf': the app brings no such file. It has help/more/first.txt\n", printed(build(package, room / "store", jobs=2).executable))
             (package / "songs.png").write_bytes(square(1023))
             self.assertNotEqual(cli.main([*bundle, str(room / "small")]), 0)
             self.assertFalse([*(room / "small").glob("*.app")])

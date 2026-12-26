@@ -1,0 +1,18 @@
+//! Loops in code with `@realtime` or `@dsp` end: by a number that each round moves to a limit, or by `@proven("why")`.
+
+import Hello.Geometry;
+
+void aProofNeedsAReasonAndALoop2() {
+	@proven("why") if (true) { } // 2: error E0142: '@proven' goes before a loop
+}
+
+i64 wait(i64 start) {
+	i64 n = start;
+	while (n != 5) { n += 2; }
+	return n;
+}
+
+@realtime i64 mix() { return wait(1); } // 30: error E0136: 'mix' forbids 'unboundedLoop', reached 'unboundedLoop' via mix > wait
+
+void theRuleReachesWhatTheCodeCalls() {
+}

@@ -1,0 +1,29 @@
+//! What a container promises: its values end once, each destructor finds the container whole, and it takes no more memory or time than it
+//! needs. And what a destructor can do to other objects.
+
+import Library.Core.Collections.Deque;
+import Library.Testing.Test;
+
+        class Count { public static i64 found = 0; public static bool right = true; public static i64 left = 0; }
+
+        class Node {
+            public Deque<Node> peers = Deque<Node>(2);
+            i64 id;
+            public Node(i64 id) { self.id = id; Count.left += 1; }
+            ~Node() {
+                Count.left -= 1;
+                try {
+                    Node? taken = self.peers.popFront();
+                    if (taken != null) { Count.found += 1; Count.right = Count.right && taken.id == 3 - self.id; }
+                } catch (IError error) {}
+            }
+        }
+
+        void pair() { Node one = Node(1); Node two = Node(2); one.peers.pushBack(two); }
+
+@test void aDestructorFindsWhatItsContainerHas3() {
+	Test.prints(["10 true", "0"]);
+	for (i64 i = 0; i < 10; i += 1) { pair(); }
+	Console.print(f"{Count.found} {Count.right}");
+	Console.print(Count.left);
+}

@@ -1,0 +1,16 @@
+//! How types lie in memory and in files: structs with a `@layout`, offsets of fields, and how large a value can be.
+
+import LayoutsTests.Addresses.AFieldWithTheAddressOfAValueThatNothingElseNames.Rows;
+import Library.Testing.Test;
+
+class Run { public Pixels? pixels = null; public Node? node = null; public Pairs? pairs = null; public Rows? rows = null; }
+
+/// C has to know the name of each such type before the field, and `Node` leads to itself without having itself.
+@test void aFieldWithTheAddressOfAValueThatNothingElseNames() {
+	Test.prints(["true", "2"]);
+	Run run = Run();
+	Console.print(run.pixels == null && run.rows == null && run.pairs == null);
+	Vector<Node?> all = [Node(1, null), null];
+	MemoryRange<Node?>? children = Node(7, all.memoryRange()).children;
+	if (children != null) { Console.print(children.length); }
+}

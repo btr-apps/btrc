@@ -1,0 +1,89 @@
+//! Inheritance, end to end: a class that extends another, methods that replace the parent's, abstract classes and interfaces. Programs that
+//! build and what they print, and the error a wrong program gets.
+
+interface IShape { f64 area(); }
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) { self.plays = plays; }
+	public abstract f64 seconds();
+	public i64 twice() { return self.plays * 2; }
+	private i64 hidden() { return 1; }
+	public T same<T>(T value) { return value; }
+}
+
+class A extends Clip { public override f64 seconds() { return 1.0; } } // 7: error E0103: 'Clip.Clip' takes 1 argument, not 0
+
+void aConstructorRunsTheParentsFirst2() {
+	Console.print(true);
+}
+
+interface IA extends Clip { } // 22: error E0103: expected an interface, found Clip
+
+void aWrongParentIsReported5() {
+	Console.print(true);
+}
+
+interface IStore<T> {
+	T load();
+	void save(T value);
+}
+
+class Box<T> implements IStore<T> {
+	public T value;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public T load() {
+		return self.value;
+	}
+
+	public void save(T value) {
+		self.value = value;
+	}
+
+	public T get() {
+		return self.value;
+	}
+}
+
+class Counted<T> extends Box<T> {
+	public i64 loads = 0;
+
+	public Counted(T value) {
+		super(value);
+	}
+
+	public override T load() {
+		self.loads = self.loads + 1;
+		return super.load();
+	}
+}
+
+class Whole extends Counted<i64> {
+	public Whole() {
+		super(40);
+	}
+
+	public override i64 get() {
+		return self.value + 2;
+	}
+}
+
+i64 read(IStore<i64> store) {
+	return store.load();
+}
+
+T first<T>(Box<T> box) {
+	return box.get();
+}
+
+void genericClassesAndInterfacesInherit1() {
+	Box<f64> wrong = Whole(); // 19: error E0103: expected Box<f64>, found Whole
+}
+
+void genericClassesAndInterfacesInherit2() {
+	IStore<f64> wrong = Counted<i64>(1); // 22: error E0103: expected IStore<f64>, found Counted<i64>
+}

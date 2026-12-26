@@ -1,0 +1,6 @@
+//! Tests for `TextBuffer`: an f-string that is written into memory that is there already, and `@isUnique`.
+
+void onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique() {
+	string text = "a";
+	Console.print(f"{@isUnique(text)}"); // 19: error E0123: only a package with `native = true` can use '@isUnique'
+}

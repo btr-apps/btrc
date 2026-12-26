@@ -1,0 +1,139 @@
+//! Values that threads share through `Mutex`, `MutexGuard` and `CondVar`, and waits that have a limit.
+
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.Task;
+import Library.Core.Concurrency.{JobQueue, Mutex};
+import Library.Core.Memory.Runtime;
+import Library.Testing.Test;
+
+@test void aGuardGivesNothingOnceItHasUnlockedOrOnAnotherThread() {
+	Test.prints([
+		"this guard has unlocked its mutex", "this guard has unlocked its mutex", "this guard has unlocked its mutex",
+		"this guard belongs to another thread", "this guard belongs to another thread",
+	]);
+	
+            Mutex<i64> n = Mutex<i64>(7);
+            CondVar changed = CondVar();
+            MutexGuard<i64> guard = n.lock();
+            MutexGuard<i64> copy = guard;
+            guard.unlock();
+            try { copy.value = 3; } catch (StateError e) { Console.print(e.message()); }
+            try { copy.unlock(); } catch (StateError e) { Console.print(e.message()); }
+            try { changed.wait(copy); } catch (StateError e) { Console.print(e.message()); }
+            MutexGuard<i64> mine = n.lock();
+            try { spawn(() => mine.value).join(); } catch (StateError e) { Console.print(e.message()); }
+            try { spawn(() => { mine.unlock(); }).join(); } catch (StateError e) { Console.print(e.message()); }
+}
+
+struct Point { public i64 x = 0; public i64 y = 0; }
+
+struct Progress { public i64 done = 0; public bool isWhole = true; }
+
+class Tracker {
+    private Mutex<Progress> progress = Mutex<Progress>(Progress());
+    private CondVar changed = CondVar();
+    private Vector<i64> rows = Vector<i64>();  // only with a guard of `progress`
+    public Tracker(i64 count) { for (i64 i = 0; i < count; i += 1) { self.rows.push(0); } }
+    @send public void add(i64 row) {
+        MutexGuard<Progress> guard = self.progress.lock();
+        self.rows[row] = row;
+        Progress now = guard.value;
+        now.done += 1;
+        guard.value = now;
+        self.changed.wakeAll();
+    }
+    @send public i64 sumOf(i64 count) {
+        MutexGuard<Progress> guard = self.progress.lock();
+        while (guard.value.done < count) { self.changed.wait(guard); }
+        i64 sum = 0;
+        for row in self.rows { sum += row; }
+        return sum;
+    }
+}
+
+i64 early(Mutex<i64> n) { MutexGuard<i64> guard = n.lock(); return guard.value; }
+
+@test void aGuardUnlocksAtTheEndOfItsBlockHoweverThatEnds() {
+	Test.prints(["true", "false", "7", "true", "true", "8 9"]);
+	
+            Mutex<i64> n = Mutex<i64>(7);
+            { MutexGuard<i64> guard = n.lock(); Console.print(n.tryLock() == null); }
+            Console.print(n.tryLock() == null);
+            try { MutexGuard<i64> guard = n.lock(); throw StateError("early"); } catch (StateError e) {}
+            Console.print(n.lock().value);
+            Console.print(early(n) == 7 && n.tryLock() != null);
+            MutexGuard<i64> held = n.lock();
+            held.value += 1;
+            held.unlock();
+            Console.print(n.tryLock() != null);
+            Mutex<Point> p = Mutex<Point>(Point());
+            { MutexGuard<Point> guard = p.lock(); Point now = guard.value; now.x = 8; now.y = 9; guard.value = now; }
+            Point seen = p.lock().value;
+            Console.print(f"{seen.x} {seen.y}");
+}
+
+@test void aLockAllocatesOnlyItsGuard() {
+	Test.prints(["1", "0"]);
+	
+            Mutex<i64> n = Mutex<i64>(0);
+            i64 before = Runtime.allocationCount();
+            { MutexGuard<i64> guard = n.lock(); guard.value += 1; }
+            i64 made = Runtime.allocationCount() - before;
+            Console.print(made);
+            MutexGuard<i64> guard = n.lock();
+            CondVar changed = CondVar();
+            before = Runtime.allocationCount();
+            changed.wait(guard, 1000);
+            changed.wakeAll();
+            n.tryLock();
+            made = Runtime.allocationCount() - before;
+            Console.print(made);
+}
+
+class Shared {
+    public Mutex<Vector<i64>> values;
+    public JobGroup group;
+    public JobQueue<i64> jobs;
+    public Shared() {
+        Mutex<Vector<i64>> values = Mutex<Vector<i64>>([]);
+        self.values = values;
+        JobGroup group = JobGroup();
+        self.group = group;
+        self.jobs = JobQueue<i64>(group, 1, (i64 n, RunningJob job) => {
+            values.lock().value.push(n);
+        });
+    }
+}
+
+@test void aQueueCanKeepAMutexOfAList() {
+	Test.prints(["7"]);
+	
+            Shared shared = Shared();
+            shared.jobs.add(7);
+            while (shared.group.doneCount == 0) { runNextJob(); }
+            shared.jobs.close();
+            Console.print(shared.values.lock().value[0]);
+}
+
+@test void threadsTakeTurns() {
+	Test.prints(["160000", "499500"]);
+	
+            Mutex<i64> total = Mutex<i64>(0);
+            Vector<VoidTask> all = [];
+            for (i64 t = 0; t < 8; t += 1) {
+                all.push(spawn(() => { for (i64 i = 0; i < 20000; i += 1) {
+                    MutexGuard<i64> guard = total.lock();
+                    guard.value += 1;
+                } }));
+            }
+            for one in all { one.join(); }
+            Console.print(total.lock().value);
+            Tracker tracker = Tracker(1000);
+            Task<i64> sum = spawn(() => tracker.sumOf(1000));
+            for (i64 t = 0; t < 4; t += 1) {
+                i64 first = t;
+                all.push(spawn(() => { for (i64 i = first; i < 1000; i += 4) { tracker.add(i); } }));
+            }
+            Console.print(sum.join());
+            for one in all { one.join(); }
+}

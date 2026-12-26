@@ -1,0 +1,21 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+import LanguageTests.Enums.DataEnumsInOptionalsVectorsTuplesAndCrossModule.Kinds;
+import Library.Testing.Test;
+
+Edit? maybeEdit(bool ok) {
+	return ok ? Edit.Label("hi") : null;
+}
+
+@test void dataEnumsInOptionalsVectorsTuplesAndCrossModule() {
+	Test.prints(["true", "true", "2", "true"]);
+	Quality q = Quality.Full;
+	Console.print(q == Quality.Full);
+	var opt = maybeEdit(true);
+	Console.print(opt != null);
+	Vector<Edit> edits = [Edit.Label("a", 2), Edit.Reverse];
+	Console.print(edits.length);
+	var pair = (Quality.Draft, Edit.Label("b"));
+	var (pq, _) = pair;
+	Console.print(pq == Quality.Draft);
+}

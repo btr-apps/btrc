@@ -1,0 +1,52 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+struct Read {
+	public string name;
+	public i64 count = 0;
+	public i64[3] parts = [0; 3];
+	public Read(string name) { self.name = name; }
+	@mut public void grow() { self.count += 1; }
+}
+
+struct Pair<T> { public T first; public Read read; public i64 last = 0; }
+
+class Bindings {
+	private Vector<Read> reads = [];
+	private Vector<Pair<string>> pairs = [];
+	public void add(string name) {
+		self.reads.push(Read(name));
+		self.pairs.push(Pair("first", Read(name)));
+	}
+	public i64 change() {
+		for (i64 i = 0; i < self.reads.length; i += 1) {
+			self.reads[i].count = 7;
+			self.reads[i].grow();
+			self.reads[i].parts[1] = 5;
+			self.reads[i].name = "changed";
+			self.pairs[i].read.parts[2] = 6;
+			self.pairs[i].read.name += "!";
+			self.pairs[i].read.grow();
+			self.pairs[i].last -= 2;
+		}
+		MemoryRange<Read> all = self.reads.memoryRange();
+		all[0].count += 1;
+		all[0].parts[2] = 4;
+		all[0].grow();
+		return all[0].count + all[0].parts[1] * 100 + all[0].parts[2] * 1000;
+	}
+	public string text() {
+		return f"{self.reads[0].name} {self.pairs[0].first} {self.pairs[0].read.name} {self.pairs[0].read.parts[2]} {self.pairs[0].read.count} {self.pairs[0].last}";
+	}
+}
+
+@test void aPartOfAnElementWithReferencesCanBeWritten() {
+	Test.prints(["4510", "changed first a! 6 1 -2"]);
+	Bindings bindings = Bindings();
+	bindings.add("a");
+	Console.print(bindings.change());
+	Console.print(bindings.text());
+}

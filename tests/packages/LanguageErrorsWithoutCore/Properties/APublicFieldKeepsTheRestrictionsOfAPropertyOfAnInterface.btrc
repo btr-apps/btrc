@@ -1,0 +1,9 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+interface IX { @send i64 x { get; } }
+
+class A implements IX { public i64 x = 1; } // 7: error E0137: 'x' must be '@send', as in 'IX'
+
+void aPublicFieldKeepsTheRestrictionsOfAPropertyOfAnInterface() {
+	Console.print(true);
+}

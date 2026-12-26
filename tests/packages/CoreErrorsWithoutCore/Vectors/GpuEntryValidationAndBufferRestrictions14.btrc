@@ -1,0 +1,10 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
+
+const f32x4x4 M = f32x4x4(2.0);
+
+const bool SAME = M == M; // 21: error E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or structs and arrays of them, in the body of '=='
+
+/// The host stores a matrix as data. Matrix equality runs when the program reads it.
+void gpuEntryValidationAndBufferRestrictions14() {
+	
+}

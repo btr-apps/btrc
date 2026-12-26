@@ -1,0 +1,10 @@
+//! Names: what a name is, and the names that C can't use as they are.
+
+import LanguageTests.Names.TwoNamesAreNeverTheSameNameInC1.Geo;
+import Library.Testing.Test;
+
+/// `Geo_` and `one` would be joined as `Geo` and `_one` are.
+@test void twoNamesAreNeverTheSameNameInC1() {
+	Test.prints(["1"]);
+	Console.print(_one());
+}

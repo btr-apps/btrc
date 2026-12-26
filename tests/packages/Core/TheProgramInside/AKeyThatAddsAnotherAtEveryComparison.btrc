@@ -1,0 +1,122 @@
+//! Code of the program that a call of a container runs, and that uses the same container.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Key implements IHashable {
+	public static i64 compared = 0;
+	public i64 id;
+	i64 hashes;
+	public Function<void()>? atEqual = null;
+	public Function<void()>? atHash = null;
+	/// Keys have `hashes` different hashes.
+	public Key(i64 id, i64 hashes = 1) {
+		self.id = id;
+		self.hashes = hashes;
+	}
+	public u64 hashCode() {
+		Function<void()>? call = self.atHash;
+		if (call != null) { call(); }
+		return u64(self.id % self.hashes);
+	}
+	public bool operator ==(Key other) {
+		Key.compared += 1;
+		Function<void()>? call = self.atEqual || other.atEqual;
+		if (call != null) { call(); }
+		return self.id == other.id;
+	}
+}
+
+void run() {
+	Map<Key, i64> map = Map<Key, i64>();
+	Set<Key> set = Set<Key>();
+	WeightedCache<Key, i64> cache = WeightedCache<Key, i64>(100000);
+	map[Key(1)] = 1;
+	set.add(Key(1));
+	cache.put(Key(1), 1);
+	i64 next = 100;
+	bool isInside = false;
+	Function<void()> add = () => {
+		if (!isInside) {
+			isInside = true;
+			next += 1;
+			map[Key(next)] = 1;
+			set.add(Key(next));
+			cache.put(Key(next), 1);
+			isInside = false;
+		}
+	};
+	Key asks = Key(2);
+	Vector<Function<void()>> calls = [
+		() => { map.has(asks); }, () => { map[asks] = 5; }, () => { map.remove(asks); }, () => { set.has(asks); },
+		() => { set.add(asks); }, () => { cache[asks]; }, () => { cache.put(asks, 5); }, () => { cache.remove(asks); }
+	];
+	asks.atEqual = add;
+	tell(calls);
+	asks.atEqual = null;
+	asks.atHash = add;
+	tell(calls);
+	i64 last = 0;
+	for key, value in map {
+		if (key.id > 2 && key.id <= last) { Console.print("wrong"); }
+		last = key.id == 2 ? last : key.id;
+	}
+	Console.print("in order");
+	asks.atHash = null; // the set has a key that has the set
+}
+
+void tell(Vector<Function<void()>> calls) {
+	StringBuilder out = StringBuilder();
+	for call in calls {
+		try {
+			call();
+			out.append("ends ");
+		} catch (StateError error) {
+			out.append("gives up ");
+		}
+	}
+	Console.print(out.toString());
+}
+
+/// The search starts again after each change, and gives up with an error.
+@test void aKeyThatAddsAnotherAtEveryComparison() {
+	Test.prints([
+		"gives up gives up gives up gives up gives up gives up gives up gives up ",
+		"ends ends ends ends ends ends ends ends ", "in order", "errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

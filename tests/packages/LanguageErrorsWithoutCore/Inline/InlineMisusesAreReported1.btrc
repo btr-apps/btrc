@@ -1,0 +1,22 @@
+//! @inline functions, methods, operators and properties across modules and interfaces.
+
+@inline @inline i64 f(i64 x) { // 9: error E0122: '@inline' is already on this declaration
+	return x;
+}
+
+void inlineMisusesAreReported1() {
+	Console.print(true);
+}
+
+@inline class A { // 1: error E0122: '@inline' is for a function or property with a body
+}
+
+void inlineMisusesAreReported2() {
+	Console.print(true);
+}
+
+@inline const i64 X = 1; // 1: error E0122: '@inline' is for a function or property with a body
+
+void inlineMisusesAreReported3() {
+	Console.print(true);
+}

@@ -1,0 +1,4 @@
+# Tests that run on the devices of tests/devices.
+[package]
+name = "DevicesTests"
+stdlib = ["Library.Core", "Library.System", "Library.Testing"]

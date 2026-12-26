@@ -1,0 +1,11 @@
+//! Reads the files that this app brings.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.System.App;
+
+void main() {
+	Console.print(App.file("one.txt").readText());
+	Console.print(App.file("help/two.txt").readText());
+	Run loading = App.file("one.txt").load((bytes) => { Console.print(f"loaded: {string.fromBytes(bytes)}"); });
+	while (!loading.isDone) { MainThread.waitForValues(1000000000); }
+}

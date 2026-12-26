@@ -1,0 +1,60 @@
+//! Which indexes and divisors the compiler proves, which it has to check when the program runs, and what a check costs.
+
+import Library.Testing.Test;
+import MemoryTests.Checked.AConstantThatGetsAnotherValue3.Size;
+
+class Block {
+    public MemoryRange<i32> data;
+    public Vector<i32> items = [];
+    public i64 at = 0;
+    public Block? next = null;
+    public Block(MemoryRange<i32> data) { self.data = data; }
+    public i64 shorten() { while (self.items.length > 1) { self.items.pop(); } return 1; }
+    public i64 half { get { self.at = 100; return 1; } }
+}
+
+struct Cursor {
+    i64 x = 0;
+    @mut void follow(Holder other) {
+        if (self.x < 0 || self.x >= other.data.length) { return; }
+        other.cursor = Cursor(100);
+        other.seen = other.data[self.x];
+    }
+    @mut void lead(Holder other) {
+        if (other.cursor.x < 0 || other.cursor.x >= other.data.length) { return; }
+        self.x = 100;
+        other.seen = other.data[other.cursor.x];
+    }
+}
+
+class Holder {
+    public MemoryRange<i32> data;
+    public Cursor cursor = Cursor(0);
+    public i32 seen = 0;
+    public Holder(MemoryRange<i32> data) { self.data = data; }
+}
+
+MemoryRange<i32> range(i64 length) {
+    var r = MemoryRange.allocate<i32>(length);
+    for (i64 i = 0; i < r.length; i += 1) { r[i] = i32(i); }
+    return r;
+}
+
+@range(min = 0) i64 drop(Vector<i32> v, i64 count) {
+    for (i64 i = 0; i < count; i += 1) { v.pop(); }
+    return 1;
+}
+
+@range(min = 100) i64 emptied(Vector<i32> v) { v.clear(); return 100; }
+
+i32 sum(MemoryRange<i32> r) {
+    if (r.length < 64) { return -1; }
+    i32 sum = 0;
+    for (i64 i = 0; i < SIZE; i += 1) { sum += r[i]; }
+    return sum;
+}
+
+@test void aConstantThatGetsAnotherValue3() {
+	Test.prints(["2016"]);
+	try { Console.print(sum(range(64))); } catch (IError e) { Console.print("caught"); }
+}

@@ -106,8 +106,8 @@ public class Parallel {
 	///
 	/// void main() {
 	/// 	StringBuilder text = StringBuilder();
-	/// 	Parallel.inOrder(4, (i64 number) => f"part {number}, ", (string part) => { text.append(part); });
-	/// 	Console.print(text.toString()); // => part 0, part 1, part 2, part 3,
+	/// 	Parallel.inOrder(4, (i64 number) => f"[part {number}]", (string part) => { text.append(part); });
+	/// 	Console.print(text.toString()); // => [part 0][part 1][part 2][part 3]
 	/// }
 	/// ```
 	///

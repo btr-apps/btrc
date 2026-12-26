@@ -1,0 +1,28 @@
+//! @noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures.
+
+@noThrow
+i64 bad(i64 a, i64 b) {
+	return a / b; // 11: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned > divisionByZero
+}
+
+void directAndTransitiveEffectViolations2() {
+	Console.print(bad(4, 2));
+}
+
+class Base { @blocking(io) public void f() {} }
+
+class Sub extends Base { @blocking(compute) public override void f() {} } // 66: error E0137: 'f' adds effect 'blocks:compute', which 'Base' doesn't allow
+
+/// E0137: adding @blocking(compute) when base only allows @blocking(io).
+void overrideAndInterfaceEffectSubtyping2() {
+	Console.print(i64(1));
+}
+
+interface IFast { @realtime i64 f(); }
+
+class Slow implements IFast { @noThrow @alloc(none) @ui public i64 f() { return 1; } } // 7: error E0137: 'f' must keep effect restriction 'unboundedLoop' from 'IFast'
+
+/// These three restrictions still allow unbounded loops.
+void overrideAndInterfaceEffectSubtyping4() {
+	Console.print(i64(1));
+}

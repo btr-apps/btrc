@@ -1,0 +1,89 @@
+//! The memory of script values that refer to each other. Each program runs on a worker thread.
+
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	} catch (ScriptSandboxError e) {
+		return f"denied: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+/// Default permissions with every host function in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+string ringSource() { return "fn ring(n) { let first = {name: 0}; let last = first; for (let i = 1; i < n; i += 1) { let m = {name: i, back: last}; last.next = m; last = m; } last.next = first; first.back = last; return first; } fn churn(n) { for (let i = 0; i < n; i += 1) { ring(4); } return n; } "; }
+
+ScriptEngine engineOf(i64 items) {
+	ScriptPermissions permissions = granting(["keep", "close"]);
+	permissions.maxInstructions = 100000000;
+	permissions.maxMemoryItems = items;
+	return ScriptEngine(permissions);
+}
+
+void closeEmpty(ScriptEngine engine) {
+	engine.close();
+	if (engine.memoryItemsUsed != 0) {
+		throw StateError(f"close left {engine.memoryItemsUsed} memory items in use");
+	}
+}
+
+/// Let the script read a text so the collector has a slot to look for in the host's list.
+void keepForSearch(ScriptEngine engine, Vector<ScriptValue> list) {
+	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	if (!list.isEmpty) {
+		list[0] = ScriptValue.ofText("first");
+		engine.eval("numbers[0]");
+	}
+}
+
+/// The names of a ring of maps from `first` on, until it comes back to it.
+string around(ScriptValue first) {
+	StringBuilder names = StringBuilder();
+	ScriptValue at = first;
+	for (i64 i = 0; i < 20; i += 1) {
+		names.append((at.asMap()["name"] || ScriptValue.ofNull()).toString());
+		at = at.asMap()["next"] || ScriptValue.ofNull();
+		if (at.asMap() === first.asMap()) {
+			return names.toString();
+		}
+	}
+	return names.toString() + " and no end";
+}
+
+void test() {
+	Vector<i64> looks = [0, 0];
+	ScriptPermissions permissions = granting([]);
+	permissions.maxInstructions = 10000000;
+	permissions.maxMemoryItems = 90000;
+	permissions.limitTime(Duration.fromMillis(10), () => { looks[0] += looks[1]; return looks[0] * 1000000; });
+	ScriptEngine engine = ScriptEngine(permissions);
+	engine.eval("let all = []; for (let i = 0; i < 20000; i += 1) { push(all, [i]); all[i][0] = i % 2 == 0 ? all : i; } fn check() { let sum = 0; for (let x in all) { sum += x[0] == all ? 1 : 2; } return sum; }");
+	looks[1] = 1;
+	Console.print(attempt(engine, "let more = range(40000)"));
+	i64 stopped = looks[0];
+	looks[1] = 0;
+	Console.print(f"{stopped < 20} {engine.eval("len(all)")} {engine.eval("all[7][0] + len(all[6][0])")}");
+	engine.eval("all = null");
+	Console.print(attempt(engine, "len(range(40000))"));
+}
+
+@test void aLimitStopsTheSearchAndLeavesEverythingAsItWas() {
+	Test.prints(["limit: time limit exceeded (10ms)", "true 20000 20007", "40000"]);
+	spawn(() => { test(); }).join();
+}

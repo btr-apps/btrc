@@ -1,0 +1,57 @@
+//! What a destructor adds to the container that is letting it go stays, and nothing ends twice.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	WeightedCache<string, Item> cache = WeightedCache<string, Item>(2);
+	cache.put("a", Item(1, (id) => { cache.remove("a"); }), 1);
+	cache.put("b", Item(2, (id) => { cache.put("c", Item(3), 1); }), 1);
+	cache.put("a", Item(4), 2);
+	Console.print(f"{cache.length} {cache.totalWeight} {cache.has("b")}");
+	cache.clear();
+	cache.put("b", Item(2, (id) => { cache.put("c", Item(3), 1); }), 2);
+	cache.put("d", Item(4), 1);
+	Console.print(f"{cache.length} {cache.totalWeight} {cache.has("c")} {cache.has("d")}");
+	cache.clear();
+	Console.print(f"{cache.length} {cache.totalWeight}");
+}
+
+@test void usingAWeightedCacheThatReplacesOrEvicts() {
+	Test.prints(["1 1 false", "2 2 true true", "0 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

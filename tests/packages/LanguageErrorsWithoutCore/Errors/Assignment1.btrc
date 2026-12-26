@@ -1,0 +1,160 @@
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
+
+import Hello.Geometry;
+
+/// Assignment has no value, so `if (a = b)` is an error.
+void assignment1() {
+	i32 y = 1;
+	if (y = 2) { // 8: error E0103: expected bool, found void
+	}
+}
+
+void assignment2() {
+	5 = 6; // 2: error E0108: '=' needs an expression that can be assigned to
+}
+
+void assignment3() {
+	square(1) = 2; // 2: error E0108: '=' needs an expression that can be assigned to
+}
+
+bool small(i32 n) {
+	return true;
+}
+
+bool small(i64 n) { // 6: error E0111: 'small' is already declared in LanguageErrorsWithoutCore.Errors.Assignment1
+	return true;
+}
+
+void modules2() {
+	Console.print(small(1));
+}
+
+void names1() {
+	i32 y = z; // 10: error E0101: unknown name 'z'
+}
+
+void names2() {
+	i32 y = cube(2); // 10: error E0101: unknown name 'cube'
+}
+
+void names3() {
+	Console.print(sumOfSquares); // 2: error E0106: no 'Console.print' takes (Function<i32(i32)>)
+}
+
+void names4() {
+	huge x = 1; // 2: error E0102: unknown type 'huge'
+}
+
+i32 f(huge x) { // 7: error E0102: unknown type 'huge'
+	return 1;
+}
+
+void names5() {
+	Console.print(true);
+}
+
+void names6() {
+	i32 x = 1;
+	i32 x = 2; // 6: error E0111: 'x' is already declared in this scope
+}
+
+void names7() {
+	for (i32 i = 0; i < 3; i += 1) {
+	}
+	Console.print(i); // 16: error E0101: unknown name 'i'
+}
+
+void names8() {
+	for (i32 i = 0; i < 3; i += 1) {
+		Console.print(missing); // 17: error E0101: unknown name 'missing'
+	}
+}
+
+void quiet() {
+}
+
+void nothingHasTheTypeVoid1() {
+	void x = quiet(); // 7: error E0103: 'x' can't be void, which has no values
+}
+
+void nothingHasTheTypeVoid2() {
+	var x = quiet(); // 6: error E0103: 'x' can't be void, which has no values
+}
+
+class Bad {
+	public void count = quiet(); // 14: error E0103: 'count' can't be void, which has no values
+}
+
+void nothingHasTheTypeVoid4() {
+	Console.print(true);
+}
+
+void nothingHasTheTypeVoid5() {
+	i64 x = quiet(); // 10: error E0103: expected i64, found void
+}
+
+void numbers1() {
+	i32 y = 3000000000; // 10: error E0105: 3000000000 doesn't fit in i32
+}
+
+void numbers2() {
+	var y = 42; // 10: error E0104: can't infer which type this is
+}
+
+void numbers3() {
+	Console.print(5); // 16: error E0104: can't infer which number type this is
+}
+
+void numbers4() {
+	Console.print(1 < 2); // 16: error E0104: can't infer which number type this is
+}
+
+/// Reference identity rejects non-object scalars cleanly.
+void referenceIdentityOperators() {
+	i64 x = 1;
+	Console.print(x === x); // 18: error E0106: no '===' takes (i64, i64)
+}
+
+void returns1() {
+	return 1; // 2: error E0103: 'return' can't have a value here: this function returns nothing
+}
+
+i32 half(i32 n) {
+	return true; // 9: error E0103: expected i32, found bool
+}
+
+void returns3() {
+	Console.print(half(4));
+}
+
+void syntax6() {
+	i32 a = i32; // 10: error E0101: 'i32' is a type, not a variable
+}
+
+void types1() {
+	i32 y = true; // 10: error E0103: expected i32, found bool
+}
+
+void types2() {
+	if (5) { // 6: error E0103: expected bool, found a number
+	}
+}
+
+void types3() {
+	bool b = true;
+	i32 y = b + 1; // 12: error E0106: no '+' takes (bool, a number)
+}
+
+/// A call names its function, so the error says which argument is wrong, or how many there should be.
+void types4() {
+	Console.print(square(true)); // 23: error E0103: expected i32, found bool
+}
+
+void types5() {
+	Console.print(square(1, 2)); // 16: error E0103: 'square' takes 1 argument, not 2
+}
+
+void types7() {
+	for (i32 i = 0; i < 3; i += true) { // 27: error E0106: no '+=' takes (i32, bool)
+	}
+}

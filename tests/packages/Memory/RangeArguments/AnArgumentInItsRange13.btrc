@@ -1,0 +1,22 @@
+//! An argument has to be proven to be in the range of its parameter wherever a program can write a call, because the function that takes it
+//! uses it without a check.
+
+import Library.Testing.Test;
+
+i64 item(Vector<i64> v, @range(min = 0) i64 i) { return i < v.length ? v[i] : -1; }
+
+i64 twice(@range(min = 0) i64 i) { return i * 2; }
+
+bool small(@range(min = 0) i64 i) { return i < 100; }
+
+class First {
+    public i64 seen;
+    public First(Vector<i64> v, @range(min = 0) i64 i) { self.seen = item(v, i); }
+}
+
+i64 f(Vector<i64> v) { return twice(small(2) ? 1 : 2); }
+
+@test void anArgumentInItsRange13() {
+	Test.prints(["true"]);
+	Console.print(f([1, 2, 3]) >= 0);
+}

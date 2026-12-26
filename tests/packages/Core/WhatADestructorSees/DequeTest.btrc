@@ -1,0 +1,60 @@
+//! The container is as the call leaves it before the first destructor runs.
+
+import Library.Core.Collections.Deque;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	Deque<Item> deque = Deque<Item>();
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(deque)}"); };
+	for (i64 id = 1; id <= 4; id += 1) { deque.pushBack(Item(id, see)); }
+	deque.popFront();
+	Console.print("front");
+	deque.popBack();
+	Console.print("back");
+	deque[0] = Item(6, see);
+	Console.print("set");
+	deque.clear();
+	Console.print(f"cleared {deque.length}");
+}
+
+@test void dequeTest() {
+	Test.prints([
+		"1: 2 3 4 ", "front", "4: 2 3 ", "back", "2: 6 3 ", "set", "6: ", "3: ", "cleared 0",
+		"errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

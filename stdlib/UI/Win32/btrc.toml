@@ -53,16 +53,16 @@ symbols = [
 	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
 	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
 	"ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint",
-	"EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "GetWindowDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC",
+	"EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "GetWindowDC", "GetDCEx", "ReleaseDC", "CreateCompatibleDC", "DeleteDC",
 	"CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush",
 	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
-	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
+	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "SetWindowThemeAttribute", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
 	"SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos",
 	"SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo",
 	"SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
 	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
 	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
-	"FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "RECT", "POINT", "MSG", "PAINTSTRUCT",
+	"FindWindowExW", "GetWindowThreadProcessId", "threadOf", "GetConsoleWindow", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "iconInside", "thisProgram", "RECT", "POINT", "MSG", "PAINTSTRUCT",
 	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
 	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
 ]
@@ -142,6 +142,7 @@ SetFocus = { status = "none", result = "nullable_handle:HWND", parameters = { ar
 GetFocus = { status = "none", result = "nullable_handle:HWND" }
 GetForegroundWindow = { status = "none", result = "nullable_handle:HWND" }
 GetWindowDC = { status = "nullWin" }
+GetDCEx = { status = "nullWin", parameters = { arg1 = "null" } }
 GetDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
 ReleaseDC = { status = "none", parameters = { arg0 = "nullable" } }
 CreateCompatibleDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
@@ -167,6 +168,7 @@ DwmExtendFrameIntoClientArea = { status = "none" }
 DwmFlush = { status = "none", blocking = "threadWait", thread = "worker" }
 DwmGetCompositionTimingInfo = { status = "none", parameters = { arg0 = "null", arg1 = "handle:DWM_TIMING_INFO" } }
 SetWindowTheme = { status = "none", parameters = { arg1 = "nullable_wide_text", arg2 = "nullable_wide_text" } }
+SetWindowThemeAttribute = { status = "none", parameters = { arg2 = "raw_buffer" } }
 MonitorFromWindow = { status = "none", result = "nullable_handle:Win32Monitor" }
 GetMonitorInfoW = { status = "none", parameters = { arg1 = "handle:MONITORINFOEXW" } }
 EnumDisplaySettingsW = { status = "none", parameters = { arg0 = "nullable_wide_text", arg2 = "handle:DEVMODEW" } }
@@ -197,9 +199,13 @@ GetActiveWindow = { status = "none", result = "nullable_handle:HWND" }
 RegisterWindowMessageW = { status = "none", parameters = { arg0 = "wide_text" } }
 AllowSetForegroundWindow = { status = "none" }
 GetCommandLineW = { status = "nullWin", result = "view:ForeignWriteView" }
-FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
+FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "nullable_wide_text", arg3 = "nullable_wide_text" } }
 GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer" } }
+GetConsoleWindow = { status = "none", result = "nullable_handle:HWND" }
+threadOf = { of = "GetWindowThreadProcessId", status = "none", parameters = { arg1 = "null" } }
 GetSystemMetricsForDpi = { status = "none" }
+iconInside = { of = "LoadImageW", status = "none", result = "nullable_handle:Win32Icon", parameters = { arg1 = "wide_text" } }
+thisProgram = { of = "GetModuleHandleW", status = "nullWin", parameters = { arg0 = "null" } }
 CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
 DestroyIcon = { status = "none" }
 GetPointerType = { status = "none", parameters = { arg1 = "out" } }

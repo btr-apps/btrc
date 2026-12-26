@@ -1,0 +1,18 @@
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// Unchecked optional enum in switch fails E0119.
+void switchErrors22() {
+	Quality? opt = null;
+	switch (opt) { // 10: error E0119: this may have no value: check it with `!= null` first
+		case Quality.Draft: Console.print(i64(1));
+		case Quality.Full: Console.print(i64(2));
+	}
+}

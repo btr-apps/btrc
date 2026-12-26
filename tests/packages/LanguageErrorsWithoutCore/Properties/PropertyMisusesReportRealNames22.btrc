@@ -1,0 +1,10 @@
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+class A {
+	public i64 x = 0;
+	public i64 x { get; set; } = 0; // 13: error E0111: 'A.x' is already declared in LanguageErrorsWithoutCore.Properties.PropertyMisusesReportRealNames22
+}
+
+void propertyMisusesReportRealNames22() {
+	Console.print(true);
+}

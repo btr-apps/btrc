@@ -1,0 +1,104 @@
+//! GGUF and Safetensors against files built here by hand, byte by byte, from the two formats' own rules.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Time.Clock;
+import Library.Core.Time.Duration;
+import Library.ML.GGUF;
+import Library.ML.{GGUF, Tensor};
+import Library.System.File;
+import Library.System.MappedFile;
+import Library.Testing.Test;
+
+@test void anUnknownTypeRefusesOnlyItsOwnTensor() {
+	Test.prints([
+		"4 tensors, plain 7", "half 1.5 -2 0.25 65504", "brain 1 -3", "blocks 2x256 type 12",
+		"GGUF: tensor 'blocks' has type 12, which can't be loaded as f32",
+	]);
+	GGUFFile file = GGUFCodec.decode(File.readBytes("data/AnUnknownTypeRefusesOnlyItsOwnTensor/types.gguf"));
+	Console.print(f"{file.length} tensors, plain {file.tensorF32("plain")[0]}");
+	Tensor half = file.tensorF32("half");
+	Console.print(f"half {half[0]} {half[1]} {half[2]} {half[3]}");
+	Tensor brain = file.tensorF32("brain");
+	Console.print(f"brain {brain[0]} {brain[1]}");
+	GGUFTensorInfo? blocks = file.findTensor("blocks");
+	if (blocks != null) { Console.print(f"blocks {blocks.shape[0]}x{blocks.shape[1]} type {blocks.ggufType}"); }
+	try { file.tensorF32("blocks"); } catch (FormatError e) { Console.print(e.message()); }
+}
+
+const i64 COUNT = 16384;
+
+/// A file with a key and an empty tensor of each name.
+MemoryRange<u8> fileOf(Vector<string> names) {
+	ByteWriter file = ByteWriter();
+	file.writeU32LE(0x46554747);
+	file.writeU32LE(3);
+	file.writeU64LE(u64(names.length));
+	file.writeU64LE(u64(names.length));
+	for name in names {
+		file.writeU64LE(u64(name.length));
+		file.writeBytes(name.toBytes());
+		file.writeU32LE(4);
+		file.writeU32LE(1);
+	}
+	for name in names {
+		file.writeU64LE(u64(name.length));
+		file.writeBytes(name.toBytes());
+		file.writeU32LE(1);
+		file.writeU64LE(0);
+		file.writeU32LE(0);
+		file.writeU64LE(0);
+	}
+	while (file.length % 32 != 0) { file.writeU8(0); }
+	return file.toMemoryRange();
+}
+
+/// The least time of three.
+i64 nanos(MemoryRange<u8> file) {
+	i64 least = I64_MAX;
+	for (i64 i = 0; i < 3; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		GGUFCodec.decode(file);
+		least = Math.min(least, Clock.monotonicNanos() - start);
+	}
+	return least;
+}
+
+@test void noChoiceOfNamesMakesAHeaderSlowToRead() {
+	Test.prints(["16384 true true true", "alike"]);
+	Vector<string> plain = [];
+	Vector<string> chosen = [];
+	// Names whose hash belongs into the first 128th of a table, whatever its size.
+	for (i64 i = 0; chosen.length < COUNT; i += 1) {
+		string name = f"n{i}";
+		u64 hash = name.hashCode();
+		if ((((hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15) >> 32) & 0xFFFF < 512) { chosen.push(name); }
+		if (i < COUNT) { plain.push(f"m{i}"); }
+	}
+	GGUFFile file = GGUFCodec.decode(fileOf(chosen));
+	Console.print(f"{file.length} {file.findTensor(chosen[77]) != null} {file.findTensor("n") == null} {file.metadataValue(chosen[COUNT - 1]) != null}");
+	i64 ordinary = nanos(fileOf(plain));
+	i64 slow = nanos(fileOf(chosen));
+	Console.print(slow < ordinary * 8 ? "alike" : f"{ordinary} and {slow} ns");
+}
+
+/// Two rows of one Q4_0 block each: a scale, then 16 bytes with value i in the low and i + 16 in the high bits.
+@test void quantizedRowsAreLoadedFromAMappedFile() {
+	Test.needs(TestNeed.Folders);
+	Test.prints(["2x32: 3.5 3.5 12 -16"]);
+	MappedFile map = MappedFile.openRead("data/QuantizedRowsAreLoadedFromAMappedFile/quantized.gguf");
+	try {
+		Tensor w = GGUFCodec.decodeMapped(map).tensorF32("w");
+		Console.print(f"{w.shape[0]}x{w.shape[1]}: {w.at2D(0, 0)} {w.at2D(0, 31)} {w.at2D(1, 1)} {w.at2D(1, 16)}");
+	} finally {
+		map.close();
+	}
+}
+
+@test void shapesAndValuesOfAFileBuiltByHand() {
+	Test.prints(["2x3: 1 3 4 6", "3x1x2: 15"]);
+	GGUFFile file = GGUFCodec.decode(File.readBytes("data/ShapesAndValuesOfAFileBuiltByHand/hand.gguf"));
+	Tensor m = file.tensorF32("matrix");
+	Console.print(f"{m.shape[0]}x{m.shape[1]}: {m.at2D(0, 0)} {m.at2D(0, 2)} {m.at2D(1, 0)} {m.at2D(1, 2)}");
+	Tensor c = file.tensorF32("cube");
+	Console.print(f"{c.shape[0]}x{c.shape[1]}x{c.shape[2]}: {c.data[c.strides[0] * 2 + 1]}");
+}

@@ -1,0 +1,14 @@
+//! Moved from test_vectors.Vectors.
+
+import Library.Testing.Test;
+
+u32 place() { return GPU.globalId().x; }
+
+@gpu(compute) public void grid(u32 base) { u32 i = place() + base; }
+
+@test void aShaderCanCallAHelperThatMainCannot() {
+	Test.prints(["7"]);
+	GPUCall work = GPU.call(grid, 3);
+	Function<i64()> seven = () => 7;
+	Console.print(seven());
+}
