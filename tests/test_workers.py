@@ -91,12 +91,7 @@ class Workers(unittest.TestCase):
             return [Job("compile", name, lambda given: compiles([given])[0], {"name": name, "wrong": name in wrong},
                         key(name, wrong), process=True, several=compiles) for name in "abcdefgh"]
 
-        pool = self.pool(2)
-        pool.python = 2  # every processor has Python to run, so these wait and then share
-        for job in (all := jobs()):
-            pool.submit(job)
-        pool.python = 0
-        made = self.finished(pool)
+        made = self.finished(self.pool(2), *(all := jobs()))
         self.assertEqual(sorted(made), [*"abcdefgh"])
         self.assertTrue(any(len(each) > 1 for each in made.values()), made)
         self.assertEqual([self.store.find(each.key) for each in all], [made[each.label] for each in all])
