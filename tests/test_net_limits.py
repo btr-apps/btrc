@@ -104,6 +104,17 @@ def reads_slowly(conn: socket.socket, done: threading.Event) -> None:
         pass
 
 
+def certificate(test: unittest.TestCase, folder: Path) -> tuple[Path, Path]:
+    """A certificate for localhost that signs itself, and its key: `cert.pem` and `key.pem` in `folder`."""
+    openssl = _find_openssl3()
+    if openssl is None:
+        test.skipTest("needs OpenSSL 3 to make a certificate")
+    cert, key = folder / "cert.pem", folder / "key.pem"
+    _run_ossl(openssl, folder, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+              "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert))
+    return cert, key
+
+
 class LimitsTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -114,25 +125,23 @@ class LimitsTestCase(unittest.TestCase):
     @classmethod
     def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "") -> Path:
         """Builds a program from `main`; `copies` are changed packages to use in place of the ones with these names."""
+        result = build(cls.package(name, main, copies), cls.tmp / "store", jobs=4, profile=profile)
+        if result.diagnostics:
+            raise AssertionError(result.diagnostics)
+        return result.executable
+
+    @classmethod
+    def package(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({})) -> Path:
+        """The folder of a new package with the program `main`."""
         package = cls.tmp / name
         package.mkdir()
         used = [other for other in ("Library.Core", "Library.Crypto", "Library.System", "Library.Net") if other not in copies]
         (package / "btrc.toml").write_text(manifest(name, *used, folders=copies))
         (package / "Main.btrc").write_text(main)
-        result = build(package, cls.tmp / "store", jobs=4, profile=profile)
-        if result.diagnostics:
-            raise AssertionError(result.diagnostics)
-        return result.executable
+        return package
 
     def certificate(self) -> tuple[Path, Path]:
-        """A certificate for localhost that signs itself, and its key."""
-        openssl = _find_openssl3()
-        if openssl is None:
-            self.skipTest("needs OpenSSL 3 to make a certificate")
-        cert, key = self.tmp / "cert.pem", self.tmp / "key.pem"
-        _run_ossl(openssl, self.tmp, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-                  "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert))
-        return cert, key
+        return certificate(self, self.tmp)
 
     def tls(self, serve: Callable[[socket.socket, threading.Event], None]) -> Callable[[socket.socket, threading.Event], None]:
         """`serve` behind a TLS 1.3 handshake."""

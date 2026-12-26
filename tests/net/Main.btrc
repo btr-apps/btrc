@@ -1,7 +1,7 @@
 //! Checks the sockets, name lookup and HTTP of `Library.Net` on the machine where it runs, without a network:
 //! `tests/test_net_windows.py` builds it for Windows and for this machine.
 
-import NetChecks.{HTTPChecks, NameChecks, Report, TCPChecks, UDPChecks, UnixChecks};
+import NetChecks.{HTTPChecks, NameChecks, Report, ServerChecks, TCPChecks, UDPChecks, UnixChecks};
 
 i32 main() {
 	Report report = Report();
@@ -12,6 +12,7 @@ i32 main() {
 	checkStopping(report);
 	checkNames(report);
 	checkHTTP(report);
+	checkServer(report);
 	checkUnixSockets(report);
 	return report.end();
 }

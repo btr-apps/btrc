@@ -76,6 +76,20 @@ def wine() -> str | None:
     return next((program for program in found if program and sys.platform == "linux"), None)
 
 
+def wine_home(folder: Path) -> dict[str, str]:
+    """The environment for a Wine that has its home in `folder`."""
+    home = folder / "wine"
+    home.mkdir()
+    return {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": str(home),
+            "WINEPREFIX": str(home / "prefix"), "WINEDEBUG": "-all",
+            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
+
+
+def end_wine(runner: str, environment: dict[str, str]) -> None:
+    """Ends all processes of the Wine with that environment."""
+    subprocess.run([Path(runner).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
+
+
 def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: int) -> subprocess.CompletedProcess | None:
     """Runs a program for Windows on x86_64 in Wine, with a home of its own in `folder`, or in the guest that stands for Wine."""
     not_tested(f"{test.id()}: {'' if REAL_WINDOWS else 'real Windows, and '}Windows on Arm")
@@ -83,13 +97,9 @@ def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: i
     if runner is None:
         not_tested(f"{test.id()}: built, but there is no Wine to run it")
         return None
-    home = folder / "wine"
-    home.mkdir()
-    environment = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": str(home),
-                   "WINEPREFIX": str(home / "prefix"), "WINEDEBUG": "-all",
-                   "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
+    environment = wine_home(folder)
     # A run that is ended leaves the processes behind that Wine started for it.
-    test.addCleanup(subprocess.run, [Path(runner).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
+    test.addCleanup(end_wine, runner, environment)
     return subprocess.run([runner, program], cwd=folder, env=environment, capture_output=True, encoding="utf-8", errors="replace",
                           timeout=seconds)
 

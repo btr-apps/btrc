@@ -1,5 +1,5 @@
-"""One program, `tests/net`, that checks TCP, UDP, name lookup, HTTP and Unix sockets of `Library.Net` on the machine itself:
-built for Windows, where Wine runs it, and for this machine. TLS and certificates aren't in it.
+"""One program, `tests/net`, that checks TCP, UDP, name lookup, HTTP, its server and Unix sockets of `Library.Net` on the machine
+itself: built for Windows, where Wine runs it, and for this machine. Whom TLS trusts isn't in it.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_net_windows
@@ -19,10 +19,11 @@ from unittest import mock
 
 from btrc import build
 from test_build import run_program
+from test_net_limits import certificate
 from tests import native_sdks, real_headers
 
 PROGRAM = Path(__file__).parent / "net"
-CHECKS = 27
+CHECKS = 29
 # Each step of a check has its own limit, so this only ends a run that hangs.
 WINE_SECONDS = 1200
 
@@ -33,6 +34,7 @@ class TestNetOnWindows(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
         shutil.copytree(PROGRAM, self.dir / "NetChecks", ignore=shutil.ignore_patterns("build"))
+        certificate(self, self.dir)
 
     def build(self, target: str = "", processor: str = "") -> build.Result:
         result = build.build(self.dir / "NetChecks", self.dir / "store", target=target, processor=processor, jobs=4)
