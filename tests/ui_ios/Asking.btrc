@@ -44,16 +44,17 @@ string alertText() {
 	return string.join(parts, " | ");
 }
 
-/// Presses the button `label` of the alert as VoiceOver does.
+/// Chooses the answer `label` of the alert. No program can make a touch, and from iOS 26 to 27 the buttons do another thing for VoiceOver. So
+/// UIKit gets the key for the answer that it's told to prefer, and does with it what it does after a tap.
 void pressAnswer(string label) {
-	UIView? alert = topOf(Finger().window);
-	UIView? view = alert != null ? UIViewController_viewIfLoaded(alert) : null;
-	Vector<UIView> all = [];
-	if (view != null) {
-		collect(view, all);
-	}
-	for each in all {
-		if (textFromUIKit(UIView_accessibilityLabel(each)) == label && UIView_accessibilityActivate(each)) {
+	Finger finger = Finger();
+	UIView? alert = topOf(finger.window);
+	NSArray? actions = alert != null ? UIAlertController_actions(alert) : null;
+	for (u64 i = 0; alert != null && actions != null && i < NSArray_count(actions); i += 1) {
+		UIMenuElement? action = NSArray_objectAtIndexedSubscript(actions, i);
+		if (action != null && textFromUIKit(UIAlertAction_title(action)) == label) {
+			UIAlertController_setPreferredAction(alert, action);
+			finger.useKey(alert, "\r", 0);
 			return;
 		}
 	}

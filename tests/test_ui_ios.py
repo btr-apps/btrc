@@ -94,7 +94,7 @@ class TestPhone(unittest.TestCase):
             "another: Restart? |  | Restart, Return | Cancel cancels, answers [0, 1, 1], cleared 1, types in nothing",
             "what failed: Restart didn't work | the server is gone | OK, answers [0, 1, 1], cleared 1, types in nothing",
             "read: no alert, answers [0, 1, 1], cleared 1, types in Name",
-            "a sheet over the field: types in More",
+            "a sheet over the field: types in nothing",
             "the sheet has gone: types in Name",
             "each answer: Don't Save 0, Cancel 1, Save 2",
         ], done.output)
