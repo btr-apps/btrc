@@ -21,6 +21,7 @@ Rules run on the main thread, one step at a time, so many can wait on jobs at on
 themselves run in the pool.
 """
 
+import marshal
 from collections import deque
 from collections.abc import Callable, Generator
 
@@ -31,6 +32,32 @@ from .store import Store
 # how many nodes it read at each step of its rule]. The nodes that read it are the keys of a dict, which marshal saves
 # as they are, while it sorts a set by what each thing in it is saved as.
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
+
+
+class Graph(dict):
+    """The nodes of a graph. Those of a saved one stay as they were saved until something asks for them, because an edit
+    asks for few, and the others go into the next state as they are."""
+
+    def __init__(self, saved: dict[tuple, bytes]):
+        super().__init__()
+        self.saved = saved
+
+    def __missing__(self, node: tuple) -> list:
+        self[node] = entry = marshal.loads(self.saved.pop(node))
+        return entry
+
+    def __contains__(self, node: tuple) -> bool:
+        return super().__contains__(node) or node in self.saved
+
+    def get(self, node: tuple) -> list | None:
+        return self[node] if node in self else None
+
+    def nodes(self, *names: str) -> list[tuple]:
+        """All nodes, or those of the queries with these names."""
+        return [node for part in (self, self.saved) for node in part if not names or node[0] in names]
+
+    def packed(self) -> dict[tuple, bytes]:
+        return self.saved | {node: marshal.dumps(entry) for node, entry in self.items()}
 
 
 class Untracked(list):
@@ -61,9 +88,9 @@ class Wait:
 
 
 class Engine:
-    def __init__(self, rules: dict[str, Callable], graph: dict, stale: list, pool: Pool, store: Store):
+    def __init__(self, rules: dict[str, Callable], graph: dict[tuple, bytes], stale: list, pool: Pool, store: Store):
         self.rules = rules
-        self.graph = graph
+        self.graph = Graph(graph)
         self.pool = pool
         self.store = store
         self.maybe: set = set(stale)  # nodes a change may reach, the last build's unchecked ones included

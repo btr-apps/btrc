@@ -41,7 +41,7 @@ class Program(Embedded, EffectQueries, Stages):
                 "emitted": partial(parts.emitted, self), COMPILED: self.compiled, **as_rules(
                     self.text, self.object, self.used, self.instances_used, self.instances_of, self.used_instance,
                     self.instances, self.instance_objects, self.reachable, self.module_effects, self.keeps, self.kept,
-                    self.effect_errors, self.effect_diagnostics, self.calls_of, self.reached, self.in_use,
+                    self.effect_errors, self.effect_diagnostics, self.calls_of, self.reached, self.in_use, self.check_uses,
                     self.compiled_errors, self.program, self.build)}
 
     def on_target(self, target: str, query: str, *rest):

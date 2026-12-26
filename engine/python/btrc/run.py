@@ -213,13 +213,14 @@ class Run:
         """Saves the graph and the record, and deletes the outputs of nodes that are gone or that ran
         without writing them, like the target file of a module that now has errors."""
         self.engine.prune({("build",)})
+        graph = self.engine.graph
         for path, entry in list(self.outputs.items()):
             if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
-            sorted({p for n, e in self.engine.graph.items() if n[0] in ("bind entry", "libraries")
-                    for p in e[0].get(field, ())}) for field in ("deps", "absent"))
+            sorted({p for node in graph.nodes("bind entry", "libraries") for p in graph[node][0].get(field, ())})
+            for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
@@ -232,15 +233,15 @@ class Run:
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
-        data = packed(record, (self.engine.graph, self.engine.stale()))
+        data = packed(record, (graph.packed(), self.engine.stale()))
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
         name = ":".join(filter(None, (self.package, tagged(self.target_name, self.profile))))
         write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))  # for the sweep
-        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
-                         | {*self.roots})
+        self.store.sweep(self.keep_seconds, lambda: {*self.roots, *(
+            action for node in graph.nodes() for action in graph[node][3])})
 
     # Helpers for rules
 

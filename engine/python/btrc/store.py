@@ -26,9 +26,11 @@ looked up at all.
 
 import hashlib
 import json
+import marshal
 import os
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -148,9 +150,9 @@ class Store:
         wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
         write(os.path.join(self.root, "actions", action[:2], action), wire, again)
 
-    def sweep(self, keep_seconds: float, using: set[str]) -> int:
+    def sweep(self, keep_seconds: float, using: Callable[[], set[str]]) -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
-        `keep_seconds`, then the blobs nothing points to. `using` is the actions and packages of this build,
+        `keep_seconds`, then the blobs nothing points to. `using` gives the actions and packages of this build,
         which stay whatever their age. It runs at most once per `keep_seconds` and returns how many entries
         it deleted. Other packages not built within that time stop protecting theirs. Builds beside it can go on
         writing: it passes over what they rename or delete, and over their temporary files."""
@@ -161,13 +163,14 @@ class Store:
         if now - (swept or now) < age:
             return 0
         cutoff = now - age
-        live = self.used | using
+        live = self.used | using()
         for path in (self.root / "live").glob("*"):
             entry, _ = kept(path)
             if entry is None or (stamp_of(path) or (0, 0))[1] < cutoff:
                 continue
             graph, _ = kept(entry["graph"], True, self.root)[1] or ({}, [])
-            live.update(a for n, v in graph.items() for a in (*v[3], *([n[1]] if n[0] == "package" else ())))
+            live.update(a for n, v in graph.items() for a in (
+                *marshal.loads(v)[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
                                        "states/*") for path in self.root.glob(kind)):

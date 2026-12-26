@@ -461,7 +461,7 @@ class Cache(unittest.TestCase):
                                   stderr=subprocess.PIPE) as writer:
                 while writer.poll() is None:
                     write(store.root / "swept", packed(1))  # the last sweep was long ago
-                    store.sweep(hours * 3600, set())
+                    store.sweep(hours * 3600, set)
                 self.assertEqual((writer.returncode, writer.stderr.read()), (0, ""))
         self.assertEqual([each for each in range(4000) if store.find(key(each)) is None], [])
         # An old blob that a build needs again is new from then on. A sweep that has read the actions before the
