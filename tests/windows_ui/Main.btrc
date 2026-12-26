@@ -7,6 +7,7 @@ import Library.Interop.Windows.WideString;
 import Library.UI.View.{UI, View, Window};
 import WindowsUI.Raw;
 
+const u32 GET_ICON = 0x007F;
 const u32 PRESS_KEY = 0x0100;
 const u32 RELEASE_KEY = 0x0101;
 const u32 SYSTEM_COMMAND = 0x0112;
@@ -18,6 +19,8 @@ const u32 END_MENU = 0x001F;
 const u64 TAB = 0x09;
 const u64 RETURN = 0x0D;
 const u64 SPACE = 0x20;
+const u64 PAGE_UP = 0x21;
+const u64 PAGE_DOWN = 0x22;
 const u64 RIGHT = 0x27;
 const u64 SIZE_WITH_KEYS = 0xF000;
 const u64 OPEN_MENU = 0xF100;
@@ -138,6 +141,12 @@ bool waitFor(HWND top, u32 loop, bool isThere) {
 	return false;
 }
 
+/// Whether a key or a press still waits for this thread. What another thread sends can come before those that it has posted earlier.
+bool hasInput() {
+	MSG next = MSG();
+	return PeekMessageW(next, PRESS_KEY, RELEASE_KEY, 0) != 0 || PeekMessageW(next, MOVE_POINTER, RELEASE_BUTTON, 0) != 0;
+}
+
 /// Asks the app on its own thread, and goes on when it has answered.
 class Asker {
 	private const MainSender<string> questions;
@@ -162,11 +171,16 @@ class Asker {
 void drive(MainSender<string> questions, Atomic<i64> answered) {
 	Asker app = Asker(questions, answered);
 	HWND top = windowOf("Sound");
+	Console.print(f"icons in the title bar and in the taskbar: {SendMessageW(top, GET_ICON, 0, 0) != 0}, {SendMessageW(top, GET_ICON, 1, 0) != 0}");
 	app.ask("at first");
 	click(given(controlOf(top, "msctls_trackbar32")));
 	app.ask("the slider clicked in the middle");
 	press(top, RIGHT, true);
 	app.ask("a step to the right");
+	press(top, PAGE_DOWN, true);
+	app.ask("a page down");
+	press(top, PAGE_UP, true);
+	app.ask("a page up");
 	click(buttonOf(top, "Start Muted"));
 	app.ask("the switch clicked");
 	press(top, SPACE);
@@ -203,6 +217,10 @@ void main() {
 		Sound sound = Sound(commands);
 		Atomic<i64> answered = Atomic<i64>(0);
 		MainQueue<string> questions = MainQueue<string>((question) => {
+			if (hasInput()) {
+				kept.sender?.send(question);
+				return;
+			}
 			if (!question.isEmpty) {
 				sound.say(question);
 			}

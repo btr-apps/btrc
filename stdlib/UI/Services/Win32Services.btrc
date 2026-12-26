@@ -136,15 +136,37 @@ class Win32Services implements IUIServices {
 
 	// The dialogs for files.
 
+	/// The window of the app that was used last, which a dialog belongs to, or null while it shows none. Windows knows an active window only
+	/// while the person is in the app, and not when a command over MCP asks. But it has all windows in the order in which they were used.
+	private HWND? front() {
+		HWND? each = GetActiveWindow();
+		HWND? bell = self.bell;
+		if (each != null || bell == null) {
+			return each;
+		}
+		u32 ours = threadOf(bell);
+		// Windows says that this one is the program's as well, which has it from whoever started it.
+		u64 console = GetConsoleWindow()?.rawAddress() || 0;
+		each = FindWindowExW(null, null, null, null);
+		while (each != null) {
+			u64 number = each.rawAddress();
+			if (threadOf(each) == ours && IsWindowVisible(each) != 0 && number != console && ownerOf(number) == number) {
+				return each;
+			}
+			each = FindWindowExW(null, each, null, null);
+		}
+		return null;
+	}
+
 	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-		self.later(() => answerPaths(askForPaths(options, GetActiveWindow()), false, answer));
+		self.later(() => answerPaths(askForPaths(options, self.front()), false, answer));
 	}
 
 	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
 		self.later(() => {
 			string? path = null;
 			try {
-				path = askForPlace(options, GetActiveWindow());
+				path = askForPlace(options, self.front());
 			} catch (IError error) {
 				answer(null, error.message());
 				return;
