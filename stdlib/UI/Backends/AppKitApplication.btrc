@@ -17,6 +17,7 @@ const f64 RATE_WITHOUT_DISPLAY = 1.0;
 /// What an app answers when AppKit asks whether it may end the program.
 const u64 TERMINATE_NEVER = 0;
 const u64 TERMINATE_NOW = 1;
+const u64 TERMINATE_LATER = 2;
 /// The place where the event that asks an app to end says why, at the end of a person's session: 'why?'.
 const u32 QUIT_REASON = 0x7768793F;
 
@@ -34,13 +35,22 @@ class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
-	/// The question that a person has to answer before the app can quit, which they have chosen already.
-	private Question? quitsAfter = null;
+	/// Whether the person's session is about to end, and AppKit waits in a loop of its own for the reply of `goOnQuitting`.
+	private bool isWaitedFor = false;
+	/// Closes the windows that have been left meanwhile, since the loop of the app stands still.
+	private const MainQueue<bool> leaving;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
 	public IUIServices services { get; private set; } = AppKitServices();
 
-	AppKitApplication() {}
+	AppKitApplication() {
+		self.leaving = MainQueue<bool>((_isLeft) => {
+			AppKitApplication? live = @weak(self);
+			if (live != null && live.isWaitedFor) {
+				live.closeLeft();
+			}
+		});
+	}
 
 	public bool isApple { get => true; }
 	public bool hasManyWindows { get => true; }
@@ -62,10 +72,10 @@ class AppKitApplication implements IUIApplication {
 			return live != null ? live.quit() : TERMINATE_NOW;
 		}, (u64 _sender) => {
 			@weak(self)?.selectAll();
-		}, (u64 _item) => @weak(self)?.listInUse != null);
+		}, (u64 _item) => @weak(self).listInUse != null);
 		try {
 			NSApplication_setDelegate(app, events);
-			self.runUntilClosed(app, open, end);
+			self.runUntilClosed(app, open);
 		} finally {
 			NSApplication_setDelegate(app, null);
 			events.close();
@@ -73,18 +83,25 @@ class AppKitApplication implements IUIApplication {
 		}
 	}
 
-	/// Ends the app as closing its last window does, once the loop goes on. At the end of the person's session AppKit ends the program itself, so
-	/// the app has to be done here. With a question open, that session goes on, and only the app quits after the answer.
+	/// Ends the app as closing its last window does, once the loop goes on. With a question open it waits for the answer.
+	///
+	/// At the end of the person's session AppKit ends the program itself, so the app has to be done here. Then the system waits for the answer
+	/// too, and AppKit runs a loop of its own meanwhile. For Quit alone it doesn't, since the keys of the app work only in the app's loop.
 	@noThrow private u64 quit() {
 		try {
-			if (self.asksFirst()) {
-				return TERMINATE_NEVER;
-			}
 			NSAppleEventManager? events = NSAppleEventManager_sharedAppleEventManager();
 			NSAppleEventDescriptor? asked = events != null ? NSAppleEventManager_currentAppleEvent(events) : null;
-			Function<void()>? end = self.end;
-			if (end != null && asked != null && NSAppleEventDescriptor_attributeDescriptorForKeyword(asked, QUIT_REASON) != null) {
-				end();
+			bool isLogout = asked != null && NSAppleEventDescriptor_attributeDescriptorForKeyword(asked, QUIT_REASON) != null;
+			if (self.asksFirst()) {
+				if (!isLogout || self.isWaitedFor) {
+					return TERMINATE_NEVER;
+				}
+				self.isWaitedFor = true;
+				self.leaving.sender.send(true);
+				return TERMINATE_LATER;
+			}
+			if (isLogout) {
+				self.finish();
 				return TERMINATE_NOW;
 			}
 			self.leaveAll();
@@ -94,34 +111,70 @@ class AppKitApplication implements IUIApplication {
 		return TERMINATE_NEVER;
 	}
 
-	/// Whether a window has a question open. It comes to the front, and the app quits after the answer.
+	/// Whether a window has a question open. It comes to the front, and `goOnQuitting` runs after the answer.
 	private bool asksFirst() {
 		for place in self.places {
-			Question? question = place.backend.session?.question;
+			Question? question = place.backend.session.question;
 			if (question != null) {
-				self.quitsAfter = question;
 				place.window.show();
+				question.after = (role) => {
+					@weak(self)?.goOnQuitting(role);
+				};
 				return true;
 			}
 		}
 		return false;
 	}
 
-	private void leaveAll() {
-		for place in self.places {
-			place.window.leave();
+	/// Goes on with quitting after the question that held it up has ended, unless a person has chosen Cancel. If AppKit waits for that, it gets
+	/// its one reply here and nowhere else, also after an error.
+	@noThrow private void goOnQuitting(AnswerRole? role) {
+		bool goesOn = role != AnswerRole.Cancel;
+		try {
+			if (goesOn && self.asksFirst()) {
+				return;
+			}
+		} catch (IError error) {
+			goesOn = false;
+			tellOfError(error);
+		}
+		bool isWaitedFor = self.isWaitedFor;
+		self.isWaitedFor = false;
+		try {
+			if (isWaitedFor) {
+				if (goesOn) {
+					self.finish();
+				}
+				NSApplication_replyToApplicationShouldTerminate(ensureAppKitApplication(), goesOn);
+			} else if (goesOn) {
+				self.leaveAll();
+			}
+		} catch (IError error) {
+			tellOfError(error);
 		}
 	}
 
-	/// Goes on with quitting once a person has answered the question that held it up, unless they have chosen Cancel.
-	private void goOnQuitting() {
-		Question? question = self.quitsAfter;
-		if (question == null || question.isOpen) {
-			return;
+	/// Tells the app that it ends. An error in that doesn't hold up the end of the person's session.
+	@noThrow private void finish() {
+		try {
+			self.tellEnd();
+		} catch (IError error) {
+			tellOfError(error);
 		}
-		self.quitsAfter = null;
-		if (question.given != AnswerRole.Cancel && !self.asksFirst()) {
-			self.leaveAll();
+	}
+
+	/// Tells the app that it ends, and only once.
+	private void tellEnd() {
+		Function<void()>? end = self.end;
+		self.end = null;
+		if (end != null) {
+			end();
+		}
+	}
+
+	private void leaveAll() {
+		for place in self.places {
+			place.window.leave();
 		}
 	}
 
@@ -152,17 +205,16 @@ class AppKitApplication implements IUIApplication {
 		}
 	}
 
-	private void runUntilClosed(NSApplication app, Function<void()> open, Function<void()> end) {
+	private void runUntilClosed(NSApplication app, Function<void()> open) {
 		try {
 			open();
 			while (!self.places.isEmpty) {
 				self.handleNext(app);
 				self.openWanted();
-				self.goOnQuitting();
 				self.closeLeft();
 			}
 		} finally {
-			end();
+			self.tellEnd();
 			for place in self.places {
 				place.backend.close();
 				place.window.close();
@@ -222,6 +274,12 @@ class AppKitApplication implements IUIApplication {
 		AppKitPlace place = AppKitPlace(AppKitWindow.create(title, theme), AppKitBackend(theme));
 		AppKitWindow window = place.window;
 		self.places.push(place);
+		window.left = () => {
+			AppKitApplication? live = @weak(self);
+			if (live != null && live.isWaitedFor) {
+				live.leaving.sender.send(true);
+			}
+		};
 		window.setContentSize(width, height);
 		place.backend.attachWindow(window);
 		var (rate, scale) = window.display;

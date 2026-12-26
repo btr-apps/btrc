@@ -62,6 +62,8 @@ public class AppKitWindow {
 	private bool bgMode;
 	private UIWindowEvents? events = null;
 	private UIAppearanceWatch? watch = null;
+	/// Hears that a person or the program has closed the window, which goes once the loop is done with what it does now.
+	Function<void()>? left = null;
 	public bool isClosed { get; private set; } = false;
 
 	private AppKitWindow(NSView window, @closes HostViewController controller, NSView rootView, bool backgroundMode) {
@@ -140,6 +142,10 @@ public class AppKitWindow {
 	void leave() {
 		self.isLeft = true;
 		wakeAppKit();
+		Function<void()>? left = self.left;
+		if (left != null) {
+			left();
+		}
 	}
 
 	/// The window for AppKit, or null after `close`.

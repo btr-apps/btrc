@@ -22,7 +22,7 @@ sdk-header = [
 ]
 symbols = [
 	"NSApplication.sharedApplication", "NSApplication.mainMenu", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSApplication.windowsMenu",
-	"NSApplication.servicesMenu", "NSAppleEventDescriptor.currentProcessDescriptor",
+	"NSApplication.servicesMenu", "NSApplication.delegate", "NSApplicationDelegate.applicationShouldTerminate:", "NSAppleEventDescriptor.currentProcessDescriptor",
 	"NSAppleEventDescriptor.appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:", "NSAppleEventDescriptor.descriptorWithEnumCode:",
 	"NSAppleEventDescriptor.setAttributeDescriptor:forKeyword:", "NSAppleEventDescriptor.sendEventWithOptions:timeout:error:",
 	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.title", "NSMenu.update", "NSMenu.delegate", "NSMenuDelegate.menuNeedsUpdate:",
@@ -35,6 +35,7 @@ symbols = [
 
 [native.bindings.resources]
 NSApplication = { types = ["NSApplication"] }
+NSApplicationDelegate = { types = ["NSApplicationDelegate"] }
 NSMenu = { types = ["NSMenu"] }
 NSMenuItem = { types = ["NSMenuItem"] }
 NSMenuDelegate = { types = ["NSMenuDelegate"] }
@@ -48,6 +49,7 @@ NSAppleEventDescriptor = { types = ["NSAppleEventDescriptor"] }
 [native.bindings.overrides]
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSView" }
 "NSMenu.delegate" = { result = "nullable_handle:NSMenuDelegate" }
+"NSApplication.delegate" = { result = "nullable_handle:NSApplicationDelegate" }
 """
 
 ASKING = """//! Asks AppKit's own objects, and gives the program keys.
@@ -118,13 +120,20 @@ void press(string key, u16 code, u64 held = 0) {
 	if (event != null) { NSApplication_postEvent_atStart(application(), event, false); }
 }
 
-/// Sends the program itself the event with which the system, or the Dock, asks an app to end.
-void askToQuit(bool isLogout) {
+/// Asks the delegate of the app whether it may end, and returns its answer: 0 for no, 1 for yes and 2 for later.
+u64 askDelegate() {
+	NSApplicationDelegate? asked = NSApplication_delegate(application());
+	if (asked == null) { throw StateError("no delegate"); }
+	return NSApplicationDelegate_applicationShouldTerminate(asked, application());
+}
+
+/// Sends the program itself the event with which the system asks an app to end since the person logs out.
+void endSession() {
 	NSAppleEventDescriptor? me = NSAppleEventDescriptor_currentProcessDescriptor();
 	NSAppleEventDescriptor? event = NSAppleEventDescriptor_appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(0x61657674, 0x71756974, me, -1, 0);
 	NSAppleEventDescriptor? why = NSAppleEventDescriptor_descriptorWithEnumCode(0x726c676f);
 	if (event == null || why == null) { throw StateError("no event"); }
-	if (isLogout) { NSAppleEventDescriptor_setAttributeDescriptor_forKeyword(event, why, 0x7768793f); }
+	NSAppleEventDescriptor_setAttributeDescriptor_forKeyword(event, why, 0x7768793f);
 	NSAppleEventDescriptor_sendEventWithOptions_timeout_error(event, 1, 1.0);
 }
 
@@ -144,8 +153,9 @@ MainQueue<i64> stepsOf(Vector<@ui Function<void()>> steps) {
 }
 """
 
-# "menus" shows the menu bar and presses Cmd+Q. "quit" and "logout" ask for the end with the event that the system or the Dock sends, once while
-# a question is open. At the end of a person's session that event says why. "undo" types into a field.
+# "menus" shows the menu bar and presses Cmd+Q. "quit" asks the app's delegate itself, as the menu does, while a question is open. "logout" and
+# "closed" send the program itself the event with which the system asks an app at the end of a person's session, and no other program hears of it.
+# "undo" types into a field.
 PROGRAM = """import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;
@@ -169,16 +179,17 @@ void run(string mode) {
 		Question first = about("Save the first song?");
 		Question second = about("Save the second song?");
 		@ui Function<void()> fail = () => { Console.print("still there"); exit(1); };
+		@ui Function<void()> askToQuit = mode == "quit" ? () => { Console.print(f"answers {askDelegate()}"); } : endSession;
 		steps = stepsOf(mode == "menus" ? [() => { showBar(); }, () => { press("q", 12, 0x100000); }, fail] : [
 			() => { window.ask(first); },
-			() => { askToQuit(false); },
+			askToQuit,
 			() => { Console.print(f"asks {first.isOpen}"); first.answer(0); },
+			() => { Console.print("goes on after Cancel"); window.ask(second); },
+			askToQuit,
 			() => {
-				Console.print("goes on after Cancel");
-				if (mode == "logout") { askToQuit(true); } else { window.ask(second); }
+				Console.print(f"asks {second.isOpen}");
+				if (mode == "closed") { window.close(); } else { second.answer(1); }
 			},
-			() => { askToQuit(false); },
-			() => { Console.print(f"asks {second.isOpen}"); second.answer(1); },
 			fail,
 		]);
 		return [window];
@@ -282,12 +293,15 @@ class AppKitMenuBar(unittest.TestCase):
     @live_session
     def test_quit_waits_for_an_open_question(self):
         """It goes on by itself after the answer, unless that is Cancel."""
-        self.assertEqual(self.lines("quit"), ["asks true", "goes on after Cancel", "asks true", "ends", "after it"])
+        self.assertEqual(self.lines("quit"), ["answers 0", "asks true", "goes on after Cancel", "answers 0", "asks true", "ends", "after it"])
 
     @live_session
     def test_an_app_ends_properly_when_the_person_logs_out(self):
-        """AppKit ends the program itself then, so nothing after UI.run runs."""
-        self.assertEqual(self.lines("logout"), ["asks true", "goes on after Cancel", "ends"])
+        """The system waits for the answer to an open question, and AppKit runs a loop of its own meanwhile, in which the steps of this program go
+        on. It ends the program itself, so nothing after UI.run runs. The window with the question can also go away without an answer."""
+        for way in ("logout", "closed"):
+            with self.subTest(way):
+                self.assertEqual(self.lines(way), ["asks true", "goes on after Cancel", "asks true", "ends"])
 
     @live_session
     def test_undo_takes_back_what_was_typed_before_the_steps_of_the_app(self):

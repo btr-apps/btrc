@@ -42,10 +42,11 @@ public class Question {
 	/// The one that a person most likely wants is the last.
 	public const Vector<Answer> answers;
 	private @ui Function<void(i64)>? chosen;
-	/// What the answer was for that it got, or null while it waits for one and when it was withdrawn.
-	public AnswerRole? given { get; private set; } = null;
 	/// Takes the question off the window, before `chosen` runs.
 	@ui Function<void()>? ended = null;
+	/// Runs last and once, however the question ends, with what its answer was for. That is null when it was withdrawn, and `Cancel` when
+	/// `chosen` failed, since nothing may go on then.
+	@ui Function<void(AnswerRole?)>? after = null;
 
 	/// `chosen` gets the place of the answer in `answers`.
 	public Question(string title, string text, Vector<Answer> answers, @ui Function<void(i64)> chosen) {
@@ -87,9 +88,18 @@ public class Question {
 		if (chosen == null || place < 0 || place >= self.answers.length) {
 			return false;
 		}
-		self.given = self.answers[place].role;
-		self.withdraw();
-		chosen(place);
+		@ui Function<void(AnswerRole?)>? after = self.after;
+		self.after = null;
+		AnswerRole role = AnswerRole.Cancel;
+		try {
+			self.withdraw();
+			chosen(place);
+			role = self.answers[place].role;
+		} finally {
+			if (after != null) {
+				after(role);
+			}
+		}
 		return true;
 	}
 
@@ -103,9 +113,17 @@ public class Question {
 	public void withdraw() {
 		self.chosen = null;
 		@ui Function<void()>? ended = self.ended;
+		@ui Function<void(AnswerRole?)>? after = self.after;
 		self.ended = null;
-		if (ended != null) {
-			ended();
+		self.after = null;
+		try {
+			if (ended != null) {
+				ended();
+			}
+		} finally {
+			if (after != null) {
+				after(null);
+			}
 		}
 	}
 }
