@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -31,13 +32,15 @@ def callback(name: str, thread: str, calls: str, params: str = "") -> str:
 
 
 MANIFEST = ('[[native.bindings]]\nmodule = "Calls.Raw"\nconventions = "c"\nheader = ["calls.h"]\nsymbols = ["run_kept"]\n'
-            + callback("PlainCall", "caller", '{ symbol = "run_now", fn = "call" }, { symbol = "keep_call", fn = "call" }')
+            + callback("PlainCall", "caller", '{ symbol = "run_now", fn = "call" }, { symbol = "keep_call", fn = "call" }, '
+                       '{ symbol = "run_kept" }')
             + callback("WorkerCall", "worker", '{ symbol = "keep_call", fn = "call", name = "keepWorker" }')
             + callback("ContextCall", "caller", '{ symbol = "run_with", fn = "call", ctx = "context" }',
                        '{ name = "context", c-type = "void *", role = "context" }'))
 
 # `wait` blocks, and `Slow` does when it ends. What `inHandler` gets may not.
-SHARED = """import Library.Core.Time.{Clock, Duration};
+SHARED = """import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.{Clock, Duration};
 
 @noThrow void wait() {
 	try {
@@ -53,6 +56,12 @@ class Slow {
 	~Slow() {
 		wait();
 	}
+}
+
+class Step {
+	const Atomic<i64> at = Atomic<i64>(0);
+
+	Step() {}
 }
 
 void inHandler(@ui Function<void()> work) {
@@ -147,6 +156,60 @@ void end(@closes WorkerCall worker) {
         self.refused("Main.btrc", 7, "reached unguaranteed call via", FOUR_STEPS, "wait()")
         self.refused("Main.btrc", 7, "reached unguaranteed call via", FOUR_STEPS.replace("second()", "third()") + (
             "\nPlainCall third() {\n\treturn PlainCall(() => wait());\n}\n"))
+
+    def test_a_function_that_calls_what_c_has_kept_counts_as_a_call_of_the_closure(self):
+        self.refused("Main.btrc", 8, "reached unguaranteed call via", """\tPlainCall call = PlainCall(() => wait());
+	try {
+		keep_call(call);
+		inHandler(() => {
+			run_kept();
+		});
+	} finally {
+		call.close();
+	}
+}
+""")
+        with mock.patch.dict(globals(), MANIFEST=MANIFEST.replace('{ symbol = "run_kept" }', '{ symbol = "run_later" }')):
+            found, _ = self.build("}\n")
+        self.assertTrue(found and "E0144" in found[0] and "'run_later' names no 'fn'" in found[0], found)
+
+    def test_closing_a_callback_that_another_thread_is_in_does_not_wait_for_it(self):
+        # The closure leaves only when it's closed, so a close that waits would never return.
+        for type, run in (("PlainCall", "run_now"), ("ContextCall", "run_with")):
+            with self.subTest(type):
+                self.assertEqual(([], "closed, then left"), self.build(f"""\tStep step = Step();
+	Held held = Held();
+	held.made = {type}(() => {{
+		step.at.set(1);
+		while (step.at.get() == 1) {{
+			wait();
+		}}
+	}});
+	var other = spawn(() => {{
+		while (step.at.get() == 0) {{
+			wait();
+		}}
+		stop(held);
+		Console.print("closed, then left");
+		step.at.set(2);
+	}});
+	{type}? call = held.made;
+	if (call != null) {{
+		{run}(call);
+	}}
+	other.join();
+}}
+
+@realtime void stop(Held held) {{
+	held.made?.close();
+}}
+
+class Held {{
+	{type}? made = null;
+
+	Held() {{}}
+}}
+"""))
 
     def test_a_program_can_take_a_callback_that_it_never_makes(self):
         self.assertEqual(([], "none"), self.build("""\tuse(null);

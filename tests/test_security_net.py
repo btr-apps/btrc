@@ -37,7 +37,7 @@ void main() {
 	bool portZeroRejected = false;
 	MemoryTransport mt = MemoryTransport.create();
 	try {
-		HTTPClient().sendOverTransport(mt, HTTPMethod.Get, "http://example.com:0/");
+		HTTPClient.sendOverTransport(mt, HTTPMethod.Get, "http://example.com:0/");
 	} catch (FormatError e) {
 		portZeroRejected = true;
 	} finally {
@@ -91,7 +91,7 @@ void main() {
 		cfg.maxTrailerBytes = 200;
 		bool extRej = false;
 		try {
-			HTTPClient(cfg).sendOverTransport(ht, HTTPMethod.Get, "http://example.com/");
+			HTTPClient.sendOverTransport(ht, HTTPMethod.Get, "http://example.com/", config = cfg);
 		} catch (FormatError e) {
 			extRej = true;
 		}
@@ -125,7 +125,10 @@ void main() {
 			Ed25519SigningKey sk = chanKey(2);
 			TrustedKeys st = TrustedKeys();
 			st.add("cli", ck.publicKey());
-			TCPStream rawSrv = chanListen.accept();
+			TCPStream? rawSrv = chanListen.accept();
+			if (rawSrv == null) {
+				throw StateError("no client");
+			}
 			ChannelStream cs = ChannelStream.server(rawSrv, sk, st, 5000);
 			try {
 				cs.receive();

@@ -2,12 +2,13 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm};
+import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
-import Library.UI.Virtual.ScrollAxis;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// How long a document of a scroll view is at most. AppKit places what is in it with 32-bit numbers, which are exact to an
 /// eighth of a point up to here.
@@ -39,6 +40,27 @@ class ScrollPeer {
 		}
 		self.document = document;
 		self.clip = clip;
+	}
+
+	/// What AppKit has been told of the bars, or -1: 1 for one beside the content, 2 for one below it, and 4 when they lie over it.
+	private i64 bars = -1;
+
+	/// Shows the scroll bars of `handle` in its `view`. Bars that lie over the content belong to AppKit, which shows them while a person
+	/// scrolls. Those that take room are exactly the ones for which the layout has left it.
+	void showBars(NSView view, ViewTree tree, Handle<View> handle) {
+		bool liesOver = !barsTakeRoom();
+		ViewportMode mode = tree.viewportModeOf(handle);
+		var (isDown, isAcross) = tree.barsOf(handle);
+		isDown = liesOver ? mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D : isDown;
+		isAcross = liesOver ? mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D : isAcross;
+		i64 now = (isDown ? 1 : 0) + (isAcross ? 2 : 0) + (liesOver ? 4 : 0);
+		if (now == self.bars) {
+			return;
+		}
+		self.bars = now;
+		NSScrollView_setAutohidesScrollers(view, liesOver);
+		NSScrollView_setHasVerticalScroller(view, isDown);
+		NSScrollView_setHasHorizontalScroller(view, isAcross);
 	}
 }
 

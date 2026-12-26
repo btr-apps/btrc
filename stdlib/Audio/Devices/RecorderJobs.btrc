@@ -191,6 +191,10 @@ class RecorderJobs {
 			writer.write(self.part, 0, count);
 			self.taken += count;
 		}
+		if (isAll) {
+			// Sound that was lost at the end has none after it on the tape, which would have said so.
+			self.writeSilence(writer, self.signals.frames - writer.frameCount, tape.partFrames);
+		}
 		self.reports.send(RecorderReport.Written(f64(self.signals.frames) / tape.sampleRate, self.signals.gapCount));
 	}
 
