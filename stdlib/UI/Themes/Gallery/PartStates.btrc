@@ -215,5 +215,5 @@ Size sizeOf(DrawnTheme theme, Piece piece, Part part) {
 	Room room = theme.room(piece, part);
 	Size usual = usualSize(piece);
 	bool isSquare = piece == Piece.Button && part.role == Role.Send;
-	return Size(isSquare ? room.width : room.width > 0.0 && piece != Piece.Button ? room.width : usual.width, room.height > 0.0 ? room.height : usual.height);
+	return Size(isSquare ? Math.max(room.width, room.height) : room.width > 0.0 && piece != Piece.Button ? room.width : usual.width, room.height > 0.0 ? room.height : usual.height);
 }
