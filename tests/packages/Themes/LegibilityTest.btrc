@@ -59,7 +59,10 @@ void mustBeReadable(DrawnTheme theme, Vector<Published> published = []) {
 }
 
 @test void redmondCanBeRead() {
-	mustBeReadable(Redmond());
+	mustBeReadable(Redmond(), [
+		Published(0xC2DAF0FF, 0x3284CBFF, 2.75, "the weaker white on the pressed accent, in the light"),
+		Published(0x22516AFF, 0x45A3D4FF, 3.03, "the weaker black on the pressed accent, in the dark"),
+	]);
 }
 
 @test void designDistrictCanBeRead() {

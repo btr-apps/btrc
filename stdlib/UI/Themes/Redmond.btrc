@@ -220,11 +220,9 @@ public class Redmond extends DrawnTheme {
 	}
 
 	public override Look button(Part part) {
-		if (part.role == Role.Main || part.role == Role.Send || part.isOn) {
-			return self.accented(part);
-		}
+		bool isMain = part.role == Role.Main || part.role == Role.Send || part.isOn;
 		Tone text = part.role == Role.Danger ? FAILED : part.isPressed ? SECONDARY : TEXT;
-		Look look = part.role == Role.Quiet ? self.flat(part, text, CONTROL) : self.standing(part, text);
+		Look look = isMain ? self.accented(part) : part.role == Role.Quiet ? self.flat(part, text, CONTROL) : self.standing(part, text);
 		if (part.place == Place.Picture) {
 			// On a picture it gets the ground of what opens over a window, since nobody knows what's behind it.
 			look.over = look.ground;
