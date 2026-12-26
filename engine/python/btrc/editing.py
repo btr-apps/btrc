@@ -151,7 +151,9 @@ class OverlayProgram(Program):
         [file_digest] = yield [("file", path)]
         if file_digest is None:
             return None
-        if path not in self.overlays and (parsed := (yield from super().parse(path)))["diagnostics"] == []:
+        on_disk = self.stamps.get(path)  # none for a file that only the editor has
+        as_stored = path not in self.overlays or path not in self.readings and on_disk and file_digest == on_disk[3]
+        if as_stored and (parsed := (yield from super().parse(path)))["diagnostics"] == []:
             return parsed
         reading = self.reading(path)
         self.trees[path] = self.trees_of(path, "")
@@ -174,6 +176,8 @@ class OverlayProgram(Program):
         """The check of a declaration as a text has it, which can be another one than the graph's."""
         self.engine.run(("parse", path))
         place = path, each["label"], each["n"]
+        if "tree" not in each:  # as the graph has it
+            return self.started(self.check(*place), {})
         declared = self.started(self.declaration(*place), {("parse", path): {"declarations": [each]}})
         trees, self.trees = self.trees, {path: {place[1:]: each["tree"]}}
         try:

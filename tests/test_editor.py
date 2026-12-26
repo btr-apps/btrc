@@ -89,6 +89,11 @@ class Editor:
             pass
         return message
 
+    def answer(self, method: str, params: dict | None = None):
+        message = self.ask(method, params)
+        assert "error" not in message, message["error"]
+        return message["result"]
+
     def shown(self, uri: str, wanted) -> tuple[float, list]:
         """Waits until a file shows errors that `wanted` agrees to, and says when that was."""
         at = time.monotonic()
@@ -145,8 +150,8 @@ class EditorServer(unittest.TestCase):
 
     def test_session(self):
         editor = self.editor
-        started = editor.ask("initialize", {"capabilities": {"workspace": {"didChangeWatchedFiles": {
-            "dynamicRegistration": True}}}})["result"]
+        started = editor.answer("initialize", {"capabilities": {"workspace": {"didChangeWatchedFiles": {
+            "dynamicRegistration": True}}}})
         self.assertEqual(started["capabilities"]["positionEncoding"], "utf-16")
         editor.send("initialized", {})
         self.open("Main", MAIN)
@@ -155,23 +160,45 @@ class EditorServer(unittest.TestCase):
         editor.send("ignored", id=editor.requests[0]["id"])  # an editor answers with a result, which wants nothing back
 
         # Behind a sign that is two units long in UTF-16.
-        hover = editor.ask("textDocument/hover", self.at("Main", 6, 38))["result"]
+        hover = editor.answer("textDocument/hover", self.at("Main", 6, 38))
         self.assertIn("i64 Track.sum(i64 from)", hover["contents"]["value"])
         self.assertIn("The sum of all beats", hover["contents"]["value"])
         self.assertEqual(hover["range"], {"start": place(6, 38), "end": place(6, 41)})
-        found = editor.ask("textDocument/definition", self.at("Main", 6, 38))["result"]
+        found = editor.answer("textDocument/definition", self.at("Main", 6, 38))
         self.assertEqual((found["uri"], found["range"]), (self.uri("Track"), {"start": place(7, 12), "end": place(7, 15)}))
-        items = editor.ask("textDocument/completion", self.at("Main", 6, 38))["result"]
+        items = editor.answer("textDocument/completion", self.at("Main", 6, 38))
         self.assertEqual([(each["label"], each["kind"], each["detail"]) for each in items],
                          [("beats", 5, "Vector<i64>"), ("sum", 3, "i64 sum(i64 from)")])
         self.assertEqual(sorted(items, key=lambda each: each["sortText"]), items)
-        self.assertIsNone(editor.ask("textDocument/hover", self.at("Main", 1, 0))["result"])
-        self.assertIn("The sum of all beats", editor.ask("completionItem/resolve", items[1])["result"]["documentation"]["value"])
-        self.assertEqual(editor.ask("completionItem/resolve", {"label": "x"})["result"], {"label": "x"})
-        called = editor.ask("textDocument/signatureHelp", self.at("Main", 6, 42))["result"]
+        self.assertIsNone(editor.answer("textDocument/hover", self.at("Main", 1, 0)))
+        self.assertIn("The sum of all beats", editor.answer("completionItem/resolve", items[1])["documentation"]["value"])
+        self.assertEqual(editor.answer("completionItem/resolve", {"label": "x"}), {"label": "x"})
+        called = editor.answer("textDocument/signatureHelp", self.at("Main", 6, 42))
         self.assertEqual(called, {"signatures": [{"label": "i64 sum(i64 from)", "parameters": [{"label": "i64 from"}]}],
                                   "activeSignature": 0, "activeParameter": 0})
-        self.assertIsNone(editor.ask("textDocument/signatureHelp", self.at("Main", 5, 3))["result"])
+        self.assertIsNone(editor.answer("textDocument/signatureHelp", self.at("Main", 5, 3)))
+
+        # All places of a name, another name for it in all files at once, and a color for each name of a line.
+        asked = {**self.at("Main", 6, 38), "context": {"includeDeclaration": True}}
+        here = {"uri": self.uri("Main"), "range": {"start": place(6, 38), "end": place(6, 41)}}
+        there = {"uri": self.uri("Track"), "range": {"start": place(7, 12), "end": place(7, 15)}}
+        self.assertEqual(editor.answer("textDocument/references", asked), [here, there])
+        asked["context"]["includeDeclaration"] = False
+        self.assertEqual(editor.answer("textDocument/references", asked), [here])
+        self.assertIsNone(editor.answer("textDocument/prepareRename", self.at("Track", 7, 13)))  # it isn't open
+        self.assertEqual(editor.answer("textDocument/prepareRename", self.at("Main", 6, 39)),
+                         {"placeholder": "sum", "range": here["range"]})
+        changes = editor.answer("textDocument/rename", {**self.at("Main", 6, 38), "newName": "added"})["changes"]
+        self.assertEqual(changes, {each["uri"]: [{"range": each["range"], "newText": "added"}] for each in (here, there)})
+        refused = editor.ask("textDocument/rename", {**self.at("Main", 6, 28), "newName": "sign"})["error"]
+        self.assertEqual(refused["code"], -32803)
+        self.assertIn("Main.btrc:7:", refused["message"])
+        text = editor.ask("textDocument/prepareRename", self.at("Main", 6, 3))["error"]
+        self.assertIn("isn't yours to change", text["message"])
+        colors = editor.answer("textDocument/semanticTokens/range", {
+            "textDocument": {"uri": self.uri("Main")}, "range": {"start": place(6, 0), "end": place(6, 44)}})["data"]
+        self.assertEqual([colors[at:at + 5] for at in range(0, len(colors), 5)], [
+            [6, 1, 6, 4, 0], [0, 7, 4, 0, 0], [0, 18, 3, 0, 0], [0, 6, 5, 0, 0], [0, 6, 3, 2, 0]])
 
         # An error on the line being typed waits for a pause. The one that it makes in a file that isn't open shows too.
         self.change("Main", 6, 42, 43, "\"a\"")
@@ -190,7 +217,7 @@ class EditorServer(unittest.TestCase):
 
         # Only what differs is replaced. A text with a syntax error stays as it is.
         self.change("Track", 8, 2, 2, "  ")
-        edits = editor.ask("textDocument/formatting", self.at("Track", 0, 0))["result"]
+        edits = editor.answer("textDocument/formatting", self.at("Track", 0, 0))
         self.assertEqual(edits, [{"range": {"start": place(8, 2), "end": place(8, 4)}, "newText": ""}])
         # A new text doesn't wait for the check of an older one, and only the last one's errors stay.
         for _ in range(20):
@@ -198,7 +225,7 @@ class EditorServer(unittest.TestCase):
             self.change("Track", 8, 2, 3, "  ")
         editor.shown(self.uri("Track"), lambda errors: errors == [])
         self.change("Track", 8, 2, 4, "(")
-        self.assertIsNone(editor.ask("textDocument/formatting", self.at("Track", 0, 0))["result"])
+        self.assertIsNone(editor.answer("textDocument/formatting", self.at("Track", 0, 0)))
         editor.send("textDocument/didClose", {"textDocument": {"uri": self.uri("Track")}})
 
         # A file that comes on the disk, and one that is for another system, which has an engine of its own.
@@ -206,11 +233,11 @@ class EditorServer(unittest.TestCase):
         editor.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": self.uri("New"), "type": 1}]})
         self.assertEqual([each["range"]["start"]["line"] for each in editor.shown(self.uri("New"), bool)[1]], [1])
         self.open("FarWindows", WINDOWS)
-        hover = editor.ask("textDocument/hover", self.at("FarWindows", 1, 8))["result"]
+        hover = editor.answer("textDocument/hover", self.at("FarWindows", 1, 8))
         self.assertIn("i64 x", hover["contents"]["value"])
 
         self.assertEqual(editor.ask("textDocument/none", {})["error"]["code"], -32601)
-        self.assertEqual(editor.ask("shutdown")["result"], None)
+        self.assertEqual(editor.answer("shutdown"), None)
         self.assertEqual(editor.ask("textDocument/hover", self.at("Main", 6, 38))["error"]["code"], -32600)
         editor.send("exit")
         self.assertEqual(editor.process.wait(20), 0)

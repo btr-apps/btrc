@@ -14,7 +14,7 @@ const i64 FROM_EDITOR = 0;
 const i64 KEEP_AGAIN_MS = 30000;
 
 /// What a question to the engine is about.
-enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Rest, Keep }
+enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Uses, CanRename, Rename, Kinds, Rest, Keep }
 
 /// A question that the engine hasn't answered yet, and which request of the editor wants the answer.
 class Question {
@@ -65,6 +65,12 @@ class Question {
 					return "doc";
 				case QuestionKind.Format:
 					return "syntax";
+				case QuestionKind.Uses:
+					return "uses";
+				case QuestionKind.CanRename, QuestionKind.Rename:
+					return "rename";
+				case QuestionKind.Kinds:
+					return "kinds";
 				case QuestionKind.Rest:
 					return "rest";
 				case QuestionKind.Keep:

@@ -283,10 +283,10 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
     """Extracts declaration-relative hover, definition, and local facts from a checked `Core` tree."""
     hovers, defs, local_decls, taken = [], [], [], []
 
-    def add(token: int, type: str, name: str = "", detail: str = "", place: tuple = ()) -> None:
+    def add(token: int, type: str, name: str = "", detail: str = "", place: tuple = (), kind: str = "") -> None:
         if token >= 0:
             hovers.append((token, type, name, detail))
-            defs.extend([(token, place)] if place else ())
+            defs.extend([(token, place, kind)] if place else ())
 
     for node in every(checked):
         use = effects.origin(node.word)
@@ -299,13 +299,15 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
                 token = val.token if param.has("declares") and val.token >= 0 else use
                 type = loaded.spell(val.type)
                 add(token, type, val.text, f"{type} {val.text}", ("global", val.module, val.text, "")
-                    if val.module is not None else ("local", val.token, val.text) if val.token >= 0 else ())
+                    if val.module is not None else ("local", val.token, val.text) if val.token >= 0 else (),
+                    "Argument" if val.borrowed else "Variable")
                 if token >= 0 and param.has("declares"):
                     local_decls.append((token, val.text, type, val.borrowed))
             elif param.takes == "Function" and isinstance(val, dict):
                 sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"], labels(val))
                 add(effects.origin(node.named), sig, val["name"], sig, (
-                    "global", val["module"], val.get("declared_in", val["name"]), val["name"]))
+                    "global", val["module"], val.get("declared_in", val["name"]), val["name"]),
+                    "Property" if val.get("accessor") else "Function")
             elif param.takes == "Field" and isinstance(val, symbol_table.Word):
                 recv = None if param.has("declares") else next(
                     (v for p, v in operands(node) if p.takes == "value" and v.type), None)
@@ -314,17 +316,17 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
                 if isinstance(owner, symbol_table.UserType) and val.text in owner.fields:
                     type = loaded.spell(owner.fields[val.text][0])
                     add(effects.origin(val), type, val.text, f"{type} {owner.word}.{val.text}",
-                        ("global", owner.module, owner.word, val.text))
+                        ("global", owner.module, owner.word, val.text), "Field")
             elif param.takes == "Annotation" and (known := checker.table.annotations.get(f":{val.text}")):
                 module, _, word = known[0].rpartition(".")
                 sig = f"@{word}" + (f" forbids {', '.join(map(restrictions.plain, known[1]))}" if known[1] else "")
-                add(effects.origin(val), sig, f"@{word}", sig, ("global", module, f"@{word}", ""))
+                add(effects.origin(val), sig, f"@{word}", sig, ("global", module, f"@{word}", ""), "Annotation")
             elif param.takes in ("Type", "TypeName") and isinstance(val, symbol_table.Word):
                 name = node.types.get(param.of, val.text) if param.of else val.text
                 named = checker.types.get(split(name)[0]) or checker.types.get(name)
                 if isinstance(named, symbol_table.UserType):
                     add(effects.origin(val), loaded.spell(named.name), named.word, loaded.spell(named.name),
-                        ("global", named.module, named.word, ""))
+                        ("global", named.module, named.word, ""), "TypeName")
     return {"hovers": hovers, "defs": defs, "locals": local_decls, "captures": taken}
 
 

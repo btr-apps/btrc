@@ -75,7 +75,7 @@ class Places:
                 return errors, start(tree)
             except CheckError as error:
                 errors.append(error)
-                if not left_out(language, tree, located(error)[0]):
+                if error.word.text == SOUGHT or not left_out(language, tree, located(error)[0]):
                     break
         return errors, None
 
@@ -123,16 +123,22 @@ class Places:
                 found.append((end < offset, end - start if end >= offset else -number, number))
         return reading.declarations[min(found)[2]] if found else None
 
-    def spot(self, path: str, line: int, column: int, facts: str) -> tuple | None:
-        """The smallest of a declaration's `facts` at a place in a file: the file's path, its reading, the declaration,
-        and where the fact starts and ends with the rest of it."""
+    def declared_at(self, path: str, line: int, column: int) -> tuple[str, Reading, int, dict] | None:
+        """The file, its reading, the offset and the declaration at a place."""
         real = self.norm(path)
         if not (self.query(("module", real)) and self.query(("parse", real))):  # no module: a file for another system
             return None
         reading = self.prog.reading(real)
         offset = offset_of(reading.source, line, column)
-        if (declared := self.around(reading, offset)) is None:
+        declared = self.around(reading, offset)
+        return declared and (real, reading, offset, declared)
+
+    def spot(self, path: str, line: int, column: int, facts: str) -> tuple | None:
+        """The smallest of a declaration's `facts` at a place in a file: the file's path, its reading, the declaration,
+        and where the fact starts and ends with the rest of it."""
+        if (found := self.declared_at(path, line, column)) is None:
             return None
+        real, reading, offset, declared = found
         hits = [(*span, *rest) for token, *rest in self.decl_facts(real, declared)[facts]
                 if (span := tok_span(declared, reading.tokens, token)) and span[0] <= offset <= span[1]]
         hits.sort(key=lambda hit: (not hit[0] <= offset < hit[1], hit[1] - hit[0], not any(hit[3:4])))
@@ -154,8 +160,8 @@ class Places:
     def definition(self, path: str, line: int, column: int) -> dict | None:
         if (found := self.spot(path, line, column, "defs")) is None:
             return None
-        real, reading, declared, (_, _, (kind, *named)) = found
-        if kind == "local":
+        real, reading, declared, (_, _, (scope, *named), _) = found
+        if scope == "local":
             span = tok_span(declared, reading.tokens, named[0])
             return span and self.place(real, reading.source, span[0], named[1])
         return self.declaration_of(*named)
@@ -182,12 +188,9 @@ class Places:
     def variables(self, path: str, line: int) -> dict | None:
         """The variables that the function around a line declares, each with its type and line and whether the caller
         gives it, and the names of those that each function value in it takes along."""
-        real = self.norm(path)
-        if not (self.query(("module", real)) and self.query(("parse", real))):
+        if (found := self.declared_at(path, line + 1, 0)) is None:
             return None
-        reading = self.prog.reading(real)
-        if (declared := self.around(reading, offset_of(reading.source, line + 1, 1) - 1)) is None:
-            return None
+        real, reading, _, declared = found
         facts = self.decl_facts(real, declared)
         return {"captures": facts["captures"], "variables": [
             {"name": name, "type": type, "given": given, "line": location(reading.source, span[0])[0]}
@@ -208,7 +211,11 @@ class Places:
         """What the checker knows where a text has a name, which can be empty: it ends there, or with an error about
         that name, or doesn't come to it. In a comment or a string there is nothing."""
         last = self.prog.reading(real)
-        reading = Reading(self.prog.language, last.source[:start] + SOUGHT + last.source[end:], last)
+        before, after = last.source[:start], last.source[end:]
+        # A word alone on its line starts a statement. With the next line it could be the type of a variable.
+        alone = not after.partition("\n")[0].strip() and before.rstrip(" \t").endswith("\n") and (
+            before.rstrip().endswith((";", "{", "}")))
+        reading = Reading(self.prog.language, before + SOUGHT + ";" * alone + after, last)
         token = reading.token_at(start)
         if reading.tokens.text(token) != SOUGHT:
             return None
@@ -247,6 +254,8 @@ class Places:
                     {"of": [of["module"], of["name"], of["n"]]} if of else {})
 
         def add_function(name: str, overloads: list[dict]) -> None:
+            if not name.startswith(typed) or name in items:
+                return None
             first = overloads[0]
             if first.get("accessor"):
                 return add(name, "Property", self.prog.language.spell(first["result"]), first)

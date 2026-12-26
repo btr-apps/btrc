@@ -118,6 +118,13 @@ class Document {
 		return JSONValue.Object({"line": JSONValue.Int(line), "character": JSONValue.Int(units)});
 	}
 
+	/// The line from 0 of a place that the engine names, and where its characters start and end in UTF-16 units.
+	(i64, i64, i64) unitsOf(i64 line, i64 column, i64 length) {
+		var (at, start) = self.find(self.offsetOf(line, column), inUnits = true);
+		var (_, end) = self.find(self.offsetOf(line, column + length), inUnits = true);
+		return (at, start, end);
+	}
+
 	/// What is between two places in the bytes, for the editor.
 	JSONValue range(i64 start, i64 end) {
 		return JSONValue.Object({"start": self.position(start), "end": self.position(end)});

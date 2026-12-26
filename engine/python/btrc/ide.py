@@ -12,14 +12,14 @@ from functools import cached_property
 from pathlib import Path
 
 from . import jobs, live, outline
-from .build import LANGUAGE, Damaged, Inputs, build
+from .build import LANGUAGE, ROOT, Damaged, Inputs, build
 from .editing import Dropped, OverlayProgram
 from .formatter import grammar_of
-from .places import Places
 from .recovery import incomplete
 from .run import BuildError
 from .scheduler import Again
 from .store import digest
+from .uses import Uses
 
 
 def library_profile(kind: str, language: str, target: str) -> str:
@@ -33,7 +33,7 @@ def library_profile(kind: str, language: str, target: str) -> str:
     return kind
 
 
-class IdeWorkspace(Places):
+class IdeWorkspace(Uses):
     """Incremental IDE query engine backed by in-memory buffer overlays and cached check facts. It reads the package
     when a query first needs that: a build and the outline of one file don't."""
 
@@ -134,6 +134,13 @@ class IdeWorkspace(Places):
         """Saves what is known, for the next start."""
         self.prog.keep()
 
+    def can_change(self, path: str) -> bool:
+        """Whether a file is the user's own: of this package or one in another folder, not the stdlib's or fetched."""
+        table = self.query(("table",))
+        root = self.prog.roots[table["owner"][path]]
+        return path not in table["generated"] and (root == self.package or not (
+            self.prog.fetched(root) or root.startswith(os.path.join(ROOT, "stdlib", ""))))
+
     def rest(self, path: str | Path, save: bool = False) -> None:
         self.prog.rest(self.norm(path), save)
 
@@ -199,6 +206,7 @@ QUERIES = {
     "diagnostics": IdeWorkspace.diagnostics, "symbols": IdeWorkspace.symbols, "hover": IdeWorkspace.hover,
     "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions,
     "arguments": IdeWorkspace.arguments, "doc": IdeWorkspace.doc, "build": IdeWorkspace.build,
+    "uses": IdeWorkspace.uses, "rename": IdeWorkspace.rename, "kinds": IdeWorkspace.kinds,
     "variables": IdeWorkspace.variables, "cases": IdeWorkspace.cases,
     "dependencies": IdeWorkspace.dependencies, "live": IdeWorkspace.live, "patch": IdeWorkspace.patch,
     "language": lambda ws: outline.entry(ws.language),

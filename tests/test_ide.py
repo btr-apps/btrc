@@ -212,6 +212,78 @@ class IdeTests(unittest.TestCase):
             for name in (*texts, "Program"):
                 self.assertEqual(server.diagnostics(f"{name}.btrc"), fresh.diagnostics(f"{name}.btrc"), (seed, asked))
 
+    def test_uses_and_another_name(self):
+        """A name is found where the program means the same by it, and gets another one only if the program stays as it is."""
+        ws = Workspace(self)
+        texts = {
+            "Animal": ("/// Can make a sound.\npublic interface Loud {\n\ti64 sound(i64 times);\n}\n\n"
+                       "/// A sound is a number here.\npublic class Dog implements Loud {\n\tpublic i64 weight = 1;\n\n"
+                       "\tpublic Dog(i64 weight) {\n\t\tself.weight = weight;\n\t}\n\n"
+                       "\tpublic i64 sound(i64 times) {\n\t\treturn times * self.weight;\n\t}\n}\n"),
+            "Radio": "public class Radio {\n\tpublic i64 sound(i64 times) {\n\t\treturn times;\n\t}\n}\n",
+            "Yard": ("import Hello.Animal;\nimport Hello.Radio;\n\npublic i64 noise(Loud one) {\n\treturn one.sound(2);\n}\n\n"
+                     "public i64 yard() {\n\tDog dog = Dog(3); // makes a sound\n\tRadio radio = Radio();\n"
+                     "\treturn dog.sound(1) + radio.sound(1) + noise(dog);\n}\n"),
+        }
+        for name, text in texts.items():
+            ws.write(f"{name}.btrc", text)
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+
+        def at(name: str, before: str, word: str) -> tuple[str, int, int]:
+            offset = texts[name].index(before) + before.index(word)
+            return f"{name}.btrc", texts[name][:offset].count("\n") + 1, offset - texts[name].rfind("\n", 0, offset)
+
+        def lines(found: list[dict]) -> list[tuple]:
+            return [(each["path"], each["line"]) for each in found]
+
+        def renamed(place: tuple, name: str) -> dict[str, str]:
+            made, changed = server.rename(*place, name), dict(texts)
+            self.assertNotIn("why", made)
+            for each in reversed(made["places"]):
+                file = each["path"].removesuffix(".btrc")
+                rows = changed[file].split("\n")
+                row, column = rows[each["line"] - 1], each["column"] - 1
+                self.assertEqual(row[column:column + len(made["old"])], made["old"])
+                rows[each["line"] - 1] = row[:column] + name + row[column + len(made["old"]):]
+                changed[file] = "\n".join(rows)
+            return changed
+
+        for name in texts:
+            self.assertEqual(server.diagnostics(f"{name}.btrc"), [])
+        # The member of an interface with the one that implements it, from each of its places. The radio has its own.
+        sound = [("Animal.btrc", 3), ("Animal.btrc", 14), ("Yard.btrc", 5), ("Yard.btrc", 11)]
+        for place in (at("Animal", "sound(i64 times);", "sound"), at("Animal", "public i64 sound", "sound"),
+                      at("Yard", "one.sound", "sound"), at("Yard", "dog.sound", "sound")):
+            self.assertEqual(lines(server.uses(*place)), sound, place)
+        self.assertEqual([each["line"] for each in server.uses(*at("Yard", "dog.sound", "sound")) if each["declares"]], [3, 14])
+        self.assertEqual(lines(server.uses(*at("Yard", "radio.sound", "sound"))), [("Radio.btrc", 2), ("Yard.btrc", 11)])
+        # A type with its constructor, a field, and a parameter with the field's name.
+        self.assertEqual(lines(server.uses(*at("Yard", "= Dog(3)", "Dog"))),
+                         [("Animal.btrc", 7), ("Animal.btrc", 10), ("Yard.btrc", 9), ("Yard.btrc", 9)])
+        self.assertEqual(lines(server.uses(*at("Animal", "self.weight =", "weight"))), [("Animal.btrc", each) for each in (8, 11, 15)])
+        self.assertEqual(lines(server.uses(*at("Animal", "= weight;", "weight"))), [("Animal.btrc", each) for each in (10, 11)])
+        self.assertEqual(server.uses(*at("Yard", "makes a", "makes")), [])
+
+        self.assertEqual(renamed(at("Yard", "dog.sound", "sound"), "bark"), {
+            "Animal": texts["Animal"].replace("i64 sound", "i64 bark"), "Radio": texts["Radio"],
+            "Yard": texts["Yard"].replace("one.sound", "one.bark").replace("dog.sound", "dog.bark")})
+        self.assertEqual(renamed(at("Animal", "class Dog", "Dog"), "Wolf")["Yard"], texts["Yard"].replace("Dog", "Wolf"))
+        self.assertEqual({key: each for key, each in server.rename(*at("Yard", "radio.sound", "radio")).items()
+                          if key in ("old", "line", "column")}, {"old": "radio", "line": 11, "column": 24})
+        self.assertEqual(renamed(at("Yard", "noise(dog)", "dog"), "aLongerName")["Yard"].count("aLongerName"), 3)
+        # What stands in the way: an error, another meaning, a word of the language, no name, a file of somebody else.
+        for place, name, why in (
+                (at("Yard", "Dog dog", "dog"), "radio", "Yard.btrc:10:"), (at("Yard", "noise(dog)", "noise"), "yard", "yard"),
+                (at("Yard", "Dog dog", "dog"), "class", "can't be a name"), (at("Yard", "Dog dog", "dog"), "a b", "can't be a name"),
+                (at("Yard", "makes a", "makes"), "x", "no name")):
+            self.assertIn(why, server.rename(*place, name).get("why", ""), (place, name))
+        self.assertEqual({name: server.diagnostics(f"{name}.btrc") for name in texts}, dict.fromkeys(texts, []))
+        self.assertEqual(server.overlays, {})  # the texts are what they were
+        # What each name in some lines is, without the words of the language.
+        self.assertEqual(server.kinds("Animal.btrc", 10, 11), [
+            (10, 9, 3, "Function"), (10, 17, 6, "Argument"), (11, 8, 6, "Field"), (11, 17, 6, "Argument")])
+
     def test_the_next_start_begins_with_what_was_saved(self):
         """Also after an edit, and with a file whose text was never on the disk as it was when that was saved."""
         ws = Workspace(self)

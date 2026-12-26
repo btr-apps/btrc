@@ -18,12 +18,17 @@ const i64 LAST_KEEP_MS = 1500;
 const string WATCH_ID = "watch-files";
 
 /// What the server can do, for the answer to `initialize`.
-const string CAPABILITIES = "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"],\"resolveProvider\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}";
+const string CAPABILITIES = "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"],\"resolveProvider\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"variable\",\"parameter\",\"function\",\"property\",\"type\",\"decorator\"],\"tokenModifiers\":[]},\"range\":true}}";
 const string WATCHERS = "{\"registrations\":[{\"id\":\"files\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":{\"watchers\":[{\"globPattern\":\"**/*.btrc\"},{\"globPattern\":\"**/btrc.toml\"}]}}]}";
 
 /// The number that the protocol has for a kind of completion. Those that it doesn't have are shown as keywords.
 i64 completionKind(string kind) {
 	return kind == "Function" ? 3 : kind == "Field" ? 5 : kind == "Variable" || kind == "Argument" ? 6 : kind == "TypeName" ? 7 : kind == "Module" ? 9 : kind == "Property" ? 10 : 14;
+}
+
+/// The number of a name's kind in the `legend` of what the server can do.
+i64 colorOf(string kind) {
+	return kind == "Argument" ? 1 : kind == "Function" ? 2 : kind == "Field" || kind == "Property" ? 3 : kind == "TypeName" ? 4 : kind == "Annotation" ? 5 : 0;
 }
 
 /// What a message has at a place, or null if it has nothing there.
@@ -178,6 +183,18 @@ class EditorServer {
 		}
 		if (method == "textDocument/formatting") {
 			return QuestionKind.Format;
+		}
+		if (method == "textDocument/references") {
+			return QuestionKind.Uses;
+		}
+		if (method == "textDocument/prepareRename") {
+			return QuestionKind.CanRename;
+		}
+		if (method == "textDocument/rename") {
+			return QuestionKind.Rename;
+		}
+		if (method == "textDocument/semanticTokens/range") {
+			return QuestionKind.Kinds;
 		}
 		throw RPCFailure(RPCError.UnknownMethod, f"there is no method '{method}'");
 	}
@@ -374,6 +391,15 @@ class EditorServer {
 			var (line, column) = document.placeOf(document.offsetAt(parameters["position"]));
 			question.parameters["line"] = JSONValue.Int(line);
 			question.parameters["column"] = JSONValue.Int(column);
+		}
+		if (kind == QuestionKind.Rename) {
+			question.parameters["name"] = parameters["newName"].value;
+			question.item = parameters["newName"].value;
+		} else if (kind == QuestionKind.Uses) {
+			question.item = parameters["context"]["includeDeclaration"].value;
+		} else if (kind == QuestionKind.Kinds) {
+			question.parameters["first"] = JSONValue.Int(parameters["range"]["start"]["line"].integer + 1);
+			question.parameters["last"] = JSONValue.Int(parameters["range"]["end"]["line"].integer + 1);
 		}
 		// The list for a word is right while more of the word is typed, so it isn't left for the next letter.
 		question.canDrop = kind != QuestionKind.Completion;
@@ -615,7 +641,7 @@ class EditorServer {
 	/// Answers a request of the editor with what the engine said, or with an error if the text has changed since.
 	private void reply(Engine engine, JSONValue id, Question question, JSONNode result, string error) {
 		JSONValue? item = question.item;
-		if (item != null) {
+		if (item != null && question.kind == QuestionKind.Doc) {
 			self.send(JSONRPC.result(id, EditorServer.documented(item, result.textOr(""))));
 			return;
 		}
@@ -628,12 +654,18 @@ class EditorServer {
 			self.send(JSONRPC.error(id, RPCError.Internal, error));
 			return;
 		}
-		self.send(JSONRPC.result(id, result.isNull ? JSONValue.Null : self.shaped(engine, question.kind, file, result)));
+		if (question.kind == QuestionKind.Rename || question.kind == QuestionKind.CanRename) {
+			if (result["why"].exists) {
+				self.send(JSONRPC.error(id, RPCError.Refused, result["why"].text));
+				return;
+			}
+		}
+		self.send(JSONRPC.result(id, result.isNull ? JSONValue.Null : self.shaped(engine, question, file, result)));
 	}
 
 	/// What the engine said, as the protocol has it.
-	private JSONValue shaped(Engine engine, QuestionKind kind, OpenFile file, JSONNode result) {
-		switch (kind) {
+	private JSONValue shaped(Engine engine, Question question, OpenFile file, JSONNode result) {
+		switch (question.kind) {
 			case QuestionKind.Hover:
 				return self.hover(file.document, result);
 			case QuestionKind.Definition:
@@ -644,6 +676,14 @@ class EditorServer {
 				return self.arguments(result);
 			case QuestionKind.Format:
 				return self.formatted(file.document, result.text);
+			case QuestionKind.Uses:
+				return self.uses(file, result, withDeclaration = JSON.asBool(question.item || JSONValue.Null) == true);
+			case QuestionKind.CanRename:
+				return JSONValue.Object({"placeholder": result["old"].value, "range": file.document.rangeOfWord(file.document.offsetOf(result["line"].integer, result["column"].integer))});
+			case QuestionKind.Rename:
+				return self.edits(file, result, question.item || JSONValue.Null);
+			case QuestionKind.Kinds:
+				return EditorServer.colors(file.document, result);
 			default:
 				return JSONValue.Null;
 		}
@@ -675,9 +715,73 @@ class EditorServer {
 		});
 	}
 
+	/// The text of a file that the engine names, for an open file of the same package.
+	private Document documentOf(OpenFile file, string path) {
+		string full = Path.normalize(Path.join(file.package, path));
+		return self.files[full].document || Document.read(full);
+	}
+
+	/// The places that a name is used at.
+	private JSONValue uses(OpenFile file, JSONNode found, bool withDeclaration) {
+		Vector<JSONValue> made = [];
+		Document? document = null;
+		string path = "";
+		for each in found.items {
+			if (document == null || each["path"].text != path) { // they come file by file
+				path = each["path"].text;
+				document = self.documentOf(file, path);
+			}
+			if (document != null && (withDeclaration || !each["declares"].boolean)) {
+				made.push(JSONValue.Object({
+					"uri": JSONValue.Text(document.uri), "range": document.rangeOfWord(document.offsetOf(each["line"].integer, each["column"].integer)),
+				}));
+			}
+		}
+		return JSONValue.Array(made);
+	}
+
+	/// The edits that give a name another one, in all files at once. The user hears of files that may have it and that nobody checked.
+	private JSONValue edits(OpenFile file, JSONNode found, JSONValue name) {
+		Map<string, Vector<JSONValue>> byFile = Map<string, Vector<JSONValue>>();
+		for each in JSON.asArray(self.uses(file, found["places"], withDeclaration = true)) || Vector<JSONValue>() {
+			JSONNode place = JSON.view(each);
+			Vector<JSONValue> edits = byFile[place["uri"].text] || Vector<JSONValue>();
+			edits.push(JSONValue.Object({"range": place["range"].value, "newText": name}));
+			byFile[place["uri"].text] = edits;
+		}
+		Map<string, JSONValue> changes = Map<string, JSONValue>();
+		for uri, edits in byFile {
+			changes[uri] = JSONValue.Array(edits);
+		}
+		if (found["unknown"].items.length > 0) {
+			Vector<string> files = [];
+			for each in found["unknown"].items {
+				files.push(each.text);
+			}
+			self.tell(f"'{found["old"].text}' is also in files for other systems, which stay as they are: {string.join(files, ", ")}");
+		}
+		return JSONValue.Object({"changes": JSONValue.Object(changes)});
+	}
+
+	/// The kinds of names as the protocol has them: five numbers each, the first two counted from the name before.
+	private static JSONValue colors(Document document, JSONNode found) {
+		Vector<JSONValue> made = [];
+		i64 lastLine = 0;
+		i64 lastStart = 0;
+		for each in found.items {
+			JSONItems name = each.items;
+			var (line, start, end) = document.unitsOf(name[0].integer, name[1].integer, name[2].integer);
+			for number in [line - lastLine, line == lastLine ? start - lastStart : start, end - start, colorOf(name[3].text), 0] {
+				made.push(JSONValue.Int(number));
+			}
+			lastLine = line;
+			lastStart = start;
+		}
+		return JSONValue.Object({"data": JSONValue.Array(made)});
+	}
+
 	private JSONValue place(OpenFile file, JSONNode found) {
-		string path = Path.normalize(Path.join(file.package, found["path"].text));
-		Document document = self.files[path].document || Document.read(path);
+		Document document = self.documentOf(file, found["path"].text);
 		return JSONValue.Object({
 			"uri": JSONValue.Text(document.uri), "range": document.rangeOfWord(document.offsetOf(found["line"].integer, found["column"].integer)),
 		});
