@@ -77,8 +77,8 @@ def entries_of(data: dict, host: str, surf: conventions.Surface) -> tuple[list[d
 
 
 def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], dict, list[str]]:
-    """The module that each platform file is if it isn't named after it, "" for a file of other systems, the systems of
-    each module or file that is for others, and what is wrong."""
+    """The module that each platform file is if it isn't named after it, "" for a file of other systems, what an error
+    says of the systems of each module or file that is for others alone, and what is wrong."""
     names, wrong, others = {}, [], {}
     for each in data.get("native", {}).get("bindings", ()):
         if host not in each.get("os", [host]):
@@ -98,7 +98,8 @@ def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[
             names[path] = each.get("module")
             if path not in files:
                 wrong.append(f"cannot locate platform module '{file}'")
-    return {path: name for path, name in names.items() if name is not None}, others, wrong
+    return {path: name for path, name in names.items() if name is not None}, {
+        name: f"{host}: it is for {', '.join(dict.fromkeys(each))}" for name, each in others.items()}, wrong
 
 
 def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
