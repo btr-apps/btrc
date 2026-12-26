@@ -1,0 +1,59 @@
+//! android-package: makes an APK from a program that `btrc-build build <package> --target android --profile app` has built.
+
+import AndroidPackage.{Archive, DexFile, JavaClass, Manifest, Signature};
+import AppFacts.AppFacts;
+import Library.Commands.{Command, CommandArguments, CommandLine};
+import Library.Core.Data.JSON;
+import Library.System.{File, Path};
+
+/// What each processor is called in an ELF file, and in the folder of an APK.
+const i64 X86_64 = 62;
+const i64 ARM64 = 183;
+
+string folderOf(MemoryRange<u8> library, string path) {
+	i64 processor = library.length > 20 ? i64(library[18]) | i64(library[19]) << 8 : 0;
+	if (processor != X86_64 && processor != ARM64) {
+		throw FormatError(f"{path} is for a processor that Android's apps don't run on");
+	}
+	return processor == X86_64 ? "x86_64" : "arm64-v8a";
+}
+
+/// Writes the APK `out` with a library for each processor.
+void writePackage(string package, Vector<string> libraries, string out, string key, bool isDebuggable) {
+	Archive archive = Archive();
+	Vector<JavaClass> classes = [];
+	Map<string, MemoryRange<u8>> parts = {};
+	bool usesNetwork = false;
+	for path in libraries {
+		MemoryRange<u8> data = File.readBytes(path);
+		parts[folderOf(data, path)] = data;
+		usesNetwork = usesNetwork || textsIn(sectionOf(data, ".dynstr", path)).contains("socket"); // the system's function, which needs a permission
+		classes = JavaClass.declaredIn(data, path); // every processor has the same ones
+	}
+	Vector<JavaClass> activities = classes.filter((JavaClass each) => each.isActivity);
+	if (activities.length != 1) {
+		throw StateError(f"{libraries[0]} has {activities.length} classes of an activity, and an app needs one: does it call UI.run?");
+	}
+	archive.add("AndroidManifest.xml", writeManifest(AppFacts(package), activities[0], usesNetwork, isDebuggable));
+	archive.add("classes.dex", writeDex(classes));
+	for folder, data in parts {
+		archive.add(f"lib/{folder}/libmain.so", data);
+	}
+	File.atomicWrite(out, DebugKey.keptIn(key).sign(archive));
+}
+
+i32 main(Vector<string> args) {
+	CommandLine line = CommandLine("android-package");
+	line.register(Command("apk", description = "Makes an APK that is signed with a key for debugging", parameters = [
+		CommandParameter("package", description = "The folder of the package, whose btrc.toml says how the app is called", positional = true),
+		CommandParameter("libraries", ParameterKind.List, description = "The built program, one file for each processor", positional = true),
+		CommandParameter("out", description = "The APK"), CommandParameter("key", description = "The file with the key, which is made if there's none", fallback = JSONValue.Text("")),
+		CommandParameter("release", ParameterKind.Flag, false, "Lets no debugger in"),
+	]), (given) => {
+		string out = given.text("out");
+		string key = given.text("key");
+		writePackage(given.text("package"), given.texts("libraries"), out, key.isEmpty ? Path.join(Path.parent(out), "debug.key") : key, !given.flag("release", false));
+		return JSONValue.Null;
+	});
+	return line.run(args.sliceFrom(1));
+}

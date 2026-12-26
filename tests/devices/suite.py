@@ -143,7 +143,7 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
     here, before = device(name), json.loads(Path(environment).read_text())
     variables = {key: value for key, value in os.environ.items() if before.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
     own = Path.cwd()
-    if here.shares_files or not here.has_files:
+    if here.shares_files:
         return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
     # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
     # relative path. What the program changes there is changed here at its end.
