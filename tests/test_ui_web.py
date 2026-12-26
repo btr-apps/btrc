@@ -625,6 +625,13 @@ class UIWebTest(WindowTest):
 
         x, y = browser.ask("(() => { const place = [...document.querySelectorAll('#n0 label')].find((each) => each.innerText.startsWith('Here')).getBoundingClientRect(); "
                           "return [place.x + 20, place.y + place.height / 2]; })()")
+        # A press beside it closes the menu, and so does Escape. The keys go back to where they were.
+        browser.ask("document.querySelector('#n0 input').focus()")
+        for closes in (lambda: browser.click(x + 300, y + 200), lambda: browser.key("Escape", number=27)):
+            browser.click(x, y, button="right")
+            browser.wait_for("document.activeElement.matches('.menu button')")
+            closes()
+            self.shows(browser, "[document.querySelectorAll('.menu').length, document.activeElement.localName]", [0, "input"])
         browser.click(x, y, button="right")
         browser.wait_for("document.querySelectorAll('.menu button').length === 4")
         self.assertEqual(browser.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True, False])

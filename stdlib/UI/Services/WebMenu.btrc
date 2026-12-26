@@ -8,8 +8,11 @@ import Library.UI.Services.{UIServices, WebPromise};
 /// The class of the element of an open menu.
 const string MENU_CLASS = "menu";
 
-/// A menu of the page. It's in front of everything while it's open, and closes when a person clicks beside it or presses Escape,
-/// which the browser does. A menu in it stands in its place, below its name.
+/// A menu of the page. It's in front of everything while it's open, and closes when a person presses beside it or presses Escape. A menu in
+/// it stands in its place, below its name.
+///
+/// A browser would close a popover of the kind `auto` by itself. But Firefox does so at the end of the press that has opened it, since the
+/// right button opens a menu when it goes down.
 class WebMenu implements IMenuPeer {
 	private const string name;
 	private @ui Function<void(string)>? onInvoke;
@@ -18,6 +21,8 @@ class WebMenu implements IMenuPeer {
 	private Vector<MenuEntry> shown = [];
 	private Element? open = null;
 	private OnEvent? heard = null;
+	/// What had the keys before the menu opened.
+	private Element? before = null;
 	private bool isClosed = false;
 
 	WebMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
@@ -97,7 +102,9 @@ class WebMenu implements IMenuPeer {
 			return;
 		}
 		Element menu = makeBox("div", MENU_CLASS, "menu");
-		Element_setAttribute(menu, "popover", "auto");
+		Element_setAttribute(menu, "popover", "manual");
+		// It has the keys itself if nothing in it can be chosen.
+		Element_setAttribute(menu, "tabindex", "-1");
 		OnEvent heard = OnEvent((event) => {
 			try {
 				if (event != null) {
@@ -109,9 +116,10 @@ class WebMenu implements IMenuPeer {
 		});
 		self.heard = heard;
 		self.open = menu;
-		for type in ["click", "keydown", "toggle"] {
-			listen(heard, menu, type, false);
-		}
+		self.before = Document_activeElement(Window_document());
+		listen(heard, menu, "click", false);
+		listen(heard, menu, "keydown", false);
+		listen(heard, wholePage(), "pointerdown", true);
 		self.addRows(menu);
 		Node_appendChild(parent, menu);
 		HTMLElement_showPopover(menu);
@@ -176,9 +184,16 @@ class WebMenu implements IMenuPeer {
 				if (key == "ArrowDown" || key == "ArrowUp") {
 					Event_preventDefault(event);
 					self.focusNext(menu, key == "ArrowDown" ? 1 : -1);
+				} else if (key == "Escape" || key == "Tab") {
+					// The browser goes on with Tab from what has the keys then.
+					self.hide();
+					if (key == "Escape") {
+						Event_preventDefault(event);
+					}
 				}
-			case "toggle":
-				if (ToggleEvent_newState(event) == "closed") {
+			case "pointerdown":
+				Element? pressed = Event_target(event);
+				if (pressed == null || Element_closest(pressed, "." + MENU_CLASS) == null) {
 					self.hide();
 				}
 			default:
@@ -200,24 +215,31 @@ class WebMenu implements IMenuPeer {
 				break;
 			}
 		}
-		if (row != null) {
-			HTMLElement_focus(row, JSON_parse("{}"));
-		}
+		bool canHaveKeys = row != null && Element_matches(row, "button:enabled");
+		HTMLElement_focus(canHaveKeys && row != null ? row : menu, JSON_parse("{}"));
 	}
 
 	@noThrow private void hide() {
 		Element? menu = self.open;
 		OnEvent? heard = self.heard;
+		Element? before = self.before;
 		self.open = null;
 		self.heard = null;
-		heard?.close();
+		self.before = null;
 		try {
+			if (heard != null) {
+				unlisten(heard, wholePage(), "pointerdown", true);
+			}
 			if (menu != null) {
-				// The keys go back to where they were.
+				bool hasKeys = Element_matches(menu, ":focus-within");
 				HTMLElement_hidePopover(menu);
 				Element_remove(menu);
+				if (hasKeys && before != null) {
+					HTMLElement_focus(before, JSON_parse("{\"preventScroll\":true}"));
+				}
 			}
 		} catch (IError ignored) {}
+		heard?.close();
 	}
 
 	@noThrow public void close() {
@@ -227,4 +249,8 @@ class WebMenu implements IMenuPeer {
 		self.stateOf = null;
 		self.onUpdate = null;
 	}
+}
+
+Element wholePage() {
+	return Document_documentElement(Window_document());
 }
