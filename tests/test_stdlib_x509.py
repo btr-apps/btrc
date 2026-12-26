@@ -801,13 +801,12 @@ void main() {
 			Console.print(text);
 		}
 	}
-	for tag in certificate.sanOtherTags {
+	for tag in certificate.sanTags {
 		Console.print(tag);
 	}
 }
 """, args=[str(names / "cert.pem")])
-        # A constraint on mail addresses, URIs or registered numbers still refuses the certificate.
-        self.assertEqual(lines, ["localhost", "one@example.com", "two@example.com", "spiffe://example.com/server", "129", "134", "136"])
+        self.assertEqual(lines, ["localhost", "one@example.com", "two@example.com", "spiffe://example.com/server", "129", "134", "130", "136"])
 
 
 if __name__ == "__main__":

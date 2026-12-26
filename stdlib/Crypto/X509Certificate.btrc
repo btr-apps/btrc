@@ -105,9 +105,11 @@ public class X509Certificate {
 	public Vector<string> sanMailAddresses = Vector<string>();
 	/// URIs in the `SubjectAltName`, as they are written there.
 	public Vector<string> sanURIs = Vector<string>();
-	/// Tags of the kinds of `GeneralName` that this certificate has and whose constraints a chain's check doesn't know, so that it refuses any:
-	/// all but the first three above. A mail address in the subject counts too.
-	public Vector<u8> sanOtherTags = Vector<u8>();
+	/// Tags of the kinds of `GeneralName` in the `SubjectAltName`.
+	public Vector<u8> sanTags = Vector<u8>();
+	/// Mail addresses that stand elsewhere: in the subject, and in the `SubjectAltName` as a `SmtpUTF8Mailbox` (RFC 9598), which can have letters that
+	/// aren't ASCII before the `@`. Constraints on mail addresses are about them too.
+	Vector<string> otherMailAddresses = Vector<string>();
 	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
 	public Optional<const MemoryRange<u8>> subjectKeyId = null;
 	/// Optional `AuthorityKeyIdentifier.keyIdentifier` bytes (`2.5.29.35`).
@@ -180,6 +182,7 @@ public class X509Certificate {
 		self.canonicalIssuer = issuer.canonical;
 		self.canonicalSubject = subject.canonical;
 		self.subjectCommonName = subject.commonName;
+		self.otherMailAddresses = subject.mailAddresses;
 		self.notBeforeUnix = times[0].asUnixSeconds();
 		self.notAfterUnix = times[1].asUnixSeconds();
 		self.publicKey = parsePublicKeyInfo(tbs[at + 5]);
@@ -189,9 +192,6 @@ public class X509Certificate {
 		self.isSelfIssued = subject.canonical == issuer.canonical;
 		if (self.notBeforeUnix > self.notAfterUnix) {
 			throw FormatError("X.509 certificate validity notBefore exceeds notAfter");
-		}
-		if (subject.hasMailAddress) {
-			self.addOtherTag(X509_GN_MAIL_TAG);
 		}
 		// What may follow comes in this order: issuerUniqueID, subjectUniqueID, the extensions.
 		u8 last = 0;
@@ -319,19 +319,20 @@ public class X509Certificate {
 					self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
 				case X509_GN_MAIL_TAG:
 					self.sanMailAddresses.push(name.asIA5Text());
-					self.addOtherTag(name.tag);
 				case X509_GN_URI_TAG:
 					self.sanURIs.push(name.asIA5Text());
-					self.addOtherTag(name.tag);
+				case X509_GN_OTHER_TAG:
+					Vector<ASN1Element> parts = name.children();
+					if (parts.length == 2 && parts[0].tag == ASN1_TAG_OID && parts[0].asOIDString() == OID_SMTP_UTF8_MAILBOX) {
+						Vector<ASN1Element> values = parts[1].children();
+						self.otherMailAddresses.push(values.length == 1 && values[0].isText ? values[0].asTextString() : "");
+					}
 				default:
-					self.addOtherTag(name.tag);
+					break;
 			}
-		}
-	}
-
-	private void addOtherTag(u8 tag) {
-		if (!self.sanOtherTags.contains(tag)) {
-			self.sanOtherTags.push(tag);
+			if (!self.sanTags.contains(name.tag)) {
+				self.sanTags.push(name.tag);
+			}
 		}
 	}
 
