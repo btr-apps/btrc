@@ -1,6 +1,6 @@
 //! DebugSession: one run of a program under the debugger: where it is, what is in its variables, and how it goes on.
 
-import BtrcEditor.{Debugger, DebugNames, DebugValues, Engine};
+import BtrcEditor.{Debugger, DebugNames, DebugValues, Engine, Guard};
 import EngineClient.EngineClient;
 import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode};
@@ -63,7 +63,10 @@ class DebugSession {
 	private Vector<Opened> opened = [];
 	private Map<i64, Frame> frames = Map<i64, Frame>();
 	private Step? step = null;
-	private bool isPausing = false;
+	bool isPausing = false;
+	private Guard? guard = null;
+	/// The answer about threads that the debugger gave last. An editor can only pause a program that has one.
+	private JSONValue known = JSON.parse("{\"threads\":[{\"id\":1,\"name\":\"main\"}]}");
 
 	/// Starts the debugger and an engine for the package, until `end`.
 	DebugSession(BlockingQueue<Arrival> arrivals, string package) {
@@ -163,7 +166,7 @@ class DebugSession {
 	/// The variables of a function that have a value where the program is.
 	private Vector<NamedValue> variablesOf(Frame frame) {
 		JSONNode scopes = self.debugger.ask("scopes", {"frameId": JSONValue.Int(frame.number)});
-		Vector<RawValue> raw = self.values.parts(scopes["body"]["scopes"].items[0]["variablesReference"].integerOr(0), frame.number);
+		Vector<RawValue> raw = self.values.read(scopes["body"]["scopes"].items[0]["variablesReference"].integerOr(0), frame.number);
 		JSONNode known = self.engine.ask("variables", {"path": JSONValue.Text(frame.path), "line": JSONValue.Int(frame.line)});
 		Map<string, RawValue> made = Map<string, RawValue>();
 		Vector<string> names = raw.map((each) => each.name);
@@ -319,10 +322,19 @@ class DebugSession {
 		self.debugger.ask(command, {"threadId": JSONValue.Int(thread)});
 	}
 
+	/// The program's threads. While it runs the debugger can't always tell, and then it's those that it told last.
+	JSONValue threads() {
+		JSONNode found = self.debugger.ask("threads", Map<string, JSONValue>());
+		if (found["success"].boolean) {
+			self.known = found["body"].value;
+		}
+		return self.known;
+	}
+
 	/// Has the program stop where it is.
 	void pause(i64 thread) {
-		self.isPausing = true;
 		self.debugger.ask("pause", {"threadId": JSONValue.Int(thread)});
+		self.isPausing = true;
 	}
 
 	/// The program has stopped. Returns what the editor is told, or null if a step goes on because the program isn't at a line that the
@@ -342,7 +354,10 @@ class DebugSession {
 		}
 		i64 thread = chosen["threadId"].integerOr(0);
 		Vector<Frame> top = self.framesOf(thread, 0, 1);
-		string? reason = self.reasonOf(chosen["reason"].textOr(""), thread, top);
+		// The debugger has breakpoints of its own, with numbers below zero, and a pause can stop the program there.
+		JSONNode hit = chosen["hitBreakpointIds"];
+		bool isInternal = hit.exists && hit.items.length > 0 && hit.items[0].integerOr(0) < 0;
+		string? reason = self.reasonOf(isInternal ? "pause" : chosen["reason"].textOr(""), thread, top);
 		if (reason == null) {
 			return null;
 		}
@@ -395,12 +410,26 @@ class DebugSession {
 		return found["success"].booleanOr(false) ? self.values.show(RawValue(found["body"], 0)).text : "";
 	}
 
-	/// Ends the program.
+	/// Has a guard look after the program, which runs from now on.
+	void watch(i64 pid) {
+		self.guard = Guard(pid);
+	}
+
+	/// Ends the program if it still runs, and doesn't rely on the debugger for that.
+	void endProgram() {
+		Guard? guard = self.guard;
+		self.guard = null;
+		self.isPausing = false;
+		guard?.end();
+	}
+
+	/// Ends the program and all that this session has started.
 	void end() {
 		try {
 			self.debugger.ask("disconnect", {"terminateDebuggee": JSONValue.Bool(true)});
 		} catch (IError ignored) {}
 		self.debugger.end();
+		self.endProgram();
 		// It can still have an answer that nobody reads.
 		try {
 			self.engine.child.kill();

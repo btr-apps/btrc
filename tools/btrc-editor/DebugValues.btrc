@@ -135,6 +135,14 @@ class DebugValues {
 		if (known != null || inside == 0) {
 			return known || [];
 		}
+		Vector<RawValue> made = self.read(inside, frame);
+		self.known[inside] = made;
+		return made;
+	}
+
+	/// The same without keeping it: the debugger has one number for the variables of all functions, and means the function that it was
+	/// asked about last.
+	Vector<RawValue> read(i64 inside, i64 frame) {
 		Vector<RawValue> made = [];
 		JSONNode answer = self.debugger.ask("variables", {"variablesReference": JSONValue.Int(inside)});
 		for each in answer["body"]["variables"].items {
@@ -145,7 +153,6 @@ class DebugValues {
 				made.push(part);
 			}
 		}
-		self.known[inside] = made;
 		return made;
 	}
 

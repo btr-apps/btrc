@@ -1,0 +1,42 @@
+//! Guard: ends the program under the debugger when nobody else does.
+//!
+//! The debugger ends the program together with itself, but not if it's killed or crashes, or if this server goes while the program is
+//! just stopping or going on. Then the program would run on, and nobody would know of it. So a second run of this executable waits until
+//! its input ends, which the system sees to however this server ends, and then ends the program.
+
+import Library.System.{OtherProcess, Process, SignalListener, StdioStream};
+
+/// How long the guard may take to end the program and itself.
+const i64 GUARD_GRACE_MS = 2000;
+
+/// The guard of a program that runs, as this server has it.
+class Guard {
+	private const ChildProcess child;
+
+	Guard(i64 pid) {
+		self.child = Process.spawn(Process.executablePath(), ["guard", f"{pid}"], pipes = true);
+	}
+
+	/// Ends the program if it still runs.
+	void end() {
+		try {
+			self.child.input.close();
+			self.child.stop(GUARD_GRACE_MS);
+		} catch (IError ignored) {}
+		self.child.close();
+	}
+}
+
+/// What the guard itself does: waits for the end of `input`, and ends the program with the number `pid` then.
+void guard(i32 pid, StdioStream input) {
+	// Ctrl-C and the end of a terminal reach this process together with the server. It has to outlive the server.
+	SignalListener signals = SignalListener();
+	try {
+		OtherProcess? program = OtherProcess.find(pid);
+		MemoryRange<u8> unused = MemoryRange.allocate<u8>(1);
+		while (input.read(unused) > 0) {}
+		program?.end();
+	} finally {
+		signals.close();
+	}
+}
