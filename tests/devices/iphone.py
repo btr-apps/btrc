@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from . import ROOT, Device, Streams, alone, made, through, wait
@@ -136,13 +137,15 @@ class Simulator(Device):
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         variables = {f"SIMCTL_CHILD_{name}": value for name, value in variables.items()} | {
             "SIMCTL_CHILD_BTRC_ROOM": str(room), "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": str(self.entering())}
-        if program.suffix != ".app" and has_windows(program):  # a test has built it, so nobody has said how the app is called
-            (nameless := room.parent / "package").mkdir()
-            (nameless / "btrc.toml").write_text(f'[package]\nname = "{program.name}"\n')
-            program = packed(nameless, program, room.parent / f"{program.name}.app")
-        if program.suffix == ".app":
-            with alone(self.home / "screen"):
-                return self.run_app(program, arguments, timeout, room, streams, variables)
+        if program.suffix == ".app" or has_windows(program):
+            with tempfile.TemporaryDirectory(prefix="btrc-app-") as folder:
+                beside = Path(os.path.realpath(folder))  # `room` can be any folder, also one of the owner's
+                if program.suffix != ".app":  # a test has built it, so nobody has said how the app is called
+                    (nameless := beside / "package").mkdir()
+                    (nameless / "btrc.toml").write_text(f'[package]\nname = "{program.name}"\n')
+                    program = packed(nameless, program, beside / f"{program.name}.app")
+                with alone(self.home / "screen"):
+                    return self.run_app(program, arguments, timeout, room, beside, streams, variables)
         with through(["/usr/bin/xcrun", "simctl", "spawn", self.known, program, *arguments], streams, environment(**variables)) as process:
             try:
                 wait(lambda: process.poll() is not None, timeout, room, self.picture)
@@ -152,8 +155,8 @@ class Simulator(Device):
                 raise
         return process.returncode
 
-    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict) -> int:
-        output, go = room.parent / "output", room.parent / "go"
+    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, beside: Path, streams: Streams, variables: dict) -> int:
+        output, go = beside / "output", beside / "go"
         name = plistlib.loads((program / "Info.plist").read_bytes())["CFBundleIdentifier"]
         xcrun("simctl", "install", self.known, program)
         try:

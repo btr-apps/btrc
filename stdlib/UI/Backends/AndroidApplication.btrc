@@ -1,0 +1,282 @@
+//! AndroidApplication: an app of Android, with its activities. Each shows one window.
+//!
+//! Android has the loop, so `run` returns at once. It makes the first activity, ends one when it likes, and makes another one for the
+//! same window. What the window shows stays: only the views are made again.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Geometry.Rect;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidBackend, AndroidFrames, AndroidLook, AndroidWindow, UIBackend};
+import Library.UI.Input.Keymap;
+import Library.UI.Services.{AndroidServices, UIServices};
+import Library.UI.Tree.{Session, Values};
+
+/// What a session starts with as the rate of a window that is on no display yet, until `followWindow` tells the real one.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+/// What an activity is told when it's started: which window it shows. And what it's told here: how many there were before it.
+const string WINDOW_NUMBER = "btrc.window";
+const string ACTIVITY_NUMBER = "btrc.activity";
+/// `Intent.FLAG_ACTIVITY_NEW_DOCUMENT`, `_MULTIPLE_TASK`, `_NEW_TASK` and `_LAUNCH_ADJACENT`: a window beside the others.
+const i32 BESIDE_THE_OTHERS = 0x80000 | 0x8000000 | 0x10000000 | 0x1000;
+
+/// A window of the app, and the activity that shows it.
+class AndroidPlace {
+	/// It stays, also when Android has ended the activity and makes another one.
+	const i32 number;
+	const string title;
+	const AndroidBackend backend;
+	/// The activity, and its number, or null and 0 while there is none.
+	Activity? activity = null;
+	i32 shownBy = 0;
+
+	@noThrow AndroidPlace(i32 number, string title, @closes AndroidBackend backend) {
+		self.number = number;
+		self.title = title;
+		self.backend = backend;
+	}
+}
+
+/// How many points the shorter side of the display of `activity` has.
+f64 shorterSideFor(Activity activity) {
+	WindowManager? manager = Activity_getWindowManager(activity);
+	Display? display = manager != null ? WindowManager_getDefaultDisplay(manager) : null;
+	SystemWindow? window = Activity_getWindow(activity);
+	if (display == null || window == null) {
+		return 0.0;
+	}
+	return f64(Math.min(Display_getWidth(display), Display_getHeight(display))) / lengthIn(contextOf(window), UNIT_POINT, 1.0);
+}
+
+/// The number that `activity` was told by `name`, or 0.
+i32 numberIn(Activity activity, string name) {
+	Intent? told = Activity_getIntent(activity);
+	return told != null ? Intent_getIntExtra(told, name, 0) : 0;
+}
+
+class AndroidApplication implements IUIApplication {
+	private const Vector<AndroidPlace> places = [];
+	private const AndroidServices system = AndroidServices();
+	private Function<void()>? open = null;
+	private Function<void()>? another = null;
+	private Function<void()>? end = null;
+	private AndroidActivity? life = null;
+	private AndroidWake? wake = null;
+	/// An activity that has no window yet, until one takes it.
+	private Activity? free = null;
+	/// How many activities and windows there were so far.
+	private i32 activities = 0;
+	private i32 windows = 0;
+
+	AndroidApplication() {}
+
+	public IUIServices services { get => self.system; }
+	public bool isApple { get => false; }
+
+	/// A tablet or a desktop shows windows beside each other. On a phone a second one would only cover the first.
+	public bool hasManyWindows {
+		get {
+			Activity? activity = self.system.activity;
+			return activity != null && shorterSideFor(activity) >= TABLET_SIDE;
+		}
+	}
+
+	public bool? isPackedForManyWindows { get => AndroidApp.isPackedForManyWindows(); }
+
+	/// Android has all keys with the Meta key for itself, and those that change the app.
+	public bool keepsKeys(string shortcut) {
+		KeyChord? chord = KeyChord.parse(shortcut);
+		return chord != null && chord.meta || isOneOfKeys(shortcut, ["Alt+Tab", "Shift+Alt+Tab"], false);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		self.open = open;
+		self.another = another;
+		self.end = end;
+		self.wake = AndroidWake();
+		self.life = AndroidActivity((activity, _state) => {
+			if (activity != null) {
+				self.enter(activity);
+			}
+		}, (activity) => {
+			quietly(() => {
+				self.system.activity = activity || self.system.activity;
+				self.placeOf(activity).backend?.setShown(true);
+			});
+		}, (activity) => {
+			quietly(() => {
+				self.placeOf(activity).backend?.setShown(false);
+			});
+		}, (activity) => {
+			quietly(() => {
+				self.leave(activity);
+			});
+		}, (activity, _configuration) => {
+			quietly(() => {
+				self.placeOf(activity).backend?.followConfiguration();
+			});
+		}, (_activity, question, result, answer) => {
+			quietly(() => {
+				self.system.takeAnswer(question, result, answer);
+			});
+		}, (activity, hasFocus) => {
+			quietly(() => {
+				self.placeOf(activity).backend?.setActive(hasFocus);
+			});
+		}, (activity) => {
+			quietly(() => {
+				self.placeOf(activity).backend?.expectTouch();
+			});
+		});
+	}
+
+	/// The window that `activity` shows, or null.
+	private AndroidPlace? placeOf(Activity? activity) {
+		i32 number = activity != null ? numberIn(activity, ACTIVITY_NUMBER) : 0;
+		for place in self.places {
+			if (number != 0 && place.shownBy == number) {
+				return place;
+			}
+		}
+		return null;
+	}
+
+	private void give(AndroidPlace place, Activity activity) {
+		place.activity = activity;
+		place.shownBy = numberIn(activity, ACTIVITY_NUMBER);
+	}
+
+	/// Takes an activity that Android has made: the first one, one for a window that waits, or another one for a window that had one.
+	@noThrow private void enter(Activity activity) {
+		quietly(() => {
+			AndroidApp.enter(activity);
+		});
+		try {
+			self.system.activity = activity;
+			self.activities += 1;
+			Intent? told = Activity_getIntent(activity);
+			if (told != null) {
+				Intent_putExtra_3(told, ACTIVITY_NUMBER, self.activities);
+			}
+			i32 number = numberIn(activity, WINDOW_NUMBER);
+			for place in self.places {
+				if (place.number == number) {
+					Activity? before = place.activity;
+					if (before != null && self.another != null && self.hasManyWindows) {
+						// The person has started the app once more, for one more window.
+						number = self.windows;
+						break;
+					}
+					self.give(place, activity);
+					place.backend.moveTo(activity, place.title);
+					if (before != null) {
+						// Another app has started this one once more, over the activity that was there.
+						Activity_finish(before);
+					}
+					return;
+				}
+			}
+			Function<void()>? open = self.open || (number == self.windows ? self.another : null);
+			self.open = null;
+			if (open == null) {
+				// Android remembers it from an earlier run of the program, and the app has no such window now.
+				Activity_finish(activity);
+				return;
+			}
+			self.windows = number;
+			self.free = activity;
+			open();
+			if (self.free != null) {
+				// The window couldn't be made.
+				self.free = null;
+				Activity_finish(activity);
+			}
+		} catch (IError error) {
+			// Nobody is there to catch it, and without a window the app shows nothing.
+			tellOfError(error);
+			quietly(() => {
+				Activity_finish(activity);
+			});
+		}
+	}
+
+	/// Follows Android, which has ended `activity`. The window goes with it only if the person or the app has closed it. The last one ends
+	/// the app.
+	private void leave(Activity? activity) {
+		AndroidPlace? place = self.placeOf(activity);
+		if (place != null && activity != null) {
+			place.activity = null;
+			place.shownBy = 0;
+			if (!Activity_isFinishing(activity)) {
+				return;
+			}
+			place.backend.session?.closeAtOnce();
+			for (i64 i = 0; i < self.places.length; i += 1) {
+				if (self.places[i] === place) {
+					self.places.removeAt(i);
+					break;
+				}
+			}
+		}
+		Function<void()>? end = self.end;
+		if (self.places.isEmpty && end != null) {
+			self.end = null;
+			end();
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 _width, f64 _height) {
+		Activity? free = self.free;
+		Activity? activity = free || self.system.activity;
+		if (activity == null) {
+			throw StateError("an app of Android has no activity before `UI.run`");
+		}
+		self.free = null;
+		i32 number = self.windows;
+		AndroidPlace place = AndroidPlace(number, title, AndroidBackend(activity, title, free != null ? null : () => {
+			self.start(number);
+		}));
+		AndroidBackend backend = place.backend;
+		self.windows += 1;
+		self.places.push(place);
+		if (free != null) {
+			Intent? told = Activity_getIntent(free);
+			if (told != null) {
+				Intent_putExtra_3(told, WINDOW_NUMBER, number);
+			}
+			self.give(place, free);
+		}
+		return OpenedWindow(backend, backend.size, backend.rate || RATE_WITHOUT_DISPLAY, backend.density, backend.themeMode, backend);
+	}
+
+	@noThrow public void askForWindow() {
+		try {
+			self.start(self.windows);
+		} catch (IError error) {
+			tellOfError(error);
+		}
+	}
+
+	/// Has Android make an activity for the window `number`. On a phone it covers the one that is there, and going back closes it. A tablet
+	/// or a desktop shows it beside that one.
+	private void start(i32 number) {
+		Activity? from = self.system.activity;
+		if (from == null) {
+			throw StateError("Android makes a window only for an app that has one");
+		}
+		Intent intent = Intent_new_1();
+		ComponentName? name = Activity_getComponentName(from);
+		if (name != null) {
+			Intent_setComponent(intent, name);
+		}
+		Intent_putExtra_3(intent, WINDOW_NUMBER, number);
+		if (self.hasManyWindows) {
+			Intent_addFlags(intent, BESIDE_THE_OTHERS);
+		}
+		Activity_startActivity(from, intent);
+	}
+}
+
+IUIApplication platformApplication() {
+	return AndroidApplication();
+}

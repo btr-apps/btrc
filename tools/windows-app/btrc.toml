@@ -1,0 +1,7 @@
+# Makes an app for Windows from a program that btrc has built: a folder with the program, its icon and its files, and the same as a zip.
+[package]
+name = "WindowsApp"
+stdlib = ["Library.Core", "Library.System"]
+
+[dependencies]
+AppFacts = { path = "../app-facts" }

@@ -1,0 +1,92 @@
+//! AndroidSliders: what fingers, the keys and TalkBack do with the sliders of Android. Each drag is one step for undo.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+
+/// A slider that a person moves.
+class MovingSlider {
+	const Handle<View> node;
+	/// Whether a finger is on it.
+	bool isHeld = false;
+	/// Whether it has moved since the last frame.
+	bool hasMoved = false;
+
+	MovingSlider(Handle<View> node) {
+		self.node = node;
+	}
+}
+
+class AndroidSliders {
+	private const Vector<MovingSlider> moving = [];
+
+	/// Whether no slider moves.
+	bool isEmpty { get => self.moving.isEmpty; }
+
+	/// Whether a person moves the slider `node`, which then stays where they have it.
+	bool has(Handle<View> node) {
+		return self.find(node) != null;
+	}
+
+	private MovingSlider? find(Handle<View> node) {
+		for slider in self.moving {
+			if (slider.node == node) {
+				return slider;
+			}
+		}
+		return null;
+	}
+
+	private MovingSlider take(Handle<View> node) {
+		MovingSlider? known = self.find(node);
+		if (known != null) {
+			return known;
+		}
+		MovingSlider made = MovingSlider(node);
+		self.moving.push(made);
+		return made;
+	}
+
+	/// Notes that a finger has come to the slider `node` or has left it.
+	void hold(Handle<View> node, bool isHeld) {
+		self.take(node).isHeld = isHeld;
+	}
+
+	/// Shows that the slider `node` has moved to `value`.
+	void move(ControlHost host, Handle<View> node, f64 value) {
+		self.take(node).hasMoved = true;
+		host.dispatchSlider(node, value, false);
+	}
+
+	/// Ends the drags that rest in this frame, which haven't moved and have no finger, since TalkBack and the keys move a slider without
+	/// one. `rested` hears of each. Returns whether another frame has to look again.
+	bool showFrame(ControlHost host, @ui Function<void(Handle<View>)> rested) {
+		bool isMoving = false;
+		for (i64 i = self.moving.length - 1; i >= 0; i -= 1) {
+			MovingSlider slider = self.moving[i];
+			if (slider.hasMoved) {
+				slider.hasMoved = false;
+				isMoving = true;
+			} else if (!slider.isHeld) {
+				self.moving.removeAt(i);
+				host.commitSlider(slider.node);
+				rested(slider.node);
+			}
+		}
+		return isMoving;
+	}
+
+	/// Lets go of the slider `node`, which goes away.
+	void forget(Handle<View> node) {
+		for (i64 i = 0; i < self.moving.length; i += 1) {
+			if (self.moving[i].node == node) {
+				self.moving.removeAt(i);
+				return;
+			}
+		}
+	}
+
+	void clear() {
+		self.moving.clear();
+	}
+}
