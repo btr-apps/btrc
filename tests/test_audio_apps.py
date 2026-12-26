@@ -264,7 +264,10 @@ void main() {
 		devices.setMicrophoneAccess(MicrophoneAccess.Allowed);
 		frames(session, devices, "sound", () => texts(session).contains(" ms"));
 		Console.print(texts(session));
+		// The first block comes after silence for all the time in which the app could not record.
 		i64 begin = devices.played("virtual", 0).length;
+		frames(session, devices, "the first block", () => devices.played("virtual", 0).length > begin);
+		begin = devices.played("virtual", 0).length;
 		frames(session, devices, "a second of sound", () => devices.played("virtual", 0).length > begin + 48000);
 		f32 loudest = 0.0;
 		for sample in devices.played("virtual", 0) { loudest = Math.max(loudest, sample); }
@@ -274,8 +277,8 @@ void main() {
 	});
 }
 """, imports=APP)
+        self.assertRegex(lines[0], r"Virtual virtual to Virtual virtual, \d+\.\d ms$")
         self.assertEqual(lines[1:], ["29"])
-        print(lines[0])
 
 
 if __name__ == "__main__":
