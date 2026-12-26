@@ -98,7 +98,7 @@ class NodeLetters {
 			u32 on = u32(part + self.parts[i]);
 			for (i64 at = 0; at < text.glyphs.length; at += 1) {
 				PlacedGlyph glyph = text.glyphs[at];
-				next += rows.setGlyph(next, on, face, i64(glyph.glyph), text.size, f64(glyph.x), f64(glyph.y)) ? 1 : 0;
+				next += rows.setGlyph(next, on, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x), f64(glyph.y)) ? 1 : 0;
 			}
 		}
 		PlacedSign? sign = self.sign;
