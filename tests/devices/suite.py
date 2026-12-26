@@ -281,8 +281,10 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
             if Path(temporary, each).is_dir():
                 skip = (f"--exclude={name}" for name in ("build", "store", "stdlib", "spec", *PACKAGES))
                 command = ["tar", "-c", "--sparse", "--hard-dereference", *skip, "-C", temporary, each]
-                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
-                    subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
+                for left in reversed(range(10)):  # a file that becomes shorter while `tar` reads it can spoil the whole archive
+                    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
+                        if not subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=not left).returncode:
+                            break
         for file in room.rglob("*"):
             leads = os.readlink(file) if file.is_symlink() else ""
             # What this computer built with is too long for the `tar` of Android 10, and no file on a phone can have a TB.
