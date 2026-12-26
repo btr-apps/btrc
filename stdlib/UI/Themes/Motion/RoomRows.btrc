@@ -57,14 +57,14 @@ public class RoomRows {
 
 	private void write(Room room) {
 		self.rows.next[0] = f32x4(f32(room.height), f32(room.padding), f32(room.gap), f32(room.across));
-		self.rows.next[1] = f32x4(f32(room.width), 0.0, 0.0, 0.0);
+		self.rows.next[1] = f32x4(f32(room.width), f32(room.between), 0.0, 0.0);
 	}
 
 	/// The room of `row` in this frame. Nothing of it is below 0, wherever a spring goes.
 	public Room seenAt(i64 row) {
 		f32x4 now = self.rows.shownAt(row, 0);
-		f64 width = f64(self.rows.shownAt(row, 1).x);
-		return Room(Math.max(f64(now.x), 0.0), Math.max(f64(now.y), 0.0), Math.max(f64(now.z), 0.0), Math.max(f64(now.w), 0.0), Math.max(width, 0.0));
+		f32x4 rest = self.rows.shownAt(row, 1);
+		return Room(Math.max(f64(now.x), 0.0), Math.max(f64(now.y), 0.0), Math.max(f64(now.z), 0.0), Math.max(f64(now.w), 0.0), Math.max(f64(rest.x), 0.0), Math.max(f64(rest.y), 0.0));
 	}
 
 	/// Moves everything on by `seconds`.

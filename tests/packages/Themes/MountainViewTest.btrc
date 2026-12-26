@@ -106,6 +106,25 @@ i64 difference(Color one, Color other) {
 	}
 }
 
+@test void aLevelIsFlatAndWhatIsBeingDoneSwings() {
+	MountainView theme = MountainView();
+	Part part = theme.part(Piece.ProgressFill, 100.0);
+	part.value = 0.5;
+	Expect.isTrue(theme.progressFill(part).wave.height == 3.0);
+	part.isMeter = true;
+	Expect.isTrue(theme.progressFill(part).wave.height == 0.0);
+}
+
+@test void theRowsOfASectionAreTilesWithTheWindowBetweenThem() {
+	MountainView theme = MountainView();
+	Part part = theme.part(Piece.Divider, 100.0);
+	part.place = Place.Card;
+	Expect.equal(theme.room(Piece.Divider, part).height, 2.0);
+	Expect.isTrue(theme.divider(part).ground.from == theme.window(part).ground.from);
+	part.place = Place.Window;
+	Expect.equal(theme.room(Piece.Divider, part).height, 1.0);
+}
+
 @test void theSignForWaitingHasAnotherShapeWithEachBeat() {
 	MountainView theme = MountainView();
 	Part part = theme.part(Piece.ProgressFill);
