@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import queries, run, scheduler, toolchain  # noqa: E402
-from btrc.build import FORM, Result, build, kept, opened, packed, state_key, state_path  # noqa: E402
+from btrc.build import (FORM, Result, build, kept, opened, packed, sources, state_key,  # noqa: E402
+                        state_path)
 from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
@@ -357,6 +358,15 @@ class Scale(unittest.TestCase):
         shutil.rmtree(workspace.package)
         workspace.package = write_package(workspace.root, modules=modules, functions=functions)
         return workspace
+
+    def test_a_build_folder_that_is_a_link_is_none_of_the_files(self):
+        """It can be on another disk. The files of a tool are all that its folder has, whatever they end in."""
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "elsewhere"))
+            os.makedirs(tool := os.path.join(folder, "tool"))
+            Path(tool, "Main.btrc").write_text("")
+            os.symlink(os.path.join(folder, "elsewhere"), os.path.join(tool, "build"))
+            self.assertEqual([os.path.join(tool, "Main.btrc")], [*sources(tool, tool, ("",))])
 
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
