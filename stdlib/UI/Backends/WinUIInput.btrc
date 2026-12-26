@@ -6,7 +6,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.Backends.{Win32Constants, Win32Input, Win32Keys, Win32Scroll, WinUIViews};
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
@@ -67,8 +67,7 @@ class WinUIInput {
 		}
 		var (x, y, micros) = placeOfPointer(point);
 		if (point.properties.isLeftButtonPressed != true) {
-			session.closeBeside(session.host.hitTest(x, y));
-			session.host.focus.beginInput(); // that isn't a click, so the next one on the same view counts
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(x, y), micros * NANOS_IN_A_MICROSECOND, heldKeys(), button = MouseButton.Secondary)));
 			return;
 		}
 		if (session.dispatchEvent(UISyntheticEvent.PointerDown(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)))) {

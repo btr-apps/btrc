@@ -86,7 +86,7 @@ class Win32Answers {
 				return self.colorField(session.host.tree, self.views.nodeOf(second), first);
 			case WM_CTLCOLORLISTBOX:
 				return self.controls.colorWith(first, self.colors.of(Ink.TextPrimary), self.colors.of(Ink.Elevated));
-			case WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSELEAVE, WM_LBUTTONUP, WM_CAPTURECHANGED:
+			case WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSELEAVE, WM_LBUTTONUP, WM_CAPTURECHANGED:
 				if (message == WM_MOUSEMOVE) {
 					self.hover(session, Handle());
 					self.controls.tellLeave(area.window);
@@ -155,6 +155,10 @@ class Win32Answers {
 			case WM_MOUSELEAVE:
 				self.hover(session, Handle());
 				return null;
+			case WM_RBUTTONDOWN, WM_MBUTTONDOWN:
+				session.closeBeside(node);
+				session.host.focus.beginInput(); // that isn't a click, so the next one on the same view counts
+				return session.host.tree.isValid(node) ? null : 0;
 			case WM_LBUTTONDOWN:
 				session.closeBeside(node);
 				if (!session.host.tree.isValid(node)) {

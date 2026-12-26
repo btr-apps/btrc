@@ -126,6 +126,7 @@ class AndroidInput {
 			self.touched = view;
 			@ui Function<bool(Point)> openMenu = self.openMenu;
 			if ((MotionEvent_getButtonState(event) & SECOND_BUTTONS) != 0) {
+				session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, button = MouseButton.Secondary)));
 				openMenu(at);
 				self.phase = FingerPhase.Away;
 				return;

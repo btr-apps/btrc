@@ -37,6 +37,9 @@ class Win32Input {
 				}
 				self.press(session, area.window, at);
 				return false;
+			case WM_RBUTTONDOWN, WM_MBUTTONDOWN:
+				session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, messageNanos(), heldKeys(), button = MouseButton.Secondary)));
+				return false;
 			case WM_MOUSEMOVE:
 				if (self.scroll.drag(session, area.rect, at)) {
 					return true;

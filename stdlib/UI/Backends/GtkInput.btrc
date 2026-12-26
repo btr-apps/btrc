@@ -107,13 +107,12 @@ class GtkInput {
 		HeldKeys held = heldIn(event);
 		i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
 		if (kind == code(GDK_BUTTON_PRESS())) {
-			if (gdk_event_triggers_context_menu(event) != 0) {
-				if (self.isContent(at)) {
+			bool opensMenu = gdk_event_triggers_context_menu(event) != 0;
+			if (opensMenu || gdk_button_event_get_button(event) != LEFT_BUTTON) {
+				session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, button = MouseButton.Secondary)));
+				if (opensMenu && self.isContent(at)) {
 					backend.openMenuAt(at);
 				}
-				return;
-			}
-			if (gdk_button_event_get_button(event) != LEFT_BUTTON) {
 				return;
 			}
 			self.hasPress = self.isForSession(backend, session, at) && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held)));

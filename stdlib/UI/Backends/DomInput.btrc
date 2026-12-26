@@ -217,6 +217,7 @@ class DomInput {
 		self.firstAt = at;
 		// On a system of Apple's, a click with Control opens the menu as the right button does.
 		if (PointerEvent_button(event) != 0 || session.isAppleShortcuts && PointerEvent_ctrlKey(event)) {
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, heldIn(event), kindIn(event), MouseButton.Secondary)));
 			return;
 		}
 		self.sheet = PointerEvent_pointerType(event) == "touch" ? live.sheetUnder(Event_target(event)) : Handle();

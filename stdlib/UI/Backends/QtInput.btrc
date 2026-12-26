@@ -110,13 +110,14 @@ class QtInput {
 		}
 		HeldKeys held = heldKeysIn(event.modifiers());
 		session.host.held = held;
+		if (event.button() != QtMouseButton.LeftButton) {
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, timeOf(event), held, button = MouseButton.Secondary)));
+			return event.button() == QtMouseButton.RightButton ? backend.openMenuAt(session.host.hitTest(at.x, at.y), at) : self.hasPress;
+		}
+		if (self.hasPress) {
+			return true;
+		}
 		Handle<View> node = session.host.hitTest(at.x, at.y);
-		if (event.button() == QtMouseButton.RightButton) {
-			return backend.openMenuAt(node, at);
-		}
-		if (event.button() != QtMouseButton.LeftButton || self.hasPress) {
-			return self.hasPress;
-		}
 		if (backend.isControl(node)) {
 			session.closeBeside(node);
 			if (isSecond) {
