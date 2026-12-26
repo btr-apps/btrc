@@ -9,7 +9,7 @@ const i64 WIN_DNS_MAX_RESULTS = 256;
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
 Vector<SocketAddr> osResolveHost(string host) {
-	PlatformRawSocket.startWinsock();
+	WinSocket.startWinsock();
 	try {
 		// One socket type, so the resolver lists each address once.
 		ADDRINFOA hints = ADDRINFOA();
@@ -48,6 +48,6 @@ Vector<SocketAddr> osResolveHost(string host) {
 		}
 		throw e.at(host);
 	} finally {
-		PlatformRawSocket.endWinsock();
+		WinSocket.endWinsock();
 	}
 }

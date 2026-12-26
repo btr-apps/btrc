@@ -99,12 +99,14 @@ void show(string name, Function<HTTPResponse()> send) {
 void main(Vector<string> args) {
 	string server = args[1];
 	HTTPClient client = HTTPClient();
-	HTTPHeaders headers = HTTPHeaders();
-	headers.set("X-Asked", "yes");
-	show("get", () => client.get(f"{server}/", headers));
+	show("get", () => {
+		HTTPHeaders headers = HTTPHeaders();
+		headers.set("X-Asked", "yes");
+		return client.get(f"{server}/", headers);
+	});
 	MemoryRange<u8> body = MemoryRange.allocate<u8>(300000);
 	body.fill(7);
-	show("post", () => client.send(HTTPMethod.Post, f"{server}/", body));
+	show("post", () => client.send(HTTPMethod.Post, f"{server}/", body.clone()));
 	show("bytes", () => client.get(f"{server}/bytes"));
 	show("missing", () => client.get(f"{server}/missing"));
 	show("moved", () => client.get(f"{server}/moved"));
@@ -113,9 +115,8 @@ void main(Vector<string> args) {
 	late.requestTimeoutMs = 300;
 	show("late", () => HTTPClient(late).get(f"{server}/late"));
 	show("drips", () => HTTPClient(late).get(f"{server}/drips"));
-	show("interim", () => client.send(HTTPMethod.Post, f"{server}/interim", body));
-	MemoryRange<u8> large = MemoryRange.allocate<u8>(50000000);
-	show("refused", () => client.send(HTTPMethod.Post, f"{server}/refused", large));
+	show("interim", () => client.send(HTTPMethod.Post, f"{server}/interim", body.clone()));
+	show("refused", () => client.send(HTTPMethod.Post, f"{server}/refused", MemoryRange.allocate<u8>(50000000)));
 	HTTPClientConfig stays = HTTPClientConfig();
 	stays.followRedirects = false;
 	show("stays", () => HTTPClient(stays).get(f"{server}/"));
