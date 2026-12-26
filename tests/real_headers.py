@@ -112,10 +112,17 @@ def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: i
         not_tested(f"{test.id()}: built, but there is no Wine to run it")
         return None
     environment = wine_home(folder)
+    home = Path(environment["HOME"])
     # A run that is ended leaves the processes behind that Wine started for it.
     test.addCleanup(end_wine, runner, environment)
-    return subprocess.run([runner, program], cwd=folder, env=environment, capture_output=True, encoding="utf-8", errors="replace",
-                          timeout=seconds)
+    # Into files: one of those processes can go on for good, and would hold the end of a pipe.
+    code = None
+    with (home / "output").open("wb") as output, (home / "errors").open("wb") as errors, contextlib.suppress(subprocess.TimeoutExpired):
+        code = subprocess.run([runner, program], cwd=folder, env=environment, stdout=output, stderr=errors, timeout=seconds).returncode
+    said = [(home / name).read_text(encoding="utf-8", errors="replace") for name in ("output", "errors")]
+    if code is None:
+        test.fail("\n".join((f"{program.name} doesn't end within {seconds} s. It has said:", *said)))
+    return subprocess.CompletedProcess([runner, program], code, *said)
 
 
 @functools.cache

@@ -225,19 +225,23 @@ void stopsFour(TCPListener listener, SocketAddr address) {
 		served += each.join();
 	}
 	Expect.equal(served, 9);
-	Expect.isTrue(listener.accept() == null, "nobody is accepted after that");
+	TCPStream? late = listener.accept();
+	if (late != null) {
+		late.close();
+		throw StateError("a client is accepted after the end");
+	}
 }
 
 void stops() {
 	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.any(), 0));
+	u16 port = 0;
 	try {
-		SocketAddr address = ownAddress(false, listener.localAddr().port);
-		stopsFour(listener, address);
-		listener.close();
-		Expect.equal(failureOf(() => connectTo(address).close()), "connection refused", "after the end");
+		port = listener.localAddr().port;
+		stopsFour(listener, ownAddress(false, port));
 	} finally {
 		listener.close();
 	}
+	Expect.equal(failureOf(() => connectTo(ownAddress(false, port)).close()), "connection refused", "after the end");
 }
 
 public void checkStopping(Report report) {

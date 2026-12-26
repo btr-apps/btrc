@@ -93,9 +93,11 @@ void checkLinks() {
 		HTTPClient client = HTTPClient();
 		string url = f"http://{server.address}/files";
 		Expect.equal(client.get(f"{url}/a.txt").bodyText(), "shown");
-		for path in ["file.txt", "around/", "around/secret.txt", "around/shown/a.txt"] {
+		for path in ["file.txt", "around/", "around/secret.txt"] {
 			Expect.equal(client.get(f"{url}/{path}").statusCode, 404, path);
 		}
+		// This one goes out and comes back in, to the file that is there for all.
+		Expect.equal(client.get(f"{url}/around/shown/a.txt").bodyText(), "shown");
 		client.stop();
 		server.stop(LIMIT_MS);
 	} finally {
