@@ -223,9 +223,17 @@ public struct MIDIMessages implements IIterable<MIDIMessage> {
 
 /// Gives an audio callback what a `MIDIInput` hears. `MIDIInput.takeReader` returns it, and the callback has it alone:
 ///
-/// ```btrc norun
+/// ```btrc
+/// import Library.Audio.MIDIMessage;
+/// import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls, VirtualAudioBackend};
+/// import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine, MIDIInput, MIDIReader, VirtualMIDIBackend};
+/// import Library.Core.Concurrency.MainQueue;
+///
+/// /// A sine wave for the key that went down last.
 /// class Synth implements IAudioCallback {
 /// 	const MIDIReader keys;
+/// 	f64 turn = 0.0;
+/// 	f64 step = 0.0; // The share of a turn that a frame takes.
 ///
 /// 	Synth(@exclusive MIDIReader keys) { self.keys = keys; }
 ///
@@ -233,11 +241,40 @@ public struct MIDIMessages implements IIterable<MIDIMessage> {
 /// 		i64 from = 0;
 /// 		for message in self.keys.read(block) {
 /// 			self.play(block, from, message.frame); // What sounded before it.
-/// 			self.change(message);
+/// 			if (message.kind == MIDIKind.NoteOn) {
+/// 				self.step = 440.0 * Math.pow(2.0, f64(message.note - 69) / 12.0) / block.sampleRate;
+/// 			} else if (message.kind == MIDIKind.NoteOff) {
+/// 				self.step = 0.0;
+/// 			}
 /// 			from = message.frame;
 /// 		}
 /// 		self.play(block, from, block.frames);
 /// 	}
+///
+/// 	@dsp void play(AudioBlock block, i64 from, i64 to) {
+/// 		for (i64 i = from; i < to; i += 1) {
+/// 			self.turn += self.step;
+/// 			self.turn -= Math.floor(self.turn);
+/// 			f32 sample = f32(0.25 * Math.sin(self.turn * Math.tau()));
+/// 			for output in block.outputs { output.tryFillRange(sample, i, 1); }
+/// 		}
+/// 	}
+/// }
+///
+/// void main() {
+/// 	VirtualAudioBackend speakers = VirtualAudioBackend.simple(48000.0, 128); // An app leaves out both and gets its system's.
+/// 	VirtualMIDIBackend keyboards = VirtualMIDIBackend();
+/// 	keyboards.plugIn(MIDIDevice("piano", "Stage Piano", true));
+/// 	AudioEngine audio = AudioEngine(connect = () => speakers);
+/// 	MIDIInput keys = MIDIEngine(() => keyboards).openInput(); // Every keyboard, also one that is plugged in later.
+/// 	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint(), purpose = AudioPurpose.Instrument), Synth(keys.takeReader()));
+/// 	sound.start();
+/// 	while (keys.state != MIDIState.Connected || sound.state != AudioStreamState.Running) { MainThread.waitForValues(10000000); }
+/// 	keyboards.play("piano", MIDIMessage.noteOn(69), speakers.time);
+/// 	speakers.run(0.2);
+/// 	f32 loudest = 0.0;
+/// 	for sample in speakers.played("virtual", 0) { loudest = Math.max(loudest, sample); }
+/// 	Console.print(loudest > 0.2); // => true
 /// }
 /// ```
 ///

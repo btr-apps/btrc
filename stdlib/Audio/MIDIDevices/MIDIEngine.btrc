@@ -28,13 +28,7 @@ import Library.Core.Reactive.StateList;
 import Library.Core.Time.Clock;
 
 /// Listens to devices and plays them. Make one when the window is made, and keep it, or keep only its inputs and outputs, which keep
-/// the engine. A synthesizer needs three lines beside its `AudioEngine`:
-///
-/// ```btrc norun
-/// MIDIInput keys = midi.openInput(); // Every keyboard, also one that is plugged in later.
-/// AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint(), purpose = AudioPurpose.Instrument), Synth(keys.takeReader()));
-/// sound.start();
-/// ```
+/// the engine. `MIDIReader` has a whole synthesizer as its example.
 public class MIDIEngine {
 	private const MIDILink link;
 	private const UnstartedJobQueue<MIDIRequest> requests;
