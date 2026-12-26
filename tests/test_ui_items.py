@@ -338,8 +338,65 @@ void main() {
 }
 """
 
+PIXELS = HEAD + """
+import Library.Core.Math;
+import Library.UI.Inspection;
+import Library.Core.Reactive.StateList;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// All heights that the rows have while the list is scrolled, in pixels, and whether these are whole ones.
+void show(string name, f64 scale, ItemLayout layout, f64 gap) {
+	Vector<string> names = [];
+	for (i64 i = 0; i < 100000; i += 1) { names.push(f"Song {i}"); }
+	StateList<string> songs = StateList<string>(names);
+	Vector<View> cells = [];
+	Vector<i64> heights = [];
+	bool isWhole = true;
+	UISession session = UISession.headless(400, 600, 120.0, backingScale = scale);
+	try {
+		View list = UI.items<string>(songs, (song) => {
+			View cell = UI.label(song.value);
+			cells.push(cell);
+			return cell;
+		}, layout, gap = gap);
+		UI.window("Songs", 400, 600).body(list).mount(session.host);
+		session.sync();
+		for (i64 i = 0; i < 40; i += 1) {
+			for cell in cells {
+				Rect at = session.host.layout.frame.rectOf(session.tree, cell.handle) || Rect();
+				f64 pixels = at.height * scale;
+				isWhole = isWhole && Math.abs(pixels - Math.round(pixels)) < 0.001;
+				i64 height = i64(Math.round(pixels));
+				// A cell that no row uses now has no place.
+				if (height > 0 && !heights.contains(height)) { heights.push(height); }
+			}
+			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 777.7));
+			session.sync();
+		}
+		Console.print(f"{name}, {scale}: {heights} {isWhole}");
+	} finally { session.close(); }
+}
+
+void main() {
+	Vector<f64> scales = [1.0, 1.25, 2.0, 2.625];
+	for scale in scales {
+		show("rows", scale, ItemLayout.Rows(44.0), 3.0);
+		show("grid", scale, ItemLayout.Grid(90.0), 3.0);
+	}
+	show("less than a pixel", 1.0, ItemLayout.Rows(0.2), 0.0);
+}
+"""
+
 
 class Items(test_stdlib_ui.UiProgram):
+    def test_all_rows_are_equally_high_on_every_display(self):
+        """A display whose pixels don't fit the points would give a cell another height with each row that it shows, and lay it out again."""
+        self.assertEqual(self._run_ui_prog(PIXELS), [
+            "rows, 1: [44] true", "grid, 1: [98] true", "rows, 1.25: [55] true", "grid, 1.25: [122] true", "rows, 2: [88] true", "grid, 2: [196] true",
+            "rows, 2.625: [116] true", "grid, 2.625: [257] true", "less than a pixel, 1: [1] true"])
+
     def test_items_of_different_heights_are_found(self):
         self.assertEqual(self._run_ui_prog(HEIGHTS), ["199 to 206", "0 to 6", "998 to 1000"])
 

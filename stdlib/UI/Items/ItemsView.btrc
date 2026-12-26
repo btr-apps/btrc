@@ -48,7 +48,7 @@ class ItemsView<T> {
 	@ui Function<View(Item<T>)> cell;
 	@ui Function<ItemLayout()> layout;
 	Selection? selection;
-	f64 gap;
+	f64 askedGap;
 	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
@@ -73,6 +73,9 @@ class ItemsView<T> {
 	private i64 measurement = 0;
 	/// How high the system makes a row that a person presses.
 	private f64 rowHeight = 0.0;
+	/// How many pixels a point has, and the room between two lines in whole pixels.
+	private f64 scale = 1.0;
+	private f64 gap = 0.0;
 	/// Another number whenever the items get new places without a change of a list or of the size.
 	private State<i64> moved = State(0);
 	/// The item that a person selected last, and the one from which a selection of several goes to it.
@@ -93,7 +96,7 @@ class ItemsView<T> {
 		self.cell = cell;
 		self.layout = layout;
 		self.selection = selection;
-		self.gap = gap;
+		self.askedGap = gap;
 		self.followsEnd = followsEnd;
 		self.position = position;
 	}
@@ -114,6 +117,8 @@ class ItemsView<T> {
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
 		self.rowHeight = host.look.view.rowHeight;
+		self.scale = host.backingScale;
+		self.gap = snapToBackingScale(self.askedGap, self.scale);
 		if (self.measurement != host.measurement) {
 			// The rows have another font, so none is as high as it was.
 			self.measurement = host.measurement;
@@ -230,7 +235,7 @@ class ItemsView<T> {
 	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
 	/// person has scrolled the bar to. `into` is how far that is into the row where the filter says that `viewPlace` is now.
 	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd, f64? into = null) {
-		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items), self.rowHeight);
+		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items), self.rowHeight, self.scale);
 		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		// While a filter runs there can be fewer items than the view has room for. Those that are there stay where they are then, and
 		// the space below them is for the next ones, but nobody can scroll further into it.
@@ -621,7 +626,7 @@ class ItemsView<T> {
 				return true;
 			}
 			ItemLayout layout = self.layout();
-			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items), self.rowHeight);
+			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items), self.rowHeight, self.scale);
 			to = self.target(places, pressed.move, self.leadIn(selection, items), items.length - 1);
 		}
 		Handle<T> reached = items.keyAt(to);
