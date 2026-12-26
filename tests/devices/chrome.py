@@ -39,6 +39,7 @@ class Web(Device):
         "a page has no processes, no environment and no POSIX": [
             "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
             "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection",
+            "test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",  # it asks for its memory
             "test_system_process", "test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
             "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path"]}
 
