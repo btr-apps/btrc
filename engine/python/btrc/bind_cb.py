@@ -19,6 +19,7 @@ from .conventions import BindingError, ClassifiedModule, Convention, RawFunc, Ra
 
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
+SINK_ABOVE = ("sinkParent", "sinkFirst", "sinkOverride", "sinkRealtime")  # the parts of a class that extends another
 CLOSED_VAL_RE = re.compile(r"\A(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|0x[0-9A-Fa-f]+|)\Z")
 
 
@@ -175,8 +176,9 @@ def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> list[str]:
         rt_flag=surf.part("wrapper", "trueBool" if realtime else "zeroBool"))]
 
 
-def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, called) -> list[str]:
-    """The class for objects of Objective-C or COM whose methods are closures of the program."""
+def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, called, class_above) -> list[str]:
+    """The class for objects of Objective-C or COM whose methods are closures of the program. An object of Objective-C
+    is also one of the module's class for its superclass, if there is one."""
     cp, name, is_objc = lambda k: surf.part("cb", k), spec["name"], kind == "delegate"
     (effects, waits), holder, factory = _effects(surf, kind, spec), f"_Hold_{name}", f"_mk_{name}"
     parent, protocols = spec.get("super", cp("objcRoot")), list(spec.get("protocols", ()))
@@ -212,8 +214,10 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, called) -> l
     else:
         blocks.append(cp("comDecl").format(factory=factory, methods=methods, iids=", ".join(
             cp("comIid").format(bytes=parse_guid_bytes(each)) for each in spec.get("iids", ()))))
+    above = class_above(parent) if is_objc else None
     blocks.append(cp("sinkClass").format(
-        name=name, params=params, holder=holder, args=", ".join(fields), waits=waits, factory=factory,
+        **{key: cp(key).format(parent=above.name) if above else "" for key in SINK_ABOVE}, name=name, params=params,
+        holder=holder, args=", ".join(fields), waits=waits, factory=factory,
         release=cp("objcRelease" if is_objc else "comRelease")))
     return blocks
 
@@ -225,6 +229,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                 | {e[0] for e in mod.enums} | {h.name for h in mod.handles.values() if not h.is_synthetic})
     mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top)
     called = partial(_called, surf, conv, unit, mod.used_views, mat_h)
+    class_above = partial(bhand.class_above, conv, mod, unit, surf, mat_h)
     structs = entry.get("structs", ())
     values = {each["name"] for each in structs if each.get("value")}
     for each in structs:
@@ -243,7 +248,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                            f"{kind} '{it['name']}' collides with reserved or existing symbol")
                 used_top.add(it["name"])
                 blocks += (_emit_callback(surf, it, unit, called) if key == "callbacks"
-                           else _emit_sink(surf, kind, it, unit, called))
+                           else _emit_sink(surf, kind, it, unit, called, class_above))
     rv, wv = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName")
     for vn in (rv, wv):
         check_bind(vn in used_top and bool(mod.used_views & {vn, wv}),

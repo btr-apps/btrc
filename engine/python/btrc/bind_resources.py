@@ -1,9 +1,10 @@
 """The tables of a binding that speak of C types: whose objects a class holds, and which of their values are errors."""
 
 import re
+from functools import partial
 
 from . import bind_rules as br
-from .bind_handles import spec_ok
+from .bind_handles import rule_of
 from .bind_params import is_id
 from .bind_shared import check_bind
 from .bind_values import tag_aliases
@@ -70,10 +71,7 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
     owner, `retain` and `release` for a counted one, and one that something else ends is `ownership = "borrowed"`. Where
     the table says nothing, it is as the system's convention has it for the first type that it knows. `prefixes` adds
     each type of the convention whose name begins so. With `closes` a program has to close each object itself."""
-    def known(raw: str, tag: str) -> dict[str, str]:
-        return next((h for h in conv.handles if not h.get("catchAll") and re.match(h["pattern"], raw)
-                     and spec_ok(h, raw, tag, conv, unit, surf)), {})
-
+    known = partial(rule_of, conv, unit, surf)
     exact, wide, ends = [], [], ("Ref", " *")
     yes = {True: surf.part("wrapper", "trueBool"), False: surf.part("wrapper", "zeroBool")}
     for name, spec in entry.get("resources", {}).items():
