@@ -462,6 +462,9 @@ public class Redmond extends DrawnTheme {
 		if (piece == Piece.Badge) {
 			return TextStyle(self.sans, 11.0, 14.0);
 		}
+		if (piece == Piece.Header) {
+			return TextStyle(self.sans, 14.0, 20.0, 600.0);
+		}
 		if (role == Font.Title && (piece == Piece.Dialog || part.place == Place.Dialog)) {
 			return TextStyle(self.sans, 20.0, 28.0, 600.0);
 		}
@@ -475,7 +478,7 @@ public class Redmond extends DrawnTheme {
 			case Font.Subheadline:
 				return TextStyle(self.sans, 14.0, 20.0, 600.0);
 			default:
-				return TextStyle(self.sans, 14.0, 20.0, piece == Piece.Header ? 600.0 : 400.0);
+				return TextStyle(self.sans, 14.0, 20.0);
 		}
 	}
 
