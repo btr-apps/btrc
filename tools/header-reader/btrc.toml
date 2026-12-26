@@ -1,7 +1,0 @@
-# Reads what C and Objective-C headers declare, for the binder. The text comes from the C compiler.
-[package]
-name = "HeaderReader"
-stdlib = ["Library.Core"]
-
-[dependencies]
-ToolRequests = { path = "../tool-requests" }

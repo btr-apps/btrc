@@ -36,7 +36,7 @@ SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
 PORT = int(os.environ.get("BTRC_DEVICES_PORT") or 5600)
 SERVER = 5641 if PORT == 5600 else PORT + 101  # the port of the adb server, which is no emulator's for a phone of one's own
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
-API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
+API = 29  # the oldest version that programs are built for, as spec/targets/android.btrd has it
 FOLDERS = "/data/data/btrc.run"  # where each plain program has a folder: short, since the name of a Unix socket has at most 107 bytes
 # What Android's names for the words of `[app.asks]` have in them.
 RIGHTS = {"microphone": "RECORD_AUDIO", "camera": "CAMERA", "photos": "READ_(MEDIA|EXTERNAL)_", "location": "ACCESS_(FINE|COARSE)_LOCATION",
@@ -139,6 +139,7 @@ def newest(pattern: str) -> Path | None:
 
 class Emulator(Device):
     target, processor, says_no_to = "android", "x86_64", RIGHTS
+    cc = f"cc-{API}"  # another branch can build for another version at the same time
 
     def __init__(self, name: str):
         super().__init__(name)
@@ -178,17 +179,18 @@ class Emulator(Device):
 
     def compiler(self) -> tuple[list[str], Path | None]:
         # The headers of C come from the NDK and those of Java from the platform. A build looks for both in one folder, and
-        # refuses a file of a platform that a link leads to, so that is a copy.
-        headers = self.home / "headers"
-        usr, java = self.parts["ndk"] / "sysroot/usr", self.parts[JAVA] / "android.jar"
-        (headers / JAVA).mkdir(parents=True, exist_ok=True)
+        # refuses a file of a platform that a link leads to, so those are copies: the classes, and since when Android has them.
+        headers, usr = self.home / "headers", self.parts["ndk"] / "sysroot/usr"
+        (headers / JAVA / "data").mkdir(parents=True, exist_ok=True)
         with alone(self.home / "copying"):
             if not (headers / "usr").is_symlink() or (headers / "usr").readlink() != usr:
                 (headers / "usr").unlink(missing_ok=True)
                 (headers / "usr").symlink_to(usr)
-            if not (copy := headers / JAVA / java.name).exists() or copy.stat().st_size != java.stat().st_size:
-                shutil.copy(java, copy.with_suffix(".new"))
-                copy.with_suffix(".new").replace(copy)
+            for name in ("android.jar", "data/api-versions.xml"):
+                there, copy = self.parts[JAVA] / name, headers / JAVA / name
+                if not copy.exists() or copy.stat().st_size != there.stat().st_size:
+                    shutil.copy(there, copy.with_suffix(".new"))
+                    copy.with_suffix(".new").replace(copy)
         return [str(self.parts["ndk"] / "bin/clang"), f"--target={self.processor}-linux-android{API}", "-D_GNU_SOURCE"], headers
 
     def adb(self, *words, check: bool = True, timeout: float = BUSY) -> str:

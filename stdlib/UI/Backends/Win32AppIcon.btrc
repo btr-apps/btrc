@@ -1,0 +1,32 @@
+//! Win32AppIcon: the icon that a build has put into the program, as the windows of the app and the icon beside the clock show it.
+
+import Library.Interop.Windows.WideString;
+import Library.UI.Win32.RawWin32;
+
+/// What Windows calls the icon number 1, which a build gives the app's.
+const string APP_ICON = "#1";
+const u32 IMAGE_ICON = 1;
+/// Which sizes Windows has for icons: one for the taskbar and Alt with Tab, and one for a title bar and beside the clock.
+const i32 SM_CXICON = 11;
+const i32 SM_CXSMICON = 49;
+
+/// The app's icon as large as `measure` says for a display with `inch` pixels an inch, or null if the program has none. Whoever gets it
+/// destroys it.
+Win32Icon? appIconOf(i32 measure, u32 inch) {
+	i32 side = GetSystemMetricsForDpi(measure, inch);
+	return iconInside(thisProgram(), utf8ToWideNullTerminated(APP_ICON), IMAGE_ICON, side, side, 0);
+}
+
+/// The app's icon at one scale. The program keeps it, since any of its windows can come to a display with that scale.
+class Win32AppIcon {
+	const u32 inch;
+	/// Null leaves the general picture of Windows.
+	const Win32Icon? small;
+	const Win32Icon? large;
+
+	Win32AppIcon(u32 inch) {
+		self.inch = inch;
+		self.small = appIconOf(SM_CXSMICON, inch);
+		self.large = appIconOf(SM_CXICON, inch);
+	}
+}

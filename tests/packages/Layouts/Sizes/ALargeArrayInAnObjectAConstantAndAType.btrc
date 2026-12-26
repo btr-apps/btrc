@@ -1,0 +1,29 @@
+//! Moved from test_layouts.Sizes.
+
+import Library.Testing.Test;
+
+const u8[20000] TABLE = [7; 20000];
+
+class Page { public static u8[40000] marks = [1; 40000]; public u8[40000] own = [2; 40000]; }
+
+@test void aLargeArrayInAnObjectAConstantAndAType() {
+	Test.prints(["7 9 3"]);
+	var page = Page();
+	Page.marks[3] = 9;
+	page.own[39999] += 1;
+	Console.print(f"{TABLE[19999]} {Page.marks[3]} {page.own[39999]}");
+}
+
+enum Color { red, green }
+
+enum Tag : u8 { a, b }
+
+enum Shape { one(i32[3000] points), other(i32[3000] points), none }
+
+@test void howMuchAnEnumAndAnEmptyStructTake() {
+	Test.prints(["1 1"]);
+	Color[4096] colors = [Color.green; 4096];
+	Tag[16384] tags = [Tag.b; 16384];
+	Shape shape = Shape.one([7; 3000]);
+	Console.print(f"{i32(colors[4095])} {i32(tags[16383])}");
+}

@@ -7,12 +7,12 @@ import Library.System.Process;
 /// The first character of a line that the test's program writes for its runner. `Library.Testing.Test` has the same.
 const string MARK = "\u{1e}";
 /// How long a test may take that has no limit of its own.
-const i64 TEST_MILLISECONDS = 10000;
+public const i64 TEST_MILLISECONDS = 10000;
 /// More output than this ends a test.
-const i64 MOST_OUTPUT = 16777216;
+public const i64 MOST_OUTPUT = 16777216;
 
 /// How a test ended.
-enum TestResult {
+public enum TestResult {
 	Passed,
 	Failed(string why),
 	/// Its time was up.
@@ -49,27 +49,27 @@ struct TestRun {
 }
 
 /// What a test's program printed, and how it ended.
-struct ProcessText {
-	const string output;
-	const string errors;
-	const i32 exitCode;
+public struct ProcessText {
+	public const string output;
+	public const string errors;
+	public const i32 exitCode;
 	/// The signal that ended it, or 0.
-	const i32 signal;
+	public const i32 signal;
 }
 
 /// What came of a test.
-struct TestOutcome {
-	const i64 package;
-	const string name;
-	const TestResult result;
-	const i64 nanos;
+public struct TestOutcome {
+	public const i64 package;
+	public const string name;
+	public const TestResult result;
+	public const i64 nanos;
 	/// What it printed, with its errors at the end.
-	const string output;
+	public const string output;
 	/// The names of what it said it needs, with commas between them.
-	const string needs = "";
+	public const string needs = "";
 
 	/// Reads what the test's program printed.
-	static TestOutcome read(i64 package, string name, ProcessText ended, i64 nanos) {
+	public static TestOutcome read(i64 package, string name, ProcessText ended, i64 nanos) {
 		StringBuilder own = StringBuilder();
 		Vector<string>? expected = null;
 		Vector<string> expectedErrors = [];
@@ -138,7 +138,7 @@ Vector<string> textsOf(JSONNode list) {
 }
 
 /// The lines of a text. A line end at its end starts no other one.
-Vector<string> linesOf(string text) {
+public Vector<string> linesOf(string text) {
 	Vector<string> lines = text.split("\n");
 	if (lines.last() == "") {
 		lines.pop();

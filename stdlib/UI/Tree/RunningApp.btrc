@@ -1,8 +1,10 @@
 //! RunningApp: the app that `UI.run` has started, with its windows.
 
 import Library.Commands.{Command, Commands};
-import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
+import Library.Core.Memory.Runtime;
 import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.Clock;
 import Library.UI.Backends.UIBackend;
 import Library.UI.Input.Keymap;
 import Library.UI.Services.{Menu, UIServices};
@@ -10,6 +12,8 @@ import Library.UI.Theme;
 import Library.UI.Tree.{Session, Values};
 import Library.UI.View.Window;
 
+/// How often the app looks whether live reload has brought newer code.
+const i64 PATCH_MILLISECONDS = 10;
 /// The command that opens one more window.
 const string NEW_WINDOW = "window.new";
 
@@ -37,6 +41,8 @@ class RunningApp implements IKeptByProgram {
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
+	/// Hears of newer code of the app while live reload runs it.
+	private MainQueue<i64>? patches = null;
 
 	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme) {
 		self.system = system;
@@ -73,6 +79,33 @@ class RunningApp implements IKeptByProgram {
 		for window in wanted {
 			self.openWindow(window);
 		}
+		if (Runtime.patchCount() >= 0) {
+			self.followPatches();
+		}
+	}
+
+	/// Asks all windows for a frame whenever live reload has brought newer code, since they rest otherwise. They build what they show
+	/// once more in that frame.
+	private void followPatches() {
+		MainQueue<i64> patches = MainQueue<i64>((_count) => {
+			for each in self.windows {
+				each.session.askForFrame();
+			}
+		});
+		self.patches = patches;
+		MainSender<i64> sender = patches.sender;
+		VoidTask following = spawn(() => {
+			i64 known = 0;
+			while (true) {
+				i64 now = Runtime.patchCount();
+				if (now != known) {
+					known = now;
+					sender.send(now);
+				}
+				Clock.sleepMillis(PATCH_MILLISECONDS);
+			}
+		});
+		following.detach();
 	}
 
 	/// Adds the command for one more window, or gives it another shortcut.
