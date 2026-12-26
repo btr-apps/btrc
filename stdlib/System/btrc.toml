@@ -33,6 +33,9 @@ modules = [
 	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalPosix.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["windows"], file = "TerminalWindows.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["web"], file = "TerminalWeb.btrc" },
+	{ module = "Library.System.HiddenInputBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "HiddenInputPosix.btrc" },
+	{ module = "Library.System.HiddenInputBackend", os = ["windows"], file = "HiddenInputWindows.btrc" },
+	{ module = "Library.System.HiddenInputBackend", os = ["web"], file = "HiddenInputWeb.btrc" },
 	{ module = "Library.System.MappedFileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "MappedFilePosix.btrc" },
 	{ module = "Library.System.MappedFileBackend", os = ["windows"], file = "MappedFileWindows.btrc" },
 	{ module = "Library.System.MappedFileBackend", os = ["web"], file = "MappedFileWeb.btrc" },
@@ -180,6 +183,21 @@ symbols = ["setAction", "sigignore", "EVFILT_SIGNAL", "readProcess", "CTL_KERN",
 [native.bindings.overrides]
 setAction = { of = "sigaction", parameters = { arg1 = "nullable_handle:sigaction", arg2 = "nullable_handle:sigaction" } }
 readProcess = { of = "sysctl", parameters = { arg0 = "raw_buffer", arg2 = "handle:kinfo_proc", arg3 = "inout", arg4 = "null" } }
+
+# How a terminal shows what is typed, and what it does with keys such as Ctrl-C.
+[[native.bindings]]
+module = "Library.System.RawTermios"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["termios.h"]
+symbols = ["tcgetattr", "tcsetattr", "ECHO", "ECHONL", "ISIG", "TCSANOW", "TCSAFLUSH", "VINTR", "VSUSP", "VQUIT", "VEOL", "VEOL2"]
+
+[native.bindings.fields]
+"termios.c_cc" = "memory"
+
+[native.bindings.overrides]
+tcgetattr.parameters = { arg1 = "handle:termios" }
+tcsetattr.parameters = { arg2 = "handle:termios" }
 
 [[native.bindings]]
 module = "Library.System.RawPosixMetrics"
@@ -835,6 +853,16 @@ result = "i32"
 params = [{ name = "event", c-type = "DWORD", type = "u32" }]
 calls = [{ name = "takeConsoleEvents", symbol = "SetConsoleCtrlHandler", fn = "arg0" }]
 
+# Another one, since a callback without a context has one closure at a time, and a listener can be open while a password is typed.
+[[native.bindings.callbacks]]
+name = "HiddenConsoleHandler"
+thread = "worker"
+contextless = true
+c-result = "BOOL"
+result = "i32"
+params = [{ name = "event", c-type = "DWORD", type = "u32" }]
+calls = [{ name = "watchHiddenConsole", symbol = "SetConsoleCtrlHandler", fn = "arg0" }]
+
 [[native.bindings]]
 module = "Library.System.RawWinMapping"
 os = ["windows"]
@@ -872,7 +900,7 @@ symbols = [
 	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes",
 	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
 	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
-	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
+	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING", "ENABLE_ECHO_INPUT", "ENABLE_LINE_INPUT", "ENABLE_PROCESSED_INPUT",
 ]
 
 [native.bindings.resources]
