@@ -17,7 +17,7 @@ public void setEqualDigits(QtValue font) {
 }
 
 /// Has a screen reader take `label` for the heading of what follows it, or for a text again. Where this Qt can't say it, it stays a text.
-public void setHeading(QtObject label, bool isHeading) {
+public void readAsHeading(QtObject label, bool isHeading) {
 	label.qt.headings.set(label, isHeading);
 }
 

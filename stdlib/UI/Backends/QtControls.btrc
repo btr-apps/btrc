@@ -98,7 +98,7 @@ class QtControls {
 					label?.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignTop));
 				}
 				if ((changed & PROP_BIT_HEADING) != 0) {
-					setHeading(peer.core, isHeading(tree, node));
+					readAsHeading(peer.core, isHeading(tree, node));
 				}
 			case ControlKind.Button:
 				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
