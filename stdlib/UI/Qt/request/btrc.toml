@@ -44,7 +44,7 @@ symbols = [
 	"QAbstractButton.isChecked", "QAbstractButton.setAutoExclusive", "QAbstractButton.clicked", "QAbstractButton.toggled",
 	"QPushButton.QPushButton(QWidget *)", "QCheckBox.QCheckBox(QWidget *)", "QToolButton.QToolButton", "QToolButton.setAutoRaise",
 	"QToolButton.setArrowType",
-	"QLineEdit.QLineEdit(QWidget *)", "QLineEdit.text", "QLineEdit.setText", "QLineEdit.setPlaceholderText", "QLineEdit.selectAll",
+	"QLineEdit.QLineEdit(QWidget *)", "QLineEdit.text", "QLineEdit.setText", "QLineEdit.setPlaceholderText", "QLineEdit.selectAll", "QLineEdit.setAlignment",
 	"QLineEdit.textChanged",
 	"QAbstractSlider.setRange", "QAbstractSlider.setValue", "QAbstractSlider.value", "QAbstractSlider.setSingleStep",
 	"QAbstractSlider.setPageStep", "QAbstractSlider.isSliderDown", "QAbstractSlider.valueChanged", "QAbstractSlider.sliderReleased",
