@@ -7,7 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
 import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
-import Library.UI.Win32.{RawReader, RawReaderValues};
+import Library.UI.Win32.RawReader;
 
 /// The value of a control as a reader gets it: a number and a text for a slider, a text for segments, and a state for what is on or open.
 struct ReadValue {
@@ -36,15 +36,18 @@ struct ReadValue {
 	}
 }
 
-/// What the readers know of one control. Windows gets both values in memory that stays the same.
+/// What the readers know of one control. Windows gets both values in memory that stays the same, and texts in one of their own, since
+/// that ends the text that it had.
 class Win32Told {
 	private ReadValue? last = null;
 	private const VARIANT before = VARIANT();
 	private const VARIANT now = VARIANT();
+	private const VARIANT textBefore = VARIANT();
+	private const VARIANT textNow = VARIANT();
 
 	Win32Told() {}
 
-	/// Keeps `value` as the one that the readers know, or null when none has asked for it.
+	/// Keeps `value` as the one that the readers know, or null when nobody listens.
 	void keep(ReadValue? value) {
 		self.last = value;
 	}
@@ -67,25 +70,16 @@ class Win32Told {
 		}
 		string? text = value.text;
 		if (text != null && last.text != text) {
-			self.tellText(element, last.text, text);
+			setText(self.textBefore, last.text);
+			setText(self.textNow, text);
+			UiaRaiseAutomationPropertyChangedEvent(element, UIA_VALUE_TEXT, self.textBefore, self.textNow);
 		}
 	}
+}
 
-	private void tellText(SimpleSink element, string? last, string text) {
-		ReaderText old = makeReaderText(utf8ToWideNullTerminated((last || "").replace("\0", "")));
-		ReaderText made = makeReaderText(utf8ToWideNullTerminated(text.replace("\0", "")));
-		try {
-			self.before.vt = last == null ? IS_NOTHING : IS_TEXT;
-			self.before.bstrVal = old;
-			self.now.vt = IS_TEXT;
-			self.now.bstrVal = made;
-			UiaRaiseAutomationPropertyChangedEvent(element, UIA_VALUE_TEXT, self.before, self.now);
-		} finally {
-			// Windows has copied both.
-			freeReaderText(old);
-			freeReaderText(made);
-		}
-	}
+void setText(VARIANT into, string? text) {
+	into.vt = text == null ? IS_NOTHING : IS_TEXT;
+	into.bstrVal = makeToldText(utf8ToWideNullTerminated((text || "").replace("\0", "")));
 }
 
 void setNumber(VARIANT into, f64? number) {
