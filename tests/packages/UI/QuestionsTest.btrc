@@ -5,7 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.State;
 import Library.Testing.{Test, TestRunner};
-import Library.Testing.UI.UIDriver;
+import Library.Testing.UI.{QuestionCheck, UIDriver};
 import Library.UI.Backends.{DrawnUIBackend, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
@@ -158,6 +158,42 @@ class Asked {
 	Console.print(f"shown {app.backend.shown}");
 	Console.print(f"{app.session.dispatchEvent(UISyntheticEvent.Answer(1))}");
 	Console.print(app.state());
+	app.session.close();
+}
+
+/// Presses the button `label` of the library's dialog, or answers as a system does without one.
+void press(UISession session, string label) {
+	for node in session.inspectTree() {
+		if (node.kind == ControlKind.Button && node.text == label) {
+			session.dispatchEvent(UISyntheticEvent.Click(node.handle));
+			return;
+		}
+	}
+	Question? question = session.question;
+	for (i64 place = 0; question != null && place < question.answers.length; place += 1) {
+		if (question.answers[place].label == label) {
+			question.answer(place);
+			return;
+		}
+	}
+	throw StateError(f"there's no '{label}'");
+}
+
+@test void eachAnswerGivesItsOwnNumber() {
+	Test.prints(["the system: true, shown 3", "a dialog: true, shown 3"]);
+	Asked app = Asked();
+	for name in ["the system", "a dialog"] {
+		QuestionCheck check = QuestionCheck((question) => {
+			app.session.ask(question);
+		}, (label) => {
+			press(app.session, label);
+		});
+		while (check.step()) {
+			app.session.sync();
+		}
+		Console.print(f"{name}: {check.said == QuestionCheck.RIGHT}, shown {app.backend.shown}");
+		app.session.useTheme(Theme());
+	}
 	app.session.close();
 }
 

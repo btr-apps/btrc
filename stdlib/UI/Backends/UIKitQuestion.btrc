@@ -20,13 +20,29 @@ i64 styleOf(AnswerRole role) {
 	}
 }
 
+/// One answer of the alert.
+class UIKitChoice {
+	const UIKitAnswer chosen;
+
+	UIKitChoice(@ui Function<void()> chosen) {
+		self.chosen = UIKitAnswer((_action) => {
+			quietly(chosen);
+		});
+	}
+
+	/// Ends what UIKit calls.
+	@noThrow void end() {
+		self.chosen.close();
+	}
+}
+
 /// The question that a window has now. `UIKitSheets` says when UIKit has time to show it, or to take it away.
 class UIKitQuestion {
 	/// The one that isn't shown yet, and the one that `alert` shows.
 	private Question? due = null;
 	private Question? asked = null;
 	private UIViewController? alert = null;
-	private Vector<UIKitAnswer> choices = [];
+	private Vector<UIKitChoice> choices = [];
 
 	/// Whether UIKit shows an alert.
 	bool isShown { get => self.alert != null; }
@@ -41,7 +57,16 @@ class UIKitQuestion {
 		self.due = question;
 	}
 
-	/// Makes the alert for the question that is due. `answered` is called when a person has chosen, once UIKit has taken the alert away.
+	/// Whether a person has chosen, so that UIKit takes the alert away itself.
+	bool isLeaving {
+		get {
+			UIViewController? alert = self.alert;
+			return alert != null && UIViewController_isBeingDismissed(alert);
+		}
+	}
+
+	/// Makes the alert for the question that is due. `answered` is called when a person has chosen, once UIKit has taken the alert away. The
+	/// question can have ended by then.
 	UIViewController show(@ui Function<void(Question, i64)> answered) {
 		Question? question = self.due;
 		if (question == null) {
@@ -51,27 +76,31 @@ class UIKitQuestion {
 		UIViewController alert = UIAlertController_alertControllerWithTitle_message_preferredStyle(makeNSString(question.title), text, ALERT);
 		// UIKit puts the first one on top, and the one that cancels where it has that.
 		for (i64 place = question.answers.length - 1; place >= 0; place -= 1) {
-			Answer answer = question.answers[place];
-			UIKitAnswer choice = UIKitAnswer((_action) => {
-				UIKitQuestion? live = @weak(self);
-				if (live != null && question.isOpen) {
-					live.forget();
-					quietly(() => {
-						answered(question, place);
-					});
-				}
-			});
-			self.choices.push(choice);
-			UIAlertAction action = UIAlertAction_actionWithTitle_style_handler(makeNSString(answer.label), styleOf(answer.role), choice);
-			UIAlertController_addAction(alert, action);
-			if (question.answers.length > 1 && place == question.usualPlace) {
-				UIAlertController_setPreferredAction(alert, action);
-			}
+			self.add(alert, question, place, answered);
 		}
 		self.due = null;
 		self.asked = question;
 		self.alert = alert;
 		return alert;
+	}
+
+	/// Adds the answer at `place` to the alert. Each call has a `place` of its own, and the variable of a loop goes on.
+	private void add(UIViewController alert, Question question, i64 place, @ui Function<void(Question, i64)> answered) {
+		UIKitChoice choice = UIKitChoice(() => {
+			UIKitQuestion? live = @weak(self);
+			if (live != null) {
+				live.forget();
+				answered(question, place);
+			}
+		});
+		self.choices.push(choice);
+		Answer answer = question.answers[place];
+		UIAlertAction action = UIAlertAction_actionWithTitle_style_handler(makeNSString(answer.label), styleOf(answer.role), choice.chosen);
+		UIAlertController_addAction(alert, action);
+		i64? usual = question.answers.length > 1 ? question.usualPlace : null;
+		if (usual != null && place == usual) {
+			UIAlertController_setPreferredAction(alert, action);
+		}
 	}
 
 	/// The alert, which is forgotten with this. UIKit takes it away.
@@ -86,7 +115,7 @@ class UIKitQuestion {
 		self.alert = null;
 		self.asked = null;
 		for choice in self.choices {
-			choice.close();
+			choice.end();
 		}
 		try {
 			self.choices.clear();

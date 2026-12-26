@@ -181,7 +181,7 @@ class UIKitSheets {
 		}
 		if (self.question.isShown) {
 			// The sheets under it wait until it's gone.
-			if (self.question.isOver) {
+			if (self.question.isOver && !self.question.isLeaving) {
 				self.dismissQuestion();
 			}
 			return;

@@ -2,7 +2,7 @@
 # any other program would find there.
 [package]
 name = "PhoneApp"
-stdlib = ["Library.Core", "Library.Commands", "Library.Image", "Library.System", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Image", "Library.System", "Library.Testing.UI", "Library.UI"]
 
 [app]
 name = "Phone App"
@@ -38,6 +38,9 @@ symbols = [
 	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
 	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
 	"UIKeyCommand.action", "UIApplication.sendAction:to:from:forEvent:", "UIView.layer", "CALayer.borderWidth",
+	"UIViewController.presentedViewController", "UIViewController.isBeingDismissed", "UIViewController.isBeingPresented",
+	"UIViewController.viewIfLoaded", "UIAlertController.title", "UIAlertController.message", "UIAlertController.actions",
+	"UIAlertController.preferredAction", "UIAlertAction.title", "UIAlertAction.style", "UIView.accessibilityActivate",
 	"UIWindow.windowScene", "UIWindowScene.traitOverrides", "UIMutableTraits.setAccessibilityContrast:", "UIView.traitCollection", "UILabel.textColor",
 	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:", "UIColor.labelColor", "UIColor.secondaryLabelColor",
 	"UIColor.systemRedColor", "UIColor.systemBlueColor", "UIColor.systemBackgroundColor",
@@ -47,7 +50,7 @@ symbols = [
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UISlider", "UISwitch", "UIScrollView", "UIKeyInput",
-	"UITextField", "UIViewController",
+	"UITextField", "UIViewController", "UIAlertController",
 ] }
 CALayer = { types = ["CALayer"] }
 UIWindowScene = { types = ["UIWindowScene"] }
@@ -57,7 +60,7 @@ UIColor = { types = ["UIColor"] }
 UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
 UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
-UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand"] }
+UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand", "UIAlertAction"] }
 CADisplayLink = { types = ["CADisplayLink"] }
 NSRunLoop = { types = ["NSRunLoop"] }
 NSArray = { types = ["NSArray"] }

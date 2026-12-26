@@ -45,6 +45,7 @@ import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
 import Library.Image.{Image, PixelFormat, PNGCodec};
 import Library.System.{Env, File};
+import Library.Testing.UI.QuestionCheck;
 import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -198,6 +199,9 @@ void use(AppKitWindow window, AppKitBackend backend, UISession session, Ran ran)
 	tell(backend, session, ran, "and what failed");
 	press("\\u{0d}", 36);
 	tell(backend, session, ran, "read");
+	QuestionCheck check = QuestionCheck((question) => { session.ask(question); }, (label) => { click(label); });
+	while (check.step()) { settle(backend); }
+	Console.print(f"each answer: {check.said}");
 	session.commands.press("songs.clear");
 	settle(backend);
 }
@@ -230,7 +234,7 @@ class AppKitQuestions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / "Asks"
             program.mkdir()
-            (program / "btrc.toml").write_text(manifest("Asks", *UI_DEPS) + "\n" + BINDING)
+            (program / "btrc.toml").write_text(manifest("Asks", *UI_DEPS, "Library.Testing.UI") + "\n" + BINDING)
             (program / "Main.btrc").write_text(PROGRAM)
             result = build(program, Path(folder) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])
@@ -250,6 +254,7 @@ class AppKitQuestions(unittest.TestCase):
             "another: Restart? | Cancel(Escape) | Restart(Return); asks true, cleared 3, restarted 0, focus false",
             "and what failed: Restart didn't work | the server is gone | OK(Return); asks true, cleared 3, restarted 1, focus false",
             "read: no sheet; asks false, cleared 3, restarted 1, focus true",
+            "each answer: Don't Save 0, Cancel 1, Save 2",
             "closed: no sheet, cleared 3",
         ])
 

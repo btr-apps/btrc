@@ -3,6 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
+import Library.UI.Question;
 import Library.UI.Tree.{ControlHost, Display, LookParts, Session};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.View;
@@ -48,6 +49,16 @@ public class Window {
 	/// browser don't let an app do that, and there nothing happens.
 	public void close() {
 		self.session.backend?.closeWindow();
+	}
+
+	/// Asks a person something in this window, such as whether to keep the changes. The system shows the question in its own way, and this
+	/// returns at once.
+	public void ask(Question question) {
+		UISession? session = self.session;
+		if (session == null) {
+			throw StateError(f"the window '{self.title}' isn't open");
+		}
+		session.ask(question);
 	}
 
 	/// What the window shows.
