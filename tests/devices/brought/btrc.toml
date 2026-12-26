@@ -1,0 +1,9 @@
+[package]
+name = "Brought"
+stdlib = ["Library.Core", "Library.System"]
+
+[app]
+name = "Brought"
+identifier = "org.btrc.brought"
+version = "1"
+files = ["one.txt", "help"]

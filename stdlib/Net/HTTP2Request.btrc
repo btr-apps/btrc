@@ -1,0 +1,310 @@
+//! HTTP2Request: one request at a server that came over HTTP/2, from its headers to the last byte of its answer.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Time.Duration;
+import Library.Net.HPACK;
+import Library.Net.HTTP;
+import Library.Net.HTTP1Session;
+import Library.Net.HTTP2Frames;
+import Library.Net.HTTP2Stream;
+import Library.Net.HTTPAnswer;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPServerExchange;
+import Library.Net.HTTPService;
+import Library.Net.HTTPStatus;
+import Library.Net.HTTPWire;
+import Library.System.Poller;
+
+/// Whether two texts are the same but for capital letters.
+bool isSameIgnoringCase(const MemoryRange<u8> one, const MemoryRange<u8> other) {
+	if (one.length != other.length) {
+		return false;
+	}
+	for (i64 i = 0; i < one.length; i += 1) {
+		if (ASCII.toLowerByte(one[i]) != ASCII.toLowerByte(other[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// A request and its answer on one stream. A connection uses the same object for one request after the other.
+class HTTP2Request implements IHeaderReceiver {
+	private const HTTPService service;
+	const HTTPServerExchange exchange;
+	/// The number of its stream.
+	i64 stream { get; private set; } = 0;
+	/// What is wrong with the headers, or null, and whether they are too long.
+	private string? problem = null;
+	private bool isTooLong = false;
+	private bool knowsMethod = false;
+	private i64 headerBytes = 0;
+	private i64 headerCount = 0;
+	/// Which of the headers that begin with a colon came, as bits, and whether another one has come after them.
+	private i32 special = 0;
+	private bool isPastSpecial = false;
+	/// Whether the headers behind the body come, which nobody asks for.
+	private bool isTrailer = false;
+	/// How long the body is, if the client says so, and how many bytes of it have come.
+	private i64? length = null;
+	private i64 received = 0;
+	/// Whether the client has sent all of it.
+	bool clientHasEnded { get; private set; } = false;
+	HTTP2Window window = HTTP2Window(H2_WINDOW);
+	/// How much this side may send, which can be less than nothing after the client has made its windows smaller.
+	i64 sendWindow = 0;
+	/// Whether the client waits for a word before it sends the body.
+	bool wantsGoAhead = false;
+	/// Whether the headers of the answer are out, and all of it, and whether the client has heard that the stream ended early.
+	bool hasBegun = false;
+	bool isDone = false;
+	bool wasReset = false;
+	/// What of the answer is still to be sent.
+	MemoryRange<u8> left = MemoryRange.allocate<u8>(0);
+	HTTPFileBody? file = null;
+	HTTPOutboxReader? events = null;
+	/// How fast the client sends the body, or takes the answer while that waits for a larger window.
+	private HTTPPace pace = HTTPPace();
+	private bool isHeldUp = false;
+	/// When the app got the request or the last event went out.
+	i64 since = 0;
+
+	HTTP2Request(HTTPService service, PollPlace place) {
+		self.service = service;
+		self.exchange = HTTPServerExchange(service, place);
+	}
+
+	/// Makes this the object of the next request.
+	void startOver(i64 stream, HTTPPeer client, i64 sendWindow, i64 now) {
+		self.stream = stream;
+		self.problem = null;
+		self.isTooLong = false;
+		self.knowsMethod = false;
+		self.headerBytes = 0;
+		self.headerCount = 0;
+		self.special = 0;
+		self.isPastSpecial = false;
+		self.isTrailer = false;
+		self.length = null;
+		self.received = 0;
+		self.clientHasEnded = false;
+		self.window = HTTP2Window(H2_WINDOW);
+		self.sendWindow = sendWindow;
+		self.wantsGoAhead = false;
+		self.hasBegun = false;
+		self.isDone = false;
+		self.wasReset = false;
+		self.isHeldUp = false;
+		self.since = now;
+		self.pace.start(now);
+		self.exchange.startOver(HTTPMethod.Get, "HTTP/2", self.left.sliceTo(0), client);
+	}
+
+	/// Lets this side send `count` more bytes, or fewer if that is less than zero. Returns false if that is more than there can be.
+	bool growWindow(i64 count) {
+		self.sendWindow += count;
+		return self.sendWindow <= H2_LARGEST_WINDOW;
+	}
+
+	private void refuse(string problem) {
+		self.problem = self.problem || problem;
+	}
+
+	public void takeHeader(const MemoryRange<u8> name, const MemoryRange<u8> value) {
+		self.headerBytes += name.length + value.length + HPACK_ENTRY_BYTES;
+		self.headerCount += 1;
+		if (self.headerBytes > self.service.limits.maxHeaderBytes || self.headerCount > self.service.limits.maxHeaders) {
+			self.isTooLong = true;
+			return;
+		}
+		string? problem = self.problem || headerProblem(name, value);
+		if (problem != null) {
+			self.refuse(problem);
+			return;
+		}
+		if (name[0] == ':') {
+			self.takeSpecial(name, value);
+			return;
+		}
+		self.isPastSpecial = true;
+		HTTPHeaders headers = self.exchange.request.headers;
+		if (isText(name, "host") && headers.has("Host")) {
+			MemoryRange<u8>? host = headers.bytesOf("Host");
+			if (host != null && !isSameIgnoringCase(host, value)) {
+				self.refuse("a request names two hosts");
+			}
+			return;
+		}
+		if (!self.isTrailer) {
+			try {
+				headers.addBytes(name, value);
+			} catch (FormatError e) {
+				self.refuse(e.message());
+			}
+		}
+	}
+
+	/// Takes one of the headers that stand in place of the first line of HTTP/1.1.
+	private void takeSpecial(const MemoryRange<u8> name, const MemoryRange<u8> value) {
+		i32 bit = isText(name, ":method") ? 1 : isText(name, ":scheme") ? 2 : isText(name, ":path") ? 4 : isText(name, ":authority") ? 8 : 0;
+		if (bit == 0 || (self.special & bit) != 0 || self.isPastSpecial || self.isTrailer) {
+			self.refuse("a header with a colon doesn't belong where it is");
+			return;
+		}
+		self.special |= bit;
+		switch (bit) {
+			case 1:
+				HTTPMethod? method = httpMethodOf(value);
+				self.knowsMethod = method != null && method != HTTPMethod.Connect && method != HTTPMethod.Trace;
+				self.exchange.request.method = method || HTTPMethod.Get;
+			case 4:
+				if (value.isEmpty) {
+					self.refuse("a request has an empty path");
+				}
+				self.exchange.setTarget(value);
+			case 8:
+				try {
+					self.exchange.request.headers.addValue("Host", value);
+				} catch (FormatError e) {
+					self.refuse(e.message());
+				}
+			default:
+				return;
+		}
+	}
+
+	private HTTP2Error error(HTTP2Code code, string text) {
+		return HTTP2Error(code, text, self.stream);
+	}
+
+	/// Goes on once all headers are there. `ends` says that no body follows. Throws if they make no sense, in which case there is no answer.
+	void takeHeaders(bool ends) {
+		if (self.isTrailer) {
+			if (self.clientHasEnded) {
+				throw self.error(HTTP2Code.StreamClosed, "headers came after the end of the request");
+			}
+			if (!ends || self.problem != null) {
+				throw self.error(HTTP2Code.ProtocolError, self.problem || "the headers behind the body aren't the end of the request");
+			}
+			self.takeEnd();
+			return;
+		}
+		HTTPRequest request = self.exchange.request;
+		HTTPHeaders headers = request.headers;
+		bool isWhole = (self.special & 7) == 7 || (self.special & 1) != 0 && !self.knowsMethod;
+		if (self.problem != null || (!self.isTooLong && !isWhole)) {
+			throw self.error(HTTP2Code.ProtocolError, self.problem || "a request has no method, scheme or path");
+		}
+		self.isTrailer = true;
+		try {
+			if (self.isTooLong) {
+				throw HTTPError(431, "the headers are too long");
+			}
+			if (!self.knowsMethod) {
+				throw HTTPError(501);
+			}
+			const MemoryRange<u8> target = request.targetRange();
+			checkTarget(target, request.method);
+			if (withoutServer(target).length != target.length) {
+				throw FormatError("the path of a request has the name of a server");
+			}
+			self.joinCookies(headers);
+			self.service.checkHost(headers, true);
+			MemoryRange<u8>? length = headers.bytesOf("Content-Length");
+			if (headers.count("Content-Length") > 1) {
+				throw FormatError("a request has more than one Content-Length");
+			}
+			self.length = length == null ? null : decimalLength(length);
+			self.exchange.begin(ends ? 0 : self.length);
+			self.wantsGoAhead = !ends && self.exchange.step == HTTPExchangeStep.Body && headers.lists("Expect", "100-continue");
+		} catch (HTTPError e) {
+			self.exchange.answer(HTTPResponse.withText(e.statusCode, e.message()));
+		} catch (FormatError e) {
+			self.exchange.answer(HTTPResponse.withText(HTTP_STATUS_BAD_REQUEST, e.message()));
+		}
+		if (ends) {
+			self.takeEnd();
+		}
+	}
+
+	/// Makes one header of the parts of the cookies, which can come in several (RFC 9113, 8.2.3).
+	private void joinCookies(HTTPHeaders headers) {
+		if (headers.count("Cookie") > 1) {
+			headers.set("Cookie", string.join(headers.getAll("Cookie"), "; "));
+		}
+	}
+
+	/// Takes the next bytes of the body. `counted` is what they take from the window.
+	void takeData(const MemoryRange<u8> bytes, i64 counted, bool ends) {
+		if (self.clientHasEnded) {
+			throw self.error(HTTP2Code.StreamClosed, "data came after the end of the request");
+		}
+		if (!self.window.take(counted)) {
+			throw self.error(HTTP2Code.FlowControlError, "more data came than the window allows");
+		}
+		self.received += bytes.length;
+		self.pace.add(bytes.length);
+		if (self.length != null && self.received > (self.length || 0)) {
+			throw self.error(HTTP2Code.ProtocolError, "the body is longer than its Content-Length");
+		}
+		if (self.exchange.step == HTTPExchangeStep.Body && !bytes.isEmpty) {
+			self.exchange.receive(bytes);
+		}
+		if (ends) {
+			self.takeEnd();
+		}
+	}
+
+	/// Goes on once the client has sent all of the request.
+	private void takeEnd() {
+		self.clientHasEnded = true;
+		if (self.length != null && self.received != self.length) {
+			throw self.error(HTTP2Code.ProtocolError, "the body is shorter than its Content-Length");
+		}
+		if (self.exchange.step == HTTPExchangeStep.Body) {
+			self.exchange.finish(null);
+		}
+	}
+
+	/// Notes that the answer begins.
+	void beginAnswer(i64 now) {
+		self.hasBegun = true;
+		self.since = now;
+	}
+
+	/// Notes that `count` bytes of the answer went out. The client held them up as long as that uses up a window each time.
+	void noteSent(i64 count, bool hasWindow) {
+		self.sendWindow -= count;
+		self.pace.add(count);
+		self.isHeldUp = self.isHeldUp && !hasWindow;
+	}
+
+	/// Notes that the client's windows are full.
+	void holdUp(i64 now) {
+		if (!self.isHeldUp) {
+			self.isHeldUp = true;
+			self.pace.start(now);
+		}
+	}
+
+	/// When something has to have happened, or null.
+	i64? deadline() {
+		HTTPServerLimits limits = self.service.limits;
+		if (!self.hasBegun && self.exchange.step == HTTPExchangeStep.Waiting) {
+			return after(self.since, limits.answerTimeoutMs);
+		}
+		if (self.events != null) {
+			return self.since + HTTP_EVENTS_NANOS;
+		}
+		return self.hasBegun && !self.isHeldUp ? null : self.pace.deadline(limits.minBytesPerSecond);
+	}
+
+	/// Lets go of everything that belongs to the request.
+	void end() {
+		self.exchange.end();
+		self.left = self.left.sliceTo(0);
+		self.file = null;
+		self.events = null;
+		self.isDone = true;
+	}
+}

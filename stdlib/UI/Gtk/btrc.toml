@@ -31,7 +31,7 @@ symbols = [
 	"gtk_widget_get_style_context", "gtk_style_context_add_provider", "gtk_style_context_remove_provider", "g_value_get_enum", "g_value_get_boolean",
 	"GTK_REDUCED_MOTION_REDUCE", "gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version",
 	"gtk_get_micro_version", "g_main_context_iteration", "g_main_context_wakeup", "g_timeout_source_new", "g_source_set_ready_time", "g_source_attach",
-	"g_main_context_find_source_by_id", "g_source_remove", "g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect",
+	"g_main_context_find_source_by_id", "g_source_remove", "g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect", "g_signal_send",
 	"g_value_set_boolean", "g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_get_string", "g_value_make", "g_value_set_enum", "g_value_set_int",
 	"g_value_put_flag", "g_bytes_new", "g_list_model_get_n_items", "g_list_model_get_object", "g_list_store_new", "g_list_store_append",
 	"g_file_new_for_path", "g_file_get_path", "g_menu_new", "g_menu_append_section", "g_menu_append_submenu", "g_menu_append_item", "g_menu_item_new",
@@ -47,7 +47,7 @@ symbols = [
 	"gdk_key_event_get_keyval", "gdk_keyval_to_unicode", "gdk_keyval_to_lower", "gdk_touchpad_event_get_pinch_scale",
 	"gdk_touchpad_event_get_gesture_phase", "GDK_MOTION_NOTIFY", "GDK_SCROLL", "GDK_BUTTON_PRESS", "GDK_BUTTON_RELEASE", "GDK_KEY_PRESS", "GDK_TOUCH_BEGIN",
 	"GDK_TOUCH_UPDATE", "GDK_TOUCH_END", "GDK_TOUCH_CANCEL", "GDK_TOUCHPAD_PINCH", "GDK_TOUCHPAD_GESTURE_PHASE_BEGIN", "GDK_SHIFT_MASK",
-	"GDK_CONTROL_MASK", "GDK_ALT_MASK", "GDK_SUPER_MASK", "GDK_META_MASK", "gdk_paintable_snapshot", "gtk_snapshot_new", "gtk_snapshot_save",
+	"GDK_CONTROL_MASK", "GDK_ALT_MASK", "GDK_SUPER_MASK", "GDK_META_MASK", "gtk_widget_snapshot_child", "gtk_snapshot_new", "gtk_snapshot_save",
 	"gtk_snapshot_restore", "gtk_snapshot_scale", "gtk_snapshot_translate", "gtk_snapshot_push_clip", "gtk_snapshot_push_rounded_clip",
 	"gtk_snapshot_pop", "gtk_snapshot_append_color", "gtk_snapshot_append_stroke", "gtk_snapshot_append_layout", "gtk_snapshot_append_scaled_texture",
 	"gtk_snapshot_free_to_paintable", "gtk_snapshot_free_to_node", "GSK_SCALING_FILTER_NEAREST", "GSK_SCALING_FILTER_TRILINEAR", "gsk_path_builder_new",
@@ -73,7 +73,7 @@ symbols = [
 	"gtk_level_bar_set_min_value", "gtk_level_bar_set_max_value", "gtk_level_bar_set_value", "gtk_level_bar_get_value",
 	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_image_set_pixel_size",
 	"gtk_picture_new", "gtk_picture_set_paintable", "gtk_picture_set_content_fit", "gtk_picture_set_can_shrink", "GTK_CONTENT_FIT_FILL",
-	"gtk_widget_paintable_new", "gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped",
+	"gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped",
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
 	"gtk_widget_get_first_child", "gtk_widget_get_next_sibling", "gtk_widget_get_prev_sibling", "gtk_widget_insert_after", "gtk_widget_get_direction", "gtk_widget_set_direction", "GTK_TEXT_DIR_NONE", "GTK_TEXT_DIR_LTR", "GTK_TEXT_DIR_RTL",
 	"GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus", "gtk_widget_set_focusable",
@@ -214,6 +214,7 @@ g_main_context_wakeup = { thread = "ui", parameters = { context = "null" } }
 g_closure_new_simple = { thread = "ui", parameters = { data = "null" } }
 g_signal_connect_closure = { parameters = { instance = "handle:GtkObject" } }
 g_signal_handler_disconnect = { parameters = { instance = "handle:GtkObject" } }
+g_signal_send = { of = "g_signal_emit_by_name", variadic = [], parameters = { instance = "handle:GtkObject" } }
 g_value_set_boolean = { thread = "ui", parameters = { value = "view:ForeignWriteView" } }
 g_value_make = { of = "g_malloc0", thread = "ui", result = "handle:GtkValue" }
 g_value_put_flag = { of = "g_value_set_boolean" }
@@ -239,7 +240,6 @@ gtk_snapshot_new = { thread = "ui", result = "owned" }
 gtk_snapshot_free_to_paintable = { result = "owned", parameters = { snapshot = "consumed" } }
 gtk_snapshot_free_to_node = { parameters = { snapshot = "consumed" } }
 gsk_renderer_render_texture = { result = "owned" }
-gtk_widget_paintable_new = { result = "owned" }
 gtk_widget_get_color = { parameters = { color = "out" } }
 pango_layout_copy = { result = "owned" }
 gtk_widget_create_pango_layout = { result = "owned", parameters = { text = "nullable_text" } }

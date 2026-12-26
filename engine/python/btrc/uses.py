@@ -36,8 +36,8 @@ class Uses(Places):
         table = self.query(("table",))
         for path in self.sources(member):
             for word, shape in self.types(table["modules"][path]).items():
-                if member not in {*shape["functions"], *shape.get("static_fields", ()), *(
-                        each[0] for each in shape["fields"])}:
+                if member not in {*shape["functions"], *(
+                        each[0] for each in [*shape["fields"], *shape.get("static_fields", ())])}:
                     continue
                 found = [(table["modules"][path], word)]
                 for module, type in found:  # which grows
