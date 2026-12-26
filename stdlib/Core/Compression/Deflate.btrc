@@ -1,5 +1,6 @@
 //! Deflate: compresses and decompresses raw RFC 1951 streams, as ZIP, Gzip, Zlib and PNG have them.
 
+import Library.Core.Bytes.BitStream;
 import Library.Core.Compression.DeflateEncoder;
 import Library.Core.Compression.Inflater;
 import Library.Core.Error;
@@ -26,6 +27,8 @@ public class Deflate {
 	/// Compresses `input` into a raw RFC 1951 Deflate stream. Each block is stored, or has fixed codes or its own, whichever takes the
 	/// fewest bits.
 	public static MemoryRange<u8> compress(const MemoryRange<u8> input) {
-		return DeflateEncoder(input).encode();
+		BitWriter out = BitWriter(input.length / 2 + 64);
+		DeflateEncoder.encode(input, out);
+		return out.finishLSB();
 	}
 }
