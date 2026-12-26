@@ -78,7 +78,7 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
         check_bind(raw_t != raw_ptr, f"handle '{hname}' memory = '{mem}' requires pointer rawType")
         used_views.add(surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
     ut = unit.types.get(raw) or unit.types.get(hname)
-    closes = spec["closes"].startswith("t") if spec.get("closes") else bool(ut and ut.closeable)
+    closes, closeable = spec.get("closes", ""), spec.get("closeable", "") or "t" * bool(ut and ut.closeable)
     elem = br.pascal_handle(raw[1:], "") if "holds" in spec and "elem" not in spec else ""
     said = {"name": hname, "elem": spec.get("elem", elem), "java": raw[2:-1], "kind": raw[1:],
             "send": surf.part("handle", "sendMark") * spec.get("send", "").startswith("t"),
@@ -86,7 +86,8 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
     parts = ("elements", spec["holds"]) if "holds" in spec else ()
     holds = tuple(surf.part("handle", each).format(**said) for each in parts)
     return HandleSpec(hname, spec["ownership"], raw_t, spec.get("cType", br.format_c_abi(raw, c_tag, const)),
-                      retain=spec.get("retain", ""), release=spec.get("release", ""), closes=closes,
+                      retain=spec.get("retain", ""), release=spec.get("release", ""), closes=closes.startswith("t"),
+                      closer=spec.get("closer", "") * (closes or closeable).startswith("t"),
                       nullable=spec.get("nullable", "").startswith("t"), explicit_c_type="cType" in spec,
                       out_retain=spec.get("outRetain", "").startswith("t"), abi_type=spec.get("abiType", ""),
                       memory=mem, sig=sig, is_synthetic="_synthetic" in spec, is_ptr=raw_t == raw_ptr,
