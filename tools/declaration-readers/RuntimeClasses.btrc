@@ -360,8 +360,7 @@ public class RuntimeClasses {
 			return said;
 		}
 		switch (type.kind) {
-			case TypeKind.Class: return f"{self.nameFor(type)}?";
-			case TypeKind.Interface: return self.isCollection(type) ? f"{self.nameFor(type)}?" : "RuntimeObject?";
+			case TypeKind.Class, TypeKind.Interface: return f"{self.nameFor(type)}?";
 			case TypeKind.List: return type.isAddress || type.arguments[0].kind == TypeKind.Text ? f"Vector<{self.inBtrc(type.arguments[0])}>" : f"MemoryRange<{self.inBtrc(type.arguments[0])}>";
 			case TypeKind.Choice: return self.nameFor(type);
 			case TypeKind.Record: return self.tables.inC(type);
@@ -388,9 +387,8 @@ public class RuntimeClasses {
 	string given(RuntimeType type, string value) {
 		switch (type.kind) {
 			case TypeKind.Text: return f"textOf({value})";
-			case TypeKind.Interface: return self.isCollection(type) ? f"{beginSmall(self.nameFor(type))}Of({value})" : f"objectOf({value})";
 			case TypeKind.Object: return f"objectOf({value})";
-			case TypeKind.Class:
+			case TypeKind.Class, TypeKind.Interface:
 				string name = self.nameFor(type);
 				return f"{beginSmall(name)}Of({value})";
 			case TypeKind.Choice: return f"{self.nameFor(type)}({value})";

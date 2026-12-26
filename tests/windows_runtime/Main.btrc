@@ -1,0 +1,80 @@
+//! Main: uses classes that every Windows has, through the package that `btrc-build bind` makes of their metadata.
+
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import RuntimeChecks.Classes.Classes;
+import RuntimeChecks.Classes.Raw;
+
+void main() {
+	withRuntime(true, () => {
+		texts();
+		handlers();
+		lists();
+		arrays();
+	});
+	Console.print("left");
+}
+
+void texts() {
+	JsonObject empty = JsonObjectStatics().make();
+	JsonObject? json = JsonObjectStatics().parse("{\"name\": \"Grüße\", \"count\": 42.5}");
+	if (json != null) {
+		json.setNamedValue("more", JsonValueStatics().createStringValue("set here"));
+		Console.print(f"{empty.runtimeClass} {json.getNamedString("name")} {json.getNamedNumber("count")} {json.stringify()}");
+	}
+	Uri? place = UriStatics().createUri("https://example.com:8443/a?b=c");
+	Console.print(f"{place.host} {place.port}");
+	try {
+		UriStatics().createUri("not an address");
+	} catch (PlatformError error) {
+		Console.print(f"refused with {error.code}");
+	}
+}
+
+void handlers() {
+	PropertyValueStatics values = PropertyValueStatics();
+	PropertySet set = PropertySetStatics().make();
+	Vector<string> seen = [];
+	i64 token = set.onMapChanged((ObservableMapOfStringAndObject? sender, MapChangedEventArgsOfString? event) => {
+		seen.push(f"{event.key} {event.collectionChange} {sender != null}");
+	});
+	set.insert("a", values.createInt32(7));
+	bool replaced = set.insert("a", values.createString("seven"));
+	set.offMapChanged(token);
+	set.insert("b", values.createInt32(8));
+	Console.print(f"{string.join(seen, ", ")}, replaced {replaced}, {set.size}");
+	RuntimeObject? kept = values.createRect(Rect(1.0, 2.0, 3.5, 4.0));
+	if (kept != null) {
+		PropertyValueInterface value = PropertyValueInterface(kept.object);
+		Rect rect = value.getRect();
+		Console.print(f"{value.type} {rect.X} {rect.Y} {rect.Width} {rect.Height}");
+	}
+}
+
+/// Windows reads a list of the program, and gives one.
+void lists() {
+	Calendar? calendar = CalendarStatics().createCalendarDefaultCalendarAndClock(vectorOfString(["de-DE", "en-US", "ja-JP"]));
+	VectorViewOfString? languages = calendar.languages;
+	if (languages != null) {
+		Vector<string> names = [];
+		for (u32 i = 0; i < languages.size; i += 1) {
+			names.push(languages.getAt(i));
+		}
+		Console.print(f"{string.join(names, " ")} {languages.indexOf("en-US")} {languages.indexOf("fr-FR")}");
+	}
+	JsonArray array = JsonArrayStatics().make();
+	Vector<f64> numbers = [1.5, 2.5];
+	for number in numbers {
+		array.append(JsonValueStatics().createNumberValue(number));
+	}
+	Console.print(f"{array.size} {array.getNumberAt(1)} {array.stringify()}");
+}
+
+void arrays() {
+	PropertyValueStatics values = PropertyValueStatics();
+	Vector<i32> digits = [3, 1, 4, 1, 5];
+	RuntimeObject? numbers = values.createInt32Array(digits.memoryRange());
+	RuntimeObject? texts = values.createStringArray(["eins", "", "drei"]);
+	if (numbers != null && texts != null) {
+		Console.print(f"{PropertyValueInterface(numbers.object).getInt32Array()} {PropertyValueInterface(texts.object).getStringArray()}");
+	}
+}
