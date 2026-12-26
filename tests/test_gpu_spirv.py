@@ -24,6 +24,7 @@ from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vu
 SHADERS = {
     # `deep` gets its texture through two functions, and `heights` is read without a sampler.
     "shade.frag": """#version 450
+#extension GL_EXT_samplerless_texture_functions : require
 layout(binding = 16) uniform texture2D near;
 layout(binding = 17) uniform texture2D heights;
 layout(binding = 18) uniform texture2D shadows;

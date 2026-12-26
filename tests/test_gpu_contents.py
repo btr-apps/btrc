@@ -510,7 +510,9 @@ class Contents(GpuCase):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             self.program(tmp, "D3D12")
-            self.check(run_windows_program(build_d3d12_program(tmp, "Contents", self.main("D3D12")), tmp), [line for line in EXPECTED if line != WRITES])
+            # The old textures are full of 0.7, and the new ones in their place get zeros because the test reads them.
+            ran = run_windows_program(build_d3d12_program(tmp, "Contents", self.main("D3D12")), tmp, other_clears=131)
+            self.check(ran, [line for line in EXPECTED if line != WRITES])
 
 
 if __name__ == "__main__":

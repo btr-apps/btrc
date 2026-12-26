@@ -868,7 +868,8 @@ class GpuD3d12LiveTests(unittest.TestCase):
             no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            proc = run_windows_program(build_d3d12_program(tmp, "LiveD3d12", LIVE_D3D12_SRC), tmp)
+            # One scene has a background of its own.
+            proc = run_windows_program(build_d3d12_program(tmp, "LiveD3d12", LIVE_D3D12_SRC), tmp, other_clears=1)
         needs_gpu(proc)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         device, *lines = proc.stdout.splitlines()
