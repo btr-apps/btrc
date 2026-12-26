@@ -23,8 +23,9 @@ string domSheet() {
 		"main,main *{box-sizing:border-box}",
 		"main{position:fixed;inset:0;overflow:clip;contain:strict;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}",
 		".n{position:absolute;margin:0;font-family:inherit}",
+		".n:not([style]){display:none}",
 		"input.n,select.n,button.n{-webkit-user-select:auto;user-select:auto}",
-		".label{overflow:hidden;padding:0 2px;white-space:pre;text-overflow:ellipsis}",
+		".label{overflow:hidden;padding:0 2px;white-space:pre;text-overflow:ellipsis;align-content:center}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
 		"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
@@ -47,14 +48,18 @@ string domSheet() {
 		".segments span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px}",
 		".segments label:has(:checked){background:Canvas;color:CanvasText;box-shadow:0 1px 3px #0004}",
 		".segments label:has(:focus-visible){outline:2px solid Highlight}",
-		"@supports not (selector(::-webkit-switch-track)){input.switch{appearance:none;-webkit-appearance:none;width:40px;height:22px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:AccentColor}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
+		"@supports not (selector(::-webkit-switch-track)){input.switch{appearance:none;-webkit-appearance:none;width:40px;max-width:40px;height:22px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:AccentColor}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
 		"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}",
 		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before{transition:none}}",
 		"@media (pointer:coarse){button.n,select.n,input.n:not([type=checkbox]){min-height:44px}}",
 		".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:Canvas;color:CanvasText;box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}",
-		".menu button{display:flex;width:100%;gap:24px;justify-content:space-between;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}",
+		".menu button{display:flex;width:100%;gap:6px;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}",
 		".menu button:is(:hover,:focus):enabled{background:Highlight;color:HighlightText;outline:none}",
 		".menu button:disabled{opacity:.45}",
+		".menu button::before{content:'';width:1em}",
+		".menu button.on::before{content:'✓'}",
+		".menu kbd{margin-inline-start:auto;font:inherit;opacity:.6}",
+		".menu .name{padding:4px 10px;opacity:.6}",
 		".menu hr{border:0;border-top:1px solid color-mix(in srgb,CanvasText 20%,transparent);margin:4px 6px}",
 		".edges{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}",
 		".ruler{position:fixed;left:0;top:0;visibility:hidden;contain:layout style;width:0;height:0;overflow:clip}",
@@ -134,7 +139,8 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 		style.append(f"outline:{width}px solid {cssColor(border)};outline-offset:{-width}px;");
 	}
 	f64 radius = tree.cornerRadiusOf(node);
-	if (radius > 0.0) {
+	// A browser draws its own look only for a control whose edge no page has changed.
+	if (radius > 0.0 && (behind != null || border != null || kind == ControlKind.Image || kind == ControlKind.Canvas)) {
 		style.append(f"border-radius:{radius}px;");
 	}
 	return style.toString();

@@ -3,7 +3,7 @@
 
 callback EventListener = undefined (Event event);
 callback FrameRequestCallback = undefined (double time);
-callback TextCallback = undefined (DOMString text);
+callback PromiseCallback = undefined (Result value);
 
 [Exposed=Window]
 namespace Window {
@@ -26,7 +26,51 @@ namespace Navigator {
 
 [Exposed=Window]
 interface Clipboard {
-  undefined writeText(DOMString text);
+  Promised writeText(DOMString text);
+  Promised readText();
+};
+
+// A result that comes later: `Promise` in the standards, whose binding would wait for it.
+[Exposed=*]
+interface Promised {
+  Promised catch(PromiseCallback failed);
+  Promised then(PromiseCallback done);
+};
+
+// What such a result is: a text, bytes, or an error. Each object of JavaScript has these two functions.
+[Exposed=*]
+interface Result {
+  DOMString toString();
+  ByteString valueOf();
+};
+
+[Exposed=*]
+interface Array {
+  constructor();
+  static Array of(Uint8Array bytes);
+  unsigned long push(Blob part);
+};
+
+[Exposed=*]
+interface Blob {
+  constructor(Array parts);
+  // A `File` is a `Blob` with a name.
+  readonly attribute DOMString? name;
+  readonly attribute double size;
+  Blob slice(double start, double end);
+  Promised arrayBuffer();
+};
+
+[Exposed=*]
+interface FileList {
+  readonly attribute unsigned long length;
+  Blob? item(unsigned long index);
+};
+
+[Exposed=*]
+interface URL {
+  static DOMString createObjectURL(Blob blob);
+  static undefined revokeObjectURL(DOMString url);
 };
 
 [Exposed=Window]
@@ -82,18 +126,13 @@ interface Event {
 };
 
 [Exposed=Window]
-interface PageTransitionEvent {
-  readonly attribute boolean persisted;
+interface ErrorEvent {
+  readonly attribute DOMString message;
 };
 
 [Exposed=Window]
-interface FocusEvent {
-  readonly attribute Element? relatedTarget;
-};
-
-[Exposed=Window]
-interface InputEvent {
-  readonly attribute boolean isComposing;
+interface ToggleEvent {
+  readonly attribute DOMString newState;
 };
 
 [Exposed=Window]
@@ -118,9 +157,8 @@ interface WheelEvent {
 
 [Exposed=Window]
 interface KeyboardEvent {
-  readonly attribute DOMString key;
-  readonly attribute DOMString code;
-  readonly attribute boolean isComposing;
+  readonly attribute DOMString? key;
+  readonly attribute DOMString? code;
 };
 
 [Exposed=Window]
@@ -163,6 +201,11 @@ interface Element {
   undefined removeAttribute(DOMString name);
   Element? closest(DOMString selectors);
   Element? querySelector(DOMString selectors);
+  boolean matches(DOMString selectors);
+  readonly attribute Element? firstElementChild;
+  readonly attribute Element? lastElementChild;
+  readonly attribute Element? nextElementSibling;
+  readonly attribute Element? previousElementSibling;
   undefined append(DOMString text);
   undefined remove();
   undefined setPointerCapture(long pointerId);
@@ -195,7 +238,13 @@ interface HTMLInputElement {
   attribute boolean multiple;
   attribute DOMString accept;
   readonly attribute double valueAsNumber;
-  undefined select();
+  readonly attribute FileList? files;
+};
+
+[Exposed=Window]
+interface HTMLAnchorElement {
+  attribute DOMString href;
+  attribute DOMString download;
 };
 
 [Exposed=Window]

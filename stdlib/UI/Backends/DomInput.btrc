@@ -11,6 +11,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.RawDom;
+import Library.UI.Services.PlatformServices;
 import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.View.View;
 
@@ -35,6 +36,8 @@ class DomInput {
 	/// Whether the session has the press that is going on, and the pointer that presses.
 	private bool hasPress = false;
 	private i32 pressing = 0;
+	/// Whether an input method puts a word together. The app gets it when it's done.
+	private bool isComposing = false;
 	/// The finger that came second, where the two were last, and how far apart.
 	private bool isPinching = false;
 	private i32 second = 0;
@@ -84,7 +87,11 @@ class DomInput {
 		self.on(root, "change", (live, session, event) => {
 			self.use(live, session, event, true);
 		});
+		self.on(root, "compositionstart", (live, session, event) => {
+			self.isComposing = true;
+		});
 		self.on(root, "compositionend", (live, session, event) => {
+			self.isComposing = false;
 			live.takeText(session.host, live.nodeOf(Event_target(event)));
 		});
 		self.on(root, "focusin", (live, session, event) => {
@@ -95,6 +102,14 @@ class DomInput {
 			// When the whole page loses the keys, the person goes on in the field later.
 			if (session.host.editedNode == node && !node.isNone && Document_hasFocus(Window_document())) {
 				session.host.endTextEditing();
+			}
+		});
+		self.on(root, "contextmenu", (live, session, event) => {
+			// Without a menu of the app the browser shows its own, such as the one that corrects a word in a field.
+			Handle<View> node = live.nodeOf(Event_target(event));
+			bool isKey = PointerEvent_button(event) == 0 && !PointerEvent_ctrlKey(event);
+			if (isMenuOf(event) || live.openMenu(node, isKey ? null : Point(PointerEvent_clientX(event), PointerEvent_clientY(event)))) {
+				Event_preventDefault(event);
 			}
 		});
 		self.on(root, "cancel", (live, session, event) => {
@@ -116,6 +131,9 @@ class DomInput {
 				return;
 			}
 			try {
+				if (type != "contextmenu" && isMenuOf(event)) {
+					return;
+				}
 				handle(live, session, event);
 			} catch (IError error) {
 				session.report(error);
@@ -215,7 +233,7 @@ class DomInput {
 			return;
 		}
 		if (isDomField(kind)) {
-			if (!isEnd && !InputEvent_isComposing(event)) {
+			if (!isEnd && !self.isComposing) {
 				live.takeText(session.host, node);
 			}
 		} else if (kind == ControlKind.Slider) {
@@ -228,11 +246,13 @@ class DomInput {
 	/// Gives a key to the input method and to the field in which a person types, then to the session, and then to the browser. Tab
 	/// is the browser's: it also leaves the page.
 	private void key(DomBackend live, UISession session, Event event) {
-		if (KeyboardEvent_isComposing(event)) {
+		string? key = self.isComposing ? null : KeyboardEvent_key(event);
+		// Without a key, a browser has filled in a field from what it knows.
+		if (key == null) {
 			return;
 		}
 		HeldKeys held = heldIn(event);
-		KeyChord? pressed = chordOf(event, held);
+		KeyChord? pressed = chordOf(key, KeyboardEvent_code(event) || "", held);
 		if (pressed == null) {
 			return;
 		}
@@ -261,6 +281,12 @@ class DomInput {
 			listener.call.close();
 		}
 	}
+}
+
+/// Whether `event` is for an open menu, which handles it itself.
+bool isMenuOf(Event event) {
+	Element? target = Event_target(event);
+	return target != null && Element_closest(target, "." + MENU_CLASS) != null;
 }
 
 /// When `event` happened, on the clock of `Clock.monotonicNanos`.

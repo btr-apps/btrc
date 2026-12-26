@@ -4,6 +4,7 @@
 //! is laid out, in an element that nobody sees.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
 import Library.UI.Backends.{DomControls, DomStyle};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
@@ -34,6 +35,8 @@ class DomTextMeasurer implements ITextMeasurer {
 	private const Element ruler;
 	private const Element broken;
 	private HandleMap<View, DomLabelText> texts = HandleMap<View, DomLabelText>();
+	/// The size of a switch, which it also has where the layout gives it more room.
+	Size switchSize { get; private set; } = Size();
 	/// How much larger than usual a person has the text of all pages.
 	f64 zoom { get; private set; } = 1.0;
 
@@ -138,7 +141,11 @@ class DomTextMeasurer implements ITextMeasurer {
 		if (kind == ControlKind.Button) {
 			return ControlExtent(usual.width, height, Math.ceil(width - self.widthOf("x", size)), height - lineHeightOf(size));
 		}
-		return ControlExtent(kind == ControlKind.Switch ? width : usual.width * self.zoom, height);
+		if (kind == ControlKind.Switch) {
+			self.switchSize = Size(width, height);
+			return ControlExtent(width, height);
+		}
+		return ControlExtent(usual.width * self.zoom, height);
 	}
 
 	/// Forgets `label`, which is gone or has another text.

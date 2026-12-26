@@ -27,6 +27,7 @@ class DomBackend implements IUIBackend {
 	const DomWindow window;
 	private const DomTextMeasurer measurer;
 	private const DomInput input = DomInput();
+	private const OnEvent failed;
 	private const DomFrames frames;
 	private const DomJobs jobs;
 	private const DomPainter painter;
@@ -38,6 +39,8 @@ class DomBackend implements IUIBackend {
 	private Vector<Handle<View>> opening = [];
 	ThemeMode themeMode { get; private set; }
 	private ThemeMode systemTheme;
+	/// Where the menu opens that is asked for now, or null for one that a key opens.
+	private Point? menuPoint = null;
 	private bool isClosed = false;
 
 	DomBackend(DomJobs jobs) {
@@ -57,6 +60,14 @@ class DomBackend implements IUIBackend {
 		}, (_rate) => {
 			@weak(self)?.followWindow();
 		});
+		self.failed = OnEvent((event) => {
+			try {
+				if (event != null) {
+					@weak(self).session?.report(PlatformError(ErrorEvent_message(event), -1));
+				}
+			} catch (IError ignored) {}
+		});
+		listen(self.failed, Window_window(), "error", false);
 		self.window.setTheme(theme);
 		self.window.watch(() => {
 			@weak(self)?.followWindow();
@@ -261,6 +272,10 @@ class DomBackend implements IUIBackend {
 		// A dialog lies over the whole page, wherever it's in the tree.
 		Point origin = peer.kind == ControlKind.Dialog ? Point() : self.originIn(self.peers[peer.parent]);
 		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		Size own = self.measurer.switchSize;
+		if (peer.kind == ControlKind.Switch && own.height > 0.0) {
+			frame = Rect(frame.x, frame.y + (frame.height - own.height) * 0.5, own.width, own.height);
+		}
 		peer.rect = rect;
 		if (peer.frame != frame) {
 			peer.frame = frame;
@@ -470,8 +485,27 @@ class DomBackend implements IUIBackend {
 		}
 	}
 
-	/// Where the menu opens that is asked for now, or null for one that a key opens.
-	Point? menuPoint = null;
+	/// Opens the menu of `node`, or of the nearest view around it that has one, and returns whether there is one. `at` is the point of
+	/// the window at which a person asked for it, or null if they did that with a key.
+	bool openMenu(Handle<View> node, Point? at) {
+		DomPeer? peer = self.peers[node];
+		while (peer != null) {
+			Menu? menu = peer.menu.menu;
+			if (menu != null) {
+				Rect asked = self.peers[node].rect || Rect();
+				Point place = at || Point(asked.x, asked.bottom);
+				self.menuPoint = at;
+				try {
+					menu.peer.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
+				} finally {
+					self.menuPoint = null;
+				}
+				return true;
+			}
+			peer = self.peers[peer.parent];
+		}
+		return false;
+	}
 
 	public void setThemeMode(ThemeMode theme) {
 		self.themeMode = theme;
@@ -503,6 +537,7 @@ class DomBackend implements IUIBackend {
 		}
 		self.isClosed = true;
 		self.input.close();
+		self.failed.close();
 		self.frames.close();
 		self.window.close();
 		for peer in self.peers.slots {

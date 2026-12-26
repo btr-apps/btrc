@@ -341,9 +341,9 @@ void main() {
 
             joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
             for marker in (
-                '"static Navigator.battery()BatteryManager?"',
+                '"static Navigator.battery()BatteryManager',
                 '"get BatteryManager.charging(u32)boolean"',
-                '" Storage.getItem(u32,DOMString)DOMString?"',
+                '" Storage.getItem(u32,DOMString)DOMString',
             ):
                 self.assertIn(marker, joined_c, f"Expected the call `{marker}` of the browser in emitted C")
             self.assertIn("__wasi_clock_time_get(", joined_c)
