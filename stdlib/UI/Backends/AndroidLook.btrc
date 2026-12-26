@@ -61,6 +61,8 @@ const f64 BUTTON_ROOM_DOWN = 6.0;
 const f64 BUTTON_PART = 4.0;
 /// How wide the line around a button is in a high contrast.
 const f64 OUTLINE = 1.5;
+/// `LayerDrawable.PADDING_MODE_STACK`: without it the room around the title counts once for each layer.
+const i32 LARGEST_PADDING = 1;
 /// How much of its color the title of a button has that can't be pressed, by Material.
 const u8 DISABLED_ALPHA = 0x61;
 
@@ -399,7 +401,9 @@ class AndroidLook {
 	/// What is behind a button in a high contrast: the color of the window with a line around it, since only that shows where the button is.
 	Drawable outlinedButton(Color line) {
 		ColorStateList pressed = ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection)));
-		return RippleDrawable_new(pressed, self.buttonShape(self.buttonGround, line), self.buttonShape(Color.white, Color.white));
+		Drawable made = RippleDrawable_new(pressed, self.buttonShape(self.buttonGround, line), self.buttonShape(Color.white, Color.white));
+		LayerDrawable_setPaddingMode(made, LARGEST_PADDING);
+		return made;
 	}
 
 	private Drawable circle(Color color, f64 room) {
