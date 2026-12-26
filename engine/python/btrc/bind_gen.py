@@ -16,7 +16,7 @@ from . import (bind_cb, bind_checks, bind_emit, bind_headers, bind_load, bind_st
 from .bind_classify import Classifier
 from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
-from .bind_shared import check_bind, dedup_link_flags, finalize_flags
+from .bind_shared import dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
 from .conventions import BindingError, RawUnit
 from .scheduler import Again, Job
@@ -76,10 +76,13 @@ def entries_of(data: dict, host: str, surf: conventions.Surface) -> tuple[list[d
             if host in (each.get("os") or [host])], wrong
 
 
-def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], list[str]]:
-    """The module that each platform file is if it isn't named after it, "" for a file of other systems, and what is
-    wrong."""
-    names, wrong = {}, []
+def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], dict, list[str]]:
+    """The module that each platform file is if it isn't named after it, "" for a file of other systems, what an error
+    says of the systems of each module or file that is for others alone, and what is wrong."""
+    names, wrong, others = {}, [], {}
+    for each in data.get("native", {}).get("bindings", ()):
+        if host not in each.get("os", [host]):
+            others.setdefault(each["module"], []).extend(each["os"])
     for each in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
         if each.keys() not in ({"os", "modules"}, {"os", "module", "file"}) or not all(each.values()):
@@ -90,11 +93,13 @@ def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[
             path = str(Path(root, file))
             if host not in each["os"]:
                 names.setdefault(path, "")
+                others.setdefault(each.get("module", path), []).extend(each["os"])
                 continue
             names[path] = each.get("module")
             if path not in files:
                 wrong.append(f"cannot locate platform module '{file}'")
-    return {path: name for path, name in names.items() if name is not None}, wrong
+    return {path: name for path, name in names.items() if name is not None}, {
+        name: f"{host}: it is for {', '.join(dict.fromkeys(each))}" for name, each in others.items()}, wrong
 
 
 def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
@@ -139,6 +144,8 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
                 wrong.append(f"sdk-jar '{name}' escapes SDKROOT")
             else:
                 files += [(name, True, path) for path in locate(name, f"cannot locate sdk-jar '{name}'", sdk)]
+                files += [(name, True, path) for each in conv.syntax.get("java_versions", ()) for path in locate(
+                    each, f"there's no {each} beside '{name}', and it says what an older system hasn't", real.parent)]
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
@@ -237,8 +244,9 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     """Reads the foreign declarations of a job as a build does. `seen` gets the digest of each header, and the places
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
-    check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
-    conv = replace(conv, store=job["store"])
+    conv = replace(all_convs[job["conventions"]], store=job["store"])
+    conv = bind_load.for_system(conv, job["target"], [*job["flags"], *(
+        text for row in loaded.targets[job["target"]].target.all("predefined") for text in row.texts())])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
@@ -419,7 +427,7 @@ def bindings(run, root: str):
     host = active_os(surf, run.target.name)
     found, libraries, files = yield [("manifest", root), ("libraries", root), ("files", root)]
     active, wrong = entries_of(found["data"], host, surf)
-    names, more = platform_files(root, found["data"], host, files)
+    names, others, more = platform_files(root, found["data"], host, files)
     wrong += more + [f"invalid platform module name '{name}'" for name in names.values()
                      if name and run.unnamed(name.split(".")) is not None]
     entries, shares, folder = {}, {}, bind_dir(run, root)
@@ -436,7 +444,8 @@ def bindings(run, root: str):
         entry["shares"], more = yield from shared_classes(run, root, entries, entry)
         entries[path], shares[path] = [name, host, json.dumps(entry, sort_keys=True)], [*entry["shares"]]
         wrong += more
-    return {"entries": entries, "shares": shares, "names": names, "diagnostics": found["diagnostics"] + stated(wrong)}
+    return {"entries": entries, "shares": shares, "names": names, "others": others,
+            "diagnostics": found["diagnostics"] + stated(wrong)}
 
 
 def link_flags(run):

@@ -49,7 +49,7 @@ public struct URL implements IFormattable {
 	static u16 requirePort(string portText) {
 		u16? parsed = tryParsePortStrict(portText);
 		if (parsed == null) {
-			throw FormatError(f"invalid URL port '{portText}'");
+			throw FormatError("invalid URL port");
 		}
 		return parsed;
 	}
@@ -71,27 +71,27 @@ public struct URL implements IFormattable {
 			u8 ch = host.byteAt(i);
 			if (ch == '%') {
 				if (i + 2 >= host.length || ASCII.hexNibble(host.byteAt(i + 1)) < 0 || ASCII.hexNibble(host.byteAt(i + 2)) < 0) {
-					throw FormatError(f"invalid percent-escape in URL host '{host}'");
+					throw FormatError("invalid percent-escape in URL host");
 				}
 				i += 2;
 				continue;
 			}
 			if (!URL.isRegNameChar(ch)) {
-				throw FormatError(f"invalid character in URL host '{host}'");
+				throw FormatError("invalid character in URL host");
 			}
 		}
 	}
 
 	static (string, string, u16?) parseAuthority(string auth) {
 		if (auth.contains("\\")) {
-			throw FormatError(f"backslash not allowed in URL authority '{auth}'");
+			throw FormatError("backslash not allowed in URL authority");
 		}
 		string userInfo = "";
 		string hostPort = auth;
 		i64 firstAt = auth.indexOf("@");
 		i64 at = auth.lastIndexOf("@");
 		if (firstAt != at) {
-			throw FormatError(f"multiple '@' characters in URL authority '{auth}'");
+			throw FormatError("multiple '@' characters in URL authority");
 		}
 		if (at >= 0) {
 			userInfo = auth.slice(0, at);
@@ -106,7 +106,7 @@ public struct URL implements IFormattable {
 			}
 			string v6Lit = hostPort.slice(1, close).toLowerASCII();
 			if (IPv6Addr.tryParse(v6Lit) == null) {
-				throw FormatError(f"invalid IPv6 literal '[{v6Lit}]' in URL host");
+				throw FormatError("invalid IPv6 literal in URL host");
 			}
 			host = v6Lit;
 			string after = hostPort.sliceFrom(close + 1);
@@ -120,14 +120,14 @@ public struct URL implements IFormattable {
 				}
 			}
 		} else if (hostPort.contains("[") || hostPort.contains("]")) {
-			throw FormatError(f"misplaced bracket in URL host '{hostPort}'");
+			throw FormatError("misplaced bracket in URL host");
 		} else {
 			i64 colon = hostPort.indexOf(":");
 			if (colon >= 0) {
 				host = hostPort.slice(0, colon).toLowerASCII();
 				string portText = hostPort.sliceFrom(colon + 1);
 				if (portText.contains(":")) {
-					throw FormatError(f"unbracketed colon in URL host '{hostPort}'");
+					throw FormatError("unbracketed colon in URL host");
 				}
 				if (!portText.isEmpty) {
 					port = URL.requirePort(portText);
@@ -172,7 +172,7 @@ public struct URL implements IFormattable {
 		if (colon != null) {
 			string cand = rest.slice(0, colon);
 			if (!URL.isValidScheme(cand)) {
-				throw FormatError(f"invalid URL scheme '{cand}'");
+				throw FormatError("invalid URL scheme");
 			}
 			scheme = cand.toLowerASCII();
 			rest = rest.sliceFrom(colon + 1);
@@ -200,7 +200,8 @@ public struct URL implements IFormattable {
 		return URL(scheme, userInfo, host, port, path, query, fragment, hasAuth);
 	}
 
-	/// Parses an absolute RFC 3986 URL (requiring a valid scheme), throwing `FormatError` on invalid syntax.
+	/// Parses an absolute RFC 3986 URL (requiring a valid scheme), throwing `FormatError` on invalid syntax. The error doesn't quote the URL:
+	/// a password with a `/`, `?` or `@` that isn't escaped can be in any part of it.
 	public static URL parse(string input) {
 		if (input.isEmpty) {
 			throw FormatError("empty URL");
@@ -238,6 +239,11 @@ public struct URL implements IFormattable {
 					return null;
 			}
 		}
+	}
+
+	/// The URL without its user part, query and fragment, where passwords and tokens are. This is the text for messages and logs.
+	public string withoutSecrets() {
+		return URL(self.scheme, "", self.host, self.port, self.path, null, null, self.hasAuthority).toString();
 	}
 
 	/// Serializes this URL back into canonical RFC 3986 string form.
