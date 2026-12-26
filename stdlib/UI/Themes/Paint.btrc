@@ -44,49 +44,48 @@ public struct Paint {
 	public const Color from;
 	public const Color to;
 	/// Where the gradient goes, in degrees: 0 is to the end of the line, and 90 is down.
-	public const f64 angle;
-	/// How long the gradient is, in points, from the side where it begins. Null is as long as the surface.
-	public const f64? length;
+	public const f64 angle = 90.0;
+	/// How long the gradient is, in points. Null is as long as the surface.
+	public const f64? length = null;
+	/// How far from the side where it comes from the gradient begins, in points. Before that everything is `from`.
+	public const f64 start = 0.0;
+	/// Whether `to` is in the middle and `from` on both sides, as in a light that runs through a text.
+	public const bool isBand = false;
 	/// The radius of the light around the pointer, in points, or 0 for a paint that doesn't follow it.
-	public const f64 spot;
-	public const Material? material;
-	public const Blend blend;
-
-	private Paint(Color from, Color to, f64 angle, f64? length, f64 spot, Material? material, Blend blend) {
-		self.from = from;
-		self.to = to;
-		self.angle = angle;
-		self.length = length;
-		self.spot = spot;
-		self.material = material;
-		self.blend = blend;
-	}
+	public const f64 spot = 0.0;
+	public const Material? material = null;
+	public const Blend blend = Blend.Over;
 
 	public static Paint flat(Color color) {
-		return Paint(color, color, 0.0, null, 0.0, null, Blend.Over);
+		return Paint(color, color);
 	}
 
-	public static Paint gradient(Color from, Color to, f64 angle = 90.0, f64? length = null) {
-		return Paint(from, to, angle, length, 0.0, null, Blend.Over);
+	public static Paint gradient(Color from, Color to, f64 angle = 90.0, f64? length = null, f64 start = 0.0) {
+		return Paint(from, to, angle, length, start);
+	}
+
+	/// `light` in the middle of a band that is `length` points long and begins at `start`, and `color` on both sides of it.
+	public static Paint band(Color color, Color light, f64 length, f64 start = 0.0, f64 angle = 0.0) {
+		return Paint(color, light, angle, length, start, true);
 	}
 
 	/// `light` at the pointer, which gets weaker until nothing is left at `radius`.
 	public static Paint atPointer(Color light, f64 radius) {
-		return Paint(light, light.withAlpha(0), 0.0, null, radius, null, Blend.Over);
+		return Paint(light, light.withAlpha(0), spot = radius);
 	}
 
 	/// `amount` of white that changes what's behind as `blend` says, from 0 to 1.
 	public static Paint light(f64 amount, Blend blend) {
-		return Paint(faded(Color.white, amount), faded(Color.white, amount), 0.0, null, 0.0, null, blend);
+		return Paint(faded(Color.white, amount), faded(Color.white, amount), blend = blend);
 	}
 
 	public static Paint through(Material material) {
-		return Paint(material.tint, material.tint, 0.0, null, 0.0, material, Blend.Over);
+		return Paint(material.tint, material.tint, material = material);
 	}
 
 	/// The same paint with `amount` of its strength.
 	public Paint faded(f64 amount) {
-		return Paint(faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.spot, self.material, self.blend);
+		return Paint(faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.start, self.isBand, self.spot, self.material, self.blend);
 	}
 }
 
