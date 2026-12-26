@@ -93,6 +93,21 @@ tests = [
 ]
 
 [[cannot]]
+why = "Android lets no app start a program that the app itself has written"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
+	"tests.test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program",
+]
+
+[[cannot]]
+why = "looks at this computer: at a process that it started there"
+on = ["android", "android-10", "windows"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_process_of_another_program_can_be_ended",
+]
+
+[[cannot]]
 why = "Android lets no app make a hard link"
 on = ["android", "android-10"]
 tests = [

@@ -4,7 +4,7 @@
 //! limit, and nothing here ever sleeps between two looks. A job holds the child and what it starts: Windows ends all of them when a
 //! limit is exceeded, and also when this program ends in the middle of a run.
 
-import Library.Core.Time.Duration;
+import Library.Core.Time.{Clock, Duration};
 import Library.Interop.Windows.Raw;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
@@ -81,12 +81,13 @@ class PlatformChildProcess {
 	}
 
 	i32? waitFor(i64 millis) {
-		i64 left = Math.max(0, millis);
+		// Windows counts the time of a wait in ticks of up to 16 ms, and one that begins late in a tick is over that much too early.
+		i64 left = Math.satMul(Math.max(0, millis), NANOS_PER_MILLI);
+		i64 end = Math.satAdd(Clock.monotonicNanos(), left);
 		i32? code = null;
 		do {
-			i64 part = Math.min(left, WIN_LONGEST_WAIT);
-			code = self.waitOnce(u32(part));
-			left -= part;
+			code = self.waitOnce(u32(Math.min(WIN_LONGEST_WAIT, Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI)));
+			left = end - Clock.monotonicNanos();
 		} while (code == null && left > 0);
 		return code;
 	}
