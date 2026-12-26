@@ -416,6 +416,7 @@ static void *pass_and_wait(void *number) {
 	return NULL;
 }
 static inline int64_t after_passing(void) {
+	if (getenv("PASSING") == NULL) { return -1; }
 	pthread_t threads[16];
 	(void)pthread_barrier_init(&all_made, NULL, 16);
 	(void)pthread_barrier_init(&made_all, NULL, 17);
@@ -492,12 +493,17 @@ void say(string what, i64 held) {
 }
 
 void main() {
+	// In a process of its own: a heap keeps more once its program needs memory again that it gave back.
+	i64 passed = after_passing();
+	if (passed >= 0) {
+		say("blocks that others freed", passed);
+		return;
+	}
 	i64 ends = after_ends();
 	Console.print(ends < 1024 ? "threads leave nothing" : f"2,000 threads leave {ends} KB");
 	say("own blocks", after_own());
 	say("blocks of threads that wait", after_waiting());
 	say("large blocks that they freed", after_large());
-	say("blocks that others freed", after_passing());
 	Console.print(fills_again() == 1 ? "all memory again" : "no memory");
 }
 """
@@ -568,11 +574,12 @@ class Heap(unittest.TestCase):
             '\n[[native.bindings]]\nmodule = "Keeping.Raw"\nconventions = "posix"\nheader = ["raw.h"]\n'
             'symbols = ["after_ends", "after_own", "after_waiting", "after_large", "after_passing", "fills_again"]\n')
         program = self.program("Keeping", KEEPING, declared, "release")
-        for more in ({}, {"NO_KEYS": "1"}):
+        for more in ({}, {"NO_KEYS": "1"}, {"PASSING": "1"}):
             with self.subTest(more):
                 done = subprocess.run([program], capture_output=True, text=True, timeout=600, env={**os.environ, **more})
-                self.assertEqual(["threads leave nothing", "own blocks: little", "blocks of threads that wait: little",
-                                  "large blocks that they freed: little", "blocks that others freed: little", "all memory again"],
+                self.assertEqual(["blocks that others freed: little"] if "PASSING" in more else [
+                    "threads leave nothing", "own blocks: little", "blocks of threads that wait: little",
+                    "large blocks that they freed: little", "all memory again"],
                                  done.stdout.splitlines(), done.stderr[-2000:])
 
     def test_main_returns_while_threads_allocate_and_end(self):

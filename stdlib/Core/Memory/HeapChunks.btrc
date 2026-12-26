@@ -73,6 +73,7 @@ const u64 MOST_SHARED = 1 << (SPAN_BITS - 1);
 
 /// How many free spans the system has to keep in any case. Above it, half as many as are in use are the most. Between
 /// blocks of many lengths about a third stays free, and giving that back each time costs a call and the pages again.
+/// When fewer are in use later, each row that is given takes one along that was kept in its chunk until then.
 /// That costs more than anything else here. So the heap keeps more once it needs memory again that it gave back, and
 /// one span less for each 64 that are given.
 const u64 KEEP_SPANS = 64;
@@ -312,6 +313,28 @@ const i64 TRIES = 8;
 	setNumber(heapState(), SPANS_LEARNED, learned > given / FORGET ? learned - given / FORGET : 0);
 }
 
+/// Takes a row of spans out of a chunk that are free and still have their memory, for whoever has the lock. Returns a bit
+/// for each of them, or 0 if there are none.
+@noThrow u64 takeKept(Address<HeapUnit> chunk) {
+	u64 kept = numberAt(chunk, CHUNK_NEXT) & ~numberAt(chunk, CHUNK_PREVIOUS);
+	if (!PAGES_ARE_ZERO || kept == 0) {
+		return 0;
+	}
+	// Adding its lowest bit to a number clears the lowest row of set bits.
+	u64 row = kept & ~(kept + (u64(1) << u64(Bits.ctz64(kept))));
+	useSpans(chunk, row);
+	return row;
+}
+
+/// Gives the memory of a row of spans back to the system. Returns the bits of those that read as zero from now on.
+@noThrow u64 discardSpans(Address<HeapUnit> chunk, u64 row) {
+	if (row == 0) {
+		return 0;
+	}
+	Address<HeapUnit> start = unitAt(chunk, Bits.ctz64(row) * SPAN_UNITS);
+	return discardPages(start, i64(u64(Bits.popcount64(row)) << SPAN_BITS)) ? row : 0;
+}
+
 /// Gives `count` spans in a row back, for any thread to use, or to the system if it has to keep many already.
 @noThrow void giveSpans(Address<HeapUnit> header, i64 count) {
 	Address<HeapUnit> chunk = chunkOf(header);
@@ -321,17 +344,17 @@ const i64 TRIES = 8;
 	takeLock(CHUNKS_LOCK);
 	forgetSpans(count);
 	if (keepsTooMuch(count)) {
+		u64 kept = takeKept(chunk);
 		leaveLock(CHUNKS_LOCK);
-		bool isZero = discardPages(startOf(header), i64(u64(count) << SPAN_BITS));
+		u64 zero = discardSpans(chunk, given) | discardSpans(chunk, kept);
 		takeLock(CHUNKS_LOCK);
-		if (isZero) {
-			setNumber(chunk, CHUNK_PREVIOUS, numberAt(chunk, CHUNK_PREVIOUS) | given);
-			addToState(SPANS_KEPT, -count);
-			addToState(SPANS_GONE, count);
-		}
+		given |= kept;
+		setNumber(chunk, CHUNK_PREVIOUS, numberAt(chunk, CHUNK_PREVIOUS) | zero);
+		addToState(SPANS_KEPT, -Bits.popcount64(zero));
+		addToState(SPANS_GONE, Bits.popcount64(zero));
 	}
-	addToState(SPANS_KEPT, count);
-	addToState(SPANS_IN_USE, -count);
+	addToState(SPANS_KEPT, Bits.popcount64(given));
+	addToState(SPANS_IN_USE, -Bits.popcount64(given));
 	relistChunk(chunk, numberAt(chunk, CHUNK_NEXT) | given);
 	if (isWhollyFree(chunk)) {
 		addToState(FREE_CHUNKS, 1);
