@@ -1,0 +1,308 @@
+//! PaintMath: how far a pixel is from an outline, how much of it a shape covers, and where it lies in a gradient or in a shadow.
+//! Both painters call these functions, the GPU's in its shaders, so their pictures are the same.
+//!
+//! Lengths are in pixels, and places are seen from the middle of the shape.
+
+import Library.UI.Painter.LookRow;
+
+/// Where the two pieces of Apple's continuous corner meet and where it ends, in radii along the outline from the corner's middle.
+const f32 CORNER_ARC = 0.5565824;
+const f32 CORNER_END = 1.52866;
+/// How much longer than its radius the continuous corner is.
+const f32 CORNER_ROOM = 0.52866;
+/// How many standard deviations of a shadow are looked at. The rest is a third of one step of a color.
+const f32 SHADOW_REACH = 3.0;
+const f32 HALF_ROOT = 0.70710678;
+const f32 GAUSS_SCALE = 0.39894228;
+
+/// How far Apple's continuous corner lies inside of the circle with the same radius, in radii. `along` is how far a place on the
+/// outline is from the middle of the corner. The numbers are fitted to the curve's three Bezier pieces, and miss it by less than
+/// 0.0002 radii.
+f32 cornerCurve(f32 along) {
+	if (along <= CORNER_ARC) {
+		f32 square = along * along;
+		return -0.001961 + square * (0.018812 + square * 0.003652);
+	}
+	if (along <= 1.0) {
+		f32 past = along - CORNER_ARC;
+		return 0.004368 + past * (0.051163 + past * (-0.013217 - past * 0.17599));
+	}
+	f32 left = max(CORNER_END - along, 0.0);
+	return left * left * (0.001152 + left * (0.021291 + left * 0.071079));
+}
+
+/// The radius of the corner that is nearest to `at`. The corners are upper left, upper right, lower right and lower left.
+f32 cornerAt(f32x2 at, f32x4 corners) {
+	f32 upper = at.x > 0.0 ? corners.y : corners.x;
+	f32 lower = at.x > 0.0 ? corners.z : corners.w;
+	return at.y > 0.0 ? lower : upper;
+}
+
+/// How far `at` is from the outline of a box that reaches `half` to each side: less than 0 inside of it. With `smooth` at 1 the
+/// corners are Apple's continuous ones, as far as the sides have room for them.
+f32 boxDistance(f32x2 at, f32x2 half, f32x4 corners, f32 smooth) {
+	f32 radius = cornerAt(at, corners);
+	f32x2 past = abs(at) - half + f32x2(radius);
+	f32 distance = length(max(past, f32x2(0.0))) + min(max(past.x, past.y), 0.0) - radius;
+	if (smooth > 0.0 && radius > 0.0) {
+		f32 room = clamp((min(half.x, half.y) / radius - 1.0) / CORNER_ROOM, 0.0, 1.0);
+		distance += cornerCurve(abs(past.x - past.y) / radius) * radius * smooth * room;
+	}
+	return distance;
+}
+
+/// The corners as the sides have room for them: all get smaller by the same factor, as in CSS.
+f32x4 fittedCorners(f32x4 corners, f32x2 half) {
+	f32x4 all = max(corners, f32x4(0.0));
+	f32 across = max(all.x + all.y, all.w + all.z);
+	f32 down = max(all.x + all.w, all.y + all.z);
+	f32 most = max(across / max(2.0 * half.x, 0.0001), down / max(2.0 * half.y, 0.0001));
+	return most > 1.0 ? all / most : all;
+}
+
+/// The corner of an outline that runs `by` outside of one with the corner `radius`, or inside of it. A sharp corner stays sharp,
+/// and one that is smaller than `by` grows less, as CSS says for the spread of a shadow.
+f32 grownCorner(f32 radius, f32 by) {
+	if (by <= 0.0) {
+		return max(radius + by, 0.0);
+	}
+	if (radius >= by) {
+		return radius + by;
+	}
+	f32 missing = radius / by - 1.0;
+	return radius + by * (1.0 + missing * missing * missing);
+}
+
+f32x4 grownCorners(f32x4 corners, f32 by) {
+	return f32x4(grownCorner(corners.x, by), grownCorner(corners.y, by), grownCorner(corners.z, by), grownCorner(corners.w, by));
+}
+
+/// How much of a pixel is covered whose middle is at this distance from an outline.
+f32 coverageAt(f32 distance) {
+	return clamp(0.5 - distance, 0.0, 1.0);
+}
+
+/// The corner of a line that runs `by` outside of an outline, or inside of it: the outline's radius and that much more. A square corner
+/// stays square.
+f32 cornerBeside(f32 radius, f32 by) {
+	return radius > 0.0 ? max(radius + by, 0.0) : f32(0.0);
+}
+
+f32x4 cornersBeside(f32x4 corners, f32 by) {
+	return f32x4(cornerBeside(corners.x, by), cornerBeside(corners.y, by), cornerBeside(corners.z, by), cornerBeside(corners.w, by));
+}
+
+/// Which sides of the box a line follows: 1 for the left one, 2 for the upper, 4 for the right and 8 for the lower one, added up.
+u32 sidesOf(u32 span) {
+	switch (span) {
+		case SPAN_TOP:
+			return 2;
+		case SPAN_BOTTOM:
+			return 8;
+		case SPAN_LEFT:
+			return 1;
+		case SPAN_RIGHT:
+			return 4;
+		case SPAN_SIDES:
+			return 5;
+		case SPAN_NO_BOTTOM:
+			return 7;
+		case SPAN_NO_TOP:
+			return 13;
+		default:
+			return 15;
+	}
+}
+
+/// `there` for each side in `sides`, and `missing` for the others: left, upper, right and lower.
+f32x4 bySide(u32 sides, f32 there, f32 missing) {
+	return f32x4((sides & 1) != 0 ? there : missing, (sides & 2) != 0 ? there : missing, (sides & 4) != 0 ? there : missing, (sides & 8) != 0 ? there : missing);
+}
+
+/// `there` for each corner between two sides in `sides`, and `missing` for the others.
+f32x4 byCorner(u32 sides, f32x4 there, f32x4 missing) {
+	return f32x4((sides & 3) == 3 ? there.x : missing.x, (sides & 6) == 6 ? there.y : missing.y, (sides & 12) == 12 ? there.z : missing.z, (sides & 9) == 9 ? there.w : missing.w);
+}
+
+/// The distance from a box whose sides are each moved out by another length: left, upper, right and lower.
+f32 widenedDistance(f32x2 at, f32x2 half, f32x4 by, f32x4 corners, f32 smooth) {
+	f32x2 middle = f32x2(by.z - by.x, by.w - by.y) * 0.5;
+	return boxDistance(at - middle, half + f32x2(by.x + by.z, by.y + by.w) * 0.5, corners, smooth);
+}
+
+/// How much of a pixel a line covers that follows some sides of a box: what lies between the outline `outer` outside of the box and a
+/// hole that is `width` smaller. On a side without a line, the hole reaches out beyond the corners. For a line inside of the box, whoever
+/// asks leaves out what is outside of it.
+f32 sidesCoverage(f32x2 at, f32x2 half, f32x4 corners, f32 smooth, u32 span, f32 width, f32 outer, f32 inset) {
+	u32 sides = sidesOf(span);
+	if (inset > 0.0 && (sides == 2 || sides == 8)) {
+		f32 down = half.y + outer - 0.5 * width;
+		return coverageAt(boxDistance(at - f32x2(0.0, sides == 2 ? -down : down), max(f32x2(half.x - inset, 0.5 * width), f32x2(0.0)), f32x4(0.5 * width), 0.0));
+	}
+	if (inset > 0.0 && (sides == 1 || sides == 4)) {
+		f32 across = half.x + outer - 0.5 * width;
+		return coverageAt(boxDistance(at - f32x2(sides == 1 ? -across : across, 0.0), max(f32x2(0.5 * width, half.y - inset), f32x2(0.0)), f32x4(0.5 * width), 0.0));
+	}
+	f32 far = max(max(corners.x, corners.y), max(corners.z, corners.w)) * 2.0 + abs(outer) + 2.0;
+	f32x4 holeCorners = byCorner(sides, cornersBeside(corners, outer - width), f32x4(0.0));
+	f32 hole = coverageAt(widenedDistance(at, half, bySide(sides, outer - width, far), holeCorners, smooth));
+	if (outer <= 0.0) {
+		return 1.0 - hole;
+	}
+	f32x4 rimCorners = byCorner(sides, cornersBeside(corners, outer), corners);
+	return max(coverageAt(widenedDistance(at, half, bySide(sides, outer, 0.0), rimCorners, smooth)) - hole, 0.0);
+}
+
+/// The integral of the bell curve from the middle to `x` standard deviations times the root of 2, from -1 to 1. It misses by less
+/// than 0.0005 (Abramowitz and Stegun, 7.1.27).
+f32 bellArea(f32 x) {
+	f32 a = abs(x);
+	f32 sum = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + a * 0.078108)));
+	f32 square = sum * sum;
+	f32 area = 1.0 - 1.0 / (square * square);
+	return x < 0.0 ? -area : area;
+}
+
+/// How much of one row of a blurred box is seen at `across`: the row that is `down` from the middle.
+f32 blurredRow(f32 across, f32 down, f32x2 half, f32x4 corners, f32 perSigma) {
+	f32 left = down > 0.0 ? corners.w : corners.x;
+	f32 right = down > 0.0 ? corners.z : corners.y;
+	f32 pastLeft = max(abs(down) - half.y + left, 0.0);
+	f32 pastRight = max(abs(down) - half.y + right, 0.0);
+	f32 insetLeft = left - sqrt(max(left * left - pastLeft * pastLeft, 0.0));
+	f32 insetRight = right - sqrt(max(right * right - pastRight * pastRight, 0.0));
+	return 0.5 * (bellArea((across + half.x - insetLeft) * perSigma) - bellArea((across - half.x + insetRight) * perSigma));
+}
+
+/// Two rows of the sum below, which lie as far from the middle of its range.
+f32 blurredPair(f32x2 at, f32x2 half, f32x4 corners, f32 perSigma, f32 middle, f32 reach, f32 place) {
+	f32 above = middle - reach * place;
+	f32 below = middle + reach * place;
+	f32 far = (at.y - above) * perSigma;
+	f32 near = (at.y - below) * perSigma;
+	return exp(-far * far) * blurredRow(at.x, above, half, corners, perSigma) + exp(-near * near) * blurredRow(at.x, below, half, corners, perSigma);
+}
+
+/// How much of a box is seen at `at` when a Gaussian with the standard deviation `sigma` blurs it. Across, the integral is exact.
+/// Down, it's a sum over eight rows (Gauss and Legendre), which is right to one step of 255.
+f32 blurredBox(f32x2 at, f32x2 half, f32x4 corners, f32 sigma) {
+	if (half.x <= 0.0 || half.y <= 0.0) {
+		return 0.0;
+	}
+	if (sigma < 0.1) {
+		return coverageAt(boxDistance(at, half, corners, 0.0));
+	}
+	f32 from = max(-half.y, at.y - SHADOW_REACH * sigma);
+	f32 to = min(half.y, at.y + SHADOW_REACH * sigma);
+	if (from >= to) {
+		return 0.0;
+	}
+	f32 middle = 0.5 * (from + to);
+	f32 reach = 0.5 * (to - from);
+	f32 perSigma = HALF_ROOT / sigma;
+	f32 sum = 0.36268378 * blurredPair(at, half, corners, perSigma, middle, reach, 0.18343464);
+	sum += 0.31370665 * blurredPair(at, half, corners, perSigma, middle, reach, 0.52553241);
+	sum += 0.22238103 * blurredPair(at, half, corners, perSigma, middle, reach, 0.79666648);
+	sum += 0.10122854 * blurredPair(at, half, corners, perSigma, middle, reach, 0.96028986);
+	return clamp(sum * reach * GAUSS_SCALE / sigma, 0.0, 1.0);
+}
+
+/// A paint's line for `paintPlace`, for a box that reaches `half` to each side. `pointer` is where the pointer is, seen from the
+/// middle of the box. `scale` is how many pixels a point has.
+f32x4 paintLineOf(PaintLine line, u32 paint, f32x2 half, f32 scale, f32x2 pointer) {
+	if (paint == PAINT_POINTER) {
+		f32 inner = line.startPoints * scale;
+		f32 per = 1.0 / max(line.endPoints * scale - inner, 0.001);
+		return f32x4(pointer.x, pointer.y, per, -inner * per);
+	}
+	f32x2 along = line.along / max(length(line.along), 0.0001);
+	f32 size = 2.0 * dot(abs(along), half);
+	f32 start = size * line.startShare + line.startPoints * scale;
+	f32 reach = size * line.endShare + line.endPoints * scale - start;
+	f32 per = 1.0 / (abs(reach) < 0.001 ? f32(0.001) : reach);
+	return f32x4(along.x * per, along.y * per, (0.5 * size - start) * per, 0.0);
+}
+
+/// The same line for a shape whose middle is `by` away from the one that the line was made for.
+f32x4 movedLine(f32x4 line, u32 paint, f32x2 by) {
+	return paint == PAINT_POINTER ? f32x4(line.x - by.x, line.y - by.y, line.z, line.w) : f32x4(line.x, line.y, line.z + dot(line.xy, by), 0.0);
+}
+
+/// Where `at` lies between the two colors of a paint, from 0 to 1.
+f32 paintPlace(u32 paint, f32x4 line, f32x2 at) {
+	if (paint == PAINT_FLAT) {
+		return 0.0;
+	}
+	f32 place = paint == PAINT_POINTER ? length(at - line.xy) * line.z + line.w : dot(at, line.xy) + line.z;
+	place = clamp(place, 0.0, 1.0);
+	return paint == PAINT_BAND ? 1.0 - abs(2.0 * place - 1.0) : place;
+}
+
+/// How bright a color looks to the blends `Luminosity` and `Hue`, as the W3C's compositing says.
+f32 brightnessOf(f32x3 color) {
+	return dot(color, f32x3(0.3, 0.59, 0.11));
+}
+
+/// `color` with the brightness `wanted`, brought back into the range of the display without another hue.
+f32x3 withBrightness(f32x3 color, f32 wanted) {
+	f32x3 moved = color + f32x3(wanted - brightnessOf(color));
+	f32 low = min(moved.x, min(moved.y, moved.z));
+	f32 high = max(moved.x, max(moved.y, moved.z));
+	if (low < 0.0) {
+		moved = f32x3(wanted) + (moved - f32x3(wanted)) * (wanted / max(wanted - low, 0.0001));
+	}
+	if (high > 1.0) {
+		moved = f32x3(wanted) + (moved - f32x3(wanted)) * ((1.0 - wanted) / max(high - wanted, 0.0001));
+	}
+	return moved;
+}
+
+/// `top` over `below` as `blend` says. Both are multiplied by their alpha, and so is the result.
+///
+/// `Add` and `Take` change the light of what's below and leave its alpha. Over nothing, what `Add` gives is still added to what the
+/// window shows there. `Luminosity` and `Hue` need the color below, so over nothing they change nothing.
+f32x4 blended(u32 blend, f32x4 top, f32x4 below) {
+	if (blend == BLEND_OVER) {
+		return top + below * (1.0 - top.w);
+	}
+	if (blend == BLEND_ADD) {
+		return f32x4(min(below.x + top.x, 1.0), min(below.y + top.y, 1.0), min(below.z + top.z, 1.0), below.w);
+	}
+	if (blend == BLEND_TAKE) {
+		return f32x4(max(below.x - top.x, 0.0), max(below.y - top.y, 0.0), max(below.z - top.z, 0.0), below.w);
+	}
+	if (below.w <= 0.0 || top.w <= 0.0) {
+		return below;
+	}
+	f32x3 under = below.xyz / below.w;
+	f32x3 own = top.xyz / top.w;
+	f32x3 mixed = blend == BLEND_LUMINOSITY ? withBrightness(under, brightnessOf(own)) : withBrightness(own, brightnessOf(under));
+	f32x3 seen = mix(under, mixed, top.w) * below.w;
+	return f32x4(seen.x, seen.y, seen.z, below.w);
+}
+
+/// How much of a blurred shape is seen at this distance from its outline, as if the outline were straight there.
+f32 blurredEdge(f32 distance, f32 sigma) {
+	return sigma < 0.1 ? coverageAt(distance) : 0.5 - 0.5 * bellArea(distance * HALF_ROOT / sigma);
+}
+
+/// Which two of an outline's directions `at` is between: the number of the first one, and how far it is to the next.
+f32x2 directionOf(f32x2 at) {
+	f32 turn = atan2(at.y, at.x) / 6.2831855;
+	f32 place = (turn < 0.0 ? turn + 1.0 : turn) * 360.0;
+	f32 whole = min(floor(place), 359.0);
+	return f32x2(whole, place - whole);
+}
+
+/// How far `at` is from an outline that is `near` and `next` away from the middle in the two directions beside `at`, in parts of
+/// `unit`. It's exact on the outline, and close to it.
+f32 shapeDistance(f32x2 at, f32 unit, f32 near, f32 next, f32 between) {
+	f32 reach = max(mix(near, next, between) * unit, 0.001);
+	f32 slope = (next - near) * unit * 57.29578 / reach;
+	return (length(at) - reach) / sqrt(1.0 + slope * slope);
+}
+
+/// One of the four numbers of a vector, by its place.
+f32 partOf(f32x4 four, u32 at) {
+	return at == 0 ? four.x : at == 1 ? four.y : at == 2 ? four.z : four.w;
+}

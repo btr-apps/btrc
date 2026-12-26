@@ -1,0 +1,163 @@
+//! SoftwarePainter: draws a `DrawList` into an image, on the CPU. It gives every pixel the color that the GPU's painter gives it, so
+//! tests and pictures without a display use it.
+
+import Library.Image.Image;
+import Library.UI.Painter.DrawList;
+import Library.UI.Painter.Fill;
+import Library.UI.Painter.GlyphTexture;
+import Library.UI.Painter.Instance;
+import Library.UI.Painter.LookRow;
+import Library.UI.Painter.PaintMath;
+
+/// Pixels of an image: from `(left, top)` on, up to and without `(right, bottom)`.
+struct PixelArea {
+	i64 left;
+	i64 top;
+	i64 right;
+	i64 bottom;
+}
+
+/// Draws lists. It keeps nothing of one between two pictures.
+public class SoftwarePainter {
+	public SoftwarePainter() {}
+
+	/// Draws all of `list` into `image`, which begins at the corner of the window. What was in the image is gone.
+	public void draw(DrawList list, Image image) {
+		for (i64 y = 0; y < image.height; y += 1) {
+			for (i64 x = 0; x < image.width; x += 1) {
+				self.write(image, x, y, list.background);
+			}
+		}
+		for (i64 place = 0; place < list.orderCount; place += 1) {
+			Instance instance = list.instances[i64(list.order[place])];
+			self.fill(list, image, fillOf(list, instance));
+		}
+	}
+
+	/// Stores a color as the GPU does: each number rounded to the next of 255 steps.
+	private void write(Image image, i64 x, i64 y, f32x4 color) {
+		image.setPixelAt(x, y, color);
+	}
+
+	private void fill(DrawList list, Image image, Fill fill) {
+		u32 blend = blendOf(fill);
+		f32x2 reach = reachOf(fill);
+		if (reach.x <= 0.0) {
+			return;
+		}
+		PixelArea area = areaOf(fill, reach, image.width, image.height);
+		u32 kind = fill.kinds.x & 255;
+		i64 shape = i64(fill.kinds.x >> 8);
+		for (i64 y = area.top; y < area.bottom; y += 1) {
+			for (i64 x = area.left; x < area.right; x += 1) {
+				f32x2 pixel = f32x2(f32(x) + 0.5, f32(y) + 0.5);
+				f32 shaped = 0.0;
+				f32 casterShaped = 0.0;
+				if (shape > 0) {
+					shaped = shapedAt(list, shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
+					casterShaped = shapedAt(list, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw);
+				}
+				f32 inked = kind == FILLS_GLYPH ? inkAt(list.glyphs, fill, pixel) : f32(0.0);
+				f32x4 color = colorOf(fill, pixel, shaped, casterShaped, inked);
+				if (color.w > 0.0 || color.x > 0.0 || color.y > 0.0 || color.z > 0.0) {
+					self.write(image, x, y, blended(blend, color, image.pixelAt(x, y)));
+				}
+			}
+		}
+	}
+}
+
+/// How far `at` is from the outline in the row `shape` of the table, for a box that reaches `half` to each side.
+f32 shapedAt(DrawList list, i64 shape, f32x2 at, f32x2 half) {
+	f32x2 place = directionOf(at);
+	i64 first = i64(place.x);
+	i64 second = first + 1 < SHAPE_DIRECTIONS ? first + 1 : 0;
+	return shapeDistance(at, min(half.x, half.y), shapeNumber(list, shape, first), shapeNumber(list, shape, second), place.y);
+}
+
+f32 shapeNumber(DrawList list, i64 shape, i64 direction) {
+	return partOf(list.shapes[shape * SHAPE_VECTORS + direction / 4], u32(direction % 4));
+}
+
+/// How much of a letter covers a pixel: one pixel of the texture where both are as large, and else a mix of four. A blurred one is a sum
+/// over 25 places around it.
+f32 inkAt(GlyphTexture glyphs, Fill fill, f32x2 pixel) {
+	f32x2 at = glyphPlace(fill, pixel);
+	f32 sigma = fill.turn.z * fill.corners.w;
+	if (sigma < 0.1) {
+		return inkBetween(glyphs, fill, at);
+	}
+	f32 sum = 0.0;
+	f32 all = 0.0;
+	for (i64 n = 0; n < 25; n += 1) {
+		f32x2 away = f32x2(f32(n % 5) - 2.0, f32(n / 5) - 2.0);
+		f32 weight = exp(-0.5 * dot(away, away));
+		sum += weight * inkBetween(glyphs, fill, at + away * sigma);
+		all += weight;
+	}
+	return sum / all;
+}
+
+/// The mix of the four pixels of the texture around `at`, counted from the letter's corner. Outside of the letter there's nothing.
+f32 inkBetween(GlyphTexture glyphs, Fill fill, f32x2 at) {
+	f32x2 size = floor(fill.box.zw * 2.0 * fill.corners.w + f32x2(0.5));
+	f32x2 low = floor(at - f32x2(0.5));
+	f32x2 between = at - f32x2(0.5) - low;
+	f32 above = mix(inkOf(glyphs, fill, low, size), inkOf(glyphs, fill, low + f32x2(1.0, 0.0), size), between.x);
+	f32 below = mix(inkOf(glyphs, fill, low + f32x2(0.0, 1.0), size), inkOf(glyphs, fill, low + f32x2(1.0, 1.0), size), between.x);
+	return mix(above, below, between.y);
+}
+
+f32 inkOf(GlyphTexture glyphs, Fill fill, f32x2 at, f32x2 size) {
+	if (at.x < 0.0 || at.y < 0.0 || at.x >= size.x || at.y >= size.y) {
+		return 0.0;
+	}
+	return glyphs.texelAt(i64(fill.corners.x + at.x), i64(fill.corners.y + at.y), i64(fill.corners.z));
+}
+
+/// The pixels that a fill can touch, in the clip of its group and in the image.
+PixelArea areaOf(Fill fill, f32x2 reach, i64 width, i64 height) {
+	f32x2 turn = abs(fill.turn.xy);
+	f32x2 half = f32x2(reach.x * turn.x + reach.y * turn.y, reach.x * turn.y + reach.y * turn.x);
+	f32x2 clipHalf = fill.clip.zw + f32x2(1.0);
+	f32x2 low = max(fill.box.xy - half, fill.clip.xy - clipHalf);
+	f32x2 high = min(fill.box.xy + half, fill.clip.xy + clipHalf);
+	return PixelArea(pixelFrom(low.x, width), pixelFrom(low.y, height), pixelFrom(high.x + 1.0, width), pixelFrom(high.y + 1.0, height));
+}
+
+i64 pixelFrom(f32 at, i64 most) {
+	return i64(Math.clamp(Math.floor(f64(at)), 0.0, f64(most)));
+}
+
+/// What an instance draws, from its rows in the list.
+Fill fillOf(DrawList list, Instance instance) {
+	DrawnPart part = list.parts[i64(instance.part)];
+	DrawnGroup group = list.groups[i64(part.group)];
+	LookRow look = list.looks[i64(part.look)];
+	f32 pixelsPerPoint = list.pixelsPerPoint;
+	PartPlace place = placeOf(part, group, look.opacity, look.size, look.shift, look.larger, pixelsPerPoint);
+	f32x2 pointer = turnedBack(list.pointer * pixelsPerPoint - place.middle, place.turn);
+	u32 first = instance.first;
+	if (instance.kind == DRAWS_BOX) {
+		Fill fill = boxFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.ground, look.groundLine, look.groundPaint, look.over, look.overLine, look.overPaint, look.softness);
+		fill = withEdge(fill, place, look.edges[0], look.edgeLines[0], look.edgeForms[0], look.edgePaints[0], pointer);
+		return swungAs(shapedAs(fill, look.shape), place, look.waveHeight, look.waveLength, look.waveSpeed, f32(list.seconds % 3600.0));
+	}
+	if (instance.kind == DRAWS_EDGE && first < 4) {
+		return shapedAs(edgeFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.edges[first], look.edgeLines[first], look.edgeForms[first], look.edgePaints[first]), look.shape);
+	}
+	if (instance.kind == DRAWS_SHADOW && first < 12 && first < look.shadowCount) {
+		bool isGroundSolid = look.isMaterial == 0 && look.ground.from.w >= 1.0 && look.ground.to.w >= 1.0;
+		return shapedAs(shadowFill(place, group, pixelsPerPoint, look.corners, look.shadows[first], isGroundSolid), look.shape);
+	}
+	if (instance.kind == DRAWS_INNER_SHADOW && first < 4 && first < look.innerShadowCount) {
+		bool isEdgeInside = look.edgeForms[0].outer <= 0.0 && look.edgePaints[0] >> 16 == SPAN_ALL;
+		return shapedAs(innerShadowFill(place, group, pixelsPerPoint, look.corners, look.innerShadows[first], isEdgeInside ? look.edgeForms[0].width : f32(0.0)), look.shape);
+	}
+	if (instance.kind == DRAWS_GLYPH) {
+		bool isIcon = (instance.second & GLYPH_IS_ICON) != 0;
+		PaintColors colors = isIcon ? look.icon : look.text;
+		return glyphFill(place, part, group, pixelsPerPoint, pointer, look.contentScale, instance.place, first, instance.second, colors, look.textLine, isIcon ? look.iconPaint : look.textPaint, look.softness);
+	}
+	return emptyFill();
+}
