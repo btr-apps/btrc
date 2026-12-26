@@ -402,6 +402,11 @@ public class Control extends FrameworkElement {
 		}
 	}
 
+	/// `ApplyTemplate`.
+	public bool applyTemplate() {
+		return IWinRT_Microsoft_UI_Xaml_Controls_IControl_ApplyTemplate(self.iControl());
+	}
+
 	/// `IsEnabled`.
 	public bool isEnabled {
 		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsEnabled(self.iControl());
@@ -524,6 +529,27 @@ public class FrameworkElement extends UIElement {
 		set {
 			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_RequestedTheme(self.iFrameworkElement(), i32(value));
 		}
+	}
+
+	/// Calls `handler` at each `Loaded` as long as `handlers` is there, or until `offLoaded` gets the number that this gives.
+	public i64 onLoaded(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IFrameworkElement_add_Loaded(self.iFrameworkElement(), kept.handler);
+		handlers.keep(self.object, "Loaded", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Loaded` away.
+	public void offLoaded(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IFrameworkElement_remove_Loaded(self.iFrameworkElement(), token);
+		handlers.drop(self.object, "Loaded", token);
 	}
 
 	/// `HorizontalAlignment`.
@@ -1906,6 +1932,11 @@ public class AutomationPropertiesStatics extends RuntimeObject {
 	/// `SetAutomationControlType`.
 	public void setAutomationControlType(UIElement? element, AutomationControlType value) {
 		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics2_SetAutomationControlType(self.iAutomationPropertiesStatics2(), element == null ? null : asMicrosoft_UI_Xaml_IUIElement(element.object), i32(value));
+	}
+
+	/// `SetAccessibilityView`.
+	public void setAccessibilityView(DependencyObject? element, AccessibilityView value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetAccessibilityView(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), i32(value));
 	}
 }
 
@@ -4187,6 +4218,9 @@ public enum VerticalAlignment : i32 { Top = 0, Center = 1, Bottom = 2, Stretch =
 
 /// `Microsoft.UI.Xaml.Automation.Peers.AutomationControlType`.
 public enum AutomationControlType : i32 { Button = 0, Calendar = 1, CheckBox = 2, ComboBox = 3, Edit = 4, Hyperlink = 5, Image = 6, ListItem = 7, List = 8, Menu = 9, MenuBar = 10, MenuItem = 11, ProgressBar = 12, RadioButton = 13, ScrollBar = 14, Slider = 15, Spinner = 16, StatusBar = 17, Tab = 18, TabItem = 19, Text = 20, ToolBar = 21, ToolTip = 22, Tree = 23, TreeItem = 24, Custom = 25, Group = 26, Thumb = 27, DataGrid = 28, DataItem = 29, Document = 30, SplitButton = 31, Window = 32, Pane = 33, Header = 34, HeaderItem = 35, Table = 36, TitleBar = 37, Separator = 38, SemanticZoom = 39, AppBar = 40, FlipView = 41 }
+
+/// `Microsoft.UI.Xaml.Automation.Peers.AccessibilityView`.
+public enum AccessibilityView : i32 { Raw = 0, Control = 1, Content = 2 }
 
 /// `Microsoft.UI.Xaml.Controls.Orientation`.
 public enum Orientation : i32 { Vertical = 0, Horizontal = 1 }

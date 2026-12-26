@@ -15,6 +15,9 @@ const i64 MOST_BRUSHES = 256;
 const f32 POPOVER_HEIGHT = 32.0;
 
 /// What makes elements. The library of a class is loaded with its first factory, so an app makes one of these before its first window.
+/// Where the controls are that are only asked: left of every window.
+const f64 HIDDEN_PLACE = -30000.0;
+
 class WinUIViews {
 	private const CanvasStatics canvases = CanvasStatics();
 	private const BorderStatics borders = BorderStatics();
@@ -150,23 +153,25 @@ class WinUIViews {
 		control.isTextScaleFactorEnabled = false;
 	}
 
-	/// Puts a control that is only asked into `content`, where nobody sees or finds it.
+	/// Puts a control that is only asked into `content`, where nobody sees or finds it. It isn't collapsed, since WinUI measures none that is.
+	/// WinUI gives it its look here, so `content` has to be loaded.
 	void hide(Control control, Canvas content) {
-		control.visibility = Visibility.Collapsed;
 		control.isTextScaleFactorEnabled = false;
+		control.isTabStop = false;
+		control.isHitTestVisible = false;
+		control.opacity = 0.0;
+		self.names.setAccessibilityView(control, AccessibilityView.Raw);
+		self.canvases.setLeft(control, HIDDEN_PLACE);
 		content.children?.append(control);
+		control.applyTemplate();
+		control.updateLayout();
 	}
 
-	/// The width and the height that a hidden control likes to have with what it shows. WinUI doesn't measure one that is collapsed.
+	/// The width and the height that a hidden control likes to have with what it shows.
 	(f64, f64) wantedSize(Control control) {
-		control.visibility = Visibility.Visible;
-		try {
-			control.measure(Size(f32(Math.inf()), f32(Math.inf())));
-			Size wanted = control.desiredSize;
-			return (f64(wanted.Width), f64(wanted.Height));
-		} finally {
-			control.visibility = Visibility.Collapsed;
-		}
+		control.measure(Size(f32(Math.inf()), f32(Math.inf())));
+		Size wanted = control.desiredSize;
+		return (f64(wanted.Width), f64(wanted.Height));
 	}
 
 	/// The room above and below what is in `control`.

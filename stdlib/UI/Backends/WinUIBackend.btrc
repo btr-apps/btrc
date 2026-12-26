@@ -118,7 +118,20 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// Gives the controls the sizes that WinUI wants, now that it can say them. That is before the window shows its first picture.
+	private void takeLoaded() {
+		self.sizes.begin();
+		self.answer((session) => {
+			session.measureAgain();
+			session.sync();
+		});
+		self.settle();
+	}
+
 	private void watchRoot(Canvas root) {
+		root.onLoaded(self.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
+			@weak(self)?.takeLoaded();
+		});
 		root.onPointerPressed(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
 			@weak(self)?.takePointer(PointerStep.Press, event);
 		});

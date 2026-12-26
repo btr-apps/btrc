@@ -27,12 +27,19 @@ class WinUIMeasures implements ITextMeasurer {
 	private ComboBox? picker = null;
 	private SelectorBar? bar = null;
 	private SelectorBarItem? segment = null;
+	/// Whether WinUI has loaded `content`. Before that its controls have no look yet, and what they answer is wrong.
+	private bool isLoaded = false;
 
 	WinUIMeasures(WinUIViews views, Win32TextMeasurer texts, SystemFonts fonts, Canvas content) {
 		self.views = views;
 		self.texts = texts;
 		self.fonts = fonts;
 		self.content = content;
+	}
+
+	/// WinUI has loaded the window's content now, so the controls can be asked. What was measured before has to be measured again.
+	void begin() {
+		self.isLoaded = true;
 	}
 
 	@ui public f64 textScale { get => self.texts.textScale; }
@@ -46,6 +53,9 @@ class WinUIMeasures implements ITextMeasurer {
 	}
 
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		if (!self.isLoaded) {
+			return self.texts.sizeOfControl(tree, control);
+		}
 		SystemFont font = self.fonts.of(tree.fontOf(control));
 		switch (tree.kindOf(control)) {
 			case ControlKind.Button:
