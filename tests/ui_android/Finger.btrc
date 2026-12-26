@@ -192,6 +192,31 @@ struct Finger {
 		return textOf(AccessibilityNodeInfo_getHintText(there(View_createAccessibilityNodeInfo(self.reach(words, BY_TEXT)), "description")));
 	}
 
+	/// Adds what TalkBack says of `view` and of what is in it, in Android's own order. What a label and its control both say is in it once.
+	private void read(SeenView view, Vector<string> into) {
+		AccessibilityNodeInfo info = there(View_createAccessibilityNodeInfo(view), "description");
+		string name = textOf(AccessibilityNodeInfo_getContentDescription(info));
+		string words = name.isEmpty ? textOf(AccessibilityNodeInfo_getText(info)) : name;
+		if (!words.isEmpty && (into.isEmpty || into[into.length - 1] != words)) {
+			into.push(words);
+		}
+		ArrayList inside = ArrayList_new();
+		View_addChildrenForAccessibility(view, inside);
+		for (i32 i = 0; i < ArrayList_size(inside); i += 1) {
+			SeenView? each = ArrayList_get(inside, i);
+			if (each != null) {
+				self.read(each, into);
+			}
+		}
+	}
+
+	/// What TalkBack says in this window, one after the other.
+	Vector<string> spoken() {
+		Vector<string> found = [];
+		self.read(self.window, found);
+		return found;
+	}
+
 	/// The view around `view` that Android scrolls.
 	private SeenView scrollerOf(SeenView view) {
 		SeenView? around = View_getParent(view);

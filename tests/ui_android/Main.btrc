@@ -115,7 +115,10 @@ Window controls(Commands commands, i64 count) {
 	};
 	MainThread.keep(Steps([
 		(activity) => {
-			Finger(activity).tap("Start Muted");
+			Finger finger = Finger(activity);
+			Vector<string> spoken = finger.spoken();
+			Console.print(f"> order: {spoken.slice(0, Math.min(spoken.length, 12)).join(", ")}");
+			finger.tap("Start Muted");
 		},
 		(activity) => {
 			Finger finger = Finger(activity);
