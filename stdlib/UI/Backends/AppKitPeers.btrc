@@ -1,12 +1,17 @@
 //! AppKitPeers: what `AppKitBackend` keeps for each node.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
-import Library.UI.Backends.AppKitControls;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm};
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+
+/// How long a document of a scroll view is at most. AppKit places what is in it with 32-bit numbers, which are exact to an
+/// eighth of a point up to here.
+const f64 LONGEST_DOCUMENT = 1000000.0;
 
 /// What a scroll view has besides itself.
 class ScrollPeer {
@@ -15,8 +20,11 @@ class ScrollPeer {
 	const NSView clip;
 	/// The nodes in it, which stay where they are in the window while it scrolls.
 	Vector<Handle<View>> children = [];
-	/// How large the content is. The document has a limit.
-	Size content = Size();
+	/// How the document, which has a limit, shows the content in both directions.
+	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+	/// Where AppKit had the document last. It rounds a place to the pixels.
+	CGPoint known = CGPoint(0.0, 0.0);
 
 	/// Gives `view` an empty document.
 	ScrollPeer(NSView view) {
@@ -41,32 +49,50 @@ struct NodePeer {
 	/// What a control calls. Others have none.
 	const ActionTarget? target;
 	const ScrollPeer? scroll;
+	/// What a canvas draws, and the picture of an image or a canvas.
+	const CanvasPeer? canvas;
+	const PictureLayer? picture;
+	/// What is around it as a part of a form.
+	const FormPart? part;
 	/// What a right click on it opens.
 	const KeptMenu? menu;
 
-	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll, KeptMenu? menu = null) {
+	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll, CanvasPeer? canvas = null, PictureLayer? picture = null, KeptMenu? menu = null, FormPart? part = null) {
 		self.kind = kind;
 		self.view = view;
 		self.target = target;
 		self.scroll = scroll;
+		self.canvas = canvas;
+		self.picture = picture;
 		self.menu = menu;
+		self.part = part;
 	}
 
 	/// The same peer with another menu, or with none.
 	@noThrow NodePeer withMenu(KeptMenu? menu) {
-		return NodePeer(self.kind, self.view, self.target, self.scroll, menu);
+		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, menu, self.part);
+	}
+
+	/// The same peer for a control in a row of a form, with what it has around it there.
+	@noThrow NodePeer withPart(FormPart part) {
+		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, self.menu, part);
 	}
 
 	/// Takes the view out of its parent, and closes what it calls and its menu.
 	void end() {
 		self.menu.menu?.close();
+		self.part?.end();
+		self.canvas?.close();
 		ActionTarget? called = self.target;
 		if (called != null) {
 			try {
 				NSControl_setTarget(self.view, null);
 				NSControl_setAction(self.view, null);
+				if (called.typing != null) {
+					NSTextField_setDelegate(self.view, null);
+				}
 			} finally {
-				called.target.close();
+				called.close();
 			}
 		}
 		if (self.kind != ControlKind.Window) {
@@ -80,9 +106,15 @@ struct NodePlace {
 	const Handle<View> parent;
 	/// In the window, or null until it is arranged.
 	const Rect? rect;
+	/// The frame of its view in the view around it. A row that scrolls with its list keeps it.
+	const Rect? frame;
+	/// How far from there the view is seen while it moves to its place.
+	const Point shift;
 
-	@noThrow NodePlace(Handle<View> parent, Rect? rect) {
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null, Point shift = Point()) {
 		self.parent = parent;
 		self.rect = rect;
+		self.frame = frame;
+		self.shift = shift;
 	}
 }

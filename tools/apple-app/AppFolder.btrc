@@ -1,0 +1,48 @@
+//! AppFolder: the folder that Apple's systems call an app.
+
+import AppFacts.{AppFacts, AppFiles, AppIcon, InfoPlist};
+import AppleApp.{AppleIcon, AppSignature, MachProgram};
+import Library.System.{Directory, File, Path};
+
+/// Makes the app `out` from the program in the file `program` and the libraries that it loads from beside it. An older one at `out` goes, but
+/// a folder there that is no app stays.
+///
+/// Returns what the system still needs before it runs the app, or "". This Mac and the simulator need no more than the signature that the
+/// linker gave the program. A device takes only an app that `signer` has signed.
+public string writeApp(AppFacts app, string program, Vector<string> libraries, string out, Signer signer) {
+	if (!out.endsWith(".app")) {
+		throw InvalidArgumentError(f"the name of an app ends in .app, and {out} doesn't");
+	}
+	MachProgram about = readProgram(program);
+	AppIcon? icon = app.icon.isEmpty ? null : AppIcon(app.icon);
+	string executable = Path.fileName(program);
+	string inside = about.isOnMac ? Path.join(out, "Contents") : out;
+	string folder = about.isOnMac ? Path.join(inside, "MacOS") : out;
+	string resources = about.isOnMac ? Path.join(inside, "Resources") : out;
+	if (File.exists(out)) {
+		if (!File.exists(Path.join(inside, "Info.plist"))) {
+			throw StateError(f"{out} is there already and isn't an app");
+		}
+		Directory.removeAll(out);
+	}
+	Directory.createAll(folder);
+	File.copy(program, Path.join(folder, executable));
+	Vector<string> copies = [];
+	for library in libraries {
+		string copy = Path.join(folder, Path.fileName(library));
+		File.copy(library, copy);
+		copies.push(copy);
+	}
+	File.writeText(Path.join(inside, "Info.plist"), writeInfoPlist(app, executable, about.platform, about.oldest));
+	if (icon != null) {
+		writeIcon(icon, about.isOnMac, resources);
+	}
+	copyFiles(app.files, Path.join(resources, APP_FILES));
+	if (about.isOnDevice && (signer.identity.isEmpty || signer.provisioning.isEmpty)) {
+		return f"{Path.fileName(out)} isn't signed, and a device takes no such app: give --identity with the name of your certificate, and --provisioning with Apple's file whose name ends in .mobileprovision";
+	}
+	if (!signer.identity.isEmpty) {
+		signApp(app, out, copies, signer, about.isOnDevice);
+	}
+	return "";
+}

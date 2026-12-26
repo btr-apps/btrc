@@ -83,7 +83,7 @@ class Inputs:
 
     def files(self, compiles: bool = True) -> list[str]:
         return self.engine + [path for _, paths in self.packages for path in paths] + (
-            [self.cc] if compiles and self.cc else [])
+            self.cc[:1] if compiles and self.cc else [])
 
 
 def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "",
@@ -290,19 +290,18 @@ def stdlib_files(folder: str = os.path.join(ROOT, "stdlib")) -> list[str]:
 
 def executable_on_path(name: str) -> str | None:
     """The file `name` runs, as the shell would find it, with links resolved."""
-    for directory in os.environ.get("PATH", os.defpath).split(os.pathsep):
+    for directory in [""] if os.sep in name else os.environ.get("PATH", os.defpath).split(os.pathsep):
         path = os.path.join(directory, name)
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return os.path.realpath(path)
     return None
 
 
-def resolve_cc() -> str | None:
-    """Resolves the active C compiler from `BTRC_CC` (path or name on PATH) or default `cc`."""
-    custom = os.environ.get("BTRC_CC", "").strip()
-    if not custom or os.sep not in custom:
-        return executable_on_path(custom or "cc")
-    return os.path.realpath(custom) if os.path.isfile(custom) and os.access(custom, os.X_OK) else None
+def resolve_cc() -> list[str] | None:
+    """The C compiler in `BTRC_CC`, a path or a name on the PATH and the arguments that it always gets, or else `cc`."""
+    custom = os.environ.get("BTRC_CC", "").strip() or "cc"
+    return next(([found, *rest] for name, *rest in ([custom], custom.split()) if (found := executable_on_path(name))),
+                None)
 
 
 if __name__ == "__main__":  # `tool` in tools.py builds with this: it prints where the program is, or what is wrong

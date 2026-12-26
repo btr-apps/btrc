@@ -1,0 +1,293 @@
+//! UIKitApplication: an app of iOS and iPadOS, with its scenes and its windows.
+//!
+//! UIKit has the loop, so `run` never returns. An app has no class of its own for UIKit's delegates: UIKit makes the scenes as the
+//! app's Info.plist says, and tells of them with notifications.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitControls, UIKitWake, UIKitWindow};
+import Library.UI.Input.Keymap;
+import Library.UI.Services.{UIKitServices, UIServices};
+import Library.UI.Tree.{Session, Values};
+import Library.UI.UIKit.RawUIKit;
+
+/// What a session starts with as the rate of a window that is on no display yet, until `followWindow` tells the real one.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+struct UIKitPlace {
+	const UIKitWindow window;
+	const UIKitBackend backend;
+
+	/// Makes a window in `scene`, or one that waits for a scene, and what fills it. `shown` is a scene that the app has already.
+	UIKitPlace(UIWindowScene? scene, UIWindowScene? shown, string title) {
+		UIKitWindow window = UIKitWindow(scene, title);
+		self.window = window;
+		try {
+			self.backend = UIKitBackend(window, shown);
+		} catch (IError error) {
+			window.close();
+			throw error;
+		}
+	}
+}
+
+class UIKitApplication implements IUIApplication {
+	private Vector<UIKitPlace> places = [];
+	/// A scene that the system has made, until a window has taken it.
+	private UIWindowScene? newScene = null;
+	private Function<void()>? open = null;
+	/// Opens one more window, in an app that has such a window.
+	private Function<void()>? another = null;
+	private Function<void()>? end = null;
+	private UIKitSceneRefused? refused = null;
+
+	public IUIServices services { get; private set; } = UIKitServices();
+
+	UIKitApplication() {}
+
+	public bool isApple { get => true; }
+
+	public bool hasManyWindows { get => UIApplication_supportsMultipleScenes(UIApplication_sharedApplication()); }
+
+	/// What Info.plist says, also on an iPhone, where an app has only one window.
+	public bool? isPackedForManyWindows {
+		get {
+			NSMutableDictionary? scenes = NSBundle_objectForInfoDictionaryKey(NSBundle_mainBundle(), makeNSString("UIApplicationSceneManifest"));
+			NSNumber? word = scenes != null ? NSDictionary_objectForKey(scenes, makeNSString("UIApplicationSupportsMultipleScenes")) : null;
+			return word != null ? NSNumber_boolValue(word) : null;
+		}
+	}
+
+	/// What iPadOS does with any app: the Home Screen, the last app, search, pictures of the screen, the Dock, and a window put away.
+	public bool keepsKeys(string shortcut) {
+		return isOneOfKeys(shortcut, ["Cmd+H", "Cmd+Tab", "Shift+Cmd+Tab", "Cmd+Space", "Shift+Cmd+3", "Shift+Cmd+4", "Alt+Cmd+D", "Cmd+M"], true);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		self.open = open;
+		self.another = another;
+		self.end = end;
+		UIKitWake wake = UIKitWake();
+		try {
+			self.runLoop();
+		} finally {
+			wake.close();
+		}
+	}
+
+	private void runLoop() {
+		UIKitLife life = UIKitLife((note) => {
+			UIWindowScene? scene = note != null ? sceneOf(note) : null;
+			if (scene != null && isForWindow(scene)) {
+				self.connect(scene);
+			}
+		}, (note) => {
+			if (self.leave(note)) {
+				self.endApp();
+				exit(0);
+			}
+		}, (_note) => {
+			for place in self.places {
+				quietly(() => {
+					place.backend.followTextSize();
+				});
+			}
+		}, (note) => {
+			quietly(() => {
+				self.followKeyboard(note);
+			});
+		}, (_note) => {
+			for place in self.places {
+				quietly(() => {
+					place.backend.followMotion();
+				});
+			}
+		}, (_note) => {
+			self.endApp();
+		});
+		try {
+			listenFor(life, "onConnected:", UISceneWillConnectNotification());
+			listenFor(life, "onLost:", UISceneDidDisconnectNotification());
+			listenFor(life, "onTextSize:", UIContentSizeCategoryDidChangeNotification());
+			listenFor(life, "onKeyboard:", UIKeyboardWillChangeFrameNotification());
+			listenFor(life, "onMotion:", UIAccessibilityReduceMotionStatusDidChangeNotification());
+			listenFor(life, "onEnding:", UIApplicationWillTerminateNotification());
+			UIApplicationMain(0, null, null, null);
+		} finally {
+			life.close();
+		}
+	}
+
+	@noThrow private void endApp() {
+		Function<void()>? end = self.end;
+		self.end = null;
+		if (end != null) {
+			try {
+				end();
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// A scene that a window of the app is in, or null when there is none.
+	private UIWindowScene? shownScene {
+		get {
+			for place in self.places {
+				UIWindowScene? scene = place.window.scene;
+				if (scene != null) {
+					return scene;
+				}
+			}
+			return null;
+		}
+	}
+
+	/// Which window waits for `scene`: the one that had it before, or else one that has had none.
+	private i64? placeFor(UIWindowScene scene) {
+		string name = nameOfScene(scene);
+		i64? found = null;
+		for (i64 i = 0; i < self.places.length; i += 1) {
+			string before = self.places[i].window.sceneName;
+			if (self.places[i].window.isWaiting && before == name) {
+				return i;
+			}
+			if (found == null && self.places[i].window.isWaiting && before.isEmpty) {
+				found = i;
+			}
+		}
+		return found;
+	}
+
+	/// Gives a new scene to the window that waits for it. The first one opens the app's windows, and any other one a window more.
+	@noThrow private void connect(UIWindowScene scene) {
+		try {
+			i64? place = self.placeFor(scene);
+			Function<void()>? open = self.open || self.another;
+			self.open = null;
+			if (place != null) {
+				self.places[place].window.moveTo(scene);
+				return;
+			}
+			self.newScene = scene;
+			if (open != null) {
+				open();
+			}
+			if (self.newScene != null) {
+				// No window has taken it, and it would stay black.
+				self.newScene = null;
+				self.giveBack(scene);
+			}
+		} catch (IError error) {
+			// Nobody is there to catch it, and without a window the app shows only black.
+			tellOfError(error);
+			if (self.places.isEmpty) {
+				quietly(() => {
+					exit(1);
+				});
+			}
+		}
+	}
+
+	private void followKeyboard(NSNotification? note) {
+		NSMutableDictionary? facts = note != null ? NSNotification_userInfo(note) : null;
+		NSNumber? frame = facts != null ? NSDictionary_objectForKey(facts, UIKeyboardFrameEndUserInfoKey()) : null;
+		if (frame != null) {
+			for place in self.places {
+				place.window.setKeyboard(NSValue_CGRectValue(frame));
+			}
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		UIWindowScene? scene = self.newScene;
+		self.newScene = null;
+		UIKitPlace place = UIKitPlace(scene, self.shownScene, title);
+		self.places.push(place);
+		if (scene == null) {
+			self.askForScene();
+		}
+		Size size = place.window.contentSize;
+		var (rate, scale) = place.window.display;
+		return OpenedWindow(place.backend, size.isEmpty ? Size(width, height) : size, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, place.backend.themeMode, place.backend);
+	}
+
+	private UIKitSceneRefused refusal {
+		get {
+			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
+			self.refused = refused;
+			return refused;
+		}
+	}
+
+	/// Asks an iPad for one scene more. On an iPhone an app has one.
+	private void askForScene() {
+		if (self.hasManyWindows) {
+			UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(UIApplication_sharedApplication(), null, null, null, self.refusal);
+		}
+	}
+
+	@noThrow public void askForWindow() {
+		quietly(() => {
+			self.askForScene();
+		});
+	}
+
+	private void giveBack(UIWindowScene scene) {
+		UIApplication_requestSceneSessionDestruction_options_errorHandler(UIApplication_sharedApplication(), UIScene_session(scene), null, self.refusal);
+	}
+
+	/// Follows the system, which has taken a scene away. It keeps the scenes of an app in the background, and also one that a person
+	/// has closed, for "Reopen Closed Window". The windows wait for theirs, and end when the system no longer has it.
+	/// Returns whether that was the last one, with which the app ends as on a desktop.
+	@noThrow private bool leave(NSNotification? note) {
+		try {
+			return self.endLeft(note);
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	private bool endLeft(NSNotification? note) {
+		UIWindowScene? scene = note != null ? sceneOf(note) : null;
+		string name = scene != null ? nameOfScene(scene) : "";
+		bool isLast = false;
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			UIKitPlace place = self.places[i];
+			if (place.window.sceneName == name && !name.isEmpty) {
+				place.window.leaveScene();
+			}
+			if (place.window.isWaiting && !place.window.isKept) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
+				place.window.close();
+				isLast = self.places.isEmpty;
+			}
+		}
+		return isLast;
+	}
+}
+
+/// Whether `scene` is for a window of the app. UIKit also connects scenes of its own in the app, such as one for the keyboard.
+@noThrow bool isForWindow(UIWindowScene scene) {
+	try {
+		return textOf(UISceneSession_role(UIScene_session(scene))) == textOf(UIWindowSceneSessionRoleApplication());
+	} catch (IError ignored) {
+		return false;
+	}
+}
+
+/// The scene that `note` is about, or null.
+@noThrow UIWindowScene? sceneOf(NSNotification note) {
+	try {
+		return NSNotification_object(note);
+	} catch (IError ignored) {
+		return null;
+	}
+}
+
+void listenFor(UIKitLife life, string selector, NSString name) {
+	NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), life, sel_registerName(selector), name, null);
+}
+
+IUIApplication platformApplication() {
+	return UIKitApplication();
+}

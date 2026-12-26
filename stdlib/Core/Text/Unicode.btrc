@@ -290,6 +290,20 @@ public class Unicode {
 		return bounds;
 	}
 
+	/// The end of the extended grapheme cluster that starts at the byte `start`. Allocates nothing.
+	public static i64 graphemeEnd(string text, i64 start) {
+		Cluster cluster = Cluster();
+		i64 at = start;
+		while (at < text.length) {
+			var (cp, size) = UTF8.decodeNextString(text, at);
+			if (cluster.endsBefore(kindOf(cp < 0 ? 0xFFFD : cp).graphemeBreak) && at > start) {
+				break;
+			}
+			at += size;
+		}
+		return at;
+	}
+
 	/// Counts extended grapheme clusters in `text`.
 	public static i64 graphemeCount(string text) {
 		Cluster cluster = Cluster();

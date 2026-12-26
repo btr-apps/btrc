@@ -133,14 +133,15 @@ irreducible destructor;
 
 // A method. `{name}__direct__` is its code. `{name}` is how it is called on an object: through
 // the object's class, whose table has the method that the object's own class has for it at
-// `place`. It takes any object, so a call needs no cast. `direct` is the name of a method that
-// can't be replaced. An `@inline` method is code of its caller, so with effects its code is `{name}__inline__`, and
+// `place`. It takes any object, so a call needs no cast. {final} is 1 if no class of the program overrides the method: then a
+// call goes to its code without the table, and tests for an error only if that code can throw. `direct` is the name of a method that
+// can't be overridden. An `@inline` method is code of its caller, so with effects its code is `{name}__inline__`, and
 // `{name}__direct__`, which the table has, does what a method with these effects does first and last.
 @when(R, void)
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	apart = "static __attribute__((noinline)) void {name}__apart__(void *self__{parameters+:, });\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "void {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
-	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ ({final} ? {check} : {helper.failed}()){parameters.defaultDeclarations+:\n}",
+	helpers = "#if {final}\n#define {name} {name}__direct__\n#else\nstatic inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}\n#endif",
 	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
@@ -153,8 +154,8 @@ irreducible method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	apart = "static __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, });\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
-	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ ({final} ? {check} : {helper.failed}()){parameters.defaultDeclarations+:\n}",
+	helpers = "#if {final}\n#define {name} {name}__direct__\n#else\nstatic inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}\n#endif",
 	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",

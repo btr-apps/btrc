@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Layout.LayoutEngine;
+import Library.UI.Layout.LayoutFrame;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -22,6 +22,8 @@ class SizeHandler {
 /// The size handlers of a host. A node without one costs nothing.
 class SizeHandlers {
 	Map<Handle<View>, SizeHandler> byNode = Map<Handle<View>, SizeHandler>();
+	/// What looks at the sizes after each solve, and returns whether it has changed something because of them.
+	private Map<Handle<View>, @ui Function<bool()>> measurers = Map<Handle<View>, @ui Function<bool()>>();
 	/// The nodes to tell of one frame. Its memory stays.
 	private Vector<Handle<View>> changed = [];
 
@@ -29,11 +31,32 @@ class SizeHandlers {
 		self.byNode[node] = SizeHandler(handler);
 	}
 
-	/// Calls the handler of each node that has another size than the last time, and returns whether there was one. `moved`
-	/// is how many nodes the layout has moved or resized.
+	/// Calls `measure` for `node` after each solve.
+	void setMeasurer(Handle<View> node, @ui Function<bool()> measure) {
+		self.measurers[node] = measure;
+	}
+
+	/// Forgets what a node that ends has.
+	void remove(Handle<View> node) {
+		self.byNode.remove(node);
+		self.measurers.remove(node);
+	}
+
+	void clear() {
+		self.byNode.clear();
+		self.measurers.clear();
+	}
+
+	/// Calls the handler of each node that has another size than the last time, and those that measure, and returns whether
+	/// something can have changed. `moved` is how many nodes the layout has moved or resized.
 	bool tell(ViewTree tree, LayoutFrame frame, i64 moved) {
+		bool isMeasured = false;
+		for (i64 i = 0; i < self.measurers.length; i += 1) {
+			@ui Function<bool()> measure = self.measurers.valueAt(i);
+			isMeasured = measure() || isMeasured;
+		}
 		if (self.byNode.isEmpty) {
-			return false;
+			return isMeasured;
 		}
 		// A handler can change the tree, so what it has to be told is collected first.
 		self.changed.clear();
@@ -43,7 +66,7 @@ class SizeHandlers {
 				self.changed.push(node);
 			}
 		}
-		bool told = false;
+		bool told = isMeasured;
 		for (i64 i = 0; i < self.changed.length; i += 1) {
 			Handle<View> node = self.changed[i];
 			SizeHandler? each = self.byNode[node];

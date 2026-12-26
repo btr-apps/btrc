@@ -1,0 +1,283 @@
+//! AndroidAppState: what a program knows of its app on Android, and the questions that the app asks a person.
+
+import Library.Interop.Android.{AndroidPermissions, RawAndroidApp, RawNDK};
+
+/// The number of our requests for the activity's `onRequestPermissionsResult`. Nobody reads it there: when the app is in front again, it
+/// looks what it may do.
+const i32 PERMISSION_REQUEST = 1;
+
+/// What Android says about an activity.
+enum ActivityChange : u8 { Shown = 0, Hidden = 1, Ended = 2 }
+
+/// Where a question is on its way. It's `Open` once Android's question has taken the front from the activity.
+enum QuestionStage : u8 { Waiting = 0, Explaining = 1, Asked = 2, Open = 3 }
+
+/// A question for a person, and everyone who waits for the answer.
+class AndroidQuestion {
+	const string word;
+	const string reason;
+	const Vector<@send Function<void(bool)>> answers = [];
+	QuestionStage stage = QuestionStage.Waiting;
+	/// The number of the activity that shows the reason.
+	i32 shownBy = 0;
+
+	AndroidQuestion(string word, string reason) {
+		self.word = word;
+		self.reason = reason;
+	}
+}
+
+/// An activity of the app that hasn't ended.
+class KnownActivity {
+	const i32 number;
+	const Activity activity;
+	bool isShown = false;
+
+	KnownActivity(i32 number, Activity activity) {
+		self.number = number;
+		self.activity = activity;
+	}
+}
+
+/// What Android calls on its main thread. The program has one of each, since nobody can say when Android has let go of one.
+class AndroidCalls {
+	const AndroidActivityEvents events;
+	const Handler handler;
+	const AndroidWork next;
+	const AndroidClick consent;
+	const AndroidDismissal dismissal;
+
+	AndroidCalls(@noThrow @send Function<void(Activity?, ActivityChange)> changed, @noThrow @send Function<void()> next, @noThrow @send Function<void()> agreed, @noThrow @send Function<void()> dismissed) {
+		Looper? looper = Looper_getMainLooper();
+		if (looper == null) {
+			throw StateError("Android has no main thread");
+		}
+		self.events = AndroidActivityEvents((_activity, _saved) => {}, (_activity) => {}, (shown) => {
+			changed(shown, ActivityChange.Shown);
+		}, (hidden) => {
+			changed(hidden, ActivityChange.Hidden);
+		}, (_activity) => {}, (_activity, _saved) => {}, (ended) => {
+			changed(ended, ActivityChange.Ended);
+		});
+		self.handler = Handler_new(looper);
+		self.next = AndroidWork(next);
+		self.consent = AndroidClick((_dialog, _button) => {
+			agreed();
+		});
+		self.dismissal = AndroidDismissal((_dialog) => {
+			dismissed();
+		});
+	}
+}
+
+/// What the program knows of its app. A Mutex has it. Whatever shows something is only called on Android's main thread.
+class AndroidAppState {
+	Context? context { get; private set; } = null;
+	private AndroidCalls? calls = null;
+	private Vector<KnownActivity> activities = [];
+	private Vector<AndroidQuestion> questions = [];
+	/// The words that this run has had an answer to.
+	private Vector<string> answered = [];
+	private Vector<@send Function<bool()>> watchers = [];
+
+	AndroidAppState() {}
+
+	/// Takes the app, once.
+	void begin(Context context, AndroidCalls calls) {
+		self.context = context;
+		self.calls = calls;
+	}
+
+	/// Takes an activity that Android has made.
+	void add(Activity activity) {
+		i32 number = System_identityHashCode(activity);
+		if (self.find(number) == null) {
+			self.activities.push(KnownActivity(number, activity));
+		}
+	}
+
+	private KnownActivity? find(i32 number) {
+		for each in self.activities {
+			if (each.number == number) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	void setShown(Activity activity, bool isShown) {
+		self.add(activity);
+		KnownActivity? known = self.find(System_identityHashCode(activity));
+		if (known != null) {
+			known.isShown = isShown;
+		}
+		if (!isShown && self.questions.length > 0 && self.questions[0].stage == QuestionStage.Asked) {
+			self.questions[0].stage = QuestionStage.Open;
+		}
+	}
+
+	/// Lets go of an activity that ends. If it showed a reason, the next one shows it again.
+	void remove(Activity activity) {
+		i32 number = System_identityHashCode(activity);
+		self.activities.removeWhere((each) => each.number == number);
+		for each in self.questions {
+			if (each.stage == QuestionStage.Explaining && each.shownBy == number) {
+				each.stage = QuestionStage.Waiting;
+			}
+		}
+	}
+
+	private KnownActivity? front() {
+		for each in self.activities {
+			if (each.isShown) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// The activity that a person sees, or null.
+	Activity? shown {
+		get {
+			KnownActivity? front = self.front();
+			return front == null ? null : front.activity;
+		}
+	}
+
+	void watch(@send Function<bool()> told) {
+		self.watchers.push(told);
+	}
+
+	@exclusive Vector<@send Function<bool()>> takeWatchers() {
+		Vector<@send Function<bool()>> taken = [];
+		for each in self.watchers {
+			taken.push(each);
+		}
+		self.watchers.clear();
+		return taken;
+	}
+
+	/// Whether somebody waits for the answer to `word`.
+	bool isAsking(string word) {
+		for each in self.questions {
+			if (each.word == word) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool isAnswered(string word) {
+		return self.answered.contains(word);
+	}
+
+	/// Adds a question, or one more who waits for the answer to the one that is open.
+	void ask(string word, string reason, @send Function<void(bool)> answered) {
+		if (self.calls == null || self.front() == null) {
+			throw StateError(f"Android shows no question for '{word}' while the app isn't in front");
+		}
+		for each in self.questions {
+			if (each.word == word) {
+				each.answers.push(answered);
+				return;
+			}
+		}
+		AndroidQuestion question = AndroidQuestion(word, reason);
+		question.answers.push(answered);
+		self.questions.push(question);
+		self.goOnSoon();
+	}
+
+	/// Has Android's main thread go on with the questions when it's done with what it does now, and never before this returns.
+	void goOnSoon() {
+		AndroidCalls? calls = self.calls;
+		if (calls != null) {
+			Handler_post(calls.handler, calls.next);
+		}
+	}
+
+	/// Shows the first question, if it waits and the app is in front. After a no it begins with the reason.
+	void showNext() {
+		KnownActivity? front = self.front();
+		AndroidCalls? calls = self.calls;
+		if (front == null || calls == null || self.questions.length == 0 || self.questions[0].stage != QuestionStage.Waiting) {
+			return;
+		}
+		AndroidQuestion question = self.questions[0];
+		if (namesFor(question.word).filter((name) => Activity_shouldShowRequestPermissionRationale(front.activity, name)).isEmpty) {
+			self.request(front.activity, question);
+			return;
+		}
+		AlertDialogBuilder builder = AlertDialog_Builder_new(front.activity);
+		AlertDialog_Builder_setMessage(builder, question.reason);
+		AlertDialog_Builder_setPositiveButton(builder, ok(), calls.consent);
+		AlertDialog_Builder_setNegativeButton(builder, cancel(), null);
+		AlertDialog_Builder_setOnDismissListener(builder, calls.dismissal);
+		AlertDialog_Builder_show(builder);
+		question.stage = QuestionStage.Explaining;
+		question.shownBy = front.number;
+	}
+
+	/// Goes on from the reason to Android's question.
+	void agree() {
+		KnownActivity? front = self.front();
+		if (front != null && self.questions.length > 0 && self.questions[0].stage == QuestionStage.Explaining) {
+			self.request(front.activity, self.questions[0]);
+		}
+	}
+
+	private void request(Activity activity, AndroidQuestion question) {
+		Activity_requestPermissions(activity, StringArray.of(namesFor(question.word)), PERMISSION_REQUEST);
+		question.stage = QuestionStage.Asked;
+	}
+
+	/// Whether the reason for the first question is on the screen.
+	bool isExplaining { get => self.questions.length > 0 && self.questions[0].stage == QuestionStage.Explaining; }
+
+	/// The word of Android's question that a person has just ended, or "": the app is in front again.
+	string endedWord() {
+		return self.front() != null && self.questions.length > 0 && self.questions[0].stage == QuestionStage.Open ? self.questions[0].word : "";
+	}
+
+	/// Ends the first question, and returns everyone who waits for its answer.
+	@exclusive Vector<@send Function<void(bool)>> finish() {
+		Vector<@send Function<void(bool)>> waiting = [];
+		if (self.questions.length > 0) {
+			AndroidQuestion question = self.questions.removeAt(0);
+			for each in question.answers {
+				waiting.push(each);
+			}
+			if (!self.isAnswered(question.word)) {
+				self.answered.push(question.word);
+			}
+		}
+		return waiting;
+	}
+}
+
+/// Android's names for `word` on this version of it.
+Vector<string> namesFor(string word) {
+	i64 version = i64(android_get_device_api_level());
+	return androidPermissions(word).filter((each) => each.isFor(version)).map((each) => each.name);
+}
+
+/// Whether a person lets the app do what `word` stands for. Of a place or of pictures a person can allow a part, which counts as a yes.
+bool isAllowed(Context context, string word) {
+	Vector<string> names = namesFor(word);
+	i64 count = 0;
+	for each in names {
+		count += Context_checkSelfPermission(context, each) == PERMISSION_GRANTED() ? 1 : 0;
+	}
+	return count == names.length || count > 0 && (word == "location" || word == "photos");
+}
+
+/// What the manifest has under `btrc.` and `name`, or null: the tool that makes an APK writes it there from the app's btrc.toml.
+string? factIn(Context context, string name) {
+	PackageManager? packages = Context_getPackageManager(context);
+	string? app = Context_getPackageName(context);
+	JavaObject? info = packages == null || app == null ? null : PackageManager_getApplicationInfo(packages, app, GET_META_DATA());
+	Class? kind = info == null ? null : Object_getClass(info);
+	Field? field = kind == null ? null : Class_getField(kind, "metaData");
+	JavaObject? all = field == null ? null : Field_get(field, info);
+	return all == null ? null : BaseBundle_getString(all, f"btrc.{name}");
+}

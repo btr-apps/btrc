@@ -248,7 +248,7 @@ class LanguageFiles(Case):
                  '\n@irreducible("isnt(a)") @compileError("no")\nbool isnt(bool a);\n'),
                 ("'isnt' is a @reducible with a body, or an @irreducible, a @coercion, an @assignTarget or a @synthesized feature "
                  "without one",
-                 '\n@reducible("isnt(a)") @compileError("no")\nbool isnt(bool a) {\n\t!a\n}\n'),
+                 '\n@irreducible("isnt(a)")\nbool isnt(bool a) {\n\t!a\n}\n'),
                 ("'orElse': it shares its pattern with 'or', so the two may differ only in the types of their parameters",
                  '\n@irreducible("a || b", precedence = 4)\nbool orElse<T : number>(T a, T b);\n')):
             with self.subTest(language):

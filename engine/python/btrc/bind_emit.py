@@ -300,8 +300,6 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
             and not unit.declared]
     for macro in sorted(conv.syntax_union("processors") & conv.syntax_union("predefined")):
         hdrs.insert(0, surf.part("module", "processor").format(macro=macro))
-    if conv.foreign:
-        hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))
     hdrs += [surf.part("module", "declared").format(text=_check_lit(each, "declaration")) for each in unit.declared
              if '"' not in each or not each.startswith("#")]  # a constant text is in the module itself
     blocks, emitted_hlp, preludes = [], set(), set()
