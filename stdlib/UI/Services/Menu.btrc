@@ -20,7 +20,12 @@
 
 import Library.Commands.Command;
 import Library.Commands.Commands;
-import Library.UI.Services.PlatformServices;
+import Library.UI.Services.{FallbackServices, UIServices};
+
+/// The two rows that stand first in the menu "Edit" of every app. An app that has a command of this name puts it in their place.
+const string UNDO = "undo";
+const string REDO = "redo";
+const string EDIT_MENU = "Edit";
 
 /// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
 struct MenuRow {
@@ -106,6 +111,31 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 	return rows;
 }
 
+/// What undoes or redoes the step called `step` in the menu bar, or null when the app has a command of that name.
+Command? historyRow(Commands commands, string name, string label, string shortcut, string? step) {
+	return commands.find(name) != null ? null : Command(name, step == null ? label : f"{label} {step}", shortcut = shortcut, menu = EDIT_MENU, section = UNDO);
+}
+
+/// All commands of a menu bar: those of the app, with Undo and Redo first in the menu "Edit". Without such a menu there is one after
+/// "File".
+Vector<Command> commandsOfBar(Commands commands) {
+	Vector<Command> all = commands.all();
+	i64 place = 0;
+	for (i64 i = all.length - 1; i >= 0; i -= 1) {
+		string menu = all[i].menu.split("/")[0];
+		place = menu == EDIT_MENU ? i : place == 0 && menu == "File" ? i + 1 : place;
+	}
+	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", commands.redoLabel);
+	if (redo != null) {
+		all.insert(place, redo);
+	}
+	Command? undo = historyRow(commands, UNDO, "Undo", "Primary+Z", commands.undoLabel);
+	if (undo != null) {
+		all.insert(place, undo);
+	}
+	return all;
+}
+
 /// A menu that something else shows, such as another menu or a view. Whoever keeps it closes it.
 struct KeptMenu {
 	const Menu menu;
@@ -115,15 +145,18 @@ struct KeptMenu {
 	}
 }
 
-/// A menu of commands. A click presses the command, as a click on a button does.
+/// A menu of commands. A click presses the command, as a click on a button does. What it says of itself isn't a state.
 public class Menu {
-	/// The system's menu, which a `TrayItem` and a `MenuBar` show too.
-	PlatformMenuPeer peer;
+	/// The system's menu, which a `TrayItem` and a `MenuBar` show too. Where the system has none, it's one that only the program can use.
+	IMenuPeer peer;
 	private const Commands commands;
 	private const @ui Function<Vector<Command>()>? refresh;
 	private Vector<KeptMenu> submenus = [];
 	/// How many times the rows were set.
 	private i64 changes = 0;
+	/// Whether it's the menu bar of a window or in it. Then it has Undo and Redo, and runs only commands of the app while the window has a
+	/// dialog open.
+	bool isInBar = false;
 	public bool isClosed { get; private set; } = false;
 
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
@@ -132,30 +165,60 @@ public class Menu {
 	public Menu(string title, Vector<Command> shown, Commands commands, @ui Function<Vector<Command>()>? refresh = null) {
 		self.commands = commands;
 		self.refresh = refresh;
-		self.peer = PlatformMenuPeer(title, (name) => {
-			commands.press(name);
-		}, (name) => (commands.isEnabled(name), commands.isOn(name) == true));
+		@ui Function<void(string)> press = (name) => {
+			Menu? menu = @weak(self);
+			if (menu != null) {
+				menu.run(name);
+			}
+		};
+		self.peer = servicesOfProgram().newMenu(title, press, (name) => (@weak(self)?.canRun(name) == true, commands.isOn(name) == true)) || HiddenMenu(title, press);
 		if (refresh != null) {
-			self.peer.onUpdate = () => {
+			self.peer.beforeOpening(() => {
 				@weak(self)?.update();
-			};
+			});
 		}
 		self.setCommands(shown);
 	}
 
 	public string title { get => self.peer.title; }
 	/// How many rows there are, with the lines.
-	public i64 itemCount { get => self.peer.nativeItemCount; }
+	public i64 itemCount { get => self.peer.rowCount; }
 
 	/// Whether the row at `index` is a line between two sections.
 	public bool isSeparatorAt(i64 index) {
 		self.ensureOpen();
-		return self.peer.isSeparatorAt(index);
+		return self.peer.isLineAt(index);
 	}
 
 	private void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("Menu is closed");
+		}
+	}
+
+	private bool canRun(string name) {
+		Command? command = self.commands.find(name);
+		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.hasDialog : null;
+		if (hasDialog != null && hasDialog()) {
+			return false;
+		}
+		if (command == null && self.isInBar) {
+			return name == UNDO ? self.commands.undoCount > 0 : name == REDO && self.commands.redoCount > 0;
+		}
+		return self.commands.isEnabled(name);
+	}
+
+	/// Does what a click on the row of `name` is for.
+	private void run(string name) {
+		if (!self.canRun(name)) {
+			return;
+		}
+		if (self.commands.find(name) != null) {
+			self.commands.press(name);
+		} else if (name == UNDO) {
+			self.commands.undo();
+		} else {
+			self.commands.redo();
 		}
 	}
 
@@ -184,21 +247,22 @@ public class Menu {
 		self.ensureOpen();
 		self.changes += 1;
 		i64 change = self.changes;
-		var made = self.peer.newItems();
+		Vector<MenuEntry> entries = [];
 		Vector<KeptMenu> subs = [];
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
-				made.addItem(command.name, command.label, command.shortcut, null);
+				entries.push(MenuEntry(command.name, command.label, self.commands.keysOf(command)));
 			} else if (row.title.isEmpty) {
-				made.addSeparator();
+				entries.push(MenuEntry());
 			} else {
 				Menu sub = Menu(row.title, [], self.commands);
-				PlatformMenuPeer subPeer = sub.peer;
+				sub.isInBar = self.isInBar;
+				IMenuPeer subPeer = sub.peer;
 				KeptMenu kept = KeptMenu(sub);
 				subs.push(kept);
 				kept.menu.setRows(row.rows);
-				made.addItem("", row.title, "", subPeer);
+				entries.push(MenuEntry(label = row.title, submenu = subPeer));
 			}
 		}
 		// Making them can run a destructor that closes this menu or gives it other rows. Those are newer than these.
@@ -207,7 +271,7 @@ public class Menu {
 		}
 		Vector<KeptMenu> oldSubs = self.submenus;
 		self.submenus = subs;
-		self.peer.show(made);
+		self.peer.show(entries);
 		for old in oldSubs {
 			old.menu.close();
 		}
@@ -218,11 +282,11 @@ public class Menu {
 	public bool triggerItem(string name) {
 		self.ensureOpen();
 		self.update();
-		return self.commands.isEnabled(name) && self.click(name);
+		return self.canRun(name) && self.click(name);
 	}
 
 	private bool click(string name) {
-		if (self.peer.triggerNativeItem(name)) {
+		if (self.peer.choose(name)) {
 			return true;
 		}
 		for kept in self.submenus {
@@ -249,20 +313,25 @@ public class Menu {
 	}
 }
 
-/// The menu bar of an app, with the menus that its commands name: `"File"`, or `"File/Export"` for a menu in a menu.
+/// The menu bar of an app, with the menus that its commands name: `"File"`, or `"File/Export"` for a menu in a menu. "Edit" is always
+/// there, and has Undo and Redo first, with the name of the step that they're about.
 public class MenuBar {
 	private const Menu root;
 	private const Commands commands;
 	/// The `listRevision` of the commands that are shown, or -1 before the first time.
 	private i64 shownRevision = -1;
+	/// The steps that Undo and Redo name.
+	private string? shownUndo = null;
+	private string? shownRedo = null;
 	public bool isClosed { get; private set; } = false;
 
 	public MenuBar(Commands commands) {
 		self.commands = commands;
 		self.root = Menu("MainMenu", [], commands);
-		self.root.peer.onUpdate = () => {
+		self.root.isInBar = true;
+		self.root.peer.beforeOpening(() => {
 			@weak(self)?.update();
-		};
+		});
 		self.update();
 	}
 
@@ -271,21 +340,26 @@ public class MenuBar {
 	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu
 	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
 	public void update() {
-		Vector<Command> all = self.commands.all();
-		if (self.isClosed || self.shownRevision == self.commands.listRevision) {
+		i64 revision = self.commands.listRevision;
+		string? undo = self.commands.undoLabel;
+		string? redo = self.commands.redoLabel;
+		if (self.isClosed || self.shownRevision == revision && self.shownUndo == undo && self.shownRedo == redo) {
 			return;
 		}
-		self.root.setRows(rowsAt("", all));
-		self.shownRevision = self.commands.listRevision;
+		self.root.setRows(rowsAt("", commandsOfBar(self.commands)));
+		self.shownRevision = revision;
+		self.shownUndo = undo;
+		self.shownRedo = redo;
 	}
 
 	/// Makes this the menu bar of the app: `NSApplication.mainMenu` on macOS.
 	public void install() {
 		self.ensureOpen();
-		self.root.peer.installAsMainMenu();
+		self.root.peer.installAsMenuBar();
 	}
 
-	/// Clicks the row of the command called `name`. False if no menu has it, or if the command can't run now.
+	/// Clicks the row of the command called `name`, or of "undo" and "redo". False if no menu has it, if the command can't run now, or
+	/// while the window has a dialog open and the command isn't one of the app.
 	public bool triggerItem(string name) {
 		self.ensureOpen();
 		self.update();

@@ -172,35 +172,123 @@ void main() {
 """
 
 
+PLACES = """import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Outline, Selection, StateList};
+import Library.UI.Inspection;
+import Library.UI.Items.{ItemLayout, ShownItem};
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// What a screen reader says of the visible rows of `list`.
+string rowsOf(UISession session, View list) {
+	string said = "";
+	Handle<View> row = session.tree.firstChildOf(list.handle);
+	while (session.tree.isValid(row)) {
+		ShownItem? item = shownItemOf(session.host, row);
+		if (item != null && session.tree.isVisible(row)) {
+			string level = item.level == null ? "" : f" level {item.level}";
+			string open = item.isOpen == null ? "" : item.isOpen == true ? " open" : " closed";
+			said = f"{said}{said.isEmpty ? "" : ", "}{item.index + 1} of {item.count}{item.isSelected == true ? " selected" : ""}{level}{open}";
+		}
+		row = session.tree.nextSiblingOf(row);
+	}
+	return said;
+}
+
+void main() {
+	StateList<i64> numbers = StateList<i64>();
+	for (i64 i = 0; i < 100000; i += 1) { numbers.add(i); }
+	Selection selection = Selection();
+	// Folder 1 is in folder 0.
+	StateList<i64> folders = StateList<i64>([0, 1, 2]);
+	Outline<i64> tree = folders.outline((folder) => folder, (folder) => folder == 1 ? 0 : -1, Selection());
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View list = UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Rows(50.0), selection).height(100.0);
+		View branches = UI.items<i64>(tree, (folder) => UI.branch<i64>(tree, folder, UI.label(f"{folder.value}")), ItemLayout.Rows(20.0)).height(100.0);
+		UI.window("Lists", 200, 200).body(UI.column([list, branches], 0.0)).mount(session.host);
+		session.sync();
+		Console.print(rowsOf(session, list));
+		selection.set<i64>(numbers.keyAt(1));
+		numbers.removeItem(numbers.keyAt(99999));
+		session.sync();
+		Console.print(rowsOf(session, list));
+		Console.print(rowsOf(session, branches));
+		tree.toggle(folders.keyAt(0));
+		session.sync();
+		Console.print(rowsOf(session, branches));
+		Console.print(shownItemOf(session.host, list.handle) == null);
+		// The first cell shows other items after a scroll, and each has the key of its item. The first item has its own again later.
+		Handle<View> cell = session.tree.firstChildOf(list.handle);
+		u64 first = shownItemOf(session.host, cell).key || 0;
+		Vector<f64> ways = [5000.0, -5000.0];
+		for down in ways {
+			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, down));
+			session.sync();
+			i64 right = 0;
+			i64 shown = 0;
+			Handle<View> row = session.tree.firstChildOf(list.handle);
+			while (session.tree.isValid(row)) {
+				ShownItem? item = shownItemOf(session.host, row);
+				if (item != null && session.tree.isVisible(row)) {
+					shown += 1;
+					right += item.key == numbers.keyAt(item.index).bits && (item.key == first) == (item.index == 0) ? 1 : 0;
+				}
+				row = session.tree.nextSiblingOf(row);
+			}
+			Console.print(f"{shown > 0} {right == shown}");
+		}
+	} finally {
+		session.close();
+	}
+}
+"""
+
 MENU = """import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, StateList};
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ItemLayout;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ViewTree;
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
 /// Shows nothing, and keeps the function of each menu.
 class Menus implements IUIBackend {
-	public Vector<@ui Function<Vector<Command>()>> shown = [];
+	public Vector<@ui Function<Vector<Command>(Point?)>> shown = [];
 	public i64 updates = 0;
 	public Menus() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? shown, Commands _commands) {
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? shown, Commands _commands) {
 		if (shown != null) { self.shown.push(shown); }
 	}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.updates += 1; }
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }
@@ -228,18 +316,18 @@ void use(Menus menus) {
 	host.syncFrame(200.0, 100.0);
 	host.syncFrame(200.0, 100.0);
 	i64 before = menus.updates;
-	Console.print(f"{menus.shown.length} menus, {menus.shown[1]().length} command, drawn {menus.updates > before}");
+	Console.print(f"{menus.shown.length} menus, {menus.shown[1](null).length} command, drawn {menus.updates > before}");
 	selection.setAll<string>([list.keyAt(0), list.keyAt(2)]);
 	host.syncFrame(200.0, 100.0);
-	menus.shown[2]();
-	menus.shown[1]();
+	menus.shown[2](null);
+	menus.shown[1](null);
 	host.tree.setEnabled(root, false);
-	Console.print(f"disabled: {menus.shown[0]().length}");
+	Console.print(f"disabled: {menus.shown[0](null).length}");
 	host.tree.setEnabled(root, true);
 	commands.execute("item.trash");
 	host.syncFrame(200.0, 100.0);
 	i64 left = 0;
-	for each in menus.shown { left += each().length; }
+	for each in menus.shown { left += each(null).length; }
 	Console.print(f"{list.length} items, {left} menus");
 	host.clearAllHandlers();
 }
@@ -248,7 +336,7 @@ void main() {
 	Menus menus = Menus();
 	use(menus);
 	i64 left = 0;
-	for each in menus.shown { left += each().length; }
+	for each in menus.shown { left += each(null).length; }
 	Console.print(f"without a window: {left}");
 }
 """
@@ -263,6 +351,12 @@ class Items(test_stdlib_ui.UiProgram):
 
     def test_items_that_change_while_they_are_shown(self):
         self.assertEqual(self._run_ui_prog(INSIDE), ["176 checks, 0 wrong"])
+
+    def test_a_screen_reader_hears_which_row_it_is_of_how_many(self):
+        self.assertEqual(self._run_ui_prog(PLACES), [
+            "1 of 100000, 2 of 100000, 3 of 100000, 4 of 100000", "1 of 99999, 2 of 99999 selected, 3 of 99999, 4 of 99999",
+            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1", "true",
+            "true true", "true true"])
 
     def test_a_menu_selects_the_item_under_it_first(self):
         """An item that is selected already leaves the others selected too. A disabled view and one without an item have no menu."""
