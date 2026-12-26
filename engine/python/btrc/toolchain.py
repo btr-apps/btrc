@@ -25,6 +25,8 @@ from .store import Store, digest, saved, write
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
 ONE = ["-c", "-o", "0.o"]  # how `cc` compiles the only file
 NAMED = b'#line 1 "0.c"\n'  # in front of each file: a debugger's data has its name, and no object depends on its place
+SECONDS = 120  # how long a program may take
+ENDED = {-9: 9, -15: 15, 128 + 9: 9, 128 + 15: 15}  # what a program returns that somebody ended, or a script around it
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
@@ -54,7 +56,12 @@ def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, 
                 now[path] = [stamp, hashlib.file_digest(file, "sha256").hexdigest()]
         return [os.path.basename(path), now[path][1]]
 
-    lines = (process or asked(cc)).communicate(timeout=120)[1].splitlines()
+    process = process or asked(cc)
+    try:
+        lines = process.communicate(timeout=SECONDS)[1].splitlines()
+    except subprocess.TimeoutExpired:
+        process.kill()
+        raise Stopped(cc) from None
     names, paths = [line for line in lines if " version " in line], []
     for word in dict.fromkeys([cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
         option, _, place = word.partition("=")
@@ -99,10 +106,12 @@ def probe(job: dict) -> bytes:
         if (command := compiler.result()) and command[-1:] == ["0.c"] and "-o" in command:
             del command[-1], command[(at := command.index("-o")):at + 2]
             command = [argument.replace(os.path.realpath(first), DIRECTORY) for argument in command]
-            with suppress(OSError, RuntimeError):
+            with suppress(OSError, Rejected):
                 early, job = Early(command), {"command": command, "text": program, "module": "the probe"}
-                tried = [*compile_c([job] * 2), early.compile(job)]
-                early.end()
+                try:
+                    tried = [*compile_c([job] * 2), early.compile(job)]
+                finally:
+                    early.end()
                 found["compile"] = command if tried == [wrapped.read_bytes()] * 3 else None
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
@@ -118,20 +127,38 @@ def probe(job: dict) -> bytes:
     return json.dumps(found).encode()
 
 
+class Rejected(RuntimeError):
+    """What the C compiler says is wrong with some C."""
+
+
+class Stopped(RuntimeError):
+    """A program took too long, or somebody ended it. That says nothing about the program, so nothing may take it for
+    an answer: the whole build ends with it, and the store never has it."""
+
+    def __init__(self, program: str, signal: int = 0):
+        super().__init__(f"{program} was ended by signal {signal}, so try again" if signal else
+                         f"{program} took longer than {SECONDS} seconds. The computer may just be busy, so try again")
+
+
 class Background(threading.Thread):
     """A step on its own thread: most of its time is spent waiting on a program."""
 
     def __init__(self, step):
         super().__init__()
-        self.step, self.value = step, None
+        self.step, self.value, self.stopped = step, None, None
         self.start()
 
     def run(self) -> None:
-        with suppress(OSError, subprocess.SubprocessError, ValueError):
-            self.value = self.step()
+        with suppress(OSError, ValueError):
+            try:
+                self.value = self.step()
+            except Stopped as error:
+                self.stopped = error
 
     def result(self):
         self.join()
+        if self.stopped:
+            raise self.stopped
         return self.value
 
 
@@ -148,7 +175,7 @@ class Early:
 
     def compile(self, job: dict) -> bytes:
         with suppress(OSError, ValueError, subprocess.TimeoutExpired):  # it can have ended by itself
-            self.process.communicate(NAMED + c_of(job), timeout=120)
+            self.process.communicate(NAMED + c_of(job), timeout=SECONDS)
             if self.process.returncode == 0:
                 return self.object.read_bytes()
         return compile_c([job])[0]  # which says what's wrong
@@ -172,7 +199,7 @@ def compile_c(jobs: list[dict]) -> list[bytes]:
         command = fill(jobs[0]["command"] or [jobs[0]["cc"], *jobs[0]["flags"], *ONE], files[0])
         process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
-            raise RuntimeError(f"the C compiler rejected {jobs[0]['module']}:\n{process.stderr}")
+            raise Rejected(f"the C compiler rejected {jobs[0]['module']}:\n{process.stderr}")
         return [file.with_suffix(".o").read_bytes() for file in files]
 
 
@@ -205,8 +232,18 @@ def start(command: list[str], cwd: str | Path | None = None, env: dict | None = 
     it would run, and a terminal has no end. With `close_fds=False` Python starts a program without a fork of the
     build, which holds the GIL while the build's memory map is copied. Nothing leaks to the program: Python opens its
     own files so that no program it starts inherits them."""
-    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd, env=env,
-                          timeout=120, close_fds=False)
+    try:
+        process = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd, env=env,
+                                 timeout=SECONDS, close_fds=False)
+    except subprocess.TimeoutExpired:
+        raise Stopped(command[0]) from None
+    return answered(process)
+
+
+def answered(process: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    if signal := ENDED.get(process.returncode):
+        raise Stopped(process.args[0], signal)
+    return process
 
 
 def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]:
@@ -263,8 +300,9 @@ def first_error(said: list[str]) -> str:
 def run(command: list[str], output: Path, said: list[str]) -> Path | None:
     """Runs a probe command where its output goes: that file, or None if it failed, with its messages in `said`."""
     process = start(command, cwd=output.parent)
-    said.append(process.stderr)
-    return output if process.returncode == 0 and output.exists() else None
+    done = process.returncode == 0 and output.exists()
+    said.append(process.stderr or ("" if done else f"{command[0]} returned {process.returncode} and wrote nothing"))
+    return output if done else None
 
 
 def is_script(path: str) -> bool:
