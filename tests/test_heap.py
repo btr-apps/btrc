@@ -447,9 +447,9 @@ __attribute__((constructor)) static void take_keys(void) {
 
 KEEPING = """import Keeping.Raw;
 
-/// Says whether less than 32 MB are held.
+/// Says whether less than 48 MB are held: what a thread made and freed can stay for the next one, but not what all of them did.
 void say(string what, i64 held) {
-	string much = held < 32768 ? "little" : f"{held} KB";
+	string much = held < 49152 ? "little" : f"{held} KB";
 	Console.print(f"{what}: {much}");
 }
 

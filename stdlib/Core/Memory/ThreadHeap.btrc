@@ -2,9 +2,9 @@
 //! back with no lock. Blocks that another thread frees come back in batches, and the heap of a thread that has ended goes on
 //! to the next one that starts.
 //!
-//! A span whose blocks are all in use is locked: from then on only whoever has the heap's lock may change it. So any thread can
-//! put a block back into it, and give the span away once it's empty, while the heap's own thread sleeps. That thread unlocks
-//! a span again when it frees a block of it, or when it needs one with room.
+//! A span whose blocks are all in use is soon locked: from then on only whoever has the heap's lock may change it. So any thread
+//! can put a block back into it, and give the span away once it's empty, while the heap's own thread sleeps. That thread
+//! unlocks a span again when it frees a block of it, or when it needs one with room.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Concurrency.Atomic;
@@ -28,6 +28,10 @@ const i64 FREED = 2;
 const i64 EMPTY = 3;
 /// Blocks from `RETURNED` that the thread hasn't put back yet.
 const i64 PENDING = 4;
+/// The spans that aren't locked and whose blocks are all in use, from the newest on, and how many there are.
+const i64 FULL = 5;
+/// The oldest of them.
+const i64 LAST_FULL = 6;
 /// The batches of blocks that belong to other heaps, one for each lock. A batch has the heap and the number of its blocks,
 /// then the first block.
 const i64 BATCHES = 8;
@@ -45,13 +49,16 @@ const u64 MOST_HELD_BACK = 65536;
 const i64 PUT_AT_ONCE = 256;
 /// How many empty spans a thread keeps for itself.
 const u64 KEEP_EMPTY = 4;
+/// How many full spans a thread leaves unlocked. In a program that replaces blocks all the time, they have room again soon. While
+/// the thread sleeps, nobody else can give them back.
+const u64 KEEP_FULL = 16;
 /// How many bytes of a span become blocks at once, so that the system gives memory only for those in use.
 const i64 MAKE_AT_ONCE = 4096;
 
 /// The number at `NEXT` of a span that belongs to a heap: 0 if only the heap's thread may change it, or this.
 const u64 LOCKED = 1;
-/// The lower half of the number at `PREVIOUS`: how many blocks are in use when the span has to leave its list. It's 0, or this,
-/// which no span reaches. The upper half is how many blocks were made.
+/// The lower half of the number at `PREVIOUS`: how many blocks are in use when the span has to leave its list. It's 0 for one with
+/// room, and one less than all for a full one. No span reaches this number. The upper half is how many blocks were made.
 const u64 NO_NOTICE = 0xFFFFFFFF;
 const u64 MADE_SHIFT = 32;
 
@@ -171,9 +178,57 @@ const u64 MADE_SHIFT = 32;
 	blocks.number -= 1;
 	Memory.put<Memory, HeapUnit>(null, header, BLOCKS, blocks);
 	if (blocks.number == Memory.read(header, PREVIOUS).number & NO_NOTICE) {
+		settleSpan(heap, header, blocks.number);
+	}
+}
+
+/// Puts a span where it belongs once it's empty, or once it has room again.
+@noThrow void settleSpan(Address<HeapUnit> heap, Address<HeapUnit> header, u64 used) {
+	if (used == 0) {
 		unlistSpan(heap, header);
 		keepEmpty(heap, header);
+	} else {
+		unlistFull(heap, header);
+		listSpan(heap, header);
 	}
+}
+
+/// Puts a span into the list of the full ones, and locks the oldest if they are many.
+@noThrow void listFull(Address<HeapUnit> heap, Address<HeapUnit> header) {
+	Address<HeapUnit>? next = linkAt(heap, FULL);
+	setLink(header, NEXT, next);
+	setLink(header, PREVIOUS, null);
+	setNotice(header, numberAt(header, BLOCKS) - 1);
+	if (next != null) {
+		setLink(next, PREVIOUS, header);
+	} else {
+		setLink(heap, LAST_FULL, header);
+	}
+	setLink(heap, FULL, header);
+	setNumber(heap, FULL, numberAt(heap, FULL) + 1);
+	Address<HeapUnit>? oldest = linkAt(heap, LAST_FULL);
+	if (oldest != null && numberAt(heap, FULL) > KEEP_FULL) {
+		unlistFull(heap, oldest);
+		lockSpan(heap, oldest);
+	}
+}
+
+@noThrow void unlistFull(Address<HeapUnit> heap, Address<HeapUnit> header) {
+	Address<HeapUnit>? next = linkAt(header, NEXT);
+	Address<HeapUnit>? previous = linkAt(header, PREVIOUS);
+	if (previous != null) {
+		setLink(previous, NEXT, next);
+	} else {
+		setLink(heap, FULL, next);
+	}
+	if (next != null) {
+		setLink(next, PREVIOUS, previous);
+	} else {
+		setLink(heap, LAST_FULL, previous);
+	}
+	setNumber(heap, FULL, numberAt(heap, FULL) - 1);
+	setLink(header, NEXT, null);
+	setLink(header, PREVIOUS, null);
 }
 
 /// Gives spans from a list back that begins with `header`.
@@ -267,7 +322,7 @@ const i64 ROOM_CELL = 2;
 	return false;
 }
 
-/// Locks a span whose blocks are all in use. It's in no list until one of them comes back.
+/// Locks a full span. It's in no list until one of its blocks comes back.
 @noThrow void lockSpan(Address<HeapUnit> heap, Address<HeapUnit> header) {
 	i64 lock = lockOf(heap);
 	takeLock(lock);
@@ -284,13 +339,15 @@ const i64 ROOM_CELL = 2;
 	// The next blocks of this span will need no lock.
 	i64 lock = lockOf(heap);
 	takeLock(lock);
-	bool isEmpty = putLocked(heap, header, block);
-	if (!isEmpty) {
+	if (linkAt(header, BLOCKS) != null) {
 		unlistLocked(heap, header);
 	}
 	setNumber(header, NEXT, 0);
 	leaveLock(lock);
-	if (isEmpty) {
+	setLink(block, 0, linkAt(header, BLOCKS));
+	setLink(header, BLOCKS, block);
+	setNumber(header, BLOCKS, numberAt(header, BLOCKS) - 1);
+	if (numberAt(header, BLOCKS) == 0) {
 		keepEmpty(heap, header);
 	} else {
 		listSpan(heap, header);
@@ -506,7 +563,7 @@ const i64 ROOM_CELL = 2;
 			return block;
 		}
 		unlistSpan(heap, header);
-		lockSpan(heap, header);
+		listFull(heap, header);
 		header = firstSpan(heap, bytes);
 	}
 	return null;
