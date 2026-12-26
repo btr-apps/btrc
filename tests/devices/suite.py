@@ -15,9 +15,11 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -27,18 +29,65 @@ from unittest import mock
 if __name__ == "__main__" and not __package__:  # a program's script starts this file by its path
     sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parents[1])]
 
-from tests.devices import HOME, ROOT, Missing, Streams, contents, device, script, started
+from tests.devices import HOME, ROOT, Missing, Streams, device, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
 LIMIT = 900  # seconds for a class of tests
-ROOM = 200 << 20  # what one class after another may add to the store
-BEFORE = "BTRC_DEVICES_BEFORE"  # names a file with the environment that the tests got
+ROOM = 200 << 20  # what the tests may add to the store on a Mac
+FREE = 82e9  # bytes of the disk that stay free
 
 
-def program(name: str, executable: str, arguments: list[str]) -> int:
-    """What a test starts in place of its program."""
-    here, before = device(name), json.loads(Path(os.environ[BEFORE]).read_text())
-    variables = {key: value for key, value in os.environ.items() if before.get(key) != value and key not in (BEFORE, "PWD", "OLDPWD", "SHLVL", "_")}
+def listening() -> set[int]:
+    """The ports on which the test listens, which started this process."""
+    own, process = set(), os.getppid()
+    while process > 1:
+        with contextlib.suppress(OSError):
+            own |= {os.readlink(file) for file in Path(f"/proc/{process}/fd").iterdir()}
+        words = Path(f"/proc/{process}/cmdline").read_bytes().split(b"\0")
+        if b"tests.devices.suite" in words:
+            break
+        process = int(Path(f"/proc/{process}/stat").read_text().rpartition(")")[2].split()[1])
+    lines = [line.split() for file in ("/proc/net/tcp", "/proc/net/tcp6") if Path(file).exists() for line in Path(file).read_text().splitlines()[1:]]
+    return {int(line[1].rpartition(":")[2], 16) for line in lines if line[3] == "0A" and f"socket:[{line[9]}]" in own}
+
+
+def entries(folder: Path) -> dict[str, tuple]:
+    """What is in a folder: the kind and mode, the time, and the content or where a link leads."""
+    found = {}
+    for file in sorted(folder.rglob("*")):
+        state = file.lstat()
+        what = os.readlink(file) if file.is_symlink() else ""
+        if file.is_file() and not what:
+            with contextlib.suppress(PermissionError):
+                what = file.read_bytes()
+        found[str(file.relative_to(folder))] = state.st_mode, None if file.is_dir() else int(state.st_mtime), what
+    return found
+
+
+def follow(before: dict[str, tuple], room: Path, folder: Path) -> None:
+    """Does in `folder` what the program changed in `room`, its copy on the phone."""
+    after = entries(room)
+    for at in sorted(before.keys() - after.keys(), reverse=True):
+        with contextlib.suppress(OSError):
+            (Path.rmdir if stat.S_ISDIR(before[at][0]) else Path.unlink)(folder / at)
+    for at, (mode, _, what) in after.items():
+        if before.get(at) == after[at]:
+            continue
+        to = folder / at
+        if stat.S_ISDIR(mode):
+            to.mkdir(parents=True, exist_ok=True)
+            to.chmod(stat.S_IMODE(mode))
+        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+            to.parent.mkdir(parents=True, exist_ok=True)
+            if stat.S_ISLNK(mode) or to.is_symlink():
+                to.unlink(missing_ok=True)
+            shutil.copy2(room / at, to, follow_symlinks=False)
+
+
+def program(name: str, environment: str, executable: str, arguments: list[str]) -> int:
+    """What a test starts in place of its program. The file `environment` has the variables that the test itself got."""
+    here, before = device(name), json.loads(Path(environment).read_text())
+    variables = {key: value for key, value in os.environ.items() if before.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
     own = Path.cwd()
     if here.shares_files or not here.has_files:
         return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
@@ -47,31 +96,29 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
     temporary = os.path.realpath(tempfile.gettempdir())
     place = os.path.relpath(own, temporary) if own.is_relative_to(temporary) else "here"
     path = re.compile(re.escape(temporary) + r"/[^\s:;,'\"]+")
-    known = {place.split("/")[0], *(os.path.relpath(at, temporary).split("/")[0] for word in (*arguments, *variables.values()) for at in path.findall(word))}
+    named = re.compile(re.escape(temporary).encode() + rb"/(?=([\w.+-]+))")
+    inside = {at[1].decode() for at in named.finditer(Path(executable).read_bytes())}  # paths that are in the program's own text
+    known = {*inside, place.split("/")[0], *(os.path.relpath(at, temporary).split("/")[0] for word in (*arguments, *variables.values()) for at in path.findall(word))}
     there = lambda word: path.sub(lambda at: os.path.relpath(at[0], own if place != "here" else f"{temporary}/here"), word)  # noqa: E731
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
         (room / place).mkdir(parents=True)
         for each in known:
             if Path(temporary, each).is_dir():
-                shutil.copytree(Path(temporary, each), room / each, symlinks=True, dirs_exist_ok=True,
-                                ignore=shutil.ignore_patterns("build", "store", "stdlib", "spec", *PACKAGES))
-        given, line = contents(room), " ".join(arguments)
-        # A test that starts a server tells the program its port, in an address or as a word of its own.
-        ports = {int(port) for port in re.findall(r"(?<![\w.])[1-9]\d{3,4}(?![\w.])", line) if 1024 <= int(port) < 65536
-                 } if re.search(r"127\.0\.0\.1|localhost", line) else set()
+                skip = (f"--exclude={name}" for name in ("build", "store", "stdlib", "spec", *PACKAGES))
+                with subprocess.Popen(["tar", "-c", *skip, "-C", temporary, each], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
+                    subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
+        given, runs = entries(room), Path(executable)
+        if inside and place.count("/") == 0:
+            runs = room.parent / "changed"  # `..///` is as long as `/tmp/`, and leads from the first folder to the others
+            runs.write_bytes(named.sub(b"..".ljust(len(temporary) + 1, b"/"), Path(executable).read_bytes()))
+            runs.chmod(0o755)
         try:
-            with here.reaching(ports):
-                return here.run(Path(executable), [*map(there, arguments)], 600, room, Streams(0, 1, 2),
+            with here.reaching(listening()):
+                return here.run(runs, [*map(there, arguments)], 600, room, Streams(0, 1, 2),
                                 {key: there(value) for key, value in variables.items()}, place)
         finally:
-            left = contents(room)
-            for at in given.keys() - left.keys():
-                Path(temporary, at).unlink(missing_ok=True)
-            for at, data in left.items():
-                if given.get(at) != data:
-                    Path(temporary, at).parent.mkdir(parents=True, exist_ok=True)
-                    Path(temporary, at).write_bytes(data)
+            follow(given, room, Path(temporary))
 
 
 def replace_build(name: str) -> None:
@@ -82,7 +129,6 @@ def replace_build(name: str) -> None:
     more = {"BTRC_CC": script(here.home / "cc", command)} | ({"SDKROOT": str(headers)} if headers else {})
     with tempfile.NamedTemporaryFile("w", prefix="btrc-environment-", delete=False) as file:
         json.dump(dict(os.environ), file)
-    os.environ[BEFORE] = file.name
 
     def built(package, store, *words, **options):
         if len(words) > 3 or any(map(options.get, ("target", "check_only", "only_look"))):  # `only_look` asks for a part of btrc
@@ -90,7 +136,7 @@ def replace_build(name: str) -> None:
         with mock.patch.dict(os.environ, more):
             result = original(package, store, *words, **options | {"target": here.target, "processor": here.processor})
         if result is not None and result.executable:
-            result.executable = script(Path(f"{result.executable}.on-{name}"), [sys.executable, "-B", __file__, "program", name, result.executable])
+            result.executable = script(Path(f"{result.executable}.on-{name}"), [sys.executable, "-B", __file__, "program", name, file.name, result.executable])
         return result
 
     build.build = built
@@ -144,7 +190,7 @@ def classes(names: list[str]) -> list[str]:
 
 def main(words: list[str]) -> int:
     if words[0] == "program":
-        status = program(words[1], words[2], words[3:])
+        status = program(words[1], words[2], words[3], words[4:])
         if status > 128:  # as if a signal had ended the program itself
             signal.signal(status - 128, signal.SIG_DFL) if status - 128 not in (signal.SIGKILL, signal.SIGSTOP) else None
             os.kill(os.getpid(), status - 128)
@@ -171,14 +217,37 @@ def main(words: list[str]) -> int:
 
     ours = {file for file in (HOME / "store").rglob("*") if file.is_file()}
 
+    gate, running = threading.Condition(), set()
+
     def tidy() -> None:
-        """Removes what the tests added to the store when that is too much."""
-        added = {file: file.stat().st_size for file in (HOME / "store").rglob("*") if file.is_file() and file not in ours}
-        for file in added if sum(added.values()) > ROOM else ():
-            file.unlink(missing_ok=True)
+        """Removes what the tests added to the store when that is too much, and waits before that until no test uses it."""
+        while True:
+            added = [file for file in (HOME / "store").rglob("*") if file.is_file() and file not in ours]
+            if sum(file.stat().st_size for file in added if file.exists()) <= ROOM:
+                return
+            if not running:
+                for file in added:
+                    file.unlink(missing_ok=True)
+                return
+            gate.wait()
 
     def run(each: str) -> list[list[str]]:
+        with gate:
+            if sys.platform == "darwin":  # the Mac's disk is small
+                tidy()
+            running.add(each)
+        try:
+            return result(each)
+        finally:
+            with gate:
+                running.remove(each)
+                gate.notify_all()
+
+    def result(each: str) -> list[list[str]]:
         began = time.monotonic()
+        while shutil.disk_usage(HOME).free < FREE:
+            print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
+            time.sleep(60)
         with (logs / f"{each}.txt").open("w") as log:
             tests = subprocess.Popen([sys.executable, "-B", "-m", "tests.devices.suite", "tests", name, each], cwd=ROOT,
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -196,8 +265,6 @@ def main(words: list[str]) -> int:
         for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
             print(f"{how}\t{test}\t{first[:300]}", flush=True)
-        if jobs == 1:  # nobody else uses the store meanwhile
-            tidy()
         print(f"# {each}: {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
         return lines
 

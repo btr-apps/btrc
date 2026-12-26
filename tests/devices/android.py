@@ -134,6 +134,18 @@ class Emulator(Device):
             raise RuntimeError(f"adb {' '.join(map(str, words[:3]))} failed: {done.stderr.strip() or done.stdout.strip()}")
         return done.stdout.strip()
 
+    def copy(self, source: list, target: list) -> None:
+        """Copies a folder with its links, modes and times, which `adb push` doesn't. The words that begin with `shell` run on
+        the phone. A folder that nobody may read arrives empty."""
+        first, last = ([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", *words] if words[0] == "shell" else words
+                       for words in (source, target))
+        with subprocess.Popen(first, env=self.variables, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pack:
+            done = subprocess.run(last, env=self.variables, stdin=pack.stdout, capture_output=True, text=True, errors="replace", timeout=120)
+            said = pack.stderr.read().decode(errors="replace")
+        wrong = [line for line in f"{done.stderr}{said}".splitlines() if not re.search(r"Permission denied|previous errors|had errors", line)]
+        if done.returncode or pack.returncode and wrong:
+            raise RuntimeError(f"a folder couldn't be copied: {' '.join(wrong) or done.stderr}")
+
     def running(self) -> bool:
         return self.adb("shell", "getprop", "sys.boot_completed", check=False) == "1"
 
@@ -176,9 +188,9 @@ class Emulator(Device):
             place: str = ".") -> int:
         """`place` is the folder in `room` where a plain program starts."""
         there = f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
-        self.adb("shell", "mkdir", "-p", f"{there}/room")  # `adb push` makes no folder that is empty
+        self.adb("shell", "mkdir", "-p", f"{there}/room")
         try:
-            self.adb("push", room, there)
+            self.copy(["tar", "-c", "-C", room, "."], ["shell", "-T", f"tar -x -p -C {there}/room"])
             if program.suffix == ".apk":
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
                     done = self.app(program, arguments, timeout, there, streams)
@@ -191,7 +203,7 @@ class Emulator(Device):
                 done = self.shell(RUN.format(there, shlex.quote(place)), timeout, there, streams)
             shutil.rmtree(room)
             room.mkdir()
-            self.adb("pull", f"{there}/room/.", room)
+            self.copy(["shell", "-T", f"tar -c -C {there}/room ."], ["tar", "-x", "-p", "-C", room])
             return done
         finally:
             self.adb("shell", "rm", "-rf", there)
