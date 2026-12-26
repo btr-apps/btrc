@@ -32,7 +32,7 @@ public struct AppFile {
 
 	/// Reads the whole file in the background, and then calls `use` on the thread of the window with the bytes, which are its own. On the web
 	/// they come over the network, and the page goes on meanwhile. This returns at once. If the file can't be read, `error` of what this
-	/// returns says why, and nobody else does.
+	/// returns says why, and nobody else does. Only a browser also notes in its console what a server doesn't have.
 	///
 	/// A window that can close before it has the file cancels the work then, or has `@weak(self)` in `use`.
 	public Run load(@ui Function<void(MemoryRange<u8>)> use) {
