@@ -11,6 +11,7 @@ system, or that looks into the files of the build, checks nothing about the devi
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import functools
 import importlib
 import json
@@ -30,8 +31,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+GIVEN = dict(os.environ)
 if __name__ == "__main__" and not __package__:  # a program's script starts this file by its path
     sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parents[1])]
+    os.environ.clear()  # what a test gives its program is for the device, and the file has what the runner itself needs here
+    os.environ.update(json.loads(Path(sys.argv[3]).read_text()))
 
 from tests.devices import HOME, ROOT, Missing, Streams, alone, device, script, started
 
@@ -182,10 +186,18 @@ def kept(here) -> None:
             print(f"# {here.name} at {time.strftime('%H:%M:%S')}: {error}", file=sys.stderr, flush=True)
 
 
-def program(name: str, environment: str, executable: str, arguments: list[str]) -> int:
-    """What a test starts in place of its program. The file `environment` has the variables that the test itself got."""
-    here, before = device(name), json.loads(Path(environment).read_text())
-    variables = {key: value for key, value in os.environ.items() if before.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
+def report(here, words: list[str], folder: str) -> None:
+    """Adds to `waits.txt`, beside the output of the tests, where a program and its command are after four minutes. The test ends them soon."""
+    with (HOME / "logs" / here.name / "waits.txt").open("a") as file:
+        print(f"\n==== {time.strftime('%m-%d %H:%M:%S')}", *words, file=file, flush=True)
+        faulthandler.dump_traceback(file)
+        print(here.threads(folder), file=file)
+
+
+def program(name: str, executable: str, arguments: list[str]) -> int:
+    """What a test starts in place of its program."""
+    here = device(name)
+    variables = {key: value for key, value in GIVEN.items() if os.environ.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
     own = Path.cwd()
     if here.shares_files:
         return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
@@ -222,8 +234,11 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
             runs = room.parent / "changed"  # `..///` is as long as `/tmp/`, and leads from the first folder to the others
             runs.write_bytes(named.sub(b"..".ljust(len(temporary) + 1, b"/"), Path(executable).read_bytes()))
             runs.chmod(0o755)
-        awaited(here)
         on_phone = here.folder()
+        late = threading.Timer(PATIENCE - 60, report, [here, [executable, *arguments], on_phone])
+        late.daemon = True
+        late.start()
+        awaited(here)
         names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
         # What the program says of a path is what the test would read of its own program.
         words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{name}".encode()),
@@ -334,7 +349,7 @@ def main(words: list[str]) -> int:
     if words[0] in ("store", "tests"):
         end_with_runner()
     if words[0] == "program":
-        status = program(words[1], words[2], words[3], words[4:])
+        status = program(words[1], words[3], words[4:])
         if status > 128:  # as if a signal had ended the program itself
             signal.signal(status - 128, signal.SIG_DFL) if status - 128 not in (signal.SIGKILL, signal.SIGSTOP) else None
             os.kill(os.getpid(), status - 128)

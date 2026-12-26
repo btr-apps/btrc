@@ -53,8 +53,10 @@ status=$?
 rm {0}/command
 exit $status"""
 # Lets the phone's firewall lead a connection to 127.0.0.1 to this computer, which the emulator has at 10.0.2.2. The phone hands out port
-# numbers of its own that this computer doesn't, so that no program there gets one that leads here.
+# numbers of its own that this computer doesn't, so that no program there gets one that leads here. And it doesn't ask the emulator for
+# the hardware address of 10.0.2.2, which is always the same: a busy emulator answers late, and then there is "no route to host".
 REACHING = """echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet
+ip -4 -o addr | grep -F ' 10.0.2.' | while read number card rest; do ip neigh replace 10.0.2.2 lladdr 52:55:0a:00:02:02 nud permanent dev $card; done
 echo 10000 32000 > /proc/sys/net/ipv4/ip_local_port_range
 back="POSTROUTING -s 127.0.0.1 -d 10.0.2.2 -j MASQUERADE"
 iptables -w 60 -t nat -C $back 2> /dev/null || iptables -w 60 -t nat -A $back
@@ -296,6 +298,11 @@ class Emulator(Device):
         finally:
             self.adb("uninstall", name, check=False)
 
+    def threads(self, process: str) -> str:
+        """Where the threads of a program are, and which processes there are for it."""
+        return self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done; "
+                                 f"ps -A -o PID,PPID,ETIME,STAT,WCHAN,ARGS | grep -F {process} | cut -c1-300", check=False)
+
     def shell(self, command: str, timeout: float, process: str, streams: Streams) -> int:
         """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line, and says where the
         threads of the program were."""
@@ -303,7 +310,7 @@ class Emulator(Device):
             try:
                 return shell.wait(timeout)
             except subprocess.TimeoutExpired:
-                threads = self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done", check=False)
+                threads = self.threads(process)
                 self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null; su 0 pkill -KILL -f {process}", check=False)
                 shell.kill()
                 raise TimeoutError(f"Its threads were here:\n{threads}\nIt wrote:") from None

@@ -171,7 +171,11 @@ public class TCPListener {
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port). On POSIX a restarted server can rebind at once (`SO_REUSEADDR`); Windows gives that option another meaning, so it is not set there.
+	/// The system keeps `backlog` connections waiting until they are accepted.
 	public static TCPListener bind(SocketAddr addr, i32 backlog = 128) {
+		if (backlog <= 0) {
+			throw InvalidArgumentError("TCPListener backlog must be positive"); // with 0 some systems take nobody, and others one
+		}
 		return TCPListener(PlatformRawSocket.bindTCPListener(addr, backlog));
 	}
 

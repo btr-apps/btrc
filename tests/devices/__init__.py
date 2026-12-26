@@ -111,6 +111,10 @@ class Device:
     def start(self) -> None:
         """Starts it, and waits until it can run a program."""
 
+    def threads(self, process: str) -> str:
+        """Where the threads are of the program whose command line has `process`, for a device that can tell."""
+        return ""
+
     def tidy(self) -> None:
         """Ends what was left there when a test ended the command that had started it."""
 
