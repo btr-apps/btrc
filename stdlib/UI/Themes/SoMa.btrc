@@ -168,6 +168,7 @@ public class SoMa extends DrawnTheme {
 		Edge edge = self.line(part, part.isWrong ? DANGER_FILL : isActive ? STRONG_LINE : LINE);
 		Look look = self.plate(part, RAISED, TEXT, isLarge ? 18.0 : 8.0).bordered(edge);
 		look = look.withQuiet(self.ink(part, TERTIARY));
+		look.icon = self.ink(part, TERTIARY);
 		return self.usable(isLarge ? look.shadowed(isActive ? self.writingActiveDepth : self.writingDepth) : look, part);
 	}
 
@@ -175,6 +176,7 @@ public class SoMa extends DrawnTheme {
 	public override Look picker(Part part) {
 		bool isActive = part.isHovered || part.isPressed || part.isOpen;
 		Look look = isActive ? self.plate(part, SELECTED, TEXT, 8.0) : Look.bare(self.ink(part, TEXT)).round(Corners.all(8.0));
+		look.icon = self.ink(part, SECONDARY);
 		return self.pressed(part.place == Place.Field ? look : look.bordered(self.line(part, STRONG_LINE)), part);
 	}
 
@@ -339,10 +341,11 @@ public class SoMa extends DrawnTheme {
 		if (use == TextUse.Reading && role == Font.Body) {
 			return TextStyle(self.serif, 16.0, 24.0, isDark ? 390.0 : 440.0, -0.0172, -0.0446, 24.0);
 		}
-		if (role == Font.Caption || piece == Piece.Tooltip || piece == Piece.Badge || piece == Piece.Header) {
+		bool isInForm = piece == Piece.Header && part.place != Place.Sidebar || piece == Piece.Row && part.place == Place.Card && role == Font.Body;
+		if (role == Font.Caption || piece == Piece.Tooltip || piece == Piece.Badge || piece == Piece.Header && !isInForm) {
 			return TextStyle(self.sans, 12.0, 16.8, isDark ? 410.0 : 440.0, 0.006, -0.0705);
 		}
-		if (role == Font.Subheadline || role == Font.Body && piece == Piece.Button) {
+		if (isInForm || role == Font.Subheadline || role == Font.Body && piece == Piece.Button) {
 			return TextStyle(self.sans, 14.0, 19.6, isDark ? 480.0 : 520.0, 0.0082, -0.0746);
 		}
 		switch (role) {
@@ -361,7 +364,7 @@ public class SoMa extends DrawnTheme {
 	/// Outlines with thin lines. Only the two signs for playing and pausing are filled.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		GlyphForm form = icon == IconKind.Play || icon == IconKind.Pause ? GlyphForm.Filled : GlyphForm.Outline;
-		return part.place == Place.Sidebar || part.scale == Scale.Small ? Glyph(icon, 16.0, form, 1.25) : Glyph(icon, 20.0, form, 1.0);
+		return part.place == Place.Sidebar || part.scale == Scale.Small || piece == Piece.Picker || piece == Piece.SearchField ? Glyph(icon, 16.0, form, 1.25) : Glyph(icon, 20.0, form, 1.0);
 	}
 
 	private Paint ink(Part part, Tone tone) {
