@@ -1,0 +1,177 @@
+//! Mesh: the triangles of a model, and the solids that they're made of.
+
+import Library.UI.Models.{Outline, Pose};
+
+/// A corner of triangles, as the GPU reads it.
+public struct MeshPoint {
+	/// The place, and in `w` the number of the part.
+	public f32x4 place;
+	/// The direction that the surface looks in, with the length 1.
+	public f32x4 normal;
+}
+
+/// Triangles, three `corners` for each, which are numbers of `points`. Every solid is closed, and its edges are round, because light on an
+/// edge is what makes a small thing look real.
+public class Mesh {
+	public const Vector<MeshPoint> points = Vector<MeshPoint>();
+	public const Vector<u32> corners = Vector<u32>();
+
+	private void point(Pose pose, f32x3 place, f32x3 normal, i32 part) {
+		f32x3 at = pose.point(place);
+		f32x3 out = pose.turn.rotate(normalize(normal));
+		self.points.push(MeshPoint(f32x4(at.x, at.y, at.z, f32(part)), f32x4(out.x, out.y, out.z, 0.0)));
+	}
+
+	/// The triangles between `rows` rows of `columns` points, from the point `first` on. With `isClosed` the last column meets the first one.
+	private void grid(i64 first, i64 rows, i64 columns, bool isClosed) {
+		for (i64 row = 0; row + 1 < rows; row += 1) {
+			for (i64 column = 0; column < (isClosed ? columns : columns - 1); column += 1) {
+				u32 a = u32(first + row * columns + column);
+				u32 b = u32(first + row * columns + (column + 1) % columns);
+				u32 below = u32(columns);
+				self.triangle(a, b, a + below);
+				self.triangle(b, b + below, a + below);
+			}
+		}
+	}
+
+	private void triangle(u32 a, u32 b, u32 c) {
+		self.corners.push(a);
+		self.corners.push(b);
+		self.corners.push(c);
+	}
+
+	/// A box that is twice `half` large, with edges of the radius `corner`.
+	public void addBox(Pose pose, f32x3 half, f32 corner, i32 part) {
+		f32 radius = Math.min(corner, Math.min(half.x, Math.min(half.y, half.z)));
+		i64 steps = 2 + i64(radius * 20.0);
+		i64 lines = 2 * (steps + 1);
+		for (i64 face = 0; face < 6; face += 1) {
+			i64 axis = face / 2;
+			f32 side = face % 2 == 0 ? f32(1.0) : f32(-1.0);
+			// Across the face, up along it, and out of it.
+			f32x3 sizes = axis == 2 ? half : (axis == 0 ? f32x3(half.y, half.z, half.x) : f32x3(half.z, half.x, half.y));
+			i64 first = self.points.length;
+			for (i64 row = 0; row < lines; row += 1) {
+				for (i64 column = 0; column < lines; column += 1) {
+					f32x3 onFace = f32x3(edgeLine(column, steps, sizes.x, radius), edgeLine(row, steps, sizes.y, radius), sizes.z);
+					f32x3 inner = min(max(onFace, (sizes - radius) * -1.0), sizes - radius);
+					f32x3 out = normalize(onFace - inner);
+					f32x3 place = inner + out * radius;
+					self.point(pose, onAxis(place, axis, side), onAxis(out, axis, side), part);
+				}
+			}
+			self.grid(first, lines, lines, false);
+		}
+	}
+
+	/// `outline` made `depth` thick to the front and to the back. Its edges have the radius `bevel`, and `taper` is how much narrower it gets
+	/// on each side for each unit to the front.
+	public void addExtruded(Pose pose, Outline outline, f32 depth, f32 bevel, i32 part, f32 taper = 0.0) {
+		f32 radius = Math.min(bevel, depth);
+		i64 steps = radius > 0.0 ? 3 : 1;
+		i64 columns = outline.points.length;
+		i64 first = self.points.length;
+		for (i64 row = 0; row < 2 * (steps + 1); row += 1) {
+			bool isFront = row > steps;
+			f64 angle = Math.pi() / 2.0 * f64(isFront ? row - steps - 1 : row - steps) / f64(steps);
+			f32 across = f32(Math.cos(angle));
+			f32 up = f32(Math.sin(angle));
+			f32 z = (isFront ? depth - radius : radius - depth) + radius * up;
+			f32 inset = radius * (1.0 - across) + taper * (z + depth);
+			for (i64 column = 0; column < columns; column += 1) {
+				f32x2 out = outline.normals[column];
+				f32x2 at = outline.points[column] - out * inset;
+				self.point(pose, f32x3(at.x, at.y, z), f32x3(out.x * across, out.y * across, up + taper * across), part);
+			}
+		}
+		self.grid(first, 2 * (steps + 1), columns, true);
+		self.cap(pose, outline, -depth, first, part);
+		self.cap(pose, outline, depth, first + (2 * steps + 1) * columns, part);
+	}
+
+	/// Closes the row that starts with the point `first`, from the middle of the outline.
+	private void cap(Pose pose, Outline outline, f32 z, i64 first, i32 part) {
+		i64 columns = outline.points.length;
+		f32x2 middle = f32x2(0.0, 0.0);
+		for point in outline.points {
+			middle += point / f32(columns);
+		}
+		u32 center = u32(self.points.length);
+		self.point(pose, f32x3(middle.x, middle.y, z), f32x3(0.0, 0.0, z < 0.0 ? f32(-1.0) : f32(1.0)), part);
+		for (i64 column = 0; column < columns; column += 1) {
+			self.triangle(center, u32(first + column), u32(first + (column + 1) % columns));
+		}
+	}
+
+	/// `outline` as a cushion that is `height` high in the middle, to the front and to the back.
+	public void addCushion(Pose pose, Outline outline, f32 height, i32 part) {
+		i64 steps = 8;
+		i64 columns = outline.points.length;
+		i64 first = self.points.length;
+		for (i64 row = 0; row <= 2 * steps; row += 1) {
+			f64 angle = Math.pi() / 2.0 * f64(row - steps) / f64(steps);
+			f32 across = f32(Math.cos(angle));
+			f32 up = f32(Math.sin(angle));
+			for (i64 column = 0; column < columns; column += 1) {
+				f32x2 at = outline.points[column];
+				f32x2 out = outline.normals[column];
+				// The gradient of how far out a point is, as a part of the way to the outline.
+				f32x2 slope = out * (across / Math.max(dot(at, out), f32(0.02)));
+				self.point(pose, f32x3(at.x * across, at.y * across, height * up), f32x3(slope.x, slope.y, up / height), part);
+			}
+		}
+		self.grid(first, 2 * steps + 1, columns, true);
+	}
+
+	/// A round rod from `from` to `to` with round ends.
+	public void addRod(f32x3 from, f32x3 to, f32 radius, i32 part) {
+		i64 steps = 4;
+		i64 columns = ROUND_STEPS / 4;
+		f32x3 axis = normalize(to - from);
+		f32x3 side = normalize(cross(axis, Math.abs(axis.y) < 0.9 ? f32x3(0.0, 1.0, 0.0) : f32x3(1.0, 0.0, 0.0)));
+		f32x3 other = cross(axis, side);
+		i64 first = self.points.length;
+		Pose here = Pose.at(0.0, 0.0, 0.0);
+		for (i64 row = 0; row < 2 * (steps + 1); row += 1) {
+			bool isEnd = row > steps;
+			f64 angle = Math.pi() / 2.0 * f64(isEnd ? row - steps - 1 : row - steps) / f64(steps);
+			for (i64 column = 0; column < columns; column += 1) {
+				f64 around = 2.0 * Math.pi() * f64(column) / f64(columns);
+				f32x3 out = (side * f32(Math.cos(around)) + other * f32(Math.sin(around))) * f32(Math.cos(angle)) + axis * f32(Math.sin(angle));
+				self.point(here, (isEnd ? to : from) + out * radius, out, part);
+			}
+		}
+		self.grid(first, 2 * (steps + 1), columns, true);
+	}
+
+	/// Triangles from somewhere else, such as an artist's program. `corners` are numbers of `places`, which have a normal each.
+	public void addTriangles(Pose pose, Vector<f32x3> places, Vector<f32x3> normals, Vector<u32> corners, i32 part) {
+		if (places.length != normals.length || corners.length % 3 != 0) {
+			throw InvalidArgumentError(f"a mesh needs a normal for each of its {places.length} points and three corners for each triangle");
+		}
+		u32 first = u32(self.points.length);
+		for (i64 i = 0; i < places.length; i += 1) {
+			self.point(pose, places[i], normals[i], part);
+		}
+		for corner in corners {
+			if (i64(corner) >= places.length) {
+				throw InvalidArgumentError(f"a triangle has the corner {corner}, and there are {places.length} points");
+			}
+			self.corners.push(first + corner);
+		}
+	}
+}
+
+/// Where a line of a box's face is, from its left edge. The lines lie so that the round edge gets equal steps.
+f32 edgeLine(i64 line, i64 steps, f32 half, f32 radius) {
+	i64 fromMiddle = line <= steps ? steps - line : line - steps - 1;
+	f32 beyond = radius * f32(Math.tan(Math.pi() / 4.0 * f64(fromMiddle) / f64(steps)));
+	return line <= steps ? radius - half - beyond : half - radius + beyond;
+}
+
+/// `at`, given as across, up and out of the face of `axis`, in the model's own directions.
+f32x3 onAxis(f32x3 at, i64 axis, f32 side) {
+	f32 out = at.z * side;
+	return axis == 2 ? f32x3(at.x, at.y, out) : (axis == 0 ? f32x3(out, at.x, at.y) : f32x3(at.y, out, at.x));
+}

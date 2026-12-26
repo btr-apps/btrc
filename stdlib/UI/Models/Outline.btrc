@@ -1,0 +1,117 @@
+//! Outline: a flat shape that a solid is made from.
+
+/// How many points a full circle gets. That is smooth up to about 250 points of an icon's side on a display with two pixels for each.
+public const i64 ROUND_STEPS = 64;
+
+/// A closed line around the origin of its own plane, against the clock. From the origin each of its points can be seen.
+public class Outline {
+	public const Vector<f32x2> points;
+	/// Outward, at each point, with the length 1.
+	public const Vector<f32x2> normals;
+
+	public Outline(Vector<f32x2> points) {
+		if (points.length < 3) {
+			throw InvalidArgumentError(f"an outline needs 3 points, not {points.length}");
+		}
+		self.points = points;
+		Vector<f32x2> normals = Vector<f32x2>(points.length);
+		for (i64 i = 0; i < points.length; i += 1) {
+			f32x2 before = outward(points[(i + points.length - 1) % points.length], points[i]);
+			f32x2 after = outward(points[i], points[(i + 1) % points.length]);
+			f32x2 both = before + after;
+			normals.push(dot(both, both) > 1.0e-6 ? normalize(both) : after);
+		}
+		self.normals = normals;
+	}
+
+	public static Outline circle(f32 radius, i64 steps = ROUND_STEPS) {
+		return Outline.ridged(radius, 0.0, 0, steps);
+	}
+
+	/// A circle whose edge goes in and out `count` times by `depth`, as that of a gear or of a knob.
+	public static Outline ridged(f32 radius, f32 depth, i64 count, i64 steps) {
+		Vector<f32x2> points = Vector<f32x2>(steps);
+		for (i64 i = 0; i < steps; i += 1) {
+			f64 angle = 2.0 * Math.pi() * f64(i) / f64(steps);
+			f32 reach = radius + depth * f32(Math.cos(angle * f64(count)));
+			points.push(f32x2(f32(Math.cos(angle)), f32(Math.sin(angle))) * reach);
+		}
+		return Outline(points);
+	}
+
+	/// A box with round corners.
+	public static Outline box(f32 halfWidth, f32 halfHeight, f32 corner) {
+		return Outline.rounded([f32x2(-halfWidth, -halfHeight), f32x2(halfWidth, -halfHeight), f32x2(halfWidth, halfHeight), f32x2(-halfWidth, halfHeight)], [corner, corner, corner, corner]);
+	}
+
+	/// The polygon with these corners, against the clock, each with a radius of its own. No corner goes in.
+	public static Outline rounded(Vector<f32x2> corners, Vector<f32> radii) {
+		if (corners.length != radii.length) {
+			throw InvalidArgumentError(f"{corners.length} corners need as many radii, not {radii.length}");
+		}
+		Vector<f32x2> points = Vector<f32x2>();
+		for (i64 i = 0; i < corners.length; i += 1) {
+			f32x2 corner = corners[i];
+			f32x2 first = outward(corners[(i + corners.length - 1) % corners.length], corner);
+			f32x2 last = outward(corner, corners[(i + 1) % corners.length]);
+			f64 from = Math.atan2(f64(first.y), f64(first.x));
+			f64 turn = Math.atan2(f64(first.x * last.y - first.y * last.x), f64(dot(first, last)));
+			// The middle of the arc is as far inside of both sides as the radius is long.
+			f32x2 middle = corner - (first + last) * (radii[i] / (1.0 + dot(first, last)));
+			i64 steps = Math.max(2, i64(Math.ceil(turn / (2.0 * Math.pi()) * f64(ROUND_STEPS))));
+			for (i64 step = 0; step <= steps; step += 1) {
+				f64 angle = from + turn * f64(step) / f64(steps);
+				points.push(middle + f32x2(f32(Math.cos(angle)), f32(Math.sin(angle))) * Math.max(radii[i], f32(0.0005)));
+			}
+		}
+		return Outline(points);
+	}
+
+	/// A heart, from its tip at -`size` to the top of its two halves.
+	public static Outline heart(f32 size) {
+		Vector<f32x2> points = Vector<f32x2>(ROUND_STEPS * 2);
+		for (i64 i = 0; i < ROUND_STEPS * 2; i += 1) {
+			f64 angle = 2.0 * Math.pi() * (f64(i) + 0.5) / f64(ROUND_STEPS * 2);
+			f64 side = Math.sin(angle);
+			f64 y = 13.0 * Math.cos(angle) - 5.0 * Math.cos(2.0 * angle) - 2.0 * Math.cos(3.0 * angle) - Math.cos(4.0 * angle);
+			// The curve goes with the clock from its notch, so x is mirrored.
+			points.push(f32x2(f32(-16.0 * side * side * side / 17.0), f32((y + 0.5) / 17.0)) * size);
+		}
+		return Outline(points);
+	}
+
+	public Outline moved(f32 x, f32 y) {
+		return Outline(self.points.map((f32x2 point) => point + f32x2(x, y)));
+	}
+
+	/// The part of this outline that is inside of `window`, whose corners all go out.
+	public Outline within(Outline window) {
+		Vector<f32x2> kept = self.points;
+		for (i64 side = 0; side < window.points.length; side += 1) {
+			f32x2 from = window.points[side];
+			f32x2 out = outward(from, window.points[(side + 1) % window.points.length]);
+			Vector<f32x2> next = Vector<f32x2>(kept.length + 2);
+			for (i64 i = 0; i < kept.length; i += 1) {
+				f32x2 a = kept[i];
+				f32x2 b = kept[(i + 1) % kept.length];
+				f32 beyondA = dot(a - from, out);
+				f32 beyondB = dot(b - from, out);
+				if (beyondA <= 0.0) {
+					next.push(a);
+				}
+				if ((beyondA < 0.0 && beyondB > 0.0) || (beyondA > 0.0 && beyondB < 0.0)) {
+					next.push(a + (b - a) * (beyondA / (beyondA - beyondB)));
+				}
+			}
+			kept = next;
+		}
+		return Outline(kept);
+	}
+}
+
+/// The direction to the right of the way from `a` to `b`, which is outward for a line against the clock.
+f32x2 outward(f32x2 a, f32x2 b) {
+	f32x2 way = b - a;
+	f32 length = length(way);
+	return length > 0.0 ? f32x2(way.y, -way.x) / length : f32x2(0.0, 0.0);
+}

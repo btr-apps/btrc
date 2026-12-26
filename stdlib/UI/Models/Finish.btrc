@@ -1,0 +1,62 @@
+//! Finish: what the surface of a model is made of.
+
+/// What runs through a surface. `Wood` has fibers along an axis. `Turned` has fine rings around one, as a record and brushed metal have them,
+/// and light is drawn out across the rings.
+public enum Grain : u8 { None = 0, Wood = 1, Turned = 2 }
+
+/// The surface of a part. Its colors are amounts of light from 0 to 1, not the numbers of sRGB.
+public struct Finish {
+	public const f32x3 color;
+	/// The light fibers of wood, or the color of a lamp that is on.
+	public const f32x3 second;
+	/// 0 is a mirror and 1 is chalk.
+	public const f32 roughness;
+	/// 1 for metal, whose reflections have its own color, and else 0.
+	public const f32 metal;
+	/// How much light it gives by itself.
+	public const f32 glow;
+	public const Grain grain;
+	/// Along the fibers, or through the middle of the rings.
+	public const f32x3 axis;
+	/// The drive that turns a lamp on, or -1. It's off when the drive is at `from` and on when it's at `to`.
+	public const i32 drive;
+	public const f32 from;
+	public const f32 to;
+
+	private Finish(f32x3 color, f32x3 second, f32 roughness, f32 metal, f32 glow, Grain grain, f32x3 axis, i32 drive, f32 from, f32 to) {
+		self.color = color;
+		self.second = second;
+		self.roughness = roughness;
+		self.metal = metal;
+		self.glow = glow;
+		self.grain = grain;
+		self.axis = axis;
+		self.drive = drive;
+		self.from = from;
+		self.to = to;
+	}
+
+	/// Paint, plastic or paper.
+	public static Finish plain(f32x3 color, f32 roughness = 0.4, f32 glow = 0.0) {
+		return Finish(color, color, roughness, 0.0, glow, Grain.None, f32x3(0.0, 1.0, 0.0), -1, 0.0, 1.0);
+	}
+
+	public static Finish metal(f32x3 color, f32 roughness = 0.2) {
+		return Finish(color, color, roughness, 1.0, 0.0, Grain.None, f32x3(0.0, 1.0, 0.0), -1, 0.0, 1.0);
+	}
+
+	/// Wood whose fibers go along `axis`.
+	public static Finish wood(f32x3 dark, f32x3 light, f32 roughness, f32x3 axis = f32x3(1.0, 0.0, 0.0)) {
+		return Finish(dark, light, roughness, 0.0, 0.0, Grain.Wood, axis, -1, 0.0, 1.0);
+	}
+
+	/// Rings around `axis`, which goes through the middle of the part.
+	public static Finish turned(f32x3 color, f32 roughness, f32 metal, f32x3 axis) {
+		return Finish(color, color, roughness, metal, 0.0, Grain.Turned, axis, -1, 0.0, 1.0);
+	}
+
+	/// A lamp that has the color `on` and gives `glow` when `drive` is at `to`.
+	public static Finish lamp(f32x3 off, f32x3 on, f32 glow, i32 drive, f32 from, f32 to) {
+		return Finish(off, on, 0.3, 0.0, glow, Grain.None, f32x3(0.0, 1.0, 0.0), drive, from, to);
+	}
+}
