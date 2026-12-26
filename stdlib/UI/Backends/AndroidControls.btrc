@@ -37,6 +37,8 @@ const f64 LONG_FIELD = 200.0;
 const f64 ICON_SIDE = 24.0;
 const f64 ICON_GAP = 8.0;
 const f64 ICON_ROOM = 12.0;
+/// What the colors of a button depend on.
+const u64 BUTTON_COLOR_BITS = PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_ENABLED;
 const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
 /// The corner of a segment, and the shadows of what lies over the window, in points.
@@ -241,11 +243,13 @@ void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLoo
 			TextView_setGravity(view, GRAVITY_START);
 		}
 	}
-	if ((dirty & (PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
-		Color? ink = tree.foregroundOf(handle) || (tree.isDestructive(handle) ? look.colorOf(Ink.Danger) : isPlain ? look.colorOf(Ink.Accent) : null);
-		if (ink != null) {
-			TextView_setTextColor(view, argbOf(ink));
-		}
+	if ((dirty & BUTTON_COLOR_BITS) != 0) {
+		// What can't be pressed is paler.
+		u8 share = tree.isEnabled(handle) ? 0xFF : DISABLED_ALPHA;
+		Color ink = tree.foregroundOf(handle) || look.colorOf(tree.isDestructive(handle) ? Ink.Danger : isPlain ? Ink.Accent : Ink.TextPrimary);
+		Color shown = isPlain ? ink : look.readable(ink, look.buttonGround);
+		TextView_setTextColor(view, argbOf(share == 0xFF ? shown : shown.withAlpha(share)));
+		View_setBackgroundTintList(view, isPlain ? null : ColorStateList_valueOf(argbOf(look.buttonGround.withAlpha(share))));
 	}
 }
 
@@ -256,10 +260,20 @@ void showIcon(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook 
 	if (resources == null) {
 		return;
 	}
+	Configuration? now = Resources_getConfiguration(resources);
+	if (icon != IconKind.None && now != null) {
+		// Before a view is in a window it knows no direction, and Android leaves a picture at its start out when it measures it.
+		View_setLayoutDirection(view, Configuration_getLayoutDirection(now));
+	}
 	Drawable? shown = icon != IconKind.None ? drawableOf(resources, icon, i32(Math.round(ICON_SIDE * look.density)), TextView_getCurrentTextColor(view)) : null;
 	TextView_setCompoundDrawablesRelativeWithIntrinsicBounds(view, shown, null, null, null);
 	bool isAlone = shown != null && shownTitle(tree, handle).isEmpty;
 	TextView_setCompoundDrawablePadding(view, isAlone ? 0 : i32(Math.round(ICON_GAP * look.density)));
+	if (shown != null) {
+		// The title stands beside the icon, not in the middle of what a wide button has left.
+		TextView_setMinWidth(view, 0);
+		View_setMinimumWidth(view, 0);
+	}
 	if (isAlone) {
 		i32 room = i32(Math.round(ICON_ROOM * look.density));
 		i32 least = i32(Math.round(FINGER * look.density));
@@ -380,7 +394,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			showText(tree, handle, kind, view, look, dirty);
 		case ControlKind.Button:
 			showButton(tree, handle, view, look, place, dirty);
-			if ((dirty & (PROP_BIT_ICON | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
+			if ((dirty & (PROP_BIT_ICON | BUTTON_COLOR_BITS)) != 0) {
 				showIcon(tree, handle, view, look);
 			}
 		case ControlKind.Picker:

@@ -209,18 +209,19 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		captureView(self.window.root, self.look.density, into);
 	}
 
-	/// Tells the session how large the window is and what covers it, and what its display can do.
+	/// Tells the session how large the window is and what covers it, and what its display can do. It hears nothing before Android has said all
+	/// of that: in a window that seems higher for a moment, a list would leave its end.
 	private void followWindow() {
 		UISession? session = self.live;
+		Insets? covered = self.window.covered;
 		Size size = self.size;
-		if (session == null || size.isEmpty) {
+		if (session == null || covered == null || size.isEmpty) {
 			return;
 		}
 		f64? rate = self.rate;
 		if (rate != null) {
 			self.frames?.setRate(rate);
 		}
-		Insets covered = self.window.covered;
 		f64 density = self.look.density;
 		session.followWindow(size, rate, density, Insets(covered.left / density, covered.top / density, covered.right / density, covered.bottom / density));
 	}
@@ -529,7 +530,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// How many pixels are below a list at `rect` that goes down to what covers the lower edge of the window. Its rows are seen there too.
 	private f64 roomBelow(Rect rect) {
-		f64 covered = self.window.covered.bottom;
+		f64 covered = self.window.covered.bottom || 0.0;
 		return Math.abs((self.size.height - rect.bottom) * self.look.density - covered) < 1.0 ? covered : 0.0;
 	}
 

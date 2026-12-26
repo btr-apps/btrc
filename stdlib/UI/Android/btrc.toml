@@ -28,7 +28,7 @@ symbols = [
 	"android/content/res/TypedArray.getFloat", "android/content/Context.getString(I)Ljava/lang/String;", "android/animation/ValueAnimator.areAnimatorsEnabled",
 	"android/content/Context.getColor", "android/content/Context.getContentResolver", "android/content/Context.checkUriPermission(Landroid/net/Uri;III)I",
 	"android/content/res/TypedArray.getColor", "android/content/res/TypedArray.getDimension", "android/content/res/TypedArray.getInt", "android/content/res/TypedArray.getBoolean", "android/content/res/TypedArray.getDrawable",
-	"android/content/res/TypedArray.recycle", "android/content/res/Resources.getDisplayMetrics", "android/content/res/Resources.getConfiguration",
+	"android/content/res/TypedArray.recycle", "android/content/res/Resources.getDisplayMetrics", "android/content/res/Resources.getConfiguration", "android/content/res/Configuration.getLayoutDirection", "android/view/View.setLayoutDirection",
 	"android/content/res/Resources.getIdentifier", "android/util/TypedValue.applyDimension", "android/content/res/ColorStateList.valueOf",
 	"android/content/res/TypedArray.getResourceId", "android/R$attr.isLightTheme", "android/R$style.Theme_DeviceDefault_DayNight",
 	"android/view/ViewConfiguration.get", "android/view/ViewConfiguration.getScaledTouchSlop", "android/view/ViewConfiguration.getLongPressTimeout", "android/view/ViewConfiguration.getDoubleTapTimeout",
@@ -177,7 +177,9 @@ SystemService = { types = ["Ljava/lang/Object;", "Landroid/view/inputmethod/Inpu
 "android/window/OnBackInvokedDispatcher.unregisterOnBackInvokedCallback" = { parameters = { arg0 = "handle:AndroidBack" } }
 "android/view/MenuItem.setOnMenuItemClickListener" = { parameters = { arg0 = "nullable_handle:AndroidMenuChoice" } }
 "android/widget/TextView.setCompoundDrawablesRelativeWithIntrinsicBounds(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V" = { parameters = { arg0 = "nullable_handle:Drawable", arg1 = "nullable_handle:Drawable", arg2 = "nullable_handle:Drawable", arg3 = "nullable_handle:Drawable" } }
-"android/content/ContentResolver.query(Landroid/net/Uri;[Ljava/lang/String;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Landroid/database/Cursor;" = { parameters = { arg1 = "nullable_handle:StringArray", arg2 = "nullable_handle:Bundle", arg3 = "nullable_handle:CancellationSignal" } }
+# The app that has a file may have to fetch it from a network first.
+"android/content/ContentResolver.openFileDescriptor(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;".blocking = "io"
+"android/content/ContentResolver.query(Landroid/net/Uri;[Ljava/lang/String;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Landroid/database/Cursor;" = { blocking = "io", parameters = { arg1 = "nullable_handle:StringArray", arg2 = "nullable_handle:Bundle", arg3 = "nullable_handle:CancellationSignal" } }
 "android/widget/ArrayAdapter.new(Landroid/content/Context;I[Ljava/lang/Object;)V" = { parameters = { arg2 = "handle:StringArray" } }
 
 # The system makes the activity, and calls all of these on the main thread. What they reach may use a lock, as the app's start does.

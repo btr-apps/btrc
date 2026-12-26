@@ -144,12 +144,12 @@ class AndroidWindow {
 		}
 	}
 
-	/// How many pixels at each edge the bars of the system, a hole for a camera or the keyboard cover.
-	Insets covered {
+	/// How many pixels at each edge the bars of the system, a hole for a camera or the keyboard cover, or null until Android has said it.
+	Insets? covered {
 		get {
-			WindowInsets? now = self.covers;
+			WindowInsets? now = self.covers || View_getRootWindowInsets(self.root);
 			if (now == null) {
-				return Insets();
+				return null;
 			}
 			f64 left = f64(WindowInsets_getSystemWindowInsetLeft(now));
 			f64 top = f64(WindowInsets_getSystemWindowInsetTop(now));

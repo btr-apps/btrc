@@ -46,6 +46,15 @@ const u8 HAIRLINE_ALPHA = 0x1F;
 const u8 SELECTION_ALPHA = 0x33;
 /// What an opaque color has at least against the accent to be read on it.
 const f64 ENOUGH_CONTRAST = 4.5;
+/// The same for every text while the person needs a high contrast, and by how much the smooth edges of thin letters lower one.
+const f64 HIGH_CONTRAST = 7.0;
+const f64 LOST_AT_EDGES = 0.3;
+/// How much of the accent is behind the title of a button.
+const u8 BUTTON_ALPHA = 0x29;
+/// How much darker or lighter a color gets at once that can't be read.
+const i32 SHARE_STEP = 8;
+/// How much of its color the title of a button has that can't be pressed, by Material.
+const u8 DISABLED_ALPHA = 0x61;
 
 /// What Android always has, such as a constant of an enum, though its class files don't say so.
 T always<T>(T? found) {
@@ -272,16 +281,19 @@ class AndroidLook {
 
 	private Color colorFor(Ink ink) {
 		switch (ink) {
-			case Ink.Surface, Ink.Canvas:
+			case Ink.Surface:
+				// Android has one color for both, so an app that chooses one for its window has chosen this one too.
+				return self.colorOf(Ink.Canvas);
+			case Ink.Canvas:
 				return self.attribute(colorBackground(), ink);
 			case Ink.Elevated:
 				return self.attribute(colorBackgroundFloating(), ink);
 			case Ink.TextPrimary:
 				return self.attribute(textColorPrimary(), ink);
 			case Ink.TextSecondary:
-				return self.attribute(textColorSecondary(), ink);
+				return self.readable(self.attribute(textColorSecondary(), ink), self.colorOf(Ink.Canvas));
 			case Ink.Accent:
-				return self.attribute(colorAccent(), ink);
+				return self.readable(self.attribute(colorAccent(), ink), self.colorOf(Ink.Canvas));
 			case Ink.AccentForeground:
 				Color text = self.attribute(textColorPrimaryInverse(), ink).withAlpha(255);
 				Color accent = self.colorOf(Ink.Accent);
@@ -289,7 +301,7 @@ class AndroidLook {
 			case Ink.Border:
 				return self.colorOf(Ink.TextPrimary).withAlpha(HAIRLINE_ALPHA);
 			case Ink.Danger:
-				return self.palette(system_error_light(), system_error_dark()) || self.attribute(colorError(), ink);
+				return self.readable(self.palette(system_error_light(), system_error_dark()) || self.attribute(colorError(), ink), self.colorOf(Ink.Canvas));
 			case Ink.Selection:
 				return self.colorOf(Ink.Accent).withAlpha(SELECTION_ALPHA);
 			case Ink.Warning, Ink.Success:
@@ -334,6 +346,28 @@ class AndroidLook {
 
 	/// What is behind a row of a form that stands on a card, or null where forms are flat.
 	Color? card { get => !hasCards() ? null : self.ownOf(Ink.Elevated) || self.palette(system_surface_bright_light(), system_surface_bright_dark()); }
+
+	/// What is behind the title of a button: the color of the window with a little of the accent. In a high contrast it's the window's own.
+	Color buttonGround {
+		get {
+			Color window = self.colorOf(Ink.Canvas);
+			return self.mode == ThemeMode.HighContrast ? window : self.colorOf(Ink.Accent).withAlpha(BUTTON_ALPHA).over(window);
+		}
+	}
+
+	/// `color`, or the nearest one that can be read on `ground`: a darker one on a light ground, and a lighter one on a dark ground.
+	Color readable(Color color, Color ground) {
+		f64 least = (self.mode == ThemeMode.HighContrast ? HIGH_CONTRAST : ENOUGH_CONTRAST) + LOST_AT_EDGES;
+		if (color.over(ground).contrast(ground) >= least) {
+			return color;
+		}
+		Color end = Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+		Color made = color.over(ground);
+		for (i32 share = SHARE_STEP; share < 256 && made.contrast(ground) < least; share += SHARE_STEP) {
+			made = end.withAlpha(u8(share)).over(color.over(ground));
+		}
+		return made;
+	}
 
 	private Drawable circle(Color color, f64 room) {
 		Drawable made = GradientDrawable_new();
