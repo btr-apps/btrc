@@ -2,3 +2,6 @@
 [package]
 name = "AndroidPackage"
 stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.System"]
+
+[dependencies]
+AppFacts = { path = "../app-facts" }

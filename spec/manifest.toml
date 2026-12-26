@@ -43,13 +43,24 @@ prelude = false
 native = false
 
 # How a person and the system name the app that the package is: under its icon, by an identifier like com.example.counter, and its
-# version with the number that grows with each one. Android's app also asks for `permissions`, by the names that Android has for them.
+# version with the number that grows with each one. What Android can be asked for and `asks` has no word for is in
+# `android.permissions`, by Android's names.
 [app]
 name = "{text}"
 identifier = '(?a:[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)+)'
 version = "{text}"
 build = 0
 android.permissions = ['(?a:[A-Za-z]\w*(?:\.[A-Za-z]\w*)*)']
+
+# What the app asks a person for, each with the reason that the system shows. tools/app-facts says what every system calls these.
+[app.asks]
+microphone = "{text}"
+camera = "{text}"
+photos = "{text}"
+location = "{text}"
+notifications = "{text}"
+bluetooth = "{text}"
+local-network = "{text}"
 
 # The other packages that this one uses: with `path` one in a folder of this computer, and with `git` and `version` one
 # from a repository. A program has one version of each, so everybody has to want the same.

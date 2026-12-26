@@ -1,8 +1,7 @@
 //! Manifest: AndroidManifest.xml from what the package says about its app.
 
 import AndroidPackage.{BinaryXML, JavaClass};
-import Library.Core.Data.TOML;
-import Library.System.{File, Path};
+import AppFacts.{AppFacts, Asks};
 
 /// The oldest Android that these apps run on, and the one whose behaviour they are written for.
 const i64 OLDEST = 29;
@@ -15,56 +14,50 @@ const u32 CHANGES = 0x40003FFB & ~0x0200;
 /// The keyboard makes the content shorter.
 const u32 RESIZE = 0x10;
 
-/// The table `[app]` of a package's btrc.toml. Without one, the name of the package has to do.
-public class AppFacts {
-	/// What stands under the icon.
-	public const string name;
-	/// `com.example.counter`, by which the system knows the app.
-	public const string identifier;
-	/// What a person sees as the version, and the number that grows with each one.
-	public const string version;
-	public const i64 build;
-	public const Vector<string> permissions;
+/// What `usesPermissionFlags` has for a permission that isn't for finding out where a person is.
+const u32 NEVER_FOR_LOCATION = 0x00010000;
 
-	public AppFacts(string package) {
-		Map<string, TOMLValue> all = TOML.parse(File.readText(Path.join(package, "btrc.toml")));
-		Map<string, TOMLValue> about = tableIn(all, "package");
-		Map<string, TOMLValue> app = tableIn(all, "app");
-		string named = textIn(about, "name") || "App";
-		self.name = textIn(app, "name") || named;
-		self.identifier = textIn(app, "identifier") || f"btrc.{named.toLowerASCII()}";
-		self.version = textIn(app, "version") || "1.0";
-		TOMLValue? build = app["build"];
-		self.build = build != null ? TOML.asInt(build) || 1 : 1;
-		Vector<string> permissions = [];
-		TOMLValue? asked = tableIn(app, "android")["permissions"];
-		for each in asked != null ? TOML.asArray(asked) || [] : [] {
-			permissions.push(TOML.asString(each) || "");
+/// What the app asks Android for, each once. Two words can need the same, and then the one that every version needs counts.
+Vector<Element> permissionsOf(AppFacts app, bool usesNetwork) {
+	Map<string, AndroidPermission> wanted = {};
+	for word in app.asks.keys() {
+		for each in androidPermissions(word) {
+			AndroidPermission? other = wanted[each.name];
+			if (other == null || other.last != null) {
+				wanted[each.name] = each;
+			}
 		}
-		self.permissions = permissions;
 	}
-}
-
-Map<string, TOMLValue> tableIn(Map<string, TOMLValue> all, string name) {
-	TOMLValue? found = all[name];
-	return found != null ? TOML.asTable(found) || {} : {};
-}
-
-string? textIn(Map<string, TOMLValue> all, string name) {
-	TOMLValue? found = all[name];
-	return found != null ? TOML.asString(found) : null;
+	Vector<Element> found = [];
+	for name, each in wanted {
+		Vector<Attribute> about = [nameOf(name)];
+		i64? last = each.last;
+		if (last != null) {
+			about.push(Attribute.ofNumber("maxSdkVersion", 0x01010271, last));
+		}
+		if (each.isNotForPlace) {
+			about.push(Attribute.ofFlags("usesPermissionFlags", 0x01010644, NEVER_FOR_LOCATION));
+		}
+		found.push(Element("uses-permission", about));
+	}
+	Vector<string> others = usesNetwork ? ["android.permission.INTERNET"] : [];
+	others.extend(app.androidPermissions);
+	for name in others {
+		if (!wanted.has(name)) {
+			found.push(Element("uses-permission", [nameOf(name)]));
+		}
+	}
+	return found;
 }
 
 /// The manifest of an app that begins with `activity`.
-public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool isDebuggable) {
+public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool usesNetwork, bool isDebuggable) {
 	Vector<Element> parts = [
 		Element("uses-sdk", [
 			Attribute.ofNumber("minSdkVersion", 0x0101020C, OLDEST), Attribute.ofNumber("targetSdkVersion", 0x01010270, NEWEST),
 		]),
 	];
-	for each in app.permissions {
-		parts.push(Element("uses-permission", [nameOf(each)]));
-	}
+	parts.extend(permissionsOf(app, usesNetwork));
 	parts.push(Element("application", [
 		Attribute.ofResource("theme", 0x01010000, THEME), Attribute.ofText("label", 0x01010001, app.name), Attribute.ofTruth("debuggable", 0x0101000F, isDebuggable),
 		Attribute.ofTruth("supportsRtl", 0x010103AF, true), Attribute.ofTruth("extractNativeLibs", 0x010104EA, false), Attribute.ofTruth("enableOnBackInvokedCallback", 0x0101066C, true),
