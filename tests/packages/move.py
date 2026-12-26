@@ -62,6 +62,7 @@ class Program:
     function: str = ""
     others: dict[str, str] = field(default_factory=dict)  # the modules beside the one with `main`
     apart: bool = False
+    data: str = ""  # the folder of the files that it reads
 
 
 def camel(name: str) -> str:
@@ -166,6 +167,9 @@ def program(test: Literal, made: Made, name: str) -> Program:
     """Reads what a test builds. The module with `main` becomes a function `name`."""
     new = Program(test.name, name, made)
     files = with_comments(made) if made.errors else dict(made.files)
+    if made.room:  # the files of a test are in a folder with its name
+        new.data = f"data/{pascal(name)}"
+        files = {file: text.replace(made.room, new.data) for file, text in files.items()}
     corpus = ROOT / "tests" / "corpus" / made.name
     if corpus.is_dir():  # a test changes a copy of a package in tests/corpus, and this one uses that package
         same = {file for file, text in files.items() if (corpus / file).is_file() and (corpus / file).read_text() == text}
@@ -216,7 +220,7 @@ def program(test: Literal, made: Made, name: str) -> Program:
         new.function = f"{new.function[:found.start()]}{found[1]} {name}(){new.function[found.end():]}".strip("\n")
     if not made.errors:
         head, _, body = new.function.partition("{")
-        list_ = wrapped(list(map(quoted, made.printed)))
+        list_ = wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in made.printed])
         new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n{body.lstrip(chr(10))}"
         if not body.startswith("\n"):  # `void main() { ... }` on one line
             new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n\t{body.strip().removesuffix('}').strip()}\n}}"
@@ -337,7 +341,10 @@ def folder_of(name: str) -> str:
 
 
 def clear(folder: Path) -> None:
-    """Removes the modules that this tool wrote. If nobody has written one by hand, the folder goes too."""
+    """Removes the modules that this tool wrote, and their data. If nobody has written one by hand, the folder goes too."""
+    for name in re.findall(r"data/(\w+)", "".join(path.read_text() for path in folder.rglob("*.btrc")
+                                                 if path.read_text().startswith(OURS))):
+        shutil.rmtree(folder / "data" / name, ignore_errors=True)
     for path in list(folder.rglob("*.btrc")):
         if path.exists() and path.read_text().startswith(OURS):
             if path.name == "Program.btrc":
@@ -380,6 +387,9 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
             for file, text in new.others.items():
                 (folder / Path(path).parent / file).parent.mkdir(parents=True, exist_ok=True)
                 (folder / Path(path).parent / file).write_text(text)
+            for file, data in new.made.data.items():
+                (folder / new.data / file).parent.mkdir(parents=True, exist_ok=True)
+                (folder / new.data / file).write_bytes(data)
     return found
 
 

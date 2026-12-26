@@ -1,0 +1,129 @@
+//! Moved from test_image_codes.TestMediaCodes.
+
+import Library.Image.ExifTables;
+import Library.Testing.Test;
+
+@test void everyNumberOfExifComesBack() {
+	Test.prints([
+		"GPSLatitudeRef true", "GPSLatitude true", "GPSLongitudeRef true", "GPSLongitude true", "GPSAltitudeRef true",
+		"GPSAltitude true", "ImageWidth true", "ImageLength true", "BitsPerSample true", "Compression true",
+		"PhotometricInterpretation true", "ImageDescription true", "Make true", "Model true", "Orientation true",
+		"SamplesPerPixel true", "XResolution true", "YResolution true", "ResolutionUnit true", "Software true",
+		"DateTime true", "Artist true", "Copyright true", "ExifIFDPointer true", "GPSInfoIFDPointer true",
+		"ExposureTime true", "FNumber true", "ExposureProgram true", "ISOSpeedRatings true", "ExifVersion true",
+		"DateTimeOriginal true", "DateTimeDigitized true", "ShutterSpeedValue true", "ApertureValue true",
+		"ExposureBiasValue true", "FocalLength true", "ColorSpace true", "PixelXDimension true", "PixelYDimension true",
+		"FocalLengthIn35mmFilm true", "LensMake true", "LensModel true", "GPSLatitudeRef name true",
+		"GPSLatitude name true", "GPSLongitudeRef name true", "GPSLongitude name true", "GPSAltitudeRef name true",
+		"GPSAltitude name true", "ImageWidth name true", "ImageLength name true", "BitsPerSample name true",
+		"Compression name true", "PhotometricInterpretation name true", "ImageDescription name true", "Make name true",
+		"Model name true", "Orientation name true", "SamplesPerPixel name true", "XResolution name true",
+		"YResolution name true", "ResolutionUnit name true", "Software name true", "DateTime name true",
+		"Artist name true", "Copyright name true", "ExifIFDPointer name true", "GPSInfoIFDPointer name true",
+		"ExposureTime name true", "FNumber name true", "ExposureProgram name true", "ISOSpeedRatings name true",
+		"ExifVersion name true", "DateTimeOriginal name true", "DateTimeDigitized name true",
+		"ShutterSpeedValue name true", "ApertureValue name true", "ExposureBiasValue name true",
+		"FocalLength name true", "ColorSpace name true", "PixelXDimension name true", "PixelYDimension name true",
+		"FocalLengthIn35mmFilm name true", "LensMake name true", "LensModel name true", "Byte true", "ASCII true",
+		"Short true", "Long true", "Rational true", "SByte true", "Undefined true", "SShort true", "SLong true",
+		"SRational true", "Float true", "Double true", "no tag true", "no type true",
+	]);
+	Console.print(f"GPSLatitudeRef {exifTagFromCode(u16(ExifTag.GPSLatitudeRef)) == ExifTag.GPSLatitudeRef}");
+	Console.print(f"GPSLatitude {exifTagFromCode(u16(ExifTag.GPSLatitude)) == ExifTag.GPSLatitude}");
+	Console.print(f"GPSLongitudeRef {exifTagFromCode(u16(ExifTag.GPSLongitudeRef)) == ExifTag.GPSLongitudeRef}");
+	Console.print(f"GPSLongitude {exifTagFromCode(u16(ExifTag.GPSLongitude)) == ExifTag.GPSLongitude}");
+	Console.print(f"GPSAltitudeRef {exifTagFromCode(u16(ExifTag.GPSAltitudeRef)) == ExifTag.GPSAltitudeRef}");
+	Console.print(f"GPSAltitude {exifTagFromCode(u16(ExifTag.GPSAltitude)) == ExifTag.GPSAltitude}");
+	Console.print(f"ImageWidth {exifTagFromCode(u16(ExifTag.ImageWidth)) == ExifTag.ImageWidth}");
+	Console.print(f"ImageLength {exifTagFromCode(u16(ExifTag.ImageLength)) == ExifTag.ImageLength}");
+	Console.print(f"BitsPerSample {exifTagFromCode(u16(ExifTag.BitsPerSample)) == ExifTag.BitsPerSample}");
+	Console.print(f"Compression {exifTagFromCode(u16(ExifTag.Compression)) == ExifTag.Compression}");
+	Console.print(f"PhotometricInterpretation {exifTagFromCode(u16(ExifTag.PhotometricInterpretation)) == ExifTag.PhotometricInterpretation}");
+	Console.print(f"ImageDescription {exifTagFromCode(u16(ExifTag.ImageDescription)) == ExifTag.ImageDescription}");
+	Console.print(f"Make {exifTagFromCode(u16(ExifTag.Make)) == ExifTag.Make}");
+	Console.print(f"Model {exifTagFromCode(u16(ExifTag.Model)) == ExifTag.Model}");
+	Console.print(f"Orientation {exifTagFromCode(u16(ExifTag.Orientation)) == ExifTag.Orientation}");
+	Console.print(f"SamplesPerPixel {exifTagFromCode(u16(ExifTag.SamplesPerPixel)) == ExifTag.SamplesPerPixel}");
+	Console.print(f"XResolution {exifTagFromCode(u16(ExifTag.XResolution)) == ExifTag.XResolution}");
+	Console.print(f"YResolution {exifTagFromCode(u16(ExifTag.YResolution)) == ExifTag.YResolution}");
+	Console.print(f"ResolutionUnit {exifTagFromCode(u16(ExifTag.ResolutionUnit)) == ExifTag.ResolutionUnit}");
+	Console.print(f"Software {exifTagFromCode(u16(ExifTag.Software)) == ExifTag.Software}");
+	Console.print(f"DateTime {exifTagFromCode(u16(ExifTag.DateTime)) == ExifTag.DateTime}");
+	Console.print(f"Artist {exifTagFromCode(u16(ExifTag.Artist)) == ExifTag.Artist}");
+	Console.print(f"Copyright {exifTagFromCode(u16(ExifTag.Copyright)) == ExifTag.Copyright}");
+	Console.print(f"ExifIFDPointer {exifTagFromCode(u16(ExifTag.ExifIFDPointer)) == ExifTag.ExifIFDPointer}");
+	Console.print(f"GPSInfoIFDPointer {exifTagFromCode(u16(ExifTag.GPSInfoIFDPointer)) == ExifTag.GPSInfoIFDPointer}");
+	Console.print(f"ExposureTime {exifTagFromCode(u16(ExifTag.ExposureTime)) == ExifTag.ExposureTime}");
+	Console.print(f"FNumber {exifTagFromCode(u16(ExifTag.FNumber)) == ExifTag.FNumber}");
+	Console.print(f"ExposureProgram {exifTagFromCode(u16(ExifTag.ExposureProgram)) == ExifTag.ExposureProgram}");
+	Console.print(f"ISOSpeedRatings {exifTagFromCode(u16(ExifTag.ISOSpeedRatings)) == ExifTag.ISOSpeedRatings}");
+	Console.print(f"ExifVersion {exifTagFromCode(u16(ExifTag.ExifVersion)) == ExifTag.ExifVersion}");
+	Console.print(f"DateTimeOriginal {exifTagFromCode(u16(ExifTag.DateTimeOriginal)) == ExifTag.DateTimeOriginal}");
+	Console.print(f"DateTimeDigitized {exifTagFromCode(u16(ExifTag.DateTimeDigitized)) == ExifTag.DateTimeDigitized}");
+	Console.print(f"ShutterSpeedValue {exifTagFromCode(u16(ExifTag.ShutterSpeedValue)) == ExifTag.ShutterSpeedValue}");
+	Console.print(f"ApertureValue {exifTagFromCode(u16(ExifTag.ApertureValue)) == ExifTag.ApertureValue}");
+	Console.print(f"ExposureBiasValue {exifTagFromCode(u16(ExifTag.ExposureBiasValue)) == ExifTag.ExposureBiasValue}");
+	Console.print(f"FocalLength {exifTagFromCode(u16(ExifTag.FocalLength)) == ExifTag.FocalLength}");
+	Console.print(f"ColorSpace {exifTagFromCode(u16(ExifTag.ColorSpace)) == ExifTag.ColorSpace}");
+	Console.print(f"PixelXDimension {exifTagFromCode(u16(ExifTag.PixelXDimension)) == ExifTag.PixelXDimension}");
+	Console.print(f"PixelYDimension {exifTagFromCode(u16(ExifTag.PixelYDimension)) == ExifTag.PixelYDimension}");
+	Console.print(f"FocalLengthIn35mmFilm {exifTagFromCode(u16(ExifTag.FocalLengthIn35mmFilm)) == ExifTag.FocalLengthIn35mmFilm}");
+	Console.print(f"LensMake {exifTagFromCode(u16(ExifTag.LensMake)) == ExifTag.LensMake}");
+	Console.print(f"LensModel {exifTagFromCode(u16(ExifTag.LensModel)) == ExifTag.LensModel}");
+	Console.print(f"GPSLatitudeRef name {exifTagNameFromCode(u16(ExifTag.GPSLatitudeRef)) == "GPSLatitudeRef"}");
+	Console.print(f"GPSLatitude name {exifTagNameFromCode(u16(ExifTag.GPSLatitude)) == "GPSLatitude"}");
+	Console.print(f"GPSLongitudeRef name {exifTagNameFromCode(u16(ExifTag.GPSLongitudeRef)) == "GPSLongitudeRef"}");
+	Console.print(f"GPSLongitude name {exifTagNameFromCode(u16(ExifTag.GPSLongitude)) == "GPSLongitude"}");
+	Console.print(f"GPSAltitudeRef name {exifTagNameFromCode(u16(ExifTag.GPSAltitudeRef)) == "GPSAltitudeRef"}");
+	Console.print(f"GPSAltitude name {exifTagNameFromCode(u16(ExifTag.GPSAltitude)) == "GPSAltitude"}");
+	Console.print(f"ImageWidth name {exifTagNameFromCode(u16(ExifTag.ImageWidth)) == "ImageWidth"}");
+	Console.print(f"ImageLength name {exifTagNameFromCode(u16(ExifTag.ImageLength)) == "ImageLength"}");
+	Console.print(f"BitsPerSample name {exifTagNameFromCode(u16(ExifTag.BitsPerSample)) == "BitsPerSample"}");
+	Console.print(f"Compression name {exifTagNameFromCode(u16(ExifTag.Compression)) == "Compression"}");
+	Console.print(f"PhotometricInterpretation name {exifTagNameFromCode(u16(ExifTag.PhotometricInterpretation)) == "PhotometricInterpretation"}");
+	Console.print(f"ImageDescription name {exifTagNameFromCode(u16(ExifTag.ImageDescription)) == "ImageDescription"}");
+	Console.print(f"Make name {exifTagNameFromCode(u16(ExifTag.Make)) == "Make"}");
+	Console.print(f"Model name {exifTagNameFromCode(u16(ExifTag.Model)) == "Model"}");
+	Console.print(f"Orientation name {exifTagNameFromCode(u16(ExifTag.Orientation)) == "Orientation"}");
+	Console.print(f"SamplesPerPixel name {exifTagNameFromCode(u16(ExifTag.SamplesPerPixel)) == "SamplesPerPixel"}");
+	Console.print(f"XResolution name {exifTagNameFromCode(u16(ExifTag.XResolution)) == "XResolution"}");
+	Console.print(f"YResolution name {exifTagNameFromCode(u16(ExifTag.YResolution)) == "YResolution"}");
+	Console.print(f"ResolutionUnit name {exifTagNameFromCode(u16(ExifTag.ResolutionUnit)) == "ResolutionUnit"}");
+	Console.print(f"Software name {exifTagNameFromCode(u16(ExifTag.Software)) == "Software"}");
+	Console.print(f"DateTime name {exifTagNameFromCode(u16(ExifTag.DateTime)) == "DateTime"}");
+	Console.print(f"Artist name {exifTagNameFromCode(u16(ExifTag.Artist)) == "Artist"}");
+	Console.print(f"Copyright name {exifTagNameFromCode(u16(ExifTag.Copyright)) == "Copyright"}");
+	Console.print(f"ExifIFDPointer name {exifTagNameFromCode(u16(ExifTag.ExifIFDPointer)) == "ExifIFDPointer"}");
+	Console.print(f"GPSInfoIFDPointer name {exifTagNameFromCode(u16(ExifTag.GPSInfoIFDPointer)) == "GPSInfoIFDPointer"}");
+	Console.print(f"ExposureTime name {exifTagNameFromCode(u16(ExifTag.ExposureTime)) == "ExposureTime"}");
+	Console.print(f"FNumber name {exifTagNameFromCode(u16(ExifTag.FNumber)) == "FNumber"}");
+	Console.print(f"ExposureProgram name {exifTagNameFromCode(u16(ExifTag.ExposureProgram)) == "ExposureProgram"}");
+	Console.print(f"ISOSpeedRatings name {exifTagNameFromCode(u16(ExifTag.ISOSpeedRatings)) == "ISOSpeedRatings"}");
+	Console.print(f"ExifVersion name {exifTagNameFromCode(u16(ExifTag.ExifVersion)) == "ExifVersion"}");
+	Console.print(f"DateTimeOriginal name {exifTagNameFromCode(u16(ExifTag.DateTimeOriginal)) == "DateTimeOriginal"}");
+	Console.print(f"DateTimeDigitized name {exifTagNameFromCode(u16(ExifTag.DateTimeDigitized)) == "DateTimeDigitized"}");
+	Console.print(f"ShutterSpeedValue name {exifTagNameFromCode(u16(ExifTag.ShutterSpeedValue)) == "ShutterSpeedValue"}");
+	Console.print(f"ApertureValue name {exifTagNameFromCode(u16(ExifTag.ApertureValue)) == "ApertureValue"}");
+	Console.print(f"ExposureBiasValue name {exifTagNameFromCode(u16(ExifTag.ExposureBiasValue)) == "ExposureBiasValue"}");
+	Console.print(f"FocalLength name {exifTagNameFromCode(u16(ExifTag.FocalLength)) == "FocalLength"}");
+	Console.print(f"ColorSpace name {exifTagNameFromCode(u16(ExifTag.ColorSpace)) == "ColorSpace"}");
+	Console.print(f"PixelXDimension name {exifTagNameFromCode(u16(ExifTag.PixelXDimension)) == "PixelXDimension"}");
+	Console.print(f"PixelYDimension name {exifTagNameFromCode(u16(ExifTag.PixelYDimension)) == "PixelYDimension"}");
+	Console.print(f"FocalLengthIn35mmFilm name {exifTagNameFromCode(u16(ExifTag.FocalLengthIn35mmFilm)) == "FocalLengthIn35mmFilm"}");
+	Console.print(f"LensMake name {exifTagNameFromCode(u16(ExifTag.LensMake)) == "LensMake"}");
+	Console.print(f"LensModel name {exifTagNameFromCode(u16(ExifTag.LensModel)) == "LensModel"}");
+	Console.print(f"Byte {ExifFieldType.of(u16(u8(ExifFieldType.Byte))) == ExifFieldType.Byte}");
+	Console.print(f"ASCII {ExifFieldType.of(u16(u8(ExifFieldType.ASCII))) == ExifFieldType.ASCII}");
+	Console.print(f"Short {ExifFieldType.of(u16(u8(ExifFieldType.Short))) == ExifFieldType.Short}");
+	Console.print(f"Long {ExifFieldType.of(u16(u8(ExifFieldType.Long))) == ExifFieldType.Long}");
+	Console.print(f"Rational {ExifFieldType.of(u16(u8(ExifFieldType.Rational))) == ExifFieldType.Rational}");
+	Console.print(f"SByte {ExifFieldType.of(u16(u8(ExifFieldType.SByte))) == ExifFieldType.SByte}");
+	Console.print(f"Undefined {ExifFieldType.of(u16(u8(ExifFieldType.Undefined))) == ExifFieldType.Undefined}");
+	Console.print(f"SShort {ExifFieldType.of(u16(u8(ExifFieldType.SShort))) == ExifFieldType.SShort}");
+	Console.print(f"SLong {ExifFieldType.of(u16(u8(ExifFieldType.SLong))) == ExifFieldType.SLong}");
+	Console.print(f"SRational {ExifFieldType.of(u16(u8(ExifFieldType.SRational))) == ExifFieldType.SRational}");
+	Console.print(f"Float {ExifFieldType.of(u16(u8(ExifFieldType.Float))) == ExifFieldType.Float}");
+	Console.print(f"Double {ExifFieldType.of(u16(u8(ExifFieldType.Double))) == ExifFieldType.Double}");
+	Console.print(f"no tag {exifTagFromCode(0) == null && exifTagNameFromCode(0) == "Unknown"}");
+	Console.print(f"no type {ExifFieldType.of(0) == null && ExifFieldType.of(13) == null}");
+}

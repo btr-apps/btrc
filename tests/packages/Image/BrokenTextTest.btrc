@@ -1,0 +1,35 @@
+//! Moved from test_text_bytes.BrokenText.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.UTF8;
+import Library.Core.Text.{Unicode, UTF8};
+import Library.Testing.Test;
+
+Vector<string> halves() {
+	string three = "中";
+	string four = "😀";
+	return ["a" + three.slice(0, 2) + "b", "a" + four.slice(0, 3), four.slice(2, 4), three.slice(0, 1) + three.slice(0, 2) + "é"];
+}
+
+@test void aBrokenPartIsOneCharacterEverywhere() {
+	Test.prints(["3 3 3 3 true true", "2 2 2 2 true true", "2 2 2 2 true true", "3 3 3 3 true true"]);
+	for text in halves() {
+		string repaired = UTF8.decodeLossy(text.toBytes());
+		bool texts = Unicode.toLower(text) == repaired && Unicode.toUpper(text) == Unicode.toUpper(repaired) && Unicode.normalizeNFC(text) == repaired;
+		bool json = JSON.stringify(JSONValue.Text(text)) == JSON.stringify(JSONValue.Text(repaired));
+		Console.print(f"{text.split("").length} {UTF8.codePointCount(text)} {Unicode.displayWidth(text)} {Unicode.graphemes(text).length} {texts} {json}");
+	}
+}
+
+@test void whatIsWrittenCanBeReadAgain() {
+	Test.prints(["true true", "true true", "true true", "true true"]);
+	for text in halves() {
+		string repaired = UTF8.decodeLossy(text.toBytes());
+		Map<string, TOMLValue> toml = {text: TOMLValue.Text(text)};
+		Map<string, JSONValue> json = {text: JSONValue.Text(text)};
+		string? fromTOML = TOML.asString(TOML.parse(TOML.stringify(toml))[repaired] || TOMLValue.Bool(false));
+		Console.print(f"{fromTOML == repaired} {JSON.read(JSON.stringify(JSONValue.Object(json)))[repaired].text == repaired}");
+	}
+}

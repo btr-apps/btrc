@@ -12,8 +12,10 @@ import contextlib
 import inspect
 import io
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 from dataclasses import dataclass, field
@@ -25,6 +27,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "engine" / "python")]
 from btrc import build as engine  # noqa: E402
 
 MOST_LINES = 200  # a longer output is no text that somebody reads
+MOST_DATA = 65536  # bytes in all the files that a program reads
 
 
 class NotLiteral(Exception):
@@ -43,6 +46,8 @@ class Made:
     printed: list[str] | None = None
     code: int = 0
     comment: list[str] = field(default_factory=list)
+    data: dict[str, bytes] = field(default_factory=dict)  # the files that Python made for the program, by path below `room`
+    room: str = ""  # the temporary folder that the program names
 
 
 @dataclass
@@ -235,6 +240,28 @@ def note(package, store=None, jobs=1, language=engine.LANGUAGE, keep_days=30, ta
     return Answer(made)
 
 
+def take_data(made: Made) -> None:
+    """Keeps the files that Python has made for a program, which names them by their path."""
+    top = f"{tempfile.gettempdir()}/"
+    named = {path for text in made.files.values() for path in re.findall(re.escape(top) + r'[^\s"\\{}]+', text)}
+    if any(top.rstrip("/") in text for text in made.files.values()) and not named:
+        refuse("names the folder for temporary files")
+    rooms = {path.removeprefix(top).split("/")[0] for path in named}
+    if len(rooms) > 1:
+        refuse("reads files of several folders")
+    for path in map(Path, sorted(named)):
+        made.room = room = top + next(iter(rooms))
+        if not path.exists():
+            refuse("names a file that isn't there")
+        for file in [path] if path.is_file() else [each for each in path.rglob("*") if each.is_file()]:
+            inside = file.relative_to(room)
+            if any(Path(room, folder, "btrc.toml").exists() for folder in inside.parents) or inside.parts[0] == "store":
+                continue  # the program itself, and what its build would keep
+            if sum(map(len, made.data.values())) + file.stat().st_size > MOST_DATA:
+                refuse("reads large files")
+            made.data[inside.as_posix()] = file.read_bytes()
+
+
 def started(command, *_, **options):
     """Stands in for `subprocess.run`."""
     words = [str(each) for each in ([command] if isinstance(command, (str, Path)) else command)]
@@ -249,6 +276,7 @@ def started(command, *_, **options):
         refuse("gives its program arguments, variables or input")
     if options.get("stderr") == subprocess.STDOUT:
         refuse("joins the two streams")
+    take_data(made)
     done = subprocess.CompletedProcess(words, Code(0), Output(), Output())
     done.returncode.made = done.stdout.made = done.stderr.made = made
     done.stderr.isError = True

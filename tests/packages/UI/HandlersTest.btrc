@@ -6,6 +6,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Background, State, StateList};
 import Library.Core.Time.Clock;
 import Library.System.File;
+import Library.Testing.Expect;
 import Library.Testing.Test;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Tree.{ControlHost, Session};
@@ -79,4 +80,20 @@ public class Notes {
 			session.host.dispatchClick(printer.handle);
 		}
 	} finally { session.close(); }
+}
+
+i32 aCommandOfAProgramWithoutAWindowMayWaitProgram() {
+	CommandLine line = CommandLine("notes");
+	line.register(Command("write"), (_args) => {
+		File.writeText("tool.txt", "from a tool");
+		string read = File.readText("tool.txt");
+		File.remove("tool.txt");
+		return JSONValue.Text(read);
+	});
+	return line.run(["write"]);
+}
+
+@test void aCommandOfAProgramWithoutAWindowMayWait() {
+	Test.prints(["from a tool"]);
+	Expect.equal(aCommandOfAProgramWithoutAWindowMayWaitProgram(), i32(0));
 }

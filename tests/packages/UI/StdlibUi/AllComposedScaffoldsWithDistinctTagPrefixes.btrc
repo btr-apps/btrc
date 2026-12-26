@@ -1,8 +1,10 @@
 //! Moved from test_stdlib_ui.TestStdlibUi.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.JobQueue;
+import Library.Core.Data.JSON;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.Bindings;
@@ -12,10 +14,12 @@ import Library.Geometry.Rect;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
+import Library.Image.Image;
 import Library.Testing.Test;
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
 import Library.UI.Input.Drag;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
@@ -166,6 +170,78 @@ void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
 	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
 	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
+}
+
+Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+
+@test void gpuSdfRgbaFrameScalingAndInspectionContract() {
+	Test.prints(["true:true:true:true:true"]);
+	UISession ses = UISession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
+	try {
+		ViewTree tree = ses.tree;
+		Handle<View> win = ses.host.createNode(ControlKind.Window, "win");
+		tree.setPaddingUniform(win, 10.0);
+		tree.setGap(win, 8.0);
+		Handle<View> surf = ses.host.createNode(ControlKind.Surface, "bar");
+		tree.setMaterial(surf, MaterialKind.HUD);
+		tree.setPreferredSize(surf, 200.0, 40.0);
+		Handle<View> btn = ses.host.createNode(ControlKind.Button, "go");
+		tree.setTitle(btn, "RUN");
+		tree.setPreferredSize(btn, 90.0, 28.0);
+		Handle<View> sw = ses.host.createNode(ControlKind.Switch, "sw");
+		tree.setPreferredSize(sw, 44.0, 24.0);
+		Handle<View> hiddenChild = ses.host.createNode(ControlKind.Label, "hid");
+		tree.setVisible(hiddenChild, false);
+		ses.host.appendChild(win, surf);
+		ses.host.appendChild(surf, btn);
+		ses.host.appendChild(win, sw);
+		ses.host.appendChild(win, hiddenChild);
+
+		Commands sesCmds = ses.commands;
+		sesCmds.action("demo.toggle", "Toggle", () => {
+			bool prev = tree.isChecked(sw);
+			tree.setChecked(sw, !prev);
+			sesCmds.record(() => { tree.setChecked(sw, prev); }, () => { tree.setChecked(sw, !prev); });
+		});
+		ses.host.onClick(btn, (Handle<View> _h) => { sesCmds.execute("demo.toggle"); });
+		ses.sync();
+
+		// 1. Focus button and capture 1x Dark baseline + verify clone isolation.
+		ses.host.setFocus(btn);
+		Image dark1x = shot(ses);
+		u8 orig0 = dark1x.bytes[0];
+		dark1x.bytes[0] = u8(orig0 ^ 0xFF);
+		Image dark1xClean = shot(ses);
+		bool isoOk = dark1xClean.bytes[0] == orig0 && dark1xClean.width == 240 && dark1xClean.height == 160 && dark1xClean.backingScale == 1.0;
+
+		// 2. Click button -> pixels change; undo -> exact byte-for-byte restore!
+		ses.dispatchEvent(UISyntheticEvent.Click(btn));
+		Image afterClick = shot(ses);
+		i64 clickDiff = dark1xClean.differingPixels(afterClick);
+		ses.commands.undo();
+		Image afterUndo = shot(ses);
+		bool undoOk = clickDiff > 50 && dark1xClean.differingPixels(afterUndo) == 0;
+
+		// 3. Switch Light vs Dark -> Light material tint renders distinctly.
+		ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+		Image light1x = shot(ses);
+		bool themeDiffOk = dark1xClean.differingPixels(light1x) > 5000 && ses.themeMode == ThemeMode.Light;
+
+		// 4. Scale to 2x backingScale (1.0 / backingScale AA feather, 480x320 physical pixels) and inspect frozen S2A<->S2B contract.
+		ses.dispatchEvent(UISyntheticEvent.SetScale(2.0));
+		Image light2x = shot(ses);
+		Image blank2x = Image.allocate(480, 320).forDisplay(2.0);
+		blank2x.fill(themeColor(ThemeMode.Light, Ink.Canvas));
+		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.differingPixels(blank2x) > 5000;
+
+		Vector<UIInspectNode> nodes = ses.inspectTree();
+		UIInspectNode? winSnap = ses.inspectNode(win);
+		UIInspectNode? btnSnap = ses.inspectNode(btn);
+		UIInspectNode? hidSnap = ses.inspectNode(hiddenChild);
+		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
+		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
+		sesCmds.unregister("demo.toggle"); // its function has the commands
+	} finally { ses.close(); }
 }
 
 void scrollTo(UISession session, View list, i64 row, f64 rowHeight) {

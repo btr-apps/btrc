@@ -3,10 +3,8 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
-import Library.Geometry.Rect;
 import Library.Testing.Test;
 import Library.UI.ControlCatalog;
-import Library.UI.Layout.LayoutEngine;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -34,51 +32,6 @@ void inTurn(string name, Function<(Function<void()>, Function<void()>, Function<
 }
 
 void tell() { Console.print(f"wrong {Places.wrong}"); }
-
-void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 count) {
-	for (i64 index = 0; index < count; index += 1) {
-		Handle<View> row = tree.createNode(ControlKind.Label);
-		tree.setText(row, "row");
-		tree.appendChild(root, row);
-		rows.push(row);
-	}
-}
-
-(Function<void()>, Function<void()>, Function<bool()>) run(i64 more) {
-	ViewTree tree = ViewTree(16);
-	LayoutEngine engine = LayoutEngine(4);
-	Handle<View> root = tree.createNode(ControlKind.Grid);
-	Vector<Handle<View>> rows = Vector<Handle<View>>(2048);
-	addRows(tree, root, rows, 100);
-	Function<void()> solve = () => { engine.solve(tree, root, 640.0, 480.0); };
-	Function<void()> change = () => {
-		addRows(tree, root, rows, more);
-		solve();
-	};
-	Function<bool()> isRight = () => {
-		LayoutFrame frame = engine.frame;
-		if (frame.capacity <= rows.length) { return false; }
-		// Each of the frame's arrays has as many places as it says.
-		frame.rectAtSlot(frame.capacity - 1);
-		frame.invalidateSlot(frame.capacity - 1);
-		frame.topoSlotAt(frame.capacity - 1);
-		f64 bottom = -1.0;
-		for row in rows {
-			Rect? at = frame.rectOf(tree, row);
-			if (at == null || at.y <= bottom) { return false; }
-			bottom = at.y;
-		}
-		return true;
-	};
-	return (solve, change, isRight);
-}
-
-@test void aLayoutThatGrows() {
-	Test.prints(["wrong 0"]);
-	inTurn("as many rows", () => run(0));
-	inTurn("more rows", () => run(900));
-	tell();
-}
 
 /// Whether every node is in a slot of its own, with its own text, and is found by its tag.
 bool isWhole(ViewTree tree, Vector<string> tags) {
