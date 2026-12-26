@@ -32,10 +32,12 @@ public struct FormLook {
 	/// Whether the label stands above its control in every row but that of a switch, as an iPhone does for very large texts. Else it does
 	/// only in a row that is too narrow for both, without a word of the label that is broken.
 	public const bool stacks;
+	/// Where a control stands that is below its label, if it doesn't fill the row: at the same edge as the label with `Start`.
+	public const LayoutAlign stackedAlign;
 	/// How a button lies that has a row for itself: `Stretch` fills the row.
 	public const LayoutAlign buttonAlign;
 
-	public FormLook(Insets margin, f64 rowHeight, Insets rowInsets, f64 mostWidth = 600.0, f64 sectionGap = 20.0, Font headingFont = Font.Headline, Ink headingInk = Ink.TextPrimary, f64 headingGap = 8.0, f64 headingInset = 0.0, f64 rowGap = 0.0, f64 controlShare = 0.55, bool stacks = false, LayoutAlign buttonAlign = LayoutAlign.Stretch) {
+	public FormLook(Insets margin, f64 rowHeight, Insets rowInsets, f64 mostWidth = 600.0, f64 sectionGap = 20.0, Font headingFont = Font.Headline, Ink headingInk = Ink.TextPrimary, f64 headingGap = 8.0, f64 headingInset = 0.0, f64 rowGap = 0.0, f64 controlShare = 0.55, bool stacks = false, LayoutAlign buttonAlign = LayoutAlign.Stretch, LayoutAlign stackedAlign = LayoutAlign.Start) {
 		self.margin = margin;
 		self.mostWidth = mostWidth;
 		self.sectionGap = sectionGap;
@@ -49,6 +51,7 @@ public struct FormLook {
 		self.controlShare = controlShare;
 		self.stacks = stacks;
 		self.buttonAlign = buttonAlign;
+		self.stackedAlign = stackedAlign;
 	}
 }
 

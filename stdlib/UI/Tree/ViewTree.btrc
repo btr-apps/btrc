@@ -207,27 +207,10 @@ public class ViewTree {
 	}
 
 	private void detachSlot(i64 childSlot) {
-		i64 oldParent = self.storage.parentSlots[childSlot];
-		if (oldParent < 0) {
-			return;
+		i64 parent = self.storage.unlink(childSlot);
+		if (parent >= 0) {
+			self.markDirtySlot(parent, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
 		}
-		i64 prev = self.storage.prevSiblings[childSlot];
-		i64 next = self.storage.nextSiblings[childSlot];
-		if (prev >= 0) {
-			self.storage.nextSiblings[prev] = next;
-		} else {
-			self.storage.firstChildren[oldParent] = next;
-		}
-		if (next >= 0) {
-			self.storage.prevSiblings[next] = prev;
-		} else {
-			self.storage.lastChildren[oldParent] = prev;
-		}
-		self.storage.parentSlots[childSlot] = -1;
-		self.storage.prevSiblings[childSlot] = -1;
-		self.storage.nextSiblings[childSlot] = -1;
-		self.storage.childCounts[oldParent] -= 1;
-		self.markDirtySlot(oldParent, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
 	}
 
 	/// Appends `child` to `parent`, rejecting non-containers, self-parenting, and ancestor cycles.
@@ -240,25 +223,11 @@ public class ViewTree {
 		if (!controlIsContainer(self.storage.kinds[pSlot])) {
 			throw InvalidArgumentError("ViewTree parent must be a container control");
 		}
-		i64 cursor = pSlot;
-		while (cursor >= 0) {
-			if (cursor == cSlot) {
-				throw InvalidArgumentError("ViewTree cycle rejected");
-			}
-			cursor = self.storage.parentSlots[cursor];
+		if (self.storage.isIn(pSlot, cSlot)) {
+			throw InvalidArgumentError("ViewTree cycle rejected");
 		}
 		self.detachSlot(cSlot);
-		self.storage.parentSlots[cSlot] = pSlot;
-		i64 tail = self.storage.lastChildren[pSlot];
-		if (tail >= 0) {
-			self.storage.nextSiblings[tail] = cSlot;
-			self.storage.prevSiblings[cSlot] = tail;
-			self.storage.lastChildren[pSlot] = cSlot;
-		} else {
-			self.storage.firstChildren[pSlot] = cSlot;
-			self.storage.lastChildren[pSlot] = cSlot;
-		}
-		self.storage.childCounts[pSlot] += 1;
+		self.storage.link(cSlot, pSlot);
 		self.markDirtySlot(pSlot, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
 		self.markDirtySlot(cSlot, PROP_BIT_LAYOUT);
 	}
@@ -488,6 +457,10 @@ public class ViewTree {
 	public bool isDestructive(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_DESTRUCTIVE) != 0;
 	}
+	/// Whether a popover is a sheet at the lower edge of the window now. `ViewLook.sheetsBelow` says when.
+	public bool isSheet(Handle<View> handle) {
+		return self.storage.hasSheets && self.kindOf(handle) == ControlKind.Popover;
+	}
 	public bool isFocused(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_FOCUSED) != 0;
 	}
@@ -663,6 +636,14 @@ public class ViewTree {
 	public void setChecked(Handle<View> handle, bool checkedState) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_CHECKED, checkedState, PROP_BIT_CHECKED);
 	}
+	/// Whether the focus came with the keyboard.
+	bool isFocusMarked = false;
+
+	/// Whether the system's mark belongs around the node, since it has the focus and a person has gone there with Tab.
+	public bool showsFocus(Handle<View> handle) {
+		return self.isFocusMarked && self.isFocused(handle);
+	}
+
 	public void setFocused(Handle<View> handle, bool focused) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_FOCUSED, focused, PROP_BIT_FOCUSED);
 	}
@@ -676,6 +657,14 @@ public class ViewTree {
 	/// Lets a row put its label above its control when it's too narrow for both.
 	void setStacks(Handle<View> handle, bool stacks) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_STACKS, stacks, PROP_BIT_LAYOUT);
+	}
+
+	/// Whether the view goes, and is only seen until it has faded.
+	public bool isLeaving(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_LEAVING) != 0;
+	}
+	void setLeaving(Handle<View> handle, bool isLeaving) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_LEAVING, isLeaving, PROP_BIT_LAYOUT);
 	}
 
 	public void setOpacity(Handle<View> handle, f64 opacity) {
@@ -704,6 +693,7 @@ public class ViewTree {
 		self.setNonNegProp(handle, self.storage.borderWidths, width, "borderWidth", PROP_BIT_BORDER_WIDTH);
 	}
 	public void setCornerRadius(Handle<View> handle, f64 radius) {
+		self.storage.dropFlags(self.requireSlot(handle), NODE_FLAG_LOOK_CORNER);
 		self.setNonNegProp(handle, self.storage.cornerRadii, radius, "cornerRadius", PROP_BIT_CORNER_RADIUS);
 	}
 
@@ -816,6 +806,7 @@ public class ViewTree {
 		ViewTree.requireNonNeg(right, "padRight");
 		ViewTree.requireNonNeg(bottom, "padBottom");
 		i64 s = self.requireSlot(handle);
+		self.storage.dropFlags(s, NODE_FLAG_LOOK_PADDING);
 		self.storage.padL[s] = left;
 		self.storage.padT[s] = top;
 		self.storage.padR[s] = right;
@@ -827,7 +818,16 @@ public class ViewTree {
 		self.setPadding(handle, pad, pad, pad, pad);
 	}
 	public void setGap(Handle<View> handle, f64 gap) {
+		self.storage.dropFlags(self.requireSlot(handle), NODE_FLAG_LOOK_GAP);
 		self.setNonNegProp(handle, self.storage.gaps, gap, "gap", PROP_BIT_LAYOUT);
+	}
+
+	/// Where the controls stand that are below their labels, in all forms. `form` is one of them.
+	void setStackedAlign(Handle<View> form, LayoutAlign align) {
+		if (self.storage.stackedAlign != align) {
+			self.storage.stackedAlign = align;
+			self.markDirtySlot(self.requireSlot(form), PROP_BIT_LAYOUT);
+		}
 	}
 
 	public void setAlign(Handle<View> handle, LayoutAlign align) {

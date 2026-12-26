@@ -167,6 +167,7 @@ public class AppKitWindow {
 					NSWindow_setDelegate(w, null);
 				}
 				NSNotificationCenter_removeObserver(NSNotificationCenter_defaultCenter(), before);
+				NSNotificationCenter_removeObserver(NSWorkspace_notificationCenter(NSWorkspace_sharedWorkspace()), before);
 			} finally {
 				before.close();
 			}
@@ -208,6 +209,8 @@ public class AppKitWindow {
 		NSWindow_setDelegate(w, events);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onDisplaysSet:"), NSApplicationDidChangeScreenParametersNotification(), null);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onColorsSet:"), NSSystemColorsDidChangeNotification(), null);
+		// Less motion and more contrast, which macOS tells in a place of its own.
+		NSNotificationCenter_addObserver_selector_name_object(NSWorkspace_notificationCenter(NSWorkspace_sharedWorkspace()), events, sel_registerName("onColorsSet:"), NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification(), null);
 		NSView? root = self.rootView;
 		if (recolored != null && root != null) {
 			UIAppearanceWatch watch = UIAppearanceWatch(() => {

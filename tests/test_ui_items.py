@@ -250,7 +250,7 @@ import Library.UI.ThemeCatalog;
 import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.UI;
 import Library.UI.View.View;
@@ -280,6 +280,7 @@ class Menus implements IUIBackend {
 	public void setThemeMode(ThemeMode _mode) {}
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }

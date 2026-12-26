@@ -108,22 +108,49 @@ public class MainThread {
 		if (!Runtime.hasThreads()) {
 			Timer.callDue();
 		}
-		IError? failed = null;
+		i64 waiting = MainThread.countWaiting();
 		i64 taken = 0;
-		do {
-			if (MainThread.isBusy) {
-				MainThread.waitUntilFree();
-			}
+		IError? failed = null;
+		while (taken < waiting) {
+			bool isTaken = true;
 			try {
-				taken += MainThread.takeAtOnce();
+				isTaken = MainThread.takeNext();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-		} while (MainThread.isBusy);
+			if (isTaken) {
+				taken += 1;
+			} else {
+				MainThread.waitUntilFree();
+			}
+		}
 		if (failed != null) {
 			throw failed;
 		}
 		return taken;
+	}
+
+	/// How many values there are to take now. Jobs can send faster than the main thread takes, so nothing counts again before these are
+	/// done: it might never end.
+	private static i64 countWaiting() {
+		MainThread.isBusy = false;
+		MainThread.isWanted = false;
+		return Pool.ofProgram().posts.look() + (MainThread.next != 0 ? 1 : 0);
+	}
+
+	/// Gives the next value to the function of its queue, if that hasn't ended. Returns false if another thread uses the queue, so that
+	/// this has to be called again.
+	private static bool takeNext() {
+		i64 number = MainThread.next != 0 ? MainThread.next : Pool.ofProgram().posts.takeAtOnce() || 0;
+		MainThread.isBusy = number == 0;
+		MainThread.isTaking = true;
+		try {
+			MainThread.isBusy = MainThread.isBusy || Pool.receivers().takeOne(number) == TakenValue.Busy;
+		} finally {
+			MainThread.isTaking = false;
+			MainThread.next = MainThread.isBusy ? number : 0;
+		}
+		return !MainThread.isBusy;
 	}
 
 	private static void waitUntilFree() {
@@ -164,27 +191,17 @@ public class MainThread {
 			MainThread.isWanted = true;
 			return 0;
 		}
-		MainPosts posts = Pool.ofProgram().posts;
-		i64 waiting = posts.look() + (MainThread.next != 0 ? 1 : 0);
+		i64 waiting = MainThread.countWaiting();
 		i64 taken = 0;
 		IError? failed = null;
-		MainThread.isBusy = false;
-		MainThread.isWanted = false;
-		while (taken < waiting) {
-			i64 number = MainThread.next != 0 ? MainThread.next : posts.takeAtOnce() || 0;
-			MainThread.isBusy = number == 0;
-			MainThread.isTaking = true;
+		bool isTaken = true;
+		while (isTaken && taken < waiting) {
 			try {
-				MainThread.isBusy = MainThread.isBusy || Pool.receivers().takeOne(number) == TakenValue.Busy;
+				isTaken = MainThread.takeNext();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-			MainThread.isTaking = false;
-			MainThread.next = MainThread.isBusy ? number : 0;
-			if (MainThread.isBusy) {
-				break;
-			}
-			taken += 1;
+			taken += isTaken ? 1 : 0;
 		}
 		if (failed != null) {
 			throw failed;

@@ -66,6 +66,8 @@ class ItemsView<T> {
 	/// The heights of fitted rows, and the usual one of them.
 	private VirtualIndex? heights = null;
 	private f64 usualHeight = 0.0;
+	/// How high the system makes a row that a person presses.
+	private f64 rowHeight = 0.0;
 	/// Another number whenever the items get new places without a change of a list or of the size.
 	private State<i64> moved = State(0);
 	/// The item that a person selected last, and the one from which a selection of several goes to it.
@@ -106,6 +108,7 @@ class ItemsView<T> {
 		IItems<T> items = all.soFar(self.viewPlace);
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
+		self.rowHeight = host.look.view.rowHeight;
 		bool followsEnd = self.followsEnd();
 		f64 wanted = self.scrolled.value;
 		i64 _moved = self.moved.value;
@@ -171,7 +174,7 @@ class ItemsView<T> {
 		}
 		for slot in self.slots {
 			// A filter that still runs takes the rows that are read for those that are seen, so nothing else is read then.
-			if ((slot.index >= 0 || !isRunning) && (self.give(slot, items, first) || !isCounted)) {
+			if ((slot.index >= 0 || !isRunning) && (self.give(host, slot, items, first) || !isCounted)) {
 				markItem(host, slot.view.handle);
 			}
 		}
@@ -199,7 +202,7 @@ class ItemsView<T> {
 	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
 	/// person has scrolled the bar to. `into` is how far that is into the row where the filter says that `viewPlace` is now.
 	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd, f64? into = null) {
-		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items));
+		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items), self.rowHeight);
 		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		// While a filter runs there can be fewer items than the view has room for. Those that are there stay where they are then, and
 		// the space below them is for the next ones, but nobody can scroll further into it.
@@ -424,7 +427,7 @@ class ItemsView<T> {
 	/// Lets a slot show its item as it is now. A free slot goes on with the item that it had. When that is gone it gets the
 	/// one at `first`, so that no slot keeps an item that the list doesn't have. Returns whether it's another item, or at another
 	/// place, or no longer selected or not.
-	private bool give(ItemSlot<T> slot, IItems<T> items, i64 first) {
+	private bool give(ControlHost host, ItemSlot<T> slot, IItems<T> items, i64 first) {
 		i64 place = slot.index >= 0 ? slot.index : items.placeOf(slot.item.currentKey);
 		i64 index = place >= 0 ? place : first;
 		Handle<T> key = items.keyAt(index);
@@ -432,6 +435,10 @@ class ItemsView<T> {
 		Selection? selection = self.selection;
 		bool isSelected = selection != null && selection.has<T>(key);
 		bool isOther = !slot.item.isAt(key, index, isSelected);
+		if (key != slot.item.currentKey || slot.index >= 0 && !host.tree.isVisible(slot.view.handle)) {
+			// Nothing glides or fades from what the item before had in this cell.
+			host.motions.arrive(host, slot.view.handle);
+		}
 		slot.item.setIndex(index);
 		slot.item.setSelected(isSelected);
 		if (!slot.item.isCurrent(key, revision)) {
@@ -576,7 +583,7 @@ class ItemsView<T> {
 				return true;
 			}
 			ItemLayout layout = self.layout();
-			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items));
+			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items), self.rowHeight);
 			to = self.target(places, pressed.move, self.leadIn(selection, items), items.length - 1);
 		}
 		Handle<T> reached = items.keyAt(to);
