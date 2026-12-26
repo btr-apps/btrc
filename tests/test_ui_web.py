@@ -189,6 +189,56 @@ void main() {
 """
 
 
+READ = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Image.Color;
+import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.View.{UI, View};
+
+/// The two looks of an app's own that the programs for the other systems have.
+Theme? lookOf(i64 number) {
+	switch (number) {
+		case 1:
+			return Theme().accent(light = Color.hex(0x8A3A0BFF), dark = Color.hex(0xFF9D5CFF)).color(Ink.Canvas, light = Color.hex(0xFBF3E6FF), dark = Color.hex(0x241C14FF))
+				.color(Ink.Elevated, light = Color.hex(0xFFFDF8FF), dark = Color.hex(0x33291FFF)).corner(Corner.Medium, 3.0).family("Georgia");
+		case 2:
+			return Theme().accent(light = Color.hex(0x006B5EFF), dark = Color.hex(0x5FD9C6FF)).color(Ink.TextPrimary, light = Color.hex(0x10302CFF), dark = Color.hex(0xD6F5EFFF))
+				.color(Ink.Canvas, light = Color.hex(0xE9F5F3FF), dark = Color.hex(0x0E1F1CFF)).corner(Corner.Medium, 14.0);
+		default:
+			return null;
+	}
+}
+
+void main() {
+	State<i64> look = State(0);
+	State<bool> isAsked = State(false);
+	State<f64> loud = State(0.4);
+	State<string> name = State("In a field");
+	StateList<i64> rows = StateList<i64>([1, 2, 3]);
+	Selection chosen = Selection();
+	UI.run((commands) => {
+		Command next = commands.action("next", "Next Look", () => { look.value = (look.value + 1) % 3; });
+		Command ask = commands.action("ask", "Ask", () => { isAsked.value = true; });
+		Command yes = commands.action("yes", "Yes", () => { isAsked.value = false; });
+		Command remove = Command("remove", "Remove", destructive = true);
+		commands.register(remove, (args) => JSONValue.Null);
+		Command choose = commands.action("choose", "Choose", () => { chosen.set(rows.keyAt(1)); });
+		Field<bool> isOn = commands.flag("on", "Is On", true);
+		Choice kind = commands.choice("kind", "Kind", ["First Kind", "Second Kind"]);
+		return [UI.window(f"Read {look.value}", 700, 620).body(UI.column([
+			UI.row([UI.button(next), UI.button(ask).icon(IconKind.Info), UI.button(remove), UI.button(choose), UI.picker(kind, PickerStyle.Segments)]),
+			UI.row([UI.label("A title").font(Font.LargeTitle), UI.label("Less important").color(Ink.TextSecondary), UI.label("A link").color(Ink.Accent), UI.label("Small").font(Font.Caption)]),
+			UI.row([UI.label("On a selection").pad().background(Ink.Selection), UI.surface(UI.label("On a surface").pad())]),
+			UI.items<i64>(rows, (row) => UI.row([UI.label(f"Row {row.value}").grow(), UI.label(f"beside {row.value}").color(Ink.TextSecondary)]), selection = chosen).height(110.0),
+			UI.form([UI.section("Heading", [UI.slider(loud, 0.0, 1.0).labeled("Level"), UI.toggle(isOn), UI.textField(name, "Name")])]).height(200.0),
+			UI.dialog(UI.column([UI.label("Really?"), UI.button(yes)]), isAsked),
+		]).pad())];
+	}, theme = lookOf(look.value));
+}
+"""
+
+
 class UIWebTest(ChromeTest):
     def window(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
         chrome = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
@@ -365,6 +415,32 @@ class UIWebTest(ChromeTest):
         self.press(chrome, "Other Look")
         self.shows(chrome, f"{found('Title')}.fontFamily.includes('Warm')", False)
         self.assertNotIn(light, chrome.ask(look))
+        self.assertEqual(chrome.errors, [])
+
+    def test_every_text_can_be_read(self):
+        """In light, in dark and in the colors that a person has forced, with the page's own look and with two of an app."""
+        chrome = self.window("Read", READ, "Library.Image")
+        chrome.resize(1000, 700, 2.0)
+        self.press(chrome, "Choose")
+        hard = []
+        for look in range(3):
+            self.shows(chrome, "document.title", f"Read {look}")
+            for least, features in ((4.5, {"prefers_color_scheme": "light"}), (4.5, {"prefers_color_scheme": "dark"}),
+                                    (7.0, {"prefers_color_scheme": "light", "forced_colors": "active"}), (7.0, {"prefers_color_scheme": "dark", "forced_colors": "active"})):
+                chrome.prefer(**features)
+                for asks in (False, True):
+                    if asks:
+                        self.press(chrome, "Ask")
+                        self.shows(chrome, "document.querySelector('dialog').open", True)
+                    chrome.wait(0.3)
+                    found = chrome.contrasts()
+                    self.assertTrue({"Really?", "Yes"} <= set(found) if asks else {"A title", "Row 2", "beside 2", "Heading", "Second Kind", "Remove"} <= set(found), found)
+                    hard += [f"look {look}, {' '.join(features.values())}: '{text}' {contrast:.1f}" for text, contrast in found.items()
+                             if contrast < least and (not asks or text in ("Really?", "Yes"))]
+                self.press(chrome, "Yes")
+                self.shows(chrome, "document.querySelector('dialog').open", False)
+            self.press(chrome, "Next Look")
+        self.assertEqual(hard, [])
         self.assertEqual(chrome.errors, [])
 
     def test_a_view_that_moves_and_one_that_fades(self):

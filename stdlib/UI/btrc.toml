@@ -562,12 +562,19 @@ params = [{ name = "time", c-type = "double", type = "f64" }, { name = "context"
 calls = [{ name = "requestFrame", symbol = "Window.requestAnimationFrame", fn = "callback", ctx = "callbackContext" }]
 
 [[native.bindings.callbacks]]
+name = "OnScroll"
+thread = "ui"
+mode = "c"
+params = [{ name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "listenScroll", symbol = "PlainEventTarget.addEventListener", fn = "callback", ctx = "callbackContext" }]
+
+[[native.bindings.callbacks]]
 name = "OnTask"
 thread = "caller"
 mode = "c"
-params = [{ name = "event", role = "handle", handle = "Event", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
+params = [{ name = "context", role = "context", c-type = "void *" }]
 calls = [
-	{ name = "listenTask", symbol = "EventTarget.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "listenTask", symbol = "PlainEventTarget.addEventListener", fn = "callback", ctx = "callbackContext" },
 	{ name = "listenPort", symbol = "MessagePort.addEventListener", fn = "callback", ctx = "callbackContext" },
 ]
 
