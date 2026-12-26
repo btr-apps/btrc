@@ -1,4 +1,4 @@
-//! Moved from test_changes.Destructors.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -31,6 +31,8 @@ i32 read(Holder h) {
     return h.list[3];
 }
 
+/// `replaced` gives the slot another item, so the statement has the last reference to the old one. It ends with the
+/// statement, and in a condition before the branch, which reads the new list.
 @test void anObjectThatAStatementKeepsForACall1() {
 	Test.prints(["caught"]);
 	Holder h = Holder();

@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 interface A { }
 class B implements A, { }void aListCanEndWithAComma() { // 23: error E0001: expected an implemented, found '{'

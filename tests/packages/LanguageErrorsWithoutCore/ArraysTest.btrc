@@ -1,4 +1,4 @@
-//! Moved from test_fixed_arrays.Arrays.
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
 
 void a() { var n = [i32(1), 2]; } // 20: error E0133: 'Vector' is needed here, and no prelude of this package declares it: Library.Core does
 

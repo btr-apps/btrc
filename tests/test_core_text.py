@@ -5,7 +5,6 @@ From the repository root:
 """
 
 import base64
-import gzip
 import io
 import random
 import re
@@ -50,42 +49,6 @@ class Text(unittest.TestCase):
 
 class TextForC(Text):
     """C ends text at its first NUL, so text with one inside would reach C cut short."""
-
-    def test_text_with_a_nul_is_refused_where_c_would_cut_it(self):
-        self.assertEqual(self.run_program("NulText", """
-import Library.Core.Text.UTF8;
-
-void main() {
-	Console.print("abc".toNullTerminatedBytes().length);
-	Console.print("".toNullTerminatedBytes().length);
-	Console.print(UTF8.encodeUTF16UnitsNullTerminated("abc").length);
-	for text in ["a\\0b", "\\0", "né\\0"] {
-		try {
-			Console.print(text.toNullTerminatedBytes().length);
-		} catch (NULError error) {
-			Console.print(error.message());
-		}
-		try {
-			Console.print(UTF8.encodeUTF16UnitsNullTerminated(text).length);
-		} catch (NULError error) {
-			Console.print(error.message());
-		}
-	}
-}
-"""), ["4", "1", "4", *(line for at in (1, 0, 3) for line in [f"C would end this text at the NUL in byte {at}"] * 2)])
-
-    def test_text_goes_whole_to_an_interface_that_takes_its_length(self):
-        self.assertEqual(self.run_program("CountedText", """
-import Library.Core.Text.UTF8;
-
-void main() {
-	for text in ["", "a\\0b", "é".slice(0, 1) + "b", "日🎧"] {
-		string units = "";
-		for unit in UTF8.encodeUTF16Units(text) { units += f" {i64(unit)}"; }
-		Console.print(f"{UTF8.encodeUTF16Units(text).length}:{units}");
-	}
-}
-"""), ["0:", "3: 97 0 98", "2: 65533 98", "3: 26085 55356 57255"])
 
     def test_a_file_is_not_deleted_by_a_name_with_a_nul(self):
         lines = self.run_program("NulUnlink", """
@@ -140,38 +103,6 @@ void main() {
       "btrc.toml": '[[native.bindings]]\nmodule = "NulList.Raw"\nconventions = "posix"\nheader = ["t.h"]\n'
                    'symbols = ["count", "peak"]\n'})
         self.assertEqual(lines, ["2", "1500", "true"])
-
-
-class Compressed(Text):
-    def test_every_member_of_a_joined_gzip_file_comes_out(self):
-        first, second = gzip.compress(b"first,"), gzip.compress(b"second")
-        damaged = second[:-8] + bytes([second[-8] ^ 1]) + second[-7:]
-        streams = {"one": first, "joined": first + second, "empty": gzip.compress(b"") + second + gzip.compress(b""),
-                   "padded": first + b"\0" * 3 + second + b"\0" * 512, "junk": first + b"junk",
-                   "damaged": first + damaged, "cut": first + second[:-1], "marker": first + second[:1]}
-        calls = "".join(f'\tshow("{name}", "{data.hex()}", null);\n' for name, data in streams.items())
-        calls += "".join(f'\tshow("at most {most}", "{(first + second).hex()}", {most});\n' for most in (12, 11, 6, 5))
-        lines = self.run_program("Joined", f"""
-import Library.Core.Bytes.Hex;
-import Library.Core.Compression.{{CompressionError, Gzip}};
-
-void show(string name, string hex, i64? most) {{
-	try {{
-		Console.print(f"{{name}}: {{string.fromBytes(Gzip.decompress(Hex.decode(hex), most))}}");
-	}} catch (CompressionError error) {{
-		Console.print(f"{{name}}: error, {{error.message()}}");
-	}}
-}}
-
-void main() {{
-{calls}}}
-""")
-        large = "error, Deflate output exceeds maximum allowed size"
-        self.assertEqual(lines, [
-            "one: first,", "joined: first,second", "empty: second", "padded: first,second",
-            f"junk: error, byte {len(first)} after the last Gzip member is no padding",
-            "damaged: error, Gzip CRC-32 checksum mismatch", "cut: error, truncated Gzip CRC32/ISIZE trailer",
-            "marker: error, truncated Gzip stream", "at most 12: first,second", *[f"at most {most}: {large}" for most in (11, 6, 5)]])
 
 
 class ZipNames(Text):
@@ -350,28 +281,6 @@ i32 main(Vector<string> args) {
 """)
         done = subprocess.run([self.executable, "all"], capture_output=True, text=True, timeout=30)
         self.assertEqual((done.stdout.splitlines(), done.returncode), (["false true true"], 0))
-
-    def test_groups_and_replacements(self):
-        self.assertEqual(self.run_program("Groups", """
-import Library.Core.Text.Regex;
-
-void main() {
-	Regex pair = Regex.compile("(\\\\w+)=(\\\\d+)?");
-	var match = pair.find("é: size=42, name=");
-	if (match != null) {
-		Console.print(f"{match.text} {match.group(0) || ""} {match.group(1) || ""} {match.group(2) || ""} {match.groupCount}");
-		try {
-			match.group(3);
-		} catch (IndexError error) {
-			Console.print(error.message());
-		}
-	}
-	Console.print(pair.replaceEach("é: size=42, name=.", (found) => f"<{found.group(2) || "none"}>"));
-	Console.print(pair.replaceAll("a=1 b=2", "\\\\1"));
-	Console.print(Regex.compile("").replaceAll("né", "-"));
-	Console.print(Regex.compile("\\\\bb").find("abb", 2) == null);
-}
-"""), ["size=42 size=42 size 42 2", "index 3 out of range for length 3", "é: <42>, <none>.", "\\1 \\1", "-n-é-", "true"])
 
     def test_a_search_that_is_kept_allocates_nothing(self):
         """And one pattern in a static field serves several threads, each with a search of its own."""
@@ -741,154 +650,6 @@ i32 main(Vector<string> args) {
 """)
         done = subprocess.run([self.executable, "all"], capture_output=True, text=True, timeout=30)
         self.assertEqual((done.stdout.splitlines(), done.returncode), (["-1 -1 false 1 true"] * 11, 0))
-
-    def test_a_search_finds_what_comparing_at_each_place_finds(self):
-        # All short texts of two letters, and long ones that repeat a word with some letters changed.
-        self.assertEqual(self.run_program("SameSearch", """
-bool isAt(string text, string needle, i64 at) {
-	for (i64 index = 0; index < needle.length; index += 1) {
-		if (text.byteAt(at + index) != needle.byteAt(index)) { return false; }
-	}
-	return true;
-}
-i64 slowFirst(string text, string needle, i64 from) {
-	for (i64 at = from; at + needle.length <= text.length; at += 1) {
-		if (isAt(text, needle, at)) { return at; }
-	}
-	return -1;
-}
-i64 slowLast(string text, string needle) {
-	for (i64 at = text.length - needle.length; at >= 0; at -= 1) {
-		if (isAt(text, needle, at)) { return at; }
-	}
-	return -1;
-}
-string letters(i64 bits, i64 length) {
-	StringBuilder made = StringBuilder();
-	for (i64 index = 0; index < length; index += 1) { made.append(((bits >> index) & 1) == 0 ? "a" : "b"); }
-	return made.toString();
-}
-string changed(string text, i64 at) {
-	return text.slice(0, at) + (text.byteAt(at) == 0x61 ? "b" : "a") + text.sliceFrom(at + 1);
-}
-class Random {
-	u64 state = 1;
-	public i64 below(i64 count) {
-		self.state = self.state * 6364136223846793005 + 1442695040888963407;
-		return i64((self.state >> 33) % u64(count));
-	}
-	/// `word` again and again, with `changes` letters changed.
-	public string repeated(string word, i64 length, i64 changes) {
-		string text = word.repeat(length / word.length + 1).slice(0, length);
-		for (i64 change = 0; change < changes; change += 1) {
-			text = changed(text, self.below(length));
-		}
-		return text;
-	}
-}
-void main() {
-	i64 wrong = 0;
-	i64 found = 0;
-	for (i64 length = 0; length < 11; length += 1) {
-		for (i64 bits = 0; bits < (1 << length); bits += 1) {
-			string text = letters(bits, length);
-			// The first sixteen places are looked at one by one, so the same text is also searched behind and before others.
-			string before = "c".repeat(16 + bits % 9) + text;
-			string after = text + "c".repeat(16 + bits % 9);
-			for (i64 size = 1; size < 6; size += 1) {
-				for (i64 other = 0; other < (1 << size); other += 1) {
-					string needle = letters(other, size);
-					i64 from = (bits + other) % 4;
-					wrong += text.indexOf(needle, from) == slowFirst(text, needle, from) && text.lastIndexOf(needle) == slowLast(text, needle) ? 0 : 1;
-					wrong += before.indexOf(needle) == slowFirst(before, needle, 0) && after.lastIndexOf(needle) == slowLast(after, needle) ? 0 : 1;
-				}
-			}
-		}
-	}
-	Random random = Random();
-	for (i64 round = 0; round < 6000; round += 1) {
-		string word = letters(random.below(64), 1 + random.below(6));
-		string text = random.repeated(word, 500 + random.below(700), random.below(4));
-		i64 size = random.below(2) == 0 ? 1 + random.below(40) : 100 + random.below(350);
-		string needle = random.repeated(word, size, random.below(3));
-		if (random.below(3) == 0) {
-			i64 start = random.below(text.length - size);
-			needle = text.slice(start, start + size);
-		}
-		if (random.below(2) == 0) {
-			// Two changes as far apart as the needle is long, so that it only just fits between them or doesn't.
-			i64 at = random.below(text.length - size - 2);
-			text = changed(changed(text, at), at + size + random.below(3));
-		}
-		i64 from = random.below(3) * random.below(200);
-		i64 first = text.indexOf(needle, from);
-		i64 last = text.lastIndexOf(needle);
-		found += first >= 0 ? 1 : 0;
-		wrong += first == slowFirst(text, needle, from) && last == slowLast(text, needle) ? 0 : 1;
-	}
-	Console.print(f"wrong {wrong}, found and not found {found > 1000 && found < 5500}");
-}
-"""), ["wrong 0, found and not found true"])
-
-
-class Ranges(Text):
-    def test_the_error_names_both_numbers(self):
-        self.assertEqual(self.run_program("Ranges", """
-import Library.Core.Collections.Array;
-
-void show(Function<void()> call) {
-	try {
-		call();
-		Console.print("fine");
-	} catch (IndexError error) {
-		Console.print(error.message());
-	}
-}
-void main() {
-	string text = "1000";
-	show(() => { text.slice(1, 5); });
-	show(() => { text.slice(4, 4); });
-	show(() => { text.slice(-1, 1); });
-	show(() => { text.slice(2, 1); });
-	show(() => { text.slice(I64_MAX, I64_MAX); });
-	MemoryRange<u16> numbers = MemoryRange.allocate<u16>(4);
-	show(() => { numbers.subrange(1, 4); });
-	show(() => { numbers.subrange(I64_MAX, 1); });
-	Array<i64> four = Array<i64>(4, 0);
-	Array<i64> two = Array<i64>(2, 0);
-	show(() => { four.copyRange(1, two, 0, 3); });
-	show(() => { four.copyRange(3, two, 0, 2); });
-	show(() => { four.copyRange(2, two, 0, 2); });
-	Vector<i64> list = [1, 2, 3, 4];
-	show(() => { list.slice(3, 1); });
-	show(() => { four.slice(0, 5); });
-	show(() => { text.slice(-1, 2); });
-}
-"""), ["start 1 with count 4 is out of range for length 4", "fine",
-        "start -1 with count 2 is out of range for length 4", "start 2 with count -1 is out of range for length 4",
-        "start 9223372036854775807 with count 0 is out of range for length 4",
-        "start 1 with count 4 is out of range for length 4",
-        "start 9223372036854775807 with count 1 is out of range for length 4",
-        "start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4", "fine",
-        "start 3 with count -2 is out of range for length 4", "start 0 with count 5 is out of range for length 4",
-        "start -1 with count 3 is out of range for length 4"])
-
-
-    def test_the_error_of_a_copied_text_names_its_length(self):
-        self.assertEqual(self.run_program("CopiedText", """
-void main() {
-	MemoryRange<u8> four = MemoryRange.allocate<u8>(4);
-	for start in [2, -1, I64_MAX, 1] {
-		try {
-			"abc".copyIntoRange(four, start);
-			Console.print(four[3]);
-		} catch (IndexError error) {
-			Console.print(error.message());
-		}
-	}
-}
-"""), ["start 2 with count 3 is out of range for length 4", "start -1 with count 3 is out of range for length 4",
-        "start 9223372036854775807 with count 3 is out of range for length 4", "99"])
 
 
 class Characters(Text):

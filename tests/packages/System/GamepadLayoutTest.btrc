@@ -1,4 +1,4 @@
-//! Moved from test_hardware_layouts.GamepadLayoutTests.
+//! What `Library.Hardware` reads from a device: gamepad layouts, HID usages, and systems without devices.
 
 import Library.Core.Collections.Handle;
 import Library.Hardware.EvdevGamepad;

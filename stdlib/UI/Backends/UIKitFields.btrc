@@ -1,7 +1,7 @@
 //! UIKitFields: the fields of a window that a person types in, and which of them has the keyboard.
 
 import Library.Core.Collections.Handle;
-import Library.UI.Backends.{UIKitControls, UIKitFocus, UIKitPeers, UIKitWindow};
+import Library.UI.Backends.{UIKitControls, UIKitFocus, UIKitPeers, UIKitSheets, UIKitWindow};
 import Library.UI.Input.Keymap;
 import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.UIKit.RawUIKit;
@@ -114,15 +114,18 @@ class UIKitFields {
 		}
 	}
 
-	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.
-	void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
+	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it. A field under one of the
+	/// `sheets` waits for `giveKeys`.
+	void showFocus(Handle<View> handle, NodePeer peer, bool isFocused, UIKitSheets sheets) {
 		self.keys.show(self.live);
 		if (!isTextControl(peer.kind) || isFocused == (self.shown == handle)) {
 			return;
 		}
 		self.shown = isFocused ? handle : Handle();
 		if (isFocused) {
-			UIResponder_becomeFirstResponder(peer.view);
+			if (!sheets.covers(handle)) {
+				UIResponder_becomeFirstResponder(peer.view);
+			}
 		} else {
 			UIResponder_resignFirstResponder(peer.view);
 			self.window.takeKeys();
@@ -130,9 +133,9 @@ class UIKitFields {
 	}
 
 	/// Gives the keyboard to what has the focus, after its view has come into a window or another one has gone.
-	@noThrow void giveKeys() {
+	@noThrow void giveKeys(UIKitSheets sheets) {
 		try {
-			UIView? field = self.keys.viewOf(self.shown);
+			UIView? field = sheets.covers(self.shown) ? null : self.keys.viewOf(self.shown);
 			if (field == null) {
 				self.window.takeKeys();
 			} else if (!UIResponder_isFirstResponder(field)) {

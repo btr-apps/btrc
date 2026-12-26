@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Elements.
+//! A change to a part of an element: a field of it, or a call of its @mut method.
 
 import Library.Testing.Test;
 
@@ -18,6 +18,7 @@ i32 fill(Owner o) { o.a = [7, 7, 7]; o.at = 2; return 9; }
 
 void show(string what, i32[3] a, i32 at) { Console.print(f"{what} {a[0]} {a[1]} {a[2]} at {at}"); }
 
+/// From left to right: the call changes the index, and one of them the whole array, after the place is known.
 @test void anIndexIsReadBeforeTheValue() {
 	Test.prints([
 		"local 9 2 3 at 1", "field 1 9 3 at 2", "in a struct 10 9 30 at 1", "the other 10 20 30 at 1", "part 9 5",
@@ -52,6 +53,7 @@ void tell(string name, Function<void(Vector<Slot>)> code) {
 	all.push(Slot(4));
 }
 
+/// What moves or ends an element is an error then. What only stores others in the same places isn't.
 @test void theListKeepsItsLengthWhileAMethodChangesAnElement() {
 	Test.prints([
 		"push refused 3 3", "pop refused 3 3", "insert refused 3 3", "removeAt refused 3 3", "swapRemove refused 3 3",

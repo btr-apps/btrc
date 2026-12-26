@@ -1,4 +1,4 @@
-//! Moved from test_core_containers.WhatADestructorSees.
+//! The container is as the call leaves it before the first destructor runs.
 
 import Library.Testing.Test;
 
