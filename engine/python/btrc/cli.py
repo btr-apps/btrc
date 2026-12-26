@@ -14,6 +14,7 @@ Commands:
   docs-test <path>  Compile and run fenced doc samples, which can use Library.Core
   bind <pkg>        Write the C declarations that its bindings keep, from the library's headers
   lsp               Run the language server, which an editor starts
+  dap               Run a program under the debugger for an editor, which starts this
   queries [pkg]     Answer the questions of the language server or another tool, a line of JSON each
   add <pkg> <where> [version]     Depend on the package in a folder, or in a git repository: the version is a tag or
                     a whole commit, and without one the newest tag like v1.2.3
@@ -43,8 +44,8 @@ from .build import ENGINE, LANGUAGE, Inputs, alone, build
 VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
           "--language": LANGUAGE, "--target": "", "--processor": "", "--profile": "", "--as": ""}
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
-TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-test", "lsp": "btrc-editor", "live": "btrc-dev",
-         "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
+TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-test", "lsp": "btrc-editor", "dap": "btrc-editor",
+         "live": "btrc-dev", "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
 CHANGES = "add update".split()  # the commands that change what a package depends on
 
 

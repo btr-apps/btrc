@@ -133,8 +133,9 @@ Vector<string> linesOf(string text) {
 }
 
 /// Runs the samples in the doc comments of `paths`, and returns whether each does what it says. `asJSON` prints what came of each
-/// one; without it only those that fail are named.
-public bool runSamples(EngineClient engine, Vector<string> paths, Map<string, string> uses, bool asJSON, bool isNeeded = false) {
+/// one; without it only those that fail are named. Unless `line` is 0, only the sample whose first line that is runs. Versions of
+/// packages from elsewhere are those of the package at `home`.
+public bool runSamples(EngineClient engine, Vector<string> paths, Map<string, string> uses, bool asJSON, bool isNeeded = false, i64 line = 0, string? home = null) {
 	JSONNode language = engine.ask("language");
 	string folder = Directory.makeTempDir("btrc-docs-");
 	Vector<JSONValue> all = [];
@@ -142,9 +143,12 @@ public bool runSamples(EngineClient engine, Vector<string> paths, Map<string, st
 	i64 done = 0;
 	try {
 		SampleRunner runner = SampleRunner(engine, language, folder);
-		runner.prepare(uses, paths[0]);
+		runner.prepare(uses, home || paths[0]);
 		for file in DocFile.readAll(engine, paths, language["name"].text) {
 			for sample in file.samples {
+				if (line != 0 && sample.line != line) {
+					continue;
+				}
 				SampleResult result = runner.run(sample);
 				all.push(result.toJSON());
 				done += sample.mode == SampleMode.Ignore ? 0 : 1;
@@ -161,7 +165,7 @@ public bool runSamples(EngineClient engine, Vector<string> paths, Map<string, st
 		Console.print(JSON.stringify(JSONValue.Array(all), sortKeys = true));
 	}
 	if (isNeeded && done == 0) {
-		throw StateError(f"{paths[0]} has nothing to test: no program and no doc samples");
+		throw StateError(line == 0 ? f"{paths[0]} has nothing to test: no program and no doc samples" : f"{paths[0]} has no sample that starts at line {line}");
 	}
 	return failed == 0;
 }

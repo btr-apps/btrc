@@ -80,7 +80,7 @@
 
       devShells = each (pkgs: {
         default = pkgs.mkShell ({
-          packages = [ pkgs.python314 ];
+          packages = [ pkgs.python314 ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.lldb;  # Xcode has it on a Mac
         } // lib.optionalAttrs pkgs.stdenv.isLinux {
           SDKROOT = sdkRoot pkgs;
           # For the tests that need clang beside gcc. As a package it would take the name `cc`.

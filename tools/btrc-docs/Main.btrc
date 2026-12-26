@@ -3,7 +3,20 @@
 import BtrcDocs.{DocFile, Pages, SampleRunner};
 import EngineClient.EngineClient;
 import Library.Commands.{Command, CommandArguments, CommandLine};
-import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONNode};
+
+/// Adds what the samples of `package` use: the packages that it uses, and itself if it has no program.
+void addThoseOf(Map<string, string> uses, EngineClient engine, string package) {
+	JSONNode built = engine.ask("build", {"package": JSONValue.Text(package), "profile": JSONValue.Text("debug")});
+	for each in built["diagnostics"].items {
+		throw StateError(each.text);
+	}
+	JSONNode known = engine.ask("dependencies");
+	addAnswered(uses, known["uses"]);
+	if (built["executable"].isNull) {
+		uses[known["name"].text] = package;
+	}
+}
 
 i32 main(Vector<string> args) {
 	CommandLine line = CommandLine("btrc-build");
@@ -20,13 +33,21 @@ i32 main(Vector<string> args) {
 		}
 		return JSONValue.Null;
 	});
-	line.register(Command("docs-test", description = "Builds and runs the samples in doc comments, which can use Library.Core", parameters = [paths, dep, CommandParameter("json", ParameterKind.Flag, false, "Prints what came of each sample")]), (given) => {
-		EngineClient engine = EngineClient();
+	line.register(Command("docs-test", description = "Builds and runs the samples in doc comments, which can use Library.Core", parameters = [
+		paths, dep, CommandParameter("json", ParameterKind.Flag, false, "Prints what came of each sample"), CommandParameter("line", ParameterKind.Integer, description = "The first line of the only sample to run", fallback = JSONValue.Int(0)),
+		CommandParameter("package", description = "The package that the files are of. Its samples can use the packages that it uses", fallback = JSONValue.Text("")),
+	]), (given) => {
+		string? package = given.text("package").isEmpty ? null : given.text("package");
+		i64 at = given.integer("line");
+		EngineClient engine = EngineClient(package);
 		try {
 			Map<string, string> uses = {};
 			addAnswered(uses, engine.ask("language")["uses"]);
+			if (package != null) {
+				addThoseOf(uses, engine, package);
+			}
 			addNamed(uses, given.texts("dep"));
-			failed = !runSamples(engine, given.texts("paths"), uses, given.flag("json", false));
+			failed = !runSamples(engine, given.texts("paths"), uses, given.flag("json", false), isNeeded = at != 0, line = at, home = package);
 		} finally {
 			engine.close();
 		}
