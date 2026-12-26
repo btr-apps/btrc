@@ -22,6 +22,11 @@ import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.UI.Services.{FallbackServices, UIServices};
 
+/// The two rows that stand first in the menu "Edit" of every app. An app that has a command of this name puts it in their place.
+const string UNDO = "undo";
+const string REDO = "redo";
+const string EDIT_MENU = "Edit";
+
 /// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
 struct MenuRow {
 	const Command? command;
@@ -106,6 +111,31 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 	return rows;
 }
 
+/// What undoes or redoes the step called `step` in the menu bar, or null when the app has a command of that name.
+Command? historyRow(Commands commands, string name, string label, string shortcut, string? step) {
+	return commands.find(name) != null ? null : Command(name, step == null ? label : f"{label} {step}", shortcut = shortcut, menu = EDIT_MENU, section = UNDO);
+}
+
+/// All commands of a menu bar: those of the app, with Undo and Redo first in the menu "Edit". Without such a menu there is one after
+/// "File".
+Vector<Command> commandsOfBar(Commands commands) {
+	Vector<Command> all = commands.all();
+	i64 place = 0;
+	for (i64 i = all.length - 1; i >= 0; i -= 1) {
+		string menu = all[i].menu.split("/")[0];
+		place = menu == EDIT_MENU ? i : place == 0 && menu == "File" ? i + 1 : place;
+	}
+	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", commands.redoLabel);
+	if (redo != null) {
+		all.insert(place, redo);
+	}
+	Command? undo = historyRow(commands, UNDO, "Undo", "Primary+Z", commands.undoLabel);
+	if (undo != null) {
+		all.insert(place, undo);
+	}
+	return all;
+}
+
 /// A menu that something else shows, such as another menu or a view. Whoever keeps it closes it.
 struct KeptMenu {
 	const Menu menu;
@@ -124,7 +154,8 @@ public class Menu {
 	private Vector<KeptMenu> submenus = [];
 	/// How many times the rows were set.
 	private i64 changes = 0;
-	/// Whether it's the menu bar of a window or in it. Then it runs nothing while the window has a dialog open.
+	/// Whether it's the menu bar of a window or in it. Then it has Undo and Redo, and runs only commands of the app while the window has a
+	/// dialog open.
 	bool isInBar = false;
 	public bool isClosed { get; private set; } = false;
 
@@ -135,8 +166,9 @@ public class Menu {
 		self.commands = commands;
 		self.refresh = refresh;
 		@ui Function<void(string)> press = (name) => {
-			if (@weak(self)?.canRun(name) == true) {
-				commands.press(name);
+			Menu? menu = @weak(self);
+			if (menu != null) {
+				menu.run(name);
 			}
 		};
 		self.peer = servicesOfProgram().newMenu(title, press, (name) => (@weak(self)?.canRun(name) == true, commands.isOn(name) == true)) || HiddenMenu(title, press);
@@ -165,8 +197,29 @@ public class Menu {
 	}
 
 	private bool canRun(string name) {
-		@ui Function<bool()>? hasDialog = self.isInBar ? self.commands.hasDialog : null;
-		return self.commands.isEnabled(name) && !(hasDialog != null && hasDialog());
+		Command? command = self.commands.find(name);
+		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.hasDialog : null;
+		if (hasDialog != null && hasDialog()) {
+			return false;
+		}
+		if (command == null && self.isInBar) {
+			return name == UNDO ? self.commands.undoCount > 0 : name == REDO && self.commands.redoCount > 0;
+		}
+		return self.commands.isEnabled(name);
+	}
+
+	/// Does what a click on the row of `name` is for.
+	private void run(string name) {
+		if (!self.canRun(name)) {
+			return;
+		}
+		if (self.commands.find(name) != null) {
+			self.commands.press(name);
+		} else if (name == UNDO) {
+			self.commands.undo();
+		} else {
+			self.commands.redo();
+		}
 	}
 
 	/// Shows `shown` in place of the commands that are in the menu. When that fails, the menu keeps those.
@@ -260,12 +313,16 @@ public class Menu {
 	}
 }
 
-/// The menu bar of an app, with the menus that its commands name: `"File"`, or `"File/Export"` for a menu in a menu.
+/// The menu bar of an app, with the menus that its commands name: `"File"`, or `"File/Export"` for a menu in a menu. "Edit" is always
+/// there, and has Undo and Redo first, with the name of the step that they're about.
 public class MenuBar {
 	private const Menu root;
 	private const Commands commands;
 	/// The `listRevision` of the commands that are shown, or -1 before the first time.
 	private i64 shownRevision = -1;
+	/// The steps that Undo and Redo name.
+	private string? shownUndo = null;
+	private string? shownRedo = null;
 	public bool isClosed { get; private set; } = false;
 
 	public MenuBar(Commands commands) {
@@ -283,12 +340,16 @@ public class MenuBar {
 	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu
 	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
 	public void update() {
-		Vector<Command> all = self.commands.all();
-		if (self.isClosed || self.shownRevision == self.commands.listRevision) {
+		Vector<Command> all = commandsOfBar(self.commands);
+		string? undo = self.commands.undoLabel;
+		string? redo = self.commands.redoLabel;
+		if (self.isClosed || self.shownRevision == self.commands.listRevision && self.shownUndo == undo && self.shownRedo == redo) {
 			return;
 		}
 		self.root.setRows(rowsAt("", all));
 		self.shownRevision = self.commands.listRevision;
+		self.shownUndo = undo;
+		self.shownRedo = redo;
 	}
 
 	/// Makes this the menu bar of the app: `NSApplication.mainMenu` on macOS.
@@ -297,8 +358,8 @@ public class MenuBar {
 		self.root.peer.installAsMenuBar();
 	}
 
-	/// Clicks the row of the command called `name`. False if no menu has it, if the command can't run now, or while the window
-	/// has a dialog open.
+	/// Clicks the row of the command called `name`, or of "undo" and "redo". False if no menu has it, if the command can't run now, or
+	/// while the window has a dialog open and the command isn't one of the app.
 	public bool triggerItem(string name) {
 		self.ensureOpen();
 		self.update();

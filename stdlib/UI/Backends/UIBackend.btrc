@@ -28,6 +28,9 @@
 //!   and at last the system. What `pressKey` takes, the system doesn't get.
 //! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
 //!   field, the backend calls `host.setFocus`, and not for a move that it has made itself.
+//! - The active window: `session.setActive(true)` when the system gives the window the keys, and `false` when it takes them away.
+//!   With several windows, a command of the menu bar asks and tells in the one that was active last. A press on a control or a view
+//!   says that by itself.
 //! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`.
 //!
 //! **Frames.** The display drives them. The session finds out by itself that something has changed, and then calls `askForFrame`.
@@ -54,7 +57,8 @@
 //! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size.
 //! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
 //!   A color that the app gives the button goes before that.
-//! - Menus show the keys of a command that `commands.keysOf` gives.
+//! - Menus show the keys of a command that `commands.keysOf` gives. The menu "Edit" has Undo and Redo first, as rows like all others
+//!   with the names `undo` and `redo`. A system that puts two of its own there takes those away.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
 //!   `session.measureAgain()`. It reads `formLook` again as well.
 //! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
@@ -220,7 +224,8 @@ public interface IUIApplication {
 
 	/// Whether the package of the app says that it can have more windows: `many-windows` under `[app]` in its btrc.toml, which the tool
 	/// that packs the app writes where the system looks before the app runs, as in the manifest on Android and in Info.plist on an iPad.
-	/// Null for a program that isn't packed, and on a system that needs no such word. If it isn't what `UI.run` gets, that fails.
+	/// Null for a program that isn't packed, and on a system that needs no such word. The app has to have a `newWindow`, or more than one
+	/// window at its start, exactly when it's true. If not, `UI.run` fails.
 	bool? isPackedForManyWindows { get; }
 
 	/// Whether the system keeps the keys `shortcut` for itself, so that the app never gets them, such as Alt+F4 on Windows and Cmd+Tab on
