@@ -323,6 +323,9 @@ class View {
 	private State<i64> scrolls = State(0);
 	private bool isAtStart = true;
 	private bool hasScrolled = false;
+	/// The item after the first row that the list still has, if that row goes now. A new filter can have it, and this view can know that
+	/// before the row goes, if it asks for its rows to scroll.
+	private Handle<i64> follower = Handle<i64>();
 	/// What the last frame did, for a report.
 	public string log = "";
 
@@ -330,6 +333,13 @@ class View {
 		self.place.first = first;
 		self.hasScrolled = true;
 		self.scrolls.value += 1;
+	}
+
+	/// Called before some items of the list go.
+	public void beforeRemoval(StateList<i64> list, Selection some) {
+		i64 at = self.keys.isEmpty ? list.length : list.placeOf(self.keys[0]);
+		while (at < list.length && some.has(list.keyAt(at))) { at += 1; }
+		self.follower = at < list.length ? list.keyAt(at) : Handle<i64>();
 	}
 
 	/// Returns what is wrong with the rows that it shows.
@@ -353,8 +363,11 @@ class View {
 		bool isKnown = top >= 0 && list[top] % parts == 0 || filter != null && filter.isFilled;
 		if (wrong == "" && top >= 0 && isKnown && !self.isAtStart) {
 			while (top < list.length && list[top] % parts != 0) { top += 1; }
-			if (top < list.length && (self.keys.isEmpty || list.placeOf(self.keys[0]) > top || list.placeOf(self.keys[self.keys.length - 1]) < top)) { wrong = f"{top} was the first row and isn't there"; }
+			i64 least = self.follower.isNone ? top : list.placeOf(self.follower);
+			while (least < top && list[least] % parts != 0) { least += 1; }
+			if (top < list.length && (self.keys.isEmpty || list.placeOf(self.keys[0]) > top || list.placeOf(self.keys[self.keys.length - 1]) < least)) { wrong = f"{top} was the first row and isn't there"; }
 		}
+		self.follower = Handle<i64>();
 		// While only a part of the rows is known, number 0 can have others above it.
 		self.isAtStart = self.place.first == 0;
 		for (i64 i = self.isAtStart && !self.keys.isEmpty ? list.placeOf(self.keys[0]) - 1 : -1; i >= 0 && self.isAtStart; i -= 1) {
@@ -430,7 +443,7 @@ void main() {
 						Selection some = Selection();
 						i64 kind = random.nextRange(0, 4);
 						for (i64 i = random.nextRange(0, 3); i >= 0; i -= 1) { some.add(view.keys[Math.min(kind == 3 ? i : random.nextRange(0, ROOM), view.keys.length - 1)]); }
-						if (kind == 1) { list.move(some, random.nextRange(0, list.length + 1)); } else if (kind == 2) { list.insert(Math.max(0, list.placeOf(view.keys[0])), 0); } else { list.remove(some); }
+						if (kind == 1) { list.move(some, random.nextRange(0, list.length + 1)); } else if (kind == 2) { list.insert(Math.max(0, list.placeOf(view.keys[0])), 0); } else { for each in views { each.beforeRemoval(list, some); } list.remove(some); }
 					}
 				}
 				bindings.runChanged();
