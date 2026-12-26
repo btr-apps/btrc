@@ -1,7 +1,7 @@
 # What plays, on the lock screen, in the desktop's media controls and for the media keys.
 [package]
 name = "Library.Audio.NowPlaying"
-stdlib = ["Library.Core", "Library.Audio", "Library.Audio.NowPlaying.Android", "Library.Audio.NowPlaying.Apple", "Library.Commands", "Library.Interop.Android", "Library.Net", "Library.System", "Library.System.DBus"]
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.NowPlaying.Android", "Library.Audio.NowPlaying.Apple", "Library.Audio.NowPlaying.Windows", "Library.Commands", "Library.Interop.Android", "Library.Interop.WindowsRuntime", "Library.Net", "Library.System", "Library.System.DBus"]
 
 [[platform.modules]]
 module = "Library.Audio.NowPlaying.PlatformNowPlaying"
@@ -20,7 +20,12 @@ file = "PlatformNowPlayingAndroid.btrc"
 
 [[platform.modules]]
 module = "Library.Audio.NowPlaying.PlatformNowPlaying"
-os = ["windows", "web"]
+os = ["windows"]
+file = "PlatformNowPlayingWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.NowPlaying.PlatformNowPlaying"
+os = ["web"]
 file = "PlatformNowPlayingNone.btrc"
 
 [[platform.modules]]
@@ -44,3 +49,7 @@ modules = ["MPRISPlayer.btrc"]
 [[platform.modules]]
 os = ["android"]
 modules = ["AndroidNowPlaying.btrc", "AndroidSoundKeeper.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["WindowsNowPlaying.btrc"]

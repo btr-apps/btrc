@@ -254,6 +254,8 @@ class MPRISPlayer implements IPlayingPlace {
 		} catch (IError neverComes) {}
 	}
 
+	public i64 repeatAfter { get => 0; }
+
 	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
 		self.link.show(track, before, cover, wishes);
 	}

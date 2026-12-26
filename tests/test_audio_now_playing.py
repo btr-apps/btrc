@@ -15,9 +15,11 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 from btrc.build import build
 
+from tests import native_sdks, real_headers
 from tests.test_audio_graph import ROOT, manifest
 from tests.test_system_dbus import private_bus
 
@@ -242,6 +244,98 @@ void main() {
         self.assertEqual(lines, ["false", "So What Paused at 0 next true back false", "as Kind of Blue 562000000",
                                  "Blue in Green Paused at 0 next false back true", "true"])
 
+
+
+WINDOWS_APP = """
+import Library.System.{File, Path, Process};
+
+void main() {
+	Album album = Album(["So What", "Blue in Green"]);
+	string folder = Path.parent(Process.executablePath());
+	MemoryRange<u8> cover = File.readBytes(Path.join(folder, "cover.png"));
+	NowPlaying? shown = NowPlaying(album.commands, () => {
+		Track? track = album.track();
+		return track == null ? null : Track(track.playback, track.title, artist = track.artist, album = track.album, cover = cover);
+	}, next = album.next, previous = album.previous);
+	album.player.play();
+	string said = "";
+	MainQueue<string> answers = MainQueue<string>((text) => { said = text; });
+	MainSender<string> sender = answers.sender;
+	Map<string, string> names = {"PLAYER": Path.fileName(Process.executablePath())};
+	Task<void> remote = spawn(() => {
+		ProcessOutput done = Process.run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.join(folder, "remote.ps1")], env = names);
+		sender.send(done.stdout + done.stderr);
+	});
+	// The other program ends with the player, once it plays the second song.
+	i64 end = Clock.monotonicNanos() + 200000000000;
+	while (said == "" && Clock.monotonicNanos() < end) {
+		MainThread.waitForValues(20000000);
+		if (album.number.value == 1 && album.player.isPlaying) { shown = null; }
+	}
+	Console.print(said.trim());
+	Console.print(f"'{shown?.failure || ""}'");
+}
+"""
+
+# What another program sees of the player, and what it does with it: Windows shows that program the same as its own controls get.
+REMOTE = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+function Get-Answer($operation, $type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation)); [void]$task.Wait(20000); $task.Result }
+$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$manager = Get-Answer ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+function Get-Track($session) { Get-Answer ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]) }
+$name = $env:PLAYER + '*'
+function Find-Session { $manager.GetSessions() | Where-Object { $_.SourceAppUserModelId -like $name } | Select-Object -First 1 }
+function Wait-For($what, $isSo) { for ($i = 0; $i -lt 300; $i++) { if (& $isSo) { return }; Start-Sleep -Milliseconds 100 }; "it never came: $what"; exit 1 }
+Wait-For 'the player' { $script:session = Find-Session; $session -and (Get-Track $session).Title -eq 'So What' -and $session.GetPlaybackInfo().PlaybackStatus -eq 'Playing' }
+$track = Get-Track $session
+$place = $session.GetTimelineProperties()
+"$($track.Title), $($track.Artist), $($track.AlbumTitle), $($place.EndTime.TotalSeconds) s"
+"picture of $((Get-Answer ($track.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])).Size) bytes"
+$can = $session.GetPlaybackInfo().Controls
+"next $($can.IsNextEnabled) back $($can.IsPreviousEnabled)"
+$first = $place.LastUpdatedTime
+Wait-For 'the place again' { $session.GetTimelineProperties().LastUpdatedTime -gt $first }
+$null = Get-Answer ($session.TryPauseAsync()) ([bool])
+Wait-For 'the pause' { $session.GetPlaybackInfo().PlaybackStatus -eq 'Paused' }
+$null = Get-Answer ($session.TryChangePlaybackPositionAsync(1000000000)) ([bool])
+Wait-For 'the place' { $session.GetTimelineProperties().Position.TotalSeconds -eq 100 }
+$null = Get-Answer ($session.TrySkipNextAsync()) ([bool])
+Wait-For 'the next song' { (Get-Track $session).Title -eq 'Blue in Green' }
+Wait-For 'its keys' { $can = $session.GetPlaybackInfo().Controls; -not $can.IsNextEnabled -and $can.IsPreviousEnabled }
+$null = Get-Answer ($session.TryPlayAsync()) ([bool])
+Wait-For 'the end' { -not (Find-Session) }
+'gone'
+"""
+
+
+@unittest.skipUnless(real_headers.REAL_WINDOWS, "needs Windows, which a `wine` first on PATH stands for")
+class WindowsTests(unittest.TestCase):
+    def test_another_program_finds_the_player_and_controls_it(self):
+        with tempfile.TemporaryDirectory() as raw:
+            folder = Path(raw).resolve()
+            package = folder / "App"
+            package.mkdir()
+            (package / "btrc.toml").write_text(manifest(
+                "App", "Library.Core", "Library.Audio", "Library.Audio.NowPlaying", "Library.Commands", "Library.System"))
+            uses, own = [line for line in WINDOWS_APP.splitlines() if line.startswith("import ")], [line for line in WINDOWS_APP.splitlines() if not line.startswith("import ")]
+            (package / "Main.btrc").write_text("\n".join([*uses, APP, *own]))
+            with real_headers.system("windows", self) as windows:
+                compiler = native_sdks._script(folder / "cc", windows.compiler)
+                with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
+                    built = build(package, folder / "store", target="windows")
+            self.assertEqual(built.diagnostics, [])
+            place = Path(built.executable).parent
+            (place / "cover.png").write_bytes(png(60, 40))
+            (place / "remote.ps1").write_text(REMOTE)
+            done = subprocess.run([real_headers.wine(), built.executable], cwd=place, capture_output=True, text=True, timeout=400)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertEqual(done.stdout.splitlines(), [
+            "So What, Miles Davis, Kind of Blue, 562 s", f"picture of {len(png(60, 40))} bytes", "next True back False", "gone", "''"])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "MediaPlayer.framework is Apple's")

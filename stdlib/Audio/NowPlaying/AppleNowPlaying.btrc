@@ -96,6 +96,8 @@ class AppleNowPlaying implements IPlayingPlace {
 		} catch (IError neverComes) {}
 	}
 
+	public i64 repeatAfter { get => 0; }
+
 	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
 		AppleMediaKeys keys = self.keys || AppleMediaKeys(here(MPRemoteCommandCenter_sharedCommandCenter()), wishes);
 		self.keys = keys;
