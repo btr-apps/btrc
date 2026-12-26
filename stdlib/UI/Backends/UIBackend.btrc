@@ -67,12 +67,15 @@
 //!   contrast theme of Windows or forced colors in a browser. Then no color of the theme applies, and `colorOf` gives the person's.
 //! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
 //!   A color that the app gives the button goes before that.
-//! - Menus show the keys of a command that `commands.keysOf` gives. The menu "Edit" has Undo and Redo first, as rows like all others
+//! - Menus show the keys of a command that `commands.keysOf` gives, as `KeyChord.shown` writes them where the system doesn't do that. The menu "Edit" has Undo and Redo first, as rows like all others
 //!   with the names `undo` and `redo`. A system that puts two of its own there takes those away.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
 //!   `session.measureAgain()`. It reads `viewLook` and `formLook` again as well.
 //! - Room and corners: `viewLook` has the numbers of the system for views that an app gives none, and the tree has them like any others.
+//!   Only cards, sheets, buttons and fields have a `cornerRadiusOf` that the app didn't ask for. The layer behind a dialog, a pane and a
+//!   column with a background have none, so they fill their place to its corners.
 //!   `rowHeight` is the least height of a row that a person presses: 44 points on iOS and 48 on Android, and more for large texts.
+//!   `openerWidth` is the same for the button of a branch, whose arrow the backend shows in the middle, as large as the system's.
 //! - Dialogs: `ViewLook.dimming` says how dark the window behind one gets. The library draws that, and all of the window but the dialog
 //!   takes no input, except for the commands of the menu bar with `Command.ofApp`.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
@@ -99,7 +102,8 @@
 //! `reducesMotion` is what the person has chosen in the system. Then nothing moves, and all of it is at its end at once. When they
 //! change that, the backend calls `session.readColorsAgain()`.
 //!
-//! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. A cell of a list also tells which item it shows:
+//! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. What the app names with `labeled` has that in
+//! `ariaLabelOf`, and `isListOf(host, node)` says that a node is a list, for "Songs, list". A cell of a list also tells which item it shows:
 //! `shownItemOf(host, node)` gives its place, the count of all items, and whether it's selected. In a tree it also gives the level and
 //! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
 //! works that out when the system asks, and nobody keeps it. Where the system has to be told, `PROP_BIT_ITEM` says when.

@@ -9,10 +9,12 @@ test that begins with an empty store makes only what is its own. A test of the s
 every program uses.
 """
 
+import multiprocessing
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ProcessPoolExecutor
@@ -50,11 +52,18 @@ def made(store: Path, each: str, jobs: int) -> tuple[str, list[str]]:
     return f"{each}: {len(result.ran())} jobs in {result.seconds:.1f} s", result.diagnostics
 
 
+def leave_with_parent() -> None:
+    """Ends this worker when the process that started it ends, also when that was killed. Nothing else tells it: each
+    worker holds both ends of the pipe on which it waits for work."""
+    parent = multiprocessing.parent_process()
+    threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
+
+
 def fill(store: Path, packages: list[str], jobs: int) -> None:
     """Builds the first package alone, since the others use what it makes, and then several at once. The last line says
     what the store hasn't got."""
     started, wrong = time.perf_counter(), []
-    with ProcessPoolExecutor(BESIDE) as pool:
+    with ProcessPoolExecutor(BESIDE, initializer=leave_with_parent) as pool:
         first = made(store, packages[0], jobs)
         others = [pool.submit(made, store, each, max(2, jobs // 3)) for each in packages[1:]]
         for each, (said, errors) in zip(packages, (first, *(other.result() for other in others))):

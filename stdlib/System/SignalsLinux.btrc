@@ -4,6 +4,7 @@
 //! this program ever runs in the middle of another thread's work.
 
 import Library.Core.Time.{Clock, Duration};
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.System.ProcFile;
 import Library.System.RawPosix;
@@ -64,9 +65,7 @@ class PlatformSignalListener {
 				if (e.code == i32(EAGAIN())) {
 					return null;
 				}
-				if (e.code != i32(EINTR())) {
-					throw e;
-				}
+				passInterrupted(e);
 			}
 		}
 		return null;

@@ -152,7 +152,9 @@ public class View {
 		});
 	}
 
-	/// The text that a form writes beside the view. A control that shows a command's value has the value's label already.
+	/// The text that names the view. A form writes it beside the view, and a screen reader says it with what the view is, as "Songs, list".
+	/// A label and a button say their own text instead. `describe` gives a screen reader something else to say, and leaves the form as it is.
+	/// A control that shows a command's value has the value's label already.
 	public View labeled(string text) {
 		self.caption = text;
 		return self;
@@ -173,7 +175,7 @@ public class View {
 		});
 	}
 
-	/// What a screen reader says for the view. A control with a label has one already.
+	/// What a screen reader says for the view, instead of its label.
 	public View describe(@lazy @ui Function<string(TextBuffer)> text) {
 		return self.bindText(text, (host, node, now) => {
 			host.tree.setARIALabel(node, now);
@@ -292,8 +294,8 @@ public class View {
 		});
 	}
 
-	/// How round the view's corners are. The system says how many points that is. A surface, a popover and a dialog have the system's
-	/// usual corners without it.
+	/// How round the view's corners are. The system says how many points that is. A surface, a popover, a dialog and the selected row of a
+	/// list have the system's usual corners without it, and so do buttons and fields. Everything else has none, also with a background.
 	public View corner(Corner corner) {
 		return self.withBehind((host, node) => {
 			takeCorner(host, node, corner);
@@ -336,6 +338,10 @@ public class View {
 		return host.createChild(parent, self.kind, self.tag, (node) => {
 			if (!self.hasRoom && (self.fixedWidth > 0.0 || self.fixedHeight > 0.0)) {
 				host.tree.setPreferredSize(node, self.fixedWidth, self.fixedHeight);
+			}
+			if (self.kind != ControlKind.Label && self.kind != ControlKind.Button) {
+				// What `describe` says comes after it.
+				host.tree.setARIALabel(node, self.caption);
 			}
 			for step in self.steps {
 				if (!self.hasRoom || !step.isAboutAll) {

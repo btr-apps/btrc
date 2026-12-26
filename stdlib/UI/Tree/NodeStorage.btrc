@@ -42,6 +42,17 @@ const i64 MAX_NODE_STORAGE_CAP = 1048576;
 const f64 DEFAULT_MAX_EXTENT = 1000000.0;
 const f64 DEFAULT_CORNER_RADIUS = 6.0;
 
+/// Whether a node of `kind` has round corners when nobody says so: a card, a sheet, a button and a field. What only holds or shows
+/// something hasn't, since it can fill the window.
+@inline @noThrow bool isRound(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker, ControlKind.SegmentedControl:
+			return true;
+		default:
+			return false;
+	}
+}
+
 /// A binding that ends with its node, and the next one of the same node.
 class NodeBinding {
 	Binding binding;
@@ -395,7 +406,7 @@ class NodeStorage {
 		// What an app shows or draws itself gets no frame that it hasn't asked for.
 		bool isPlain = kind == ControlKind.Image || kind == ControlKind.Canvas;
 		self.borderWidths[s] = isPlain ? 0.0 : 1.0;
-		self.cornerRadii[s] = isPlain ? 0.0 : DEFAULT_CORNER_RADIUS;
+		self.cornerRadii[s] = isRound(kind) ? DEFAULT_CORNER_RADIUS : 0.0;
 		self.fonts[s] = TextFont.of(Font.Body);
 		self.laidTexts[s] = LaidText();
 		self.mostLines[s] = 0;

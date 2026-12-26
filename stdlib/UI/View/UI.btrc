@@ -10,13 +10,12 @@ import Library.Core.Text.TextBuffer;
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
-import Library.UI.Layout.GridTrack;
+import Library.UI.Layout.{GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Layout.LayoutAlign;
 import Library.UI.Services.UIServices;
 import Library.UI.Tree.{ControlHost, LookParts, RunningApp};
 import Library.UI.View.Axis;
@@ -40,8 +39,17 @@ public enum PickerStyle : u8 {
 	Segments = 1,
 }
 
-/// How wide and high the button is that opens a node of a tree, and how far each level is moved in.
-const f64 OPENER_SIZE = 24.0;
+/// How far each level of a tree is moved in.
+const f64 BRANCH_STEP = 24.0;
+
+/// Shows the keys of a command, as the system writes them.
+View keysLabel(@ui Function<string()> keys) {
+	return View(ControlKind.Label).font(Font.Caption).color(Ink.TextSecondary).with((host, node) => {
+		host.bind(node, (live) => {
+			live.tree.setText(node, KeyChord.shown(keys(), live.isApple));
+		});
+	});
+}
 
 /// The size of the command palette. Where it's a sheet, it's as wide as the window.
 const f64 PALETTE_WIDTH = 460.0;
@@ -270,7 +278,7 @@ public class UI {
 		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
 			host.tree.setValue(node, now);
 		});
-		return parameter != null ? UI.named(slider, parameter.label) : slider;
+		return parameter != null ? slider.labeled(parameter.label) : slider;
 	}
 
 	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that
@@ -320,7 +328,7 @@ public class UI {
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
-		return field != null ? UI.named(typed, field.label) : typed;
+		return field != null ? typed.labeled(field.label) : typed;
 	}
 
 	/// A switch for `value`. A document's flag brings its label, and turning it is one undo step.
@@ -333,7 +341,7 @@ public class UI {
 		}).bind<bool>(() => value.value, (host, node, now) => {
 			host.tree.setChecked(node, now);
 		});
-		return field != null ? UI.named(toggle, field.label) : toggle;
+		return field != null ? toggle.labeled(field.label) : toggle;
 	}
 
 	/// How much of something is done, from 0 to 1.
@@ -354,14 +362,7 @@ public class UI {
 		}).bind<i64>(() => value.value, (host, node, now) => {
 			host.tree.setSelectedIndex(node, now);
 		});
-		return UI.named(picker, value.label);
-	}
-
-	/// Gives a control the label of its value: a form writes it, and a screen reader says it.
-	private static View named(View control, string label) {
-		return control.labeled(label).with((host, node) => {
-			host.tree.setARIALabel(node, label);
-		});
+		return picker.labeled(value.label);
 	}
 
 	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(photos)`.
@@ -409,6 +410,7 @@ public class UI {
 		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
 		return View(ControlKind.Viewport).grow().with((host, node) => {
 			shown.node = node;
+			host.handlersFor(node).isList = true;
 			if (selection != null) {
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);
@@ -480,7 +482,7 @@ public class UI {
 			});
 		});
 		View list = UI.items<Command>(found.value, (command) => {
-			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(commands.keysOf(command.value)).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
+			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
 				host.bind(node, (live) => {
 					live.tree.setPadding(node, live.look.view.gap, 0.0, live.look.view.gap, 0.0);
 				});
@@ -489,7 +491,7 @@ public class UI {
 					commands.press(command.value.name);
 				});
 			}).enabled(commands.isEnabled(command.value.name));
-		}, ItemLayout.SystemRows).grow();
+		}, ItemLayout.SystemRows).labeled("Commands").grow();
 		return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
 	}
 
@@ -512,11 +514,16 @@ public class UI {
 			host.onToggled(button, (_button, _isOpen) => {
 				tree.toggle(node.key);
 			});
-		}).visible(tree.hasChildren(node.key)).size(OPENER_SIZE, OPENER_SIZE);
+			host.bind(button, (live) => {
+				live.tree.setPreferredSize(button, live.look.view.openerWidth, 0.0);
+			});
+		}).visible(tree.hasChildren(node.key)).align(LayoutAlign.Stretch);
 		return UI.row([opener, content.grow()]).with((host, row) => {
 			host.bind(row, (live) => {
-				f64 edge = live.look.view.gap;
-				live.tree.setPadding(row, edge + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, edge, 0.0);
+				ViewLook look = live.look.view;
+				// A node without a button begins where its neighbors do.
+				f64 opener = tree.hasChildren(node.key) ? 0.0 : look.openerWidth + look.gap;
+				live.tree.setPadding(row, look.gap + f64(tree.depthAt(node.index)) * BRANCH_STEP + opener, 0.0, look.gap, 0.0);
 			});
 			host.bind(row, (live) => {
 				bool _open = tree.isOpen(node.key) && tree.hasChildren(node.key);

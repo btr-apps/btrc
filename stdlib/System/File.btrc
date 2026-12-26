@@ -1,9 +1,8 @@
 //! Files: open ones, and what can be done with the path of one.
 
-import Library.Core.Bytes.ByteStream;
+import Library.Core.Bytes.{ByteQueue, ByteStream};
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
-import Library.System.InputBuffer;
 
 const i64 FILE_CHUNK_SIZE = 16384;
 const u32 PERMISSION_BITS = 0o777;
@@ -125,13 +124,13 @@ public class File implements IByteStream {
 	/// tell its size, or grows meanwhile, is read to its end as well. A file that is larger than the memory throws `OutOfMemory`.
 	public MemoryRange<u8> readAll() {
 		// With one byte more than there should be, the last read finds the end.
-		InputBuffer input = InputBuffer(Math.satAdd(self.expectedLength(), 1));
-		i64 got = self.read(input.room());
+		ByteQueue input = ByteQueue(Math.satAdd(self.expectedLength(), 1));
+		i64 got = self.read(input.room(1));
 		while (got > 0) {
-			input.add(got);
-			got = self.read(input.room());
+			input.keep(got);
+			got = self.read(input.room(1));
 		}
-		return input.bytes();
+		return input.takeAll();
 	}
 
 	/// How much there is still to read, as far as the system knows. Pipes, devices and the files in `/proc` don't tell.

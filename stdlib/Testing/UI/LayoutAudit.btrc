@@ -152,6 +152,12 @@ public class LayoutAudit {
 		return !needsOne || isField && !node.placeholder.trim().isEmpty;
 	}
 
+	/// Whether `node` is a picture, a canvas or a list, whose name nobody can see from what it shows. A text beside one says what it is.
+	private static bool isUnclear(UIInspectNode node, bool hasTextBeside) {
+		bool isDrawn = node.kind == ControlKind.Image || node.kind == ControlKind.Canvas;
+		return (isDrawn && !hasTextBeside || node.role == "list") && node.ariaLabel.trim().isEmpty && node.title.trim().isEmpty;
+	}
+
 	private static LayoutViolation wrong(UIInspectNode node, string code, string message) {
 		return LayoutViolation(QASeverity.Error, code, message, node.handle, node.tag, rect = node.frame);
 	}
@@ -361,8 +367,13 @@ public class LayoutAudit {
 				violations.push(LayoutAudit.wrong(node, "unnamed_control", f"{controlKindName(node.kind)} \"{label}\" has no {missing}"));
 			}
 
-			// 7. Top-level chrome area accumulation (avoid double-counting nested chrome).
 			i64? par = parentIdx[i];
+			if (LayoutAudit.isUnclear(node, par != null && named[par])) {
+				string what = node.role == "list" ? "list" : controlKindName(node.kind);
+				violations.push(LayoutViolation(QASeverity.Warning, "unnamed_view", f"{what} \"{label}\" has no name for a screen reader: `labeled` or `describe` gives it one", node.handle, node.tag, rect = r));
+			}
+
+			// 7. Top-level chrome area accumulation (avoid double-counting nested chrome).
 			bool parChrome = par != null && inChrome[par];
 			if (isChromeNode(node) && !parChrome && overlays[i] < 0) {
 				f64 area = r.width * r.height;
