@@ -3,6 +3,14 @@
 import Library.System.RawSpawn;
 import Library.System.Signal;
 
+/// Makes a child hold back every signal, for as long as it runs. Returns the flag for `attributes`.
+i16 holdAllSignals(posix_spawnattr_t attributes) {
+	MemoryRange<u32> all = MemoryRange.allocate<u32>(1);
+	all[0] = ~u32(0);
+	posix_spawnattr_setsigmask(attributes, all);
+	return i16(POSIX_SPAWN_SETSIGMASK());
+}
+
 /// Gives a child its signals back: it would ignore those that this program ignores for its listener. Returns the flag for `attributes`.
 i16 childSignals(posix_spawnattr_t attributes) {
 	u32 taken = ListenedSignals.bits();

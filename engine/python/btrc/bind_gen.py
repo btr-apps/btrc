@@ -260,7 +260,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
                      for method in each.get("methods", ())]
         return conv, read_foreign(conv, [*job["symbols"], *overrides], paths) if paths else RawUnit()
     conv, unit = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
-    unit.declared = [row for name, _, real in job["files"] if real for row in bind_headers.rows(real)]
+    unit.declared = [row for *_, real in job["files"] if real for name, row in bind_headers.rows(real).items()
+                     if name not in conv.syntax["c_library"]]
     return conv, unit
 
 
@@ -301,7 +302,8 @@ def run_bind_job(job: dict) -> bytes:
             extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, more)
         made = {"diagnostics": [], "link_flags": classified.link_flags, "classes": classes,
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, extra_blocks)}
-    except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
+    # An OSError isn't among them: the store would give it back after the disk is all right again.
+    except (BindingError, reader.LanguageError, ValueError, IndexError, KeyError) as err:
         name = f"{job['module']}: " if isinstance(err, BindingError) else ""
         note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
         made = {"diagnostics": stated([f"{name}{err}{note}"])}

@@ -54,7 +54,7 @@ def bind(workspace) -> list[str]:
             "hashes": {path.as_posix(): found for path, found in read.items()},
             "libraries": libraries["files"].get(entry["module"], []),
             "tags": [*conv.syntax_union("struct_kw", "union_kw", "enum_kw")], "enums": [*conv.syntax_union("enum_kw")],
-            "mapped": [*conv.type_maps], "handles": conv.handles, "types": [*unit.types], "sized": [*unit.sized],
+            "handles": conv.handles, "types": [*unit.types], "sized": [*unit.sized],
             "functions": {name: each.symbol for name, each in unit.functions.items()},
             "constants": {name: each.value for name, each in unit.consts.items()},
             "methods": [[[rule["of"], rule["functions"]] for rule in bind_com.method_rules(each)]
