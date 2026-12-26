@@ -191,7 +191,7 @@ class Emulator(Device):
         there = f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
         self.adb("shell", "mkdir", "-p", f"{there}/room")
         try:
-            self.copy(["tar", "-c", "-C", room, "."], ["shell", "-T", f"tar -x -p -C {there}/room"])
+            self.copy(["tar", "-c", "--owner=shell:2000", "--group=shell:2000", "-C", room, "."], ["shell", "-T", f"tar -x -p -C {there}/room"])
             if program.suffix == ".apk":
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
                     done = self.app(program, arguments, timeout, there, streams)
