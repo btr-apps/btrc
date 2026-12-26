@@ -489,7 +489,7 @@ string topRow(UISession session, View list) {
 	Handle<View> first = Handle();
 	f64 top = 1000000.0;
 	for node in session.inspectTree() {
-		if (node.parentHandle == list.handle && node.visible && node.frame.y > -20.0 && node.frame.y < top) {
+		if (node.parentHandle == list.handle && node.visible && node.frame.bottom > 0.0 && node.frame.y < top) {
 			top = node.frame.y;
 			first = node.handle;
 		}
@@ -619,9 +619,47 @@ void waiting(ItemLayout layout) {
 	} finally { session.close(); }
 }
 
+/// A new filter comes while the view is at the end, and in the same frame a person scrolls to the start or to the middle. One step of the
+/// filter takes longer than a frame, so the rows there are still those of the last filter when the view gets there.
+void jumping(ItemLayout layout, f64 distance) {
+	StateList<string> list = named(4000);
+	State<string> end = State("");
+	Filtered<string> some = list.filtered((song) => {
+		i64 until = Clock.monotonicNanos() + (end.value == "" ? 0 : 5000);
+		while (Clock.monotonicNanos() < until) {}
+		return song.endsWith(end.value);
+	});
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View rows = UI.items<string>(some, (song) => UI.row([UI.label(song.value)]), layout);
+		UI.window("Songs", 200, 200).body(rows).mount(session.host);
+		i64 _all = some.length;
+		session.sync();
+		bool isRight = true;
+		for digit in ["3", "8", "5"] {
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100000.0));
+			end.value = digit;
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, distance));
+			for (i64 frame = 0; frame == 0 || some.isRunning; frame += 1) {
+				for node in session.inspectTree() {
+					if (node.parentHandle == rows.handle && node.visible && node.frame.bottom > 0.0 && node.frame.y < 200.0) {
+						isRight = isRight && songIn(session, node.handle).endsWith(digit);
+					}
+				}
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+		}
+		Console.print(f"a jump with a new filter: only its rows {isRight}, and in the end {topRow(session, rows)}");
+	} finally { session.close(); }
+}
+
 void main() {
 	fitted(false);
 	fitted(true);
+	jumping(ItemLayout.Rows(20.0), -100000.0);
+	jumping(ItemLayout.Rows(20.0), -30000.0);
+	jumping(ItemLayout.FittedRows(20.0), -100000.0);
 	waiting(ItemLayout.Rows(20.0));
 	waiting(ItemLayout.FittedRows(20.0));
 	for onThreads in [false, true] {

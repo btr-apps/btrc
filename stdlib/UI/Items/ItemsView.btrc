@@ -15,6 +15,9 @@ import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 /// Up to how many items a selection from one item to another grows or shrinks one by one.
 const i64 FEW_ITEMS = 64;
 
+/// How often a view asks a filter that still runs for the rows at the place where it is then.
+const i64 MOST_ASKS = 4;
+
 /// Heights that differ by less are the same.
 const f64 SAME_HEIGHT = 0.001;
 
@@ -126,14 +129,8 @@ class ItemsView<T> {
 		self.followPosition();
 		var settled = self.settle(items, filter, layout, size, wanted, followsEnd);
 		if (filter != null) {
-			// Only now it's known which rows are seen. The filter looks at those, and that can give them other numbers.
-			var (there, scroll, _bar) = settled;
-			i64 top = there.firstInView(scroll);
-			var (_first, bottom) = there.seen(scroll);
-			self.viewPlace.first = top;
-			self.viewPlace.room = Math.max(there.room, bottom - top);
-			items = all.soFar(self.viewPlace);
-			settled = self.settle(items, filter, layout, size, wanted, followsEnd, scroll - there.startOf(top));
+			// `items` are the rows of this view, and have the new ones too.
+			settled = self.askForSeen(items, filter, settled, layout, size, wanted, followsEnd);
 		}
 		var (places, scroll, moved) = settled;
 		bool isRunning = filter != null && filter.isRunning;
@@ -203,6 +200,29 @@ class ItemsView<T> {
 		for (i64 i = self.slots.length; i < places.mostSeen; i += 1) {
 			host.tree.setVisible(self.slots[self.addSlot(host, items, first)].view.handle, false);
 		}
+	}
+
+	/// Has the filter look at the rows that are seen, which is known only now. That can give them other numbers, and with more rows than
+	/// before the view can come to another place, also to where a person has scrolled in this frame. The rows there can still be those of
+	/// the last filter, so it's asked again for that place. In the end the view is where the filter was asked last.
+	private (ItemPlaces, f64, f64) askForSeen(IItems<T> items, IFilteredItems<T> filter, (ItemPlaces, f64, f64) settled, ItemLayout layout, Size size, f64 wanted, bool followsEnd) {
+		var (there, scroll, bar) = settled;
+		f64 into = 0.0;
+		for (i64 asked = 0; asked < MOST_ASKS; asked += 1) {
+			i64 top = there.firstInView(scroll);
+			var (_first, bottom) = there.seen(scroll);
+			if (asked > 0 && top == self.viewPlace.first && bottom - top <= self.viewPlace.room) {
+				return (there, scroll, bar);
+			}
+			into = scroll - there.startOf(top);
+			self.viewPlace.first = top;
+			self.viewPlace.room = Math.max(there.room, bottom - top);
+			var (places, from, end) = self.settle(items.soFar(self.viewPlace), filter, layout, size, wanted, followsEnd, into);
+			there = places;
+			scroll = from;
+			bar = end;
+		}
+		return there.firstInView(scroll) == self.viewPlace.first ? (there, scroll, bar) : (there, there.startOf(self.viewPlace.first) + into, bar);
 	}
 
 	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
