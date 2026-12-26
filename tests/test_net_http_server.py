@@ -427,6 +427,15 @@ class TestHTTPServer(ServerTestCase):
             self.assertTrue(two.ends())
             stopper.join()
 
+    def test_a_web_socket_whose_client_is_gone(self) -> None:
+        assert self.server.stdout is not None
+        for leaves in (lambda sock: sock.close(), lambda sock: sock.shutdown(socket.SHUT_WR),
+                       lambda sock: sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))):
+            with self.chat() as wire:
+                wire.sock.sendall(frame(1, b"half")[:3])
+                leaves(wire.sock)
+            self.assertEqual(self.server.stdout.readline(), "left 1006 the connection is lost\n")
+
     def test_web_sockets_that_are_refused(self) -> None:
         good = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec_WebSocket_Key": base64.b64encode(b"x" * 16).decode(), "Sec_WebSocket_Version": "13"}
         for change, status in (({"Origin": "https://evil.example"}, 403), ({"Origin": "null"}, 403), ({"Sec_WebSocket_Version": "8"}, 426),

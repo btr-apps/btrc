@@ -13,7 +13,7 @@ class PlatformHTTPTransport {
 		throw PlatformError("HTTPClient.send", path = call.url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
 	}
 
-	@send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
+	@exclusive @send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
 		throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait until the web socket is open");
 	}
 

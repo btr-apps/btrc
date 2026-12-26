@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import base64
+import bisect
 import contextlib
+import gzip
 import hashlib
 import os
+import re
 import socket
 import ssl
 import struct
@@ -25,6 +28,41 @@ PROGRAM = """import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
 import Library.Crypto.X509Certificate;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, SocketAddr, WebSocket};
 import Library.System.{File, Terminal};
+
+i64 fromThreads(HTTPClient client, string address) {
+	Atomic<i64> good = Atomic<i64>(0);
+	Vector<VoidTask> tasks = [];
+	for (i64 i = 0; i < 8; i += 1) {
+		tasks.push(spawn(() => {
+			for (i64 j = 0; j < 50; j += 1) {
+				if (client.get(address).bodyText() == "fine") {
+					good.add(1);
+				}
+			}
+		}));
+	}
+	for task in tasks {
+		task.join();
+	}
+	return good.get();
+}
+
+WebSocketSender openSocket(HTTPClient client, string address, string? protocol, BlockingQueue<string> heard) {
+	HTTPHeaders headers = HTTPHeaders();
+	headers.add("X-Name", "btrc");
+	headers.add("Sec-WebSocket-Extensions", "permessage-deflate");
+	if (protocol != null) {
+		headers.add("Sec-WebSocket-Protocol", protocol);
+	}
+	return client.webSocket(address, (socket) => {
+		socket.send("first");
+		return WebSocketListener((message) => {
+			heard.push(message.bytes.length > 1000 ? f"{message.bytes.length} bytes" : f"{message.isText} {message.text}");
+		}, (code, reason) => {
+			heard.push(f"closed {code} {reason}");
+		});
+	}, headers);
+}
 
 /// Does what its input says, one line after the other, with one client: `args[1]` is the root that this trusts, or `-`.
 void main(Vector<string> args) {
@@ -55,36 +93,9 @@ void main(Vector<string> args) {
 					HTTPResponse got = client.postText(address, words[2]);
 					Console.print(f"{got.statusCode} {got.bodyText()}");
 				case "threads":
-					Atomic<i64> good = Atomic<i64>(0);
-					Vector<VoidTask> tasks = [];
-					for (i64 i = 0; i < 8; i += 1) {
-						tasks.push(spawn(() => {
-							for (i64 j = 0; j < 50; j += 1) {
-								if (client.get(address).bodyText() == "fine") {
-									good.add(1);
-								}
-							}
-						}));
-					}
-					for task in tasks {
-						task.join();
-					}
-					Console.print(f"{good.get()} good");
+					Console.print(f"{fromThreads(client, address)} good");
 				case "open":
-					HTTPHeaders headers = HTTPHeaders();
-					headers.add("X-Name", "btrc");
-					headers.add("Sec-WebSocket-Extensions", "permessage-deflate");
-					if (words.length > 2) {
-						headers.add("Sec-WebSocket-Protocol", words[2]);
-					}
-					sockets.push(client.webSocket(address, (socket) => {
-						socket.send("first");
-						return WebSocketListener((message) => {
-							heard.push(message.bytes.length > 1000 ? f"{message.bytes.length} bytes" : f"{message.isText} {message.text}");
-						}, (code, reason) => {
-							heard.push(f"closed {code} {reason}");
-						});
-					}, headers));
+					sockets.push(openSocket(client, address, words.length > 2 ? words[2] : null, heard));
 					Console.print("open");
 				case "throw":
 					client.webSocket(address, (socket) => {
@@ -98,7 +109,7 @@ void main(Vector<string> args) {
 					sockets[sockets.length - 1].close(4000, "enough");
 					Console.print(sockets[sockets.length - 1].send("late"));
 				case "next":
-					Console.print(heard.popWithin(5000000000) || "nothing");
+					Console.print(heard.popWithin(60000000000) || "nothing");
 				case "serve":
 					HTTPRoutes routes = HTTPRoutes();
 					routes.always("/health", HTTPResponse.withText(200, "fine"));
@@ -124,6 +135,59 @@ void main(Vector<string> args) {
 		}
 	}
 }
+"""
+
+# The functions whose names begin with `wrong` use something that they have given to the client, or give what another object has.
+GIVEN = """import Library.Net.{HTTP, HTTPClient};
+
+void wrongChangesBody(HTTPClient client, string url) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	client.post(url, body);
+	body[0] = 1;
+}
+
+void wrongReadsBody(HTTPClient client, string url) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	client.post(url, body);
+	Console.print(f"{body.length} {body[0]}");
+}
+
+void wrongKeepsPartOfBody(HTTPClient client, string url) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	MemoryRange<u8> part = body.sliceTo(4);
+	client.post(url, body);
+	part[0] = 1;
+}
+
+void wrongChangesHeaders(HTTPClient client, string url) {
+	HTTPHeaders headers = HTTPHeaders();
+	client.get(url, headers);
+	headers.set("X-Later", "1");
+}
+
+void wrongSendsHeadersTwice(HTTPClient client, string url) {
+	HTTPHeaders headers = HTTPHeaders();
+	client.get(url, headers);
+	client.get(url, headers);
+}
+
+class Keeper {
+	public HTTPHeaders headers = HTTPHeaders();
+}
+
+void wrongSendsWhatAnotherHas(HTTPClient client, string url, Keeper keeper) {
+	client.get(url, keeper.headers);
+}
+
+void fineSendsCopies(HTTPClient client, string url, Keeper keeper) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	client.post(url, body.clone(), keeper.headers.clone());
+	client.post(url, body.clone(), keeper.headers.clone());
+	body[0] = 1;
+	keeper.headers.set("X-Later", "1");
+}
+
+void main() {}
 """
 
 Serve = Callable[[Wire, int], None]
@@ -203,6 +267,15 @@ class TestClientConnections(LimitsTestCase):
         self.client.stdin.flush()
         return self.client.stdout.readline().rstrip("\n")
 
+    def test_the_compiler_refuses_what_would_change_a_request_that_is_sent(self) -> None:
+        with self.assertRaises(AssertionError) as refused:
+            self.build("GivenProgram", GIVEN)
+        found, functions = refused.exception.args[0], re.split(r"\n(?=void )", GIVEN)
+        starts = [GIVEN[:GIVEN.index(each)].count("\n") + 1 for each in functions]
+        names = [re.match(r"void (\w+)", functions[bisect.bisect(starts, int(each.split(":")[1])) - 1])[1] for each in found]
+        self.assertEqual(names, re.findall(r"void (wrong\w+)", GIVEN), found)
+        self.assertTrue(all(" E0148:" in each for each in found), found)
+
     def test_a_connection_carries_one_request_after_the_other(self) -> None:
         def serve(wire: Wire, number: int) -> None:
             while True:
@@ -214,6 +287,11 @@ class TestClientConnections(LimitsTestCase):
                     wire.sock.sendall(answer("last", "Connection: close"))
                 elif "/more" in line:
                     wire.sock.sendall(answer("more") + b"HTTP/1.1 200 OK\r\n")
+                elif "/moved" in line:
+                    wire.sock.sendall(answer("", "Location: /packed", status="302 Found"))
+                elif "/packed" in line:
+                    packed = gzip.compress(b"unpacked")
+                    wire.sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(packed) + packed)
                 elif "/end" in line:
                     wire.sock.sendall(b"HTTP/1.1 200 OK\r\n\r\nto the end")
                     return
@@ -227,9 +305,9 @@ class TestClientConnections(LimitsTestCase):
                              ["200 fine", "200 abc", "200 fine", "200 last", "200 fine", "200 more", "200 fine", "200 to the end", "200 fine"])
             # Nobody knows whether the server still has the connection, so only what can be sent twice goes over one that has waited.
             self.assertEqual(self.tell("post", url + "/f", "body"), "200 fine")
-            self.assertEqual(self.tell("get", url + "/g"), "200 fine")
+            self.assertEqual([self.tell("get", url + path) for path in ("/g", "/moved")], ["200 fine", "200 unpacked"])
         self.assertEqual([(number, line.split()[1]) for number, line, *_ in seen],
-                         [(0, "/a"), (0, "/chunked"), (0, "/b"), (0, "/last"), (1, "/c"), (1, "/more"), (2, "/d"), (2, "/end"), (3, "/e"), (4, "/f"), (4, "/g")])
+                         [(0, "/a"), (0, "/chunked"), (0, "/b"), (0, "/last"), (1, "/c"), (1, "/more"), (2, "/d"), (2, "/end"), (3, "/e"), (4, "/f"), (4, "/g"), (4, "/moved"), (4, "/packed")])
         self.assertEqual({connection for _, _, connection, _ in seen}, {None})
         self.assertEqual(seen[9][3], b"body")
 

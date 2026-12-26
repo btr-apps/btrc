@@ -105,7 +105,7 @@ class PlatformHTTPTransport {
 
 	/// Asks the server of `call` for a web socket, waits for its answer, and lets the poller go on with the connection. `listen` gets the
 	/// messages.
-	@send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
+	@exclusive @send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
 		HTTPRequest request = call.request;
 		HTTPFraming.addHeaders(request, call.url, call.port, self.rules);
 		string key = webSocketKey();

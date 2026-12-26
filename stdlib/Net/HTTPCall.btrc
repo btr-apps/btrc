@@ -32,6 +32,10 @@ class HTTPCall {
 		if (HTTPFraming.isRedirect(response.statusCode)) {
 			rest.headers = self.request.headers.clone();
 			rest.body = self.request.body.clone();
+			if (self.takesCompressed) {
+				// The client has added it, and does so again. Left here it would look like the program's own.
+				rest.headers.remove("Accept-Encoding");
+			}
 		}
 		HTTPCall done = HTTPCall(URL.parse(self.url.toString()), self.port, self.showsIdentity, self.deadlineNs, rest);
 		done.takesCompressed = self.takesCompressed;

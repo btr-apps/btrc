@@ -274,6 +274,10 @@ class WebSocketSession implements IHTTPSession {
 			while (!self.heardClose && self.outgoing.outbox.length < WIRE_OUTPUT_BYTES) {
 				WebSocketEvent? event = self.reader.next(wire.input);
 				if (event == null) {
+					if (wire.inputEnded) {
+						self.onEnd();
+						return;
+					}
 					break;
 				}
 				self.heardAt = now;

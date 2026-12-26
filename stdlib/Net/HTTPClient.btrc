@@ -170,7 +170,7 @@ public class HTTPClient {
 	///
 	/// `headers` are for the server, for example `Authorization`, or `Sec-WebSocket-Protocol` with the names of the protocols that the program
 	/// knows: the server takes one of them or none.
-	@send public WebSocketSender webSocket(string urlText, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen, @exclusive HTTPHeaders? headers = null) {
+	@exclusive @send public WebSocketSender webSocket(string urlText, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen, @exclusive HTTPHeaders? headers = null) {
 		URL named = URL.parse(urlText);
 		if (named.scheme != "ws" && named.scheme != "wss") {
 			throw InvalidArgumentError(f"unsupported URL scheme '{named.scheme}' (expected 'ws' or 'wss')");
