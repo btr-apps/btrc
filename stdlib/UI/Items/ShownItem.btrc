@@ -1,0 +1,69 @@
+//! ShownItem: which item of a list a view shows, for a screen reader that says "row 5 of 100,000".
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, NodeHandlers};
+import Library.UI.View.View;
+
+/// Which item a cell of `UI.items` shows, and where that is among all of them. It's worked out when somebody asks.
+public struct ShownItem {
+	/// Its place, from 0.
+	public const i64 index;
+	/// How many items there are, whether they have a cell or not. While a filter runs, it's how many it has found so far.
+	public const i64 count;
+	/// Whether it's in the selection, or null in a list without one.
+	public const bool? isSelected;
+	/// How deep it is in a tree, where 0 is the top, or null in a list.
+	public const i64? level;
+	/// Whether what is below it in the tree is shown, or null when there is nothing.
+	public const bool? isOpen;
+}
+
+/// The item that `node` shows, or null when it isn't the cell of one. A backend asks when the system does. Where the system has to be
+/// told instead, as in a browser, `PROP_BIT_ITEM` says that there is something else to tell.
+public ShownItem? shownItemOf(ControlHost host, Handle<View> node) {
+	NodeHandlers? own = host.handlers[node];
+	@ui Function<ShownItem()>? item = own.shownItem;
+	if (item == null) {
+		return null;
+	}
+	ShownItem shown = item();
+	@ui Function<(i64, bool?)()>? branch = branchIn(host, node);
+	if (branch == null) {
+		return shown;
+	}
+	var (level, isOpen) = branch();
+	return ShownItem(shown.index, shown.count, shown.isSelected, level, isOpen);
+}
+
+/// Where the row of a tree in `node` is in that tree, or null when there is none. It's mostly `node` itself.
+@ui Function<(i64, bool?)()>? branchIn(ControlHost host, Handle<View> node) {
+	NodeHandlers? own = host.handlers[node];
+	@ui Function<(i64, bool?)()>? branch = own.branch;
+	if (branch != null) {
+		return branch;
+	}
+	Handle<View> child = host.tree.firstChildOf(node);
+	while (host.tree.isValid(child)) {
+		branch = branchIn(host, child);
+		if (branch != null) {
+			return branch;
+		}
+		child = host.tree.nextSiblingOf(child);
+	}
+	return null;
+}
+
+/// Says that the cell which `node` is in has something else to tell.
+void markItem(ControlHost host, Handle<View> node) {
+	Handle<View> at = node;
+	while (host.tree.isValid(at)) {
+		NodeHandlers? own = host.handlers[at];
+		i64? slot = host.tree.slotOf(at);
+		if (slot != null && own.shownItem != null) {
+			host.tree.markDirtySlot(slot, PROP_BIT_ITEM);
+			return;
+		}
+		at = host.tree.parentOf(at);
+	}
+}

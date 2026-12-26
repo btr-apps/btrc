@@ -23,13 +23,18 @@ struct AppKitPlace {
 
 class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
+	private Function<void()>? another = null;
+	/// How many windows the app has asked for, which the loop opens next.
+	private i64 wanted = 0;
 	public IUIServices services { get; private set; } = AppKitServices();
 
 	AppKitApplication() {}
 
 	public bool isApple { get => true; }
+	public bool hasManyWindows { get => true; }
 
-	public void run(Function<void()> open, Function<void()> end) {
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		self.another = another;
 		NSApplication app = ensureAppKitApplication();
 		AppKitWake wake = AppKitWake();
 		try {
@@ -44,6 +49,7 @@ class AppKitApplication implements IUIApplication {
 			open();
 			while (!self.places.isEmpty) {
 				self.handleNext(app);
+				self.openWanted();
 				self.closeLeft();
 			}
 		} finally {
@@ -69,6 +75,24 @@ class AppKitApplication implements IUIApplication {
 		}
 		target.handleEvent(app, event);
 		NSApplication_updateWindows(app);
+	}
+
+	/// Opens the windows that were asked for. The loop can wait, and the handler that asked can't.
+	private void openWanted() {
+		Function<void()>? another = self.another;
+		while (self.wanted > 0) {
+			self.wanted -= 1;
+			if (another != null) {
+				another();
+			}
+		}
+	}
+
+	@noThrow public void askForWindow() {
+		self.wanted += 1;
+		try {
+			wakeAppKit();
+		} catch (IError ignored) {}
 	}
 
 	/// Ends the windows that a person has closed.

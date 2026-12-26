@@ -47,19 +47,25 @@ class SystemFont {
 	const NSFont font;
 	/// How high one line of it is in a label.
 	const f64 lineHeight;
+	/// The room between two lines there.
+	const f64 leading;
 	/// The room that a label leaves free on each side of its text.
 	const f64 margin;
 
 	SystemFont(TextFont wanted) {
 		NSFont? font = appKitFontOf(wanted);
 		NSView? label = NSTextField_labelWithString(makeAppKitString("x"));
-		if (font == null || label == null) {
+		NSView? two = NSTextField_labelWithString(makeAppKitString("x\nx"));
+		if (font == null || label == null || two == null) {
 			throw PlatformError("NSFont.preferredFontForTextStyle:options:", -1);
 		}
 		NSControl_setFont(label, font);
+		NSControl_setFont(two, font);
 		self.wanted = wanted;
 		self.font = font;
-		self.lineHeight = NSView_intrinsicContentSize(label).height;
+		f64 lineHeight = NSView_intrinsicContentSize(label).height;
+		self.lineHeight = lineHeight;
+		self.leading = NSView_intrinsicContentSize(two).height - 2.0 * lineHeight;
 		self.margin = NSView_alignmentRectInsets(label).left;
 	}
 }
@@ -68,6 +74,7 @@ class SystemFont {
 class SetText {
 	const CTTypesetter breaks;
 	const f64 lineHeight;
+	const f64 leading;
 	const f64 margin;
 	/// How many UTF-16 units it has without the spaces that it ends with, which take no line of their own.
 	const i64 length;
@@ -93,6 +100,7 @@ class SetText {
 		}
 		self.breaks = breaks;
 		self.lineHeight = font.lineHeight;
+		self.leading = font.leading;
 		self.margin = font.margin;
 		self.length = i64(NSAttributedString_length(whole)) - spaces;
 		self.endsWithBreak = spaces == 0 && text.endsWith("\n");
@@ -146,7 +154,7 @@ class SetText {
 }
 
 TextExtent extentOf(SetText set) {
-	return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight);
+	return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight, set.leading);
 }
 
 /// What a label shows besides its text.
@@ -239,7 +247,7 @@ class AppKitTextMeasurer implements ITextMeasurer {
 			return whole;
 		}
 		i64 lines = set.linesIn(place.width);
-		i64 room = i64(Math.floor(place.height / set.lineHeight));
+		i64 room = i64(Math.floor((place.height + set.leading) / (set.lineHeight + set.leading)));
 		// What is seen of a text that's cut depends on the width.
 		bool isCut = lines > (look.most > 0 ? Math.min(look.most, room) : room);
 		return isCut ? whole : Rect(whole.x, whole.y, Math.min(place.width, set.longestIn(place.width)) + 2.0 * set.margin, whole.height);

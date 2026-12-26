@@ -161,8 +161,7 @@ void main() {
 		Console.print(f"after a write: {both.second()}, read {reads.count} times");
 		isMoving.value = true;
 		both.second();
-		string moving = both.second();
-		Console.print(f"one moves: {moving.startsWith("120 and")}, the other has read {reads.count} times");
+		Console.print(f"one moves: {both.second()}, the other has read {reads.count} times");
 		isMoving.value = false;
 		both.second();
 		Console.print(f"at rest again: {both.second()}");
@@ -220,7 +219,7 @@ class MainValues(test_stdlib_ui.UiProgram):
 
     def test_two_windows_at_rest_have_no_pictures(self):
         self.assertEqual(self._run_ui_prog(WINDOWS), [
-            "at rest: 0 and 0", "after a write: 0 and 0, read 2 times", "one moves: true, the other has read 2 times",
+            "at rest: 0 and 0", "after a write: 0 and 0, read 2 times", "one moves: 120 and 0, the other has read 2 times",
             "at rest again: 0 and 0"])
 
     @live_session
