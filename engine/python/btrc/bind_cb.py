@@ -53,7 +53,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface, unit: RawUn
     bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, _compile_pat)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
         kinds = [re.escape(each) for each in it.get("protocols", ()) if conv.reader == "java"]
-        # In Java it's the class for its interfaces. Else, without a pattern, it's no type's, and an override can name it.
+        # In Java it's the class for its interfaces. Else, without a pattern, it's no type's: an override can name it.
         pat = it.get("handle-pattern", f"^L(?:{'|'.join(kinds)});$" if kinds else "(?!)")
         _compile_pat(pat, it["name"])
         extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "allocated", "rawType": ptr_t,
