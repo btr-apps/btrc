@@ -304,13 +304,16 @@ class WinUIViews {
 
 /// Whether an element has a pointer that is pressed.
 bool hasPointer(UIElement view) {
-	u32? held = view.pointerCaptures.size;
-	return held != null && held > 0;
+	return (view.pointerCaptures.size || 0) > 0;
 }
 
 /// The window of Windows that has the content of `window`.
 HWND handleOf(Window window) {
-	return IWinRT_WindowNative_get_WindowHandle(asWindowNative(window.object));
+	HWND? handle = IWinRT_WindowNative_get_WindowHandle(asWindowNative(window.object));
+	if (handle == null) {
+		throw StateError("WinUI made no window");
+	}
+	return handle;
 }
 
 /// Makes the content of `window` so many pixels large.

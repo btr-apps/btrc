@@ -11,9 +11,10 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, Values};
 import Library.UI.WinUI.{Classes, Raw};
 
-/// What the app posts to itself: that WinUI is ready for windows, and that a window was closed.
+/// What the app posts to itself: that WinUI is ready for windows, that a window was closed, and that a person wants one more.
 const u32 WM_APP_READY = 0x8011;
 const u32 WM_APP_LEFT = 0x8012;
+const u32 WM_APP_ANOTHER = 0x8013;
 
 struct WinUIPlace {
 	const u64 number;
@@ -38,6 +39,8 @@ public class WinUIApplication implements IUIApplication {
 	private WinUIViews? views = null;
 	private WinUIMenus? menus = null;
 	private Function<void()>? opening = null;
+	/// Opens one more window, if the app has such windows.
+	private Function<void()>? another = null;
 	private const Win32Services given = Win32Services();
 	/// The message that says that the taskbar was started anew.
 	private u32 newTaskbar = 0;
@@ -46,8 +49,9 @@ public class WinUIApplication implements IUIApplication {
 
 	public bool isApple { get => false; }
 	public IUIServices services { get => self.given; }
+	public bool hasManyWindows { get => true; }
 
-	public void run(Function<void()> open, Function<void()> end) {
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		withRuntime(true, () => {
 			Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
 				return @weak(self)?.takeCall(window, message, first, second) || 0;
@@ -56,6 +60,7 @@ public class WinUIApplication implements IUIApplication {
 				Win32Program program = Win32Program();
 				self.program = program;
 				self.opening = open;
+				self.another = another;
 				self.runWith(program, calls, end);
 				program.rethrow();
 			} finally {
@@ -104,6 +109,7 @@ public class WinUIApplication implements IUIApplication {
 			self.menus = null;
 			self.application = null;
 			self.opening = null;
+			self.another = null;
 			self.bell = null;
 			DestroyWindow(bell);
 		}
@@ -163,6 +169,12 @@ public class WinUIApplication implements IUIApplication {
 					return 0;
 				case WM_APP_READY:
 					self.open();
+					return 0;
+				case WM_APP_ANOTHER:
+					Function<void()>? another = self.another;
+					if (another != null) {
+						another();
+					}
 					return 0;
 				case WM_APP_LEFT:
 					self.closeLeft();
@@ -242,6 +254,14 @@ public class WinUIApplication implements IUIApplication {
 			}
 		}
 		self.leaveIfDone();
+	}
+
+	@noThrow public void askForWindow() {
+		try {
+			self.post(WM_APP_ANOTHER);
+		} catch (IError ignored) {
+			// The queue of messages is full, and the person can ask again.
+		}
 	}
 
 	public OpenedWindow openWindow(string title, f64 width, f64 height) {
