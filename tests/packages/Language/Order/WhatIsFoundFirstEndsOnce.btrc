@@ -1,4 +1,4 @@
-//! Moved from test_order.Order.
+//! Operands and arguments run in the order that they are written in, with every C compiler: C itself promises none.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Testing.Test;
@@ -30,6 +30,8 @@ import Library.Testing.Test;
             return x;
         }
 
+/// The result of a call that is put before its statement was taken for one that had ended, whose place in the
+/// compiler's memory it had. So it was kept once more.
 @test void whatIsFoundFirstEndsOnce() {
 	Test.prints(["2010 1"]);
 	Atomic<i64> live = Atomic<i64>(0);

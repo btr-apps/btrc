@@ -1,4 +1,4 @@
-//! Moved from test_changes.Destructors.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -35,6 +35,7 @@ i32 read(Holder h) {
     }
 }
 
+/// It ends before the first case, which reads the new list. What was known before the switch holds no more either.
 @test void anObjectThatASwitchReads1() {
 	Test.prints(["caught"]);
 	Holder h = Holder();

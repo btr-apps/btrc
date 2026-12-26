@@ -1,4 +1,4 @@
-//! Moved from test_functions.JudgeRegressions.
+//! First-class functions, arrow closures, captures, ARC, effects, and Vector functional methods.
 
 class Box {
 	public i64 x;

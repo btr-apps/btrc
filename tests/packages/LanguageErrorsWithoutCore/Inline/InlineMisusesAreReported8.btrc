@@ -1,4 +1,4 @@
-//! Moved from test_inline.Inline.
+//! @inline functions, methods, operators and properties across modules and interfaces.
 
 class A {
 	@inline public i64 p { get => 1; }

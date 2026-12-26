@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_core_extra.TestStdlibCoreExtra.
+//! Comprehensive end-to-end tests for opt-in `Library.Core` subsystems and `.btrd` table packs.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.ByteReader;

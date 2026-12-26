@@ -1,4 +1,5 @@
-//! Moved from test_inheritance.Inheritance.
+//! Inheritance, end to end: a class that extends another, methods that replace the parent's, abstract classes and interfaces. Programs that
+//! build and what they print, and the error a wrong program gets.
 
 interface IShape { f64 area(); }
 abstract class Clip {
