@@ -1,0 +1,11 @@
+//! Moved from test_operators.Operators.
+
+class A {
+	public static i64 operator +(i64 a) { // 20: error E0101: 'operator +' is for an object member of a type
+		return a;
+	}
+}
+
+void operatorMisusesReportRealNames16() {
+	Console.print(true);
+}

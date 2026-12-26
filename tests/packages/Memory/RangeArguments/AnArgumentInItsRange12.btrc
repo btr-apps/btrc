@@ -1,0 +1,23 @@
+//! Moved from test_range_arguments.RangeArguments.
+
+import Library.Testing.Test;
+
+i64 item(Vector<i64> v, @range(min = 0) i64 i) { return i < v.length ? v[i] : -1; }
+
+i64 twice(@range(min = 0) i64 i) { return i * 2; }
+
+bool small(@range(min = 0) i64 i) { return i < 100; }
+
+class First {
+    public i64 seen;
+    public First(Vector<i64> v, @range(min = 0) i64 i) { self.seen = item(v, i); }
+}
+
+class F { public F() { } public i64 g(i64 a = twice(2)) { return a; } }
+
+i64 f(Vector<i64> v) { return F().g(); }
+
+@test void anArgumentInItsRange12() {
+	Test.prints(["true"]);
+	Console.print(f([1, 2, 3]) >= 0);
+}

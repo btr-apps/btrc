@@ -1,0 +1,45 @@
+//! Win32TextLayout: a text that DirectWrite has set, as a value. Each text that a row shows gets a new one, so it allocates nothing here.
+
+import Library.UI.Win32.RawDirectWrite;
+
+const i32 DWRITE_TRIMMING_GRANULARITY_CHARACTER = 1;
+/// A width and a height without a limit.
+const f32 ENDLESS = 1.0e6;
+
+/// Who has the last copy of it calls `release`.
+struct TextLayout {
+	const IDWriteTextLayout own;
+
+	TextLayout(IDWriteTextLayout own) {
+		self.own = own;
+	}
+
+	/// Sets the text in `units` in lines of any width.
+	static TextLayout of(IDWriteFactory factory, MemoryRange<u16> units, IDWriteTextFormat format) {
+		return TextLayout(IDWriteFactory_CreateTextLayout(factory, units, format, ENDLESS, ENDLESS));
+	}
+
+	DWRITE_TEXT_METRICS size { get => IDWriteTextLayout_GetMetrics(self.own); }
+
+	/// What `lines` has room for of its lines, from the first one on.
+	void readLines(MemoryRange<DWRITE_LINE_METRICS> lines) {
+		IDWriteTextLayout_GetLineMetrics(self.own, lines, u32(lines.length));
+	}
+
+	void setWidth(f64 width) {
+		IDWriteTextLayout_SetMaxWidth(self.own, f32(width));
+	}
+
+	void setHeight(f64 height) {
+		IDWriteTextLayout_SetMaxHeight(self.own, f32(height));
+	}
+
+	/// Ends a text that has no room with `sign`.
+	void cutWith(IDWriteInlineObject sign) {
+		IDWriteTextLayout_SetTrimming(self.own, DWRITE_TRIMMING(DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0), sign);
+	}
+
+	void release() {
+		releaseLayout(self.own);
+	}
+}

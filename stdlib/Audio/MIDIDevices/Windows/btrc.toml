@@ -34,7 +34,7 @@ midiInPrepareHeader = { status = "nonZero" }
 midiInUnprepareHeader = { status = "nonZero" }
 midiInAddBuffer = { status = "nonZero" }
 midiOutGetDevCapsW = { status = "nonZero", parameters = { pmoc = "raw_buffer" } }
-midiOutOpen = { status = "nonZero", parameters = { phmo = "out" } }
+midiOutOpen = { blocking = "io", status = "nonZero", parameters = { phmo = "out" } }
 midiOutShortMsg = { status = "nonZero" }
 midiOutLongMsg = { status = "nonZero" }
 midiOutPrepareHeader = { status = "nonZero" }

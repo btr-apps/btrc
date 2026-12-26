@@ -1,0 +1,6 @@
+//! Moved from test_strings.Strings.
+
+/// A string cannot span lines or lack a closing quote.
+void stringErrorsAreReported1() {
+	string s = "unclosed; // 13: error E0001: a string is in double quotes on one line
+}

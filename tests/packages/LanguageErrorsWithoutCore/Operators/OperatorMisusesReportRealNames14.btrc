@@ -1,0 +1,12 @@
+//! Moved from test_operators.Operators.
+
+interface IEq {
+	bool operator ==(IEq other);
+}
+
+class A implements IEq { // 7: error E0130: 'A' needs code for 'operator ==' of 'IEq'
+}
+
+void operatorMisusesReportRealNames14() {
+	Console.print(true);
+}

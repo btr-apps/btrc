@@ -66,7 +66,7 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
         check_bind(role not in ("value", "context", "view", "handle", "text", "texts"),
                    f"unknown or disallowed parameter role '{role}' on '{pname}'")
         ct = norm_c_abi(p.get("c-type", ""), "type")
-        param = {"name": pname, "role": role, "c_type": ct, "length": p.get("length", "")}
+        param = {"name": pname, "role": role, "c_type": ct, "length": p.get("length", ""), "lent": ""}
         if role == "context":
             check_bind(not needs_context or "*" not in ct, f"invalid or duplicate context '{pname}'")
             needs_context = ""
@@ -88,7 +88,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
             retain = hm.retain if hm.ownership == "rc" else ""
             check_bind(bad_ptr or not (retain or conv.reader == "java"  # which gives the callback a reference
                                        or hm.ownership == "borrowed" and not hm.release), problem)
-            param.update(type=hn, raw_type=hm.raw_type, is_ptr=hm.is_ptr, retain=retain, memory=hm.memory)
+            param.update(type=hn, raw_type=hm.raw_type, is_ptr=hm.is_ptr, retain=retain, memory=hm.memory,
+                         lent=surf.part("handle", "lentArgument") if hm.closer else "")
         elif role in ("text", "texts"):
             stars = 1 + (role == "texts")
             made = conv.type_maps.get(c_base_type(ct, c_tok), {})

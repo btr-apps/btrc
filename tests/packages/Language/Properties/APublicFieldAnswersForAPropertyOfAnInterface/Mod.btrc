@@ -1,0 +1,4 @@
+public interface INamed { i64 name { get; } }
+public interface ICounted { i64 count { get; set; } i64 name { get; } }
+public interface ISized { @range(min = 0) i64 length { get; } }
+public interface IBoxed<T> { T item { get; } }

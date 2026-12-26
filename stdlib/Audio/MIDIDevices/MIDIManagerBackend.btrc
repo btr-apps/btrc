@@ -110,7 +110,7 @@ AndroidPort portOf(MIDIDevice device) {
 class OpenAndroidDevice {
 	const MidiDevice java;
 
-	OpenAndroidDevice(@closes MidiDevice java) {
+	OpenAndroidDevice(MidiDevice java) {
 		self.java = java;
 	}
 
@@ -124,7 +124,7 @@ class OpenAndroidDevice {
 /// Opens a device, and waits until Android has done so. A device that comes too late is closed by Java, which nobody keeps it from.
 OpenAndroidDevice openAndroidDevice(AndroidPort port) {
 	MidiManager manager = neededManager();
-	AtomicSlot<AnyJavaObject> opened = AtomicSlot<AnyJavaObject>();
+	AtomicSlot<MidiDevice> opened = AtomicSlot<MidiDevice>();
 	Mutex<bool> isAnswered = Mutex<bool>(false);
 	CondVar came = CondVar();
 	AndroidMIDIOpened listener = AndroidMIDIOpened((device) => {
@@ -147,11 +147,11 @@ OpenAndroidDevice openAndroidDevice(AndroidPort port) {
 			}
 			came.wait(guard, left);
 		}
-		AnyJavaObject? device = opened.tryTake();
+		MidiDevice? device = opened.tryTake();
 		if (device == null) {
 			throw StateError(f"Android can't open '{port.device.name}'");
 		}
-		return OpenAndroidDevice(Objects_requireNonNull(device));
+		return OpenAndroidDevice(device);
 	} finally {
 		listener.close();
 	}

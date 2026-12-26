@@ -1,0 +1,88 @@
+//! Report: what a person reads about a run of tests.
+
+import Library.Core.Time.Duration;
+import Library.System.{File, ShellWords};
+
+/// The most errors of one build that are listed.
+const i64 MOST_ERRORS = 20;
+
+/// How many tests did what, and those that didn't run.
+class Report {
+	/// Whether the output of a test that fails is shown, as when only a few were asked for.
+	private const bool showsOutput;
+	i64 passed = 0;
+	/// How many of those that passed didn't run, because their program is the one that passed before.
+	i64 unchanged = 0;
+	i64 failed = 0;
+	/// The tests that ran nowhere, by why.
+	private Map<string, Vector<string>> nowhere = {};
+	private const StringBuilder results = StringBuilder();
+
+	Report(bool showsOutput) {
+		self.showsOutput = showsOutput;
+	}
+
+	/// The line of one test, or of a whole package where `name` is empty, in the file with the results. `device` is empty for this computer.
+	private void note(string how, string device, string folder, string name, i64 nanos, string why) {
+		string test = name.isEmpty ? folder : f"{folder} {name}";
+		self.results.append(string.join([how, device, test, f"{nanos / NANOS_PER_MILLI}", oneLine(why).replace("\t", " ")], "\t"));
+		self.results.append("\n");
+	}
+
+	void pass(string device, string folder, string name, i64 nanos, bool ranBefore = false) {
+		self.passed += 1;
+		self.unchanged += ranBefore ? 1 : 0;
+		self.note("passed", device, folder, name, nanos, ranBefore ? "before, with the same program" : "");
+	}
+
+	/// Prints a line with the command that repeats it. `isTest` is whether `name` is a test, which can run again by itself.
+	void fail(string device, string folder, string name, string why, i64 nanos = 0, string output = "", bool isTest = true) {
+		self.failed += 1;
+		self.note("FAILED", device, folder, name, nanos, why);
+		Vector<string> again = [folder];
+		if (!device.isEmpty) {
+			again.insert(0, f"--on={device}");
+		}
+		if (isTest && !name.isEmpty) {
+			again.push(name);
+		}
+		if (self.showsOutput && !output.trim().isEmpty) {
+			Console.print(output.trimEnd());
+		}
+		string what = name.isEmpty ? oneLine(why) : f"{name}: {oneLine(why)}";
+		Console.print(f"FAILED {what}. Again: btrc-build test {string.join(again.map((word) => ShellWords.quote(word)), " ")}");
+	}
+
+	/// Keeps a test, or a package, that ran nowhere for the end. `need` is what was missing, and `why` is that for this device alone.
+	void miss(string device, string folder, string name, string need, string why) {
+		self.note("nowhere", device, folder, name, 0, why);
+		Vector<string> tests = self.nowhere[need] || [];
+		tests.push(name.isEmpty ? folder : f"{folder} {name}");
+		self.nowhere[need] = tests;
+	}
+
+	/// Writes a line for each test into a file: how it ended, where, its package and name, its milliseconds, and why, with tabs between them.
+	void write(string file) {
+		File.writeText(file, self.results.toString());
+	}
+
+	i64 nowhereCount { get => self.nowhere.values().reduce<i64>(0, (sum, tests) => sum + tests.length); }
+
+	/// Prints which tests ran nowhere, and the numbers.
+	void end(i64 nanos) {
+		for why, tests in self.nowhere {
+			Console.print(f"ran nowhere, {why}: {string.join(tests, ", ")}");
+		}
+		string kept = self.unchanged == 0 ? "" : f" ({self.unchanged} of them before, with the same program)";
+		string left = self.nowhereCount == 0 ? "" : f", {self.nowhereCount} ran nowhere";
+		Console.print(f"{self.passed} passed{kept}, {self.failed} failed{left}, in {Duration.fromMillis(nanos / NANOS_PER_MILLI)}");
+	}
+
+	/// 0 if everything that was asked for passed, 1 if something failed or there was nothing, and 3 if tests ran nowhere.
+	i32 exitCode { get => self.failed > 0 || self.passed + self.nowhereCount == 0 ? 1 : self.nowhereCount > 0 ? 3 : 0; }
+}
+
+/// A text of several lines as one line.
+string oneLine(string text) {
+	return string.join(text.split("\n").map((line) => line.trim()).filter((line) => !line.isEmpty), " ");
+}

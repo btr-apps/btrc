@@ -11,10 +11,18 @@ public class EngineError extends Error {
 	}
 }
 
+/// The command that starts `btrc-build` with these words. `BTRC_ENGINE` has the one that this program was started with, as a list in
+/// JSON. `btrc-build` sets that for a program of `tools/`. Without it the command is the `btrc-build` of the `PATH`.
+public Vector<string> builderCommand(Vector<string> words) {
+	Vector<string> command = [];
+	for word in JSON.read(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]")).items {
+		command.push(word.text);
+	}
+	command.extend(words);
+	return command;
+}
+
 /// The engine, which runs as a child of this program until `close`.
-///
-/// `BTRC_ENGINE` has the command that starts it, up to its word `queries`, as a list in JSON. `btrc-build` sets that for a program of
-/// `tools/` that it starts. Without it the command is the `btrc-build` of the `PATH`.
 public class EngineClient {
 	/// A program that doesn't wait for one answer before the next question uses this and `send`, and reads the answers on another
 	/// thread. It can't use `ask` then.
@@ -23,18 +31,18 @@ public class EngineClient {
 	private i64 lastId = 0;
 
 	/// `package` is the folder of the package that an editor's questions are about, and `target` the system that it's checked for,
-	/// or an empty text for the one that it runs on. The other questions need neither.
-	public EngineClient(string? package = null, string target = "") {
-		Vector<string> command = [];
-		for word in JSON.read(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]")).items {
-			command.push(word.text);
-		}
-		command.push("queries");
+	/// or an empty text for the one that it runs on. The other questions need neither. `jobs` is how many workers its builds have, or 0
+	/// for as many as the command says.
+	public EngineClient(string? package = null, string target = "", i64 jobs = 0) {
+		Vector<string> command = builderCommand(["queries"]);
 		if (package != null) {
 			command.push(package);
 		}
 		if (!target.isEmpty) {
 			command.extend(["--target", target]);
+		}
+		if (jobs > 0) {
+			command.extend(["--jobs", f"{jobs}"]);
 		}
 		self.child = Process.spawn(command[0], command.sliceFrom(1), pipes = true);
 	}
@@ -47,23 +55,30 @@ public class EngineClient {
 		return self.lastId;
 	}
 
-	/// Sends a question and waits for its answer. Throws an `EngineError` when the engine has none.
+	/// Sends a question and waits for its answer. Throws an `EngineError` when the engine has none. The answers to earlier questions
+	/// that went out with `send` are passed over.
 	public JSONNode ask(string query, Map<string, JSONValue>? parameters = null) {
 		i64 id = self.send(query, parameters || Map<string, JSONValue>());
 		RPCReader answers = self.answers || RPCReader(self.child.output);
 		self.answers = answers;
-		string? line = answers.next();
-		if (line == null) {
-			throw EngineError(f"the engine ended before it answered '{query}'");
+		while (true) {
+			string? line = answers.next();
+			if (line == null) {
+				throw EngineError(f"the engine ended before it answered '{query}'");
+			}
+			JSONNode answer = JSON.read(line);
+			i64 number = answer["id"].integerOr(id);
+			if (number > id) {
+				throw EngineError(f"the engine answered question {number} instead of {id}");
+			}
+			if (number == id) {
+				if (answer["error"].exists) {
+					throw EngineError(answer["error"].text);
+				}
+				return answer["result"];
+			}
 		}
-		JSONNode answer = JSON.read(line);
-		if (answer["error"].exists) {
-			throw EngineError(answer["error"].text);
-		}
-		if (answer["id"].integer != id) {
-			throw EngineError(f"the engine answered question {answer["id"].integer} instead of {id}");
-		}
-		return answer["result"];
+		throw EngineError(f"the engine gave no answer to '{query}'");
 	}
 
 	/// Ends the engine.

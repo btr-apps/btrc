@@ -1,0 +1,13 @@
+//! Moved from test_names.Names.
+
+import LanguageErrorsWithoutCore.Names.AModuleCantDeclareTheNameOfAModuleInsideIt.Program.Note;
+
+class Note { // 7: error E0111: 'Note' is already declared: LanguageErrorsWithoutCore.Names.AModuleCantDeclareTheNameOfAModuleInsideIt.Program.Note is a module
+	public static i64 middle() {
+		return 60;
+	}
+}
+
+void aModuleCantDeclareTheNameOfAModuleInsideIt() {
+	Console.print(Note.middle() + middle());
+}

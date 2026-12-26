@@ -1,0 +1,113 @@
+//! Debugger: LLDB, which this server asks through LLDB's own program `lldb-dap`. It speaks the debug adapter protocol, as editors do.
+
+import BtrcEditor.Engine;
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Net.RPCReader;
+import Library.System.{ChildPipe, File, Process};
+
+/// The number that the debugger's messages have among those of the editor.
+const i64 FROM_DEBUGGER = 1;
+/// Where Xcode has the program.
+const string XCODE_DEBUGGER = "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap";
+/// How long the debugger may take to end by itself.
+const i64 DEBUGGER_GRACE_MS = 2000;
+
+/// The debugger, which runs as a child of this program until `end`.
+class Debugger {
+	private const ChildProcess child;
+	private const BlockingQueue<Arrival> arrivals;
+	private Map<i64, JSONNode> answers = Map<i64, JSONNode>();
+	private i64 asked = 0;
+	/// Whether the debugger has ended, by itself or not.
+	bool hasEnded = false;
+	/// What came while an answer was waited for, and is still to do.
+	Vector<Arrival> later = [];
+
+	Debugger(BlockingQueue<Arrival> arrivals) {
+		string? program = Process.findExecutable("lldb-dap") || (File.exists(XCODE_DEBUGGER) ? XCODE_DEBUGGER : null);
+		if (program == null) {
+			throw StateError("there is no 'lldb-dap' here. It is a part of LLDB, which comes with Xcode and with LLVM");
+		}
+		self.arrivals = arrivals;
+		ChildProcess child = Process.spawn(program, [], pipes = true);
+		self.child = child;
+		ChildPipe output = child.output;
+		spawn(() => {
+			Arrival.follow((room) => output.read(room), FROM_DEBUGGER, arrivals);
+		}).detach();
+	}
+
+	i64 pid { get => i64(self.child.pid); }
+
+	/// Sends a request without waiting, and returns its number.
+	i64 send(string command, Map<string, JSONValue> arguments) {
+		self.asked += 1;
+		string message = JSON.stringify(JSONValue.Object({
+			"seq": JSONValue.Int(self.asked), "type": JSONValue.Text("request"), "command": JSONValue.Text(command), "arguments": JSONValue.Object(arguments),
+		}));
+		self.child.input.writeText(RPCReader.framed(message, hasHeader = true));
+		return self.asked;
+	}
+
+	/// Sends a request and waits for its answer. What else comes until then is for `later`.
+	JSONNode ask(string command, Map<string, JSONValue> arguments) {
+		return self.answerTo(self.send(command, arguments));
+	}
+
+	JSONNode answerTo(i64 number) {
+		while (true) {
+			JSONNode? answer = self.answers.remove(number);
+			if (answer != null) {
+				return answer;
+			}
+			Arrival? arrival = self.arrivals.pop();
+			string? text = arrival == null ? null : arrival.text;
+			self.hasEnded = self.hasEnded || arrival == null || arrival.from == FROM_DEBUGGER && text == null;
+			if (self.hasEnded || arrival == null) {
+				throw StateError("the debugger has ended");
+			}
+			if (arrival.from != FROM_DEBUGGER || text == null || !self.keep(JSON.read(text))) {
+				self.later.push(arrival);
+			}
+		}
+		throw StateError("the debugger gave no answer");
+	}
+
+	/// Keeps a message for `answerTo` if it is an answer, and returns whether it is.
+	bool keep(JSONNode message) {
+		if (message["type"].textOr("") != "response") {
+			return false;
+		}
+		self.answers[message["request_seq"].integer] = message;
+		return true;
+	}
+
+	/// Takes the events with a name out of what is still to do, and returns what they tell.
+	Vector<JSONNode> takeLater(string event) {
+		Vector<JSONNode> found = [];
+		self.later.removeWhere((each) => {
+			string? text = each.from == FROM_DEBUGGER ? each.text : null;
+			JSONNode? message = text == null ? null : JSON.read(text);
+			if (message == null || message["event"].textOr("") != event) {
+				return false;
+			}
+			found.push(message["body"]);
+			return true;
+		});
+		return found;
+	}
+
+	/// The answer to a request, if it has come.
+	JSONNode? arrived(i64 number) {
+		return self.answers.remove(number);
+	}
+
+	/// Ends the debugger, and with it the program that it runs.
+	void end() {
+		try {
+			self.child.stop(DEBUGGER_GRACE_MS);
+		} catch (IError ignored) {}
+		self.child.close();
+	}
+}

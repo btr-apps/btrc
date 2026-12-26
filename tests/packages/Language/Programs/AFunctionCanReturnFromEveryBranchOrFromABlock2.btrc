@@ -1,0 +1,14 @@
+//! Moved from test_language.Programs.
+
+import Library.Testing.Test;
+
+i32 f() {
+	{
+		return 1;
+	}
+}
+
+@test void aFunctionCanReturnFromEveryBranchOrFromABlock2() {
+	Test.prints(["1"]);
+	Console.print(f());
+}

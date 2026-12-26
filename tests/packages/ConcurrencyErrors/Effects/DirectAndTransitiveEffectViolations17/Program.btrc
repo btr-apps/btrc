@@ -1,0 +1,12 @@
+//! Moved from test_effects.Effects.
+
+import ConcurrencyErrors.Effects.DirectAndTransitiveEffectViolations17.Mid;
+
+@ui
+void tick() {
+	step(); // 2: error E0136: 'tick' forbids 'blocks', reached 'blocks:gpuWait' via tick > step: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void directAndTransitiveEffectViolations17() {
+	tick();
+}

@@ -3,7 +3,7 @@
 import Library.Audio.NowPlaying.{NowPlayingSystem, PlatformNowPlaying, Track};
 import Library.Audio.Playback;
 import Library.Commands.{Command, Commands};
-import Library.Core.Concurrency.{JobQueue, MainQueue, MainReceivers};
+import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
 import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Time.Clock;
 
@@ -77,10 +77,10 @@ public class NowPlaying implements IWriteWatcher {
 		self.asking = UnstartedJobQueue<bool>(JobGroup(), 1, (bool written, RunningJob job) => {
 			sender.send(written);
 		});
-		Bindings.watchWrites(self);
 		self.bindings.add(() => {
 			@weak(self)?.show();
 		});
+		self.bindings.watchWrites(self);
 	}
 
 	public ~NowPlaying() {

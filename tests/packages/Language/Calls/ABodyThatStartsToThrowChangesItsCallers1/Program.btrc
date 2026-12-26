@@ -1,0 +1,9 @@
+//! Moved from test_call_checks.Calls.
+
+import LanguageTests.Calls.ABodyThatStartsToThrowChangesItsCallers1.Part;
+import Library.Testing.Test;
+
+@test void aBodyThatStartsToThrowChangesItsCallers1() {
+	Test.prints(["-2"]);
+	try { Console.print(part(-1)); } catch (IError e) { Console.print("caught"); }
+}

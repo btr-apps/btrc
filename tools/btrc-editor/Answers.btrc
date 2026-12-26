@@ -1,0 +1,152 @@
+//! Answers: what an engine says about a text, as the language server protocol has it.
+
+import BtrcEditor.{Document, OpenFile, TestRun};
+import Library.Core.Data.{JSON, JSONNode};
+
+/// The number that the protocol has for a kind of completion. Those that it doesn't have are shown as keywords.
+i64 completionKind(string kind) {
+	return kind == "Function" ? 3 : kind == "Field" ? 5 : kind == "Variable" || kind == "Argument" ? 6 : kind == "TypeName" ? 7 : kind == "Module" ? 9 : kind == "Property" ? 10 : 14;
+}
+
+/// The number of a name's kind in the `legend` of what the server can do.
+i64 colorOf(string kind) {
+	return kind == "Argument" ? 1 : kind == "Function" ? 2 : kind == "Field" || kind == "Property" ? 3 : kind == "TypeName" ? 4 : kind == "Annotation" ? 5 : 0;
+}
+
+/// What a message has at a place, or null if it has nothing there.
+JSONValue? valueOf(JSONNode node) {
+	return node.exists ? node.value : null;
+}
+
+/// What shows beside the mouse: a declaration with its comment.
+JSONValue hoverOf(Document document, JSONNode found) {
+	JSONItems at = found["range"].items;
+	string comment = found["doc"].textOr("");
+	return JSONValue.Object({
+		"contents": JSONValue.Object({
+			"kind": JSONValue.Text("markdown"),
+			"value": JSONValue.Text(f"```btrc\n{found["detail"].text}\n```{comment.isEmpty ? "" : "\n\n"}{comment}"),
+		}),
+		"range": document.range(document.offsetOf(at[0].integer, at[1].integer), document.offsetOf(at[2].integer, at[3].integer)),
+	});
+}
+
+/// The places that a name is used at.
+JSONValue usesOf(JSONNode found, bool withDeclaration, Function<Document(string)> read) {
+	Vector<JSONValue> made = [];
+	Document? document = null;
+	string path = "";
+	for each in found.items {
+		if (document == null || each["path"].text != path) { // they come file by file
+			path = each["path"].text;
+			document = read(path);
+		}
+		if (document != null && (withDeclaration || !each["declares"].boolean)) {
+			made.push(JSONValue.Object({
+				"uri": JSONValue.Text(document.uri), "range": document.rangeOfWord(document.offsetOf(each["line"].integer, each["column"].integer)),
+			}));
+		}
+	}
+	return JSONValue.Array(made);
+}
+
+/// The edits that give a name another one, in all files at once.
+JSONValue editsOf(JSONNode found, JSONValue name, Function<Document(string)> read) {
+	Map<string, Vector<JSONValue>> byFile = Map<string, Vector<JSONValue>>();
+	for each in JSON.asArray(usesOf(found["places"], true, read)) || Vector<JSONValue>() {
+		JSONNode place = JSON.view(each);
+		Vector<JSONValue> edits = byFile[place["uri"].text] || Vector<JSONValue>();
+		edits.push(JSONValue.Object({"range": place["range"].value, "newText": name}));
+		byFile[place["uri"].text] = edits;
+	}
+	Map<string, JSONValue> changes = Map<string, JSONValue>();
+	for uri, edits in byFile {
+		changes[uri] = JSONValue.Array(edits);
+	}
+	return JSONValue.Object({"changes": JSONValue.Object(changes)});
+}
+
+/// A mark above each test and each sample in a doc comment, which runs it and says how the last run ended.
+JSONValue lensesOf(OpenFile file, JSONNode tests) {
+	Vector<JSONValue> made = [];
+	for each in marksOf(file.document.text, tests) {
+		string state = file.hasFailed(each.name) ? "✗ Run again" : file.passed.has(each.name) ? "✓ Run again" : "Run";
+		i64 start = file.document.offsetOf(each.line, 1);
+		made.push(JSONValue.Object({
+			"range": file.document.range(start, start),
+			"command": JSONValue.Object({
+				"title": JSONValue.Text(state), "command": JSONValue.Text("btrc.runTest"),
+				"arguments": JSONValue.Array([JSONValue.Object({
+					"uri": JSONValue.Text(file.document.uri), "line": JSONValue.Int(each.line), "name": JSONValue.Text(each.isSample ? "" : each.name),
+				})]),
+			}),
+		}));
+	}
+	return JSONValue.Array(made);
+}
+
+/// The kinds of names as the protocol has them: five numbers each, the first two counted from the name before.
+JSONValue colorsOf(Document document, JSONNode found) {
+	Vector<JSONValue> made = [];
+	i64 lastLine = 0;
+	i64 lastStart = 0;
+	for each in found.items {
+		JSONItems name = each.items;
+		var (line, start, end) = document.unitsOf(name[0].integer, name[1].integer, name[2].integer);
+		for number in [line - lastLine, line == lastLine ? start - lastStart : start, end - start, colorOf(name[3].text), 0] {
+			made.push(JSONValue.Int(number));
+		}
+		lastLine = line;
+		lastStart = start;
+	}
+	return JSONValue.Object({"data": JSONValue.Array(made)});
+}
+
+/// The place of a declaration.
+JSONValue placeOf(JSONNode found, Function<Document(string)> read) {
+	Document document = read(found["path"].text);
+	return JSONValue.Object({
+		"uri": JSONValue.Text(document.uri), "range": document.rangeOfWord(document.offsetOf(found["line"].integer, found["column"].integer)),
+	});
+}
+
+/// A completion with the comment of its declaration.
+JSONValue documented(JSONValue item, string comment) {
+	Map<string, JSONValue> made = JSON.asObject(item) || Map<string, JSONValue>();
+	if (!comment.isEmpty) {
+		made["documentation"] = JSONValue.Object({"kind": JSONValue.Text("markdown"), "value": JSONValue.Text(comment)});
+	}
+	return JSONValue.Object(made);
+}
+
+/// The functions that a call can mean, and the parameter that the cursor is at.
+JSONValue argumentsOf(JSONNode found) {
+	Vector<JSONValue> made = [];
+	for each in found["signatures"].items {
+		Vector<JSONValue> parameters = [];
+		for parameter in each["parameters"].items {
+			parameters.push(JSONValue.Object({"label": parameter.value}));
+		}
+		made.push(JSONValue.Object({
+			"label": JSONValue.Text(f"{each["result"].text} {each["label"].text}"), "parameters": JSONValue.Array(parameters),
+		}));
+	}
+	return JSONValue.Object({
+		"signatures": JSONValue.Array(made), "activeSignature": found["active"].value, "activeParameter": found["argument"].value,
+	});
+}
+
+/// The completions, which name the engine that has their comments.
+JSONValue completionsOf(i64 engine, JSONNode found) {
+	Vector<JSONValue> made = [];
+	for each in found.items {
+		// The engine has them in the order of how near they are. The editor sorts by this text.
+		string order = f"{made.length}";
+		made.push(JSONValue.Object({
+			"label": each["label"].value, "detail": each["detail"].value, "kind": JSONValue.Int(completionKind(each["kind"].text)),
+			"sortText": JSONValue.Text("0".repeat(Math.max(0, 6 - order.length)) + order),
+			"data": JSONValue.Object({"engine": JSONValue.Int(engine), "of": valueOf(each["of"]) || JSONValue.Null}),
+		}));
+	}
+	return JSONValue.Array(made);
+}

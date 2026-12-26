@@ -5,7 +5,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Android", "Library.Interop.Posix", "Library.UI.Android", "Library.UI.UIKit"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Android", "Library.Interop.Posix", "Library.Interop.Windows", "Library.UI.Android", "Library.UI.UIKit", "Library.UI.Win32"]
 
 # The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
@@ -16,12 +16,22 @@ file = "Backends/AppKitApplication.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
+os = ["windows"]
+file = "Backends/Win32Application.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["ios", "ipados"]
+file = "Backends/UIKitApplication.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
 os = ["android"]
 file = "Backends/AndroidApplication.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
-os = ["linux", "windows"]
+os = ["linux"]
 file = "Backends/MissingApplication.btrc"
 
 [[platform.modules]]
@@ -33,11 +43,6 @@ modules = [
 	"Backends/AndroidSliders.btrc", "Backends/AndroidText.btrc", "Backends/AndroidWindow.btrc",
 	"Services/AndroidFiles.btrc", "Services/AndroidMenuPeer.btrc", "Services/AndroidServices.btrc",
 ]
-
-[[platform.modules]]
-module = "Library.UI.Backends.PlatformApplication"
-os = ["ios", "ipados"]
-file = "Backends/UIKitApplication.btrc"
 
 [[platform.modules]]
 os = ["ios", "ipados"]
@@ -161,7 +166,7 @@ symbols = [
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:", "NSView.isFlipped", "NSView.setWantsLayer:", "NSView.layer",
 	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded", "NSView.className", "NSView.setToolTip:", "NSView.toolTip", "NSView.setMenu:",
-	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.accessibilityLabel",
+	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.setAccessibilityValueDescription:", "NSAccessibility.accessibilityValueDescription", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
@@ -518,6 +523,47 @@ methods = [
 	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
 	] },
+]
+
+# Windows: the windows, controls and drawing of Win32Backend. What they use of Windows is in the package `Library.UI.Win32`.
+
+[[platform.modules]]
+os = ["windows"]
+modules = [
+	"Backends/Win32Answers.btrc",
+	"Backends/Win32Areas.btrc",
+	"Backends/Win32Backend.btrc",
+	"Backends/Win32Capture.btrc",
+	"Backends/Win32Constants.btrc",
+	"Backends/Win32ControlLook.btrc",
+	"Backends/Win32Controls.btrc",
+	"Backends/Win32Drawing.btrc",
+	"Backends/Win32Element.btrc",
+	"Backends/Win32FieldPrint.btrc",
+	"Backends/Win32Frames.btrc",
+	"Backends/Win32Input.btrc",
+	"Backends/Win32Keys.btrc",
+	"Backends/Win32Look.btrc",
+	"Backends/Win32Menus.btrc",
+	"Backends/Win32Palette.btrc",
+	"Backends/Win32Peers.btrc",
+	"Backends/Win32Picture.btrc",
+	"Backends/Win32Placed.btrc",
+	"Backends/Win32Program.btrc",
+	"Backends/Win32Read.btrc",
+	"Backends/Win32Reader.btrc",
+	"Backends/Win32Reading.btrc",
+	"Backends/Win32Scroll.btrc",
+	"Backends/Win32Taskbar.btrc",
+	"Backends/Win32Text.btrc",
+	"Backends/Win32TextLayout.btrc",
+	"Backends/Win32Views.btrc",
+	"Backends/Win32Window.btrc",
+	"Backends/Win32WindowMenus.btrc",
+	"Backends/Win32Words.btrc",
+	"Services/Win32FileDialog.btrc",
+	"Services/Win32Services.btrc",
+	"Services/Win32Tray.btrc",
 ]
 
 # What a page has. The browser is called through one list of calls, which spec/targets/web.btrd describes.

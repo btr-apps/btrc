@@ -1,0 +1,44 @@
+//! Moved from test_testing_tools.Measurements.
+
+import Library.Core.Time.Clock;
+import Library.Testing.QASuite;
+import Library.Testing.Test;
+
+class App {
+	public string state = "closed";
+	public bool stuck = false;
+	Vector<i64> waits = [];
+	public App() {}
+
+	public void open(i64 millis) {
+		self.waits = [millis]; // allocates, whatever the clock does
+		Clock.sleepMillis(millis);
+		self.state = self.stuck ? "closed" : "open";
+	}
+}
+
+void show(QACoverageReport report) {
+	Console.print(f"{report.passed} {report.visitedStates}/{report.totalStates} {report.visitedEdges}/{report.totalEdges}");
+	for v in report.violations {
+		Console.print(f"{v.code}: {v.message}");
+	}
+}
+
+QASuite suite(App app, i64 millis, QABudget? budget) {
+	return QASuite("App", "closed", () => { app.state = "closed"; }, () => app.state, budget)
+		.addEdge("closed", "open", "open", () => { app.open(millis); });
+}
+
+@test void aSuiteFailsWhenTheAppIsNotWhereTheSuiteSays() {
+	Test.prints([
+		"true 2/2 1/1", "false 1/2 0/1",
+		"state_not_reached: edge \"closed->open->open\" should end in state \"open\", and the app is in \"closed\"",
+		"false 1/2 0/1",
+		"state_not_reached: edge \"closed->open->open\" should end in state \"open\", and the app is in \"closed\"",
+	]);
+	App app = App();
+	show(suite(app, 0, null).verifyFullCoverage());
+	app.stuck = true;
+	show(suite(app, 0, null).verifyFullCoverage());
+	show(suite(app, 0, null).runMonkey(7, 3));
+}

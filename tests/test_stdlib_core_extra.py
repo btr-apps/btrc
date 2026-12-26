@@ -733,13 +733,14 @@ void main() {
 	cycle = Computed(() => cycle != null ? cycle.value + 1 : a.value);
 	try { cycle.value; } catch (StateError err) { cycleCaught = true; }
 	Console.print(f"reactive:{diamondOk}:{weakOk}:{cycleCaught}");
+	cycle = null; // its function has the variable that has it
 }
 """)
         self.assertEqual(lines, ["reactive:true:true:true"])
 
     def test_a_watcher_hears_of_the_next_write_whatever_was_written_before(self):
         lines, _ = _run_prog("""
-import Library.Core.Concurrency.MainReceivers;
+import Library.Core.Concurrency.WriteWatchers;
 import Library.Core.Reactive.{Bindings, State};
 
 class Listener implements IWriteWatcher {
@@ -751,10 +752,10 @@ void main() {
 	State<i64> a = State(1);
 	a.value = 2; // Before anybody watches, and no Bindings has looked at it.
 	Listener listener = Listener();
-	Bindings.watchWrites(listener);
 	Bindings bindings = Bindings();
 	i64 shown = 0;
 	bindings.add(() => { shown = a.value; });
+	bindings.watchWrites(listener);
 	a.value = 3;
 	a.value = 4;
 	i64 first = listener.heard;
