@@ -30,7 +30,7 @@ from pathlib import Path
 from . import reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
-from .queries import Engine, Peek, Untracked, as_rules
+from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key, write
 
@@ -108,7 +108,7 @@ class Run:
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
-                value = self.engine.run(("build",))
+                value = self.engine.run(("build",), FIRST)
                 self.settle()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
                 if not self.check_only:

@@ -34,10 +34,22 @@ from .store import Store
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
+# What an edit of a file usually leaves as it was, and most of a program reads: a build settles the first group of these,
+# then the next, and only then marks what reads one of them that has changed. No query of a group reads one of a later
+# group, not even through others. It holds while the package has the same modules.
+FIRST = ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",)
+
+# The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
+# file's own queries read. The others say what the file is for the rest of the program.
+EACH = {"file", "declarations", "diagnostics", "text", "object", "instances", "instance objects", "libraries", "bind entry",
+        "harmless", "keeps"}
+OWN = {"parse", "declaration", "check", "check uses", "forward", "used", "used instance", "module effects"}
+
+
 class Graph(dict):
-    """The nodes of a graph. A saved one has them in parts: what is about one declaration is in a part for its file,
-    with the file's parse, and the rest in one, which each build reads. A part stays as it was saved until something
-    asks for a node in it, so an edit unpacks and packs the parts that it reaches, and copies the others."""
+    """The nodes of a graph. A saved one has them in parts: what is about one file is in two parts for it, and the rest
+    in one, which each build reads. A part stays as it was saved until something asks for a node in it, so an edit
+    unpacks and packs the parts that it reaches, and copies the others."""
 
     def __init__(self, saved: dict[str, bytes]):
         super().__init__()
@@ -45,7 +57,7 @@ class Graph(dict):
 
     @staticmethod
     def part(node: tuple) -> str:
-        return node[1] if node[2:] and node[0] != "bind entry" or node[0] == "parse" else ""
+        return "" if node[0] in EACH or not node[1:] else f"own {node[1]}" if node[0] in OWN else node[1]
 
     def load(self, part: str) -> None:
         if part in self.saved:
@@ -114,6 +126,8 @@ class Engine:
         self.store = store
         self.maybe: set = set(stale)  # nodes a change may reach, the last build's unchecked ones included
         self.forced: set = set()  # nodes whose rule runs again whatever their inputs say
+        self.changed: list = []  # leaves with another value, since the last run
+        self.held: dict = {}  # the nodes at which marking has stopped, by their query's name
         self.done: dict = {}  # nodes finished in this build, and whether their value changed
         self.waits: dict = {}  # node being evaluated -> the waits for it
         self.ready: deque = deque()  # (task, what to send it)
@@ -132,7 +146,7 @@ class Engine:
             return
         entry[VALUE] = value
         self.done[node] = True
-        self.mark(entry[DEPENDENTS])
+        self.changed.append(node)
 
     def force(self, node: tuple) -> None:
         """Runs a node's rule again even if its inputs didn't change, as when its output file is gone."""
@@ -146,12 +160,24 @@ class Engine:
             node = pending.pop()
             if node not in self.maybe:
                 self.maybe.add(node)
-                pending.extend(self.graph[node][DEPENDENTS])
+                (self.held[node[0]].append(node) if node[0] in self.held else pending.extend(self.graph[node][DEPENDENTS]))
 
     # The build
 
-    def run(self, root: tuple):
-        self.ready.append((self.ask([root]), None))
+    def settled(self, root: tuple, first: tuple) -> Generator:
+        """Asks for each group of `first`, and for the root after them."""
+        for names in first:
+            nodes = [node for name in names for node in self.held.pop(name)]
+            for node, changed in zip(nodes, (yield ("changes", nodes))):
+                self.mark(self.graph[node][DEPENDENTS] if changed else ())
+        yield ("values", [root])
+
+    def run(self, root: tuple, first: tuple = ()):
+        readers = [each for node in self.changed for each in self.graph[node][DEPENDENTS]]
+        first = first if all(each[0] == "parse" for each in readers) else ()
+        self.changed, self.held = [], {name: [] for names in first for name in names}
+        self.mark(readers)
+        self.ready.append((self.settled(root, first), None))
         while root not in self.done:
             finished = self.pool.next(wait=not self.ready)  # comes first, because more can start then
             if finished is None:
