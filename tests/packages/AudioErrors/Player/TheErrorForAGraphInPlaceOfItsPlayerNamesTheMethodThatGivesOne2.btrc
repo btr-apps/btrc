@@ -1,9 +1,0 @@
-//! Moved from test_audio_players.PlayerTest.
-
-import Library.Audio.DSP.{AudioBusMixer, EffectChain, SignalGraph};
-import Library.Audio.Devices.{AudioBlock, StereoOutput};
-import Library.Core.Concurrency.{SPSCRing, Task};
-
-void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2() {
-	StereoOutput output = StereoOutput(AudioBusMixer(48000.0, 64)); // 37: error E0103: expected IStereoSource, found AudioBusMixer: its 'takePlayer()' gives one
-}

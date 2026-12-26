@@ -13,6 +13,73 @@ import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.Clock;
 import Library.Testing.Test;
 
+/// What main reads of the blocks that `Ones` got.
+class Seen {
+	private const Atomic<i64> count = Atomic<i64>(0);
+	private const Atomic<f64> rate = Atomic<f64>(0.0);
+	private const Atomic<i64> most = Atomic<i64>(0);
+	public Seen() {}
+	@dsp @send public i64 blocks { get => self.count.get(); }
+	@dsp @send public f64 lastRate { get => self.rate.get(); }
+	@dsp @send public i64 longest { get => self.most.get(); }
+	@dsp @send void add(f64 rate, i64 maxFrames) {
+		self.rate.set(rate);
+		self.most.set(maxFrames);
+		self.count.add(1);
+	}
+}
+
+class Ones implements IAudioCallback {
+	private const Seen seen;
+	public Ones(Seen seen) { self.seen = seen; }
+	@dsp public void process(AudioBlock block) {
+		for output in block.outputs { output.tryFillRange(1.0, 0, block.frames); }
+		self.seen.add(block.sampleRate, block.maxFrames);
+	}
+}
+
+/// The largest step between two samples that a device played, and what it played last.
+string steps(Vector<f32> samples) {
+	f32 largest = 0.0;
+	f32 before = 0.0;
+	for sample in samples {
+		largest = Math.max(largest, f32(Math.abs(f64(sample - before))));
+		before = sample;
+	}
+	return f"{largest <= 0.0051} {before}";
+}
+
+@test void aStreamOnTheDefaultDeviceMovesWithItAndFades() {
+	Test.prints(["false 48000 128 1", "true false", "true 48000 128 0 headphones", "true 0", "1 true", "true 0"]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 0, 2);
+	backend.plugIn(VirtualAudioBackend.device("headphones", 44100.0, 256, 0, 2));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Seen follows = Seen();
+	AudioStream following = host.open(AudioStreamConfig(output = AudioEndpoint(channels = [0])), Ones(follows));
+	AudioStream? staying = null;
+	try {
+		staying = host.open(AudioStreamConfig(output = AudioEndpoint("virtual", [1])), Ones(Seen()));
+		following.start();
+		staying.start();
+		backend.run(0.2);
+		Console.print(f"{host.update()} {follows.lastRate} {follows.longest} {backend.played("virtual", 0)[9000]}");
+		backend.setDefault("headphones", false);
+		Console.print(f"{host.update()} {host.update()}");
+		i64 blocks = follows.blocks;
+		i64 stayed = backend.played("virtual", 1).length;
+		backend.run(0.2);
+		AudioDevice? now = following.output;
+		Console.print(f"{follows.blocks > blocks} {follows.lastRate} {follows.longest} {following.xrunCount} {now == null ? "none" : now.id}");
+		Console.print(steps(backend.played("virtual", 0)));
+		Console.print(f"{backend.played("headphones", 0)[17000]} {backend.played("virtual", 1).length > stayed}");
+		following.stop();
+		Console.print(steps(backend.played("headphones", 0)));
+	} finally {
+		following.close();
+		staying?.close();
+	}
+}
+
 /// What main reads of the blocks that `Through` got.
 class Notes {
 	private const Atomic<f64> least = Atomic<f64>(1000.0);
