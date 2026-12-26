@@ -1,6 +1,7 @@
 //! Test: what a test says about itself in its first lines, such as what it needs from the computer.
 
 import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
 import Library.System.{Env, TargetOS};
 
 /// What a test can need that not every computer has.
