@@ -20,10 +20,16 @@ class TestDevices(unittest.TestCase):
             given.write_text("ä file")
             for name in DEVICES:
                 with self.subTest(name):
-                    if why := device(name).missing():
+                    here = device(name)
+                    if why := here.missing():
                         self.skipTest(f"no {name} here: {why}")
-                    self.assertEqual(run_on(name, PROGRAM, ["one", "two words"], files=[given]), Run(
-                        7, "argument one\nargument two words\ngiven ä file\nan error line\n", {"left.txt": "ä file and left".encode()}))
+                    self.assertEqual(run_on(name, PROGRAM, ["ä", "two words"]), Run(7, "argument ä\nargument two words\nan error line\n", {}))
+                    if here.has_files:
+                        self.assertEqual(run_on(name, PROGRAM, [given.name], files=[given]), Run(
+                            7, "argument given.txt\ngiven ä file\nan error line\n", {"left.txt": "ä file and left".encode()}))
+                    else:
+                        with self.assertRaisesRegex(ValueError, f"no files on {name}"):
+                            run_on(name, PROGRAM, files=[given])
 
     def test_a_device_that_is_missing_is_an_error(self):
         for name in DEVICES:

@@ -8,17 +8,15 @@
 folder. A program with a window runs as an app, and any other one as a plain program. An empty file whose name ends in
 `.png` asks for a picture of the device's screen: the program makes it and waits until it isn't empty any more.
 
-A device that isn't here raises `Missing`, which says why. Nothing here skips a test. The device starts when something
-first needs it, several processes share it, and it's shut down when the last of them ends, but for the iPhone, which stays
-on. To keep one running while you write, or to run a program by hand:
+A device that isn't here raises `Missing`, which says why. Nothing here skips a test. A phone starts when something first
+needs it and stays on, because everyone shares it: only `stop` ends it. By hand:
 
-    nix develop -c env PYTHONPATH=.:engine/python python3 -B -m tests.devices hold android
     nix develop -c env PYTHONPATH=.:engine/python python3 -B -m tests.devices run android tests/system [arguments]
+    nix develop -c env PYTHONPATH=.:engine/python python3 -B -m tests.devices stop android
 """
 
 from __future__ import annotations
 
-import atexit
 import contextlib
 import fcntl
 import importlib
@@ -37,13 +35,11 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
-DEVICES = {"iphone": "iphone"}  # the module of each device
+DEVICES = {"iphone": "iphone", "android": "android", "android-10": "android"}  # the module of each device
 BUILD = """import json, os, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, target=sys.argv[3], processor=sys.argv[4])
 print(json.dumps([made.executable, list(map(str, made.diagnostics)) or [made.why]]))"""
-HELD: dict[str, object] = {}  # an open file for each device that this process uses, which holds its lock
-STARTING = threading.Lock()
 
 
 class Run(NamedTuple):
@@ -60,6 +56,7 @@ class Device:
     """What each kind of device answers. Only `run` has no answer here."""
 
     target, processor = "", ""
+    has_files = True  # whether a program there can read and write files
 
     def __init__(self, name: str):
         self.name, self.home = name, HOME / name
@@ -79,7 +76,7 @@ class Device:
         """Starts it, and waits until it can run a program."""
 
     def stop(self) -> None:
-        """Shuts it down, where that's wanted."""
+        """Shuts it down, for everyone who uses it."""
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path) -> tuple[int, str]:
         """Runs a program whose folder is `room`: its exit status and its output."""
@@ -102,12 +99,14 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
+    if (files := [*map(Path, files)]) and not here.has_files:
+        raise ValueError(f"btrc has no files on {name}, so it can't have {files[0].name}")
     program = built(here, Path(package).resolve())
-    hold(here)
+    started(here)
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
         room.mkdir()
-        for file in map(Path, files):
+        for file in files:
             (shutil.copytree if file.is_dir() else shutil.copy2)(file, room / file.name)
         given = contents(room)
         status, output = here.run(program, [str(each) for each in arguments], timeout, room)
@@ -156,36 +155,23 @@ def alone(path: Path):
         yield
 
 
-def hold(here: Device) -> None:
-    """Starts the device if it isn't running, and keeps it for this process."""
-    with STARTING:
-        if here.name in HELD:
-            return
-        with alone(here.home / "starting"):
-            users = (here.home / "users").open("w")
-            fcntl.flock(users, fcntl.LOCK_SH)
-            if not here.running():
-                here.start()
-        HELD[here.name] = users
-        atexit.register(release, here)
-
-
-def release(here: Device) -> None:
-    """Shuts the device down if no other process uses it."""
-    with alone(here.home / "starting"), HELD.pop(here.name) as users, contextlib.suppress(BlockingIOError):
-        fcntl.flock(users, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        here.stop()
+def started(here: Device) -> None:
+    """Starts the device if it isn't running."""
+    with alone(here.home / "starting"):
+        if not here.running():
+            here.start()
 
 
 def wait(ended: Callable[[], bool], timeout: float, room: Path, picture: Callable[[Path], None], said: Callable[[], str]) -> None:
     """Waits until a program has ended, and makes the pictures that it asks for: `picture` writes one to a file."""
-    end = time.monotonic() + timeout
+    end, seen = time.monotonic() + timeout, set()
     while not ended():
         if time.monotonic() > end:
             raise TimeoutError(f"it ran longer than {timeout:g} s. It wrote:\n{said()}")
-        for wanted in room.rglob("*.png"):
-            if wanted.stat().st_size == 0:
-                new = wanted.with_suffix(".new")
-                picture(new)
-                new.replace(wanted)
+        empty = {each for each in room.rglob("*.png") if each.stat().st_size == 0}
+        for wanted in empty & seen:  # one that is empty at two looks isn't one that the program just writes itself
+            new = wanted.with_suffix(".new")
+            picture(new)
+            new.replace(wanted)
+        seen = empty
         time.sleep(0.02)
