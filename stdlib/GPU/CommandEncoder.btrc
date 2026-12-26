@@ -530,7 +530,8 @@ public class GPUCommandEncoder {
 		self.countCopy();
 	}
 
-	/// Makes the smaller mip levels of a texture from its first. It needs `GPUFeatures.mipmaps`.
+	/// Makes the smaller mip levels of a texture from its first, on every device. Its format has to be one that a linear
+	/// sampler can read there: `formatSupport` tells.
 	public void generateMipmaps(Handle<GPUTexture> textureId) {
 		self.requireOutside("generateMipmaps");
 		if (textureId.isNone) {
