@@ -7,6 +7,16 @@ import Library.UI.Themes.{Glass, Paint};
 /// The kinds of glass: a control, the main one, a side panel, a menu, a dialog, and the thumbs of a slider and of a switch while they are held.
 enum GlassKind : u8 { Clear = 0, Blue = 1, Panel = 2, Menu = 3, Dialog = 4, SliderLens = 5, SwitchLens = 6 }
 
+/// The black over a window with a question leaves this much of its light.
+const f64 LEFT_LIGHT = 0.8;
+
+/// A face with these numbers for the window without the black. The original's glass sees the window like that, and here the black is drawn
+/// before the glass, so each step of light behind it counts for more.
+GlassFace shaded(f64 white, f64 black, f64 saturation, f64 brightest, Color veil) {
+	f64 most = 1.0 - (1.0 - brightest) / LEFT_LIGHT;
+	return GlassFace(black + (white - black) / LEFT_LIGHT, black, saturation / LEFT_LIGHT, most, most, veil);
+}
+
 /// The glass for the light or the dark, and for how tinted the person wants it: 0 is clear and 1 is tinted.
 struct CupertinoGlass {
 	const bool isDark;
@@ -24,7 +34,7 @@ struct CupertinoGlass {
 				GlassFace menu = self.isDark ? GlassFace(1.125, 0.125, 1.15, 0.5, 0.5, self.fill(0.0)) : GlassFace(1.03, 0.4, 1.08, 0.94, 0.94, self.fill(0.0));
 				return self.surface(menu, GlassBend(), self.spill(), self.depth(10.0, 24.0, self.isDark ? 0.24 : 0.21));
 			case GlassKind.Dialog:
-				GlassFace dialog = self.isDark ? GlassFace(1.125, 0.08, 0.73, 0.45, 0.45, self.fill(0.0)) : GlassFace(0.96, 0.47, 0.74, 0.94, 0.94, self.fill(0.0));
+				GlassFace dialog = self.isDark ? shaded(1.125, 0.08, 0.73, 0.45, self.fill(0.0)) : shaded(0.96, 0.47, 0.74, 0.94, self.fill(0.0));
 				return self.surface(dialog, GlassBend(oval = 0.5), GlassSpill(), self.depth(4.0, 16.0, self.isDark ? 0.165 : 0.135));
 			case GlassKind.SliderLens:
 				return self.lens(GlassBend(1000.0, 5.25, 1000.0, 3.15, split = 0.25), self.isDark ? 0.26 : 0.1, 0.0);
