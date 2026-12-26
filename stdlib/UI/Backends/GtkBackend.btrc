@@ -185,6 +185,8 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (session != null) {
 			GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
 			session.gestures.doubleClickNanos = i64(numberOf(settings, "gtk-double-click-time")) * NANOS_IN_A_MILLISECOND;
+			// The first rows of a list were made before there was a session to ask which ones they show.
+			syncItems(self.peers, session.host);
 		}
 		self.followWindow(false);
 	}
@@ -288,8 +290,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// it sleeps up to `waitSeconds` until one comes, or until another thread hands a value to the main thread.
 	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT, f64 waitSeconds = 0.0) {
 		self.ensureOpen();
-		i64 count = Gtk.handle(maxEvents, waitSeconds);
-		return count;
+		return Gtk.handle(maxEvents, waitSeconds);
 	}
 
 	/// Tells the session where GTK has scrolled its scroll views since the last time.

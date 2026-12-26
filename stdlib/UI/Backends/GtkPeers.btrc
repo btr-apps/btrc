@@ -1,6 +1,6 @@
 //! GtkPeers: what `GtkBackend` keeps for each node.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSignals};
 import Library.UI.ControlCatalog;
@@ -139,6 +139,8 @@ class NodePeer {
 	private string role = "";
 	/// What GTK calls when a person uses the control.
 	private const Vector<KeptHandler> handlers = [];
+	/// Whether a screen reader has been told that it's an item of a list.
+	private bool isItem = false;
 
 	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
 		self.kind = kind;
@@ -160,6 +162,10 @@ class NodePeer {
 			return;
 		}
 		ShownItem? item = shownItemOf(host, node);
+		if (item == null && !self.isItem) {
+			return;
+		}
+		self.isItem = item != null;
 		if (item != null && gtk_widget_get_realized(self.widget) == 0) {
 			setChoice(self.widget, "accessible-role", GTK_ACCESSIBLE_ROLE_LIST_ITEM());
 		}
@@ -304,4 +310,11 @@ struct NodePlace {
 	/// Its widget in the box around it, or null while it's in none.
 	const PlacedChild? child;
 	const PlacedBox? box;
+}
+
+/// Tells a screen reader which items the widgets of `peers` show.
+void syncItems(HandleMap<View, NodePeer> peers, ControlHost host) {
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		peers.valueAt(slot)?.syncItem(host, peers.handleAt(slot), PROP_BIT_ITEM);
+	}
 }
