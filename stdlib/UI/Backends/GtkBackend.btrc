@@ -27,7 +27,7 @@ import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 const f64 SAME_PLACE = 0.01;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 const i64 NANOS_IN_A_MILLISECOND = 1000000;
-const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_FONT | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR;
+const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_FONT | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_DESTRUCTIVE;
 /// What libadwaita gives a page of settings: the room around it and between its groups, and how high a row is.
 const f64 PAGE_ACROSS = 12.0;
 const f64 PAGE_DOWN = 24.0;
@@ -876,6 +876,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(handle);
 		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(handle), radius, isLabel || font.role != null ? null : TextFont(font.size * self.labelTexts.textScale, font.weight));
 		peer.setLook(self.looks, self.looks.take(look));
+		peer.setDestructive(peer.kind == ControlKind.Button && tree.isDestructive(handle) && background.isEmpty && textColor == null && textInk == null);
 	}
 
 	private void syncScroll(ViewTree tree, Handle<View> handle, NodePeer peer, ScrollPeer scroll) {

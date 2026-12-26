@@ -342,7 +342,9 @@ class GtkTests(test_stdlib_ui.UiProgram):
             (home / "bin").mkdir()
             shutil.copy(made, home / "bin/songs")
             (home / "share/applications").mkdir(parents=True)
-            (home / "share/applications/org.example.Songs.desktop").write_text("[Desktop Entry]\nType=Application\nName=Songs\nExec=songs\n")
+            (home / "share/applications/org.example.Songs.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Songs\nExec=songs\n"
+                "Actions=new-window;\n[Desktop Action new-window]\nName=New Window\nExec=songs --new-window\n")
             (home / "bus.conf").write_text(BUS.format(path=bus))
             environment |= {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}", "ADW_DISABLE_PORTAL": "1"}
             self.serve(running, ["dbus-daemon", f"--config-file={home / 'bus.conf'}", "--nofork"], environment, bus)

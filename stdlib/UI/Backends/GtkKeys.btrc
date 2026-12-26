@@ -148,3 +148,13 @@ string gtkShortcut(string shortcut) {
 	held = chord.meta ? f"{held}<Super>" : held;
 	return f"{held}{gtkKeyName(chord.key)}";
 }
+
+/// The keys that the desktop keeps for itself, besides all with Super: GNOME and Plasma change the window with these, close it, open its
+/// menu, run a command and end the session.
+const string DESKTOP_KEYS = "Alt+Tab Shift+Alt+Tab Alt+F4 Alt+F2 Alt+Space Ctrl+Alt+Delete";
+
+/// Whether the desktop keeps the keys `shortcut` for itself, so that no app gets them.
+bool desktopKeeps(string shortcut) {
+	KeyChord? asked = KeyChord.parse(shortcut);
+	return asked != null && (asked.meta || isOneOfKeys(shortcut, DESKTOP_KEYS.split(" "), false));
+}

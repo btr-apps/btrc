@@ -137,10 +137,11 @@ class NodePeer {
 	private string font = "";
 	private string ink = "";
 	private string role = "";
+	private string action = "";
 	/// What GTK calls when a person uses the control.
 	private const Vector<KeptHandler> handlers = [];
-	/// Whether a screen reader has been told that it's an item of a list.
-	private bool isItem = false;
+	/// The key of the item that a screen reader has been told of, if it shows one of a list.
+	private u64? itemKey = null;
 
 	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
 		self.kind = kind;
@@ -162,14 +163,23 @@ class NodePeer {
 			return;
 		}
 		ShownItem? item = shownItemOf(host, node);
-		if (item == null && !self.isItem) {
+		u64? before = self.itemKey;
+		if (item == null && before == null) {
 			return;
 		}
-		self.isItem = item != null;
+		self.itemKey = item.key;
+		// For a screen reader the item before leaves the window, and another one comes. So its focus doesn't stay at the widget.
+		bool isOther = before != null && before != item.key;
+		if (isOther) {
+			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), true);
+		}
 		if (item != null && gtk_widget_get_realized(self.widget) == 0) {
 			setChoice(self.widget, "accessible-role", GTK_ACCESSIBLE_ROLE_LIST_ITEM());
 		}
 		speakItem(self.widget, item);
+		if (isOther) {
+			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), false);
+		}
 	}
 
 	/// Makes GTK's widgets for a node of `kind`. The node of a window takes the window's box `root`.
@@ -270,6 +280,11 @@ class NodePeer {
 	/// Gives it the class of what it is in a form: a line above a row, or a button that is a row itself.
 	void setRole(string name) {
 		self.role = swapClass(self.widget, self.role, name);
+	}
+
+	/// Whether it shows that it destroys something, as the theme does.
+	void setDestructive(bool isDestructive) {
+		self.action = swapClass(self.widget, self.action, isDestructive ? "destructive-action" : "");
 	}
 
 	void setLook(GtkLooks looks, SharedLook? look) {

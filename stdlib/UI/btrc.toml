@@ -562,7 +562,7 @@ symbols = [
 	"GTK_INTERFACE_CONTRAST_NO_PREFERENCE", "GTK_INTERFACE_COLOR_SCHEME_DARK", "GTK_INTERFACE_COLOR_SCHEME_LIGHT",
 	"gtk_style_context_add_provider_for_display", "gtk_accessible_say_text", "gtk_accessible_say_place", "gtk_accessible_say_state",
 	"gtk_accessible_say_number", "gtk_accessible_reset_relation", "gtk_accessible_reset_state", "gtk_accessible_reset_property",
-	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED",
+	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED", "GTK_ACCESSIBLE_STATE_HIDDEN",
 	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_LIST_ITEM", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
 	"gtk_viewport_set_scroll_to_focus", "g_set_prgname", "g_application_id_is_valid", "g_application_new", "g_application_register",
 	"g_application_get_is_registered", "g_application_get_is_remote", "g_application_activate", "g_application_get_dbus_connection",
