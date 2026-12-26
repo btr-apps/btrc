@@ -14,23 +14,21 @@ import Library.Core.Time.Clock;
 /// system of a new song. `next` and `previous` are commands of the app, as for a button, and the keys do nothing while those can't run.
 ///
 /// ```btrc
-/// import Library.Audio.Devices.{AudioEngine, AudioPlayer};
 /// import Library.Audio.NowPlaying.{NowPlaying, Track};
+/// import Library.Audio.Playback;
 /// import Library.Commands.Commands;
 /// import Library.Core.Reactive.State;
 ///
-/// /// What `main` of a music app keeps beside its window.
-/// NowPlaying showSongs(AudioEngine audio, Commands commands, Vector<string> songs) {
+/// /// What `main` of a music app keeps beside its window. The songs are its players, such as those that `AudioEngine.openFile` gives.
+/// NowPlaying showSongs(Commands commands, Vector<IPlayback> songs, Vector<string> titles) {
 /// 	State<i64> number = State(0);
-/// 	State<AudioPlayer> player = State(audio.openFile(f"{songs[0]}.flac"));
 /// 	@ui Function<void(i64)> go = (step) => {
-/// 		player.value.close();
+/// 		songs[number.value].pause();
 /// 		number.value += step;
-/// 		player.value = audio.openFile(f"{songs[number.value]}.flac");
-/// 		player.value.play();
+/// 		songs[number.value].play();
 /// 	};
 /// 	return NowPlaying(
-/// 		commands, () => Track(player.value, songs[number.value], artist = "Miles Davis"),
+/// 		commands, () => Track(songs[number.value], titles[number.value], artist = "Miles Davis"),
 /// 		next = commands.action("song.next", "Next Song", () => { go(1); }, isEnabled = () => number.value < songs.length - 1),
 /// 		previous = commands.action("song.previous", "Previous Song", () => { go(-1); }, isEnabled = () => number.value > 0),
 /// 	);
