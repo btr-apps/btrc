@@ -408,10 +408,13 @@ public class UI {
 	/// too. The arrow keys, the page keys, Home and End select the item that they go to, or with Shift all up to it, and
 	/// Command+A selects all. Return does what a double click on the selected item does.
 	///
+	/// What a row shows begins as far from the sides of the list as in the system's own lists, or `margin` points from them. With 0 it goes
+	/// up to them. What a cell leaves itself with `pad` comes on top of that. The items of a grid and of a strip have no such margin.
+	///
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
 	/// the end when there are more items, as for a log. The app scrolls to an item with `position`.
-	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null) {
-		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
+	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null, f64? margin = null) {
+		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position, margin);
 		return View(ControlKind.Viewport).fill().with((host, node) => {
 			shown.node = node;
 			host.handlersFor(node).isList = true;
@@ -487,9 +490,6 @@ public class UI {
 		});
 		View list = UI.items<Command>(found.value, (command) => {
 			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
-				host.bind(node, (live) => {
-					live.tree.setPadding(node, live.look.view.gap, 0.0, live.look.view.gap, 0.0);
-				});
 				host.onClick(node, (_node) => {
 					isOpen.value = false;
 					commands.press(command.value.name);
@@ -527,7 +527,7 @@ public class UI {
 				ViewLook look = live.look.view;
 				// A node without a button begins where its neighbors do.
 				f64 opener = tree.hasChildren(node.key) ? 0.0 : look.openerWidth + look.gap;
-				live.tree.setPadding(row, look.gap + f64(tree.depthAt(node.index)) * BRANCH_STEP + opener, 0.0, look.gap, 0.0);
+				live.tree.setPadding(row, f64(tree.depthAt(node.index)) * BRANCH_STEP + opener, 0.0, 0.0, 0.0);
 			});
 			host.bind(row, (live) => {
 				bool _open = tree.isOpen(node.key) && tree.hasChildren(node.key);
