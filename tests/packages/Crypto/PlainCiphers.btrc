@@ -1,0 +1,278 @@
+//! ChaCha20-Poly1305 and AES-GCM as plainly as their standards have them, for comparisons with the library. This is slow, and takes no care of
+//! secrets.
+
+import Library.Core.Bytes.Bytes;
+
+/// As many bytes as `a` has, each with the one of `b` at its place.
+MemoryRange<u8> mixedWith(const MemoryRange<u8> a, const MemoryRange<u8> b) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(a.length);
+	for (i64 i = 0; i < a.length; i += 1) {
+		made[i] = u8(a[i] ^ b[i]);
+	}
+	return made;
+}
+
+MemoryRange<u8> behindEachOther(Vector<const MemoryRange<u8>> parts) {
+	i64 length = 0;
+	for part in parts {
+		length += part.length;
+	}
+	MemoryRange<u8> all = MemoryRange.allocate<u8>(length);
+	i64 at = 0;
+	for part in parts {
+		all.copyRange(at, part, 0, part.length);
+		at += part.length;
+	}
+	return all;
+}
+
+/// `data` with zeros up to the next multiple of 16 bytes.
+MemoryRange<u8> padded(const MemoryRange<u8> data) {
+	return behindEachOther([data, MemoryRange.allocate<u8>((16 - data.length % 16) % 16)]);
+}
+
+void quarter(Vector<u32> state, i64 a, i64 b, i64 c, i64 d) {
+	for each in [(a, b, d, i64(16)), (c, d, b, 12), (a, b, d, 8), (c, d, b, 7)] {
+		var (x, y, z, turn) = each;
+		state[x] = state[x] + state[y];
+		u32 mixed = state[z] ^ state[x];
+		state[z] = (mixed << u32(turn)) | (mixed >> u32(32 - turn));
+	}
+}
+
+/// RFC 8439, 2.3: so many blocks of the key stream from `counter` on. With `isBare`, the last addition is left out, as HChaCha20 does.
+MemoryRange<u8> plainChaChaBlocks(const MemoryRange<u8> key, u32 counter, const MemoryRange<u8> nonce, i64 blocks, bool isBare = false) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(64 * blocks);
+	for (i64 number = 0; number < blocks; number += 1) {
+		Vector<u32> start = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574];
+		for (i64 i = 0; i < 32; i += 4) {
+			start.push(Bytes.readU32LE(key, i));
+		}
+		start.push(counter + u32(number));
+		for (i64 i = 0; i < 12; i += 4) {
+			start.push(Bytes.readU32LE(nonce, i));
+		}
+		Vector<u32> state = start.clone();
+		for (i64 round = 0; round < 10; round += 1) {
+			for (i64 i = 0; i < 4; i += 1) {
+				quarter(state, i, 4 + i, 8 + i, 12 + i);
+			}
+			for (i64 i = 0; i < 4; i += 1) {
+				quarter(state, i, 4 + (i + 1) % 4, 8 + (i + 2) % 4, 12 + (i + 3) % 4);
+			}
+		}
+		for (i64 i = 0; i < 16; i += 1) {
+			Bytes.writeU32LE(out, 64 * number + 4 * i, isBare ? state[i] : state[i] + start[i]);
+		}
+	}
+	return out;
+}
+
+/// The number 0 with 17 digits.
+Vector<i64> zeros() {
+	Vector<i64> digits = [];
+	for (i64 i = 0; i < 17; i += 1) {
+		digits.push(0);
+	}
+	return digits;
+}
+
+/// Adds numbers of 17 digits in base 256.
+void addDigits(Vector<i64> to, Vector<i64> more) {
+	i64 carry = 0;
+	for (i64 i = 0; i < 17; i += 1) {
+		carry += to[i] + more[i];
+		to[i] = carry % 256;
+		carry /= 256;
+	}
+}
+
+/// RFC 8439, 2.5, with digits in base 256: h = (h + block) * r modulo 2^130 - 5 for each block, and then h + s.
+MemoryRange<u8> plainPoly1305(const MemoryRange<u8> key, const MemoryRange<u8> message) {
+	Vector<i64> r = [];
+	Vector<i64> s = [];
+	for (i64 i = 0; i < 16; i += 1) {
+		i64 mask = i % 4 == 3 ? 15 : i % 4 == 0 && i > 0 ? 252 : 255;
+		r.push(i64(key[i]) & mask);
+		s.push(i64(key[i + 16]));
+	}
+	r.push(0);
+	s.push(0);
+	Vector<i64> h = zeros();
+	for (i64 at = 0; at < message.length; at += 16) {
+		Vector<i64> block = zeros();
+		i64 length = Math.min(16, message.length - at);
+		for (i64 i = 0; i < length; i += 1) {
+			block[i] = i64(message[at + i]);
+		}
+		block[length] = 1;
+		addDigits(h, block);
+		// A digit beyond the 17th counts 256^17 = 2^136, which is 5 * 2^6 modulo 2^130 - 5.
+		Vector<i64> product = zeros();
+		for (i64 i = 0; i < 17; i += 1) {
+			for (i64 j = 0; j < 17; j += 1) {
+				i64 place = i + j;
+				product[place % 17] += h[i] * r[j] * (place < 17 ? 1 : 320);
+			}
+		}
+		// What is above 2^130 comes back five times. Three rounds leave less than 2^130 + 5.
+		for (i64 round = 0; round < 3; round += 1) {
+			i64 carry = 0;
+			for (i64 i = 0; i < 17; i += 1) {
+				carry += product[i];
+				product[i] = i < 16 ? carry % 256 : carry % 4;
+				carry = i < 16 ? carry / 256 : carry / 4;
+			}
+			product[0] += 5 * carry;
+		}
+		h = product;
+	}
+	addDigits(h, zeros());
+	// Subtracts the modulus if it fits: h + 5 reaches 2^130 then.
+	Vector<i64> more = h.clone();
+	Vector<i64> five = zeros();
+	five[0] = 5;
+	addDigits(more, five);
+	if (more[16] >= 4) {
+		h = more;
+	}
+	addDigits(h, s);
+	MemoryRange<u8> tag = MemoryRange.allocate<u8>(16);
+	for (i64 i = 0; i < 16; i += 1) {
+		tag[i] = u8(h[i]);
+	}
+	return tag;
+}
+
+/// RFC 8439, 2.8: the sealed text and its tag.
+MemoryRange<u8> plainChaChaPoly(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> text, const MemoryRange<u8> beside) {
+	MemoryRange<u8> sealed = mixedWith(text, plainChaChaBlocks(key, 1, nonce, text.length / 64 + 1));
+	MemoryRange<u8> lengths = MemoryRange.allocate<u8>(16);
+	Bytes.writeU64LE(lengths, 0, u64(beside.length));
+	Bytes.writeU64LE(lengths, 8, u64(sealed.length));
+	return behindEachOther([sealed, plainPoly1305(plainChaChaBlocks(key, 0, nonce, 1).sliceTo(32), behindEachOther([padded(beside), padded(sealed), lengths]))]);
+}
+
+/// A product in the field of AES (FIPS 197, 4.2).
+i64 times(i64 a, i64 b) {
+	i64 product = 0;
+	i64 power = a;
+	for (i64 bit = 0; bit < 8; bit += 1) {
+		product ^= ((b >> bit) & 1) * power;
+		power = (power << 1) ^ ((power >> 7) * 0x11B);
+	}
+	return product;
+}
+
+/// AES with one key (FIPS 197). Its table is made from its definition in 5.1.1.
+class PlainAES {
+	private const Vector<i64> table = [];
+	private const Vector<i64> keys = [];
+
+	PlainAES(const MemoryRange<u8> key) {
+		for (i64 value = 0; value < 256; value += 1) {
+			i64 inverse = 0;
+			for (i64 each = 1; each < 256; each += 1) {
+				if (times(value, each) == 1) {
+					inverse = each;
+				}
+			}
+			i64 twice = inverse * 257;
+			self.table.push(((inverse ^ (twice >> 7) ^ (twice >> 6) ^ (twice >> 5) ^ (twice >> 4)) & 0xFF) ^ 0x63);
+		}
+		for (i64 i = 0; i < key.length; i += 1) {
+			self.keys.push(i64(key[i]));
+		}
+		i64 constant = 1;
+		for (i64 i = key.length; i < 16 * (key.length / 4 + 7); i += 4) {
+			Vector<i64> word = [self.keys[i - 4], self.keys[i - 3], self.keys[i - 2], self.keys[i - 1]];
+			if (i % key.length == 0) {
+				word = [self.table[word[1]] ^ constant, self.table[word[2]], self.table[word[3]], self.table[word[0]]];
+				constant = times(constant, 2);
+			} else if (key.length == 32 && i % 32 == 16) {
+				word = word.map((each) => self.table[each]);
+			}
+			for (i64 j = 0; j < 4; j += 1) {
+				self.keys.push(self.keys[i + j - key.length] ^ word[j]);
+			}
+		}
+	}
+
+	MemoryRange<u8> encrypt(const MemoryRange<u8> block) {
+		Vector<i64> state = [];
+		for (i64 i = 0; i < 16; i += 1) {
+			state.push(i64(block[i]) ^ self.keys[i]);
+		}
+		for (i64 at = 16; at < self.keys.length; at += 16) {
+			Vector<i64> moved = [];
+			for (i64 i = 0; i < 16; i += 1) {
+				moved.push(self.table[state[(i + 4 * (i % 4)) % 16]]);
+			}
+			for (i64 i = 0; i < 16; i += 1) {
+				i64 column = i - i % 4;
+				i64 next = moved[column + (i + 1) % 4];
+				i64 others = moved[column + (i + 2) % 4] ^ moved[column + (i + 3) % 4];
+				// The last round mixes no columns.
+				state[i] = (at + 16 < self.keys.length ? times(moved[i], 2) ^ times(next, 3) ^ others : moved[i]) ^ self.keys[at + i];
+			}
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
+		for (i64 i = 0; i < 16; i += 1) {
+			out[i] = u8(state[i]);
+		}
+		return out;
+	}
+}
+
+/// NIST SP 800-38D, 6.3 and 6.4, one bit after the other.
+MemoryRange<u8> plainGHASH(const MemoryRange<u8> key, const MemoryRange<u8> data) {
+	u64 high = 0;
+	u64 low = 0;
+	for (i64 at = 0; at < data.length; at += 16) {
+		u64 x = high ^ Bytes.readU64BE(data, at);
+		u64 y = low ^ Bytes.readU64BE(data, at + 8);
+		u64 v = Bytes.readU64BE(key, 0);
+		u64 w = Bytes.readU64BE(key, 8);
+		high = 0;
+		low = 0;
+		for (i64 bit = 0; bit < 128; bit += 1) {
+			u64 isSet = bit < 64 ? (x >> u64(63 - bit)) & 1 : (y >> u64(127 - bit)) & 1;
+			if (isSet == 1) {
+				high ^= v;
+				low ^= w;
+			}
+			u64 falls = w & 1;
+			w = (w >> 1) | (v << 63);
+			v = (v >> 1) ^ (falls * 0xE100000000000000);
+		}
+	}
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
+	Bytes.writeU64BE(out, 0, high);
+	Bytes.writeU64BE(out, 8, low);
+	return out;
+}
+
+/// NIST SP 800-38D, 7.1: the sealed text and its tag, for a nonce of any length.
+MemoryRange<u8> plainGCM(PlainAES cipher, const MemoryRange<u8> nonce, const MemoryRange<u8> text, const MemoryRange<u8> beside) {
+	MemoryRange<u8> subkey = cipher.encrypt(MemoryRange.allocate<u8>(16));
+	MemoryRange<u8> first = MemoryRange.allocate<u8>(16);
+	if (nonce.length == 12) {
+		first.copyRange(0, nonce, 0, 12);
+		first[15] = 1;
+	} else {
+		MemoryRange<u8> length = MemoryRange.allocate<u8>(16);
+		Bytes.writeU64BE(length, 8, u64(nonce.length * 8));
+		first = plainGHASH(subkey, behindEachOther([padded(nonce), length]));
+	}
+	MemoryRange<u8> stream = MemoryRange.allocate<u8>(16 * (text.length / 16 + 1));
+	MemoryRange<u8> counter = first.clone();
+	for (i64 at = 0; at < stream.length; at += 16) {
+		Bytes.writeU32BE(counter, 12, Bytes.readU32BE(counter, 12) + 1);
+		stream.copyRange(at, cipher.encrypt(counter), 0, 16);
+	}
+	MemoryRange<u8> sealed = mixedWith(text, stream);
+	MemoryRange<u8> lengths = MemoryRange.allocate<u8>(16);
+	Bytes.writeU64BE(lengths, 0, u64(beside.length * 8));
+	Bytes.writeU64BE(lengths, 8, u64(sealed.length * 8));
+	return behindEachOther([sealed, mixedWith(plainGHASH(subkey, behindEachOther([padded(beside), padded(sealed), lengths])), cipher.encrypt(first))]);
+}

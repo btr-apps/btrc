@@ -1,0 +1,75 @@
+//! What a macro and a name of an enum are worth. The compiler has expanded each macro before the reader sees it.
+//! Written by hand.
+
+import BinderTests.Asked;
+import Library.Testing.{Expect, Test};
+
+/// FSCTL_GET_REPARSE_POINT of Windows and HIDIOCGRDESCSIZE of Linux, whose values are in the headers of both.
+@test void aConstantIsWorkedOutFromTheCallsOfItsMacro() {
+	Found found = Found.read("", {
+		"FSCTL_GET_REPARSE_POINT": "(((0x00000009) << 16) | ((0) << 14) | ((42) << 2) | (0))",
+		"HIDIOCGRDESCSIZE": "( ((2U)<<30) | (('H')<<8) | (0x01) | ((sizeof(int))<<16) )",
+	});
+	Expect.equalItems(found.values(), [f"FSCTL_GET_REPARSE_POINT={i64(0x900A8)}", f"HIDIOCGRDESCSIZE={i64(0x80044801)}"]);
+}
+
+/// A macro that calls itself stays a call, and so does one with the wrong number of arguments.
+@test void aMacroThatIsNoNumberIsNoConstant() {
+	Expect.equalItems(Found.read("", {"LOOP": "A(1)", "WRONG": "ID(1, 2)", "PASTED": "(2) + 1 * 3"}).values(), ["PASTED=5"]);
+}
+
+@test void aConstantHasThousandsOfTerms() {
+	Vector<string> ones = [];
+	ones.resize(16384, "1");
+	Expect.equalItems(Found.read("", {"LARGE": string.join(ones, " + ")}).values(), ["LARGE=16384"]);
+}
+
+@test void aConstantHasSixtyFourParentheses() {
+	string deep = "7";
+	for (i64 i = 0; i < 64; i += 1) {
+		deep = f"({deep})";
+	}
+	Expect.equalItems(Found.read("", {"DEEP": deep}).values(), ["DEEP=7"]);
+}
+
+/// Only the C compiler knows how large a pointer, a struct or a `double` is for a target.
+@test void theSizeOfAWholeNumberIsKnown() {
+	Found found = Found.read("struct r { int n; };", {
+		"LL": "sizeof(long long)", "CHAR": "sizeof(const unsigned char)", "POINTER": "sizeof(char *)", "RECORD": "sizeof(struct r)",
+		"DOUBLE": "sizeof(double)",
+	});
+	Expect.equalItems(found.values(), ["CHAR=1", "LL=8"]);
+	Vector<string> sized = found.sized.keys();
+	sized.sort();
+	Expect.equalItems(sized, ["DOUBLE", "POINTER", "RECORD"]);
+}
+
+@test void aNameOfAnEnumIsNotTheMacroWithParametersThatHasItsName() {
+	for macros in ["#define FIRST(x) ((x) + 1)\n", "#define FIRST(x) SECOND(x)\n#define SECOND(x) FIRST(x)\n"] {
+		Found found = Found.read("enum order { FIRST = 42 };\n" + macros, {"NEXT": "(FIRST + 1)"});
+		Expect.equalItems(found.values(), ["FIRST=42", "NEXT=43"]);
+	}
+}
+
+/// C divides only in the last two, which have no value.
+@test void anOperandThatCSkipsHasNoSay() {
+	Map<string, string> worth = {"0 && (1 / 0)": "0", "1 || (1 / 0)": "1", "1 ? 4 : (1 / 0)": "4", "1 / 0": "", "1 % 0": ""};
+	for text, value in worth {
+		Found found = Found.read("enum choice { C = (" + text + ") };", {"V": f"({text})"});
+		Vector<string> expected = value == "" ? [] : [f"C={value}", f"V={value}"];
+		Expect.equalItems(found.values(), expected, text);
+	}
+}
+
+/// Apple declares the error codes of its Security library and the codes of CoreAudio this way.
+@test void anEnumCanHaveATypeAndNoName() {
+	Found found = Found.readObjectiveC(linesOf([
+		"typedef int OSStatus;", "CF_ENUM(OSStatus)", "{", "    errSecSuccess = 0,", "    errSecExpired = -67818,", "};",
+		"typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };", "typedef unsigned int UInt32;",
+		"CF_ENUM(UInt32) { kOutput = 'auou', kNext };", "enum : UInt32 { kPlain = 'dflt' };",
+	]));
+	Expect.equalItems(found.values(), [
+		"errNamed=-5", "errSecExpired=-67818", "errSecSuccess=0", "kNext=1635086198", "kOutput=1635086197", "kPlain=1684434036",
+	]);
+	Expect.equal(found.type("Named")["kind"].text, "choice_set");
+}

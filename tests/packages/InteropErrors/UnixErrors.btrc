@@ -1,0 +1,24 @@
+//! Mistakes with functions of Unix.
+//! Written by hand.
+
+import InteropErrors.Unix;
+
+/// The convention of Unix lists `usleep`.
+@ui void codeOfTheWindowCannotCallAFunctionThatWaits() {
+	usleep(1); // 2: error E0136: 'usleep' has effect 'blocks:threadWait', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+/// The manifest marks `getpid`.
+@ui void codeOfTheWindowCannotCallAFunctionThatTheManifestMarks() {
+	getpid(); // 2: error E0136: 'getpid' has effect 'blocks:io', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+u64 aTaskCannotReadTheAddressOfADirectoryStream(DirectoryStream stream) {
+	var task = spawn(() => stream.rawAddress()); // 25: error E0136: closure in 'aTaskCannotReadTheAddressOfADirectoryStream' forbids 'sharedMut', reached a write to an object via aTaskCannotReadTheAddressOfADirectoryStream > DirectoryStream.rawAddress > DirectoryStream.rawHandleRt: another thread can use 'stream' too, so leave that to an Atomic, or to @send code
+	return task.join();
+}
+
+/// Text isn't plain memory.
+void aRangeOfMemoryHoldsNoText() {
+	MemoryRange<string> texts = MemoryRange.allocate<string>(2); // 51: error E0103: expected a plain, found string
+}
