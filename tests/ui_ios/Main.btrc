@@ -91,7 +91,7 @@ void main() {
 	Steps? steps = null;
 	UI.run((commands) => {
 		Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
-		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = hasReader ? Unit.Decibels : Unit.Percent);
 		Flag muted = commands.flag("sound.muted", "Start Muted");
 		Text name = commands.text("sound.name", "Name", "Studio");
 		Command reset = commands.action("sound.reset", "Reset Sound", () => {
@@ -166,6 +166,9 @@ void main() {
 			() => {
 				Finger().scroll(0.0);
 				Console.print(f"> top again: {wordsOf(Finger().elements()[1])}");
+				string before = Finger().valueOf("Volume");
+				Finger().slide("Volume", [0.3]);
+				Console.print(f"> slider: {before}, then {Finger().valueOf("Volume")}");
 			},
 		]) : hasKeys ? Steps([
 			() => { Finger().focus("Name"); },
