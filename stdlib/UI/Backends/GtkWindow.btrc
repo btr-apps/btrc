@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.System.Env;
-import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkSignals};
+import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSignals};
 import Library.UI.FrameBuffer;
 import Library.UI.RawGtk;
 
@@ -18,7 +18,8 @@ public class GtkWindow {
 	const GtkObject surface;
 	/// Opens the app's own menu. It's hidden as long as the app has none.
 	private const GtkObject menuButton;
-	private Vector<GtkHandler> handlers = [];
+	private const Vector<KeptHandler> handlers = [];
+	private const GtkProgram program;
 	/// What tells of the display that the window is on.
 	private GtkHandler? monitorHandler = null;
 	private @ui Function<void()>? changed = null;
@@ -29,68 +30,65 @@ public class GtkWindow {
 	/// Whether a person has asked to close it. The program does that.
 	public bool isLeft { get; private set; } = false;
 	public bool isClosed { get; private set; } = false;
-	/// The window that was made last, for a file dialog and the app's menu.
-	@weak private static GtkWindow? latest = null;
-	/// Opens the app's menu at a widget. Null while it has none.
-	private static @ui Function<void(GtkObject)>? mainMenu = null;
 
 	/// Makes a window, and opens GTK if this is the first use of it. It throws where GTK or a display is missing; `Gtk.whyNot`
 	/// says that before.
 	public GtkWindow(string title) {
 		Gtk.open();
+		GtkProgram program = GtkProgram.shared();
+		PlacedBox root = PlacedBox(program.placing());
+		GtkObject button = need(gtk_button_new(), "gtk_button_new");
+		gtk_button_set_icon_name(button, "open-menu-symbolic");
+		gtk_widget_set_visible(button, program.mainMenu == null ? 0 : 1);
+		self.program = program;
 		self.isBackground = Env.getBool("BTRC_GUI_BACKGROUND", false);
-		self.root = PlacedBox();
-		if (Gtk.hasAdwaita) {
-			self.widget = need(adw_window_new(), "adw_window_new");
-			self.header = need(adw_header_bar_new(), "adw_header_bar_new");
+		self.root = root;
+		self.menuButton = button;
+		bool hasAdwaita = Gtk.hasAdwaita();
+		GtkObject widget = need(hasAdwaita ? adw_window_new() : gtk_window_new(), "gtk_window_new");
+		GtkObject header = need(hasAdwaita ? adw_header_bar_new() : gtk_header_bar_new(), "gtk_header_bar_new");
+		if (hasAdwaita) {
 			GtkObject bars = need(adw_toolbar_view_new(), "adw_toolbar_view_new");
-			adw_toolbar_view_add_top_bar(bars, self.header);
-			adw_toolbar_view_set_content(bars, self.root.widget);
-			adw_window_set_content(self.widget, bars);
+			adw_header_bar_pack_end(header, button);
+			adw_toolbar_view_add_top_bar(bars, header);
+			adw_toolbar_view_set_content(bars, root.widget);
+			adw_window_set_content(widget, bars);
 		} else {
-			self.widget = need(gtk_window_new(), "gtk_window_new");
-			self.header = need(gtk_header_bar_new(), "gtk_header_bar_new");
-			gtk_window_set_titlebar(self.widget, self.header);
-			gtk_window_set_child(self.widget, self.root.widget);
+			gtk_header_bar_pack_end(header, button);
+			gtk_window_set_titlebar(widget, header);
+			gtk_window_set_child(widget, root.widget);
 		}
-		gtk_window_set_title(self.widget, title);
-		self.menuButton = need(gtk_button_new(), "gtk_button_new");
-		gtk_button_set_icon_name(self.menuButton, "open-menu-symbolic");
-		if (Gtk.hasAdwaita) {
-			adw_header_bar_pack_end(self.header, self.menuButton);
-		} else {
-			gtk_header_bar_pack_end(self.header, self.menuButton);
-		}
-		gtk_widget_set_visible(self.menuButton, GtkWindow.mainMenu == null ? 0 : 1);
+		gtk_window_set_title(widget, title);
+		self.widget = widget;
+		self.header = header;
 		// Its surface knows the display, its scale and its frames.
-		gtk_widget_realize(self.widget);
-		self.surface = need(gtk_native_get_surface(self.widget), "gtk_native_get_surface");
+		gtk_widget_realize(widget);
+		self.surface = need(gtk_native_get_surface(widget), "gtk_native_get_surface");
 		self.connect();
-		GtkWindow.latest = self;
+		program.add(self);
 	}
 
 	private void connect() {
-		self.handlers.push(GtkHandler.on(self.widget, "close-request", () => {
+		self.handlers.push(KeptHandler(GtkHandler.on(self.widget, "close-request", () => {
 			GtkWindow? window = @weak(self);
 			if (window != null) {
 				window.isLeft = true;
-				Gtk.wake();
 			}
 			return true;
-		}));
-		self.handlers.push(GtkHandler.tell(self.menuButton, "clicked", () => {
+		})));
+		self.handlers.push(KeptHandler(GtkHandler.tell(self.menuButton, "clicked", () => {
 			GtkWindow? window = @weak(self);
-			@ui Function<void(GtkObject)>? open = GtkWindow.mainMenu;
+			@ui Function<void(GtkObject)>? open = window.program.mainMenu;
 			if (window != null && open != null) {
 				open(window.menuButton);
 			}
-		}));
+		})));
 		for signal in ["notify::scale", "enter-monitor", "leave-monitor"] {
-			self.handlers.push(GtkHandler.tell(self.surface, signal, () => {
+			self.handlers.push(KeptHandler(GtkHandler.tell(self.surface, signal, () => {
 				GtkWindow? window = @weak(self);
 				window?.followMonitor();
 				window?.tell();
-			}));
+			})));
 		}
 		self.root.sized = (size) => {
 			GtkWindow? window = @weak(self);
@@ -106,7 +104,9 @@ public class GtkWindow {
 		if (changed != null) {
 			try {
 				changed();
-			} catch (IError ignored) {}
+			} catch (IError error) {
+				reportError(error);
+			}
 		}
 	}
 
@@ -219,15 +219,9 @@ public class GtkWindow {
 		}
 	}
 
-	/// The window that a dialog of the system belongs to, or null for a program that has none.
-	static GtkObject? front { get => GtkWindow.latest.widget; }
-
-	/// Shows a button in the header bar that calls `open`, for the menu of the app.
-	static void setMainMenu(@ui Function<void(GtkObject)>? open) {
-		GtkWindow.mainMenu = open;
-		GtkWindow? window = GtkWindow.latest;
-		if (window != null && !window.isClosed) {
-			gtk_widget_set_visible(window.menuButton, open == null ? 0 : 1);
+	void showMenuButton(bool isShown) {
+		if (!self.isClosed) {
+			gtk_widget_set_visible(self.menuButton, isShown ? 1 : 0);
 		}
 	}
 
@@ -237,12 +231,9 @@ public class GtkWindow {
 		}
 		self.isClosed = true;
 		self.changed = null;
-		self.root.close();
+		self.root.end();
 		self.monitorHandler?.close();
-		for handler in self.handlers {
-			handler.close();
-		}
-		self.handlers.clear();
+		closeAll(self.handlers);
 		try {
 			gtk_window_destroy(self.widget);
 		} catch (IError ignored) {}

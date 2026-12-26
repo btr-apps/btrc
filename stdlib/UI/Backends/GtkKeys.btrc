@@ -132,7 +132,7 @@ string gtkKeyName(string name) {
 		case "/":
 			return "slash";
 		default:
-			return name.length > 1 && name.byteAt(0) == 'f' ? name.toUpper() : name;
+			return name.length > 1 && name.byteAt(0) == 'f' ? name.toUpperASCII() : name;
 	}
 }
 

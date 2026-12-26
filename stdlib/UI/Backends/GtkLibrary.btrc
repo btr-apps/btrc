@@ -1,6 +1,5 @@
 //! GtkLibrary: opens GTK 4 and libadwaita, which the program isn't linked with, and says what this computer has of them.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.UI.RawGtk;
 
@@ -23,16 +22,30 @@ GtkObject need(GtkObject? made, string what) {
 	return i32(constant);
 }
 
+enum GtkProblem : i32 { NotTried = 0, None = 1, NoLibrary = 2, TooOld = 3, NoDisplay = 4 }
+
 /// GTK in this program. It's opened once, when the first window, backend or service asks for it.
 public class Gtk {
-	/// Whether the program can use GTK now.
-	public static bool isOpen { get; private set; } = false;
-	/// Whether libadwaita is there too, which gives the look of GNOME's own apps. Without it, GTK's own look is shown.
-	public static bool hasAdwaita { get; private set; } = false;
-	/// Whether another thread has ended the wait since `takeWake`.
-	private static Atomic<bool> isWoken = Atomic<bool>(false);
+	private static bool wasOpened = false;
+	private static bool foundAdwaita = false;
+	private static bool foundToggleGroup = false;
 	/// Why GTK can't be used, once that is known.
-	private static string? problem = null;
+	private static GtkProblem problem = GtkProblem.NotTried;
+
+	/// Whether the program can use GTK now.
+	public static bool isOpen() {
+		return Gtk.wasOpened;
+	}
+
+	/// Whether libadwaita is there too, which gives the look of GNOME's own apps. Without it, GTK's own look is shown.
+	public static bool hasAdwaita() {
+		return Gtk.foundAdwaita;
+	}
+
+	/// Whether libadwaita has its control for several choices beside each other, which is new in 1.7.
+	static bool hasToggleGroup() {
+		return Gtk.foundToggleGroup;
+	}
 
 	/// Whether GTK is at least 4.`minor`. Only for a GTK that is open.
 	static bool isAtLeast(u32 minor) {
@@ -42,11 +55,20 @@ public class Gtk {
 	/// Why this program can't show a window with GTK here, or null if it can. The first call opens GTK. An app that gets a
 	/// reason can take another backend, such as `DrawnUIBackend`.
 	public static string? whyNot() {
-		if (!Gtk.isOpen && Gtk.problem == null) {
+		if (Gtk.problem == GtkProblem.NotTried) {
 			Gtk.problem = Gtk.start();
-			Gtk.isOpen = Gtk.problem == null;
+			Gtk.wasOpened = Gtk.problem == GtkProblem.None;
 		}
-		return Gtk.problem;
+		switch (Gtk.problem) {
+			case GtkProblem.NoLibrary:
+				return "this computer has no GTK 4 (libgtk-4.so.1)";
+			case GtkProblem.TooOld:
+				return f"GTK {gtk_get_major_version()}.{gtk_get_minor_version()} is too old, and 4.{GTK_LEAST_MINOR} is the least";
+			case GtkProblem.NoDisplay:
+				return "GTK found no display: neither WAYLAND_DISPLAY nor DISPLAY names one that it can use";
+			default:
+				return null;
+		}
 	}
 
 	/// Opens GTK, or throws an error that says what is missing.
@@ -57,27 +79,28 @@ public class Gtk {
 		}
 	}
 
-	private static string? start() {
+	private static GtkProblem start() {
 		if (!RawGtkLibrary.isLoaded()) {
-			return "this computer has no GTK 4 (libgtk-4.so.1)";
+			return GtkProblem.NoLibrary;
 		}
 		if (!Gtk.isAtLeast(GTK_LEAST_MINOR)) {
-			return f"GTK {gtk_get_major_version()}.{gtk_get_minor_version()} is too old, and 4.{GTK_LEAST_MINOR} is the least";
+			return GtkProblem.TooOld;
 		}
 		if (gtk_init_check() == 0) {
-			return "GTK found no display: neither WAYLAND_DISPLAY nor DISPLAY names one that it can use";
+			return GtkProblem.NoDisplay;
 		}
-		Gtk.hasAdwaita = RawGtkLibrary.has(RawGtkFunction.adw_init);
-		if (Gtk.hasAdwaita) {
+		Gtk.foundAdwaita = RawGtkLibrary.has(RawGtkFunction.adw_init);
+		Gtk.foundToggleGroup = RawGtkLibrary.has(RawGtkFunction.adw_toggle_group_new);
+		if (Gtk.foundAdwaita) {
 			adw_init();
 		}
-		return null;
+		return GtkProblem.None;
 	}
 
 	/// The versions of what is open, for a report of an error.
 	public static string version() {
 		Gtk.open();
-		string adwaita = Gtk.hasAdwaita ? "with libadwaita" : "without libadwaita";
+		string adwaita = Gtk.foundAdwaita ? "with libadwaita" : "without libadwaita";
 		return f"GTK {gtk_get_major_version()}.{gtk_get_minor_version()}.{gtk_get_micro_version()} {adwaita}";
 	}
 
@@ -124,12 +147,6 @@ public class Gtk {
 
 	/// Ends a wait in `turn`. Any thread can call it.
 	@send static void wake() {
-		Gtk.isWoken.set(true, MemoryOrder.SequentiallyConsistent);
 		g_main_context_wakeup();
-	}
-
-	/// Whether `wake` was called since the last time. A turn in which GTK also had something to do doesn't show it otherwise.
-	static bool takeWake() {
-		return Gtk.isWoken.exchange(false);
 	}
 }

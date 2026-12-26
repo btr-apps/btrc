@@ -1,0 +1,65 @@
+//! GtkProgram: what a program with windows of GTK has once, for all of them.
+
+import Library.UI.Backends.{GtkPlacing, GtkWindow};
+import Library.UI.RawGtk;
+
+/// A window, as long as the program has it.
+struct WindowPlace {
+	@weak GtkWindow? window;
+}
+
+/// It's made when the first window or backend is. That can wait, so what a person's click runs gets it from the window.
+class GtkProgram {
+	private static GtkProgram ofProgram = GtkProgram();
+	private PlacingCalls? calls = null;
+	private const Vector<WindowPlace> windows = [];
+	/// Opens the app's menu at a widget. Null while it has none.
+	@ui Function<void(GtkObject)>? mainMenu { get; private set; } = null;
+
+	private GtkProgram() {}
+
+	static GtkProgram shared() {
+		return GtkProgram.ofProgram;
+	}
+
+	/// What places the widgets of all windows.
+	PlacingCalls placing() {
+		PlacingCalls calls = self.calls || PlacingCalls();
+		self.calls = calls;
+		return calls;
+	}
+
+	void add(GtkWindow window) {
+		for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
+			if (self.windows[i].window == null) {
+				self.windows.removeAt(i);
+			}
+		}
+		self.windows.push(WindowPlace(window));
+	}
+
+	/// Shows a button in the header bar of each window that calls `open`, for the menu of the app.
+	void setMainMenu(@ui Function<void(GtkObject)>? open) {
+		self.mainMenu = open;
+		for each in self.windows {
+			each.window?.showMenuButton(open != null);
+		}
+	}
+}
+
+/// The window that a person uses, which a dialog of the system belongs to, or null for a program that has none.
+GtkObject? activeWindow() {
+	GtkObject? windows = gtk_window_get_toplevels();
+	GtkObject? shown = null;
+	u32 count = windows == null ? 0 : g_list_model_get_n_items(windows);
+	for (u32 i = 0; windows != null && i < count; i += 1) {
+		GtkObject? window = g_list_model_get_object(windows, i);
+		if (window != null && gtk_widget_get_mapped(window) != 0) {
+			if (gtk_window_is_active(window) != 0) {
+				return window;
+			}
+			shown = window;
+		}
+	}
+	return shown;
+}

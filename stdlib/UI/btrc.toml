@@ -44,7 +44,7 @@ os = ["linux"]
 modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
 	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
-	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkSignals.btrc", "Backends/GtkText.btrc",
+	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkSignals.btrc", "Backends/GtkText.btrc",
 	"Backends/GtkWindow.btrc",
 ]
 
@@ -454,9 +454,10 @@ symbols = [
 	"g_action_map_add_action", "g_action_group_activate_action",
 	"gdk_display_get_default", "gdk_display_get_clipboard", "gdk_display_get_primary_clipboard", "gdk_display_get_monitor_at_surface",
 	"gdk_display_get_name", "gdk_monitor_get_refresh_rate", "gdk_surface_get_scale", "gdk_surface_get_frame_clock",
-	"gdk_frame_clock_get_frame_time", "gdk_frame_clock_get_refresh_info", "gtk_widget_remove_tick_callback",
+	"gdk_frame_clock_get_frame_time", "gdk_frame_clock_get_refresh_info", "gdk_frame_clock_request_phase", "GDK_FRAME_CLOCK_PHASE_UPDATE",
 	"gdk_clipboard_set_text", "gdk_clipboard_set_content", "gdk_clipboard_read_text_finish",
-	"gdk_memory_texture_new", "GDK_MEMORY_R8G8B8A8", "GDK_MEMORY_R8G8B8A8_PREMULTIPLIED",
+	"gdk_memory_texture_new", "GDK_MEMORY_R8G8B8A8", "GDK_MEMORY_B8G8R8A8", "GDK_MEMORY_R8G8B8", "GDK_MEMORY_G8", "GDK_MEMORY_R16G16B16A16", "GDK_MEMORY_R16G16B16A16_FLOAT",
+	"GDK_MEMORY_R32G32B32A32_FLOAT",
 	"gdk_texture_downloader_new", "gdk_texture_downloader_set_format", "gdk_texture_downloader_download_into",
 	"gdk_texture_get_width", "gdk_texture_get_height",
 	"gdk_event_get_event_type", "gdk_event_get_surface", "gdk_event_get_position", "gdk_event_get_modifier_state", "gdk_event_get_time",
@@ -479,7 +480,7 @@ symbols = [
 	"pango_attr_foreground_new", "pango_attr_foreground_alpha_new", "PANGO_WRAP_WORD_CHAR", "PANGO_ELLIPSIZE_END",
 	"PANGO_ELLIPSIZE_NONE", "PANGO_SCALE",
 	"gtk_window_new", "gtk_window_set_title", "gtk_window_set_default_size", "gtk_window_present", "gtk_window_destroy",
-	"gtk_window_set_child", "gtk_window_set_titlebar", "gtk_window_get_focus", "gtk_window_set_focus", "gtk_window_is_active",
+	"gtk_window_set_child", "gtk_window_set_titlebar", "gtk_window_get_focus", "gtk_window_set_focus", "gtk_window_is_active", "gtk_window_get_toplevels",
 	"gtk_header_bar_new", "gtk_header_bar_pack_end", "gtk_native_get_surface", "gtk_native_get_renderer",
 	"gtk_native_get_surface_transform",
 	"gtk_box_new", "gtk_box_append", "gtk_box_remove", "gtk_widget_set_layout_manager", "gtk_box_set_homogeneous",
@@ -568,26 +569,71 @@ int = "none"
 # Of the results, only those are said here that are the caller's: GTK keeps the others, and the program takes a reference of its
 # own to each. The same is right for a new object that is given to one that keeps it, such as a controller of events to a widget.
 [native.bindings.overrides]
+# They take no object of GTK, and `Gtk.open` has opened the library before.
+adw_window_new.thread = "ui"
+adw_toolbar_view_new.thread = "ui"
+adw_header_bar_new.thread = "ui"
+adw_window_title_new.thread = "ui"
+adw_overlay_split_view_new.thread = "ui"
+adw_style_manager_get_default.thread = "ui"
+adw_toggle_group_new.thread = "ui"
+adw_toggle_new.thread = "ui"
+gtk_get_major_version.thread = "ui"
+gtk_get_minor_version.thread = "ui"
+gtk_get_micro_version.thread = "ui"
+g_source_remove.thread = "ui"
+g_set_prgname.thread = "ui"
+g_bytes_new.thread = "ui"
+g_variant_new_string.thread = "ui"
+g_variant_new_boolean.thread = "ui"
+gdk_display_get_default.thread = "ui"
+gdk_keyval_to_unicode.thread = "ui"
+gdk_keyval_to_lower.thread = "ui"
+gsk_path_builder_new.thread = "ui"
+gsk_stroke_new.thread = "ui"
+pango_attr_scale_new.thread = "ui"
+pango_attr_foreground_new.thread = "ui"
+pango_attr_foreground_alpha_new.thread = "ui"
+gtk_window_new.thread = "ui"
+gtk_header_bar_new.thread = "ui"
+gtk_box_new.thread = "ui"
+gtk_scrolled_window_new.thread = "ui"
+gtk_label_new.thread = "ui"
+gtk_button_new.thread = "ui"
+gtk_toggle_button_new.thread = "ui"
+gtk_entry_new.thread = "ui"
+gtk_search_entry_new.thread = "ui"
+gtk_scale_new_with_range.thread = "ui"
+gtk_switch_new.thread = "ui"
+gtk_progress_bar_new.thread = "ui"
+gtk_level_bar_new.thread = "ui"
+gtk_image_new.thread = "ui"
+gtk_picture_new.thread = "ui"
+gtk_event_controller_focus_new.thread = "ui"
+gtk_event_controller_legacy_new.thread = "ui"
+gtk_menu_button_new.thread = "ui"
+gtk_file_filter_get_type.thread = "ui"
+g_timeout_add.thread = "ui"
 g_main_context_iteration = { parameters = { context = "null" } }
-g_main_context_wakeup = { parameters = { context = "null" } }
-g_closure_new_simple = { parameters = { data = "null" } }
+g_main_context_wakeup = { thread = "ui", parameters = { context = "null" } }
+g_closure_new_simple = { thread = "ui", parameters = { data = "null" } }
 g_signal_connect_closure = { parameters = { instance = "handle:GtkObject" } }
 g_signal_handler_disconnect = { parameters = { instance = "handle:GtkObject" } }
-g_value_set_boolean = { parameters = { value = "view:ForeignWriteView" } }
+g_value_set_boolean = { thread = "ui", parameters = { value = "view:ForeignWriteView" } }
 g_object_set_flag = { of = "g_object_set", variadic = ["gboolean", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
 g_object_set_number = { of = "g_object_set", variadic = ["int", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
 g_object_set_text = { of = "g_object_set", variadic = ["const char *", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
 g_object_get_number = { of = "g_object_get", variadic = ["int *", "void *"], parameters = { object = "handle:GtkObject", arg2 = "out", arg3 = "null" } }
 g_list_model_get_object = { result = "owned" }
-g_list_store_new = { result = "owned" }
+g_list_store_new = { thread = "ui", result = "owned" }
 g_list_store_append = { parameters = { item = "handle:GtkObject" } }
-g_file_new_for_path = { result = "owned" }
-g_menu_new = { result = "owned" }
+g_file_new_for_path = { thread = "ui", result = "owned" }
+g_menu_new = { thread = "ui", result = "owned" }
 g_menu_append_section = { parameters = { label = "null" } }
-g_menu_item_new = { result = "owned", parameters = { detailed_action = "nullable_text" } }
-g_simple_action_new = { result = "owned", parameters = { parameter_type = "null" } }
+g_menu_item_new = { thread = "ui", result = "owned", parameters = { detailed_action = "nullable_text" } }
+g_simple_action_new = { thread = "ui", result = "owned", parameters = { parameter_type = "null" } }
 g_simple_action_new_stateful = { result = "owned", parameters = { parameter_type = "null" } }
-g_simple_action_group_new = { result = "owned" }
+g_simple_action_group_new = { thread = "ui", result = "owned" }
 g_action_group_activate_action = { parameters = { parameter = "null" } }
 gdk_clipboard_set_content = { parameters = { provider = "nullable" } }
 gdk_clipboard_read_text_async = { parameters = { cancellable = "null" } }
@@ -595,16 +641,15 @@ gdk_clipboard_read_text_finish = { parameters = { error = "null" } }
 gdk_memory_texture_new = { result = "owned" }
 gdk_texture_downloader_download_into = { parameters = { data = "raw_buffer" } }
 gdk_frame_clock_get_refresh_info = { parameters = { refresh_interval_return = "out", presentation_time_return = "out" } }
-gtk_widget_add_tick_callback = { parameters = { notify = "null" } }
 gdk_event_get_position = { parameters = { x = "out", y = "out" } }
-gtk_snapshot_new = { result = "owned" }
+gtk_snapshot_new = { thread = "ui", result = "owned" }
 gtk_snapshot_free_to_paintable = { result = "owned", parameters = { snapshot = "consumed" } }
 gtk_snapshot_free_to_node = { parameters = { snapshot = "consumed" } }
 gsk_renderer_render_texture = { result = "owned" }
 gtk_widget_paintable_new = { result = "owned" }
 gtk_widget_create_pango_layout = { result = "owned", parameters = { text = "nullable_text" } }
 pango_layout_get_size = { parameters = { width = "out", height = "out" } }
-pango_attr_list_new = { result = "owned" }
+pango_attr_list_new = { thread = "ui", result = "owned" }
 pango_attr_list_insert = { parameters = { attr = "consumed" } }
 gtk_window_set_child = { parameters = { child = "nullable" } }
 gtk_window_set_focus = { parameters = { focus = "nullable" } }
@@ -612,18 +657,18 @@ gtk_native_get_surface_transform = { parameters = { x = "out", y = "out" } }
 gtk_button_set_child = { parameters = { child = "nullable" } }
 gtk_toggle_button_set_group = { parameters = { group = "nullable" } }
 gtk_label_set_attributes = { parameters = { attrs = "nullable" } }
-gtk_string_list_new = { result = "owned" }
-gtk_drop_down_new = { parameters = { model = "null", expression = "null" } }
+gtk_string_list_new = { thread = "ui", result = "owned" }
+gtk_drop_down_new = { thread = "ui", parameters = { model = "null", expression = "null" } }
 gtk_drop_down_set_model = { parameters = { model = "nullable" } }
 gtk_picture_set_paintable = { parameters = { paintable = "nullable" } }
 gtk_widget_measure = { parameters = { minimum = "out", natural = "out", minimum_baseline = "null", natural_baseline = "null" } }
 gtk_widget_compute_point = { parameters = { out_point = "out" } }
 gtk_widget_insert_action_group = { parameters = { group = "nullable" } }
 gtk_menu_button_set_menu_model = { parameters = { menu_model = "nullable" } }
-gtk_css_provider_new = { result = "owned" }
+gtk_css_provider_new = { thread = "ui", result = "owned" }
 gtk_accessible_say_text = { of = "gtk_accessible_update_property", variadic = ["const char *", "int"] }
 gtk_test_accessible_check_text = { of = "gtk_test_accessible_check_property", variadic = ["const char *"] }
-gtk_file_dialog_new = { result = "owned" }
+gtk_file_dialog_new = { thread = "ui", result = "owned" }
 gtk_file_dialog_open = { parameters = { parent = "nullable", cancellable = "null" } }
 gtk_file_dialog_open_multiple = { parameters = { parent = "nullable", cancellable = "null" } }
 gtk_file_dialog_save = { parameters = { parent = "nullable", cancellable = "null" } }
@@ -634,8 +679,8 @@ gtk_file_dialog_open_multiple_finish = { result = "owned", parameters = { error 
 gtk_file_dialog_save_finish = { result = "owned", parameters = { error = "null" } }
 gtk_file_dialog_select_folder_finish = { result = "owned", parameters = { error = "null" } }
 gtk_file_dialog_select_multiple_folders_finish = { result = "owned", parameters = { error = "null" } }
-gtk_file_filter_new = { result = "owned" }
-newPlacing = { parameters = { request_mode = "null", measure = "callback_fn:GtkMeasured" } }
+gtk_file_filter_new = { thread = "ui", result = "owned" }
+newPlacing = { thread = "ui", parameters = { request_mode = "null", measure = "callback_fn:GtkMeasured" } }
 
 # GObject calls this for a signal, whatever the signal's own function would take. So one kind of callback is enough for all, and
 # none is called as a function of another type.
@@ -686,18 +731,21 @@ params = [
 ]
 calls = [{ name = "newPlacing", symbol = "gtk_custom_layout_new", fn = "allocate" }]
 
-# The display has a refresh. The picture takes the values of other threads, whose functions may use a lock.
+# The same for the refreshes of a display. A picture takes the values of other threads, whose functions may use a lock.
 [[native.bindings.callbacks]]
-name = "GtkTick"
+name = "GtkRefresh"
 thread = "caller"
-c-result = "gboolean"
-result = "i32"
+c-result = "void"
+result = "void"
 params = [
-	{ name = "widget", role = "view", view = "ForeignReadView", c-type = "GtkWidget *" },
-	{ name = "frame_clock", role = "view", view = "ForeignReadView", c-type = "GdkFrameClock *" },
-	{ name = "user_data", role = "context", c-type = "void *" },
+	{ name = "closure", role = "view", view = "ForeignReadView", c-type = "GClosure *" },
+	{ name = "answer", role = "view", view = "ForeignWriteView", c-type = "GValue *" },
+	{ name = "count", c-type = "guint", type = "u32" },
+	{ name = "values", role = "view", view = "ForeignReadView", c-type = "const GValue *" },
+	{ name = "hint", role = "view", view = "ForeignReadView", c-type = "void *" },
+	{ name = "marshal_data", role = "context", c-type = "void *" },
 ]
-calls = [{ name = "gtk_widget_add_tick_callback", symbol = "gtk_widget_add_tick_callback", fn = "callback", ctx = "user_data" }]
+calls = [{ name = "answerRefresh", symbol = "g_closure_set_meta_marshal", fn = "meta_marshal", ctx = "marshal_data" }]
 
 # What a wait of the program's own ends with.
 [[native.bindings.callbacks]]

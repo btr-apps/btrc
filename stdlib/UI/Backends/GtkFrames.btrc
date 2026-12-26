@@ -6,40 +6,41 @@ import Library.UI.RawGtk;
 const i64 NANOS_IN_A_MICRO = 1000;
 
 /// The frames of one window, which come from the `GdkFrameClock` of its surface. The clock follows the window to other displays by
-/// itself. It wakes nobody while no frame is asked for, and none comes while the window can't be seen.
+/// itself. It wakes nobody while no picture is asked for, and none comes while the window can't be seen.
 class GtkFrames {
-	private const GtkObject window;
 	private const GtkObject clock;
-	private const GtkTick tick;
-	/// GTK's number for the function that waits for the next refresh, or 0 while there is none.
-	private u32 number = 0;
+	private const GtkRefresh called;
+	private u64 number = 0;
 	private bool isWanted = false;
 	private bool isClosed = false;
 
 	/// Calls `refreshed` for the next refresh after each `ask`, with the time in nanoseconds at which the display shows the picture.
-	GtkFrames(GtkObject window, GtkObject surface, Function<void(i64)> refreshed) {
-		self.window = window;
+	GtkFrames(GtkObject surface, Function<void(i64)> refreshed) {
 		self.clock = need(gdk_surface_get_frame_clock(surface), "gdk_surface_get_frame_clock");
-		self.tick = GtkTick((_widget, _clock) => {
-			return @weak(self)?.show(refreshed) == true ? 1 : 0;
+		GtkRefresh called = GtkRefresh((_closure, _answer, _count, _values, _hint) => {
+			@weak(self)?.show(refreshed);
 		});
+		self.called = called;
+		GtkClosure? closure = g_closure_new_simple(CLOSURE_SIZE);
+		if (closure == null) {
+			throw PlatformError("g_closure_new_simple", detail = "GObject gave none");
+		}
+		answerRefresh(called, closure);
+		// After GTK has moved what scrolls or fades by itself.
+		self.number = g_signal_connect_closure(self.clock, "update", closure, 1);
 	}
 
-	/// Makes a picture. False if no other one is wanted yet, which ends GTK's calls until the next `ask`.
-	@noThrow private bool show(Function<void(i64)> refreshed) {
+	/// Makes a picture, if one was asked for. The clock also runs for what GTK moves by itself.
+	@noThrow private void show(Function<void(i64)> refreshed) {
+		if (self.isClosed || !self.isWanted) {
+			return;
+		}
 		self.isWanted = false;
 		try {
-			if (!self.isClosed) {
-				refreshed(self.seenAt());
-			}
+			refreshed(self.seenAt());
 		} catch (IError error) {
 			reportError(error);
 		}
-		if (!self.isWanted || self.isClosed) {
-			self.number = 0;
-			return false;
-		}
-		return true;
 	}
 
 	/// When a person sees the picture that is made now. Until GTK has seen some, it only knows when it has begun.
@@ -51,12 +52,12 @@ class GtkFrames {
 
 	/// Asks for one more picture, however often it's called before that.
 	@noThrow void ask() {
-		self.isWanted = true;
-		if (self.isClosed || self.number != 0) {
+		if (self.isClosed || self.isWanted) {
 			return;
 		}
+		self.isWanted = true;
 		try {
-			self.number = gtk_widget_add_tick_callback(self.tick, self.window);
+			gdk_frame_clock_request_phase(self.clock, code(GDK_FRAME_CLOCK_PHASE_UPDATE()));
 		} catch (IError error) {
 			reportError(error);
 		}
@@ -67,14 +68,10 @@ class GtkFrames {
 			return;
 		}
 		self.isClosed = true;
-		u32 number = self.number;
-		self.number = 0;
-		if (number != 0) {
-			try {
-				gtk_widget_remove_tick_callback(self.window, number);
-			} catch (IError ignored) {}
-		}
-		self.tick.close();
+		try {
+			g_signal_handler_disconnect(self.clock, self.number);
+		} catch (IError ignored) {}
+		self.called.close();
 	}
 
 	~GtkFrames() {

@@ -4,6 +4,7 @@
 //! what they don't take: presses and drags on other views, two fingers on a view that zooms, and keys. Each event comes here first.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Time.Clock;
 import Library.Geometry.Point;
 import Library.UI.Backends.{GtkBackend, GtkKeys, GtkLibrary, GtkSignals, GtkWindow};
 import Library.UI.Input.{HeldKeys, Keymap};
@@ -54,7 +55,8 @@ class GtkInput {
 			return self.key(backend, session, event);
 		}
 		// A menu over the window has a surface of its own.
-		if (gdk_event_get_surface(event).rawAddress() != self.window.surfaceNumber) {
+		GtkObject? surface = gdk_event_get_surface(event);
+		if (surface == null || surface.rawAddress() != self.window.surfaceNumber) {
 			return false;
 		}
 		if (kind == code(GDK_MOTION_NOTIFY()) && !self.hasPress) {

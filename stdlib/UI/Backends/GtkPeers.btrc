@@ -20,15 +20,17 @@ const f64 LONGEST_DOCUMENT = 1000000.0;
 /// What a scroll view has besides itself.
 class ScrollPeer {
 	/// What scrolls. The nodes in the scroll view are in it.
-	const PlacedBox document = PlacedBox();
+	const PlacedBox document;
 	const GtkObject acrossPlace;
 	const GtkObject downPlace;
 	/// How the document, which has a limit, shows the content in both directions.
 	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
 	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
 
-	ScrollPeer(GtkObject view) {
-		gtk_scrolled_window_set_child(view, self.document.widget);
+	ScrollPeer(GtkObject view, PlacingCalls calls) {
+		PlacedBox document = PlacedBox(calls);
+		gtk_scrolled_window_set_child(view, document.widget);
+		self.document = document;
 		self.acrossPlace = need(gtk_scrolled_window_get_hadjustment(view), "gtk_scrolled_window_get_hadjustment");
 		self.downPlace = need(gtk_scrolled_window_get_vadjustment(view), "gtk_scrolled_window_get_vadjustment");
 	}
@@ -56,19 +58,24 @@ class SidebarPeer {
 	const GtkObject widget;
 	/// Where the split is in the parent's own box, and the boxes on both sides of its edge.
 	const PlacedChild place;
-	const PlacedBox side = PlacedBox();
-	const PlacedBox rest = PlacedBox();
+	const PlacedBox side;
+	const PlacedBox rest;
 	const Handle<View> sidebar;
 	private f64 width = 0.0;
 	private bool isShown = true;
 
-	SidebarPeer(Handle<View> sidebar, PlacedBox parent) {
+	SidebarPeer(Handle<View> sidebar, PlacedBox parent, PlacingCalls calls) {
 		self.sidebar = sidebar;
-		self.widget = need(adw_overlay_split_view_new(), "adw_overlay_split_view_new");
-		adw_overlay_split_view_set_sidebar_width_unit(self.widget, code(ADW_LENGTH_UNIT_PX()));
-		adw_overlay_split_view_set_sidebar(self.widget, self.side.widget);
-		adw_overlay_split_view_set_content(self.widget, self.rest.widget);
-		self.place = parent.add(self.widget);
+		PlacedBox side = PlacedBox(calls);
+		PlacedBox rest = PlacedBox(calls);
+		GtkObject split = need(adw_overlay_split_view_new(), "adw_overlay_split_view_new");
+		adw_overlay_split_view_set_sidebar_width_unit(split, code(ADW_LENGTH_UNIT_PX()));
+		adw_overlay_split_view_set_sidebar(split, side.widget);
+		adw_overlay_split_view_set_content(split, rest.widget);
+		self.side = side;
+		self.rest = rest;
+		self.widget = split;
+		self.place = parent.add(split);
 	}
 
 	/// How much of the parent it takes now.
@@ -93,9 +100,9 @@ class SidebarPeer {
 		return true;
 	}
 
-	@noThrow void close() {
-		self.side.close();
-		self.rest.close();
+	@noThrow void end() {
+		self.side.end();
+		self.rest.end();
 	}
 }
 
@@ -121,7 +128,7 @@ class NodePeer {
 	SharedLook? look = null;
 	string material = "";
 	/// What GTK calls when a person uses the control.
-	private Vector<GtkHandler> handlers = [];
+	private const Vector<KeptHandler> handlers = [];
 
 	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
 		self.kind = kind;
@@ -133,17 +140,17 @@ class NodePeer {
 	}
 
 	/// Makes GTK's widgets for a node of `kind`. The node of a window takes the window's box `root`.
-	static NodePeer of(ControlKind kind, PlacedBox? root, ThemeMode theme) {
+	static NodePeer of(ControlKind kind, PlacedBox? root, ThemeMode theme, PlacingCalls calls) {
 		if (kind == ControlKind.Viewport) {
 			GtkObject view = need(gtk_scrolled_window_new(), "gtk_scrolled_window_new");
-			return NodePeer(kind, view, null, ScrollPeer(view), null, null);
+			return NodePeer(kind, view, null, ScrollPeer(view, calls), null, null);
 		}
 		if (kind == ControlKind.Canvas) {
 			GtkDrawing drawing = GtkDrawing(theme);
 			return NodePeer(kind, drawing.widget, null, null, drawing, null);
 		}
 		if (kind == ControlKind.Image) {
-			PlacedBox box = PlacedBox();
+			PlacedBox box = PlacedBox(calls);
 			GtkDrawing drawing = GtkDrawing(theme);
 			box.add(drawing.widget);
 			return NodePeer(kind, box.widget, box, null, drawing, null);
@@ -153,7 +160,7 @@ class NodePeer {
 			return NodePeer(kind, segments.widget, null, null, null, segments);
 		}
 		if (controlIsContainer(kind) || kind == ControlKind.WebView) {
-			PlacedBox box = kind == ControlKind.Window && root != null ? root : PlacedBox();
+			PlacedBox box = kind == ControlKind.Window && root != null ? root : PlacedBox(calls);
 			return NodePeer(kind, box.widget, box, null, null, null);
 		}
 		return NodePeer(kind, makeControl(kind), null, null, null, null);
@@ -198,16 +205,13 @@ class NodePeer {
 		}
 	}
 
-	void hear(@closes GtkHandler handler) {
-		self.handlers.push(handler);
+	void hear(GtkObject sender, string signal, @ui Function<void()> handle) {
+		self.handlers.push(KeptHandler(GtkHandler.tell(sender, signal, handle)));
 	}
 
 	/// Ends the handlers of the buttons of a segmented control, which are other ones now.
-	void hearNothing() {
-		for handler in self.handlers {
-			handler.close();
-		}
-		self.handlers.clear();
+	@noThrow void hearNothing() {
+		closeAll(self.handlers);
 	}
 
 	/// Gives the widget the class `name` in place of `before`.
@@ -245,10 +249,10 @@ class NodePeer {
 		self.hearNothing();
 		self.menu.menu?.close();
 		self.menu = null;
-		self.sidebar?.close();
-		self.scroll.document?.close();
+		self.sidebar?.end();
+		self.scroll.document?.end();
 		if (self.kind != ControlKind.Window) {
-			self.box?.close();
+			self.box?.end();
 		}
 		self.setLook(looks, null);
 	}

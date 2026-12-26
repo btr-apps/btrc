@@ -24,14 +24,39 @@ GskRoundedRect roundedOf(Rect area, f64 radius) {
 	return GskRoundedRect(rectOf(area), [graphene_size_t(round, round); 4]);
 }
 
-/// A copy of `image` for the GPU.
+/// The name that GTK has for the pixels of an image, or an error for those that it doesn't know.
+i32 memoryFormatOf(PixelFormat format) {
+	if (format == PixelFormat.RGBA8) {
+		return code(GDK_MEMORY_R8G8B8A8());
+	}
+	if (format == PixelFormat.BGRA8) {
+		return code(GDK_MEMORY_B8G8R8A8());
+	}
+	if (format == PixelFormat.RGB8) {
+		return code(GDK_MEMORY_R8G8B8());
+	}
+	if (format == PixelFormat.Gray8) {
+		return code(GDK_MEMORY_G8());
+	}
+	if (format == PixelFormat.RGBA16) {
+		return code(GDK_MEMORY_R16G16B16A16());
+	}
+	if (format == PixelFormat.RGBA16F) {
+		return code(GDK_MEMORY_R16G16B16A16_FLOAT());
+	}
+	if (format == PixelFormat.RGBA32F) {
+		return code(GDK_MEMORY_R32G32B32A32_FLOAT());
+	}
+	throw InvalidArgumentError(f"GTK shows no picture of {format.name}: change its format first");
+}
+
+/// A copy of `image` for the GPU. GTK's renderer changes the pixels, if it has to.
 GtkObject textureOf(Image image) {
-	Image pixels = image.format == PixelFormat.RGBA8 ? image : image.toFormat(PixelFormat.RGBA8);
-	GtkBytes? bytes = g_bytes_new(pixels.bytes);
+	GtkBytes? bytes = g_bytes_new(image.bytes);
 	if (bytes == null) {
 		throw PlatformError("g_bytes_new", detail = "GLib gave none");
 	}
-	return need(gdk_memory_texture_new(i32(pixels.width), i32(pixels.height), code(GDK_MEMORY_R8G8B8A8()), bytes, u64(pixels.strideBytes)), "gdk_memory_texture_new");
+	return need(gdk_memory_texture_new(i32(image.width), i32(image.height), memoryFormatOf(image.format), bytes, u64(image.strideBytes)), "gdk_memory_texture_new");
 }
 
 /// A text of a canvas that Pango has set.

@@ -42,14 +42,13 @@ class SegmentPeer {
 	private const bool hasGroup;
 
 	SegmentPeer() {
-		self.hasGroup = Gtk.hasAdwaita && RawGtkLibrary.has(RawGtkFunction.adw_toggle_group_new);
-		if (self.hasGroup) {
-			self.widget = need(adw_toggle_group_new(), "adw_toggle_group_new");
-			return;
+		bool hasGroup = Gtk.hasToggleGroup();
+		self.hasGroup = hasGroup;
+		self.widget = hasGroup ? need(adw_toggle_group_new(), "adw_toggle_group_new") : need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 0), "gtk_box_new");
+		if (!hasGroup) {
+			gtk_box_set_homogeneous(self.widget, 1);
+			gtk_widget_add_css_class(self.widget, "linked");
 		}
-		self.widget = need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 0), "gtk_box_new");
-		gtk_box_set_homogeneous(self.widget, 1);
-		gtk_widget_add_css_class(self.widget, "linked");
 	}
 
 	/// The signal of `widget` that says that another choice is taken. The buttons each have their own.

@@ -3,8 +3,10 @@
 //! A program that hasn't opened GTK gets no clipboard and no file dialog, so one that shows its windows otherwise, or none, never
 //! loads GTK because of this. An icon in the panel needs the desktop's own protocol, which isn't here yet.
 
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkSignals, GtkWindow};
+import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals};
 import Library.UI.RawGtk;
 
 /// How long reading the clipboard waits for the program that has the text.
@@ -15,43 +17,38 @@ const i64 MOST_TEXT = 1 << 30;
 const string PRIMARY_BOARD = "primary";
 const string NO_FILE_DIALOG = "a file dialog needs a window of GTK";
 
-/// What waits for an answer of GTK, and is kept until then.
-class PendingAnswers {
-	private static Vector<GtkAnswer> waiting = [];
+/// What GTK calls once, with an answer. The program keeps it until then.
+class PendingAnswer implements IKeptByProgram {
+	const GtkAnswer callback;
 
-	/// Hands the first answer to `take`.
-	static GtkAnswer add(@ui Function<void(GtkObject)> take) {
-		GtkAnswer? made = null;
-		made = GtkAnswer((_source, result) => {
+	private PendingAnswer(@ui Function<void(GtkObject)> take) {
+		self.callback = GtkAnswer((_source, result) => {
 			try {
 				if (result != null) {
 					take(result);
 				}
+			} catch (IError error) {
+				reportError(error);
+			}
+			try {
+				PendingAnswer? kept = @weak(self);
+				if (kept != null) {
+					MainThread.letGo(kept);
+				}
 			} catch (IError ignored) {}
-			PendingAnswers.end(@weak(made));
 		});
-		PendingAnswers.waiting.push(made);
+	}
+
+	static PendingAnswer of(@ui Function<void(GtkObject)> take) {
+		PendingAnswer made = PendingAnswer(take);
+		MainThread.keep(made);
 		return made;
 	}
-
-	@noThrow private static void end(GtkAnswer? answer) {
-		for (i64 i = 0; i < PendingAnswers.waiting.length; i += 1) {
-			if (PendingAnswers.waiting[i] === answer) {
-				PendingAnswers.waiting.removeAt(i);
-				return;
-			}
-		}
-	}
-}
-
-/// What the program has on clipboards that only it knows, by their names.
-class OwnClipboards {
-	static const Map<string, string> texts = Map<string, string>();
 }
 
 /// The system's clipboard `boardName`, or null for a name that it doesn't have.
 GtkObject? systemClipboard(string? boardName) {
-	if (!Gtk.isOpen) {
+	if (!Gtk.isOpen()) {
 		return null;
 	}
 	if (boardName == null) {
@@ -63,15 +60,15 @@ GtkObject? systemClipboard(string? boardName) {
 string? platformClipboardReadText(string? boardName) {
 	GtkObject? board = systemClipboard(boardName);
 	if (board == null) {
-		return boardName == null || boardName == PRIMARY_BOARD ? null : OwnClipboards.texts[boardName];
+		return null;
 	}
 	string? text = null;
 	bool isDone = false;
-	gdk_clipboard_read_text_async(PendingAnswers.add((result) => {
+	gdk_clipboard_read_text_async(PendingAnswer.of((result) => {
 		isDone = true;
 		GtkText? read = gdk_clipboard_read_text_finish(board, result);
 		text = read == null ? null : read.readCStringAt(0, MOST_TEXT);
-	}), board);
+	}).callback, board);
 	// The text is in another program, or in this one, which has to answer for itself.
 	i64 end = Clock.monotonicNanos() + i64(CLIPBOARD_SECONDS * 1.0e9);
 	while (!isDone && Clock.monotonicNanos() < end) {
@@ -86,19 +83,13 @@ bool platformClipboardWriteText(string text, string? boardName) {
 		gdk_clipboard_set_text(board, text);
 		return true;
 	}
-	if (boardName == null || boardName == PRIMARY_BOARD) {
-		return false;
-	}
-	OwnClipboards.texts[boardName] = text;
-	return true;
+	return false;
 }
 
 void platformClipboardClear(string? boardName) {
 	GtkObject? board = systemClipboard(boardName);
 	if (board != null) {
 		gdk_clipboard_set_content(board, null);
-	} else if (boardName != null) {
-		OwnClipboards.texts.remove(boardName);
 	}
 }
 
@@ -128,7 +119,7 @@ class PlatformMenuItems {
 class ShownMenu {
 	const GtkObject model;
 	const GtkObject actions;
-	private Vector<GtkHandler> handlers = [];
+	private const Vector<KeptHandler> handlers = [];
 	/// The name of the action that chooses an id.
 	const Map<string, string> names = Map<string, string>();
 	private GtkObject? popover = null;
@@ -160,7 +151,7 @@ class ShownMenu {
 
 	/// GTK takes a single line below for the mark of a key.
 	private static string escaped(string label) {
-		return label.replaceAll("_", "__");
+		return label.replace("_", "__");
 	}
 
 	private GtkObject itemOf(PlatformMenuPeer menu, MenuFacts row) {
@@ -172,9 +163,9 @@ class ShownMenu {
 		GtkObject action = need(state != null ? g_simple_action_new_stateful(name, state) : g_simple_action_new(name), "g_simple_action_new");
 		g_simple_action_set_enabled(action, canRun ? 1 : 0);
 		string id = row.id;
-		self.handlers.push(GtkHandler.tell(action, "activate", () => {
+		self.handlers.push(KeptHandler(GtkHandler.tell(action, "activate", () => {
 			@weak(menu)?.choose(id);
-		}));
+		})));
 		g_action_map_add_action(self.actions, action);
 		GtkObject item = need(g_menu_item_new(ShownMenu.escaped(row.label), f"menu.{name}"), "g_menu_item_new");
 		GtkVariant? keys = row.shortcut.isEmpty ? null : g_variant_new_string(row.shortcut);
@@ -194,11 +185,8 @@ class ShownMenu {
 		gtk_popover_popup(popover);
 	}
 
-	@closes @noThrow void close() {
-		for handler in self.handlers {
-			handler.close();
-		}
-		self.handlers.clear();
+	@noThrow void end() {
+		closeAll(self.handlers);
 		GtkObject? popover = self.popover;
 		self.popover = null;
 		if (popover != null) {
@@ -258,7 +246,7 @@ class PlatformMenuPeer {
 
 	private ShownMenu make() {
 		ShownMenu made = ShownMenu(self);
-		self.last?.close();
+		self.last?.end();
 		self.last = made;
 		return made;
 	}
@@ -284,7 +272,7 @@ class PlatformMenuPeer {
 		if (!isHere || self.invoke == null) {
 			return false;
 		}
-		if (!Gtk.isOpen) {
+		if (!Gtk.isOpen()) {
 			self.choose(id);
 			return true;
 		}
@@ -298,8 +286,8 @@ class PlatformMenuPeer {
 
 	/// Shows this menu behind a button in the header bar of the window, where GNOME's apps have theirs.
 	void installAsMainMenu() {
-		if (Gtk.isOpen) {
-			GtkWindow.setMainMenu((button) => {
+		if (Gtk.isOpen()) {
+			GtkProgram.shared().setMainMenu((button) => {
 				@weak(self)?.openAt(button, Rect(0.0, 0.0, f64(gtk_widget_get_width(button)), f64(gtk_widget_get_height(button))));
 			});
 		}
@@ -309,7 +297,7 @@ class PlatformMenuPeer {
 		self.invoke = null;
 		self.states = null;
 		self.onUpdate = null;
-		self.last?.close();
+		self.last?.end();
 		self.last = null;
 	}
 }
@@ -333,7 +321,7 @@ GtkObject makeFileDialog(string title, Vector<string> allowedExtensions, string 
 			gtk_file_filter_add_suffix(filter, extension);
 			names.push(f"*.{extension}");
 		}
-		gtk_file_filter_set_name(filter, names.join(", "));
+		gtk_file_filter_set_name(filter, string.join(names, ", "));
 		GtkObject filters = need(g_list_store_new(gtk_file_filter_get_type()), "g_list_store_new");
 		g_list_store_append(filters, filter);
 		gtk_file_dialog_set_filters(dialog, filters);
@@ -366,7 +354,7 @@ Vector<string> pathOf(GtkObject? file) {
 }
 
 void needGtk() {
-	if (!Gtk.isOpen) {
+	if (!Gtk.isOpen()) {
 		throw PlatformError(NO_FILE_DIALOG, -1);
 	}
 }
@@ -375,37 +363,37 @@ void needGtk() {
 void platformAskOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
 	needGtk();
 	GtkObject dialog = makeFileDialog(title, canChooseFiles ? allowedExtensions : [], defaultFileName, initialDir);
-	GtkObject? parent = GtkWindow.front;
+	GtkObject? parent = activeWindow();
 	if (canChooseFiles && allowsMultiple) {
-		gtk_file_dialog_open_multiple(PendingAnswers.add((result) => {
+		gtk_file_dialog_open_multiple(PendingAnswer.of((result) => {
 			answer(pathsOf(gtk_file_dialog_open_multiple_finish(dialog, result)));
-		}), dialog, parent);
+		}).callback, dialog, parent);
 	} else if (canChooseFiles) {
-		gtk_file_dialog_open(PendingAnswers.add((result) => {
+		gtk_file_dialog_open(PendingAnswer.of((result) => {
 			answer(pathOf(gtk_file_dialog_open_finish(dialog, result)));
-		}), dialog, parent);
+		}).callback, dialog, parent);
 	} else if (allowsMultiple) {
-		gtk_file_dialog_select_multiple_folders(PendingAnswers.add((result) => {
+		gtk_file_dialog_select_multiple_folders(PendingAnswer.of((result) => {
 			answer(pathsOf(gtk_file_dialog_select_multiple_folders_finish(dialog, result)));
-		}), dialog, parent);
+		}).callback, dialog, parent);
 	} else {
-		gtk_file_dialog_select_folder(PendingAnswers.add((result) => {
+		gtk_file_dialog_select_folder(PendingAnswer.of((result) => {
 			answer(pathOf(gtk_file_dialog_select_folder_finish(dialog, result)));
-		}), dialog, parent);
+		}).callback, dialog, parent);
 	}
 }
 
 void platformAskSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
 	needGtk();
 	GtkObject dialog = makeFileDialog(title, allowedExtensions, defaultFileName, initialDir);
-	gtk_file_dialog_save(PendingAnswers.add((result) => {
+	gtk_file_dialog_save(PendingAnswer.of((result) => {
 		answer(pathOf(gtk_file_dialog_save_finish(dialog, result)));
-	}), dialog, GtkWindow.front);
+	}).callback, dialog, activeWindow());
 }
 
 /// Makes a dialog without showing it. GTK has nothing to read its settings back with but its title.
 (bool, Vector<string>) platformProbeOpen(string title, bool canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
-	if (!Gtk.isOpen) {
+	if (!Gtk.isOpen()) {
 		return (false, Vector<string>());
 	}
 	GtkObject dialog = makeFileDialog(title, canChooseFiles ? allowedExtensions : [], defaultFileName, initialDir);
@@ -413,7 +401,7 @@ void platformAskSave(string title, Vector<string> allowedExtensions, string defa
 }
 
 (bool, string?) platformProbeSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
-	if (!Gtk.isOpen) {
+	if (!Gtk.isOpen()) {
 		return (false, null);
 	}
 	string? name = gtk_file_dialog_get_initial_name(makeFileDialog(title, allowedExtensions, defaultFileName, initialDir));

@@ -14,35 +14,41 @@ import Library.UI.ThemeCatalog;
 const u32 APP_PRIORITY = 600;
 
 /// The names of the colors, which libadwaita has itself.
-const string PLAIN_COLORS = """
-@define-color sidebar_bg_color shade(@theme_bg_color, 0.96);
-@define-color headerbar_bg_color @theme_bg_color;
-@define-color popover_bg_color @theme_base_color;
-@define-color popover_fg_color @theme_text_color;
-@define-color dialog_bg_color @theme_bg_color;
-@define-color dialog_fg_color @theme_fg_color;
-@define-color warning_bg_color #cd9309;
-@define-color error_bg_color #c01c28;
-""";
+string plainColors() {
+	return string.join([
+		"@define-color sidebar_bg_color shade(@theme_bg_color, 0.96);",
+		"@define-color headerbar_bg_color @theme_bg_color;",
+		"@define-color popover_bg_color @theme_base_color;",
+		"@define-color popover_fg_color @theme_text_color;",
+		"@define-color dialog_bg_color @theme_bg_color;",
+		"@define-color dialog_fg_color @theme_fg_color;",
+		"@define-color warning_bg_color #cd9309;",
+		"@define-color error_bg_color #c01c28;",
+	], "\n");
+}
 
 /// The room beside and above the text of a label is the layout's.
-const string CONTROL_SHEET = """
-label.btrc { padding: 2px 4px; }
-levelbar.btrc block.normal { background-color: @accent_bg_color; }
-levelbar.btrc block.warning { background-color: @warning_bg_color; }
-levelbar.btrc block.critical { background-color: @error_bg_color; }
-.btrc-sidebar { background-color: @sidebar_bg_color; }
-.btrc-toolbar { background-color: @headerbar_bg_color; }
-.btrc-popover { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05), 0 0 0 1px alpha(black, 0.05); }
-.btrc-sheet { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 15px; box-shadow: 0 3px 9px 1px alpha(black, 0.5), 0 0 0 1px alpha(black, 0.15); }
-.btrc-osd { background-color: alpha(@popover_bg_color, 0.92); color: @popover_fg_color; border-radius: 12px; }
-""";
+string controlSheet() {
+	return string.join([
+		"label.btrc { padding: 2px 4px; }",
+		"levelbar.btrc block.normal { background-color: @accent_bg_color; }",
+		"levelbar.btrc block.warning { background-color: @warning_bg_color; }",
+		"levelbar.btrc block.critical { background-color: @error_bg_color; }",
+		".btrc-sidebar { background-color: @sidebar_bg_color; }",
+		".btrc-toolbar { background-color: @headerbar_bg_color; }",
+		".btrc-popover { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05), 0 0 0 1px alpha(black, 0.05); }",
+		".btrc-sheet { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 15px; box-shadow: 0 3px 9px 1px alpha(black, 0.5), 0 0 0 1px alpha(black, 0.15); }",
+		".btrc-osd { background-color: alpha(@popover_bg_color, 0.92); color: @popover_fg_color; border-radius: 12px; }",
+	], "\n");
+}
 
 /// What high contrast adds where GTK has no setting for it: edges around all that a person can use.
-const string CONTRAST_SHEET = """
-button.btrc, entry.btrc, dropdown.btrc > button, toggle-group.btrc, scale.btrc > trough, switch.btrc { box-shadow: inset 0 0 0 1px currentColor; }
-.btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }
-""";
+string contrastSheet() {
+	return string.join([
+		"button.btrc, entry.btrc, dropdown.btrc > button, toggle-group.btrc, scale.btrc > trough, switch.btrc { box-shadow: inset 0 0 0 1px currentColor; }",
+		".btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }",
+	], "\n");
+}
 
 /// The class of a container with `material`, or "" for none.
 string materialClass(ControlKind kind, MaterialKind material) {
@@ -119,10 +125,10 @@ class GtkLooks {
 	private GtkObject? contrast = null;
 
 	GtkLooks() {
-		if (!Gtk.hasAdwaita) {
-			GtkLooks.add(PLAIN_COLORS);
+		if (!Gtk.hasAdwaita()) {
+			GtkLooks.add(plainColors());
 		}
-		GtkLooks.add(CONTROL_SHEET);
+		GtkLooks.add(controlSheet());
 	}
 
 	private static GtkObject add(string rules) {
@@ -160,7 +166,7 @@ class GtkLooks {
 
 	/// How the person has set the system: light, dark, or with a high contrast. GTK alone doesn't say it, and is light.
 	static ThemeMode systemTheme() {
-		if (!Gtk.hasAdwaita) {
+		if (!Gtk.hasAdwaita()) {
 			return ThemeMode.Light;
 		}
 		GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
@@ -178,7 +184,7 @@ class GtkLooks {
 		if (Gtk.isAtLeast(GTK_CONTRAST_MINOR)) {
 			g_object_set_number(settings, "gtk-interface-contrast", code(isStrong ? GTK_INTERFACE_CONTRAST_MORE() : GTK_INTERFACE_CONTRAST_NO_PREFERENCE()));
 		}
-		if (Gtk.hasAdwaita) {
+		if (Gtk.hasAdwaita()) {
 			GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
 			if (mode != GtkLooks.systemTheme()) {
 				adw_style_manager_set_color_scheme(manager, code(isDark ? ADW_COLOR_SCHEME_FORCE_DARK() : ADW_COLOR_SCHEME_FORCE_LIGHT()));
@@ -189,7 +195,7 @@ class GtkLooks {
 			g_object_set_flag(settings, "gtk-application-prefer-dark-theme", isDark ? 1 : 0);
 		}
 		GtkObject? before = self.contrast;
-		self.contrast = isStrong ? before || GtkLooks.add(CONTRAST_SHEET) : null;
+		self.contrast = isStrong ? before || GtkLooks.add(contrastSheet()) : null;
 		if (before != null && !isStrong) {
 			gtk_style_context_remove_provider_for_display(Gtk.display(), before);
 		}

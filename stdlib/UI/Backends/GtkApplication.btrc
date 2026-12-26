@@ -1,6 +1,6 @@
 //! GtkApplication: an app of Linux with windows of GTK 4, and its event loop.
 
-import Library.Core.Concurrency.MainQueue;
+import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.UI.Backends.{GtkBackend, GtkLibrary, GtkLooks, GtkWindow, UIBackend};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
@@ -21,6 +21,8 @@ struct GtkPlace {
 
 class GtkApplication implements IUIApplication {
 	private Vector<GtkPlace> places = [];
+	/// Whether another thread has woken the loop. A turn in which GTK also had something to do doesn't say so.
+	private const Atomic<bool> isWoken = Atomic<bool>(false);
 
 	GtkApplication() {}
 
@@ -29,7 +31,9 @@ class GtkApplication implements IUIApplication {
 	/// Throws where GTK or a display is missing, and says which.
 	public void run(Function<void()> open, Function<void()> end) {
 		Gtk.open();
+		Atomic<bool> isWoken = self.isWoken;
 		MainThread.wakeWith(() => {
+			isWoken.set(true);
 			Gtk.wake();
 		});
 		try {
@@ -49,13 +53,14 @@ class GtkApplication implements IUIApplication {
 		}
 	}
 
-	/// Gives the app what other threads have for it, if one of them has woken the loop. What GTK did in that turn doesn't say so.
+	/// Gives the app what other threads have for it, if one of them has woken the loop.
 	private void takeValues() {
-		if (!Gtk.takeWake()) {
+		if (!self.isWoken.trySet(true, false)) {
 			return;
 		}
 		UISession? session = self.places[0].backend.session;
 		if (session != null && !session.isClosed && !session.takeValues()) {
+			self.isWoken.set(true);
 			Gtk.wake();
 		}
 	}

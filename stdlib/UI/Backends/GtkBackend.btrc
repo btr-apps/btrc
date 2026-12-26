@@ -8,7 +8,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkSignals, GtkText, GtkWindow, UIBackend};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkSignals, GtkText, GtkWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -40,7 +40,8 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// Whether the session waits for a frame.
 	private bool isFrameWanted = false;
 	/// What tells of the focus of the window, and of the settings of the system.
-	private Vector<GtkHandler> handlers = [];
+	private const Vector<KeptHandler> handlers = [];
+	private const PlacingCalls placing;
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	/// The scroll views, in no order.
@@ -66,10 +67,12 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// Opens GTK, and throws where it or a display is missing. `Gtk.whyNot` says that before.
 	public GtkBackend(ThemeMode theme = ThemeMode.Dark) {
 		Gtk.open();
+		GtkLooks looks = GtkLooks();
+		looks.setTheme(theme);
 		self.themeMode = theme;
-		self.looks = GtkLooks();
-		self.looks.setTheme(theme);
+		self.looks = looks;
 		self.labelTexts = GtkTextMeasurer();
+		self.placing = GtkProgram.shared().placing();
 	}
 
 	private void ensureOpen() {
@@ -93,7 +96,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		window.follow(() => {
 			@weak(self)?.followWindow(true);
 		});
-		self.frames = GtkFrames(window.widget, window.surface, (seenAt) => {
+		self.frames = GtkFrames(window.surface, (seenAt) => {
 			@weak(self)?.showFrame(seenAt);
 		});
 		self.input = GtkInput(self, window);
@@ -106,7 +109,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 				backend.measureAgain();
 			});
 		}
-		if (Gtk.hasAdwaita) {
+		if (Gtk.hasAdwaita()) {
 			GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
 			for name in ["dark", "high-contrast"] {
 				self.hear(manager, f"notify::{name}", (backend) => {
@@ -121,12 +124,12 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	}
 
 	private void hear(GtkObject sender, string signal, @ui Function<void(GtkBackend)> handle) {
-		self.handlers.push(GtkHandler.tell(sender, signal, () => {
+		self.handlers.push(KeptHandler(GtkHandler.tell(sender, signal, () => {
 			GtkBackend? backend = @weak(self);
 			if (backend != null && !backend.isClosed) {
 				handle(backend);
 			}
-		}));
+		})));
 	}
 
 	@noThrow private void detachWindow() {
@@ -134,10 +137,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.input = null;
 		self.frames?.close();
 		self.frames = null;
-		for handler in self.handlers {
-			handler.close();
-		}
-		self.handlers.clear();
+		closeAll(self.handlers);
 		GtkWindow? window = self.window;
 		self.window = null;
 		if (window != null) {
@@ -487,7 +487,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			}
 			host.dispatchToggle(handle);
 		} else if (kind == ControlKind.Slider) {
-			host.dispatchSlider(handle, gtk_range_get_value(peer.widget), self.input?.isPressed != true);
+			host.dispatchSlider(handle, gtk_range_get_value(peer.widget), self.input.isPressed != true);
 		} else if (kind == ControlKind.Picker) {
 			u32 chosen = gtk_drop_down_get_selected(peer.widget);
 			if (chosen != NOTHING_CHOSEN) {
@@ -515,8 +515,9 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	private GtkHandler using(Handle<View> handle, GtkObject widget, string signal) {
-		return GtkHandler.tell(widget, signal, () => {
+	/// Does what a person does with `widget`, a control of the node `handle`, when it sends `signal`.
+	private void hearUse(NodePeer peer, Handle<View> handle, GtkObject widget, string signal) {
+		peer.hear(widget, signal, () => {
 			@weak(self)?.use(handle);
 		});
 	}
@@ -529,7 +530,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			self.destroyNativeNode(before);
 		}
 		GtkWindow? window = self.window;
-		NodePeer peer = NodePeer.of(kind, window != null && !window.isClosed ? window.root : null, self.themeMode);
+		NodePeer peer = NodePeer.of(kind, window != null && !window.isClosed ? window.root : null, self.themeMode, self.placing);
 		self.peers[handle] = peer;
 		self.places[handle] = NodePlace(Handle(), null, null, null);
 		if (kind == ControlKind.Window) {
@@ -549,13 +550,13 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.nodes[peer.widget.rawAddress()] = handle;
 		string? signal = peer.segments != null ? peer.segments.signal : signalOf(kind);
 		if (signal != null) {
-			peer.hear(self.using(handle, peer.widget, signal));
+			self.hearUse(peer, handle, peer.widget, signal);
 		}
 		if (isGtkField(kind)) {
 			GtkObject leaving = need(gtk_event_controller_focus_new(), "gtk_event_controller_focus_new");
-			peer.hear(GtkHandler.tell(leaving, "leave", () => {
+			peer.hear(leaving, "leave", () => {
 				@weak(self)?.leaveField(handle);
-			}));
+			});
 			gtk_widget_add_controller(peer.widget, leaving);
 		}
 	}
@@ -567,9 +568,9 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		for place in [scroll.acrossPlace, scroll.downPlace] {
-			peer.hear(GtkHandler.tell(place, "value-changed", () => {
+			peer.hear(place, "value-changed", () => {
 				@weak(self)?.takeScroll();
-			}));
+			});
 		}
 	}
 
@@ -665,7 +666,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		Vector<Handle<View>> children = self.childrenOf(parent);
-		SidebarPeer made = SidebarPeer(node, box);
+		SidebarPeer made = SidebarPeer(node, box, self.placing);
 		above.sidebar = made;
 		made.setWidth(rect.width);
 		for child in children {
@@ -818,7 +819,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			if (segments.signal == null) {
 				peer.hearNothing();
 				for button in segments.buttons {
-					peer.hear(self.using(handle, button, "toggled"));
+					self.hearUse(peer, handle, button, "toggled");
 				}
 			}
 		}
@@ -843,7 +844,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 		Rect rect = Rect(x, y, width, height);
 		self.places[handle] = NodePlace(known.parent, rect, known.child, known.box);
-		if (Gtk.hasAdwaita && peer.kind == ControlKind.Surface && peer.material == materialClass(ControlKind.Surface, MaterialKind.Sidebar)) {
+		if (Gtk.hasAdwaita() && peer.kind == ControlKind.Surface && peer.material == materialClass(ControlKind.Surface, MaterialKind.Sidebar)) {
 			self.showSidebar(handle, known.parent, rect);
 		}
 		self.placeAgain(handle);

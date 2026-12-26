@@ -21,9 +21,18 @@ class GtkHandler {
 	private const GtkSignal called;
 	private u64 number = 0;
 
-	private GtkHandler(GtkObject sender, @closes GtkSignal called) {
+	private GtkHandler(GtkObject sender, @closes GtkSignal called, string signal, bool isAfter) {
 		self.sender = sender;
 		self.called = called;
+		GtkClosure? closure = g_closure_new_simple(CLOSURE_SIZE);
+		if (closure == null) {
+			throw PlatformError("g_closure_new_simple", detail = "GObject gave none");
+		}
+		answerClosure(called, closure);
+		self.number = g_signal_connect_closure(sender, signal, closure, isAfter ? 1 : 0);
+		if (self.number == 0) {
+			throw PlatformError("g_signal_connect_closure", detail = f"there is no signal '{signal}'");
+		}
 	}
 
 	/// Calls `handle` for each `signal` of `sender`, after GTK's own handler if it `isAfter`. For a signal that asks something,
@@ -42,20 +51,7 @@ class GtkHandler {
 				}
 			} catch (IError ignored) {}
 		});
-		return GtkHandler(sender, called).connect(signal, isAfter);
-	}
-
-	private GtkHandler connect(string signal, bool isAfter) {
-		GtkClosure? closure = g_closure_new_simple(CLOSURE_SIZE);
-		if (closure == null) {
-			throw PlatformError("g_closure_new_simple", detail = "GObject gave none");
-		}
-		answerClosure(self.called, closure);
-		self.number = g_signal_connect_closure(self.sender, signal, closure, isAfter ? 1 : 0);
-		if (self.number == 0) {
-			throw PlatformError("g_signal_connect_closure", detail = f"there is no signal '{signal}'");
-		}
-		return self;
+		return GtkHandler(sender, called, signal, isAfter);
 	}
 
 	/// Calls `handle` for each `signal` that asks nothing.
@@ -80,4 +76,23 @@ class GtkHandler {
 	~GtkHandler() {
 		self.close();
 	}
+}
+
+/// A handler that something keeps, and closes with `closeAll`.
+struct KeptHandler {
+	const GtkHandler handler;
+
+	@noThrow KeptHandler(@closes GtkHandler handler) {
+		self.handler = handler;
+	}
+}
+
+/// Closes the handlers, and lets go of them.
+@noThrow void closeAll(Vector<KeptHandler> handlers) {
+	for each in handlers {
+		each.handler.close();
+	}
+	try {
+		handlers.clear();
+	} catch (IError ignored) {}
 }
