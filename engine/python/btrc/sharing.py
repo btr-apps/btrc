@@ -19,9 +19,11 @@ LAST = "~"  # a destructor has the field, on the thread that has the object last
 FILLED = "~="  # a constructor or destructor changes what is in its object's field
 HELD = ">~"  # something else than the object can have what is in its field, as far as the code shows
 SHOWN = ">="  # code hands out the range in the field as a read-only one, through which nothing can change
+ITEM = ">."  # code hands out an item of the list in the field, and not the list
 SENT = ("", "", 0, False)  # in place of a type, for a closure that any thread can run
 GIVEN = ("", "", 1, False)  # the same for the type arguments of the type that has the field
 READS = (("", "", 2, False),)  # in place of all the types in a field, for a range that is read-only from there on
+ITEMS = ("", "", 3, False)  # before the types of an item, in place of those of the list that it was in
 
 
 def vouches(language, function: dict) -> bool:
@@ -220,7 +222,8 @@ class Fields:
         own = checker.table.own
         sent = checker.language.box_effects <= {*own.get("forbids", ())}
         self.note(declaration, sent, vouches(checker.language, own) and not self.destroys)
-        self.add(HELD, *self.others.intersection(set().union(*self.has.values())))
+        kept = {each[:2] for has in self.has.values() for each in has}
+        self.add(HELD, *(each for each in self.others if each[:2] in kept))
 
     def field(self, node: Core) -> tuple | None:
         """The type that declares the field of an object that a node is, its name, and the types of what is in it."""
@@ -228,9 +231,13 @@ class Fields:
         return found and self.named(*found, node.type)
 
     def named(self, owner: str, name: str, type: str) -> tuple:
-        return self.release(owner), name, (*[GIVEN] * self.open(type), *(
+        return self.release(owner), name, self.leads(type)
+
+    def leads(self, type: str) -> tuple[tuple, ...]:
+        """The types of the objects that a value of a type has."""
+        return *[GIVEN] * self.open(type), *(
             SENT if self.sent(each) else self.release(each) for each in releases.objects(self.types, type)
-            if each not in self.checker.language.texts))
+            if each not in self.checker.language.texts)
 
     def open(self, type: str) -> bool:
         """Whether a value of a type has what a type parameter stands for in it."""
@@ -262,8 +269,16 @@ class Fields:
         if leads and leads <= {*self.checker.language.texts} and not self.open(node.type):
             return set()  # nothing changes a text, and nothing gets from there to what it was in
         own, taken = self.field(node), (node.closure or {}).get("captures", ())
-        return self.seen({each for each in [own] if each and each[2]}.union(*map(self.source, taken), *(
+        found = self.seen({each for each in [own] if each and each[2]}.union(*map(self.source, taken), *(
             self.gets(node, node.values))), node.type)
+        return {each if each[2] == READS else (*each[:2], (ITEMS, *self.leads(node.type))) for each in found} if (
+            self.item(node)) else found
+
+    def item(self, node: Core) -> bool:
+        """Whether a node gives an item of a list or a map: a method without other objects returns its type's `T`."""
+        function = releases.called(node)
+        return bool(function.get("object")) and (function.get("result") or "")[:1] == "$" and not any(
+            releases.counted(self.types, each.type) for each in releases.gets(node))
 
     def gets(self, node: Core, values: Iterable) -> list[set[tuple]]:
         """What the values of a node come from, as the function that it calls gets them."""
@@ -288,8 +303,11 @@ class Fields:
         return sum(map(len, self.has.values())) > before
 
     def add(self, kind, *fields: tuple) -> None:
-        self.found.update((type, name, SHOWN if objects == READS else kind, objects) for type, name, objects in fields
-                          if objects != READS or kind == OUT)
+        for type, name, objects in fields:
+            if objects[:1] == (ITEMS,):
+                self.found.add((type, name, ITEM if kind == OUT else kind, objects[1:]))
+            elif objects != READS or kind == OUT:
+                self.found.add((type, name, SHOWN if objects == READS else kind, objects))
 
     def note(self, node, sent: bool, vouched: bool) -> None:
         """Adds what some code does. `sent` is whether another thread can run it, and `vouched` whether its author
@@ -394,20 +412,22 @@ def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Cal
 
     def ask(type: tuple, field: str = "") -> bool:
         if field:
-            return any(kind == OUT for key in (type, type[:3]) for kind, _ in fields.get(key, {}).get(field, ()))
-        todo = [type]
-        for each in todo:
+            return any(kind in (OUT, ITEM) for key in (type, type[:3])
+                       for kind, _ in fields.get(key, {}).get(field, ()))
+        todo = [(type, False)]  # and whether other code has the object itself, so that all that any code does counts
+        for each, had in todo:
             for other in reached(reached([each], below), above):
                 for uses in [*fields.get(other, {}).values(), *fields.get(other[:3], {}).values()]:
                     kinds = {kind for kind, _ in uses}
-                    if READ in kinds or LAST in kinds and (kinds & {OUT, SHOWN} or each != type):
+                    if had or READ in kinds or LAST in kinds and (kinds & {OUT, SHOWN, ITEM} or each != type):
                         if CHANGED in kinds or FILLED in kinds and (
-                                kinds & {HELD, OUT} or kinds >= {LAST, SHOWN}) or any(
-                                map(writes, kinds - {READ, LAST, FILLED, HELD, OUT, SHOWN})):
+                                kinds & {HELD, OUT, ITEM} or kinds >= {LAST, SHOWN}) or any(
+                                map(writes, kinds - {READ, LAST, FILLED, HELD, OUT, SHOWN, ITEM})):
                             return True
-                        ahead = [one for kind, objects in uses if kind == OUT for has in objects
+                        ahead = [(one, had or kind == ITEM) for kind, objects in uses if kind in (OUT, ITEM)
+                                 for has in objects
                                  for one in ([has] if has[:3] != GIVEN[:3] else keys(other[3:] or each[3:]))]
                         todo += [one for one in ahead if one not in todo]
-        return any(each[1] and not each[0] for each in todo)  # a closure that isn't `@send`
+        return any(each[1] and not each[0] for each, _ in todo)  # a closure that isn't `@send`
 
     return cache(ask)

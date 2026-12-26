@@ -170,6 +170,47 @@ i64 sumOf(const MemoryRange<u8> bytes) {
 	return sum;
 }
 
+/// A tree that nothing changes once it's made. It gives out its parts, and nobody gets the list that they are in.
+class Branch {
+	private const i64 own;
+	private const Vector<Branch> parts;
+
+	Branch(i64 own, @exclusive Vector<Branch> parts = []) {
+		self.own = own;
+		self.parts = parts;
+	}
+
+	@send Branch part(i64 at) {
+		return self.parts[at];
+	}
+
+	@send Branch? find(i64 own) {
+		for each in self.parts {
+			if (each.own == own) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	@send i64 sum() {
+		i64 sum = self.own;
+		for each in self.parts {
+			sum += each.sum();
+		}
+		return sum;
+	}
+}
+
+/// Puts a branch that other code can have into a new one.
+Branch around(Branch inside) {
+	return Branch(1, [inside]);
+}
+
+Task<i64> sumLater(Branch it) {
+	return spawn(() => it.sum());
+}
+
 Task<i64> readLastLater(ShownBytes it) {
 	return spawn(() => it.last());
 }
@@ -235,4 +276,13 @@ Task<string> askLater(CopiedLists it) {
 	numbers.clear();
 	names.clear();
 	Expect.equal(asked.join(), "one 2");
+}
+
+@test void aTreeThatNothingChangesCanGoToAThread() {
+	Branch leaf = Branch(5);
+	Branch tree = around(around(leaf));
+	Task<i64> task = sumLater(tree);
+	Expect.equal(tree.part(0).part(0).sum() + leaf.sum(), 10);
+	Expect.isTrue(tree.find(1) != null);
+	Expect.equal(task.join(), 7);
 }

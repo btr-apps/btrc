@@ -292,3 +292,69 @@ void keptObjects(MemoryRange<u8> bytes, Vector<i64> numbers, Vector<Item> items,
 	NumberReader().start(KeepsList(numbers));
 	startsAndForgets(KeepsList(numbers));
 }
+
+/// Gives out its items, each of which has the list that it is in and can change it.
+class ListOfOwners {
+	private const Vector<OwnerOfAll> items;
+
+	ListOfOwners(@exclusive Vector<OwnerOfAll> items) {
+		self.items = items;
+	}
+
+	@send i64 count() {
+		return self.items.length;
+	}
+
+	@send OwnerOfAll first() {
+		return self.items[0];
+	}
+}
+
+class OwnerOfAll {
+	Vector<OwnerOfAll>? all = null;
+
+	void add() {
+		self.all?.push(OwnerOfAll());
+	}
+}
+
+Task<i64> countsOwners(ListOfOwners it) {
+	return spawn(() => it.count()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Gives out its items, and reads what whoever has one can change.
+class ListOfCounters {
+	private const Vector<ChangedCounter> items;
+
+	ListOfCounters(@exclusive Vector<ChangedCounter> items) {
+		self.items = items;
+	}
+
+	@send i64 sum() {
+		i64 sum = 0;
+		for each in self.items {
+			sum += each.now();
+		}
+		return sum;
+	}
+
+	@send ChangedCounter first() {
+		return self.items[0];
+	}
+}
+
+class ChangedCounter {
+	private i64 count = 0;
+
+	@send i64 now() {
+		return self.count;
+	}
+
+	void add() {
+		self.count += 1;
+	}
+}
+
+Task<i64> sumsCounters(ListOfCounters it) {
+	return spawn(() => it.sum()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
