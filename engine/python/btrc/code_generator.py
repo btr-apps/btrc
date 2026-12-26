@@ -18,7 +18,7 @@ The code generator does three things itself, so that no template has to:
 import contextlib
 import hashlib
 
-from . import closure_emit, exclusive, flow_analysis, layout, loop_reads, ownership, workgroups
+from . import closure_emit, exclusive, flow_analysis, layout, loop_reads, ownership, rules, workgroups
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
@@ -69,6 +69,7 @@ class Writer(Control):
         self.places: dict[int, str] = {}  # where a value is made that has a template for that, by its node
         self.kept: dict[Core, tuple] = {}  # what a node is after the lines that it has put before a statement
         self.preconditions, self.postconditions, self.pre_done = [], [], False
+        self.whole: dict[Core, str] = {}  # what follows the statements of a constructor that set the last field
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.renamed: set[Local] = set()  # variables that are another name for a place
         self.following: dict[Core, tuple[list, int]] = {}  # the block of a statement, and where the next one is in it
@@ -343,6 +344,10 @@ class Writer(Control):
             texts += enter
             if self.preconditions and not self.pre_done:
                 texts += self.emit_contracts(self.preconditions)
+            if whole := self.target.emit(core, self.types).named.get("whole"):  # an object of the class from there on
+                rules.unset_after(self.types, value, flow_analysis.marked(core, "self"), {}, last := [])
+                self.whole = dict.fromkeys(last or [None], whole.fill(lambda each: self.slot(core, each)[0]))
+                texts.append(self.whole.get(None, ""))
         if branch:
             self.loops.append((len(self.scopes), len(self.statements), False))
         is_stmt = code and slot.named is None and not parameter.has("binds")
@@ -356,7 +361,7 @@ class Writer(Control):
             text = self.named(each, slot.named) if slot.named and isinstance(each, Core) else self.value(
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
-            texts.append(self.end_statement(each, text, "\n" in slot.separator) if is_stmt else text)
+            texts += [self.end_statement(each, text, "\n" in slot.separator) if is_stmt else text, self.whole.get(each)]
         if branch:
             self.loops.pop()
         if parameter.has("body") and self.postconditions and self.return_type is None and not flow_analysis.ends(value):

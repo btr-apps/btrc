@@ -1,0 +1,234 @@
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
+import Library.Core.Time.Clock;
+import Library.Net.{SocketAddr, TCP};
+import Library.Testing.Expect;
+import NetChecks.Report;
+
+const i64 LARGE_BYTES = 8000000;
+/// No divisor of the pattern's length or of the size of a socket's buffers.
+const i64 PART_BYTES = 70001;
+const i64 PATTERN = 251;
+
+MemoryRange<u8> pattern(i64 length) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(length);
+	for (i64 i = 0; i < length; i += 1) {
+		bytes[i] = u8(i % PATTERN);
+	}
+	return bytes;
+}
+
+/// Reads `length` bytes of the pattern in parts, and returns how many came until the first wrong one or the end.
+i64 readPattern(TCPStream from, i64 length) {
+	MemoryRange<u8> part = MemoryRange.allocate<u8>(PART_BYTES);
+	i64 at = 0;
+	while (at < length) {
+		i64 count = from.read(part.sliceTo(Math.min(length - at, PART_BYTES)));
+		if (count == 0) {
+			return at;
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			if (part[i] != u8((at + i) % PATTERN)) {
+				return at + i;
+			}
+		}
+		at += count;
+	}
+	return at;
+}
+
+TCPStream connectTo(SocketAddr address) {
+	TCPStream stream = TCPStream.connect(address, LIMIT_MS);
+	stream.setReadTimeout(LIMIT_MS);
+	stream.setWriteTimeout(LIMIT_MS);
+	return stream;
+}
+
+/// Runs `work` with both ends of one connection.
+void withPair(bool ipv6, Function<void(TCPStream, TCPStream)> work) {
+	TCPListener listener = TCPListener.bind(ownAddress(ipv6));
+	try {
+		TCPStream client = connectTo(listener.localAddr());
+		try {
+			TCPStream server = nextClient(listener);
+			try {
+				work(client, server);
+			} finally {
+				server.close();
+			}
+		} finally {
+			client.close();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+void talks(TCPStream client, TCPStream server) {
+	Expect.equal(client.peerAddr().toString(), server.localAddr().toString());
+	Expect.equal(server.peerAddr().toString(), client.localAddr().toString());
+	client.setNoDelay(true);
+	client.writeText("hello");
+	Expect.equal(string.fromBytes(server.readExact(5)), "hello");
+	server.writeText("and back");
+	Expect.equal(string.fromBytes(client.readExact(8)), "and back");
+}
+
+/// Sends the pattern there and back at the same time, so that each side has to wait for room and for data.
+void sendsMuch(bool ipv6) {
+	TCPListener listener = TCPListener.bind(ownAddress(ipv6));
+	try {
+		SocketAddr address = listener.localAddr();
+		Task<i64> back = spawn(() => {
+			TCPStream client = connectTo(address);
+			try {
+				i64 got = readPattern(client, LARGE_BYTES);
+				client.writeAll(pattern(LARGE_BYTES));
+				return got;
+			} finally {
+				client.close();
+			}
+		});
+		TCPStream server = nextClient(listener);
+		try {
+			server.writeAll(pattern(LARGE_BYTES));
+			Expect.equal(readPattern(server, LARGE_BYTES), LARGE_BYTES, "what the client sent");
+			Expect.equal(server.read(MemoryRange.allocate<u8>(1)), 0, "the end");
+		} finally {
+			server.close();
+		}
+		Expect.equal(back.join(), LARGE_BYTES, "what the server sent");
+	} finally {
+		listener.close();
+	}
+}
+
+void limits(TCPStream client, TCPStream server) {
+	MemoryRange<u8> some = MemoryRange.allocate<u8>(16);
+	client.setReadTimeout(300);
+	i64 start = Clock.monotonicMillis();
+	Expect.equal(failureOf(() => {
+		client.read(some);
+	}), "timed out");
+	i64 took = Clock.monotonicMillis() - start;
+	Expect.isTrue(took >= 290 && took < LIMIT_MS, f"the read ended after {took} ms");
+	Expect.isFalse(client.pollReadable(50));
+	server.writeText("late");
+	Expect.equal(client.readExact(4).length, 4, "the connection works after a time-out");
+	client.setWriteTimeout(300);
+	Expect.equal(failureOf(() => client.writeAll(MemoryRange.allocate<u8>(64000000))), "timed out", "a peer that never reads");
+}
+
+/// The server ends its direction, and the client's stays open until it ends that too.
+void closes(TCPStream client, TCPStream server) {
+	server.writeText("last");
+	server.shutdown(ShutdownMode.Write);
+	Expect.equal(string.fromBytes(client.readAll()), "last");
+	Expect.equal(client.read(MemoryRange.allocate<u8>(1)), 0, "the end stays");
+	client.writeText("still open");
+	Expect.equal(string.fromBytes(server.readExact(10)), "still open");
+	client.shutdown(ShutdownMode.Write);
+	Expect.equal(server.read(MemoryRange.allocate<u8>(1)), 0);
+}
+
+/// A side that closes with unread data resets the connection.
+void resets(bool ipv6) {
+	TCPListener listener = TCPListener.bind(ownAddress(ipv6));
+	try {
+		TCPStream client = connectTo(listener.localAddr());
+		try {
+			client.writeText("nobody reads this");
+			TCPStream server = nextClient(listener);
+			try {
+				Expect.isTrue(server.pollReadable(LIMIT_MS));
+			} finally {
+				server.close();
+			}
+			// A write that arrives before the reset does is still taken.
+			Expect.equal(failureOf(() => {
+				for (i64 i = 0; i < 100; i += 1) {
+					client.writeText("more");
+					Clock.sleepMillis(20);
+				}
+			}), "broken pipe");
+		} finally {
+			client.close();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+/// The address of a listener that is closed again.
+SocketAddr freedAddress(bool ipv6) {
+	TCPListener listener = TCPListener.bind(ownAddress(ipv6));
+	try {
+		SocketAddr taken = listener.localAddr();
+		Expect.equal(failureOf(() => TCPListener.bind(taken).close()), "already exists", "a port that is taken");
+		return taken;
+	} finally {
+		listener.close();
+	}
+}
+
+void refuses(bool ipv6) {
+	SocketAddr address = freedAddress(ipv6);
+	Expect.equal(failureOf(() => TCPStream.connect(address, LIMIT_MS).close()), "connection refused");
+}
+
+public void checkTCP(Report report, bool ipv6) {
+	string over = ipv6 ? "over IPv6" : "over IPv4";
+	report.check(f"TCP {over}: connect, and both sides talk", () => withPair(ipv6, talks));
+	report.check(f"TCP {over}: a large transfer each way in parts", () => sendsMuch(ipv6));
+	report.check(f"TCP {over}: a time limit ends a read and a write", () => withPair(ipv6, limits));
+	report.check(f"TCP {over}: a peer that closes", () => withPair(ipv6, closes));
+	report.check(f"TCP {over}: a peer that resets", () => resets(ipv6));
+	report.check(f"TCP {over}: a refused port, and one that is taken", () => refuses(ipv6));
+}
+
+/// Serves until `stop` is set. A `TCPListener` belongs to the thread that made it, so another thread stops it with a flag and one last connection.
+i64 serve(BlockingQueue<SocketAddr> addresses, Atomic<bool> stop) {
+	TCPListener listener = TCPListener.bind(ownAddress(false));
+	i64 served = 0;
+	try {
+		addresses.push(listener.localAddr());
+		while (true) {
+			TCPStream client = listener.accept();
+			try {
+				if (stop.get()) {
+					return served;
+				}
+				client.writeText("served");
+				served += 1;
+			} finally {
+				client.close();
+			}
+		}
+	} finally {
+		listener.close();
+	}
+	return served;
+}
+
+void stops() {
+	BlockingQueue<SocketAddr> addresses = BlockingQueue<SocketAddr>();
+	Atomic<bool> stop = Atomic<bool>(false);
+	Task<i64> serving = spawn(() => serve(addresses, stop));
+	SocketAddr address = Expect.notNull(addresses.pop());
+	for (i64 i = 0; i < 3; i += 1) {
+		TCPStream client = connectTo(address);
+		try {
+			Expect.equal(string.fromBytes(client.readAll()), "served");
+		} finally {
+			client.close();
+		}
+	}
+	Expect.isFalse(serving.waitFor(200000000), "the server waits for a client");
+	stop.set(true);
+	connectTo(address).close();
+	Expect.equal(serving.join(), 3);
+	Expect.equal(failureOf(() => connectTo(address).close()), "connection refused", "after the end");
+}
+
+public void checkStopping(Report report) {
+	report.check("TCP: a listener that is stopped while another thread waits in accept", stops);
+}
