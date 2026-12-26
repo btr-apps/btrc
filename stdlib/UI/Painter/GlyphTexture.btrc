@@ -1,14 +1,13 @@
-//! GlyphTexture: the pictures of letters and symbols that a painter draws from, each once for a size, in one texture of gray pixels.
+//! GlyphTexture: the pictures of letters and symbols that a painter draws from, each once for a size, in one texture of gray pixels. Letters with
+//! colors, such as emoji, go into the texture of the pictures.
 
 import Library.Fonts.{GlyphOutline, GlyphPicture, LetterPicture};
-import Library.UI.Painter.ChangedRows;
+import Library.UI.Painter.{ChangedRows, PictureTexture, Shelves};
 
 /// How wide and high a layer of the texture is, in pixels.
 public const i64 GLYPH_SIDE = 1024;
 /// How many places in a pixel a letter can begin at.
 public const i64 GLYPH_QUARTERS = 4;
-/// Shelves have heights in steps of this many pixels, so that letters of nearly the same height share one.
-const i64 SHELF_STEP = 4;
 
 /// Which picture of a letter it is.
 struct GlyphKey {
@@ -29,22 +28,15 @@ public struct GlyphSpot {
 	/// How far the picture's upper left corner is to the right of the letter's origin and below it.
 	public const i64 left;
 	public const i64 top;
+	/// Whether it's in the texture of the pictures, with colors of its own.
+	public const bool hasColors = false;
 
 	/// A space has no picture.
 	public bool isEmpty { get => self.width == 0; }
 }
 
-/// A row of letters in a layer.
-struct GlyphShelf {
-	const i64 layer;
-	const i64 top;
-	const i64 height;
-	i64 used = 0;
-}
-
-/// Letters in a few layers, one byte for each pixel, which says how much of it is covered. A letter goes on the lowest shelf that
-/// fits it and stays there. When there's no room left the texture is emptied, `generation` is another number, and every letter on the
-/// screen has to be asked for again.
+/// Letters in a few layers, one byte for each pixel, which says how much of it is covered. A letter goes where there's room and stays there. When
+/// there's no room left the texture is emptied, `generation` is another number, and every letter on the screen has to be asked for again.
 public class GlyphTexture {
 	public const i64 layers;
 	/// Changes when the places that it gave out before no longer count.
@@ -53,117 +45,114 @@ public class GlyphTexture {
 	MemoryRange<u8> texels;
 	/// The rows of pixels that were written since a painter last copied them, with the layers below each other.
 	const ChangedRows changedRows;
-	private Map<GlyphKey, GlyphSpot> spots = {};
-	private const Vector<GlyphShelf> shelves = [];
-	/// Up to which row each layer has shelves.
-	private const Vector<i64> filled = [];
+	private const Map<GlyphKey, GlyphSpot> spots = {};
+	private const Shelves shelves;
 	private const GlyphSpace space = GlyphSpace();
+	/// Where the letters with colors go, from the layer `firstPicture` on, or null in a list that has no room for them.
+	private const PictureTexture? pictures;
+	private const i64 firstPicture;
+	private const Shelves pictureShelves;
+	/// Whether it has been emptied since `begin`.
+	private bool isEmptied = false;
 
-	public GlyphTexture(i64 layers = 4) {
+	/// `pictureLayers` of `pictures` are for letters with colors.
+	public GlyphTexture(i64 layers = 4, PictureTexture? pictures = null, i64 pictureLayers = 0) {
 		if (layers < 1 || layers > 64) {
 			throw InvalidArgumentError("a GlyphTexture has 1 to 64 layers");
 		}
 		self.layers = layers;
 		self.texels = MemoryRange.allocate<u8>(layers * GLYPH_SIDE * GLYPH_SIDE);
 		self.changedRows = ChangedRows(layers * GLYPH_SIDE);
-		self.empty();
+		self.shelves = Shelves(GLYPH_SIDE, layers);
+		self.pictures = pictureLayers > 0 ? pictures : null;
+		self.firstPicture = pictures == null || pictureLayers == 0 ? 0 : pictures.takeLayers(pictureLayers);
+		self.pictureShelves = Shelves(PICTURE_SIDE, pictureLayers);
 	}
 
-	private void empty() {
-		self.spots.clear();
-		self.shelves.clear();
-		self.filled.clear();
-		for (i64 layer = 0; layer < self.layers; layer += 1) {
-			self.filled.push(0);
-		}
+	/// Hears that the letters of a frame are asked for from now on.
+	public void begin() {
+		self.isEmptied = false;
 	}
 
 	/// Where `glyph` of `shapes` is, for a text that is `pixels` high and begins `quarter` quarters of a pixel to the right of a whole
-	/// one. It's drawn if it isn't there yet. Null means that it's too large for the texture, or that its picture isn't there yet.
+	/// one. It's drawn if it isn't there yet. Null means that it's too large for the texture, that its picture isn't there yet, or that the frame
+	/// has more letters with colors than fit.
 	public GlyphSpot? spotOf(IGlyphShapes shapes, i64 glyph, f64 pixels, i64 quarter) {
-		GlyphKey key = GlyphKey(shapes.number, u32(glyph), u32(Math.round(Math.clamp(pixels, 0.0, 4096.0) * 64.0)), u32(quarter));
+		u32 size = u32(Math.round(Math.clamp(pixels, 0.0, 4096.0) * 64.0));
+		GlyphKey key = GlyphKey(shapes.number, u32(glyph), size, u32(quarter));
 		GlyphSpot? found = self.spots[key];
 		if (found != null) {
 			return found;
 		}
-		IGlyphPictures? pictures = shapes as IGlyphPictures?;
-		if (pictures != null) {
-			LetterPicture? picture = pictures.pictureOf(glyph, pixels);
-			return picture == null || picture.hasColors ? null : self.spotFor(key, picture);
+		IGlyphPictures? drawn = shapes as IGlyphPictures?;
+		if (drawn != null) {
+			// A finished picture is the same at every quarter.
+			GlyphKey only = GlyphKey(shapes.number, u32(glyph), size, 0);
+			found = quarter == 0 ? null : self.spots[only];
+			LetterPicture? picture = found == null ? drawn.pictureOf(glyph, pixels) : null;
+			return picture == null ? found : self.spotFor(only, picture);
 		}
 		f64 shift = f64(quarter) / f64(GLYPH_QUARTERS);
 		GlyphBounds bounds = GlyphPicture.boundsOf(shapes, glyph, pixels, shift, self.space);
-		if (bounds.isEmpty) {
-			GlyphSpot space = GlyphSpot(0, 0, 0, 0, 0, 0, 0);
-			self.spots[key] = space;
-			return space;
-		}
-		GlyphSpot? spot = self.take(bounds.width, bounds.height, bounds.left, bounds.top);
+		GlyphSpot? spot = self.take(bounds.width, bounds.height, bounds.left, bounds.top, false);
 		if (spot != null) {
-			GlyphPicture.draw(shapes, glyph, pixels, shift, self.space, self.texels.sliceFrom(startOf(spot)), GLYPH_SIDE);
+			if (!spot.isEmpty) {
+				GlyphPicture.draw(shapes, glyph, pixels, shift, self.space, self.texels.sliceFrom(startOf(spot)), GLYPH_SIDE);
+			}
 			self.spots[key] = spot;
 		}
 		return spot;
 	}
 
-	/// Where the finished `picture` is, which is put into the texture for that.
+	/// Where the finished `picture` is, which is put into its texture for that.
 	private GlyphSpot? spotFor(GlyphKey key, LetterPicture picture) {
-		GlyphSpot? spot = picture.isEmpty ? GlyphSpot(0, 0, 0, 0, 0, 0, 0) : self.take(picture.width, picture.height, picture.left, picture.top);
+		GlyphSpot? spot = self.take(picture.width, picture.height, picture.left, picture.top, picture.hasColors);
 		if (spot == null) {
 			return null;
 		}
-		for (i64 row = 0; row < spot.height; row += 1) {
-			self.texels.subrange(startOf(spot) + row * GLYPH_SIDE, spot.width).copyFrom(picture.pixels.subrange(row * spot.width, spot.width));
+		if (spot.hasColors) {
+			self.pictures?.write(PictureSpot(spot.layer, spot.column, spot.row, spot.width, spot.height), picture.pixels);
+		} else {
+			for (i64 row = 0; row < spot.height; row += 1) {
+				self.texels.subrange(startOf(spot) + row * GLYPH_SIDE, spot.width).copyFrom(picture.pixels.subrange(row * spot.width, spot.width));
+			}
 		}
 		self.spots[key] = spot;
 		return spot;
 	}
 
-	/// Room for a picture, whose rows count as changed from now on. Null if it's too large.
-	private GlyphSpot? take(i64 width, i64 height, i64 left, i64 top) {
-		if (width > GLYPH_SIDE || height > GLYPH_SIDE) {
+	/// Room for a picture, whose rows count as changed from now on. Null if there's none.
+	private GlyphSpot? take(i64 width, i64 height, i64 left, i64 top, bool hasColors) {
+		if (width <= 0 || height <= 0) {
+			return GlyphSpot(0, 0, 0, 0, 0, 0, 0);
+		}
+		Shelves shelves = hasColors ? self.pictureShelves : self.shelves;
+		if (width > shelves.side || height > shelves.side || shelves.layers == 0) {
 			return null;
 		}
-		i64? shelf = self.shelfFor(width, height);
-		if (shelf == null) {
-			self.empty();
+		ShelfSpot? spot = shelves.take(width, height);
+		if (spot == null) {
+			if (hasColors && self.isEmptied) {
+				// People write as many different emoji as they like, so those that find no room are left out.
+				return null;
+			}
+			self.spots.clear();
+			self.shelves.clear();
+			self.pictureShelves.clear();
+			self.isEmptied = true;
 			self.generation += 1;
-			shelf = self.shelfFor(width, height);
+			spot = shelves.take(width, height);
 		}
-		if (shelf == null) {
+		if (spot == null) {
 			return null;
 		}
-		GlyphShelf room = self.shelves[shelf];
-		GlyphSpot spot = GlyphSpot(room.used, room.top, room.layer, width, height, left, top);
-		room.used += width;
-		self.shelves[shelf] = room;
+		if (hasColors) {
+			return GlyphSpot(spot.column, spot.row, self.firstPicture + spot.layer, width, height, left, top, true);
+		}
 		for (i64 row = 0; row < height; row += 1) {
-			self.changedRows.add(room.layer * GLYPH_SIDE + room.top + row);
+			self.changedRows.add(spot.layer * GLYPH_SIDE + spot.row + row);
 		}
-		return spot;
-	}
-
-	/// The number of a shelf with room for a letter: the lowest that is high enough, or a new one. Null if there's no room.
-	private i64? shelfFor(i64 width, i64 height) {
-		i64 best = -1;
-		for (i64 at = 0; at < self.shelves.length; at += 1) {
-			GlyphShelf shelf = self.shelves[at];
-			if (shelf.height >= height && shelf.used + width <= GLYPH_SIDE && (best < 0 || shelf.height < self.shelves[best].height)) {
-				best = at;
-			}
-		}
-		i64 step = Math.min((height + SHELF_STEP - 1) / SHELF_STEP * SHELF_STEP, GLYPH_SIDE);
-		if (best >= 0 && self.shelves[best].height <= step + SHELF_STEP) {
-			return best;
-		}
-		for (i64 layer = 0; layer < self.layers; layer += 1) {
-			if (self.filled[layer] + step <= GLYPH_SIDE) {
-				self.shelves.push(GlyphShelf(layer, self.filled[layer], step));
-				self.filled[layer] += step;
-				return self.shelves.length - 1;
-			}
-		}
-		return best >= 0 ? best : null;
+		return GlyphSpot(spot.column, spot.row, spot.layer, width, height, left, top);
 	}
 
 	/// How much of a pixel of the texture is covered, from 0 to 1. A place outside of the layer has nothing.

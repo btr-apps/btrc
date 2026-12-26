@@ -332,6 +332,7 @@ class DrawnControls {
 		self.moveSurfaces();
 		if (self.isMoved || self.parts.places.count > 0) {
 			self.isMoved = false;
+			self.rows.glyphs.begin();
 			i64 generation = self.rows.glyphs.generation;
 			self.arrange(host);
 			if (self.rows.glyphs.generation != generation) {
