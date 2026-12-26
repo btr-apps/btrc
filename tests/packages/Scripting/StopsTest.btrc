@@ -1,0 +1,48 @@
+//! What stops random scripts, and after how many instructions. The scripts of these seeds are those of 3,200 that the first engine for
+//! scripts, which went through the bytecode one instruction at a time, ended in another way or with another count.
+
+import Library.Scripting.{Engine, Error, Permissions};
+import Library.Testing.Expect;
+import ScriptingTests.Generator;
+
+/// A search for memory that nothing refers to can count a few steps more.
+const i64 MOST_SEARCH_WORK = 64;
+
+@test(timeoutMs = 60000) void scriptsStopWhereTheyShould() {
+	for each in [
+		(i64(385), "line 16: memory item budget exceeded (35)", i64(110)),
+		(434, "line 14: instruction budget exceeded (100000)", 100001),
+		(445, "line 46: memory item budget exceeded (33)", 103),
+		(515, "line 10: memory item budget exceeded (46)", 880),
+		(880, "line 26: memory item budget exceeded (16)", 38),
+		(940, "line 1: memory item budget exceeded (7)", 32),
+		(1135, "line 15: cannot order 'map' and 'int'", 764),
+		(1730, "line 127: memory item budget exceeded (69)", 270),
+		(1735, "line 17: memory item budget exceeded (46)", 83),
+		(2050, "line 1: memory item budget exceeded (8)", 17),
+		(2275, "line 16: memory item budget exceeded (33)", 111),
+		(2330, "line 21: memory item budget exceeded (16)", 52),
+		(2455, "line 46: memory item budget exceeded (33)", 72),
+		(2530, "line 11: memory item budget exceeded (11)", 38),
+		(2620, "line 7: string index must be an integer", 25),
+		(2660, "line 8: memory item budget exceeded (20)", 64),
+		(2995, "line 49: memory item budget exceeded (40)", 210),
+		(3050, "line 31: memory item budget exceeded (15)", 70),
+		(3110, "line 3: memory item budget exceeded (22)", 41),
+		(3160, "line 1: memory item budget exceeded (13)", 25),
+	] {
+		var (seed, why, least) = each;
+		Generator generator = Generator(seed);
+		string source = generator.script();
+		ScriptEngine engine = ScriptEngine(generator.limits(seed));
+		string end = "none";
+		try {
+			engine.eval(source);
+		} catch (ScriptError error) {
+			end = error.message();
+		}
+		Expect.equal(end, why, f"seed {seed}");
+		i64 most = why.contains("instruction budget") ? least : least + MOST_SEARCH_WORK;
+		Expect.isTrue(least <= engine.instructionsUsed && engine.instructionsUsed <= most, f"seed {seed}: {engine.instructionsUsed} instructions, not {least} to {most}");
+	}
+}
