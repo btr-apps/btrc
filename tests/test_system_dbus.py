@@ -88,6 +88,18 @@ void main() {
 	DBusReader big = DBusReader(Hex.decode("05000000" + "00000001" + "fffe" + "0003" + "00000002" + "6869" + "00"), BIG_ENDIAN);
 	DBusValue read = big.readRow("ybnqs");
 	Console.print(f"{read[0].asInteger() || 0} {read[1].asFlag() == true} {read[2].asInteger() || 0} {read[3].asInteger() || 0} {read[4].asText() || ""}");
+	DBusValue raw = DBusValue.bytes(Hex.decode("00ff0a"));
+	DBusMessage withBytes = DBusMessage(DBusMessageKind.Answer, DBusValue.row([
+		DBusValue.u8(9), raw, DBusValue.variant(raw), DBusValue.array("y", [DBusValue.u8(7)]), DBusValue.bytes(MemoryRange.allocate<u8>(0)),
+	]));
+	withBytes.answers = 1;
+	DBusValue got = DBusMessage.from(withBytes.bytes(8)).body;
+	Vector<string> shown = [];
+	for (i64 i = 1; i < got.length; i += 1) {
+		MemoryRange<u8>? each = got[i].inside().asBytes();
+		shown.push(each == null ? "none" : Hex.encode(each));
+	}
+	Console.print(f"{got.type} {shown} {got[1].length} {got[1][1].asInteger() || 0} {got[0].asBytes() == null}");
 	for types in ["a", "(", "()", "a{vs}", "e", "(s", "a{s}", "a{ss"] {
 		try { checkTypes(types); Console.print(f"{types} passes"); } catch (FormatError error) {}
 	}
@@ -102,6 +114,7 @@ void main() {
             done = subprocess.run([built.executable], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
         self.assertEqual(done.stdout.splitlines(), [whole.hex(), "true 7 PropertiesChanged sa{sv}as 0.5", "5 true -2 3 hi",
+                                                    "yayvayay [00ff0a, 00ff0a, 07, ] 3 255 true",
                                                     "a message of D-Bus ends too early"])
 
 
