@@ -12,6 +12,8 @@ class FilterPlace<T> {
 	/// The item of the first row that the view shows, or none at the start of the list. If the filter has taken that row away, it stays the
 	/// place to go on from until the next row is found.
 	Handle<T> top = Handle();
+	/// Where in the list that item was at the last look, for when it's taken out of the list.
+	i64 topPlace = 0;
 	/// How many rows are before that item now, and the number that the view got for it. When something else reads rows before the view asks
 	/// again, there can be more or fewer above it.
 	i64 topRow = 0;
