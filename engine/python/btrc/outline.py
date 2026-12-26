@@ -12,11 +12,11 @@ from .lexer import Tokens, lex, location
 from .recovery import extract_doc, fmt_sig
 
 
-def symbols(language: loader.Language, source: str, parsed: dict, tokens: Tokens) -> list[dict]:
-    """The named declarations of a parsed file. A member that a type has without declaring it is none, and a property is
+def symbols(language: loader.Language, source: str, declared: list[dict], tokens: Tokens) -> list[dict]:
+    """The named ones of a file's declarations. A member that a type has without declaring it is none, and a property is
     one, whatever accessors it has. `start` is the line of the first token, which the doc comment is above."""
     found, types, last = {}, {}, len(tokens.starts) - 1
-    for each in parsed["declarations"]:
+    for each in declared:
         made, first, label = each["declares"], each["first"], each["label"]
         if not made.get("name"):
             continue
@@ -63,7 +63,7 @@ def outline(language: str, path: str = "", text: str | None = None) -> dict:
     found = parsed.get("declarations")
     runs = None if found is None else any(each["entry"] for each in found)
     return {"diagnostics": parsed["diagnostics"], "runs": runs,
-            "symbols": symbols(loaded, job["source"], parsed, lex(job["source"], loaded.symbols)) if found else []}
+            "symbols": symbols(loaded, job["source"], found, lex(job["source"], loaded.symbols)) if found else []}
 
 
 def entry(language: str) -> dict:

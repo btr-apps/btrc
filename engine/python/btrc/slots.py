@@ -53,7 +53,7 @@ class Template:
         self.passthrough = len(tokens) == 1 and len(self.slots) == 1 and self.slots[0].name != HELPER
         self.precedence, self.operator = target.scan(tokens)
         target.identifiers.update(w for p, w in zip(["", *tokens], tokens)
-                                  if isinstance(w, str) and (w[0].isalpha() or w[0] == "_") and p != ".")
+                                  if isinstance(w, str) and (w[0].isalpha() or w[0] == "_") and p not in (".", "\\"))
         target.identifiers.update(w + "{n}" for w, slot in zip(tokens, tokens[1:])
                                   if isinstance(w, str) and isinstance(slot, Slot) and slot.name == "n")
 

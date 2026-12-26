@@ -1,0 +1,472 @@
+//! DebugSession: one run of a program under the debugger: where it is, what is in its variables, and how it goes on.
+
+import BtrcEditor.{Debugger, DebugNames, DebugValues, Engine};
+import EngineClient.EngineClient;
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.{OtherProcess, Path, Signal};
+
+/// The function of the runtime that every `throw` calls.
+const string RAISE = "btrc__raise__";
+/// How many steps in C one step in btrc can take.
+const i64 MOST_STEPS = 200;
+/// How many stack frames are asked for at once.
+const i64 FRAMES_AT_ONCE = 40;
+
+/// A function that runs, and the line that it is at.
+class Frame {
+	/// The debugger's number for it, and its name in C.
+	const i64 number;
+	const string function;
+	const string path;
+	const i64 line;
+	const i64 column;
+
+	Frame(JSONNode found) {
+		self.number = found["id"].integerOr(0);
+		self.function = found["name"].textOr("");
+		self.path = Path.normalize(found["source"]["path"].textOr(""));
+		self.line = found["line"].integerOr(0);
+		self.column = found["column"].integerOr(1);
+	}
+
+	/// Whether it is a function of a btrc program or of the stdlib, and not one of the runtime or of the system. One that makes a function
+	/// value has a line of the program too, for the report of what is never freed.
+	bool isBtrc { get => self.path.endsWith(".btrc") && !self.function.startsWith("btrc__") && !self.function.endsWith("__new__"); }
+
+	string name { get => self.function == "main__" ? "main" : functionName(self.function, self.path, self.line); }
+}
+
+/// A step that the editor asked for. It goes on until the program is at another line of btrc.
+class Step {
+	const string command;
+	const i64 thread;
+	const Frame from;
+	i64 left = MOST_STEPS;
+
+	Step(string command, i64 thread, Frame from) {
+		self.command = command;
+		self.thread = thread;
+		self.from = from;
+	}
+}
+
+/// What the editor can open: the variables of a function, or what is in a value.
+enum Opened { Variables(Frame frame), Value(ShownValue value, string path, i64 frame) }
+
+class DebugSession {
+	const Debugger debugger;
+	private const EngineClient engine;
+	private const DebugValues values;
+	/// The folder of the package.
+	private const string package;
+	/// What the editor was given a number for since the program stopped. The first has the number 1.
+	private Vector<Opened> opened = [];
+	private Map<i64, Frame> frames = Map<i64, Frame>();
+	private Step? step = null;
+	bool isPausing = false;
+	private OtherProcess? program = null;
+	/// The answer about threads that the debugger gave last. An editor can only pause a program that has one.
+	private JSONValue known = JSON.parse("{\"threads\":[{\"id\":1,\"name\":\"main\"}]}");
+
+	/// Starts the debugger and an engine for the package, until `end`.
+	DebugSession(BlockingQueue<Arrival> arrivals, string package) {
+		Debugger debugger = Debugger(arrivals);
+		self.debugger = debugger;
+		EngineClient engine = EngineClient(package);
+		self.engine = engine;
+		self.package = package;
+		self.values = DebugValues(debugger, engine);
+	}
+
+	/// Builds the package for the debugger, and returns the path of its program.
+	string build() {
+		JSONNode built = self.engine.ask("build", {"package": JSONValue.Text(self.package), "profile": JSONValue.Text("debug")});
+		Vector<string> errors = [];
+		for each in built["diagnostics"].items {
+			errors.push(each.text);
+		}
+		if (!errors.isEmpty || built["executable"].isNull) {
+			throw StateError(errors.isEmpty ? f"{self.package} has no program to debug" : string.join(errors, "\n"));
+		}
+		return built["executable"].text;
+	}
+
+	private void forget() {
+		self.opened.clear();
+		self.frames.clear();
+		self.values.clear();
+	}
+
+	private Vector<Frame> framesOf(i64 thread, i64 first, i64 most) {
+		JSONNode answer = self.debugger.ask("stackTrace", {
+			"threadId": JSONValue.Int(thread), "startFrame": JSONValue.Int(first), "levels": JSONValue.Int(most),
+		});
+		Vector<Frame> made = [];
+		if (answer["body"]["stackFrames"].exists) {
+			for each in answer["body"]["stackFrames"].items {
+				made.push(Frame(each));
+			}
+		}
+		return made;
+	}
+
+	/// The functions of btrc that a thread is in, from the innermost on.
+	JSONValue stack(i64 thread, i64 first, i64 most) {
+		Vector<JSONValue> made = [];
+		i64 asked = 0;
+		i64 passed = 0;
+		bool isAtEnd = false;
+		while (!isAtEnd && made.length < most) {
+			Vector<Frame> found = self.framesOf(thread, asked, FRAMES_AT_ONCE);
+			asked += found.length;
+			isAtEnd = found.length < FRAMES_AT_ONCE;
+			for frame in found {
+				if (!frame.isBtrc) {
+					continue;
+				}
+				passed += 1;
+				if (passed > first && made.length < most) {
+					self.frames[frame.number] = frame;
+					made.push(self.shownFrame(frame));
+				}
+			}
+		}
+		return JSONValue.Object({"stackFrames": JSONValue.Array(made), "totalFrames": JSONValue.Int(isAtEnd ? passed : passed + 1)});
+	}
+
+	private JSONValue shownFrame(Frame frame) {
+		return JSONValue.Object({
+			"id": JSONValue.Int(frame.number), "name": JSONValue.Text(frame.name), "line": JSONValue.Int(frame.line), "column": JSONValue.Int(frame.column),
+			"source": JSONValue.Object({"name": JSONValue.Text(Path.fileName(frame.path)), "path": JSONValue.Text(frame.path)}),
+			"presentationHint": JSONValue.Text(self.isOwn(frame) ? "normal" : "subtle"),
+		});
+	}
+
+	/// Whether a function is one of the package itself.
+	private bool isOwn(Frame frame) {
+		return frame.isBtrc && frame.path.startsWith(f"{self.package}/");
+	}
+
+	private i64 open(Opened opened) {
+		self.opened.push(opened);
+		return self.opened.length;
+	}
+
+	JSONValue scopes(i64 frame) {
+		Frame? found = self.frames[frame];
+		if (found == null) {
+			throw StateError("the program has gone on since");
+		}
+		return JSONValue.Object({"scopes": JSONValue.Array([JSONValue.Object({
+			"name": JSONValue.Text("Variables"), "presentationHint": JSONValue.Text("locals"),
+			"variablesReference": JSONValue.Int(self.open(Opened.Variables(found))), "expensive": JSONValue.Bool(false),
+		})])});
+	}
+
+	/// The variables of a function that have a value where the program is.
+	private Vector<NamedValue> variablesOf(Frame frame) {
+		JSONNode scopes = self.debugger.ask("scopes", {"frameId": JSONValue.Int(frame.number)});
+		Vector<RawValue> raw = self.values.read(scopes["body"]["scopes"].items[0]["variablesReference"].integerOr(0), frame.number);
+		JSONNode known = self.engine.ask("variables", {"path": JSONValue.Text(frame.path), "line": JSONValue.Int(frame.line)});
+		Map<string, RawValue> made = Map<string, RawValue>();
+		Vector<string> names = raw.map((each) => each.name);
+		for each in raw {
+			if (each.name == "self") {
+				made[each.name] = each;
+			}
+		}
+		for each in raw {
+			string name = variableName(each.name);
+			// `vector` is the runtime's own where a variable is `vector__1`, and `failed__3` where one is `failed__0n1`.
+			bool isRuntimes = name == each.name ? names.contains(f"{name}__1") : !each.name.contains("__0n") && names.contains(f"{name}__0n1");
+			if (!isRuntimes && !known.isNull && DebugSession.hasValue(known["variables"], name, frame.line)) {
+				made[name] = each;
+			}
+			if (each.name == "env__" && !known.isNull) {
+				self.addTaken(made, known["captures"], lambdaOf(frame.function), each);
+			}
+		}
+		Vector<NamedValue> shown = [];
+		for name, each in made {
+			ShownValue value = self.values.show(each);
+			// C has the same type for `Track` and `Track?`.
+			bool isOptional = !known.isNull && !value.type.endsWith("?") && DebugSession.isOptional(known["variables"], name);
+			shown.push(NamedValue(name, isOptional ? ShownValue(value.text, f"{value.type}?", value.raw, value.shape, value.count) : value, name));
+		}
+		return shown;
+	}
+
+	private static bool isOptional(JSONNode variables, string name) {
+		for each in variables.items {
+			if (each["name"].text == name) {
+				return each["type"].text.endsWith("?");
+			}
+		}
+		return false;
+	}
+
+	/// Has the engine read what it needs for the variables at a line, while the program starts or runs.
+	void prepare(string path, i64 line) {
+		self.engine.send("variables", {"path": JSONValue.Text(path), "line": JSONValue.Int(line)});
+	}
+
+	/// Whether a line is behind one that declares a variable with this name. The caller gives a parameter its value before the first line.
+	private static bool hasValue(JSONNode variables, string name, i64 line) {
+		for each in variables.items {
+			if (each["name"].text == name && (each["given"].boolean || each["line"].integer < line)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Adds the variables that a function value has taken along. The C numbers them.
+	private void addTaken(Map<string, RawValue> made, JSONNode captures, i64 lambda, RawValue taken) {
+		if (lambda < 0 || lambda >= captures.items.length) {
+			return;
+		}
+		JSONItems names = captures.items[lambda].items;
+		for each in self.values.parts(taken.inside, taken.frame) {
+			i64 number = each.name.startsWith("c__") ? countIn(each.name.sliceFrom(3)) : -1;
+			if (number >= 0 && number < names.length) {
+				made[names[number].text] = each;
+			}
+		}
+	}
+
+	/// What is in something that the editor opens. Of a collection it can ask for some elements at a time.
+	JSONValue inside(i64 reference, i64 first, i64 most) {
+		if (reference < 1 || reference > self.opened.length) {
+			throw StateError("the program has gone on since");
+		}
+		Vector<JSONValue> made = [];
+		switch (self.opened[reference - 1]) {
+			case Opened.Variables(frame):
+				for each in self.variablesOf(frame) {
+					made.push(self.shown(each, "", frame.number));
+				}
+			case Opened.Value(value, path, frame):
+				bool isCollection = value.shape != Shape.Plain;
+				for each in isCollection ? self.values.elements(value, first, most == 0 ? value.count : most, 0) : self.values.fields(value) {
+					made.push(self.shown(each, path, frame));
+				}
+		}
+		return JSONValue.Object({"variables": JSONValue.Array(made)});
+	}
+
+	private JSONValue shown(NamedValue each, string around, i64 frame) {
+		string path = f"{around}{each.path}";
+		Map<string, JSONValue> made = self.described(each.value, path, frame);
+		made["name"] = JSONValue.Text(each.name);
+		made["value"] = JSONValue.Text(each.value.text);
+		made["evaluateName"] = JSONValue.Text(path);
+		return JSONValue.Object(made);
+	}
+
+	/// What the answers about a value share, with a number for what is in it.
+	private Map<string, JSONValue> described(ShownValue value, string path, i64 frame) {
+		RawValue? raw = value.raw;
+		bool canOpen = raw != null && raw.inside != 0 && value.shape != Shape.Text && (value.shape == Shape.Plain || value.count > 0);
+		Map<string, JSONValue> made = {
+			"type": JSONValue.Text(value.type),
+			"variablesReference": JSONValue.Int(canOpen ? self.open(Opened.Value(value, path, frame)) : 0),
+		};
+		if (canOpen && value.shape != Shape.Plain) {
+			made["indexedVariables"] = JSONValue.Int(value.count);
+		}
+		return made;
+	}
+
+	/// The value of a name with fields and indices behind it, like `first.beats[2]` or `counts["kick"]`.
+	JSONValue evaluate(string expression, i64 frame) {
+		Frame? found = self.frames[frame];
+		if (found == null) {
+			throw StateError("the program has gone on since");
+		}
+		Vector<string> words = wordsOf(expression);
+		NamedValue? value = named(self.variablesOf(found), words[0]);
+		for word in words.sliceFrom(1) {
+			if (value != null) {
+				value = self.member(value.value, word);
+			}
+		}
+		if (value == null) {
+			throw StateError(f"there is no '{expression.trim()}' here");
+		}
+		Map<string, JSONValue> made = self.described(value.value, expression.trim(), frame);
+		made["result"] = JSONValue.Text(value.value.text);
+		return JSONValue.Object(made);
+	}
+
+	private NamedValue? member(ShownValue value, string word) {
+		if (value.shape == Shape.Plain) {
+			return named(self.values.fields(value), word);
+		}
+		if (word == "length" && value.shape != Shape.Text) {
+			return NamedValue(word, ShownValue(f"{value.count}", "i64"), f".{word}");
+		}
+		i64? index = word.startsWith("[") ? word.slice(1, word.length - 1).parseI64() : null;
+		if (value.shape == Shape.Sequence) {
+			return index == null || index < 0 || index >= value.count ? null : self.values.elements(value, index, 1, 0).first();
+		}
+		return value.shape == Shape.Pairs ? named(self.values.elements(value, 0, value.count, 0), without("[", word).replace("]", "")) : null;
+	}
+
+	/// Starts a step.
+	void go(string command, i64 thread) {
+		Vector<Frame> top = self.framesOf(thread, 0, 1);
+		self.forget();
+		if (command != "continue" && !top.isEmpty) {
+			self.step = Step(command, thread, top[0]);
+		}
+		self.debugger.ask(command, {"threadId": JSONValue.Int(thread)});
+	}
+
+	/// The program's threads. While it runs the debugger can't always tell, and then it's those that it told last.
+	JSONValue threads() {
+		JSONNode found = self.debugger.ask("threads", Map<string, JSONValue>());
+		if (found["success"].boolean) {
+			self.known = found["body"].value;
+		}
+		return self.known;
+	}
+
+	/// Has the program stop where it is.
+	void pause(i64 thread) {
+		self.debugger.ask("pause", {"threadId": JSONValue.Int(thread)});
+		self.isPausing = true;
+	}
+
+	/// The program has stopped. Returns what the editor is told, or null if a step goes on because the program isn't at a line that the
+	/// editor can show.
+	JSONValue? stopped(JSONNode event) {
+		self.forget();
+		// The debugger sends an event for each thread that has a reason to stop, and all of them come before its next answer.
+		self.debugger.ask("threads", Map<string, JSONValue>());
+		Vector<JSONNode> events = self.debugger.takeLater("stopped");
+		events.insert(0, event);
+		JSONNode chosen = event;
+		for each in events {
+			// Another thread's breakpoint ends a step. Else it's about the thread that the editor last asked for.
+			if (self.step != null && each["reason"].textOr("") != "step" || chosen["reason"].textOr("") == "step" && each["threadCausedFocus"].booleanOr(false)) {
+				chosen = each;
+			}
+		}
+		i64 thread = chosen["threadId"].integerOr(0);
+		Vector<Frame> top = self.framesOf(thread, 0, 1);
+		// The debugger has breakpoints of its own, with numbers below zero or without one, and a pause can stop the program there.
+		JSONNode hit = chosen["hitBreakpointIds"];
+		bool isInternal = hit.exists && (hit.items.length == 0 || hit.items[0].integerOr(0) < 0);
+		string? reason = self.reasonOf(isInternal ? "pause" : chosen["reason"].textOr(""), thread, top);
+		if (reason == null) {
+			return null;
+		}
+		bool isError = !top.isEmpty && top[0].function == RAISE;
+		return JSONValue.Object({
+			"reason": JSONValue.Text(reason), "threadId": JSONValue.Int(thread), "allThreadsStopped": JSONValue.Bool(true),
+			"description": JSONValue.Text(isError ? "An error is thrown" : reason == "pause" ? "Paused" : chosen["description"].textOr(reason)),
+			"text": JSONValue.Text(isError ? self.errorText(thread) : ""),
+		});
+	}
+
+	private string? reasonOf(string reason, i64 thread, Vector<Frame> top) {
+		bool isPausing = self.isPausing;
+		self.isPausing = false;
+		Step? step = self.step;
+		if (reason == "step" && step != null && step.left > 0 && !top.isEmpty) {
+			string? next = self.nextOf(step, top[0]);
+			if (next != null) {
+				step.left -= 1;
+				self.debugger.ask(next, {"threadId": JSONValue.Int(thread)});
+				return null;
+			}
+		}
+		self.step = null;
+		if (!top.isEmpty && top[0].function == RAISE) {
+			return "exception";
+		}
+		return isPausing && reason != "breakpoint" ? "pause" : reason; // the debugger calls its own signal an exception
+	}
+
+	/// How a step goes on from where it is now, or null if it is done. A step into a function passes the runtime and the stdlib: what
+	/// they call is mostly not what somebody wants to look at, and a function of the program can still come on the same line.
+	private string? nextOf(Step step, Frame now) {
+		if (step.command != "stepIn") {
+			return now.isBtrc ? null : "stepOut";
+		}
+		if (self.isOwn(now)) {
+			return now.function == step.from.function && now.line == step.from.line ? "stepIn" : null;
+		}
+		return now.isBtrc && !self.isOwn(step.from) ? null : now.isBtrc || now.function.startsWith("btrc__") || !now.function.contains("__") ? "stepOut" : "stepIn";
+	}
+
+	/// The text of the error that the program throws in quotes, or an empty text.
+	private string errorText(i64 thread) {
+		Vector<Frame> top = self.framesOf(thread, 0, 1);
+		JSONNode found = self.debugger.ask("evaluate", {
+			"expression": JSONValue.Text("((Library__Core__Error__Error *)err__)->text"), "frameId": JSONValue.Int(top.isEmpty ? 0 : top[0].number),
+			"context": JSONValue.Text("watch"),
+		});
+		return found["success"].booleanOr(false) ? self.values.show(RawValue(found["body"], 0)).text : "";
+	}
+
+	/// From now on the program with this number ends with this server. The debugger ends it together with itself, but not if it's killed
+	/// or crashes, or if this server goes while the program is just stopping or going on.
+	void watch(i64 pid) {
+		self.program = OtherProcess.find(i32(pid));
+		self.program?.endWithThisProgram();
+	}
+
+	/// Ends the program if it still runs, and doesn't rely on the debugger for that. What the program itself has started goes on, as it
+	/// does when LLDB ends the program.
+	void endProgram() {
+		self.isPausing = false;
+		self.program?.kill(Signal.SIGKILL);
+		self.program = null;
+	}
+
+	/// Ends the program and all that this session has started.
+	void end() {
+		try {
+			self.debugger.ask("disconnect", {"terminateDebuggee": JSONValue.Bool(true)});
+		} catch (IError ignored) {}
+		self.debugger.end();
+		self.endProgram();
+		// It can still have an answer that nobody reads.
+		try {
+			self.engine.child.kill();
+		} catch (IError ignored) {}
+		self.engine.close();
+	}
+}
+
+NamedValue? named(Vector<NamedValue> values, string name) {
+	for each in values {
+		if (each.name == name) {
+			return each;
+		}
+	}
+	return null;
+}
+
+/// The words of an expression: `first`, `beats` and `[2]` for `first.beats[2]`.
+Vector<string> wordsOf(string expression) {
+	Vector<string> made = [];
+	string text = expression.trim();
+	i64 start = 0;
+	bool isQuoted = false;
+	for (i64 at = 0; at < text.length; at += 1) {
+		u8 each = text.byteAt(at);
+		if (each == 34) {
+			isQuoted = !isQuoted;
+		} else if (!isQuoted && (each == 46 || each == 91)) {
+			if (at > start) {
+				made.push(text.slice(start, at));
+			}
+			start = each == 46 ? at + 1 : at;
+		}
+	}
+	made.push(text.sliceFrom(start));
+	return made;
+}

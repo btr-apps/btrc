@@ -126,8 +126,8 @@ def emit_handle_class(surf: Surface, h: HandleSpec, waits: str | None, gives: bo
     program neither counts nor ends is a value: a struct, which no call allocates. `waits` is the kind of work that the
     function which ends it waits for, and `gives` whether a call can take the reference over."""
     is_ptr, value = h.raw_type == surf.part("module", "rawPtr"), h.ownership == "borrowed" and not h.release
-    body = surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(
-        release_fn=bshare.hlp_name(h.release)) if h.release else ""
+    body = surf.part("handle", "closerRelease" if h.closer else "rcRelease" if is_ptr else "scalarRelease").format(
+        release_fn=bshare.hlp_name(h.release), close_fn=bshare.hlp_name(h.closer)) if h.release else ""
     send = surf.part("handle", "sendMark") if h.send else ""
     given = {"send": send, "raw_type": h.raw_type, "name": h.name, "zero": bshare.zero_literal(surf, h.raw_type),
              "handle": surf.part("handle", "sharedHandle" if h.send else "localHandle")}
@@ -138,11 +138,15 @@ def emit_handle_class(surf: Surface, h: HandleSpec, waits: str | None, gives: bo
     if h.ownership == "unique" and gives:
         extra += surf.part("handle", "consumeClosesMethod" if h.closes else "consumeMethod").format(
             raw_type=h.raw_type, name=h.name)
-    if h.closes:
+    if h.closes or h.closer:
+        extra += surf.part("handle", "lentState") * bool(h.closer)
         extra += surf.part("handle", "closeMethod").format(
+            mark=surf.part("handle", "closesMark") * h.closes,
             waits=bshare.waits(surf, waits) or surf.part("wrapper", "attrUi"),
-            close_body=body or surf.part("handle", "noopRelease"))
-    count, size = (surf.part("handle", k) if h.memory else "" for k in ("memoryCount", "memoryBytes"))
+            close_body=surf.part("handle", "closerFirst") * bool(h.closer)
+            + (body or surf.part("handle", "noopRelease")))
+    count, size = (surf.part("handle", each) if h.memory or h.closer else "" for each in (
+        ("lentCount", "lentField") if h.closer else ("memoryCount", "memoryBytes")))
     text = surf.part("handle", "value") if value else surf.main("handle")
     return text.format(name=h.name, raw_type=h.raw_type, dtor_body=body, extra=extra, count=count, bytes=size,
                        holds="".join(h.holds[:1]))

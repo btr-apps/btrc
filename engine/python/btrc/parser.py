@@ -285,7 +285,7 @@ class Parser:
         """The next token if it is a name or a symbol, which a pattern's literal can match; else ""."""
         if self.tokens.kinds[self.position] not in (NAME, SYMBOL):
             return ""
-        text = self.tokens.text(self.position)
+        text = self.tokens.words[self.position]
         return text[self.taken:] if self.taken else text
 
     def part(self, literals: dict) -> int:
@@ -300,11 +300,10 @@ class Parser:
         two at one token it is the first, unless the later one is `outer`: it names a whole kind of
         code, which says more than the first thing one of its patterns expected. A `guess` gives
         way to any later one: the program may not have meant the part that it is in."""
-        error, furthest = ParseError(self.position, expected, guess), self.furthest
-        if furthest is None or error.token > furthest.token or (
-                error.token == furthest.token and (outer or furthest.guess)):
-            self.furthest = error
-        raise error
+        token, furthest = self.position, self.furthest
+        if furthest is None or token > furthest.token or token == furthest.token and (outer or furthest.guess):
+            self.furthest = ParseError(token, expected, guess)
+        raise ParseError(token, expected, guess)  # another one: a kept one keeps all that called this
 
     def declarations(self, kind: str) -> list[tuple]:
         """Parses a file: nodes of one kind up to its end. Returns each as the token it starts at
@@ -413,7 +412,7 @@ class Parser:
             return [MANY, [self.parameter(wanted[1], after)]]
         if wanted[0] == CODE:
             return self.node(wanted[1], wanted[2])
-        passed = self.parameters.get(self.word())
+        passed = self.parameters.get(self.word()) if self.parameters else None
         if passed is not None and (passed[1] == wanted or (
                 wanted[0] == FUNCTION_NAME and passed[1] == (WORD, NAME))):
             self.position += 1
