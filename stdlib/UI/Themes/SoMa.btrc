@@ -302,10 +302,10 @@ public class SoMa extends DrawnTheme {
 				return piece == Piece.SliderThumb ? self.thumbHover : self.press;
 			case Change.Place, Change.Room:
 				// A thumb that a person drags stays under the finger.
-				return part.isPressed && piece == Piece.SliderThumb ? Move.none : self.toggle;
+				return part.isPressed && piece == Piece.SliderThumb ? Move.none() : self.toggle;
 			case Change.Color, Change.Text, Change.Depth, Change.Focus:
 				// A row changes at once, and a button takes its time.
-				return piece == Piece.Row || piece == Piece.MenuItem ? Move.none : piece == Piece.SwitchTrack ? self.toggle : self.hover;
+				return piece == Piece.Row || piece == Piece.MenuItem ? Move.none() : piece == Piece.SwitchTrack ? self.toggle : self.hover;
 		}
 	}
 

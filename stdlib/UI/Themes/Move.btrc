@@ -38,7 +38,9 @@ public struct Move {
 	public const f64 delay = 0.0;
 
 	/// It's there at once.
-	public static const Move none = Move();
+	public static Move none() {
+		return Move();
+	}
 
 	public static Move on(Spring spring, f64 delay = 0.0) {
 		return Move(spring, null, spring.seconds, delay);
