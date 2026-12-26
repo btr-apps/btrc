@@ -2,10 +2,11 @@
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
 
-The number says how many test classes run at once. A build for this computer becomes one for the device, and the test gets
-a script in place of the program, with the same arguments, input, output and exit status. A test that builds for another
-system, or that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has
-started no program on the device. One line says how each test ended.
+The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is never
+forgotten. A build for this computer becomes one for the device, and the test gets a script in place of the program, with
+the same arguments, input, output and exit status. A test that builds for another system, or that looks into the files of
+the build, checks nothing about the device: it's "here" if it passes and has started no program on the device. One line
+says how each test ended.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
@@ -52,6 +53,9 @@ FREE = 82e9  # bytes of the disk that stay free
 SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
+WAITING = 600  # seconds that a class of tests may do nothing while no program of it runs
+LOOK = 20  # seconds between two looks at that
+WAITED = 76  # the exit status of a class that did so
 LEFT_OUT = "cannot.toml leaves it out"
 MOVED = "its copy in tests/packages runs on the device"
 RUNNING: set[int] = set()  # the classes of tests that run now, each a group of processes
@@ -74,6 +78,22 @@ def end_with_runner() -> None:
     if held := os.environ.pop("BTRC_DEVICES_GUARD", ""):  # without one it was started by hand
         end = os.killpg
         threading.Thread(target=lambda: (os.read(int(held), 1), end(0, signal.SIGKILL)), daemon=True).start()
+
+
+def end_when_waiting() -> None:
+    """Ends this process when it has done nothing for a while and no program of it runs: then a test waits for something that never comes."""
+    since, before = time.monotonic(), time.process_time()
+    while time.monotonic() - since < WAITING:
+        time.sleep(LOOK)
+        with subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True) as listing:
+            rows = [line.split() for line in listing.stdout]
+        runs = any(int(parent) == os.getpid() and int(own) != listing.pid and state[0] != "Z" for own, parent, state in rows)
+        if runs or time.process_time() - before > 0.2:
+            since = time.monotonic()
+        before = time.process_time()
+    print(f"\nNothing has run or been computed for {WAITING} s. Every thread is here:", file=sys.stderr, flush=True)
+    faulthandler.dump_traceback(sys.stderr)
+    os._exit(WAITED)
 
 
 def end_all_of(folder: str | Path) -> None:
@@ -421,8 +441,10 @@ def be_patient(names: list[str]) -> None:
                 try:
                     return original(self, *words, **options)
                 except subprocess.TimeoutExpired:
-                    if options["timeout"] < PATIENCE or not list(Lines.started.parent.glob(f"{Lines.started.name}.busy-*")):
+                    if (options.get("timeout") or 0) < PATIENCE or not list(Lines.started.parent.glob(f"{Lines.started.name}.busy-*")):
                         raise
+                    words = ()  # the program has its input already
+                    options.pop("input", None)
 
         setattr(subprocess.Popen, name, longer)
     for name in names:
@@ -523,8 +545,10 @@ def main(words: list[str]) -> int:
         if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
             spare_others(words[1])
         started(device(words[1]))
+        threading.Thread(target=end_when_waiting, daemon=True).start()
+        unittest.TestCase.maxDiff = None  # the log is all that stays of a failure
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
-    name, jobs, names = words[0], int(words[1]), words[2:]
+    name, jobs, names = words[0], int(words[1]), words[2:] or [f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))]
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
@@ -587,6 +611,7 @@ def main(words: list[str]) -> int:
         with (logs / f"{each}.txt").open("w") as log:
             tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             RUNNING.add(tests.pid)
+            status = None
             try:
                 ended = f"signal {-status} ended it" if (status := tests.wait(LIMIT)) < -1 else ""
             except subprocess.TimeoutExpired:
@@ -599,7 +624,9 @@ def main(words: list[str]) -> int:
         shutil.rmtree(own, ignore_errors=True)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
-        if ended or not lines:
+        if status == WAITED:
+            lines.append(["FAILED", each, f"a test waited {WAITING} s for something while no program of it ran. {each}.txt says where"])
+        elif ended or not lines:
             lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
         lines = [judged(name, *line) for line in lines]
         for how, test, why in lines:
