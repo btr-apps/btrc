@@ -66,7 +66,8 @@ class Program:
 
 def camel(name: str) -> str:
     first, *rest = [each for each in name.removeprefix("test_").split("_") if each]
-    return first + "".join(each[:1].upper() + each[1:] for each in rest)
+    name = first + "".join(each[:1].upper() + each[1:] for each in rest)
+    return f"with{name}" if name[0].isdigit() else name
 
 
 def pascal(name: str) -> str:
@@ -205,9 +206,14 @@ def program(test: Literal, made: Made, name: str) -> Program:
     if any("error E" in each for each in new.imports):
         new.apart = True
     found = MAIN.search(new.function)
-    if found[1] == "i32" and not made.errors:
-        raise Unmovable("a main that returns a number")
-    new.function = f"{new.function[:found.start()]}{found[1]} {name}(){new.function[found.end():]}".strip("\n")
+    if found[1] == "i32" and not made.errors:  # a test gives nothing, so it looks at what the program's function gives
+        program_ = f"{new.function[:found.start()]}i32 {name}Program(){new.function[found.end():]}".strip("\n")
+        new.items.append(Item((f"{name}Program",), program_))
+        new.words.add(f"{name}Program")
+        new.imports.append("import Library.Testing.Expect;")
+        new.function = f"void {name}() {{\n\tExpect.equal({name}Program(), i32(0));\n}}"
+    else:
+        new.function = f"{new.function[:found.start()]}{found[1]} {name}(){new.function[found.end():]}".strip("\n")
     if not made.errors:
         head, _, body = new.function.partition("{")
         list_ = wrapped(list(map(quoted, made.printed)))
@@ -437,7 +443,7 @@ def main(package: str, files: list[str]) -> None:
     files = files or sorted({test.partition(".")[0] for test in (*all_moved[package], *all_left[package])})  # those that it has now
     tests = literal.every(files)
     whole = [each for each in tests if not each.why]
-    moved, out = {}, {}
+    moved, out = {}, {test.name: test.why[0] for test in tests if test.why and test.why[0].startswith("changes ")}
     # A test with wrong programs and right ones is in both packages. A package without Library.Core gets errors that one with it doesn't.
     for name, wanted in ((package, (False,)), (f"{package}Errors", (True, True)), (f"{package}ErrorsWithoutCore", (True, False))):
         part = [Literal(each.name, [made for made in each.made if wanted == (

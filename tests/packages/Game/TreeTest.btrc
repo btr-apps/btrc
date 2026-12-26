@@ -1,0 +1,180 @@
+//! Moved from test_game_scene.Tree.
+
+import Library.Core.Collections.Handle;
+import Library.Game.ComponentStore;
+import Library.Game.Scene;
+import Library.Geometry.Vectors;
+import Library.Testing.Test;
+
+/// What `work` throws, or nothing.
+string failure(Function<void()> work) {
+	try {
+		work();
+	} catch (IError e) {
+		return e.message();
+	}
+	return "";
+}
+
+/// Entities inside each other, `count` of them, the outermost first.
+Vector<Handle<Entity>> chain(Scene scene, i64 count, Handle<Entity> above = Handle<Entity>()) {
+	Vector<Handle<Entity>> made = [];
+	Handle<Entity> parent = above;
+	for (i64 i = 0; i < count; i += 1) {
+		parent = scene.spawn(parent = parent);
+		made.push(parent);
+	}
+	return made;
+}
+
+@test void aGroupCountsWithItsLongestBranch() {
+	Test.prints(["true", "false", "true", "true", "true"]);
+	Scene scene = Scene();
+	Vector<Handle<Entity>> long = chain(scene, 200);
+	Vector<Handle<Entity>> group = chain(scene, 20);
+	chain(scene, 30, group[5]);
+	Vector<Handle<Entity>> deepest = chain(scene, 51, group[5]);
+	chain(scene, 10, group[5]);
+	// Below the outermost of the group are 56 more: the first 5, and the 51 of the longest branch.
+	Console.print(failure(() => scene.setParent(group[0], long[199])).isEmpty);
+	scene.setParent(group[0], Handle<Entity>());
+	Handle<Entity> more = scene.spawn(parent = deepest[50]);
+	Console.print(failure(() => scene.setParent(group[0], long[199])).isEmpty);
+	Console.print(scene.parentOf(group[0]).isNone);
+	Console.print(failure(() => scene.setParent(group[0], long[198])).isEmpty);
+	scene.setParent(group[0], Handle<Entity>());
+	scene.destroy(more);
+	Console.print(failure(() => scene.setParent(group[0], long[199])).isEmpty);
+}
+
+/// A scene, and beside it what the scene should have: the parent of each entity by its number, or -1, and whether it lives.
+class Pair {
+	Scene scene = Scene(4);
+	Vector<Handle<Entity>> ids = [];
+	Vector<i64> above = [];
+	Vector<bool> lives = [];
+	i64 state;
+
+	Pair(i64 seed) {
+		self.state = seed;
+	}
+
+	i64 random(i64 below) {
+		self.state = (self.state * 1103515245 + 12345) % 2147483648;
+		return (self.state / 65536) % below;
+	}
+
+	/// The number of a living entity, or -1 if this finds none.
+	i64 living() {
+		for (i64 i = 0; i < 20 && !self.ids.isEmpty; i += 1) {
+			i64 at = self.random(self.ids.length);
+			if (self.lives[at]) {
+				return at;
+			}
+		}
+		return -1;
+	}
+
+	/// Whether `inner` is `outer` or inside of it.
+	bool isInside(i64 inner, i64 outer) {
+		i64 at = inner;
+		while (at >= 0 && at != outer) {
+			at = self.above[at];
+		}
+		return at == outer;
+	}
+
+	void spawn() {
+		i64 parent = self.random(4) == 0 ? -1 : self.living();
+		i64 number = self.ids.length;
+		Handle<Entity> id = self.scene.spawn(f"{number}", 1, parent < 0 ? Handle<Entity>() : self.ids[parent]);
+		self.scene.setPosition(id, f32x3(f32(number + 1), 0.0, 0.0));
+		self.ids.push(id);
+		self.above.push(parent);
+		self.lives.push(true);
+	}
+
+	void end() {
+		i64 at = self.living();
+		if (at < 0) {
+			return;
+		}
+		self.scene.destroy(self.ids[at]);
+		self.lives[at] = false;
+		self.above[at] = -1;
+		for (i64 i = 0; i < self.above.length; i += 1) {
+			if (self.above[i] == at) {
+				self.above[i] = -1;
+			}
+		}
+	}
+
+	/// Gives an entity another parent, or none. Returns whether the scene refused it just when it had to.
+	bool move() {
+		i64 child = self.living();
+		i64 parent = self.random(5) == 0 ? -1 : self.living();
+		if (child < 0) {
+			return true;
+		}
+		bool refused = false;
+		try {
+			self.scene.setParent(self.ids[child], parent < 0 ? Handle<Entity>() : self.ids[parent]);
+		} catch (IError e) {
+			refused = true;
+		}
+		if (refused != (parent >= 0 && self.isInside(parent, child))) {
+			return false;
+		}
+		if (!refused) {
+			self.above[child] = parent;
+		}
+		return true;
+	}
+
+	bool isRight() {
+		i64 count = 0;
+		for (i64 i = 0; i < self.ids.length; i += 1) {
+			Handle<Entity> id = self.ids[i];
+			i64 parent = self.above[i];
+			if (self.scene.isAlive(id) != self.lives[i] || self.scene.parentOf(id) != (parent < 0 ? Handle<Entity>() : self.ids[parent])) {
+				return false;
+			}
+			if (self.lives[i]) {
+				count += 1;
+				f32 x = 0.0;
+				for (i64 at = i; at >= 0; at = self.above[at]) {
+					x += f32(at + 1);
+				}
+				f32x3? there = self.scene.worldPositionOf(id);
+				if (there == null || there.x != x || self.scene.tagOf(id) != f"{i}") {
+					return false;
+				}
+			}
+		}
+		return self.scene.entityCount == count;
+	}
+}
+
+@test void anyOrderOfNewParentsAndEndsLeavesTheRightTree() {
+	Test.prints(["wrong 0"]);
+	i64 wrong = 0;
+	for (i64 seed = 1; seed <= 40; seed += 1) {
+		Pair pair = Pair(seed);
+		for (i64 step = 0; step < 200 && wrong == 0; step += 1) {
+			i64 what = pair.random(10);
+			bool isRight = true;
+			if (what < 3) {
+				pair.spawn();
+			} else if (what < 5) {
+				pair.end();
+			} else {
+				isRight = pair.move();
+			}
+			if (!isRight || !pair.isRight()) {
+				Console.print(f"seed {seed}, step {step}");
+				wrong += 1;
+			}
+		}
+	}
+	Console.print(f"wrong {wrong}");
+}

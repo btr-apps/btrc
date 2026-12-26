@@ -548,6 +548,7 @@ void main() {
 		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.abs(g.previewValue - 50.0) < 1e-6;
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "Cmd+K" && kChord.format(false) == "Ctrl+K";
+		cmds.unregister("param.setGain"); // its function has the commands
 	} finally { ses.close(); }
 	Console.print(f"{interruptOk}:{settledOk}:{bezierOk}:{reduceOk}:{inputOk}");
 }
@@ -635,6 +636,7 @@ void main() {
 		UIInspectNode? hidSnap = ses.inspectNode(hiddenChild);
 		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
+		sesCmds.unregister("demo.toggle"); // its function has the commands
 	} finally { ses.close(); }
 }
 """)

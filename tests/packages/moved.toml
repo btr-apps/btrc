@@ -162,6 +162,42 @@
 "test_text_buffer.TextBuffers.test_only_a_package_with_native_code_asks_whether_an_object_is_unique" = ["CoreErrors onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique"]
 "test_vectors.Vectors.test_vector_swizzle_arity_and_assignability_errors" = ["CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors1", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors2", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors3", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors4", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors5", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors6", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors7"]
 
+[moved.Game]
+"test_stdlib_game.TestStdlibGame.test_a_view_shows_and_picks_what_lies_where_the_app_put_it" = ["Game aViewShowsAndPicksWhatLiesWhereTheAppPutIt"]
+"test_stdlib_game.TestStdlibGame.test_camera2d_and_camera3d_projection_and_frustum" = ["Game camera2dAndCamera3dProjectionAndFrustum"]
+"test_stdlib_game.TestStdlibGame.test_fixed_timestep_clock" = ["Game fixedTimestepClock"]
+"test_stdlib_game.TestStdlibGame.test_game_tables_and_completeness" = ["Game gameTablesAndCompleteness"]
+"test_stdlib_game.TestStdlibGame.test_input_map_user_actions_chords_and_buffers" = ["Game inputMapUserActionsChordsAndBuffers"]
+"test_stdlib_game.TestStdlibGame.test_math3d_quaternions_transforms_collisions_and_spatial_hash" = ["Game math3dQuaternionsTransformsCollisionsAndSpatialHash"]
+"test_stdlib_game.TestStdlibGame.test_scene_ecs_generational_safety_user_masks_and_component_store" = ["Game sceneEcsGenerationalSafetyUserMasksAndComponentStore"]
+"test_stdlib_game.TestStdlibGame.test_scene_renderer_gpu_integration_batching_and_cache" = ["Game sceneRendererGpuIntegrationBatchingAndCache"]
+"test_stdlib_game.TestStdlibGame.test_tilemap_chunks_user_masks_and_frustum_culling" = ["Game tilemapChunksUserMasksAndFrustumCulling"]
+"test_game_pixels.CameraPixels.test_a_camera2d_draws_where_world_to_screen_says" = ["Game aCamera2dDrawsWhereWorldToScreenSays"]
+"test_game_pixels.CameraPixels.test_a_camera3d_draws_exactly_the_depths_it_calls_visible" = ["Game aCamera3dDrawsExactlyTheDepthsItCallsVisible"]
+"test_game_pixels.CameraPixels.test_a_turned_camera2d_stays_inside_its_world_bounds" = ["Game aTurnedCamera2dStaysInsideItsWorldBounds"]
+"test_game_pixels.ScenePixels.test_a_command_buffer_submitted_twice_waits_for_the_gpu_to_finish_it_twice" = ["Game aCommandBufferSubmittedTwiceWaitsForTheGpuToFinishItTwice"]
+"test_game_pixels.ScenePixels.test_a_frame_allocates_nothing_while_the_camera_and_the_entities_move" = ["Game aFrameAllocatesNothingWhileTheCameraAndTheEntitiesMove"]
+"test_game_pixels.ScenePixels.test_a_moving_camera_writes_no_transforms_and_buffers_wait_for_the_gpu" = ["Game aMovingCameraWritesNoTransformsAndBuffersWaitForTheGpu"]
+"test_game_pixels.ScenePixels.test_a_view_for_one_device_waits_while_another_device_builds" = ["Game aViewForOneDeviceWaitsWhileAnotherDeviceBuilds"]
+"test_game_pixels.ScenePixels.test_a_view_waits_for_its_own_submission_not_for_any" = ["Game aViewWaitsForItsOwnSubmissionNotForAny"]
+"test_game_pixels.ScenePixels.test_any_number_of_views_can_wait_up_to_a_limit_that_says_so" = ["Game anyNumberOfViewsCanWaitUpToALimitThatSaysSo"]
+"test_game_pixels.ScenePixels.test_each_entity_is_drawn_at_its_own_transform_through_the_camera" = ["Game eachEntityIsDrawnAtItsOwnTransformThroughTheCamera"]
+"test_game_pixels.ScenePixels.test_frames_that_find_no_slot_hold_no_buffers" = ["Game framesThatFindNoSlotHoldNoBuffers"]
+"test_game_pixels.ScenePixels.test_scale_rotation_parents_and_a_second_mesh_reach_the_pixels" = ["Game scaleRotationParentsAndASecondMeshReachThePixels"]
+"test_game_pixels.ScenePixels.test_views_built_together_keep_their_own_entities_until_they_are_submitted" = ["Game viewsBuiltTogetherKeepTheirOwnEntitiesUntilTheyAreSubmitted"]
+"test_game_frames.FailingFrames.test_a_submission_that_fails_leaves_the_slot_and_the_view_free" = ["Game aSubmissionThatFailsLeavesTheSlotAndTheViewFree"]
+"test_game_frames.ShownFrames.test_commands_that_are_recorded_again_have_not_been_submitted" = ["Game commandsThatAreRecordedAgainHaveNotBeenSubmitted"]
+"test_game_frames.ShownFrames.test_views_shown_through_a_swapchain_are_used_again" = ["Game viewsShownThroughASwapchainAreUsedAgain"]
+"test_game_frames.ChangedScenes.test_changes_that_a_picture_shows_allocate_nothing" = ["Game changesThatAPictureShowsAllocateNothing"]
+"test_game_frames.ChangedScenes.test_changes_that_no_picture_shows_build_nothing" = ["Game changesThatNoPictureShowsBuildNothing"]
+"test_game_frames.ChangedScenes.test_draws_are_in_the_order_of_their_keys_and_then_of_the_entities" = ["Game drawsAreInTheOrderOfTheirKeysAndThenOfTheEntities"]
+"test_game_scene.Tree.test_a_group_counts_with_its_longest_branch" = ["Game aGroupCountsWithItsLongestBranch"]
+"test_game_scene.Tree.test_any_order_of_new_parents_and_ends_leaves_the_right_tree" = ["Game anyOrderOfNewParentsAndEndsLeavesTheRightTree"]
+"test_game_scene.Shapes.test_boxes_move_and_grow" = ["Game boxesMoveAndGrow"]
+"test_game_scene.Shapes.test_two_cameras_are_the_same_with_the_same_view_and_limits" = ["Game twoCamerasAreTheSameWithTheSameViewAndLimits"]
+"test_game_tiles.SweptBoxes.test_a_long_move_ends_at_the_first_wall" = ["Game aLongMoveEndsAtTheFirstWall"]
+"test_game_tiles.SweptBoxes.test_a_move_ends_where_a_search_of_every_tile_ends_it" = ["Game aMoveEndsWhereASearchOfEveryTileEndsIt"]
+
 [moved.Language]
 "test_alias.Aliases.test_alias_is_still_a_name" = ["Language aliasIsStillAName"]
 "test_alias.Aliases.test_an_alias_is_the_type_that_it_stands_for" = ["Language anAliasIsTheTypeThatItStandsFor", "LanguageErrors anAliasIsTheTypeThatItStandsFor"]
@@ -493,6 +529,76 @@
 "test_changes.Aliases.test_two_variables_with_one_object" = ["Memory twoVariablesWithOneObject1", "Memory twoVariablesWithOneObject2"]
 "test_changes.Ranges.test_a_range_over_the_memory_of_a_list" = ["Memory aRangeOverTheMemoryOfAList1", "Memory aRangeOverTheMemoryOfAList2", "Memory aRangeOverTheMemoryOfAList3", "Memory aRangeOverTheMemoryOfAList4", "Memory aRangeOverTheMemoryOfAList5"]
 
+[moved.Testing]
+"test_testing_checks.Input.test_a_click_ends_where_it_began" = ["Testing aClickEndsWhereItBegan"]
+"test_testing_checks.Input.test_a_press_ends_with_its_node" = ["Testing aPressEndsWithItsNode"]
+"test_testing_checks.Input.test_a_shortcut_on_space_or_return" = ["Testing aShortcutOnSpaceOrReturn"]
+"test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = ["Testing theMonkeyFailsWhenTheAppTookNothing"]
+"test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = ["Testing aRunThatDidNothingFails"]
+"test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = ["Testing aStallSaysWhenNobodyGaveItsAddress"]
+"test_testing_checks.Runs.test_the_harness_holds_every_part_to_the_budget" = ["Testing theHarnessHoldsEveryPartToTheBudget"]
+"test_testing_checks.Audit.test_an_app_that_shows_nothing_fails" = ["Testing anAppThatShowsNothingFails"]
+"test_testing_checks.Audit.test_every_control_needs_a_name" = ["Testing everyControlNeedsAName"]
+"test_testing_checks.Audit.test_text_that_a_control_cuts_off_fails" = ["Testing textThatAControlCutsOffFails"]
+"test_testing_checks.Audit.test_unknown_colors_are_not_measured" = ["Testing unknownColorsAreNotMeasured"]
+"test_testing_checks.Overlay.test_the_overlay_shows_what_was_measured" = ["Testing theOverlayShowsWhatWasMeasured"]
+"test_testing_tools.Measurements.test_a_budget_fails_when_what_it_asks_for_was_not_measured" = ["Testing aBudgetFailsWhenWhatItAsksForWasNotMeasured"]
+"test_testing_tools.Measurements.test_a_heartbeat_never_waits" = ["Testing aHeartbeatNeverWaits"]
+"test_testing_tools.Measurements.test_a_process_says_when_nobody_counted_its_allocations" = ["Testing aProcessSaysWhenNobodyCountedItsAllocations"]
+"test_testing_tools.Measurements.test_a_stall_is_as_long_as_the_app_was_stuck" = ["Testing aStallIsAsLongAsTheAppWasStuck"]
+"test_testing_tools.Measurements.test_a_suite_fails_when_the_app_is_not_where_the_suite_says" = ["Testing aSuiteFailsWhenTheAppIsNotWhereTheSuiteSays"]
+"test_testing_tools.Measurements.test_a_worker_can_record_a_heartbeat" = ["Testing aWorkerCanRecordAHeartbeat"]
+"test_testing_tools.Measurements.test_allocations_are_counted_for_each_thread" = ["Testing allocationsAreCountedForEachThread"]
+"test_testing_tools.Measurements.test_telemetry_without_measurements_is_not_within_budget" = ["Testing telemetryWithoutMeasurementsIsNotWithinBudget"]
+"test_testing_tools.Windows.test_a_click_reaches_the_container_it_is_in" = ["Testing aClickReachesTheContainerItIsIn"]
+"test_testing_tools.Windows.test_a_key_press_is_compared_as_numbers" = ["Testing aKeyPressIsComparedAsNumbers"]
+"test_testing_tools.Windows.test_a_list_follows_the_scroll_and_selects_the_clicked_row" = ["Testing aListFollowsTheScrollAndSelectsTheClickedRow"]
+"test_testing_tools.Windows.test_a_resize_and_a_captured_frame_allocate_nothing" = ["Testing aResizeAndACapturedFrameAllocateNothing"]
+"test_testing_tools.Windows.test_a_view_that_is_built_again_is_counted" = ["Testing aViewThatIsBuiltAgainIsCounted"]
+"test_testing_tools.Windows.test_every_view_of_items_follows_the_scroll" = ["Testing everyViewOfItemsFollowsTheScroll"]
+"test_testing_tools.Windows.test_only_the_allocations_of_the_app_are_counted" = ["Testing onlyTheAllocationsOfTheAppAreCounted"]
+"test_testing_tools.Windows.test_the_audit_sees_unreadable_text_and_buttons_without_a_name" = ["Testing theAuditSeesUnreadableTextAndButtonsWithoutAName"]
+"test_testing_tools.Windows.test_the_first_key_after_a_change_of_commands_allocates_nothing" = ["Testing theFirstKeyAfterAChangeOfCommandsAllocatesNothing"]
+"test_testing_tools.Windows.test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing" = ["Testing theHarnessFailsAGoalNobodyMeasuredAndAnAppThatDidNothing"]
+"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = ["Testing qaSuitePcg32AndLiveHzBudget"]
+"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Testing uiDriverOutputPathDriveTraversalAndAncestorSymlinks"]
+
+[moved.UI]
+"test_stdlib_ui.TestStdlibUi.test_all_composed_scaffolds_with_distinct_tag_prefixes" = ["UI allComposedScaffoldsWithDistinctTagPrefixes"]
+"test_stdlib_ui.TestStdlibUi.test_catalogs_theme_wcag_and_hardware_agnosticism" = ["UI catalogsThemeWcagAndHardwareAgnosticism"]
+"test_stdlib_ui.TestStdlibUi.test_items_1m_rows_camera2d_and_physical_lod_refinery" = ["UI items1mRowsCamera2dAndPhysicalLodRefinery"]
+"test_stdlib_ui.TestStdlibUi.test_items_use_their_cells_again_and_keep_the_one_in_use" = ["UI itemsUseTheirCellsAgainAndKeepTheOneInUse"]
+"test_stdlib_ui.TestStdlibUi.test_unified_z_layered_grid_and_mount_once_reactive_bindings" = ["UI unifiedZLayeredGridAndMountOnceReactiveBindings"]
+"test_ui_scrolling.Scrolling.test_a_frame_solves_the_layout_only_after_something_could_have_moved" = ["UI aFrameSolvesTheLayoutOnlyAfterSomethingCouldHaveMoved"]
+"test_ui_scrolling.Scrolling.test_a_log_follows_its_end_only_while_the_reader_is_there" = ["UI aLogFollowsItsEndOnlyWhileTheReaderIsThere"]
+"test_ui_scrolling.Scrolling.test_a_node_has_no_rect_before_it_is_laid_out" = ["UI aNodeHasNoRectBeforeItIsLaidOut"]
+"test_ui_scrolling.Scrolling.test_a_quiet_scroll_moves_the_content_without_calling_the_app" = ["UI aQuietScrollMovesTheContentWithoutCallingTheApp"]
+"test_ui_scrolling.Scrolling.test_a_resize_error_belongs_to_the_frame_that_ran_the_handler" = ["UI aResizeErrorBelongsToTheFrameThatRanTheHandler"]
+"test_ui_scrolling.Scrolling.test_a_row_that_changes_the_rows_ends_with_the_newer_text" = ["UI aRowThatChangesTheRowsEndsWithTheNewerText"]
+"test_ui_scrolling.Scrolling.test_a_scroll_goes_on_to_the_nearest_container_that_can_move" = ["UI aScrollGoesOnToTheNearestContainerThatCanMove"]
+"test_ui_scrolling.Scrolling.test_a_scroll_moves_the_content_as_far_as_the_finger_at_every_zoom" = ["UI aScrollMovesTheContentAsFarAsTheFingerAtEveryZoom"]
+"test_ui_handlers.Handlers.test_a_click_changes_states_and_begins_work" = ["UI aClickChangesStatesAndBeginsWork"]
+"test_ui_screens.Screens.test_a_command_is_found_by_a_part_of_its_name" = ["UI aCommandIsFoundByAPartOfItsName"]
+"test_ui_screens.Screens.test_a_command_that_needs_a_confirmation_asks_first" = ["UI aCommandThatNeedsAConfirmationAsksFirst"]
+"test_ui_screens.Screens.test_a_control_changes_a_state_and_shows_it" = ["UI aControlChangesAStateAndShowsIt"]
+"test_ui_screens.Screens.test_a_layer_over_a_stage_never_moves_it" = ["UI aLayerOverAStageNeverMovesIt"]
+"test_ui_screens.Screens.test_a_picture_and_a_canvas_follow_their_view" = ["UI aPictureAndACanvasFollowTheirView"]
+"test_ui_screens.Screens.test_a_pointer_drags_a_divider_and_escape_takes_it_back" = ["UI aPointerDragsADividerAndEscapeTakesItBack"]
+"test_ui_screens.Screens.test_content_moves_as_far_as_it_goes" = ["UI contentMovesAsFarAsItGoes"]
+"test_ui_screens.Screens.test_panes_open_close_and_follow_their_divider" = ["UI panesOpenCloseAndFollowTheirDivider"]
+"test_ui_items.Items.test_a_menu_selects_the_item_under_it_first" = ["UI aMenuSelectsTheItemUnderItFirst"]
+"test_ui_items.Items.test_items_of_different_heights_are_found" = ["UI itemsOfDifferentHeightsAreFound"]
+"test_background.BackgroundWork.test_a_window_shows_a_result_at_the_start_of_a_frame" = ["UI aWindowShowsAResultAtTheStartOfAFrame"]
+"test_background.BackgroundWork.test_results_come_back_in_order_and_newer_work_replaces_older" = ["UI resultsComeBackInOrderAndNewerWorkReplacesOlder"]
+"test_ui_painting.Painting.test_random_shapes_keep_their_pixels" = ["UI randomShapesKeepTheirPixels"]
+"test_ui_widgets.Widgets.test_an_error_while_a_widget_is_made_leaves_no_nodes" = ["UI anErrorWhileAWidgetIsMadeLeavesNoNodes"]
+"test_destructors_inside.DestructorsInside.test_a_layout_that_grows" = ["UI aLayoutThatGrows"]
+"test_destructors_inside.DestructorsInside.test_a_refinery_that_gets_a_payload_while_it_makes_one" = ["UI aRefineryThatGetsAPayloadWhileItMakesOne"]
+"test_destructors_inside.DestructorsInside.test_a_subtree_whose_bindings_use_the_tree_when_they_end" = ["UI aSubtreeWhoseBindingsUseTheTreeWhenTheyEnd"]
+"test_destructors_inside.DestructorsInside.test_a_transaction_that_ends" = ["UI aTransactionThatEnds"]
+"test_layout_audit.Pictures.test_image_diff" = ["UI imageDiff"]
+"test_layout_audit.Layouts.test_layout_audit_parent_handle_z_layers_text_overflow_and_wcag" = ["UI layoutAuditParentHandleZLayersTextOverflowAndWcag"]
+
 [left.Concurrency]
 
 [left.Core]
@@ -503,6 +609,8 @@
 "test_vectors.Vectors.test_dsp_and_gpu_effect_and_stage_checks" = "an error about main"
 "test_vectors.Vectors.test_main_cannot_read_a_compute_id_through_a_callback" = "an error about main"
 "test_vectors.Vectors.test_main_cannot_read_a_compute_invocation_id" = "an error about main"
+
+[left.Game]
 
 [left.Language]
 "test_language.Classes.test_each_object_is_destroyed_when_its_last_reference_is_dropped" = "no main without arguments"
@@ -533,3 +641,21 @@
 "test_arc_shared.SharedObjects.test_an_object_that_its_parent_shared_before_its_fields_had_values" = "anObjectThatItsParentSharedBeforeItsFieldsHadValues: it ended with exit code 1: btrc: these objects are never freed, because C still has them: 1 x Atomic<i64>, made at SharedObjects/AnObjectThatItsParentSharedBeforeItsFieldsHadValues.btrc:8"
 "test_arc_shared.SharedObjects.test_a_destructor_that_locks_what_main_has_locked" = "aDestructorThatLocksWhatMainHasLocked: it ended with exit code 1: btrc: these objects are never freed, because C still has them: 1 x Mutex<i64>, made at SharedObjects/ADestructorThatLocksWhatMainHasLocked.btrc:7"
 "test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"
+
+[left.Testing]
+"test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = "no main without arguments"
+"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""
+"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = "aFailedCheckShowsTheValues: line 1 that it prints is \"assertion failed [equal] at TestingTests.Expectations.AFailedCheckShowsTheValues:31: expected 4, got 3\", not \"assertion failed [equal] at Program.Program:15: expected 4, got 3\""
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "theDriverSaysWhenNothingTookTheInput: Unix socket path length 106 exceeds 103-byte limit"
+
+[left.UI]
+"test_ui_handlers.Handlers.test_a_command_of_a_program_without_a_window_may_wait" = "a main that returns a number"
+"test_ui_screens.Screens.test_100000_items_need_only_the_cells_that_are_seen" = "100000ItemsNeedOnlyTheCellsThatAreSeen: error E0004: a module is named with names of the language, and '100000ItemsNeedOnlyTheCellsThatAreSeen' isn't one"
+"test_ui_screens.Screens.test_an_edit_of_a_document_is_one_undo_step" = "anEditOfADocumentIsOneUndoStep: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Commands.registered -> State<Map<string, RegisteredCommand>> -> Map<string, RegisteredCommand> -> the function at Screens/AnEditOfADocumentIsOneUndoStep.btrc:111 -> Comma"
+"test_stdlib_ui.TestStdlibUi.test_animator_gesture_keymap_and_command_dispatcher" = "animatorGestureKeymapAndCommandDispatcher: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Commands.registered -> State<Map<string, RegisteredCommand>> -> Map<string, RegisteredCommand> -> the function at StdlibUi/AnimatorGestureKeymapAndCommandDispa"
+"test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = "nothingIsLeftOfAWindowThatHasEnded: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 2 x Loop.me -> Loop made at Widgets/NothingIsLeftOfAWindowThatHasEnded.btrc:144; '@weak' on Loop.me ends this"
+"test_destructors_inside.DestructorsInside.test_a_backend_that_fails_or_calls_back" = "aBackendThatFailsOrCallsBack: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 45 x Window.backend -> Recorder.inside -> the function at DestructorsInside/ABackendThatFailsOrCallsBack.btrc:127 -> Window made at DestructorsInside/ABackendThatFailsOrCallsBa"
+"test_stdlib_ui.TestStdlibUi.test_gpu_sdf_rgba_frame_scaling_and_inspection_contract" = "gpuSdfRgbaFrameScalingAndInspectionContract: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Commands.registered -> State<Map<string, RegisteredCommand>> -> Map<string, RegisteredCommand> -> the function at ../../../stdlib/Commands/Commands.btrc:274 "
+"test_ui_items.Items.test_items_that_change_while_they_are_shown" = "itemsThatChangeWhileTheyAreShown: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 3 x ControlHost.handlers -> HandleMap<View, NodeHandlers> -> NodeHandlers.placeOnScroll -> the function at ../../../stdlib/UI/View/UI.btrc:342 -> ItemsView<Entry>.cell -> t"
+"test_background.BackgroundWork.test_a_window_that_closes_says_which_commands_failed_or_were_not_done" = "aWindowThatClosesSaysWhichCommandsFailedOrWereNotDone: it ended with exit code 1: 'Save' failed while its window closed: the disk is full the window closed while 'Save' still worked btrc: these objects are never freed, because C still has them: 1 x the function at BackgroundWork/AWindowThatClosesSay"
+"test_ui_items.Items.test_an_item_that_ends_gives_the_view_others" = "anItemThatEndsGivesTheViewOthers: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 7 x ControlHost.bindings -> Bindings -> Vector<Read> -> Binding -> the function at ../../../stdlib/UI/Tree/ControlHost.btrc:348 -> the function at ../../../stdlib/UI/View/V"

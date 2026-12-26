@@ -1,0 +1,215 @@
+//! Moved from test_testing_checks.Input.
+
+import Library.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Geometry.Rect;
+import Library.Testing.QASuite;
+import Library.Testing.Test;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.UIDriver;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+Handle<View> window(UISession session, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(made, width, height);
+	return made;
+}
+
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+string codes(Vector<QAViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	return codes.isEmpty ? "passes" : string.join(codes, " ");
+}
+
+Handle<View> node(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, width, height);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+/// Runs `work` with a session of its own, whose window is `root`.
+void opened(Function<void(UISession, Handle<View>)> work) {
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		work(session, window(session, 640.0, 400.0));
+	} finally {
+		session.close();
+	}
+}
+
+void press(UISession session, Vector<Handle<View>> path) {
+	Vector<string> taken = Vector<string>();
+	for (i64 i = 0; i < path.length; i += 1) {
+		UIInspectNode? seen = session.inspectNode(path[i]);
+		if (seen == null) {
+			return;
+		}
+		f64 x = seen.frame.x + 3.0;
+		f64 y = seen.frame.y + 3.0;
+		if (i == 0) {
+			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, 1000000000))}");
+		}
+		taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerMove(x, y, 1000000001 + i))}");
+		if (i == path.length - 1) {
+			Console.print("released");
+			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, 2000000000))}");
+		}
+	}
+	Console.print(string.join(taken, " "));
+}
+
+@test void aClickEndsWhereItBegan() {
+	Test.prints([
+		"released", "play", "true true true", "released", "true true true false", "released", "play",
+		"true true true true true", "released", "card", "true true true true", "released", "false false false",
+		"released", "loop true", "true true true", "keys", "play", "true", "play", "true", "play", "true", "false",
+		"loop false", "true", "false", "false",
+	]);
+	opened((UISession session, Handle<View> root) => {
+		ControlHost host = session.host;
+		Handle<View> play = button(session, root, "play");
+		Handle<View> plain = button(session, root, "plain");
+		Handle<View> loop = node(session, root, ControlKind.Switch, "loop", 60.0, 24.0);
+		Handle<View> card = node(session, root, ControlKind.Surface, "card", 200.0, 100.0);
+		Handle<View> grid = node(session, card, ControlKind.Grid, "grid", 200.0, 100.0);
+		Handle<View> title = node(session, grid, ControlKind.Label, "title", 80.0, 20.0);
+		Handle<View> cover = node(session, grid, ControlKind.Image, "cover", 80.0, 40.0);
+		host.onClick(play, (Handle<View> clicked) => { Console.print("play"); });
+		host.onToggled(loop, (Handle<View> clicked, bool on) => { Console.print(f"loop {on}"); });
+		host.onClick(card, (Handle<View> clicked) => { Console.print("card"); });
+		session.sync();
+		press(session, [play]);
+		press(session, [play, cover]);
+		press(session, [play, cover, play]);
+		press(session, [title, cover]);
+		press(session, [plain]);
+		press(session, [loop]);
+		Console.print("keys");
+		for chord in ["Space", "Return", "Enter", "Shift+Space"] {
+			host.setFocus(play);
+			Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress(chord)));
+		}
+		host.setFocus(loop);
+		Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress("Space")));
+		host.setFocus(plain);
+		Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress("Space")));
+		host.setFocus(Handle());
+		Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress("Space")));
+	});
+}
+
+/// Presses a button, lets `between` happen, and shows whether the app takes a move and the release that follow.
+void during(string what, Function<void(UISession, Handle<View>)> between) {
+	opened((UISession session, Handle<View> root) => {
+		Handle<View> cell = node(session, root, ControlKind.Grid, "cell", 640.0, 400.0);
+		Handle<View> play = node(session, cell, ControlKind.Button, "play", 200.0, 100.0);
+		session.tree.setGridPlacement(play, 0, 0);
+		session.host.onClick(play, (Handle<View> clicked) => { Console.print("click"); });
+		session.sync();
+		bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1000));
+		between(session, play);
+		session.sync();
+		bool moved = session.dispatchEvent(UISyntheticEvent.PointerMove(21.0, 20.0, 2000));
+		bool up = session.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 3000));
+		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle.isNone}");
+	});
+}
+
+@test void aPressEndsWithItsNode() {
+	Test.prints([
+		"click", "nothing: true true true true", "removed: true false false true", "disabled: true false false true",
+		"hidden: true false false true", "disabled for a while: true false false true", "true",
+		"covered: true true false true", "closed", "true true", "false false",
+	]);
+	during("nothing", (UISession session, Handle<View> play) => {});
+	during("removed", (UISession session, Handle<View> play) => { session.host.destroySubtree(play); });
+	during("disabled", (UISession session, Handle<View> play) => { session.tree.setEnabled(play, false); });
+	during("hidden", (UISession session, Handle<View> play) => { session.tree.setVisible(play, false); });
+	during("disabled for a while", (UISession session, Handle<View> play) => {
+		session.tree.setEnabled(play, false);
+		session.sync();
+		session.tree.setEnabled(play, true);
+	});
+	during("covered", (UISession session, Handle<View> play) => {
+		Handle<View> cover = node(session, session.tree.parentOf(play), ControlKind.Popover, "cover", 640.0, 400.0);
+		session.tree.setGridPlacement(cover, 0, 0);
+		session.tree.setZIndex(cover, 9);
+		session.sync();
+		Console.print(session.host.hitTest(20.0, 20.0) == cover);
+	});
+	opened((UISession session, Handle<View> root) => { // a click that removes its own node, also as the first of two
+		Handle<View> close = button(session, root, "close");
+		session.host.onClick(close, (Handle<View> clicked) => { Console.print("closed"); session.host.destroySubtree(clicked); });
+		session.host.onDoubleClick(close, (Handle<View> clicked) => { Console.print("twice"); });
+		session.sync();
+		for (i64 time = 1000; time < 3000; time += 1000) {
+			bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(5.0, 5.0, time));
+			Console.print(f"{down} {session.dispatchEvent(UISyntheticEvent.PointerUp(5.0, 5.0, time + 1))}");
+		}
+	});
+}
+
+@test void aShortcutOnSpaceOrReturn() {
+	Test.prints([
+		"play", "Space true", "play", "Space true", "Space false", "play", "Return true", "play", "Return true", "play",
+		"Return true", "play", "p true", "play", "p true", "p false", "play", "Shift+P true", "play", "Shift+P true",
+		"Shift+P false", "play", "Ctrl+P true", "play", "Ctrl+P true", "play", "Ctrl+P true",
+	]);
+	opened((UISession session, Handle<View> root) => {
+		Handle<View> mute = button(session, root, "mute");
+		Handle<View> name = node(session, root, ControlKind.TextField, "name", 200.0, 28.0);
+		session.host.onClick(mute, (Handle<View> clicked) => { Console.print("mute"); });
+		session.commands.action("play", "Plays or pauses", () => { Console.print("play"); });
+		session.sync();
+		Vector<string> chords = ["Space", "Return", "p", "Shift+P", "Ctrl+P"];
+		for chord in chords {
+			session.keymap.bind(chord, "play");
+			Vector<Handle<View>> places = [Handle(), mute, name];
+			for place in places {
+				session.host.setFocus(place);
+				Console.print(f"{chord} {session.dispatchEvent(UISyntheticEvent.KeyPress(chord))}");
+			}
+		}
+	});
+}
+
+@test void theMonkeyFailsWhenTheAppTookNothing() {
+	Test.prints(["0", "false false the app took the input of 0 of 0 steps", "true true "]);
+	i64 passed = 0;
+	for (u64 seed = 0; seed < 20; seed += 1) {
+		opened((UISession session, Handle<View> root) => {
+			session.sync();
+			passed += UIMonkey.runSeededMonkey(session, seed, 10, UITelemetry(120.0)).passed ? 1 : 0;
+		});
+	}
+	Console.print(passed);
+	opened((UISession session, Handle<View> root) => {
+		node(session, root, ControlKind.Switch, "loop", 600.0, 380.0);
+		session.sync();
+		Vector<i64> lengths = [0, 40];
+		for steps in lengths {
+			MonkeyRunReport ran = UIMonkey.runSeededMonkey(session, 3, steps, UITelemetry(120.0));
+			Console.print(f"{ran.passed} {ran.dispatchedCount > 0} {ran.violations.isEmpty ? "" : ran.violations[0].message}");
+		}
+	});
+}

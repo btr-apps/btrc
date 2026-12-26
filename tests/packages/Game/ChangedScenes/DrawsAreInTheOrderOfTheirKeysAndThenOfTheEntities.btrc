@@ -1,0 +1,215 @@
+//! Moved from test_game_frames.ChangedScenes.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Math;
+import Library.Core.Memory.Runtime;
+import Library.Core.MemoryRange;
+import Library.GPU.Backend;
+import Library.GPU.Command;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareRaster;
+import Library.Game.Collider;
+import Library.Game.Scene;
+import Library.Game.SceneRenderer;
+import Library.Geometry.Camera3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Testing.Test;
+
+const i32 SIZE = 64;
+
+/// Red pixels of `t`: how many, and their center in pixels.
+struct Red {
+	public i64 count = 0;
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+}
+
+Red redOf(GPUTexture t) {
+	MemoryRange<u8> px = t.readMipBytes(0, 0);
+	i64 pitch = t.mipRowPitch(0);
+	Red r = Red();
+	for (i64 y = 0; y < i64(t.height); y += 1) {
+		for (i64 x = 0; x < i64(t.width); x += 1) {
+			if (px[y * pitch + x * 4] > 127) {
+				r.count += 1;
+				r.x += f64(x) + 0.5;
+				r.y += f64(y) + 0.5;
+			}
+		}
+	}
+	if (r.count > 0) {
+		r.x /= f64(r.count);
+		r.y /= f64(r.count);
+	}
+	return r;
+}
+
+bool isRed(GPUTexture t, f32x3? at) {
+	if (at == null || at.x < 0.0 || at.y < 0.0 || at.x >= f32(t.width) || at.y >= f32(t.height)) {
+		return false;
+	}
+	MemoryRange<u8> px = t.readMipBytes(0, 0);
+	return px[i64(at.y) * t.mipRowPitch(0) + i64(at.x) * 4] > 127;
+}
+
+/// Corner `id` (0 to 5) of a square from -1 to 1, as two triangles.
+f32x2 corner(i32 id) {
+	return f32x2((id == 1 || id == 2 || id == 4) ? f32(1.0) : f32(-1.0), (id == 2 || id == 4 || id == 5) ? f32(1.0) : f32(-1.0));
+}
+
+/// Draws one red square through `matrix`: `center` plus or minus `half` in x and y.
+Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+			f32x2 c = corner(inp.vertexId) * half;
+			out.position = matrix * f32x4(center.x + c.x, center.y + c.y, center.z, 1.0);
+		});
+		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), ShaderModule.fromSoftware("p", GPUShaderStage.Pixel), label = "p"));
+		try {
+			GPUTexture rt = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUCommandEncoder enc = dev.createCommandEncoder("square");
+				enc.beginRenderPass(ColorAttachmentDesc(rt.id));
+				enc.setRenderPipeline(pipe.id);
+				enc.draw(6);
+				enc.endRenderPass();
+				dev.queue.submit(enc.finish());
+				return redOf(rt);
+			} finally { rt.close(); }
+		} finally { pipe.close(); }
+	} finally { dev.close(); }
+}
+
+/// A target to draw scenes on, and the pipeline that `place` gives every square.
+class Stage {
+	public GPUDevice dev;
+	public GPURenderPipeline pipe;
+	public GPUTexture target;
+	public SceneRenderer renderer = SceneRenderer();
+
+	public Stage(GPUDevice dev, GPURenderPipeline pipe, GPUTexture target) {
+		self.dev = dev;
+		self.pipe = pipe;
+		self.target = target;
+	}
+
+	public GPUCommandBuffer draw(Scene scene, Camera3D cam) {
+		GPUCommandBuffer cmd = self.renderer.buildCommandBuffer(scene, cam, self.dev, self.target);
+		self.dev.queue.submit(cmd);
+		return cmd;
+	}
+
+	public bool redAt(Camera3D cam, f32x3 world) {
+		return isRed(self.target, cam.project(world, f32(SIZE), f32(SIZE)));
+	}
+}
+
+/// Runs `body` with a software device whose vertex shader places a square with the entity's matrix and the camera's.
+void onStage(Function<void(Stage)> body) {
+	SoftwareBackend sw = SoftwareBackend();
+	onDevice(sw, body);
+}
+
+void onDevice(SoftwareBackend sw, Function<void(Stage)> body) {
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+			f32x4x4 world = f32x4x4(inp.attribute(0), inp.attribute(1), inp.attribute(2), inp.attribute(3));
+			f32x4x4 camera = f32x4x4(inp.readBufferF32x4(1, 0), inp.readBufferF32x4(1, 16), inp.readBufferF32x4(1, 32), inp.readBufferF32x4(1, 48));
+			f32x2 c = corner(inp.vertexId) * f32(0.5);
+			out.position = camera * (world * f32x4(c.x, c.y, 0.0, 1.0));
+		});
+		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
+		Vector<VertexBufferLayoutDesc> layouts = [SceneRenderer.instanceLayout()];
+		Vector<VertexAttributeDesc> attributes = SceneRenderer.instanceAttributes(0);
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), ShaderModule.fromSoftware("p", GPUShaderStage.Pixel), vertexLayouts = layouts, vertexAttributes = attributes, label = "p"));
+		try {
+			GPUTexture target = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				body(Stage(dev, pipe, target));
+			} finally { target.close(); }
+		} finally { pipe.close(); }
+	} finally { dev.close(); }
+}
+
+Handle<Entity> place(Scene scene, Stage stage, f32x3 at, i32 vertices = 6, i32 sortKey = 0) {
+	Handle<Entity> e = scene.spawn("square");
+	scene.setPosition(e, at);
+	scene.setBounds(e, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
+	scene.setRenderable(e, Renderable(stage.pipe.id, vertices, sortKey = sortKey));
+	return e;
+}
+
+Camera3D front() {
+	Camera3D cam = Camera3D(60.0, 1.0);
+	cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
+	return cam;
+}
+
+const i64 SQUARES = 300;
+
+/// The vertex counts of the draws in `commands`, which name the squares here.
+string drawn(GPUCommandBuffer commands) {
+	StringBuilder all = StringBuilder();
+	for command in commands {
+		switch (command) {
+			case GPUCommand.Draw(vertices, instances, _, first):
+				all.append(f"{vertices}x{instances}@{first} ");
+			default:
+				break;
+		}
+	}
+	return all.toString();
+}
+
+/// The most allocations that one frame made after `change`, over the later ones of 48 frames.
+i64 allocations(Stage stage, Scene scene, Camera3D cam, Function<void(i64)> change) {
+	i64 most = 0;
+	for (i64 i = 0; i < 48; i += 1) {
+		change(i);
+		i64 before = Runtime.allocationCount();
+		GPUCommandBuffer commands = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+		if (i >= 8) {
+			most = Math.max(most, Runtime.allocationCount() - before);
+		}
+	}
+	return most;
+}
+
+void check(Stage stage) {
+	Scene scene = Scene();
+	Vector<Handle<Entity>> squares = [];
+	for (i64 i = 0; i < 200; i += 1) {
+		squares.push(place(scene, stage, f32x3(0.0, 0.0, 0.0), i32(6 + i), i32(i * i % 7)));
+	}
+	Camera3D cam = front();
+	Console.print(drawn(stage.draw(scene, cam)));
+	// The last square takes the place of the first one, and gets the lowest key.
+	scene.destroy(squares[0]);
+	scene.setRenderable(squares[199], Renderable(stage.pipe.id, 205, sortKey = -1));
+	Console.print(drawn(stage.draw(scene, cam)));
+	scene.setRenderable(squares[1], null);
+	scene.setVisible(squares[7], false);
+	Console.print(drawn(stage.draw(scene, cam)));
+}
+
+@test void drawsAreInTheOrderOfTheirKeysAndThenOfTheEntities() {
+	Test.prints([
+		"6x1@0 13x1@1 20x1@2 27x1@3 34x1@4 41x1@5 48x1@6 55x1@7 62x1@8 69x1@9 76x1@10 83x1@11 90x1@12 97x1@13 104x1@14 111x1@15 118x1@16 125x1@17 132x1@18 139x1@19 146x1@20 153x1@21 160x1@22 167x1@23 174x1@24 181x1@25 188x1@26 195x1@27 202x1@28 7x1@29 12x1@30 14x1@31 19x1@32 21x1@33 26x1@34 28x1@35 33x1@36 35x1@37 40x1@38 42x1@39 47x1@40 49x1@41 54x1@42 56x1@43 61x1@44 63x1@45 68x1@46 70x1@47 75x1@48 77x1@49 82x1@50 84x1@51 89x1@52 91x1@53 96x1@54 98x1@55 103x1@56 105x1@57 110x1@58 112x1@59 117x1@60 119x1@61 124x1@62 126x1@63 131x1@64 133x1@65 138x1@66 140x1@67 145x1@68 147x1@69 152x1@70 154x1@71 159x1@72 161x1@73 166x1@74 168x1@75 173x1@76 175x1@77 180x1@78 182x1@79 187x1@80 189x1@81 194x1@82 196x1@83 201x1@84 203x1@85 9x1@86 10x1@87 16x1@88 17x1@89 23x1@90 24x1@91 30x1@92 31x1@93 37x1@94 38x1@95 44x1@96 45x1@97 51x1@98 52x1@99 58x1@100 59x1@101 65x1@102 66x1@103 72x1@104 73x1@105 79x1@106 80x1@107 86x1@108 87x1@109 93x1@110 94x1@111 100x1@112 101x1@113 107x1@114 108x1@115 114x1@116 115x1@117 121x1@118 122x1@119 128x1@120 129x1@121 135x1@122 136x1@123 142x1@124 143x1@125 149x1@126 150x1@127 156x1@128 157x1@129 163x1@130 164x1@131 170x1@132 171x1@133 177x1@134 178x1@135 184x1@136 185x1@137 191x1@138 192x1@139 198x1@140 199x1@141 205x1@142 8x1@143 11x1@144 15x1@145 18x1@146 22x1@147 25x1@148 29x1@149 32x1@150 36x1@151 39x1@152 43x1@153 46x1@154 50x1@155 53x1@156 57x1@157 60x1@158 64x1@159 67x1@160 71x1@161 74x1@162 78x1@163 81x1@164 85x1@165 88x1@166 92x1@167 95x1@168 99x1@169 102x1@170 106x1@171 109x1@172 113x1@173 116x1@174 120x1@175 123x1@176 127x1@177 130x1@178 134x1@179 137x1@180 141x1@181 144x1@182 148x1@183 151x1@184 155x1@185 158x1@186 162x1@187 165x1@188 169x1@189 172x1@190 176x1@191 179x1@192 183x1@193 186x1@194 190x1@195 193x1@196 197x1@197 200x1@198 204x1@199 ",
+		"205x1@0 13x1@1 20x1@2 27x1@3 34x1@4 41x1@5 48x1@6 55x1@7 62x1@8 69x1@9 76x1@10 83x1@11 90x1@12 97x1@13 104x1@14 111x1@15 118x1@16 125x1@17 132x1@18 139x1@19 146x1@20 153x1@21 160x1@22 167x1@23 174x1@24 181x1@25 188x1@26 195x1@27 202x1@28 7x1@29 12x1@30 14x1@31 19x1@32 21x1@33 26x1@34 28x1@35 33x1@36 35x1@37 40x1@38 42x1@39 47x1@40 49x1@41 54x1@42 56x1@43 61x1@44 63x1@45 68x1@46 70x1@47 75x1@48 77x1@49 82x1@50 84x1@51 89x1@52 91x1@53 96x1@54 98x1@55 103x1@56 105x1@57 110x1@58 112x1@59 117x1@60 119x1@61 124x1@62 126x1@63 131x1@64 133x1@65 138x1@66 140x1@67 145x1@68 147x1@69 152x1@70 154x1@71 159x1@72 161x1@73 166x1@74 168x1@75 173x1@76 175x1@77 180x1@78 182x1@79 187x1@80 189x1@81 194x1@82 196x1@83 201x1@84 203x1@85 9x1@86 10x1@87 16x1@88 17x1@89 23x1@90 24x1@91 30x1@92 31x1@93 37x1@94 38x1@95 44x1@96 45x1@97 51x1@98 52x1@99 58x1@100 59x1@101 65x1@102 66x1@103 72x1@104 73x1@105 79x1@106 80x1@107 86x1@108 87x1@109 93x1@110 94x1@111 100x1@112 101x1@113 107x1@114 108x1@115 114x1@116 115x1@117 121x1@118 122x1@119 128x1@120 129x1@121 135x1@122 136x1@123 142x1@124 143x1@125 149x1@126 150x1@127 156x1@128 157x1@129 163x1@130 164x1@131 170x1@132 171x1@133 177x1@134 178x1@135 184x1@136 185x1@137 191x1@138 192x1@139 198x1@140 199x1@141 8x1@142 11x1@143 15x1@144 18x1@145 22x1@146 25x1@147 29x1@148 32x1@149 36x1@150 39x1@151 43x1@152 46x1@153 50x1@154 53x1@155 57x1@156 60x1@157 64x1@158 67x1@159 71x1@160 74x1@161 78x1@162 81x1@163 85x1@164 88x1@165 92x1@166 95x1@167 99x1@168 102x1@169 106x1@170 109x1@171 113x1@172 116x1@173 120x1@174 123x1@175 127x1@176 130x1@177 134x1@178 137x1@179 141x1@180 144x1@181 148x1@182 151x1@183 155x1@184 158x1@185 162x1@186 165x1@187 169x1@188 172x1@189 176x1@190 179x1@191 183x1@192 186x1@193 190x1@194 193x1@195 197x1@196 200x1@197 204x1@198 ",
+		"205x1@0 20x1@1 27x1@2 34x1@3 41x1@4 48x1@5 55x1@6 62x1@7 69x1@8 76x1@9 83x1@10 90x1@11 97x1@12 104x1@13 111x1@14 118x1@15 125x1@16 132x1@17 139x1@18 146x1@19 153x1@20 160x1@21 167x1@22 174x1@23 181x1@24 188x1@25 195x1@26 202x1@27 12x1@28 14x1@29 19x1@30 21x1@31 26x1@32 28x1@33 33x1@34 35x1@35 40x1@36 42x1@37 47x1@38 49x1@39 54x1@40 56x1@41 61x1@42 63x1@43 68x1@44 70x1@45 75x1@46 77x1@47 82x1@48 84x1@49 89x1@50 91x1@51 96x1@52 98x1@53 103x1@54 105x1@55 110x1@56 112x1@57 117x1@58 119x1@59 124x1@60 126x1@61 131x1@62 133x1@63 138x1@64 140x1@65 145x1@66 147x1@67 152x1@68 154x1@69 159x1@70 161x1@71 166x1@72 168x1@73 173x1@74 175x1@75 180x1@76 182x1@77 187x1@78 189x1@79 194x1@80 196x1@81 201x1@82 203x1@83 9x1@84 10x1@85 16x1@86 17x1@87 23x1@88 24x1@89 30x1@90 31x1@91 37x1@92 38x1@93 44x1@94 45x1@95 51x1@96 52x1@97 58x1@98 59x1@99 65x1@100 66x1@101 72x1@102 73x1@103 79x1@104 80x1@105 86x1@106 87x1@107 93x1@108 94x1@109 100x1@110 101x1@111 107x1@112 108x1@113 114x1@114 115x1@115 121x1@116 122x1@117 128x1@118 129x1@119 135x1@120 136x1@121 142x1@122 143x1@123 149x1@124 150x1@125 156x1@126 157x1@127 163x1@128 164x1@129 170x1@130 171x1@131 177x1@132 178x1@133 184x1@134 185x1@135 191x1@136 192x1@137 198x1@138 199x1@139 8x1@140 11x1@141 15x1@142 18x1@143 22x1@144 25x1@145 29x1@146 32x1@147 36x1@148 39x1@149 43x1@150 46x1@151 50x1@152 53x1@153 57x1@154 60x1@155 64x1@156 67x1@157 71x1@158 74x1@159 78x1@160 81x1@161 85x1@162 88x1@163 92x1@164 95x1@165 99x1@166 102x1@167 106x1@168 109x1@169 113x1@170 116x1@171 120x1@172 123x1@173 127x1@174 130x1@175 134x1@176 137x1@177 141x1@178 144x1@179 148x1@180 151x1@181 155x1@182 158x1@183 162x1@184 165x1@185 169x1@186 172x1@187 176x1@188 179x1@189 183x1@190 186x1@191 190x1@192 193x1@193 197x1@194 200x1@195 204x1@196 ",
+	]);
+	onStage(check);
+}
