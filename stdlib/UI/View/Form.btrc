@@ -1,0 +1,140 @@
+//! Form: the sections and rows of `UI.form`, as nodes that each system shows its own way. `FormLook` says how they are laid out.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.{FormLook, GridTrack, LayoutAlign};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, LookParts, NodeStorage};
+import Library.UI.View.{Axis, Scroll, UI, View};
+
+/// Whether `view` likes to be as long as it can, or has something in it that does.
+bool isLong(View view) {
+	switch (view.kind) {
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			return true;
+		default:
+			for child in view.children {
+				if (isLong(child)) {
+					return true;
+				}
+			}
+			return false;
+	}
+}
+
+/// Lets `show` set what the look of a form says, now and whenever it's another one.
+View follows(View view, @ui Function<void(ControlHost, Handle<View>, FormLook)> show) {
+	return view.withAll((host, node) => {
+		host.bind(node, (live) => {
+			show(live, node, live.look.form);
+		});
+	});
+}
+
+/// Whether one of `views` is shown now. A binding that asks follows all of them.
+bool isOneShown(Vector<View> views) {
+	for view in views {
+		@ui Function<bool()>? shown = view.shownWhen;
+		if (shown == null || shown()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// A form with the sections in `parts`. What isn't in a section gets one without a heading. The form fills its place, and its sections
+/// scroll when they are higher.
+View formOf(Vector<View> parts) {
+	Vector<View> blocks = [];
+	Vector<View> loose = [];
+	for part in parts {
+		if (!part.isSection) {
+			loose.push(part);
+			continue;
+		}
+		if (!loose.isEmpty) {
+			blocks.push(sectionOf("", loose));
+			loose = [];
+		}
+		blocks.push(sectionOf(part.caption, part.children).visible(isOneShown([part])));
+	}
+	if (!loose.isEmpty) {
+		blocks.push(sectionOf("", loose));
+	}
+	View column = follows(UI.column(blocks).grow().align(LayoutAlign.Center), (live, node, look) => {
+		live.tree.setGap(node, look.sectionGap);
+		live.tree.setMaxSize(node, look.mostWidth, DEFAULT_MAX_EXTENT);
+	});
+	View content = follows(View(ControlKind.Grid, [column]), (live, node, look) => {
+		live.tree.setPadding(node, look.margin.left, look.margin.top, look.margin.right, look.margin.bottom);
+	}).with((host, node) => {
+		host.tree.setGridTrackColumns(node, [GridTrack.fr()]);
+		host.tree.setGridTrackRows(node, [GridTrack.auto()]);
+	});
+	return follows(View(ControlKind.Form, [scrollView(content, Axis.Vertical)]), (live, node, look) => {
+		live.tree.setStackedAlign(node, look.stackedAlign);
+	}).grow().with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+	});
+}
+
+/// A section with a row for each of `views` and its heading above it, or without one for an empty title. It's hidden while all of them
+/// are.
+View sectionOf(string title, Vector<View> views) {
+	View section = follows(View(ControlKind.Section, views.map<View>((view) => rowOf(view))).visible(isOneShown(views)), (live, node, look) => {
+		live.tree.setGap(node, look.rowGap);
+	}).with((host, node) => {
+		host.tree.setTitle(node, title);
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+	});
+	if (title.isEmpty) {
+		return section;
+	}
+	View heading = follows(UI.label(title), (live, node, look) => {
+		live.tree.setFont(node, TextFont.of(look.headingFont));
+		live.tree.setForeground(node, live.look.colorOf(look.headingInk), live.look.systemInk(look.headingInk));
+	});
+	View line = follows(UI.row([heading]), (live, node, look) => {
+		live.tree.setPadding(node, look.headingInset, 0.0, look.headingInset, 0.0);
+	});
+	return follows(UI.column([line, section]), (live, node, look) => {
+		live.tree.setGap(node, look.headingGap);
+	});
+}
+
+/// The row of `view`, with its label at the start and `view` at the end. In a row that is too narrow for both the label stands above
+/// `view`, but a switch stays beside it.
+View rowOf(View view) {
+	string label = view.caption;
+	bool isButton = view.kind == ControlKind.Button && label.isEmpty;
+	bool stacks = !label.isEmpty && view.kind != ControlKind.Switch;
+	// A width that the app gives stays.
+	bool isShared = !label.isEmpty && view.fixedWidth == 0.0 && isLong(view);
+	Vector<View> cells = [view];
+	if (!label.isEmpty) {
+		cells = [follows(UI.label(label), (live, node, look) => {
+			live.tree.setFlexGrow(node, isShared ? 1.0 - look.controlShare : 1.0);
+		}), view];
+	} else if (isButton) {
+		cells = [follows(View(ControlKind.Grid), (live, node, look) => {
+			live.tree.setFlexGrow(node, look.buttonAlign == LayoutAlign.End ? 1.0 : 0.0);
+		}), view];
+	}
+	follows(view, (live, node, look) => {
+		if (isShared) {
+			live.tree.setFlexGrow(node, look.controlShare);
+		} else if (label.isEmpty) {
+			live.tree.setFlexGrow(node, !isButton || look.buttonAlign == LayoutAlign.Stretch ? 1.0 : 0.0);
+		}
+	});
+	return follows(View(ControlKind.Row, cells).visible(isOneShown([view])), (live, node, look) => {
+		live.tree.setHorizontal(node, !stacks || !look.stacks);
+		live.tree.setPadding(node, look.rowInsets.left, look.rowInsets.top, look.rowInsets.right, look.rowInsets.bottom);
+		live.tree.setMinSize(node, 0.0, look.rowHeight);
+	}).with((host, node) => {
+		host.tree.setTitle(node, label);
+		host.tree.setStacks(node, stacks);
+		host.tree.setAlign(node, LayoutAlign.Center);
+		leaveGap(host, node, isButton ? 0.0 : null);
+	});
+}

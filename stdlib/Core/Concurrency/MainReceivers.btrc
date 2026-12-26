@@ -1,18 +1,36 @@
 //! MainReceivers: the queues that the main thread takes values from. `MainQueue` uses them.
 
+import Library.Core.Concurrency.WriteWatchers;
 import Library.Core.Map;
 import Library.Core.Math;
+import Library.Core.Vector;
+
+/// What came of taking the oldest value of a queue: its function got one, there was none, or another thread uses the queue right now,
+/// so that it has to be tried again.
+enum TakenValue { One, Nothing, Busy }
 
 /// The end of a queue where the main thread is.
 interface IMainReceiver {
-	/// Gives the oldest value to the queue's function. Returns false if there is none.
-	bool takeOne();
+	/// Gives the oldest value to the queue's function.
+	TakenValue takeOne();
+
+	/// Does the same, but waits for a thread that uses the queue right now.
+	void waitForOne();
 }
 
 /// A queue, as long as it hasn't ended.
 struct ReceiverPlace {
 	@weak IMainReceiver? receiver;
 }
+
+/// Hears of each job that is given on a system without threads, where nobody does it until `runNextJob` is called.
+public interface IJobWatcher {
+	/// It's called in the middle of anything, so it only sees to it that the loop comes back soon.
+	@noThrow @realtime @send void onJobGiven();
+}
+
+/// Something that the program itself keeps, such as the app that `UI.run` has started, so that it stays after `main` has returned.
+public interface IKeptByProgram {}
 
 /// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
 /// The program has one of these, in its pool. A static field would be made at its first use, and that can wait.
@@ -26,7 +44,31 @@ class MainReceivers {
 	/// With how many places `add` looks for those of queues that have ended.
 	private i64 most = 64;
 
+	private Vector<IKeptByProgram> kept = [];
+	const WriteWatchers watchers = WriteWatchers();
+
 	MainReceivers() {}
+
+	void keep(IKeptByProgram thing) {
+		self.kept.push(thing);
+	}
+
+	void letGo(IKeptByProgram thing) {
+		for (i64 i = self.kept.length - 1; i >= 0; i -= 1) {
+			if (self.kept[i] === thing) {
+				self.kept.removeAt(i);
+			}
+		}
+	}
+
+	IKeptByProgram? find(Function<bool(IKeptByProgram)> isWanted) {
+		for thing in self.kept {
+			if (isWanted(thing)) {
+				return thing;
+			}
+		}
+		return null;
+	}
 
 	private IMainReceiver? living(i64 number) {
 		ReceiverPlace? place = self.all[number];
@@ -48,8 +90,13 @@ class MainReceivers {
 		return self.made;
 	}
 
-	/// Gives the oldest value of a queue to its function. False if there is none, or if the queue has ended.
-	bool takeOne(i64 number) {
-		return self.living(number)?.takeOne() == true;
+	/// Gives the oldest value of a queue to its function, unless the queue has ended.
+	TakenValue takeOne(i64 number) {
+		return self.living(number)?.takeOne() || TakenValue.Nothing;
+	}
+
+	/// Does the same, but waits for a thread that uses the queue right now.
+	void waitForOne(i64 number) {
+		self.living(number)?.waitForOne();
 	}
 }

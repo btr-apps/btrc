@@ -3,252 +3,29 @@
 //! Everything is a grid: a row, a column, tracks with fixed and shared sizes, columns that follow the width of the window, and cells
 //! that lie over each other in the order of their `zIndex`. Places are rounded to the pixels of the screen, and only the nodes that
 //! moved are told to the backend. When nothing could have moved, nothing is solved.
+//!
+//! No width depends on a height. So a label that gets less room than its text wants is broken into lines after the widths are
+//! known, and only when its height is another one than in the last frame everything gets its height again. In the same way a row whose
+//! label and control don't fit beside each other is stacked.
 
-import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Layout.GridTrack;
+import Library.UI.Inspection;
+import Library.UI.Layout.{GridTrack, LayoutAlign, LayoutFrame, TextMeasurer};
 import Library.UI.Tree.NodeStorage;
-import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 
 const f64 LAYOUT_EPS = 0.001;
-const i64 MAX_SOLVER_TRACKS = 128;
-const i64 TEXT_CACHE_MIN_CAP = 16;
-const i64 TEXT_CACHE_MAX_CAP = 16384;
-const f64 DEFAULT_MEASURE_FONT_PT = 13.0;
-const f64 GLYPH_WIDTH_FACTOR = 0.62;
-const f64 GLYPH_LINE_HEIGHT_FACTOR = 1.35;
 
-/// Fixed-capacity direct-mapped text metric cache performing zero allocations per lookup.
-public class TextMeasureCache {
-	i64 mask;
-	MemoryRange<u64> keys;
-	MemoryRange<Size> sizes;
-	public i64 hitCount { get; private set; } = 0;
-	public i64 missCount { get; private set; } = 0;
-
-	/// Creates a text measurement cache with power-of-two `capacity` slots.
-	public TextMeasureCache(i64 capacity = 256) {
-		i64 c = i64(Bits.nextPow2(u64(Math.clamp(capacity, TEXT_CACHE_MIN_CAP, TEXT_CACHE_MAX_CAP))));
-		self.mask = c - 1;
-		self.keys = MemoryRange.allocate<u64>(c);
-		self.sizes = MemoryRange.allocate<Size>(c);
-	}
-
-	/// Clears all cached metrics without reallocating.
-	@realtime public void clear() {
-		self.keys.fill(0);
-		self.hitCount = 0;
-		self.missCount = 0;
-	}
-
-	/// The size of `text` at `fontSize`, from the cache if it's there. Allocates nothing.
-	@ui public Size measure(string text, f64 fontSize) {
-		f64 fs = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : DEFAULT_MEASURE_FONT_PT;
-		u64 h = Hash.combine(Hash.of(text), Math.f64ToBits(fs));
-		if (h == 0) {
-			h = 1;
-		}
-		i64 slot = i64(h & u64(self.mask));
-		if (self.keys[slot] == h) {
-			self.hitCount += 1;
-			return self.sizes[slot];
-		}
-		self.missCount += 1;
-		i64 maxCols = 0;
-		i64 curCols = 0;
-		i64 lines = 1;
-		for (i64 i = 0; i < text.length; i += 1) {
-			u8 ch = text.byteAt(i);
-			if (ch == '\n') {
-				maxCols = Math.max(maxCols, curCols);
-				curCols = 0;
-				lines += 1;
-			} else {
-				curCols += 1;
-			}
-		}
-		maxCols = Math.max(maxCols, curCols);
-		Size size = Size(f64(maxCols) * fs * GLYPH_WIDTH_FACTOR, f64(lines) * fs * GLYPH_LINE_HEIGHT_FACTOR);
-		self.keys[slot] = h;
-		self.sizes[slot] = size;
-		return size;
-	}
-}
-
-/// Where every node is, by its slot in the tree: now, and when the backend was last told. Also the order in which the nodes
-/// are painted, and those that moved.
-public class LayoutFrame {
-	public i64 capacity { get; private set; }
-	/// The node, its parent and its place as the backend knows them.
-	MemoryRange<Handle<View>> prevHandles;
-	MemoryRange<i64> prevParentSlots;
-	MemoryRange<f64> prevX;
-	MemoryRange<f64> prevY;
-	MemoryRange<f64> prevW;
-	MemoryRange<f64> prevH;
-	MemoryRange<f64> prevRelX;
-	MemoryRange<f64> prevRelY;
-	/// The place in the window, and the one in the parent.
-	MemoryRange<f64> currX;
-	MemoryRange<f64> currY;
-	MemoryRange<f64> currW;
-	MemoryRange<f64> currH;
-	MemoryRange<f64> relX;
-	MemoryRange<f64> relY;
-	/// The size that a node would like to have.
-	MemoryRange<f64> measW;
-	MemoryRange<f64> measH;
-	MemoryRange<i64> topoSlots;
-	MemoryRange<i64> dfsStack;
-	MemoryRange<i64> dirtySlots;
-	MemoryRange<f64> colOff;
-	MemoryRange<f64> colSz;
-	MemoryRange<f64> rowOff;
-	MemoryRange<f64> rowSz;
-	MemoryRange<f64> trackAuto;
-	public i64 visibleNodeCount { get; private set; } = 0;
-	public i64 dirtyRectCount { get; private set; } = 0;
-	public i64 solveCount { get; private set; } = 0;
-	/// Whether a node has to be told of its place again, though nothing has moved.
-	bool hasInvalid = false;
-
-	public LayoutFrame(i64 initialCapacity = 128) {
-		i64 c = i64(Bits.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
-		self.capacity = c;
-		self.prevHandles = MemoryRange.allocate<Handle<View>>(c);
-		self.prevParentSlots = MemoryRange.allocate<i64>(c);
-		self.prevX = MemoryRange.allocate<f64>(c);
-		self.prevY = MemoryRange.allocate<f64>(c);
-		self.prevW = MemoryRange.allocate<f64>(c);
-		self.prevH = MemoryRange.allocate<f64>(c);
-		self.prevRelX = MemoryRange.allocate<f64>(c);
-		self.prevRelY = MemoryRange.allocate<f64>(c);
-		self.currX = MemoryRange.allocate<f64>(c);
-		self.currY = MemoryRange.allocate<f64>(c);
-		self.currW = MemoryRange.allocate<f64>(c);
-		self.currH = MemoryRange.allocate<f64>(c);
-		self.relX = MemoryRange.allocate<f64>(c);
-		self.relY = MemoryRange.allocate<f64>(c);
-		self.measW = MemoryRange.allocate<f64>(c);
-		self.measH = MemoryRange.allocate<f64>(c);
-		self.topoSlots = MemoryRange.allocate<i64>(c);
-		self.dfsStack = MemoryRange.allocate<i64>(c);
-		self.dirtySlots = MemoryRange.allocate<i64>(c);
-		self.colOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.colSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.rowOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.rowSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.trackAuto = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.prevParentSlots.fill(-1);
-	}
-
-	/// Makes room for `requiredSlots` nodes. The places that are known stay.
-	public void ensureCapacity(i64 requiredSlots) {
-		if (requiredSlots > MAX_NODE_STORAGE_CAP) {
-			throw OutOfMemory(requiredSlots);
-		}
-		if (requiredSlots <= self.capacity) {
-			return;
-		}
-		// All ranges are there before the first one is stored, so nothing changes when there's no memory for one.
-		LayoutFrame larger = LayoutFrame(requiredSlots);
-		i64 kept = self.capacity;
-		larger.prevHandles.copyRange(0, self.prevHandles, 0, kept);
-		larger.prevParentSlots.copyRange(0, self.prevParentSlots, 0, kept);
-		larger.prevX.copyRange(0, self.prevX, 0, kept);
-		larger.prevY.copyRange(0, self.prevY, 0, kept);
-		larger.prevW.copyRange(0, self.prevW, 0, kept);
-		larger.prevH.copyRange(0, self.prevH, 0, kept);
-		larger.prevRelX.copyRange(0, self.prevRelX, 0, kept);
-		larger.prevRelY.copyRange(0, self.prevRelY, 0, kept);
-		larger.currX.copyRange(0, self.currX, 0, kept);
-		larger.currY.copyRange(0, self.currY, 0, kept);
-		larger.currW.copyRange(0, self.currW, 0, kept);
-		larger.currH.copyRange(0, self.currH, 0, kept);
-		self.prevHandles = larger.prevHandles;
-		self.prevParentSlots = larger.prevParentSlots;
-		self.prevX = larger.prevX;
-		self.prevY = larger.prevY;
-		self.prevW = larger.prevW;
-		self.prevH = larger.prevH;
-		self.prevRelX = larger.prevRelX;
-		self.prevRelY = larger.prevRelY;
-		self.currX = larger.currX;
-		self.currY = larger.currY;
-		self.currW = larger.currW;
-		self.currH = larger.currH;
-		self.relX = larger.relX;
-		self.relY = larger.relY;
-		self.measW = larger.measW;
-		self.measH = larger.measH;
-		self.topoSlots = larger.topoSlots;
-		self.dfsStack = larger.dfsStack;
-		self.dirtySlots = larger.dirtySlots;
-		self.capacity = larger.capacity;
-	}
-
-	/// Ends a solve that found `visible` nodes, of which `dirty` have moved.
-	@inline @ui void endSolve(i64 visible, i64 dirty) {
-		self.visibleNodeCount = visible;
-		self.dirtyRectCount = dirty;
-		self.solveCount = Math.satAdd(self.solveCount, 1);
-		self.hasInvalid = false;
-	}
-
-	/// Ends a solve that wasn't needed, because everything is where it was.
-	@inline @ui void keepPlaces() {
-		self.dirtyRectCount = 0;
-	}
-
-	@inline @ui public void invalidateSlot(i64 slot) {
-		if (slot >= 0 && slot < self.capacity) {
-			self.prevHandles[slot] = Handle();
-			self.prevParentSlots[slot] = -1;
-			self.hasInvalid = true;
-		}
-	}
-
-	/// The place of the node in `slot` in the window.
-	@inline @ui public Rect rectAtSlot(i64 slot) {
-		return Rect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
-	}
-
-	/// Keeps the size that the node in `slot` would like to have.
-	@inline @ui void setMeasured(i64 slot, f64 width, f64 height) {
-		self.measW[slot] = width;
-		self.measH[slot] = height;
-	}
-
-	/// Gives the node in `slot` its place in its parent.
-	@inline @ui void place(i64 slot, f64 x, f64 y, f64 width, f64 height) {
-		self.relX[slot] = x;
-		self.relY[slot] = y;
-		self.currW[slot] = width;
-		self.currH[slot] = height;
-	}
-
-	/// Solved `Rect` for `handle`, or `null` if it is invalid or no layout has placed it.
-	public Rect? rectOf(ViewTree tree, Handle<View> handle) {
-		i64? slot = tree.slotOf(handle);
-		if (slot == null || slot < 0 || slot >= self.capacity || self.prevHandles[slot] != handle) {
-			return null;
-		}
-		return self.rectAtSlot(slot);
-	}
-
-	@inline @ui public i64 topoSlotAt(i64 index) {
-		return self.topoSlots[index];
-	}
-
-	@inline @ui public i64 dirtySlotAt(i64 index) {
-		return self.dirtySlots[index];
-	}
-}
+/// The room between a label and the control below it, in a row that has no room for both beside each other.
+const f64 STACKED_GAP = 4.0;
+/// The part of the width that it likes which a control can do with, if it takes whatever is left of its row.
+const f64 LONG_CONTROL_LEAST = 0.5;
+/// How large a picture or what an app draws is, if the app doesn't say it.
+const Size UNKNOWN_SIZE = Size(80.0, 28.0);
 
 /// The cell of one child of a grid, and how many cells in a row are taken by the children without one of their own.
 struct GridCell {
@@ -264,6 +41,26 @@ struct GridCell {
 	return Math.abs(now - before) > LAYOUT_EPS;
 }
 
+/// Whether a node with these `flags` has its label above its control now.
+@inline @ui bool isStackedRow(u32 flags) {
+	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
+}
+
+/// Whether the node at `s` is a sheet at the lower edge of the window, which takes no room from the views around it.
+@inline @ui bool isSheet(NodeStorage st, i64 s) {
+	return st.hasSheets && st.kinds[s] == ControlKind.Popover;
+}
+
+/// Whether its parent gives the node at `s` a place. One that only fades stays where it was in its parent.
+@inline @ui bool hasPlace(NodeStorage st, i64 s) {
+	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING | NODE_FLAG_OVER_WINDOW)) == NODE_FLAG_VISIBLE && !isSheet(st, s);
+}
+
+/// Whether the node at `s` is a layer as large as the window, which takes no room from the views around it either.
+@inline @ui bool isOverWindow(NodeStorage st, i64 s) {
+	return (st.flags[s] & NODE_FLAG_OVER_WINDOW) != 0;
+}
+
 /// How far from the start something lies when `free` is left over.
 @inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
 	return align == LayoutAlign.Center ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
@@ -272,7 +69,7 @@ struct GridCell {
 /// 6-pass non-recursive unified Z-layered `Grid` layout solver with zero steady-state heap allocations.
 public class LayoutEngine {
 	public const LayoutFrame frame;
-	public const TextMeasureCache textCache;
+	private const ITextMeasurer texts;
 	/// What the places in `frame` were solved for. Nothing can have moved while all of it is the same.
 	private ViewTree? solvedTree = null;
 	private i64 solvedChanges = 0;
@@ -281,9 +78,13 @@ public class LayoutEngine {
 	private f64 solvedHeight = 0.0;
 	private f64 solvedScale = 0.0;
 
-	public LayoutEngine(i64 initialCapacity = 128) {
+	/// How much larger the person has the texts than usual, or 0 before the backend was asked.
+	private f64 textScale = 0.0;
+
+	/// Makes a layout for `initialCapacity` nodes, whose texts are as large as `texts` says.
+	public LayoutEngine(i64 initialCapacity = 128, ITextMeasurer texts = DrawnTextMeasurer()) {
 		self.frame = LayoutFrame(initialCapacity);
-		self.textCache = TextMeasureCache(256);
+		self.texts = texts;
 	}
 
 	/// `width` within the limits of the node in slot `s`.
@@ -317,58 +118,178 @@ public class LayoutEngine {
 		return GridCell(place % columns, place / columns, colSpan, rowSpan, place + span);
 	}
 
-	@ui private void measureLeaf(NodeStorage st, i64 s) {
+	/// The text of the label in slot `s`, which is measured when it's another one than before.
+	@ui private LaidText laidText(NodeStorage st, i64 s) {
+		LaidText known = st.laidTexts[s];
+		if (known.isKnown) {
+			return known;
+		}
+		TextExtent whole = self.texts.measure(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s));
+		LaidText laid = LaidText(true, whole, 0.0, 0, whole.lines);
+		st.laidTexts[s] = laid;
+		return laid;
+	}
+
+	/// How wide the widest word of the label in slot `s` is, which can't be broken without looking wrong.
+	@ui private f64 wordWidth(NodeStorage st, i64 s) {
+		LaidText laid = self.laidText(st, s);
+		if (laid.word > 0.0) {
+			return laid.word;
+		}
+		string text = NodeStorage.shownText(st, s);
+		f64 word = laid.whole.width;
+		if (text.contains(" ")) {
+			word = self.texts.measure(st.slotHandles[s], text.replace(" ", "\n"), st.fontOf(s)).width;
+			// A backend counts the lines of the text that it has measured last.
+			self.texts.measure(st.slotHandles[s], text, st.fontOf(s));
+		}
+		st.laidTexts[s] = LaidText(true, laid.whole, laid.width, laid.broken, laid.lines, word);
+		return word;
+	}
+
+	/// How wide the row in slot `s` has to be for its label and its control to lie beside each other without a word that is broken.
+	@ui private f64 leastRowWidth(NodeStorage st, i64 s) {
+		f64 fixed = 0.0;
+		f64 shares = 0.0;
+		f64 perShare = 0.0;
+		i64 kids = 0;
+		i64 ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if (hasPlace(st, ch)) {
+				f64 share = st.flexGrows[ch];
+				bool isText = st.kinds[ch] == ControlKind.Label && st.prefW[ch] <= 0.0;
+				f64 least = isText ? self.wordWidth(st, ch) : self.frame.leastW[ch] * (share > 0.0 ? LONG_CONTROL_LEAST : 1.0);
+				if (share > 0.0) {
+					shares += share;
+					perShare = Math.max(perShare, least / share);
+				} else {
+					fixed += least;
+				}
+				kids += 1;
+			}
+			ch = st.nextSiblings[ch];
+		}
+		return fixed + perShare * shares + st.gaps[s] * f64(Math.max(0, kids - 1));
+	}
+
+	/// Stacks the rows that have too little room, and puts the others back. Returns whether one lies another way now.
+	@ui private bool stackRows(NodeStorage st, i64 count) {
+		LayoutFrame fr = self.frame;
+		bool isOther = false;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 s = fr.topoSlots[i];
+			u32 flags = st.flags[s];
+			if ((flags & NODE_FLAG_STACKS) == 0 || (flags & NODE_FLAG_HORIZONTAL) == 0) {
+				continue;
+			}
+			bool isTight = self.leastRowWidth(st, s) > fr.currW[s] - st.padL[s] - st.padR[s] + LAYOUT_EPS;
+			if (isTight != ((flags & NODE_FLAG_STACKED) != 0)) {
+				st.flags[s] = flags ^ NODE_FLAG_STACKED;
+				isOther = true;
+			}
+		}
+		return isOther;
+	}
+
+	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout.
+	public Size? textSizeOf(ViewTree tree, Handle<View> label) {
+		i64? slot = tree.slotOf(label);
+		if (slot == null || tree.storage.kinds[slot] != ControlKind.Label || !tree.storage.laidTexts[slot].isKnown) {
+			return null;
+		}
+		LaidText laid = tree.storage.laidTexts[slot];
+		i64 most = tree.storage.mostLines[slot];
+		return Size(laid.whole.width, laid.whole.heightOf(most > 0 ? Math.min(most, laid.lines) : laid.lines));
+	}
+
+	/// How high the label in slot `s` is with `lines` lines of its text.
+	@inline @ui private f64 labelHeight(NodeStorage st, i64 s, LaidText laid, i64 lines) {
+		i64 most = st.mostLines[s];
+		return self.wholePixels(laid.whole.heightOf(most > 0 ? Math.min(most, lines) : lines));
+	}
+
+	/// `length` in whole pixels, never less than it is. A label is as large as its text, so without this a text could lose its last
+	/// word to a rounding.
+	@inline @ui private f64 wholePixels(f64 length) {
+		return Math.ceil(length * self.solvedScale - COLUMN_EPS) / self.solvedScale;
+	}
+
+	/// Breaks the texts of the first `count` nodes for the widths that they got. Returns whether one has another height now.
+	@ui private bool breakLabels(NodeStorage st, i64 count, f64 scale) {
+		LayoutFrame fr = self.frame;
+		bool isOther = false;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 s = fr.topoSlots[i];
+			i64 p = st.parentSlots[s];
+			f64 x = fr.relX[s] + (i > 0 && p >= 0 ? fr.currX[p] : 0.0);
+			f64 left = snapToBackingScale(x, scale);
+			fr.currX[s] = left;
+			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0) {
+				continue;
+			}
+			LaidText laid = self.laidText(st, s);
+			// As wide as the label is on the screen, in whole pixels.
+			f64 width = snapToBackingScale(x + fr.currW[s], scale) - left;
+			i64 lines = laid.whole.lines;
+			f64 broken = laid.width;
+			i64 brokenLines = laid.broken;
+			if (width > 0.0 && width < laid.whole.width - COLUMN_EPS) {
+				if (width != broken) {
+					broken = width;
+					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s), width);
+				}
+				lines = brokenLines;
+			}
+			if (broken != laid.width || lines != laid.lines) {
+				st.laidTexts[s] = LaidText(true, laid.whole, broken, brokenLines, lines, laid.word);
+				isOther = isOther || differs(self.labelHeight(st, s, laid, lines), self.labelHeight(st, s, laid, laid.lines));
+			}
+		}
+		return isOther;
+	}
+
+	/// Asks the backend again how large the person has the texts.
+	void forgetTextScale() {
+		self.textScale = 0.0;
+	}
+
+	/// How large the backend says that the control in slot `s` likes to be. The answer is kept, so that a frame asks nobody.
+	@ui private TextExtent sizeOfControl(ViewTree tree, NodeStorage st, i64 s) {
+		if (!st.laidTexts[s].isKnown) {
+			Size own = self.texts.sizeOfControl(tree, st.slotHandles[s]);
+			st.laidTexts[s] = LaidText(true, TextExtent(own.width, 1, own.height), 0.0, 0, 1);
+		}
+		return st.laidTexts[s].whole;
+	}
+
+	@ui private void measureLeaf(ViewTree tree, NodeStorage st, i64 s) {
 		ControlKind k = st.kinds[s];
-		f64 mw = st.prefW[s];
-		f64 mh = st.prefH[s];
+		if (self.textScale == 0.0) {
+			self.textScale = self.texts.textScale;
+		}
+		// The size that an app gives to a text is meant for the usual text.
+		f64 larger = controlHasText(k) ? self.textScale : 1.0;
+		f64 mw = st.prefW[s] * larger;
+		f64 mh = st.prefH[s] * larger;
+		// Only a text can be narrower than it likes.
+		f64 least = Math.inf();
 		if (mw <= 0.0 || mh <= 0.0) {
 			switch (k) {
 				case ControlKind.Label:
-					string txt = st.texts[s];
-					if (txt.isEmpty) {
-						txt = st.titles[s];
-					}
-					Size shown = self.textCache.measure(txt, st.fontSizes[s]);
-					mw = mw > 0.0 ? mw : Math.max(24.0, shown.width + 8.0);
-					mh = mh > 0.0 ? mh : Math.max(20.0, shown.height + 4.0);
-				case ControlKind.Button:
-					string lbl = st.titles[s];
-					if (lbl.isEmpty) {
-						lbl = st.texts[s];
-					}
-					Size shown = self.textCache.measure(lbl, st.fontSizes[s]);
-					mw = mw > 0.0 ? mw : Math.max(64.0, shown.width + 24.0);
-					mh = mh > 0.0 ? mh : Math.max(28.0, shown.height + 10.0);
-				case ControlKind.TextField:
-					mw = mw > 0.0 ? mw : 180.0;
-					mh = mh > 0.0 ? mh : 28.0;
-				case ControlKind.SearchField:
-					mw = mw > 0.0 ? mw : 180.0;
-					mh = mh > 0.0 ? mh : 28.0;
-				case ControlKind.Slider:
-					mw = mw > 0.0 ? mw : 140.0;
-					mh = mh > 0.0 ? mh : 24.0;
-				case ControlKind.Switch:
-					mw = mw > 0.0 ? mw : 44.0;
-					mh = mh > 0.0 ? mh : 24.0;
-				case ControlKind.Picker:
-					mw = mw > 0.0 ? mw : 140.0;
-					mh = mh > 0.0 ? mh : 28.0;
-				case ControlKind.SegmentedControl:
-					mw = mw > 0.0 ? mw : 140.0;
-					mh = mh > 0.0 ? mh : 28.0;
-				case ControlKind.ProgressIndicator:
-					mw = mw > 0.0 ? mw : 140.0;
-					mh = mh > 0.0 ? mh : 14.0;
-				case ControlKind.LevelIndicator:
-					mw = mw > 0.0 ? mw : 140.0;
-					mh = mh > 0.0 ? mh : 14.0;
+					LaidText laid = self.laidText(st, s);
+					least = mw > 0.0 ? mw : 0.0;
+					mw = mw > 0.0 ? mw : self.wholePixels(laid.whole.width);
+					mh = mh > 0.0 ? mh : self.labelHeight(st, s, laid, laid.lines);
+				case ControlKind.Image, ControlKind.Canvas, ControlKind.WebView:
+					mw = mw > 0.0 ? mw : UNKNOWN_SIZE.width;
+					mh = mh > 0.0 ? mh : UNKNOWN_SIZE.height;
 				default:
-					mw = mw > 0.0 ? mw : 80.0;
-					mh = mh > 0.0 ? mh : 28.0;
+					TextExtent own = self.sizeOfControl(tree, st, s);
+					mw = mw > 0.0 ? mw : own.width;
+					mh = mh > 0.0 ? mh : own.lineHeight;
 			}
 		}
-		self.frame.setMeasured(s, self.limitedWidth(st, s, mw), self.limitedHeight(st, s, mh));
+		self.frame.setMeasured(s, self.limitedWidth(st, s, mw), self.limitedHeight(st, s, mh), self.limitedWidth(st, s, least));
 	}
 
 	@ui private void measureContainer(ViewTree tree, NodeStorage st, i64 s) {
@@ -376,6 +297,7 @@ public class LayoutEngine {
 		f64 gap = st.gaps[s];
 		f64 contentW = 0.0;
 		f64 contentH = 0.0;
+		f64 least = 0.0;
 		GridTrackConfig? cfg = tree.gridConfigAtSlot(s);
 		if (cfg != null) {
 			i64 cols = Math.max(1, cfg.colTracks.length);
@@ -389,10 +311,11 @@ public class LayoutEngine {
 			i64 visKids = 0;
 			i64 ch = st.firstChildren[s];
 			while (ch >= 0) {
-				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+				if (hasPlace(st, ch)) {
 					f64 width = fr.measW[ch];
 					f64 height = fr.measH[ch];
 					maxCellW = Math.max(maxCellW, width);
+					least = Math.max(least, fr.leastW[ch]);
 					rowMaxH = Math.max(rowMaxH, height);
 					if (st.gridCol[ch] < 0 || st.gridRow[ch] < 0) {
 						col += 1;
@@ -421,23 +344,29 @@ public class LayoutEngine {
 			}
 			i64 usedCols = Math.min(visKids, cols);
 			contentW = usedCols > 0 ? (maxCellW * f64(usedCols) + cGap * f64(usedCols - 1)) : 0.0;
+			least = usedCols > 0 ? (least * f64(usedCols) + cGap * f64(usedCols - 1)) : 0.0;
 			contentH = totalGridH;
 		} else {
-			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+			bool isStacked = isStackedRow(st.flags[s]);
+			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
+			gap = isStacked ? STACKED_GAP : gap;
 			f64 sumW = 0.0;
 			f64 sumH = 0.0;
 			f64 maxW = 0.0;
 			f64 maxH = 0.0;
+			f64 leastSum = 0.0;
 			i64 visKids = 0;
 			i64 ch = st.firstChildren[s];
 			while (ch >= 0) {
-				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+				if (hasPlace(st, ch)) {
 					f64 width = fr.measW[ch];
 					f64 height = fr.measH[ch];
 					maxW = Math.max(maxW, width);
 					maxH = Math.max(maxH, height);
+					least = Math.max(least, fr.leastW[ch]);
 					if (st.gridCol[ch] != 0 || st.gridRow[ch] != 0) {
 						sumW += width;
+						leastSum += fr.leastW[ch];
 						sumH += height;
 						visKids += 1;
 					}
@@ -446,13 +375,16 @@ public class LayoutEngine {
 			}
 			f64 totalGap = visKids > 1 ? gap * f64(visKids - 1) : 0.0;
 			contentW = horiz ? (sumW + totalGap) : maxW;
+			least = horiz ? (leastSum + totalGap) : least;
 			contentH = horiz ? maxH : (sumH + totalGap);
 		}
 		f64 pw = st.prefW[s];
 		f64 ph = st.prefH[s];
 		f64 mw = pw > 0.0 ? pw : (contentW + st.padL[s] + st.padR[s]);
 		f64 mh = ph > 0.0 ? ph : (contentH + st.padT[s] + st.padB[s]);
-		self.frame.setMeasured(s, self.limitedWidth(st, s, mw), self.limitedHeight(st, s, mh));
+		// What scrolls can be as narrow as one likes.
+		least = pw > 0.0 ? pw : st.kinds[s] == ControlKind.Viewport ? 0.0 : (least + st.padL[s] + st.padR[s]);
+		self.frame.setMeasured(s, self.limitedWidth(st, s, mw), self.limitedHeight(st, s, mh), self.limitedWidth(st, s, least));
 	}
 
 	@ui private void solveTracks(Vector<GridTrack> tracks, i64 count, f64 availExtent, f64 gap, const MemoryRange<f64> autoSizes, MemoryRange<f64> outOff, MemoryRange<f64> outSz) {
@@ -503,6 +435,36 @@ public class LayoutEngine {
 		}
 	}
 
+	/// Makes the columns that are as wide as their content narrower when the grid has less room than all of them want.
+	@ui private void narrowColumns(Vector<GridTrack> tracks, i64 count, f64 room, f64 gap) {
+		LayoutFrame fr = self.frame;
+		f64 rest = room - gap * f64(count - 1);
+		f64 wanted = 0.0;
+		i64 found = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			GridTrack track = tracks[i];
+			if (track.unit == TrackUnit.Auto) {
+				f64 least = Math.min(fr.trackLeast[i], fr.trackAuto[i]);
+				rest -= least;
+				fr.spare[found] = fr.trackAuto[i] - least;
+				wanted += fr.spare[found];
+				found += 1;
+			} else {
+				rest -= track.unit == TrackUnit.Fixed ? Math.clamp(track.value, track.minPx, track.maxPx) : track.minPx;
+			}
+		}
+		if (found == 0 || wanted <= rest) {
+			return;
+		}
+		f64 share = fr.shareOf(found, rest);
+		for (i64 i = 0; i < count; i += 1) {
+			if (tracks[i].unit == TrackUnit.Auto) {
+				f64 least = Math.min(fr.trackLeast[i], fr.trackAuto[i]);
+				fr.trackAuto[i] = least + Math.min(fr.trackAuto[i] - least, share);
+			}
+		}
+	}
+
 	@ui private void layoutUnifiedGrid(NodeStorage st, i64 s, GridTrackConfig cfg) {
 		LayoutFrame fr = self.frame;
 		f64 left = st.padL[s];
@@ -527,16 +489,18 @@ public class LayoutEngine {
 
 		// Determine required row count and auto-track sizes.
 		fr.trackAuto.fill(0.0);
+		fr.trackLeast.fill(0.0);
 		i64 numRows = !cfg.rowTracks.isEmpty ? Math.min(cfg.rowTracks.length, MAX_SOLVER_TRACKS) : 0;
 		i64 autoIdx = 0;
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
+			if (hasPlace(st, ch) && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
 				GridCell cell = self.cellOf(st, ch, numCols, autoIdx);
 				autoIdx = cell.taken;
 				i64 c = cell.col;
 				if (c >= 0 && c < MAX_SOLVER_TRACKS && cell.colSpan == 1) {
 					fr.trackAuto[c] = Math.max(fr.trackAuto[c], fr.measW[ch]);
+					fr.trackLeast[c] = Math.max(fr.trackLeast[c], fr.leastW[ch]);
 				}
 				i64 boundedR = Math.clamp(cell.row, 0, MAX_SOLVER_TRACKS);
 				numRows = Math.max(numRows, Math.min(MAX_SOLVER_TRACKS, boundedR + cell.rowSpan));
@@ -547,6 +511,7 @@ public class LayoutEngine {
 
 		// Solve column tracks.
 		if (hasColTracks) {
+			self.narrowColumns(cfg.colTracks, numCols, innerW, cGap);
 			self.solveTracks(cfg.colTracks, numCols, innerW, cGap, fr.trackAuto, fr.colOff, fr.colSz);
 		} else {
 			f64 cellW = Math.max(0.0, (innerW - cGap * f64(numCols - 1)) / f64(numCols));
@@ -563,7 +528,7 @@ public class LayoutEngine {
 		autoIdx = 0;
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
+			if (hasPlace(st, ch) && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
 				GridCell cell = self.cellOf(st, ch, numCols, autoIdx);
 				autoIdx = cell.taken;
 				i64 r = cell.row;
@@ -593,7 +558,7 @@ public class LayoutEngine {
 		autoIdx = 0;
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+			if (hasPlace(st, ch)) {
 				f64 wantedW = fr.measW[ch];
 				f64 wantedH = fr.measH[ch];
 				if ((st.flags[ch] & NODE_FLAG_EXPLICIT_POS) != 0) {
@@ -608,7 +573,8 @@ public class LayoutEngine {
 					f64 cellW = Math.max(0.0, (fr.colOff[c1] + fr.colSz[c1]) - fr.colOff[c0]);
 					f64 cellH = Math.max(0.0, (fr.rowOff[r1] + fr.rowSz[r1]) - fr.rowOff[r0]);
 					LayoutAlign childAlign = self.alignOf(st, ch, align);
-					bool fills = childAlign == LayoutAlign.Stretch;
+					// One that grows takes all of its cell up to its limit, and lies in the rest as it's aligned.
+					bool fills = childAlign == LayoutAlign.Stretch || st.flexGrows[ch] > 0.0;
 					f64 w = self.limitedWidth(st, ch, fills ? cellW : Math.min(wantedW, cellW));
 					f64 h = self.limitedHeight(st, ch, fills ? cellH : Math.min(wantedH, cellH));
 					fr.place(ch, left + fr.colOff[c0] + alignedOffset(childAlign, cellW - w), top + fr.rowOff[r0] + alignedOffset(childAlign, cellH - h), w, h);
@@ -624,21 +590,28 @@ public class LayoutEngine {
 		f64 top = st.padT[s];
 		f64 innerW = Math.max(0.0, fr.currW[s] - left - st.padR[s]);
 		f64 innerH = Math.max(0.0, fr.currH[s] - top - st.padB[s]);
-		f64 gap = st.gaps[s];
-		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+		bool isStacked = isStackedRow(st.flags[s]);
+		f64 gap = isStacked ? STACKED_GAP : st.gaps[s];
+		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
 		LayoutAlign align = st.alignments[s];
+		ViewportMode scrolled = st.viewportModes[s];
 
 		f64 fixedMain = 0.0;
 		f64 totalFlex = 0.0;
+		f64 leastMain = 0.0;
+		i64 fixedKids = 0;
 		i64 visKids = 0;
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[ch] == 0 && st.gridRow[ch] == 0)) {
-				f64 fl = st.flexGrows[ch];
+			if (hasPlace(st, ch) && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[ch] == 0 && st.gridRow[ch] == 0)) {
+				f64 fl = isStacked ? 0.0 : st.flexGrows[ch];
 				if (fl > 0.0) {
 					totalFlex += fl;
 				} else {
 					fixedMain += horiz ? fr.measW[ch] : fr.measH[ch];
+					leastMain += fr.leastW[ch];
+					fr.spare[fixedKids] = fr.measW[ch] - fr.leastW[ch];
+					fixedKids += 1;
 				}
 				visKids += 1;
 			}
@@ -647,22 +620,33 @@ public class LayoutEngine {
 		f64 totalGap = visKids > 1 ? gap * f64(visKids - 1) : 0.0;
 		f64 availMain = Math.max(0.0, (horiz ? innerW : innerH) - fixedMain - totalGap);
 		f64 cursor = horiz ? left : top;
+		// A row with less room than its views want makes the ones with texts narrower.
+		bool isTight = horiz && fixedMain + totalGap > innerW;
+		f64 share = isTight ? fr.shareOf(fixedKids, innerW - totalGap - leastMain) : 0.0;
 
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+			if (hasPlace(st, ch)) {
 				f64 wantedW = fr.measW[ch];
 				f64 wantedH = fr.measH[ch];
 				if ((st.flags[ch] & NODE_FLAG_EXPLICIT_POS) != 0) {
+					if (scrolled != ViewportMode.Fixed && st.flexGrows[ch] > 0.0) {
+						// The content of a view that scrolls fills it, and is larger only where it can be scrolled.
+						wantedW = scrolled == ViewportMode.ScrollY ? innerW : Math.max(innerW, wantedW);
+						wantedH = scrolled == ViewportMode.ScrollX ? innerH : Math.max(innerH, wantedH);
+					}
 					fr.place(ch, left + st.posX[ch], top + st.posY[ch], self.limitedWidth(st, ch, wantedW), self.limitedHeight(st, ch, wantedH));
 				} else if (st.gridCol[ch] == 0 && st.gridRow[ch] == 0) {
 					// Lies over the others, and takes no room from them.
 					fr.place(ch, left, top, self.limitedWidth(st, ch, innerW), self.limitedHeight(st, ch, innerH));
 				} else {
-					f64 fl = st.flexGrows[ch];
+					f64 fl = isStacked ? 0.0 : st.flexGrows[ch];
 					f64 mainSz = fl > 0.0 && totalFlex > 0.0 ? (availMain * (fl / totalFlex)) : (horiz ? wantedW : wantedH);
+					if (isTight && fl <= 0.0) {
+						mainSz = fr.leastW[ch] + Math.min(wantedW - fr.leastW[ch], share);
+					}
 					f64 crossAvail = horiz ? innerH : innerW;
-					LayoutAlign childAlign = self.alignOf(st, ch, align);
+					LayoutAlign childAlign = !isStacked ? self.alignOf(st, ch, align) : st.flexGrows[ch] > 0.0 ? LayoutAlign.Stretch : st.stackedAlign;
 					f64 crossSz = childAlign == LayoutAlign.Stretch ? crossAvail : Math.min(horiz ? wantedH : wantedW, crossAvail);
 					f64 w = self.limitedWidth(st, ch, horiz ? mainSz : crossSz);
 					f64 h = self.limitedHeight(st, ch, horiz ? crossSz : mainSz);
@@ -705,14 +689,45 @@ public class LayoutEngine {
 			return 0;
 		}
 		self.solvedTree = null;
+		self.solvedScale = backingScale;
 		i64 dirty = self.solveAll(tree, rootSlot, viewportWidth, viewportHeight, backingScale);
 		self.solvedTree = tree;
 		self.solvedChanges = changes;
 		self.solvedRoot = rootHandle;
 		self.solvedWidth = viewportWidth;
 		self.solvedHeight = viewportHeight;
-		self.solvedScale = backingScale;
 		return dirty;
+	}
+
+	/// Measures the first `count` nodes and gives each its place in its parent.
+	@ui private void placeAll(ViewTree tree, NodeStorage st, i64 count, f64 width, f64 height) {
+		LayoutFrame fr = self.frame;
+		for (i64 i = count - 1; i >= 0; i -= 1) {
+			i64 s = fr.topoSlots[i];
+			if (controlIsContainer(st.kinds[s])) {
+				self.measureContainer(tree, st, s);
+			} else {
+				self.measureLeaf(tree, st, s);
+			}
+		}
+		fr.place(fr.topoSlots[0], 0.0, 0.0, width, height);
+		for (i64 i = 0; i < count; i += 1) {
+			i64 s = fr.topoSlots[i];
+			if (isSheet(st, s)) {
+				i64 root = fr.topoSlots[0];
+				fr.place(s, 0.0, 0.0, Math.max(0.0, width - st.padL[root] - st.padR[root]), Math.min(fr.measH[s], Math.max(0.0, height - st.padT[root] - st.padB[root])));
+			} else if (isOverWindow(st, s)) {
+				fr.place(s, 0.0, 0.0, width, height);
+			}
+			if (controlIsContainer(st.kinds[s])) {
+				GridTrackConfig? cfg = tree.gridConfigAtSlot(s);
+				if (cfg != null) {
+					self.layoutUnifiedGrid(st, s, cfg);
+				} else {
+					self.layoutFlexStack(st, s);
+				}
+			}
+		}
 	}
 
 	/// Places every visible node from `rootSlot` on, and returns how many have moved.
@@ -779,28 +794,13 @@ public class LayoutEngine {
 			return 0;
 		}
 
-		// Pass 2: bottom-up intrinsic measurement.
-		for (i64 i = topoLen - 1; i >= 0; i -= 1) {
-			i64 s = fr.topoSlots[i];
-			if (controlIsContainer(st.kinds[s])) {
-				self.measureContainer(tree, st, s);
-			} else {
-				self.measureLeaf(st, s);
-			}
+		// Passes 2 to 4: the size that each node wants, from the leaves up, and then its place in its parent, from the root down.
+		self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
+		if (self.stackRows(st, topoLen)) {
+			self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
 		}
-
-		// Pass 3 & 4: top-down unified Z-layered Grid / Flex constraint sizing & local placement.
-		fr.place(rootSlot, 0.0, 0.0, viewportWidth, viewportHeight);
-		for (i64 i = 0; i < topoLen; i += 1) {
-			i64 s = fr.topoSlots[i];
-			if (controlIsContainer(st.kinds[s])) {
-				GridTrackConfig? cfg = tree.gridConfigAtSlot(s);
-				if (cfg != null) {
-					self.layoutUnifiedGrid(st, s, cfg);
-				} else {
-					self.layoutFlexStack(st, s);
-				}
-			}
+		if (self.breakLabels(st, topoLen, backingScale)) {
+			self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
 		}
 
 		// Pass 5: top-down absolute position accumulation with `backingScale` edge snapping.
@@ -809,7 +809,13 @@ public class LayoutEngine {
 			i64 p = st.parentSlots[s];
 			f64 x = fr.relX[s];
 			f64 y = fr.relY[s];
-			if (i > 0 && p >= 0) {
+			bool isLayer = isOverWindow(st, s);
+			if (i > 0 && p >= 0 && (isLayer || isSheet(st, s))) {
+				x = isLayer ? 0.0 : st.padL[rootSlot];
+				y = isLayer ? 0.0 : viewportHeight - st.padB[rootSlot] - fr.currH[s];
+				fr.relX[s] = x - fr.currX[p];
+				fr.relY[s] = y - fr.currY[p];
+			} else if (i > 0 && p >= 0) {
 				x += fr.currX[p];
 				y += fr.currY[p];
 			}

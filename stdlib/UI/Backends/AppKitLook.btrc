@@ -1,0 +1,245 @@
+//! AppKitLook: the colors and fonts that macOS has for what an app says they are for, and what its appearance is.
+
+import Library.Image.Color;
+import Library.UI.Backends.AppKitControls;
+import Library.UI.ControlCatalog;
+import Library.UI.RawAppKit;
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+
+/// Whether the person has chosen the light or the dark appearance of macOS.
+ThemeMode systemTheme() {
+	NSAppearance? now = NSApplication_effectiveAppearance(ensureAppKitApplication());
+	NSString? name = now != null ? NSAppearance_name(now) : null;
+	string known = name != null ? appKitText(name) : "";
+	if (known.contains("HighContrast")) {
+		return ThemeMode.HighContrast;
+	}
+	return known.contains("Dark") ? ThemeMode.Dark : ThemeMode.Light;
+}
+
+/// Maps `ThemeMode` to a macOS `NSAppearance` (`Aqua`, `DarkAqua`, or `AccessibilityHighContrastDarkAqua` with `DarkAqua` fallback).
+NSAppearance? appearanceForTheme(ThemeMode mode) {
+	switch (mode) {
+		case ThemeMode.Light:
+			return NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameAqua"));
+		case ThemeMode.Dark:
+			return NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameDarkAqua"));
+		case ThemeMode.HighContrast:
+			NSAppearance? hc = NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameAccessibilityHighContrastDarkAqua"));
+			return hc != null ? hc : NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameDarkAqua"));
+	}
+}
+
+/// The appearance of a window that shows `theme`: null, which follows macOS, when that's what the person has chosen there.
+NSAppearance? appearanceFor(ThemeMode theme) {
+	return theme == systemTheme() ? null : appearanceForTheme(theme);
+}
+
+/// The color of macOS for `ink`, which follows the appearance of the view that shows it. Null for one that macOS doesn't have.
+NSColor? systemColorOf(Ink ink) {
+	switch (ink) {
+		case Ink.Surface, Ink.Canvas:
+			return NSColor_windowBackgroundColor();
+		case Ink.Elevated:
+			return null;
+		case Ink.TextPrimary:
+			return NSColor_labelColor();
+		case Ink.TextSecondary:
+			return NSColor_secondaryLabelColor();
+		case Ink.Accent:
+			return NSColor_controlAccentColor();
+		case Ink.AccentForeground:
+			return NSColor_alternateSelectedControlTextColor();
+		case Ink.Border:
+			return NSColor_separatorColor();
+		case Ink.Danger:
+			return NSColor_systemRedColor();
+		case Ink.Warning:
+			return NSColor_systemOrangeColor();
+		case Ink.Success:
+			return NSColor_systemGreenColor();
+		case Ink.Selection:
+			// The texts of a selected row keep their colors, as in a list that hasn't got the keys.
+			return NSColor_unemphasizedSelectedContentBackgroundColor();
+	}
+}
+
+/// What `color` is in the appearance that macOS draws with now.
+Color colorNow(NSColor? color) {
+	NSColor? shown = color != null ? NSColor_colorUsingColorSpace(color, NSColorSpace_sRGBColorSpace()) : null;
+	if (shown == null) {
+		return Color.transparent;
+	}
+	return Color(channelOf(NSColor_redComponent(shown)), channelOf(NSColor_greenComponent(shown)), channelOf(NSColor_blueComponent(shown)), channelOf(NSColor_alphaComponent(shown)));
+}
+
+@inline @realtime u8 channelOf(f64 share) {
+	return u8(Math.round(Math.clamp(share, 0.0, 1.0) * RGBA_CHANNEL_MAX));
+}
+
+/// The colors of macOS as they are now, with those of the app's theme in their place, for what needs a number and not a color that follows the appearance: the bindings of an app,
+/// Core Graphics and Core Animation. All are read at the first use.
+class AppKitColors {
+	/// Whose colors, or null for those of the program.
+	private NSAppearance? appearance;
+	private ThemeMode mode;
+	private Theme? theme = null;
+	private bool isRead = false;
+	private Vector<Color> known = [];
+	private Vector<CGColor?> made = [];
+	private Color line = Color.transparent;
+	private Color fill = Color.transparent;
+
+	AppKitColors(NSAppearance? appearance, ThemeMode mode) {
+		self.appearance = appearance;
+		self.mode = mode;
+	}
+
+	bool isThemed { get => self.theme != null; }
+
+	/// Takes the theme of the app, or none.
+	void use(Theme? theme) {
+		self.theme = theme;
+		self.isRead = false;
+	}
+
+	/// The color that the app's theme has for `ink`, or null.
+	Color? ownOf(Ink ink) {
+		return self.theme?.colorOf(ink, self.mode);
+	}
+
+	/// The font of a text that is for `role`.
+	TextFont fontOf(Font role) {
+		TextFont usual = TextFont.of(role);
+		return self.theme?.fontOf(usual) || usual;
+	}
+
+	/// Reads all colors again, in `appearance`.
+	void follow(NSAppearance? appearance, ThemeMode mode) {
+		self.appearance = appearance;
+		self.mode = mode;
+		self.isRead = false;
+	}
+
+	private void read() {
+		if (self.isRead) {
+			return;
+		}
+		self.known.clear();
+		self.made.clear();
+		self.known.resize(i64(Ink.Selection) + 1, Color.transparent);
+		self.made.resize(i64(Ink.Selection) + 1, null);
+		NSAppearance? appearance = self.appearance || NSApplication_effectiveAppearance(ensureAppKitApplication());
+		if (appearance != null) {
+			UIWithAppearance reading = UIWithAppearance(() => {
+				try {
+					self.readNow();
+				} catch (IError ignored) {}
+			});
+			try {
+				NSAppearance_performAsCurrentDrawingAppearance(appearance, reading);
+			} finally {
+				reading.close();
+			}
+		}
+		self.isRead = true;
+	}
+
+	private void readNow() {
+		for (i64 i = 0; i < self.known.length; i += 1) {
+			Ink ink = Ink(u8(i));
+			self.known[i] = self.ownOf(ink) || colorNow(systemColorOf(ink));
+		}
+		if (self.ownOf(Ink.Elevated) == null) {
+			self.known[i64(Ink.Elevated)] = colorNow(NSColor_quaternarySystemFillColor()).over(self.known[i64(Ink.Surface)]);
+		}
+		self.line = colorNow(NSColor_tertiarySystemFillColor());
+		self.fill = colorNow(NSColor_secondarySystemFillColor());
+	}
+
+	Color colorOf(Ink ink) {
+		self.read();
+		return self.known[i64(ink)];
+	}
+
+	/// The color for Core Graphics. It's made when it's first used.
+	CGColor? of(Ink ink) {
+		self.read();
+		i64 number = i64(ink);
+		CGColor? known = self.made[number];
+		if (known == null) {
+			known = cgColorOf(self.known[number]);
+			self.made[number] = known;
+		}
+		return known;
+	}
+
+	/// The color of the line between two rows of a form.
+	Color lineColor {
+		get {
+			self.read();
+			return self.line;
+		}
+	}
+
+	/// The color of a small button in a row.
+	Color fillColor {
+		get {
+			self.read();
+			return self.fill;
+		}
+	}
+}
+
+/// The font of macOS for what a text is for, or one in the size and weight of the app's own. A family of the app's own takes the place of
+/// the system's, if there is one of that name.
+NSFont? appKitFontOf(TextFont wanted) {
+	NSFont? system = systemFontOf(wanted);
+	string? family = wanted.family;
+	NSFontManager? fonts = family != null ? NSFontManager_sharedFontManager() : null;
+	if (system == null || family == null || fonts == null) {
+		return system;
+	}
+	NSFont? own = NSFontManager_fontWithFamily_traits_weight_size(fonts, makeAppKitString(family), 0, NSFontManager_weightOfFont(fonts, system), NSFont_pointSize(system));
+	return own || system;
+}
+
+NSFont? systemFontOf(TextFont wanted) {
+	Font? role = wanted.role;
+	if (role == null) {
+		return NSFont_systemFontOfSize_weight(wanted.size, weightOf(wanted.weight));
+	}
+	NSMutableDictionary? none = NSMutableDictionary_dictionaryWithCapacity(0);
+	return none != null ? NSFont_preferredFontForTextStyle_options(textStyleOf(role), none) : null;
+}
+
+NSString textStyleOf(Font role) {
+	switch (role) {
+		case Font.Caption:
+			return NSFontTextStyleCaption1();
+		case Font.Body:
+			return NSFontTextStyleBody();
+		case Font.Subheadline:
+			return NSFontTextStyleSubheadline();
+		case Font.Headline:
+			return NSFontTextStyleHeadline();
+		case Font.Title:
+			return NSFontTextStyleTitle1();
+		case Font.LargeTitle:
+			return NSFontTextStyleLargeTitle();
+	}
+}
+
+f64 weightOf(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return NSFontWeightRegular();
+		case FontWeight.Medium:
+			return NSFontWeightMedium();
+		case FontWeight.Semibold:
+			return NSFontWeightSemibold();
+		case FontWeight.Bold:
+			return NSFontWeightBold();
+	}
+}

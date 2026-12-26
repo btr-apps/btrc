@@ -291,7 +291,7 @@ void promised(string name, bool can, Function<void()> run) {
 
 void promisedFeatures(GPUDevice dev, Kernels k) {
 	GPUFeatures can = dev.features;
-	promised("mipmaps", can.mipmaps, () => {
+	promised("mipmaps", true, () => {
 		GPUTexture tex = dev.createTexture(N, N, GPUFormat.RGBA8Unorm, COPY_BOTH | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, 2); try {
 			GPUCommandEncoder enc = dev.createCommandEncoder();
 			enc.generateMipmaps(tex.id);

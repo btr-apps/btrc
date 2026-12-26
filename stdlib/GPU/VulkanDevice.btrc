@@ -4,6 +4,8 @@
 import Library.GPU.BindingSets;
 import Library.GPU.Backend;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
+import Library.GPU.Format;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
@@ -35,6 +37,9 @@ struct VkDeviceLimits {
 	bool pixelStorageWrites;
 	// The ways of computing with floats that a shader can ask for, one bit for each `floatModeBit`.
 	u32 floatModes;
+	// For which widths of floats it has the modes for small numbers, and those for rounding, apart: see `requireOneWay`.
+	i32 denormsApart;
+	i32 roundingApart;
 
 	VkDeviceLimits(VkPhysicalDeviceLimits told, VkPhysicalDeviceVulkan12Properties props12, VkPhysicalDeviceVulkan13Properties props13, i32 maxVertexDivisor, VkPhysicalDeviceFeatures enabled) {
 		self.maxBufferBytes = clampVkLimit64(props13.maxBufferSize);
@@ -52,6 +57,8 @@ struct VkDeviceLimits {
 		self.vertexStorageWrites = enabled.vertexPipelineStoresAndAtomics != 0;
 		self.pixelStorageWrites = enabled.fragmentStoresAndAtomics != 0;
 		self.floatModes = vkFloatModes(props12);
+		self.denormsApart = props12.denormBehaviorIndependence;
+		self.roundingApart = props12.roundingModeIndependence;
 	}
 }
 
@@ -80,7 +87,7 @@ GPULimits describeVkLimits(VkPhysicalDeviceLimits told, VkDeviceLimits limits) {
 	u32[3] groups = told.maxComputeWorkGroupCount;
 	u32[3] sizes = told.maxComputeWorkGroupSize;
 	i32 workgroups = Math.min(clampVkLimit(groups[0]), Math.min(clampVkLimit(groups[1]), clampVkLimit(groups[2])));
-	return GPULimits(limits.maxBufferBytes, clampVkLimit(told.maxImageDimension2D), clampVkLimit(told.maxImageArrayLayers), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, i32(GPU_BIND_SLOTS), Math.min(clampVkLimit(told.maxVertexInputBindings), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(sizes[0]), clampVkLimit(sizes[1]), clampVkLimit(sizes[2]), clampVkLimit(told.maxComputeWorkGroupInvocations), workgroups, Math.min(clampVkLimit(told.maxColorAttachments), MAX_COLOR_ATTACHMENTS), clampVkLimit(told.maxImageDimension3D), clampVkLimit(told.maxPerStageDescriptorStorageBuffers), clampVkLimit(told.maxPerStageDescriptorStorageImages), limits.maxUniformRange, 128, limits.maxStorageRange);
+	return GPULimits(limits.maxBufferBytes, clampVkLimit(told.maxImageDimension2D), clampVkLimit(told.maxImageArrayLayers), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, i32(GPU_BIND_SLOTS), Math.min(clampVkLimit(told.maxVertexInputBindings), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(sizes[0]), clampVkLimit(sizes[1]), clampVkLimit(sizes[2]), clampVkLimit(told.maxComputeWorkGroupInvocations), workgroups, Math.min(clampVkLimit(told.maxColorAttachments), MAX_COLOR_ATTACHMENTS), clampVkLimit(told.maxImageDimension3D), clampVkLimit(told.maxPerStageDescriptorStorageBuffers), clampVkLimit(told.maxPerStageDescriptorStorageImages), limits.maxUniformRange, 128, limits.maxStorageRange, clampVkLimit(told.maxComputeSharedMemorySize));
 }
 
 /// Everything `openVkDevice` created or found; `VulkanBackend` owns it from then on.
@@ -97,6 +104,8 @@ class VkOpenDevice {
 	GPULimits promised;
 	GPUAdapterInfo info;
 	bool canPresent;
+	// The `VkFormat` for `D24PlusStencil8`. Vulkan promises only one of the two formats with depth and stencil.
+	i32 depth24Format;
 
 	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkMemory memory, VkDeviceLimits limits, GPULimits promised, GPUAdapterInfo info, bool canPresent) {
 		self.instance = instance;
@@ -110,6 +119,14 @@ class VkOpenDevice {
 		self.promised = promised;
 		self.info = info;
 		self.canPresent = canPresent;
+		i32 exact = vulkanFormat(GPUFormat.D24PlusStencil8);
+		bool hasExact = (vkGetPhysicalDeviceFormatProperties(physical, exact).optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+		self.depth24Format = hasExact ? exact : vulkanFormat(GPUFormat.D32FloatStencil8);
+	}
+
+	/// The `VkFormat` that this device has for `format`.
+	@inline i32 formatOf(GPUFormat format) {
+		return format == GPUFormat.D24PlusStencil8 ? self.depth24Format : vulkanFormat(format);
 	}
 }
 
@@ -246,6 +263,8 @@ class VkFeatureChain {
 		on.v12.shaderInt8 = has.v12.shaderInt8;
 		on.v12.scalarBlockLayout = has.v12.scalarBlockLayout;
 		on.v12.uniformBufferStandardLayout = has.v12.uniformBufferStandardLayout;
+		// The same for a texel outside of a texture, which gives zeros. Every device with Vulkan 1.3 has it.
+		on.v13.robustImageAccess = has.v13.robustImageAccess;
 		on.v13.dynamicRendering = 1;
 		return on;
 	}
@@ -372,7 +391,7 @@ VkOpenDevice openVkDevice() {
 		VkDeviceLimits limits = VkDeviceLimits(props.limits, best.props12, best.props13, best.maxDivisor, enabled.core.features);
 		bool isSoftware = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
 		bool unified = isSoftware || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		GPUAdapterInfo info = GPUAdapterInfo(vkText(props.deviceName), gpuVendorName(props.vendorID), GPUBackendKind.Vulkan, isSoftware, unified);
+		GPUAdapterInfo info = GPUAdapterInfo(vkText(props.deviceName), gpuVendorName(props.vendorID), GPUBackendKind.Vulkan, isSoftware, unified, clampVkLimit(props.limits.subPixelPrecisionBits));
 		return VkOpenDevice(inst, best.physical, dev, queue, best.family, best.timestampBits, VkMemory(dev, vkGetPhysicalDeviceMemoryProperties(best.physical), props.limits), limits, describeVkLimits(props.limits, limits), info, canPresent);
 	} catch (IError err) {
 		if (dev != null) {

@@ -687,8 +687,9 @@ i64 costs(JobGroup jobs, i64 side) {
 			mostDrawn = Math.max(mostDrawn, pic.drawCount);
 			blank += f > 50 && pic.drawCount == 0 ? 1 : 0;
 		}
-		// Which tiles have arrived in a frame depends on the workers, and with it a few of the 611 lookups.
-		Console.print(f"{side} pixels, {pic.levelCount} levels: at most {mostDrawn} drawn, fewer than 700 looked for: {mostLookups < 700}, {blank} blank frames");
+		// How many lookups a frame needs depends on what the workers have made. A tile in view takes at most 5, twice in a frame
+		// with uploads, and one ahead takes 1. There are 94 of both at most, and 1 and up to 20 for coarser ones: 961.
+		Console.print(f"{side} pixels, {pic.levelCount} levels: at most {mostDrawn} drawn, more than 961 looked for: {mostLookups > 961}, {blank} blank frames");
 		return taken;
 	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
 }
@@ -980,8 +981,8 @@ class GpuMemoryTests(unittest.TestCase):
             "0 too late, 7 coarse, 35 in view, true ahead, 0 for nothing, true dropped",
             "complete true, 0 wrong",
             "another picture: complete true, 0 wrong",
-            "4096 pixels, 9 levels: at most 90 drawn, fewer than 700 looked for: true, 0 blank frames",
-            "100000 pixels, 14 levels: at most 90 drawn, fewer than 700 looked for: true, 0 blank frames",
+            "4096 pixels, 9 levels: at most 90 drawn, more than 961 looked for: false, 0 blank frames",
+            "100000 pixels, 14 levels: at most 90 drawn, more than 961 looked for: false, 0 blank frames",
             "as much memory: true",
             "28 drawn, 1 missing after 1 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
             "28 drawn, 0 missing after 2 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
