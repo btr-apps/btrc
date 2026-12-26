@@ -71,7 +71,6 @@ modules = [
 	{ module = "Library.System.SpawnFolder", os = ["ios", "ipados"], file = "SpawnFolderMobile.btrc" },
 	{ module = "Library.System.SpawnSignals", os = ["macos", "ios", "ipados"], file = "SpawnSignalsApple.btrc" },
 	{ module = "Library.System.SpawnSignals", os = ["linux"], file = "SpawnSignalsLinux.btrc" },
-	{ module = "Library.System.HeldSignals", os = ["linux", "android"], file = "HeldSignals.btrc" },
 	{ module = "Library.System.OpenDescriptors", os = ["linux", "android"], file = "OpenDescriptors.btrc" },
 	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
 	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux"], file = "ProcessSpawn.btrc" },
