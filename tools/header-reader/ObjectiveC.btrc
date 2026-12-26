@@ -233,8 +233,7 @@ class ClassReader {
 			Said own = Said();
 			own.availability = each.said.availability;
 			self.keep(self.method(owner, getter == "" ? each.name : getter, type, [], own, isStatic), each.name);
-			string name = setter == "" && each.name != "" ? "set" + string.fromByte(ASCII.toUpperByte(each.name.byteAt(0))) +
-				each.name.sliceFrom(1) : setter;
+			string name = setter == "" && each.name != "" ? "set" + string.fromByte(ASCII.toUpperByte(each.name.byteAt(0))) + each.name.sliceFrom(1) : setter;
 			CFunction? known = grammar.found.functions[f"{owner}.{name}:"];
 			if (!isReadOnly && (known == null || known.isStatic != isStatic)) {
 				self.keep(self.method(owner, name + ":", TypeName(self.voidWord, self.voidWord), [Parameter(each.name, type)], own, isStatic));

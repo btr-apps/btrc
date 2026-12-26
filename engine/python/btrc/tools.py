@@ -36,9 +36,12 @@ def tool_files(names: Iterable[str] = ()) -> list[str]:
 
 
 def tool(store, name: str) -> str:
-    """The program of tools/<name>, for this computer. The store has a copy of tools/ in which it's built: btrc's own
+    """The program of tools/<name>, for this computer. An installed btrc has it in built/, see flake.nix, and a checkout
+    builds it when something first needs it. The store has a copy of tools/ in which it's built: btrc's own
     folder can be one where nobody writes, and a tool can use the packages beside it. A build that has something to do
     is a process of its own, because the build of another package can be what asks."""
+    if os.path.isfile(there := os.path.join(ROOT, "built", name)):
+        return there
     store, wants = store_of(store), os.environ.get("BTRC_TOOL", "").split()  # the tools that wait for this one
     if name in wants:
         raise BuildError("E0900", f"tools/{wants[-1]} can't be built from a package that needs tools/{name}")

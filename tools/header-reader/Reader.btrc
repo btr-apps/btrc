@@ -186,8 +186,7 @@ class Reader extends Grammar {
 			return;
 		}
 		CType? before = self.found.types[each.name];
-		CType known = CType(each.name, each.hasFunction ? CTypeKind.Signature : CTypeKind.Alias,
-			self.place.header);
+		CType known = CType(each.name, each.hasFunction ? CTypeKind.Signature : CTypeKind.Alias, self.place.header);
 		if (before == null) {
 			known.target = self.typeOf(base, each);
 		} else {

@@ -467,8 +467,7 @@ class Grammar {
 	}
 
 	/// Keeps a constant that an enum declares.
-	void knowVariant(string name, Number value, string type) {
-	}
+	void knowVariant(string name, Number value, string type) {}
 
 	/// The integer that a type stands for, or null if it is none.
 	IntegerType? integerOf(TypeName type) {
@@ -639,8 +638,7 @@ class Grammar {
 			return true;
 		}
 		string name = self.names[token];
-		return self.names.isName(token) && self.convention.kindOf(token) == WordKind.None && (isNeeded || !self.convention.types.has(name) &&
-			!self.found.types.has(name) && !self.classes.has(name));
+		return self.names.isName(token) && self.convention.kindOf(token) == WordKind.None && (isNeeded || !self.convention.types.has(name) && !self.found.types.has(name) && !self.classes.has(name));
 	}
 
 	/// A name, or "" without one if it isn't needed, and the shape of its type from the name outwards.
