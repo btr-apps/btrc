@@ -3,7 +3,7 @@
 
 import Library.Core.Memory.Runtime;
 import Library.System.{Directory, Env, Path, Process, TargetOS};
-import SystemChecks.{Checks, Child, ClockChecks, FileChecks, OtherChecks, ProcessChecks, ReplaceChecks, SignalChecks, VersionChecks, WindowsChecks};
+import SystemChecks.{Checks, Child, ClockChecks, FileChecks, FileLimitChecks, OtherChecks, ProcessChecks, ReplaceChecks, SignalChecks, VersionChecks, WindowsChecks};
 
 i32 main() {
 	Vector<string> args = Runtime.args();
@@ -22,6 +22,7 @@ i32 main() {
 		checkClocks(check);
 		checkVersions(check);
 		checkFiles(check, room("files"));
+		checkFileLimits(check, room("limits"));
 		checkReplacing(check, own, room("replacing"));
 		if (PlatformInfo.current().isMobile && PlatformInfo.current().target != TargetOS.Android) {
 			Console.print("NOT TESTED: child processes: iOS lets no app start another program");
