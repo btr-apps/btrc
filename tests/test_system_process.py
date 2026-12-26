@@ -428,7 +428,8 @@ class TestSystemProcess(unittest.TestCase):
                                      ("TooMuchOutput", "(sleep 0.2; head -c 5000 /dev/zero; @) & exit 3", "1000")):
             with self.subTest(kind):
                 number = self.check_late_runs(kind, script, *limit)
-                self.assertEqual([each for each in self.processes() if each[0] == number], [])
+                # The guard of the tool ends after the tool.
+                self.assertEqual([each for each in self.processes() if each[0] == number and not each[3].startswith("btrc-guard")], [])
 
     def test_a_child_that_ends_just_when_its_time_is_up(self):
         # It starts what it leaves behind while the run already looks for that.

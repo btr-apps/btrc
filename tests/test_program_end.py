@@ -23,7 +23,7 @@ from manifests import manifest
 TOOL = r"""import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
-import Library.System.{EndRequest, File, Process};
+import Library.System.{EndRequest, File, Path, Process};
 
 /// A child that ends with the object that has it.
 class Held {
@@ -56,6 +56,10 @@ void tell(string path, Vector<i64> numbers) {
 
 i32 main() {
 	Vector<string> args = Runtime.args().sliceFrom(1);
+	if (Path.fileName(Runtime.args()[0]).startsWith("rest-")) {
+		Clock.sleepMillis((args[0].parseI64() || 0) * 1000);
+		return 0;
+	}
 	string what = args[0];
 	string path = args[1];
 	string sleep = args[2];
@@ -127,29 +131,32 @@ class TestProgramEnd(unittest.TestCase):
         shared = tempfile.TemporaryDirectory(prefix="btrc-end-")
         cls.addClassCleanup(shared.cleanup)
         cls.shared = Path(shared.name)
-        package = cls.shared / "EndTool"
+        cls.tool = cls.built("EndTool", TOOL)
+
+    @classmethod
+    def built(cls, name: str, program: str) -> Path:
+        package = cls.shared / name
         package.mkdir()
-        (package / "btrc.toml").write_text(manifest("EndTool", "Library.Core", "Library.System"))
-        (package / "Main.btrc").write_text(TOOL)
+        (package / "btrc.toml").write_text(manifest(name, "Library.Core", "Library.System"))
+        (package / "Main.btrc").write_text(program)
         result = build.build(package, cls.shared / "store", jobs=4)
         if result.diagnostics:
             raise AssertionError("\n".join(map(str, result.diagnostics)))
-        cls.tool = result.executable
+        return result.executable
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="btrc-end-", dir=self.shared)
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "numbers"
-        # A name of its own for `sleep`, so that the test finds those of its own program and no others.
+        # The tool under a name of its own only sleeps, and the test finds those of its own program and no others.
         self.sleep = Path(folder.name) / f"rest-{os.getpid()}-{random.randrange(10**9)}"
-        self.sleep.symlink_to("/bin/sleep" if Path("/bin/sleep").exists() else subprocess.run(
-            ["sh", "-c", "command -v sleep"], capture_output=True, text=True, check=True).stdout.strip())
+        self.sleep.symlink_to(self.tool)
         self.addCleanup(subprocess.run, ["pkill", "-9", "-f", str(self.sleep)])
 
     def start(self, what: str, *args) -> subprocess.Popen:
-        # A shell turns Ctrl-C off for what it starts in the background, and this test may be such a program.
+        # A shell turns Ctrl-C off for what it starts in the background, and `nohup` the end of the terminal. This test may be such a program.
         program = subprocess.Popen([self.tool, what, self.path, self.sleep, *map(str, args)], stdout=subprocess.PIPE,
-                                   preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                                   preexec_fn=lambda: [signal.signal(each, signal.SIG_DFL) for each in (signal.SIGINT, signal.SIGHUP)])
         self.addCleanup(program.stdout.close)
         self.addCleanup(program.wait)
         self.addCleanup(program.kill)
@@ -253,6 +260,15 @@ class TestProgramEnd(unittest.TestCase):
         self.assertEqual(sorted(self.running()), sorted(first + self.numbers(".2")))
         program.kill()
         self.all_end()
+
+    def test_a_program_that_starts_no_child_has_no_guard_in_it(self):
+        childless = self.built("Childless", """import Library.System.{File, Process};
+void main() { Console.print(File.exists(Process.executablePath()) && Process.pid() > 0); }
+""")
+        self.assertIn(b"BTRC_GUARD", self.tool.read_bytes())
+        self.assertNotIn(b"BTRC_GUARD", childless.read_bytes())
+        ran = subprocess.run([childless], env={**os.environ, "BTRC_GUARD": "0"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(ran.stdout, "true\n")
 
     def test_a_program_that_is_asked_to_end_finishes_first(self):
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
