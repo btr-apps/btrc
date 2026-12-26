@@ -13,7 +13,8 @@ const i32 SCENE_STEP = 512;
 class SceneTextures {
 	private const GPUDevice device;
 	private const ShaderCalls shaders;
-	private const GPUSampler smooth;
+	/// Reads between the pixels of one level.
+	const GPUSampler smooth;
 	/// What has been drawn so far.
 	GPUTexture picture;
 	/// The same as it was when a material was reached, and its softer levels: 1, 3, 5 and 7 in `odd`, and 2, 4, 6 and 8 in `even`.
@@ -26,10 +27,10 @@ class SceneTextures {
 	private i32 width = 1;
 	private i32 height = 1;
 
-	SceneTextures(GPUDevice device, ShaderCalls shaders, GPUSampler smooth) {
+	SceneTextures(GPUDevice device, ShaderCalls shaders) {
 		self.device = device;
 		self.shaders = shaders;
-		self.smooth = smooth;
+		self.smooth = device.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest, label = "smooth"));
 		self.picture = pictureOf(device, SCENE_STEP, SCENE_STEP, GPUFormat.BGRA8Unorm, "picture");
 		self.sharp = pictureOf(device, SCENE_STEP, SCENE_STEP, GPUFormat.BGRA8Unorm, "sharp");
 		self.odd = levelsOf(device, SCENE_STEP / 2, SCENE_STEP / 2, "odd levels");
@@ -43,6 +44,7 @@ class SceneTextures {
 	@closes @noThrow void close() {
 		self.halves = null;
 		self.shows = null;
+		self.smooth.close();
 		self.picture.close();
 		self.sharp.close();
 		self.odd.close();

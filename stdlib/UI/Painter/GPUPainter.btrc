@@ -27,7 +27,6 @@ public class GPUPainter {
 	private const GPUBuffer shapes;
 	private const GPUBuffer glasses;
 	private const GPUTexture letters;
-	private const GPUSampler smooth;
 	private const SceneTextures scene;
 	private GPURenderPipeline? over = null;
 	private GPURenderPipeline? take = null;
@@ -37,7 +36,8 @@ public class GPUPainter {
 	public GPUPainter(GPUDevice device, DrawList list) {
 		self.device = device;
 		self.list = list;
-		self.shaders = ShaderCalls(device);
+		ShaderCalls shaders = ShaderCalls(device);
+		self.shaders = shaders;
 		self.uploads = UploadRing(device, FRAME_BYTES * 3, FRAME_BYTES);
 		self.order = tableOf(device, list.order.asBytes(), "order");
 		self.instances = tableOf(device, list.instances.asBytes(), "instances");
@@ -46,9 +46,8 @@ public class GPUPainter {
 		self.looks = tableOf(device, list.looks.asBytes(), "looks");
 		self.shapes = tableOf(device, list.shapes.asBytes(), "shapes");
 		self.glasses = tableOf(device, list.glasses.asBytes(), "glasses");
-		self.smooth = device.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest, label = "smooth"));
 		self.letters = device.createTextureWithDesc(GPUTextureDesc(i32(GLYPH_SIDE), i32(GLYPH_SIDE), format = GPUFormat.R8Unorm, usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(list.glyphs.layers), label = "letters"));
-		self.scene = SceneTextures(device, self.shaders, self.smooth);
+		self.scene = SceneTextures(device, shaders);
 	}
 
 	~GPUPainter() {
@@ -61,7 +60,6 @@ public class GPUPainter {
 		self.take = null;
 		self.behind = null;
 		self.scene.close();
-		self.smooth.close();
 		self.glasses.close();
 		self.order.close();
 		self.instances.close();
@@ -143,7 +141,7 @@ public class GPUPainter {
 		encoder.setRenderPipeline(pipeline.id);
 		self.shaders.bind(encoder, GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), frame));
 		if (way == WAY_BEHIND) {
-			self.shaders.bind(encoder, GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.smooth.argument(), frame));
+			self.shaders.bind(encoder, GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.scene.smooth.argument(), frame));
 		} else {
 			self.shaders.bind(encoder, GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
 		}
@@ -207,7 +205,7 @@ public class GPUPainter {
 		PaintFrame frame = PaintFrame(f32x2(1.0), f32x2(0.0), 1.0, 0.0, f32x2(1.0));
 		ShaderModule corner = self.shaders.module(GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), frame));
 		ShaderModule pixel = self.shaders.module(GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
-		ShaderModule behind = self.shaders.module(GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.smooth.argument(), frame));
+		ShaderModule behind = self.shaders.module(GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.scene.smooth.argument(), frame));
 		self.over = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [puts], topology = GPUTopology.TriangleStrip, label = "painter"));
 		self.take = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [takes], topology = GPUTopology.TriangleStrip, label = "painter that takes light"));
 		self.behind = self.device.createRenderPipeline(RenderPipelineDesc(corner, behind, [puts], topology = GPUTopology.TriangleStrip, label = "painter of materials"));
