@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import replace
 from pathlib import Path
@@ -132,8 +133,13 @@ class Source:
     def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c"):
         ends, self.included, self.files = "".join(f'"{VALUES}:{name}" {name}\n' for name in names), [], []
         whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n' + (f'#line 1 "{VALUES}"\n{ends}' if ends else "")
-        ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole.encode(),
-                             env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/")
+        # Not through a pipe: the compiler prints before it reads. With many open pipes, macOS says that one can take
+        # more when it can't, and then this process and the compiler wait for each other.
+        with tempfile.TemporaryFile() as given:
+            given.write(whole.encode())
+            given.seek(0)
+            ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], stdin=given,
+                                 env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/")
         said = ran.stderr.decode(errors="replace")
         errors = [line for line in said.splitlines() if FAILED.search(line)]
         self.text, self.error = ran.stdout, "" if ran.returncode == 0 else next(
