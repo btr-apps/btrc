@@ -20,13 +20,13 @@ const u64 QT_COLOR_BITS = PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_D
 const u64 QT_LEVEL_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_PROGRESS;
 const f64 QT_LEVEL_WARNING = 0.75;
 const f64 QT_LEVEL_DANGER = 0.9;
+/// How large Qt's styles show the symbol of a button.
+const f64 BUTTON_SYMBOL = 16.0;
 
 /// A text for a control in which `&` marks the letter that Alt presses.
 string withoutMarks(string text) {
 	return text.contains("&") ? text.replace("&", "&&") : text;
 }
-/// How large Qt's styles show the symbol of a button.
-const f64 BUTTON_SYMBOL = 16.0;
 
 class QtControls {
 	private const Qt qt;
