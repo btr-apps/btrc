@@ -241,7 +241,7 @@ symbols = [
 	"Microsoft.UI.Xaml.Controls.ScrollViewer.VerticalScrollMode",
 	"Microsoft.UI.Xaml.Controls.ScrollViewer.HorizontalScrollBarVisibility",
 	"Microsoft.UI.Xaml.Controls.ScrollViewer.VerticalScrollBarVisibility",
-	"Microsoft.UI.Xaml.Controls.ScrollViewer.ViewChanged",
+	"Microsoft.UI.Xaml.Controls.ScrollViewer.ViewChanged()",
 	"Microsoft.UI.Xaml.Controls.MenuFlyout",
 	"Microsoft.UI.Xaml.Controls.MenuFlyout.Items",
 	"Microsoft.UI.Xaml.Controls.MenuFlyout.ShowAt",

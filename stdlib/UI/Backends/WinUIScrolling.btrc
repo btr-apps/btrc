@@ -105,6 +105,8 @@ class WinUIScrolling {
 				host.dispatchScroll(node, toX - fromX, toY - fromY);
 				session.sync();
 			}
+			// WinUI can draw before the next layout, so what is in a document that went back to its proper place moves with it now.
+			self.placeMoved();
 		});
 	}
 }

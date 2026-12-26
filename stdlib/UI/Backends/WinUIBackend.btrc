@@ -506,7 +506,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (peer.isLayer) {
 			self.views.raise(peer.view);
 		}
-		peer.scroll.view?.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
+		peer.scroll.view?.onViewChanged(peer.handlers, () => {
 			@weak(self)?.scrolling.follow(handle);
 		});
 		if (isWinUIControl(kind)) {
@@ -690,7 +690,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (self.live != null && ((dirtyMask & PROP_BIT_ITEM) != 0 || !peer.isAsked)) {
 			self.reading.tell(self, handle, peer);
 		} else if (peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE)) != 0) {
-			self.reading.name(tree, handle, peer);
+			self.reading.rename(self, tree, handle, peer);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, tree.isFocused(handle));
@@ -768,14 +768,15 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Does what waits for the layout: places what is in the documents that have moved, draws the pictures, and gives the keys to a control that
-	/// is seen now.
+	/// Does what waits for the layout: places what is in the documents that have moved, names the items that show something else, draws the
+	/// pictures, and gives the keys to a control that is seen now.
 	private void settle() {
 		ViewTree? tree = self.tree;
 		if (tree == null || self.isClosed || self.window.isClosed) {
 			return;
 		}
 		self.scrolling.placeMoved();
+		self.reading.nameChanged(tree);
 		self.pictures.drawMarked(tree, self.peers, self.scale);
 		if (self.isFocusLeft) {
 			self.isFocusLeft = false;

@@ -1,5 +1,6 @@
 //! RuntimeTexts: the texts of a list for the Windows Runtime, and texts that a function of it gave.
 
+import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
 import Library.Interop.WindowsRuntime.{RawLentText, RawText, RuntimeObject};
 
@@ -33,6 +34,19 @@ public class RuntimeTexts implements IRuntimeItems {
 	}
 }
 
+/// A text for one call of a function of the Windows Runtime, as the number that the function takes. It makes no object, and `endText` has to
+/// end it.
+public u64 madeText(string text) {
+	return text == "" ? 0 : WindowsCreateString(text, u32(UTF8.utf16Length(text)));
+}
+
+/// Ends a text that `madeText` made, once the function has it.
+public void endText(u64 text) {
+	if (text != 0) {
+		WindowsDeleteString(text);
+	}
+}
+
 /// The text at an address that a function of the Windows Runtime gave for one call.
 public string lentText(u64 address) {
 	return address == 0 ? "" : wideToUTF8(WindowsGetStringRawBuffer(address).readWideStringAt(0, i64(WindowsGetStringLen(address))));
@@ -43,6 +57,6 @@ public string givenText(u64 address) {
 	try {
 		return lentText(address);
 	} finally {
-		WindowsDeleteString(address);
+		endText(address);
 	}
 }

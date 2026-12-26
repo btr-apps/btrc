@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{WinUISliders, WinUIViews};
+import Library.UI.Backends.{Win32Text, WinUISliders, WinUIViews};
 import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
@@ -59,6 +59,15 @@ struct WinUIRing {
 	}
 }
 
+/// What WinUI was told of a label, so one that shows another item tells it only what is different.
+class ShownLabel {
+	string text = "";
+	SystemFont? font = null;
+	TextWrapping wrapping = TextWrapping.NoWrap;
+	TextTrimming trimming = TextTrimming.None;
+	i32 mostLines = 0;
+}
+
 void resizeTo(FrameworkElement view, Rect frame) {
 	view.width = frame.width;
 	view.height = frame.height;
@@ -75,6 +84,11 @@ class WinUIPeer {
 	/// What tells UI Automation of an item of a list, once the node has shown one. The canvas of a cell can't: WinUI shows only
 	/// controls, texts and pictures there.
 	ItemContainer? item = null;
+	/// What the item is called, and whether it gets another name before the next picture.
+	string itemName = "";
+	bool isRenamed = false;
+	/// What it shows as a label, once it has.
+	ShownLabel? label = null;
 	/// Whether it was asked already if it shows an item.
 	bool isAsked = false;
 	/// Whether UI Automation knows it as a list, because the views in it are items, or as a tree.
