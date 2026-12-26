@@ -142,6 +142,26 @@ class Asked {
 	return parts[(index + 1) & 3] == 0 ? 2 : 1;
 }
 
+/// Copies the secret, which leaves it in registers, and then calls a function of the C library that nothing has called before. A loader that
+/// looks for the function only now puts these registers on the stack first, deeper than what is cleared.
+class FirstCall {
+	private u64[4] secret = [0; 4];
+	private u64[4] copy = [0; 4];
+	private u64[2000] one = [0; 2000];
+	private u64[2000] two = [0; 2000];
+	@dataIndependentTiming FirstCall(MemoryRange<u8> key) {
+		for (i64 i = 0; i < 4; i += 1) {
+			self.secret[i] = Bytes.readU64LE(key, i * 8);
+		}
+	}
+	@dataIndependentTiming void run() {
+		self.copy = self.secret;
+		self.one = self.two;
+		@wipe(self.copy);
+		@wipe(self.secret);
+	}
+}
+
 /// Runs code in each place that can have the annotation, `levels` calls down, where nothing that runs later writes.
 i64 place(i64 levels, string what, MemoryRange<u8> key, MemoryRange<u64> out) {
 	if (levels > 0) {
@@ -255,6 +275,8 @@ MemoryRange<u8> run(string what, MemoryRange<u8> secret) {
 		careless(key);
 	} else if (words[0] == "copy") {
 		text.copyRange(0, secret, 0, 96);
+	} else if (words[0] == "firstCall") {
+		FirstCall(key).run();
 	} else if (words[0] == "aes") {
 		aes(words[1] == "128" ? key.subrange(0, 16) : key, text);
 	} else if (words[0] == "chacha") {
@@ -333,7 +355,7 @@ void main() {
 """.replace("SECONDS", str(SECONDS))
 OPERATIONS = (
     "nothing", "place constructor", "place destructor", "place method", "place getter", "place function", "place two", "place four",
-    "aes 128", "aes 256", "chacha", "refused aes", "refused chacha", "xchacha", "poly1305", "equals", "hmac 256", "hmac 384", "hkdf",
+    "firstCall", "aes 128", "aes 256", "chacha", "refused aes", "refused chacha", "xchacha", "poly1305", "equals", "hmac 256", "hmac 384", "hkdf",
     "pbkdf2", "blake2b", "blake2s", "shake", "stream", "record aes", "record chacha", "x25519 publicKey", "x25519 sharedSecret",
     "ed25519 publicKey", "ed25519 sign", "p256 publicKey",
     "p256 sharedSecret", "p256 sign", "p384 publicKey", "p384 sharedSecret", "p384 sign", "mlkem keyGen", "mlkem encapsulate", "mlkem decapsulate",
