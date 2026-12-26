@@ -247,11 +247,12 @@ public class Redmond extends DrawnTheme {
 
 	/// The knob gets larger under the pointer. Under a finger it gets longer, toward the middle of the track.
 	public override Look switchThumb(Part part) {
-		Look look = Look.on(self.paint(part, !part.isEnabled ? DISABLED : part.isOn ? ON_ACCENT : SECONDARY), self.paint(part, TEXT), part.height / 2.0);
+		f64 larger = part.isPressed || part.isHovered ? 2.0 : 0.0;
+		Look look = Look.on(self.paint(part, !part.isEnabled ? DISABLED : part.isOn ? ON_ACCENT : SECONDARY), self.paint(part, TEXT), (part.height + larger) / 2.0);
 		if (part.isOn && part.isEnabled) {
-			look = look.bordered(Edge(self.roundLight(part, part.height), 1.0));
+			look = look.bordered(Edge(self.roundLight(part, part.height + larger), 1.0));
 		}
-		return part.isPressed ? look.grown(5.0, 2.0).moved(x = part.isOn ? -1.5 : 1.5) : part.isHovered ? look.grown(2.0, 2.0) : look;
+		return part.isPressed ? look.grown(5.0, larger).moved(x = part.isOn ? -1.5 : 1.5) : look.grown(larger, larger);
 	}
 
 	public override Look sliderTrack(Part part) {

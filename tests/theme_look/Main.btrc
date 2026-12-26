@@ -68,10 +68,10 @@ void tellPlaces(UISession session) {
 
 DrawnTheme themeNamed(string name) {
 	switch (name) {
-		case "Redmond":
-			return Redmond();
 		case "Cupertino":
 			return Cupertino();
+		case "Redmond":
+			return Redmond();
 		case "SoMa":
 			return SoMa();
 		case "MountainView":
