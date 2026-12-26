@@ -346,16 +346,16 @@ void same(f64 found, f64 wanted, string call) {
 	for root in [Math.sqrt(-0.0), sqrt(-0.0)] {
 		same(root, -0.0, "sqrt(-0.0)");
 	}
-	for each in [(0.0, 0.0), (inf, inf), (-inf, nan), (-1.0, nan), (-5e-324, nan), (nan, nan)] {
+	for each in [(f64(0.0), f64(0.0)), (inf, inf), (-inf, nan), (-1.0, nan), (-5e-324, nan), (nan, nan)] {
 		var (x, root) = each;
 		same(Math.sqrt(x), root, f"Math.sqrt({x})");
 		same(sqrt(x), root, f"sqrt({x})");
 	}
-	for each in [(-inf, 0.0), (inf, inf), (-0.0, 1.0), (709.8, inf)] {
+	for each in [(-inf, f64(0.0)), (inf, inf), (-0.0, 1.0), (709.8, inf)] {
 		var (x, wanted) = each;
 		same(Math.exp(x), wanted, f"exp({x})");
 	}
-	for each in [(-0.0, -inf), (inf, inf), (-1.0, nan), (1.0, 0.0)] {
+	for each in [(f64(-0.0), -inf), (inf, inf), (-1.0, nan), (1.0, 0.0)] {
 		var (x, wanted) = each;
 		same(Math.log(x), wanted, f"log({x})");
 	}
@@ -373,23 +373,23 @@ void same(f64 found, f64 wanted, string call) {
 	same(Math.sin(inf), nan, "sin(inf)");
 	same(Math.cos(0.0), 1.0, "cos(0.0)");
 	same(Math.tan(-0.0), -0.0, "tan(-0.0)");
-	for each in [(-0.0, -0.0), (inf, right), (-inf, -right), (nan, nan)] {
+	for each in [(f64(-0.0), f64(-0.0)), (inf, right), (-inf, -right), (nan, nan)] {
 		var (x, wanted) = each;
 		same(Math.atan(x), wanted, f"atan({x})");
 	}
-	for each in [(1.0, right), (-1.0, -right), (1.5, nan), (-0.0, -0.0)] {
+	for each in [(f64(1.0), right), (-1.0, -right), (1.5, nan), (-0.0, -0.0)] {
 		var (x, wanted) = each;
 		same(Math.asin(x), wanted, f"asin({x})");
 	}
-	for each in [(1.0, 0.0), (-1.0, pi), (0.0, right), (-1.5, nan)] {
+	for each in [(f64(1.0), f64(0.0)), (-1.0, pi), (0.0, right), (-1.5, nan)] {
 		var (x, wanted) = each;
 		same(Math.acos(x), wanted, f"acos({x})");
 	}
-	for each in [(-27.0, -3.0), (-0.0, -0.0), (-inf, -inf)] {
+	for each in [(f64(-27.0), f64(-3.0)), (-0.0, -0.0), (-inf, -inf)] {
 		var (x, wanted) = each;
 		same(Math.cbrt(x), wanted, f"cbrt({x})");
 	}
-	for each in [(3.0, 4.0, 5.0), (nan, -inf, inf), (nan, 1.0, nan), (0.0, -0.0, 0.0), (1.7e308, 1.7e308, inf)] {
+	for each in [(f64(3.0), f64(4.0), f64(5.0)), (nan, -inf, inf), (nan, 1.0, nan), (0.0, -0.0, 0.0), (1.7e308, 1.7e308, inf)] {
 		var (x, y, wanted) = each;
 		same(Math.hypot(x, y), wanted, f"hypot({x}, {y})");
 	}

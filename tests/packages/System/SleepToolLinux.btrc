@@ -1,0 +1,13 @@
+//! A sleep of the tool that `strace` interrupts. C on Linux gives the field for a signal's function a name that only a macro knows, so no
+//! binding can set it.
+
+import Library.Core.Time.Clock;
+import Library.System.Terminal;
+
+/// Says whether it slept for all of `nanos`.
+void sleepThrough(i64 nanos) {
+	Stdio.writeStdout("asleep\n");
+	i64 start = Clock.monotonicNanos();
+	Clock.sleepNanos(nanos);
+	Console.print(Clock.monotonicNanos() - start >= nanos);
+}

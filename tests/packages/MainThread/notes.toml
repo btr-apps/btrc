@@ -1,0 +1,16 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+[written]
+"test_main_queue.MainQueues.test_each_value_is_taken_or_dropped_once" = ["MainThread eachValueIsTakenOrDroppedOnce", "MainThread aProgramEndsWhileItsJobsStillSend"]
+"test_main_queue.MainQueues.test_what_takes_the_values_is_not_shared_with_the_pool" = ["MainThread whatTakesTheValuesIsNotSharedWithThePool"]
+"test_stdlib_core.TestStdlibCorePrelude.test_phase_s0_lockfree_pools_and_subscription_closes" = ["MainThread aRingForOneWriter", "MainThread aRingForManyWriters", "MainThread twoThreadsWriteIntoOneRing", "MainThread aSlotHasRoomForOne", "MainThread aSlotBetweenTwoThreads", "Core anErrorInOneFunctionDoesNotKeepTheOthersFromTheChange", "Core bindingsThatAreGoneShowNothingMore", "CoreErrors aDoorThatNobodyCloses"]
+"test_timer.MainThreadWorkTests.test_a_handler_makes_a_queue_whose_jobs_run_once_the_threads_are_there" = ["MainThread aHandlerMakesAQueueWhoseJobsRunOnceTheThreadsAreThere"]
+"test_timer.MainThreadWorkTests.test_an_object_of_a_table_ends_in_the_job_that_lets_go_of_it" = ["MainThread anObjectOfATableEndsInTheJobThatLetsGoOfIt"]
+"test_timer.TimerTests.test_a_timer_calls_once_for_each_time_that_it_is_set_and_not_before" = ["MainThread aTimerCallsOnceForEachTimeThatItIsSetAndNotBefore"]
+"test_timer.TimerTests.test_a_timer_that_has_ended_never_calls_again" = ["MainThread aTimerThatHasEndedNeverCallsAgain"]
+"test_timer.TimerTests.test_many_threads_set_many_timers" = ["MainThread manyThreadsSetManyTimers"]
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_main_queue.MainQueues.test_the_address_sanitizer_finds_nothing" = "it compiles the program with a sanitizer; the btrc form shows the result, not a race"
+"test_main_queue.MainQueues.test_the_thread_sanitizer_finds_nothing" = "it compiles the program with a sanitizer; the btrc form shows the result, not a race"

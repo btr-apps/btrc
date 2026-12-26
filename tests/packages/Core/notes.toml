@@ -1,0 +1,69 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+[written]
+"test_collections.Collections.test_a_loop_over_anything_that_gives_pairs" = ["Core aListThatMakesItsPairs", "Core aLoopHasPairsOfItsOwn", "Core objectsInPairsEndWithTheirList", "CoreErrors aListOfThreesGivesNoPairs"]
+"test_commands.Commands.test_a_command_line_asks_for_a_secret" = ["Core aCommandLineAsksForASecret"]
+"test_commands.Commands.test_a_confirmation_is_for_the_same_arguments" = ["Core aConfirmationIsForTheSameArguments"]
+"test_commands.Commands.test_a_confirmation_is_for_the_same_secret" = ["Core aConfirmationIsForTheSameSecret"]
+"test_commands.Commands.test_a_secret_stays_out_of_the_journal_and_of_errors" = ["Core aSecretStaysOutOfTheJournalAndOfErrors"]
+"test_commands.Commands.test_command_lines_that_are_wrong" = ["Core commandLinesThatAreWrong"]
+"test_commands.Commands.test_help" = ["Core helpAndVersion", "Core aCommandThatIsMeantWhenNoneIsNamed"]
+"test_commands.Commands.test_mcp" = ["Core aServerNamesItselfAndItsTools", "Core callsHaveResultsAndRevisions", "Core messagesThatAreWrong"]
+"test_core_maps.TheProgramInside.test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand" = ["Core aDestructorThatChangesTheContainerWhereACallMakesItsOperand"]
+"test_core_maps.TheProgramInside.test_every_evicted_entry_is_heard_of_when_a_hash_throws" = ["Core everyEvictedEntryIsHeardOfWhenAHashThrows"]
+"test_core_operations.CoreOperations.test_bytes" = ["Core bytesDoWhatLoopsDo"]
+"test_core_operations.CoreOperations.test_bytes_that_wait_are_one_range" = ["Core bytesThatWaitAreOneRange"]
+"test_core_operations.CoreOperations.test_lists" = ["Core listsDoWhatLoopsDo"]
+"test_core_operations.CoreOperations.test_numbers" = ["Core finiteAndAlignedNumbers"]
+"test_core_operations.CoreOperations.test_queues_and_slots" = ["Core queuesAndSlots"]
+"test_core_text.BrotliStreams.test_damaged_streams" = ["Core damagedStreams"]
+"test_core_text.BrotliStreams.test_every_transform_of_a_word" = ["Core everyTransformOfAWord"]
+"test_core_text.BrotliStreams.test_every_word_of_the_dictionary" = ["Core everyWordOfTheDictionary"]
+"test_core_text.BrotliStreams.test_streams_of_another_encoder" = ["Core streamsOfAnotherEncoder"]
+"test_core_text.Characters.test_split_by_nothing_gives_whole_characters" = ["Core splitByNothingGivesWholeCharacters"]
+"test_core_text.Data.test_a_mistake_in_json_has_its_place" = ["Core aMistakeInJsonHasItsPlace"]
+"test_core_text.Data.test_a_mistake_in_toml_has_its_place" = ["Core aMistakeInTomlHasItsPlace"]
+"test_core_text.Data.test_json_is_read_by_its_keys" = ["Core jsonIsReadByItsKeys"]
+"test_core_text.Data.test_toml_dates_and_times" = ["Core tomlDatesAndTimes"]
+"test_core_text.DeflateCodes.test_only_the_codes_that_zlib_takes" = ["Core onlyTheCodesThatZlibTakes"]
+"test_core_text.RegularExpressions.test_a_glob_of_open_classes_takes_as_long_as_it_is" = ["Core aGlobOfOpenClassesTakesAsLongAsItIs"]
+"test_core_text.RegularExpressions.test_a_pattern_of_open_classes_takes_as_long_as_it_is" = ["Core aPatternOfOpenClassesTakesAsLongAsItIs"]
+"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = ["Core aSearchThatIsKeptAllocatesNothing", "Core whatASearchHasBetweenItsMatches", "Core onePatternServesSeveralThreads", "Core whereMatchesStart"]
+"test_core_text.RegularExpressions.test_the_longest_first_match_and_its_groups_are_those_of_an_exact_search" = ["Core theLongestFirstMatchAndItsGroupsAreThoseOfAnExactSearch"]
+"test_core_text.RegularExpressions.test_what_a_pattern_means_or_an_error" = ["Core whatAPatternMeans", "Core patternsThatAreRefused"]
+"test_core_text.Searches.test_a_search_takes_as_long_as_the_texts" = ["Core aSearchTakesAsLongAsTheTexts"]
+"test_core_text.ZipNames.test_a_count_of_entries_that_the_directory_has_no_room_for" = ["Core aCountOfEntriesThatTheDirectoryHasNoRoomFor"]
+"test_core_text.ZipNames.test_other_programs_read_the_names" = ["Core otherProgramsReadTheNames", "Core namesOfOtherProgramsKeepTheirBytes"]
+"test_main_queue.MainQueues.test_only_the_main_thread_has_the_queues" = ["CoreErrors aQueueOfItsOwn", "CoreErrors anObjectToKeep", "CoreErrors anObjectToLetGo", "CoreErrors whatIsKept", "CoreErrors allThatWaits", "CoreErrors waitingForMore", "CoreErrors watchingWrites", "CoreErrors aStateOfItsOwn"]
+"test_stdlib_core.TestStdlibCorePrelude.test_round1_soundness_aliasing_overflow_sort_map_and_ieee754" = ["Core lengthsThatOverflow", "Core aListCannotChangeWhileItIsSorted", "Core anErrorWhileAListIsSortedLosesNoItem", "Core aMapLetsGoOfWhatIsRemoved", "Core nanIsOneKey", "Core twoThreadsViewOneList", "Core functionsAtTheEndsOfTheirRange", "Bytes aWriteIsSeenThroughAViewOfAnotherType", "CoreErrors aRangeOfBytesIsNoRangeOfBools", "CoreErrors theBytesOfBoolsCannotBeWritten"]
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_audit_regressions_and_negative_cases" = ["Core aWrongChecksumIsAnError", "Core prefixCodesOfBrotli", "Core foldersInAGlob", "Core patternsWithoutAMeaningOrAnEnd", "Core textOfOtherWidths", "Core aPoolOfBuffersTakesEachBackOnce"]
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_bytes_bits_bitstream_hashes_base64_and_math_python_cross_check" = ["Core bytesInBothOrders", "Core bitsOfAWord", "Core fieldsOfAFewBits", "Core base64AndHexadecimalDigits", "Core hashesOfText", "Core randomNumbersComeFromTheirSeed", "Core numbersOf128Bits", "Bytes thePublishedChecksums"]
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_compression_python_zlib_gzip_zipfile_interop_and_brotli" = ["Core streamsOfZlib", "Core otherProgramsReadWhatThisOneCompresses", "Core brotliReadsWhatItWrote", "Core noMoreThanTheLimitComesOut", "Core storedAndCompressedFiles", "Core archivesThatAreRefused"]
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_json_python_parity_toml_and_time_pre1970" = ["Core jsonIsWrittenAsPythonWritesIt", "Core jsonThatIsRefused", "Core aTapeIsSearchedByItsFieldsAndItems", "Core tomlInAllItsForms", "Core tomlThatIsRefused", "Core datesBeforeAndAfter1970", "Core timeOnAClockThatATestMoves"]
+"test_text_bytes.TextFromBytes.test_only_utf_8_becomes_a_string" = ["Core piecesOfTextWithBrokenOnesBetween", "Core oneByteAndAPartOfTheBytes"]
+"test_unicode.CodePoints.test_the_edges_of_every_property" = ["Core theEdgesOfEveryProperty"]
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released" = "it binds a C header of its own"
+"test_filter_steps.FilterSteps.test_views_get_the_right_rows_after_every_step" = "it runs with a changed copy of Library.Core"
+"test_profiles.ProfilesAndLines.test_a_release_build_leaves_out_what_nothing_uses" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_cli_profile_flag_runs_program" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_debug_profile_generic_instances_have_line_directives" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_debug_release_live_profiles_coexist_and_run" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_declarative_custom_profile_lines_template_and_bundled_lines" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_every_line_of_code_has_the_line_of_its_statement" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_moving_function_in_debug_profile_reuses_check_cache" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_release_and_live_profiles_on_gallery_with_classes_and_core" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_run_gives_the_program_its_arguments" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_select_btrd_files_handles_reducible_body_and_comment_split_target" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_unknown_profile_reports_e0004" = "it tests the profiles of the build"
+"test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "a btrc test fails on an engine that is never freed, and this one is not: a map of the host that refers to itself keeps it"
+"test_strings.Strings.test_a_text_that_is_too_long_for_quotes_in_c" = "it looks at the emitted C; Core aTextThatIsTooLongForAStringOfC has the output"
+"test_strings.Strings.test_f_strings_format_text_numbers_bools_and_formattable_objects" = "it looks at the emitted C; Core valuesBetweenTheText has the output"
+"test_strings.Strings.test_string_literals_print_escape_and_measure_utf8_bytes" = "it looks at the emitted C; Core escapesAndBytes has the output"
+"test_test_functions.TestFunctions.test_a_package_without_tests_has_an_empty_list" = "it needs a package without tests, which a package of tests isn't"
+"test_test_functions.TestFunctions.test_a_program_that_lists_no_tests_has_none" = "it looks at the emitted C"
+"test_texts_for_c.TextsForC.test_a_short_text_for_windows_becomes_utf_16_on_the_stack" = "it binds a C header of its own"
+"test_texts_for_c.TextsForC.test_a_text_for_objective_c_is_an_object_of_the_system_and_none_of_btrc" = "it binds a C header of its own"
+"test_texts_for_c.TextsForC.test_a_text_goes_to_c_where_it_is" = "it binds a C header of its own"

@@ -35,8 +35,15 @@
 "test_testing_tools.Windows.test_the_audit_sees_unreadable_text_and_buttons_without_a_name" = { digest = "00c69692181dddc9", tests = ["Testing theAuditSeesUnreadableTextAndButtonsWithoutAName"] }
 "test_testing_tools.Windows.test_the_first_key_after_a_change_of_commands_allocates_nothing" = { digest = "45ea8c7d710bcdd5", tests = ["Testing theFirstKeyAfterAChangeOfCommandsAllocatesNothing"] }
 "test_testing_tools.Windows.test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing" = { digest = "d6232663109f150a", tests = ["Testing theHarnessFailsAGoalNobodyMeasuredAndAnAppThatDidNothing"] }
+"test_stdlib_testing.TestLibraryTesting.test_expect_test_runner_and_test_dir" = { digest = "sb6216901504ca5b", tests = ["Testing checksThatHold", "Testing checksThatDoNotHold", "Testing aRunnerCountsAndNamesItsTests", "Testing aFolderThatNothingLeaves", "SystemErrors aFolderOfATest"] }
+"test_stdlib_testing.TestLibraryTesting.test_goals_f64_two_registries_and_cross_target_c11" = { digest = "sf5e38b9acf7c690", tests = ["Testing goalsAreHeldAgainstWhatWasMeasured", "Testing theTypesOfAReportOnThisSystem"] }
+"test_stdlib_testing.TestLibraryTesting.test_vrr_qa_tables_ui_telemetry_and_live_watchdog_with_symbolication" = { digest = "sfc118a6d73c8f5e", tests = ["Testing aFrameLastsOnePeriodOfItsDisplay", "Testing aRingOfFrames", "Testing framesGoToTheFileOfTheEnvironment", "Testing aStandstillIsSeenWithThePlaceInTheProgram", "Testing aWatchdogWithManyStandstills", "SystemErrors aThreadThatWatchesTheFrames"] }
+"test_test_functions.TestFunctions.test_the_list_has_every_test_of_the_package" = { digest = "s70a16d0211bbd7d", tests = ["Testing theListHasEveryTestOfAClass"] }
+"test_testing_checks.Audit.test_voiceover_hears_the_names" = { digest = "sec4d176ec154aa2", tests = ["Testing voiceOverReadsTheNames"] }
+"test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = { digest = "sa746984bfe958f7", tests = ["Testing onlyWhatIsInTheSamePopoverOverlaps"] }
+"test_testing_checks.Runs.test_a_walk_can_be_repeated_from_its_trace" = { digest = "s870ebf508ec948b", tests = ["Testing aWalkCanBeRepeatedFromItsTrace"] }
+"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = { digest = "sf734c8d927e4c40", tests = ["Testing aFailedCheckShowsTheValues"] }
+"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = { digest = "sdeb74d81fe1291e", tests = ["Testing vectorsAreComparedItemByItem"] }
+"test_testing_tools.Measurements.test_a_suite_holds_its_own_steps_to_its_budget" = { digest = "s960d1de65dafc79", tests = ["Testing aSuiteHoldsItsOwnStepsToItsBudget"] }
 
 [left]
-"test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = "no main without arguments"
-"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = "aFailedCheckShowsTheValues: line 1 that it prints is \"assertion failed [equal] at TestingTests.Expectations.AFailedCheckShowsTheValues:31: expected 4, got 3\", not \"assertion failed [equal] at Program.Program:15: expected 4, got 3\""
-"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""

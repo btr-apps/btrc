@@ -14,8 +14,8 @@ import Library.System.{Directory, File, MappedFile, OtherProcess, Process, Proce
 import SystemTests.HandedOver;
 import SystemTests.LinuxTool;
 import SystemTests.RawHanding;
-import SystemTests.RawSignalAction;
 import SystemTests.RawTool;
+import SystemTests.SleepTool;
 import SystemTests.Room;
 
 /// Reads a byte of each page of the file through a mapping, which then goes away with its memory.
@@ -26,7 +26,7 @@ i64 readMapped(string path) {
 		for (i64 at = 0; at < mapped.length; at += 4096) {
 			sum += mapped.readByteAt(at);
 		}
-		return sum + (ProcessMetrics.sample().rssBytes || 0);
+		return sum + ProcessMetrics.sample().rssBytes;
 	} finally {
 		mapped.close();
 	}
@@ -83,7 +83,8 @@ void runLate(string script, i64? most) {
 }
 
 /// How many of `count` runs of a program don't end with 0.
-i64 wrongRuns(string program, Vector<string> args, i64 count) {
+i64 wrongRuns(string program, string argument, i64 count) {
+	Vector<string> args = argument.isEmpty ? [] : [argument];
 	i64 wrong = 0;
 	for (i64 i = 0; i < count; i += 1) {
 		wrong += Process.runStatus(program, args) == 0 ? 0 : 1;
@@ -93,17 +94,22 @@ i64 wrongRuns(string program, Vector<string> args, i64 count) {
 
 /// Three runs of `script` that reach their limit, while another thread runs `beside`. Prints how many of the runs beside them went
 /// wrong, and the milliseconds of the quickest.
-void runBeside(string script, i32 limitMs, string beside, Vector<string> args, i64 count) {
-	Task<i64> other = spawn(() => wrongRuns(beside, args, count));
+void runBeside(string script, i32 limitMs, string beside, string argument, i64 count) {
+	Task<i64> other = spawn(() => wrongRuns(beside, argument, count));
 	i64 quickest = I64_MAX;
-	for (i64 i = 0; i < 3; i += 1) {
-		i64 start = Clock.monotonicNanos();
-		errorOf(() => {
-			Process.run("/bin/sh", ["-c", script], timeoutMs = limitMs);
-		});
-		quickest = Math.min(quickest, Clock.monotonicNanos() - start);
+	i64 wrong = 0;
+	try {
+		for (i64 i = 0; i < 3; i += 1) {
+			i64 start = Clock.monotonicNanos();
+			errorOf(() => {
+				Process.run("/bin/sh", ["-c", script], timeoutMs = limitMs);
+			});
+			quickest = Math.min(quickest, Clock.monotonicNanos() - start);
+		}
+	} finally {
+		wrong = other.join();
 	}
-	Console.print(f"{other.join()} {quickest / 1000000}");
+	Console.print(f"{wrong} {quickest / 1000000}");
 }
 
 /// Ends a process of another program, and says whether it ran before and is gone afterwards.
@@ -119,20 +125,6 @@ void end(i32 pid) {
 		Clock.sleepMillis(1);
 	}
 	Console.print(f"{ran} {OtherProcess.find(pid) == null}");
-}
-
-/// Sleeps while signals call a function of this program.
-void sleepThrough(i64 nanos) {
-	SignalHandler handler = SignalHandler((number) => {});
-	try {
-		handleSignal(handler, i32(SIGUSR1()), null);
-		Stdio.writeStdout("asleep\n");
-		i64 start = Clock.monotonicNanos();
-		Clock.sleepNanos(nanos);
-		Console.print(Clock.monotonicNanos() - start >= nanos);
-	} finally {
-		handler.close();
-	}
 }
 
 /// Says its number, and ends its first thread while another one goes on.
@@ -151,7 +143,7 @@ void takeTerminal(string path) {
 	sigaction standard = sigaction();
 	setAction(i32(SIGINT()), standard);
 	setAction(i32(SIGQUIT()), standard);
-	i32 terminal = open(path, i32(O_RDWR()));
+	i32 terminal = open(path, i32(O_RDWR()), 0);
 	for fd in [i32(0), 1, 2] {
 		copyDescriptor(terminal, fd);
 	}
@@ -199,9 +191,9 @@ void doAs(string command, string a, string b) {
 		case "late":
 			runLate(a, b.parseI64());
 		case "beside":
-			runBeside(a, 1000, "true", [], 12);
+			runBeside(a, 1000, "true", "", 12);
 		case "hidden":
-			runBeside("sleep 60", 300, a, ["0.2"], 20);
+			runBeside("sleep 60", 300, a, "0.2", 20);
 		case "end":
 			end(i32(number));
 		case "which":
@@ -209,13 +201,13 @@ void doAs(string command, string a, string b) {
 		case "peak":
 			Console.print(ProcessMetrics.sample().peakRSSBytes / 1048576);
 		case "readPeak":
-			i64 before = ProcessMetrics.sample().rssBytes || 0;
+			i64 before = ProcessMetrics.sample().rssBytes;
 			i64 length = File.readBytes(a).length;
 			Console.print(f"{length} {ProcessMetrics.sample().peakRSSBytes - before}");
 		case "memory":
 			i64 mapped = readMapped(a);
 			ProcessSnapshot now = ProcessMetrics.sample();
-			Console.print(f"{mapped} {now.rssBytes || 0} {now.peakRSSBytes}");
+			Console.print(f"{mapped} {now.rssBytes} {now.peakRSSBytes}");
 		case "sleep":
 			sleepThrough(number);
 		case "hold":

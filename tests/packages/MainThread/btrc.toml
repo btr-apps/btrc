@@ -2,4 +2,4 @@
 # as many of its tests have, can't be in a program that hands functions of the same type to a handler.
 [package]
 name = "MainThreadTests"
-stdlib = ["Library.Core", "Library.Testing"]
+stdlib = ["Library.Core", "Library.System", "Library.Testing"]

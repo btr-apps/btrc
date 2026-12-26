@@ -6,7 +6,8 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Text.TextBuffer;
 import Library.Core.Time.Clock;
-import Library.Testing.Expect;
+import Library.System.Process;
+import Library.Testing.{Expect, Test};
 
 class Ends {
 	Atomic<i64> ends;
@@ -167,12 +168,27 @@ i64 allocationsOfAPanel() {
 	return panel.allocations;
 }
 
-/// The program ends while eight jobs still send. tests/test_main_queue.py runs this once more with the sanitizers of the C compiler.
 @test(timeoutMs = 120000) void eachValueIsTakenOrDroppedOnce() {
 	handValues(2000);
+}
+
+/// The argument with which this program ends while eight jobs still send.
+const string ENDS_WHILE_JOBS_SEND = "--ends-while-jobs-send";
+
+void endWhileJobsSend() {
 	Working working = Working();
 	working.begin();
 	MainThread.keep(working);
+}
+
+/// A program for tests waits five seconds for its jobs, and then says what they still have. tests/test_main_queue.py runs this once more with
+/// the sanitizers of the C compiler.
+@test(timeoutMs = 60000) void aProgramEndsWhileItsJobsStillSend() {
+	Test.needs(TestNeed.ChildProcesses);
+	ProcessOutput ended = Process.run(Process.executablePath(), [ENDS_WHILE_JOBS_SEND], timeoutMs = 50000);
+	Expect.equal(ended.exitCode, 0, ended.stderr);
+	Expect.equal(ended.stdout, "");
+	Expect.isTrue(ended.stderr.isEmpty || ended.stderr.startsWith("btrc: these objects are still in use by a job that runs"), ended.stderr);
 }
 
 /// A shared text can't be written in place, so each value would allocate.

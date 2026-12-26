@@ -42,7 +42,9 @@ i64 counted(string setup, string step) {
 	engine.eval(filled(setup));
 	CompiledScript script = engine.compile(filled(f"for (let i = 0; i < {ITERATIONS}; i += 1) \{ {step} \} 0"));
 	engine.run(script);
-	return engine.instructionsUsed;
+	i64 used = engine.instructionsUsed;
+	engine.close(); // its function `again` has it
+	return used;
 }
 
 /// A unit of work is 64 bytes. A step may go over its text up to five times.
@@ -132,6 +134,8 @@ string where(ScriptPermissions permissions, string source) {
 		return f"cancelled in line {error.line}";
 	} catch (ScriptSandboxError error) {
 		return f"line {error.line}: {error.text}";
+	} finally {
+		engine.close(); // its function has it
 	}
 }
 
@@ -191,6 +195,7 @@ string where(ScriptPermissions permissions, string source) {
 		i64 taken = ProcessMetrics.sample().cpuNanos - start;
 		Expect.lessOrEqual(taken, tenTimes * 20, f"the name takes {tenTimes / 10} ns ({hash})");
 	}
+	engine.close(); // its function has it
 	Expect.equal(said[0], "1000");
 	Expect.equal(said[1].split(":")[0], "limit");
 }

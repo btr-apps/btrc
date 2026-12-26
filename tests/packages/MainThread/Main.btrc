@@ -1,7 +1,12 @@
-//! The program of these tests.
+//! The program of these tests, which one of them starts again to see how it ends.
 
 import Library.Testing.TestProgram;
+import MainThreadTests.HandedValuesTest;
 
 i32 main(Vector<string> args) {
+	if (args.length > 1 && args[1] == ENDS_WHILE_JOBS_SEND) {
+		endWhileJobsSend();
+		return 0;
+	}
 	return TestProgram.run(@tests(), args);
 }

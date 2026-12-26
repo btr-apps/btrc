@@ -4,7 +4,7 @@
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Interop.Posix.Raw;
-import Library.System.{Env, TargetOS};
+import Library.System.{Env, TargetOS, Terminal};
 import SystemTests.RawHanding;
 
 (sockaddr_un, u32) placeOf(string path) {
@@ -22,7 +22,7 @@ MemoryRange<u8> messageOf(MemoryRange<u8> byte, MemoryRange<u64> piece, MemoryRa
 	ByteWriter message = ByteWriter();
 	message.writeU64LE(0); // no address
 	message.writeU64LE(0);
-	message.writeU64LE(addressOfPieces(piece, nothing).rawAddress());
+	message.writeU64LE(addressOf(piece.asBytes(), nothing).rawAddress());
 	message.writeU64LE(1);
 	message.writeU64LE(addressOf(control, nothing).rawAddress());
 	message.writeU64LE(u64(control.length)); // macOS has 4 bytes for the length and 4 for the flags, which are 0
@@ -57,7 +57,7 @@ void takeDescriptors(string path) {
 	MemoryRange<u8> byte = MemoryRange.allocate<u8>(1);
 	MemoryRange<u64> piece = MemoryRange.allocate<u64>(2);
 	MemoryRange<u8> control = controlOf(0, 0);
-	recvmsg(other, messageOf(byte, piece, control), 0);
+	receiveMessage(SYS_recvmsg(), other, messageOf(byte, piece, control), 0);
 	write(other, byte);
 }
 
@@ -68,7 +68,7 @@ void giveOutputs(string path) {
 	connect(other, place, length);
 	MemoryRange<u8> byte = MemoryRange.allocate<u8>(1);
 	MemoryRange<u64> piece = MemoryRange.allocate<u64>(2);
-	sendmsg(other, messageOf(byte, piece, controlOf(1, 2)), 0);
+	sendMessage(SYS_sendmsg(), other, messageOf(byte, piece, controlOf(1, 2)), 0);
 	if (read(other, byte) != 1) {
 		throw StateError("nobody took the descriptors");
 	}

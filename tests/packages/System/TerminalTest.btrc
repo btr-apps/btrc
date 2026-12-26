@@ -1,6 +1,5 @@
 //! Children of a program that has a terminal. Only POSIX has terminals like that.
 
-import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.System.{Process, Signal};
 import Library.Testing.{Expect, Test};
@@ -12,12 +11,12 @@ import SystemTests.RunningTool;
 ///
 /// macOS lets no program end whose last words nobody has read, unless its terminal is gone. So our end closes first.
 class ToolInTerminal {
-	@closes private const FileDescriptor ours;
+	private const i32 ours;
 	@closes private const ChildProcess child;
 
 	ToolInTerminal(Vector<string> words) {
 		i32 ours = posix_openpt(i32(O_RDWR()));
-		self.ours = FileDescriptor(ours);
+		self.ours = ours;
 		grantpt(ours);
 		unlockpt(ours);
 		Vector<string> command = toolCommand([f"--in-terminal={ptsname(ours)}"]);
@@ -30,14 +29,16 @@ class ToolInTerminal {
 		try {
 			self.child.kill(Signal.SIGKILL);
 		} catch (IError ended) {}
-		self.ours.close();
+		try {
+			close(self.ours);
+		} catch (IError closed) {}
 		self.child.close();
 	}
 
 	i32 pid { get => self.child.pid; }
 
 	void type(string text) {
-		self.ours.writeAll(text.toBytes());
+		write(self.ours, text.toBytes());
 	}
 
 	/// Reads what the terminal shows, the typed text included, until `want` was there so many times.
@@ -47,7 +48,7 @@ class ToolInTerminal {
 		while (shown.toString().split(want).length <= times) {
 			i64 count = 0;
 			try {
-				count = self.ours.readBytes(part);
+				count = i64(read(self.ours, part));
 			} catch (PlatformError ended) {
 				// Linux says so when the program has ended.
 			}

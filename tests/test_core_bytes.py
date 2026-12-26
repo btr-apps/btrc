@@ -6,6 +6,7 @@ From the repository root:
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -437,6 +438,18 @@ void main() {
 	Console.print(f"refused {refuses(() => { Bytes.readU64LE(bytes, last); })} {Bytes.tryReadU64BE(bytes, last - 3) == null}");
 }
 """)
+
+    def test_the_btrc_tests_have_no_undefined_behaviour(self):
+        """tests/packages/Bytes with a C compiler whose programs stop there, such as at an address that isn't aligned where C wants one that is."""
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "Bytes"
+            shutil.copytree(ROOT / "tests/packages/Bytes", package, ignore=shutil.ignore_patterns("build"))
+            script = Path(folder) / "compiler"
+            script.write_text('#!/bin/sh\nexec cc "$@" -fsanitize=undefined -fno-sanitize-recover=undefined\n')
+            script.chmod(0o755)
+            done = subprocess.run([sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(package), "--store", f"{folder}/store"], cwd=ROOT,
+                                  capture_output=True, text=True, env=os.environ | {"BTRC_CC": str(script), "PYTHONPATH": str(ROOT / "engine/python")})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_view_of_other_memory_can_be_written_at_any_address(self):
         half = [9, 9 << 16, 0, struct.unpack("2I", struct.pack("d", 1.5))[1]]

@@ -189,7 +189,7 @@ string digitsOf(Exact number, u64 factor, i64 times, u64 taken) {
 			f"{digits}e-{places}": bits + bits % 2, f"{digits}{zeros}1e-{places + 31}": bits + 1, f"{digitsOf(middle, factor, times, 1)}9e-{places + 1}": bits,
 		};
 		for text, each in wanted {
-			Expect.equal(Math.f64ToBits(Expect.notNull(text.parseF64())), each, text.slice(0, 80));
+			Expect.equal(Math.f64ToBits(Expect.notNull(text.parseF64())), each, text.slice(0, Math.min(text.length, 80)));
 		}
 	}
 }

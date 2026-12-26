@@ -1,0 +1,9 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_core_bytes.Ranges.test_a_big_endian_processor_is_refused" = "it tells the C compiler that the processor is big-endian"
+"test_core_bytes.Ranges.test_a_view_of_other_memory_can_be_written_at_any_address" = "it compiles the emitted C with several sets of flags of its own"
+"test_core_bytes.Ranges.test_long_loops_over_a_view_at_any_address" = "it compiles the emitted C with several sets of flags of its own"
+"test_core_bytes.Ranges.test_the_btrc_tests_have_no_undefined_behaviour" = "it compiles the emitted C with several sets of flags of its own"
+"test_core_bytes.Ranges.test_writes_of_two_types_keep_their_order" = "it compiles the emitted C with several sets of flags of its own"
