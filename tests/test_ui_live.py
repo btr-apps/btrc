@@ -1,14 +1,22 @@
 """What a person sees and does in a window goes on when live reload brings newer code.
 
+On Linux the second test needs the shell of test_gtk, which has weston and GTK.
+
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_ui_live
 """
 
+import contextlib
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import test_gtk
 from manifests import manifest
+from native_macos import live_session
 from tool_commands import LiveRun
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,17 +117,50 @@ void main() {
 }
 """
 
+PAGE = """import Library.UI.View.{UI, View};
+
+/// Says what the window called `name` shows, when it shows it.
+string shown(string name, string text) {
+	Console.print(f"{name} shows {text}");
+	return text;
+}
+
+public View page(string name) {
+	return UI.column([UI.label(shown(name, "one"))]);
+}
+"""
+
+# An app with two windows, which keeps no variable for either. It opens the second one by itself.
+TWO = """import Library.Core.Concurrency.MainQueue;
+import Library.UI.View.UI;
+import Live.Page;
+
+void main() {
+	MainQueue<i64>? steps = null;
+	UI.run((commands) => {
+		MainQueue<i64> values = MainQueue<i64>((_step) => { commands.execute("window.new"); });
+		steps = values;
+		values.sender.send(1);
+		return [UI.window("First", 320.0, 120.0).body(page("first"))];
+	}, newWindow = (_commands) => UI.window("Second", 320.0, 120.0).body(page("second")));
+}
+"""
+
 
 class LiveWindow(unittest.TestCase):
-    def test_an_edit_shows_in_the_window_that_is_open(self):
-        """The app's state, the focus, a text that is being typed, and how far each view is scrolled stay."""
+    def package(self, **texts: str) -> Path:
         directory = tempfile.TemporaryDirectory(prefix="btrc-ui-live-")
         self.addCleanup(directory.cleanup)
         package = Path(directory.name) / "Live"
         package.mkdir()
         (package / "btrc.toml").write_text(manifest("Live", "Library.Core", "Library.UI"))
-        for name, text in (("Model", MODEL), ("Screen", SCREEN), ("Main", MAIN)):
+        for name, text in texts.items():
             (package / f"{name}.btrc").write_text(text)
+        return package
+
+    def test_an_edit_shows_in_the_window_that_is_open(self):
+        """The app's state, the focus, a text that is being typed, and how far each view is scrolled stay."""
+        package = self.package(Model=MODEL, Screen=SCREEN, Main=MAIN)
         stays = "focus name, name Wal, loud true, text at 120, songs at 400 from Song 20"
         run, printed, done = LiveRun(self, package, ROOT / "spec"), [f"first, {stays}"], ["start"]
         run.until(lambda: run.events())
@@ -135,6 +176,23 @@ class LiveWindow(unittest.TestCase):
             printed.append(f"{said}, {stays}")
         printed[-1] = printed[-1].replace("name Wal", "name Waltz") + ", the app has Waltz"
         self.assertEqual(run.ended(), (0, "".join(f"{line}\n" for line in printed), ""))
+
+    @(live_session if sys.platform == "darwin" else unittest.skipUnless(sys.platform.startswith("linux"), "needs a window of macOS or GTK"))
+    def test_a_second_window_that_the_app_opens_itself(self):
+        """Both windows show the newer code, though the app has no variable for either."""
+        package = self.package(Page=PAGE, Main=TWO)
+        display = test_gtk.GtkTests().display() if sys.platform.startswith("linux") else contextlib.nullcontext({})
+        with display as environment, mock.patch.dict(os.environ, {**environment, "BTRC_GUI_BACKGROUND": "1"}):
+            run, printed = LiveRun(self, package, ROOT / "spec"), []
+            for before, text in ((None, "one"), ("one", "two"), ("two", "three")):
+                if before:
+                    path = package / "Page.btrc"
+                    path.write_text(path.read_text().replace(f'"{before}"', f'"{text}"'))
+                printed += [f"first shows {text}", f"second shows {text}"]
+                run.until(lambda: len(run.output.read_text().splitlines()) >= len(printed))
+                self.assertEqual(sorted(run.output.read_text().splitlines()), sorted(printed))
+            self.assertEqual((run.names(), run.errors.read_text()), (["start", "patch", "patch"], ""))
+            run.stop()
 
 
 if __name__ == "__main__":
