@@ -50,6 +50,8 @@ const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
 /// The corner of a segment, and the shadows of what lies over the window, in points.
 const f64 SEGMENT_CORNER = 20.0;
+/// How much of the color of its text lies over a segment that is pressed. Android takes about half of that for the focus.
+const u8 SEGMENT_MARK = 0x4D;
 const f64 POPOVER_SHADOW = 8.0;
 const f64 DIALOG_SHADOW = 24.0;
 /// How far the shade behind a dialog reaches over the edges of its layer, in points, so it's behind the bars of the system too.
@@ -251,7 +253,7 @@ void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLoo
 	bool isPlain = place != ButtonPlace.Alone;
 	if ((dirty & (PROP_BIT_CHILDREN | PROP_BIT_TITLE)) != 0) {
 		if (isPlain) {
-			View_setBackground(view, look.drawable(selectableItemBackground()));
+			View_setBackground(view, place == ButtonPlace.InRow ? look.rowButton() : look.drawable(selectableItemBackground()));
 		}
 		if (place == ButtonPlace.InRow) {
 			TextView_setGravity(view, GRAVITY_START);
@@ -370,17 +372,26 @@ void showSegments(ViewTree tree, Handle<View> handle, AndroidView view, AndroidL
 		if (button == null) {
 			continue;
 		}
-		Drawable ground = GradientDrawable_new();
-		GradientDrawable_setColor(ground, argbOf(i == selected ? accent : Color.transparent));
-		GradientDrawable_setStroke(ground, i32(Math.max(1.0, look.density)), argbOf(i == selected ? accent : line));
 		f32 first = i == 0 ? f32(SEGMENT_CORNER * look.density) : 0.0;
 		f32 last = i64(i) == options.length - 1 ? f32(SEGMENT_CORNER * look.density) : 0.0;
 		F32Array corners = F32Array.make(8);
 		corners.write([first, first, last, last, last, last, first, first].memoryRange());
-		GradientDrawable_setCornerRadii(ground, corners);
-		View_setBackground(button, ground);
-		TextView_setTextColor(button, argbOf(look.colorOf(i == selected ? Ink.AccentForeground : Ink.TextPrimary)));
+		i32 width = i32(Math.max(1.0, look.density));
+		Drawable ground = segmentShape(i == selected ? accent : Color.transparent, i == selected ? accent : line, width, corners);
+		Color ink = look.colorOf(i == selected ? Ink.AccentForeground : Ink.TextPrimary);
+		// A press and the focus are in the color of the text, which is seen on both grounds, and stay in the shape.
+		ColorStateList mark = ColorStateList_valueOf(argbOf(ink.withAlpha(SEGMENT_MARK)));
+		View_setBackground(button, RippleDrawable_new(mark, ground, segmentShape(Color.white, Color.white, width, corners)));
+		TextView_setTextColor(button, argbOf(ink));
 	}
+}
+
+Drawable segmentShape(Color ground, Color line, i32 width, F32Array corners) {
+	Drawable shape = GradientDrawable_new();
+	GradientDrawable_setColor(shape, argbOf(ground));
+	GradientDrawable_setStroke(shape, width, argbOf(line));
+	GradientDrawable_setCornerRadii(shape, corners);
+	return shape;
 }
 
 /// How far the value of `handle` is from its least to its most, from 0 to 1.
