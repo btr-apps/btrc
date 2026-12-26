@@ -1,0 +1,513 @@
+//! DomBackend: the views of an app as elements of a page.
+//!
+//! Each node has one element: the browser's own button, field, list or slider, or a box. Our layout says where it is, and the
+//! browser draws it, scrolls it and speaks of it to a screen reader. A change goes to the browser as one style for each element, and
+//! all changes of a frame go there together.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.RawDom;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+
+/// Closer places in a content are the same one.
+const f64 SAME_PLACE = 0.01;
+/// A place that the browser has rounded to its pixels is less than this away from the one that it got.
+const f64 ROUNDED = 1.0;
+
+class DomBackend implements IUIBackend {
+	private HandleMap<View, DomPeer> peers = HandleMap<View, DomPeer>();
+	const DomWindow window;
+	private const DomTextMeasurer measurer;
+	private const DomInput input = DomInput();
+	private const DomFrames frames;
+	private const DomPainter painter;
+	/// Who gets what a person does in the page.
+	@weak UISession? session = null;
+	/// The node that has the keys in the browser, or none.
+	private Handle<View> focusShown = Handle();
+	/// The dialogs that have to open when they are in the page and have their place.
+	private Vector<Handle<View>> opening = [];
+	ThemeMode themeMode { get; private set; }
+	private ThemeMode systemTheme;
+	private bool isClosed = false;
+
+	DomBackend() {
+		ThemeMode theme = themeOfPage();
+		self.window = DomWindow();
+		self.themeMode = theme;
+		self.systemTheme = theme;
+		self.measurer = DomTextMeasurer();
+		self.painter = DomPainter(theme);
+		self.frames = DomFrames((seenAt) => {
+			UISession? session = @weak(self).session;
+			if (session != null) {
+				session.showFrame(seenAt);
+			}
+		}, (_rate) => {
+			@weak(self)?.followWindow();
+		});
+		self.window.setTheme(theme);
+		self.window.watch(() => {
+			@weak(self)?.followWindow();
+		});
+		self.frames.start();
+	}
+
+	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.WebDom; }
+	public ITextMeasurer texts { get => self.measurer; }
+	Element root { get => self.window.root; }
+
+	public void attachSession(UISession? session) {
+		self.session = session;
+		if (session != null) {
+			self.input.start(self, self.root);
+			for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+				DomPeer? peer = self.peers.valueAt(slot);
+				if (peer != null) {
+					self.showTouch(session.host, self.peers.handleAt(slot), peer);
+				}
+			}
+			self.followWindow();
+		} else {
+			self.input.close();
+		}
+	}
+
+	@noThrow public void askForFrame() {
+		self.frames.ask();
+	}
+
+	public void showWindow() {
+		self.window.show();
+		self.openDialogs();
+	}
+
+	/// Tells the session how large the page is, how often and how finely the display shows it, what covers its edges, and the theme.
+	private void followWindow() {
+		UISession? session = self.session;
+		if (self.isClosed || session == null || session.isClosed) {
+			return;
+		}
+		self.window.watchScale();
+		if (self.measurer.followZoom()) {
+			session.measureAgain();
+		}
+		session.followWindow(self.window.size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, self.window.safeArea);
+		ThemeMode theme = themeOfPage();
+		if (theme != self.systemTheme) {
+			self.systemTheme = theme;
+			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		}
+	}
+
+	/// The node whose element `inner` is or is in, or none.
+	Handle<View> nodeOf(Element? inner) {
+		Element? element = inner == null ? null : Element_closest(inner, "[id]");
+		string id = element == null ? "" : Element_id(element);
+		i64? slot = id.startsWith("n") ? id.sliceFrom(1).parseI64() : null;
+		return slot != null && slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
+	}
+
+	ControlKind? kindOf(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		return peer == null ? null : peer.kind;
+	}
+
+	/// Whether the browser has a control for `node`, which handles its presses itself.
+	bool isControl(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		return peer != null && isDomControl(peer.kind);
+	}
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		// An element that is still in the slot belongs to a node that ended.
+		Handle<View> before = self.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
+		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind));
+		Element_setId(peer.element, f"n{handle.slot}");
+		self.peers[handle] = peer;
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		DomPeer? peer = self.peers.remove(handle);
+		self.measurer.forget(handle);
+		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
+		if (peer != null) {
+			self.takeFromScroll(peer.parent, handle);
+			peer.menu.menu?.close();
+			if (peer.kind == ControlKind.Window) {
+				Node_setTextContent(peer.element, "");
+			} else {
+				Element_remove(peer.element);
+			}
+		}
+	}
+
+	private void takeFromScroll(Handle<View> parent, Handle<View> child) {
+		DomPeer? above = self.peers[parent];
+		DomScroll? scroll = above.scroll;
+		i64 at = scroll == null ? -1 : scroll.children.indexOf(child);
+		if (scroll != null && at >= 0) {
+			scroll.children.removeAt(at);
+		}
+	}
+
+	public void attachChild(Handle<View> parent, Handle<View> child) {
+		DomPeer? above = self.peers[parent];
+		DomPeer? peer = self.peers[child];
+		if (above == null || peer == null) {
+			return;
+		}
+		peer.parent = parent;
+		DomScroll? scroll = above.scroll;
+		if (scroll != null) {
+			scroll.children.push(child);
+		}
+		Node_appendChild(scroll != null ? scroll.document : above.element, peer.element);
+		if (peer.kind == ControlKind.Dialog) {
+			self.opening.push(child);
+		}
+	}
+
+	public void detachChild(Handle<View> parent, Handle<View> child) {
+		DomPeer? peer = self.peers[child];
+		if (peer != null) {
+			self.takeFromScroll(parent, child);
+			peer.parent = Handle();
+			Element_remove(peer.element);
+		}
+	}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		DomPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		ControlKind kind = peer.kind;
+		if (kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
+			self.window.setTitle(tree.titleOf(handle));
+		}
+		syncDomControl(tree, handle, peer, dirtyMask);
+		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_FONT_SIZE | PROP_BIT_MOST_LINES)) != 0) {
+			peer.lineHeight = lineHeightOf(tree.fontSizeOf(handle) * self.measurer.zoom);
+			peer.mostLines = tree.mostLinesOf(handle);
+		}
+		if ((dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0 && kind != ControlKind.Window) {
+			string look = styleOf(tree, handle, kind, self.themeMode, self.measurer.zoom);
+			if (look != peer.look || kind == ControlKind.Label && (dirtyMask & PROP_BIT_MOST_LINES) != 0) {
+				peer.look = look;
+				self.writeStyle(peer);
+			}
+		}
+		if ((dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
+			self.painter.follow(tree, handle, peer);
+			self.painter.draw(peer, self.window.scale);
+		}
+		if (kind == ControlKind.Dialog && (dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			if (tree.isVisible(handle)) {
+				self.opening.push(handle);
+			} else {
+				HTMLDialogElement_close(peer.element);
+			}
+		}
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
+			self.showFocus(handle, peer, tree.isFocused(handle));
+		}
+		DomScroll? scroll = peer.scroll;
+		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			f64 zoom = tree.viewportZoomOf(handle);
+			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+		}
+	}
+
+	/// Writes the look and the place of an element at once. One that has no place yet gets its look with it.
+	private void writeStyle(DomPeer peer) {
+		Rect? frame = peer.frame;
+		if (frame == null) {
+			return;
+		}
+		if (peer.kind == ControlKind.Label) {
+			Element_setClassName(peer.element, peer.linesIn(frame.height) > 1 ? "n label lines" : "n label");
+		}
+		HTMLElement_setStyle(peer.element, peer.styleAt(frame));
+	}
+
+	/// The point of the window at which the places in the element of `parent` begin.
+	private Point originIn(DomPeer? parent) {
+		Rect? rect = parent.rect;
+		if (parent == null || rect == null) {
+			return Point();
+		}
+		DomScroll? scroll = parent.scroll;
+		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+	}
+
+	private void place(DomPeer peer, Rect rect) {
+		// A dialog lies over the whole page, wherever it's in the tree.
+		Point origin = peer.kind == ControlKind.Dialog ? Point() : self.originIn(self.peers[peer.parent]);
+		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		peer.rect = rect;
+		if (peer.frame != frame) {
+			peer.frame = frame;
+			if (peer.kind != ControlKind.Window) {
+				self.writeStyle(peer);
+			}
+		}
+	}
+
+	public void beginBatchArrange() {}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError("DomBackend.arrangeNode requires finite non-negative geometry");
+		}
+		DomPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		UISession? session = self.session;
+		if (peer.rect == null && session != null) {
+			self.showTouch(session.host, handle, peer);
+		}
+		Size before = peer.rect.size || Size();
+		self.place(peer, Rect(x, y, width, height));
+		if (before != Size(width, height) && (peer.kind == ControlKind.Image || peer.kind == ControlKind.Canvas)) {
+			self.painter.draw(peer, self.window.scale);
+		}
+		DomScroll? scroll = peer.scroll;
+		if (scroll != null) {
+			self.showContent(peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	public void endBatchArrange() {
+		self.openDialogs();
+	}
+
+	/// A view that a finger drags or zooms gets the moves of the finger, which would scroll the page or zoom it otherwise.
+	private void showTouch(ControlHost host, Handle<View> node, DomPeer peer) {
+		if (host.handlers[node].drag != null) {
+			Element_setAttribute(peer.element, "data-touch", "none");
+		} else if (host.handlers[node].pinch != null) {
+			Element_setAttribute(peer.element, "data-touch", "pan");
+		}
+	}
+
+	/// Opens the dialogs that are in the page now. The browser gives the keys to something in them, so what the session has said
+	/// comes after that.
+	private void openDialogs() {
+		if (self.opening.isEmpty || self.session == null) {
+			return;
+		}
+		for node in self.opening {
+			DomPeer? peer = self.peers[node];
+			if (peer != null && !HTMLDialogElement_open(peer.element)) {
+				HTMLDialogElement_showModal(peer.element);
+			}
+		}
+		self.opening.clear();
+		DomPeer? focused = self.peers[self.focusShown];
+		if (focused != null) {
+			HTMLElement_focus(focused.element);
+		}
+	}
+
+	/// Shows a content of the size `content` from `at` on in a scroll view. When the browser has scrolled there itself, it isn't told,
+	/// so it goes on with the momentum of the fingers.
+	private void showContent(DomPeer peer, DomScroll scroll, Size content, Point at) {
+		Rect seen = peer.rect || Rect();
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+		if (isWider || isLonger) {
+			HTMLElement_setStyle(scroll.document, f"width:{scroll.across.length}px;height:{scroll.down.length}px");
+		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
+			return;
+		}
+		f64 beforeX = scroll.across.document;
+		f64 beforeY = scroll.down.document;
+		f64 toX = scroll.across.show(at.x);
+		f64 toY = scroll.down.show(at.y);
+		if (toX != beforeX || toY != beforeY) {
+			self.moveDocument(peer, scroll);
+		}
+	}
+
+	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
+	private void moveDocument(DomPeer peer, DomScroll scroll) {
+		scroll.isOwn = true;
+		Element_setScrollLeft(peer.element, scroll.across.document);
+		Element_setScrollTop(peer.element, scroll.down.document);
+		for child in scroll.children {
+			DomPeer? shown = self.peers[child];
+			Rect? rect = shown.rect;
+			if (shown != null && rect != null) {
+				self.place(shown, rect);
+			}
+		}
+	}
+
+	/// Tells the session where the browser has scrolled `node`. That is in the same frame, since a browser says it right before.
+	void followScroll(ControlHost host, Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		DomScroll? scroll = peer.scroll;
+		if (peer == null || scroll == null || !host.tree.isValid(node)) {
+			return;
+		}
+		f64 nowX = Element_scrollLeft(peer.element);
+		f64 nowY = Element_scrollTop(peer.element);
+		bool wasOwn = scroll.isOwn;
+		scroll.isOwn = false;
+		if (wasOwn && Math.abs(nowX - scroll.across.document) < ROUNDED && Math.abs(nowY - scroll.down.document) < ROUNDED) {
+			return;
+		}
+		f64 fromX = scroll.across.shown;
+		f64 fromY = scroll.down.shown;
+		f64 toX = scroll.across.follow(nowX);
+		f64 toY = scroll.down.follow(nowY);
+		if (scroll.across.document != nowX || scroll.down.document != nowY) {
+			self.moveDocument(peer, scroll);
+		}
+		if (toX != fromX || toY != fromY) {
+			f64 zoom = host.tree.viewportZoomOf(node);
+			host.tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+			host.dispatchScroll(node, toX - fromX, toY - fromY);
+		}
+	}
+
+	/// Gives the keys to the element of `node` when it has got the focus, and takes them away when it has lost it.
+	private void showFocus(Handle<View> node, DomPeer peer, bool isFocused) {
+		if (isFocused == (self.focusShown == node)) {
+			return;
+		}
+		self.focusShown = isFocused ? node : Handle();
+		if (isFocused) {
+			HTMLElement_focus(peer.element);
+		} else {
+			HTMLElement_blur(peer.element);
+		}
+	}
+
+	/// Gives the focus to the node to which the browser has given the keys, as after Tab or a click into a field.
+	void followFocus(ControlHost host, Handle<View> node) {
+		if (node.isNone || node == self.focusShown || !host.tree.isValid(node) || !controlIsFocusable(host.tree.kindOf(node))) {
+			return;
+		}
+		if (self.nodeOf(Document_activeElement(Window_document())) != node) {
+			return;
+		}
+		self.focusShown = node;
+		host.setFocus(node);
+	}
+
+	/// Gives the host the text of the field `node`, unless it has it.
+	void takeText(ControlHost host, Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		if (peer == null || !isDomField(peer.kind)) {
+			return;
+		}
+		peer.text = HTMLInputElement_value(peer.element);
+		if (host.tree.textOf(node) != peer.text) {
+			host.dispatchSetText(node, peer.text);
+		}
+	}
+
+	/// Gives the host what a person has chosen in a switch, a picker or a segmented control. What the app doesn't take is put back.
+	void takeChoice(ControlHost host, Handle<View> node, ControlKind kind, Element target) {
+		DomPeer? peer = self.peers[node];
+		if (peer == null) {
+			return;
+		}
+		if (kind == ControlKind.Switch) {
+			bool isOn = HTMLInputElement_checked(target);
+			if (host.tree.isChecked(node) == isOn) {
+				host.withQuiet(() => {
+					host.tree.setChecked(node, !isOn);
+				});
+			}
+			host.dispatchToggle(node);
+			if (host.tree.isValid(node)) {
+				syncDomControl(host.tree, node, peer, PROP_BIT_CHECKED);
+			}
+			return;
+		}
+		if (kind != ControlKind.Picker && kind != ControlKind.SegmentedControl) {
+			return;
+		}
+		i64 chosen = kind == ControlKind.Picker ? i64(HTMLSelectElement_selectedIndex(target)) : HTMLInputElement_value(target).parseI64() || -1;
+		if (chosen >= 0) {
+			host.dispatchSelect(node, chosen);
+		}
+		if (host.tree.isValid(node)) {
+			syncDomControl(host.tree, node, peer, PROP_BIT_SELECTED_INDEX);
+		}
+	}
+
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		DomPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		peer.menu.menu?.close();
+		peer.menu = null;
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			peer.menu = KeptMenu(Menu("", [], commands, () => asked(@weak(self).menuPoint)));
+		}
+	}
+
+	/// Where the menu opens that is asked for now, or null for one that a key opens.
+	Point? menuPoint = null;
+
+	public void setThemeMode(ThemeMode theme) {
+		self.themeMode = theme;
+		self.window.setTheme(theme);
+		self.painter.setTheme(theme);
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			DomPeer? peer = self.peers.valueAt(slot);
+			if (peer != null && peer.kind == ControlKind.Canvas) {
+				self.painter.draw(peer, self.window.scale);
+			}
+		}
+	}
+
+	/// The page has the size that the browser gives it.
+	public void resizeSurface(f64 _width, f64 _height) {}
+
+	public void setBackingScale(f64 scale) {
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			DomPeer? peer = self.peers.valueAt(slot);
+			if (peer != null && (peer.kind == ControlKind.Canvas || peer.kind == ControlKind.Image)) {
+				self.painter.draw(peer, scale);
+			}
+		}
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.input.close();
+		self.frames.close();
+		self.window.close();
+		for peer in self.peers.slots {
+			peer.menu.menu?.close();
+		}
+		self.peers.clear();
+	}
+
+	~DomBackend() {
+		self.close();
+	}
+}

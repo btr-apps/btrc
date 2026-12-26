@@ -1,0 +1,247 @@
+//! DomDrawing: shows the shapes of a canvas, and pictures, in canvas elements of the browser.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Image;
+import Library.UI.Backends.{DomControls, DomPeers, DomStyle};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.RawDom;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.{Canvas, ImageFit, View};
+
+/// A picture, and the canvas element that has its pixels.
+class DomPicture {
+	const Image picture;
+	const Element pixels;
+
+	DomPicture(Image picture) {
+		self.picture = picture;
+		self.pixels = makeElement("canvas");
+		HTMLCanvasElement_setWidth(self.pixels, u32(picture.width));
+		HTMLCanvasElement_setHeight(self.pixels, u32(picture.height));
+		CanvasRenderingContext2D? pen = HTMLCanvasElement_getContext(self.pixels, "2d");
+		if (pen == null) {
+			throw PlatformError("HTMLCanvasElement.getContext", -1);
+		}
+		CanvasRenderingContext2D_putImageData(pen, ImageData_constructor(picture.bytes, u32(picture.width)), 0, 0);
+		// The browser reads the pixels in the program's memory, so it has to do that before they change.
+		HTMLCanvasElement_width(self.pixels);
+	}
+}
+
+/// What a canvas or an image shows.
+class DomShown {
+	Canvas? drawing = null;
+	DomPicture? picture = null;
+	ImageFit fit = ImageFit.Stretch;
+	/// The pictures that the last drawing of the canvas has used.
+	Vector<DomPicture> kept = [];
+}
+
+/// How far the letters of a font go above their line and below.
+struct DomLetters {
+	const f64 above;
+	const f64 below;
+}
+
+/// Draws what canvases and images show.
+class DomPainter {
+	private ThemeMode theme;
+	private Vector<string> inks = [];
+	private Vector<DomLetters?> letters = [];
+
+	DomPainter(ThemeMode theme) {
+		self.theme = theme;
+		self.setTheme(theme);
+	}
+
+	void setTheme(ThemeMode theme) {
+		self.theme = theme;
+		self.inks.clear();
+		for (i64 ink = 0; ink <= i64(Ink.Success); ink += 1) {
+			self.inks.push(cssColor(themeColor(theme, Ink(u8(ink)))));
+		}
+	}
+
+	/// Takes what `node` shows now.
+	void follow(ViewTree tree, Handle<View> node, DomPeer peer) {
+		DomShown shown = peer.shown || DomShown();
+		peer.shown = shown;
+		shown.drawing = peer.kind == ControlKind.Canvas ? tree.drawingOf(node) : null;
+		Image? picture = tree.imageOf(node);
+		DomPicture? before = shown.picture;
+		shown.picture = picture == null ? null : before != null && before.picture === picture ? before : DomPicture(picture);
+		shown.fit = tree.imageFitOf(node);
+		if (peer.kind != ControlKind.Image) {
+			return;
+		}
+		Node_setTextContent(peer.element, "");
+		DomPicture? now = shown.picture;
+		if (now != null) {
+			Node_appendChild(peer.element, now.pixels);
+		} else if (tree.iconOf(node) != IconKind.None) {
+			Element_setInnerHTML(peer.element, iconMarkup(tree.iconOf(node)));
+		}
+	}
+
+	/// Draws a canvas, or places the picture of an image, on a display with `scale` pixels for a point.
+	void draw(DomPeer peer, f64 scale) {
+		DomShown? shown = peer.shown;
+		Rect? rect = peer.rect;
+		if (shown == null || rect == null) {
+			return;
+		}
+		DomPicture? picture = shown.picture;
+		Rect at = picture == null ? Rect() : placeImage(Size(f64(picture.picture.width), f64(picture.picture.height)), rect.size, shown.fit, scale);
+		if (peer.kind == ControlKind.Image) {
+			if (picture != null) {
+				string sampling = shown.fit == ImageFit.Pixels ? "image-rendering:pixelated" : "";
+				HTMLElement_setStyle(picture.pixels, f"left:{at.x}px;top:{at.y}px;width:{at.width}px;height:{at.height}px;{sampling}");
+			}
+			return;
+		}
+		// Another width empties the canvas, also the same one again.
+		HTMLCanvasElement_setWidth(peer.element, u32(Math.ceil(rect.width * scale)));
+		HTMLCanvasElement_setHeight(peer.element, u32(Math.ceil(rect.height * scale)));
+		CanvasRenderingContext2D? pen = HTMLCanvasElement_getContext(peer.element, "2d");
+		if (pen == null) {
+			return;
+		}
+		CanvasRenderingContext2D_setTransform(pen, scale, 0.0, 0.0, scale, 0.0, 0.0);
+		if (picture != null && !at.isEmpty) {
+			CanvasRenderingContext2D_drawImage(pen, picture.pixels, at.x, at.y, at.width, at.height);
+		}
+		Canvas? drawing = shown.drawing;
+		if (drawing != null) {
+			self.drawShapes(pen, drawing, shown, rect.size, scale);
+		}
+	}
+
+	private void drawShapes(CanvasRenderingContext2D pen, Canvas canvas, DomShown shown, Size size, f64 scale) {
+		Vector<DomPicture> used = [];
+		Ink? inkNow = null;
+		for shape in canvas.shapes {
+			Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+			if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+				continue;
+			}
+			if (inkNow != shape.ink) {
+				inkNow = shape.ink;
+				CanvasRenderingContext2D_setFillStyle(pen, self.inks[i64(shape.ink)]);
+				CanvasRenderingContext2D_setStrokeStyle(pen, self.inks[i64(shape.ink)]);
+			}
+			switch (shape.kind) {
+				case ShapeKind.Box:
+					self.box(pen, area, shape.radius);
+				case ShapeKind.Outline:
+					self.outline(pen, area, shape.radius, shape.width);
+				case ShapeKind.Line:
+					if (shape.width > 0.0) {
+						CanvasRenderingContext2D_setLineWidth(pen, shape.width);
+						CanvasRenderingContext2D_beginPath(pen);
+						CanvasRenderingContext2D_moveTo(pen, shape.from.x, shape.from.y);
+						CanvasRenderingContext2D_lineTo(pen, shape.to.x, shape.to.y);
+						CanvasRenderingContext2D_stroke(pen);
+					}
+				case ShapeKind.Text:
+					self.text(pen, canvas.texts[shape.content], shape.font, area);
+				case ShapeKind.Picture:
+					if (!area.isEmpty) {
+						DomPicture picture = pictureIn(shown.kept, canvas.pictures[shape.content]) || pictureIn(used, canvas.pictures[shape.content]) || DomPicture(canvas.pictures[shape.content]);
+						used.push(picture);
+						CanvasRenderingContext2D_drawImage(pen, picture.pixels, area.x, area.y, area.width, area.height);
+					}
+				case ShapeKind.Wave:
+					self.wave(pen, canvas.waves[shape.content], area, size.width, scale);
+			}
+		}
+		shown.kept = used;
+	}
+
+	private void box(CanvasRenderingContext2D pen, Rect area, f64 radius) {
+		if (area.isEmpty) {
+			return;
+		}
+		f64 round = Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5);
+		if (round <= 0.0) {
+			CanvasRenderingContext2D_fillRect(pen, area.x, area.y, area.width, area.height);
+			return;
+		}
+		CanvasRenderingContext2D_beginPath(pen);
+		CanvasRenderingContext2D_roundRect(pen, area.x, area.y, area.width, area.height, round);
+		CanvasRenderingContext2D_fill(pen);
+	}
+
+	/// Draws the outline of a box inside of it. A canvas draws half of a line on each side of the path.
+	private void outline(CanvasRenderingContext2D pen, Rect area, f64 radius, f64 width) {
+		if (!(width > 0.0) || area.isEmpty) {
+			return;
+		}
+		if (width * 2.0 >= Math.min(area.width, area.height)) {
+			self.box(pen, area, radius);
+			return;
+		}
+		Rect line = Rect(area.x + width * 0.5, area.y + width * 0.5, area.width - width, area.height - width);
+		CanvasRenderingContext2D_setLineWidth(pen, width);
+		CanvasRenderingContext2D_beginPath(pen);
+		CanvasRenderingContext2D_roundRect(pen, line.x, line.y, line.width, line.height, Math.clamp(radius - width * 0.5, 0.0, Math.min(line.width, line.height) * 0.5));
+		CanvasRenderingContext2D_stroke(pen);
+	}
+
+	/// Writes `text` in the middle of the height of `area`, which cuts it off.
+	private void text(CanvasRenderingContext2D pen, string text, Font font, Rect area) {
+		if (area.isEmpty || text.isEmpty) {
+			return;
+		}
+		CanvasRenderingContext2D_setFont(pen, f"{typeScaleSize(font)}px {SYSTEM_FONT}");
+		DomLetters letters = self.lettersOf(pen, font);
+		CanvasRenderingContext2D_save(pen);
+		CanvasRenderingContext2D_beginPath(pen);
+		CanvasRenderingContext2D_rect(pen, area.x, area.y, area.width, area.height);
+		CanvasRenderingContext2D_clip(pen);
+		CanvasRenderingContext2D_fillText(pen, text, area.x, area.y + (area.height + letters.above - letters.below) * 0.5);
+		CanvasRenderingContext2D_restore(pen);
+	}
+
+	/// Measures `font`, which `pen` has already, when it's first used.
+	private DomLetters lettersOf(CanvasRenderingContext2D pen, Font font) {
+		i64 number = i64(font);
+		if (number >= self.letters.length) {
+			self.letters.resize(number + 1, null);
+		}
+		DomLetters? known = self.letters[number];
+		if (known != null) {
+			return known;
+		}
+		TextMetrics metrics = CanvasRenderingContext2D_measureText(pen, "x");
+		DomLetters made = DomLetters(TextMetrics_fontBoundingBoxAscent(metrics), TextMetrics_fontBoundingBoxDescent(metrics));
+		self.letters[number] = made;
+		return made;
+	}
+
+	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`.
+	private void wave(CanvasRenderingContext2D pen, const MemoryRange<f32> peaks, Rect area, f64 width, f64 scale) {
+		f64 pixel = 1.0 / Math.max(1.0, scale);
+		f64 middle = area.y + area.height * 0.5;
+		i64 first = i64(Math.floor(Math.max(0.0, area.x) / pixel));
+		i64 end = i64(Math.ceil(Math.min(width, area.right) / pixel));
+		CanvasRenderingContext2D_beginPath(pen);
+		for (i64 column = first; column < end; column += 1) {
+			f64 x = f64(column) * pixel;
+			f64 height = waveHeight(peaks, area, x, pixel);
+			CanvasRenderingContext2D_rect(pen, x, middle - height * 0.5, pixel, height);
+		}
+		CanvasRenderingContext2D_fill(pen);
+	}
+}
+
+DomPicture? pictureIn(Vector<DomPicture> pictures, Image wanted) {
+	for each in pictures {
+		if (each.picture === wanted) {
+			return each;
+		}
+	}
+	return null;
+}

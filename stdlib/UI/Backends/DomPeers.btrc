@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
+import Library.UI.Backends.DomDrawing;
 import Library.UI.ControlCatalog;
 import Library.UI.RawDom;
 import Library.UI.Services.Menu;
@@ -44,9 +45,10 @@ class DomPeer {
 	/// The most lines of a label, or 0 without a limit, and how far they are apart.
 	i64 mostLines = 0;
 	f64 lineHeight = 0.0;
-	/// The text that a field has in the browser, or the picture that an image has.
+	/// The text that a field has in the browser.
 	string text = "";
-	Element? picture = null;
+	/// What a canvas or an image shows.
+	DomShown? shown = null;
 	KeptMenu? menu = null;
 
 	DomPeer(ControlKind kind, Element element) {

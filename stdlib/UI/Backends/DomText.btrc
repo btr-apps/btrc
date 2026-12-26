@@ -149,5 +149,5 @@ class DomTextMeasurer implements ITextMeasurer {
 
 /// The number in a length such as `12.5px`, or null if there is none.
 f64? pixelsIn(string length) {
-	return length.endsWith("px") ? length.sliceTo(length.length - 2).parseF64() : null;
+	return length.endsWith("px") ? length.slice(0, length.length - 2).parseF64() : null;
 }

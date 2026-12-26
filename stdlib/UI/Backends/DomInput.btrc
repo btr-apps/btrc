@@ -1,0 +1,269 @@
+//! DomInput: what a person does in the page, as events for its `UISession`.
+//!
+//! The browser's own controls and scroll views work by themselves, and tell what came of it. The session gets what they don't
+//! take: presses and drags on other views, two fingers on a view that zooms, and keys. One listener for each kind of event serves
+//! the whole page.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{DomBackend, DomControls, DomKeys, DomPeers};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Inspection;
+import Library.UI.RawDom;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.View;
+
+/// How much a step of a wheel zooms while Control is held, which is how browsers tell of two fingers on a trackpad.
+const f64 WHEEL_ZOOM = 0.01;
+
+struct DomListener {
+	const Element on;
+	const string type;
+	const OnEvent call;
+
+	@noThrow DomListener(Element on, string type, @closes OnEvent call) {
+		self.on = on;
+		self.type = type;
+		self.call = call;
+	}
+}
+
+class DomInput {
+	@weak private DomBackend? backend = null;
+	private Vector<DomListener> listeners = [];
+	/// Whether the session has the press that is going on, and the pointer that presses.
+	private bool hasPress = false;
+	private i32 pressing = 0;
+	/// The finger that came second, where the two were last, and how far apart.
+	private bool isPinching = false;
+	private i32 second = 0;
+	private Point firstAt = Point();
+	private Point secondAt = Point();
+
+	DomInput() {}
+
+	void start(DomBackend backend, Element root) {
+		self.backend = backend;
+		Element page = Document_documentElement(Window_document());
+		self.on(root, "pointerdown", (live, session, event) => {
+			self.press(live, session, event);
+		});
+		self.on(root, "mousedown", (live, session, event) => {
+			// The browser would give its focus to what is under the pointer. The session has already said who has it.
+			Point at = Point(PointerEvent_clientX(event), PointerEvent_clientY(event));
+			if (!live.isControl(session.host.hitTest(at.x, at.y))) {
+				Event_preventDefault(event);
+			}
+		});
+		self.on(root, "pointermove", (live, session, event) => {
+			self.move(live, session, event);
+		});
+		self.on(root, "pointerup", (live, session, event) => {
+			self.release(live, session, event, false);
+		});
+		self.on(root, "pointercancel", (live, session, event) => {
+			self.release(live, session, event, true);
+		});
+		self.on(root, "wheel", (live, session, event) => {
+			self.wheel(session, event);
+		});
+		self.on(root, "scroll", (live, session, event) => {
+			live.followScroll(session.host, live.nodeOf(Event_target(event)));
+		});
+		self.on(root, "click", (live, session, event) => {
+			Handle<View> node = live.nodeOf(Event_target(event));
+			if (live.kindOf(node) == ControlKind.Button) {
+				session.host.held = heldIn(event);
+				session.host.dispatchClick(node);
+			}
+		});
+		self.on(root, "input", (live, session, event) => {
+			self.use(live, session, event, false);
+		});
+		self.on(root, "change", (live, session, event) => {
+			self.use(live, session, event, true);
+		});
+		self.on(root, "compositionend", (live, session, event) => {
+			live.takeText(session.host, live.nodeOf(Event_target(event)));
+		});
+		self.on(root, "focusin", (live, session, event) => {
+			live.followFocus(session.host, live.nodeOf(Event_target(event)));
+		});
+		self.on(root, "focusout", (live, session, event) => {
+			Handle<View> node = live.nodeOf(Event_target(event));
+			// When the whole page loses the keys, the person goes on in the field later.
+			if (session.host.editedNode == node && !node.isNone && Document_hasFocus(Window_document())) {
+				session.host.endTextEditing();
+			}
+		});
+		self.on(root, "cancel", (live, session, event) => {
+			if (live.kindOf(live.nodeOf(Event_target(event))) == ControlKind.Dialog) {
+				Event_preventDefault(event);
+				session.pressKey(KeyChord(KeyName.of("escape")));
+			}
+		});
+		self.on(page, "keydown", (live, session, event) => {
+			self.key(live, session, event);
+		});
+	}
+
+	private void on(Element element, string type, @ui Function<void(DomBackend, UISession, Event)> handle) {
+		DomListener made = DomListener(element, type, OnEvent((event) => {
+			DomBackend? live = @weak(self).backend;
+			UISession? session = live.session;
+			if (event == null || live == null || session == null || session.isClosed) {
+				return;
+			}
+			try {
+				handle(live, session, event);
+			} catch (IError error) {
+				session.report(error);
+			}
+		}));
+		self.listeners.push(made);
+		listen(made.call, element, type, true);
+	}
+
+	private void press(DomBackend live, UISession session, Event event) {
+		Point at = Point(PointerEvent_clientX(event), PointerEvent_clientY(event));
+		i32 pointer = PointerEvent_pointerId(event);
+		i64 time = timeOf(event);
+		if (!PointerEvent_isPrimary(event)) {
+			// A second finger makes a pinch of the press.
+			if (!self.isPinching && PointerEvent_pointerType(event) == "touch") {
+				if (self.hasPress) {
+					self.hasPress = false;
+					session.dispatchEvent(UISyntheticEvent.PointerCancel(time));
+				}
+				self.isPinching = true;
+				self.second = pointer;
+				self.secondAt = at;
+			}
+			return;
+		}
+		self.firstAt = at;
+		if (PointerEvent_button(event) != 0) {
+			return;
+		}
+		HeldKeys held = heldIn(event);
+		session.host.held = held;
+		bool isTheirs = live.isControl(session.host.hitTest(at.x, at.y));
+		self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+		self.pressing = pointer;
+		if (self.hasPress && PointerEvent_pointerType(event) != "touch") {
+			// The page hears of a mouse also outside of the browser then. A finger does that by itself.
+			Element_setPointerCapture(live.root, pointer);
+		}
+	}
+
+	private void move(DomBackend live, UISession session, Event event) {
+		if (!self.hasPress && !self.isPinching) {
+			return;
+		}
+		Point at = Point(PointerEvent_clientX(event), PointerEvent_clientY(event));
+		if (self.isPinching) {
+			f64 before = self.firstAt.distanceTo(self.secondAt);
+			if (PointerEvent_pointerId(event) == self.second) {
+				self.secondAt = at;
+			} else {
+				self.firstAt = at;
+			}
+			f64 now = self.firstAt.distanceTo(self.secondAt);
+			if (before > 0.0 && now > 0.0) {
+				session.dispatchEvent(UISyntheticEvent.Pinch((self.firstAt.x + self.secondAt.x) * 0.5, (self.firstAt.y + self.secondAt.y) * 0.5, now / before));
+			}
+			return;
+		}
+		if (PointerEvent_pointerId(event) == self.pressing) {
+			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, timeOf(event), heldIn(event)));
+		}
+	}
+
+	private void release(DomBackend live, UISession session, Event event, bool isCanceled) {
+		if (self.isPinching) {
+			self.isPinching = false;
+			return;
+		}
+		if (!self.hasPress || PointerEvent_pointerId(event) != self.pressing) {
+			return;
+		}
+		self.hasPress = false;
+		if (isCanceled) {
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(timeOf(event)));
+		} else {
+			session.dispatchEvent(UISyntheticEvent.PointerUp(PointerEvent_clientX(event), PointerEvent_clientY(event), timeOf(event), heldIn(event)));
+		}
+	}
+
+	private void wheel(UISession session, Event event) {
+		if (!PointerEvent_ctrlKey(event)) {
+			return;
+		}
+		f64 factor = Math.exp(-WheelEvent_deltaY(event) * WHEEL_ZOOM);
+		if (session.dispatchEvent(UISyntheticEvent.Pinch(PointerEvent_clientX(event), PointerEvent_clientY(event), factor))) {
+			Event_preventDefault(event);
+		}
+	}
+
+	/// Follows the use of a control of the browser. It `isEnd` when the change is kept, as after a drag of a slider.
+	private void use(DomBackend live, UISession session, Event event, bool isEnd) {
+		Element? target = Event_target(event);
+		Handle<View> node = live.nodeOf(target);
+		ControlKind? kind = live.kindOf(node);
+		if (target == null || kind == null) {
+			return;
+		}
+		if (isDomField(kind)) {
+			if (!isEnd && !InputEvent_isComposing(event)) {
+				live.takeText(session.host, node);
+			}
+		} else if (kind == ControlKind.Slider) {
+			session.host.dispatchSlider(node, HTMLInputElement_valueAsNumber(target), isEnd);
+		} else if (isEnd) {
+			live.takeChoice(session.host, node, kind, target);
+		}
+	}
+
+	/// Gives a key to the input method and to the field in which a person types, then to the session, and then to the browser. Tab
+	/// is the browser's: it also leaves the page.
+	private void key(DomBackend live, UISession session, Event event) {
+		if (KeyboardEvent_isComposing(event)) {
+			return;
+		}
+		HeldKeys held = heldIn(event);
+		KeyChord? pressed = chordOf(event, held);
+		if (pressed == null) {
+			return;
+		}
+		string name = pressed.key;
+		bool isPlain = !held.ctrl && !held.meta;
+		if (name == "tab" && isPlain && !held.alt) {
+			return;
+		}
+		if (isDomField(live.kindOf(session.host.focusedHandle) || ControlKind.Window)) {
+			bool isTyped = isPlain && name != "escape" && name != "return";
+			bool isEditing = held.isPrimary(session.isAppleShortcuts) && !held.alt && (name == "a" || name == "c" || name == "v" || name == "x" || name == "z" || name == "y");
+			if (isTyped || isEditing) {
+				return;
+			}
+		}
+		if (session.pressKey(pressed) || name == "escape" && session.host.hasDialog) {
+			Event_preventDefault(event);
+		}
+	}
+
+	@closes @noThrow void close() {
+		for listener in self.listeners {
+			try {
+				unlisten(listener.call, listener.on, listener.type, true);
+			} catch (IError ignored) {}
+			listener.call.close();
+		}
+	}
+}
+
+/// When `event` happened, on the clock of `Clock.monotonicNanos`.
+i64 timeOf(Event event) {
+	return i64(Event_timeStamp(event) * 1.0e6);
+}

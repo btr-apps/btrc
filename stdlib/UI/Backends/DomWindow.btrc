@@ -1,0 +1,135 @@
+//! DomWindow: the page of a browser as the window of an app.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{DomControls, DomStyle, DomText};
+import Library.UI.ControlCatalog;
+import Library.UI.RawDom;
+import Library.UI.ThemeCatalog;
+
+const string DARK_QUERY = "(prefers-color-scheme:dark)";
+const string FORCED_QUERY = "(forced-colors:active)";
+const string CONTRAST_QUERY = "(prefers-contrast:more)";
+
+/// The page, and what the browser says about it: its size, its scale, its theme, and what covers its edges.
+class DomWindow {
+	const Element root;
+	private const Element edges;
+	private OnEvent? changed = null;
+	private Vector<MediaQueryList> themes = [];
+	private MediaQueryList? scaleQuery = null;
+	private f64 watchedScale = 0.0;
+	private bool isClosed = false;
+
+	DomWindow() {
+		Element page = Window_document();
+		Element sheet = makeElement("style");
+		Node_setTextContent(sheet, domSheet());
+		Node_appendChild(Document_head(page), sheet);
+		self.root = makeControl(ControlKind.Window);
+		self.edges = makeElement("div");
+		Element_setClassName(self.edges, "edges");
+		Node_appendChild(Document_body(page), self.edges);
+		for query in [DARK_QUERY, FORCED_QUERY, CONTRAST_QUERY] {
+			self.themes.push(Window_matchMedia(query));
+		}
+	}
+
+	/// Calls `changed` from now on when the browser may have another size, scale or theme.
+	void watch(@ui Function<void()> changed) {
+		OnEvent call = OnEvent((_event) => {
+			try {
+				changed();
+			} catch (IError ignored) {}
+		});
+		self.changed = call;
+		listen(call, Window_window(), "resize", false);
+		listen(call, Window_window(), "focus", false);
+		listenViewport(call, Window_visualViewport(), "resize", false);
+		for media in self.themes {
+			listenMedia(call, media, "change", false);
+		}
+		self.watchScale();
+	}
+
+	/// A browser only says that the scale isn't what it was, so each scale is watched by itself.
+	void watchScale() {
+		f64 scale = self.scale;
+		OnEvent? changed = self.changed;
+		if (scale == self.watchedScale || self.isClosed || changed == null) {
+			return;
+		}
+		MediaQueryList? before = self.scaleQuery;
+		if (before != null) {
+			unlistenMedia(changed, before, "change", false);
+		}
+		MediaQueryList media = Window_matchMedia(f"(resolution:{scale}dppx)");
+		listenMedia(changed, media, "change", false);
+		self.scaleQuery = media;
+		self.watchedScale = scale;
+	}
+
+	Size size { get => Size(Math.max(1.0, Window_innerWidth()), Math.max(1.0, Window_innerHeight())); }
+	f64 scale { get => Window_devicePixelRatio(); }
+
+	/// How much of each edge the device or its keyboard covers.
+	Insets safeArea {
+		get {
+			CSSStyleDeclaration style = Window_getComputedStyle(self.edges);
+			f64 bottom = pixelsIn(CSSStyleDeclaration_getPropertyValue(style, "padding-bottom")) || 0.0;
+			VisualViewport seen = Window_visualViewport();
+			// A person who has zoomed into the page sees less of it, but nothing covers the rest.
+			if (VisualViewport_scale(seen) == 1.0) {
+				bottom = Math.max(bottom, Window_innerHeight() - VisualViewport_height(seen) - VisualViewport_offsetTop(seen));
+			}
+			return Insets(pixelsIn(CSSStyleDeclaration_getPropertyValue(style, "padding-left")) || 0.0, pixelsIn(CSSStyleDeclaration_getPropertyValue(style, "padding-top")) || 0.0, pixelsIn(CSSStyleDeclaration_getPropertyValue(style, "padding-right")) || 0.0, bottom);
+		}
+	}
+
+	void setTitle(string title) {
+		Document_setTitle(Window_document(), title);
+	}
+
+	/// Shows the browser's own controls and scroll bars as `theme` wants them.
+	void setTheme(ThemeMode theme) {
+		string scheme = theme == ThemeMode.Light ? "light" : theme == ThemeMode.Dark ? "dark" : "light dark";
+		HTMLElement_setStyle(Document_documentElement(Window_document()), f"color-scheme:{scheme};background:{cssColor(themeColor(theme, Ink.Surface))};color:{cssColor(themeColor(theme, Ink.TextPrimary))};accent-color:{cssColor(themeColor(theme, Ink.Accent))}");
+	}
+
+	void show() {
+		Node_appendChild(Document_body(Window_document()), self.root);
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		OnEvent? changed = self.changed;
+		if (changed == null) {
+			return;
+		}
+		try {
+			unlisten(changed, Window_window(), "resize", false);
+			unlisten(changed, Window_window(), "focus", false);
+			unlistenViewport(changed, Window_visualViewport(), "resize", false);
+			for media in self.themes {
+				unlistenMedia(changed, media, "change", false);
+			}
+			MediaQueryList? scale = self.scaleQuery;
+			if (scale != null) {
+				unlistenMedia(changed, scale, "change", false);
+			}
+			Element_remove(self.root);
+			Element_remove(self.edges);
+		} catch (IError ignored) {}
+		changed.close();
+	}
+}
+
+/// The theme that a person has chosen for the pages that they read.
+ThemeMode themeOfPage() {
+	if (MediaQueryList_matches(Window_matchMedia(FORCED_QUERY)) || MediaQueryList_matches(Window_matchMedia(CONTRAST_QUERY))) {
+		return ThemeMode.HighContrast;
+	}
+	return MediaQueryList_matches(Window_matchMedia(DARK_QUERY)) ? ThemeMode.Dark : ThemeMode.Light;
+}

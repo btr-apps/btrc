@@ -1,0 +1,62 @@
+//! DomApplication: an app in a page of a browser. The browser has the loop, so `run` returns at once.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.UI.Backends.{DomBackend, UIBackend};
+import Library.UI.RawDom;
+
+/// What a session starts with as the rate of the display, until the browser has shown two refreshes and `followWindow` tells the
+/// real one. Nothing moves before that.
+const f64 RATE_BEFORE_MEASURING = 1.0;
+/// The event by which a value for the main thread asks for a frame.
+const string WAKE = "btrc-wake";
+
+class DomApplication implements IUIApplication {
+	private DomBackend? opened = null;
+	private OnEvent? woken = null;
+	private OnTask? left = null;
+
+	DomApplication() {}
+
+	public bool isApple {
+		get {
+			string system = Navigator_platform();
+			return system.startsWith("Mac") || system.startsWith("iP");
+		}
+	}
+
+	public void run(Function<void()> open, Function<void()> end) {
+		OnEvent woken = OnEvent((_event) => {
+			self.opened?.askForFrame();
+		});
+		self.woken = woken;
+		listen(woken, Window_window(), WAKE, false);
+		MainThread.wakeWith(() => {
+			EventTarget_dispatchEvent(Window_window(), Event_constructor(WAKE));
+		});
+		OnTask left = OnTask((event) => {
+			try {
+				// A page that the browser keeps can be shown again.
+				if (event != null && !PageTransitionEvent_persisted(event)) {
+					end();
+				}
+			} catch (IError ignored) {}
+		});
+		self.left = left;
+		listenTask(left, Window_window(), "pagehide", false);
+		open();
+	}
+
+	public OpenedWindow openWindow(string title, f64 _width, f64 _height) {
+		if (self.opened != null) {
+			throw PlatformError("UI.run", kind = ErrorKind.Unsupported, detail = "a page has room for one window");
+		}
+		DomBackend backend = DomBackend();
+		self.opened = backend;
+		backend.window.setTitle(title);
+		return OpenedWindow(backend, backend.window.size, RATE_BEFORE_MEASURING, backend.window.scale, backend.themeMode);
+	}
+}
+
+IUIApplication platformApplication() {
+	return DomApplication();
+}

@@ -1,0 +1,44 @@
+//! DomKeys: how a browser names keys and modifier keys, and how a `KeyChord` does.
+
+import Library.Core.Text.UTF8;
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.RawDom;
+
+/// The modifier keys that were held during `event`.
+HeldKeys heldIn(Event event) {
+	return HeldKeys(PointerEvent_shiftKey(event), PointerEvent_ctrlKey(event), PointerEvent_altKey(event), PointerEvent_metaKey(event));
+}
+
+/// The name that a `KeyChord` has for the browser's `key`, or "" for a key that is only held, or writes nothing yet.
+string keyNameOf(string key) {
+	switch (key) {
+		case " ":
+			return "space";
+		case "Enter":
+			return "return";
+		case "ArrowUp":
+			return "up";
+		case "ArrowDown":
+			return "down";
+		case "ArrowLeft":
+			return "left";
+		case "ArrowRight":
+			return "right";
+		case "Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Dead", "Process", "Unidentified":
+			return "";
+		default:
+			return key.length <= KEY_NAME_BYTES ? key : "";
+	}
+}
+
+/// The key that `event` presses with its modifier keys, or null for one that writes nothing yet, such as an accent.
+KeyChord? chordOf(Event event, HeldKeys held) {
+	string key = KeyboardEvent_key(event);
+	if (held.alt && !held.ctrl || held.ctrl && held.alt) {
+		// Option on a Mac writes other characters, so the place of the key says which one it is.
+		string code = KeyboardEvent_code(event);
+		key = code.startsWith("Key") ? code.sliceFrom(3) : code.startsWith("Digit") ? code.sliceFrom(5) : key;
+	}
+	string name = keyNameOf(key);
+	return name.isEmpty ? null : KeyChord(KeyName.of(name), false, held.ctrl, held.alt, held.shift, held.meta);
+}

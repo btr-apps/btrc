@@ -8,6 +8,7 @@ callback TextCallback = undefined (DOMString text);
 
 [Exposed=Window]
 namespace Window {
+  readonly attribute EventTarget window;
   readonly attribute Document document;
   readonly attribute double devicePixelRatio;
   readonly attribute double innerWidth;
@@ -16,8 +17,6 @@ namespace Window {
   unsigned long requestAnimationFrame(FrameRequestCallback callback);
   MediaQueryList matchMedia(DOMString query);
   CSSStyleDeclaration getComputedStyle(Element element);
-  undefined addEventListener(DOMString type, EventListener callback, boolean capture);
-  undefined removeEventListener(DOMString type, EventListener callback, boolean capture);
 };
 
 [Exposed=Window]
@@ -65,14 +64,17 @@ interface MessagePort {
   undefined postMessage(long message);
 };
 
-[Exposed=Window]
+[Exposed=*]
 interface EventTarget {
+  constructor();
+  boolean dispatchEvent(Event event);
   undefined addEventListener(DOMString type, EventListener callback, boolean capture);
   undefined removeEventListener(DOMString type, EventListener callback, boolean capture);
 };
 
 [Exposed=Window]
 interface Event {
+  constructor(DOMString type);
   readonly attribute DOMString type;
   readonly attribute Element? target;
   readonly attribute double timeStamp;
@@ -154,13 +156,12 @@ interface Element {
   attribute DOMString id;
   attribute DOMString className;
   attribute DOMString innerHTML;
-  attribute DOMString? ariaLabel;
-  attribute DOMString? role;
   attribute double scrollTop;
   attribute double scrollLeft;
   undefined setAttribute(DOMString name, DOMString value);
   undefined removeAttribute(DOMString name);
   Element? closest(DOMString selectors);
+  Element? querySelector(DOMString selectors);
   undefined append(DOMString text);
   undefined remove();
   undefined setPointerCapture(long pointerId);

@@ -6,6 +6,7 @@
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off", replace)
 @flags("-Wl,--export-table", stage = link)
+@flags("-Wl,--gc-sections", "-Wl,--strip-debug", stage = link, profile = release)
 @flags(stage = link, profile = live, replace)
 @predefined("_ILP32", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=128", "__FLOAT128__",
 	"__GCC_DESTRUCTIVE_SIZE=64", "__ILP32__", "__INT64_C(c)=c##LL", "__INT64_C_SUFFIX__=LL", "__INT64_FMTd__=\"lld\"",
