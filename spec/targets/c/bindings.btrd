@@ -716,8 +716,8 @@ irreducible externCbStaticPlace;
 irreducible externCbStaticTrampoline;
 
 @when(R, struct)
-@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn ({cResult}){{ 0 }};\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn btrc__to_c__{result}__(res__);\n}}",
-	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}_place__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn ({cResult}){{ 0 }};\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn btrc__to_c__{result}__(res__);\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h")
 irreducible externCbStaticTrampoline;
 
