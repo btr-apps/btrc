@@ -1,0 +1,165 @@
+//! ControlState: what a theme may know about a control now, read from the tree and from what a person does.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.{ControlCatalog, MaterialCatalog, ThemeCatalog};
+import Library.UI.Drawn.ControlPieces;
+import Library.UI.Items.ShownItem;
+import Library.UI.Person;
+import Library.UI.Themes.{DrawnTheme, Look, Paint, Part};
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// What an app has asked for by itself for one view, which goes before the theme.
+struct OwnLook {
+	const Color? ground = null;
+	const Color? text = null;
+	const Color? border = null;
+	const f64 borderWidth = 0.0;
+	/// Only for a plain box, since every part of the theme has the theme's corners.
+	const f64? corner = null;
+	/// Whether the view is no part of the theme, only a box that the app has colored.
+	const bool isPlain = false;
+
+	/// `look` with it.
+	Look over(Look look) {
+		Look next = self.isPlain ? Look.bare(look.text) : look;
+		Color? ground = self.ground;
+		if (ground != null) {
+			next.ground = Paint.flat(ground);
+		}
+		Color? text = self.text;
+		if (text != null) {
+			next.text = Paint.flat(text);
+		}
+		Color? border = self.border;
+		if (border != null && self.borderWidth > 0.0) {
+			next.edge = Edge(Paint.flat(border), self.borderWidth);
+		}
+		f64? corner = self.corner;
+		if (corner != null) {
+			next.corner = Corners.all(corner);
+		}
+		return next;
+	}
+}
+
+/// What the pointer and the keys do in a window.
+struct Touch {
+	/// The node that a press at the pointer would be for, and the one that is pressed.
+	const Handle<View> hovered = Handle();
+	const Handle<View> pressed = Handle();
+	const bool isFinger = false;
+	const bool isActive = true;
+}
+
+/// What a theme is told about `node`, apart from the size of its part.
+Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person person, Touch touch) {
+	ViewTree tree = host.tree;
+	Part part = Part();
+	part.theme = theme;
+	part.mode = host.themeMode;
+	part.pixelsPerPoint = host.backingScale;
+	part.windowWidth = host.viewportWidth;
+	part.windowHeight = host.viewportHeight;
+	part.isRightToLeft = person.direction == Direction.RightToLeft;
+	part.isTouched = touch.isFinger;
+	part.isActive = touch.isActive;
+	part.place = placeOf(tree, node);
+	part.role = roleOf(tree, node, part.place);
+	part.isEnabled = tree.isEnabled(node);
+	part.isHovered = touch.hovered == node && part.isEnabled;
+	part.isPressed = touch.pressed == node && part.isEnabled;
+	part.isFocused = tree.showsFocus(node) || tree.isFocused(node) && controlHoldsText(tree.kindOf(node));
+	part.isFocusFromKeys = tree.showsFocus(node);
+	part.isOn = tree.isChecked(node);
+	part.value = shareOf(tree, node);
+	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
+	ShownItem? item = shownItemOf(host, node);
+	if (item != null) {
+		part.place = part.place == Place.Window ? Place.List : part.place;
+		part.isOn = item.isSelected == true;
+		part.index = item.index;
+		part.count = item.count;
+	}
+	return part;
+}
+
+/// Whether a person types into `kind`, so that it always shows that it has the keys.
+bool controlHoldsText(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// The same for the choice `at` of a segmented control.
+Part choiceOf(Part control, ViewTree tree, Handle<View> node, i64 at) {
+	Part part = control;
+	i64 chosen = tree.selectedIndexOf(node);
+	part.isOn = at == chosen;
+	part.index = at;
+	part.count = tree.optionsOf(node).length;
+	part.isOnBefore = at - 1 == chosen;
+	part.isOnAfter = at + 1 == chosen;
+	part.isFocused = control.isFocused && part.isOn;
+	// Which of them is under the pointer isn't known here.
+	part.isHovered = false;
+	part.isPressed = false;
+	return part;
+}
+
+/// What an app has asked for by itself for `node`. The colors that it takes from the theme by their use aren't its own: the theme says how a
+/// control looks that has them.
+OwnLook ownLookOf(ViewTree tree, Handle<View> node, bool isItem) {
+	bool isControl = controlIsInteractive(tree.kindOf(node)) || isItem;
+	bool isLayer = tree.coversWindow(node);
+	Color? ground = isLayer || isControl && tree.backgroundInkOf(node) != null ? null : tree.backgroundOf(node);
+	Color? text = tree.foregroundInkOf(node) != null && isControl ? null : tree.foregroundOf(node);
+	ControlKind kind = tree.kindOf(node);
+	bool isPlain = !isControl && !isLayer && tree.materialOf(node) == MaterialKind.None && isPlainBox(tree, node) && kind != ControlKind.Window && kind != ControlKind.Section;
+	return OwnLook(ground, text, tree.borderColorOf(node), tree.borderWidthOf(node), isPlain ? tree.cornerRadiusOf(node) : null, isPlain);
+}
+
+/// Where `node` stands: in the nearest view around it that a theme has another look for.
+Place placeOf(ViewTree tree, Handle<View> node) {
+	Handle<View> around = tree.parentOf(node);
+	while (tree.isValid(around)) {
+		switch (tree.kindOf(around)) {
+			case ControlKind.Toolbar:
+				return Place.Bar;
+			case ControlKind.Popover:
+				return Place.Popover;
+			case ControlKind.Dialog:
+				return Place.Dialog;
+			case ControlKind.Section:
+				return Place.Card;
+			case ControlKind.TextField, ControlKind.SearchField:
+				return Place.Field;
+			default:
+				switch (tree.materialOf(around)) {
+					case MaterialKind.Sidebar:
+						return Place.Sidebar;
+					case MaterialKind.Toolbar:
+						return Place.Bar;
+					case MaterialKind.Sheet:
+						return Place.Dialog;
+					case MaterialKind.HUD, MaterialKind.Popover:
+						return Place.Popover;
+					case MaterialKind.Overlay:
+						return Place.Card;
+					case MaterialKind.None:
+						around = tree.parentOf(around);
+				}
+		}
+	}
+	return Place.Window;
+}
+
+/// What a button is for. One with the accent behind it is the main one, and the tools of a bar are quiet.
+Role roleOf(ViewTree tree, Handle<View> node, Place place) {
+	if (tree.isDestructive(node)) {
+		return Role.Danger;
+	}
+	if (tree.backgroundInkOf(node) == Ink.Accent) {
+		return Role.Main;
+	}
+	return place == Place.Bar || place == Place.Sidebar || tree.kindOf(node) == ControlKind.Disclosure ? Role.Quiet : Role.Plain;
+}

@@ -9,6 +9,8 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Themes.TextStyle;
 
 const i64 ELLIPSIS = 0x2026;
+/// Wider than any text, for one that never breaks by itself.
+const f64 ANY_WIDTH = 1e12;
 /// A place that comes out this much too narrow, in points, still counts as wide enough: a layout adds and takes away what `measure` returned.
 const f64 ROUNDING = 0.01;
 
@@ -56,7 +58,7 @@ public class TextSetter {
 
 	/// How much room `text` takes. Its lines are at most `width` wide, and there are at most `lines` of them, or as many as it needs if that's 0.
 	/// The width is that of its longest line, without the space after its last letter. A text without letters has the height of a line.
-	@ui public Size measure(TextStyle style, string text, f64 width = F64_INFINITY, i64 lines = 0) {
+	@ui public Size measure(TextStyle style, string text, f64 width = ANY_WIDTH, i64 lines = 0) {
 		TextSetting setting = self.settingOf(style);
 		f64 widest = 0.0;
 		i64 count = 0;
@@ -183,7 +185,8 @@ class LoadedFont {
 	@ui void load() {
 		string name = self.source.file;
 		Run loading = App.file(name).load((bytes) => {
-			Run reading = Run.start<FontFile>(() => FontFile(bytes), (file) => {
+			MemoryRange<u8> own = bytes.clone(); // the other thread gets bytes that nobody else has
+			Run reading = Run.start<FontFile>(() => FontFile(own), (file) => {
 				self.file = file;
 				for face in self.waiting {
 					face.make();

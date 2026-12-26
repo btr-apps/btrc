@@ -72,7 +72,7 @@ public class FontFile {
 	/// How many outlines it has.
 	public const i64 glyphCount;
 	/// What can be set in it, or nothing.
-	public Vector<FontAxis> axes { get => self.settings.axes.clone(); }
+	@send public Vector<FontAxis> axes { get => self.settings.axes.clone(); }
 
 	const FontTables tables;
 	const f32 unit;
@@ -94,13 +94,15 @@ public class FontFile {
 		self.tables = tables;
 		self.unit = f32(1.0 / f64(units));
 		self.glyphCount = glyphs;
-		self.settings = FontAxes(tables.find("fvar"), tables.find("avar"));
+		FontAxes settings = FontAxes(tables.find("fvar"), tables.find("avar"));
+		self.settings = settings;
 		FontPart? changes = tables.find("gvar");
 		if (changes != null && tables.find("HVAR") == null) {
 			throw FormatError("its letters change with an axis, and nothing says how their widths do");
 		}
-		self.letters = LetterMap(tables.need("cmap"), glyphs);
-		self.glyphs = GlyphTable(tables.need("glyf"), tables.need("loca"), head.i16At(50) != 0, glyphs, changes, self.settings.axes.length);
+		LetterMap letters = LetterMap(tables.need("cmap"), glyphs);
+		self.letters = letters;
+		self.glyphs = GlyphTable(tables.need("glyf"), tables.need("loca"), head.i16At(50) != 0, glyphs, changes, settings.axes.length);
 		i64 wide = tables.need("hhea").u16At(34);
 		if (wide < 1 || wide > glyphs) {
 			throw FormatError("it doesn't say how wide its letters are");
@@ -108,7 +110,7 @@ public class FontFile {
 		tables.need("hmtx").require(0, wide, 4);
 		Vector<i64> digits = [];
 		for (i64 i = 0; i < 10; i += 1) {
-			digits.push(self.letters.glyphOf(FIRST_DIGIT + i));
+			digits.push(letters.glyphOf(FIRST_DIGIT + i));
 		}
 		FontPart? others = tables.find("GSUB");
 		self.equalDigits = others == null ? digits : replaced(others, "tnum", digits, glyphs);
@@ -116,7 +118,7 @@ public class FontFile {
 
 	/// The font at one `weight`, drawn for texts of the size `cut`. What the file has no axis for stays as it is, and a number beyond its axis is
 	/// the last one on it. Making a face reads all widths and pairs, so whoever draws keeps it.
-	public FontFace face(f64 weight = 400.0, f64? cut = null) {
+	@send public FontFace face(f64 weight = 400.0, f64? cut = null) {
 		Vector<(string, f64)> settings = [("wght", weight)];
 		if (cut != null) {
 			settings.push(("opsz", cut));

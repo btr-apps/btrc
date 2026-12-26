@@ -2,4 +2,4 @@
 # both. It knows no control and no theme: what it gets are numbers in tables.
 [package]
 name = "Library.UI.Painter"
-stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.Image"]
+stdlib = ["Library.Core", "Library.Fonts", "Library.GPU", "Library.Geometry", "Library.Image"]

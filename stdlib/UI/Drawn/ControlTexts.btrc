@@ -1,0 +1,55 @@
+//! ControlTexts: which texts a control shows, how they are set, and where they lie in it.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
+import Library.UI.Drawn.{ControlPieces, DrawnTexts};
+import Library.UI.Themes.{Appearance, Look, Part, TextStyle};
+import Library.UI.Tree.{TextParts, ViewTree};
+import Library.UI.View.View;
+
+/// One text of a control. `area` is where it lies in the control, and the lines are in its middle from above to below.
+struct ControlText {
+	const string text;
+	const Rect area;
+	const TextStyle style;
+	const TextAlign align = TextAlign.Start;
+	/// The part of the control that it's on, whose look has its color.
+	const i64 at = 0;
+	/// Whether it's less important than the others, as the placeholder of a field.
+	const bool isQuiet = false;
+}
+
+/// The texts of `node`, which is `size` large and in the state `part`. `piece` is what a label stands on.
+Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appearance, Piece piece, Part part, Size size) {
+	TextFont font = tree.fontOf(node);
+	f64 scale = appearance.person.textSize;
+	Rect all = Rect(0.0, 0.0, size.width, size.height);
+	switch (tree.kindOf(node)) {
+		case ControlKind.Label:
+			return [ControlText(tree.textOf(node), all, styleOf(appearance, piece, font, part, scale), textAlignOf(tree, node) || TextAlign.Start)];
+		case ControlKind.Button, ControlKind.Disclosure:
+			string title = tree.titleOf(node);
+			return [ControlText(title.isEmpty ? tree.textOf(node) : title, all, styleOf(appearance, Piece.Button, font, part, scale), TextAlign.Center)];
+		case ControlKind.TextField, ControlKind.SearchField:
+			Piece field = pieceAt(tree, node, 0, false);
+			f64 padding = appearance.room(field, part).padding;
+			string typed = tree.textOf(node);
+			Rect inside = Rect(padding, 0.0, Math.max(0.0, size.width - 2.0 * padding), size.height);
+			return [ControlText(typed.isEmpty ? tree.placeholderOf(node) : typed, inside, styleOf(appearance, field, font, part, scale), textAlignOf(tree, node) || TextAlign.Start, 0, typed.isEmpty)];
+		case ControlKind.Picker:
+			i64 chosen = tree.selectedIndexOf(node);
+			f64 padding = appearance.room(Piece.Picker, part).padding;
+			Vector<string> options = tree.optionsOf(node);
+			return chosen < 0 || chosen >= options.length ? [] : [ControlText(options[chosen], Rect(padding, 0.0, Math.max(0.0, size.width - 2.0 * padding), size.height), styleOf(appearance, Piece.Picker, font, part, scale))];
+		case ControlKind.SegmentedControl:
+			Vector<ControlText> choices = [];
+			Vector<string> options = tree.optionsOf(node);
+			for (i64 at = 0; at < options.length; at += 1) {
+				choices.push(ControlText(options[at], placeOfPiece(tree, node, at + 1, size, appearance, part), styleOf(appearance, Piece.Segment, font, part, scale), TextAlign.Center, at + 1));
+			}
+			return choices;
+		default:
+			return [];
+	}
+}

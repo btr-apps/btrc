@@ -295,7 +295,7 @@ public class LookRows {
 	/// What the painter shows of `row` in this frame. No width, blur or size is below 0, wherever a spring goes.
 	public LookRow rowOf(i64 row) {
 		LookNumbers numbers = LookNumbers(self.mixing, false);
-		LookRow look = LookRow();
+		LookRow look = plainLook();
 		look.ground = self.colorsOf(numbers, row, AT_GROUND);
 		look.groundLine = self.lineOf(row, AT_GROUND);
 		look.groundPaint = self.paintOf(row, AT_GROUND);
