@@ -93,7 +93,7 @@ public struct BigInt implements IHashable {
 	}
 
 	/// Encodes this integer as exactly `byteLen` big-endian bytes (throwing if it does not fit).
-	public MemoryRange<u8> toBigEndian(i64 byteLen) {
+	@exclusive public MemoryRange<u8> toBigEndian(i64 byteLen) {
 		if (byteLen < 0) {
 			throw InvalidArgumentError("BigInt byte length must be non-negative");
 		}
