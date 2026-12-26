@@ -81,6 +81,8 @@ class RunningApp implements IKeptByProgram {
 		}
 	}
 
+	/// Does what the app wants to do at its end, closes the windows, and waits for the commands that still work, such as one that
+	/// saves a file.
 	void end() {
 		if (self.hasEnded) {
 			return;
@@ -97,6 +99,7 @@ class RunningApp implements IKeptByProgram {
 				self.windows.pop();
 				last.session.closeAtOnce();
 			}
+			self.commands.waitForRuns(CLOSING_NANOS);
 			self.bar?.close();
 			MainThread.letGo(self);
 		}

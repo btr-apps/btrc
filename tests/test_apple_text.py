@@ -88,14 +88,16 @@ void main() {
 	string board = "com.btrc.ui.test.text";
 	for text in ["a\\0b", half(), "日本 🎧"] {
 		Clipboard.writeTextNamed(board, text);
+		string? copied = null;
+		Clipboard.readTextNamed(board, (found) => { copied = found; });
 		Commands commands = Commands();
 		Menu menu = Menu(text, [commands.action("one", text, () => {})], commands);
 		try {
-			Console.print(f"{shown(Clipboard.readTextNamed(board))}, {shown(menu.title)}");
+			Console.print(f"{shown(copied)}, {shown(menu.title)}");
 		} finally { menu.close(); }
 	}
 	Clipboard.clearNamed(board);
-	Console.print(shown(Clipboard.readTextNamed(board)));
+	Clipboard.readTextNamed(board, (found) => { Console.print(shown(found)); });
 }
 """, UI), ["a<0>b, a<0>b", "\ufffdb, \ufffdb", "日本 🎧, 日本 🎧", "none"])
 

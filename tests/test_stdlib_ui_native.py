@@ -722,12 +722,14 @@ class ClosedMenuBox {
 
 void main() {
 	// Read-only probe on generalPasteboard + full roundtrip on isolated named pasteboard (never clobbers user clipboard).
-	string? _gen = Clipboard.readText();
+	Clipboard.readText((_text) => {});
 	string board = "com.btrc.ui.test.native.s2c";
-	bool wOk = Clipboard.writeTextNamed(board, "btrc-native-clip");
-	string? rVal = Clipboard.readTextNamed(board);
+	bool wOk = Clipboard.writeTextNamed(board, "btrc-native-clip").error == "";
+	string? rVal = null;
+	Clipboard.readTextNamed(board, (text) => { rVal = text; });
 	Clipboard.clearNamed(board);
-	string? afterClear = Clipboard.readTextNamed(board);
+	string? afterClear = "not read";
+	Clipboard.readTextNamed(board, (text) => { afterClear = text; });
 	bool clipOk = wOk && rVal == "btrc-native-clip" && afterClear == null;
 
 	// Menu, with a line between two sections and a command that can't run, a second Menu, and MenuBar with a menu in a menu.
@@ -884,7 +886,7 @@ void main() {
 	}
 
 	Clipboard.writeText("x");
-	string? _txt = Clipboard.readText();
+	Clipboard.readText((_text) => {});
 	Clipboard.clear();
 
 	Commands cmds = Commands();
