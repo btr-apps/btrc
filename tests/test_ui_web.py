@@ -92,7 +92,11 @@ View all(Commands commands, Window window) {
 		});
 	});
 	Command ask = commands.action("ask", "Ask", () => { isOpen.value = true; });
-	Command yes = commands.action("yes", "Yes", () => { said.value = "yes"; isOpen.value = false; });
+	Command yes = commands.action("yes", "Yes", () => {
+		said.value = "yes";
+		isOpen.value = false;
+		Console.print(Runtime.canWait() ? "can wait" : "can't wait");
+	});
 	Command tab = commands.action("tab", "One More", () => { commands.execute("window.new"); });
 	Command never = commands.action("never", "Never", () => {}, isEnabled = () => false);
 	Command wipe = Command("wipe", "Wipe", shortcut = "Primary+N", destructive = true);
@@ -612,7 +616,7 @@ class UIWebTest(WindowTest):
         file.write_bytes(b"small")
         browser.with_chooser(lambda: self.press(browser, "Open File"), file)
         self.says(browser, "said: read Small.txt")
-        self.assertEqual(browser.lines, ["5 bytes"])
+        self.assertEqual(browser.lines, ["can't wait", "5 bytes"])  # what handles a click can never wait
         browser.with_chooser(lambda: self.press(browser, "Open File"), None)
         self.says(browser, "said: canceled")
         self.press(browser, "One More")

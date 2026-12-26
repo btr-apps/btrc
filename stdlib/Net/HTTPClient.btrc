@@ -29,10 +29,9 @@ import Library.Net.WebSocket;
 ///
 /// Proxy settings, of the system or in the environment, aren't read.
 ///
-/// On the web the browser sends the request as it does for every page, and only a program with threads can wait for the answer. The server
-/// has to allow the page to read it if it's another one than that of the page. The browser follows redirects and checks certificates
-/// itself. So `send` throws a `PlatformError` of kind `Unsupported` in a page without threads, without `followRedirects`, and with a setting
-/// for certificates.
+/// On the web the browser sends the request as it does for every page. The server has to allow the page to read the answer if it's another
+/// one than that of the page. The browser follows redirects and checks certificates itself. So `send` throws a `PlatformError` of kind
+/// `Unsupported` without `followRedirects`, with a setting for certificates, and where the caller can't wait: see `Runtime.canWait`.
 public class HTTPClient {
 	private const HTTPClientRules rules;
 	private const PlatformHTTPTransport transport;

@@ -40,9 +40,9 @@ class BroughtFiles {
 		if (BroughtFiles.isRead.get()) {
 			return;
 		}
-		JSONValue files = JSON.read(string.fromBytes(ask(operation, name, LIST).body))["outputs"];
+		string list = string.fromBytes(ask(operation, name, LIST).body);
 		MutexGuard<Map<string, i64>> lengths = BroughtFiles.lengths.lock();
-		for each in files.items {
+		for each in JSON.read(list)["outputs"].items {
 			string place = each["name"].text;
 			if (place.startsWith(BESIDE)) {
 				lengths.value[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
