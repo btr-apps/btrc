@@ -168,8 +168,8 @@ def expr_key(node, checker):
     if not isinstance(node, Core) or node.values is None:
         return None
     cur, types = unwrap_expr(node), checker.types
-    if (loc := variable(cur)) is not None:
-        return expr_key(loc, checker)
+    if (loc := variable(cur)) is not None or cur.feature in cur.feature.language.narrowed:  # or its value
+        return expr_key(loc or cur.values[0], checker)
     if len(cur.values) == 1 and cur.feature.parameters[0].takes == "Number" and not cur.values[0].text.isdecimal():
         return cur.values[0].text  # the length of an array in a generic function, which is a type parameter
     if (parts := call_parts(cur)) is not None:
