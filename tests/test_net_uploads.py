@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 from test_net_limits import KILL_AFTER, LimitsTestCase
 
@@ -191,7 +192,9 @@ class TestUploads(LimitsTestCase):
             for serve in (refuses_and_closes, refuses_and_stops_reading, refuses_and_goes_on_reading):
                 with self.subTest(serve.__name__, tls=tls):
                     said, took, saw = self.post(serve, tls)
-                    self.assertEqual(said, "413 big")
+                    # Windows throws away what has arrived once the server resets the connection, so there the refusal can get lost.
+                    lost = ("broken pipe", "connection reset") if serve is refuses_and_closes and ".exe" in Path(self.program).name else ()
+                    self.assertIn(said, ("413 big", *lost))
                     self.assertLess(took, 3000)
                     self.assertNotEqual(saw, "all", "the client sent everything although the server had refused it")
 
