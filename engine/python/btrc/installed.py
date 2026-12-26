@@ -3,23 +3,21 @@ package that has no graph yet starts from this one, so its first check does what
 library's. `make` writes it into a store for one target and profile. An installed btrc has such a store beside it, see
 flake.nix, and BTRC_SHARED_STORE can name another one."""
 
-import marshal
 import os
 import tempfile
 import time
-from hashlib import sha256
 from pathlib import Path
 
 from .build import ROOT, Inputs, kept, opened, packed
 from .manifest import MANIFEST, stdlib_packages
-from .queries import DEPENDENCIES, VALUE, Graph
-from .store import Store, key, places, write
+from .queries import DEPENDENCIES, VALUE, Graph, sealed
+from .store import LIBRARY, Store, key, placed, places, write
 
 
 def name(run) -> str:
     """The name of a graph. It has the paths of the library's files in it, so another checkout has another graph. Most
     profiles only give the C compiler other flags."""
-    return key("library", run.identity, ROOT, run.target_name, *run.emits())
+    return LIBRARY + key(run.identity, ROOT, run.target_name, *run.emits())
 
 
 def begin(run) -> Graph | None:
@@ -27,15 +25,17 @@ def begin(run) -> Graph | None:
     uses. What the build then knows of files is about those of the same packages. The parts stay where they are, and
     the graph of the package names those that no build of it had to change."""
     for path in places(run.store.root, "graphs", name(run)):
-        record, more = kept(path, True, there=True)
+        record, pieces = kept(path, True)
         if record is not None:
+            pieces = {part: ((os.path.join(os.path.dirname(path), os.path.basename(data[0])), *data[1:]), hash)
+                      for part, (data, hash) in pieces.items()}  # the store can have been moved
             used = [root for root in run.roots if root in record["parts"] and root != run.package]
             read = {each for root in used for each in record["reads"].get(root, ())}
             files = read.union(*(run.listing[root] for root in used))
             run.record = {**run.record, "extra_inputs": sorted(read), "saved": record["saved"], "inputs": {
                 each: stamp for each, stamp in record["inputs"].items() if each in files}}
-            nodes = {node: entry for root in ("", *used) for node, entry in opened(more[1][f"all {root}"]).items()}
-            return Graph({part: more[1][part] for root in used for part in record["parts"][root]}, nodes)
+            nodes = {node: entry for root in ("", *used) for node, entry in opened(pieces[f"all {root}"]).items()}
+            return Graph({part: pieces[part] for root in used for part in record["parts"][root]}, nodes)
     return None
 
 
@@ -98,10 +98,11 @@ def make(work: str, store: str, target: str = "", profile: str = "", packages: t
             parts[root].setdefault(part, {})[node] = entry
             wanted.update(each for each in entry[DEPENDENCIES] if not each[1:])
     parts[""].setdefault("all ", {}).update((node, graph[node]) for node in wanted)
-    pieces = {name: (data := marshal.dumps(shared(nodes, {})), sha256(data).digest())
-              for each in parts.values() for name, nodes in each.items()}
-    write(os.path.join(store, "graphs", name(run)), packed(
+    pieces = {name: sealed(shared(nodes, {})) for each in parts.values() for name, nodes in each.items()}
+    path = os.path.join(store, "graphs", name(run))
+    pieces = placed(path, pieces)
+    write(path, packed(
         {"inputs": {path: stamp for path, stamp in run.stamps.items() if path not in {*run.inputs.engine}},
          "parts": {root: [each for each in names if each != f"all {root}"] for root, names in parts.items() if root},
-         "reads": {root: sorted(each) for root, each in reads.items()}, "saved": time.time_ns()}, None, pieces))
+         "reads": {root: sorted(each) for root, each in reads.items()}, "saved": time.time_ns()}, pieces))
     return made.diagnostics

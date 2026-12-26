@@ -1,4 +1,4 @@
-//! Moved from test_layouts.Sizes.
+//! A large array is part of an object or a constant, never on a thread's stack.
 
 enum Color { red, green }
 

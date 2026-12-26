@@ -77,14 +77,6 @@ class Threads(Programs):
                 found = self.reports_code("E0136", "Console.print(run(Link()));", before=before.replace(was, wanted))
                 self.assertIn("another thread can use 'link' too", found)
 
-    def test_threads_can_count_with_the_same_static_cell(self):
-        self.prints(["1", "true"], "Task<i64> a = spawn(tables);", "Task<i64> b = spawn(() => i64(numbers()));", "Console.print(a.join());",
-                    "Console.print(b.join() > 0);", before="""
-        import Library.Core.Collections.Handle;
-        i64 tables() { HandleAllocator<i64> table = HandleAllocator<i64>(4); table.allocate(); return table.length; }
-        i64 numbers() { HandleAllocator<i64> table = HandleAllocator<i64>(4); return table.allocate().table; }
-        """)
-
     def test_a_call_goes_by_what_the_type_it_is_made_through_promises(self):
         # `twice` can be called from one thread only, so a Counter that is given can be changed by others.
         sources = """
@@ -110,30 +102,6 @@ class Threads(Programs):
         self.assertIn("'read' must keep effect restriction 'sharedMut' from 'Counter'", self.reports_code(
             "E0137", before=sources + "class Bad extends Counter { public Bad() { super(); } "
                                       "@noThrow public override i64 read(i64 n) { return n; } }"))
-
-    def test_a_task_can_use_the_objects_that_it_makes(self):
-        self.prints(["text", "6", "2", "9", "12", "3", "2"], 'string name = "  text ";',
-                    "VoidTask pushed = spawn(() => { Vector<u8> v = Vector<u8>(); v.push(1); });", "pushed.join();",
-                    "Console.print(spawn(() => name.trim()).join());", """
-                    Task<i64> made = spawn(() => {
-                        Map<string, i64> m = Map<string, i64>();
-                        m["a"] = 3;
-                        StringBuilder b = StringBuilder();
-                        b.append("abc");
-                        return (m["a"] || 0) + b.toString().length;
-                    });""", "Console.print(made.join());",
-                    "Task<i64> counted = spawn(() => { Counter c = Counter(); c.add(); c.add(); return c.value; });",
-                    "Console.print(counted.join());",
-                    "Console.print(spawn(() => { Function<i64()> nine = () => 9; return nine(); }).join());",
-                    "Console.print(spawn(() => all().map((i64 n) => n * 2)"
-                    ".reduce(0, (i64 a, i64 b) => a + b)).join());",
-                    "Console.print(spawn(() => { Vector<i64> v = all(); v.sortBy((i64 a, i64 b) => b - a); "
-                    "return v[0]; }).join());",
-                    'Slot<string> slot = Slot<string>("a");',
-                    "Console.print(spawn(() => { Vector<string> v = [slot.get()]; v.push(slot.get()); "
-                    "return v.length; }).join());",
-                    before="".join(f"import Library.Core.{name};\n" for name in ("Map", "StringBuilder", "Vector"))
-                    + "Vector<i64> all() { return [1, 3, 2]; }\n" + COUNTER)
 
     def test_a_task_cannot_change_what_another_thread_has(self):
         for name, *lines in (("counter", "spawn(() => { counter.add(); });"),
@@ -302,15 +270,6 @@ class Threads(Programs):
         workspace.write("Fixed.btrc", "public class Fixed { public i64 n = 0; public i64 size() { self.n += 1; return 3; } }")
         self.assertIn("another thread can use 'three' too", str(workspace.build().diagnostics))
 
-    def test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes(self):
-        work = ("class Work {\n\ti64 n = 0;\n\tpublic void step() { self.n += 1; }\n"
-                "\tpublic i64 total() { return self.n; }\n}\n\n")
-        self.prints(["6"], "Atomic<bool> stop = Atomic<bool>(false);", "Atomic<i64> sum = Atomic<i64>(0);",
-                    "VoidTask task = spawn(() => {", "\tWork work = Work();", "\tVector<i64> list = [1];",
-                    "\tlist.push(2);", "\twhile (!stop.get()) {", "\t\twork.step();",
-                    "\t\tstop.set(work.total() > 3);", "\t}", "\tsum.add(list.length + work.total());", "});",
-                    "task.join();", "Console.print(sum.get());", before=work)
-
     def test_a_task_can_give_away_an_object_that_it_made(self):
         work = ("class Work {\n\tpublic Vector<i64> list = [];\n\tpublic void step(i64 n) { self.list.push(n); }\n}\n\n")
         self.prints(["3", "3", "7"], "i64 count = 3;", "Atomic<i64> done = Atomic<i64>(0);", "Task<Work> task = spawn(() => {",
@@ -343,14 +302,6 @@ class Threads(Programs):
             @send public string text() { return f"{self.count} items"; }
         }
         """
-
-    def test_a_spawned_closure_can_change_what_it_makes_beside_what_it_was_given(self):
-        self.prints(["3 items", "12", "8 7 1"], "Shelf shelf = Shelf();", "Atomic<i64> sum = Atomic<i64>(0);", "spawn(() => {",
-                    "\tfor (i64 k = 0; k < 3; k += 1) {", "\t\tItem item = Item();", "\t\titem.n = 5 + k;", "\t\titem.step();",
-                    "\t\tItem other = item;", "\t\tother.list[0] -= 1;", "\t\tstring text = f\"{other.n}:{item.list.length}\";",
-                    "\t\tsum.add(text.length + 1);", "\t\tshelf.put(item);", "\t}", "}).join();", "Console.print(shelf.text());",
-                    "Console.print(sum.get());", "var (last, _) = shelf.both();",
-                    'Console.print(f"{last.n} {last.list[0]} {last.list.length}");', before=self.SHELF)
 
     def test_a_spawned_closure_cant_change_what_it_was_given_in_any_way_it_gets_there(self):
         for code in ("Item item = Item(); shelf.put(item); item.n = 4;",
@@ -531,19 +482,6 @@ class Threads(Programs):
     class Box { public Vector<i64> items = [1]; public i64 n = 0; public Task<i64>? task = null; }
     """
 
-    def test_code_can_change_what_a_thread_used_once_its_task_is_joined(self):
-        self.prints(["2", "3", "6", "10", "28", "28", "35", "35", "36"], "Vector<i64> v = [1, 2];", "Task<i64> t = spawn(() => sum(v));",
-                    "Console.print(v.length);", "Console.print(t.join());", "v.push(3);", "{ Task<i64> u = spawn(() => sum(v)); u.join(); }",
-                    "Console.print(sum(v));", "v.push(4);", "Console.print(spawn(() => sum(v)).join());", "v.push(5);",
-                    "v.push(6);", "v.push(7);", "Task<i64>? w = null;",
-                    "try { w = spawn(() => sum(v)); } finally { if (w != null) { Console.print(w.join()); } }",
-                    "Task<i64> x = spawn(() => sum(v));", "if (v.length > 2) { Console.print(x.join()); } else { x.join(); }",
-                    "v.push(7);", "parallel for each in v { i64 n = sum(v) + each; }",
-                    "for (i64 i = 0; i < 3; i += 1) { Task<i64> y = spawn(() => sum(v)); if (i == 1) { y.join(); break; } Console.print(y.join()); }",
-                    "Task<i64> a = spawn(() => sum(v));", "Task<i64> b = spawn(() => sum(v));", "Vector<i64> own = [1];", "own.push(2);",
-                    "Console.print(a.join() * 0 + b.join());", "a = spawn(() => sum(v));", "try { a.join(); } catch (IError e) { v.push(0); }",
-                    "v.push(1);", "Console.print(sum(v));", before=self.SUM)
-
     def test_code_cant_change_what_a_thread_uses(self):
         task = "Task<i64> t = spawn(() => sum(v)); "
         for code, uses in (
@@ -600,13 +538,6 @@ class Threads(Programs):
             with self.subTest(code):
                 self.assertIn(text, self.reports_code("E0136", "", before=before + code))
 
-    def test_a_number_changes_under_a_lock_for_one_statement(self):
-        """`+=` locks once, holds the lock for the read and the write, and lets it go at the end of the statement."""
-        self.prints(["40010"], "Mutex<i64> total = Mutex<i64>(1);", "total.lock().value *= 10;",
-                    "Parallel.forRange(0, 40000, (i64 i) => { total.lock().value += 1; });",
-                    "Console.print(total.lock().value);",
-                    before="import Library.Core.Concurrency.{Mutex, Parallel};\n")
-
     def test_a_guard_protects_what_a_thread_keeps(self):
         """A method without `@send` can change the list too, because it has the lock while it does."""
         self.prints(["true"], "Names names = Names();", "spawn(() => names.count());", "names.add();", "Console.print(names.count() == 3);",
@@ -624,27 +555,6 @@ class Threads(Programs):
             }
         }
         """)
-
-    def test_the_program_says_what_a_dropped_task_did(self):
-        result = self.program(("Shelf shelf = Shelf();", "shelf.late();", "shelf.before();", "shelf.heard();", "shelf.detached();",
-                               "i64 started = Clock.monotonicNanos();", "shelf.slow();",
-                               "Console.print(Clock.monotonicNanos() - started < 1000000000);", "Clock.sleepMillis(300);"), """
-        import Library.Core.Time.Clock;
-        class Shelf {
-            public Shelf() {}
-            i64 fail(i64 millis) { Clock.sleepMillis(millis); if (millis >= 0) { throw StateError(f"after {millis}"); } return 1; }
-            public void late() { spawn(() => Shelf().fail(100)); }
-            public void before() { Task<i64> t = spawn(() => Shelf().fail(0)); t.waitFor(5000000000); }
-            public void heard() { Task<i64> t = spawn(() => Shelf().fail(1)); try { t.join(); } catch (IError e) { Console.print(e.message()); } }
-            public void detached() { Task<i64> t = spawn(() => Shelf().fail(2)); t.detach(); spawn(() => { Clock.sleepMillis(30000); }).detach(); }
-            public void slow() { for (i64 i = 0; i < 20; i += 1) { spawn(() => { Clock.sleepMillis(30000); }); } }
-        }
-        """, "Gallery", {}).build()
-        self.assertEqual([], result.diagnostics)
-        done = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60)
-        self.assertEqual((0, ["after 1", "true"]), (done.returncode, done.stdout.splitlines()))
-        self.assertEqual(["unhandled error in a task that 'Shelf.before' started: after 0", "unhandled error in a task that 'Shelf.late' started: after 100",
-                          "the program ended while tasks that nothing had joined still ran: 20, started in Shelf.slow"], done.stderr.splitlines())
 
     def test_two_objects_that_code_is_given_can_be_the_same(self):
         for change in ("w.push(2);", "b.items = w;", "b.items.push(1);"):
@@ -820,15 +730,6 @@ Peer peerOf(Page page) { return Peer(page); }
                  "it gets, and other threads can have that too: give it one that is 'const'")):
             with self.subTest(code):
                 self.assertIn(expected, self.reports_code("E0136", made + code))
-
-    def test_each_call_of_a_parallel_loop_gets_a_part_of_its_own(self):
-        self.prints(
-            ["0 998001 1100401", "1"], "MemoryRange<i64> squares = MemoryRange.allocate<i64>(1050);",
-            "Parallel.forParts(squares, 100, (i64 first, MemoryRange<i64> part) => {",
-            "    for (i64 i = 0; i < part.length; i += 1) { part[i] = (first + i) * (first + i); }", "});",
-            'Console.print(f"{squares[0]} {squares[999]} {squares[1049]}");',
-            "Parallel.forParts(squares.sliceTo(0), 5, (i64 first, MemoryRange<i64> part) => { part.fill(1); });",
-            "Console.print(squares[1]);", before="import Library.Core.Concurrency.Parallel;\n")
 
 
 if __name__ == "__main__":

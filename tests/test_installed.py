@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -94,15 +95,17 @@ class Installed(unittest.TestCase):
     def test_a_graph_that_is_damaged_or_gone_counts_as_none(self):
         """At the first check, and after it, when the state of the package still names it."""
         copied = self.root / "library"
-        [graph] = (self.library / "graphs").iterdir()
-        (copied / "graphs").mkdir(parents=True)
-        whole = graph.read_bytes()
-        (copied / "graphs" / graph.name).write_bytes(whole[:-len(whole) // 2] + bytes(len(whole) // 2))
+        names = sorted(each.name for each in shutil.copytree(self.library / "graphs", copied / "graphs").iterdir())
+        self.assertEqual(2, len(names), "what the graph is about, and its parts")
         self.use(copied)
-        self.assertEqual([], self.check()[0])
-        (copied / "graphs" / graph.name).write_bytes(whole)
+        for name in names:
+            whole = (copied / "graphs" / name).read_bytes()
+            (copied / "graphs" / name).write_bytes(whole[:-len(whole) // 2] + bytes(len(whole) // 2))
+            self.assertEqual([], self.check(f"without {name}")[0])
+            (copied / "graphs" / name).write_bytes(whole)
+            shutil.rmtree(self.package / "build", ignore_errors=True)
         self.assertEqual([], self.check("new")[0])
-        (copied / "graphs" / graph.name).unlink()
+        shutil.rmtree(copied)
         self.write("Program.btrc", PROGRAM.replace("all.length", "all.contains(2)"))
         self.assertEqual([], self.check("new")[0])
 
