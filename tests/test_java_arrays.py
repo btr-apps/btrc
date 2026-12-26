@@ -147,11 +147,14 @@ methods = [{ name = "sold", selector = "sold" }]
 void main() {
 	Shop shop = Shop_new();
 	Sales sales = Sales((item) => item != null);
-	Shop_listen(shop, sales);
-	Shop_add(shop, Item_new());
-	Shop_add(shop, null);
-	Shop_rename(shop, "a text is a CharSequence");
-	sales.close();
+	try {
+		Shop_listen(shop, sales);
+		Shop_add(shop, Item_new());
+		Shop_add(shop, null);
+		Shop_rename(shop, "a text is a CharSequence");
+	} finally {
+		sales.close();
+	}
 }
 """
         self.assertEqual(self.built({"btrc.toml": raw, "Main.btrc": use}).diagnostics, [])
