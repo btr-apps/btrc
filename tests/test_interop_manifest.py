@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import unittest
-from functools import partial
 from pathlib import Path
 
+from bound import bound
 from native_macos import live_macos
 import manifests
 from test_interop_safety import BINDING, BOX, BOX_RULES, LATE, ROOT, TICK, Interop
 
-from btrc import bind_checks, bind_gen, bind_rules, conventions, loader
-from btrc.conventions import RawTypeRef
+from btrc import bind_gen, conventions, loader
 
 HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "macos")
 
@@ -413,17 +413,13 @@ class StructsOfObjectiveC(Interop):
 
 
     def test_the_copy_of_a_structure_has_the_limit_of_its_header(self):
-        language, blocks = loader.load(ROOT / "spec"), {}
-        conv, part = conventions.load_conventions(language)["c"], conventions.load_surface(language).part
         unit = read_text(
             "#pragma pack(push, 2)\ntypedef struct { char pitch; double length; } note_t;\n#pragma pack(pop)\n"
-            "struct chord { double length; };\n", ["note_t", "chord"])[0]
+            "struct chord { double length; };\nvoid play(note_t note, struct chord chord);\n", ["play"])[0]
         unit.objc_types |= {"note_t", "chord"}
-        for ref in (RawTypeRef("note_t", "note_t"), RawTypeRef("chord", "chord", c_tag="struct")):
-            bind_checks.in_c(conv, unit, ref, blocks, partial(part, "module"))
-        self.assertEqual({
-            "note_t": '@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");',
-            "struct chord": '@externTagCopy("struct chord", "struct_chord", " double length;", "");'}, blocks)
+        module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["play"])
+        self.assertIn('@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");\n', module)
+        self.assertIn('@externTagCopy("struct chord", "struct_chord", " double length;", "");\n', module)
 
     @live_macos
     def test_a_function_and_a_variable_of_an_objective_c_header(self):
@@ -833,13 +829,15 @@ class Records(unittest.TestCase):
             self.fields("unsigned low : 3, high : 2 + 3; int : 0; _Alignas(8) int a, *b, c[2];"))
 
     def test_a_member_without_a_name_is_a_field_without_a_name(self):
-        unit = read_text("struct all { int kind; union { int whole; struct { short low, high; }; }; union { int n; } u; };\n",
-                         ["all"])[0]
+        unit = read_text("struct all { int kind; union { int whole; struct { short low, high; }; }; union rest { int n; } u; };\n"
+                         "void use(struct all *all);\n", ["use"])[0]
         kind, unnamed, named = unit.tags["all"].fields
         self.assertEqual(("kind", "", "u"), (kind.name, unnamed.name, named.name))
         self.assertEqual("union_agg", unit.tags[unnamed.type.base].kind)
+        module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["use"])
+        print("ALL", module)
         self.assertEqual(["kind", "whole", "low", "high", "u"],
-                         [each.name for each in bind_rules.fields_of(RawTypeRef("all", "all", c_tag="struct"), unit)])
+                         list(dict.fromkeys(re.findall(r'@externField\w*\("struct all", "(\w+)"', module))))
 
     def test_words_of_objective_c_are_names_in_c(self):
         self.assertEqual([("nullable", "int", (), None), ("out", "int", (), None), ("id", "int", (), None)],

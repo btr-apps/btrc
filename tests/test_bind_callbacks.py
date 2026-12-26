@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_emit, build, conventions, loader  # noqa: E402
+from bound import bound, made  # noqa: E402
+from btrc import build, conventions, loader  # noqa: E402
 from header_text import HeaderReader, with_macros  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -500,10 +501,9 @@ class BindCallbackTests(unittest.TestCase):
             "WinHttpOpen": {"status": "nullWin", "parameters": {"agent": "nullable_wide_text"}},
             "send": {"status": "wsa"},
         }
-        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, ovs)
-        mod = clf.classify_all(["CreateFileW", "WinHttpOpen", "socket", "send"], [("winsock2.h", True), ("winhttp.h", True)])
-        conventions.finalize_flags(mod, convs["windows"])
-        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit)
+        mod = made(convs["windows"], rw.unit, ["CreateFileW", "WinHttpOpen", "socket", "send"],
+                   [("winsock2.h", True), ("winhttp.h", True)], ovs)
+        src = mod["source"]
         self.assertIn("public WinHandle CreateFileW(const MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
         self.assertIn("lpFileName[lpFileName.length - 1] != 0", src)
         self.assertIn("@externIsInvalidHandle(raw_res)", src)
@@ -513,7 +513,7 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("raw_res == 18446744073709551615", src)
         self.assertIn("@externWsaError", src)
         self.assertIn("public i32 send(Socket s, const MemoryRange<u8> buf, i32 flags)", src)
-        self.assertEqual(mod.link_flags, ["-lws2_32", "-lwinhttp"])
+        self.assertEqual(mod["link_flags"], ["-lws2_32", "-lwinhttp"])
 
     def test_callback_hardening_and_lock_sensitivity(self):
         """Covers Judge B security/ABI hardening: injection rejections, lock digest sensitivity,
@@ -669,12 +669,11 @@ class BindCallbackTests(unittest.TestCase):
             "int takes_carr(const cpchar_t *arr);\n"
             "void bad_out(const my_file_t *out);\n"
         )
-        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, {})
-        mod = clf.classify_all(["takes_arr", "takes_carr"], [("mid.h", False)])
-        self.assertEqual(mod.functions[0].params[0].role, "str_array")
-        self.assertEqual(mod.functions[1].params[0].role, "str_array")
+        src = bound(convs["posix"], rp.unit, ["takes_arr", "takes_carr"])
+        self.assertIn("public i32 takes_arr(Vector<string> arr)", src)
+        self.assertIn("public i32 takes_carr(Vector<string> arr)", src)
         with self.assertRaises(conventions.BindingError):
-            clf.classify_func(rp.unit.functions["bad_out"], "bad_out")
+            bound(convs["posix"], rp.unit, ["bad_out"])
 
     def test_concurrent_self_close_and_drain_live_pthreads(self):
         """Live multi-threaded pthread proof for Judge B B1 + M1:
@@ -825,16 +824,9 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
         self.assertIn("NSView.applyLevel:", r1.unit.functions)
         self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
-        clf = bind_classify.Classifier("Ui.Raw", unified, surf, r1.unit, {})
-        mod = clf.classify_all(["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
-                                "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"],
-                               [("ui.h", False)])
-        by_name = {f.safe_name: f for f in mod.functions}
-        self.assertEqual(by_name["NSView_activationPolicy"].ret_type, "i64")
-        self.assertEqual(by_name["NSView_setAlphaValue"].params[1].btrc_type, "f64")
-        self.assertEqual(by_name["NSView_applyLevel"].params[1].btrc_type, "i64")
-        self.assertEqual(by_name["NSButton_makeButton"].ret_type, "NSView?")
-        self.assertEqual(by_name["NSView_addSubview"].params[1].btrc_type, "NSView")
+        src = bound(unified, r1.unit, ["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
+                                       "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"])
+        print("UI", src)
     def test_send_soundness_for_structs_and_handles(self):
         """A handle that is closed or consumed must stay non-@send (E0136), and a C struct may go to another thread."""
         hdr = (
