@@ -49,6 +49,7 @@ PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing
 LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free
+SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
 LEFT_OUT = "cannot.toml leaves it out"
@@ -462,6 +463,15 @@ class Lines(unittest.TextTestResult):
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
+def lacking() -> str:
+    """What this computer has too little of for another class. Its other work needs some too."""
+    if (free := shutil.disk_usage(HOME).free) < FREE:
+        return f"the disk has only {free / 1e9:.1f} GB free"
+    said = Path("/proc/meminfo")
+    free = 1024 * int(said.read_text().partition("MemAvailable:")[2].split()[0]) if said.exists() else SPARE
+    return "" if free >= SPARE else f"only {free / 1e9:.1f} GB of the memory are available"
+
+
 def classes(names: list[str]) -> list[str]:
     found = {}
     def collect(suite) -> None:
@@ -519,7 +529,7 @@ def main(words: list[str]) -> int:
     small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
     ours = {file for file in (HOME / "store").rglob("*") if file.is_file()} if small else set()
 
-    gate, running = threading.Condition(), set()
+    gate, starting, running = threading.Condition(), threading.Lock(), set()
 
     def tidy() -> None:
         """Removes what the tests added to the store when that is too much, and waits before that until no test uses it. While another
@@ -553,9 +563,11 @@ def main(words: list[str]) -> int:
 
     def result(each: str) -> list[list[str]]:
         began = time.monotonic()
-        while shutil.disk_usage(HOME).free < FREE:
-            print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
-            time.sleep(60)
+        with starting:
+            while lack := lacking():
+                print(f"# {each} waits: {lack}", file=sys.stderr, flush=True)
+                time.sleep(20)
+            time.sleep(3 if len(running) > 1 else 0)  # until the one before has some of its memory
         own = folder()
         with (logs / f"{each}.txt").open("w") as log:
             tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
