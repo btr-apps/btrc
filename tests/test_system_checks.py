@@ -28,8 +28,6 @@ ONLY_WINE = ("FAILED a program with a long path: CreateProcessW", "FAILED proces
              "FAILED half a surrogate pair in the name of a new file",
              "FAILED a replaced file keeps its attributes: AS, A",
              "FAILED run in a folder that a child can't start in: no error", "FAILED spawn in a folder that a child can't start in: no error")
-# Android's `posix_spawn` doesn't say that a program couldn't start: its child ends with 127.
-ONLY_ANDROID = ("FAILED a file that is no program",)
 # Wine starts every process with the help of others, so nothing tells how much time the program itself used. This only ends a run that hangs.
 WINE_SECONDS = 1800
 
@@ -94,13 +92,13 @@ class TestSystemChecks(unittest.TestCase):
         self.programs("android", "checks")
 
     def test_on_phones(self):
-        for name, known in (("iphone", ()), ("android", ONLY_ANDROID), ("android-10", ONLY_ANDROID)):
+        for name in ("iphone", "android", "android-10"):
             with self.subTest(name):
                 if why := devices.device(name).missing():
                     real_headers.not_tested(f"{self.id()}: no {name} here: {why}")
                     continue
                 done = devices.run_on(name, self.dir / "SystemChecks", timeout=600)
-                self.check(subprocess.CompletedProcess(name, done.exit, done.output, ""), known, least=60)
+                self.check(subprocess.CompletedProcess(name, done.exit, done.output, ""), least=60)
 
 
 if __name__ == "__main__":
