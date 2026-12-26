@@ -3,7 +3,8 @@
 //! On an iPhone a window is as large as the display. On an iPad a person makes it as large as they like, and UIKit tells its size.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{UIKitColors, UIKitControls};
+import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitKeys};
+import Library.UI.Input.Keymap;
 import Library.UI.Services.UIKitMenuBar;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Values;
@@ -30,9 +31,9 @@ class UIKitWindowEvents {
 	/// The person has chosen the light or the dark appearance of the system, or the keys go to this window now or to another one.
 	const @ui Function<void()> looksChanged;
 	/// A key was pressed that no field took. Returns whether it was for something.
-	const @ui Function<bool(UIKey)> keyPressed;
+	const @ui Function<bool(KeyChord)> keyPressed;
 
-	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> looksChanged, @ui Function<bool(UIKey)> keyPressed) {
+	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> looksChanged, @ui Function<bool(KeyChord)> keyPressed) {
 		self.changed = changed;
 		self.looksChanged = looksChanged;
 		self.keyPressed = keyPressed;
@@ -42,6 +43,8 @@ class UIKitWindowEvents {
 class UIKitWindow {
 	private const UIView win;
 	const UIKitHost host;
+	/// Tab and Shift+Tab, as UIKit asks for them.
+	private const NSArray tabKeys;
 	/// The view that holds all others. It's as large as the window.
 	const UIView root;
 	UIKitWindowEvents? events = null;
@@ -70,6 +73,7 @@ class UIKitWindow {
 		}
 		self.win = scene != null ? UIWindow_initWithWindowScene(made, scene) : made;
 		self.root = root;
+		self.tabKeys = tabCommands();
 		UIView_setBackgroundColor(root, UIColor_systemBackgroundColor());
 		UIKitHost host = UIKitHost(() => {
 			@weak(self)?.tellChanged();
@@ -86,6 +90,9 @@ class UIKitWindow {
 			tellMenuBar(row, (bar, chosen) => { bar.choose(chosen); });
 		}, (row) => {
 			tellMenuBar(row, (bar, asked) => { bar.validate(asked); });
+		}, () => @weak(self).tabKeys, (command) => {
+			bool isBack = command != null && (UIKeyCommand_modifierFlags(command) & UIKIT_SHIFT) != 0;
+			@weak(self)?.takeKey(KeyChord(KeyName.of("tab"), shift = isBack));
 		});
 		self.host = host;
 		try {
@@ -112,13 +119,23 @@ class UIKitWindow {
 		try {
 			UIPress? pressed = presses != null ? NSArray_firstObject(NSSet_allObjects(presses)) : null;
 			UIKey? key = pressed != null ? UIPress_key(pressed) : null;
-			UIKitWindowEvents? events = self.events;
-			bool isTaken = key != null && events != null && events.keyPressed(key);
+			KeyChord? chord = key != null ? chordOf(key) : null;
+			bool isTaken = chord != null && self.takeKey(chord);
 			UIView? next = isTaken ? null : UIView_superview(self.root);
 			if (next != null && presses != null) {
 				UIResponder_pressesBegan_withEvent(next, presses, event);
 			}
 		} catch (IError ignored) {}
+	}
+
+	/// Gives a key to the session. Returns whether it was for something.
+	@noThrow private bool takeKey(KeyChord pressed) {
+		UIKitWindowEvents? events = self.events;
+		try {
+			return events != null && events.keyPressed(pressed);
+		} catch (IError ignored) {
+			return false;
+		}
 	}
 
 	/// The scene that the window is in, or null while it waits for one.
@@ -258,6 +275,17 @@ class UIKitWindow {
 	~UIKitWindow() {
 		self.close();
 	}
+}
+
+/// Tab and Shift+Tab as commands that go before what iPadOS does with them, also while a field has the keys.
+NSArray tabCommands() {
+	NSArray commands = NSMutableArray_arrayWithCapacity(2);
+	for held in [0, UIKIT_SHIFT] {
+		UIMenuElement command = UIKeyCommand_keyCommandWithInput_modifierFlags_action(makeNSString("\t"), held, sel_registerName("onTab:"));
+		UIKeyCommand_setWantsPriorityOverSystemBehavior(command, true);
+		NSMutableArray_addObject(commands, command);
+	}
+	return commands;
 }
 
 /// The system's name for `scene`, which stays the same when it takes the scene away and brings it back.

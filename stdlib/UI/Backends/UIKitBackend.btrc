@@ -246,10 +246,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	private bool pressKey(UIKey key) {
+	private bool pressKey(KeyChord pressed) {
 		UISession? session = self.live;
-		KeyChord? pressed = session != null ? chordOf(key) : null;
-		if (session == null || pressed == null) {
+		NodePeer? used = session != null ? self.peers[session.host.focusedHandle] : null;
+		// While a menu is open, the keys are for it.
+		bool hasMenu = self.menus.isOpen == true || used != null && used.kind == ControlKind.Picker && UIButton_isHeld(used.view);
+		if (session == null || hasMenu) {
 			return false;
 		}
 		self.useKeys(true);

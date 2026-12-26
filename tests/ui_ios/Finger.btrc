@@ -8,6 +8,11 @@ import PhoneApp.RawFinger;
 const u64 UTF8_TEXT = 4;
 const u64 TOUCH_UP_INSIDE = 1 << 6;
 const u64 VALUE_CHANGED = 1 << 12;
+/// `UIKeyModifierShift`.
+const i64 SHIFT = 0x20000;
+/// How thick the mark of the focus is, and how far around a control at most.
+const f64 RING_WIDTH = 3.0;
+const f64 MOST_GAP = 6.0;
 
 NSString textForUIKit(string text) {
 	return NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
@@ -150,6 +155,51 @@ struct Finger {
 			throw StateError(f"nobody hears of Return in '{field}'");
 		}
 		UITextFieldDelegate_textFieldShouldReturn(delegate, view);
+	}
+
+	/// Gives a field the keyboard, as a tap on it does.
+	void focus(string field) {
+		UIResponder_becomeFirstResponder(self.reach(field));
+	}
+
+	/// Presses Tab, or Shift+Tab. A key with a command goes to the first one that has it, from the view with the keys outwards.
+	void pressTab(bool isBack = false) {
+		UIView? at = UIWindow_rootViewController(self.window);
+		for view in self.views {
+			at = UIResponder_isFirstResponder(view) ? view : at;
+		}
+		while (at != null) {
+			NSArray? commands = UIResponder_keyCommands(at);
+			for (u64 i = 0; commands != null && i < NSArray_count(commands); i += 1) {
+				UIMenuElement? command = NSArray_objectAtIndexedSubscript(commands, i);
+				if (command != null && textFromUIKit(UIKeyCommand_input(command)) == "\t" && UIKeyCommand_modifierFlags(command) == (isBack ? SHIFT : 0)) {
+					UIApplication_sendAction_to_from_forEvent(UIApplication_sharedApplication(), UIKeyCommand_action(command), at, command, null);
+					return;
+				}
+			}
+			at = UIResponder_nextResponder(at);
+		}
+		throw StateError("nobody takes Tab");
+	}
+
+	/// What VoiceOver calls the control that has the mark of the focus, or "nothing".
+	string marked() {
+		for ring in self.views {
+			if (CALayer_borderWidth(UIView_layer(ring)) != RING_WIDTH) {
+				continue;
+			}
+			CGRect around = UIView_convertRect_toView(ring, UIView_bounds(ring), self.window);
+			for view in self.views {
+				string spoken = textFromUIKit(UIView_accessibilityLabel(view));
+				CGRect at = UIView_convertRect_toView(view, UIView_bounds(view), self.window);
+				f64 left = at.origin.x - around.origin.x;
+				f64 right = around.size.width - at.size.width - left;
+				if (!spoken.isEmpty && left >= 0.0 && left <= MOST_GAP && right >= 0.0 && right <= MOST_GAP && Math.abs(at.origin.y - around.origin.y) <= MOST_GAP) {
+					return spoken;
+				}
+			}
+		}
+		return "nothing";
 	}
 
 	bool hasKeyboard(string field) {

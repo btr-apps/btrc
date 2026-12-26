@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,14 @@ many-windows = true
 microphone = "Records what you sing & play."
 notifications = "Tells you of a new song."
 """
+
+
+def square(size: int) -> bytes:
+    """A red picture in a PNG."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+    head = size.to_bytes(4, "big") * 2 + bytes([8, 2, 0, 0, 0])
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress((b"\0" + b"\xff\0\0" * size) * size)) + chunk(b"IEND", b"")
 
 
 def elements(data: bytes) -> list[tuple[str, dict[str, object]]]:
@@ -140,6 +149,27 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
     def test_a_program_with_a_strange_path_is_quoted(self):
         entry = self.entry(self.files("strange", FULL, '/opt/my "100%" $app/songs') / "app.desktop")
         self.assertEqual(entry["Desktop Action new-window"]["Exec"], r'"/opt/my \\"100%%\\" \\$app/songs" --new-window')
+
+
+@unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")
+class AppleAppTests(unittest.TestCase):
+    def test_a_program_becomes_an_app_with_its_icon(self):
+        """The tool makes an app from itself, which macOS then reads and starts."""
+        with tempfile.TemporaryDirectory() as folder:
+            room = Path(folder)
+            result = build(ROOT / "tools/apple-app", room / "store", jobs=2)
+            self.assertFalse(result.diagnostics)
+            (package := room / "songs").mkdir()
+            (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"'))
+            (package / "songs.png").write_bytes(square(200))
+            app, program = room / "Songs.app", Path(result.executable)
+            subprocess.run([program, "app", package, program, "--out", app], check=True, timeout=60)
+            plist = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+            self.assertEqual((plist["CFBundleSupportedPlatforms"], plist["CFBundleExecutable"]), (["MacOSX"], program.name))
+            icon = app / "Contents/Resources" / f"{plist['CFBundleIconFile']}.icns"
+            seen = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", icon], capture_output=True, text=True, check=True).stdout
+            self.assertIn("pixelWidth: 1024", seen)
+            subprocess.run([app / "Contents/MacOS" / program.name, "--help"], check=True, timeout=60, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

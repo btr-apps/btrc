@@ -33,18 +33,21 @@ symbols = [
 	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UITextField.delegate",
 	"UITextFieldDelegate.textFieldShouldReturn:", "UILabel.text",
 	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
+	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
+	"UIKeyCommand.action", "UIApplication.sendAction:to:from:forEvent:", "UIView.layer", "CALayer.borderWidth",
 ]
 
 [native.bindings.resources]
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UISlider", "UISwitch", "UIScrollView", "UIKeyInput",
-	"UITextField",
+	"UITextField", "UIViewController",
 ] }
+CALayer = { types = ["CALayer"] }
 UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
 UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
-UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf"] }
+UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand"] }
 NSArray = { types = ["NSArray"] }
 NSSet = { types = ["NSSet"] }
 NSString = { types = ["NSString"] }
@@ -56,6 +59,7 @@ object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
+"UIApplication.sendAction:to:from:forEvent:" = { parameters = { target = "nullable_handle:UIView", sender = "nullable_handle:UIMenuElement" } }
 "NSArray.valueForKey:" = { result = "handle:NSArray" }
 "UITextField.delegate" = { result = "nullable_handle:UITextFieldDelegate" }
 "UIMenuLeaf.performWithSender:target:" = { parameters = { sender = "nullable_handle:UIView", target = "nullable_handle:UIView" } }

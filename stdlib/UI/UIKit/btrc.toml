@@ -189,6 +189,8 @@ symbols = [
 	"UIMenuFile", "UIMenuEdit", "UIMenuFormat", "UIMenuView", "UIMenuWindow", "UIMenuHelp",
 	"UICommand.commandWithTitle:image:action:propertyList:", "UICommand.propertyList", "UICommand.setState:", "UICommand.setAttributes:", "UICommand.setTitle:", "UIMenuUndoRedo", "UIMenuBuilder.removeMenuForIdentifier:",
 	"UIKeyCommand.commandWithTitle:image:action:input:modifierFlags:propertyList:",
+	"UIKeyCommand.keyCommandWithInput:modifierFlags:action:", "UIKeyCommand.setWantsPriorityOverSystemBehavior:", "UIKeyCommand.modifierFlags",
+	"UIButton.isHeld",
 	"UIKeyInputUpArrow", "UIKeyInputDownArrow", "UIKeyInputLeftArrow", "UIKeyInputRightArrow", "UIKeyInputEscape", "UIKeyInputPageUp",
 	"UIKeyInputPageDown", "UIKeyInputHome", "UIKeyInputEnd", "UIKeyInputDelete",
 	"UIDocumentPickerViewController.alloc", "UIDocumentPickerViewController.initForOpeningContentTypes:asCopy:",
@@ -287,6 +289,16 @@ methods = [
 		{ name = "interaction", c-type = "id", role = "handle", handle = "UIContextMenuInteraction" },
 		{ name = "configuration", c-type = "id", role = "handle", handle = "UIContextMenuConfiguration" },
 		{ name = "identifier", c-type = "id", role = "handle", handle = "NSString" },
+	] },
+	{ name = "onOpening", selector = "contextMenuInteraction:willDisplayMenuForConfiguration:animator:", c-result = "void", result = "void", encoding = "v@:@@@", params = [
+		{ name = "interaction", c-type = "id", role = "handle", handle = "UIContextMenuInteraction" },
+		{ name = "configuration", c-type = "id", role = "handle", handle = "UIContextMenuConfiguration" },
+		{ name = "animator", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onEnding", selector = "contextMenuInteraction:willEndForConfiguration:animator:", c-result = "void", result = "void", encoding = "v@:@@@", params = [
+		{ name = "interaction", c-type = "id", role = "handle", handle = "UIContextMenuInteraction" },
+		{ name = "configuration", c-type = "id", role = "handle", handle = "UIContextMenuConfiguration" },
+		{ name = "animator", c-type = "uintptr_t", type = "u64" },
 	] },
 ]
 
@@ -395,6 +407,11 @@ methods = [
 	# UIKit asks before it shows a row or takes its keys.
 	{ name = "onValidate", selector = "validateCommand:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "row", c-type = "id", role = "handle", handle = "UIMenuElement" },
+	] },
+	# The keys that the window takes before iPadOS does, which moves a focus of its own with Tab.
+	{ name = "ownKeys", selector = "keyCommands", c-result = "id", result = "nullable_handle:NSArray", encoding = "@@:", params = [] },
+	{ name = "onTab", selector = "onTab:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "command", c-type = "id", role = "handle", handle = "UIMenuElement" },
 	] },
 ]
 

@@ -1,10 +1,10 @@
 //! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says. With "windows" as its
-//! second one it opens a second window.
+//! second one it opens a second window, and with "keys" it goes from control to control with Tab.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Memory.Runtime;
-import Library.Core.Reactive.{Selection, StateList};
+import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Core.Time.Clock;
 import Library.UI.Items.ItemLayout;
 import Library.UI.View.{UI, View, Window};
@@ -46,6 +46,8 @@ void main() {
 	Vector<string> words = Runtime.args();
 	i64 count = words[1].parseI64() || 0;
 	bool hasTwo = words.contains("windows");
+	bool hasKeys = words.contains("keys");
+	State<i64> added = State(0);
 	Steps? steps = null;
 	UI.run((commands) => {
 		Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
@@ -74,6 +76,28 @@ void main() {
 			() => {},
 			() => {},
 			() => { Console.print(f"> scenes: {titlesOfScenes()}"); },
+		]) : hasKeys ? Steps([
+			() => { Finger().focus("Name"); },
+			() => {},
+			() => {},
+			() => {},
+			() => {
+				Console.print(f"> with the keyboard: {Finger().hasKeyboard("Name")}, windows added: {added.value}");
+				Finger().pressTab();
+			},
+			() => {
+				Console.print(f"> Tab: {Finger().marked()}, keyboard {Finger().hasKeyboard("Name")}");
+				Finger().pressTab();
+			},
+			() => {
+				Console.print(f"> Tab again: {Finger().marked()}");
+				Finger().pressTab(isBack = true);
+			},
+			() => {
+				Console.print(f"> back: {Finger().marked()}");
+				Finger().pressTab(isBack = true);
+			},
+			() => { Console.print(f"> back again: {Finger().marked()}, keyboard {Finger().hasKeyboard("Name")}"); },
 		]) : Steps([
 			() => { Finger().flip("Start Muted"); },
 			() => {
@@ -124,5 +148,8 @@ void main() {
 			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), Selection()).grow(),
 		]));
 		return hasTwo ? [phone, UI.window("Second", 390.0, 800.0).body(UI.label("The second window"))] : [phone];
-	}, newWindow = (_commands) => UI.window("Another", 390.0, 800.0).body(UI.label("One more window")));
+	}, newWindow = (_commands) => {
+		added.value += 1;
+		return UI.window("Another", 390.0, 800.0).body(UI.label("One more window"));
+	});
 }

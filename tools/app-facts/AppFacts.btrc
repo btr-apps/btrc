@@ -14,6 +14,8 @@ public class AppFacts {
 	public const i64 build;
 	/// Whether a person can open more windows of the app.
 	public const bool hasManyWindows;
+	/// The file with the picture of the app, or "" without one.
+	public const string icon;
 	/// What the app asks a person for, by the words of `Asks`, and the reason for each.
 	public const Map<string, string> asks;
 	/// What it asks Android for besides, by Android's own names.
@@ -31,6 +33,8 @@ public class AppFacts {
 		self.build = build != null ? TOML.asInt(build) || 1 : 1;
 		TOMLValue? windows = app["many-windows"];
 		self.hasManyWindows = windows != null && TOML.asBool(windows) == true;
+		string? icon = textIn(app, "icon");
+		self.icon = icon != null ? Path.join(package, icon) : "";
 		Map<string, string> asks = {};
 		for word, reason in tableIn(app, "asks") {
 			asks[word] = TOML.asString(reason) || "";

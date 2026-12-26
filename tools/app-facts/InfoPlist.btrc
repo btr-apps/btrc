@@ -2,6 +2,8 @@
 
 import AppFacts.{AppFacts, Asks};
 
+/// What the names of the files with the icon begin with.
+public const string APP_ICON = "AppIcon";
 /// The scene that each window of an app is in.
 const string SCENES = "<dict><key>UIWindowSceneSessionRoleApplication</key><array><dict><key>UISceneConfigurationName</key><string>Window</string></dict></array></dict>";
 
@@ -15,7 +17,7 @@ public string writeInfoPlist(AppFacts app, string program, string platform, stri
 		textEntry("CFBundleShortVersionString", app.version), textEntry("CFBundleVersion", f"{app.build}"),
 		entry("CFBundleSupportedPlatforms", f"<array>{textValue(platform)}</array>"),
 	];
-	lines.extend(platform == "MacOSX" ? forMac(oldest) : forPhone(app, oldest));
+	lines.extend(platform == "MacOSX" ? forMac(app, oldest) : forPhone(app, oldest));
 	for word, reason in app.asks {
 		string? key = applePurposeKey(word);
 		if (key != null) {
@@ -26,15 +28,19 @@ public string writeInfoPlist(AppFacts app, string program, string platform, stri
 	return string.join(lines, "\n") + "\n";
 }
 
-Vector<string> forMac(string oldest) {
-	return [
+Vector<string> forMac(AppFacts app, string oldest) {
+	Vector<string> lines = [
 		textEntry("LSMinimumSystemVersion", oldest), textEntry("NSPrincipalClass", "NSApplication"), entry("NSHighResolutionCapable", "<true/>"),
 	];
+	if (!app.icon.isEmpty) {
+		lines.push(textEntry("CFBundleIconFile", APP_ICON));
+	}
+	return lines;
 }
 
 /// What an iPhone and an iPad want to know.
 Vector<string> forPhone(AppFacts app, string oldest) {
-	return [
+	Vector<string> lines = [
 		textEntry("MinimumOSVersion", oldest), entry("LSRequiresIPhoneOS", "<true/>"),
 		entry("UIDeviceFamily", "<array><integer>1</integer><integer>2</integer></array>"),
 		// Without it, an app gets the size of an old iPhone's display.
@@ -50,6 +56,20 @@ Vector<string> forPhone(AppFacts app, string oldest) {
 		// Clicks and scrolls of a mouse come as what they are, and not as touches.
 		entry("UIApplicationSupportsIndirectInputEvents", "<true/>"),
 	];
+	if (!app.icon.isEmpty) {
+		lines.push(entry("CFBundleIcons", iconFiles([f"{APP_ICON}60x60"])));
+		lines.push(entry("CFBundleIcons~ipad", iconFiles([f"{APP_ICON}60x60", f"{APP_ICON}76x76", f"{APP_ICON}83.5x83.5"])));
+	}
+	return lines;
+}
+
+/// The names of the files with the icon. The system adds `@2x`, `~ipad` and `.png`.
+string iconFiles(Vector<string> names) {
+	string items = "";
+	for name in names {
+		items += textValue(name);
+	}
+	return f"<dict>{entry("CFBundlePrimaryIcon", f"<dict>{entry("CFBundleIconFiles", f"<array>{items}</array>")}</dict>")}</dict>";
 }
 
 /// The ways to hold the device in which an app turns with it.

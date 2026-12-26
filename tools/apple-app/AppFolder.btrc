@@ -1,7 +1,7 @@
 //! AppFolder: the folder that Apple's systems call an app.
 
 import AppFacts.{AppFacts, InfoPlist};
-import AppleApp.MachProgram;
+import AppleApp.{AppIcon, MachProgram};
 import Library.System.{Directory, File, Path};
 
 /// Makes the app `out` from the program in the file `program`, which the package in the folder `package` was built to. An older one at
@@ -23,5 +23,9 @@ public void writeApp(string package, string program, string out) {
 	}
 	Directory.createAll(folder);
 	File.copy(program, Path.join(folder, executable));
-	File.writeText(Path.join(inside, "Info.plist"), writeInfoPlist(AppFacts(package), executable, about.platform, about.oldest));
+	AppFacts app = AppFacts(package);
+	File.writeText(Path.join(inside, "Info.plist"), writeInfoPlist(app, executable, about.platform, about.oldest));
+	if (!app.icon.isEmpty) {
+		writeIcon(app.icon, isOnMac, isOnMac ? Path.join(inside, "Resources") : out);
+	}
 }

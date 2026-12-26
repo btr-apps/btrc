@@ -8,7 +8,7 @@ import re
 import unittest
 from pathlib import Path
 
-from tests.devices import DEVICES, device, run_on
+from tests.devices import device, run_on
 
 APP = Path(__file__).parent / "ui_ios"
 ROWS = 100_000
@@ -48,11 +48,24 @@ class TestPhone(unittest.TestCase):
 
 
 class TestPad(unittest.TestCase):
-    def test_each_window_has_one_scene_with_its_title(self):
-        if "ipad" not in DEVICES:
-            raise unittest.SkipTest("tests/devices has no iPad, and an iPhone shows only one window of an app")
+    @classmethod
+    def setUpClass(cls):
         if why := device("ipad").missing():
             raise unittest.SkipTest(why)
+
+    def test_the_keyboard_opens_no_window_and_tab_goes_from_control_to_control(self):
+        """An iPad connects a scene of its own for the keyboard, which isn't a window that the app should fill."""
+        done = run_on("ipad", APP, [ROWS, "keys"])
+        self.assertEqual(done.exit, 0, done.output)
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "with the keyboard: true, windows added: 0",
+            "Tab: Start Muted, keyboard false",
+            "Tab again: Reset Sound",
+            "back: Start Muted",
+            "back again: nothing, keyboard true",
+        ], done.output)
+
+    def test_each_window_has_one_scene_with_its_title(self):
         done = run_on("ipad", APP, [ROWS, "windows"])
         self.assertEqual(done.exit, 0, done.output)
         titles = re.search(r"^> scenes: (.*)$", done.output, re.MULTILINE)

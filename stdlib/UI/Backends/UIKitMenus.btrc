@@ -18,6 +18,8 @@ class UIKitMenus {
 	private const UIKitMenuMaker maker;
 	private const UIKitMenuPreview preview;
 	private OpenMenu? shown = null;
+	/// Whether the menu is on the display. The keys are for it then.
+	bool isOpen { get; private set; } = false;
 
 	/// `menuAt` gives the menu for a place in `root`, the view of a whole window, with its rows as they are now, or null.
 	UIKitMenus(UIView root, @ui Function<OpenMenu?(Point)> menuAt) {
@@ -47,6 +49,10 @@ class UIKitMenus {
 			} catch (IError ignored) {
 				return null;
 			}
+		}, (_interaction, _configuration, _animator) => {
+			@weak(self)?.setOpen(true);
+		}, (_interaction, _configuration, _animator) => {
+			@weak(self)?.setOpen(false);
 		});
 		self.source = source;
 		UIContextMenuInteraction? made = UIContextMenuInteraction_alloc();
@@ -57,6 +63,10 @@ class UIKitMenus {
 
 	@noThrow private void keep(OpenMenu? found) {
 		self.shown = found;
+	}
+
+	@noThrow private void setOpen(bool isOpen) {
+		self.isOpen = isOpen;
 	}
 
 	/// Lets go of the menu that was open last.
