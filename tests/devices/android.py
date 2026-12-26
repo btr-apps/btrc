@@ -26,7 +26,10 @@ from . import HOME, Device, Streams, alone, through
 
 STORE = Path("/nix/store")
 SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
-PHONES = {"android": (36, 5600), "android-10": (29, 5602)}  # the API level of each, and the port of its emulator
+# Everyone on this computer shares two phones and their adb server. A run that has to be alone names a folder of its own with
+# BTRC_DEVICES_HOME, and other ports with BTRC_DEVICES_PORT, an even number up to 5680.
+PORT = int(os.environ.get("BTRC_DEVICES_PORT") or 5600)
+PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
 # Runs `command`, a file because a line for `adb` can't be long, and meanwhile puts a picture of the screen in place of each .png file that is
 # empty at two looks. {0} is the folder, and {1} the one in its `room` where the program starts.
@@ -85,7 +88,7 @@ class Emulator(Device):
         # `adb` has a server of its own, and so no phone that is plugged into this computer.
         self.variables = {**os.environ, "ANDROID_HOME": str(self.sdk), "ANDROID_SDK_ROOT": str(self.sdk), "HOME": str(self.home),
                           "ANDROID_USER_HOME": str(self.home), "ANDROID_AVD_HOME": str(self.home / "avd"),
-                          "ANDROID_ADB_SERVER_PORT": "5641"}
+                          "ANDROID_ADB_SERVER_PORT": str(PORT + 41)}
 
     def found(self) -> dict[str, Path | None]:
         """The folders of an SDK, as the emulator looks for them, each from its own package. A look through the whole store
@@ -148,7 +151,12 @@ class Emulator(Device):
             raise RuntimeError(f"a folder couldn't be copied: {' '.join(wrong) or done.stderr}")
 
     def running(self) -> bool:
-        return self.adb("shell", "getprop", "sys.boot_completed", check=False) == "1"
+        end = time.monotonic() + 600
+        while True:  # a phone that is there but busy lets `adb` wait
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                return self.adb("shell", "getprop", "sys.boot_completed", check=False, timeout=60) == "1"
+            if time.monotonic() > end:
+                raise RuntimeError(f"{self.name} hasn't answered for 10 minutes: {self.home / f'{self.name}.log'} may say why")
 
     def start(self) -> None:
         phone = self.home / "avd" / f"{self.name}.avd"
@@ -163,7 +171,10 @@ class Emulator(Device):
             "hw.lcd.width": 1080, "hw.lcd.height": 2400, "hw.lcd.density": 420, "hw.keyboard": "yes", "hw.gpu.enabled": "yes",
             "disk.dataPartition.size": "4G", "tag.id": "google_apis", "target": f"android-{self.level}",
             "image.sysdir.1": f"system-images/android-{self.level}/google_apis/x86_64/"}.items()))
-        with (self.home / f"{self.name}.log").open("w") as log:
+        said = self.home / f"{self.name}.log"
+        if said.exists():  # why the last one ended
+            said.replace(said.with_suffix(".old.log"))
+        with said.open("w") as log:
             emulator = subprocess.Popen(
                 [self.sdk / "emulator/emulator", "-avd", self.name, "-port", str(self.port), "-no-window", "-no-audio", "-no-boot-anim",
                  "-no-snapshot", "-no-metrics", "-gpu", "swiftshader_indirect", "-camera-back", "none", "-camera-front", "none"],
@@ -186,19 +197,21 @@ class Emulator(Device):
         return package if package.suffix == ".apk" else super().built(package)
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str],
-            place: str = ".") -> int:
-        """`place` is the folder in `room` where a plain program starts."""
-        there = f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
+            place: str = ".", there: str = "") -> int:
+        """`place` is the folder in `room` where a plain program starts, and `there` the folder on the phone that gets `room`."""
+        there = there or self.folder()
         self.adb("shell", "mkdir", "-p", f"{there}/room")
         try:
-            self.copy(["tar", "-c", "--owner=shell:2000", "--group=shell:2000", "-C", room, "."], ["shell", "-T", f"tar -x -p -C {there}/room"])
+            pack = ["tar", "-c", "--owner=shell:2000", "--group=shell:2000", "-C", room, "."]
+            self.copy(pack, ["shell", "-T", f"tar -x -p -C {there}/room"])
             if program.suffix == ".apk":
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
                     done = self.app(program, arguments, timeout, there, streams)
             else:
                 self.adb("push", program, f"{there}/program")
                 command = room.parent / "command"
-                command.write_bytes(os.fsencode("exec " + shlex.join(["env", *(f"{name}={value}" for name, value in variables.items()), f"{there}/program", *arguments])
+                given = (f"{name}={value}" for name, value in variables.items())
+                command.write_bytes(os.fsencode("exec " + shlex.join(["env", *given, f"{there}/program", *arguments])
                                    + " 2>&1" * (streams.errors == subprocess.STDOUT)))
                 self.adb("push", command, f"{there}/command")
                 done = self.shell(RUN.format(there, shlex.quote(place)), timeout, there, streams)
@@ -219,6 +232,11 @@ class Emulator(Device):
         finally:
             for port in ports:
                 self.adb("reverse", "--remove", f"tcp:{port}", check=False)
+
+    @staticmethod
+    def folder() -> str:
+        """The name of a new folder on the phone."""
+        return f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
 
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""

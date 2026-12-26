@@ -17,8 +17,9 @@ MemoryRange<u8> readProcFile(string path, MemoryRange<u8> room) {
 	}
 }
 
-/// The number in the line that starts with `name`, or zero without one: `VmRSS:	    1234 kB`.
-i64 numberAfter(const MemoryRange<u8> text, string name) {
+/// The number in the line that starts with `name`, or zero without one: `VmRSS:	    1234 kB`. It has digits of `base`, 10 or 16. One of
+/// 16 can have all 64 bits.
+i64 numberAfter(const MemoryRange<u8> text, string name, i64 base = 10) {
 	i64 matched = 0;
 	bool inLine = true;
 	i64 number = 0;
@@ -27,7 +28,10 @@ i64 numberAfter(const MemoryRange<u8> text, string name) {
 			if (byte == '\n') {
 				return number;
 			}
-			number = byte >= '0' && byte <= '9' ? number * 10 + i64(byte - '0') : number;
+			i64 digit = byte >= 'a' ? i64(byte) - i64('a') + 10 : i64(byte) - i64('0');
+			if (digit >= 0 && digit < base) {
+				number = base == 16 ? number << 4 | digit : number * base + digit;
+			}
 		} else if (byte == '\n') {
 			matched = 0;
 			inLine = true;

@@ -77,6 +77,7 @@ class Device:
     target, processor = "", ""
     has_files = True  # whether a program there can read and write files
     shares_files = False  # whether these are the files of this computer
+    lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
 
     def __init__(self, name: str):
         self.name, self.home = name, HOME / name
