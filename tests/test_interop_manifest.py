@@ -511,6 +511,48 @@ class MethodsOfObjectiveC(Interop):
                 self.runs(["1", "11 true true"], self.entry(symbols, own % above).replace(', prefixes = ["NS"]', ""), program)
 
     @live_macos
+    def test_a_method_and_a_block_give_an_object(self):
+        """Its caller gets an object that lives until the pool ends, and owns the one of a method such as `copy`. Then
+        the program is the only owner again. A closure that gives none, or a closed one, gives null."""
+        own = ('Thing = { types = ["NSObject"] }\nPool = { types = ["NSAutoreleasePool"], ownership = "borrowed" }\n'
+               '[native.bindings.overrides]\n"NSObject.autoContentAccessingProxy" = { result = "nullable_handle:Thing" }\n'
+               '"NSObject.copy" = { result = "nullable_handle:Thing" }\n'
+               '"NSExpression.expressionValueWithObject:context:" = { result = "nullable_handle:Thing" }\n'
+               '"NSExpression.expressionForBlock:arguments:" = { parameters = { block = "callback_fn:Work" } }\n'
+               '[[native.bindings.callbacks]]\nname = "Work"\nmode = "objcBlock"\nthread = "ui"\nc-result = "id"\nresult = "handle:Thing"\n'
+               'params = [{ name = "a", c-type = "id", role = "handle", handle = "Any" }, '
+               '{ name = "b", c-type = "id", role = "handle", handle = "Any" }, '
+               '{ name = "c", c-type = "id", role = "handle", handle = "Any" }]\n'
+               '[[native.bindings.delegates]]\nname = "Giver"\nobjc-name = "BtrcTestGiver"\nthread = "ui"\nmethods = [\n'
+               '\t{ name = "onCopy", selector = "copyWithZone:", result = "handle:Thing", params = '
+               '[{ name = "zone", c-type = "uintptr_t", type = "u64" }] },\n'
+               '\t{ name = "onProxy", selector = "autoContentAccessingProxy", result = "nullable_handle:Thing" },\n]\n')
+        self.runs(["1", "true true true false", "true", "1"], self.entry(
+            "NSObject.new NSObject.retainCount NSObject.autoContentAccessingProxy NSObject.copy NSAutoreleasePool.new NSAutoreleasePool.drain "
+            "NSExpression.expressionForBlock:arguments: NSExpression.expressionValueWithObject:context:", own), (
+            "\tThing? made = NSObject_new();\n\tif (made == null) {\n\t\treturn;\n\t}\n\tThing thing = made;\n"
+            "\tConsole.print(NSObject_retainCount(thing));\n"
+            "\tPool? pool = NSAutoreleasePool_new();\n"
+            "\tpart(thing);\n"
+            "\tif (pool != null) {\n\t\tNSAutoreleasePool_drain(pool);\n\t}\n"
+            "\tConsole.print(NSObject_retainCount(thing));\n}\n\n"
+            "void part(Thing thing) {\n\tbool some = true;\n"
+            "\tGiver giver = Giver((u64 zone) => thing, () => some ? thing : null);\n\ttry {\n"
+            "\t\tbool lent = same(NSObject_autoContentAccessingProxy(giver), thing);\n"
+            "\t\tbool copied = same(NSObject_copy(giver), thing);\n\t\tsome = false;\n"
+            '\t\tConsole.print(f"{lent} {copied} {worked(thing)} {NSObject_autoContentAccessingProxy(giver) != null}");\n'
+            "\t} finally {\n\t\tgiver.close();\n\t}\n\tConsole.print(NSObject_retainCount(thing) > 1);\n}\n\n"
+            "bool worked(Thing thing) {\n\tWork work = Work((Any? a, Any? b, Any? c) => thing);\n\ttry {\n"
+            "\t\treturn same(NSExpression_expressionValueWithObject_context("
+            "NSExpression_expressionForBlock_arguments(work, null), null, null), thing);\n"
+            "\t} finally {\n\t\twork.close();\n\t}\n}\n\n"
+            "bool same(Thing? one, Thing other) {\n"
+            "\treturn one != null && one.rawAddress() == other.rawAddress();\n"))
+        self.refuses("callback 'Work' can't give an object of 'Thing'", self.entry("NSObject.new", (
+            'Thing = { types = ["NSObject"] }\n[[native.bindings.callbacks]]\nname = "Work"\nthread = "ui"\nresult = "handle:Thing"\n'
+            'params = [{ name = "data", c-type = "void *", role = "context" }]\n')), "")
+
+    @live_macos
     def test_a_header_says_who_owns_an_object(self):
         header = (
             "#include <CoreFoundation/CoreFoundation.h>\n"

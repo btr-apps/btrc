@@ -35,6 +35,7 @@ class HandleSpec:
     is_ptr: bool = True
     module: str = ""  # the other binding that has the class
     lent: bool = False  # the view of a struct, which realtime code can have
+    lends: str = ""  # what takes away the owner that an object gets when a closure gives it to C
 
 
 @dataclass
