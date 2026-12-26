@@ -1,6 +1,6 @@
 //! ObjectiveC: the classes and protocols of Objective-C, with their methods, their properties, and what they inherit.
 
-import HeaderReader.{Convention, Grammar, Names, Rows};
+import Binder.{Convention, Grammar, Names, Rows};
 import Library.Core.Bytes.ASCII;
 
 /// The type between two parentheses.
