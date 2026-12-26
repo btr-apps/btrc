@@ -82,8 +82,8 @@ struct AddressFacts {
 }
 
 /// Puts what `next` gives in place of the content of `address`. Android empties a file when it opens it for that, so all of it is written
-/// beside it first, and an error of `next` leaves the old content.
-@send void writeAddress(ContentResolver files, Uri address, @send Function<const MemoryRange<u8>?()> next) {
+/// beside it first, and an error of `next` leaves the old content. Returns how many bytes it has now.
+@send i64 writeAddress(ContentResolver files, Uri address, @send Function<const MemoryRange<u8>?()> next) {
 	string folder = Directory.makeTempDir();
 	try {
 		string path = Path.join(folder, "content");
@@ -93,11 +93,14 @@ struct AddressFacts {
 			FileDescriptor file = openAddress(files, address, "wt");
 			try {
 				MemoryRange<u8> room = MemoryRange.allocate<u8>(PART_BYTES);
+				i64 size = 0;
 				i64 got = from.read(room);
 				while (got > 0) {
 					writeAll(file, room.subrange(0, got));
+					size += got;
 					got = from.read(room);
 				}
+				return size;
 			} finally {
 				file.close();
 			}
@@ -148,6 +151,8 @@ struct AddressFacts {
 class AddressContent implements IPickedContent {
 	private const ContentResolver files;
 	const Uri address;
+	/// How many bytes the app has written there, or null. For a moment after that, Android still tells the size from before.
+	i64? written { get; private set; } = null;
 
 	AddressContent(ContentResolver files, Uri address) {
 		self.files = files;
@@ -168,10 +173,8 @@ class AddressContent implements IPickedContent {
 	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
 		ContentResolver files = self.files;
 		Uri address = self.address;
-		return Run.start<bool>(() => {
-			writeAddress(files, address, next);
-			return true;
-		}, (_isWritten) => {
+		return Run.start<i64>(() => writeAddress(files, address, next), (size) => {
+			self.written = size;
 			done();
 		});
 	}
@@ -191,6 +194,14 @@ class AddressContent implements IPickedContent {
 		}
 		return isKept ? Uri_toString(self.address) : null;
 	}
+}
+
+/// Gives `answer` the file of `content`, with the name and the size that it has now.
+void lookUp(ContentResolver files, AddressContent content, @ui Function<void(PickedFile)> answer) {
+	Uri address = content.address;
+	Run.start<AddressFacts>(() => lookAt(files, address), (facts) => {
+		answer(PickedFile(facts.name, content, content.written || facts.size, null, facts.isFolder));
+	});
 }
 
 /// Gives `answer` the files at `addresses` in their order. With `isThere`, only those that exist. A job looks at them, since they can be on

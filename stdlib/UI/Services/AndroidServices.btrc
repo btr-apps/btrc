@@ -157,20 +157,16 @@ class AndroidServices implements IUIServices {
 				return;
 			}
 			ContentResolver files = self.files;
-			answerAddresses(files, addresses, false, (chosen) => {
-				if (chosen.isEmpty) {
-					answer(null, "Android doesn't say where the file is");
-					return;
-				}
-				write(chosen[0]).whenDone((run) => {
+			AddressContent content = AddressContent(files, addresses[0]);
+			lookUp(files, content, (chosen) => {
+				write(chosen).whenDone((run) => {
 					if (run.error != "") {
-						dropFile(files, addresses[0]);
+						dropFile(files, content.address);
 						answer(null, run.error);
 						return;
 					}
-					// Now it has another size.
-					answerAddresses(files, addresses, false, (saved) => {
-						answer(saved.isEmpty ? chosen[0] : saved[0], "");
+					lookUp(files, content, (saved) => {
+						answer(saved, "");
 					});
 				});
 			});
