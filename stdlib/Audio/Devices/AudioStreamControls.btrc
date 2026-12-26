@@ -5,7 +5,7 @@ import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.AudioStreamStatus;
 import Library.Audio.Devices.EngineJobs;
 import Library.Audio.Devices.StreamSignals;
-import Library.Core.Reactive.State;
+import Library.Core.Reactive.{State, StateList};
 
 /// A stream of an `AudioEngine`, for the main thread. Each call returns at once, and a job does what it says. A view that reads
 /// one of the values changes when it does.
@@ -20,11 +20,16 @@ public class AudioStreamControls {
 	private const State<bool> started = State(false);
 	private const State<f64> outputPeak = State(0.0);
 	private const State<f64> inputPeak = State(0.0);
+	/// The devices that the app asked for last.
+	private AudioEndpoint? output;
+	private AudioEndpoint? input;
 
-	AudioStreamControls(AudioEngine engine, i64 number, StreamSignals signals) {
+	AudioStreamControls(AudioEngine engine, i64 number, StreamSignals signals, AudioEndpoint? output, AudioEndpoint? input) {
 		self.engine = engine;
 		self.number = number;
 		self.signals = signals;
+		self.output = output;
+		self.input = input;
 	}
 
 	public ~AudioStreamControls() {
@@ -94,9 +99,29 @@ public class AudioStreamControls {
 	}
 
 	/// Goes on with another device, or with other channels of the same one, and fades out and in. What is `null` stays as it is.
-	/// If the new device isn't there, the stream is `Failed` until it comes.
+	/// If the new device isn't there, the stream is `Failed` until it comes. When a command of the engine's log calls this, an undo
+	/// goes back to the devices of before.
 	public void move(AudioEndpoint? output = null, AudioEndpoint? input = null) {
+		AudioEndpoint? outputBefore = self.output;
+		AudioEndpoint? inputBefore = self.input;
+		AudioEndpoint? nextOutput = output == null ? outputBefore : output.copy();
+		AudioEndpoint? nextInput = input == null ? inputBefore : input.copy();
+		self.use(nextOutput, nextInput);
+		// The steps of undo don't keep the stream open.
+		IUndoLog? log = self.engine.log;
+		if (log != null && log.isRunning) {
+			log.record(() => {
+				@weak(self)?.use(outputBefore, inputBefore);
+			}, () => {
+				@weak(self)?.use(nextOutput, nextInput);
+			});
+		}
+	}
+
+	private void use(AudioEndpoint? output, AudioEndpoint? input) {
 		self.engine.move(self.number, output, input);
+		self.output = output;
+		self.input = input;
 	}
 
 	/// Fades out and closes the devices. Nothing starts the stream again.

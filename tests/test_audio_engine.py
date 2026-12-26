@@ -73,7 +73,10 @@ unittest.addModuleCleanup(STORE.cleanup)
 
 
 class EngineProgram(unittest.TestCase):
-    def run_lines(self, body: str, open_files: int = 256) -> list[str]:
+    # What a program imports beside the packages of sound.
+    packages: tuple[str, ...] = ()
+
+    def run_lines(self, body: str, open_files: int = 256, imports: str = "") -> list[str]:
         """Builds and runs a program, and returns the lines it prints. A leak or an error on its standard error fails.
         It can have `open_files` files open at once."""
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(
@@ -81,8 +84,8 @@ class EngineProgram(unittest.TestCase):
             package = Path(raw) / "App"
             package.mkdir()
             (package / "btrc.toml").write_text(
-                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"))
-            (package / "Main.btrc").write_text(PROGRAM + body)
+                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System", *self.packages))
+            (package / "Main.btrc").write_text(imports + PROGRAM + body)
             built = build(package, Path(STORE.name), jobs=2)
             self.assertEqual(built.diagnostics, [], built.diagnostics)
             limited = ["sh", "-c", f'ulimit -n {open_files} && exec "$0"', built.executable]

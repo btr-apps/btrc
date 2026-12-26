@@ -191,12 +191,18 @@ public class AudioPlayer {
 	private void showPlace() {
 		self.late.value = self.signals.lateCount;
 		if (self.signals.jumpOfPlace != self.signals.lastJump || self.ended.peek()) {
-			return; // The sound of an earlier jump, on its last way.
+			// The sound of an earlier jump, on its last way. The view still waits for an answer.
+			self.signals.ask();
+			return;
 		}
 		// The frame has not been heard yet: it's on its way through the device.
 		f64 ahead = f64(self.signals.timeOfPlace - Clock.monotonicNanos()) / 1000000000.0;
 		f64 seconds = f64(self.signals.frameOfPlace) / self.rate.peek() - Math.max(ahead, 0.0);
-		self.place.value = Math.clamp(seconds, 0.0, self.length.peek());
+		f64 shown = Math.clamp(seconds, 0.0, self.length.peek());
+		if (shown == self.place.peek()) {
+			self.signals.ask();
+		}
+		self.place.value = shown;
 	}
 }
 

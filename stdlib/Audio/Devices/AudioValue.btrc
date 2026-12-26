@@ -1,0 +1,87 @@
+//! AudioValue: a number that a window changes and the audio thread reads.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Reactive.{State, StateList};
+
+/// What an `AudioValue` was before a command changed it, or after that was undone.
+class AudioValueStep {
+	f64 other;
+
+	AudioValueStep(f64 other) {
+		self.other = other;
+	}
+}
+
+/// A number for a knob of an app that plays. The window follows and changes `value`, and the callback has `heard`, whose `get` gives it
+/// the last value without a wait. A callback that the value would make click, such as a volume, goes there in small steps.
+///
+/// With `log`, which the app's `Commands` are, each change is taken back with the command that made it:
+///
+/// ```btrc
+/// import Library.Audio.Devices.AudioValue;
+/// import Library.Commands.{Commands, Parameter};
+/// import Library.Core.Math.ParameterRange;
+///
+/// void main() {
+/// 	Commands commands = Commands();
+/// 	AudioValue pitch = AudioValue(440.0, commands);
+/// 	Parameter knob = commands.number("pitch", "Pitch", 440.0, 55.0, 1760.0, Unit.Hertz, Taper.Logarithmic, read = () => pitch.value, write = (hertz) => { pitch.value = hertz; });
+/// 	knob.set(880.0); // What `UI.slider(knob)` does.
+/// 	Console.print(pitch.heard.get()); // => 880
+/// 	commands.undo();
+/// 	Console.print(pitch.heard.get()); // => 440
+/// }
+/// ```
+public class AudioValue implements IValue<f64> {
+	/// What the audio thread reads. Only this object writes it.
+	public const Atomic<f64> heard;
+	private const State<f64> shown;
+	@weak private IUndoLog? log;
+	/// The run of a command that has kept the old value already.
+	private i64 lastRun = -1;
+
+	public AudioValue(f64 value, IUndoLog? log = null) {
+		self.heard = Atomic<f64>(value);
+		self.shown = State(value);
+		self.log = log;
+	}
+
+	public f64 value {
+		get => self.shown.value;
+		set {
+			self.keepOld();
+			self.put(value);
+		}
+	}
+
+	public f64 peek() {
+		return self.shown.peek();
+	}
+
+	private void put(f64 value) {
+		self.shown.value = value;
+		self.heard.set(value);
+	}
+
+	/// Keeps the value for undo before the first change in a command.
+	private void keepOld() {
+		IUndoLog? log = self.log;
+		if (log == null || log.isRunning && log.runNumber == self.lastRun) {
+			return;
+		}
+		AudioValueStep step = AudioValueStep(self.peek());
+		log.record(() => {
+			self.swap(step);
+		}, () => {
+			self.swap(step);
+		});
+		self.lastRun = log.runNumber;
+	}
+
+	private void swap(AudioValueStep step) {
+		f64 now = self.peek();
+		self.put(step.other);
+		step.other = now;
+		self.lastRun = -1;
+	}
+}

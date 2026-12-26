@@ -70,10 +70,12 @@ public class AudioEngine {
 	private Vector<WeakRef<AudioStreamControls>> streams = [];
 	private i64 streamCount = 0;
 	private bool isWatching = false;
+	@weak IUndoLog? log;
 
 	/// `records` says that the app also uses inputs: iOS lists them only for such an app. `connect` gives other devices than those of
-	/// this system, such as a `VirtualAudioBackend`. A job calls it.
-	public AudioEngine(bool records = false, @send Function<IAudioDeviceBackend()>? connect = null) {
+	/// this system, such as a `VirtualAudioBackend`. A job calls it. With `log`, which the app's `Commands` are, another device that a
+	/// command chooses is a step of undo.
+	public AudioEngine(bool records = false, @send Function<IAudioDeviceBackend()>? connect = null, IUndoLog? log = null) {
 		MainQueue<EngineReport> reports = MainQueue<EngineReport>((report) => {
 			@weak(self)?.show(report);
 		});
@@ -85,6 +87,7 @@ public class AudioEngine {
 		EngineLink link = EngineLink(sender);
 		UnstartedJobQueue<EngineRequest> requests = engineQueue(link, connect || () => createPlatformAudioBackend(records), levels);
 		self.link = link;
+		self.log = log;
 		self.reports = reports;
 		self.requests = requests;
 		requests.add(EngineRequest.Begin(requests), JobPriority.Critical);
@@ -100,7 +103,7 @@ public class AudioEngine {
 	/// The stream has the callback alone from then on. What the app wants to change or read while the sound plays is an object
 	/// that both have and that any thread can use, such as an `Atomic`.
 	public AudioStreamControls open(AudioStreamConfig config, @exclusive IAudioCallback callback) {
-		AudioStreamControls controls = self.newStream();
+		AudioStreamControls controls = self.newStream(config.output, config.input);
 		AtomicSlot<StreamOpening> slot = AtomicSlot<StreamOpening>();
 		slot.tryPut(StreamOpening(config.copy(), callback, controls.signals));
 		self.request(EngineRequest.Open(controls.number, slot));
@@ -111,7 +114,7 @@ public class AudioEngine {
 	/// file is open: `duration` is 0.0 until then, and `failure` says why it can't be. `whenEnded` is called when the last sample has
 	/// passed the speaker, such as to go on with the next file of a list.
 	public AudioPlayer openFile(string path, @ui Function<void()>? whenEnded = null) {
-		return AudioPlayer(self.newStream(), self.requests, path, whenEnded);
+		return AudioPlayer(self.newStream(AudioEndpoint(), null), self.requests, path, whenEnded);
 	}
 
 	/// The devices that play. The list follows what is plugged in and which one is the default, from the first time that somebody
@@ -143,12 +146,12 @@ public class AudioEngine {
 	}
 
 	/// Controls for a stream that is still to be opened.
-	AudioStreamControls newStream() {
+	AudioStreamControls newStream(AudioEndpoint? output, AudioEndpoint? input) {
 		if (self.link.isOver) {
 			throw StateError("the audio engine is closed");
 		}
 		self.streamCount += 1;
-		AudioStreamControls controls = AudioStreamControls(self, self.streamCount, StreamSignals());
+		AudioStreamControls controls = AudioStreamControls(self, self.streamCount, StreamSignals(), output?.copy(), input?.copy());
 		self.streams.removeWhere((each) => each.value == null);
 		self.streams.push(WeakRef<AudioStreamControls>(controls));
 		return controls;
