@@ -4,13 +4,13 @@ import Library.Core.Collections.Handle;
 import Library.Core.MemoryRange;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.ControlCatalog;
-import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, NodeLetters, RowPool};
+import Library.UI.{ControlCatalog, ThemeCatalog};
+import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnMenu, DrawnNode, DrawnSurfaces, NodeLetters, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
-import Library.UI.Themes.{Appearance, Glyph, Look, Paint, Part, TextSetter};
+import Library.UI.Themes.{Appearance, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
 import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
@@ -25,43 +25,6 @@ const i64 MOST_SHAPES = 64;
 /// The instances of a part that aren't shadows or content: its box, its second line and its two rings.
 const i64 LINES_OF_PART = 4;
 
-/// What the theme was asked for one part. The same question again needs no answer.
-struct Asked {
-	const Piece piece;
-	const Part part;
-	const OwnLook own;
-}
-
-/// What is drawn of one node: a run of parts, and a run of instances.
-struct DrawnNode {
-	public i64 firstPart = -1;
-	public i64 partRoom = 0;
-	public i64 partCount = 0;
-	/// How many of the parts have a box. One after those is only for a text.
-	public i64 pieceCount = 0;
-	public i64 firstInstance = -1;
-	public i64 instanceRoom = 0;
-	/// How many of the instances are drawn: first those of the boxes, and then the letters.
-	public i64 boxCount = 0;
-	public i64 letterCount = 0;
-	/// Where the layout has put it in the window, and how far from there it's seen while it moves.
-	public Rect place = Rect(0.0, 0.0, 0.0, 0.0);
-	public Point shift = Point(0.0, 0.0);
-	/// The group of what is in it, which is another one than its own only for a view that scrolls. -1 for none.
-	public i64 group = -1;
-	/// Whether it's among the nodes that have changed.
-	public bool isListed = false;
-}
-
-/// Where a node is seen in this frame, together with all that it's in.
-struct Seen {
-	const Point shift = Point(0.0, 0.0);
-	const f64 opacity = 1.0;
-	const i64 group = 0;
-	/// The row of the look whose text a label has that says no color.
-	const i64 look = 0;
-}
-
 /// The parts of all controls of a window. The backend says what has changed, and `refresh` brings the rows up to date once in each frame.
 /// Only what has changed is asked, measured and written.
 class DrawnControls {
@@ -71,13 +34,19 @@ class DrawnControls {
 	private const RowPool partPool = RowPool(MOST_PARTS);
 	/// The first row of these two is a plain one that belongs to the painter.
 	private const RowPool lookPool = RowPool(MOST_LOOKS, reserved = 1);
-	private const RowPool groupPool = RowPool(MOST_GROUPS, reserved = 1);
+	private const RowPool groupPool = RowPool(MOST_GROUPS, reserved = 1 + 2 * MOST_SURFACES);
 	private const RowPool instancePool = RowPool(MOST_INSTANCES);
 	private const TextSetter setter;
+	private const DrawnSurfaces surfaces = DrawnSurfaces(1);
+	/// The menu that is open, or null.
+	private DrawnMenu? menu = null;
 
 	/// By the slot of a node.
 	private Vector<DrawnNode> nodes = [];
 	private Vector<Seen> seen = [];
+	/// The number of the last arrangement that had the node in it.
+	private Vector<i64> arrangedIn = [];
+	private i64 arrangement = 0;
 	/// The texts of the nodes that have had some.
 	private const Vector<NodeLetters?> letters = [];
 	/// By the row of a part: what was asked, its look's row or -1 for a label that has the text of what it's on, where it is in its node, and
@@ -92,7 +61,11 @@ class DrawnControls {
 	private const Vector<i64> changed = [];
 	/// Whether something has another place, another order or other instances than in the last frame.
 	private bool isMoved = true;
+	/// Whether nothing of the window has been seen in this theme. Then everything is there at once.
+	private bool isAllNew = true;
 	private Touch touch = Touch();
+	/// Where the last press was in the window, or null after a key. A popover opens from there.
+	Point? pressedAt = null;
 	private MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(LOOK_VECTORS);
 
 	DrawnControls(Appearance appearance, TextSetter setter) {
@@ -107,10 +80,12 @@ class DrawnControls {
 
 	/// Takes another theme, or the same one for a person who has chosen something else. Everything is there at once.
 	void useAppearance(Appearance appearance) {
+		self.endSurfaces();
 		for (i64 slot = 0; slot < self.nodes.length; slot += 1) {
 			self.giveBack(slot);
 		}
 		self.changeAll();
+		self.isAllNew = true;
 		self.appearance = appearance;
 		self.looks = LookRows(appearance.mixing());
 		self.looks.fit(MOST_LOOKS);
@@ -138,6 +113,7 @@ class DrawnControls {
 			i64 length = RowPool.roomFor(slot + 1);
 			self.nodes.resize(length, DrawnNode());
 			self.seen.resize(length, Seen());
+			self.arrangedIn.resize(length, 0);
 			self.letters.resize(length, null);
 		}
 		self.end(node);
@@ -147,12 +123,25 @@ class DrawnControls {
 	/// Hears that `node` is gone.
 	void end(Handle<View> node) {
 		i64 slot = node.slot;
-		self.giveBack(slot);
-		bool isListed = self.nodes[slot].isListed;
+		DrawnNode drawn = self.nodes[slot];
+		if (drawn.surface >= 0) {
+			// What it's on may go in this frame and then fades with all that it had.
+			DrawnSurface surface = self.surfaces.all[drawn.surface];
+			surface.nodes[drawn.number] = SurfaceNode(slot, drawn);
+			surface.isEnded = surface.isEnded || drawn.number == 0;
+			self.letters[slot]?.clear();
+		} else {
+			self.giveBack(slot);
+		}
 		DrawnNode empty = DrawnNode();
-		empty.isListed = isListed;
+		empty.isListed = drawn.isListed;
 		self.nodes[slot] = empty;
 		self.isMoved = true;
+	}
+
+	/// Shows the rows of `menu`, or of none.
+	void useMenu(DrawnMenu? menu) {
+		self.menu = menu;
 	}
 
 	/// Hears that something about `node` is new that its look or its content can depend on.
@@ -196,7 +185,7 @@ class DrawnControls {
 			return;
 		}
 		self.touch = touch;
-		for node in [before.hovered, before.pressed, touch.hovered, touch.pressed] {
+		for node in [before.hovered, before.pressed, before.opened, touch.hovered, touch.pressed, touch.opened] {
 			if (!node.isNone && node.slot < self.nodes.length) {
 				self.list(node.slot);
 			}
@@ -227,12 +216,15 @@ class DrawnControls {
 			self.isMoved = self.isMoved || self.looks.turnAt(row) != 0.0;
 		}
 		self.places.tick(seconds);
+		self.moveSurfaces();
 		if (self.isMoved || self.places.count > 0) {
 			self.isMoved = false;
 			i64 generation = self.rows.glyphs.generation;
 			self.arrange(host);
 			if (self.rows.glyphs.generation != generation) {
-				// The texture was full and was emptied, so the letters from before that are in another place now.
+				// The texture was full and was emptied, so the letters from before that are in another place now. Those of a node that is gone
+				// can't be written again.
+				self.endLeaving();
 				generation = self.rows.glyphs.generation;
 				self.arrange(host);
 				if (self.rows.glyphs.generation != generation) {
@@ -240,6 +232,7 @@ class DrawnControls {
 				}
 			}
 		}
+		self.isAllNew = false;
 		bool isLookNext = self.looks.endFrame();
 		return self.places.endFrame() || isLookNext;
 	}
@@ -247,6 +240,15 @@ class DrawnControls {
 	/// Tells the painter how the look `row` is seen now.
 	private void write(i64 row) {
 		self.looks.copy(row, self.row);
+		if (self.surfaces.withLook(row) != null) {
+			// These three are numbers of its groups, so they count for all that is on it.
+			MemoryRange<LookRow> own = self.row.reinterpret<LookRow>();
+			LookRow look = own[0];
+			look.opacity = 1.0;
+			look.size = 1.0;
+			look.shift = f32x2(0.0);
+			own[0] = look;
+		}
 		self.rows.setLookVectors(row, self.row);
 	}
 
@@ -254,9 +256,11 @@ class DrawnControls {
 	private void show(ControlHost host, Handle<View> node) {
 		ViewTree tree = host.tree;
 		i64 slot = node.slot;
-		bool isItem = shownItemOf(host, node) != null;
+		DrawnMenu? menu = self.menu;
+		Piece? inMenu = menu?.pieceOf(node);
+		Piece? given = inMenu != null ? inMenu : shownItemOf(host, node) != null ? Piece.Row : null;
 		bool isLabel = tree.kindOf(node) == ControlKind.Label;
-		i64 pieces = pieceCountOf(tree, node, isItem);
+		i64 pieces = pieceCountOf(tree, node, given);
 		if (pieces == 0 && !isLabel) {
 			self.fitParts(slot, 0, 0);
 			return;
@@ -264,9 +268,21 @@ class DrawnControls {
 		Rect place = self.nodes[slot].place;
 		Size size = Size(place.width, place.height);
 		Part state = stateOf(host, node, self.appearance.theme, self.appearance.person, self.touch);
-		OwnLook own = ownLookOf(tree, node, isItem);
-		Vector<ControlText> texts = textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
-		bool isQuiet = !isLabel && !texts.isEmpty && texts[0].isQuiet;
+		if (isSurface(tree, node)) {
+			Point origin = self.originOf(node, tree.kindOf(node));
+			state.originX = origin.x;
+			state.originY = origin.y;
+		}
+		if (menu != null && inMenu == Piece.MenuItem) {
+			// The focus is where the pointer or the arrow keys are, and one sign for both is enough.
+			state.isFocused = false;
+			state.isFocusFromKeys = false;
+			state.index = menu.rowOf(node);
+			state.count = menu.rows.length;
+		}
+		OwnLook own = ownLookOf(tree, node, given != null);
+		Vector<ControlText> texts = menu != null && inMenu == Piece.MenuItem ? menu.textsOf(state.index, self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
+		bool isQuiet = !isLabel && !texts.isEmpty && texts[texts.length - 1].isQuiet;
 		self.fitParts(slot, pieces, pieces + (isLabel || isQuiet ? 1 : 0));
 		DrawnNode drawn = self.nodes[slot];
 		bool isSegmented = tree.kindOf(node) == ControlKind.SegmentedControl;
@@ -275,17 +291,34 @@ class DrawnControls {
 			Rect place = placeOfPiece(tree, node, at, size, self.appearance, part);
 			part.width = place.width;
 			part.height = place.height;
-			self.showPlace(drawn.firstPart + at, place, pieceAt(tree, node, at, isItem), part);
-			self.showPart(drawn.firstPart + at, Asked(pieceAt(tree, node, at, isItem), part, at == 0 ? own : OwnLook()));
+			Piece piece = pieceAt(tree, node, at, given);
+			self.showPlace(drawn.firstPart + at, place, piece, part);
+			self.showPart(drawn.firstPart + at, Asked(piece, part, at == 0 ? own : OwnLook()));
 		}
 		if (isLabel) {
-			self.showLabel(drawn.firstPart + pieces, state, own, size);
+			self.showLabel(drawn.firstPart + pieces, state, own.text || self.appearance.textColor(pieceUnder(tree, node), tree.fontOf(node).role || Font.Body, state), size);
 		} else if (isQuiet) {
 			self.showQuiet(drawn.firstPart + pieces, drawn.firstPart, size);
 		}
-		self.setLetters(tree, node, state, size, texts, isLabel || isQuiet ? pieces : 0);
+		ControlSign? sign = menu != null && inMenu == Piece.MenuItem ? menu.signOf(state.index, self.appearance, state, size) : signOf(tree, node, self.appearance, state, size, texts.isEmpty ? 0.0 : self.setter.measure(texts[0].style, texts[0].text).width);
+		self.setLetters(tree, node, state, size, texts, sign, isLabel || isQuiet ? pieces : 0);
 		self.writeBoxes(slot);
 		self.isMoved = true;
+	}
+
+	/// The point that the surface `node` opens from, as shares of its size: the middle for a dialog, the corner at its control for a menu, and
+	/// for a popover the point nearest to where the person has pressed.
+	private Point originOf(Handle<View> node, ControlKind kind) {
+		DrawnMenu? menu = self.menu;
+		if (menu != null && node == menu.panel) {
+			return menu.origin;
+		}
+		Point? pressed = self.pressedAt;
+		Rect place = self.nodes[node.slot].place;
+		if (kind != ControlKind.Popover || place.width <= 0.0 || place.height <= 0.0) {
+			return Point(0.5, 0.5);
+		}
+		return pressed == null ? Point(0.5, 0.0) : Point(Math.clamp01((pressed.x - place.x) / place.width), Math.clamp01((pressed.y - place.y) / place.height));
 	}
 
 	/// Lets the part `row` be at `place` in its control. What says a value glides there, and all else is there at once.
@@ -308,18 +341,29 @@ class DrawnControls {
 		Look look = asked.own.over(self.appearance.look(asked.piece, asked.part));
 		self.asked[row] = asked;
 		self.countShadows(row, look);
-		if (self.lookOf[row] >= 0) {
-			self.looks.go(self.lookOf[row], look, self.appearance, asked.piece, asked.part);
+		i64 own = self.lookOf[row];
+		DrawnSurface? surface = own < 0 ? null : self.surfaces.withLook(own);
+		if (surface != null && surface.isLeaving) {
+			// It goes on fading. If it comes back, it's asked again.
 			return;
 		}
-		self.lookOf[row] = self.takeLook();
-		self.looks.put(self.lookOf[row], look, asked.part);
-		self.write(self.lookOf[row]);
+		// What depends on the size, such as a corner of half the height, is there at once like the size itself.
+		bool isResized = own >= 0 && before != null && asked.differsInSizeFrom(before) && !self.looks.isGoing(own);
+		if (own >= 0 && !isResized) {
+			self.looks.go(own, look, self.appearance, asked.piece, asked.part);
+			return;
+		}
+		if (own < 0) {
+			own = self.takeLook();
+			self.lookOf[row] = own;
+		}
+		self.looks.put(own, look, asked.part);
+		self.write(own);
 	}
 
-	/// A label with a color of its own has a look with nothing but that. Another one has the text of the part that it's on.
-	private void showLabel(i64 row, Part state, OwnLook own, Size size) {
-		Color? color = own.text;
+	/// A label with a color of its own, from the app or the theme, has a look with nothing but that. Another one has the text of the part that
+	/// it's on.
+	private void showLabel(i64 row, Part state, Color? color, Size size) {
 		self.places.put(row, Rect(0.0, 0.0, size.width, size.height));
 		if (color == null) {
 			self.forgetLook(row);
@@ -354,9 +398,8 @@ class DrawnControls {
 	}
 
 	/// Puts the letters of `node` and its icon in their places. `own` is the part that is only for its text, counted from its first, or 0.
-	private void setLetters(ViewTree tree, Handle<View> node, Part state, Size size, Vector<ControlText> texts, i64 own) {
+	private void setLetters(ViewTree tree, Handle<View> node, Part state, Size size, Vector<ControlText> texts, ControlSign? sign, i64 own) {
 		NodeLetters? kept = self.letters[node.slot];
-		ControlSign? sign = signOf(tree, node, self.appearance, state, size, texts.isEmpty ? 0.0 : self.setter.measure(texts[0].style, texts[0].text).width);
 		if (texts.isEmpty && sign == null) {
 			kept?.clear();
 			return;
@@ -373,7 +416,7 @@ class DrawnControls {
 				lines = most > 0 ? Math.min(most, fitting) : fitting;
 			}
 			Rect on = text.at > 0 ? placeOfPiece(tree, node, text.at, size, self.appearance, state) : Rect(0.0, 0.0, 0.0, 0.0);
-			letters.add(self.setter, text, text.at > 0 ? text.at : own, on.x, on.y, lines, state.isRightToLeft);
+			letters.add(self.setter, text, text.at > 0 ? text.at : isLabel || text.isQuiet ? own : 0, on.x, on.y, lines, state.isRightToLeft);
 		}
 		if (sign != null) {
 			Glyph glyph = sign.glyph;
@@ -466,6 +509,13 @@ class DrawnControls {
 	/// Takes back all rows of the node in `slot`.
 	private void giveBack(i64 slot) {
 		DrawnNode drawn = self.nodes[slot];
+		self.free(drawn);
+		self.letters[slot]?.clear();
+		self.nodes[slot] = drawn.emptied();
+	}
+
+	/// Takes back all rows of `drawn`.
+	private void free(DrawnNode drawn) {
 		for (i64 at = 0; at < drawn.partCount; at += 1) {
 			self.forgetPart(drawn.firstPart + at);
 		}
@@ -478,12 +528,6 @@ class DrawnControls {
 		if (drawn.group >= 0) {
 			self.groupPool.give(drawn.group, 1);
 		}
-		self.letters[slot]?.clear();
-		DrawnNode empty = DrawnNode();
-		empty.place = drawn.place;
-		empty.shift = drawn.shift;
-		empty.isListed = drawn.isListed;
-		self.nodes[slot] = empty;
 	}
 
 	/// Writes the instances of the node in `slot`, from below to above: for each part its shadows, its box, the shadows inside, its lines.
@@ -522,67 +566,235 @@ class DrawnControls {
 		return at + 1;
 	}
 
+	/// Ends the surfaces that have faded, and says that the groups of those that still move are other ones now.
+	private void moveSurfaces() {
+		for surface in self.surfaces.all {
+			if (surface.slot < 0) {
+				continue;
+			}
+			bool isGoing = self.looks.isGoing(surface.look);
+			if (surface.isLeaving && !isGoing) {
+				self.endSurface(surface);
+				self.isMoved = true;
+			}
+			// In the frame after the last step it's no longer among those that move, so that one counts too.
+			self.isMoved = self.isMoved || isGoing || self.looks.isMoving(surface.look);
+		}
+	}
+
+	/// Lets go of the nodes that `surface` had in the last frame, and of the rows of those that have ended.
+	private void clearSurface(DrawnSurface surface) {
+		for each in surface.nodes {
+			DrawnNode? ended = each.ended;
+			if (ended != null) {
+				self.free(ended);
+				continue;
+			}
+			DrawnNode drawn = self.nodes[each.slot];
+			drawn.surface = -1;
+			drawn.number = -1;
+			self.nodes[each.slot] = drawn;
+		}
+		surface.nodes.clear();
+		surface.scrolled.clear();
+	}
+
+	private void endSurface(DrawnSurface surface) {
+		self.clearSurface(surface);
+		surface.slot = -1;
+		surface.look = -1;
+	}
+
+	private void endLeaving() {
+		for surface in self.surfaces.all {
+			if (surface.slot >= 0 && surface.isLeaving) {
+				self.endSurface(surface);
+			}
+		}
+	}
+
+	private void endSurfaces() {
+		for surface in self.surfaces.all {
+			if (surface.slot >= 0) {
+				self.endSurface(surface);
+			}
+		}
+	}
+
+	/// Lets `surface` come in as the theme says. One that was fading comes back from where it is.
+	private void arrive(DrawnSurface surface) {
+		Asked? asked = self.asked[surface.part];
+		if (asked == null || self.isAllNew) {
+			return;
+		}
+		Look look = asked.own.over(self.appearance.look(asked.piece, asked.part));
+		surface.cutsContent = look.cutsContent;
+		if (!surface.isLeaving) {
+			Look first = asked.own.over(self.appearance.arriving(asked.piece, asked.part));
+			surface.cutsContent = look.cutsContent || first.cutsContent;
+			self.looks.put(surface.look, first, asked.part);
+		}
+		surface.isLeaving = false;
+		self.looks.go(surface.look, look, self.appearance, asked.piece, asked.part, Change.Arrive);
+		self.write(surface.look);
+	}
+
+	/// Lets `surface`, whose node isn't seen any more, go as the theme says.
+	private void leave(DrawnSurface surface) {
+		Asked? asked = self.asked[surface.part];
+		if (asked != null) {
+			surface.isLeaving = true;
+			Look last = asked.own.over(self.appearance.leaving(asked.piece, asked.part));
+			surface.cutsContent = surface.cutsContent || last.cutsContent;
+			self.looks.go(surface.look, last, self.appearance, asked.piece, asked.part, Change.Leave);
+		}
+		if (asked == null || !self.looks.isGoing(surface.look)) {
+			self.endSurface(surface);
+		}
+	}
+
+	/// Finds out which surfaces were seen in the last arrangement and aren't in this one.
+	private void prepareSurfaces(LayoutFrame frame) {
+		self.arrangement += 1;
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			self.arrangedIn[frame.topoSlotAt(i)] = self.arrangement;
+		}
+		for surface in self.surfaces.all {
+			if (surface.slot < 0) {
+				continue;
+			}
+			if (!surface.isEnded && self.arrangedIn[surface.slot] == self.arrangement) {
+				self.clearSurface(surface);
+				if (surface.isLeaving) {
+					self.arrive(surface);
+				}
+			} else if (!surface.isLeaving) {
+				self.leave(surface);
+			}
+		}
+	}
+
 	/// Writes where every part is seen, and in which order all of them are drawn. A node comes after all that it's in.
 	private void arrange(ControlHost host) {
 		LayoutFrame frame = host.layout.frame;
 		ViewTree tree = host.tree;
 		i64 drawnRows = 0;
+		self.prepareSurfaces(frame);
 		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
 			i64 slot = frame.topoSlotAt(i);
 			Handle<View> node = tree.handleAtSlot(slot);
 			if (node.isNone) {
 				continue;
 			}
-			DrawnNode drawn = self.nodes[slot];
 			Handle<View> parent = tree.parentOf(node);
-			Seen around = parent.isNone ? Seen() : self.seen[parent.slot];
-			Point shift = Point(around.shift.x + drawn.shift.x, around.shift.y + drawn.shift.y);
-			f64 opacity = around.opacity * tree.opacityOf(node);
-			// What opens over the window isn't cut off by the view that it belongs to.
-			bool isOverAll = tree.coversWindow(node) || tree.kindOf(node) == ControlKind.Popover || tree.kindOf(node) == ControlKind.Dialog;
-			i64 group = isOverAll ? 0 : around.group;
-			i64 look = around.look;
-			for (i64 at = 0; at < drawn.partCount; at += 1) {
-				i64 row = drawn.firstPart + at;
-				Rect place = self.places.seenAt(row);
-				i64 own = self.lookOf[row];
-				self.rows.setPart(row, DrawnPart(f32x4(f32(drawn.place.x + shift.x + place.x), f32(drawn.place.y + shift.y + place.y), f32(place.width), f32(place.height)), u32(own >= 0 ? own : look), u32(group), f32(opacity), own >= 0 ? f32(self.looks.turnAt(own) * Math.pi() / 180.0) : f32(0.0)));
-				Asked? asked = self.asked[row];
-				look = at == 0 && asked != null && asked.piece != Piece.Divider ? own : look;
+			self.seen[slot] = self.seenIn(tree, node, parent.isNone ? Seen() : self.seen[parent.slot]);
+			self.writeParts(slot);
+			drawnRows = self.writeOrder(self.nodes[slot], drawnRows);
+		}
+		// What fades lies over all the rest, as it did before.
+		DrawnSurface? leaving = self.surfaces.leavingAbove(0);
+		while (leaving != null) {
+			leaving.rest(self.rows);
+			for each in leaving.nodes {
+				if (each.ended == null) {
+					self.writeParts(each.slot);
+				}
+				drawnRows = self.writeOrder(each.ended || self.nodes[each.slot], drawnRows);
 			}
-			NodeLetters? letters = self.letters[slot];
-			f64 left = drawn.place.x + shift.x;
-			f64 top = drawn.place.y + shift.y;
-			if (letters != null && letters.isOutdated(self.rows, left, top)) {
-				drawn.letterCount = letters.write(self.rows, drawn.firstInstance + drawn.boxCount, drawn.firstPart, left, top);
-				self.nodes[slot] = drawn;
+			leaving = self.surfaces.leavingAbove(leaving.order);
+		}
+		for surface in self.surfaces.all {
+			if (surface.slot >= 0) {
+				surface.write(self.rows, self.looks.rowOf(surface.look));
 			}
-			for (i64 at = 0; at < drawn.boxCount + drawn.letterCount; at += 1) {
-				self.rows.setOrder(drawnRows, u32(drawn.firstInstance + at));
-				drawnRows += 1;
-			}
-			i64 inside = tree.kindOf(node) == ControlKind.Viewport ? self.groupIn(slot, shift, group) : group;
-			self.seen[slot] = Seen(shift, opacity, inside, look);
 		}
 		self.rows.orderCount = drawnRows;
 	}
 
-	/// The group of what the node in `slot` scrolls, cut off at its edges and at those of the group `around`.
-	private i64 groupIn(i64 slot, Point shift, i64 around) {
+	/// Where `node` is seen, whose parent is seen as `around` says.
+	private Seen seenIn(ViewTree tree, Handle<View> node, Seen around) {
+		i64 slot = node.slot;
+		DrawnNode drawn = self.nodes[slot];
+		Point shift = Point(around.shift.x + drawn.shift.x, around.shift.y + drawn.shift.y);
+		Point corner = Point(drawn.place.x + shift.x, drawn.place.y + shift.y);
+		i64 number = around.surface;
+		i64 group = around.inside;
+		i64 inside = group;
+		if (drawn.partCount > 0 && isSurface(tree, node)) {
+			// What opens over the window isn't cut off by the view that it belongs to.
+			number = self.surfaces.numberOf(slot);
+			bool isNew = number < 0;
+			number = isNew ? self.surfaces.open(slot) : number;
+			DrawnSurface surface = self.surfaces.all[number];
+			surface.part = drawn.firstPart;
+			surface.look = self.lookOf[drawn.firstPart];
+			surface.place = Rect(corner.x, corner.y, drawn.place.width, drawn.place.height);
+			Asked? asked = self.asked[drawn.firstPart];
+			surface.origin = asked == null ? Point(0.5, 0.5) : Point(asked.part.originX, asked.part.originY);
+			if (isNew) {
+				self.arrive(surface);
+			}
+			surface.rest(self.rows);
+			group = surface.group;
+			inside = surface.content;
+		}
+		if (number >= 0) {
+			DrawnSurface surface = self.surfaces.all[number];
+			drawn.surface = number;
+			drawn.number = surface.nodes.length;
+			surface.nodes.push(SurfaceNode(slot));
+			self.nodes[slot] = drawn;
+		}
+		if (tree.kindOf(node) == ControlKind.Viewport) {
+			inside = self.groupIn(slot, corner, inside);
+			if (number >= 0) {
+				self.surfaces.all[number].scrolled.push(ScrolledGroup(inside, self.rows.groupAt(inside).clip));
+			}
+		}
+		Asked? asked = drawn.partCount > 0 ? self.asked[drawn.firstPart] : null;
+		i64 look = asked != null && asked.piece != Piece.Divider ? self.lookOf[drawn.firstPart] : around.look;
+		return Seen(corner, shift, around.opacity * tree.opacityOf(node), group, inside, around.look, look, number);
+	}
+
+	/// Writes the parts of the node in `slot` where they are seen, and its letters if they have to be other ones there.
+	private void writeParts(i64 slot) {
+		DrawnNode drawn = self.nodes[slot];
+		Seen seen = self.seen[slot];
+		i64 look = seen.around;
+		for (i64 at = 0; at < drawn.partCount; at += 1) {
+			i64 row = drawn.firstPart + at;
+			Rect place = self.places.seenAt(row);
+			i64 own = self.lookOf[row];
+			self.rows.setPart(row, DrawnPart(f32x4(f32(seen.corner.x + place.x), f32(seen.corner.y + place.y), f32(place.width), f32(place.height)), u32(own >= 0 ? own : look), u32(seen.group), f32(seen.opacity), own >= 0 ? f32(self.looks.turnAt(own) * Math.pi() / 180.0) : f32(0.0)));
+			look = at == 0 ? seen.look : look;
+		}
+		NodeLetters? letters = self.letters[slot];
+		if (letters != null && letters.isOutdated(self.rows, seen.corner.x, seen.corner.y)) {
+			drawn.letterCount = letters.write(self.rows, drawn.firstInstance + drawn.boxCount, drawn.firstPart, seen.corner.x, seen.corner.y);
+			self.nodes[slot] = drawn;
+		}
+	}
+
+	/// Puts the instances of `drawn` into the order from the place `first` on, and returns the next place.
+	private i64 writeOrder(DrawnNode drawn, i64 first) {
+		for (i64 at = 0; at < drawn.boxCount + drawn.letterCount; at += 1) {
+			self.rows.setOrder(first + at, u32(drawn.firstInstance + at));
+		}
+		return first + drawn.boxCount + drawn.letterCount;
+	}
+
+	/// The group of what the node in `slot` scrolls, whose corner is at `corner`, cut off at its edges and at those of the group `around`.
+	private i64 groupIn(i64 slot, Point corner, i64 around) {
 		DrawnNode drawn = self.nodes[slot];
 		if (drawn.group < 0) {
 			drawn.group = self.groupPool.take(1);
 			if (drawn.group < 0) {
-				throw StateError(f"a window that we draw can't show more than {MOST_GROUPS} views at once that scroll");
+				throw StateError(f"a window that we draw can't show more than {MOST_GROUPS - 1 - 2 * MOST_SURFACES} views at once that scroll");
 			}
 			self.nodes[slot] = drawn;
 		}
-		f32x4 outer = self.rows.groupAt(around).clip;
-		f32 left = Math.max(outer.x, f32(drawn.place.x + shift.x));
-		f32 top = Math.max(outer.y, f32(drawn.place.y + shift.y));
-		f32 right = Math.min(outer.x + outer.z, f32(drawn.place.x + shift.x + drawn.place.width));
-		f32 bottom = Math.min(outer.y + outer.w, f32(drawn.place.y + shift.y + drawn.place.height));
-		self.rows.setGroup(drawn.group, DrawnGroup(clip = f32x4(left, top, Math.max(f32(0.0), right - left), Math.max(f32(0.0), bottom - top))));
+		f32x4 own = f32x4(f32(corner.x), f32(corner.y), f32(drawn.place.width), f32(drawn.place.height));
+		self.rows.setGroup(drawn.group, DrawnGroup(clip = clipOfBoth(self.rows.groupAt(around).clip, own)));
 		return drawn.group;
 	}
 }

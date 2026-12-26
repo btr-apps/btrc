@@ -104,6 +104,16 @@ public class MovingRows {
 		return self.isListed[row];
 	}
 
+	/// Whether `row` isn't at its end yet. One that was only written, or that came to its end in this frame, is.
+	public bool isGoing(i64 row) {
+		for (i64 group = 0; group < self.groups; group += 1) {
+			if (self.isGroupMoving(row, group)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public bool isGroupMoving(i64 row, i64 group) {
 		return self.runs[row * self.groups + group].move != 0;
 	}
