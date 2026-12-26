@@ -2,7 +2,7 @@ import Library.Core.Concurrency.{Atomic, Mutex, Task};
 import Library.Core.Time.Clock;
 import Library.Crypto.X509Certificate;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr, TLSConfig, WebSocket};
-import Library.System.File;
+import Library.System.{Directory, File, Path};
 import Library.Testing.Expect;
 import NetChecks.HTTPChecks;
 import NetChecks.Report;
@@ -77,7 +77,34 @@ void checkWebSocket(HTTPClient client, string url) {
 	Expect.equal(string.join(got.lock().value, " "), "a ax axx axxx");
 }
 
+/// A folder that a server hands out has a link to a file beside it and one to the folder around it, which this program made.
+void checkLinks() {
+	string top = Directory.makeTempDir("net_links_");
+	try {
+		string folder = Path.join(top, "shown");
+		Directory.create(folder);
+		File.writeText(Path.join(folder, "a.txt"), "shown");
+		File.writeText(Path.join(top, "secret.txt"), "secret");
+		File.symlink(Path.join(top, "secret.txt"), Path.join(folder, "file.txt"));
+		File.symlink(top, Path.join(folder, "around"));
+		HTTPRoutes routes = HTTPRoutes();
+		routes.files("/files", folder, listsFolders = true);
+		HTTPServer server = HTTPServer.start(ownAddress(false), routes);
+		HTTPClient client = HTTPClient();
+		string url = f"http://{server.address}/files";
+		Expect.equal(client.get(f"{url}/a.txt").bodyText(), "shown");
+		for path in ["file.txt", "around/", "around/secret.txt", "around/shown/a.txt"] {
+			Expect.equal(client.get(f"{url}/{path}").statusCode, 404, path);
+		}
+		client.stop();
+		server.stop(LIMIT_MS);
+	} finally {
+		Directory.removeAll(top);
+	}
+}
+
 public void checkServer(Report report) {
+	report.check("server: a link that leads out of its folder", checkLinks);
 	report.check("server: HTTP/1.1 and a web socket", () => {
 		HTTPServer server = HTTPServer.start(ownAddress(false), routesOfChecks());
 		HTTPClient client = HTTPClient();

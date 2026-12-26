@@ -8,7 +8,6 @@ import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
 const i64 HTTP_READ_AHEAD_BYTES = 16384;
-const i64 HTTP_BODY_INIT_CAPACITY = 4096;
 /// The most that one read takes of a body whose length is known.
 const i64 HTTP_LARGE_READ_BYTES = 262144;
 
@@ -206,7 +205,8 @@ class HTTPReader {
 		HTTPBodyDecoder decoder = HTTPBodyDecoder(maxTrailerBytes);
 		decoder.start(length);
 		// The body gets its bytes from views of the buffer, so nothing of it belongs to the reader.
-		MemoryRange<u8> body = MemoryRange.allocate<u8>(toEnd ? HTTP_BODY_INIT_CAPACITY : length || HTTP_BODY_INIT_CAPACITY);
+		i64 most = Math.min(length || I64_MAX, maxBodyBytes);
+		MemoryRange<u8> body = MemoryRange.allocate<u8>(Math.min(most, HTTP_BODY_FIRST_BYTES));
 		i64 used = 0;
 		while (!decoder.isOver) {
 			const MemoryRange<u8>? part = decoder.next(self.buffer);
@@ -215,7 +215,7 @@ class HTTPReader {
 					throw FormatError(f"HTTP body exceeds {maxBodyBytes} bytes");
 				}
 				if (part.length > body.length - used) {
-					MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.max(2 * body.length, used + part.length));
+					MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.min(most, Math.max(2 * body.length, used + part.length)));
 					larger.copyRange(0, body, 0, used);
 					body = larger;
 				}

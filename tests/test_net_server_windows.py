@@ -24,6 +24,9 @@ START_SECONDS = 600
 
 class OnWindows:
     """What makes the tests of a server run on Windows."""
+    # Wine follows a link of this machine by itself, and tells no program that there is one.
+    sees_links = False
+
     @classmethod
     def build(cls, name: str, main: str, copies: Mapping[str, Path] = MappingProxyType({}), profile: str = "") -> Path:
         """A script that runs the program in Wine."""

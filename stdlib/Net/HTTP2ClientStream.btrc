@@ -8,11 +8,9 @@ import Library.Net.HTTP1Session;
 import Library.Net.HTTP2Frames;
 import Library.Net.HTTP2SharedConnection;
 import Library.Net.HTTP2Stream;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPCall;
 import Library.Net.HTTPFraming;
-
-/// The memory that the body of an answer begins with at most, whatever the server says about its length.
-const i64 H2_FIRST_BODY_BYTES = 1048576;
 
 /// Sends what `order` asks for, and collects what comes back until all of it is there.
 class HTTP2ClientStream implements IHeaderReceiver {
@@ -194,7 +192,8 @@ class HTTP2ClientStream implements IHeaderReceiver {
 			throw self.error(f"HTTP body exceeds {self.limits.maxBodyBytes} bytes", HTTP2Code.Cancel);
 		}
 		if (!bytes.isEmpty) {
-			ByteQueue body = self.body.take() || ByteQueue(Math.min(self.length || 0, H2_FIRST_BODY_BYTES), limit = self.limits.maxBodyBytes);
+			i64 most = Math.min(self.length || I64_MAX, self.limits.maxBodyBytes);
+			ByteQueue body = self.body.take() || ByteQueue(Math.min(most, HTTP_BODY_FIRST_BYTES), limit = most);
 			body.push(bytes);
 			self.body.put(body);
 		}

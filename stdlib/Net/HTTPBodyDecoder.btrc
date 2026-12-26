@@ -4,6 +4,9 @@ import Library.Core.Bytes.{ASCII, ByteQueue};
 import Library.Net.HTTP;
 import Library.Net.HTTPReader;
 
+/// How much memory a body gets at first. After that it grows with the bytes that have come, because a length is only what the other side says.
+const i64 HTTP_BODY_FIRST_BYTES = 65536;
+
 /// How long the line with the size of a chunk can be, and how many bytes all such lines and the trailer can have beside the sizes.
 const i64 HTTP_CHUNK_LINE_BYTES = 1024;
 const i64 HTTP_CHUNK_EXTRA_BYTES = 16384;

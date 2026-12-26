@@ -3,6 +3,7 @@
 import Library.Core.Bytes.ByteQueue;
 import Library.Net.HTTP;
 import Library.Net.HTTPAnswer;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPFiles;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPRoutes;
@@ -165,7 +166,8 @@ class HTTPServerExchange {
 			self.service.bodies.add(-1);
 			throw HTTPError(503, "too many requests with large bodies at once");
 		}
-		ByteQueue body = ByteQueue(Math.min(self.expected || 0, self.service.limits.maxBodyBytes), limit = self.service.limits.maxBodyBytes);
+		i64 most = Math.min(self.expected || I64_MAX, self.service.limits.maxBodyBytes);
+		ByteQueue body = ByteQueue(Math.min(most, HTTP_BODY_FIRST_BYTES), limit = most);
 		self.largeBody = body;
 		return body;
 	}

@@ -14,12 +14,16 @@ import select
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
+import unittest
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from test_net_limits import KILL_AFTER, LimitsTestCase
+from tests import real_headers
 
 PROGRAM = """import Library.Core.Bytes.Hex;
 import Library.Core.Concurrency.Task;
@@ -194,6 +198,8 @@ def frame(kind: int, data: bytes, *, last: bool = True, masked: bool = True) -> 
 
 class ServerTestCase(LimitsTestCase):
     """Has the program above run for each test, with a folder of its own."""
+    sees_links = True
+
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
@@ -331,6 +337,28 @@ class TestHTTPServer(ServerTestCase):
             # The handler that tells the number needs some itself.
             self.assertLess(int(answers("/allocations", 1)) - before, 100)
 
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
+    def test_an_announced_length_takes_no_memory(self) -> None:
+        """Clients say that a megabyte comes, and send one byte of it."""
+        def memory() -> int:
+            return int(re.search(r"VmData:\s+(\d+)", Path(f"/proc/{self.server.pid}/status").read_text())[1])
+        upgrade = request("/chat", Upgrade="websocket", Connection="Upgrade", Sec_WebSocket_Version="13", Sec_WebSocket_Key=base64.b64encode(b"k" * 16).decode())
+        announced = {"web socket": (upgrade, b"\x82\xff" + struct.pack(">Q", 1 << 20) + b"mask" + b"x"),
+                     "body": (request("/health"), b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\nx"),
+                     "chunk": (request("/health"), b"POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n100000\r\nx")}
+        for name, (first, second) in announced.items():
+            with self.subTest(name), contextlib.ExitStack() as opened:
+                wires = [opened.enter_context(self.wire()) for _ in range(15)]
+                for wire in wires:
+                    wire.sock.sendall(first)
+                    wire.answer()
+                before = memory()
+                for wire in wires:
+                    wire.sock.sendall(second)
+                self.assertEqual(self.one(request("/health")).body, b"fine")
+                time.sleep(0.5)
+                self.assertLess(memory() - before, 15 * 256, "KB for 15 clients that announce 1024 KB each")
+
     def test_files(self) -> None:
         got = self.one(request("/files/a.txt"))
         self.assertEqual((got.status, got.body, got.headers["content-type"]), (200, b"hello file\n", "text/plain; charset=utf-8"))
@@ -345,6 +373,9 @@ class TestHTTPServer(ServerTestCase):
         for target in ("/files/.hidden", "/files/out", "/files/../a.txt", "/files/%2e%2e/a.txt", "/files/sub%2f..%2fa.txt", "/files//a.txt", "/files/", "/files/sub/",
                        "/files/a.txt/", "/files/a.txt%00", "/listed/.hidden", "/listed/%2e%2e/"):
             with self.subTest(target):
+                if target == "/files/out" and not self.sees_links:
+                    real_headers.not_tested(f"{self.id()}: a link out of a folder; tests/net has one of its own")
+                    continue
                 self.assertIn(self.one(request(target)).status, {404, 400})
         self.assertNotIn(b"hidden", self.one(request("/listed/")).body)
         (self.folder / "large").write_bytes(large := os.urandom(5000000))

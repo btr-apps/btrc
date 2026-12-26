@@ -23,7 +23,7 @@ from test_net_limits import certificate
 from tests import native_sdks, real_headers
 
 PROGRAM = Path(__file__).parent / "net"
-CHECKS = 29
+CHECKS = 30
 # Each step of a check has its own limit, so this only ends a run that hangs.
 WINE_SECONDS = 1200
 

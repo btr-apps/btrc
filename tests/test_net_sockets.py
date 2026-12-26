@@ -177,7 +177,7 @@ import Library.Core.Time.Clock;
 import Library.Net.{DNS, IPAddr, SocketAddr, TCP};
 import Library.System.{Directory, File};
 
-string asks(i32 timeoutMs) {
+string asks(i32? timeoutMs) {
 	i64 start = Clock.monotonicMillis();
 	string end = "";
 	try {
@@ -191,7 +191,7 @@ string asks(i32 timeoutMs) {
 void slow() {
 	Console.print(asks(200));
 	Console.print(asks(5000));
-	Console.print(asks(-1));
+	Console.print(asks(null));
 	// The last thread to let go of an abandoned lookup is the lookup's own.
 	Clock.sleepMillis(1500);
 	try {
@@ -218,7 +218,7 @@ i64 openSockets() {
 }
 
 /// Connects to `host`, and returns where that led, how many milliseconds it took, and how many sockets it left open.
-string connects(string host, u16 port, i32 limit) {
+string connects(string host, u16 port, i32? limit) {
 	i64 before = openSockets();
 	i64 start = Clock.monotonicMillis();
 	try {
@@ -304,7 +304,7 @@ class Peer {
 
 /// Connects to `host` while this program itself listens at the addresses of `peers`, such as "::1=open", on the same port. Late ones make room
 /// after 600 ms.
-void connectsToPeers(string host, string there, i32 limit) {
+void connectsToPeers(string host, string there, i32? limit) {
 	Vector<Peer> peers = [];
 	for each in there.split(",") {
 		Vector<string> parts = each.split("=");
@@ -336,7 +336,8 @@ void main() {
 	if (step == "slow") {
 		slow();
 	} else if (step == "connect") {
-		connectsToPeers(Runtime.arg(2), Runtime.arg(3), i32(Runtime.arg(4).parseI64() || 0));
+		i64? limit = Runtime.arg(4).parseI64();
+		connectsToPeers(Runtime.arg(2), Runtime.arg(3), limit == null ? null : i32(limit));
 	} else {
 		try {
 			DNS.resolveEndpoints(step, 80);
@@ -462,7 +463,7 @@ class TestNames(LimitsTestCase):
             self.assertEqual(self.lines(f"code {code}"), [f"not found {code}"])
         self.assertEqual(self.lines(f"code {socket.EAI_AGAIN}"), [f"system error {socket.EAI_AGAIN}"])
 
-    def connect(self, addresses: list[str], limit: int, **peers: list[str]) -> tuple[str, int, int, str]:
+    def connect(self, addresses: list[str], limit: int | None, **peers: list[str]) -> tuple[str, int, int, str]:
         """Where connecting to a name with these addresses led, or how it failed, the milliseconds that took, how many sockets it left open, and
         what the open peer heard. The program has the `peers` itself: open, full and late ones."""
         there = ",".join(f"{address}={kind}" for kind, group in peers.items() for address in group)
@@ -486,7 +487,7 @@ class TestNames(LimitsTestCase):
 
     def test_all_addresses_refuse(self) -> None:
         for addresses in (["::1"], ["::1"] * 3):
-            for limit in (5000, -1):
+            for limit in (5000, None):
                 end, took, _, heard = self.connect(addresses, limit, open=["127.0.0.1"])
                 self.assertEqual((end, heard), ("connection-refused", "nobody"))
                 self.assertLess(took, 2500)
