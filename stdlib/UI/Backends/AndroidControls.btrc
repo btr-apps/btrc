@@ -12,7 +12,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
+import Library.UI.Tree.{NodeStorage, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// The ids of the buttons in a segmented control. The views of nodes have smaller ones.
@@ -434,10 +434,8 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			}
 		case ControlKind.ProgressIndicator:
 			if ((dirty & PROP_BIT_PROGRESS) != 0) {
+				ProgressBar_setIndeterminate(view, isEndless(tree, handle));
 				ProgressBar_setProgress(view, stepsOf(Math.clamp(tree.progressOf(handle), 0.0, 1.0)));
-			}
-			if ((dirty & PROP_BIT_BUSY) != 0) {
-				ProgressBar_setIndeterminate(view, isBusy(tree, handle));
 			}
 		case ControlKind.LevelIndicator:
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {

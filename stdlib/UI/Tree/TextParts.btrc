@@ -47,7 +47,7 @@ void tellFieldIn(ViewTree tree, Handle<View> row) {
 	}
 }
 
-/// Whether the words of a label stand for work that is going on, or a progress bar for work of which nobody knows how long it takes.
+/// Whether the words of a label stand for work that is going on.
 public bool isBusy(ViewTree tree, Handle<View> node) {
 	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_BUSY) != 0;
 }
@@ -86,10 +86,9 @@ void setHeading(ViewTree tree, Handle<View> node) {
 	setBits(tree, node, NODE_FLAG_HEADING, NODE_FLAG_HEADING, PROP_BIT_HEADING);
 }
 
-/// Says whether the words of a label stand for work that is going on, or a progress bar for work of which nobody knows how long it takes. Such a
-/// bar can have another size than one that shows how much is done, and a label keeps its own.
+/// Says whether the words of a label stand for work that is going on.
 void setBusy(ViewTree tree, Handle<View> node, bool isBusy) {
-	setBits(tree, node, NODE_FLAG_BUSY, isBusy ? NODE_FLAG_BUSY : 0, PROP_BIT_BUSY | (tree.kindOf(node) == ControlKind.Label ? u64(0) : PROP_BIT_LAYOUT));
+	setBits(tree, node, NODE_FLAG_BUSY, isBusy ? NODE_FLAG_BUSY : 0, PROP_BIT_BUSY);
 }
 
 /// Gives the flags of `mask` the values in `bits`, and tells the backend with `changed` when that is new.

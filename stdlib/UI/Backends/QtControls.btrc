@@ -11,13 +11,13 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{TextParts, ViewTree};
+import Library.UI.Tree.{ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
 const i32 QT_SLIDER_PARTS = 10000;
 const u64 QT_COLOR_BITS = PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE;
-const u64 QT_LEVEL_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_PROGRESS | PROP_BIT_BUSY;
+const u64 QT_LEVEL_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_PROGRESS;
 const f64 QT_LEVEL_WARNING = 0.75;
 const f64 QT_LEVEL_DANGER = 0.9;
 
@@ -272,7 +272,7 @@ class QtControls {
 			Color color = self.colors.of(part >= QT_LEVEL_DANGER ? Ink.Danger : (part >= QT_LEVEL_WARNING ? Ink.Warning : Ink.Success));
 			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color as Color?), (QPaletteColorRole.Accent, color as Color?)]));
 		}
-		if (isBusy(tree, node)) {
+		if (isEndless(tree, node)) {
 			// Qt shows a bar without a range as work that goes on.
 			bar.setRange(0, 0);
 			return;
