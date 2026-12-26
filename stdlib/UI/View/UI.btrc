@@ -62,7 +62,10 @@ public class UI {
 	/// It's the last line of `main`, since by the system it returns when the last window is closed, at once, or never. The UI keeps
 	/// the windows and what they show, so nothing has to stay in a variable of `main`. What has to happen at the end stands in
 	/// `atEnd`. A phone can end an app without saying so, so save what a person does when they do it.
-	public static void run(@ui Function<Vector<Window>(Commands)> open, @ui Function<void()>? atEnd = null) {
+	///
+	/// Both may read files and start tasks, as `main` may. But nobody sees a window before `open` returns, so let a `Background` do what
+	/// takes its time.
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null) {
 		startApp(platformApplication(), open, atEnd);
 	}
 

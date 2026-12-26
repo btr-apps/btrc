@@ -13,7 +13,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrawing, AppKitFrames, AppKitInput, AppKitPeers, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrawing, AppKitFrames, AppKitInput, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -72,7 +72,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 	}
 
-	private void ensureOpen() {
+	void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("AppKitBackend is closed");
 		}
@@ -110,6 +110,10 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	public void showWindow() {
 		self.hostWindow?.show();
+	}
+
+	public void closeWindow() {
+		self.hostWindow?.leave();
 	}
 
 	/// Makes the frame for one refresh of the display, and rests if it's the last one for now.
@@ -158,6 +162,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		var (rate, scale) = window.display;
 		session.followWindow(isAsking ? window.contentSize : Size(session.viewportW, session.viewportH), rate, self.scaleOverride == null ? scale : null);
 	}
+
+	/// What AppKit shows now, for a test.
+	public AppKitReader shown { get => AppKitReader(self); }
 
 	private ControlHost? eventHost {
 		get {
@@ -412,12 +419,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// The view of `handle`. With a `kind`, only if it is one of that kind.
-	private NSView? viewOf(Handle<View> handle, ControlKind? kind = null) {
+	NSView? viewOf(Handle<View> handle, ControlKind? kind = null) {
 		NodePeer? peer = self.peers[handle];
 		return peer != null && (kind == null || peer.kind == kind) ? peer.view : null;
 	}
 
-	private ScrollPeer? scrollOf(Handle<View> handle) {
+	ScrollPeer? scrollOf(Handle<View> handle) {
 		NodePeer? peer = self.peers[handle];
 		return peer == null ? null : peer.scroll;
 	}
@@ -439,161 +446,6 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	private void applyFrame(NSView view, f64 x, f64 y, f64 width, f64 height) {
 		NSView_setFrame(view, CGRect(CGPoint(x, y), CGSize(width, height)));
 		self.directFrameWriteCount += 1;
-	}
-
-	private Rect readViewFrame(NSView view) {
-		CGRect r = NSView_frame(view);
-		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
-	}
-
-	/// Reads the live native `NSView.frame` in parent-relative coordinates, or `null`.
-	public Rect? nativeFrameOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		return v != null ? self.readViewFrame(v) : null;
-	}
-
-	/// Returns the live Objective-C runtime class name of `handle`'s native peer view, or `null`.
-	public string? nativeControlClassOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		return v != null ? appKitText(NSView_className(v)) : null;
-	}
-
-	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
-	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		NSString? spoken = v != null ? NSAccessibility_accessibilityLabel(v) : null;
-		return spoken != null ? appKitText(spoken) : null;
-	}
-
-	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
-	public bool? nativeSwitchStateOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle, ControlKind.Switch);
-		return v != null ? (NSSwitch_state(v) != 0) : null;
-	}
-
-	/// The text that AppKit shows in a label or a field, or null for another view.
-	public string? nativeTextOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		return peer != null && (peer.kind == ControlKind.Label || isAppKitField(peer.kind)) ? appKitText(NSControl_stringValue(peer.view)) : null;
-	}
-
-	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.
-	public i64? nativeSelectedIndexOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null) {
-			return null;
-		}
-		ControlKind k = peer.kind;
-		NSView v = peer.view;
-		if (k == ControlKind.Picker) {
-			return NSPopUpButton_indexOfSelectedItem(v);
-		}
-		if (k == ControlKind.SegmentedControl) {
-			return NSSegmentedControl_selectedSegment(v);
-		}
-		return null;
-	}
-
-	/// Reads the live numeric value of a native `ProgressIndicator`, `LevelIndicator`, or `Slider`, or `null`.
-	public f64? nativeProgressOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null) {
-			return null;
-		}
-		ControlKind k = peer.kind;
-		NSView v = peer.view;
-		if (k == ControlKind.ProgressIndicator) {
-			return NSProgressIndicator_doubleValue(v);
-		}
-		if (k == ControlKind.LevelIndicator || k == ControlKind.Slider) {
-			return NSControl_doubleValue(v);
-		}
-		return null;
-	}
-
-	/// Whether AppKit shows a picture or an icon in an image, or a picture in a canvas.
-	public bool nativeHasImageOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null) {
-			return false;
-		}
-		PictureLayer? picture = peer.picture;
-		return picture != null && !picture.isEmpty || peer.kind == ControlKind.Image && NSImageView_image(peer.view) != null;
-	}
-
-	/// Reads the native `NSAppearance.name` currently assigned to `handle`'s view, or `null`.
-	public string? nativeAppearanceNameOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		if (v == null) {
-			return null;
-		}
-		NSAppearance? app = NSAppearanceCustomization_appearance(v);
-		if (app == null) {
-			return null;
-		}
-		NSString? nsName = NSAppearance_name(app);
-		return nsName != null ? appKitText(nsName) : null;
-	}
-
-	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
-	public bool isNativeFlipped(Handle<View> handle) {
-		self.ensureOpen();
-		ScrollPeer? scroll = self.scrollOf(handle);
-		NSView? v = scroll != null ? scroll.document : self.viewOf(handle);
-		return v != null && NSView_isFlipped(v);
-	}
-
-	/// Reads `NSScrollView.documentVisibleRect` for a `Viewport` peer, or `null`.
-	public Rect? scrollVisibleRectOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? sv = self.viewOf(handle, ControlKind.Viewport);
-		if (sv == null) {
-			return null;
-		}
-		CGRect r = NSScrollView_documentVisibleRect(sv);
-		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
-	}
-
-	/// Scrolls the scroll view `handle` as a person does, with the point `(x, y)` of its document at the top left. The session
-	/// hears of it with the next `pumpEvents`.
-	public bool scrollViewportTo(Handle<View> handle, f64 x, f64 y) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		ScrollPeer? scroll = self.scrollOf(handle);
-		if (peer == null || scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
-			return false;
-		}
-		NSClipView_scrollToPoint(scroll.clip, CGPoint(x, y));
-		NSScrollView_reflectScrolledClipView(peer.view, scroll.clip);
-		return true;
-	}
-
-	/// Dispatches a real native AppKit `NSControl.performClick:` on `handle`, exercising `BtrcUiActionTarget`.
-	public bool triggerNativeClick(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null || peer.target == null) {
-			return false;
-		}
-		NSControl_performClick(peer.view, null);
-		return true;
-	}
-
-	/// Sends `handle`'s wired native `NSControl.sendAction:to:` through AppKit to its `BtrcUiActionTarget`.
-	public bool triggerNativeAction(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		ActionTarget? called = peer == null ? null : peer.target;
-		return peer != null && called != null && NSControl_sendAction_to(peer.view, self.action, called.target);
 	}
 
 	void handleNativeAction(Handle<View> handle) {
@@ -976,7 +828,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (rootView == null) {
 			throw StateError("AppKitBackend.captureFrame requires a mounted Window node or attached AppKitWindow");
 		}
-		Rect r = self.readViewFrame(rootView);
+		Rect r = frameOfView(rootView);
 		if (r.width < 1.0 || r.height < 1.0) {
 			r = self.rectOf(self.windowNodeHandle) || r;
 		}

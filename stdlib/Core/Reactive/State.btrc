@@ -56,7 +56,7 @@ class Writes {
 		Writes.last[state & (WRITE_PLACES - 1)] = number;
 		Writes.count = number;
 		if (Writes.isWatched && number == Writes.looked + 1) {
-			Pool.receivers().tellOfWrite();
+			Pool.readyReceivers().tellOfWrite();
 		}
 		return number;
 	}

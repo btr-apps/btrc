@@ -612,11 +612,11 @@ void main() {
 			session.sync();
 			Vector<Handle<View>> shown = [gain, loop, search, open];
 			for each in shown {
-				Console.print(native.nativeAccessibilityLabelOf(each) || "nothing");
+				Console.print(native.shown.accessibilityLabelOf(each) || "nothing");
 			}
 			session.tree.setARIALabel(search, "");
 			session.sync();
-			Console.print(native.nativeAccessibilityLabelOf(search) != "Search tracks");
+			Console.print(native.shown.accessibilityLabelOf(search) != "Search tracks");
 		} finally {
 			session.close();
 		}

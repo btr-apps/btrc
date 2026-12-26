@@ -45,6 +45,7 @@ class Failing implements IUIBackend {
 	public void attachSession(UISession? _session) {}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
 		self.count();
 		self.nodes.add(handle);
@@ -206,6 +207,7 @@ class Quiet implements IUIBackend {
 	public void attachSession(UISession? _session) {}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}

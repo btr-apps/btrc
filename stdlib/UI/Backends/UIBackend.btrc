@@ -88,6 +88,10 @@ public interface IUIBackend {
 	/// Shows the window, which has its first picture.
 	void showWindow();
 
+	/// Closes the window soon, as if the person had done it, because the app wants that. It comes in the middle of a handler of this very
+	/// window, so nothing ends yet. Where a window can't be closed, as on a phone, it does nothing.
+	void closeWindow();
+
 	/// Allocates the backend peer for retained node `handle`.
 	void createNativeNode(Handle<View> handle, ControlKind kind);
 

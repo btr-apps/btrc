@@ -118,12 +118,14 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 
 	public void attachSession(UISession? _session) {}
 
+	public void showWindow() {}
+
+	public void closeWindow() {}
+
 	/// Nobody shows its pictures by itself, so it only counts.
 	@noThrow public void askForFrame() {
 		self.askedFrameCount += 1;
 	}
-
-	public void showWindow() {}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.boundTree = tree;
