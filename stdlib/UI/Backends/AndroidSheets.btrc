@@ -44,6 +44,8 @@ class AndroidSheet {
 	private i64 lastTime = 0;
 	private f64 speed = 0.0;
 	private bool isPulled = false;
+	/// When the finger came down that a list in the sheet follows.
+	private i64 began = 0;
 	/// Whether a finger has thrown it down, and the app hasn't closed it yet.
 	private bool isThrown = false;
 
@@ -201,6 +203,36 @@ class AndroidSheet {
 		return true;
 	}
 
+	/// Lets a finger that scrolls `list`, which is in the sheet, pull the sheet down when it goes on down at the top of the list. The list
+	/// lets go of it then.
+	bool pullFrom(AndroidView list, MotionEvent event) {
+		i64 began = MotionEvent_getDownTime(event);
+		f64 at = f64(MotionEvent_getRawY(event));
+		bool isSame = began == self.began;
+		self.began = began;
+		if (isSame && self.isPulled) {
+			return self.pull(event);
+		}
+		if (!isSame || View_getScrollY(list) > 0 || at < self.last || MotionEvent_getActionMasked(event) != TOUCH_MOVE) {
+			self.isPulled = false;
+			self.last = at;
+			self.lastTime = MotionEvent_getEventTime(event);
+			self.speed = 0.0;
+			// The list has waited already for the finger to go some way.
+			self.start = at - TAP_ROOM * self.density;
+			return false;
+		}
+		if (!self.pull(event)) {
+			return false;
+		}
+		MotionEvent? end = MotionEvent_obtain(event);
+		if (end != null) {
+			MotionEvent_setAction(end, TOUCH_CANCEL);
+			View_onTouchEvent(list, end);
+		}
+		return true;
+	}
+
 	/// Takes the view out of the window's.
 	@closes @noThrow void close() {
 		self.isShown = false;
@@ -279,6 +311,11 @@ class AndroidSheets {
 	bool pull(Handle<View> popover, MotionEvent event) {
 		SheetPeer? peer = self.open[popover];
 		return peer != null && peer.sheet.pull(event);
+	}
+
+	bool pullFrom(Handle<View> popover, AndroidView list, MotionEvent event) {
+		SheetPeer? peer = self.open[popover];
+		return peer != null && peer.sheet.pullFrom(list, event);
 	}
 
 	/// Opens and closes the sheets, as `host` says, once all views have their places.

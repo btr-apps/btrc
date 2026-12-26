@@ -17,7 +17,7 @@ symbols = [
 	"android/view/Window.getDecorView",
 	"android/view/View.getWidth", "android/view/View.getHeight", "android/view/View.getPaddingLeft", "android/view/View.getPaddingRight",
 	"android/view/View.getPaddingTop", "android/view/View.getPaddingBottom",
-	"android/view/View.getLocationInWindow", "android/view/View.hasWindowFocus", "android/view/View.isLaidOut", "android/view/View.isShown", "android/view/View.isFocused", "android/view/View.getParent",
+	"android/view/View.getLocationInWindow", "android/view/View.hasWindowFocus", "android/view/View.isLaidOut", "android/view/View.isShown", "android/view/View.isFocused", "android/view/View.getAlpha", "android/view/View.getScrollY", "android/view/View.getParent",
 	"android/view/View.findViewsWithText", "android/view/View.scrollTo", "android/view/View.scrollBy", "android/widget/ScrollView.fling",
 	"android/os/Debug.startAllocCounting", "android/os/Debug.getThreadAllocCount", "android/view/View.getAccessibilityClassName",
 	"android/view/View.onCreateInputConnection", "android/view/View.createAccessibilityNodeInfo", "android/view/ViewGroup.getChildAt",

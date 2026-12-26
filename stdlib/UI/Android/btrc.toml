@@ -38,7 +38,7 @@ symbols = [
 	"android/view/Choreographer.removeFrameCallback", "android/os/Looper.getMainLooper", "android/os/Handler.new(Landroid/os/Looper;Landroid/os/Handler$Callback;)V", "android/os/Handler.sendEmptyMessage",
 	"android/os/Handler.sendEmptyMessageDelayed", "android/os/Handler.removeMessages(I)V",
 	# What every view has.
-	"android/view/View.new(Landroid/content/Context;)V", "android/view/View.setId", "android/view/View.getId", "android/view/View.setX", "android/view/View.setY", "android/view/View.setVisibility", "android/view/View.setEnabled",
+	"android/view/View.new(Landroid/content/Context;)V", "android/view/View.setId", "android/view/View.getId", "android/view/View.setX", "android/view/View.setY", "android/view/View.setVisibility", "android/view/View.setTransitionVisibility", "android/view/View.onTouchEvent", "android/view/View.setEnabled",
 	"android/view/View.setAlpha", "android/view/View.setElevation", "android/view/View.setBackground", "android/view/View.setBackgroundColor", "android/view/View.setForeground", "android/view/View.setClipToOutline",
 	"android/view/View.setLayoutParams", "android/view/View.requestLayout", "android/view/View.invalidate()V", "android/view/View.setMinimumWidth", "android/view/View.setMinimumHeight",
 	"android/view/View.setPadding", "android/view/View.getPaddingLeft", "android/view/View.getPaddingTop", "android/view/View.getPaddingRight", "android/view/View.getPaddingBottom",
@@ -79,7 +79,7 @@ symbols = [
 	"android/view/inputmethod/InputMethodManager.showSoftInput(Landroid/view/View;I)Z", "android/view/inputmethod/InputMethodManager.hideSoftInputFromWindow(Landroid/os/IBinder;I)Z",
 	# Drawing.
 	"android/graphics/drawable/GradientDrawable.new()V", "android/graphics/drawable/GradientDrawable.setSize", "android/graphics/drawable/GradientDrawable.setPadding", "android/graphics/drawable/InsetDrawable.new(Landroid/graphics/drawable/Drawable;I)V", "android/graphics/drawable/GradientDrawable.setColor(I)V", "android/graphics/drawable/GradientDrawable.setCornerRadius", "android/graphics/drawable/GradientDrawable.setCornerRadii", "android/graphics/drawable/GradientDrawable.setStroke(II)V",
-	"android/graphics/drawable/RippleDrawable.new", "android/graphics/drawable/BitmapDrawable.new(Landroid/content/res/Resources;Landroid/graphics/Bitmap;)V", "android/graphics/drawable/BitmapDrawable.setFilterBitmap", "android/graphics/drawable/BitmapDrawable.setTargetDensity(I)V", "android/graphics/drawable/Drawable.invalidateSelf", "android/graphics/drawable/Drawable.setBounds(IIII)V", "android/graphics/drawable/Drawable.setTint", "android/graphics/drawable/Drawable.draw",
+	"android/graphics/drawable/RippleDrawable.new", "android/graphics/drawable/LayerDrawable.setLayerGravity", "android/graphics/drawable/LayerDrawable.setLayerSize(III)V", "android/graphics/drawable/BitmapDrawable.new(Landroid/content/res/Resources;Landroid/graphics/Bitmap;)V", "android/graphics/drawable/BitmapDrawable.setFilterBitmap", "android/graphics/drawable/BitmapDrawable.setTargetDensity(I)V", "android/graphics/drawable/Drawable.invalidateSelf", "android/graphics/drawable/Drawable.setBounds(IIII)V", "android/graphics/drawable/Drawable.setTint", "android/graphics/drawable/Drawable.draw",
 	"android/graphics/drawable/Drawable.setState", "android/graphics/drawable/Drawable.jumpToCurrentState", "android/graphics/drawable/Drawable.getCurrent", "android/graphics/drawable/Drawable.mutate", "android/graphics/drawable/StateListDrawable.new", "android/graphics/drawable/StateListDrawable.addState",
 	"android/graphics/Bitmap.createBitmap([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", "android/graphics/Bitmap.createBitmap(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", "android/graphics/Bitmap.getPixels", "android/graphics/Bitmap.recycle",
 	"android/graphics/Bitmap$Config.valueOf", "android/graphics/Bitmap.setDensity", "android/graphics/Path.new()V", "android/graphics/Path.moveTo", "android/graphics/Path.lineTo", "android/graphics/Path.arcTo(FFFFFFZ)V", "android/graphics/Path.close", "android/graphics/Matrix.new()V", "android/graphics/Matrix.setScale(FF)V", "android/graphics/Matrix.postTranslate",
@@ -87,7 +87,7 @@ symbols = [
 	"android/graphics/Canvas.drawRoundRect(FFFFFFLandroid/graphics/Paint;)V", "android/graphics/Canvas.drawRect(FFFFLandroid/graphics/Paint;)V", "android/graphics/Canvas.drawLine", "android/graphics/Canvas.drawLines([FLandroid/graphics/Paint;)V", "android/graphics/Canvas.drawText(Ljava/lang/String;FFLandroid/graphics/Paint;)V",
 	"android/graphics/Canvas.drawBitmap(Landroid/graphics/Bitmap;Landroid/graphics/Matrix;Landroid/graphics/Paint;)V",
 	# What a person does.
-	"android/view/MotionEvent.getActionMasked", "android/view/MotionEvent.getX(I)F", "android/view/MotionEvent.getY(I)F", "android/view/MotionEvent.getRawX()F", "android/view/MotionEvent.getRawY()F", "android/view/MotionEvent.getPointerCount", "android/view/MotionEvent.getEventTime", "android/view/MotionEvent.getMetaState", "android/view/MotionEvent.getButtonState", "android/view/MotionEvent.getToolType",
+	"android/view/MotionEvent.getActionMasked", "android/view/MotionEvent.getX(I)F", "android/view/MotionEvent.getY(I)F", "android/view/MotionEvent.getRawX()F", "android/view/MotionEvent.getRawY()F", "android/view/MotionEvent.getPointerCount", "android/view/MotionEvent.getEventTime", "android/view/MotionEvent.getDownTime", "android/view/MotionEvent.obtain(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;", "android/view/MotionEvent.setAction", "android/view/MotionEvent.getMetaState", "android/view/MotionEvent.getButtonState", "android/view/MotionEvent.getToolType",
 	"android/view/KeyEvent.getAction", "android/view/KeyEvent.getKeyCode", "android/view/KeyEvent.getMetaState", "android/view/KeyEvent.getUnicodeChar(I)I", "android/view/KeyEvent.getRepeatCount",
 	"android/view/Menu.add(IIILjava/lang/CharSequence;)Landroid/view/MenuItem;", "android/view/Menu.addSubMenu(IIILjava/lang/CharSequence;)Landroid/view/SubMenu;", "android/view/Menu.setGroupDividerEnabled", "android/view/MenuItem.setEnabled", "android/view/MenuItem.setCheckable", "android/view/MenuItem.setChecked", "android/view/MenuItem.setOnMenuItemClickListener", "android/view/MenuItem.getItemId", "android/view/MenuItem.setAlphabeticShortcut(CI)Landroid/view/MenuItem;",
 	"android/view/accessibility/AccessibilityNodeInfo.setClassName", "android/view/accessibility/AccessibilityNodeInfo.setCheckable", "android/view/accessibility/AccessibilityNodeInfo.setClickable", "android/view/accessibility/AccessibilityNodeInfo.addAction(Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;)V", "android/view/accessibility/AccessibilityNodeInfo.setSelected",
@@ -125,7 +125,7 @@ AndroidView = { types = [
 	"Landroid/widget/Switch;", "Landroid/widget/CompoundButton;", "Landroid/widget/SeekBar;", "Landroid/widget/ProgressBar;", "Landroid/widget/Spinner;", "Landroid/widget/AbsSpinner;", "Landroid/widget/AdapterView;", "Landroid/widget/RadioGroup;", "Landroid/widget/RadioButton;", "Landroid/widget/LinearLayout;", "Landroid/widget/ImageView;", "Landroid/widget/CheckBox;", "Landroid/widget/AbsSeekBar;",
 ] }
 LayoutParams = { types = ["Landroid/view/ViewGroup$LayoutParams;", "Landroid/widget/FrameLayout$LayoutParams;", "Landroid/widget/LinearLayout$LayoutParams;"] }
-Drawable = { types = ["Landroid/graphics/drawable/Drawable;", "Landroid/graphics/drawable/GradientDrawable;", "Landroid/graphics/drawable/RippleDrawable;", "Landroid/graphics/drawable/BitmapDrawable;", "Landroid/graphics/drawable/StateListDrawable;", "Landroid/graphics/drawable/InsetDrawable;"] }
+Drawable = { types = ["Landroid/graphics/drawable/Drawable;", "Landroid/graphics/drawable/GradientDrawable;", "Landroid/graphics/drawable/RippleDrawable;", "Landroid/graphics/drawable/LayerDrawable;", "Landroid/graphics/drawable/BitmapDrawable;", "Landroid/graphics/drawable/StateListDrawable;", "Landroid/graphics/drawable/InsetDrawable;"] }
 Paint = { types = ["Landroid/graphics/Paint;", "Landroid/text/TextPaint;"] }
 TextLayout = { types = ["Landroid/text/Layout;", "Landroid/text/StaticLayout;"] }
 AndroidPath = { types = ["Landroid/graphics/Path;"] }
@@ -194,6 +194,7 @@ methods = [
 	{ name = "onConfigurationChanged", selector = "onConfigurationChanged", super = "first" },
 	{ name = "onActivityResult", selector = "onActivityResult", super = "first" },
 	{ name = "onFocusChanged", selector = "onWindowFocusChanged", super = "first" },
+	{ name = "onUserInteraction", selector = "onUserInteraction", super = "first" },
 ]
 
 # What fills the window goes through these two, and frames and values of other threads through the next three.

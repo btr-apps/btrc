@@ -99,6 +99,27 @@ struct Finger {
 		self.tapView(self.reach(words, BY_TEXT));
 	}
 
+	/// Puts a finger on what shows `words`, and moves it down by this many pixels, one after the other, or up where they're negative.
+	void drag(string words, Vector<f64> ways) {
+		SeenView view = self.views(words, BY_TEXT)[0];
+		var (left, top) = self.placeOf(view);
+		f64 x = f64(left) + f64(View_getWidth(view)) / 2.0;
+		f64 y = f64(top) + f64(View_getHeight(view)) / 2.0;
+		i64 since = SystemClock_uptimeMillis();
+		self.touch(DOWN, since, x, y);
+		for way in ways {
+			y += way;
+			self.touch(MOVE, since, x, y);
+		}
+		self.touch(UP, since, x, y);
+	}
+
+	/// How much of the view that shows `words` is seen, from 0 to 1.
+	f64 opacityOf(string words) {
+		Vector<SeenView> found = self.views(words, BY_TEXT);
+		return found.isEmpty ? 0.0 : f64(View_getAlpha(found[0]));
+	}
+
 	/// Puts a finger on the knob of a slider, which is at the first of these parts of its way, and moves it to the others.
 	void slide(string slider, Vector<f64> parts) {
 		SeenView view = self.reach(slider);

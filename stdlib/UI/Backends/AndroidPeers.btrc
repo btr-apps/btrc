@@ -6,6 +6,7 @@ import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.{AndroidControls, AndroidLook, AndroidPainter, AndroidSheets, AndroidText, AndroidWindow};
 import Library.UI.ControlCatalog;
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
 
@@ -72,6 +73,8 @@ class ScrollPeer {
 	const AndroidView document;
 	private AndroidView? sideways = null;
 	private AndroidView? downwards = null;
+	/// Whether the view for down says what a finger does with it.
+	private bool isHeard = false;
 	/// How far the view reaches behind what covers the lower edge of the window, in pixels. The content ends before that.
 	private i32 behind = 0;
 	/// Whether a person can scroll it up and down.
@@ -107,6 +110,7 @@ class ScrollPeer {
 			ViewGroup_removeAllViews(sideways);
 		}
 		ViewGroup_removeAllViews(self.frame);
+		self.isHeard = false;
 		self.downwards = isDown ? self.makeScroller(ScrollView_new(context)) : null;
 		self.sideways = isAcross ? self.makeScroller(HorizontalScrollView_new(context)) : null;
 		AndroidView outer = self.frame;
@@ -126,6 +130,15 @@ class ScrollPeer {
 			outer = sideways;
 		}
 		ViewGroup_addView_2(outer, self.document, FrameLayout_LayoutParams_new(isAcross ? AS_LARGE_AS_CONTENT : AS_LARGE_AS_PARENT, height, AT_TOP_LEFT));
+	}
+
+	/// Has the view for down tell `touches` what a finger does with it.
+	void hear(AndroidTouches touches) {
+		AndroidView? downwards = self.downwards;
+		if (downwards != null && !self.isHeard) {
+			self.isHeard = true;
+			View_setOnTouchListener(downwards, touches);
+		}
 	}
 
 	private AndroidView makeScroller(AndroidView scroller) {
@@ -246,6 +259,16 @@ void leaveScroll(ScrollPeer? scroll, Handle<View> child) {
 			scroll.children.removeAt(i);
 			return;
 		}
+	}
+}
+
+/// Has all lists in `handle` tell `touches` what a finger does with them.
+void hearLists(ViewTree tree, HandleMap<View, NodePeer> peers, Handle<View> handle, AndroidTouches touches) {
+	peers[handle].scroll?.hear(touches);
+	Handle<View> child = tree.firstChildOf(handle);
+	while (tree.isValid(child)) {
+		hearLists(tree, peers, child, touches);
+		child = tree.nextSiblingOf(child);
 	}
 }
 

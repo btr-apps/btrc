@@ -22,6 +22,8 @@ const i32 HAS_CARDS = 36;
 const i32 HAS_ROUND_SHAPES = 31;
 /// How dark the window behind a dialog is, if the theme doesn't say it.
 const f32 USUAL_DIMMING = 0.6;
+/// How large the circle is that a press shows around the arrow of a branch.
+const f64 OPENER_CIRCLE = 40.0;
 /// How high a line of a list's text is, by Material. A row has the rest of what a finger needs around it.
 const f64 LINE_IN_ROW = 24.0;
 /// How many points the shorter side of a display has at least that shows windows beside each other, by Android's own rule for tablets.
@@ -434,8 +436,14 @@ class AndroidLook {
 		}
 		Drawable circle = GradientDrawable_new();
 		GradientDrawable_setColor(circle, argbOf(Color.white));
-		GradientDrawable_setCornerRadius(circle, f32(FINGER * self.density));
-		return RippleDrawable_new(ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection))), InsetDrawable_new(shown, i32(Math.round((FINGER - ICON_SIDE) / 2.0 * self.density))), circle);
+		GradientDrawable_setCornerRadius(circle, f32(OPENER_CIRCLE * self.density));
+		Drawable opener = RippleDrawable_new(ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection))), shown, circle);
+		for (i32 layer = 0; layer < 2; layer += 1) {
+			i32 side = i32(Math.round((layer == 0 ? ICON_SIDE : OPENER_CIRCLE) * self.density));
+			LayerDrawable_setLayerGravity(opener, layer, GRAVITY_CENTER);
+			LayerDrawable_setLayerSize(opener, layer, side, side);
+		}
+		return opener;
 	}
 
 	/// What lies over the window behind a dialog or a sheet.
@@ -452,7 +460,7 @@ class AndroidLook {
 			f64 dimming = f64(attributeIn<f32>(ContextThemeWrapper_new(self.context, self.resource(alertDialogTheme())), backgroundDimAmount(), (values) => TypedArray_getFloat(values, 0, USUAL_DIMMING)));
 			f64 line = LINE_IN_ROW * self.textScale;
 			f64 row = Math.max(self.length(listPreferredItemHeightSmall(), FINGER), FINGER - LINE_IN_ROW + line);
-			ViewLook made = ViewLook(padding = 16.0, smallCorner = isNew ? 8.0 : 4.0, mediumCorner = isNew ? 12.0 : 8.0, largeCorner = self.length(dialogCornerRadius(), isNew ? 28.0 : 8.0), rowHeight = Math.ceil(row), sheetsBelow = TABLET_SIDE, dimming = dimming);
+			ViewLook made = ViewLook(padding = 16.0, smallCorner = isNew ? 8.0 : 4.0, mediumCorner = isNew ? 12.0 : 8.0, largeCorner = self.length(dialogCornerRadius(), isNew ? 28.0 : 8.0), rowHeight = Math.ceil(row), sheetsBelow = TABLET_SIDE, dimming = dimming, openerWidth = FINGER);
 			self.knownView = made;
 			return made;
 		}

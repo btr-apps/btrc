@@ -123,6 +123,10 @@ class AndroidApplication implements IUIApplication {
 			quietly(() => {
 				self.placeOf(activity).backend?.setActive(hasFocus);
 			});
+		}, (activity) => {
+			quietly(() => {
+				self.placeOf(activity).backend?.expectTouch();
+			});
 		});
 	}
 

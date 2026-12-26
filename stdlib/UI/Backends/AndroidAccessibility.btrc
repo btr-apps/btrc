@@ -3,7 +3,7 @@
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidControls, AndroidLook, AndroidPeers, AndroidWindow};
+import Library.UI.Backends.{AndroidControls, AndroidFades, AndroidLook, AndroidPeers, AndroidWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
@@ -12,8 +12,6 @@ import Library.UI.View.View;
 
 /// `View.IMPORTANT_FOR_ACCESSIBILITY_YES`. Android would leave a view out that only has others in it.
 const i32 IMPORTANT = 1;
-/// `View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS`.
-const i32 SILENT = 4;
 /// `AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS`.
 const i32 LEAVE = 0x80;
 /// The first version of Android in which a view says which thing it shows.
@@ -62,7 +60,7 @@ void markHeading(ViewTree tree, HandleMap<View, NodePeer> peers, Handle<View> se
 	}
 }
 
-/// One of the items that the list `handle` shows, or null when it's no list or has none.
+/// One of the items that the list `handle` shows, or null when it has none.
 ShownItem? itemIn(ControlHost host, Handle<View> handle) {
 	Handle<View> child = host.tree.firstChildOf(handle);
 	while (host.tree.isValid(child)) {
@@ -93,11 +91,9 @@ void describe(ControlHost host, Handle<View> handle, ControlKind kind, Accessibi
 		AccessibilityNodeInfo_setClassName(spoken, "android.widget.Button");
 		AccessibilityNodeInfo_setCheckable(spoken, false);
 		showOpen(spoken, tree.isChecked(handle));
-	} else if (kind == ControlKind.Viewport) {
+	} else if (isListOf(host, handle)) {
 		ShownItem? one = itemIn(host, handle);
-		if (one != null) {
-			AccessibilityNodeInfo_setCollectionInfo(spoken, always(AccessibilityNodeInfo_CollectionInfo_obtain(countOf(one.count), 1, one.level != null)));
-		}
+		AccessibilityNodeInfo_setCollectionInfo(spoken, always(AccessibilityNodeInfo_CollectionInfo_obtain(countOf(one.count || 0), 1, one.level != null)));
 	}
 	ShownItem? item = shownItemOf(host, handle);
 	if (item == null) {
@@ -130,18 +126,10 @@ string nameOfOpener(Context context, bool isOpen) {
 	return name != 0 ? Context_getString(context, name) : "";
 }
 
-/// A view that says nothing for now, and what it was for TalkBack before.
-struct SilentView {
-	const AndroidView view;
-	const i32 before;
-}
-
 /// What TalkBack knows of the views of a window.
 class AndroidVoice {
 	/// The item that each cell had when TalkBack asked last.
 	private HandleMap<View, u64> items = HandleMap<View, u64>();
-	/// The nodes that only fade, and what their views were for TalkBack before.
-	private HandleMap<View, i32> leaving = HandleMap<View, i32>();
 	/// The dialog or the sheet in front, or none, and the views around it with what each was before. They say nothing until it closes.
 	private Handle<View> front = Handle();
 	private const Vector<SilentView> silent = [];
@@ -161,21 +149,6 @@ class AndroidVoice {
 		}
 		self.items.remove(handle);
 		return true;
-	}
-
-	/// Leaves the view of a node out while it only fades.
-	void setLeaving(Handle<View> handle, AndroidView view, bool isLeaving) {
-		i32? before = self.leaving[handle];
-		if (isLeaving == (before != null)) {
-			return;
-		}
-		if (before != null) {
-			self.leaving.remove(handle);
-			View_setImportantForAccessibility(view, before);
-		} else {
-			self.leaving[handle] = View_getImportantForAccessibility(view);
-			View_setImportantForAccessibility(view, SILENT);
-		}
 	}
 
 	/// Keeps TalkBack in `view`, which shows the dialog or the sheet `front`, or lets it go everywhere for null.
@@ -206,12 +179,10 @@ class AndroidVoice {
 
 	@noThrow void forget(Handle<View> handle) {
 		self.items.remove(handle);
-		self.leaving.remove(handle);
 	}
 
 	void clear() {
 		self.items.clear();
-		self.leaving.clear();
 		self.silent.clear();
 		self.front = Handle();
 	}

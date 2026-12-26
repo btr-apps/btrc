@@ -9,7 +9,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidAccessibility, AndroidCapture, AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidSheets, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
+import Library.UI.Backends.{AndroidAccessibility, AndroidCapture, AndroidControls, AndroidEvents, AndroidFades, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidSheets, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -31,6 +31,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private const JavaLetters units = JavaLetters();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	private const AndroidVoice voice = AndroidVoice();
+	private const AndroidFades fades = AndroidFades();
 	private const AndroidSheets sheets = AndroidSheets();
 	/// Whether the person wanted less motion when the session heard of it last.
 	private bool isCalm = false;
@@ -179,6 +180,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				self.isRenewalWanted = false;
 				session.renewViews();
 			}
+			self.fades.comeBack();
 			self.restSliders(session.host);
 		} catch (IError error) {
 			session.report(error);
@@ -337,6 +339,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		NodePeer? peer = self.peers.remove(handle);
 		NodePlace? place = self.places.remove(handle);
 		self.voice.forget(handle);
+		self.fades.forget(handle);
 		self.sheets.end(handle);
 		self.measurer.forget(handle);
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
@@ -362,6 +365,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.peers.clear();
 		self.places.clear();
 		self.voice.clear();
+		self.fades.clear();
 		self.sheets.clear();
 		self.focusShown = Handle();
 		self.sliders.clear();
@@ -392,15 +396,9 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// Closes the sheet `handle`, which a person has pushed away.
 	private void leaveSheet(Handle<View> handle) {
-		UISession? session = self.live;
-		if (session == null) {
-			return;
-		}
-		try {
+		self.tell((session) => {
 			session.host.dismiss(handle);
-		} catch (IError error) {
-			session.report(error);
-		}
+		});
 	}
 
 	/// Makes a sheet of the popover `handle`, or a popover of a sheet, as the tree says.
@@ -480,7 +478,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			}
 		}
 		if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
-			self.voice.setLeaving(handle, peer.view, tree.isLeaving(handle));
+			self.fades.follow(handle, peer.view, tree.isLeaving(handle), tree.isVisible(handle));
 		}
 		if (peer.kind == ControlKind.Section && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			markHeading(tree, self.peers, handle);
@@ -546,19 +544,16 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		Point origin = self.originIn(parent);
-		// The arrow of a branch takes less room than a finger needs.
-		f64 room = peer.kind == ControlKind.Disclosure ? Math.max(0.0, FINGER - Math.min(node.width, node.height)) / 2.0 : 0.0;
-		Rect rect = Rect(node.x - room, node.y - room, node.width + 2.0 * room, node.height + 2.0 * room);
-		f64 left = pixelOf(rect.x - origin.x, density);
-		f64 top = pixelOf(rect.y - origin.y, density);
-		f64 bottom = pixelOf(rect.bottom - origin.y, density);
+		f64 left = pixelOf(node.x - origin.x, density);
+		f64 top = pixelOf(node.y - origin.y, density);
+		f64 bottom = pixelOf(node.bottom - origin.y, density);
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
-			f64 behind = scroll.isDown ? self.roomBelow(rect) : 0.0;
+			f64 behind = scroll.isDown ? self.roomBelow(node) : 0.0;
 			scroll.setBehind(i32(behind));
 			bottom += behind;
 		}
-		Rect frame = Rect(left + shift.x * density, top + shift.y * density, pixelOf(rect.right - origin.x, density) - left, bottom - top);
+		Rect frame = Rect(left + shift.x * density, top + shift.y * density, pixelOf(node.right - origin.x, density) - left, bottom - top);
 		self.places[handle] = NodePlace(parent, node, frame, shift);
 		// Android gives the window's own view its place.
 		if (peer.kind == ControlKind.Window) {
@@ -728,6 +723,32 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		return true;
 	}
 
+	/// Android tells next what a finger touches. That's nothing that only fades, and a list of the sheet in front says what the finger does.
+	void expectTouch() {
+		UISession? session = self.live;
+		AndroidEvents? events = self.events;
+		if (session == null || events == null) {
+			return;
+		}
+		Handle<View> front = frontLayer(session.host, self.layers);
+		if (self.sheets.has(front)) {
+			hearLists(session.host.tree, self.peers, front, events.pulls);
+		}
+		if (self.fades.standAside()) {
+			self.askForFrame();
+		}
+	}
+
+	/// Whether a finger that scrolls the list of `view` pulls the sheet around it now.
+	@noThrow bool pullList(AndroidView? view, MotionEvent? event) {
+		try {
+			return view != null && event != null && self.sheets.pullFrom(nodeAround(self.peers, self.places, self.nodeOf(view), ControlKind.Popover), view, event);
+		} catch (IError error) {
+			self.live?.report(error);
+			return false;
+		}
+	}
+
 	@noThrow bool pressKey(KeyEvent event) {
 		UISession? session = self.live;
 		if (session == null) {
@@ -745,17 +766,26 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Tells the session what a person has done with the button, the switch or the slider `view`.
-	@noThrow void use(AndroidView? view) {
+	/// Does `work` with the session, if the window still has one. The app hears of an error.
+	@noThrow private void tell(@ui Function<void(UISession)> work) {
 		UISession? session = self.live;
-		if (session == null || view == null || self.isShowing) {
+		if (session == null) {
 			return;
 		}
 		try {
+			work(session);
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Tells the session what a person has done with the button, the switch or the slider `view`.
+	@noThrow void use(AndroidView? view) {
+		self.tell((session) => {
 			ControlHost host = session.host;
 			Handle<View> handle = self.nodeOf(view);
 			NodePeer? peer = self.peers[handle];
-			if (peer == null || !host.tree.isValid(handle)) {
+			if (peer == null || view == null || self.isShowing || !host.tree.isValid(handle)) {
 				return;
 			}
 			switch (peer.kind) {
@@ -771,42 +801,28 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				default:
 					return;
 			}
-		} catch (IError error) {
-			session.report(error);
-		}
+		});
 	}
 
 	/// Selects the option `index` of a picker or of a segmented control.
 	@noThrow void choose(AndroidView? view, i64 index) {
-		UISession? session = self.live;
-		if (session == null || self.isShowing) {
-			return;
-		}
-		try {
+		self.tell((session) => {
 			Handle<View> handle = self.nodeOf(view);
-			if (session.host.tree.isValid(handle) && index >= 0 && index != session.host.tree.selectedIndexOf(handle)) {
+			if (!self.isShowing && session.host.tree.isValid(handle) && index >= 0 && index != session.host.tree.selectedIndexOf(handle)) {
 				session.host.dispatchSelect(handle, index);
 			}
-		} catch (IError error) {
-			session.report(error);
-		}
+		});
 	}
 
 	/// Notes that a finger has come to the slider `view` or has left it.
 	@noThrow void holdSlider(AndroidView? view, bool isHeld) {
-		UISession? session = self.live;
-		if (session == null) {
-			return;
-		}
-		try {
+		self.tell((session) => {
 			Handle<View> handle = self.nodeOf(view);
 			if (session.host.tree.isValid(handle)) {
 				self.sliders.hold(handle, isHeld);
 				self.askForFrame();
 			}
-		} catch (IError error) {
-			session.report(error);
-		}
+		});
 	}
 
 	/// Ends the drags of the sliders that rest. One whose value was changed meanwhile, such as by an undo, shows that now.
@@ -872,28 +888,18 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// Does what Return is for in the field `view`, and puts the keyboard away if the field still has it.
 	@noThrow void endTyping(AndroidView? view) {
-		UISession? session = self.live;
-		if (session == null) {
-			return;
-		}
-		try {
+		self.tell((session) => {
 			Handle<View> handle = self.nodeOf(view);
 			session.pressKey(KeyChord(KeyName.of("return")));
 			if (!session.isClosed && session.host.focusedHandle == handle) {
 				session.host.setFocus(Handle());
 			}
-		} catch (IError error) {
-			session.report(error);
-		}
+		});
 	}
 
 	/// Follows the focus of Android, which has come to the field `view` or has left it.
 	@noThrow void followFocus(AndroidView? view, bool isHere) {
-		UISession? session = self.live;
-		if (session == null) {
-			return;
-		}
-		try {
+		self.tell((session) => {
 			ControlHost host = session.host;
 			Handle<View> handle = self.nodeOf(view);
 			if (!host.tree.isValid(handle)) {
@@ -917,9 +923,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				self.focusShown = Handle();
 				host.setFocus(Handle());
 			}
-		} catch (IError error) {
-			session.report(error);
-		}
+		});
 	}
 
 	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.

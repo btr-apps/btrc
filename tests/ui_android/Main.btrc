@@ -1,5 +1,6 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
-//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, and "contract" breaks a contract in its window.
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
+//! button that fades and a sheet, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
@@ -268,6 +269,85 @@ Window texts() {
 	return UI.window("Texts", 390.0, 800.0).body(UI.scroll(UI.column(labels, 4.0)));
 }
 
+/// Does `work` on the main thread again and again, for some seconds, while Android goes on with its frames.
+class Ticks implements IKeptByProgram {
+	private const MainQueue<bool> times;
+
+	Ticks(@ui Function<void()> work) {
+		MainQueue<bool> times = MainQueue<bool>((_time) => { work(); });
+		self.times = times;
+		MainSender<bool> sender = times.sender;
+		VoidTask ticking = spawn(() => {
+			for (i64 i = 0; i < 1000; i += 1) {
+				Clock.sleepNanos(5000000);
+				sender.send(true);
+			}
+		});
+		ticking.detach();
+	}
+}
+
+/// A button above another one, which goes when it's pressed, and a sheet with a list. Fingers press where the first button still fades, and
+/// scroll the list and pull the sheet with it.
+Window touches(Commands commands) {
+	State<bool> isCovered = State(true);
+	State<bool> isOpen = State(false);
+	Command cover = commands.action("touch.cover", "Cover", () => { isCovered.value = false; });
+	Command behind = commands.action("touch.behind", "Behind", () => { Console.print("> behind: pressed"); });
+	Command open = commands.action("touch.open", "Open", () => { isOpen.value = true; });
+	Vector<string> names = [];
+	for (i64 i = 1; i <= 100; i += 1) {
+		names.push(f"Row {i}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	@ui Function<void(Activity, string)> say = (activity, done) => {
+		string place = isOpen.value ? View_getScrollY(Finger(activity).listOf("Row ")) > 0 ? "open, its list has scrolled" : "open, its list is at the top" : "closed";
+		Console.print(f"> {done}: {place}");
+	};
+	// The finger that has pressed the first button, and presses again as soon as that fades.
+	Vector<Finger> fingers = [];
+	MainThread.keep(Ticks(() => {
+		f64 seen = fingers.isEmpty ? 1.0 : fingers[0].opacityOf("Cover");
+		if (seen < 1.0) {
+			Console.print(f"> cover: {seen > 0.0 ? "fades" : "is gone"}");
+			Finger finger = fingers[0];
+			fingers.clear();
+			finger.press("Behind");
+		}
+	}));
+	MainThread.keep(Steps([
+		(activity) => {
+			Finger finger = Finger(activity);
+			finger.press("Cover");
+			fingers.push(finger);
+		},
+		(_activity) => {},
+		(activity) => { Finger(activity).press("Open"); },
+		(_activity) => {},
+		(activity) => {
+			say(activity, "sheet");
+			Finger(activity).drag("Row 5", [-30.0, -30.0, -30.0, -30.0, -1.0]);
+		},
+		(activity) => {
+			say(activity, "a pull up");
+			Finger(activity).drag("Row 5", [30.0, 30.0, 40.0, 30.0]);
+		},
+		(activity) => {
+			say(activity, "a pull down");
+			Finger(activity).listOf("Row ");
+			Finger(activity).scroll("Row ", 0.0);
+			Finger(activity).drag("Row 2", [30.0, 200.0, 200.0, 200.0, 200.0]);
+		},
+		(_activity) => {},
+		(activity) => { say(activity, "a pull down at the top"); },
+	]));
+	return UI.window("Touches", 390.0, 800.0).body(UI.column([
+		UI.layers([UI.button(behind), UI.button(cover).visible(isCovered.value)]).animate(),
+		UI.button(open),
+		UI.popover(UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0)).height(300.0), isOpen),
+	]));
+}
+
 /// Two buttons, for a person who uses the system's list of files.
 Window files(Commands commands) {
 	State<string> said = State("nothing yet");
@@ -306,6 +386,9 @@ void main() {
 		if (part == "contract") {
 			MainThread.keep(Steps([(_activity) => { Console.print(f"> {halfOf(f64(words.length) - 9.0)}"); }]));
 			return [UI.window("Contract", 390.0, 800.0).body(UI.label("A contract breaks"))];
+		}
+		if (part == "touches") {
+			return [touches(commands)];
 		}
 		if (part == "texts") {
 			return [texts()];

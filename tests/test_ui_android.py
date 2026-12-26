@@ -76,6 +76,17 @@ class OnAndroid:
         for lines, view, text in seen:
             self.assertLessEqual(abs(view - text), 1, (lines, done.output))
 
+    def test_a_finger_finds_what_a_person_sees(self):
+        scale = "settings put global animator_duration_scale "
+        self.phone.adb("shell", scale + "1")
+        self.addCleanup(self.phone.adb, "shell", scale + "0", check=False)
+        done = run_on(self.name, self.apk, ["touches"], timeout=180)
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "cover: fades", "behind: pressed",
+            "sheet: open, its list is at the top", "a pull up: open, its list has scrolled",
+            "a pull down: open, its list is at the top", "a pull down at the top: closed",
+        ], done.output)
+
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 
