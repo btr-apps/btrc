@@ -489,6 +489,7 @@ public class SanJose extends DrawnTheme {
 		}
 		Tone line = part.isWrong ? NEGATIVE : part.isFocused ? ACTIVE_CHOSEN : part.isHovered || part.isPressed || part.isTarget ? ACTIVE_LINE : LINE;
 		Look look = plate(part, CONTENT, TEXT, corner).bordered(firm(part, line)).withQuiet(ink(part, QUIET));
+		look.icon = ink(part, SECONDARY);
 		return part.isFocusFromKeys ? ringed(look, part) : look;
 	}
 
