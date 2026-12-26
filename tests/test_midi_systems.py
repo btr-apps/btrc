@@ -282,7 +282,7 @@ class WindowsTests(unittest.TestCase):
             package.mkdir()
             (package / "btrc.toml").write_text(manifest("App", "Library.Core", "Library.Audio", "Library.Audio.MIDIDevices"))
             (package / "Main.btrc").write_text("""import Library.Audio.MIDIMessage;
-import Library.Audio.MIDIDevices.{MIDIEngine, MIDIOutput, MIDIState};
+import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine, MIDIInput};
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;
 """ + UNTIL + """
