@@ -2,16 +2,30 @@
 
 import Library.Core.Map;
 import Library.Core.Math;
+import Library.Core.Vector;
 
 /// The end of a queue where the main thread is.
 interface IMainReceiver {
-	/// Gives the oldest value to the queue's function. Returns false if there is none.
+	/// Gives the oldest value to the queue's function, or nothing if there is none. Returns false if there is one, but another
+	/// thread uses the queue right now.
 	bool takeOne();
 }
 
 /// A queue, as long as it hasn't ended.
 struct ReceiverPlace {
 	@weak IMainReceiver? receiver;
+}
+
+/// Hears that states are written which nobody has shown yet.
+public interface IWriteWatcher {
+	@noThrow void onStateWritten();
+}
+
+/// Something that the program itself keeps, such as the app that `UI.run` has started, so that it stays after `main` has returned.
+public interface IKeptByProgram {}
+
+struct WatcherPlace {
+	@weak IWriteWatcher? watcher;
 }
 
 /// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
@@ -26,7 +40,37 @@ class MainReceivers {
 	/// With how many places `add` looks for those of queues that have ended.
 	private i64 most = 64;
 
+	private Vector<WatcherPlace> watchers = [];
+	private Vector<IKeptByProgram> kept = [];
+
 	MainReceivers() {}
+
+	void addWatcher(IWriteWatcher watcher) {
+		for (i64 i = self.watchers.length - 1; i >= 0; i -= 1) {
+			if (self.watchers[i].watcher == null) {
+				self.watchers.removeAt(i);
+			}
+		}
+		self.watchers.push(WatcherPlace(watcher));
+	}
+
+	void keep(IKeptByProgram thing) {
+		self.kept.push(thing);
+	}
+
+	void letGo(IKeptByProgram thing) {
+		for (i64 i = self.kept.length - 1; i >= 0; i -= 1) {
+			if (self.kept[i] === thing) {
+				self.kept.removeAt(i);
+			}
+		}
+	}
+
+	@noThrow void tellOfWrite() {
+		for (i64 i = 0; i < self.watchers.length; i += 1) {
+			self.watchers[i].watcher?.onStateWritten();
+		}
+	}
 
 	private IMainReceiver? living(i64 number) {
 		ReceiverPlace? place = self.all[number];
@@ -48,8 +92,8 @@ class MainReceivers {
 		return self.made;
 	}
 
-	/// Gives the oldest value of a queue to its function. False if there is none, or if the queue has ended.
+	/// Gives the oldest value of a queue to its function, unless the queue has ended. False if it has to be tried again.
 	bool takeOne(i64 number) {
-		return self.living(number)?.takeOne() == true;
+		return self.living(number)?.takeOne() != false;
 	}
 }

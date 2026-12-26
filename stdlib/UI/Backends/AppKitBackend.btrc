@@ -13,7 +13,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrawing, AppKitInput, AppKitPeers, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrawing, AppKitFrames, AppKitInput, AppKitPeers, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -51,8 +51,14 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// The colors that canvases draw with.
 	private const InkColors inks;
 	f64? scaleOverride = null;
-	/// Whether the window gets a size from the session now.
+	/// Whether the window gets a size from the session now, and a scroll view its place.
 	private bool isResizing = false;
+	private bool isMovingDocument = false;
+	private AppKitFrames? frames = null;
+	/// Whether the session waits for a frame.
+	private bool isFrameWanted = false;
+	/// Whether other threads can end the wait of `pumpEvents`.
+	private bool canWake = false;
 	NSString runLoopDefaultModeStr;
 	public i64 batchArrangeDepth { get; private set; } = 0;
 	public i64 directFrameWriteCount { get; private set; } = 0;
@@ -64,9 +70,6 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.themeMode = theme;
 		self.inks = InkColors(theme);
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
-		MainThread.wakeWith(() => {
-			wakeAppKit();
-		});
 	}
 
 	private void ensureOpen() {
@@ -79,14 +82,57 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	public void attachWindow(AppKitWindow? window) {
 		self.ensureOpen();
 		self.hostWindow?.follow(null);
+		self.frames?.close();
+		self.frames = null;
 		self.hostWindow = window;
-		if (window != null && !window.isClosed) {
+		NSView? shown = window != null && !window.isClosed ? window.handle : null;
+		if (window != null && shown != null) {
 			window.setThemeMode(self.themeMode);
 			window.follow(() => {
 				@weak(self)?.followWindow(true);
+			}, () => {
+				@weak(self)?.takeScroll();
+			});
+			self.frames = AppKitFrames(shown, (seenAt) => {
+				@weak(self)?.showFrame(seenAt);
 			});
 			self.followWindow(false);
+			if (self.isFrameWanted) {
+				self.frames?.start();
+			}
 		}
+	}
+
+	@noThrow public void askForFrame() {
+		self.isFrameWanted = true;
+		self.frames?.start();
+	}
+
+	public void showWindow() {
+		self.hostWindow?.show();
+	}
+
+	/// Makes the frame for one refresh of the display, and rests if it's the last one for now.
+	private void showFrame(i64 seenAt) {
+		self.isFrameWanted = false;
+		UISession? session = self.session;
+		if (session != null && !session.isClosed) {
+			self.followScrolls();
+			session.showFrame(seenAt);
+		}
+		if (!self.isFrameWanted) {
+			self.frames?.stop();
+		}
+	}
+
+	/// Shows what a scroll view shows now, in the same picture as its new place. AppKit tells it also of places that it got from here.
+	private void takeScroll() {
+		if (self.batchArrangeDepth > 0 || self.isMovingDocument) {
+			self.askForFrame();
+			return;
+		}
+		self.followScrolls();
+		self.showNow();
 	}
 
 	/// Sends what a person does in the window to `session`: clicks, drags, keys, scrolling, typing and the use of controls.
@@ -148,6 +194,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// `waitSeconds` until one comes, or until another thread hands a value to the main thread.
 	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT, f64 waitSeconds = 0.0) {
 		self.ensureOpen();
+		if (!self.canWake) {
+			self.canWake = true;
+			MainThread.wakeWith(() => {
+				wakeAppKit();
+			});
+		}
 		NSApplication app = ensureAppKitApplication();
 		NSDate? past = NSDate_distantPast();
 		NSDate? until = waitSeconds > 0.0 ? NSDate_dateWithTimeIntervalSinceNow(waitSeconds) : past;
@@ -158,12 +210,30 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			if (ev == null) {
 				break;
 			}
-			self.input.handle(self, self.session, app, ev);
+			self.handleEvent(app, ev);
 			count += 1;
 		}
 		NSApplication_updateWindows(app);
 		self.followScrolls();
 		return count;
+	}
+
+	/// Handles an event of the program: one for the window, or that another thread has something for the main thread.
+	void handleEvent(NSApplication app, NSEvent event) {
+		UISession? session = self.session;
+		try {
+			self.input.handle(self, session, app, event);
+		} catch (IError error) {
+			if (session == null) {
+				throw error;
+			}
+			session.report(error);
+		}
+		if (NSEvent_type(event) == APPKIT_EVENT_APPLICATION_DEFINED) {
+			if (session != null && !session.isClosed && !session.takeValues()) {
+				wakeAppKit();
+			}
+		}
 	}
 
 	/// Tells the session where AppKit has scrolled its scroll views since the last time.
@@ -201,9 +271,14 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
 	private void moveDocument(Handle<View> node, NSView view, ScrollPeer scroll) {
-		NSClipView_scrollToPoint(scroll.clip, CGPoint(scroll.across.document, scroll.down.document));
-		NSScrollView_reflectScrolledClipView(view, scroll.clip);
-		scroll.known = NSScrollView_documentVisibleRect(view).origin;
+		self.isMovingDocument = true;
+		try {
+			NSClipView_scrollToPoint(scroll.clip, CGPoint(scroll.across.document, scroll.down.document));
+			NSScrollView_reflectScrolledClipView(view, scroll.clip);
+			scroll.known = NSScrollView_documentVisibleRect(view).origin;
+		} finally {
+			self.isMovingDocument = false;
+		}
 		for child in scroll.children {
 			NSView? shown = self.viewOf(child);
 			NodePlace? place = self.places[child];
@@ -621,6 +696,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.places[handle] = NodePlace(Handle(), null);
 		if (scroll != null) {
 			self.scrollers.push(handle);
+			hw?.watchScrolls(scroll.clip, true);
 		}
 		if (!isInteractiveAppKitControl(kind)) {
 			CanvasPeer? canvas = kind == ControlKind.Canvas ? CanvasPeer.of(made, self.inks) : null;
@@ -672,7 +748,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.labelTexts.forget(handle);
 		self.windowNodeHandle = self.windowNodeHandle == handle ? Handle() : self.windowNodeHandle;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
-		if (peer.scroll != null) {
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null) {
+			self.hostWindow?.watchScrolls(scroll.clip, false);
 			for (i64 i = self.scrollers.length - 1; i >= 0; i -= 1) {
 				if (self.scrollers[i] == handle) {
 					self.scrollers.removeAt(i);
@@ -701,13 +779,17 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// AppKit opens a view's menu itself: for a right click, a click with Control, and VoiceOver's "show menu".
-	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, Commands commands) {
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
 		self.ensureOpen();
 		NodePeer? peer = self.peers[handle];
 		if (peer == null) {
 			return;
 		}
-		KeptMenu? made = shown != null ? KeptMenu(Menu("", [], commands, shown)) : null;
+		KeptMenu? made = null;
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			made = KeptMenu(Menu("", [], commands, () => asked(self.hostWindow.clickedPoint)));
+		}
 		try {
 			self.peers[handle] = peer.withMenu(made);
 		} catch (IError error) {
@@ -923,6 +1005,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			self.places.clear();
 			self.scrollers.clear();
 		} catch (IError ignored) {}
+		self.frames?.close();
+		self.frames = null;
 		try {
 			self.hostWindow?.follow(null);
 		} catch (IError ignored) {}

@@ -1,0 +1,64 @@
+//! ViewRenewal: the views of a window's nodes, made once more.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// All that a backend shows of a node.
+const u64 ALL_PROPS = (PROP_BIT_MOST_LINES << 1) - 1;
+
+/// Lets the backend of `host`, which has no views any more, make those of all nodes. The next frame gives them what they show and
+/// their places.
+void renewViewsOf(ControlHost host) {
+	ViewTree tree = host.tree;
+	i64 top = tree.slotOf(host.root) || -1;
+	i64 slot = top;
+	while (slot >= 0) {
+		Handle<View> node = tree.handleAtSlot(slot);
+		host.backend.createNativeNode(node, tree.storage.kinds[slot]);
+		if (slot != top) {
+			host.backend.attachChild(tree.parentOf(node), node);
+		}
+		host.giveMenu(node);
+		tree.markDirtySlot(slot, ALL_PROPS);
+		host.layout.frame.invalidateSlot(slot);
+		slot = nextOf(tree, slot, top);
+	}
+}
+
+/// Leaves the room `area` free at the edges of the window.
+void leaveFree(ControlHost host, Insets area) {
+	host.safeArea = area;
+	if (host.tree.isValid(host.root)) {
+		host.tree.setPadding(host.root, area.left, area.top, area.right, area.bottom);
+	}
+}
+
+/// Marks `props` of all nodes as changed, so that the next frame shows them again.
+void changeAll(ControlHost host, u64 props) {
+	i64 top = host.tree.slotOf(host.root) || -1;
+	i64 slot = top;
+	while (slot >= 0) {
+		host.tree.markDirtySlot(slot, props);
+		slot = nextOf(host.tree, slot, top);
+	}
+}
+
+/// The node after `slot` in the tree under `top`, a parent before its children, or -1 at the end.
+i64 nextOf(ViewTree tree, i64 slot, i64 top) {
+	i64 child = tree.storage.firstChildren[slot];
+	if (child >= 0) {
+		return child;
+	}
+	i64 at = slot;
+	while (at >= 0 && at != top) {
+		i64 next = tree.storage.nextSiblings[at];
+		if (next >= 0) {
+			return next;
+		}
+		at = tree.storage.parentSlots[at];
+	}
+	return -1;
+}
