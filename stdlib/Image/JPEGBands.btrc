@@ -101,18 +101,17 @@ class JPEGBatch {
 			if (self.stopProblem == null && scan.nextRow < end) {
 				JPEGBlocks band = self.bands[i];
 				band.goOn(self.frame, scan.nextRow, scan.nextRow == 0 ? null : last);
-				scan.readInto(band);
-				self.readRows(scan, end);
+				self.readRows(scan, band, end);
 				last = band;
 			}
 			self.ends[i] = scan.nextRow;
 		}
 	}
 
-	@send private void readRows(JPEGScan scan, i64 end) {
+	@send private void readRows(JPEGScan scan, JPEGBlocks blocks, i64 end) {
 		try {
 			while (scan.nextRow < end) {
-				scan.readRow(scan.nextRow);
+				scan.readRow(blocks, scan.nextRow);
 			}
 		} catch (FormatError error) {
 			self.stopProblem = error.text;
@@ -200,7 +199,7 @@ class JPEGBands {
 			self.drawBands(null, scan, JPEGFrame.unitsFor(JPEG_BAND_ROWS, scan.rowStep) * scan.rowStep);
 			return;
 		}
-		if (self.isSmall) {
+		if (self.isSmall || Runtime.cpuCount() == 1) {
 			self.decodeAlone(scan);
 		} else {
 			self.decodeInTurns(scan);
@@ -243,8 +242,7 @@ class JPEGBands {
 			while (scan.nextRow < self.frame.mcuRows) {
 				i64 row = scan.nextRow;
 				blocks.clearFor(row);
-				scan.readInto(blocks);
-				scan.readRow(row);
+				scan.readRow(blocks, row);
 				pixels.add(blocks, row);
 			}
 		} catch (FormatError error) {

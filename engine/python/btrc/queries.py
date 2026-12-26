@@ -28,7 +28,7 @@ from hashlib import sha256
 
 from .build import opened
 from .scheduler import Job, Pool
-from .store import Store
+from .store import Store, placed
 
 # A node in the saved graph: [value, the nodes it read, the nodes that read it, the cache entries it used,
 # how many nodes it read at each step of its rule]. The nodes that read it are the keys of a dict, which marshal saves
@@ -52,11 +52,12 @@ OWN = {"parse", "declaration", "check", "check uses", "forward", "used", "used i
 class Graph(dict):
     """The nodes of a graph. A saved one has them in parts: what is about one file is in two parts for it, and the rest
     in one, which each build reads. A part stays as it was saved until something asks for a node in it, so an edit
-    unpacks and packs the parts that it reaches, and copies the others."""
+    unpacks the parts that it reaches, packs those in which a node changes, and copies the others."""
 
     def __init__(self, saved: dict[str, tuple]):
         super().__init__()
         self.saved = saved
+        self.same: dict[str, tuple] = {}  # parts that are unpacked, as they were saved: none of their nodes has changed
 
     @staticmethod
     def part(node: tuple) -> str:
@@ -64,11 +65,18 @@ class Graph(dict):
 
     def load(self, part: str) -> None:
         if part in self.saved:
-            self.update(opened(self.saved.pop(part)))
+            self.update(opened(piece := self.saved.pop(part)))
+            self.same[part] = piece
 
     def __missing__(self, node: tuple) -> list:
         if (entry := self.get(node)) is None:
             raise KeyError(node)
+        return entry
+
+    def to_change(self, node: tuple) -> list | None:
+        """A node of which the caller changes something, or which it adds or deletes."""
+        entry = self.get(node)
+        self.same.pop(self.part(node), None)
         return entry
 
     def __contains__(self, node: tuple) -> bool:
@@ -92,14 +100,20 @@ class Graph(dict):
         return parts
 
     def packed(self) -> dict[str, tuple]:
-        return self.saved | {part: sealed(nodes) for part, nodes in self.loaded().items()}
+        return self.saved | {part: self.same.get(part) or sealed(nodes) for part, nodes in self.loaded().items()}
+
+    def keep(self, state: str) -> dict[str, tuple]:
+        """Writes the parts that have changed since the last time, and returns the places of all."""
+        for part, piece in (pieces := placed(state, self.packed())).items():
+            (self.saved if part in self.saved else self.same)[part] = piece
+        return pieces
 
     def release(self, each: Callable[[], None]) -> None:
         """Puts the parts back as they are saved, which frees their nodes until something asks for one. The more of them
         there are, the slower Python's collector is. `each` is called before every part, and can end this."""
         for part, nodes in self.loaded().items():
             each()
-            self.saved[part] = sealed(nodes)
+            self.saved[part] = self.same.pop(part, None) or sealed(nodes)
             for node in nodes:
                 del self[node]
 
@@ -163,7 +177,7 @@ class Engine:
         entry = self.graph.get(node)
         if entry is None or entry[VALUE] == value:
             return
-        entry[VALUE] = value
+        self.graph.to_change(node)[VALUE] = value
         self.done[node] = True
         self.changed.append(node)
 
@@ -310,11 +324,13 @@ class Engine:
         if dependencies != before:
             for gone in set(before).difference(dependencies):
                 if gone in self.graph:
-                    self.graph[gone][DEPENDENTS].pop(node, None)
+                    self.graph.to_change(gone)[DEPENDENTS].pop(node, None)
                     self.touched.append(gone)
             for new in set(dependencies).difference(before):
-                self.graph[new][DEPENDENTS][node] = None
-        self.graph[node] = [value, dependencies, dependents, actions, steps]
+                self.graph.to_change(new)[DEPENDENTS][node] = None
+        if node in self.ran:  # equal values can have their keys in another order, so nothing is compared here
+            self.graph.to_change(node)
+            self.graph[node] = [value, dependencies, dependents, actions, steps]
         self.done[node] = changed
         for wait in self.waits.pop(node, ()):
             wait.remaining -= 1
@@ -345,10 +361,11 @@ class Engine:
             entry = self.graph.get(node)
             if entry is None or entry[DEPENDENTS] or node in roots:
                 continue
+            self.graph.to_change(node)
             del self.graph[node]
             removed.append(node)
             for dependency in entry[DEPENDENCIES]:
                 if dependency in self.graph:
-                    self.graph[dependency][DEPENDENTS].pop(node, None)
+                    self.graph.to_change(dependency)[DEPENDENTS].pop(node, None)
                     pending.append(dependency)
         return removed

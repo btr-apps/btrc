@@ -64,23 +64,28 @@ class JPEGFrame {
 	}
 }
 
-/// The coefficients of the blocks in some rows of MCUs, 64 of each block in natural order.
+/// The coefficients of the blocks in some rows of MCUs, 64 of each block in natural order: all blocks of the first component, then those
+/// of the next one.
 class JPEGBlocks {
-	/// Those of each component.
-	Vector<MemoryRange<i16>> coeffs = Vector<MemoryRange<i16>>();
-	/// Which of them aren't 0, for each block of each component: bit `n` stands for the one at place `n` in zigzag order. The
-	/// first one isn't in there.
-	Vector<MemoryRange<u64>> used = Vector<MemoryRange<u64>>();
+	MemoryRange<i16> coeffs;
+	/// Which of them aren't 0, for each block: bit `n` stands for the one at place `n` in zigzag order. The first one isn't in there.
+	MemoryRange<u64> used;
+	/// Which block is the first one of each component.
+	i64[JPEG_MAX_COMPONENTS] starts = [0; JPEG_MAX_COMPONENTS];
 	/// The first of the rows.
 	i64 firstRow = 0;
 
 	/// Room for `rows` rows.
 	JPEGBlocks(JPEGFrame frame, i64 rows) {
+		i64 count = 0;
+		i64[JPEG_MAX_COMPONENTS] starts = [0; JPEG_MAX_COMPONENTS];
 		for component in frame.components {
-			i64 count = component.blocksPerRow * component.vSamp * rows;
-			self.coeffs.push(MemoryRange.allocate<i16>(count * JPEG_BLOCK_SIZE));
-			self.used.push(MemoryRange.allocate<u64>(count));
+			starts[component.index] = count;
+			count += component.blocksPerRow * component.vSamp * rows;
 		}
+		self.starts = starts;
+		self.coeffs = MemoryRange.allocate<i16>(count * JPEG_BLOCK_SIZE);
+		self.used = MemoryRange.allocate<u64>(count);
 	}
 
 	/// How many bytes the coefficients of a whole image take.
@@ -91,12 +96,8 @@ class JPEGBlocks {
 	/// Makes the room that of the rows from `row` on, without coefficients.
 	@send void clearFor(i64 row) {
 		self.firstRow = row;
-		for part in self.coeffs {
-			part.fill(0);
-		}
-		for part in self.used {
-			part.fill(0);
-		}
+		self.coeffs.fill(0);
+		self.used.fill(0);
 	}
 
 	/// Makes the room that of the row before `row`, which `before` has the coefficients of, and of the rows from `row` on,
@@ -107,15 +108,16 @@ class JPEGBlocks {
 			return;
 		}
 		i64 place = row - 1 - before.firstRow;
-		for component in frame.components {
+		for (i64 i = 0; i < frame.components.length; i += 1) {
+			JPEGComponent component = frame.components[i];
 			i64 count = component.blocksPerRow * component.vSamp;
-			i64 size = count * JPEG_BLOCK_SIZE;
-			MemoryRange<i16> part = self.coeffs[component.index];
-			part.copyRange(0, before.coeffs[component.index], place * size, size);
-			part.sliceFrom(size).fill(0);
-			MemoryRange<u64> used = self.used[component.index];
-			used.copyRange(0, before.used[component.index], place * count, count);
-			used.sliceFrom(count).fill(0);
+			i64 start = self.starts[i];
+			i64 end = i + 1 < frame.components.length ? self.starts[i + 1] : self.used.length;
+			i64 from = before.starts[i] + place * count;
+			self.coeffs.copyRange(start * JPEG_BLOCK_SIZE, before.coeffs, from * JPEG_BLOCK_SIZE, count * JPEG_BLOCK_SIZE);
+			self.coeffs.subrange((start + count) * JPEG_BLOCK_SIZE, (end - start - count) * JPEG_BLOCK_SIZE).fill(0);
+			self.used.copyRange(start, before.used, from, count);
+			self.used.subrange(start + count, end - start - count).fill(0);
 		}
 		self.firstRow = row - 1;
 	}

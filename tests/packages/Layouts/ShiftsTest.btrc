@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Shifts.
+//! Changes to a part of an element of a fixed array or a Vector, where the element is stored.
 
 import Library.Testing.Test;
 

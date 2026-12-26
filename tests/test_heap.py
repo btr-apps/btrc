@@ -403,14 +403,17 @@ static inline int64_t after_large(void) { return after(make_free_and_wait, 64, 2
 static void *small_of[16];
 static void *larger_of[16];
 static pthread_barrier_t all_made;
-static void *pass_and_wait(void *number) {
-	size_t own = (size_t)(uintptr_t)number;
+static inline void begin_passing(void) { (void)pthread_barrier_init(&all_made, NULL, 16); }
+static inline void pass_blocks(int64_t own) {
 	small_of[own] = fill(4, 200);
 	larger_of[own] = fill(4, 1000);
 	(void)pthread_barrier_wait(&all_made);
 	empty(small_of[(own + 1) % 16]);
 	empty(larger_of[(own + 1) % 16]);
 	for (int each = 0; each < 10; each++) { free(take(200)); }
+}
+static void *pass_and_wait(void *number) {
+	pass_blocks((int64_t)(uintptr_t)number);
 	(void)pthread_barrier_wait(&made_all);
 	(void)pthread_barrier_wait(&may_end);
 	return NULL;
@@ -418,7 +421,7 @@ static void *pass_and_wait(void *number) {
 static inline int64_t after_passing(void) {
 	if (getenv("PASSING") == NULL) { return -1; }
 	pthread_t threads[16];
-	(void)pthread_barrier_init(&all_made, NULL, 16);
+	begin_passing();
 	(void)pthread_barrier_init(&made_all, NULL, 17);
 	(void)pthread_barrier_init(&may_end, NULL, 17);
 	int64_t before = held();
@@ -508,6 +511,41 @@ void main() {
 }
 """
 
+# The same with tasks that wait in a function of Core. All that nobody needs goes back then, also the second time, when the heap
+# has learned that the program needs it again.
+RESTING = """import Library.Core.Concurrency.{Mutex, Task};
+import Library.Core.Time.Clock;
+import Resting.Raw;
+
+void main() {
+	i64 before = held();
+	begin_passing();
+	for (i64 round = 0; round < 2; round += 1) {
+		Mutex<bool> isOver = Mutex<bool>(false);
+		CondVar changed = CondVar();
+		Vector<VoidTask> tasks = [];
+		for (i64 number = 0; number < 16; number += 1) {
+			i64 own = number;
+			tasks.push(spawn(() => {
+				pass_blocks(own);
+				MutexGuard<bool> guard = isOver.lock();
+				while (!guard.value) {
+					changed.wait(guard);
+				}
+			}));
+		}
+		Clock.sleepMillis(6000);
+		i64 left = held() - before;
+		Console.print(left < 8192 ? "tasks at rest: little" : f"tasks at rest: {left} KB");
+		isOver.lock().value = true;
+		changed.wakeAll();
+		for task in tasks {
+			task.join();
+		}
+	}
+}
+"""
+
 LEAVING = """import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
 import Library.Core.Memory.Runtime;
@@ -581,6 +619,15 @@ class Heap(unittest.TestCase):
                     "threads leave nothing", "own blocks: little", "blocks of threads that wait: little",
                     "large blocks that they freed: little", "all memory again"],
                                  done.stdout.splitlines(), done.stderr[-2000:])
+
+    def test_a_program_at_rest_keeps_little(self):
+        (self.folder / "Resting").mkdir()
+        (self.folder / "Resting" / "raw.h").write_text(KEPT)
+        declared = manifest("Resting", "Library.Core", native=True) + (
+            '\n[[native.bindings]]\nmodule = "Resting.Raw"\nconventions = "posix"\nheader = ["raw.h"]\n'
+            'symbols = ["held", "begin_passing", "pass_blocks"]\n')
+        done = subprocess.run([self.program("Resting", RESTING, declared, "release")], capture_output=True, text=True, timeout=600)
+        self.assertEqual(["tasks at rest: little"] * 2, done.stdout.splitlines(), done.stderr[-2000:])
 
     def test_main_returns_while_threads_allocate_and_end(self):
         """With the report of a debug build too, which looks at the objects while the threads go on."""

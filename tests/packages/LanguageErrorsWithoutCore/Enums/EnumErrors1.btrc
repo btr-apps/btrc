@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum Empty { } // 1: error E0122: 'Empty' needs at least one variant
 

@@ -1,4 +1,4 @@
-//! Moved from test_core_containers.WhatADestructorChanges.
+//! What a destructor adds to the container that is letting it go stays, and nothing ends twice.
 
 import Library.Core.Collections.WeightedCache;
 import Library.Testing.Test;

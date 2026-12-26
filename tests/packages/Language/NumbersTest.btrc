@@ -1,4 +1,5 @@
-//! Moved from test_language.Numbers.
+//! Numbers. Every type says its size, a number written in a program takes the type its context expects, a narrower number widens by itself,
+//! and narrowing is written out.
 
 import Hello.Geometry;
 import Library.Testing.Test;

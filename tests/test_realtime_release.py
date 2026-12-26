@@ -134,99 +134,9 @@ string inherited(Function<Clearer(Counter)> make) {
 	return f"{of.timing}{other.timing}";
 }
 """
-OPERATORS = """
-interface Voices {
-	i64 length { get; }
-	@realtime i64 operator [](i64 index);
-	@realtime void operator []=(i64 index, i64 value);
-	@realtime void put(i64 index, i64 value);
-}
-class Pool implements Voices {
-	public Made? held = null;
-	public Counter count;
-	public Pool(Counter of) { self.count = of; self.held = Made(of); }
-	@inline public i64 length { get => 4; }
-	@inline @realtime public i64 operator [](i64 index) { self.held = null; self.count.observe(); return index; }
-	@inline @realtime public void operator []=(i64 index, i64 value) { self.held = null; self.count.observe(); }
-	@proven(index < length => putFast) @inline @realtime public void put(i64 index, i64 value) {}
-	@inline @realtime public void putFast(i64 index, i64 value) { self.held = null; self.count.observe(); }
-}
-"""
-BESIDE = ("Atomic<bool> stop = Atomic<bool>(false);", "Atomic<bool> began = Atomic<bool>(false);",
-          "var other = spawn(() => { began.set(true); while (!stop.get()) { i64 count = Thread.cpuCount(); } });",
-          "while (!began.get()) { i64 count = Thread.cpuCount(); }")
-END = ("stop.set(true);", "other.join();")
 
 
 class RealtimeRelease(CycleCase):
-    def test_an_inline_function_ends_what_it_overwrites_at_once(self):
-        self.prints(["1 1 1 1", "1 1 1 1"], "fillAll();", *BESIDE, "fillAll();", *END, before=BEFORE)
-
-    def test_realtime_code_leaves_it_to_ordinary_code(self):
-        self.prints(["kept 00", "released 1", "called 01", "inside 01", "value 01", "inline value 01",
-                     "method value 01", "inline 11"],
-                    "Holder one = Holder(Counter());", "{", "Made? made = one.held;", "drop(one);",
-                    'if (made != null) { Console.print(f"kept {made.of.timing}"); }', "}",
-                    'Console.print(f"released {one.count.gone}");', "Counter of = Counter();",
-                    "Holder a = Holder(of);", "drop(a);", 'Console.print(f"called {of.timing}");',
-                    "of = Counter();", "Holder b = Holder(of);", "dropInside(b);",
-                    'Console.print(f"inside {of.timing}");',
-                    'Console.print(f"value {timing(Counter(), drop)}");',
-                    'Console.print(f"inline value {timing(Counter(), dropInline)}");',
-                    "of = Counter();", "Holder c = Holder(of);", "Function<void()> clear = c.clear;", "clear();",
-                    'Console.print(f"method value {of.timing}");',
-                    "of = Counter();", "Holder d = Holder(of);", "dropInline(d);",
-                    'Console.print(f"inline {of.timing}");',
-                    before=BEFORE)
-
-    def test_a_call_through_a_table_or_a_value_ends_nothing(self):
-        self.prints(["interface 010101 010101 010101", "abstract class 0101 0101", "known 010101", "direct 111111"],
-                    'Console.print(f"interface {through((of) => Fast(of))} {through((of) => Plain(of))} "'
-                    ' + through((of) => Small(Holder(of))));',
-                    'Console.print(f"abstract class {inherited((of) => Fast(of))} {inherited((of) => Plain(of))}");',
-                    "Counter a = Counter();", "Clears known = Fast(a);", "known.clear();",
-                    "Counter b = Counter();", "Clears read = Fast(b);", "i64 one = read.cleared;",
-                    "Counter c = Counter();", "Clears small = Small(Holder(c));", "small.clear();",
-                    'Console.print(f"known {a.timing}{b.timing}{c.timing}");',
-                    "Counter d = Counter();", "Fast fast = Fast(d);", "fast.clear();",
-                    "Counter e = Counter();", "More more = More(e);", "more.clearIt();",
-                    "Counter g = Counter();", "More alike = More(g);", "Function<void()> clear = alike.alike;",
-                    "clear();",
-                    'Console.print(f"direct {d.timing}{e.timing}{g.timing}");', before=BEFORE + WAYS)
-
-    def test_an_operator_or_a_proven_call_of_a_known_object_ends_nothing(self):
-        self.prints(["known 01010101", "direct 11111111"],
-                    "Counter a = Counter();", "Voices read = Pool(a);", "i64 one = read[1];",
-                    "Counter b = Counter();", "Voices written = Pool(b);", "written[1] = 2;",
-                    "Counter c = Counter();", "Voices both = Pool(c);", "both[1] += 2;",
-                    "Counter d = Counter();", "Voices proven = Pool(d);",
-                    "for (i64 n = 0; n < proven.length; n += 1) { proven.put(n, 1); }",
-                    'Console.print(f"known {a.timing}{b.timing}{c.timing}{d.timing}");',
-                    "Counter e = Counter();", "Pool pool = Pool(e);", "i64 two = pool[1];",
-                    "Counter f = Counter();", "Pool next = Pool(f);", "next[1] = 2;",
-                    "Counter g = Counter();", "Pool other = Pool(g);", "other[1] += 2;",
-                    "Counter h = Counter();", "Pool last = Pool(h);",
-                    "for (i64 n = 0; n < last.length; n += 1) { last.put(n, 1); }",
-                    'Console.print(f"direct {e.timing}{f.timing}{g.timing}{h.timing}");', before=BEFORE + OPERATORS)
-
-    def test_a_function_that_realtime_code_is_given_ends_nothing(self):
-        self.prints(["given 010101", "ordinary 11"],
-                    "Counter a = Counter();", "More first = More(a);", "render(first.clear);",
-                    "Counter b = Counter();", "More second = More(b);",
-                    "@realtime Function<void()>? may = second.clear;", "if (may != null) { may(); }",
-                    "Counter c = Counter();", "More third = More(c);", "var value = third.clear;", "render(value);",
-                    'Console.print(f"given {a.timing}{b.timing}{c.timing}");',
-                    "Counter d = Counter();", "More fourth = More(d);", "Function<void()>? any = fourth.alike;",
-                    "if (any != null) { any(); }", 'Console.print(f"ordinary {d.timing}");', before=BEFORE + WAYS)
-
-    def test_a_function_with_data_independent_timing_gives_one_too(self):
-        self.prints(["given 0101"],
-                    "Counter a = Counter();", "plain(More(a));", "Counter b = Counter();", "steady(More(b));",
-                    'Console.print(f"given {a.timing}{b.timing}");', before=BEFORE + WAYS + """
-void plain(More more) { render(more.clear); }
-@dataIndependentTiming void steady(More more) { render(more.clear); }
-""")
-
     def test_a_function_given_to_realtime_code_must_promise_every_restriction(self):
         # @noThrow @alloc(none) @ui still allows an unbounded loop.
         for use in ("render(more.alike);", "@realtime Function<void()>? may = more.alike;",

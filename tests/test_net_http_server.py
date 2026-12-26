@@ -199,6 +199,7 @@ def frame(kind: int, data: bytes, *, last: bool = True, masked: bool = True) -> 
 class ServerTestCase(LimitsTestCase):
     """Has the program above run for each test, with a folder of its own."""
     sees_links = True
+    LARGE = {"test_files": 5000000, "test_windows": 200000, "test_time_limits": 100000}  # how many bytes the file `large` has in these tests
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -213,6 +214,10 @@ class ServerTestCase(LimitsTestCase):
         (self.folder / "sub").mkdir()
         (self.folder / "sub" / "b.html").write_bytes(b"<p>b</p>")
         (self.folder / "out").symlink_to("/etc/passwd")
+        # A program on another device gets its folder at its start.
+        if self._testMethodName in self.LARGE:
+            (self.folder / "large").write_bytes(large := os.urandom(self.LARGE[self._testMethodName]))
+            self.large = large
         self.server = subprocess.Popen([self.executable, str(self.folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(self.end)
         assert self.server.stdout is not None
@@ -378,13 +383,12 @@ class TestHTTPServer(ServerTestCase):
                     continue
                 self.assertIn(self.one(request(target)).status, {404, 400})
         self.assertNotIn(b"hidden", self.one(request("/listed/")).body)
-        (self.folder / "large").write_bytes(large := os.urandom(5000000))
-        self.assertEqual([got.body == large for got in self.ask(*[request("/files/large")] * 3)], [True] * 3)
+        self.assertEqual([got.body == self.large for got in self.ask(*[request("/files/large")] * 3)], [True] * 3)
 
     def test_uploads(self) -> None:
         large = os.urandom(2500000)
         self.assertEqual(self.one(request("/files/new", "PUT", large)).status, 201)
-        self.assertEqual((self.folder / "new").read_bytes(), large)
+        self.assertEqual(self.one(request("/files/new")).body == large, True)
         for name, status in (("%2e%2e%2fx", 404), ("%2e%2e", 404), (".hidden", 400), ("out", 201)):
             with self.subTest(name):
                 self.assertEqual(self.one(request(f"/files/{name}", "PUT", b"x")).status, status)
@@ -540,8 +544,10 @@ class TestHTTPServer(ServerTestCase):
             got = busy.answer()
             self.assertEqual((got.body, got.headers["connection"]), (b"last", "close"))
             self.assertTrue(busy.ends())
-            with self.assertRaises(ConnectionRefusedError), self.wire():
-                pass
+            # What leads to a program on another device can take the connection, and closes it when nobody listens there.
+            with self.assertRaises((ConnectionError, EOFError)), self.wire() as late:
+                late.sock.sendall(request("/health"))
+                late.answer()
             asks.sock.sendall(b" HTTP/1.1\r\nHost: localhost\r\n\r\n")
             self.assertEqual(asks.answer().headers["connection"], "close")
         self.assertEqual(self.stop(), ["stopped, early"])

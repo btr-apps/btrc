@@ -1,0 +1,11 @@
+//! What the modules of a list start with is no module by itself, and each module is one that exists.
+
+import Shapes.{Boxes, Missing}; // 23: error E0112: there's no module 'Shapes.Missing'
+import Shapes; // 8: error E0112: there's no module 'Shapes'
+import Deep.Numbers; // 8: error E0112: there's no module 'Deep.Numbers'
+import Parts.Inner.Things;
+import PackagesErrors.Inner.Things; // 8: error E0112: there's no module 'PackagesErrors.Inner.Things'
+
+i64 imports() {
+	return three();
+}
