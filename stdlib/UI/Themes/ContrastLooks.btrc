@@ -51,7 +51,7 @@ ContrastLook contrastLookOf(Piece piece, Part part) {
 				return ContrastLook(null, Ink.TextSecondary, null);
 			}
 			return part.isOn || !isRest ? ContrastLook(Ink.Accent, Ink.AccentForeground, null) : ContrastLook(null, part.role == Role.Danger ? Ink.Danger : Ink.TextPrimary, null);
-		case Piece.Header:
+		case Piece.Header, Piece.Focus:
 			return ContrastLook(null, Ink.TextPrimary, null);
 		case Piece.Divider:
 			return ContrastLook(Ink.TextPrimary, Ink.TextPrimary, null);
