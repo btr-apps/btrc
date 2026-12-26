@@ -127,12 +127,13 @@ def awaited(here) -> None:
 
 
 def kept(here) -> None:
-    """Starts the device again each time it has ended."""
+    """Starts the device again each time it has ended, and tidies it."""
     while True:
         time.sleep(10)
         try:
             if started(here):
                 print(f"# {here.name} had ended and was started again at {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
+            here.tidy()
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             print(f"# {here.name} at {time.strftime('%H:%M:%S')}: {error}", file=sys.stderr, flush=True)
 

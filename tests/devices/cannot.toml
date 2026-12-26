@@ -145,10 +145,3 @@ on = ["android", "android-10"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
 ]
-
-[[cannot]]
-why = "looks at this computer: at a file that it prepared there. tests/system/FileChecks.btrc and FileLimitChecks.btrc look on the phone"
-on = ["android"]
-tests = [
-	"tests.test_system_files.TestSystemFiles.test_remove_all_of_a_deep_tree",
-]

@@ -112,6 +112,9 @@ class Device:
     def start(self) -> None:
         """Starts it, and waits until it can run a program."""
 
+    def tidy(self) -> None:
+        """Ends what was left there when a test ended the command that had started it."""
+
     def stop(self) -> None:
         """Shuts it down, for everyone who uses it."""
 

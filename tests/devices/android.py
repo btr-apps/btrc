@@ -270,8 +270,14 @@ class Emulator(Device):
 
     @staticmethod
     def folder() -> str:
-        """The name of a new folder on the phone."""
-        return f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
+        """The name of a new folder on the phone, with this process's number."""
+        return f"/data/local/tmp/btrc-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+
+    def tidy(self) -> None:
+        for each in self.adb("shell", "ls", "/data/local/tmp").split():
+            if (made := re.fullmatch(r"btrc-(\d+)-\w+", each)) and not Path(f"/proc/{made[1]}").exists():
+                self.adb("shell", f"pkill -KILL -f /data/local/tmp/{each}", check=False)  # which ends its own shell too
+                self.adb("shell", "rm", "-rf", f"/data/local/tmp/{each}")
 
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
@@ -289,14 +295,16 @@ class Emulator(Device):
             self.adb("uninstall", name, check=False)
 
     def shell(self, command: str, timeout: float, process: str, streams: Streams) -> int:
-        """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line."""
+        """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line, and says where the
+        threads of the program were."""
         with through([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", "shell", command], streams, self.variables) as shell:
             try:
                 return shell.wait(timeout)
             except subprocess.TimeoutExpired:
+                threads = self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done", check=False)
                 self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null; su 0 pkill -KILL -f {process}", check=False)
                 shell.kill()
-                raise TimeoutError("It wrote:") from None
+                raise TimeoutError(f"Its threads were here:\n{threads}\nIt wrote:") from None
 
 
 DEVICE = Emulator
