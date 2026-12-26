@@ -1,6 +1,11 @@
 """Moves literal tests from Python to btrc: programs with the lines that they print, and programs with the error they get.
 
     nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py <Package> [<test file> ...]
+    nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --changed
+
+The first moves the tests of these Python files, and again those of all files that the package has already. The second names the
+Python tests that have changed since they were moved. Their copies in btrc still test the old text until their package is moved again.
+If two branches have moved the same package, take either side of `tests/packages/<Package>`, moved.toml and digests.toml, and move it again.
 
 It writes `tests/packages/<Package>`, where each program is a `@test` function, and `tests/packages/<Package>Errors`, where
 a comment beside each mistake has its error. `literal.py` finds what a test expects without a build. So a moved test that
@@ -19,7 +24,9 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from multiprocessing import get_context
 from pathlib import Path
 
 import literal
@@ -458,7 +465,11 @@ def main(package: str, files: list[str]) -> None:
     known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
     all_moved, all_left = known.get("moved", {}), known.get("left", {})
     losses.watch()
-    files = files or sorted({test.partition(".")[0] for test in (*all_moved[package], *all_left[package])})  # those that it has now
+    before = [*all_moved.get(package, ()), *all_left.get(package, ())]
+    files = sorted({*files, *(test.partition(".")[0] for test in before)})
+    if gone := [file for file in files if not (ROOT / "tests" / f"{file}.py").exists()]:
+        raise SystemExit(f"tests/ no longer has {', '.join(gone)}. To keep what was moved from there, take the first line out of its modules in "
+                         f"tests/packages/{package}, which makes them written by hand, and take its tests out of moved.toml and digests.toml")
     tests = literal.every(files)
     seen = {each.name: digest(each) for each in tests}  # now, because `program` adds to what a test uses
     whole = [each for each in tests if not each.why]
@@ -487,6 +498,8 @@ def main(package: str, files: list[str]) -> None:
     print(f"{package}: {len(tests)} tests, {len(whole)} literal, {len(all_moved[package])} moved")
     for test, why in out.items():
         print(f"  not moved: {test}: {why}")
+    for test in sorted({*before} - {each.name for each in tests}):
+        print(f"  no longer in Python, and so not here either: {test}")
 
 
 def written(package: str, name: str) -> bool:
@@ -519,10 +532,18 @@ def digest(test: Literal) -> str:
     return hashlib.sha256(repr((made, [NOTES[each].get(test.name) for each in ("needs", "limits")])).encode()).hexdigest()[:16]
 
 
+def digests_of(file: str) -> dict[str, str]:
+    """The digests of the tests of one Python file as it is now. One that isn't literal any more has none."""
+    if not (ROOT / "tests" / f"{file}.py").exists():
+        return {}
+    return {each.name: digest(each) if not each.why or each.name in NOTES["written"] else "" for each in literal.every([file])}
+
+
 def changed() -> int:
     """Names the moved tests whose Python form has changed since. Their packages have to be moved again."""
     old = {test: (package, seen) for package, tests in tomllib.loads(DIGESTS.read_text()).items() for test, seen in tests.items()}
-    now = {each.name: digest(each) if not each.why or each.name in NOTES["written"] else "" for each in literal.every(sorted({test.partition(".")[0] for test in old}))}
+    with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:  # a file for each processor
+        now = {test: seen for each in pool.map(digests_of, sorted({test.partition(".")[0] for test in old})) for test, seen in each.items()}
     other = sorted((package, test) for test, (package, seen) in old.items() if now.get(test) != seen)
     for package, test in other:
         print(f"{package}: {test} isn't what was moved. Again: python3 -B tests/packages/move.py {package}")
