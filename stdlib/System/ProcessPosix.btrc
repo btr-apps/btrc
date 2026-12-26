@@ -8,6 +8,7 @@ import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.Core.Time.Clock;
 import Library.System.ChildPipeBackend;
+import Library.System.ChildStreams;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
