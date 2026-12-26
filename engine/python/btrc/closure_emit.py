@@ -179,9 +179,7 @@ def lend(writer, core: Core, called: tuple[int, int]) -> None:
                 each.weak for each in captures) and number not in function.get("defaults", ()) and (
                 writer.target.language.closure_category in writer.types[given.type].categories):
             name = writer.value(core, core.feature.parameters[called[0]], function, Slot(""))[0]
-            writer.lent[source] = lent(writer, name, number) if not chosen else "%s && %s" % (writer.asked((), [(
-                function["module"], function.get("declared_in", function["name"]) + "#", function["n"])]), lent(
-                    writer, name, number))
+            writer.lent[source] = f"{writer.final(function)} && " * bool(chosen) + lent(writer, name, number)
 
 
 def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:

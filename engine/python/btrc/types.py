@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, layout, lengths, lowering, parts, promises
+from . import arguments, closures, intervals, layout, lengths, lowering, parts, promises
 from .flow_analysis import Flow, outermost, returns, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -63,7 +63,7 @@ class Checker(Flow):
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
 
-    measure = lengths.measure
+    measure, can_be, exact = lengths.measure, lengths.can_be, intervals.exact
 
     def declaration(self, tree: list) -> Core:
         self.root_tree, self.root_exp = tree, Expansion(0, None, [], None, {})
@@ -129,8 +129,8 @@ class Checker(Flow):
             made = self.commit(fits[0])
             if (head := makes.get(fits[0].feature)) is not None:
                 made.narrowed = self.narrowed
-                again = (made.type or self.types.generic[head].shape) and any(isinstance(each, list) for each in given)
-                made.others = [(f, o, given) for f, o in zip(overloads, orders)  # `again`: a list literal, itself
+                again = any(isinstance(each, list) for each in given)  # a list or a tuple as it is written, itself
+                made.others = [(f, o, given) for f, o in zip(overloads, orders)
                                if (f, o) not in over or f is fits[0].feature and again or makes.get(f, head) != head]
                 if made.type and (first, orders[0]) not in over:  # only a context that expects this type gives it
                     made.pending, made.category, made.type = made.type, self.types.generic[head].category, None
@@ -381,7 +381,8 @@ class Checker(Flow):
         if core.converted:
             self.convert(core)
         self.propagate(core)
-        if feature.error:  # the program's own code is what is wrong, whichever body it is in
+        # The program's own code is what is wrong, whichever body it is in. In an instance the body here is used.
+        if feature.error and not (feature.body is not None and self.table.own.get("types")):
             raise CheckError(outermost(core.word), "E0121", feature.error[0 if variable(core.values[0]) else -1])
         if feature.body is not None:
             if core.pending is not None and feature.steps is not None:

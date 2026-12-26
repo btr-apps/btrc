@@ -118,6 +118,60 @@ public class Shelf implements IIterable<Sheet> {
 	public Sheet get(i64 index) { return self.sheet; }
 }
 """
+# What a constructor uses of `self` beside a const field. Only a property that is a field under another name leaves the
+# object unseen until it is whole, so that a variable needs no reference of its own for what the const field has.
+NAMED = """//! Classes with a const field and a property.
+
+import Gallery.Cover;
+
+public interface ISwaps { void swap(); }
+public interface ITitled { string title { get; } }
+
+/// A property without code, also one that an interface wants.
+public class Named implements ITitled {
+	public const Sheet kept;
+	public string title { get; private set; }
+	public Named(i64 n) { self.kept = Sheet(1); self.title = f"named {n}"; }
+	public i64 across(ISwaps any) { Sheet was = self.kept; any.swap(); return was.pages; }
+	public i64 titled(ISwaps any) { string was = self.title; any.swap(); return was.length; }
+}
+/// The same, but another function assigns the property too.
+public class Renamed {
+	public const Sheet kept;
+	public string heading { get; private set; }
+	public Renamed(i64 n) { self.kept = Sheet(1); self.heading = f"named {n}"; }
+	public void rename() { self.heading = "other"; }
+	public i64 across(ISwaps any) { Sheet was = self.kept; any.swap(); return was.pages; }
+	public i64 titled(ISwaps any) { string was = self.heading; any.swap(); return was.length; }
+}
+/// A setter with code can show the object to anybody.
+public class Coded {
+	string text = "";
+	public const Sheet kept;
+	public string title { get => self.text; private set { self.text = value; } }
+	public Coded(i64 n) { self.kept = Sheet(1); self.title = f"named {n}"; }
+	public i64 across(ISwaps any) { Sheet was = self.kept; any.swap(); return was.pages; }
+}
+/// So can a getter that the constructor reads.
+public class Computed {
+	public const Sheet kept;
+	public i64 pages = 0;
+	public i64 twice { get => self.kept.pages * 2; }
+	public Computed() { self.kept = Sheet(1); self.pages = self.twice; }
+	public i64 across(ISwaps any) { Sheet was = self.kept; any.swap(); return was.pages; }
+}
+/// And so can the setter of a class that replaces the property.
+public class Replaced {
+	public const Sheet kept;
+	public string label { get; set; }
+	public Replaced(i64 n) { self.kept = Sheet(1); self.label = f"named {n}"; }
+	public i64 across(ISwaps any) { Sheet was = self.kept; any.swap(); return was.pages; }
+}
+class Replacing extends Replaced {
+	public Replacing() { super(1); }
+	public override string label { get => "own"; set {} }
+}
+"""
 HOLDS = """	Cover cover = Cover(700);
 	Console.print(f"cover {turned(cover)} {cover.inside(Sheet(702))} {cover.front.pages} {pagesIn(Shelf())}");
 	Box box = Box(10);
@@ -183,7 +237,7 @@ class Track {
 
 struct Pair { public Track first; public Track second; }
 
-class Library {
+class Library implements ISwaps {
 	public const Track best = Track();
 	public Track current = Track();
 	public Track other = Track();
@@ -191,6 +245,11 @@ class Library {
 	public Cover cover = Cover(5);
 	public Sheet spare = Sheet(6);
 	public i64 count = 0;
+	public const Named named = Named(1);
+	public const Renamed renamed = Renamed(1);
+	public const Coded coded = Coded(1);
+	public const Computed computed = Computed();
+	public const Replaced replaced = Replaced(1);
 	public Track playing() { return self.current; }
 	public void swap() { Track before = self.current; self.current = self.other; self.other = before; }
 }
@@ -262,6 +321,14 @@ CASES: dict[str, tuple[str, tuple[int, int]]] = {
     "a loop over a property's bytes": ("sum += library.cover.added();", (0, 0)),
     "a loop over another object's bytes": (
         "for (i64 i = 0; i < library.cover.bytes.length; i += 1) { sum += i64(library.cover.bytes[i]); }", (0, 0)),
+    # `swap` takes three of each. The other one is for the variable.
+    "a const field beside a property": ("sum += library.named.across(library);", (3, 3)),
+    "a property that only the constructor sets": ("sum += library.named.titled(library);", (3, 3)),
+    "a const field beside a property that a function sets": ("sum += library.renamed.across(library);", (3, 3)),
+    "a property that a function sets": ("sum += library.renamed.titled(library);", (4, 4)),
+    "a const field beside a setter with code": ("sum += library.coded.across(library);", (4, 4)),
+    "a const field beside a getter with code": ("sum += library.computed.across(library);", (4, 4)),
+    "a const field beside a property that a class replaces": ("sum += library.replaced.across(library);", (4, 4)),
     "a property that changes while a variable has its object": (
         "sum += library.cover.inside(library.spare);", (2, 2)),
 }
@@ -293,7 +360,8 @@ class Counts(Case):
         checked.with_name("counting-cc.h").write_text(COUNT)
         checked.chmod(0o755)
         workspace.write("Cover.btrc", COVER)
-        workspace.write("Program.btrc", "import Gallery.Cover;\n" + program())
+        workspace.write("Named.btrc", NAMED)
+        workspace.write("Program.btrc", "import Gallery.Cover;\nimport Gallery.Named;\n" + program())
         with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
             workspace.store = workspace.root / "store"
             result = workspace.build(jobs=4)

@@ -201,7 +201,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bo
             print(f"btrc-build: {res.why}", file=sys.stderr)
         elif res.why:
             print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
-                  f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
+                  f"{os.path.dirname(res.outputs[0])}: {res.why}", file=sys.stderr)
         if res.diagnostics or res.why and (res.outputs or cmd == "run"):
             return 1
         if cmd == "run":

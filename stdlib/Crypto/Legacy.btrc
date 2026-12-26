@@ -15,19 +15,32 @@ public class SHA1 implements IDigest {
 	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
 	private u32[80] schedule = [0; 80];
 	private u64 totalBytes = 0;
+	/// What `reset()` goes back to.
+	private u32[5] start = SHA1_START;
+	private u64 startBytes = 0;
 
 	/// Creates a new legacy SHA-1 hasher.
 	public SHA1() {}
 
 	@send ~SHA1() {
 		@wipe(self.state);
+		@wipe(self.start);
 		@wipe(self.schedule);
 	}
 
-	/// Resets this hasher to the SHA-1 IV.
+	/// Goes back to the initial state, or to the one that `rememberState()` kept.
 	@realtime public void reset() {
-		self.state = SHA1_START;
-		self.totalBytes = 0;
+		self.state = self.start;
+		self.totalBytes = self.startBytes;
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far, which end with a whole block.
+	public void rememberState() {
+		if ((self.totalBytes & 63) != 0) {
+			throw StateError("a digest can only go back to the end of a block");
+		}
+		self.start = self.state;
+		self.startBytes = self.totalBytes;
 	}
 
 	/// SHA-1 digest size in bytes (`20`).
@@ -193,19 +206,32 @@ public class MD5 implements IDigest {
 	/// The block. Bytes go straight into its words, the first byte the lowest.
 	private u32[16] schedule = [0; 16];
 	private u64 totalBytes = 0;
+	/// What `reset()` goes back to.
+	private u32[4] start = MD5_START;
+	private u64 startBytes = 0;
 
 	/// Creates a new legacy MD5 hasher.
 	public MD5() {}
 
 	@send ~MD5() {
 		@wipe(self.state);
+		@wipe(self.start);
 		@wipe(self.schedule);
 	}
 
-	/// Resets this hasher to the MD5 IV.
+	/// Goes back to the initial state, or to the one that `rememberState()` kept.
 	@realtime public void reset() {
-		self.state = MD5_START;
-		self.totalBytes = 0;
+		self.state = self.start;
+		self.totalBytes = self.startBytes;
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far, which end with a whole block.
+	public void rememberState() {
+		if ((self.totalBytes & 63) != 0) {
+			throw StateError("a digest can only go back to the end of a block");
+		}
+		self.start = self.state;
+		self.startBytes = self.totalBytes;
 	}
 
 	/// MD5 digest size in bytes (`16`).
