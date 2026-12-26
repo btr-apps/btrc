@@ -503,7 +503,16 @@ def listed(file: Path, about: str, tables: dict[str, dict[str, dict[str, object]
 
 
 def digest(test: Literal) -> str:
-    """What a test builds and expects, and what the moved one needs."""
+    """The start of a hash of all that a moved test comes from.
+
+    For each program that the Python test builds: its name, its files, the packages of the standard library and of the corpus that
+    it uses, the errors expected of it, the lines expected on its output and on its error output, its exit code, and the data files
+    beside it. Then the test's needs and its limit from notes.toml. The path of the temporary folder is left out, and so is the
+    library's own code, because a moved test runs again anyway when that changes.
+
+    Whoever changes this list changes every digest. `--changed` then names every test, and either all groups are moved again, or
+    the old form is computed once more over today's tests to show which of them are the same.
+    """
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
              each.errors, each.printed, each.warned, each.code, each.data) for each in test.made]
     return hashlib.sha256(repr((made, [NOTES[each].get(test.name) for each in ("needs", "limits")])).encode()).hexdigest()[:16]
