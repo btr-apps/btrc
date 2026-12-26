@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import manifest, nothing_newer, tables  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -137,6 +137,7 @@ class XplatBinderTests(unittest.TestCase):
                 jar_p.parent.mkdir(parents=True)
                 with zipfile.ZipFile(jar_p, "w") as zf:
                     zf.writestr("android/os/PowerManager.class", build_synthetic_classfile())
+                nothing_newer(jar_p)
 
                 os.environ["SDKROOT"] = str(sdk1)
                 pkg = _make_pkg(tmp, "JarApp", {

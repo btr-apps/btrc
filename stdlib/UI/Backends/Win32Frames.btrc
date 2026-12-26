@@ -95,7 +95,7 @@ class Win32Frames {
 	private i64 lastSeen = 0;
 	private bool isClosed = false;
 	/// Whether something has changed since the last picture.
-	bool isWanted { get; private set; } = false;
+	private bool isWanted = false;
 	/// Whether the window is minimized.
 	bool isPaused { get; private set; } = false;
 
