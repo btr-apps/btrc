@@ -81,20 +81,21 @@ string seen(string text) {
 /// Where the system draws letters: how wide a Chinese one is, that a word of Arabic isn't as wide as its letters by themselves, and which
 /// ones have colors.
 @test void theSystemDrawsWhatTheFontLacks() {
-	DrawnText? chinese = drawSystemText("音", 40.0, false);
+	SystemPen pen = SystemPen(false);
+	DrawnText? chinese = pen.draw("音", 40.0);
 	if (chinese == null) {
-		return; // nothing draws letters for us on this system yet
+		return; // a Linux without GTK
 	}
 	Expect.isTrue(Math.abs(chinese.advance - 40.0) < 2.0, f"{chinese.advance}");
 	Expect.isTrue(chinese.top < 0 && chinese.top + chinese.height > 0 && chinese.width > 25 && chinese.height > 25, f"{chinese.width} by {chinese.height}");
 	Expect.isTrue(!hasColor(chinese));
-	Expect.isTrue(hasColor(Expect.notNull(drawSystemText("🎧", 40.0, false), "🎧")));
+	Expect.isTrue(hasColor(Expect.notNull(pen.draw("🎧", 40.0), "🎧")));
 	string word = "تشغيل";
 	f64 apart = 0.0;
 	for letter in Unicode.graphemes(word) {
-		apart += Expect.notNull(drawSystemText(letter, 40.0, false), letter).advance;
+		apart += Expect.notNull(pen.draw(letter, 40.0), letter).advance;
 	}
-	Expect.isTrue(Expect.notNull(drawSystemText(word, 40.0, false), word).advance < apart * 0.9, "the letters join");
+	Expect.isTrue(Expect.notNull(pen.draw(word, 40.0), word).advance < apart * 0.9, "the letters join");
 }
 
 bool hasColor(DrawnText drawn) {

@@ -398,3 +398,41 @@ calls = [
 	{ name = "gtk_file_dialog_select_folder", symbol = "gtk_file_dialog_select_folder", fn = "callback", ctx = "user_data" },
 	{ name = "gtk_file_dialog_select_multiple_folders", symbol = "gtk_file_dialog_select_multiple_folders", fn = "callback", ctx = "user_data" },
 ]
+
+# Pango and Cairo below GTK draw a text into memory, for the letters that no font of an app has. Every thread can do that with objects of
+# its own.
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.UI.Gtk.RawPango"]
+load = ["libgtk-4.so.1"]
+
+# `btrc-build bind` writes the declarations from the header.
+[[native.bindings]]
+module = "Library.UI.Gtk.RawPango"
+os = ["linux"]
+thread = "caller"
+declarations = ["pango.toml"]
+sdk-header = ["pango/pangocairo.h"]
+symbols = [
+	"cairo_image_surface_create_for_data", "cairo_surface_flush", "cairo_create", "cairo_move_to", "cairo_status", "cairo_font_options_create",
+	"cairo_font_options_set_antialias", "cairo_font_options_set_hint_style", "cairo_font_options_set_hint_metrics", "pango_cairo_create_layout",
+	"pango_cairo_context_set_font_options", "pango_cairo_show_layout", "pango_layout_get_context", "pango_layout_context_changed",
+	"pango_layout_set_text", "pango_layout_set_font_description", "pango_layout_get_size", "pango_layout_get_baseline",
+	"pango_font_description_from_string", "pango_font_description_set_absolute_size",
+]
+
+[native.bindings.resources]
+PangoDrawing = { types = ["cairo_t"], release = "cairo_destroy" }
+PangoSheet = { types = ["cairo_surface_t"], release = "cairo_surface_destroy" }
+PangoEdges = { types = ["cairo_font_options_t"], release = "cairo_font_options_destroy" }
+PangoWords = { types = ["PangoLayout"], release = "g_object_unref" }
+PangoFontName = { types = ["PangoFontDescription"], release = "pango_font_description_free" }
+PangoSettings = { types = ["PangoContext"], ownership = "borrowed" }
+
+[native.bindings.errors]
+int = "none"
+cairo_status_t = "none"
+
+[native.bindings.overrides]
+cairo_image_surface_create_for_data = { parameters = { data = "raw_buffer" } }
+pango_layout_get_size = { parameters = { width = "out", height = "out" } }

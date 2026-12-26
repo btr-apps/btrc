@@ -114,7 +114,7 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 		const Vector<AskedLetter> asked = self.asked.clone();
 		self.asked.truncate(0);
 		bool isBold = self.isBold;
-		Run drawing = Run.start<Vector<MadeLetter>>(() => asked.map<MadeLetter>((each) => MadeLetter(each, drawSystemText(each.text, each.pixels, isBold))), (made) => {
+		Run drawing = Run.start<Vector<MadeLetter>>(() => drawLetters(asked, isBold), (made) => {
 			self.take(made);
 		});
 		self.drawing = drawing;
@@ -150,6 +150,11 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 			self.letters[asked.number] = letter;
 		}
 	}
+}
+
+Vector<MadeLetter> drawLetters(const Vector<AskedLetter> asked, bool isBold) {
+	SystemPen pen = SystemPen(isBold);
+	return asked.map<MadeLetter>((each) => MadeLetter(each, pen.draw(each.text, each.pixels)));
 }
 
 /// Sizes that are the same to a sixty-fourth of a pixel share their pictures.

@@ -25,6 +25,13 @@ class ChangedRows {
 
 	bool isEmpty { get => self.from >= self.end; }
 
+	/// Gives it room for `rows` rows, which are more than before.
+	void grow(i64 rows) {
+		MemoryRange<u64> bits = MemoryRange.allocate<u64>((rows + 63) / 64);
+		bits.subrange(0, self.bits.length).copyFrom(self.bits);
+		self.bits = bits;
+	}
+
 	void add(i64 row) {
 		self.bits[row / 64] |= u64(1) << u64(row % 64);
 		self.from = Math.min(self.from, row);

@@ -335,7 +335,7 @@ class DrawnControls {
 		self.parts.writeForms();
 		self.parts.places.tick(seconds);
 		self.moveSurfaces();
-		if (self.isMoved || self.parts.places.count > 0) {
+		if (self.isMoved || self.parts.places.count > 0 || self.rows.glyphs.isShort) {
 			self.isMoved = false;
 			self.rows.glyphs.begin();
 			i64 generation = self.rows.glyphs.generation;
@@ -353,7 +353,7 @@ class DrawnControls {
 		}
 		self.isAllNew = false;
 		bool isLookNext = self.parts.looks.endFrame();
-		return self.parts.places.endFrame() || isLookNext || self.thumbs.isWaiting;
+		return self.parts.places.endFrame() || isLookNext || self.thumbs.isWaiting || self.rows.glyphs.isShort;
 	}
 
 	/// Asks the theme for all parts of `node`, and writes their instances again.

@@ -8,6 +8,8 @@ import Library.UI.Painter.{ChangedRows, PictureTexture, Shelves};
 public const i64 GLYPH_SIDE = 1024;
 /// How many places in a pixel a letter can begin at.
 public const i64 GLYPH_QUARTERS = 4;
+/// Up to this many layers with colored letters it gets more of them when they are full. After that, the letters go that nobody sees any more.
+const i64 KEPT_LAYERS = 64;
 
 /// Which picture of a letter it is.
 struct GlyphKey {
@@ -37,9 +39,12 @@ public struct GlyphSpot {
 
 /// Letters in a few layers, one byte for each pixel, which says how much of it is covered. A letter goes where there's room and stays there. When
 /// there's no room left the texture is emptied, `generation` is another number, and every letter on the screen has to be asked for again.
+///
+/// People write as many different emoji as they like. If those of a frame don't fit, it shows the ones that do, `isShort` says so, and the
+/// next frame has room for the others.
 public class GlyphTexture {
 	public const i64 layers;
-	/// Changes when the places that it gave out before no longer count.
+	/// Changes when every letter has to be asked for again.
 	public i64 generation { get; private set; } = 0;
 	/// All layers, row by row.
 	MemoryRange<u8> texels;
@@ -48,9 +53,11 @@ public class GlyphTexture {
 	private const Map<GlyphKey, GlyphSpot> spots = {};
 	private const Shelves shelves;
 	private const GlyphSpace space = GlyphSpace();
-	/// Where the letters with colors go, from the layer `firstPicture` on, or null in a list that has no room for them.
+	/// Whether a letter with colors has found no room since `begin`.
+	public bool isShort { get; private set; } = false;
+	/// Where the letters with colors go, or null in a list that has no room for them, and which of its layers they have.
 	private const PictureTexture? pictures;
-	private const i64 firstPicture;
+	private const Vector<i64> pictureLayers = [];
 	private const Shelves pictureShelves;
 	/// Whether it has been emptied since `begin`.
 	private bool isEmptied = false;
@@ -65,18 +72,36 @@ public class GlyphTexture {
 		self.changedRows = ChangedRows(layers * GLYPH_SIDE);
 		self.shelves = Shelves(GLYPH_SIDE, layers);
 		self.pictures = pictureLayers > 0 ? pictures : null;
-		self.firstPicture = pictures == null || pictureLayers == 0 ? 0 : pictures.takeLayers(pictureLayers);
-		self.pictureShelves = Shelves(PICTURE_SIDE, pictureLayers);
+		self.pictureShelves = Shelves(PICTURE_SIDE, 0);
+		if (pictures != null && pictureLayers > 0) {
+			self.takePictures(pictures, pictureLayers);
+		}
 	}
 
-	/// Hears that the letters of a frame are asked for from now on.
+	private void takePictures(PictureTexture pictures, i64 count) {
+		i64 first = pictures.takeLayers(count);
+		for (i64 each = 0; each < count; each += 1) {
+			self.pictureLayers.push(first + each);
+		}
+		self.pictureShelves.addLayers(count);
+	}
+
+	/// Hears that the letters of a frame are asked for from now on. If some of the last one found no room, there is room now.
 	public void begin() {
 		self.isEmptied = false;
+		PictureTexture? pictures = self.pictures;
+		if (pictures != null && self.isShort) {
+			i64 more = Math.min(self.pictureShelves.layers, pictures.free);
+			pictures.grow(more);
+			self.takePictures(pictures, more);
+			self.generation += 1;
+		}
+		self.isShort = false;
 	}
 
 	/// Where `glyph` of `shapes` is, for a text that is `pixels` high and begins `quarter` quarters of a pixel to the right of a whole
-	/// one. It's drawn if it isn't there yet. Null means that it's too large for the texture, that its picture isn't there yet, or that the frame
-	/// has more letters with colors than fit.
+	/// one. It's drawn if it isn't there yet. Null means that it's too large for the texture, that its picture isn't there yet, or that it has
+	/// to wait for the next frame.
 	public GlyphSpot? spotOf(IGlyphShapes shapes, i64 glyph, f64 pixels, i64 quarter) {
 		u32 size = u32(Math.round(Math.clamp(pixels, 0.0, 4096.0) * 64.0));
 		GlyphKey key = GlyphKey(shapes.number, u32(glyph), size, u32(quarter));
@@ -131,11 +156,13 @@ public class GlyphTexture {
 			return null;
 		}
 		ShelfSpot? spot = shelves.take(width, height);
+		if (spot == null && hasColors && (self.isEmptied || shelves.layers < KEPT_LAYERS)) {
+			// With as many layers as every GPU has, even the smallest emoji fill many screens.
+			PictureTexture? pictures = self.pictures;
+			self.isShort = pictures != null && pictures.free > 0;
+			return null;
+		}
 		if (spot == null) {
-			if (hasColors && self.isEmptied) {
-				// People write as many different emoji as they like, so those that find no room are left out.
-				return null;
-			}
 			self.spots.clear();
 			self.shelves.clear();
 			self.pictureShelves.clear();
@@ -147,7 +174,7 @@ public class GlyphTexture {
 			return null;
 		}
 		if (hasColors) {
-			return GlyphSpot(spot.column, spot.row, self.firstPicture + spot.layer, width, height, left, top, true);
+			return GlyphSpot(spot.column, spot.row, self.pictureLayers[spot.layer], width, height, left, top, true);
 		}
 		for (i64 row = 0; row < height; row += 1) {
 			self.changedRows.add(spot.layer * GLYPH_SIDE + spot.row + row);

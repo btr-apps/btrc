@@ -2,6 +2,9 @@
 
 /// How wide and high a picture may be, in pixels. A larger one doesn't fit into the texture of a painter.
 public const i64 MOST_TEXT_PIXELS = 1024;
+const i64 PIXEL_BYTES = 4;
+/// Room around a line for letters that go beyond it, as part of the text's size. The accents of Vietnamese and the signs of Thai do.
+const f64 AROUND_LETTERS = 0.5;
 
 /// One line of text, drawn in black on nothing. All numbers are in pixels.
 public struct DrawnText {
@@ -27,4 +30,42 @@ MemoryRange<u8> multiplied(const MemoryRange<u8> pixels) {
 		made[at + 3] = u8(alpha);
 	}
 	return made;
+}
+
+/// What was drawn into `pixels`, which are `width` by `height` large, without the empty rows and columns around it. The text's origin is `left` pixels
+/// from the left edge and `above` pixels below the upper one.
+DrawnText cropped(const MemoryRange<u8> pixels, i64 width, i64 height, i64 left, i64 above, f64 advance) {
+	i64 firstRow = height;
+	i64 lastRow = -1;
+	i64 firstColumn = width;
+	i64 lastColumn = -1;
+	for (i64 row = 0; row < height; row += 1) {
+		for (i64 column = 0; column < width; column += 1) {
+			if (pixels[(row * width + column) * PIXEL_BYTES + 3] != 0) {
+				firstRow = Math.min(firstRow, row);
+				lastRow = row;
+				firstColumn = Math.min(firstColumn, column);
+				lastColumn = Math.max(lastColumn, column);
+			}
+		}
+	}
+	if (lastRow < 0) {
+		return DrawnText(advance = advance, pixels = MemoryRange.allocate<u8>(0));
+	}
+	i64 across = lastColumn - firstColumn + 1;
+	i64 down = lastRow - firstRow + 1;
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(across * down * PIXEL_BYTES);
+	for (i64 row = 0; row < down; row += 1) {
+		made.subrange(row * across * PIXEL_BYTES, across * PIXEL_BYTES).copyFrom(pixels.subrange(((firstRow + row) * width + firstColumn) * PIXEL_BYTES, across * PIXEL_BYTES));
+	}
+	return DrawnText(across, down, firstColumn - left, firstRow - above, advance, made);
+}
+
+/// Turns pixels with blue first, as Windows and Cairo have them, into ones with red first.
+void putRedFirst(MemoryRange<u8> pixels) {
+	for (i64 at = 0; at + 3 < pixels.length; at += PIXEL_BYTES) {
+		u8 blue = pixels[at];
+		pixels[at] = pixels[at + 2];
+		pixels[at + 2] = blue;
+	}
 }
