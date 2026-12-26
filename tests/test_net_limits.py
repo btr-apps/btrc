@@ -187,7 +187,6 @@ DEFAULTS = """import Library.Core.Memory.Runtime;
 import Library.Crypto.Ed25519Keys;
 import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, Transport};
 import Library.Core.Time.Clock;
-import Library.System.File;
 
 /// Turned on, it leaves no room in the connection's buffer before the next write, whose time counts from `startNs`.
 class Stuffing {
@@ -305,7 +304,7 @@ void main() {
 			TLSStream.connect(peer, config).close();
 			report("shook hands", start, 0);
 		} else if (step == "tls-server") {
-			TLSServerConfig serving = TLSServerConfig.fromPEM(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+			TLSServerConfig serving = TLSServerConfig.fromPEMFiles(Runtime.arg(4), Runtime.arg(5));
 			if (limit > 0) {
 				serving.handshakeTimeoutMs = limit;
 			}
@@ -665,7 +664,7 @@ string ask(SocketAddr address, string rootPem) {
 }
 
 void main() {
-	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2))));
+	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEMFiles(Runtime.arg(1), Runtime.arg(2)));
 	try {
 		SocketAddr address = server.localAddr();
 		string rootPem = File.readText(Runtime.arg(3));

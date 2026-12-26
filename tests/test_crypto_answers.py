@@ -282,7 +282,6 @@ void main() {
 BROKEN_SOURCE = """import Library.Core.Memory.Runtime;
 import Library.Crypto.{BigInt, Digest, Ed25519, Errors, NISTCurve, RSA, SecretStream, SystemRandom, X25519};
 import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer};
-import Library.System.File;
 
 string make(string what) {
 	try {
@@ -307,7 +306,7 @@ string make(string what) {
 				config.verifyCertificates = false;
 				TLSStream.clientOverTransport(TCPStream.connect(there), config, "localhost").close();
 			} else {
-				TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
+				TLSServerConfig config = TLSServerConfig.fromPEMFiles(Runtime.arg(2), Runtime.arg(3));
 				TLSStream.serverOverTransport(TCPStream.connect(there), config).close();
 			}
 		}
