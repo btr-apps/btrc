@@ -36,6 +36,8 @@ struct Win32Choices {
 	const Color link;
 	/// Whether the taskbar is light, which a person chooses apart from the apps.
 	const bool isTaskbarLight;
+	/// Whether the person wants less motion.
+	const bool reducesMotion;
 
 	/// Asks Windows. What it doesn't know stays as it is without a choice. Before Windows 10 all apps are light.
 	static Win32Choices read() {
@@ -43,8 +45,16 @@ struct Win32Choices {
 		i64 isLight = numberOf(settingOf(THEME_KEY, "AppsUseLightTheme", RRF_RT_REG_DWORD, 4), 1);
 		i64 percent = numberOf(settingOf(ACCESS_KEY, "TextScaleFactor", RRF_RT_REG_DWORD, 4), 100);
 		ThemeMode theme = hasHighContrast() ? ThemeMode.HighContrast : (isLight == 0 ? ThemeMode.Dark : ThemeMode.Light);
-		return Win32Choices(theme, accentAt(accents, ACCENT_IN_LIGHT, Color.hex(0x005FB8FF)), accentAt(accents, ACCENT_IN_DARK, Color.hex(0x60CDFFFF)), f64(Math.clamp(percent, 100, 225)) / 100.0, windowsColor(COLOR_WINDOW), windowsColor(COLOR_WINDOWTEXT), windowsColor(COLOR_HIGHLIGHT), windowsColor(COLOR_HIGHLIGHTTEXT), windowsColor(COLOR_HOTLIGHT), numberOf(settingOf(THEME_KEY, "SystemUsesLightTheme", RRF_RT_REG_DWORD, 4), 0) != 0);
+		return Win32Choices(theme, accentAt(accents, ACCENT_IN_LIGHT, Color.hex(0x005FB8FF)), accentAt(accents, ACCENT_IN_DARK, Color.hex(0x60CDFFFF)), f64(Math.clamp(percent, 100, 225)) / 100.0, windowsColor(COLOR_WINDOW), windowsColor(COLOR_WINDOWTEXT), windowsColor(COLOR_HIGHLIGHT), windowsColor(COLOR_HIGHLIGHTTEXT), windowsColor(COLOR_HOTLIGHT), numberOf(settingOf(THEME_KEY, "SystemUsesLightTheme", RRF_RT_REG_DWORD, 4), 0) != 0, !hasAnimations());
 	}
+}
+
+/// Whether Windows may move things to show what happens, as a person can switch off in the settings.
+bool hasAnimations() {
+	MemoryRange<u32> answer = MemoryRange.allocate<u32>(1);
+	answer[0] = 1;
+	SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, answer.asBytes(), 0);
+	return answer[0] != 0;
 }
 
 /// A setting of the person, or null if it isn't there.

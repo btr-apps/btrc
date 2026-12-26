@@ -78,7 +78,8 @@ class Win32Scroll {
 
 	bool isMoving { get => self.restX != 0.0 || self.restY != 0.0; }
 
-	/// Scrolls what is at `at` by `x` and `y` points. A wheel with notches does it in several pictures, a touch pad at once.
+	/// Scrolls what is at `at` by `x` and `y` points. A wheel with notches does it in several pictures, unless the person wants less motion, and
+	/// a touch pad at once.
 	void scroll(UISession session, Point at, f64 x, f64 y, bool hasNotches) {
 		Handle<View> target = session.host.hitTest(at.x, at.y);
 		if (!hasNotches) {
@@ -94,7 +95,8 @@ class Win32Scroll {
 		self.restY += y;
 	}
 
-	private Handle<View> scrollerOf(ControlHost host, Handle<View> node) {
+	/// The scroll view that `node` is or is in, or none.
+	Handle<View> scrollerOf(ControlHost host, Handle<View> node) {
 		Handle<View> around = node;
 		while (!around.isNone && host.tree.isValid(around) && host.tree.kindOf(around) != ControlKind.Viewport) {
 			around = host.tree.parentOf(around);
@@ -146,7 +148,7 @@ class Win32Scroll {
 
 	/// Scrolls the part of a notch that a picture after `seconds` shows.
 	void moveOn(UISession session, f64 seconds) {
-		f64 part = 1.0 - Math.exp(-seconds / WHEEL_EASE);
+		f64 part = session.host.motions.isReduced ? 1.0 : 1.0 - Math.exp(-seconds / WHEEL_EASE);
 		f64 x = Math.abs(self.restX) < LEAST_SCROLL ? self.restX : self.restX * part;
 		f64 y = Math.abs(self.restY) < LEAST_SCROLL ? self.restY : self.restY * part;
 		self.restX -= x;

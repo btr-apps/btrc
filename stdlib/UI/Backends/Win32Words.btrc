@@ -1,0 +1,16 @@
+//! Win32Words: words that Windows has for its screen readers, in the language of the person.
+
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.Win32Constants;
+import Library.UI.RawWin32;
+
+/// Their numbers in the library that holds them.
+const u32 WORD_OPEN = 285;
+const u32 WORD_CLOSE = 286;
+
+/// The word with `number`, or an empty one where Windows has none.
+string readerWord(u32 number) {
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(64);
+	i32 length = LoadStringW(LoadLibraryExW(utf8ToWideNullTerminated("oleaccrc.dll"), LOAD_WORDS_ONLY), number, units);
+	return wideToUTF8(units.sliceTo(i64(Math.max(0, length))));
+}

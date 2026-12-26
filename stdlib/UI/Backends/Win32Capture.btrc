@@ -1,7 +1,7 @@
 //! Win32Capture: draws the windows of a Win32Backend into a `FrameBuffer`. Other windows over them aren't in it, and nothing has to be allowed.
 
 import Library.Image.Color;
-import Library.UI.Backends.{Win32Areas, Win32Constants};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Drawing};
 import Library.UI.FrameBuffer;
 import Library.UI.RawWin32;
 
@@ -31,6 +31,12 @@ class Win32Sheet {
 		self.width = width;
 		self.height = height;
 		self.before = SelectObject(context, bitmap);
+	}
+
+	/// Lets `into`, which is as large, show its pixels.
+	void giveTo(Win32Pixels into) {
+		GdiFlush();
+		into.take(self.pixels.rawAddress(), u32(self.width * 4));
 	}
 
 	/// Copies its pixels to `into` with the corner `left`, `top`, and leaves out what is beyond the edges.

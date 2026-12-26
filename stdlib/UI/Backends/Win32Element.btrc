@@ -205,7 +205,7 @@ class Win32Element {
 				case UIA_CONTROL_TYPE:
 					reader.write(result, IS_NUMBER, u64(readerKindOf(host, self.node)));
 				case UIA_NAME:
-					string name = isCell(host, self.node) ? cellNameOf(tree, self.node) : readerNameOf(tree, self.node);
+					string name = isCell(host, self.node) ? cellNameOf(tree, self.node) : reader.nameOf(tree, self.node);
 					if (!name.isEmpty) {
 						reader.writeText(result, name);
 					}
@@ -398,7 +398,7 @@ class Win32Element {
 					(result) => @weak(self)?.giveList(result) || IS_GONE);
 				self.choosing = choosing;
 				choosingPart(choosing, any, into);
-			} else if (id == UIA_EXPAND && shownItemOf(host, self.node).isOpen != null) {
+			} else if (id == UIA_EXPAND && (kind == ControlKind.Disclosure || shownItemOf(host, self.node).isOpen != null)) {
 				OpenSink opening = self.opening || OpenSink(
 					() => @weak(self)?.open(true) || IS_GONE,
 					() => @weak(self)?.open(false) || IS_GONE,
@@ -434,16 +434,17 @@ class Win32Element {
 	/// Opens or closes the row of a tree with its own button.
 	@noThrow private i32 open(bool isOpen) {
 		return self.with((reader, host) => {
-			Handle<View> opener = openerIn(host.tree, self.node);
-			if (!opener.isNone && shownItemOf(host, self.node).isOpen == !isOpen) {
-				host.dispatchClick(opener);
+			Handle<View> opener = host.tree.kindOf(self.node) == ControlKind.Disclosure ? self.node : openerIn(host.tree, self.node);
+			if (!opener.isNone && host.tree.isChecked(opener) != isOpen) {
+				host.dispatchToggle(opener);
 			}
 		});
 	}
 
 	@noThrow private i32 giveOpen(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeWord(result, shownItemOf(host, self.node).isOpen == true ? 1 : 0);
+			bool isOpen = host.tree.kindOf(self.node) == ControlKind.Disclosure ? host.tree.isChecked(self.node) : shownItemOf(host, self.node).isOpen == true;
+			writeWord(result, isOpen ? 1 : 0);
 		});
 	}
 
@@ -601,7 +602,7 @@ i64 countInside(ViewTree tree, Handle<View> node) {
 Handle<View> openerIn(ViewTree tree, Handle<View> node) {
 	Handle<View> child = tree.firstChildOf(node);
 	while (!child.isNone) {
-		Handle<View> found = tree.kindOf(child) == ControlKind.Button ? child : openerIn(tree, child);
+		Handle<View> found = tree.kindOf(child) == ControlKind.Disclosure ? child : openerIn(tree, child);
 		if (!found.isNone) {
 			return found;
 		}

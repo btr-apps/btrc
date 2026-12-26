@@ -13,9 +13,9 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, ImageFit, View};
 
-/// How much of its colors a view keeps that is switched off.
 /// How far the ring around the view with the keys reaches beyond it.
 const f64 RING_REACH = 3.0;
+/// How much of its colors a view keeps that is switched off.
 const f64 DISABLED_OPACITY = 0.4;
 
 /// Draws nodes, and keeps their pictures and the content of their canvases for the next drawing.
@@ -39,10 +39,10 @@ class Win32Look {
 		self.icons.remove(node);
 	}
 
-	/// Draws the view of `node`, and what is around the control of one.
-	void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area) {
+	/// Draws the view of `node`, and what is around the control of one. `share` is its opacity with that of all that it's in.
+	void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 share) {
 		ControlKind kind = tree.kindOf(node);
-		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
+		f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
 		if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
 			// Its window has this color already.
 			return;

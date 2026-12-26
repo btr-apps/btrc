@@ -79,45 +79,98 @@ class Win32Surface {
 	}
 }
 
-/// One window that this program draws.
+/// A window that this program draws, or a scroll view in one. That is a window as well, which cuts off the controls in it and takes the
+/// pointer, but it's seen in the picture of the window around it. So what lies over a scroll view is drawn over it, and what moves with it
+/// moves in the same picture.
 class Win32Area {
 	/// The node that it is for, or none for the window itself.
 	const Handle<View> node;
 	const HWND window;
 	/// Whether it stands over the window as a window of its own, as a popover does, and not in it.
 	const bool isPopup;
-	private const Win32Surface surface;
-	/// Where it is in the window, in points.
+	private const Win32Surface? surface;
+	/// What a scroll view is in.
+	Win32Area? inside = null;
+	/// Where it is in the window, in points, and the part of that which the scroll views around it let through.
 	Rect rect = Rect();
+	Rect clip = Rect();
 	bool isShown = false;
 	/// The part of it that has changed since it was drawn, in points of the window. Nothing has for an empty one.
 	Rect changed { get; private set; } = Rect();
 	private bool isAllChanged = true;
 	/// Draws in it, while a picture is made.
 	Win32Painter? painter = null;
+	/// The scroll views in it that are drawn now, each in the one before it.
+	const Vector<Win32Area> open = [];
+	/// How much of a popover or a dialog is seen as a whole, and the same from 0 to 255 as Windows knows it.
+	f64 opacity = 1.0;
+	private i32 alpha = -1;
 
-	Win32Area(Handle<View> node, HWND window, bool isPopup, ID2D1Factory factory) {
+	/// Without a `factory` it's a scroll view.
+	Win32Area(Handle<View> node, HWND window, bool isPopup, ID2D1Factory? factory) {
 		self.node = node;
 		self.window = window;
 		self.isPopup = isPopup;
-		self.surface = Win32Surface(window, factory);
+		self.surface = factory == null ? null : Win32Surface(window, factory);
 	}
 
-	bool isDirty { get => self.isAllChanged || !self.changed.isEmpty; }
+	/// Whether it has a picture of its own.
+	bool isPicture { get => self.surface != null; }
+
+	/// The area in whose picture it's seen.
+	Win32Area shownIn {
+		get {
+			Win32Area at = self;
+			while (!at.isPicture) {
+				Win32Area? around = at.inside;
+				if (around == null) {
+					return at;
+				}
+				at = around;
+			}
+			return at;
+		}
+	}
+
+	/// Whether it is `other`, or a scroll view in it that has the same picture.
+	bool isIn(Win32Area other) {
+		Win32Area? at = self;
+		while (at != null && at !== other) {
+			at = at.isPicture ? null : at.inside;
+		}
+		return at != null;
+	}
+
+	bool isDirty { get => self.isPicture && (self.isAllChanged || !self.changed.isEmpty); }
 
 	/// Has `part` drawn again with the next picture.
-	@realtime void mark(Rect part) {
-		self.changed = self.changed.unionWith(part);
+	void mark(Rect part) {
+		if (self.isPicture) {
+			self.changed = self.changed.unionWith(part);
+			return;
+		}
+		Rect? seen = part.intersection(self.clip);
+		if (seen != null) {
+			self.shownIn.mark(seen);
+		}
 	}
 
-	@realtime void markAll() {
-		self.isAllChanged = true;
+	void markAll() {
+		if (self.isPicture) {
+			self.isAllChanged = true;
+		} else {
+			self.shownIn.mark(self.clip);
+		}
 	}
 
 	/// Begins its picture, in which only what has changed is drawn.
 	void begin(f64 scale, Color ground) {
+		Win32Surface? surface = self.surface;
+		if (surface == null) {
+			return;
+		}
 		PixelPlace size = PixelPlace.of(self.rect, self.rect.origin, scale);
-		Win32Painter painter = self.surface.begin(u32(size.width), u32(size.height), self.rect.origin, scale);
+		Win32Painter painter = surface.begin(u32(size.width), u32(size.height), self.rect.origin, scale);
 		// A curve and a letter can reach a pixel beyond the place of their view.
 		Rect part = self.changed;
 		self.changed = self.isAllChanged ? self.rect : Rect(Math.floor(part.x - 1.0), Math.floor(part.y - 1.0), Math.ceil(part.width + 3.0), Math.ceil(part.height + 3.0));
@@ -134,12 +187,21 @@ class Win32Area {
 			self.painter = null;
 			self.changed = Rect();
 			painter.unclip();
-			self.isAllChanged = !self.surface.end();
+			self.isAllChanged = self.surface.end() == false;
 		}
 	}
 
-	/// Moves the window `child` in it.
-	void move(HWND child, PixelPlace place, u32 more) {
-		SetWindowPos(child, 0, place.left, place.top, place.width, place.height, SWP_NOZORDER | SWP_NOACTIVATE | more);
+	/// Moves the window `child` in it. Nothing is seen of that before the next picture.
+	void move(HWND child, PixelPlace place, bool isNew) {
+		SetWindowPos(child, 0, place.left, place.top, place.width, place.height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS | (isNew ? SWP_SHOWWINDOW : 0));
+	}
+
+	/// Lets a popover or a dialog be seen with `opacity` as a whole.
+	void fade(f64 opacity) {
+		i32 wanted = i32(Math.round(Math.clamp(opacity, 0.0, 1.0) * 255.0));
+		if (self.isPopup && wanted != self.alpha) {
+			self.alpha = wanted;
+			SetLayeredWindowAttributes(self.window, 0, u8(wanted), LWA_ALPHA);
+		}
 	}
 }

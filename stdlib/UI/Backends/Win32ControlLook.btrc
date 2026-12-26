@@ -29,6 +29,9 @@ const f64 MARK_WIDTH = 3.0;
 const f64 MARK_HEIGHT = 16.0;
 const f64 LIST_INSET = 14.0;
 const u64 DOWN_ARROW = 0xE70D;
+const u64 OPENS_ARROW = 0xE76C;
+/// How large the arrow of a row in a tree is.
+const f64 OPENER_SIGN = 10.0;
 
 /// `top` over `below`, with so much of its color.
 @realtime Color mixed(Color top, f64 part, Color below) {
@@ -49,16 +52,18 @@ class Win32ControlLook {
 		self.arrow = SetText(fonts, characterOf(i32(DOWN_ARROW)), fonts.symbolsOf(CHEVRON));
 	}
 
-	/// Draws the control of `node` in `area`, which begins at 0. `ground` is the color behind it.
-	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state) {
-		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
+	/// Draws the control of `node` in `area`. `ground` is the color behind it, and `share` its opacity with that of all that it's in.
+	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state, f64 share) {
+		f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
 		switch (tree.kindOf(node)) {
 			case ControlKind.Button:
 				self.button(painter, tree, node, area, state, opacity);
 			case ControlKind.Switch:
 				self.toggle(painter, tree, node, area, state, opacity);
 			case ControlKind.Slider:
-				self.slider(painter, tree, node, area, ground, state, opacity);
+				self.slider(painter, tree, node, area, ground, state, opacity, share);
+			case ControlKind.Disclosure:
+				self.disclosure(painter, tree, node, area, state, opacity);
 			case ControlKind.Picker:
 				self.picker(painter, tree, node, area, state, opacity);
 			case ControlKind.SegmentedControl:
@@ -124,7 +129,7 @@ class Win32ControlLook {
 		painter.circle(Point(isOn ? track.right - half : track.x + half, track.y + half), knob, isOn ? self.colors.of(Ink.AccentForeground) : quiet, opacity);
 	}
 
-	private void slider(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state, f64 opacity) {
+	private void slider(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state, f64 opacity, f64 share) {
 		f64 low = tree.minValueOf(node);
 		f64 span = tree.maxValueOf(node) - low;
 		f64 part = span > 0.0 ? Math.clamp((tree.valueOf(node) - low) / span, 0.0, 1.0) : 0.0;
@@ -133,9 +138,19 @@ class Win32ControlLook {
 		Color accent = self.colors.of(Ink.Accent);
 		painter.fill(Rect(area.x, middle - TRACK * 0.5, area.width, TRACK), TRACK * 0.5, mixed(self.colors.of(Ink.TextSecondary), 0.5, ground), opacity);
 		painter.fill(Rect(area.x, middle - TRACK * 0.5, x - area.x, TRACK), TRACK * 0.5, accent, opacity);
-		painter.circle(Point(x, middle), THUMB, self.colors.of(Ink.Border));
-		painter.circle(Point(x, middle), THUMB - 1.0, self.colors.of(Ink.Elevated));
+		painter.circle(Point(x, middle), THUMB, self.colors.of(Ink.Border), share);
+		painter.circle(Point(x, middle), THUMB - 1.0, self.colors.of(Ink.Elevated), share);
 		painter.circle(Point(x, middle), state.isPressed ? KNOB - 1.0 : (state.isHovered ? KNOB + 1.0 : KNOB), accent, opacity);
+	}
+
+	/// The arrow that opens and closes a row of a tree, as WinUI has it: to the right while the row is closed, and down while it's open.
+	private void disclosure(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
+		if (state.isHovered || state.isPressed) {
+			painter.fill(area, CONTROL_RADIUS, self.colors.of(Ink.TextPrimary), opacity * (state.isPressed ? 0.12 : 0.06));
+		}
+		SetText sign = self.texts.setPart(node, 0, characterOf(i32(tree.isChecked(node) ? DOWN_ARROW : OPENS_ARROW)), self.fonts.symbolsOf(OPENER_SIGN));
+		Color ink = tree.foregroundOf(node) || self.colors.of(Ink.TextSecondary);
+		painter.text(sign, Point(area.x + (area.width - sign.naturalWidth) * 0.5, area.y + (area.height - sign.font.lineHeight) * 0.5), ink, opacity);
 	}
 
 	private void picker(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {

@@ -58,7 +58,7 @@ class Win32Controls {
 		if (name.isEmpty) {
 			return null;
 		}
-		HWND made = self.program.openControl(name, style | WS_CHILD | WS_CLIPSIBLINGS, isWin32Field(kind) ? 0 : WS_EX_TRANSPARENT, window, owner, slot, slot + FIRST_CONTROL);
+		HWND made = self.program.openControl(name, style | WS_CHILD | WS_CLIPSIBLINGS, WS_EX_TRANSPARENT, window, owner, slot, slot + FIRST_CONTROL);
 		if (kind == ControlKind.Slider) {
 			SendMessageW(made, TBM_SETRANGEMIN, 0, 0);
 			SendMessageW(made, TBM_SETRANGEMAX, 0, SLIDER_STEPS);
@@ -200,7 +200,7 @@ class Win32Controls {
 		if (kind == ControlKind.Picker) {
 			return SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
 		}
-		bool isButton = kind == ControlKind.Button || kind == ControlKind.Switch;
+		bool isButton = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Disclosure;
 		return isButton && (u64(SendMessageW(control, BM_GETSTATE, 0, 0)) & BST_PUSHED) != 0;
 	}
 

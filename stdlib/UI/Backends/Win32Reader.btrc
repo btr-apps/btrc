@@ -5,7 +5,7 @@
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Placed, Win32Read};
+import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Placed, Win32Read, Win32Words};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
@@ -92,7 +92,7 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 		return first.level == null ? UIA_LIST : UIA_TREE;
 	}
 	switch (kind) {
-		case ControlKind.Button, ControlKind.Switch:
+		case ControlKind.Button, ControlKind.Switch, ControlKind.Disclosure:
 			// A switch is a button that has two states, as in the settings of Windows.
 			return 50000;
 		case ControlKind.Picker:
@@ -134,7 +134,21 @@ class Win32Reader {
 	private MemoryRange<u64> value = MemoryRange.allocate<u64>(3);
 	@weak IRead? shown = null;
 
-	Win32Reader() {}
+	/// What Windows calls the button that opens something, and the one that closes it.
+	private const string openWord;
+	private const string closeWord;
+
+	Win32Reader() {
+		self.openWord = readerWord(WORD_OPEN);
+		self.closeWord = readerWord(WORD_CLOSE);
+	}
+
+	/// The name of `node`, which for an arrow without one is what it does.
+	string nameOf(ViewTree tree, Handle<View> node) {
+		string name = readerNameOf(tree, node);
+		bool isNameless = name.isEmpty && tree.kindOf(node) == ControlKind.Disclosure;
+		return !isNameless ? name : (tree.isChecked(node) ? self.closeWord : self.openWord);
+	}
 
 	/// Answers WM_GETOBJECT for the window of `node`, or for the whole one, or returns null when Windows answers for itself.
 	i64? answer(Handle<View> node, u64 first, i64 second) {
@@ -264,7 +278,7 @@ class Win32Reader {
 		while (!child.isNone) {
 			ControlKind kind = tree.kindOf(child);
 			// Windows finds a popover and a dialog itself, since each is a window for itself.
-			if (tree.isVisible(child) && kind != ControlKind.Popover && kind != ControlKind.Dialog) {
+			if (isThere(tree, child) && kind != ControlKind.Popover && kind != ControlKind.Dialog) {
 				if (self.isRead(host, child)) {
 					into.push(child);
 				} else {
@@ -316,7 +330,7 @@ class Win32Reader {
 	/// union, which a binding can't pass, so the element says once more that it has the keys, and is read with its value.
 	void tellValue(ViewTree tree, Handle<View> node) {
 		ControlKind kind = tree.kindOf(node);
-		if ((kind == ControlKind.Switch || kind == ControlKind.Slider) && tree.isFocused(node)) {
+		if ((kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Disclosure) && tree.isFocused(node)) {
 			self.tellFocus(node);
 		}
 	}
@@ -360,7 +374,7 @@ string cellNameOf(ViewTree tree, Handle<View> node) {
 void collectTexts(ViewTree tree, Handle<View> node, Vector<string> into) {
 	Handle<View> child = tree.firstChildOf(node);
 	while (!child.isNone) {
-		if (tree.isVisible(child)) {
+		if (isThere(tree, child)) {
 			string text = tree.kindOf(child) == ControlKind.Label ? readerNameOf(tree, child) : "";
 			if (text.isEmpty) {
 				collectTexts(tree, child, into);
@@ -370,6 +384,11 @@ void collectTexts(ViewTree tree, Handle<View> node, Vector<string> into) {
 		}
 		child = tree.nextSiblingOf(child);
 	}
+}
+
+/// Whether `node` is seen, and not only until it has faded.
+bool isThere(ViewTree tree, Handle<View> node) {
+	return tree.isVisible(node) && !tree.isLeaving(node);
 }
 
 /// What a reader calls `node`.

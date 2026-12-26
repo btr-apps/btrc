@@ -1,19 +1,22 @@
-//! Win32Backend: shows a window with the controls of Windows, and draws everything else with Direct2D and DirectWrite.
+//! Win32Backend: shows a window with the controls of Windows, and draws all that is seen with Direct2D and DirectWrite.
 //!
-//! The controls are windows in the window, and so is each scroll view, which cuts off the controls that it holds. A popover and a dialog
-//! are windows over it. All of these are drawn by this program, and each has its own picture, so only what has changed is drawn.
+//! The controls are windows in the window, and so is each scroll view, which cuts off the controls that it holds. They take the pointer and
+//! the keys. What they look like is in the one picture of the window, also what Windows draws itself, the text of a field. So a layer over
+//! them covers them, and all that moves or fades does so in the same picture. A popover and a dialog are windows over it, each with a
+//! picture of its own. Only what has changed is drawn.
 
 import Library.Commands.{Command, Commands};
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{UIBackend, Win32Areas, Win32Capture, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Keys, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Read, Win32Reader, Win32Text, Win32Window};
+import Library.UI.Backends.{UIBackend, Win32Areas, Win32Capture, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Keys, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Read, Win32Reader, Win32Text, Win32Window};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.HeldKeys;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, LayoutAlign, LayoutFrame, TextMeasurer};
+import Library.UI.Layout.{FormLook, LayoutAlign, LayoutFrame, TextMeasurer, ViewLook};
 import Library.UI.RawWin32;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
@@ -33,8 +36,15 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	private const Vector<Handle<View>> windows = [];
 	/// The windows that are drawn here, the window itself first.
 	private const Vector<Win32Area> areas = [];
-	/// Which of them each node is in, by its slot.
-	private const Vector<i32> areaAt = [];
+	/// Where each node is seen, by its slot, and how much of it.
+	private const Vector<SeenNode> seen = [];
+	private const Vector<f64> shares = [];
+	/// Whether a popover or a dialog fades, for which nothing has to be drawn.
+	private bool isFading = false;
+	/// Stands for the order of all windows in the last picture.
+	private u64 order = 0;
+	/// Takes the corner of the window on the desktop, for each picture.
+	private const MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
 	private const Win32TextMeasurer labelTexts;
 	private const Win32Look look;
 	private const Win32Controls controls;
@@ -56,8 +66,6 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	private Win32Reader? reader = null;
 	/// The controls that have got another size.
 	private const Vector<Handle<View>> resized = [];
-	/// The controls that have to be drawn again.
-	private const Vector<Handle<View>> stale = [];
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	private const Win32Palette colors;
@@ -251,6 +259,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				return self.openMenu(session, Handle(), second) ? 0 : null;
 			case WM_MOUSEACTIVATE:
 				return area.isPopup ? MA_NOACTIVATE : null;
+			case WM_NCHITTEST:
+				// What only fades isn't there for the pointer any more.
+				return area.node.isNone || session.host.isShown(area.node) ? null : HTTRANSPARENT;
 			case WM_COMMAND:
 				self.takeCommand(session, self.nodeOf(second), u32((first >> 16) & 0xFFFF));
 				return 0;
@@ -281,21 +292,28 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 
 	/// Handles a message of the control of `node` before Windows does. What changes how it looks goes to Windows from here.
 	private i64? answerControl(UISession session, Handle<View> node, Win32Peer peer, HWND control, u32 message, u64 first, i64 second) {
-		bool isDrawn = isDrawnControl(peer);
+		if (isWin32Field(peer.kind) && changesField(message, first)) {
+			// Windows draws it at once. The picture gets the same with the next one.
+			peer.fieldPrint?.renew();
+			self.markControl(node);
+			self.askForFrame();
+		}
 		switch (message) {
+			case WM_NCHITTEST:
+				return session.host.isShown(node) ? null : HTTRANSPARENT;
 			case WM_SETFOCUS:
 				if (node != self.focusShown) {
 					self.focusShown = node;
 					session.host.setFocus(node);
 				}
-				return self.passOn(node, control, message, first, second, isDrawn);
+				return self.passOn(node, control, message, first, second);
 			case WM_KILLFOCUS:
 				if (session.host.editedNode == node) {
 					session.host.endTextEditing();
 				}
-				return self.passOn(node, control, message, first, second, isDrawn);
+				return self.passOn(node, control, message, first, second);
 			case WM_ENABLE, WM_SETTEXT, BM_SETSTATE, BM_SETCHECK, CB_SETCURSEL, WM_UPDATEUISTATE:
-				return self.passOn(node, control, message, first, second, isDrawn);
+				return self.passOn(node, control, message, first, second);
 			case WM_IME_STARTCOMPOSITION:
 				self.composed = node;
 				return null;
@@ -305,15 +323,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				self.takeCommand(session, node, EN_CHANGE);
 				return answer;
 			case WM_PAINT:
-				if (!isDrawn) {
-					return null;
-				}
 				ValidateRect(control);
+				peer.fieldPrint?.renew();
 				self.markControl(node);
 				self.askForFrame();
 				return 0;
 			case WM_ERASEBKGND, WM_PRINTCLIENT:
-				return isDrawn ? 1 : null;
+				return isWin32Field(peer.kind) ? null : 1;
 			case WM_CONTEXTMENU:
 				// A field has a menu of Windows for its text, unless the app has given it one.
 				return isWin32Field(peer.kind) && self.openMenu(session, node, second) ? 0 : null;
@@ -371,15 +387,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	}
 
 	/// Lets Windows handle a message, and then has a control drawn again that may look another way now.
-	private i64 passOn(Handle<View> node, HWND control, u32 message, u64 first, i64 second, bool isDrawn) {
+	private i64 passOn(Handle<View> node, HWND control, u32 message, u64 first, i64 second) {
 		i64 answer = passToControl(control, message, first, second);
-		if (isDrawn) {
-			ValidateRect(control);
-			self.markControl(node);
-			if (!self.controls.isTelling) {
-				// Otherwise a picture is made already.
-				self.askForFrame();
-			}
+		ValidateRect(control);
+		self.markControl(node);
+		if (!self.controls.isTelling) {
+			// Otherwise a picture is made already.
+			self.askForFrame();
 		}
 		return answer;
 	}
@@ -411,6 +425,8 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 		if (peer.kind == ControlKind.Button && (what == BN_CLICKED || what == BN_DBLCLK)) {
 			host.dispatchClick(node);
+		} else if (peer.kind == ControlKind.Disclosure && (what == BN_CLICKED || what == BN_DBLCLK)) {
+			host.dispatchToggle(node);
 		} else if (peer.kind == ControlKind.Switch && what == BN_CLICKED) {
 			bool isOn = SendMessageW(control, BM_GETCHECK, 0, 0) != 0;
 			if (host.tree.isChecked(node) == isOn) {
@@ -511,7 +527,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if (self.input.key(session, peer != null && isWin32Field(peer.kind) ? window : null, isOpen, key, about)) {
 			return true;
 		}
-		bool hasOwnUse = peer != null && peer.kind != ControlKind.Button && peer.kind != ControlKind.Switch;
+		bool hasOwnUse = peer != null && peer.kind != ControlKind.Button && peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure;
 		if (hasOwnUse || heldKeys() != HeldKeys() || session.isClosed || !self.input.scroll.takeKey(session, session.host.focusedHandle, key)) {
 			return false;
 		}
@@ -568,9 +584,8 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			if (self.bar != null) {
 				self.showBar(self.barMenu, true);
 			}
-		} else {
-			session.readColorsAgain();
 		}
+		session.readColorsAgain();
 		self.markAll();
 		self.askForFrame();
 	}
@@ -682,6 +697,18 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		return self.colors.of(ink);
 	}
 
+	/// The numbers of WinUI: 4 points for the corners of a control and 8 for what lies over the window. A popover is a window for itself
+	/// and can be larger than this one, so it's never a sheet.
+	public ViewLook viewLook {
+		get {
+			f64 line = self.program.fonts.of(TextFont.of(Font.Body)).lineHeight;
+			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3);
+		}
+	}
+
+	/// Whether the person has switched the animations of Windows off.
+	public bool reducesMotion { get => self.program.choices.reducesMotion; }
+
 	/// As in the settings of Windows 11, where each row is a card.
 	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(16.0, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }
 
@@ -705,20 +732,28 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		for area in self.areas {
 			area.markAll();
 		}
-		for node in self.windows {
-			self.markControl(node);
-		}
 	}
 
 	private void markControl(Handle<View> node) {
 		Win32Peer? peer = self.peers[node];
-		if (peer == null || peer.control == null) {
-			return;
-		}
-		if (isDrawnControl(peer)) {
+		if (peer != null && peer.control != null) {
 			peer.around?.mark(peer.rect);
-		} else if (!self.stale.contains(node)) {
-			self.stale.push(node);
+		}
+	}
+
+	/// Has `node` drawn again, and all that is in it.
+	private void markIn(ViewTree tree, Handle<View> node) {
+		i64? top = tree.slotOf(node);
+		i64 at = top || -1;
+		while (top != null && at >= 0) {
+			if (at < self.seen.length) {
+				Win32Area area = self.areas[Math.min(i64(self.seen[at].area), self.areas.length - 1)];
+				if (area.isPopup) {
+					self.isFading = true;
+				}
+				area.mark(self.seen[at].rect);
+			}
+			at = tree.storage.nextIn(at, top);
 		}
 	}
 
@@ -735,13 +770,6 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 		self.moveRing(host);
 		self.paint(host.tree, host.layout.frame, host.root);
-		for node in self.stale {
-			HWND? control = self.peers[node].control;
-			if (control != null) {
-				RedrawWindow(control, RDW_INVALIDATE | RDW_UPDATENOW);
-			}
-		}
-		self.stale.clear();
 	}
 
 	private void setByKey(bool isByKey) {
@@ -751,14 +779,17 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 	}
 
-	/// Puts the ring around the view that has the keys now. A field has a line below its text instead.
+	/// Puts the ring around the view that has the keys now. A field has a line below its text instead. A view that scrolls or that the app
+	/// draws has the ring inside its edges, and only when a person has gone there with Tab.
 	private void moveRing(ControlHost host) {
-		Handle<View> node = self.isByKey ? host.focusedHandle : Handle();
+		Handle<View> node = host.focusedHandle;
 		Win32Peer? peer = node.isNone ? null : self.peers[node];
-		if (peer != null && (isWin32Field(peer.kind) || peer.kind == ControlKind.Viewport)) {
+		bool isWhole = peer != null && (peer.kind == ControlKind.Viewport || peer.kind == ControlKind.Canvas);
+		if (peer != null && (isWin32Field(peer.kind) || !(!isWhole && self.isByKey || host.tree.showsFocus(node)))) {
 			peer = null;
 		}
-		Rect rect = peer != null ? peer.rect : Rect();
+		node = peer == null ? Handle() : node;
+		Rect rect = peer == null ? Rect() : (isWhole ? widened(peer.rect, -RING_REACH) : peer.rect);
 		if (rect == self.ring && node == self.ringed) {
 			return;
 		}
@@ -769,41 +800,68 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		self.ringed = node;
 	}
 
-	/// Gives each window its place and its parent, and hides those whose nodes aren't seen.
+	/// Works out where each node is seen, gives each window its place and its parent, and hides those whose nodes aren't seen.
 	private void settle(ViewTree tree, LayoutFrame frame) {
 		NodeStorage nodes = tree.storage;
 		self.looks += 1;
 		Size size = self.window.contentSize;
 		self.areas[0].rect = Rect(0.0, 0.0, size.width, size.height);
+		self.areas[0].clip = self.areas[0].rect;
+		u64 order = 0;
 		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
 			i64 slot = frame.topoSlotAt(i);
 			i64 parent = nodes.parentSlots[slot];
-			if (slot >= self.areaAt.length) {
-				self.areaAt.resize(slot + 1, 0);
+			if (slot >= self.seen.length) {
+				self.seen.resize(slot + 1, SeenNode());
+				self.shares.resize(slot + 1, 1.0);
 			}
-			i32 around = parent >= 0 && parent < self.areaAt.length ? self.areaAt[parent] : 0;
-			self.areaAt[slot] = around;
+			SeenNode around = i > 0 && parent >= 0 && parent < self.seen.length ? self.seen[parent] : SeenNode();
 			Handle<View> node = tree.handleAtSlot(slot);
 			Win32Peer? peer = node.isNone ? null : self.peers[node];
-			if (peer == null || peer.control == null && peer.area == null) {
+			if (peer == null) {
+				self.seen[slot] = SeenNode(Rect(), around.shift, around.area);
+				continue;
+			}
+			Rect place = frame.rectAtSlot(slot);
+			Point shift = Point(around.shift.x + peer.shift.x, around.shift.y + peer.shift.y);
+			Rect rect = Rect(place.x + shift.x, place.y + shift.y, peer.size.width, peer.size.height);
+			if (peer.kind == ControlKind.Button && isLoneButton(tree, tree.parentOf(node))) {
+				// It has no card around it, so it begins where the cards do.
+				rect = Rect(rect.x - self.formLook.rowInsets.left, rect.y, rect.width, rect.height);
+			}
+			Win32Area holder = self.areas[around.area];
+			Win32Area? own = peer.area;
+			if (rect != peer.rect) {
+				holder.mark(own != null && own.isPopup ? Rect() : peer.rect.unionWith(rect));
+				peer.rect = rect;
+			}
+			self.seen[slot] = SeenNode(rect, shift, own == null ? around.area : i32(self.indexOf(own)));
+			if (peer.control == null && own == null) {
 				continue;
 			}
 			peer.seen = self.looks;
-			Rect rect = frame.rectAtSlot(slot);
-			Win32Area? own = peer.area;
+			order = Hash.combine(order, u64(slot));
 			if (own != null) {
-				self.areaAt[slot] = i32(self.indexOf(own));
-				self.placeArea(peer, own, self.areas[around], rect);
+				self.placeArea(peer, own, holder, rect);
 			} else {
-				if (peer.kind == ControlKind.Button && isLoneButton(tree, tree.parentOf(node))) {
-					// It has no card around it, so it begins where the cards do.
-					rect = Rect(rect.x - self.formLook.rowInsets.left, rect.y, rect.width, rect.height);
-					self.areas[around].mark(peer.rect.unionWith(rect));
-					peer.rect = rect;
-				}
-				self.placeControl(tree, node, peer, self.areas[around], rect);
+				self.placeControl(tree, node, peer, holder, rect);
 			}
 		}
+		self.fitControls(tree);
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			if (peer != null && peer.isShown && peer.seen != self.looks) {
+				self.hide(peer);
+			}
+		}
+		if (order != self.order) {
+			self.order = order;
+			self.stack(tree, frame);
+		}
+	}
+
+	/// Tells the controls that have got another size what of it is for their parts.
+	private void fitControls(ViewTree tree) {
 		for node in self.resized {
 			Win32Peer? peer = self.peers[node];
 			HWND? control = peer.control;
@@ -812,10 +870,15 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			}
 		}
 		self.resized.clear();
-		for node in self.windows {
-			Win32Peer? peer = self.peers[node];
-			if (peer != null && peer.isShown && peer.seen != self.looks) {
-				self.hide(peer);
+	}
+
+	/// Puts the windows over each other in the order in which their nodes are drawn, so that the pointer hits what is seen.
+	private void stack(ViewTree tree, LayoutFrame frame) {
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			Win32Peer? peer = self.peers[tree.handleAtSlot(frame.topoSlotAt(i))];
+			HWND? window = peer.control || peer.area.window;
+			if (peer != null && window != null && peer.area.isPopup != true) {
+				SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOREDRAW);
 			}
 		}
 	}
@@ -842,31 +905,32 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				// Otherwise Windows gives the keys to another program.
 				SetFocus(self.window.handle());
 			}
-			if (isDrawnControl(peer)) {
+			if (area != null && area.isPopup) {
+				ShowWindow(window, SW_HIDE);
+			} else {
 				peer.around?.mark(peer.rect);
 				SetWindowPos(window, 0, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOREDRAW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-			} else {
-				ShowWindow(window, SW_HIDE);
 			}
 		}
 	}
 
 	private void placeArea(Win32Peer peer, Win32Area own, Win32Area around, Rect rect) {
 		PixelPlace place = PixelPlace.of(rect, own.isPopup ? Point() : around.rect.origin, self.scale);
-		if (own.rect != rect) {
-			own.rect = rect;
-			own.markAll();
-		}
 		if (own.isPopup) {
-			MemoryRange<POINT> origin = MemoryRange.allocate<POINT>(1);
+			if (own.rect != rect || !own.isShown) {
+				own.markAll();
+			}
+			own.rect = rect;
+			own.clip = rect;
+			MemoryRange<POINT> origin = self.corner;
 			origin[0] = POINT(0, 0);
 			ClientToScreen(self.window.handle(), origin);
 			SetWindowPos(own.window, HWND_TOP, origin[0].x + place.left, origin[0].y + place.top, place.width, place.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		} else {
+			own.inside = around;
+			own.rect = rect;
+			own.clip = rect.intersection(around.clip) || Rect();
 			self.moveWindow(peer, own.window, around, place);
-		}
-		if (!own.isShown) {
-			own.markAll();
 		}
 		own.isShown = true;
 		peer.isShown = true;
@@ -878,11 +942,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			SetParent(window, around.window);
 			peer.around = around;
 			peer.place = PixelPlace(0, 0, -1, -1);
+			// Windows has put it over all that is there.
+			self.order = 0;
 		}
 		if (peer.isShown && place == peer.place) {
 			return;
 		}
-		around.move(window, place, (peer.isShown ? 0 : SWP_SHOWWINDOW) | (isDrawnControl(peer) ? SWP_NOREDRAW | SWP_NOCOPYBITS : 0));
+		around.move(window, place, !peer.isShown);
 		peer.place = place;
 		peer.isShown = true;
 	}
@@ -897,11 +963,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if (place.width <= 0 || place.height <= 0) {
 			return;
 		}
-		bool isLarger = place.width != peer.place.width || place.height != peer.place.height;
+		bool isResized = place.width != peer.place.width || place.height != peer.place.height;
 		self.moveWindow(peer, control, around, place);
-		if (isLarger) {
+		if (isResized) {
 			self.resized.push(node);
-			self.markControl(node);
 		}
 	}
 
@@ -918,7 +983,8 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 
 	/// Draws the areas in which something has changed.
 	private void paint(ViewTree tree, LayoutFrame frame, Handle<View> root) {
-		bool isAny = false;
+		bool isAny = self.isFading;
+		self.isFading = false;
 		for area in self.areas {
 			if (area.isDirty && area.isShown) {
 				area.begin(self.scale, self.look.groundOf(tree, area.node.isNone ? root : area.node));
@@ -928,37 +994,34 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if (!isAny) {
 			return;
 		}
+		HWND? caret = self.hideCaret();
 		try {
-			for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
-				i64 slot = frame.topoSlotAt(i);
-				Win32Area area = self.areas[slot < self.areaAt.length ? self.areaAt[slot] : 0];
-				Win32Painter? painter = area.painter;
-				if (painter == null) {
-					continue;
-				}
-				Rect rect = frame.rectAtSlot(slot);
-				Handle<View> node = rect.intersects(area.changed) ? tree.handleAtSlot(slot) : Handle();
-				if (!node.isNone) {
-					self.look.drawNode(painter, tree, node, rect);
-					Win32Peer? peer = self.peers[node];
-					if (peer != null && isDrawnControl(peer)) {
-						self.drawControl(painter, tree, node, peer, area);
-					}
+			self.paintNodes(tree, frame);
+			for picture in self.areas {
+				Win32Painter? painter = picture.painter;
+				if (painter != null) {
+					self.cutTo(picture, picture, painter, tree);
 				}
 			}
-			for area in self.areas {
-				Win32Painter? painter = area.painter;
-				if (painter != null && !area.node.isNone && tree.kindOf(area.node) == ControlKind.Viewport) {
-					self.input.scroll.draw(painter, tree, area.node, area.rect, self.colors.of(Ink.TextSecondary));
-				}
-			}
-			Win32Painter? around = self.ringArea.painter;
-			if (around != null) {
+			Win32Area? ringArea = self.ringArea;
+			Win32Painter? around = ringArea.shownIn.painter;
+			if (ringArea != null && around != null) {
+				around.clip(ringArea.clip);
 				self.look.drawRing(around, self.ring, CONTROL_RADIUS);
+				around.unclip();
 			}
 		} finally {
 			for area in self.areas {
+				area.open.clear();
 				area.end();
+			}
+			if (caret != null) {
+				ShowCaret(caret);
+			}
+		}
+		for area in self.areas {
+			if (area.isPopup && area.isShown) {
+				area.fade(area.opacity);
 			}
 		}
 		self.drawnCount += 1;
@@ -968,16 +1031,80 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 	}
 
+	private void paintNodes(ViewTree tree, LayoutFrame frame) {
+		NodeStorage nodes = tree.storage;
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			i64 slot = frame.topoSlotAt(i);
+			if (slot >= self.seen.length) {
+				// It has come since the places were worked out, and will be in the next picture.
+				self.isMoved = true;
+				continue;
+			}
+			SeenNode seen = self.seen[slot];
+			Win32Area area = self.areas[seen.area];
+			i64 parent = i == 0 ? -1 : nodes.parentSlots[slot];
+			f64 share = (parent < 0 ? 1.0 : self.shares[parent]) * nodes.opacities[slot];
+			if (area.isPopup && area.node == nodes.slotHandles[slot]) {
+				area.opacity = share;
+				share = 1.0;
+			}
+			self.shares[slot] = share;
+			Win32Area picture = area.shownIn;
+			Win32Painter? painter = picture.painter;
+			if (painter == null) {
+				continue;
+			}
+			self.cutTo(picture, area, painter, tree);
+			Handle<View> node = seen.rect.intersects(picture.changed) && seen.rect.intersects(area.clip) ? tree.handleAtSlot(slot) : Handle();
+			if (!node.isNone) {
+				self.look.drawNode(painter, tree, node, seen.rect, share);
+				Win32Peer? peer = self.peers[node];
+				if (peer != null && peer.control != null) {
+					self.drawControl(painter, tree, node, peer, area, share);
+				}
+			}
+		}
+	}
+
+	/// Lets what is drawn next in `picture` be cut off by the scroll view `area`, and by those that it's in. One that ends here gets its bars,
+	/// which are over its content and below what comes after it.
+	private void cutTo(Win32Area picture, Win32Area area, Win32Painter painter, ViewTree tree) {
+		const Vector<Win32Area> open = picture.open;
+		while (!open.isEmpty && !area.isIn(open[open.length - 1])) {
+			Win32Area done = open.removeAt(open.length - 1);
+			self.input.scroll.draw(painter, tree, done.node, done.rect, self.colors.of(Ink.TextSecondary));
+			painter.unclip();
+		}
+		if (!area.isPicture && (open.isEmpty || open[open.length - 1] !== area)) {
+			painter.clip(area.clip);
+			open.push(area);
+		}
+	}
+
+	/// Takes the cursor away that Windows blinks in a field, by turning around the colors there, so that the picture doesn't cover half of
+	/// it. Returns the field, or null if there is none.
+	private HWND? hideCaret() {
+		Win32Peer? peer = self.focusShown.isNone ? null : self.peers[self.focusShown];
+		HWND? field = peer != null && isWin32Field(peer.kind) ? peer.control : null;
+		return field != null && HideCaret(field) != 0 ? field : null;
+	}
+
 	/// Draws the control of `node` just where its window is.
-	private void drawControl(Win32Painter painter, ViewTree tree, Handle<View> node, Win32Peer peer, Win32Area area) {
+	private void drawControl(Win32Painter painter, ViewTree tree, Handle<View> node, Win32Peer peer, Win32Area area, f64 share) {
 		HWND? control = peer.control;
 		if (control == null || !peer.isShown) {
 			return;
 		}
 		PixelPlace place = peer.place;
 		Rect rect = Rect(area.rect.x + f64(place.left) / self.scale, area.rect.y + f64(place.top) / self.scale, f64(place.width) / self.scale, f64(place.height) / self.scale);
+		if (isWin32Field(peer.kind)) {
+			FieldPrint drawn = peer.fieldPrint || FieldPrint();
+			peer.fieldPrint = drawn;
+			drawn.draw(painter, control, rect, place, share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY));
+			return;
+		}
 		bool isPressed = self.dragged == node || peer.kind != ControlKind.Slider && self.controls.isPressed(control, peer.kind);
-		self.controls.look.draw(painter, tree, node, rect, self.look.groundOf(tree, tree.parentOf(node)), ControlState(self.hovered == node, isPressed));
+		self.controls.look.draw(painter, tree, node, rect, self.look.groundOf(tree, tree.parentOf(node)), ControlState(self.hovered == node, isPressed), share);
 	}
 
 	// The nodes.
@@ -991,12 +1118,12 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		HWND whole = self.window.handle();
 		if (isDrawnArea(kind)) {
 			bool isPopup = kind != ControlKind.Viewport;
-			HWND made = self.program.open("", (isPopup ? WS_POPUP : WS_CHILD) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, isPopup ? WS_EX_TOOLWINDOW : 0, whole, self.owner, handle.slot);
+			HWND made = self.program.open("", (isPopup ? WS_POPUP : WS_CHILD) | WS_CLIPSIBLINGS, isPopup ? WS_EX_TOOLWINDOW | WS_EX_LAYERED : WS_EX_TRANSPARENT, whole, self.owner, handle.slot);
 			if (isPopup) {
 				setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
 				setWindowNumber(made, DWMWA_USE_IMMERSIVE_DARK_MODE, self.themeMode == ThemeMode.Light ? 0 : 1);
 			}
-			Win32Area area = Win32Area(handle, made, isPopup, self.program.drawing);
+			Win32Area area = Win32Area(handle, made, isPopup, isPopup ? self.program.drawing : null);
 			self.areas.push(area);
 			self.windows.push(handle);
 			self.peers[handle] = Win32Peer(kind, null, area);
@@ -1053,7 +1180,11 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			if (peer != null && window != null && peer.around === area) {
 				SetParent(window, self.window.handle());
 				peer.around = self.areas[0];
+				peer.place = PixelPlace(0, 0, -1, -1);
 			}
+		}
+		if (self.ringArea === area) {
+			self.ringArea = null;
 		}
 		self.areas.removeAt(self.indexOf(area));
 	}
@@ -1155,8 +1286,12 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 		UISession? session = self.live;
 		Win32Area? own = peer.area;
-		if (own != null) {
+		if (own != null && (dirtyMask & ~PROP_BIT_OPACITY) != 0) {
 			own.markAll();
+		}
+		if ((dirtyMask & PROP_BIT_OPACITY) != 0) {
+			// All that is in it is seen as much as it is.
+			self.markIn(tree, handle);
 		}
 		// The box of a scroll view is behind it.
 		Win32Area around = self.areaOf(tree, own == null ? handle : tree.parentOf(handle));
@@ -1164,10 +1299,8 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		HWND? control = peer.control;
 		if (control != null) {
 			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.scale);
-			if (isDrawnControl(peer)) {
-				ValidateRect(control);
-			}
-			self.markControl(handle);
+			ValidateRect(control);
+			peer.fieldPrint?.renew();
 			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {
 				// Windows has given it another height.
 				peer.place = PixelPlace(0, 0, -1, -1);
@@ -1247,30 +1380,32 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	public bool readIsSeen(Handle<View> node) {
 		UISession? session = self.live;
 		Win32Peer? peer = self.peers[node];
-		return session != null && peer != null && peer.rect.intersects(self.areaOf(session.host.tree, session.host.tree.parentOf(node)).rect);
+		return session != null && peer != null && peer.rect.intersects(self.areaOf(session.host.tree, session.host.tree.parentOf(node)).clip);
 	}
 
 	public void beginBatchArrange() {}
 
-	/// A place is read from the layout when the picture is made, for all nodes at once.
+	/// A place is read from the layout when the picture is made, for all nodes at once. The size can be another one while the node moves.
 	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
 		self.ensureOpen();
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
 			throw InvalidArgumentError("Win32Backend.arrangeNode requires finite non-negative geometry");
 		}
 		self.isMoved = true;
-		UISession? session = self.live;
 		Win32Peer? peer = self.peers[handle];
-		if (peer == null) {
-			return;
+		if (peer != null) {
+			peer.size = Size(width, height);
 		}
-		// The first places come before the session, and then all of the window has to be drawn anyway.
-		Rect rect = Rect(x, y, width, height);
-		if (session != null) {
-			ViewTree tree = session.host.tree;
-			self.areaOf(tree, peer.area == null ? handle : tree.parentOf(handle)).mark(peer.rect.unionWith(rect));
+	}
+
+	/// All that is in it moves with it when the places are worked out.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		self.isMoved = true;
+		Win32Peer? peer = self.peers[handle];
+		if (peer != null) {
+			peer.shift = Point(x, y);
 		}
-		peer.rect = rect;
 	}
 
 	public void endBatchArrange() {}

@@ -57,7 +57,9 @@ class Win32Input {
 					return false;
 				}
 				bool isView = !area.node.isNone && session.host.tree.isValid(area.node) && session.host.tree.kindOf(area.node) == ControlKind.Viewport;
-				return self.scroll.hover(session, isView ? area.node : Handle(), area.rect, at);
+				// Something else can lie over the scroll view there.
+				bool isSeen = isView && self.scroll.scrollerOf(session.host, session.host.hitTest(at.x, at.y)) == area.node;
+				return self.scroll.hover(session, isSeen ? area.node : Handle(), area.rect, at);
 			case WM_MOUSELEAVE:
 				return self.scroll.hover(session, Handle(), area.rect, at);
 			case WM_LBUTTONUP:

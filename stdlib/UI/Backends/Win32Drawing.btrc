@@ -17,8 +17,8 @@ const u32 D2D1_ALPHA_MODE_PREMULTIPLIED = 1;
 const u32 D2D1_ALPHA_MODE_IGNORE = 3;
 const u32 DXGI_FORMAT_B8G8R8A8_UNORM = 87;
 const u32 D2D1_ANTIALIAS_MODE_ALIASED = 1;
-const i32 D2D1_TEXT_ANTIALIAS_MODE_DEFAULT = 0;
-const i32 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE = 2;
+const u32 D2D1_TEXT_ANTIALIAS_MODE_DEFAULT = 0;
+const u32 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE = 2;
 const u32 D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR = 0;
 const u32 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR = 1;
 const u32 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT = 4;
@@ -79,6 +79,23 @@ class DrawnPicture {
 		self.made = made;
 		self.drawing = painter.number;
 		return made;
+	}
+}
+
+/// Room for pixels that GDI has drawn, in one drawing.
+class Win32Pixels {
+	const ID2D1Bitmap room;
+	/// The drawing that it was made for.
+	const i64 drawing;
+
+	Win32Pixels(Win32Painter painter, i32 width, i32 height) {
+		self.drawing = painter.number;
+		self.room = painter.roomFor(width, height);
+	}
+
+	/// Copies all of its pixels from the address `from`, where a row has `stride` bytes.
+	void take(u64 from, u32 stride) {
+		ID2D1Bitmap_CopyFromMemory(self.room, null, from, stride);
 	}
 }
 
@@ -286,6 +303,20 @@ class Win32Painter {
 		how.dpiX = f32(PIXELS_AN_INCH);
 		how.dpiY = f32(PIXELS_AN_INCH);
 		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(picture.width), u32(picture.height)), premultiplied(picture), u32(picture.width * 4), how);
+	}
+
+	/// Room for `width` by `height` pixels as GDI has them, which leaves the fourth byte empty.
+	ID2D1Bitmap roomFor(i32 width, i32 height) {
+		D2D1_BITMAP_PROPERTIES how = D2D1_BITMAP_PROPERTIES();
+		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+		how.dpiX = f32(PIXELS_AN_INCH);
+		how.dpiY = f32(PIXELS_AN_INCH);
+		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(width), u32(height)), null, 0, how);
+	}
+
+	/// Draws `pixels` in `area`, which has just as many.
+	void pixels(Win32Pixels pixels, Rect area, f64 opacity) {
+		ID2D1RenderTarget_DrawBitmap(self.target, pixels.room, edgesOf(area), f32(opacity), D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
 	}
 
 	void picture(DrawnPicture picture, Rect area, bool hasSquares = false, f64 opacity = 1.0) {
