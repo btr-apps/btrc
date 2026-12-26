@@ -215,7 +215,8 @@ class HTTPReader {
 					throw FormatError(f"HTTP body exceeds {maxBodyBytes} bytes");
 				}
 				if (part.length > body.length - used) {
-					MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.min(most, Math.max(2 * body.length, used + part.length)));
+					bool isKnown = length != null && !toEnd;
+					MemoryRange<u8> larger = MemoryRange.allocate<u8>(isKnown ? most : Math.min(most, Math.max(2 * body.length, used + part.length)));
 					larger.copyRange(0, body, 0, used);
 					body = larger;
 				}

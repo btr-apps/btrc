@@ -144,6 +144,7 @@ class HTTPServerExchange {
 				return;
 			}
 			ByteQueue body = self.bodyMemory();
+			makeBodyRoom(body, bytes.length, self.expected);
 			body.push(bytes);
 			self.request.body = body.waiting();
 		} catch (IError e) {

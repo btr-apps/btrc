@@ -4,8 +4,14 @@ import Library.Core.Bytes.{ASCII, ByteQueue};
 import Library.Net.HTTP;
 import Library.Net.HTTPReader;
 
-/// How much memory a body gets at first. After that it grows with the bytes that have come, because a length is only what the other side says.
+/// How much memory a body gets at first, because a length is only what the other side says. Once so many bytes have really come, a body whose
+/// length is known gets all of its memory at once. Any other one doubles it each time.
 const i64 HTTP_BODY_FIRST_BYTES = 65536;
+
+/// Makes room in a body for the next `count` bytes. It is to have `length` bytes in all, or any number for null.
+void makeBodyRoom(ByteQueue body, i64 count, i64? length) {
+	body.room(length != null && body.length + count > HTTP_BODY_FIRST_BYTES ? length - body.length : count);
+}
 
 /// How long the line with the size of a chunk can be, and how many bytes all such lines and the trailer can have beside the sizes.
 const i64 HTTP_CHUNK_LINE_BYTES = 1024;

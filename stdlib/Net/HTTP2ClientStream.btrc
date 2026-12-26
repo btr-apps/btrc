@@ -194,6 +194,7 @@ class HTTP2ClientStream implements IHeaderReceiver {
 		if (!bytes.isEmpty) {
 			i64 most = Math.min(self.length || I64_MAX, self.limits.maxBodyBytes);
 			ByteQueue body = self.body.take() || ByteQueue(Math.min(most, HTTP_BODY_FIRST_BYTES), limit = most);
+			makeBodyRoom(body, bytes.length, self.length);
 			body.push(bytes);
 			self.body.put(body);
 		}
