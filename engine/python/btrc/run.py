@@ -475,7 +475,8 @@ class Run:
         return {"digest": digest(output), "path": out}
 
     def link(self, name: str, objects: list[dict], compiler: str):
-        """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it."""
+        """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it. What is
+        linked for a debugger can say where its objects are, as on macOS, so another folder's isn't the same."""
         flags, more = yield [("link flags",), ("linked",)]
         archive = self.target.flags_of("archive", self.profile)
         objects = [*objects, *more["objects"]]
@@ -491,7 +492,7 @@ class Run:
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.code("toolchain.py"), self.target_name, compiler,
                                [f["digest"] for f in objects], self.link_flags, flags, more["flags"], more["digests"],
-                               archive, file), process=True, reads=reads)
+                               archive, file, self.emit_lines and self.output), process=True, reads=reads)
         kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
         location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)

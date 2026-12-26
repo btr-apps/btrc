@@ -148,10 +148,17 @@ class Debugger(unittest.TestCase):
         made = build(ROOT / "tools" / "btrc-editor", store)
         assert made.diagnostics == [], made.diagnostics
         cls.program = made.executable
-        cls.environment = {**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python"), "BTRC_ENGINE": json.dumps(
+        # Nix's shell sets ZERO_AR_DATE, which a program built elsewhere doesn't have.
+        others = {name: value for name, value in os.environ.items() if name != "ZERO_AR_DATE"}
+        cls.environment = {**others, "PYTHONPATH": str(ROOT / "engine" / "python"), "BTRC_ENGINE": json.dumps(
             [sys.executable, "-B", "-m", "btrc.cli", "--store", store])}
         cls.package = Path(home.name).resolve() / "Tracks"
         shutil.copytree(ROOT / "tests" / "corpus" / "Tracks", cls.package, ignore=shutil.ignore_patterns("build"))
+
+    def build(self) -> None:
+        """Builds the package as `btrc-build build` does, which puts the program into the store."""
+        subprocess.run([*json.loads(self.environment["BTRC_ENGINE"]), "build", str(self.package), "--profile", "debug"],
+                       env=self.environment, check=True, capture_output=True, timeout=300)
 
     def start(self, package: Path, *args: str) -> int:
         """Starts a session, and returns the number of the request that starts the program."""
@@ -308,6 +315,26 @@ class Debugger(unittest.TestCase):
             ("main", self.line("Main.btrc", "first.fail()"))]))
         self.assertIn("it failed", self.why["text"])
         self.end()
+
+    def test_a_program_that_was_linked_before(self):
+        """The store has the program already after an edit that is undone, and in a copy of the package."""
+        text = "i32 twice(i32 number) {\n\treturn number * 2;\n}\n\ni32 main() {\n\treturn twice(3) - 6;\n}\n"
+        first = self.package = self.package_of("Twice", text)
+
+        def stops() -> None:
+            self.build()
+            self.run_to(("Main.btrc", "return number"))
+            self.assertEqual(self.stopped(), ("breakpoint", [("twice", 2), ("main", 6)]))
+            self.end()
+
+        for body in (text, text.replace("* 2", "+ number"), text):
+            (first / "Main.btrc").write_text(body)
+            self.build()
+        stops()
+        self.package = first.parent / "copy" / "Twice"
+        shutil.copytree(first, self.package, ignore=shutil.ignore_patterns("build"))
+        shutil.rmtree(first)
+        stops()
 
     def test_threads(self):
         self.run_freely(self.package_of("Busy", BUSY))

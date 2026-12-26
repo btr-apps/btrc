@@ -201,7 +201,9 @@ def link(job: dict) -> bytes:
             command = fill(job["command"], output, job["digests"])
         else:
             command = [job["cc"], *job["digests"], *job["flags"], "-o", str(output)]
-        process = start([word.replace("{file}", job["file"]) for word in command])
+        # Else Apple's linker notes when each object was written, and a debugger reads none that was written again.
+        process = start([word.replace("{file}", job["file"]) for word in command],
+                        env={**os.environ, "ZERO_AR_DATE": "1"})
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
         return output.read_bytes()
