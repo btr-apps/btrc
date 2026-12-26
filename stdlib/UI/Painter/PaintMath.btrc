@@ -147,6 +147,20 @@ f32 sidesCoverage(f32x2 at, f32x2 half, f32x4 corners, f32 smooth, u32 span, f32
 	return max(coverageAt(widenedDistance(at, half, bySide(sides, outer, 0.0), rimCorners, smooth)) - hole, 0.0);
 }
 
+/// How much of a pixel a line covers that follows `share` of a circle, from above and clockwise. `radius` is that of the middle of the line, and its
+/// ends are round. `at` is counted from the middle of the circle.
+f32 arcCoverage(f32x2 at, f32 radius, f32 width, f32 share) {
+	if (share <= 0.0) {
+		return 0.0;
+	}
+	// Seen from the middle of the line, both halves are the same, so one of them is enough.
+	f32 turn = 3.14159265 * min(share, 1.0);
+	f32x2 end = f32x2(sin(turn), cos(turn));
+	f32x2 half = f32x2(abs(at.x * end.y + at.y * end.x), at.x * end.x - at.y * end.y);
+	bool isPastEnd = half.x * end.y > half.y * end.x;
+	return coverageAt((isPastEnd ? length(half - end * radius) : abs(length(half) - radius)) - 0.5 * width);
+}
+
 /// The integral of the bell curve from the middle to `x` standard deviations times the root of 2, from -1 to 1. It misses by less
 /// than 0.0005 (Abramowitz and Stegun, 7.1.27).
 f32 bellArea(f32 x) {
