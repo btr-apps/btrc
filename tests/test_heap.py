@@ -300,6 +300,54 @@ void main() {
 }
 """
 
+# Threads that free what earlier ones have left, leave blocks of their own, start the next thread and end.
+LEFT = """#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+static _Atomic(void *) left[64];
+static void *pass(void *given) {
+	uint32_t seed = (uint32_t)(uintptr_t)given * 2654435761U | 1U;
+	for (uint32_t step = 0; step < 300U; step++) {
+		seed = seed * 1103515245U + 12345U;
+		unsigned char *made = malloc(16U + (seed >> 8) % (step % 50U == 0U ? 300000U : 3000U));
+		if (made != NULL) { made[0] = 1U; }
+		free(atomic_exchange(&left[(seed >> 4) % 64U], made));
+	}
+	pthread_t next;
+	if (pthread_create(&next, NULL, pass, (unsigned char *)given + 1) == 0) { (void)pthread_detach(next); }
+	return NULL;
+}
+static inline void leave(int64_t threads) {
+	for (int64_t each = 0; each < threads; each++) { (void)pass((void *)(uintptr_t)(each * 1000000 + 1)); }
+}
+"""
+
+LEAVING = """import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Core.Memory.Runtime;
+import Leaving.Raw;
+
+void goOn(i64 seed) {
+	i64 count = seed;
+	while (true) {
+		Vector<string> texts = [];
+		for (i64 index = 0; index < 100; index += 1) { texts.push(f"{count} and {index}"); }
+		count = texts.length + seed;
+	}
+}
+
+i32 main() {
+	leave(6);
+	for (i64 task = 0; task < 6; task += 1) {
+		i64 seed = task;
+		spawn(() => goOn(seed));
+	}
+	Clock.sleepMillis(Runtime.args()[1].parseI64() || 0);
+	return 3;
+}
+"""
+
 
 class Heap(unittest.TestCase):
     def setUp(self):
@@ -331,6 +379,20 @@ class Heap(unittest.TestCase):
                 self.assertEqual(["one thread", "several threads", "1 1 1 2", "wrong vectors: 0", "no growth",
                                   "failed after fork: 0", "6 6"], done.stdout.splitlines(), done.stderr[-2000:])
                 self.assertEqual(2, done.stderr.count("a block of memory was freed twice, or it never was one"))
+
+    def test_main_returns_while_threads_allocate_and_end(self):
+        """With the report of a debug build too, which looks at the objects while the threads go on."""
+        (self.folder / "Leaving").mkdir()
+        (self.folder / "Leaving" / "raw.h").write_text(LEFT)
+        declared = manifest("Leaving", "Library.Core", native=True) + (
+            '\n[[native.bindings]]\nmodule = "Leaving.Raw"\nconventions = "posix"\nheader = ["raw.h"]\nsymbols = ["leave"]\n')
+        for profile in ("default", "release", "debug"):
+            program = self.program("Leaving", LEAVING, declared, profile)
+            for turn in range(40):
+                with self.subTest(profile, turn=turn):
+                    done = subprocess.run([program, str(turn % 8 * 3)], capture_output=True, text=True, timeout=300,
+                                          env={**os.environ, "BTRC_REPORT": "fail"})
+                    self.assertEqual(3, done.returncode, done.stderr[-2000:])
 
     def test_a_program_without_core_has_the_heap_of_its_c_library(self):
         program = self.program("Bare", "void main() {}\n", manifest("Bare"))
