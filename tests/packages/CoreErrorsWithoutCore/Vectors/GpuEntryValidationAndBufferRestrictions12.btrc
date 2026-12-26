@@ -1,0 +1,8 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+/// Bare alias used as a value reports a clear type-not-variable error.
+void gpuEntryValidationAndBufferRestrictions12() {
+	f32x4 x = f32x4; // 12: error E0101: 'f32x4' is a type, not a variable
+}

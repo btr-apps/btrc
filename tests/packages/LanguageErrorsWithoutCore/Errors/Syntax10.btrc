@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+import Hello.Geometry;
+
+void syntax10() {
+	u32 x = 5u; // 10: error E0001: '5u' isn't a number
+}

@@ -1,0 +1,8 @@
+@inline public i64 applyPlus(i64 x, i64 k) {
+	var f = (i64 v) => v + k;
+	return f(x);
+}
+
+public i64 transform(i64 x, Function<i64(i64)> cb = (v) => v * 2) {
+	return cb(x);
+}

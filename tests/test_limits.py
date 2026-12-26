@@ -141,7 +141,7 @@ def measured() -> dict[str, tuple[int, int, list[str]]]:
         if path.suffix in LIMITS["native"]["extensions"]:
             found["native"].append(name)
             continue
-        lines = path.read_text().splitlines()
+        lines = path.read_text(errors="replace").splitlines()  # pictures of the tests too
         if len(lines) > SIZE["source"]:
             found["source"].append(f"{name}: {len(lines)} lines")
         if path.suffix in (".btrd", ".btrc") and name not in TARGET_TEXT["files"]:

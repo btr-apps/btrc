@@ -1,0 +1,14 @@
+//! Moved from test_stdlib_gpu.TestStdlibGpu.
+
+import Library.Core.Concurrency.JobQueue;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.Tile;
+import Library.GPU.TileStore;
+
+void aTileRequestNeedsAFunctionThatMakesIt() {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 8, 8, GPUFormat.R8Unorm, 4, 65536, JobGroup(1)); try {
+		store.request(TileKey(0, 1, 2), TileLODState.LowRes, null); // 56: error E0103: expected @send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)>, found an optional
+	} finally { store.close(); } } finally { dev.close(); }
+}

@@ -1,0 +1,29 @@
+//! Moved from test_language.Generics.
+
+import Hello.Geometry;
+import Objects.Counters;
+
+T first<T>(T a, T b) {
+	return a;
+}
+
+A pick<A, B>(A a, B b) {
+	return a;
+}
+
+void aTypeParameterWithNoCategoryIsAnyOneType1() {
+	i32 small = 3;
+	i64 big = 3000000000;
+	Console.print(first(small, true)); // 29: error E0103: expected i32, found bool
+}
+
+T broken<T>(T a) {
+	T b = a + a; // 10: error E0106: no '+' takes (T, T)
+	return a;
+}
+
+void aTypeParameterWithNoCategoryIsAnyOneType3() {
+	i32 small = 3;
+	i64 big = 3000000000;
+	Console.print(broken(small));
+}

@@ -1,0 +1,8 @@
+//! Moved from test_names.Names.
+
+import Hello.Geometry;
+
+void aNameHasTheLettersOfAscii1() {
+	i64 größe = 3; // 8: error E0001: nothing here starts with 'ö'
+	Console.print(größe);
+}

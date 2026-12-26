@@ -1,0 +1,6 @@
+//! Moved from test_enums.Enums.
+
+abstract enum Quality { Draft, Full } // 1: error E0122: 'abstract' can't go on 'Quality'
+
+void switchErrors14() {
+}

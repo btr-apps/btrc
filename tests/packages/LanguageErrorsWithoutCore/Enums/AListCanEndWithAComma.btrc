@@ -1,0 +1,5 @@
+//! Moved from test_enums.Enums.
+
+interface A { }
+class B implements A, { }void aListCanEndWithAComma() { // 23: error E0001: expected an implemented, found '{'
+}

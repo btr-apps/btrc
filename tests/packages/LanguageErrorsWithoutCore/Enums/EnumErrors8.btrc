@@ -1,0 +1,6 @@
+//! Moved from test_enums.Enums.
+
+enum AutoDup { A = 1, B, C = 2 } // 26: error E0111: 'C' has the same value (2) as 'B'
+
+void enumErrors8() {
+}

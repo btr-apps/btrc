@@ -1,0 +1,27 @@
+//! Moved from test_strings.Strings.
+
+class Plain {
+	public i64 n = 1;
+	public void clear() {}
+}
+
+/// But what gives no value has none.
+void fStringErrorsAreReported1() {
+	Plain p = Plain();
+	Console.print(f"{p.clear()}"); // 19: error E0103: expected a value, found void
+}
+
+/// A bare untyped literal inside {} cannot infer its number type.
+void fStringErrorsAreReported2() {
+	Console.print(f"{1 + 2}"); // 21: error E0104: can't infer which number type this is
+}
+
+/// `@bytes` returns Address<u8>, which only a @native package can use directly.
+void stringErrorsAreReported2() {
+	var p = @bytes("hi"); // 10: error E0123: only a package with `native = true` can name 'Address'
+}
+
+/// Type mismatches report the string type cleanly.
+void stringErrorsAreReported3() {
+	i64 x = "hello"; // 10: error E0103: expected i64, found string
+}

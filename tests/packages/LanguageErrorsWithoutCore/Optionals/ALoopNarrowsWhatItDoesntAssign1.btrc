@@ -1,0 +1,59 @@
+//! Moved from test_optionals.Optionals.
+
+class Node {
+	public i64 value = 0;
+	public Node? next = null;
+
+	public Node(i64 value) {
+		self.value = value;
+	}
+}
+
+i64 valueOf(Node? node) {
+	if (node == null) {
+		return -1;
+	}
+	return node.value;
+}
+
+void aLoopNarrowsWhatItDoesntAssign1() {
+	i64? a = 5;
+	while (true) {
+		Console.print(a); // 17: error E0119: this may have no value: check it with `!= null` first
+		a = null;
+	}
+}
+
+void aLoopNarrowsWhatItDoesntAssign2() {
+	i64? a = null;
+	while (true) {
+		a = 5;
+		break;
+	}
+	Console.print(a); // 16: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aLoopNarrowsWhatItDoesntAssign3() {
+	i64 total = 0;
+	for (i64? a = 5; a != null; total += a) { // 39: error E0119: this may have no value: check it with `!= null` first
+		a = null;
+	}
+}
+
+void aLoopNarrowsWhatItDoesntAssign4() {
+	i64? a = 5;
+	do {
+		a = 6;
+		if (true) {
+			a = null;
+			continue;
+		}
+	} while (a > 5); // 11: error E0119: this may have no value: check it with `!= null` first
+}
+
+void onlyAVariableIsNarrowed1() {
+	Node head = Node(1);
+	if (head.next != null) {
+		Console.print(head.next.value); // 26: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}

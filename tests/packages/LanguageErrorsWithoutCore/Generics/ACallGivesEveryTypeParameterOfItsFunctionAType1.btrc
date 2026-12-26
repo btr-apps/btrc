@@ -1,0 +1,9 @@
+//! Moved from test_language.Generics.
+
+i64 zero<T>() {
+	return 0;
+}
+
+void aCallGivesEveryTypeParameterOfItsFunctionAType1() {
+	Console.print(zero()); // 16: error E0104: can't infer which type 'T' is: write it out in the call
+}

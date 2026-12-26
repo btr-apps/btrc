@@ -1,0 +1,9 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	public i64 bad { get { return 1; } set { return 1; } } // 43: error E0103: 'return' can't have a value here: this function returns nothing
+}
+
+void propertyMisusesReportRealNames9() {
+	Console.print(true);
+}

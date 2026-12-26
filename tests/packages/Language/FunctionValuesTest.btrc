@@ -1,0 +1,62 @@
+//! Moved from test_functions.FunctionValues.
+
+import Library.Testing.Test;
+
+i64 triple(i64 x) { return x * 3; }
+
+T id<T>(T x) { return x; }
+
+enum Edit { None, Gain(i64 amount) }
+
+interface IArea { i64 area(); }
+
+class Shape implements IArea {
+	public i64 side;
+	public Shape(i64 s) { self.side = s; }
+	public i64 area() { return self.side * self.side; }
+	public static i64 add(i64 a, i64 b) { return a + b; }
+}
+
+class TallShape extends Shape {
+	public TallShape(i64 s) { super(s); }
+	public override i64 area() { return self.side * 10; }
+}
+
+class Box<T> {
+	public T value;
+	public Box(T v) { self.value = v; }
+	public static Box<T> make(T v) { return Box<T>(v); }
+}
+
+class Holder {
+	public Function<i64(i64)> cb;
+	public Holder(Function<i64(i64)> f) { self.cb = f; }
+	public Function<i64(i64)> handler { get => self.cb; }
+	public i64 run(i64 x) { return self.cb(x); }
+}
+
+@test void topLevelStaticEnumBoundFieldAndPropertyCallables() {
+	Test.prints(["12", "7", "9", "5", "40", "40", "8", "18", "21", "24", "27"]);
+	Function<i64(i64)> f1 = triple;
+	Console.print(f1(4));
+	Function<i64(i64)> f2 = id;
+	Console.print(f2(7));
+	var f3 = Shape.add;
+	Console.print(f3(4, 5));
+	Function<Edit(i64)> mkEdit = Edit.Gain;
+	switch (mkEdit(5)) { case Edit.None: Console.print(i64(0)); case Edit.Gain(a): Console.print(a); }
+	Shape s = TallShape(4);
+	var boundVirtual = s.area;
+	Console.print(boundVirtual());
+	IArea iface = s;
+	var boundIface = iface.area;
+	Console.print(boundIface());
+	Function<Box<i64>(i64)> mkBox = Box.make;
+	Console.print(mkBox(8).value);
+	var h = Holder(triple);
+	Console.print(h.run(6));
+	Console.print(h.cb(7));
+	Console.print(h.handler(8));
+	Holder? maybe = h;
+	if (maybe != null) { Console.print(maybe.cb(9)); }
+}

@@ -1,0 +1,17 @@
+//! Moved from test_enums.Enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// Non-foldable constant / float narrow / character & alias duplicate checks.
+void switchErrors11() {
+	switch (i64(1)) {
+		case i64(f64(1.5)): Console.print(i64(1)); // 8: error E0135: branch value must be an integer constant
+		default: Console.print(i64(2));
+	}
+}
