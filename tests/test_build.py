@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import queries, scheduler, toolchain  # noqa: E402
-from btrc.build import Result, build, kept, packed, state_path  # noqa: E402
+from btrc.build import FORM, Result, build, kept, packed, state_key, state_path  # noqa: E402
 from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
@@ -488,6 +488,17 @@ class Cache(unittest.TestCase):
         shutil.copytree(workspace.package, checkout, ignore=shutil.ignore_patterns("build"))
         result = build(checkout, workspace.store, language=workspace.language)
         self.assertEqual((result.ran(), result.diagnostics), ([], []))
+
+    def test_a_sweep_passes_over_the_state_of_another_version(self):
+        workspace = Workspace(self)
+        self.assertEqual(workspace.build().diagnostics, [])
+        path = Path(state_path(str(workspace.package), here(), ""))
+        state = path.read_bytes().replace(FORM, FORM.replace(b"btrc", b"BTRC"), 1)
+        path.write_bytes(state)
+        Path(state_key(workspace.store, state)).touch()
+        self.assertGreater(Store(workspace.store).sweep(0), 0)
+        result = workspace.build()
+        self.assertEqual((result.diagnostics, workspace.output(result)), ([], HELLO))
 
     def test_a_sweep_while_another_process_writes(self):
         folder = tempfile.TemporaryDirectory()
