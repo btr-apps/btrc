@@ -39,6 +39,11 @@ const u64 MTL_STORAGE_MODE_PRIVATE = 2;
 const u64 MTL_VB_BASE_INDEX = 30;
 const u64 MTL_FIRST_VERTEX_BUFFER_INDEX = 23;
 const i64 MTL_VERTEX_BUFFERS = 8;
+/// Where the functions that btrc compiles find how many bytes each of their buffers has, and what they call it: spec/targets/metal.btrd.
+const u64 MTL_BUFFER_BYTES_INDEX = 22;
+const string MTL_BUFFER_BYTES_NAME = "btrc_qbytes";
+/// Stands for them among the binding numbers that a function reads.
+const u64 METAL_BUFFER_BYTES = 0x8000000000000000;
 
 // `MTLGPUFamily`: Apple's families follow this number. Metal 3 and the Macs without an Apple GPU have others.
 const i64 MTL_FAMILY_APPLE = 1000;
@@ -139,9 +144,9 @@ struct MetalFacts {
 
 /// A buffer, in memory that the CPU and the GPU share.
 class MetalBufferEntry {
-	MTLObject buffer;
+	const MTLObject buffer;
 	// Where the CPU sees the buffer. It stays the same for as long as the buffer exists.
-	RawVoidPtr memory;
+	const RawVoidPtr memory;
 	i64 byteLength;
 	// Number of the last committed command buffer that uses this one.
 	i64 lastCommit = 0;
@@ -158,8 +163,8 @@ class MetalTextureEntry {
 	MTLObject? texture;
 	// The same texels in the linear form of an sRGB format, once a copy needed them.
 	MTLObject? linearView = null;
-	GPUTextureDesc desc;
-	Vector<MipLevelLayout> mips;
+	const GPUTextureDesc desc;
+	const Vector<MipLevelLayout> mips;
 
 	MetalTextureEntry(MTLObject? texture, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.texture = texture;
@@ -210,7 +215,7 @@ u64 metalReads(GPUPipelineFacts facts, BindingStage stage) {
 
 /// What a draw needs to know of its pipeline.
 struct MetalDrawFacts {
-	// The bindings that the vertex function and the pixel function read.
+	// The bindings that the vertex function and the pixel function read, and whether they read `METAL_BUFFER_BYTES`.
 	const u64 firstReads;
 	const u64 pixelReads;
 	const u64 primitive;
@@ -225,18 +230,18 @@ struct MetalRenderPipelineEntry {
 	const u64 winding;
 	const DepthBias depthBias;
 
-	MetalRenderPipelineEntry(MTLObject pso, MTLObject? depthStencilState, RenderPipelineDesc desc, GPUPipelineFacts facts) {
+	MetalRenderPipelineEntry(MTLObject pso, MTLObject? depthStencilState, RenderPipelineDesc desc, GPUPipelineFacts facts, u64 firstBytes, u64 pixelBytes) {
 		self.pso = pso;
 		self.depthStencilState = depthStencilState;
-		self.draw = MetalDrawFacts(metalReads(facts, BindingStage.First), metalReads(facts, BindingStage.Pixel), u64(metalTopology(desc.topology)));
+		self.draw = MetalDrawFacts(metalReads(facts, BindingStage.First) | firstBytes, metalReads(facts, BindingStage.Pixel) | pixelBytes, u64(metalTopology(desc.topology)));
 		self.cullMode = u64(metalCullMode(desc.cullMode));
 		self.winding = u64(metalFrontFaceWinding(desc.frontFace));
 		self.depthBias = desc.depthStencil.depthBias || DepthBias();
 	}
 }
 
-/// What a dispatch needs to know of its pipeline: the bindings that the kernel reads, and the size of its workgroups,
-/// which Metal wants with each dispatch.
+/// What a dispatch needs to know of its pipeline: the bindings that the kernel reads, with `METAL_BUFFER_BYTES` if it does, and the
+/// size of its workgroups, which Metal wants with each dispatch.
 struct MetalKernelFacts {
 	const u64 reads;
 	const MTLSize workgroup;
@@ -247,21 +252,21 @@ struct MetalComputePipelineEntry {
 	const MTLObject pso;
 	const MetalKernelFacts kernel;
 
-	MetalComputePipelineEntry(MTLObject pso, GPUPipelineFacts facts, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+	MetalComputePipelineEntry(MTLObject pso, GPUPipelineFacts facts, u64 bytes, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
 		self.pso = pso;
-		self.kernel = MetalKernelFacts(metalReads(facts, BindingStage.First), MTLSize(u64(workgroupX), u64(workgroupY), u64(workgroupZ)));
+		self.kernel = MetalKernelFacts(metalReads(facts, BindingStage.First) | bytes, MTLSize(u64(workgroupX), u64(workgroupY), u64(workgroupZ)));
 	}
 }
 
 /// The Metal objects of the open resources, by their handles.
 class MetalObjects {
-	HandleMap<GPUBuffer, MetalBufferEntry> buffers = HandleMap<GPUBuffer, MetalBufferEntry>();
-	HandleMap<GPUTexture, MetalTextureEntry> textures = HandleMap<GPUTexture, MetalTextureEntry>();
-	HandleMap<GPUSampler, MTLObject> samplers = HandleMap<GPUSampler, MTLObject>();
-	HandleMap<GPURenderPipeline, MetalRenderPipelineEntry> renderPipelines = HandleMap<GPURenderPipeline, MetalRenderPipelineEntry>();
-	HandleMap<GPUComputePipeline, MetalComputePipelineEntry> computePipelines = HandleMap<GPUComputePipeline, MetalComputePipelineEntry>();
+	const HandleMap<GPUBuffer, MetalBufferEntry> buffers = HandleMap<GPUBuffer, MetalBufferEntry>();
+	const HandleMap<GPUTexture, MetalTextureEntry> textures = HandleMap<GPUTexture, MetalTextureEntry>();
+	const HandleMap<GPUSampler, MTLObject> samplers = HandleMap<GPUSampler, MTLObject>();
+	const HandleMap<GPURenderPipeline, MetalRenderPipelineEntry> renderPipelines = HandleMap<GPURenderPipeline, MetalRenderPipelineEntry>();
+	const HandleMap<GPUComputePipeline, MetalComputePipelineEntry> computePipelines = HandleMap<GPUComputePipeline, MetalComputePipelineEntry>();
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GPUTexture, MetalSwapchainState> swapchains = HandleMap<GPUTexture, MetalSwapchainState>();
+	const HandleMap<GPUTexture, MetalSwapchainState> swapchains = HandleMap<GPUTexture, MetalSwapchainState>();
 
 	MetalObjects() {}
 
@@ -304,10 +309,11 @@ class MetalObjects {
 }
 
 /// Adds to `found` the bindings that a compiled function uses, as Metal reflects them. Those of a vertex function
-/// include the vertex buffers.
-void addMetalNeeds(Vector<GPUBindingNeed> found, MTLObject? bindings, BindingStage stage, bool vertex = false) {
+/// include the vertex buffers. Returns `METAL_BUFFER_BYTES` if the function reads how many bytes its buffers have, and otherwise 0.
+u64 addMetalNeeds(Vector<GPUBindingNeed> found, MTLObject? bindings, BindingStage stage, bool vertex = false) {
+	u64 bytes = 0;
 	if (bindings == null) {
-		return;
+		return bytes;
 	}
 	u64 count = NSArray_count(bindings);
 	for (u64 i = 0; i < count; i += 1) {
@@ -319,7 +325,9 @@ void addMetalNeeds(Vector<GPUBindingNeed> found, MTLObject? bindings, BindingSta
 		u64 index = MTLBinding_index(binding);
 		bool readOnly = MTLBinding_access(binding) == MTL_BINDING_READ_ONLY;
 		if (type == MTL_BINDING_BUFFER) {
-			if (!vertex || index < MTL_FIRST_VERTEX_BUFFER_INDEX) {
+			if (index == MTL_BUFFER_BYTES_INDEX && NSString_UTF8String(MTLBinding_name(binding)) == MTL_BUFFER_BYTES_NAME) {
+				bytes = METAL_BUFFER_BYTES;
+			} else if (!vertex || index < MTL_FIRST_VERTEX_BUFFER_INDEX) {
 				ShaderBindingKind kind = readOnly ? ShaderBindingKind.Buffer : ShaderBindingKind.StorageBuffer;
 				found.push(GPUBindingNeed(stage, i32(index), kind, readOnly, i64(MTLBufferBinding_bufferDataSize(binding))));
 			}
@@ -336,6 +344,7 @@ void addMetalNeeds(Vector<GPUBindingNeed> found, MTLObject? bindings, BindingSta
 			throw InvalidArgumentError(f"argument {index} of the Metal function is neither a buffer, a texture nor a sampler, and nothing can be bound to it");
 		}
 	}
+	return bytes;
 }
 
 /// What a Metal function takes the texture `binding` for. It doesn't name the format of one that it writes.

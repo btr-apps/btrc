@@ -119,7 +119,8 @@ symbols = [
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:", "NSView.isFlipped", "NSView.setWantsLayer:", "NSView.layer",
 	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded", "NSView.className", "NSView.setToolTip:", "NSView.toolTip", "NSView.setMenu:",
-	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.setAccessibilityRole:", "NSAccessibility.accessibilityRole", "NSAccessibilityStaticTextRole", "NSAccessibility.accessibilityLabel",
+	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.setAccessibilityValueDescription:", "NSAccessibility.accessibilityValueDescription",
+	"NSAccessibility.setAccessibilityRole:", "NSAccessibility.accessibilityRole", "NSAccessibilityStaticTextRole", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
@@ -137,7 +138,6 @@ symbols = [
 	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.alloc", "NSImage.initWithCGImage:size:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
 	"NSFontManager.sharedFontManager", "NSFontManager.fontWithFamily:traits:weight:size:", "NSFontManager.weightOfFont:", "NSFont.pointSize",
@@ -333,7 +333,7 @@ mode = "objcBlock"
 c-result = "void"
 result = "void"
 params = [
-	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "handle", handle = "CFRunLoopObserver" },
+	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "view", view = "ForeignReadView" },
 	{ name = "activity", c-type = "CFRunLoopActivity", type = "u64" },
 ]
 

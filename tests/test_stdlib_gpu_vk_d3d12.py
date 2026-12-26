@@ -15,7 +15,7 @@ from unittest import mock
 
 import native_sdks
 import real_headers
-from gpu_debug_layer import add_debug_layer, without_layer
+from gpu_debug_layer import add_debug_layer, with_layer, without_layer
 from gpu_expected import needs_gpu, no_gpu
 from test_stdlib_gpu_xplat import (
     FRAME_COUNT_SRC,
@@ -569,7 +569,6 @@ MemoryRange<u8> compileHlsl(string name, string profile, string source) {
 """
 
 LIVE_D3D12_SRC = """import Library.GPU.NativeDevice;
-import LiveD3d12.DebugLayer;
 import LiveD3d12.RawHlsl;
 """ + LIVE_SCENES_SRC + HLSL_KERNEL_SRC + """
 ShaderModule kernel(string name, GPUShaderStage stage, string profile, string source, i32 group = 1) {
@@ -577,7 +576,6 @@ ShaderModule kernel(string name, GPUShaderStage stage, string profile, string so
 }
 
 void main() {
-\tDebugLayer layer = DebugLayer.start();
 \tGPUDevice gpu = createForBackend(GPUBackendKind.D3D12); try {
 \t\trunLive(
 \t\t\tgpu,
@@ -588,7 +586,6 @@ void main() {
 \t\t\tfalse
 \t\t);
 \t} finally { gpu.close(); }
-\tlayer.finish();
 }
 """
 
@@ -810,8 +807,8 @@ def find_wine() -> Path | None:
 
 
 def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
-    """A Windows program of `source`, which can import `<name>.RawHlsl` to compile HLSL, and `<name>.DebugLayer`."""
-    app = make_gpu_app(tmp, name, source)
+    """A Windows program of `source`, which can import `<name>.RawHlsl` to compile HLSL. Direct3D's debug layer looks on, where there is one."""
+    app = make_gpu_app(tmp, name, with_layer(source, name))
     tables(app, HLSL_TOML.replace("LiveD3d12", name))
     (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
     add_debug_layer(app, name)
@@ -840,12 +837,15 @@ WINE_TELLS = {"WINEDEBUG": "fixme-all,err+all,warn+d3d,warn+d3d12,warn+dxgi,warn
 
 
 def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str]:
-    """Runs `exe` on Windows, or with Wine and no display. `driver_log` of the result has what Wine and vkd3d wrote."""
+    """Runs `exe` on Windows, or with Wine and no display. `driver_log` of the result has what Wine and vkd3d wrote.
+    An error that Direct3D's debug layer found fails the test."""
     wine = find_wine()
     env = {k: x for k, x in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", **WINE_TELLS, "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
     if wine is None:
-        return subprocess.run([exe], capture_output=True, text=True, timeout=300, env=env)
+        ran = subprocess.run([exe], capture_output=True, text=True, timeout=300, env=env)
+        ran.stdout = without_layer(ran.stdout)
+        return ran
     # Wine writes its own setup and font warnings to the host's stderr. Redirect inside Windows
     # so the test still sees every byte the program writes, including when it succeeds.
     errors = exe.with_suffix(".stderr")
@@ -856,6 +856,7 @@ def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str
         raise RuntimeError(f"Wine did not launch {exe.name}: {ran.stderr}")
     ran.driver_log = "\n".join(line for line in ran.stderr.splitlines() if "Unsupported format" not in line)
     ran.stderr = errors.read_text()
+    ran.stdout = without_layer(ran.stdout)
     return ran
 
 
@@ -870,7 +871,7 @@ class GpuD3d12LiveTests(unittest.TestCase):
             proc = run_windows_program(build_d3d12_program(tmp, "LiveD3d12", LIVE_D3D12_SRC), tmp)
         needs_gpu(proc)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        device, *lines = without_layer(proc.stdout)
+        device, *lines = proc.stdout.splitlines()
         print(device, file=sys.stderr)
         # Without the frame times: `Clock` returns 0 on Windows.
         self.assertEqual(lines, LIVE_RESULT[:3] + LIVE_RESULT[4:])

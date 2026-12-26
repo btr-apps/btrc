@@ -430,7 +430,7 @@ void main() {
 	try {
 		Commands commands = session.commands;
 		State<bool> isOpen = State(false);
-		commands.register(Command("song.export", "Export Song", "Writes a WAV file", "Cmd+E"), (_arguments) => {
+		commands.register(Command("song.export", "Export Song", "Writes a WAV file", "Primary+E"), (_arguments) => {
 			Console.print("exported");
 			return JSONValue.Null;
 		});
@@ -733,12 +733,12 @@ class Screens(test_stdlib_ui.UiProgram):
     def test_a_command_is_found_by_a_part_of_its_name(self):
         self.assertEqual(self._run_ui_prog(PALETTE), [
             "closed: [Song]",
-            "open: [Song] [Export Song] [Writes a WAV file] [Cmd+E] [Play]",
+            "open: [Song] [Export Song] [Writes a WAV file] [Ctrl+E] [Play]",
             "has the focus: true",
-            "typed: [Song] [Export Song] [Writes a WAV file] [Cmd+E]",
+            "typed: [Song] [Export Song] [Writes a WAV file] [Ctrl+E]",
             "exported",
             "after a click: [Song]",
-            "open again: [Song] [Export Song] [Writes a WAV file] [Cmd+E] [Play] [Stop]",
+            "open again: [Song] [Export Song] [Writes a WAV file] [Ctrl+E] [Play] [Stop]",
         ])
 
     def test_a_command_that_needs_a_confirmation_asks_first(self):

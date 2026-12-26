@@ -34,6 +34,8 @@ class NodeHandlers {
 	@ui Function<(i64, bool?)()>? branch = null;
 	/// Hears that the node has faded and isn't seen any more.
 	@ui Function<void()>? gone = null;
+	/// The node's value as a person reads it, such as "-6 dB".
+	@ui Function<string()>? valueText = null;
 	/// The commands of its menu.
 	@ui Function<Vector<Command>()>? menu = null;
 

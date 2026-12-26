@@ -6,7 +6,8 @@
 //!
 //! No width depends on a height. So a label that gets less room than its text wants is broken into lines after the widths are
 //! known, and only when its height is another one than in the last frame everything gets its height again. In the same way a row whose
-//! label and control don't fit beside each other is stacked.
+//! label and control don't fit beside each other is stacked. On a system whose scroll bars take room, everything is placed with them first,
+//! and once more if a content turns out to have nothing to scroll.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
@@ -19,6 +20,8 @@ import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 const f64 LAYOUT_EPS = 0.001;
+/// By how much a content has to be longer than its scroll view before there is something to scroll.
+const f64 HALF_POINT = 0.5;
 
 /// The room between a label and the control below it, in a row that has no room for both beside each other.
 const f64 STACKED_GAP = 4.0;
@@ -41,9 +44,14 @@ struct GridCell {
 	return Math.abs(now - before) > LAYOUT_EPS;
 }
 
-/// Whether a node with these `flags` has its label above its control now.
+/// Whether a node with these `flags` has its label above its control now, or its buttons above each other.
 @inline @ui bool isStackedRow(u32 flags) {
 	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
+}
+
+/// Whether the row at `s` is one of a form, with a label and a control. The other rows that can stack have only buttons.
+@inline @ui bool isFormRow(NodeStorage st, i64 s) {
+	return st.kinds[s] == ControlKind.Row;
 }
 
 /// Whether the node at `s` is a sheet at the lower edge of the window, which takes no room from the views around it.
@@ -82,6 +90,20 @@ public class LayoutEngine {
 	private f64 solvedWidth = 0.0;
 	private f64 solvedHeight = 0.0;
 	private f64 solvedScale = 0.0;
+
+	/// How much room a scroll bar takes beside what it scrolls: `ViewLook.barRoom`.
+	private f64 roomOfBar = 0.0;
+
+	f64 barRoom {
+		get => self.roomOfBar;
+		set {
+			f64 room = Math.isFinite(value) ? Math.max(0.0, value) : 0.0;
+			if (room != self.roomOfBar) {
+				self.roomOfBar = room;
+				self.solvedTree = null;
+			}
+		}
+	}
 
 	/// How much larger the person has the texts than usual, or 0 before the backend was asked.
 	private f64 textScale = 0.0;
@@ -152,7 +174,8 @@ public class LayoutEngine {
 		return word;
 	}
 
-	/// How wide the row in slot `s` has to be for its label and its control to lie beside each other without a word that is broken.
+	/// How wide the row in slot `s` has to be for its label and its control, or its buttons, to lie beside each other without a word that is
+	/// broken or cut off.
 	@ui private f64 leastRowWidth(NodeStorage st, i64 s) {
 		f64 fixed = 0.0;
 		f64 shares = 0.0;
@@ -163,7 +186,7 @@ public class LayoutEngine {
 			if (hasPlace(st, ch)) {
 				f64 share = st.flexGrows[ch];
 				bool isText = st.kinds[ch] == ControlKind.Label && st.prefW[ch] <= 0.0;
-				f64 least = isText ? self.wordWidth(st, ch) : self.frame.leastW[ch] * (share > 0.0 ? LONG_CONTROL_LEAST : 1.0);
+				f64 least = isText ? self.wordWidth(st, ch) : self.frame.leastW[ch] * (share > 0.0 && isFormRow(st, s) ? LONG_CONTROL_LEAST : 1.0);
 				if (share > 0.0) {
 					shares += share;
 					perShare = Math.max(perShare, least / share);
@@ -194,6 +217,79 @@ public class LayoutEngine {
 			}
 		}
 		return isOther;
+	}
+
+	/// Has every scroll view of the first `count` nodes begin with its bars, where they take room. Returns whether there is one.
+	@ui private bool beginBars(NodeStorage st, i64 count) {
+		bool isAny = false;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 s = self.frame.topoSlots[i];
+			u32 flags = st.flags[s];
+			if ((flags & NODE_FLAG_LEAVES_BARS) == 0) {
+				continue;
+			}
+			u32 bars = 0;
+			if (self.roomOfBar > 0.0) {
+				switch (st.viewportModes[s]) {
+					case ViewportMode.ScrollY:
+						bars = NODE_FLAG_BAR_DOWN;
+					case ViewportMode.ScrollX:
+						bars = NODE_FLAG_BAR_ACROSS;
+					case ViewportMode.PanZoom2D:
+						bars = NODE_FLAG_BARS;
+					case ViewportMode.Fixed:
+						bars = 0;
+				}
+			}
+			st.flags[s] = flags & (~NODE_FLAG_BARS) | bars;
+			isAny = isAny || bars != 0;
+		}
+		return isAny;
+	}
+
+	/// Takes away the bars that have nothing to scroll, and returns whether there was one. The room of a bar can make a text longer that
+	/// is broken, and never shorter. So a content that fits beside its bar fits without it too, and one that only fits without it keeps
+	/// it. That way the bar depends on the content and the size of the view alone, and doesn't come and go.
+	@ui private bool dropBars(NodeStorage st, i64 count) {
+		bool isOther = false;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 s = self.frame.topoSlots[i];
+			u32 bars = st.flags[s] & NODE_FLAG_BARS;
+			if ((st.flags[s] & NODE_FLAG_LEAVES_BARS) == 0 || bars == 0) {
+				continue;
+			}
+			u32 needed = bars & self.neededBars(st, s);
+			if (needed != bars) {
+				st.flags[s] = st.flags[s] & (~NODE_FLAG_BARS) | needed;
+				isOther = true;
+			}
+		}
+		return isOther;
+	}
+
+	/// The bars of the scroll view in slot `s` that have something to scroll. In one that scrolls both ways, the bar for one way takes
+	/// room from the other.
+	@ui private u32 neededBars(NodeStorage st, i64 s) {
+		i64 ch = st.firstChildren[s];
+		if (ch < 0 || !hasPlace(st, ch)) {
+			return 0;
+		}
+		f64 overW = self.limitedWidth(st, ch, self.frame.measW[ch]) - (self.frame.currW[s] - st.padL[s] - st.padR[s]);
+		f64 overH = self.limitedHeight(st, ch, self.frame.measH[ch]) - (self.frame.currH[s] - st.padT[s] - st.padB[s]);
+		bool isBoth = st.viewportModes[s] == ViewportMode.PanZoom2D;
+		bool isWider = overW > HALF_POINT || isBoth && overH > HALF_POINT && overW > HALF_POINT - self.roomOfBar;
+		bool isHigher = overH > HALF_POINT || isBoth && overW > HALF_POINT && overH > HALF_POINT - self.roomOfBar;
+		return (isHigher ? NODE_FLAG_BAR_DOWN : 0) | (isWider ? NODE_FLAG_BAR_ACROSS : 0);
+	}
+
+	/// Where the scroll view `node` shows its content in the window: its place without the bars beside it. Null before a layout.
+	public Rect? shownOf(ViewTree tree, Handle<View> node) {
+		Rect? place = self.frame.rectOf(tree, node);
+		if (place == null) {
+			return null;
+		}
+		var (isDown, isAcross) = tree.barsOf(node);
+		return Rect(place.x, place.y, Math.max(0.0, place.width - (isDown ? self.roomOfBar : 0.0)), Math.max(0.0, place.height - (isAcross ? self.roomOfBar : 0.0)));
 	}
 
 	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout.
@@ -354,7 +450,7 @@ public class LayoutEngine {
 		} else {
 			bool isStacked = isStackedRow(st.flags[s]);
 			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
-			gap = isStacked ? STACKED_GAP : gap;
+			gap = isStacked && isFormRow(st, s) ? STACKED_GAP : gap;
 			f64 sumW = 0.0;
 			f64 sumH = 0.0;
 			f64 maxW = 0.0;
@@ -596,10 +692,14 @@ public class LayoutEngine {
 		f64 innerW = Math.max(0.0, fr.currW[s] - left - st.padR[s]);
 		f64 innerH = Math.max(0.0, fr.currH[s] - top - st.padB[s]);
 		bool isStacked = isStackedRow(st.flags[s]);
-		f64 gap = isStacked ? STACKED_GAP : st.gaps[s];
+		// A label stands above its control, but the last button above the others.
+		bool isUpward = isStacked && !isFormRow(st, s);
+		f64 gap = isStacked && !isUpward ? STACKED_GAP : st.gaps[s];
 		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
 		LayoutAlign align = st.alignments[s];
 		ViewportMode scrolled = st.viewportModes[s];
+		innerW = Math.max(0.0, innerW - ((st.flags[s] & NODE_FLAG_BAR_DOWN) != 0 ? self.roomOfBar : 0.0));
+		innerH = Math.max(0.0, innerH - ((st.flags[s] & NODE_FLAG_BAR_ACROSS) != 0 ? self.roomOfBar : 0.0));
 
 		f64 fixedMain = 0.0;
 		f64 totalFlex = 0.0;
@@ -656,7 +756,8 @@ public class LayoutEngine {
 					f64 w = self.limitedWidth(st, ch, horiz ? mainSz : crossSz);
 					f64 h = self.limitedHeight(st, ch, horiz ? crossSz : mainSz);
 					f64 crossOff = alignedOffset(childAlign, crossAvail - (horiz ? h : w));
-					fr.place(ch, horiz ? cursor : left + crossOff, horiz ? top + crossOff : cursor, w, h);
+					f64 down = isUpward ? 2.0 * top + innerH - cursor - h : cursor;
+					fr.place(ch, horiz ? cursor : left + crossOff, horiz ? top + crossOff : down, w, h);
 					cursor += (horiz ? w : h) + gap;
 				}
 			}
@@ -735,6 +836,17 @@ public class LayoutEngine {
 		}
 	}
 
+	/// Places the first `count` nodes, with the rows stacked that are too narrow and the texts broken where they have to be.
+	@ui private void settle(ViewTree tree, NodeStorage st, i64 count, f64 width, f64 height, f64 scale) {
+		self.placeAll(tree, st, count, width, height);
+		if (self.stackRows(st, count)) {
+			self.placeAll(tree, st, count, width, height);
+		}
+		if (self.breakLabels(st, count, scale)) {
+			self.placeAll(tree, st, count, width, height);
+		}
+	}
+
 	/// Places every visible node from `rootSlot` on, and returns how many have moved.
 	@ui private i64 solveAll(ViewTree tree, i64 rootSlot, f64 viewportWidth, f64 viewportHeight, f64 backingScale) {
 		LayoutFrame fr = self.frame;
@@ -800,12 +912,11 @@ public class LayoutEngine {
 		}
 
 		// Passes 2 to 4: the size that each node wants, from the leaves up, and then its place in its parent, from the root down.
-		self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
-		if (self.stackRows(st, topoLen)) {
-			self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
-		}
-		if (self.breakLabels(st, topoLen, backingScale)) {
-			self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
+		bool hasBars = self.beginBars(st, topoLen);
+		self.settle(tree, st, topoLen, viewportWidth, viewportHeight, backingScale);
+		// A view that is wider without its bar can take the bar from the one around it, so this goes on until none is taken away.
+		while (hasBars && self.dropBars(st, topoLen)) {
+			self.settle(tree, st, topoLen, viewportWidth, viewportHeight, backingScale);
 		}
 
 		// Pass 5: top-down absolute position accumulation with `backingScale` edge snapping.

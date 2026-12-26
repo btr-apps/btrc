@@ -45,7 +45,7 @@ void copySoftwareTexture(SoftwareTextureData src, TextureRegion from, SoftwareTe
 	}
 }
 
-/// Attaches `tex` as color target `index`, and clears it if the pass asks for that.
+/// Attaches `tex` as color target `index`, and clears it if the pass asks for that, or spoils it if the pass doesn't care.
 void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch, i32 index, SoftwareTextureData tex, ColorAttachmentDesc desc) {
 	if (index == 0) {
 		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
@@ -53,14 +53,18 @@ void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch,
 	rasterizer.setColorTarget(index, tex, desc.mipLevel, desc.arrayLayer);
 	if (desc.loadOp == GPULoadOp.Clear) {
 		clearSoftwareColor(tex, desc.mipLevel, desc.arrayLayer, desc.clearColor, scratch);
+	} else if (desc.loadOp == GPULoadOp.DontCare) {
+		spoilSoftwareColor(tex, desc.mipLevel, desc.arrayLayer);
 	}
 }
 
-/// Attaches `tex` as depth and stencil target, and clears what the pass asks for.
+/// Attaches `tex` as depth and stencil target, and clears what the pass asks for, or spoils what it doesn't care about.
 void attachSoftwareDepth(SoftwareRasterizer rasterizer, SoftwareTextureData tex, DepthStencilAttachmentDesc desc) {
 	if (rasterizer.activeColorCount == 0) {
 		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}
 	rasterizer.setDepthTarget(tex, desc.mipLevel, desc.arrayLayer);
-	clearSoftwareDepthStencil(tex, desc.mipLevel, desc.arrayLayer, desc.depthLoadOp == GPULoadOp.Clear ? desc.clearDepth : null, desc.stencilLoadOp == GPULoadOp.Clear ? desc.clearStencil : null);
+	f32? depth = desc.depthLoadOp == GPULoadOp.Load ? null : (desc.depthLoadOp == GPULoadOp.Clear ? desc.clearDepth : SW_SPOILED_DEPTH);
+	u8? stencil = desc.stencilLoadOp == GPULoadOp.Load ? null : (desc.stencilLoadOp == GPULoadOp.Clear ? desc.clearStencil : SW_SPOILED_STENCIL);
+	clearSoftwareDepthStencil(tex, desc.mipLevel, desc.arrayLayer, depth, stencil);
 }

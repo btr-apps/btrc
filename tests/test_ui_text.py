@@ -6,6 +6,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 import unittest
@@ -435,6 +436,41 @@ void main() {
 }
 """
 
+# The values that a screen reader hears: from the tree, and from the controls of AppKit where `ASK` reads those.
+VALUES = """import Library.Commands.{Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+IMPORTS
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, ValueText};
+import Library.UI.View.{UI, View};
+
+void main() {
+	Commands commands = Commands();
+	Parameter gain = commands.number("gain", "Gain", -6.0, min = -60.0, max = 12.0, unit = Unit.Decibels);
+	State<f64> size = State(12.0);
+	State<f64> share = State(0.5);
+	OPEN
+	try {
+		ATTACHED
+		Vector<View> values = [UI.slider(gain), UI.slider(size, 8.0, 40.0), UI.slider(share)];
+		UI.window("Values", 300, 200).body(UI.column([values[0], values[1], values[2]])).mount(session.host);
+		session.sync();
+		string first = "";
+		for each in values { first = f"{first}[{ASK}]"; }
+		Console.print(first);
+		session.host.dispatchSlider(values[0].handle, 1.0, true);
+		size.value = 20.0;
+		share.value = 0.75;
+		session.sync();
+		string then = "";
+		for each in values { then = f"{then}[{ASK}]"; }
+		Console.print(then);
+	} finally { session.close(); }
+	END
+}
+"""
+
 
 class Text(test_stdlib_ui.UiProgram):
     packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
@@ -466,6 +502,24 @@ class Text(test_stdlib_ui.UiProgram):
         """The lines begin at the start, lie in the middle or end at the end of the label."""
         self.assertEqual(self._run_ui_prog(ALIGNED), [
             "start, start", "middle, middle", "end, end", "end, end", "said false, true", "digits true, others false", "heading true, others false"])
+
+    def values(self, imports: str, opened: str, ask: str, attached: str = "", end: str = "") -> list[str]:
+        words = {"IMPORTS": imports, "OPEN": opened, "ATTACHED": attached, "ASK": ask, "END": end}
+        return self._run_ui_prog(functools.reduce(lambda text, word: text.replace(word, words[word]), words, VALUES))
+
+    def test_a_slider_says_its_value_as_a_person_reads_it(self):
+        """A command's number with its unit, another one as the number that it is, and one from 0 to 1 as the system does."""
+        said = self.values("import Library.UI.Inspection;", "UISession session = UISession.headless(300, 200, 60.0);",
+                           "valueTextOf(session.host, each.handle)")
+        self.assertEqual(said, ["[-6 dB][12][]", "[12 dB][20][]"])
+
+    @live_session
+    def test_voiceover_hears_what_a_slider_says(self):
+        said = self.values("import Library.UI.Backends.{AppKitBackend, AppKitReader};",
+                           "AppKitBackend backend = AppKitBackend(ThemeMode.Dark);\n\ttry {\n"
+                           "\tUISession session = UISession.withBackend(backend, 300.0, 200.0, 60.0);",
+                           'backend.shown.valueTextOf(each.handle) || ""', "backend.attachSession(session);", "} finally { backend.close(); }")
+        self.assertEqual(said, ["[-6 dB][12][]", "[12 dB][20][]"])
 
     @live_session
     def test_appkit_breaks_where_the_layout_does(self):

@@ -278,7 +278,11 @@ public class UI {
 		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
 			host.tree.setValue(node, now);
 		});
-		return parameter != null ? slider.labeled(parameter.label) : slider;
+		if (parameter != null) {
+			return slider.labeled(parameter.label).valueText(() => parameter.text);
+		}
+		// The system says how far it is along its track in percent, which is right for a number from 0 to 1.
+		return min == 0.0 && max == 1.0 ? slider : slider.valueText(() => textIn(Unit.None, value.peek()));
 	}
 
 	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that

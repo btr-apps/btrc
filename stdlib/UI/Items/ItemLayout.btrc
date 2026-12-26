@@ -47,22 +47,30 @@ struct ItemPlaces {
 	}
 
 	/// Places `count` items in a view of size `view`. Fitted rows have `heights`, and those of the system are `rowHeight` high.
-	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap, VirtualIndex? heights, f64 rowHeight) {
+	///
+	/// Lines and the `gap` between them are whole pixels of a display with `scale` pixels for each point. So all lines are equally high there,
+	/// and a cell that shows another item is laid out no second time.
+	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap, VirtualIndex? heights, f64 rowHeight, f64 scale) {
 		i64 placed = view.isEmpty ? 0 : count;
 		switch (layout) {
 			case ItemLayout.SystemRows:
-				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, gap, heights, rowHeight);
+				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, gap, heights, rowHeight, scale);
 			case ItemLayout.Rows(height):
-				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(height)), gap, view);
+				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.inPixels(ItemPlaces.checked(height), scale)), gap, view);
 			case ItemLayout.FittedRows(expected):
 				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(expected)), gap, view, heights);
 			case ItemLayout.Grid(least):
 				i64 columns = Math.max(1, i64((view.width + gap) / (ItemPlaces.checked(least) + gap)));
 				f64 side = Math.max(1.0, (view.width - gap * f64(columns - 1)) / f64(columns));
-				return ItemPlaces(placed, false, columns, Size(side, side), gap, view);
+				return ItemPlaces(placed, false, columns, Size(side, ItemPlaces.inPixels(side, scale)), gap, view);
 			case ItemLayout.Strip(width):
-				return ItemPlaces(placed, true, 1, Size(ItemPlaces.checked(width), view.height), gap, view);
+				return ItemPlaces(placed, true, 1, Size(ItemPlaces.inPixels(ItemPlaces.checked(width), scale), view.height), gap, view);
 		}
+	}
+
+	/// The nearest length to `points` in whole pixels, and at least one of them.
+	private static f64 inPixels(f64 points, f64 scale) {
+		return Math.max(1.0 / scale, snapToBackingScale(points, scale));
 	}
 
 	static f64 checked(f64 points) {

@@ -36,13 +36,19 @@ const u32 NODE_FLAG_SMALL_CORNER = 32768;
 const u32 NODE_FLAG_LOOK_CORNER = 7 * NODE_FLAG_SMALL_CORNER;
 /// A view that goes, and is only seen until it has faded: it takes no room and no input.
 const u32 NODE_FLAG_LEAVING = 262144;
+/// A scroll view whose bars the layout decides on, and the bars that stand beside the content now, where they take room: the one at its
+/// side, and the one below it.
+const u32 NODE_FLAG_LEAVES_BARS = 524288;
+const u32 NODE_FLAG_BAR_DOWN = 1048576;
+const u32 NODE_FLAG_BAR_ACROSS = 2097152;
+const u32 NODE_FLAG_BARS = NODE_FLAG_BAR_DOWN | NODE_FLAG_BAR_ACROSS;
 /// A layer that is as large as the whole window, wherever it is in the tree, and takes no room there: the one that dims what is behind a
 /// dialog.
 const u32 NODE_FLAG_OVER_WINDOW = 8388608;
 /// Two bits that hold where the lines of a text lie: 0 when the app doesn't say it, and else one more than the number of its `TextAlign`.
-const u32 NODE_FLAG_TEXT_START = 524288;
+const u32 NODE_FLAG_TEXT_START = 16777216;
 const u32 NODE_FLAG_TEXT_ALIGN = 3 * NODE_FLAG_TEXT_START;
-const u32 NODE_FLAG_EQUAL_DIGITS = 2097152;
+const u32 NODE_FLAG_EQUAL_DIGITS = 67108864;
 const u32 NODE_FLAG_HEADING = 4194304;
 const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
@@ -59,6 +65,11 @@ const f64 DEFAULT_CORNER_RADIUS = 6.0;
 		default:
 			return false;
 	}
+}
+
+/// The bars in the `flags` of a scroll view: whether there is one beside the content, and one below it.
+@inline @noThrow (bool, bool) barsIn(u32 flags) {
+	return ((flags & NODE_FLAG_BAR_DOWN) != 0, (flags & NODE_FLAG_BAR_ACROSS) != 0);
 }
 
 /// A binding that ends with its node, and the next one of the same node.
