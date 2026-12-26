@@ -614,17 +614,17 @@ void main() {
 	bool appleDateHonored = false;
 	if (appleVer != null) {
 		try {
-			appleVer.verifyPeerChain([rootEc.rawDER], "localhost");
+			appleVer.verifyPeerChain(TrustAnchors.joined([rootEc.rawDER]), "localhost");
 		} catch (TLSCertificateError e) {
 			appleRejectsSelfSigned = true;
 		}
 		try {
-			appleVer.verifyPeerChain([Hex.decode("deadbeef")], "localhost");
+			appleVer.verifyPeerChain(TrustAnchors.joined([Hex.decode("deadbeef")]), "localhost");
 		} catch (TLSCertificateError e) {
 			appleBadDerTyped = e.verifyStatus == X509VerifyStatus.MalformedCertificate;
 		}
 		try {
-			appleVer.verifyPeerChain([rootEc.rawDER], string.fromBytes(Hex.decode("610062")));
+			appleVer.verifyPeerChain(TrustAnchors.joined([rootEc.rawDER]), string.fromBytes(Hex.decode("610062")));
 		} catch (TLSCertificateError e) {
 			appleNULHostRejected = e.verifyStatus == X509VerifyStatus.HostnameMismatch;
 		}
@@ -632,9 +632,9 @@ void main() {
 		for mc in macCerts {
 			if (mc.notBeforeUnix < now && now < mc.notAfterUnix && mc.signatureAlgorithm != X509SignatureAlgorithm.UnsupportedLegacy) {
 				try {
-					appleVer.verifyPeerChain([mc.rawDER], "", now, false, false);
+					appleVer.verifyPeerChain(TrustAnchors.joined([mc.rawDER]), "", now, false, false);
 					try {
-						appleVer.verifyPeerChain([mc.rawDER], "", mc.notBeforeUnix - 86400, false, false);
+						appleVer.verifyPeerChain(TrustAnchors.joined([mc.rawDER]), "", mc.notBeforeUnix - 86400, false, false);
 					} catch (TLSCertificateError e) {
 						appleDateHonored = true;
 						break;

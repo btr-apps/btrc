@@ -8,6 +8,7 @@ import Library.Net.HTTPReader;
 import Library.Net.TLSKeySchedule;
 import Library.Net.Transport;
 import Library.Net.URL;
+import Library.Net.WebSocket;
 
 /// Default maximum HTTP response header block size (`64 KiB`).
 const i64 HTTP_DEFAULT_MAX_HEADER_BYTES = 65536;
@@ -24,6 +25,13 @@ const i32 HTTP_DEFAULT_REQUEST_TIMEOUT_MS = 300000;
 const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;
 const i32 HTTP_DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
+
+const i64 HTTP_DEFAULT_MAX_OPEN_CONNECTIONS = 1024;
+const i32 HTTP_REDIRECT_MOVED = 301;
+const i32 HTTP_REDIRECT_FOUND = 302;
+const i32 HTTP_REDIRECT_SEE_OTHER = 303;
+const i32 HTTP_REDIRECT_TEMP = 307;
+const i32 HTTP_REDIRECT_PERM = 308;
 
 /// How much of an answer a client takes before it gives up, so that no server can fill its memory.
 public struct HTTPLimits {
@@ -44,7 +52,7 @@ public struct HTTPLimits {
 public struct HTTPClientConfig {
 	/// Whether to verify peer TLS certificates and hostnames for `https://` requests (default `true`).
 	public bool verifyCertificates = true;
-	/// Optional custom `ICertificateVerifier` (accepts any `TrustStore`, `AppleSecTrustVerifier`, or user verifier).
+	/// Who checks certificates in place of the system: the `anchors` of a `TrustStore`, or a verifier of the program.
 	public ICertificateVerifier? certificateVerifier = null;
 	/// Optional DER-encoded pinned root CA certificates (`null` uses `certificateVerifier` or cached OS system trust store).
 	public Vector<const MemoryRange<u8>>? pinnedRootsDER = null;
@@ -85,6 +93,10 @@ public struct HTTPClientConfig {
 	public bool autoDecompress = true;
 	/// Default `User-Agent` header value sent when caller does not supply one.
 	public string userAgent = "btrc";
+	/// The most bytes that a message of a web socket may have. A server that sends more loses the connection.
+	public i64 maxMessageBytes = WEB_SOCKET_MAX_MESSAGE_BYTES;
+	/// How many web sockets a client has at once.
+	public i64 maxOpenConnections = HTTP_DEFAULT_MAX_OPEN_CONNECTIONS;
 
 	/// Creates a default `HTTPClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
 	public HTTPClientConfig() {}
@@ -102,19 +114,60 @@ public struct HTTPClientConfig {
 	}
 }
 
+/// What requests need of an `HTTPClientConfig`, beside TLS. There is nothing in it that a thread could change under another one.
+struct HTTPClientRules {
+	const HTTPLimits limits;
+	const i32? requestTimeoutMs;
+	const i32 connectTimeoutMs;
+	const i32 readTimeoutMs;
+	const i32 writeTimeoutMs;
+	const bool followRedirects;
+	const bool followInsecureRedirects;
+	const bool resendBodyToOtherOrigin;
+	const i64 maxRedirects;
+	const bool autoDecompress;
+	const string userAgent;
+	const i64 maxMessageBytes;
+	const i64 maxOpenConnections;
+
+	static HTTPClientRules of(HTTPClientConfig config) {
+		return HTTPClientRules(config.limits(), config.requestTimeoutMs, config.connectTimeoutMs, config.readTimeoutMs, config.writeTimeoutMs, config.followRedirects, config.followInsecureRedirects, config.resendBodyToOtherOrigin, config.maxRedirects, config.autoDecompress, config.userAgent, config.maxMessageBytes, config.maxOpenConnections);
+	}
+}
+
 /// One HTTP/1.1 request and its response over an open connection.
 public class HTTPFraming {
-	/// Writes `wireRequest` and reads one complete HTTP/1.1 `HTTPResponse` over `transport`.
+	/// Writes `request` and reads one complete HTTP/1.1 `HTTPResponse` over `transport`.
 	///
 	/// The whole request is sent, whatever the server answers in the meantime, so that `transport` can carry another one afterwards. Only if
 	/// the server closes the connection before it has all of it, but after an answer of 300 or more, is that the result all the same.
 	///
 	/// Set `handsOver` if the server may answer by turning the connection into something else, as it does for CONNECT and for an upgrade:
 	/// then nothing that follows the answer is taken from `transport`.
-	public static HTTPResponse exchange(ITransport transport, HTTPMethod reqMethod, const MemoryRange<u8> wireRequest, HTTPLimits? limits = null, bool handsOver = false) {
-		HTTPExchange exchange = HTTPExchange(transport, reqMethod, limits || HTTPLimits(), handsOver);
-		exchange.send(wireRequest, false);
+	static HTTPResponse exchange(ITransport transport, HTTPRequest request, HTTPLimits limits, bool handsOver) {
+		HTTPExchange exchange = HTTPExchange(transport, request.method, limits, handsOver);
+		exchange.send(HTTPCodec.encodeRequestHead(request), request.body, false);
 		return exchange.receive();
+	}
+
+	/// Whether a status leads to another address.
+	static bool isRedirect(i32 statusCode) {
+		switch (statusCode) {
+			case HTTP_REDIRECT_MOVED, HTTP_REDIRECT_FOUND, HTTP_REDIRECT_SEE_OTHER, HTTP_REDIRECT_TEMP, HTTP_REDIRECT_PERM:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// Whether a request that is sent twice does the same as once (RFC 9110, 9.2.2).
+	static bool mayRepeat(HTTPMethod method) {
+		switch (method) {
+			case HTTPMethod.Get, HTTPMethod.Head, HTTPMethod.Put, HTTPMethod.Delete, HTTPMethod.Options, HTTPMethod.Trace:
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	/// The request target of RFC 9112, 3.2: `host:port` for CONNECT, and otherwise the path and the query.
@@ -176,26 +229,24 @@ public class HTTPFraming {
 		}
 	}
 
-	/// Encodes a complete HTTP/1.1 wire request and returns `(wireBytes, addedAcceptEncoding)`.
-	public static (MemoryRange<u8>, bool) buildWireRequest(HTTPMethod method, URL url, u16 port, MemoryRange<u8>? body, HTTPHeaders? baseHeaders, HTTPClientConfig config) {
-		HTTPHeaders reqHeaders = HTTPFraming.copyHeaders(baseHeaders);
+	/// Adds what a request to `url` needs beside the caller's headers, and returns whether the answer may come compressed without the caller
+	/// having asked for that.
+	static bool addHeaders(HTTPRequest request, URL url, u16 port, HTTPClientRules rules) {
+		HTTPHeaders reqHeaders = HTTPFraming.copyHeaders(request.headers);
+		request.headers = reqHeaders;
+		request.target = HTTPFraming.requestTarget(request.method, url, port);
 		reqHeaders.set("Host", HTTPFraming.hostHeaderValue(url, port));
-		if (!reqHeaders.has("Connection")) {
-			reqHeaders.set("Connection", "close");
-		}
-		if (!reqHeaders.has("User-Agent") && !config.userAgent.isEmpty) {
-			reqHeaders.set("User-Agent", config.userAgent);
+		if (!reqHeaders.has("User-Agent") && !rules.userAgent.isEmpty) {
+			reqHeaders.set("User-Agent", rules.userAgent);
 		}
 		if (!reqHeaders.has("Accept")) {
 			reqHeaders.set("Accept", "*/*");
 		}
-		bool addedAcceptEncoding = false;
-		if (config.autoDecompress && !reqHeaders.has("Accept-Encoding")) {
-			reqHeaders.set("Accept-Encoding", "gzip, deflate, br");
-			addedAcceptEncoding = true;
+		if (!rules.autoDecompress || reqHeaders.has("Accept-Encoding")) {
+			return false;
 		}
-		HTTPRequest req = HTTPRequest(method, HTTPFraming.requestTarget(method, url, port), reqHeaders, body, "HTTP/1.1");
-		return (HTTPCodec.encodeRequest(req, false), addedAcceptEncoding);
+		reqHeaders.set("Accept-Encoding", "gzip, deflate, br");
+		return true;
 	}
 
 	/// The response with its body decompressed, if `Content-Encoding` names only `gzip`, `deflate` and `br`. More than four of them are an error,

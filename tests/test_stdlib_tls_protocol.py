@@ -27,7 +27,7 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.SystemRandom;
 import Library.Crypto.X509Identity;
-import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
+import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TLSRecord, TLSServer, TLSTerms, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
 
 /// A peer that acts whenever the side under test has read everything there is.
 interface IScript {
@@ -367,9 +367,9 @@ class ScriptedServer extends Peer implements IScript {
 		self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), self.identity.chainDER));
 		TLSSignatureScheme scheme = TLSSignatureScheme.EcdsaSecp256r1Sha256;
 		if (self.twist == "signature for the other side") {
-			self.sendCertificateVerify(self.identity.privateKey, scheme, false);
+			self.sendCertificateVerify(TLSServerTerms(TLSServerConfig(self.identity)), scheme, false);
 		} else {
-			self.sendCertificateVerify(self.identity.privateKey, scheme, true);
+			self.sendCertificateVerify(TLSServerTerms(TLSServerConfig(self.identity)), scheme, true);
 		}
 		self.finishedWith(serverSecret);
 	}

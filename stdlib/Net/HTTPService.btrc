@@ -6,7 +6,7 @@ import Library.Core.Time.Duration;
 import Library.Net.HTTP;
 import Library.Net.HTTPRoutes;
 import Library.Net.HTTPStatus;
-import Library.Net.TLSServerTerms;
+import Library.Net.TLSTerms;
 import Library.Net.WebSocket;
 
 /// What clients of an `HTTPServer` may take of it. All limits are there from the start, and null is for none.
@@ -35,36 +35,6 @@ public struct HTTPServerLimits {
 	public i64 maxStreams = 100;
 	/// The most bytes that a message of a web socket has.
 	public i64 maxMessageBytes = WEB_SOCKET_MAX_MESSAGE_BYTES;
-}
-
-/// How long a slow client has at first, before its bytes per second count.
-const i64 HTTP_PACE_START_NANOS = 10000000000;
-
-/// How many bytes went one way since a moment, to tell a slow client from one that only pretends to be there.
-struct HTTPPace {
-	private i64 since = 0;
-	private i64 bytes = 0;
-
-	HTTPPace() {}
-
-	@mut void start(i64 now) {
-		self.since = now;
-		self.bytes = 0;
-	}
-
-	@mut void add(i64 count) {
-		self.bytes += count;
-	}
-
-	/// Notes that `count` bytes went since the start.
-	@mut void set(i64 count) {
-		self.bytes = count;
-	}
-
-	/// When the client is too slow if nothing more comes until then.
-	i64? deadline(i64? minBytesPerSecond) {
-		return minBytesPerSecond == null ? null : self.since + HTTP_PACE_START_NANOS + self.bytes * NANOS_PER_SECOND / Math.max(minBytesPerSecond, 1);
-	}
 }
 
 /// The names that a server answers to.

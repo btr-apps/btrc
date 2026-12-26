@@ -1,4 +1,4 @@
-//! HTTPBodyDecoder: finds the body of an HTTP/1.1 request in the bytes that come in, piece by piece (RFC 9112, 6 and 7).
+//! HTTPBodyDecoder: finds the body of an HTTP/1.1 message in the bytes that come in, piece by piece (RFC 9112, 6 and 7).
 
 import Library.Core.Bytes.{ASCII, ByteQueue};
 import Library.Net.HTTP;
@@ -20,11 +20,15 @@ class HTTPBodyDecoder {
 	/// What is left of the body, or of the chunk.
 	private i64 left = 0;
 	private i64 extra = 0;
+	private const i64 maxExtraBytes;
 	private const HTTPHeaders trailer = HTTPHeaders();
 	/// Whether the body has ended.
 	bool isOver { get; private set; } = true;
 
-	HTTPBodyDecoder() {}
+	/// `maxExtraBytes` is for everything in a chunked body beside the chunks and their sizes.
+	HTTPBodyDecoder(i64 maxExtraBytes = HTTP_CHUNK_EXTRA_BYTES) {
+		self.maxExtraBytes = maxExtraBytes;
+	}
 
 	/// A body of `length` bytes, or a chunked one for null.
 	void start(i64? length) {
@@ -33,6 +37,11 @@ class HTTPBodyDecoder {
 		self.left = length || 0;
 		self.extra = 0;
 		self.isOver = length != null && length == 0;
+	}
+
+	/// How many bytes can be read for the body without taking any of what follows it, or null if a chunked body doesn't say.
+	i64? wanted() {
+		return self.isChunked ? null : self.left;
 	}
 
 	/// Whether there is room in `input` for all of a body whose length is known.
@@ -94,7 +103,7 @@ class HTTPBodyDecoder {
 
 	private void addExtra(i64 count) {
 		self.extra += count;
-		if (self.extra > HTTP_CHUNK_EXTRA_BYTES) {
+		if (self.extra > self.maxExtraBytes) {
 			throw FormatError("a chunked body has more beside its chunks than it should");
 		}
 	}

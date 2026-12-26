@@ -7,7 +7,7 @@ import Library.Net.TCP;
 import Library.Net.TLSConfig;
 import Library.Net.TLSHandshake;
 import Library.Net.TLSRecord;
-import Library.Net.TLSServerTerms;
+import Library.Net.TLSTerms;
 import Library.Net.TLSWireTable;
 import Library.Net.Transport;
 import Library.Net.TrustStore;
@@ -151,17 +151,17 @@ public class TLSStream extends ByteStream implements ITransport {
 
 	/// Connects a TLS 1.3 client over TCP to IPv4 or IPv6 `addr`.
 	public static TLSStream connect(SocketAddr addr, TLSConfig config) {
-		return TLSStream.clientOverTCP(TCPStream.connect(addr, config.connectTimeoutMs), config, config.serverName);
+		return TLSStream.clientOverTCP(TCPStream.connect(addr, config.connectTimeoutMs), TLSClientTerms(config), config.serverName);
 	}
 
 	/// Resolves `host` (IPv4 + IPv6) and connects a TLS 1.3 client without mutating `config.serverName`.
 	public static TLSStream connectHost(string host, u16 port, TLSConfig config) {
 		string effectiveName = config.serverName.isEmpty ? host : config.serverName;
-		return TLSStream.clientOverTCP(TCPStream.connectHost(host, port, config.connectTimeoutMs), config, effectiveName);
+		return TLSStream.clientOverTCP(TCPStream.connectHost(host, port, config.connectTimeoutMs), TLSClientTerms(config), effectiveName);
 	}
 
-	/// Runs the client's side of the handshake over `tcp`, and remembers where that leads.
-	static TLSStream clientOverTCP(@closes TCPStream tcp, TLSConfig config, string serverName) {
+	/// Runs the client's side of the handshake over `tcp` until `deadlineNs`, if that isn't null, and remembers where that leads.
+	@exclusive static TLSStream clientOverTCP(@exclusive @closes TCPStream tcp, TLSClientTerms terms, string serverName, i64? deadlineNs = null) {
 		SocketAddr? peer = null;
 		try {
 			peer = TLSStream.addressOf(tcp);
@@ -170,7 +170,7 @@ public class TLSStream extends ByteStream implements ITransport {
 			tcp.close();
 			throw e;
 		}
-		return TLSStream.startClient(tcp, peer, config, serverName);
+		return TLSStream.startClient(tcp, peer, terms, serverName, deadlineNs);
 	}
 
 	/// Where `tcp` leads, or null if the peer has already gone.
@@ -184,18 +184,17 @@ public class TLSStream extends ByteStream implements ITransport {
 
 	/// Runs an RFC 8446 TLS 1.3 client handshake over any `ITransport` (`TCPStream`, `MemoryTransport`, etc.).
 	public static TLSStream clientOverTransport(@closes ITransport transport, TLSConfig config, string? effectiveServerName = null) {
-		return TLSStream.startClient(transport, null, config, effectiveServerName || config.serverName);
+		return TLSStream.startClient(transport, null, TLSClientTerms(config), effectiveServerName || config.serverName);
 	}
 
 	/// Runs the client's side of the handshake over `transport`, which leads to `peer` if that is known.
-	private static TLSStream startClient(@closes ITransport transport, SocketAddr? peer, TLSConfig config, string serverName) {
+	private static TLSStream startClient(@closes ITransport transport, SocketAddr? peer, TLSClientTerms terms, string serverName, i64? deadlineNs = null) {
 		TLSStream stream = TLSStream(transport, peer, false);
 		TLSRecordEngine engine = stream.engine;
 		try {
 			try {
-				engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
-				engine.startHandshake(config.handshakeTimeoutMs);
-				TLSClientHandshake.run(engine, config, serverName);
+				engine.start(terms.timeouts(), deadlineNs);
+				TLSClientHandshake.run(engine, terms, serverName);
 			} catch (IError e) {
 				throw engine.handshakeError("client", e);
 			}
@@ -207,8 +206,8 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// Runs the server's side of the handshake over `transport`, which leads to `peer` if that is known.
-	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms, TrustStore? clientTrustStore) {
-		TLSStream stream = TLSStream.startServer(transport, peer, terms, clientTrustStore);
+	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms) {
+		TLSStream stream = TLSStream.startServer(transport, peer, terms);
 		try {
 			stream.shakeHands(true);
 		} catch (IError e) {
@@ -229,12 +228,11 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// A server's stream over `transport`, whose handshake `shakeHands` runs.
-	static TLSStream startServer(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms, TrustStore? clientTrustStore) {
+	static TLSStream startServer(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms) {
 		TLSStream stream = TLSStream(transport, peer, true);
 		try {
-			stream.engine.setTimeouts(terms.readTimeoutMs(), terms.writeTimeoutMs(), terms.closeTimeoutMs());
-			stream.engine.startHandshake(terms.handshakeTimeoutMs());
-			stream.handshake = TLSServerHandshake(stream.engine, terms, clientTrustStore);
+			stream.engine.start(terms.timeouts());
+			stream.handshake = TLSServerHandshake(stream.engine, terms);
 		} catch (IError e) {
 			stream.close();
 			throw e;

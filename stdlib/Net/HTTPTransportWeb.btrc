@@ -1,15 +1,21 @@
 //! HTTPTransportWeb: why `HTTPClient` can't open connections on the web.
 
-import Library.Net.HTTP;
+import Library.Net.HTTPCall;
 import Library.Net.HTTPFraming;
-import Library.Net.URL;
+import Library.Net.WebSocket;
 
 /// A web page has no sockets, only `fetch`, whose answer arrives after the code that asked has returned to the browser. `HTTPClient.send`
 /// returns the answer itself, so there it is an error. `HTTPClient.sendOverTransport` works as everywhere, over any `ITransport`.
-class PlatformHTTPTransportSession {
-	PlatformHTTPTransportSession() {}
+class PlatformHTTPTransport {
+	PlatformHTTPTransport(HTTPClientConfig config, HTTPClientRules rules) {}
 
-	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
-		throw PlatformError("HTTPClient.send", path = url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
+	@exclusive @send HTTPCall run(@exclusive HTTPCall call) {
+		throw PlatformError("HTTPClient.send", path = call.url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
 	}
+
+	@send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
+		throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait until the web socket is open");
+	}
+
+	@send void stop(i64 graceMillis) {}
 }

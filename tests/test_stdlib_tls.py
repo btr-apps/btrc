@@ -410,7 +410,6 @@ void main() {
 
 	// 5. Incremental HTTP/1.1 framing over MemoryTransport with 5-byte chunks:
 	//    100 Continue + 103 Early Hints -> 200 OK chunked + trailer (no EOF!), HEAD, 204, 304, overflow CL, gzip/deflate/br + bomb cap!
-	HTTPClient hc = HTTPClient();
 	MemoryTransport ht1 = MemoryTransport.create();
 	try {
 		ht1.setMaxReadChunk(5);
@@ -418,7 +417,7 @@ void main() {
 		HTTPHeaders badCaller = HTTPHeaders();
 		badCaller.set("Host", "spoofed.evil");
 		badCaller.set("Content-Length", "999");
-		HTTPResponse r1 = hc.sendOverTransport(ht1, HTTPMethod.Post, "http://api.btrc.test/echo", null, badCaller);
+		HTTPResponse r1 = HTTPClient.sendOverTransport(ht1, HTTPMethod.Post, "http://api.btrc.test/echo", null, badCaller);
 		string sent1 = string.fromBytes(ht1.drainOutgoing());
 		bool h1Ok = r1.statusCode == 200 && r1.bodyText() == "hello-world"
 			&& sent1.contains("Host: api.btrc.test\r\n") && !sent1.contains("spoofed.evil")
@@ -432,11 +431,11 @@ void main() {
 	MemoryTransport ht2 = MemoryTransport.create();
 	try {
 		ht2.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n".toBytes());
-		HTTPResponse rHead = hc.sendOverTransport(ht2, HTTPMethod.Head, "http://api.btrc.test/h");
+		HTTPResponse rHead = HTTPClient.sendOverTransport(ht2, HTTPMethod.Head, "http://api.btrc.test/h");
 		ht2.injectIncoming("HTTP/1.1 204 No Content\r\n\r\n".toBytes());
-		HTTPResponse r204 = hc.sendOverTransport(ht2, HTTPMethod.Get, "http://api.btrc.test/n");
+		HTTPResponse r204 = HTTPClient.sendOverTransport(ht2, HTTPMethod.Get, "http://api.btrc.test/n");
 		ht2.injectIncoming("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n".toBytes());
-		HTTPResponse r304 = hc.sendOverTransport(ht2, HTTPMethod.Get, "http://api.btrc.test/m");
+		HTTPResponse r304 = HTTPClient.sendOverTransport(ht2, HTTPMethod.Get, "http://api.btrc.test/m");
 		Console.print(rHead.statusCode == 200 && rHead.body.length == 0 && r204.statusCode == 204 && r304.statusCode == 304);
 	} finally {
 		ht2.close();
@@ -447,7 +446,7 @@ void main() {
 		ht3.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 9999999999999999999999\r\n\r\n".toBytes());
 		bool overflowCaught = false;
 		try {
-			hc.sendOverTransport(ht3, HTTPMethod.Get, "http://api.btrc.test/ov");
+			HTTPClient.sendOverTransport(ht3, HTTPMethod.Get, "http://api.btrc.test/ov");
 		} catch (FormatError e) {
 			overflowCaught = true;
 		}
@@ -459,23 +458,22 @@ void main() {
 		MemoryTransport ht4 = MemoryTransport.create();
 		try {
 			ht4.injectIncoming(rGz.toMemoryRange());
-			HTTPResponse respGz = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/gz");
+			HTTPResponse respGz = HTTPClient.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/gz");
 			MemoryRange<u8> zl = Zlib.compress("compressed-deflate-ok".toBytes());
 			ByteWriter rZl = ByteWriter(128);
 			rZl.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: {zl.length}\r\n\r\n");
 			rZl.writeBytes(zl);
 			ht4.injectIncoming(rZl.toMemoryRange());
-			HTTPResponse respZl = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/zl");
+			HTTPResponse respZl = HTTPClient.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/zl");
 			MemoryRange<u8> br = Brotli.compress("compressed-br-ok".toBytes());
 			ByteWriter rBr = ByteWriter(128);
 			rBr.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: {br.length}\r\n\r\n");
 			rBr.writeBytes(br);
 			ht4.injectIncoming(rBr.toMemoryRange());
-			HTTPResponse respBr = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/br");
+			HTTPResponse respBr = HTTPClient.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/br");
 			// Zip-bomb cap check: 10-byte limit rejects 40-byte gzip payload!
 			HTTPClientConfig tinyCfg = HTTPClientConfig();
 			tinyCfg.maxBodyBytes = 10;
-			HTTPClient tinyHc = HTTPClient(tinyCfg);
 			MemoryRange<u8> bomb = Gzip.compress("0123456789012345678901234567890123456789".toBytes());
 			ByteWriter rBomb = ByteWriter(128);
 			rBomb.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {bomb.length}\r\n\r\n");
@@ -483,7 +481,7 @@ void main() {
 			bool bombCaught = false;
 			ht4.injectIncoming(rBomb.toMemoryRange());
 			try {
-				tinyHc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/bomb");
+				HTTPClient.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/bomb", config = tinyCfg);
 			} catch (IError e) {
 				bombCaught = true;
 			}
@@ -491,7 +489,7 @@ void main() {
 			ht4.injectIncoming(rGz.toMemoryRange());
 			HTTPHeaders rawAe = HTTPHeaders();
 			rawAe.set("Accept-Encoding", "gzip");
-			HTTPResponse rawGzResp = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/rawgz", null, rawAe);
+			HTTPResponse rawGzResp = HTTPClient.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/rawgz", null, rawAe);
 			bool noAutoDecompOk = rawGzResp.headers.has("Content-Encoding") && ConstantTime.equals(rawGzResp.body, gz);
 			// Stacked Content-Encoding > 4 layers rejected!
 			ByteWriter rStack = ByteWriter(160);
@@ -499,7 +497,7 @@ void main() {
 			ht4.injectIncoming(rStack.toMemoryRange());
 			bool stackCapCaught = false;
 			try {
-				hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/stack");
+				HTTPClient.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/stack");
 			} catch (FormatError e) {
 				stackCapCaught = true;
 			}

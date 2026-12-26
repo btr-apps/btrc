@@ -184,10 +184,12 @@ class TLSRecordEngine {
 		return TLSKeySchedule.exportKeyingMaterial(self.negotiatedHashAlgo, self.exporterSecret, label, ctx, length);
 	}
 
-	void setTimeouts(i32 readTimeoutMs, i32 writeTimeoutMs, i32 closeTimeoutMs) {
-		self.readTimeoutMs = readTimeoutMs;
-		self.writeTimeoutMs = writeTimeoutMs;
-		self.closeTimeoutMs = closeTimeoutMs;
+	/// Begins the handshake, which has `limits.handshakeMs` for everything up to `establish` (`< 0` for no limit) and ends at `deadlineNs`.
+	void start(TLSTimeouts limits, i64? deadlineNs = null) {
+		self.readTimeoutMs = limits.readMs;
+		self.writeTimeoutMs = limits.writeMs;
+		self.closeTimeoutMs = limits.closeMs;
+		self.handshakeDeadlineNs = SocketDeadline.earlier(deadlineNs, SocketDeadline.after(limits.handshakeMs));
 	}
 
 	@noThrow void setReadTimeout(i32 timeoutMs) {
@@ -200,11 +202,6 @@ class TLSRecordEngine {
 
 	@noThrow void setCloseTimeout(i32 timeoutMs) {
 		self.closeTimeoutMs = timeoutMs;
-	}
-
-	/// Gives everything up to `establish`, reads and writes, `timeoutMs` in all (`< 0` for no limit).
-	void startHandshake(i32 timeoutMs) {
-		self.handshakeDeadlineNs = SocketDeadline.after(timeoutMs);
 	}
 
 	/// When a write that starts now has to be done, or null for no limit.

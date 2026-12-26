@@ -32,8 +32,21 @@ OVERRIDES = ("[native.bindings.overrides.CertGetCertificateChain]\n",
 
 # In a copy of the package `Library.Net`, because only the package itself can give the verifier another engine.
 PROBE = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{ASN1, X509OIDs};
+import Library.Crypto.{ASN1, X509Certificate, X509OIDs};
 import Library.Net.{ChainVerifierWindows, RawWinCrypt, SystemTrust, TLSKeySchedule};
+
+/// Windows' verifier with the certificates in `rootsPEM` as its only roots, or with the machine's for no text.
+class ProbeVerifier implements ICertificateVerifier {
+	private const string rootsPEM;
+
+	ProbeVerifier(string rootsPEM) {
+		self.rootsPEM = rootsPEM;
+	}
+
+	@exclusive @send public X509Certificate verifyPeerChain(@exclusive const MemoryRange<u8> chain, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		return WindowsChainVerifier.verifyWith(Probe.engine(self.rootsPEM), chain, serverName, nowUnixSeconds, requireServerAuth, requireClientAuth);
+	}
+}
 
 public class Probe {
 	/// The certificates in the text `pem` as DER.
@@ -45,10 +58,10 @@ public class Probe {
 		return out;
 	}
 
-	/// Windows' verifier with the certificates in `rootsPEM` as its only roots, or with the machine's for no text.
-	private static WindowsChainVerifier made(string rootsPEM) {
+	/// An engine with the certificates in `rootsPEM` as its only roots, or the machine's own for no text.
+	static CertChainEngine? engine(string rootsPEM) {
 		if (rootsPEM.isEmpty) {
-			return WindowsChainVerifier();
+			return null;
 		}
 		CertStore roots = CertOpenStore("Memory", 0, 0, 0, null);
 		for der in Probe.certificates(rootsPEM) {
@@ -58,17 +71,17 @@ public class Probe {
 		// Without its last field, which came with Windows 8 and which Wine doesn't know.
 		config.cbSize = u32(CERT_CHAIN_ENGINE_CONFIG.byteSize() - 8);
 		config.hExclusiveRoot = roots;
-		return WindowsChainVerifier(CertCreateCertificateChainEngine(config));
+		return CertCreateCertificateChainEngine(config);
 	}
 
 	public static ICertificateVerifier verifier(string rootsPEM) {
-		return Probe.made(rootsPEM);
+		return ProbeVerifier(rootsPEM);
 	}
 
 	/// What Windows says by itself: the bits of the chain that it finds, and the error of its policy for TLS about that chain.
 	public static string asked(string rootsPEM, Vector<const MemoryRange<u8>> chain, string host, i64 now, bool ofClient) {
 		CertStore others = CertOpenStore("Memory", 0, 0, 0, null);
-		CERT_CHAIN_CONTEXTView? found = Probe.made(rootsPEM).chainOf(others, chain, now, [ofClient ? OID_EKU_CLIENT_AUTH : OID_EKU_SERVER_AUTH]);
+		CERT_CHAIN_CONTEXTView? found = WindowsChainVerifier.chainOf(Probe.engine(rootsPEM), others, chain, now, [ofClient ? OID_EKU_CLIENT_AUTH : OID_EKU_SERVER_AUTH]);
 		if (found == null) {
 			return "no chain";
 		}
@@ -80,7 +93,7 @@ public class Probe {
 PROGRAM = """import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Time.Clock;
 import Library.Crypto.{X509Chain, X509Identity};
-import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Probe, SocketAddr, TLS, TLSConfig, TLSKeySchedule, TLSServer};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Probe, SocketAddr, TLS, TLSConfig, TLSKeySchedule, TLSServer, TrustStore};
 import Library.System.File;
 
 string textOf(string name) {
@@ -96,7 +109,7 @@ void check(Vector<string> words) {
 	bool ofClient = words[5] == "client";
 	string verdict = "0 trusted";
 	try {
-		Probe.verifier(roots).verifyPeerChain(chain, host, now, !ofClient, ofClient);
+		Probe.verifier(roots).verifyPeerChain(TrustAnchors.joined(chain), host, now, !ofClient, ofClient);
 	} catch (TLSCertificateError e) {
 		verdict = f"{u8(e.verifyStatus)} {e.message()}";
 	}

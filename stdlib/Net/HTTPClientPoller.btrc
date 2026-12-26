@@ -1,0 +1,122 @@
+//! HTTPClientPoller: the connections of an `HTTPClient` over which the server can say something at any time, such as web sockets.
+
+import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.Net.HTTPConnection;
+import Library.Net.HTTPConnectionTable;
+import Library.Net.HTTPWire;
+import Library.Net.TLS;
+import Library.System.Poller;
+
+/// Has one connection to a server after the other. What they are for comes with each of them.
+class HTTPClientConnection extends HTTPConnection {
+	private const Atomic<bool> clientStops;
+	private IHTTPSession? first = null;
+
+	HTTPClientConnection(Atomic<bool> clientStops, PollPlace place) {
+		super(place, WIRE_CLIENT_INPUT_BYTES, null);
+		self.clientStops = clientStops;
+	}
+
+	override void open(HTTPArrival arrival, i64 now) {
+		HTTPBeginning? beginning = arrival.beginning;
+		if (beginning == null) {
+			return;
+		}
+		self.first = beginning.session;
+		self.wire.input.push(beginning.unread);
+		self.take(arrival.socket, 0, false, null, now);
+	}
+
+	override IHTTPSession begin(TLSStream? tls, i64 now) {
+		IHTTPSession? first = self.first;
+		self.first = null;
+		if (first == null) {
+			throw StateError("a connection without a protocol");
+		}
+		return first;
+	}
+
+	override bool mustStop() {
+		return self.clientStops.get();
+	}
+}
+
+/// All of them, for the threads of the pool.
+class HTTPClientTable extends HTTPConnectionTable {
+	private const Atomic<bool> isStopping = Atomic<bool>(false);
+
+	HTTPClientTable(i64 capacity) {
+		super(capacity, null);
+	}
+
+	@exclusive @send override HTTPConnection make(PollPlace place) {
+		return HTTPClientConnection(self.isStopping, place);
+	}
+
+	/// Notes that the client stops, and returns whether it hasn't done so before.
+	@noThrow @send bool beginStop() {
+		return self.isStopping.trySet(false, true);
+	}
+
+	/// Nobody waits for a place: whoever finds none gets an error.
+	@send override void onRoom(PollPlace place) {}
+}
+
+/// A place that waits for its connection. It's free again if none comes.
+class HTTPReservation {
+	private HTTPClientTable? table;
+	const PollPlace place;
+
+	HTTPReservation(HTTPClientTable table, PollPlace place) {
+		self.table = table;
+		self.place = place;
+	}
+
+	~HTTPReservation() {
+		try {
+			self.table?.release(self.place, 0);
+		} catch (IError ignored) {}
+	}
+
+	void use(@exclusive HTTPArrival arrival) {
+		HTTPClientTable? table = self.table;
+		self.table = null;
+		table?.welcome(self.place, arrival);
+	}
+}
+
+/// The connections and the poller that calls them. Any thread can use it.
+class HTTPClientPoller {
+	private const HTTPClientTable table;
+	private const Poller poller;
+
+	/// Has room for `capacity` connections at once.
+	HTTPClientPoller(i64 capacity) {
+		HTTPClientTable table = HTTPClientTable(capacity);
+		self.table = table;
+		self.poller = Poller(capacity + 1, (place, ready) => {
+			table.goOnWithConnection(place, ready);
+		});
+	}
+
+	~HTTPClientPoller() {
+		self.stop(0);
+	}
+
+	/// A place for a new connection to `url`. It's an error if there are too many.
+	@exclusive @send HTTPReservation reserve(string url) {
+		i64? index = self.table.takePlace(0);
+		if (index == null) {
+			throw PlatformError("HTTPClient", path = url, kind = ErrorKind.Other, detail = "the client has too many open connections (see maxOpenConnections)");
+		}
+		return HTTPReservation(self.table, self.poller.place(index));
+	}
+
+	@noThrow @blocking(threadWait) @send void stop(i64 graceMillis) {
+		if (self.table.beginStop()) {
+			try {
+				self.table.stop(self.poller, graceMillis);
+			} catch (IError ignored) {}
+		}
+	}
+}

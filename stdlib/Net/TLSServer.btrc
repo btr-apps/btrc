@@ -4,7 +4,7 @@ import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.TLS;
 import Library.Net.TLSConfig;
-import Library.Net.TLSServerTerms;
+import Library.Net.TLSTerms;
 import Library.Net.Transport;
 import Library.Net.TrustStore;
 
@@ -12,14 +12,12 @@ import Library.Net.TrustStore;
 public class TLSPendingConnection {
 	private TCPStream? tcp;
 	private const TLSServerTerms terms;
-	private const TrustStore? clientTrustStore;
 	/// The client's address, or null if it has already gone.
 	public const SocketAddr? peerAddress;
 
-	TLSPendingConnection(@closes TCPStream tcp, TLSServerTerms terms, TrustStore? clientTrustStore) {
+	TLSPendingConnection(@closes TCPStream tcp, TLSServerTerms terms) {
 		self.tcp = tcp;
 		self.terms = terms;
-		self.clientTrustStore = clientTrustStore;
 		self.peerAddress = TLSStream.addressOf(tcp);
 	}
 
@@ -41,7 +39,7 @@ public class TLSPendingConnection {
 			tcp.close();
 			throw e;
 		}
-		return TLSStream.serverOverTransport(tcp, self.peerAddress, self.terms, self.clientTrustStore);
+		return TLSStream.serverOverTransport(tcp, self.peerAddress, self.terms);
 	}
 
 	/// Drops the connection if its handshake hasn't run. Safe to call more than once.
@@ -56,13 +54,11 @@ public class TLSPendingConnection {
 public class TLSServer {
 	private TCPListener listener;
 	private TLSServerTerms terms;
-	private TrustStore? clientTrustStore;
 	private bool closed = false;
 
 	TLSServer(@closes TCPListener listener, TLSServerConfig config) {
 		self.listener = listener;
 		self.terms = TLSServerTerms(config);
-		self.clientTrustStore = config.clientTrustStore;
 	}
 
 	~TLSServer() {
@@ -78,7 +74,6 @@ public class TLSServer {
 	/// they are.
 	public void useConfig(TLSServerConfig config) {
 		self.terms = TLSServerTerms(config);
-		self.clientTrustStore = config.clientTrustStore;
 	}
 
 	/// Returns the bound local socket address and assigned port.
@@ -100,7 +95,7 @@ public class TLSServer {
 	/// A client that says nothing holds the thread that runs its handshake for `handshakeTimeoutMs`. A task can't take over a connection
 	/// that another thread accepted, so that is the longest one client can keep the next waiting before it is served.
 	public TLSPendingConnection accept() {
-		return TLSPendingConnection(self.listener.accept(), self.terms, self.clientTrustStore);
+		return TLSPendingConnection(self.listener.accept(), self.terms);
 	}
 
 	/// Waits for the next client and then for its handshake, up to the configuration's `handshakeTimeoutMs`. No other client is served in
@@ -121,7 +116,7 @@ public class TLSServer {
 
 	/// Runs an RFC 8446 TLS 1.3 server handshake over any `ITransport` (`TCPStream`, `MemoryTransport`, etc.).
 	public static TLSStream handshakeOverTransport(@closes ITransport transport, TLSServerConfig config) {
-		return TLSStream.serverOverTransport(transport, null, TLSServerTerms(config), config.clientTrustStore);
+		return TLSStream.serverOverTransport(transport, null, TLSServerTerms(config));
 	}
 
 	/// Closes the listening socket. Safe to call more than once.

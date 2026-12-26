@@ -105,7 +105,7 @@ string over(HTTPMethod method, string answer, bool upgrades = false) {
 		if (upgrades) {
 			headers.set("Upgrade", "echo");
 		}
-		HTTPResponse got = HTTPClient().sendOverTransport(transport, method, "http://[::1]:8080/x?y", null, headers);
+		HTTPResponse got = HTTPClient.sendOverTransport(transport, method, "http://[::1]:8080/x?y", null, headers);
 		MemoryRange<u8> rest = MemoryRange.allocate<u8>(16);
 		i64 left = transport.read(rest);
 		string line = string.fromBytes(transport.drainOutgoing()).split("\\r\\n")[0];
@@ -129,7 +129,7 @@ bool leaves(HTTPMethod method, string answer, i64 size) {
 		transport.injectIncoming(after);
 		HTTPHeaders headers = HTTPHeaders();
 		headers.set("Upgrade", "echo");
-		HTTPClient().sendOverTransport(transport, method, "http://a/", null, headers);
+		HTTPClient.sendOverTransport(transport, method, "http://a/", null, headers);
 		// One more, to see that there is nothing else.
 		MemoryRange<u8> rest = MemoryRange.allocate<u8>(size + 1);
 		i64 count = 0;
@@ -229,7 +229,7 @@ class SlowEnd implements ITransport {
 void slowEnd(i64 size) {
 	SlowEnd transport = SlowEnd();
 	try {
-		HTTPResponse got = HTTPClient().sendOverTransport(transport, HTTPMethod.Post, "http://a/", MemoryRange.allocate<u8>(size));
+		HTTPResponse got = HTTPClient.sendOverTransport(transport, HTTPMethod.Post, "http://a/", MemoryRange.allocate<u8>(size));
 		Console.print(f"{got.statusCode} {got.bodyText()} {transport.got >= size}");
 	} catch (IError e) {
 		Console.print(e.message());

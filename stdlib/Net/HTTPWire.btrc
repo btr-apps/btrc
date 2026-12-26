@@ -1,6 +1,7 @@
 //! HTTPWire: the bytes between a connection and the protocol that runs over it.
 
 import Library.Core.Bytes.ByteQueue;
+import Library.Core.Time.Duration;
 
 /// The memory for each direction of a connection that waits, which is enough for the headers of most requests and for short answers.
 const i64 WIRE_IDLE_BYTES = 2048;
@@ -8,6 +9,8 @@ const i64 WIRE_IDLE_BYTES = 2048;
 const i64 WIRE_OUTPUT_BYTES = 32768;
 /// The most that the output can have. Only an answer with very long headers gets beyond the number above.
 const i64 WIRE_OUTPUT_LIMIT = 1048576;
+/// How many bytes wait at most until the protocol of a client's connection takes them.
+const i64 WIRE_CLIENT_INPUT_BYTES = 65536;
 /// A connection gives back the memory that it had for large requests and answers after this long without anything to do.
 const i64 HTTP_REST_NANOS = 1000000000;
 
@@ -71,6 +74,36 @@ class HTTPWire {
 		self.shrink();
 		self.inputEnded = false;
 		self.filledRoom = false;
+	}
+}
+
+/// How long the other side has at first, before its bytes per second count.
+const i64 HTTP_PACE_START_NANOS = 10000000000;
+
+/// How many bytes went one way since a moment, to tell a slow peer from one that only pretends to be there.
+struct HTTPPace {
+	private i64 since = 0;
+	private i64 bytes = 0;
+
+	HTTPPace() {}
+
+	@mut void start(i64 now) {
+		self.since = now;
+		self.bytes = 0;
+	}
+
+	@mut void add(i64 count) {
+		self.bytes += count;
+	}
+
+	/// Notes that `count` bytes went since the start.
+	@mut void set(i64 count) {
+		self.bytes = count;
+	}
+
+	/// When the peer is too slow if nothing more comes until then.
+	i64? deadline(i64? minBytesPerSecond) {
+		return minBytesPerSecond == null ? null : self.since + HTTP_PACE_START_NANOS + self.bytes * NANOS_PER_SECOND / Math.max(minBytesPerSecond, 1);
 	}
 }
 

@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Crypto.AESGCM;
+import Library.Crypto.ASN1;
 import Library.Crypto.ChaCha20;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
@@ -162,12 +163,25 @@ X509Host? certificateHost(string serverName) {
 	}
 }
 
-/// Checks everything in the peer's chain `certChainDER` that doesn't depend on whom to trust, for a verifier that leaves that to the
-/// operating system, and returns the peer's own certificate.
-X509Certificate checkedPeerLeaf(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
-	if (certChainDER.isEmpty) {
+/// The single certificates of a chain that `TrustAnchors.joined` has made of them, the peer's own first.
+@send Vector<const MemoryRange<u8>> splitPeerChain(const MemoryRange<u8> chain) {
+	if (chain.isEmpty) {
 		throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 	}
+	try {
+		return ASN1.split(chain);
+	} catch (FormatError e) {
+		throw malformedPeerCertificate(e);
+	}
+}
+
+@send TLSCertificateError malformedPeerCertificate(IError why) {
+	return TLSCertificateError(f"malformed X.509 certificate from the peer: {why.message()}", X509VerifyStatus.MalformedCertificate);
+}
+
+/// Checks everything in the peer's chain `certChainDER` that doesn't depend on whom to trust, for a verifier that leaves that to the
+/// operating system, and returns the peer's own certificate.
+@send X509Certificate checkedPeerLeaf(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
 	X509Certificate leaf = parsePeerCertificate(certChainDER[0]);
 	X509VerifyResult? wrong = X509Chain.checkLeaf(leaf, certificateHost(serverName), nowUnixSeconds, requireServerAuth, requireClientAuth);
 	if (wrong != null) {
@@ -180,18 +194,28 @@ X509Certificate checkedPeerLeaf(Vector<const MemoryRange<u8>> certChainDER, stri
 }
 
 /// Parses a certificate that the peer sent.
-X509Certificate parsePeerCertificate(const MemoryRange<u8> der) {
+@send X509Certificate parsePeerCertificate(const MemoryRange<u8> der) {
 	try {
 		return X509Certificate.parseDER(der);
 	} catch (IError e) {
-		throw TLSCertificateError(f"malformed X.509 certificate from the peer: {e.message()}", X509VerifyStatus.MalformedCertificate);
+		throw malformedPeerCertificate(e);
 	}
 }
 
-/// Pluggable certificate chain verifier hook for `TLSConfig` and `HTTPClientConfig` (implemented by `TrustStore`, `AppleSecTrustVerifier`, or custom verifiers).
+/// How long the parts of a connection may take, in milliseconds.
+struct TLSTimeouts {
+	const i32 handshakeMs;
+	const i32 readMs;
+	const i32 writeMs;
+	const i32 closeMs;
+}
+
+/// Decides whether a peer is who it says, for `TLSConfig` and `HTTPClientConfig`: the certificates of a `TrustStore` do (`anchors`), the system
+/// does (`TrustStore.platformVerifier`), or a class of the program. Connections on several threads can ask the same one at once.
 public interface ICertificateVerifier {
-	/// Verifies `certChainDER` (`[0]` = leaf) for `serverName`, returning the verified leaf certificate or throwing `TLSCertificateError`.
-	X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false);
+	/// Checks `chain`, the peer's certificates as `TrustAnchors.joined` makes them, for the host `serverName`. Returns the peer's own, or
+	/// throws a `TLSCertificateError`.
+	@exclusive @send X509Certificate verifyPeerChain(@exclusive const MemoryRange<u8> chain, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false);
 }
 
 /// Maps a TLS 1.3 `TLSSignatureScheme` to its corresponding `X509SignatureAlgorithm`.

@@ -17,32 +17,43 @@ class HTTPExchange {
 	private HTTPMethod method;
 	private HTTPLimits limits;
 	private bool handsOver;
+	private bool asksForOther;
 	private i64? deadlineNs;
 	private i64 interimAnswers = 0;
 	/// Whether the server has had the whole request. If not, the connection is good for nothing else.
-	bool sentAll = false;
+	bool sentAll { get; private set; } = false;
+	/// Whether anything of an answer has come.
+	bool hasAnswer { get; private set; } = false;
+	/// Whether the connection can carry another request after the answer.
+	bool persists { get; private set; } = false;
 
 	/// `handsOver` says that the server may turn the connection into something else, so that nothing after the answer may be read from it.
-	/// Everything ends at `deadlineNs`, a time of `Clock.monotonicNanos()`.
-	HTTPExchange(ITransport transport, HTTPMethod method, HTTPLimits limits, bool handsOver = false, i64? deadlineNs = null) {
+	/// Everything ends at `deadlineNs`, a time of `Clock.monotonicNanos()`. `asksForOther` is for the same case when `rest` gives what follows
+	/// the answer, which is faster.
+	HTTPExchange(ITransport transport, HTTPMethod method, HTTPLimits limits, bool handsOver = false, i64? deadlineNs = null, bool asksForOther = false) {
 		self.transport = transport;
 		self.method = method;
 		self.limits = limits;
 		self.handsOver = handsOver;
+		self.asksForOther = asksForOther || handsOver;
 		self.deadlineNs = deadlineNs;
 		self.reader = handsOver ? HTTPReader(transport, 1, deadlineNs) : HTTPReader(transport, HTTP_READ_AHEAD_BYTES, deadlineNs);
 	}
 
-	/// Sends `request`. With `stopsEarly` it sends only as much as the server wants to have, and then the connection is good for nothing else.
-	void send(const MemoryRange<u8> request, bool stopsEarly) {
+	/// Sends the request that begins with `head`. With `stopsEarly` it sends only as much of the body as the server wants to have, and then the
+	/// connection is good for nothing else.
+	void send(const MemoryRange<u8> head, const MemoryRange<u8> body, bool stopsEarly) {
 		i64? writeNs = SocketDeadline.earlier(self.deadlineNs, self.transport.writeDeadline());
 		try {
 			// Whatever arrives before the server has the head is no answer to it.
-			i64 sent = Math.min(request.length, Math.max(HTTPExchange.headLength(request), HTTP_FIRST_WRITE_BYTES));
-			self.transport.writeAllBefore(request.sliceTo(sent), writeNs);
-			bool isOut = sent == request.length;
+			i64 sent = Math.clamp(HTTP_FIRST_WRITE_BYTES - head.length, 0, body.length);
+			MemoryRange<u8> first = MemoryRange.allocate<u8>(head.length + sent);
+			first.copyFrom(head);
+			first.copyRange(head.length, body, 0, sent);
+			self.transport.writeAllBefore(first, writeNs);
+			bool isOut = sent == body.length;
 			while (!isOut) {
-				var (count, all) = self.transport.writeUntilReadable(request.sliceFrom(sent), writeNs);
+				var (count, all) = self.transport.writeUntilReadable(body.sliceFrom(sent), writeNs);
 				sent += count;
 				isOut = all;
 				if (!isOut) {
@@ -53,7 +64,7 @@ class HTTPExchange {
 					}
 					// Nothing more may be read before the request is out: there is nothing, or it isn't for this exchange.
 					if (ended || (self.handsOver && self.reader.hasHead())) {
-						self.transport.writeAllBefore(request.sliceFrom(sent), writeNs);
+						self.transport.writeAllBefore(body.sliceFrom(sent), writeNs);
 						isOut = true;
 					}
 				}
@@ -68,7 +79,7 @@ class HTTPExchange {
 		}
 	}
 
-	private static bool isTimeOut(IError error) {
+	static bool isTimeOut(IError error) {
 		try {
 			throw error;
 		} catch (PlatformError e) {
@@ -76,14 +87,6 @@ class HTTPExchange {
 		} catch (IError e) {
 			return false;
 		}
-	}
-
-	private static i64 headLength(const MemoryRange<u8> request) {
-		i64 at = 0;
-		while (at + 4 <= request.length && !(request[at] == '\r' && request[at + 1] == '\n' && request[at + 2] == '\r' && request[at + 3] == '\n')) {
-			at += 1;
-		}
-		return at + 4;
 	}
 
 	/// Whether the unread bytes start with an answer that makes the rest of the request pointless, after interim ones, which this drops.
@@ -134,20 +137,28 @@ class HTTPExchange {
 		}
 	}
 
+	/// The bytes behind the answer, which belong to whatever the connection has turned into.
+	@exclusive MemoryRange<u8> rest() {
+		return self.reader.rest();
+	}
+
 	/// Reads the answer, passing over interim ones.
-	HTTPResponse receive() {
+	@exclusive HTTPResponse receive() {
+		self.hasAnswer = self.reader.buffered > 0 || self.reader.fill();
 		MemoryRange<u8> head = self.reader.readHead(self.limits.maxHeaderBytes);
 		while (HTTPExchange.isInterim(HTTPReader.startLine(head))) {
 			self.passOver(head);
 			head = self.reader.readHead(self.limits.maxHeaderBytes);
 		}
 		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(HTTPReader.startLine(head));
-		if (statusCode == HTTP_STATUS_SWITCHING && !self.handsOver) {
+		if (statusCode == HTTP_STATUS_SWITCHING && !self.asksForOther) {
 			throw FormatError("the HTTP server switched protocols without being asked");
 		}
 		HTTPHeaders headers = HTTPReader.headersOf(head, true);
 		bool hasBody = HTTPCodec.mayHaveBody(statusCode, self.method);
 		MemoryRange<u8> body = hasBody ? self.reader.readBody(headers, version, true, self.limits.maxBodyBytes, self.limits.maxTrailerBytes) : MemoryRange.allocate<u8>(0);
-		return HTTPResponse(statusCode, reason, headers, body, version);
+		bool isDelimited = !hasBody || !HTTPReader.goesToEnd(headers);
+		self.persists = self.sentAll && isDelimited && version == "HTTP/1.1" && !headers.lists("Connection", "close") && self.reader.buffered == 0;
+		return HTTPResponse(statusCode, reason, headers.clone(), body, version);
 	}
 }

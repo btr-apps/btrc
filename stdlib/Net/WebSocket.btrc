@@ -18,6 +18,8 @@ const string WS_KEY_END = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const i64 WS_KEY_BYTES = 16;
 /// After this long without a sign of the other side it's asked for one, and it has as long again to answer.
 const i64 WS_PING_NANOS = 30000000000;
+/// How many random bytes a client gets at once from the system for its masks.
+const i64 WS_MASKS_BYTES = 256;
 /// How long the other side has to answer a close frame.
 const i64 WS_CLOSE_NANOS = 5000000000;
 
@@ -157,6 +159,43 @@ HTTPResponse acceptWebSocket(HTTPRequest request) {
 	return response;
 }
 
+/// A new key for a client's request, which the answer has to match.
+string webSocketKey() {
+	return Base64.encode(SystemRandom.bytes(WS_KEY_BYTES));
+}
+
+/// Adds to `headers` what asks a server for a web socket (RFC 6455, 4.1).
+void askForWebSocket(HTTPHeaders headers, string key) {
+	headers.set("Upgrade", "websocket");
+	headers.set("Connection", "Upgrade");
+	headers.set("Sec-WebSocket-Version", "13");
+	headers.set("Sec-WebSocket-Key", key);
+	// No extension is written here, so none may be offered.
+	headers.remove("Sec-WebSocket-Extensions");
+}
+
+/// Says what is wrong with the answer to a request with the headers `asked`, or null if it opens the web socket (RFC 6455, 4.1).
+string? whyNoWebSocket(HTTPResponse response, HTTPHeaders asked, string key) {
+	HTTPHeaders headers = response.headers;
+	if (response.statusCode != HTTP_STATUS_SWITCHING) {
+		return f"the server answered with status {response.statusCode}";
+	}
+	if (!headers.lists("Upgrade", "websocket") || !headers.lists("Connection", "upgrade")) {
+		return "the server switched to something that isn't a web socket";
+	}
+	if (headers.count("Sec-WebSocket-Accept") != 1 || headers["Sec-WebSocket-Accept"] != webSocketAccept(key)) {
+		return "the server's answer doesn't match the key of the request";
+	}
+	if (headers.has("Sec-WebSocket-Extensions")) {
+		return "the server uses an extension that nobody asked for";
+	}
+	string? chosen = headers["Sec-WebSocket-Protocol"];
+	if (chosen != null && (headers.count("Sec-WebSocket-Protocol") != 1 || chosen.isEmpty || !asked.lists("Sec-WebSocket-Protocol", chosen))) {
+		return "the server chose a protocol that nobody asked for";
+	}
+	return null;
+}
+
 HTTPResponse webSocketRefusal(string text) {
 	HTTPResponse refusal = HTTPResponse.withText(426, text);
 	refusal.headers.add("Upgrade", "websocket");
@@ -176,8 +215,10 @@ class WebSocketSession implements IHTTPSession {
 	private const WebSocketReader reader;
 	private bool heardClose = false;
 	private bool wroteClose = false;
-	/// The mask of the message that goes out, at a client.
+	/// The mask of the message that goes out, at a client, and the random bytes for the next ones.
 	private u32 mask = 0;
+	private MemoryRange<u8> masks;
+	private i64 masksUsed;
 	private bool toldListener = false;
 	private bool ended = false;
 	/// When something came last, and whether the other side was asked for a sign since then.
@@ -193,6 +234,19 @@ class WebSocketSession implements IHTTPSession {
 		self.listener = listener;
 		self.reader = WebSocketReader(isServer, maxMessageBytes);
 		self.heardAt = now;
+		i64 size = isServer ? 0 : WS_MASKS_BYTES;
+		self.masks = MemoryRange.allocate<u8>(size);
+		self.masksUsed = size;
+	}
+
+	/// Four random bytes that nobody can guess, for the mask of one message.
+	private MemoryRange<u8> newMask() {
+		if (self.masksUsed == self.masks.length) {
+			SystemRandom.fill(self.masks);
+			self.masksUsed = 0;
+		}
+		self.masksUsed += 4;
+		return self.masks.subrange(self.masksUsed - 4, 4);
 	}
 
 	public bool wantsInput() {
@@ -250,7 +304,7 @@ class WebSocketSession implements IHTTPSession {
 					return;
 				}
 				self.wroteClose = message.kind == WS_CLOSE;
-				MemoryRange<u8>? mask = self.isServer ? null : SystemRandom.bytes(4);
+				MemoryRange<u8>? mask = self.isServer ? null : self.newMask();
 				self.mask = mask == null ? 0 : webSocketMask(mask);
 				wire.output.keep(writeWebSocketHeader(wire.output.room(WS_MAX_HEADER_BYTES), message.kind, message.length(), mask));
 			}

@@ -612,14 +612,13 @@ class TLSWireCodec {
 		return out.take();
 	}
 
-	/// A `Certificate` message without extensions.
 	/// Writes a length in three bytes.
 	@send private static void writeLength(MemoryRange<u8> out, i64 at, i64 length) {
 		out[at] = u8(length >> 16);
 		Bytes.writeU16BE(out, at + 1, u16(length & 0xFFFF));
 	}
 
-	/// Any thread can build this one, so it has no writer, which a thread can't hand to a closure.
+	/// A `Certificate` message without extensions. Any thread can build this one, so it has no writer, which a thread can't hand to a closure.
 	@send static MemoryRange<u8> buildCertificate(const MemoryRange<u8> requestContext, Vector<const MemoryRange<u8>> certsDER) {
 		i64 listBytes = 0;
 		for certificate in certsDER {

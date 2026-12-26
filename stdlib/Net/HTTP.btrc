@@ -227,6 +227,17 @@ public class HTTPHeaders {
 
 	public HTTPHeaders() {}
 
+	/// The same headers in an object of their own, which changes for itself.
+	@exclusive @send public HTTPHeaders clone() {
+		HTTPHeaders copy = HTTPHeaders();
+		copy.bytes = self.bytes.sliceTo(self.used).clone();
+		copy.used = self.used;
+		for place in self.places {
+			copy.places.push(place);
+		}
+		return copy;
+	}
+
 	/// Number of header entries stored.
 	@inline @realtime @send @range(min = 0) public i64 length { get => self.places.length; }
 
@@ -661,7 +672,9 @@ public class HTTPCodec {
 	/// Decodes an RFC 9112 chunked transfer-encoded payload into contiguous body bytes. Nothing may follow it.
 	public static MemoryRange<u8> decodeChunked(MemoryRange<u8> raw) {
 		HTTPReader reader = HTTPReader.over(raw);
-		MemoryRange<u8> body = reader.readChunked(raw.length, raw.length);
+		HTTPHeaders chunked = HTTPHeaders();
+		chunked.add("Transfer-Encoding", "chunked");
+		MemoryRange<u8> body = reader.readBody(chunked, "HTTP/1.1", false, raw.length, raw.length);
 		reader.expectEnd();
 		return body;
 	}
@@ -669,6 +682,16 @@ public class HTTPCodec {
 	/// Writes a whole message. The body decides how it is framed: a `Transfer-Encoding` or `Content-Length` of the caller has to agree with it.
 	/// With `sendsBody` off, as for the answer to HEAD, the headers may speak of a body that isn't there.
 	private static MemoryRange<u8> encodeMessage(string startLine, HTTPHeaders headers, const MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
+		ByteWriter out = ByteWriter(startLine.length + (sendsBody ? body.length : 0) + 128);
+		HTTPCodec.writeHead(out, startLine, headers, body.length, chunked, sendsBody, needsLength);
+		if (sendsBody) {
+			out.writeBytes(chunked ? HTTPCodec.encodeChunked(body) : body);
+		}
+		return out.toMemoryRange();
+	}
+
+	/// Writes everything of a message that comes before its body, which has `bodyLength` bytes.
+	private static void writeHead(ByteWriter out, string startLine, HTTPHeaders headers, i64 bodyLength, bool chunked, bool sendsBody, bool needsLength) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		bool hasCoding = headers.has("Transfer-Encoding");
 		if (hasCoding) {
@@ -678,12 +701,11 @@ public class HTTPCodec {
 			}
 		}
 		if (!chunked && lengths.length > 0) {
-			bool agrees = lengths.length == 1 && (HTTPCodec.parseDecimalLength(lengths[0], "Content-Length") == body.length || !sendsBody);
+			bool agrees = lengths.length == 1 && (HTTPCodec.parseDecimalLength(lengths[0], "Content-Length") == bodyLength || !sendsBody);
 			if (!agrees) {
-				throw FormatError(f"the caller's Content-Length isn't the {body.length} bytes of the HTTP body");
+				throw FormatError(f"the caller's Content-Length isn't the {bodyLength} bytes of the HTTP body");
 			}
 		}
-		ByteWriter out = ByteWriter(startLine.length + body.length + 128);
 		out.writeString(startLine);
 		out.writeString("\r\n");
 		for (i64 i = 0; i < headers.length; i += 1) {
@@ -697,26 +719,37 @@ public class HTTPCodec {
 		}
 		if (chunked && !hasCoding) {
 			out.writeString("Transfer-Encoding: chunked\r\n");
-		} else if (!chunked && lengths.isEmpty && (needsLength || body.length > 0)) {
-			out.writeString(f"Content-Length: {body.length}\r\n");
+		} else if (!chunked && lengths.isEmpty && (needsLength || bodyLength > 0)) {
+			out.writeString(f"Content-Length: {bodyLength}\r\n");
 		}
 		out.writeString("\r\n");
-		if (sendsBody) {
-			out.writeBytes(chunked ? HTTPCodec.encodeChunked(body) : body);
-		}
-		return out.toMemoryRange();
 	}
 
-	/// Serializes an `HTTPRequest` to HTTP/1.1 wire bytes (Content-Length or chunked).
-	public static MemoryRange<u8> encodeRequest(HTTPRequest req, bool chunked = false) {
+	/// The start line of a request, which is checked.
+	private static string requestLine(HTTPRequest req) {
 		validateRequestToken(req.target, "request target");
 		validateHTTPVersion(req.version);
 		if (req.method == HTTPMethod.Trace && req.body.length > 0) {
 			throw FormatError("an HTTP TRACE request has no body");
 		}
-		string startLine = f"{httpMethodName(req.method)} {req.target} {req.version}";
-		bool needsLength = req.method == HTTPMethod.Post || req.method == HTTPMethod.Put || req.method == HTTPMethod.Patch;
-		return HTTPCodec.encodeMessage(startLine, req.headers, req.body, chunked, true, needsLength);
+		return f"{httpMethodName(req.method)} {req.target} {req.version}";
+	}
+
+	/// Whether a request of this kind says how long its body is even if it has none.
+	private static bool needsLength(HTTPMethod method) {
+		return method == HTTPMethod.Post || method == HTTPMethod.Put || method == HTTPMethod.Patch;
+	}
+
+	/// Serializes an `HTTPRequest` to HTTP/1.1 wire bytes (Content-Length or chunked).
+	public static MemoryRange<u8> encodeRequest(HTTPRequest req, bool chunked = false) {
+		return HTTPCodec.encodeMessage(HTTPCodec.requestLine(req), req.headers, req.body, chunked, true, HTTPCodec.needsLength(req.method));
+	}
+
+	/// The part of `encodeRequest` before the body.
+	static MemoryRange<u8> encodeRequestHead(HTTPRequest req) {
+		ByteWriter out = ByteWriter();
+		HTTPCodec.writeHead(out, HTTPCodec.requestLine(req), req.headers, req.body.length, false, true, HTTPCodec.needsLength(req.method));
+		return out.toMemoryRange();
 	}
 
 	/// Parses HTTP/1.1 wire bytes, which hold one whole request and nothing after it, into an `HTTPRequest`.

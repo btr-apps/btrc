@@ -1,0 +1,88 @@
+//! HTTPSocket: the socket of a connection of an `HTTPServer` or an `HTTPClient`, with TLS over it or without.
+
+import Library.Net.SocketAddr;
+import Library.Net.TCP;
+import Library.Net.TLS;
+import Library.Net.TLSTerms;
+import Library.Net.Transport;
+
+/// Owns the socket, and closes it at its end. Whoever has it has it alone.
+class HTTPSocket {
+	/// One of these two is null.
+	private TCPStream? tcp;
+	TLSStream? tls { get; private set; }
+	/// The system's number for the socket.
+	const i64 handle;
+
+	HTTPSocket(@closes TCPStream? tcp, @closes TLSStream? tls, i64 handle) {
+		self.tcp = tcp;
+		self.tls = tls;
+		self.handle = handle;
+	}
+
+	@send ~HTTPSocket() {
+		// What has TLS over it is closed by that.
+		self.tcp?.close();
+	}
+
+	/// The protocol that both sides have agreed on, or an empty text.
+	string protocol() {
+		TLSStream? tls = self.tls;
+		return tls == null ? "" : tls.alpnProtocol;
+	}
+
+	/// Begins with TLS over it, as the server whose certificate `terms` has. The handshake is still to come.
+	void startTLS(SocketAddr? peer, TLSServerTerms terms) {
+		TCPStream? tcp = self.tcp;
+		if (tcp != null) {
+			self.tcp = null;
+			self.tls = TLSStream.startServer(tcp, peer, terms);
+		}
+	}
+
+	ITransport stream {
+		get {
+			TLSStream? tls = self.tls;
+			if (tls != null) {
+				return tls;
+			}
+			TCPStream? tcp = self.tcp;
+			if (tcp == null) {
+				throw StateError("a connection without a socket");
+			}
+			return tcp;
+		}
+	}
+
+	/// Whether the server hasn't ended it and hasn't said anything since the last answer.
+	bool isQuiet() {
+		try {
+			return self.stream.readNow(MemoryRange.allocate<u8>(1)) == null;
+		} catch (IError lost) {
+			return false;
+		}
+	}
+
+	/// Tells the other side that nothing more comes, without waiting for it.
+	void sayEnd() {
+		TLSStream? tls = self.tls;
+		if (tls != null) {
+			tls.setCloseTimeout(0);
+			tls.closeWrite();
+		} else {
+			self.tcp?.shutdown(ShutdownMode.Write);
+		}
+	}
+
+	/// Ends the connection. With `waits` that can take as long as the configuration of TLS allows, until the end of what was sent is out.
+	@noThrow void close(bool waits) {
+		TLSStream? tls = self.tls;
+		if (tls != null) {
+			if (!waits) {
+				tls.setCloseTimeout(0);
+			}
+			tls.close();
+		}
+		self.tcp?.close();
+	}
+}

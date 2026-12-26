@@ -71,67 +71,23 @@ import Library.Core.Time.{Clock, Duration};
 import Library.Crypto.X509Certificate;
 import Library.Net.HTTP;
 import Library.Net.HTTPConnection;
+import Library.Net.HTTPConnectionTable;
 import Library.Net.HTTPRoutes;
+import Library.Net.HTTPServerConnection;
 import Library.Net.HTTPService;
 import Library.Net.IPAddr;
 import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.TLSConfig;
-import Library.Net.TLSServerTerms;
+import Library.Net.TLSTerms;
 import Library.System.Poller;
 
 /// After an error of the system, such as too many open files, the server waits this long before it accepts another client.
 const i64 HTTP_ACCEPT_PAUSE_NANOS = 100000000;
-/// The place of the poller that has the listening socket. The others have a connection each.
+/// The place of the poller that has the listening socket. The others of the table have a connection each.
 const i64 HTTP_LISTENER_PLACE = 0;
 /// How many clients wait in the system's queue at most, which may have a lower limit of its own.
 const i32 HTTP_BACKLOG = 4096;
-
-/// Which places are free, and how many connections each address has.
-class HTTPPlaces {
-	private const Vector<i64> free;
-	private const Map<u64, i64> counts = Map<u64, i64>();
-	private const i64? mostOfOne;
-	private const i64 capacity;
-
-	HTTPPlaces(i64 capacity, i64? mostOfOne) {
-		self.capacity = capacity;
-		self.mostOfOne = mostOfOne;
-		// The lowest number comes first, and one that was just given back before others, so that memory that was never needed costs nothing.
-		Vector<i64> free = Vector<i64>(capacity);
-		for (i64 place = capacity; place > HTTP_LISTENER_PLACE; place -= 1) {
-			free.push(place);
-		}
-		self.free = free;
-	}
-
-	bool hasFree { get => !self.free.isEmpty; }
-
-	bool isUnused { get => self.free.length == self.capacity; }
-
-	/// A place for a connection from the client with the number `key`, or null if it has enough of them.
-	i64? take(u64 key) {
-		i64 count = self.counts[key] || 0;
-		if (self.mostOfOne != null && count >= (self.mostOfOne || 0)) {
-			return null;
-		}
-		i64? place = self.free.pop();
-		if (place != null) {
-			self.counts[key] = count + 1;
-		}
-		return place;
-	}
-
-	void giveBack(i64 place, u64 key) {
-		i64 count = (self.counts[key] || 1) - 1;
-		if (count == 0) {
-			self.counts.remove(key);
-		} else {
-			self.counts[key] = count;
-		}
-		self.free.push(place);
-	}
-}
 
 /// The socket that clients connect to.
 class HTTPListener {
@@ -168,7 +124,7 @@ class HTTPListener {
 			TCPListener? tcp = self.tcp;
 			TCPStream? client = tcp == null ? null : tcp.acceptNow();
 			if (client != null) {
-				self.arrival.put(HTTPArrival(client));
+				self.arrival.put(HTTPArrival.accepted(client));
 			}
 		} catch (IError e) {
 			self.hasFailed = true;
@@ -185,7 +141,7 @@ class HTTPListener {
 }
 
 /// What the threads of the pool share: the connections, and where the next one goes.
-class HTTPServerCore {
+class HTTPServerCore extends HTTPConnectionTable {
 	private const HTTPServerLimits limits;
 	private const Atomic<i64> bodies;
 	private const @send Function<bool(const MemoryRange<u8>)> answersTo;
@@ -195,15 +151,9 @@ class HTTPServerCore {
 	private const Atomic<bool> isStopping;
 	private const @send Function<TLSServerTerms?()> tls;
 	private const AtomicSlot<HTTPListener> listener = AtomicSlot<HTTPListener>();
-	private const Mutex<HTTPPlaces> places;
-	/// For each place the connection, which whoever is called for it has alone, and a client that it hasn't taken yet.
-	private const Vector<AtomicSlot<HTTPConnection>> connections;
-	private const Vector<AtomicSlot<HTTPArrival>> arrivals;
-	/// Wakes whoever waits for the last connection to end.
-	private const CondVar emptied = CondVar();
 
 	HTTPServerCore(HTTPService service, @exclusive HTTPListener listener) {
-		i64 capacity = service.limits.maxConnections;
+		super(service.limits.maxConnections, service.limits.maxConnectionsPerAddress);
 		self.limits = service.limits;
 		self.bodies = service.bodies;
 		self.answersTo = service.answersTo;
@@ -212,15 +162,6 @@ class HTTPServerCore {
 		self.onError = service.onError;
 		self.isStopping = service.isStopping;
 		self.tls = service.tls;
-		self.places = Mutex<HTTPPlaces>(HTTPPlaces(capacity, service.limits.maxConnectionsPerAddress));
-		Vector<AtomicSlot<HTTPConnection>> connections = Vector<AtomicSlot<HTTPConnection>>(capacity + 1);
-		Vector<AtomicSlot<HTTPArrival>> arrivals = Vector<AtomicSlot<HTTPArrival>>(capacity + 1);
-		for (i64 i = 0; i <= capacity; i += 1) {
-			connections.push(AtomicSlot<HTTPConnection>());
-			arrivals.push(AtomicSlot<HTTPArrival>());
-		}
-		self.connections = connections;
-		self.arrivals = arrivals;
 		self.listener.tryPut(listener);
 	}
 
@@ -245,12 +186,17 @@ class HTTPServerCore {
 			listener.close();
 			return;
 		}
-		while (self.places.lock().value.hasFree) {
+		while (self.hasRoom()) {
 			HTTPArrival? arrival = listener.acceptNow();
 			if (arrival == null) {
 				break;
 			}
-			self.welcome(place, arrival);
+			u64 key = arrival.clientKey();
+			i64? index = self.takePlace(key);
+			// An address that has too many connections already doesn't get this one.
+			if (index != null) {
+				self.welcome(place.other(index), arrival);
+			}
 		}
 		if (listener.hasFailed) {
 			place.callAt(Clock.monotonicNanos() + HTTP_ACCEPT_PAUSE_NANOS);
@@ -258,64 +204,13 @@ class HTTPServerCore {
 		self.listener.tryPut(listener);
 	}
 
-	/// Gives a client a place, or lets go of the connection if its address has too many.
-	@send private void welcome(PollPlace place, @exclusive HTTPArrival arrival) {
-		u64 key = arrival.clientKey();
-		i64? index = self.places.lock().value.take(key);
-		if (index != null) {
-			self.arrivals[index].tryPut(arrival);
-			place.other(index).call();
-		}
+	@exclusive @send override HTTPConnection make(PollPlace place) {
+		return HTTPServerConnection(HTTPService(self.limits, self.bodies, self.answersTo, self.find, self.allowed, self.onError, self.isStopping, self.tls), place);
 	}
 
-	@send private void goOnWithConnection(PollPlace place, Readiness ready) {
-		// Nobody else has the connection, since the poller never calls a place twice at once.
-		HTTPConnection connection = self.connections[place.index].tryTake() || HTTPConnection(HTTPService(self.limits, self.bodies, self.answersTo, self.find, self.allowed, self.onError, self.isStopping, self.tls), place);
-		i64 now = Clock.monotonicNanos();
-		HTTPArrival? arrival = self.arrivals[place.index].tryTake();
-		if (arrival != null) {
-			connection.open(arrival, now);
-		}
-		bool wasFree = connection.isFree;
-		connection.goOn(ready, now);
-		u64 key = connection.clientKey;
-		bool isDone = connection.isFree && !wasFree;
-		self.connections[place.index].tryPut(connection);
-		if (isDone) {
-			self.release(place, key);
-		}
-	}
-
-	/// Gives a place back once its connection is over.
-	@send private void release(PollPlace place, u64 key) {
-		MutexGuard<HTTPPlaces> places = self.places.lock();
-		bool wasFull = !places.value.hasFree;
-		places.value.giveBack(place.index, key);
-		bool isUnused = places.value.isUnused;
-		places.unlock();
-		if (wasFull) {
-			place.other(HTTP_LISTENER_PLACE).call();
-		}
-		if (isUnused) {
-			self.emptied.wakeAll();
-		}
-	}
-
-	/// Ends the connections that are left. The poller has to be closed by then, so that nobody else has them.
-	@send void closeAll() {
-		for (i64 i = 0; i < self.connections.length; i += 1) {
-			self.connections[i].tryTake()?.close();
-			self.arrivals[i].tryTake();
-		}
-	}
-
-	/// Waits until no connection is left, for `nanos` at most.
-	@blocking(threadWait) @send void awaitEnd(i64 nanos) {
-		MutexGuard<HTTPPlaces> places = self.places.lock();
-		i64 left = nanos;
-		while (!places.value.isUnused && left > 0) {
-			left = self.emptied.wait(places, left);
-		}
+	/// Goes on accepting, which stops while all places are taken.
+	@send override void onRoom(PollPlace place) {
+		place.other(HTTP_LISTENER_PLACE).call();
 	}
 }
 
@@ -328,9 +223,6 @@ class HTTPServerTLS {
 	}
 
 	private static TLSServerTerms termsOf(TLSServerConfig config) {
-		if (config.clientTrustStore != null) {
-			throw PlatformError("HTTPServer", kind = ErrorKind.Unsupported, detail = "a server can't ask its clients for certificates yet");
-		}
 		TLSServerConfig own = config;
 		if (config.alpnProtocols.isEmpty) {
 			own.alpnProtocols = ["h2", "http/1.1"];
@@ -425,12 +317,7 @@ public class HTTPServer {
 		if (!self.service.isStopping.trySet(false, true)) {
 			return;
 		}
-		for (i64 i = 0; i <= self.service.limits.maxConnections; i += 1) {
-			self.poller.place(i).call();
-		}
-		self.core.awaitEnd(Math.satMul(graceMillis, NANOS_PER_MILLI));
-		self.poller.close();
-		self.core.closeAll();
+		self.core.stop(self.poller, graceMillis);
 		self.over.lock().value = true;
 		self.ended.wakeAll();
 	}

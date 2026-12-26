@@ -1,24 +1,20 @@
-//! HTTPConnection: one connection of an `HTTPServer`, from its first byte to its last.
+//! HTTPConnection: one connection of an `HTTPServer` or an `HTTPClient`, whose bytes a poller moves.
 
 import Library.Core.Bytes.ByteQueue;
 import Library.Core.Time.{Clock, Duration};
-import Library.Net.HTTP;
-import Library.Net.HTTP1Session;
-import Library.Net.HTTP2ServerSession;
-import Library.Net.HTTPService;
+import Library.Net.HTTPSocket;
 import Library.Net.HTTPWire;
 import Library.Net.IPAddr;
 import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.TLS;
-import Library.Net.TLSServerTerms;
 import Library.Net.Transport;
 import Library.System.Poller;
 
-/// How long a connection that is over goes on reading what the client still sends. If it were closed before that, the system would answer
-/// with a reset, and the client could lose the answer that it hasn't read yet.
+/// How long a connection that is over goes on reading what the other side still sends. If it were closed before that, the system would answer
+/// with a reset, and the other side could lose what it hasn't read yet.
 const i64 HTTP_LINGER_NANOS = 2000000000;
-/// The same for a server that is about to stop.
+/// The same for a server or a client that is about to stop.
 const i64 HTTP_LAST_LINGER_NANOS = 250000000;
 /// How often a connection reads and writes before the others have their turn.
 const i64 HTTP_TURNS = 16;
@@ -26,25 +22,49 @@ const i64 HTTP_TURNS = 16;
 /// What stands in front of an IPv4 address where it's part of an IPv6 one.
 const u64 HTTP_IPV4_KEY = 0xFFFF00000000;
 
-/// A connection that the server has accepted and that its place hasn't taken yet.
-class HTTPArrival {
-	private TCPStream? tcp;
-	SocketAddr? client { get; private set; } = null;
+/// What a client has agreed on with a server already: the protocol, and the bytes that have come for it.
+struct HTTPBeginning {
+	const IHTTPSession session;
+	const MemoryRange<u8> unread;
+}
 
-	HTTPArrival(@closes TCPStream tcp) {
-		self.tcp = tcp;
+/// A connection that somebody has accepted or made, and that its place hasn't taken yet.
+class HTTPArrival {
+	const HTTPSocket socket;
+	/// The other side, if that is known.
+	const SocketAddr? peer;
+	/// How it goes on at a client.
+	const HTTPBeginning? beginning;
+
+	private HTTPArrival(HTTPSocket socket, SocketAddr? peer, HTTPBeginning? beginning) {
+		self.socket = socket;
+		self.peer = peer;
+		self.beginning = beginning;
+	}
+
+	/// The one that a server has accepted as `tcp`.
+	@exclusive static HTTPArrival accepted(@exclusive @closes TCPStream tcp) {
+		SocketAddr? peer = null;
+		i64 handle = -1;
 		try {
+			handle = tcp.handle;
 			tcp.setNoDelay(true);
-			self.client = tcp.peerAddr();
+			peer = tcp.peerAddr();
 		} catch (IError gone) {
 			// The first read tells that.
 		}
+		return HTTPArrival(HTTPSocket(tcp, null, handle), peer, null);
+	}
+
+	/// The one that a client has made, where `session` goes on after `unread`, the bytes that have come already.
+	@exclusive static HTTPArrival made(@exclusive HTTPSocket socket, @exclusive IHTTPSession session, @exclusive MemoryRange<u8> unread) {
+		return HTTPArrival(socket, null, HTTPBeginning(session, unread));
 	}
 
 	/// The same number for all addresses that one client has: its IPv4 address, also inside an IPv6 one, or the first 64 bits of an IPv6
 	/// address.
 	u64 clientKey() {
-		SocketAddr? client = self.client;
+		SocketAddr? client = self.peer;
 		if (client == null) {
 			return 0;
 		}
@@ -59,99 +79,80 @@ class HTTPArrival {
 		bool isShort = key == 0 && long[4] == 0 && long[5] == 0xFFFF;
 		return isShort ? HTTP_IPV4_KEY | (u64(long[6]) << 16) | u64(long[7]) : key;
 	}
-
-	@send ~HTTPArrival() {
-		self.tcp?.close();
-	}
-
-	TCPStream? take() {
-		TCPStream? tcp = self.tcp;
-		self.tcp = null;
-		return tcp;
-	}
 }
 
 /// Where a connection is.
 enum HTTPConnectionStep : i32 { Free = 0, Handshake = 1, Open = 2, Ending = 3, Lingering = 4 }
 
-/// Moves bytes between a socket and the protocol that runs over it, and keeps to the time limits. There is one for each place of the server,
-/// which has one client after the other. Whoever calls it has it alone.
-class HTTPConnection {
-	private const HTTPService service;
-	private const PollPlace place;
-	private const HTTPWire wire;
+/// Moves bytes between a socket and the protocol that runs over it, and keeps to the time limits. There is one for each place of a poller,
+/// which has one connection after the other. Whoever calls it has it alone.
+abstract class HTTPConnection {
+	const PollPlace place;
+	const HTTPWire wire;
+	private const i64? minBytesPerSecond;
 	private HTTPConnectionStep step = HTTPConnectionStep.Free;
-	private TCPStream? tcp = null;
+	private HTTPSocket? socket = null;
+	/// The socket's number and what it reads and writes with, over TLS or not.
 	private i64 handle = -1;
-	private SocketAddr? client = null;
-	/// What the server counts the connections of this client by.
+	private ITransport? stream = null;
+	private TLSStream? tls = null;
+	/// What the connections of one client are counted by.
 	u64 clientKey { get; private set; } = 0;
 	private IHTTPSession? session = null;
 	private bool isStopping = false;
-	/// Whether the system has said that the client has ended, or that the connection is broken.
+	/// Whether the system has said that the other side has ended, or that the connection is broken.
 	private bool hasHangUp = false;
 	/// When the handshake or the reading after the end has to be over.
 	private i64? until = null;
-	/// How fast the client takes what is sent, since there last was nothing to send.
+	/// How fast the other side takes what is sent, since there last was nothing to send.
 	private HTTPPace pace = HTTPPace();
 	private bool isSending = false;
 	/// When something came or went last.
 	private i64 workedAt = 0;
-	/// The connection, over TLS or not. A `TLSStream` owns the `TCPStream` below it.
-	private ITransport? stream = null;
-	private TLSStream? tls = null;
 	/// The time that the poller has for this place.
 	private i64 alarm = I64_MAX;
 
-	HTTPConnection(HTTPService service, PollPlace place) {
-		self.service = service;
+	/// `inputBytes` is the most that waits for the protocol. A peer that takes fewer than `minBytesPerSecond` is let go.
+	HTTPConnection(PollPlace place, i64 inputBytes, i64? minBytesPerSecond) {
 		self.place = place;
-		self.wire = HTTPWire(2 * Math.max(service.limits.maxHeaderBytes, HTTP_CHUNK_BYTES));
+		self.wire = HTTPWire(inputBytes);
+		self.minBytesPerSecond = minBytesPerSecond;
 	}
 
-	@send ~HTTPConnection() {
-		self.tcp?.close();
-	}
+	/// Begins with a connection that has just come.
+	abstract void open(HTTPArrival arrival, i64 now);
+
+	/// The protocol, once the handshake is over.
+	abstract IHTTPSession begin(TLSStream? tls, i64 now);
+
+	/// Whether whoever has the connection is about to stop.
+	abstract bool mustStop();
 
 	bool isFree { get => self.step == HTTPConnectionStep.Free; }
 
-	/// Takes over a client.
-	void open(HTTPArrival arrival, i64 now) {
-		TCPStream? tcp = arrival.take();
-		if (tcp == null) {
-			return;
-		}
-		self.tcp = tcp;
-		self.client = arrival.client;
-		self.clientKey = arrival.clientKey();
-		self.handle = tcp.handle;
+	/// Takes a socket over. A handshake that isn't over has until `handshakeUntil`.
+	void take(HTTPSocket socket, u64 clientKey, bool shakesHands, i64? handshakeUntil, i64 now) {
+		self.socket = socket;
+		self.stream = socket.stream;
+		self.tls = socket.tls;
+		self.handle = socket.handle;
+		self.clientKey = clientKey;
 		self.isStopping = false;
 		self.hasHangUp = false;
 		self.isSending = false;
 		self.alarm = I64_MAX;
 		self.workedAt = now;
-		TLSServerTerms? terms = (self.service.tls)();
-		if (terms == null) {
-			self.stream = tcp;
-			self.until = null;
+		self.until = handshakeUntil;
+		self.step = HTTPConnectionStep.Handshake;
+		if (!shakesHands) {
 			self.startSession(now);
-		} else {
-			TLSStream tls = TLSStream.startServer(tcp, arrival.client, terms, null);
-			self.stream = tls;
-			self.tls = tls;
-			self.until = after(now, self.service.limits.headerTimeoutMs);
-			self.step = HTTPConnectionStep.Handshake;
 		}
 		self.place.watch(self.handle);
 	}
 
 	private void startSession(i64 now) {
-		TLSStream? tls = self.tls;
-		bool isHTTP2 = tls != null && tls.alpnProtocol == "h2";
-		IHTTPSession session = HTTP1Session(self.service, self.place, self.client, now);
-		if (isHTTP2) {
-			session = HTTP2ServerSession(self.service, self.place, self.client, now);
-		}
+		self.until = null;
+		IHTTPSession session = self.begin(self.tls, now);
 		if (self.isStopping) {
 			session.stop();
 		}
@@ -188,7 +189,7 @@ class HTTPConnection {
 	}
 
 	private void work(i64 now) {
-		if (self.service.isStopping.get() && !self.isStopping) {
+		if (!self.isStopping && self.mustStop()) {
 			self.isStopping = true;
 			self.session?.stop();
 		}
@@ -202,7 +203,6 @@ class HTTPConnection {
 				}
 				return;
 			}
-			self.until = null;
 			self.startSession(now);
 		}
 		for (i64 turn = 0; self.step == HTTPConnectionStep.Open; turn += 1) {
@@ -236,7 +236,7 @@ class HTTPConnection {
 			if (!self.wire.output.isEmpty) {
 				return;
 			}
-			self.sayEnd();
+			self.socket?.sayEnd();
 			self.until = now + (self.isStopping ? HTTP_LAST_LINGER_NANOS : HTTP_LINGER_NANOS);
 			self.step = HTTPConnectionStep.Lingering;
 		}
@@ -259,7 +259,7 @@ class HTTPConnection {
 			return true;
 		}
 		if (self.isSending) {
-			i64? sent = self.pace.deadline(self.service.limits.minBytesPerSecond);
+			i64? sent = self.pace.deadline(self.minBytesPerSecond);
 			if (sent != null && now >= sent) {
 				self.close();
 				return true;
@@ -280,7 +280,7 @@ class HTTPConnection {
 		}
 		i64 next = self.until || I64_MAX;
 		if (self.isSending) {
-			next = Math.min(next, self.pace.deadline(self.service.limits.minBytesPerSecond) || I64_MAX);
+			next = Math.min(next, self.pace.deadline(self.minBytesPerSecond) || I64_MAX);
 		}
 		if (self.step == HTTPConnectionStep.Open) {
 			next = Math.min(next, self.session?.deadline() || I64_MAX);
@@ -337,17 +337,6 @@ class HTTPConnection {
 		return count > 0;
 	}
 
-	/// Tells the client that nothing more comes.
-	private void sayEnd() {
-		TLSStream? tls = self.tls;
-		if (tls != null) {
-			tls.setCloseTimeout(0);
-			tls.closeWrite();
-		} else {
-			self.tcp?.shutdown(ShutdownMode.Write);
-		}
-	}
-
 	/// Ends the connection at once, and leaves the place free for the next one.
 	@noThrow void close() {
 		if (self.step == HTTPConnectionStep.Free) {
@@ -359,15 +348,10 @@ class HTTPConnection {
 		} catch (IError ignored) {}
 		self.session = null;
 		self.place.unwatch(self.handle);
-		TLSStream? tls = self.tls;
-		if (tls != null) {
-			tls.setCloseTimeout(0);
-			tls.close();
-		}
-		self.tcp?.close();
+		self.socket?.close(false);
 		self.stream = null;
 		self.tls = null;
-		self.tcp = null;
+		self.socket = null;
 		self.handle = -1;
 		try {
 			self.place.callAt(null);

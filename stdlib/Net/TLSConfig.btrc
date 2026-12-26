@@ -55,18 +55,6 @@ public struct TLSConfig {
 		return cfg;
 	}
 
-	/// The verifier for the server's certificate: `certificateVerifier`, else `trustStore`, else the OS's own trust.
-	ICertificateVerifier peerVerifier() {
-		ICertificateVerifier? custom = self.certificateVerifier;
-		if (custom != null) {
-			return custom;
-		}
-		TrustStore? pinned = self.trustStore;
-		if (pinned != null) {
-			return pinned;
-		}
-		return self.systemTrust.verifier();
-	}
 }
 
 /// Configuration for a TLS 1.3 server (`TLSServer`).

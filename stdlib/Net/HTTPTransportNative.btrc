@@ -1,23 +1,45 @@
-//! HTTPTransportNative: HTTP over a TCP connection (`http`) or over TLS 1.3 (`https`), one connection for each request.
+//! HTTPTransportNative: the connections of an `HTTPClient`, over TCP (`http`) or over TLS 1.3 (`https`).
 
+import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.Core.Time.Clock;
 import Library.Net.HTTP;
+import Library.Net.HTTPAnswer;
+import Library.Net.HTTPCall;
+import Library.Net.HTTPClientPoller;
+import Library.Net.HTTPConnection;
+import Library.Net.HTTPSocket;
 import Library.Net.HTTPExchange;
 import Library.Net.HTTPFraming;
+import Library.Net.HTTPKeptConnections;
 import Library.Net.SocketDeadline;
 import Library.Net.TCP;
 import Library.Net.TLS;
 import Library.Net.TLSConfig;
+import Library.Net.TLSTerms;
 import Library.Net.TrustStore;
-import Library.Net.URL;
+import Library.Net.WebSocket;
 
-/// Per-`HTTPClient` native transport session, sharing the parsed OS trust store across its requests.
-class PlatformHTTPTransportSession {
-	private SystemTrustCache systemTrust = SystemTrustCache();
+/// What all requests of a client share. Any thread can use all of it.
+class PlatformHTTPTransport {
+	private const HTTPClientRules rules;
+	/// What the client shakes hands with, and the same without its certificate, for a server that a redirect has led to.
+	private const TLSClientTerms terms;
+	private const TLSClientTerms anonymous;
+	private const Mutex<HTTPKeptConnections> kept = Mutex<HTTPKeptConnections>(HTTPKeptConnections());
+	/// Has the web sockets, and is made for the first one.
+	private const Mutex<HTTPClientPoller?> poller = Mutex<HTTPClientPoller?>(null);
+	private const Atomic<bool> hasStopped = Atomic<bool>(false);
 
-	PlatformHTTPTransportSession() {}
+	PlatformHTTPTransport(HTTPClientConfig config, HTTPClientRules rules) {
+		self.rules = rules;
+		TLSConfig tls = PlatformHTTPTransport.tlsConfig(config);
+		self.terms = TLSClientTerms(tls);
+		tls.identity = null;
+		self.anonymous = TLSClientTerms(tls);
+	}
 
-	private TLSConfig tlsConfig(string host, HTTPClientConfig config, bool showsIdentity) {
-		TLSConfig tls = TLSConfig(host);
+	private static TLSConfig tlsConfig(HTTPClientConfig config) {
+		TLSConfig tls = TLSConfig();
 		tls.verifyCertificates = config.verifyCertificates;
 		tls.verificationTimeUnix = config.verificationTimeUnix;
 		tls.certificateVerifier = config.certificateVerifier;
@@ -25,8 +47,7 @@ class PlatformHTTPTransportSession {
 		if (pinned != null) {
 			tls.trustStore = TrustStore.fromDERCertificates(pinned);
 		}
-		tls.systemTrust = self.systemTrust;
-		tls.identity = showsIdentity ? config.identity : null;
+		tls.identity = config.identity;
 		tls.alpnProtocols = ["http/1.1"];
 		tls.requestOCSPStapling = config.requestOCSPStapling;
 		tls.handshakeTimeoutMs = config.handshakeTimeoutMs;
@@ -34,53 +55,118 @@ class PlatformHTTPTransportSession {
 		return tls;
 	}
 
-	/// Sends one request and reads its answer, all before `deadlineNs`, a time of `Clock.monotonicNanos()`.
-	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
-		var (wireRequest, addedAcceptEncoding) = HTTPFraming.buildWireRequest(method, url, port, body, headers, config);
-		// Whatever can't work with this configuration fails before anything is sent.
-		HTTPLimits limits = config.limits();
-		TLSConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;
-		TCPStream tcp = PlatformHTTPTransportSession.connect(url.host, port, config, deadlineNs);
-		HTTPResponse response = tlsConfig == null ? PlatformHTTPTransportSession.overTCP(tcp, method, wireRequest, config, deadlineNs) : PlatformHTTPTransportSession.overTLS(tcp, tlsConfig, url.host, method, wireRequest, config, deadlineNs);
-		return addedAcceptEncoding ? HTTPFraming.decompressIfEncoded(response, limits.maxBodyBytes) : response;
+	/// Sends the request of `call`, and returns the call with the answer.
+	///
+	/// A connection that has waited may be closed by the server at the same moment. So if one ends without an answer, the request goes out
+	/// again over a new one, and only one that may be sent twice (RFC 9110, 9.2.2) goes over such a connection at all.
+	@exclusive @send HTTPCall run(@exclusive HTTPCall call) {
+		call.takesCompressed = HTTPFraming.addHeaders(call.request, call.url, call.port, self.rules);
+		HTTPSocket? kept = HTTPFraming.mayRepeat(call.request.method) ? self.takeKept(call.origin()) : null;
+		if (kept != null) {
+			HTTPCall tried = self.exchange(call, kept, true);
+			if (tried.response != null) {
+				return tried;
+			}
+			return self.overFresh(tried);
+		}
+		return self.overFresh(call);
 	}
 
-	private static TCPStream connect(string host, u16 port, HTTPClientConfig config, i64? deadlineNs) {
-		TCPStream tcp = TCPStream.connectHostBefore(host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(config.connectTimeoutMs)));
+	@exclusive @send private HTTPCall overFresh(@exclusive HTTPCall call) {
+		HTTPSocket fresh = self.connect(call.url.scheme == "https", call.url.host, call.port, call.showsIdentity, call.deadlineNs);
+		return self.exchange(call, fresh, false);
+	}
+
+	/// Has `call` answered over `connection`, and keeps that for the next one if it can. After a connection that `wasKept` and that has ended
+	/// without an answer, the call comes back without one.
+	@exclusive @send private HTTPCall exchange(@exclusive HTTPCall call, @exclusive HTTPSocket connection, bool wasKept) {
+		HTTPRequest request = call.request;
+		HTTPExchange exchange = HTTPExchange(connection.stream, request.method, self.rules.limits, false, call.deadlineNs);
+		HTTPCall? done = null;
 		try {
-			tcp.setDeadline(deadlineNs);
-			tcp.setReadTimeout(config.readTimeoutMs);
-			tcp.setWriteTimeout(config.writeTimeoutMs);
+			exchange.send(HTTPCodec.encodeRequestHead(request), request.body, true);
+			HTTPResponse response = exchange.receive();
+			// The call goes away with the connection, so the caller gets another one with what a redirect needs of it.
+			done = call.after(response);
+		} catch (IError e) {
+			connection.close(false);
+			if (!wasKept || exchange.hasAnswer || HTTPExchange.isTimeOut(e) || SocketDeadline.isOver(call.deadlineNs)) {
+				throw e;
+			}
+			return call;
+		}
+		if (exchange.persists && !request.headers.lists("Connection", "close")) {
+			self.kept.lock().value.put(call.origin(), connection);
+		} else {
+			connection.close(exchange.sentAll);
+		}
+		return done;
+	}
+
+	/// Asks the server of `call` for a web socket, waits for its answer, and lets the poller go on with the connection. `listen` gets the
+	/// messages.
+	@send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
+		HTTPRequest request = call.request;
+		HTTPFraming.addHeaders(request, call.url, call.port, self.rules);
+		string key = webSocketKey();
+		askForWebSocket(request.headers, key);
+		HTTPReservation reserved = self.livePoller().reserve(call.url.toString());
+		HTTPOutbox outbox = HTTPOutbox(reserved.place);
+		HTTPSocket socket = self.connect(call.url.scheme == "https", call.url.host, call.port, call.showsIdentity, call.deadlineNs);
+		HTTPExchange exchange = HTTPExchange(socket.stream, request.method, self.rules.limits, false, call.deadlineNs, true);
+		exchange.send(HTTPCodec.encodeRequestHead(request), request.body, true);
+		string? why = whyNoWebSocket(exchange.receive(), request.headers, key);
+		if (why != null) {
+			throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.ConnectionRefused, detail = why);
+		}
+		WebSocketSession session = WebSocketSession(outbox, listen(WebSocketSender(outbox)), false, self.rules.maxMessageBytes, Clock.monotonicNanos());
+		reserved.use(HTTPArrival.made(socket, session, exchange.rest()));
+		return WebSocketSender(outbox);
+	}
+
+	@send private HTTPClientPoller livePoller() {
+		MutexGuard<HTTPClientPoller?> known = self.poller.lock();
+		if (self.hasStopped.get()) {
+			throw StateError("the client has stopped");
+		}
+		HTTPClientPoller poller = known.value || HTTPClientPoller(self.rules.maxOpenConnections);
+		known.value = poller;
+		return poller;
+	}
+
+	/// Ends all connections. The web sockets have `graceMillis` to say goodbye.
+	@blocking(threadWait) @send void stop(i64 graceMillis) {
+		self.hasStopped.set(true);
+		HTTPClientPoller? poller = self.poller.lock().value;
+		poller?.stop(graceMillis);
+		self.kept.lock().value.clear();
+	}
+
+	/// A connection to `origin` that waits, and that the server hasn't closed as far as anybody knows.
+	@exclusive @send private HTTPSocket? takeKept(string origin) {
+		HTTPSocket? kept = self.kept.lock().value.take(origin);
+		while (kept != null && !kept.isQuiet()) {
+			kept.close(false);
+			kept = self.kept.lock().value.take(origin);
+		}
+		return kept;
+	}
+
+	@exclusive @send private HTTPSocket connect(bool isSecure, string host, u16 port, bool showsIdentity, i64? deadlineNs) {
+		TCPStream tcp = TCPStream.connectHostBefore(host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(self.rules.connectTimeoutMs)));
+		i64 handle = -1;
+		try {
+			handle = tcp.handle;
+			tcp.setReadTimeout(self.rules.readTimeoutMs);
+			tcp.setWriteTimeout(self.rules.writeTimeoutMs);
 			tcp.setNoDelay(true);
 		} catch (IError e) {
 			tcp.close();
 			throw e;
 		}
-		return tcp;
-	}
-
-	private static HTTPResponse overTCP(@closes TCPStream tcp, HTTPMethod method, const MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
-		try {
-			HTTPExchange exchange = HTTPExchange(tcp, method, config.limits(), false, deadlineNs);
-			exchange.send(wireRequest, true);
-			return exchange.receive();
-		} finally {
-			tcp.close();
+		if (!isSecure) {
+			return HTTPSocket(tcp, null, handle);
 		}
-	}
-
-	private static HTTPResponse overTLS(@closes TCPStream tcp, TLSConfig tlsConfig, string host, HTTPMethod method, const MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
-		TLSStream tls = TLSStream.clientOverTCP(tcp, tlsConfig, host);
-		try {
-			HTTPExchange exchange = HTTPExchange(tls, method, config.limits(), false, deadlineNs);
-			exchange.send(wireRequest, true);
-			if (!exchange.sentAll) {
-				// A server that has refused the request may read nothing more, so closing doesn't wait for it.
-				tls.setCloseTimeout(0);
-			}
-			return exchange.receive();
-		} finally {
-			tls.close();
-		}
+		return HTTPSocket(null, TLSStream.clientOverTCP(tcp, showsIdentity ? self.terms : self.anonymous, host, deadlineNs), handle);
 	}
 }
