@@ -146,7 +146,12 @@ StringArray = { types = ["[Ljava/lang/String;"], send = true }
 SystemService = { types = ["Ljava/lang/Object;", "Landroid/view/inputmethod/InputMethodManager;", "Landroid/content/ClipboardManager;", "Landroid/hardware/display/DisplayManager;"] }
 
 # Android's class files say of few parameters whether they can be null.
+# `newer` functions are there since a later Android than the oldest one that programs run on, and who calls one asks for the version first.
 [native.bindings.overrides]
+"android/app/Activity.getOnBackInvokedDispatcher" = { newer = true }
+"android/view/View.setStateDescription" = { newer = true }
+"android/view/accessibility/AccessibilityNodeInfo.setExpandedState" = { newer = true }
+"android/view/accessibility/AccessibilityNodeInfo.setUniqueId" = { newer = true }
 "android/view/View.setBackground" = { parameters = { arg0 = "nullable_handle:Drawable" } }
 "android/content/Context.obtainStyledAttributes(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;" = { parameters = { arg0 = "nullable_handle:AttributeSet" } }
 "android/view/ViewPropertyAnimator.withEndAction" = { parameters = { arg0 = "nullable_handle:AndroidSheetEnd" } }
@@ -175,8 +180,8 @@ SystemService = { types = ["Ljava/lang/Object;", "Landroid/view/inputmethod/Inpu
 "android/os/Handler.new(Landroid/os/Looper;Landroid/os/Handler$Callback;)V" = { parameters = { arg1 = "handle:AndroidMessages" } }
 "android/hardware/display/DisplayManager.registerDisplayListener(Landroid/hardware/display/DisplayManager$DisplayListener;Landroid/os/Handler;)V" = { parameters = { arg0 = "handle:AndroidDisplays", arg1 = "nullable_handle:Handler" } }
 "android/hardware/display/DisplayManager.unregisterDisplayListener" = { parameters = { arg0 = "handle:AndroidDisplays" } }
-"android/window/OnBackInvokedDispatcher.registerOnBackInvokedCallback" = { parameters = { arg1 = "handle:AndroidBack" } }
-"android/window/OnBackInvokedDispatcher.unregisterOnBackInvokedCallback" = { parameters = { arg0 = "handle:AndroidBack" } }
+"android/window/OnBackInvokedDispatcher.registerOnBackInvokedCallback" = { parameters = { arg1 = "handle:AndroidBack" }, newer = true }
+"android/window/OnBackInvokedDispatcher.unregisterOnBackInvokedCallback" = { parameters = { arg0 = "handle:AndroidBack" }, newer = true }
 "android/view/MenuItem.setOnMenuItemClickListener" = { parameters = { arg0 = "nullable_handle:AndroidMenuChoice" } }
 "android/widget/TextView.setCompoundDrawablesRelativeWithIntrinsicBounds(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V" = { parameters = { arg0 = "nullable_handle:Drawable", arg1 = "nullable_handle:Drawable", arg2 = "nullable_handle:Drawable", arg3 = "nullable_handle:Drawable" } }
 # The app that has a file may have to fetch it from a network first.

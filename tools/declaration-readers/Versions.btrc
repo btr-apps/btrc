@@ -1,0 +1,100 @@
+//! Versions: the file of an Android SDK that says since which version there is each class, each of its members, and each class or
+//! interface that it extends or implements. The file has a line for each of them, 5.7 MB for version 36. Only the lines of the classes
+//! that somebody asks for are read.
+
+/// How far up a class is followed, so that a class that extends itself in a broken file ends.
+const i64 HIGHEST = 32;
+
+/// What the file says of a class. A member's name is the one in a class file with its descriptor, as in `getContrast()F`.
+class ClassHistory {
+	const i64 since;
+	Map<string, i64> members = {};
+	Map<string, i64> above = {};
+
+	ClassHistory(i64 since) {
+		self.since = since;
+	}
+}
+
+public class Versions {
+	const string text;
+	/// Where the line of each class goes on after its name.
+	Map<string, i64> places = {};
+	Map<string, ClassHistory> known = {};
+
+	public Versions(const MemoryRange<u8> data) {
+		self.text = string.fromBytes(data);
+		string start = "<class name=\"";
+		i64 at = self.text.indexOf(start);
+		while (at >= 0) {
+			at += start.length;
+			i64 end = self.text.indexOf("\"", at);
+			if (end < 0) {
+				return;
+			}
+			self.places[self.text.slice(at, end)] = end;
+			at = self.text.indexOf(start, end);
+		}
+	}
+
+	/// The first version in which a program can use this member of a class, or 0 if the file doesn't know the class. A member that the
+	/// file lists nowhere came with its class.
+	public i64 since(string type, string member) {
+		ClassHistory? found = self.classOf(type);
+		return found == null ? 0 : self.listed(type, member, 0) || found.since;
+	}
+
+	/// The same for a member that the file lists for the class or for one above it, of which the earliest counts.
+	i64? listed(string type, string member, i64 height) {
+		ClassHistory? found = height > HIGHEST ? null : self.classOf(type);
+		if (found == null) {
+			return null;
+		}
+		i64? first = found.members[member];
+		for name, since in found.above {
+			i64? there = self.listed(name, member, height + 1);
+			if (there != null) {
+				first = Math.min(first || there, Math.max(there, since));
+			}
+		}
+		return first == null ? null : Math.max(first, found.since);
+	}
+
+	ClassHistory? classOf(string type) {
+		ClassHistory? known = self.known[type];
+		i64? place = self.places[type];
+		if (known != null || place == null) {
+			return known;
+		}
+		i64 end = self.text.indexOf("</class>", place);
+		Vector<string> lines = self.text.slice(place, end < 0 ? self.text.length : end).split("\n");
+		ClassHistory made = ClassHistory(version(lines[0]));
+		for line in lines {
+			string? name = value(line, "name");
+			if (name == null) {
+				continue;
+			}
+			if (line.contains("<method ") || line.contains("<field ")) {
+				made.members[name.replace("&lt;", "<")] = version(line);
+			} else {
+				made.above[name] = version(line);
+			}
+		}
+		self.known[type] = made;
+		return made;
+	}
+}
+
+/// The version in a line. One without it has been there as long as what it's in.
+i64 version(string line) {
+	string? since = value(line, "since");
+	return since == null ? 0 : since.parseI64() || 0;
+}
+
+/// The value of an attribute in a line.
+string? value(string line, string attribute) {
+	string start = f" {attribute}=\"";
+	i64 at = line.indexOf(start);
+	i64 end = at < 0 ? -1 : line.indexOf("\"", at + start.length);
+	return end < 0 ? null : line.slice(at + start.length, end);
+}

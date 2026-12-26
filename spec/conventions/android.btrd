@@ -15,6 +15,9 @@ syntax java_ui_thread;
 syntax java_worker_thread;
 @syntax("RequiresApi")
 syntax java_availability;
+// Beside an SDK's jar: the file that says since which version there is each class and member.
+@syntax("data/api-versions.xml")
+syntax java_versions;
 @syntax("java/io/Closeable", "java/lang/AutoCloseable")
 syntax java_closeable;
 @syntax(".class")
