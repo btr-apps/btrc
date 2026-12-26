@@ -1,0 +1,501 @@
+//! MP3FrameDecoder: turns the frames of an MP3 file into samples (ISO/IEC 11172-3, 2.4.3.4, and ISO/IEC 13818-3).
+
+import Library.Audio.{MP3Codes, MP3Header, MP3Tables, MP3Transform};
+
+/// The most bytes of earlier frames that a frame can need.
+const i64 MP3_RESERVOIR = 511;
+
+/// The most bands of a granule: 13 for each of three short blocks.
+const i64 MP3_MOST_BANDS = 39;
+
+/// Powers of two in quarter steps, from this one on.
+const i64 MP3_LOWEST_QUARTERS = -360;
+
+/// Values with a power of 4/3 in the table.
+const i64 MP3_POWERS = 256;
+
+/// The bands of a kind of block: how wide each is, and how many are those of long blocks. Those of short blocks come three times each.
+class MP3Bands {
+	const MemoryRange<i32> widths;
+	const i64 longCount;
+
+	MP3Bands(i64 rateIndex, bool isShort, i64 longCount) {
+		MemoryRange<i32> widths = MemoryRange.allocate<i32>(longCount + (isShort ? 3 * (MP3_SHORT_COUNT - (longCount == 0 ? 0 : 3)) : 0));
+		for (i64 i = 0; i < longCount; i += 1) {
+			widths[i] = MP3_LONG_BANDS[MP3_LONG_ROWS[rateIndex] * MP3_LONG_COUNT + i];
+		}
+		// The long bands of a mixed block are as wide as the first three short ones.
+		i64 skipped = longCount == 0 ? 0 : 3;
+		for (i64 i = longCount; i < widths.length; i += 1) {
+			widths[i] = MP3_SHORT_BANDS[MP3_SHORT_ROWS[rateIndex] * MP3_SHORT_COUNT + skipped + (i - longCount) / 3];
+		}
+		self.widths = widths;
+		self.longCount = longCount;
+	}
+}
+
+/// How one channel of a granule is coded.
+class MP3Part {
+	i64 bits = 0;
+	/// How many values come in pairs.
+	i64 pairedValues = 0;
+	/// The loudness of all, in quarter steps of a power of two.
+	i64 gain = 0;
+	/// How many bits the loudness of the bands has.
+	i64 scaleKind = 0;
+	MP3Block block = MP3Block.Long;
+	bool isMixed = false;
+	i64[3] tables = [0, 0, 0];
+	/// Steps of a quarter power of eight that each short block is quieter.
+	i64[3] blockGains = [0, 0, 0];
+	/// Where the first two of the three tables end.
+	i64 firstEnd = 0;
+	i64 secondEnd = 0;
+	bool isRaised = false;
+	/// Quarter steps for a step of a band's loudness.
+	i64 scaleStep = 2;
+	bool hasPlainQuads = false;
+	/// Which groups of bands are as loud as in the granule before: one bit for each of four, the first one highest.
+	i64 shared = 0;
+
+	MP3Part() {}
+}
+
+/// Decodes one frame after another. All its memory is taken once.
+class MP3FrameDecoder {
+	private const MP3Codes codes = MP3Codes();
+	private const Vector<MP3Transform> transforms;
+	private const MP3Bands longBands;
+	private const MP3Bands shortBands;
+	private const MP3Bands mixedBands;
+	private const i64 rateIndex;
+	private const MemoryRange<f32> powers;
+	private const MemoryRange<f32> quarters;
+	/// The description of the granules, and the bytes that they are in: the last ones of earlier frames, and this one's.
+	private MemoryRange<u8> side;
+	private MemoryRange<u8> store;
+	private i64 stored = 0;
+	private const MP3Bits sideBits;
+	private const MP3Bits bits;
+	private const Vector<MP3Part> parts = [MP3Part(), MP3Part(), MP3Part(), MP3Part()];
+	/// For both channels, the loudness of each band as a number, and where the right channel's place it.
+	private MemoryRange<i32> scales = MemoryRange.allocate<i32>(2 * MP3_MOST_BANDS);
+	private MemoryRange<i32> places = MemoryRange.allocate<i32>(MP3_MOST_BANDS);
+	private MemoryRange<f32> values = MemoryRange.allocate<f32>(2 * MP3_GRANULE);
+	private MemoryRange<f32> ordered = MemoryRange.allocate<f32>(MP3_GRANULE);
+	/// The samples of the last frame for each channel.
+	const Vector<MemoryRange<f32>> sound;
+
+	/// A decoder for frames with the rate of `header`.
+	MP3FrameDecoder(MP3Header header) {
+		MemoryRange<f32> powers = MemoryRange.allocate<f32>(MP3_POWERS);
+		for (i64 i = 0; i < MP3_POWERS; i += 1) {
+			powers[i] = f32(Math.pow(f64(i), 4.0 / 3.0));
+		}
+		MemoryRange<f32> quarters = MemoryRange.allocate<f32>(-MP3_LOWEST_QUARTERS + 64);
+		for (i64 i = 0; i < quarters.length; i += 1) {
+			quarters[i] = f32(Math.pow(2.0, f64(MP3_LOWEST_QUARTERS + i) / 4.0));
+		}
+		MP3Factors factors = MP3Factors();
+		self.transforms = [MP3Transform(factors), MP3Transform(factors)];
+		self.sound = [MemoryRange.allocate<f32>(2 * MP3_GRANULE), MemoryRange.allocate<f32>(2 * MP3_GRANULE)];
+		self.rateIndex = header.rateIndex;
+		self.longBands = MP3Bands(header.rateIndex, false, MP3_LONG_COUNT);
+		self.shortBands = MP3Bands(header.rateIndex, true, 0);
+		self.mixedBands = MP3Bands(header.rateIndex, true, header.isFull ? 8 : 6);
+		self.powers = powers;
+		self.quarters = quarters;
+		MemoryRange<u8> side = MemoryRange.allocate<u8>(48);
+		MemoryRange<u8> store = MemoryRange.allocate<u8>(MP3_RESERVOIR + MP3_LONGEST_FRAME + 8);
+		self.side = side;
+		self.store = store;
+		self.sideBits = MP3Bits(side);
+		self.bits = MP3Bits(store);
+	}
+
+	/// Forgets the frames before.
+	void clear() {
+		self.stored = 0;
+		for each in self.transforms {
+			each.clear();
+		}
+	}
+
+	/// Keeps the bytes of a frame for those after it, without decoding it.
+	void pass(MP3Header header, const MemoryRange<u8> frame) {
+		i64 start = header.sideStart + header.sideBytes;
+		i64 kept = Math.min(self.stored, MP3_RESERVOIR);
+		self.store.copyRange(0, self.store, self.stored - kept, kept);
+		i64 count = Math.clamp(frame.length - start, 0, self.store.length - 8 - kept);
+		self.store.copyRange(kept, frame, start, count);
+		self.stored = kept + count;
+	}
+
+	/// Decodes a frame into `sound`. If it's broken, or bytes of earlier frames are missing, it's silent and the result is false. What is
+	/// broken in a file can also just sound wrong, as few files have checksums.
+	bool decode(MP3Header header, const MemoryRange<u8> frame) {
+		i64 before = Math.min(self.stored, MP3_RESERVOIR);
+		self.pass(header, frame);
+		self.side.fill(0);
+		self.side.copyRange(0, frame, header.sideStart, Math.min(header.sideBytes, frame.length - header.sideStart));
+		i64 back = self.readSide(header);
+		bool isWhole = back <= before;
+		i64 at = (before - back) * 8;
+		for (i64 granule = 0; granule < header.granules; granule += 1) {
+			self.values.fill(0.0);
+			for (i64 channel = 0; channel < header.channels; channel += 1) {
+				MP3Part part = self.parts[2 * granule + channel];
+				isWhole = isWhole && part.pairedValues <= MP3_GRANULE && at + part.bits <= self.stored * 8;
+				if (isWhole) {
+					self.bits.at = at;
+					self.readScales(header, part, granule, channel);
+					self.readValues(part, channel, at + part.bits);
+					at += part.bits;
+				}
+			}
+			if (!isWhole) {
+				self.values.fill(0.0);
+			} else if (header.channels == 2) {
+				self.joinChannels(header, granule);
+			}
+			for (i64 channel = 0; channel < header.channels; channel += 1) {
+				self.transform(self.parts[2 * granule + channel], channel, granule * MP3_GRANULE);
+			}
+		}
+		return isWhole;
+	}
+
+	/// Reads the description of the granules, and returns how many bytes of earlier frames they begin with.
+	private i64 readSide(MP3Header header) {
+		MP3Bits bits = self.sideBits;
+		bits.at = 0;
+		i64 back = bits.take(header.isFull ? 9 : 8);
+		bits.take(header.isFull ? (header.channels == 1 ? 5 : 3) : header.channels);
+		for (i64 channel = 0; channel < header.channels && header.isFull; channel += 1) {
+			self.parts[2 + channel].shared = bits.take(4);
+		}
+		for (i64 granule = 0; granule < header.granules; granule += 1) {
+			for (i64 channel = 0; channel < header.channels; channel += 1) {
+				self.readPart(self.parts[2 * granule + channel], header.isFull, header.hasPlaces && channel == 1);
+			}
+		}
+		return back;
+	}
+
+	private void readPart(MP3Part part, bool isFull, bool hasPlaces) {
+		MP3Bits bits = self.sideBits;
+		part.bits = bits.take(12);
+		part.pairedValues = 2 * bits.take(9);
+		part.gain = bits.take(8) - 210;
+		part.scaleKind = bits.take(isFull ? 4 : 9);
+		bool isSwitched = bits.take(1) == 1;
+		part.block = isSwitched ? blockOf(bits.take(2)) : MP3Block.Long;
+		part.isMixed = isSwitched && bits.take(1) == 1;
+		part.tables[0] = bits.take(5);
+		part.tables[1] = bits.take(5);
+		part.tables[2] = isSwitched ? 0 : bits.take(5);
+		if (isSwitched) {
+			for (i64 i = 0; i < 3; i += 1) {
+				part.blockGains[i] = bits.take(3);
+			}
+			part.firstEnd = regionEdge(part.block, isFull, self.rateIndex == 8);
+			part.secondEnd = MP3_GRANULE;
+		} else {
+			i64 first = bits.take(4) + 1;
+			i64 second = first + bits.take(3) + 1;
+			i64 end = 0;
+			for (i64 i = 0; i < MP3_LONG_COUNT; i += 1) {
+				end += i64(self.longBands.widths[i]);
+				part.firstEnd = i < first ? end : part.firstEnd;
+				part.secondEnd = i < second ? end : part.secondEnd;
+			}
+		}
+		part.isRaised = isFull ? bits.take(1) == 1 : part.scaleKind >= 500 && !hasPlaces;
+		part.scaleStep = bits.take(1) == 1 ? 4 : 2;
+		part.hasPlainQuads = bits.take(1) == 1;
+	}
+
+	private MP3Bands bandsOf(MP3Part part) {
+		return part.block != MP3Block.Short ? self.longBands : part.isMixed ? self.mixedBands : self.shortBands;
+	}
+
+	/// Reads how loud each band is, in four groups of bands with a number of bits each. In the right channel these can be places between the
+	/// speakers.
+	private void readScales(MP3Header header, MP3Part part, i64 granule, i64 channel) {
+		i64 kind = part.block != MP3Block.Short ? 0 : part.isMixed ? 2 : 1;
+		bool hasPlaces = header.hasPlaces && channel == 1;
+		i64[4] counts = [0, 0, 0, 0];
+		i64[4] sizes = [0, 0, 0, 0];
+		if (header.isFull) {
+			for (i64 i = 0; i < 4; i += 1) {
+				counts[i] = kind == 0 ? (i == 0 ? 6 : 5) : kind == 2 && i == 0 ? 8 : 9;
+				sizes[i] = i < 2 ? MP3_LOW_SCALE_BITS[part.scaleKind] : MP3_HIGH_SCALE_BITS[part.scaleKind];
+			}
+		} else {
+			var (row, slow) = slowScales(part.scaleKind, hasPlaces);
+			sizes = slow;
+			for (i64 i = 0; i < 4; i += 1) {
+				counts[i] = MP3_SLOW_SCALE_COUNTS[(row * 3 + kind) * 4 + i];
+			}
+		}
+		i64 at = 0;
+		for (i64 group = 0; group < 4; group += 1) {
+			bool isShared = granule == 1 && (part.shared >> (3 - group) & 1) == 1;
+			i64 none = header.isFull ? 7 : sizes[group] == 0 ? -1 : (1 << sizes[group]) - 1;
+			for (i64 i = 0; i < counts[group] && at < MP3_MOST_BANDS; i += 1) {
+				if (!isShared) {
+					self.scales[channel * MP3_MOST_BANDS + at] = i32(self.bits.take(sizes[group]));
+				}
+				if (hasPlaces) {
+					i32 place = self.scales[MP3_MOST_BANDS + at];
+					self.places[at] = i64(place) == none ? -1 : place;
+				}
+				at += 1;
+			}
+		}
+		self.scales.fillRange(0, channel * MP3_MOST_BANDS + at, MP3_MOST_BANDS - at);
+	}
+
+	/// How loud a value of 1 is in band `band`.
+	private f32 loudness(MP3Part part, i64 channel, i64 band, i64 longCount) {
+		i64 scale = i64(self.scales[channel * MP3_MOST_BANDS + band]);
+		i64 quarters = part.gain;
+		if (band < longCount) {
+			scale += part.isRaised && band < MP3_LONG_COUNT ? MP3_RAISES[band] : 0;
+		} else {
+			quarters -= 8 * part.blockGains[(band - longCount) % 3];
+		}
+		return self.quarters[Math.clamp(quarters - part.scaleStep * scale - MP3_LOWEST_QUARTERS, 0, self.quarters.length - 1)];
+	}
+
+	/// Reads the values of a channel up to bit `end`.
+	private void readValues(MP3Part part, i64 channel, i64 end) {
+		MP3Codes codes = self.codes;
+		MP3Bits bits = self.bits;
+		MP3Bands bands = self.bandsOf(part);
+		MemoryRange<f32> values = self.values;
+		i64 base = channel * MP3_GRANULE;
+		i64 band = 0;
+		i64 bandEnd = i64(bands.widths[0]);
+		f32 loudness = self.loudness(part, channel, 0, bands.longCount);
+		i64 i = 0;
+		while (i < part.pairedValues) {
+			i64 region = i < part.firstEnd ? 0 : i < part.secondEnd ? 1 : 2;
+			i64 regionEnd = Math.min(region == 0 ? part.firstEnd : region == 1 ? part.secondEnd : MP3_GRANULE, part.pairedValues);
+			i64 table = part.tables[region];
+			if (table == 0 || !codes.has(table)) {
+				i = regionEnd;
+				continue;
+			}
+			i64 start = codes.startOf(table);
+			i64 extras = codes.extrasOf(table);
+			while (i < regionEnd) {
+				while (i >= bandEnd) {
+					band += 1;
+					bandEnd += i64(bands.widths[band]);
+					loudness = self.loudness(part, channel, band, bands.longCount);
+				}
+				i64 stop = Math.min(bandEnd, regionEnd);
+				for (; i < stop; i += 2) {
+					u64 ahead = bits.ahead();
+					u32 entry = codes.pair(start, ahead);
+					i64 used = i64(entry & 31);
+					ahead <<= u64(used);
+					i64 first = i64(entry >> 5 & 15);
+					i64 second = i64(entry >> 9 & 15);
+					if (first != 0) {
+						if (first == 15 && extras > 0) {
+							first += i64(ahead >> u64(64 - extras));
+							ahead <<= u64(extras);
+							used += extras;
+						}
+						f32 value = self.power(first) * loudness;
+						values[base + i] = ahead >> 63 == 1 ? -value : value;
+						ahead <<= 1;
+						used += 1;
+					}
+					if (second != 0) {
+						if (second == 15 && extras > 0) {
+							second += i64(ahead >> u64(64 - extras));
+							ahead <<= u64(extras);
+							used += extras;
+						}
+						f32 value = self.power(second) * loudness;
+						values[base + i + 1] = ahead >> 63 == 1 ? -value : value;
+						used += 1;
+					}
+					bits.at += used;
+				}
+			}
+		}
+		// Then come values of 0, 1 and -1, four at a time, for as long as there are bits.
+		while (i + 4 <= MP3_GRANULE && bits.at < end) {
+			u64 ahead = bits.ahead();
+			u32 entry = part.hasPlainQuads ? u32(4) | u32(15 - (ahead >> 60)) << 5 : codes.quad(ahead);
+			i64 used = i64(entry & 31);
+			ahead <<= u64(used);
+			for (i64 each = 0; each < 4; each += 1) {
+				while (i + each >= bandEnd) {
+					band += 1;
+					bandEnd += i64(bands.widths[band]);
+					loudness = self.loudness(part, channel, band, bands.longCount);
+				}
+				if ((entry >> u32(8 - each) & 1) == 1) {
+					values[base + i + each] = ahead >> 63 == 1 ? -loudness : loudness;
+					ahead <<= 1;
+					used += 1;
+				}
+			}
+			bits.at += used;
+			if (bits.at > end) {
+				// Some encoders leave bits that aren't whole words.
+				values.fillRange(0.0, base + i, 4);
+			}
+			i += 4;
+		}
+	}
+
+	/// `value` to the power of 4/3.
+	@inline private f32 power(i64 value) {
+		return value < MP3_POWERS ? self.powers[value] : f32(Math.pow(f64(value), 4.0 / 3.0));
+	}
+
+	/// Makes left and right of what a joint stereo frame has: the middle and the side, and for the bands above the right channel's last
+	/// value, one sound with a place.
+	private void joinChannels(MP3Header header, i64 granule) {
+		if (!header.hasPlaces) {
+			if (header.isMidSide) {
+				self.joinMiddle(0, MP3_GRANULE);
+			}
+			return;
+		}
+		MP3Part part = self.parts[2 * granule + 1];
+		MP3Bands bands = self.bandsOf(part);
+		i64 count = bands.widths.length;
+		i64 blocks = part.block == MP3Block.Short ? 3 : 1;
+		// The last band of the right channel that has a value, for each short block.
+		i64[3] tops = [-1, -1, -1];
+		i64 start = 0;
+		for (i64 band = 0; band < count; band += 1) {
+			i64 width = i64(bands.widths[band]);
+			for (i64 i = start; i < start + width; i += 1) {
+				if (self.values[MP3_GRANULE + i] != 0.0) {
+					tops[blocks == 1 ? 0 : band % 3] = band;
+					break;
+				}
+			}
+			start += width;
+		}
+		if (blocks == 1 || bands.longCount > 0) {
+			i64 top = Math.max(tops[0], Math.max(tops[1], tops[2]));
+			tops = [top, top, top];
+		}
+		// The highest bands have no place of their own. It's that of the band below, unless that has values.
+		for (i64 i = 0; i < blocks; i += 1) {
+			i64 last = count - blocks + i;
+			self.places[last] = tops[i] >= last - blocks ? (header.isFull ? 3 : 0) : self.places[last - blocks];
+		}
+		start = 0;
+		for (i64 band = 0; band < count; band += 1) {
+			i64 width = i64(bands.widths[band]);
+			i64 place = i64(self.places[band]);
+			if (band > tops[blocks == 1 ? 0 : band % 3] && place >= 0) {
+				f32 left = 1.0;
+				f32 right = 1.0;
+				if (header.isFull) {
+					left = MP3_PLACES[Math.min(place, 6)];
+					right = 1.0 - left;
+				} else {
+					// Each second place is one step further to the other side.
+					f32 less = self.quarters[-MP3_LOWEST_QUARTERS - (place + 1) / 2 * (1 + part.scaleKind % 2)];
+					left = place % 2 == 1 ? less : 1.0;
+					right = place % 2 == 1 ? 1.0 : less;
+				}
+				for (i64 i = start; i < start + width; i += 1) {
+					f32 value = self.values[i];
+					self.values[i] = value * left;
+					self.values[MP3_GRANULE + i] = value * right;
+				}
+			} else if (header.isMidSide) {
+				self.joinMiddle(start, width);
+			}
+			start += width;
+		}
+	}
+
+	private void joinMiddle(i64 start, i64 count) {
+		MemoryRange<f32> values = self.values;
+		if (start < 0 || count < 0 || start + count > MP3_GRANULE || values.length < 2 * MP3_GRANULE) {
+			throw IndexError(start + count - 1, MP3_GRANULE);
+		}
+		for (i64 i = start; i < start + count; i += 1) {
+			f32 middle = values[i];
+			f32 side = values[MP3_GRANULE + i];
+			values[i] = (middle + side) * 0.70710678;
+			values[MP3_GRANULE + i] = (middle - side) * 0.70710678;
+		}
+	}
+
+	private void transform(MP3Part part, i64 channel, i64 offset) {
+		i64 base = channel * MP3_GRANULE;
+		MemoryRange<f32> ordered = self.ordered;
+		if (part.block != MP3Block.Short) {
+			ordered.copyRange(0, self.values, base, MP3_GRANULE);
+			self.transforms[channel].toSamples(ordered, part.block, part.isMixed ? 2 : 0, self.sound[channel], offset);
+			return;
+		}
+		// A band has the values of one short block after those of the other. The transform wants the three of a frequency together.
+		MP3Bands bands = self.bandsOf(part);
+		i64 start = 0;
+		for (i64 band = 0; band < bands.longCount; band += 1) {
+			start += i64(bands.widths[band]);
+		}
+		ordered.copyRange(0, self.values, base, start);
+		i64 longBands = start / MP3_SLOTS;
+		for (i64 band = bands.longCount; band < bands.widths.length; band += 3) {
+			i64 width = i64(bands.widths[band]);
+			for (i64 i = 0; i < width; i += 1) {
+				for (i64 block = 0; block < 3; block += 1) {
+					ordered[start + 3 * i + block] = self.values[base + start + block * width + i];
+				}
+			}
+			start += 3 * width;
+		}
+		self.transforms[channel].toSamples(ordered, MP3Block.Short, longBands, self.sound[channel], offset);
+	}
+}
+
+MP3Block blockOf(i64 number) {
+	return number == 1 ? MP3Block.Start : number == 2 ? MP3Block.Short : number == 3 ? MP3Block.Stop : MP3Block.Long;
+}
+
+/// How many bits the four groups have at the lower rates, and which row says how many bands are in each (ISO/IEC 13818-3, 2.4.3.2).
+(i64, i64[4]) slowScales(i64 kind, bool hasPlaces) {
+	if (hasPlaces) {
+		i64 half = kind / 2;
+		if (half < 180) {
+			return (3, [half / 36, half % 36 / 6, half % 6, 0]);
+		}
+		if (half < 244) {
+			i64 rest = half - 180;
+			return (4, [rest / 16, rest / 4 % 4, rest % 4, 0]);
+		}
+		return (5, [(half - 244) / 3, (half - 244) % 3, 0, 0]);
+	}
+	if (kind < 400) {
+		return (0, [kind / 80, kind / 16 % 5, kind / 4 % 4, kind % 4]);
+	}
+	if (kind < 500) {
+		i64 rest = kind - 400;
+		return (1, [rest / 20, rest / 4 % 5, rest % 4, 0]);
+	}
+	return (2, [(kind - 500) / 3, (kind - 500) % 3, 0, 0]);
+}
+
+/// Where the first of the two tables ends in a block that isn't a plain long one.
+i64 regionEdge(MP3Block block, bool isFull, bool isSlowest) {
+	if (block == MP3Block.Short) {
+		return isSlowest ? 72 : 36;
+	}
+	return isFull ? 36 : isSlowest ? 108 : 54;
+}

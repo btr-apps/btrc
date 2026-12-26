@@ -180,8 +180,8 @@ void main() {
 """)
         self.assertEqual(lines, [
             "FLAC file ends inside a frame", "FLAC file ends inside a frame", "10",
-            "FLAC frame footer CRC-16 mismatch", "WAV RIFF chunkSize out of bounds", "this isn't a WAV or a FLAC file",
-            "this isn't a WAV or a FLAC file", "100 0.5"])
+            "FLAC frame footer CRC-16 mismatch", "WAV RIFF chunkSize out of bounds", "this isn't a WAV, a FLAC or an MP3 file",
+            "this isn't a WAV, a FLAC or an MP3 file", "100 0.5"])
 
 WRITING = READING.replace("AudioReader,", "AudioReader, AudioWriter,", 1) + """
 /// A sound that a FLAC file can make shorter: a tone with a little noise, much of it alike in all channels.
@@ -615,7 +615,7 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "true false", "this isn't a WAV or a FLAC file", "FLAC frame footer CRC-16 mismatch -1", str(9 * 4096)])
+            "true false", "this isn't a WAV, a FLAC or an MP3 file", "FLAC frame footer CRC-16 mismatch -1", str(9 * 4096)])
 
 
 if __name__ == "__main__":
