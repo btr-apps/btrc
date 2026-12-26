@@ -27,14 +27,14 @@ import Library.GPU.VulkanSync;
 /// A barrier can't be recorded inside dynamic rendering, so the barriers for everything that the draws of a render
 /// pass use come before it. `GPUPassUses` lists that.
 class VkEncoder {
-	VkOpenDevice gpu;
-	VkObjects objects;
-	VkSyncRecorder sync;
-	VkCopyEncoder copy;
+	const VkOpenDevice gpu;
+	const VkObjects objects;
+	const VkSyncRecorder sync;
+	const VkCopyEncoder copy;
 	// Vertex or compute stage, and pixel stage.
-	VkStageSet first;
-	VkStageSet pixel;
-	GPUPassUses uses;
+	const VkStageSet first;
+	const VkStageSet pixel;
+	const GPUPassUses uses;
 	// The number of the next render pass or dispatch in `uses`.
 	i64 pass = 0;
 	// The layout of the bound pipeline, and the one that the bound descriptor sets were bound with.
@@ -50,21 +50,19 @@ class VkEncoder {
 	i32 passHeight = 0;
 	i64 colorCount = 0;
 	GPUCounts counts;
-	VkRenderingInfo rendering;
-	VkRenderingAttachmentInfo colors;
-	VkRenderingAttachmentInfo depth;
-	VkRenderingAttachmentInfo stencil;
+	const VkRenderingInfo rendering;
+	const VkRenderingAttachmentInfo colors;
+	const VkRenderingAttachmentInfo depth;
+	const VkRenderingAttachmentInfo stencil;
 	MemoryRange<VkViewport> viewport;
 	MemoryRange<VkRect2D> scissor;
 	MemoryRange<f32> blend;
-	VkBufferArray vertexBuffer;
+	const VkBufferArray vertexBuffer;
 	MemoryRange<u64> vertexOffset;
-	VkDescriptorSetArray bindSet;
-	MemoryRange<u32> dynamicOffsets;
-	Vector<u64> key;
-	VkWriteDescriptorSet writes;
-	Vector<VkDescriptorBufferInfo> bufferInfos;
-	Vector<VkDescriptorImageInfo> imageInfos;
+	const Vector<u64> key;
+	const VkWriteDescriptorSet writes;
+	const Vector<VkDescriptorBufferInfo> bufferInfos;
+	const Vector<VkDescriptorImageInfo> imageInfos;
 
 	VkEncoder(VkOpenDevice gpu, VkObjects objects, VkSyncRecorder sync, GPUPassUses uses) {
 		self.uses = uses;
@@ -88,8 +86,6 @@ class VkEncoder {
 		self.blend = MemoryRange.allocate<f32>(4);
 		self.vertexBuffer = VkBufferArray(1);
 		self.vertexOffset = MemoryRange.allocate<u64>(1);
-		self.bindSet = VkDescriptorSetArray(1);
-		self.dynamicOffsets = MemoryRange.allocate<u32>(GPU_BIND_SLOTS);
 		self.key = Vector<u64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
 		VkWriteDescriptorSet writes = VkWriteDescriptorSet(GPU_BINDING_COUNT);
 		Vector<VkDescriptorBufferInfo> bufInfos = Vector<VkDescriptorBufferInfo>(GPU_BINDING_COUNT);
@@ -109,10 +105,12 @@ class VkEncoder {
 		self.imageInfos = imgInfos;
 	}
 
-	/// Records all of `cmdBuf` into `slot` and returns what it recorded.
-	GPUCounts encode(VkSubmitSlot slot, GPUCommandBuffer cmdBuf) {
+	/// Records all of `cmdBuf` into `slot` and returns what it recorded. With `isMore`, the slot has other commands already.
+	GPUCounts encode(VkSubmitSlot slot, GPUCommandBuffer cmdBuf, bool isMore = false) {
 		self.counts = GPUCounts();
-		self.pass = 0;
+		if (!isMore) {
+			self.pass = 0;
+		}
 		VkCommandBuffer cb = slot.commands;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			GPUCommand cmd = cmdBuf.get(i);
@@ -201,7 +199,7 @@ class VkEncoder {
 	}
 
 	private void setPushConstants(VkSubmitSlot slot, i64 at, u32 stageMask, i32 payloadIndex, GPUCommandBuffer cmdBuf) {
-		VkPushPlace place = slot.pushes.place(self.gpu, cmdBuf.pushConstantsAt(payloadIndex));
+		VkUploadPlace place = slot.push(self.gpu, cmdBuf.pushConstantsAt(payloadIndex));
 		if (hasFirstStage(stageMask)) {
 			self.first.binds.bindPushed(at, place.memory, place.offset, place.byteLength);
 		}
@@ -371,9 +369,12 @@ class VkEncoder {
 
 	/// Takes the layout of a pipeline that was bound.
 	private void setLayout(VkLayoutEntry layout) {
+		self.touched = true;
+		if (self.layout === layout) {
+			return;
+		}
 		self.layout = layout;
 		self.rebind = self.boundLayout !== layout;
-		self.touched = true;
 		self.firstReads = layout.first.reads;
 		self.pixelReads = layout.pixel.reads;
 	}
@@ -385,20 +386,21 @@ class VkEncoder {
 		}
 		self.touched = false;
 		if (self.rebind || self.first.binds.needBinding(self.firstReads) || self.pixel.binds.needBinding(self.pixelReads)) {
-			self.bindLayout(slot, bindPoint);
+			VkLayoutEntry? layout = self.layout;
+			if (layout != null) {
+				self.bindLayout(slot, bindPoint, layout);
+			}
 		}
 	}
 
 	/// Binds the descriptor sets of both stages, where they or their offsets changed.
-	private void bindLayout(VkSubmitSlot slot, i32 bindPoint) {
-		VkLayoutEntry? layout = self.layout;
-		if (layout == null) {
-			return;
-		}
+	private void bindLayout(VkSubmitSlot slot, i32 bindPoint, VkLayoutEntry layout) {
 		self.bindStage(slot, bindPoint, layout, 0, self.first, layout.first);
 		self.bindStage(slot, bindPoint, layout, 1, self.pixel, layout.pixel);
-		self.boundLayout = layout;
-		self.rebind = false;
+		if (self.rebind) {
+			self.boundLayout = layout;
+			self.rebind = false;
+		}
 	}
 
 	private void bindStage(VkSubmitSlot slot, i32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageSet bound, VkStageLayout stage) {
@@ -407,19 +409,17 @@ class VkEncoder {
 		}
 		GPUStageBinds binds = bound.binds;
 		if (bound.needSet(stage)) {
-			bound.set = self.findSet(slot, binds, stage);
+			bound.set.set(0, stage.sets.sets[self.findSet(slot, binds, stage)]);
 			bound.layout = stage;
 		} else if (!self.rebind && !binds.needBinding(stage.reads)) {
 			return;
 		}
 		binds.bound(stage.reads);
 		Vector<i64> movable = stage.movable;
-		i64 offsets = movable.length;
-		for (i64 i = 0; i < offsets; i += 1) {
-			self.dynamicOffsets[i] = u32(binds.places[movable[i]].offset & 0xFFFFFFFF);
+		for (i64 i = 0; i < movable.length; i += 1) {
+			stage.offsets[i] = u32(binds.places[movable[i]].offset & 0xFFFFFFFF);
 		}
-		self.bindSet.set(0, stage.sets.sets[bound.set]);
-		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, self.bindSet, self.dynamicOffsets.sliceTo(offsets));
+		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, bound.set, stage.offsets);
 	}
 
 	/// The number of the set that names what `binds` has for `stage`. It writes one if there is none.
@@ -449,9 +449,13 @@ class VkEncoder {
 			if (b < GPU_BIND_SLOTS) {
 				self.describeBuffer(slot, self.bufferInfos[n], binds, stage, b);
 			} else if (b < GPU_BIND_SAMPLERS) {
+				// Of the two objects here Vulkan reads one. The other may be closed since an earlier write, and a driver that
+				// hands its calls on, such as that of Android's emulator, looks both up.
+				self.imageInfos[n].sampler = null;
 				self.imageInfos[n].imageView = self.objects.texture(Handle<GPUTexture>(binds.ids[b])).sampledView;
 				self.imageInfos[n].imageLayout = type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 			} else {
+				self.imageInfos[n].imageView = null;
 				self.imageInfos[n].sampler = self.objects.samplers[Handle<GPUSampler>(binds.ids[b])];
 			}
 			n += 1;

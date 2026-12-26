@@ -189,11 +189,14 @@ helper waitCalls;
 @include("windows.h", "stdatomic.h", "stddef.h", "stdio.h", "stdlib.h")
 helper sharedWaits;
 
-// The system ends a wait with a tick of its timer, 64 times in a second, and counts the time from the tick before. So a
-// wait can end a tick too early, and this one then waits again until the time is over. The clock is the one that is exact
-// and leaves out time that the system slept, in units of 100 ns. It is read a unit late, because it was rounded down.
+// The system ends a wait with a tick of its timer, 64 times in a second, and counts the time from the tick before. So for the last
+// tick of a limit, a timer of high resolution wakes the cell, and ends within about half a millisecond of its time. It does that from
+// a thread of the system, and Windows only compares the address then, so nothing is wrong if the cell is gone. Windows before version
+// 1803 refuses that kind of timer, and a wait there ends with a tick. One can also end a tick too early, and this one then waits again
+// until the time is over. The clock is the one that is exact and leaves out time that the system slept, in units of 100 ns. It is read a
+// unit late, because it was rounded down. A time below zero counts from now for a timer, in the same units.
 @emit("btrc__wait__",
-	helpers = "static inline int64_t btrc__wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__) {{\n	if (nanos__ <= 0) {{\n		return 0;\n	}}\n	if (atomic_load(&{helper.waitCalls}.wake_all__) == NULL) {{\n		btrc__find_waits__();\n	}}\n	atomic_thread_fence(memory_order_seq_cst);\n	btrc__wait_call__ sleep__ = atomic_load(&{helper.waitCalls}.wait__);\n	if (nanos__ == INT64_MAX) {{\n		(void)sleep__((void *)cell__, &expected__, sizeof(expected__), INFINITE);\n		return nanos__;\n	}}\n	btrc__clock_call__ clock__ = atomic_load(&{helper.waitCalls}.clock__);\n	ULONGLONG start__ = 0;\n	ULONGLONG now__ = 0;\n	clock__(&start__);\n	int64_t left__ = nanos__;\n	bool late__ = true;\n	while (late__ && left__ > 0) {{\n		int64_t millis__ = left__ < 2000000 ? 1 : left__ / 1000000;\n		late__ = !sleep__((void *)cell__, &expected__, sizeof(expected__), millis__ < INFINITE ? (DWORD)millis__ : INFINITE - 1) && GetLastError() == ERROR_TIMEOUT;\n		clock__(&now__);\n		left__ = now__ > start__ ? nanos__ - (int64_t)(now__ - start__ - 1) * 100 : nanos__;\n	}}\n	return left__ > 0 ? left__ : 0;\n}}")
+	helpers = "static VOID CALLBACK btrc__time_is_up__(PVOID cell__, BOOLEAN late__) {{\n\t(void)late__;\n\tatomic_load(&{helper.waitCalls}.wake_all__)(cell__);\n}}\n\nstatic inline bool btrc__wait_once__(_Atomic int32_t *cell__, int32_t expected__, int64_t left__) {{\n\tHANDLE timer__ = NULL;\n\tHANDLE wait__ = NULL;\n\tint64_t millis__ = left__ / 1000000 - 16;\n\tif (millis__ <= 0) {{\n\t\ttimer__ = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);\n\t\tLARGE_INTEGER due__ = {{ .QuadPart = -((left__ - 1) / 100 + 1) }};\n\t\tbool wakes__ = timer__ != NULL && SetWaitableTimer(timer__, &due__, 0, NULL, NULL, FALSE) && RegisterWaitForSingleObject(&wait__, timer__, btrc__time_is_up__, (void *)cell__, INFINITE, WT_EXECUTEONLYONCE | WT_EXECUTEINWAITTHREAD);\n\t\tmillis__ = left__ / 1000000 + (wakes__ || left__ < 1000000 ? 1 : 0);\n\t}}\n\tbool woken__ = atomic_load(&{helper.waitCalls}.wait__)((void *)cell__, &expected__, sizeof(expected__), millis__ < INFINITE ? (DWORD)millis__ : INFINITE - 1) || GetLastError() != ERROR_TIMEOUT;\n\tif (wait__ != NULL) {{\n\t\t(void)UnregisterWaitEx(wait__, NULL);\n\t}}\n\tif (timer__ != NULL) {{\n\t\t(void)CloseHandle(timer__);\n\t}}\n\treturn woken__;\n}}\n\nstatic inline int64_t btrc__wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__) {{\n\tif (nanos__ <= 0) {{\n\t\treturn 0;\n\t}}\n\tif (atomic_load(&{helper.waitCalls}.wake_all__) == NULL) {{\n\t\tbtrc__find_waits__();\n\t}}\n\tatomic_thread_fence(memory_order_seq_cst);\n\tif (nanos__ == INT64_MAX) {{\n\t\t(void)atomic_load(&{helper.waitCalls}.wait__)((void *)cell__, &expected__, sizeof(expected__), INFINITE);\n\t\treturn nanos__;\n\t}}\n\tbtrc__clock_call__ clock__ = atomic_load(&{helper.waitCalls}.clock__);\n\tULONGLONG start__ = 0;\n\tULONGLONG now__ = 0;\n\tclock__(&start__);\n\tint64_t left__ = nanos__;\n\tbool woken__ = false;\n\twhile (!woken__ && left__ > 0) {{\n\t\twoken__ = btrc__wait_once__(cell__, expected__, left__);\n\t\tclock__(&now__);\n\t\tleft__ = now__ > start__ ? nanos__ - (int64_t)(now__ - start__ - 1) * 100 : nanos__;\n\t}}\n\treturn left__ > 0 ? left__ : 0;\n}}")
 @include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 helper wait;
 
@@ -208,14 +211,6 @@ helper wake;
 	helpers = "static inline int64_t btrc__clock__(bool since_1970__) {{\n	if (since_1970__) {{\n		FILETIME now__;\n		GetSystemTimePreciseAsFileTime(&now__);\n		return ((int64_t)((uint64_t)now__.dwHighDateTime << 32 | now__.dwLowDateTime) - 116444736000000000) * 100;\n	}}\n	LARGE_INTEGER ticks__;\n	LARGE_INTEGER rate__;\n	(void)QueryPerformanceCounter(&ticks__);\n	(void)QueryPerformanceFrequency(&rate__);\n	return ticks__.QuadPart / rate__.QuadPart * 1000000000 + ticks__.QuadPart % rate__.QuadPart * 1000000000 / rate__.QuadPart;\n}}")
 @include("windows.h", "stdbool.h", "stdint.h")
 helper clock;
-
-// A timer of high resolution ends within about half a millisecond of its time. Windows before version 1803 refuses that
-// kind, and its other timers end with a tick of the system, of which there are 64 in a second. A time below zero counts
-// from now, in units of 100 ns.
-@emit("btrc__pause__",
-	helpers = "static inline void btrc__pause__(int64_t nanos__) {{\n	DWORD access__ = TIMER_MODIFY_STATE | SYNCHRONIZE;\n	HANDLE timer__ = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, access__);\n	if (timer__ == NULL) {{\n		timer__ = CreateWaitableTimerExW(NULL, NULL, 0, access__);\n	}}\n	LARGE_INTEGER due__ = {{ .QuadPart = -((nanos__ - 1) / 100 + 1) }};\n	if (timer__ == NULL || !SetWaitableTimer(timer__, &due__, 0, NULL, NULL, FALSE)) {{\n		Sleep(1);\n	}} else {{\n		(void)WaitForSingleObject(timer__, INFINITE);\n	}}\n	if (timer__ != NULL) {{\n		(void)CloseHandle(timer__);\n	}}\n}}")
-@include("windows.h", "stddef.h", "stdint.h")
-helper pause;
 
 @emit("btrc__thread_run__",
 	helpers = "static DWORD WINAPI btrc__thread_main__(LPVOID raw__) {{\n\t{helper.threadWork}(raw__);\n\treturn 0;\n}}\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\tHANDLE thread__ = CreateThread(NULL, 0, btrc__thread_main__, made__, 0, NULL);\n\tif (thread__ != NULL) {{\n\t\t(void)CloseHandle(thread__);\n\t}}\n\treturn thread__ != NULL;\n}}")
