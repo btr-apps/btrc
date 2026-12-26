@@ -346,10 +346,8 @@ class UIWebTest(ChromeTest):
         self.shows(chrome, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
         self.assertEqual(chrome.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
                          ['"Warm Serif", system-ui, sans-serif', "34px", '"Warm \\"Sans\\"", system-ui, sans-serif'])
-        self.picture(chrome, "Themed.light")
         chrome.prefer(color_scheme="dark")
         self.shows(chrome, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
-        self.picture(chrome, "Themed.dark")
         chrome.prefer(color_scheme="dark", forced_colors="active")
         system = chrome.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
                             "const color = getComputedStyle(probe).color; probe.remove(); return color; })()")
