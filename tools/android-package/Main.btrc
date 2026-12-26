@@ -3,6 +3,7 @@
 import AndroidPackage.{Archive, DexFile, JavaClass, Manifest, Resources, Signature};
 import AppFacts.AppFacts;
 import Library.Commands.{Command, CommandArguments, CommandLine};
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Data.JSON;
 import Library.System.{File, Path};
 
@@ -18,15 +19,25 @@ string folderOf(MemoryRange<u8> library, string path) {
 	return processor == X86_64 ? "x86_64" : "arm64-v8a";
 }
 
+/// The oldest Android that a library is built for. The NDK writes it into each program: a note with three numbers, the text `Android`
+/// and then the version.
+i64 oldestFor(const MemoryRange<u8> library, string path) {
+	ByteReader note = ByteReader(sectionOf(library, ".note.android.ident", path), f"{path} doesn't say for which Android it's built");
+	note.skip(20);
+	return i64(note.readU32LE());
+}
+
 /// Writes the APK `out` with a library for each processor.
 void writePackage(string package, Vector<string> libraries, string out, string key, bool isDebuggable) {
 	Archive archive = Archive();
 	Vector<JavaClass> classes = [];
 	Map<string, MemoryRange<u8>> parts = {};
+	i64 oldest = 0;
 	bool usesNetwork = false;
 	for path in libraries {
 		MemoryRange<u8> data = File.readBytes(path);
 		parts[folderOf(data, path)] = data;
+		oldest = Math.max(oldest, oldestFor(data, path));
 		usesNetwork = usesNetwork || textsIn(sectionOf(data, ".dynstr", path)).contains("socket"); // the system's function, which needs a permission
 		classes = JavaClass.declaredIn(data, path); // every processor has the same ones
 	}
@@ -35,7 +46,7 @@ void writePackage(string package, Vector<string> libraries, string out, string k
 		throw StateError(f"{libraries[0]} has {activities.length} classes of an activity, and an app needs one: does it call UI.run?");
 	}
 	AppFacts app = AppFacts(package);
-	archive.add("AndroidManifest.xml", writeManifest(app, activities[0], usesNetwork, isDebuggable));
+	archive.add("AndroidManifest.xml", writeManifest(app, activities[0], oldest, usesNetwork, isDebuggable));
 	if (!app.icon.isEmpty) {
 		addIcon(archive, app.icon);
 	}

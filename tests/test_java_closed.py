@@ -29,7 +29,7 @@ class JavaClosed(unittest.TestCase):
         if why := phone.missing():
             self.skipTest(f"no android here: {why}")
         with tempfile.TemporaryDirectory(prefix="btrc-closed-") as folder:
-            with mock.patch.dict(os.environ, BTRC_CC=script(phone.home / "cc", phone.compiler()[0]), SDKROOT=str(HOME / "android/headers")):
+            with mock.patch.dict(os.environ, BTRC_CC=script(phone.home / phone.cc, phone.compiler()[0]), SDKROOT=str(HOME / "android/headers")):
                 program = self.built(APP, target="android", processor=phone.processor, profile="app")
             apk = Path(folder, "closed.apk")
             subprocess.run([self.built(ROOT / "tools/android-package"), "apk", APP, program, "--out", apk], check=True)
