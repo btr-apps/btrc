@@ -56,7 +56,7 @@ class Inputs:
                  processor: str = ""):
         self.package, self.language, self.roots, self.target, self.profile, self.check_only, self.processor = (
             package, language, (package,), target, profile, check_only, processor)
-        python = sorted(engine_files(ENGINE))
+        python = sorted(sources(ENGINE, ENGINE, (".py",)))
         schemas = tuple(os.path.join(language, name) for name in ("schema" + os.sep, "schema.btrd"))
         btrd = sorted(p for p in sources(language, language, (".btrd", ".toml")) if not p.startswith(schemas))
         schema = [META, *sorted(sources(META[:-5], META[:-5], (".btrd", ".toml")))]
@@ -91,11 +91,14 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     """Builds a package. With `only_look` it does nothing but look: the last build's result, if that still holds."""
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
-    lock = None
+    lock = seen = None
     try:
         while True:
             named = target or read_target(os.path.join(package, "build", "default-target"))
             st = state_path(package, joined(named, processor), profile) if named and not check_only else None
+            before, seen = seen, st and stamp_of(st)
+            if before and before == seen:  # no other build has finished since it looked
+                break
             last = kept(st, trust=store)[0] if st else None
             inputs = Inputs(package, language, target, profile, check_only, processor)
             # The extension of a package's source files comes from the language, which this module doesn't
@@ -245,15 +248,6 @@ def stamp_of(file: str | int) -> list | None:
 def folder_of(path: str) -> tuple | None:
     """Which folder a path leads to: its inode and its device. What is in it doesn't matter."""
     return os.stat(path)[1:3] if os.path.isdir(path) else None
-
-
-def engine_files(directory: str):
-    """The engine's Python files: those in its folder and in the folders inside it."""
-    for entry in os.scandir(directory):
-        if entry.name.endswith(".py"):
-            yield entry.path
-        elif entry.is_dir() and not entry.name.startswith(("_", ".")):
-            yield from engine_files(entry.path)
 
 
 def sources(directory: str, root: str, suffixes: tuple):
