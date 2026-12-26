@@ -1,0 +1,8 @@
+# Programs that the compiler refuses. A comment beside each mistake has its error. Most were moved from Python by move.py.
+[package]
+name = "LanguageErrorsWithoutCore"
+stdlib = []
+
+[dependencies]
+Hello = { path = "../../corpus/Hello" }
+Objects = { path = "../../corpus/Objects" }

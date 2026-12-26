@@ -1,0 +1,13 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	public i64 x { get; set; } = 0;
+}
+
+class B extends A {
+	public i64 x() { return 1; } // 13: error E0127: 'x' is already a member of 'A'
+}
+
+void propertyMisusesReportRealNames13() {
+	Console.print(true);
+}

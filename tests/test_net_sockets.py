@@ -159,7 +159,7 @@ Vector<SocketAddr> osResolveHost(string host) {
 		return [SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)];
 	}
 	if (host.startsWith("code ")) {
-		throw posixLookupError(i32(host.sliceFrom(5).parseI64() || 0), host);
+		throw LOOKUP_ERROR(i32(host.sliceFrom(5).parseI64() || 0), host);
 	}
 	return host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0"));
 }
@@ -430,13 +430,14 @@ class TestNames(LimitsTestCase):
         super().setUpClass()
         copy = cls.tmp / "Net"
         shutil.copytree(ROOT / "stdlib" / "Net", copy, ignore=shutil.ignore_patterns("build"))
-        resolver = copy / "HostResolverPosix.btrc"
-        text = resolver.read_text()
-        for old, new in (("Vector<SocketAddr> osResolveHost(", "Vector<SocketAddr> systemResolveHost("),
-                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IPAddr};\nimport Library.Core.Time.Clock;")):
-            assert text.count(old) == 1, old
-            text = text.replace(old, new)
-        resolver.write_text(text + RESOLVER)
+        for system, error in (("Posix", "posixLookupError("), ("Windows", 'PlatformError("getaddrinfo", ')):
+            resolver = copy / f"HostResolver{system}.btrc"
+            text = resolver.read_text()
+            for old, new in (("Vector<SocketAddr> osResolveHost(", "Vector<SocketAddr> systemResolveHost("),
+                             ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IPAddr};\nimport Library.Core.Time.Clock;")):
+                assert text.count(old) == 1, old
+                text = text.replace(old, new)
+            resolver.write_text(text + RESOLVER.replace("LOOKUP_ERROR(", error))
         cls.program = cls.build("Names", NAMES, {"Library.Net": copy})
 
     def lines(self, *arguments: str) -> list[str]:
@@ -466,8 +467,7 @@ class TestNames(LimitsTestCase):
                 end, took, sockets, heard = self.connect([silent, working], 3000, open=[working], full=[silent])
                 self.assertEqual((end, heard), (working, "hello"))
                 self.assertIn(took, range(250, 1500))
-                if sys.platform == "linux":
-                    self.assertEqual(sockets, 1, "the attempt that lost is still open")
+                self.assertLessEqual(sockets, 1, "the attempt that lost is still open")
 
     @unittest.skipUnless(sys.platform == "linux", "needs many addresses of this machine")
     def test_an_address_that_refuses_costs_nothing(self) -> None:

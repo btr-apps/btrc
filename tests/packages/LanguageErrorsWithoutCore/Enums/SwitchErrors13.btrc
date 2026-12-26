@@ -1,0 +1,13 @@
+//! Moved from test_enums.Enums.
+
+const i64 LIMIT = 10;
+
+const i64 ALIAS = LIMIT;
+
+void switchErrors13() {
+	switch (i64(1)) {
+		case LIMIT: Console.print(i64(1));
+		case ALIAS: Console.print(i64(2)); // 8: error E0135: duplicate value 10
+		default: Console.print(i64(3));
+	}
+}

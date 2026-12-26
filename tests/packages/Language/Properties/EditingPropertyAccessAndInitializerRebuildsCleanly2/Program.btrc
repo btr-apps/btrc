@@ -1,0 +1,10 @@
+//! Moved from test_properties.Properties.
+
+import LanguageTests.Properties.EditingPropertyAccessAndInitializerRebuildsCleanly2.Mod;
+import Library.Testing.Test;
+
+@test void editingPropertyAccessAndInitializerRebuildsCleanly2() {
+	Test.prints(["9"]);
+	Counter c = Counter();
+	Console.print(c.n);
+}
