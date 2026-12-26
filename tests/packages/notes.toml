@@ -11,6 +11,7 @@
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = ["Sockets"]
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = ["POSIX"]
 "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = ["POSIX"]
+# Its driver listens on a Unix socket. Windows has them since version 1803, so this is only until Library.Net has them there.
 "test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = ["POSIX"]
 
 # The milliseconds that a test may take, where the Python form compares its time, or where 10 s are too short on a busy computer.
