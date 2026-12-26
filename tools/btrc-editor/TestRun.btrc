@@ -11,6 +11,8 @@ import Library.System.{ChildPipe, Path, Process, Signal};
 
 /// How long a test may take. A sample is ended by what runs it.
 const i64 TEST_LIMIT_MS = 60000;
+/// How long a program may still run when its output has ended.
+const i64 TEST_GRACE_MS = 2000;
 /// How often it looks whether the test's time is up or nobody wants it any more.
 const i64 TEST_LOOK_MS = 50;
 /// How much of what a test writes is kept, from its end.
@@ -149,13 +151,12 @@ class TestRun {
 		try {
 			if (name.isEmpty) {
 				Vector<string> command = builderCommand(["docs-test", path, "--json", "--line", f"{line}", "--package", package]);
-				var (code, output) = TestRun.follow(Process.spawn(command[0], command.sliceFrom(1), pipes = true), null, null);
+				var (code, output) = TestRun.follow(command[0], command.sliceFrom(1), package, null);
 				end = TestEnd(code == 0, sampleMessage(output), 0, Clock.monotonicMillis() - start);
 			} else {
 				string program = TestRun.build(package);
 				arrivals.push(Arrival(number, null));
-				ChildProcess child = Process.spawn(program, [name], {"BTRC_REPORT": "fail"}, package, pipes = true);
-				var (code, output) = TestRun.follow(child, isUnwanted, Guard(i64(child.pid)));
+				var (code, output) = TestRun.follow(program, [name], package, isUnwanted);
 				string said = code == null ? f"it was stopped after {TEST_LIMIT_MS / 1000} seconds" : ownLines(output);
 				end = TestEnd(code == 0, isUnwanted.get() ? "it was stopped" : said, failureIn(said, path), Clock.monotonicMillis() - start);
 			}
@@ -182,10 +183,15 @@ class TestRun {
 		}
 	}
 
-	/// Waits for the end of a program, and returns its exit code and the last part of its output. One with a guard ends when
-	/// `isUnwanted` is set or its time is up, and has no exit code if it did for that.
-	private static (i32?, string) follow(ChildProcess child, Atomic<bool>? isUnwanted, Guard? guard) {
+	/// Runs a program in the folder of the package to its end, and returns its exit code and the last part of its output. A test,
+	/// which is one with `isUnwanted`, ends when that is set or its time is up, and has no exit code then. It ends with this server
+	/// too, and fails if objects are left that keep each other.
+	private static (i32?, string) follow(string program, Vector<string> args, string package, Atomic<bool>? isUnwanted) {
+		bool isTest = isUnwanted != null;
+		ChildProcess child = Process.spawn(program, args, isTest ? {"BTRC_REPORT": "fail"} : null, package, pipes = true);
+		Guard? guard = null;
 		try {
+			guard = isTest ? Guard(i64(child.pid)) : null;
 			child.input.close();
 			ChildPipe output = child.output;
 			BlockingQueue<string> said = BlockingQueue<string>();
@@ -194,14 +200,14 @@ class TestRun {
 			bool isLate = false;
 			string? text = said.popWithin(TEST_LOOK_MS * NANOS_PER_MILLI);
 			while (text == null) {
-				if (guard != null && !isLate && (Clock.monotonicMillis() > end || isUnwanted?.get() == true)) {
+				if (isUnwanted != null && !isLate && (Clock.monotonicMillis() > end || isUnwanted.get())) {
 					isLate = true;
 					child.kill(Signal.SIGKILL);
 				}
 				text = said.popWithin(TEST_LOOK_MS * NANOS_PER_MILLI);
 			}
-			i32 code = child.stop();
-			return (isLate ? null : code, text);
+			i32 code = child.waitFor(TEST_GRACE_MS) || child.stop();
+			return (isLate ? null : code, text || "");
 		} finally {
 			child.close();
 			guard?.end();
