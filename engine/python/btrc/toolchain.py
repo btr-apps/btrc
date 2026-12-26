@@ -60,7 +60,7 @@ def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, 
         option, _, place = word.partition("=")
         if not os.path.isabs(word):
             names.append(option if os.path.isabs(place) and not os.path.exists(place) else word)
-        elif os.path.exists(word):  # what isn't there is what it would write: zig has a new name for that each time
+        elif os.path.exists(word) and os.path.getsize(word):  # the others are zig's own files, new for each question
             paths.append(word)
             names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
                          if os.path.isdir(word) else content(word))

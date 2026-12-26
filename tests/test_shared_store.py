@@ -22,6 +22,7 @@ from unittest import mock
 from test_build import ROOT, build
 from btrc import bind_gen
 from btrc.build import alone, executable_on_path
+from btrc.program import Program
 from btrc.run import Run
 from manifests import manifest, tables
 from shared_tools import own_store
@@ -104,6 +105,17 @@ class SharedStore(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BTRC_JOB_TIMES": str(times)}):
             self.built_by(checkout)
         return [line.split("\t")[0] for line in times.read_text().splitlines()]
+
+    def test_a_compiler_that_writes_down_its_input_is_the_same_one_in_the_next_build(self):
+        # zig does that when it is asked what it would run, and a build that took it for another compiler began again.
+        folder = self.root / "writes"
+        self.counts(1)
+        with mock.patch.dict(os.environ, self.compiler(folder, str(folder), asked=': > "$tools/input"; printf \' "%s"\' "$tools/input" >&2')):
+            self.assertEqual(self.prints(self.package), "1")
+            self.counts(2)
+            with mock.patch.object(Program, "run", autospec=True, side_effect=Program.run) as run:
+                self.assertEqual(self.prints(self.package), "2")
+            self.assertEqual(run.call_count, 1)
 
     # What the C compiler and the linker get is in their keys, and of the engine only the code that starts them.
     def test_a_change_of_the_engine_compiles_no_c_again(self):
