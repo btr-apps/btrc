@@ -4,7 +4,7 @@ import Library.Core.Math.Curve;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Part, Scheme, TextStyle};
+import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Part, Scheme, Shape, TextStyle};
 
 /// The corners of the standard.
 const f64 EXTRA_SMALL = 4.0;
@@ -26,6 +26,10 @@ const f64 SHADE = 0.32;
 
 /// How much wider a pressed button in a group gets, on each side, as a part of its width.
 const f64 PRESSED_WIDER = 0.075;
+/// How long the sign for waiting keeps a shape, in seconds, and how far it turns meanwhile: a quarter turn with each new shape, and one turn
+/// more in 4.666 seconds.
+const f64 WAITING_BEAT = 0.65;
+const f64 WAITING_TURN = 90.0 + 360.0 * 0.65 / 4.666;
 /// How small a menu, a dialog and a message begin.
 const f64 COMING = 0.8;
 
@@ -56,6 +60,18 @@ public class MountainView extends DrawnTheme {
 	private const Vector<Shadow> level1 = [Shadow(1.0, 2.0, Color(0, 0, 0, 77)), Shadow(1.0, 3.0, Color(0, 0, 0, 38), spread = 1.0)];
 	private const Vector<Shadow> level2 = [Shadow(1.0, 2.0, Color(0, 0, 0, 77)), Shadow(2.0, 6.0, Color(0, 0, 0, 38), spread = 2.0)];
 	private const Vector<Shadow> level3 = [Shadow(1.0, 3.0, Color(0, 0, 0, 77)), Shadow(4.0, 8.0, Color(0, 0, 0, 38), spread = 3.0)];
+
+	/// What the sign for waiting goes through, and the spring that it does it on: 0.6 and 200.
+	private const Vector<Shape> waiting = [
+		Shape.of([ShapePoint(0.193, 0.277, 0.053), ShapePoint(0.176, 0.055, 0.053)], 10),
+		Shape.star(9, 0.8, 0.5),
+		Shape.of([ShapePoint(0.5, -0.009, 0.172), ShapePoint(1.03, 0.365, 0.164), ShapePoint(0.828, 0.97, 0.169)], 1, true),
+		Shape.of([ShapePoint(0.961, 0.039, 0.426), ShapePoint(1.001, 0.428), ShapePoint(1.0, 0.609, 1.0)], 2, true),
+		Shape.star(8, 0.8, 0.15).turned(90.0),
+		Shape.of([ShapePoint(1.237, 1.236, 0.258), ShapePoint(0.5, 0.918, 0.233)], 4),
+		slantedOval(),
+	];
+	private const Move waitingForm = Move.on(Spring(0.44429, 0.4));
 
 	private const Typeface face = Typeface("Google Sans Flex");
 	private const Typeface code = Typeface("Roboto Mono");
@@ -107,11 +123,11 @@ public class MountainView extends DrawnTheme {
 			case Piece.SwitchThumb:
 				return Room(24.0, 0.0, width = 24.0);
 			case Piece.SliderTrack, Piece.SliderFill:
-				return Room(16.0, 0.0, gap = 6.0);
+				return Room(16.0, 0.0, between = 6.0);
 			case Piece.SliderThumb:
 				return Room(44.0, 0.0, width = 4.0);
 			case Piece.ProgressTrack, Piece.ProgressFill:
-				return Room(4.0, 0.0, gap = 4.0);
+				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
 			case Piece.SegmentTrack:
 				return Room(40.0, 0.0, gap = 2.0);
 			case Piece.Segment:
@@ -125,7 +141,7 @@ public class MountainView extends DrawnTheme {
 			case Piece.MenuItem:
 				return Room(part.isTouched ? 48.0 : 44.0, 12.0);
 			case Piece.Row:
-				return Room(part.isTouched || part.place == Place.Sidebar ? 56.0 : 48.0, 16.0, gap = part.place == Place.Sidebar ? 8.0 : 12.0, across = 8.0);
+				return Room(part.isTouched || part.place == Place.Sidebar ? 56.0 : 48.0, 16.0, gap = part.place == Place.Sidebar ? 8.0 : 12.0, across = 8.0, between = part.place == Place.Sidebar ? 0.0 : 2.0);
 			case Piece.Header:
 				return Room(40.0, 16.0);
 			case Piece.Divider:
@@ -152,9 +168,9 @@ public class MountainView extends DrawnTheme {
 	/// 40 points high with a mouse and with a finger, for which the standard leaves room around the button. A pressed one in a group gets wider,
 	/// and what stands beside it gives that room.
 	private Room buttonRoom(Part part) {
-		f64 height = part.scale == Scale.Small ? 32.0 : part.scale == Scale.Large ? 56.0 : 40.0;
-		f64 padding = part.scale == Scale.Small ? 12.0 : part.scale == Scale.Large ? 24.0 : 16.0;
-		f64 gap = part.scale == Scale.Small ? 4.0 : 8.0;
+		f64 height = bySize(part.scale, 32.0, 40.0, 56.0, 96.0);
+		f64 padding = bySize(part.scale, 12.0, 16.0, 24.0, 48.0);
+		f64 gap = bySize(part.scale, 4.0, 8.0, 8.0, 12.0);
 		if (part.count > 1 && part.place != Place.Bar) {
 			f64 wider = part.width * PRESSED_WIDER;
 			if (part.isPressed) {
@@ -193,9 +209,9 @@ public class MountainView extends DrawnTheme {
 	/// Round at rest, tight under the finger, and between the two when it's on.
 	private f64 buttonCorner(Part part) {
 		if (part.isPressed) {
-			return part.scale == Scale.Large ? MEDIUM : SMALL;
+			return bySize(part.scale, SMALL, SMALL, MEDIUM, LARGE);
 		}
-		return part.isOn || part.isOpen ? (part.scale == Scale.Large ? LARGE : MEDIUM) : self.half(part);
+		return part.isOn || part.isOpen ? bySize(part.scale, MEDIUM, MEDIUM, LARGE, EXTRA_LARGE) : self.half(part);
 	}
 
 	/// The newer field: filled, with the same corners all around and no line below. Only the caret says that it has the keys.
@@ -263,11 +279,24 @@ public class MountainView extends DrawnTheme {
 	}
 
 	public override Look progressTrack(Part part) {
+		if (part.isBusy) {
+			return Look.bare(self.paint(part, ColorRole.Primary));
+		}
 		return self.on(part, ColorRole.SecondaryContainer, ColorRole.Primary, ROUND);
 	}
 
+	/// While nobody knows how long it takes it's a small shape that turns, and turns into the next one with every beat.
 	public override Look progressFill(Part part) {
-		return self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
+		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
+		if (part.isBusy) {
+			look = look.shaped(self.waiting[part.beat % self.waiting.length]);
+			look.turn = f64(part.beat) * WAITING_TURN;
+		}
+		return look;
+	}
+
+	public override f64 beat(Piece piece, Part part) {
+		return piece == Piece.ProgressFill ? WAITING_BEAT : 0.0;
 	}
 
 	/// There's no box around the choices: they are a group of buttons that are nearly joined.
@@ -383,6 +412,9 @@ public class MountainView extends DrawnTheme {
 
 	/// What a person touches is fast, and what is as large as a part of the window takes a little longer.
 	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		if (part.isBusy && piece == Piece.ProgressFill && change == Change.Form) {
+			return self.waitingForm;
+		}
 		bool isLarge = piece == Piece.Dialog || piece == Piece.Shade || piece == Piece.Message || piece == Piece.Tab || piece == Piece.Sidebar;
 		switch (change) {
 			case Change.Place:
@@ -403,6 +435,9 @@ public class MountainView extends DrawnTheme {
 		}
 		if (piece == Piece.Badge) {
 			return TextStyle(self.face, 11.0, 16.0, 500.0, 0.0045, cut = 18.0);
+		}
+		if (part.scale == Scale.Huge && isControl(piece)) {
+			return TextStyle(self.face, 24.0, 32.0, 500.0);
 		}
 		if (role == Font.Body && isControl(piece)) {
 			return part.scale == Scale.Large ? TextStyle(self.face, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
@@ -438,7 +473,7 @@ public class MountainView extends DrawnTheme {
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		bool isFilled = part.isOn || icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop;
 		bool isSmall = piece == Piece.MenuItem || part.scale == Scale.Small || piece == Piece.Button && part.place != Place.Bar && part.scale == Scale.Regular;
-		f64 size = piece == Piece.SwitchThumb ? 16.0 : isSmall ? 20.0 : 24.0;
+		f64 size = piece == Piece.SwitchThumb ? 16.0 : part.scale == Scale.Huge ? 32.0 : isSmall ? 20.0 : 24.0;
 		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 2.0);
 	}
 
@@ -514,4 +549,29 @@ public class MountainView extends DrawnTheme {
 		}
 		return next;
 	}
+}
+
+/// One of four numbers for the size of a control.
+f64 bySize(Scale scale, f64 small, f64 regular, f64 large, f64 huge) {
+	switch (scale) {
+		case Scale.Small:
+			return small;
+		case Scale.Regular:
+			return regular;
+		case Scale.Large:
+			return large;
+		case Scale.Huge:
+			return huge;
+	}
+}
+
+/// An ellipse that is 0.64 of its length wide, and that rises to the right.
+Shape slantedOval() {
+	Vector<f64> distances = Vector<f64>(360);
+	f64 widest = Math.sqrt((1.0 + 0.64 * 0.64) / 2.0);
+	for (i64 i = 0; i < 360; i += 1) {
+		f64 angle = f64(i + 45) * Math.pi() / 180.0;
+		distances.push(0.64 / (widest * Math.hypot(0.64 * Math.cos(angle), Math.sin(angle))));
+	}
+	return Shape(distances);
 }

@@ -22,8 +22,9 @@ public enum Meaning : u8 { None = 0, Info = 1, Done = 2, Warning = 3, Failed = 4
 /// Where a part stands. `Picture` is on top of a picture or a film.
 public enum Place : u8 { Window = 0, List = 1, Bar = 2, Sidebar = 3, Card = 4, Popover = 5, Dialog = 6, Field = 7, Picture = 8 }
 
-/// A control has up to three sizes. A finger gets larger ones than a mouse, which `Part.isTouched` says.
-public enum Scale : u8 { Small = 0, Regular = 1, Large = 2 }
+/// A control has up to three sizes, and `Huge` is for the one main thing of a page, such as play in a player. A finger gets larger ones than a
+/// mouse, which `Part.isTouched` says.
+public enum Scale : u8 { Small = 0, Regular = 1, Large = 2, Huge = 3 }
 
 /// All that a look, a size and a movement may depend on. A theme reads it and never changes it.
 public struct Part {
@@ -56,6 +57,8 @@ public struct Part {
 	public bool isTarget = false;
 	/// It works on something, and nobody knows how long that takes.
 	public bool isBusy = false;
+	/// How many beats have passed since `isBusy` began. The theme is asked for another look at each, `DrawnTheme.beat` seconds apart.
+	public i64 beat = 0;
 	/// What it holds can't be used as it is.
 	public bool isWrong = false;
 	/// From 0 to 1: how far a slider or a progress bar is.

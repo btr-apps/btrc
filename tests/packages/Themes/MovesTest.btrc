@@ -325,3 +325,35 @@ class Swinging extends DrawnTheme {
 	Expect.equal(places.seenAt(2).x, 2.0);
 	Expect.isFalse(places.endFrame());
 }
+
+@test void aSignForWaitingTurnsOnAndItsNumbersStaySmall() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.ProgressFill, 38.0);
+	Look look = Look();
+	rows.put(0, look, part);
+	// A whole turn with each beat goes forward each time, and never stands still.
+	for (i64 beat = 1; beat <= 1000; beat += 1) {
+		look.turn = 360.0 * f64(beat);
+		rows.go(0, look, appearance, Piece.ProgressFill, part);
+		f64 before = rows.turnAt(0);
+		rows.tick(0.1);
+		Expect.isTrue(rows.turnAt(0) > before && rows.turnAt(0) < 720.0, f"beat {beat}: {before} {rows.turnAt(0)}");
+		rows.endFrame();
+		rows.finish();
+		rows.tick(0.01);
+		rows.endFrame();
+	}
+	// Back to the start is the shorter way: this one stands at a whole turn already.
+	look.turn = 0.0;
+	rows.go(0, look, appearance, Piece.ProgressFill, part);
+	Expect.isFalse(rows.isMoving(0));
+	look.turn = 90.0;
+	rows.put(0, look, part);
+	look.turn = 0.0;
+	rows.go(0, look, appearance, Piece.ProgressFill, part);
+	rows.tick(0.1);
+	Expect.isTrue(rows.turnAt(0) < 90.0 && rows.turnAt(0) > -45.0);
+}

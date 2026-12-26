@@ -115,6 +115,14 @@ public class MovingRows {
 		self.speeds[place] = f32x4(0.0);
 	}
 
+	/// Lets vector `at` of `row` be `by` more, with all that is on its way there, as when an angle loses a whole turn.
+	public void shift(i64 row, i64 at, f32x4 by) {
+		i64 place = row * self.width + at;
+		self.shown[place] += by;
+		self.ends[place] += by;
+		self.origins[place] += by;
+	}
+
 	/// Lets `row` be what `next` has, without a move.
 	public void put(i64 row) {
 		for (i64 at = 0; at < self.width; at += 1) {

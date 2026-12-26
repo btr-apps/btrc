@@ -15,13 +15,17 @@ public struct Room {
 	public const f64 across;
 	/// The least width, or 0.
 	public const f64 width;
+	/// From this part to the next one of its kind, such as from one row to the next. For the filled part of a slider or a progress bar it's the
+	/// distance to the part that isn't filled. With 0 the track goes through below it.
+	public const f64 between;
 
-	public Room(f64 height, f64 padding, f64 gap = 8.0, f64 across = 0.0, f64 width = 0.0) {
+	public Room(f64 height, f64 padding, f64 gap = 8.0, f64 across = 0.0, f64 width = 0.0, f64 between = 0.0) {
 		self.height = height;
 		self.padding = padding;
 		self.gap = gap;
 		self.across = across;
 		self.width = width;
+		self.between = between;
 	}
 }
 
@@ -60,6 +64,8 @@ public struct Look {
 	public f64 opacity = 1.0;
 	/// How large the whole part is drawn, around its middle, and how far from its place, in points and in parts of its own size.
 	public f64 size = 1.0;
+	/// How far the whole part is turned around its middle, in degrees, in the direction of a clock. It can go beyond 360.
+	public f64 turn = 0.0;
 	public f64 x = 0.0;
 	public f64 y = 0.0;
 	public f64 xOwn = 0.0;
