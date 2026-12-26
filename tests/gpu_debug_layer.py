@@ -1,9 +1,14 @@
 """Direct3D 12's debug layer for the tests' programs. It names every call that breaks Direct3D's own rules.
 
-Windows has it where the optional Graphics Tools are installed. Elsewhere a program says that it runs without."""
+Windows has it where the optional Graphics Tools are installed. Without them the two libraries of Microsoft's package
+Microsoft.Direct3D.D3D12 (`build/native/bin/x64`: D3D12Core.dll and d3d12SDKLayers.dll) do the same. BTRC_AGILITY_SDK says
+which version and where, as the program's folder sees it: `621 ..\\..\\agility\\`. Windows takes them if the program exports
+these two names. Elsewhere a program says that it runs without."""
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -89,8 +94,19 @@ public class DebugLayer {
 """
 
 
+# Direct3D reads both names from the program's own table of exports, before it opens a device.
+AGILITY_SRC = """__declspec(dllexport) extern const unsigned int D3D12SDKVersion = @VERSION@;
+__declspec(dllexport) extern const char* const D3D12SDKPath = @PATH@;
+"""
+
+
 def add_debug_layer(app: Path, name: str) -> None:
     """Gives the program `name` in `app` the module `<name>.DebugLayer`."""
+    if agility := os.environ.get("BTRC_AGILITY_SDK"):
+        version, path = agility.split(maxsplit=1)
+        (app / "agility.c").write_text(AGILITY_SRC.replace("@VERSION@", str(int(version))).replace("@PATH@", json.dumps(path)))
+        with (app / "btrc.toml").open("a") as manifest:
+            manifest.write('\n[[native.libraries]]\nos = ["windows"]\nsources = ["agility.c"]\n')
     (app / "DebugLayer.btrc").write_text(LAYER_SRC.replace("@APP@", name).replace("@TOLD@", TOLD))
     with (app / "btrc.toml").open("a") as manifest:
         manifest.write(LAYER_TOML.replace("@APP@", name))
