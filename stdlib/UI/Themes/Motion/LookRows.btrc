@@ -34,6 +34,8 @@ public class LookRows {
 	private const MovingRows outlines;
 	private MemoryRange<i64> outlineOf = MemoryRange.allocate<i64>(0);
 	private const Vector<i64> freeOutlines = [];
+	/// By how many degrees the look of each row says that it's turned.
+	private MemoryRange<f64> turns = MemoryRange.allocate<f64>(0);
 
 	public LookRows(ColorMixing mixing) {
 		self.mixing = mixing;
@@ -72,6 +74,9 @@ public class LookRows {
 		larger.copyRange(0, self.outlineOf, 0, old);
 		larger.fillRange(-1, old, rows - old);
 		self.outlineOf = larger;
+		MemoryRange<f64> turns = MemoryRange.allocate<f64>(rows);
+		turns.copyRange(0, self.turns, 0, old);
+		self.turns = turns;
 	}
 
 	/// Lets `row` look like `look`, which is that of `part`, at once, and forgets how it moved: a part that has just come into its place, a cell
@@ -79,6 +84,7 @@ public class LookRows {
 	public void put(i64 row, Look look, Part part) {
 		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
 		self.rows.put(row);
+		self.turns[row] = look.turn;
 		self.shape(row, look.shape, 0);
 	}
 
@@ -87,6 +93,7 @@ public class LookRows {
 	public void go(i64 row, Look look, Appearance appearance, Piece piece, Part part, Change whole = Change.Form) {
 		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
 		self.settle(row);
+		self.settleTurn(row, look.turn);
 		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
 			if (self.rows.isOther(row, group)) {
 				f64 distance = group == GROUP_FORM ? self.rows.distance(row, group) : 0.0;
@@ -161,6 +168,22 @@ public class LookRows {
 		self.settlePaint(row, AT_ICON);
 		self.settleLine(row, AT_INNER_RING, AT_INNER_RING + 4);
 		self.settleLine(row, AT_RING, AT_RING + 4);
+	}
+
+	/// A part turns forward by up to one turn as its look says, so that a sign for waiting can go on. Every other angle is the shorter way around.
+	/// The numbers stay small, however long that sign turns.
+	private void settleTurn(i64 row, f64 turn) {
+		f32 whole = 360.0 * Math.floor(self.rows.endAt(row, AT_SHIFT).z / 360.0);
+		if (whole != 0.0) {
+			self.rows.shift(row, AT_SHIFT, f32x4(0.0, 0.0, -whole, 0.0));
+		}
+		f64 way = turn - self.turns[row];
+		if (way < 0.0 || way > 360.0) {
+			way -= 360.0 * Math.round(way / 360.0);
+		}
+		self.turns[row] = turn;
+		f32x4 to = self.rows.next[AT_SHIFT];
+		self.rows.next[AT_SHIFT] = f32x4(to.x, to.y, self.rows.endAt(row, AT_SHIFT).z + f32(way), 0.0);
 	}
 
 	/// Whether nothing of the paint `at` is in `next`, and whether nothing of it is seen now in `row`.
@@ -272,6 +295,11 @@ public class LookRows {
 		look.shift = self.rows.shownAt(row, AT_SHIFT).xy;
 		look.shape = u32(self.outlineOf[row] + 1);
 		return self.withShadows(look, numbers, row);
+	}
+
+	/// By how many degrees `row` is turned around its middle in this frame, in the direction of a clock.
+	public f64 turnAt(i64 row) {
+		return f64(self.rows.shownAt(row, AT_SHIFT).z);
 	}
 
 	/// The same into the row of a table that is `into`, which is as long as one.

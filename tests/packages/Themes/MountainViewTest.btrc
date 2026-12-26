@@ -1,0 +1,133 @@
+//! The colors, the shapes and the group of MountainView.
+
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.ThemeCatalog;
+import Library.UI.{Person};
+import Library.UI.Themes.{Appearance, HCT, Look, MountainView, Paint, Part, Scheme, Shape};
+import Library.UI.Themes.Motion.RoomRows;
+
+/// The largest difference of two colors in one of their three values.
+i64 difference(Color one, Color other) {
+	return Math.max(Math.abs(i64(one.r) - i64(other.r)), Math.max(Math.abs(i64(one.g) - i64(other.g)), Math.abs(i64(one.b) - i64(other.b))));
+}
+
+@test void hueChromaAndToneGoThereAndBack() {
+	HCT purple = HCT.of(Color.hex(0x6750A4FF));
+	Expect.near(purple.hue, 298.98, 0.05);
+	Expect.near(purple.chroma, 47.86, 0.05);
+	Expect.near(purple.tone, 40.08, 0.05);
+	for (i64 i = 0; i < 4096; i += 37) {
+		Color color = Color(u8((i & 15) * 17), u8(((i >> 4) & 15) * 17), u8(((i >> 8) & 15) * 17));
+		Expect.isTrue(difference(HCT.of(color).color, color) <= 1, f"{color}");
+	}
+}
+
+@test void aSchemeFromTheSeedOfTheStandardIsTheStandard() {
+	Scheme standard = Scheme();
+	Scheme made = Scheme(Color.hex(0x6750A4FF));
+	for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
+		for (i64 i = 0; i < 48; i += 1) {
+			ColorRole role = ColorRole(u8(i));
+			// The library of the maker makes the dimmest ground in the dark a little warmer than its own rule says.
+			i64 most = role == ColorRole.SurfaceDim ? 3 : 2;
+			Expect.isTrue(difference(standard.of(role, mode), made.of(role, mode)) <= most, f"{role} {mode}: {standard.of(role, mode)} {made.of(role, mode)}");
+		}
+	}
+}
+
+@test void everyTextCanBeReadWhateverTheSeedIs() {
+	Vector<(ColorRole, ColorRole)> pairs = [
+		(ColorRole.OnPrimary, ColorRole.Primary), (ColorRole.OnPrimaryContainer, ColorRole.PrimaryContainer), (ColorRole.OnSecondary, ColorRole.Secondary),
+		(ColorRole.OnSecondaryContainer, ColorRole.SecondaryContainer), (ColorRole.OnTertiaryContainer, ColorRole.TertiaryContainer),
+		(ColorRole.OnError, ColorRole.Error), (ColorRole.OnErrorContainer, ColorRole.ErrorContainer), (ColorRole.OnSurface, ColorRole.SurfaceContainerHighest),
+		(ColorRole.OnSurfaceVariant, ColorRole.SurfaceContainerHighest), (ColorRole.InverseOnSurface, ColorRole.InverseSurface),
+	];
+	for seed in [0x6750A4FF, 0xE0603CFF, 0x1A73E8FF, 0x2E7D32FF, 0xFFEB3BFF, 0x000000FF, 0xFF0000FF] {
+		Scheme scheme = Scheme(Color.hex(u32(seed)));
+		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
+			for pair in pairs {
+				var (text, ground) = pair;
+				f64 contrast = scheme.of(text, mode).contrast(scheme.of(ground, mode));
+				Expect.isTrue(contrast >= (mode == ThemeMode.HighContrast ? 7.0 : 4.5), f"{text} on {ground} in {mode}: {contrast}");
+			}
+		}
+	}
+}
+
+@test void aButtonIsRoundAtRestAndTightUnderTheFinger() {
+	MountainView theme = MountainView();
+	Part part = theme.part(Piece.Button, 100.0);
+	Expect.equal(theme.button(part).corner.topStart, 20.0);
+	part.isPressed = true;
+	Expect.equal(theme.button(part).corner.topStart, 8.0);
+	part.isPressed = false;
+	part.isOn = true;
+	Expect.equal(theme.button(part).corner.topStart, 12.0);
+	// In a group of buttons that are nearly joined only the outer ends are round.
+	Part first = theme.part(Piece.Segment, 80.0);
+	first.count = 3;
+	Expect.equal(theme.segment(first).corner.topStart, 20.0);
+	Expect.equal(theme.segment(first).corner.topEnd, 8.0);
+	// Another scheme for a part of the window changes its colors and nothing else.
+	Scheme warm = Scheme(Color.hex(0xE0603CFF));
+	part.palette = warm;
+	Expect.equal(theme.button(part).ground?.from || Color.transparent, warm.of(ColorRole.Primary, ThemeMode.Light));
+}
+
+@test void theNeighborsGiveTheRoomThatAPressedButtonTakes() {
+	MountainView theme = MountainView();
+	Appearance appearance = Appearance(theme, Person());
+	RoomRows rooms = RoomRows();
+	rooms.fit(3);
+	Vector<Part> parts = [];
+	for (i64 i = 0; i < 3; i += 1) {
+		Part part = theme.part(Piece.Button, 100.0);
+		part.index = i;
+		part.count = 3;
+		parts.push(part);
+		rooms.put(i, theme.room(Piece.Button, part));
+	}
+	for pressed in [0, 1, 2] {
+		for (i64 i = 0; i < 3; i += 1) {
+			parts[i].isPressed = i == pressed;
+			parts[i].isPressedBefore = i == pressed + 1;
+			parts[i].isPressedAfter = i == pressed - 1;
+			rooms.go(i, theme.room(Piece.Button, parts[i]), appearance, Piece.Button, parts[i]);
+		}
+		// In every frame the group is as wide as at rest, although its springs swing.
+		for (i64 frame = 0; frame < 60; frame += 1) {
+			rooms.tick(1.0 / 120.0);
+			Expect.near(rooms.seenAt(0).padding + rooms.seenAt(1).padding + rooms.seenAt(2).padding, 48.0, 0.1);
+			rooms.endFrame();
+		}
+		Expect.near(rooms.seenAt(pressed).padding, 16.0 + 7.5, 1.0e-4);
+	}
+}
+
+@test void theSignForWaitingHasAnotherShapeWithEachBeat() {
+	MountainView theme = MountainView();
+	Part part = theme.part(Piece.ProgressFill);
+	part.isBusy = true;
+	part.width = theme.room(Piece.ProgressFill, part).width;
+	part.height = part.width;
+	Expect.near(theme.beat(Piece.ProgressFill, part), 0.65, 1.0e-9);
+	Vector<Shape> seen = [];
+	for (i64 beat = 0; beat < 7; beat += 1) {
+		part.beat = beat;
+		Shape? shape = theme.progressFill(part).shape;
+		Expect.isTrue(shape != null);
+		if (shape != null) {
+			// Each is as large as fits: nowhere beyond the box, and at its edge somewhere.
+			f64 most = 0.0;
+			for (i64 i = 0; i < 360; i += 1) {
+				f64 angle = f64(i) * Math.pi() / 180.0;
+				most = Math.max(most, shape.at(f64(i)) * Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle))));
+			}
+			Expect.near(most, 1.0, 0.01, f"shape {beat}");
+			seen.push(shape);
+		}
+	}
+	part.beat = 7;
+	Expect.isTrue(theme.progressFill(part).shape == seen[0]);
+}

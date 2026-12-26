@@ -38,7 +38,7 @@ const i64 AT_RING = 36;
 /// The shadows, each with its color and then `x, y, blur, spread`. Those outside come first, and in both the first is on top.
 const i64 AT_SHADOWS = 41;
 const i64 AT_INNER_SHADOWS = 65;
-/// How far the whole part is from its place, and in the next vector its size.
+/// How far the whole part is from its place, and by how many degrees it's turned, and in the next vector its size.
 const i64 AT_SHIFT = 73;
 const i64 AT_WHOLE = 74;
 /// The opacity and the blur of the whole part.
@@ -104,7 +104,7 @@ struct LookNumbers {
 		self.edge(look.ring, row, AT_RING, AT_RING + 4);
 		self.shadows(look.depth, row);
 		f64 x = look.x + look.xOwn * part.width;
-		row[AT_SHIFT] = fourOf(self.isRightToLeft ? -x : x, look.y + look.yOwn * part.height, 0.0, 0.0);
+		row[AT_SHIFT] = fourOf(self.isRightToLeft ? -x : x, look.y + look.yOwn * part.height, look.turn, 0.0);
 		row[AT_WHOLE] = fourOf(look.size, 0.0, 0.0, 0.0);
 		row[AT_FADE] = fourOf(look.opacity, look.blur, 0.0, 0.0);
 	}
