@@ -1,4 +1,9 @@
-//! ThemeLook: one window with the controls that a theme draws, as pictures in the light and in the dark. Its argument is the folder for them.
+//! ThemeLook: one window with the controls that a theme draws, as pictures in the light and in the dark. Its arguments are the folder for the
+//! pictures and the names of the themes, and it says where each control is. At the top of a worktree:
+//!
+//!     PYTHONPATH=engine/python python3 -B -m btrc.cli run tests/theme_look -- <folder> SoMa
+//!
+//! The pictures are `<folder>/SoMa-light.png` and `SoMa-dark.png`. A new theme gets a line in `themeNamed`.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
@@ -10,7 +15,7 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.SoMa;
+import Library.UI.Themes.{DrawnTheme, SoMa};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 
@@ -54,9 +59,18 @@ void tellPlaces(UISession session) {
 	}
 }
 
-void picture(string folder, string name, ThemeMode mode) {
+DrawnTheme themeNamed(string name) {
+	switch (name) {
+		case "SoMa":
+			return SoMa();
+		default:
+			throw InvalidArgumentError(f"there's no theme '{name}' in themeNamed of tests/theme_look");
+	}
+}
+
+void picture(string folder, string theme, string name, ThemeMode mode) {
 	Commands commands = Commands();
-	DrawnBackend backend = DrawnBackend(SoMa(), WIDTH, HEIGHT, SCALE, mode);
+	DrawnBackend backend = DrawnBackend(themeNamed(theme), WIDTH, HEIGHT, SCALE, mode);
 	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, mode, SCALE, commands = commands);
 	try {
 		backend.attachSession(session);
@@ -75,7 +89,12 @@ void picture(string folder, string name, ThemeMode mode) {
 }
 
 void main() {
-	string folder = Runtime.args()[1];
-	picture(folder, "soma-light", ThemeMode.Light);
-	picture(folder, "soma-dark", ThemeMode.Dark);
+	Vector<string> words = Runtime.args();
+	if (words.length < 3) {
+		throw InvalidArgumentError("give a folder and the names of the themes");
+	}
+	for theme in words.slice(2, words.length) {
+		picture(words[1], theme, f"{theme}-light", ThemeMode.Light);
+		picture(words[1], theme, f"{theme}-dark", ThemeMode.Dark);
+	}
 }
