@@ -1,4 +1,4 @@
-//! UnixOSLinux: writing to a Unix socket on Linux and Android without a `SIGPIPE` if the peer has gone: each `send` says `MSG_NOSIGNAL`.
+//! UnixSocketHooksLinux: writing to a Unix socket on Linux and Android without a `SIGPIPE` if the peer has gone: each `send` says `MSG_NOSIGNAL`.
 
 import Library.Net.RawLinuxSock;
 
