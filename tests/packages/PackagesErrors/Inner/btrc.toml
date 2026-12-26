@@ -1,0 +1,4 @@
+# A folder with a package file of its own is another package, so the one around it has no module in here.
+[package]
+name = "Parts.Inner"
+stdlib = ["Library.Core"]
