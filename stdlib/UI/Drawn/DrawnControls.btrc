@@ -5,7 +5,7 @@ import Library.Fonts.GlyphOutline;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, PartRows, RowPool};
+import Library.UI.Drawn.{Beats, ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, PartRows, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
@@ -58,6 +58,8 @@ class DrawnControls {
 	/// Whether nothing of the window has been seen in this theme. Then everything is there at once.
 	private bool isAllNew = true;
 	private const MovingWords words = MovingWords();
+	/// The progress bars of work of which nobody knows how long it takes.
+	private const Beats endless = Beats();
 	private Touch touch = Touch();
 	/// Where the last press was in the window, or null after a key. A popover opens from there.
 	Point? pressedAt = null;
@@ -79,6 +81,7 @@ class DrawnControls {
 			self.giveBack(slot);
 		}
 		self.words.clear();
+		self.endless.clear();
 		self.changeAll();
 		self.isAllNew = true;
 		self.appearance = appearance;
@@ -118,6 +121,7 @@ class DrawnControls {
 	void end(Handle<View> node) {
 		i64 slot = node.slot;
 		self.words.end(slot);
+		self.endless.end(slot);
 		DrawnNode drawn = self.nodes[slot];
 		self.thumbs.forget(slot);
 		if (drawn.surface >= 0) {
@@ -175,28 +179,39 @@ class DrawnControls {
 		}
 	}
 
-	/// In how many seconds something changes by itself, or null: the caret comes or goes, or words that stand for work get their next look.
-	f64? nextBeat {
-		get {
-			f64? caret = self.field?.nextBeat(self.appearance.caretBeat);
-			f64? words = self.words.nextBeat;
-			return caret == null ? words : words == null ? caret : Math.min(caret, words);
-		}
-	}
+	/// In how many seconds something changes by itself, or null: the caret comes or goes, or words and progress bars that stand for work get their
+	/// next look.
+	f64? nextBeat { get => sooner(self.field?.nextBeat(self.appearance.caretBeat), sooner(self.words.busy.next, self.endless.next)); }
 
 	/// Gives the words that stand for work their next look when it's time. Nothing else of their labels changes with that.
 	private void beatWords(f64 seconds) {
-		if (!self.words.beatAfter(seconds, self.appearance.busyBeat)) {
+		if (!self.words.busy.pass(seconds, self.appearance.busyBeat)) {
 			return;
 		}
-		for slot in self.words.busy {
+		for slot in self.words.busy.slots {
 			i64 row = self.nodes[slot].firstPart + self.nodes[slot].pieceCount;
 			Asked? asked = self.nodes[slot].firstPart < 0 ? null : self.parts.asked[row];
 			if (asked != null && asked.part.isBusy) {
 				Part part = asked.part;
-				part.beat = self.words.beat;
+				part.beat = self.words.busy.now;
 				self.parts.asked[row] = Asked(asked.piece, part, asked.own);
 				self.parts.looks.goBy(self.parts.lookOf[row], self.appearance.busyWords(asked.own.text || part.ink(Ink.TextPrimary), part), self.appearance.theme.busyMove, part);
+			}
+		}
+	}
+
+	/// Gives the progress bars of work without a known end their next look when it's time. Nothing else of them changes with that.
+	private void beatProgress(f64 seconds) {
+		if (!self.endless.pass(seconds, self.appearance.progressBeat)) {
+			return;
+		}
+		for slot in self.endless.slots {
+			i64 row = self.nodes[slot].firstPart + PROGRESS_PART;
+			Asked? asked = self.nodes[slot].firstPart < 0 ? null : self.parts.asked[row];
+			if (asked != null && asked.piece == Piece.ProgressFill) {
+				Part part = asked.part;
+				part.beat = self.endless.now;
+				self.parts.showPart(row, Asked(asked.piece, part, asked.own));
 			}
 		}
 	}
@@ -325,6 +340,7 @@ class DrawnControls {
 		self.changed.clear();
 		self.blink(seconds);
 		self.beatWords(seconds);
+		self.beatProgress(seconds);
 		self.parts.looks.tick(seconds);
 		for (i64 i = 0; i < self.parts.looks.count; i += 1) {
 			i64 row = self.parts.looks.movingAt(i);
@@ -384,6 +400,12 @@ class DrawnControls {
 			Point origin = menu != null && node == menu.panel ? menu.origin : originOf(tree.kindOf(node), self.nodes[slot].place, self.pressedAt);
 			state.originX = origin.x;
 			state.originY = origin.y;
+		}
+		if (state.isBusy && (state.isProgress || state.isMeter)) {
+			self.endless.begin(slot);
+			state.beat = self.endless.now;
+		} else {
+			self.endless.end(slot);
 		}
 		if (menu != null && inMenu == Piece.MenuItem) {
 			// The focus is where the pointer or the arrow keys are, and one sign for both is enough.

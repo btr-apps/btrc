@@ -1,5 +1,6 @@
 //! What stands between a theme and the controls: the theme as one person sees it.
 
+import Library.Core.Math.Curve;
 import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
 import Library.UI.{IconCatalog, Person, ThemeCatalog};
@@ -14,6 +15,8 @@ const f64 BOLDER = 200.0;
 const f64 HEAVIEST = 900.0;
 /// How strong a sign that something is busy is at every second beat, for a person who wants less motion.
 const f64 BUSY_OPACITY = 0.5;
+/// For how many seconds it has each of the two at least.
+const f64 CALM_BEAT = 1.0;
 /// What can't be used, with more contrast: 7.4 to black, and clearly darker than the texts and lines that can be used.
 const Color CONTRAST_DISABLED = Color(154, 154, 154, 255);
 /// How strong the layer behind a dialog is with more contrast.
@@ -40,6 +43,8 @@ public class Appearance {
 	public const bool hasFocusFrame;
 	/// Whether the theme has one mark that glides to the chosen part of a segmented control. It's asked once for the same reason.
 	public const bool hasSegmentThumb;
+	/// How a sign that something is busy gets weaker and stronger for a person who wants less motion.
+	private const Move breath = Move.along(CALM_BEAT, Curve.bezier(0.4, 0.0, 0.6, 1.0));
 	/// The colors by `Ink` that the person has chosen for more contrast, or nothing for those of the theme.
 	private const Vector<Color> chosen = [];
 
@@ -73,8 +78,14 @@ public class Appearance {
 	}
 
 	public Look look(Piece piece, Part part) {
-		Look look = self.shown(self.theme.look(piece, part), piece, part);
-		if (part.isHighContrast) {
+		bool isEndless = part.isBusy && piece == Piece.ProgressFill;
+		Part asked = part;
+		if (isEndless && self.person.lessMotion) {
+			// It keeps its first look, and `calm` makes that weaker and stronger.
+			asked.beat = 0;
+		}
+		Look look = self.shown(self.theme.look(piece, asked), piece, asked);
+		if (part.isHighContrast && !isEndless) {
 			look.opacity = 1.0;
 		}
 		return self.person.lessMotion ? self.calm(look, piece, part) : look;
@@ -86,7 +97,7 @@ public class Appearance {
 		next.wave = null;
 		next.turn = 0.0;
 		next.spin = 0.0;
-		if (part.isBusy && part.beat % 2 == 1 && self.theme.beat(piece, part) > 0.0) {
+		if (part.isBusy && part.beat % 2 == 1 && piece == Piece.ProgressFill) {
 			next.opacity = look.opacity * BUSY_OPACITY;
 		}
 		return next;
@@ -117,15 +128,16 @@ public class Appearance {
 	/// How blurred the letters are at first that come into a label, as part of their size.
 	public f64 wordBlur { get => self.person.lessMotion ? 0.0 : self.theme.wordBlur; }
 
-	/// How many seconds `piece` keeps a look while it's busy, or 0.
-	public f64 beat(Piece piece, Part part) {
-		return self.theme.beat(piece, part);
-	}
+	/// For how many seconds a progress bar of work without a known end keeps a look, or 0.
+	public f64 progressBeat { get => self.person.lessMotion ? Math.max(CALM_BEAT, self.theme.progressBeat) : self.theme.progressBeat; }
 
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
 	public Move move(Change change, Piece piece, Part part, f64 distance) {
 		if (piece == Piece.Caret || piece == Piece.Selection) {
 			return piece == Piece.Caret && !self.person.lessMotion ? self.theme.caretMove : Move.none();
+		}
+		if (part.isBusy && piece == Piece.ProgressFill && change == Change.Color) {
+			return self.person.lessMotion ? self.breath : self.theme.progressMove;
 		}
 		if (!self.person.lessMotion) {
 			return self.theme.move(change, piece, part, distance);

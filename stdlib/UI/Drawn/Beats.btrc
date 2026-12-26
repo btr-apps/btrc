@@ -1,0 +1,49 @@
+//! Beats: which views of a window get another look again and again while some work goes on, and when.
+
+/// The slots of these views, and for how long there have been some. All of them have the same beat, so they change in the same frame and the
+/// window needs no other one for them. The first beat begins when there was none before.
+class Beats {
+	const Vector<i64> slots = [];
+	private f64 passed = 0.0;
+	/// How many seconds a beat has, or 0 for views that keep their look.
+	private f64 length = 0.0;
+
+	Beats() {}
+
+	void clear() {
+		self.slots.truncate(0);
+	}
+
+	/// Takes the view in `slot` in, if it isn't there already.
+	void begin(i64 slot) {
+		if (self.slots.indexOf(slot) < 0) {
+			self.slots.push(slot);
+		}
+	}
+
+	void end(i64 slot) {
+		i64 at = self.slots.indexOf(slot);
+		if (at >= 0) {
+			self.slots.swapRemove(at);
+		}
+	}
+
+	/// Which beat it is, from 0 on.
+	i64 now { get => self.length <= 0.0 ? 0 : i64(Math.floor(self.passed / self.length)); }
+
+	/// Hears that `seconds` have passed and that a beat has `length`. Returns whether another one has begun.
+	bool pass(f64 seconds, f64 length) {
+		i64 before = self.now;
+		self.length = length;
+		self.passed = self.slots.isEmpty ? 0.0 : self.passed + seconds;
+		return !self.slots.isEmpty && self.now != before;
+	}
+
+	/// In how many seconds the next one begins, or null if there's none.
+	f64? next { get => self.slots.isEmpty || self.length <= 0.0 ? null : self.length * (Math.floor(self.passed / self.length) + 1.0) - self.passed; }
+}
+
+/// The one of two times that comes sooner. Each of them can be missing.
+f64? sooner(f64? one, f64? other) {
+	return one == null ? other : other == null ? one : Math.min(one, other);
+}
