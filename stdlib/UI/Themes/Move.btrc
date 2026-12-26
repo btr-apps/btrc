@@ -5,9 +5,11 @@ import Library.UI.Motion.Spring;
 
 /// What moves. One change of a state can begin several of them, each in its own way: a form that swings, and a color that never does.
 /// `Form` is the size of the surface, its corners, its lines and its outline, `Color` what it's painted with, `Text` the color of its text and
-/// icons, `Depth` its shadows, `Place` where something is, and `Room` what it takes in the layout. `Arrive` and `Leave` are for a whole part
-/// that comes and goes, with all that is in it.
-public enum Change : u8 { Form = 0, Color = 1, Text = 2, Depth = 3, Place = 4, Room = 5, Arrive = 6, Leave = 7 }
+/// icons, `Depth` its shadows, `Focus` its rings, `Place` where something is, and `Room` what it takes in the layout.
+///
+/// `Arrive` and `Leave` are for a whole part that comes and goes: its size and its place. `FadeIn` and `FadeOut` are for its opacity and its
+/// blur then, since a size can swing and an opacity can't.
+public enum Change : u8 { Form = 0, Color = 1, Text = 2, Depth = 3, Focus = 4, Place = 5, Room = 6, Arrive = 7, Leave = 8, FadeIn = 9, FadeOut = 10 }
 
 /// How two colors mix on the way from one to the other: by the stored values, as every browser does it, by how they look, or by their light.
 public enum ColorMixing : u8 { Stored = 0, Oklab = 1, Linear = 2 }
