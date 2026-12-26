@@ -19,29 +19,34 @@
 
 /// What an instance draws.
 ///
-/// The box of its part: the ground, what's over it, the edge and the ring of the look.
+/// The box of its part: the ground, what's over it, and the edge.
 public const u32 DRAWS_BOX = 0;
 /// One shadow outside of the box: the one with the number `first` in the look's list. A look with fewer has none there, and nothing is drawn.
 public const u32 DRAWS_SHADOW = 1;
 /// One shadow inside of the box, in the same way.
 public const u32 DRAWS_INNER_SHADOW = 2;
-/// A letter or a symbol from the glyph texture, in the look's text paint.
+/// A letter from the glyph texture in the look's text paint, or a symbol in its icon paint if `second` has `GLYPH_IS_ICON`.
 public const u32 DRAWS_GLYPH = 3;
 /// A picture from the texture with all small ones, cut off by the look's corners.
 public const u32 DRAWS_PICTURE = 4;
+/// One of the look's other lines along the outline: the one with the number `first`, a `LINE_` number.
+public const u32 DRAWS_EDGE = 5;
 /// A straight line between two corners of `place`: from the upper left one, or from the lower left one if `first` is 1.
-public const u32 DRAWS_LINE = 5;
+public const u32 DRAWS_LINE = 6;
+
+/// Added to the layer of a glyph that has the color of the icons.
+public const u32 GLYPH_IS_ICON = 65536;
 
 /// One piece of a picture, in 32 bytes. It's written when a layout or a text changes, and stays as it is while its part moves.
 public struct Instance {
 	/// Left, top, width and height in the part, from its upper left corner. A box and its shadows are as large as their part, so
-	/// they leave it at zero.
+	/// they leave it at zero. The size of what isn't a box follows `contentScale` of the look.
 	public f32x4 place = f32x4(0.0);
 	/// Its part's row in the table of parts.
 	public u32 part = 0;
 	/// One of the `DRAWS_` numbers.
 	public u32 kind = DRAWS_BOX;
-	/// The number of a shadow. For a glyph and a picture: the column in the texture, and the row times 65,536.
+	/// The number of a shadow or of a line. For a glyph and a picture: the column in the texture, and the row times 65,536.
 	public u32 first = 0;
 	/// For a glyph and a picture: the layer of the texture.
 	public u32 second = 0;
@@ -57,16 +62,16 @@ public struct DrawnPart {
 	/// Its look's row in the table of looks, and its group's row in the table of groups.
 	public u32 look = 0;
 	public u32 group = 0;
-	/// How much of the part is seen, from 0 to 1. Its pieces fade one by one.
+	/// How much of the part is seen, from 0 to 1, in addition to what its look says. Its pieces fade one by one.
 	public f32 opacity = 1.0;
-	/// The size of all of the part around its middle, and how far it's turned, clockwise in radians.
-	public f32 scale = 1.0;
+	/// How far it's turned around its middle, clockwise in radians.
 	public f32 turn = 0.0;
 	/// The row of the part that this one melts into, where their looks say so. Its own row is no other part.
 	public u32 partner = 0;
 	/// Keep the row at 48 bytes, as every GPU lays it out.
 	public u32 unused1 = 0;
 	public u32 unused2 = 0;
+	public u32 unused3 = 0;
 }
 
 /// Parts that scroll, fade and are cut off together, in 64 bytes.
