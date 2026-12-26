@@ -82,7 +82,7 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
         found = _fields_of(cls, table).get(method)
         if found is not None and (fn := br.function_of(found, cls.unit)) and fn.params:
             _, *params = fn.params
-            if params and params[0].name in cls.conv.syntax_set("result_address"):
+            if params and params[0].name in cls.conv.syntax_union("result_address"):
                 fn, params = replace(fn, result=replace(fn.result, raw=fn.result.base, pointers=0)), params[1:]
             return replace(fn, name=name, params=[replace(fn.params[0], type=own), *params], method=dict(zip(
                 ("object", "table", "first", "functions", "entry"),
