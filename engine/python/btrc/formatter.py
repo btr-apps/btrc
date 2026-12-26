@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from .build import ENGINE, LANGUAGE, sources
-from .store import Store, digest, key
+from .store import digest, key, write
 from .tools import store_of, tool
 
 STORE = os.path.expanduser("~/.cache/btrc/store")
@@ -59,7 +59,7 @@ def keep(store: str, name: str, make) -> str:
     try:
         os.utime(path)  # so that the store keeps it
     except FileNotFoundError:
-        Store(Path(store_of(store))).write(path, make(), replace=True)
+        write(path, make())
     return path
 
 

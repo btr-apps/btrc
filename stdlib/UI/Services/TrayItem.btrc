@@ -3,6 +3,7 @@
 import Library.UI.Services.{FallbackServices, Menu, UIServices};
 
 /// An icon of the app with a menu, which stays until `close`. A phone and a browser have no place for one, and there nobody sees it.
+/// What it says of itself isn't a state.
 public class TrayItem {
 	private ITrayPeer peer;
 	/// Whether the system has a place for it.

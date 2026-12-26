@@ -225,6 +225,12 @@ class FocusScopes {
 		return isDue && scrollIntoView(host, self.focused);
 	}
 
+	/// Hears that `viewport` was scrolled. What has the focus there stays where the scroll has taken it, also when it got the focus just
+	/// before.
+	void followScroll(ControlHost host, Handle<View> viewport) {
+		self.isRevealed = self.isRevealed && !FocusScopes.isIn(host.tree, self.focused, viewport);
+	}
+
 	/// Leaves the dialog or the popover that opened last, as Escape does. False when none is open, or when it doesn't say what
 	/// that means.
 	bool dismiss(ControlHost host) {

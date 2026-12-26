@@ -1,0 +1,15 @@
+//! The signals that a child holds back on Linux and Android.
+
+import Library.Core.Bytes.Bits;
+import Library.System.RawSpawn;
+import Library.System.Signal;
+
+/// Puts in `held` what a child of this thread holds back: the same as the thread, but nothing that it holds back for its listener.
+void readChildMask(sigset_t held) {
+	pthread_sigmask(i32(SIG_BLOCK()), held);
+	u32 taken = ListenedSignals.bits();
+	while (taken != 0) {
+		sigdelset(held, i32(Bits.ctz32(taken)));
+		taken &= taken - 1;
+	}
+}

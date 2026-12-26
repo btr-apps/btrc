@@ -18,8 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import tools  # noqa: E402
+from btrc.build import packed  # noqa: E402
 from btrc.run import BuildError  # noqa: E402
-from btrc.store import Store  # noqa: E402
+from btrc.store import Store, write  # noqa: E402
 
 GREET = """import Library.System.File;
 import Words.Greeting;
@@ -129,8 +130,8 @@ class Tools(unittest.TestCase):
         for each in (self.store / "live").glob("*"):
             os.utime(each, times=2 * (time.time() - 40 * day,))
         store = Store(self.store)
-        store.swept = 0
-        self.assertGreater(store.sweep(30 * day, set()), 0)
+        write(self.store / "swept", packed(1))  # the last sweep was long ago
+        self.assertGreater(store.sweep(30 * day), 0)
         self.assertEqual((os.path.exists(used), os.path.exists(newer)), (False, True))
 
     def test_a_tool_that_stays_open_answers_one_request_after_another(self):

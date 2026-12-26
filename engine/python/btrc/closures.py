@@ -90,10 +90,11 @@ def check_compatible(checker, core: Core, wanted: str, value: Core) -> None:
     elif not known:
         fine = match_shape(checker, core, target, value)
     else:
+        inner = target
         if value.category is not None and value.category not in checker.types[target].categories:
             through = checker.through(target, value.category, value.word)
-            target = through[2] if through is not None else ""
-        fine = bool(target) and match_shape(checker, core, target, value)
+            inner = through[2] if through is not None else ""
+        fine = bool(inner) and match_shape(checker, core, inner, value)
     if not fine:
         expected = checker.language.spell(target) if known else a(core.category or "value")
         raise CheckError(value.word, "E0103",
@@ -108,9 +109,10 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
         return False
     if "params" in value.closure:
         params = value.closure["params"]
-        if len(args) - 1 != len(params):
-            return False
-        return all(t is None or core.unbound(exp) or t == exp for (_, t, _, _), exp in zip(params, args[1:]))
+        for (word, written, _, _), type in zip(params, args[1:]):
+            if written is not None and not core.unbound(type) and written != type:
+                raise checker.mismatch(word, type, written)
+        return len(args) - 1 == len(params)
     if not covers(value.closure["forbids"] | judged(checker.language, value, forbids), forbids):
         return False
     saved = dict(value.types)
@@ -148,7 +150,7 @@ def resolve_eager(checker, value, forbids: frozenset[str] = frozenset()) -> bool
     if value.closure is not None and "params" in value.closure:
         params = value.closure["params"]
         if all(t is not None for _, t, _, _ in params):
-            return resolve_lambda(checker, value, None, [t for _, t, _, _ in params], forbids, eager=True)
+            return resolve_lambda(checker, value, None, [t for _, t, _, _ in params], forbids)
         return False
     if value.deferred:
         value.deferred = propagate_partial(checker, value, value.deferred, allow_eager=True)
@@ -189,7 +191,7 @@ def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, 
     if any(t is None for t in p_types):
         return False
     expected_r = None if core.unbound(args[0]) else args[0]
-    if not resolve_lambda(checker, lam, expected_r, p_types, forbids, eager=(expected_r is None)):
+    if not resolve_lambda(checker, lam, expected_r, p_types, forbids):
         return False
     if lam is not value:
         checker.infer(value, lam.type)
@@ -201,21 +203,16 @@ def infer(checker, value: Core, expected_type: str) -> None:
     """Infers a deferred lambda or generic function value from its concrete expected type."""
     if value.pending is None:
         return
-    forbids, base = qualifiers(expected_type)
-    head, args = split(base)
-    if head != split(value.feature.result)[0]:
-        raise checker.unexpected(value, expected_type)
-    if "params" in value.closure:
-        if len(args) - 1 != len(value.closure["params"]):
-            raise checker.unexpected(value, expected_type)
-        resolve_lambda(checker, value, args[0], args[1:], forbids)
-        return
     if not match_shape(checker, value, expected_type, value):
         raise checker.unexpected(value, expected_type)
+    forbids, base = qualifiers(expected_type)
+    if "params" in value.closure:
+        result, *params = split(base)[1]
+        resolve_lambda(checker, value, result, params, forbids)
+        return
     checker.bind(value, value.feature.result, base, value.word)
-    for name in value.closure["fn"].get("generics", {}):
-        if name not in value.types:
-            raise CheckError(value.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is")
+    if {*value.closure["fn"].get("generics", {})} - {*value.types}:
+        raise unknown(value)
     own = value.closure["forbids"] | judged(checker.language, value, forbids)
     value.type = qualify_type(own, value.resolve(value.feature.result)[1])
     value.pending = None
@@ -255,14 +252,11 @@ def record_return(checker, core: Core) -> None:
 
 
 def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: list[str],
-                   forbids: frozenset[str], eager: bool = False) -> bool:
-    """Checks a lambda body in an isolated frame and lowers expression lambdas to statements. There is a type
-    for each of its parameters."""
+                   forbids: frozenset[str]) -> bool:
+    """Checks a lambda body in an isolated frame and lowers expression lambdas to statements. There is a type for
+    each of its parameters. Where no result is expected and the body has no type yet, it does nothing."""
     info = core.closure
     params = info["params"]
-    for (word, written_t, _, _), exp_t in zip(params, param_types):
-        if written_t is not None and written_t != exp_t:
-            raise checker.mismatch(word, exp_t, written_t)
     saved = (checker.loops, checker.breaks, checker.result, checker.declared, checker.in_body, checker.narrowed,
              checker.contracts, checker.preconditions, checker.matched, checker.param_index, checker.current_fn,
              checker.inferred_returns, checker.provided)
@@ -288,14 +282,10 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
         if info["kind"] == "expression":
             expr = checker.checked(*info["body"])
             if expected_r is not None:
-                r_type, expr = check_arrow_result(checker, expr, expected_r)
+                r_type, expr = expected_r, returned(checker, expr, expected_r)
             else:
-                if expr.pending is not None:
-                    resolve_eager(checker, expr)
-                if expr.pending is not None:
-                    if eager:
-                        return False
-                    raise unknown(expr)
+                if expr.pending is not None and not resolve_eager(checker, expr):
+                    return False
                 r_type = checker.language.void_type if checker.types[expr.type].void else expr.type
             stmt_feat = checker.language.expr_stmt if checker.types[r_type].void else checker.language.return_stmt
             stmt = inference.Core(stmt_feat, [expr], expr.word)
@@ -303,7 +293,7 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
             body_core = inference.Core(checker.language.block_feat, [[stmt]], expr.word)
         else:
             body_core = checker.checked(*info["body"])
-            r_type = unify_returns(checker, eager) if expected_r is None else expected_r
+            r_type = unify_returns(checker) if expected_r is None else expected_r
             if r_type is None:
                 return False
             if not checker.types[r_type].void and not flow_analysis.ends(body_core):
@@ -337,29 +327,21 @@ def disambiguate(checker, fits: list[Core], given: list) -> bool:
     return changed
 
 
-def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]:
-    """Checks an expression lambda's body expression against its expected return type."""
-    if checker.types[expected_r].void:
-        if expr.pending is not None:
-            raise unknown(expr)
-        if not checker.types[expr.type].void:
-            raise checker.mismatch(expr.word, expected_r, expr.type)
-        return expected_r, expr
-    return expected_r, returned(checker, expr, expected_r)
-
-
 def returned(checker, expr: Core, type: str) -> Core:
     """An expression that a lambda returns, as the type that the lambda returns."""
     if expr.pending is not None:
         through = settle(checker, expr, type)
         return inference.wrap_implicit(expr, [through] if through else [])
-    if expr.type != type and (conv := checker.conversion(expr.type, type, expr.word)) is None:
+    if expr.type == type or checker.types[expr.type].void and checker.types[type].void:  # `() => view?.count()`
+        return expr
+    if (conv := checker.conversion(expr.type, type, expr.word)) is None:
         raise checker.mismatch(expr.word, type, expr.type)
-    return expr if expr.type == type else inference.wrap_implicit(expr, conv)
+    return inference.wrap_implicit(expr, conv)
 
 
-def unify_returns(checker, eager: bool) -> str | None:
-    """Infers and unifies the return type of a statement-block lambda without an expected result."""
+def unify_returns(checker) -> str | None:
+    """Infers and unifies the return type of a statement-block lambda without an expected result. None if nothing that
+    it returns has a type yet."""
     val_rets = [(rc, v) for rc, v in checker.inferred_returns if v is not None]
     void_rets = [rc for rc, v in checker.inferred_returns if v is None]
     if not val_rets:
@@ -373,16 +355,12 @@ def unify_returns(checker, eager: bool) -> str | None:
             resolve_eager(checker, v)
         r_type = next((v.type for _, v in val_rets if v.pending is None), None)
     if r_type is None:
-        if eager:
-            return None
-        raise unknown(val_rets[0][1])
+        return None
     for _, v in val_rets:
-        if v.pending is not None or v.type == r_type or checker.conversion(v.type, r_type, v.word) is not None:
-            continue
-        if checker.conversion(r_type, v.type, v.word) is not None:
+        if v.pending is None and v.type != r_type and checker.conversion(v.type, r_type, v.word) is None:
+            if checker.conversion(r_type, v.type, v.word) is None:
+                raise checker.mismatch(v.word, r_type, v.type)
             r_type = v.type
-        else:
-            raise checker.mismatch(v.word, r_type, v.type)
     for _, v in val_rets:
         if v.pending is not None and v.category and v.category not in checker.types[r_type].categories:
             r_type = checker.wider(r_type, v.category, v.word) or r_type

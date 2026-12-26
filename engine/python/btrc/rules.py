@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import arguments, captures, elements, layout, ownership, promises, workgroups
+from . import captures, elements, layout, ownership, promises, workgroups
 from .intervals import branch_value, check_range_override, constant
 from .flow_analysis import ends, every, given, marked, member, returns, steps, within
 from .inference import Core
@@ -72,9 +72,10 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                                          "numbers and other constants, or structs and arrays of them")
         return
     for category, effects in checker.language.left_out:
-        if effects <= {*function.feature.effects}:
-            word, types = checker.declared, [each.type for each in given(function)]
-            arguments.kept(checker, word, word.text, types, category)
+        if effects <= {*function.feature.effects} and sum(
+                category in checker.types[each.type].categories for each in given(function)) > 1:
+            raise CheckError(checker.declared, "E0103",
+                             f"'{checker.declared.text}' has more than one parameter that a call leaves out")
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
     if checker.result is not None and not ends(body):
@@ -93,20 +94,22 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
             if any(value is object and not parameter.has("self")
                    for parameter, value in zip(node.feature.parameters, node.values)):
                 raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
-    own_type, lacking = checker.types[object.type], {}
-    unset = unset_after(body, [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
-                               if uninitialized and type in checker.types and not checker.types[type].void],
-                        object, own_type, lacking)
-    if unset:
+    lacking: dict[str, Core] = {}
+    if unset := unset_after(checker.types, body, object, lacking, []):
         raise CheckError(lacking[unset[0]].word if unset[0] in lacking else checker.declared, "E0116",
                          f"the constructor must set {field_label(unset[0], lacking)}")
 
 
-def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: dict[str, Core]) -> list[str]:
-    """Those of an object's unset fields that some way through this code of its constructor leaves unset and goes on.
+def unset_after(types, code: list, object: Local, lacking: dict[str, Core], whole: list[Core],
+                unset: list[str] | None = None) -> list[str]:
+    """Those of an object's unset fields, at first all, that some way through this code of its constructor leaves unset.
     Until all are set, a statement may assign to a field of the object, and may not use the object for anything else.
     The ways are the parameters that @terminates names, or the guarded code and the handlers of @handles, where a
-    handler can't tell what the guarded code has set. `lacking` gets the statement that sets a field on one way only."""
+    handler can't tell what the guarded code has set. `lacking` gets the statement that sets a field on one way only,
+    and `whole` each one after which nothing is unset."""
+    unset = unset if unset is not None else [
+        field for field, (type, _, uninitialized, *_) in types[object.type].fields.items()
+        if uninitialized and type in types and not types[type].void]
     for statement in code:
         if not unset:
             break
@@ -119,12 +122,12 @@ def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: 
             ways, last, nodes = [values[guarded], *values[handlers]], values[cleanup], []
         used = [each for each in nodes if object in each.values]
         direct = not any(p.takes == "code" for p in statement.feature.parameters)
-        field = direct and len(used) == 1 and assigned_field(nodes, used[0], own_type)
+        field = direct and len(used) == 1 and assigned_field(nodes, used[0])
         if used and not field:
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
                                                     f"{field_label(unset[0], lacking)}")
         if ways:
-            always, *left = [unset_after(way if isinstance(way, list) else [way], unset, object, own_type, lacking)
+            always, *left = [unset_after(types, way if isinstance(way, list) else [way], object, lacking, whole, unset)
                              for way in [last, *ways]]
             left = [fields for way, fields in zip(ways, left) if not ends(way)]
             unset = [each for each in always if any(each in fields for fields in left)]
@@ -133,6 +136,7 @@ def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: 
         if unset and not ways and (returned := next(filter(returns, every(statement, False)), None)):
             raise CheckError(returned.word, "E0116",
                              f"the constructor returns before it sets {field_label(unset[0], lacking)}")
+        whole += [] if unset else [statement]
     return unset
 
 
@@ -142,21 +146,13 @@ def field_label(name: str, lacking: dict[str, Core]) -> str:
     return f"'{name.split('.')[1] if '.' in name else name}'{ways}"
 
 
-def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
-    """The field (or own backing field written via its @accessor(set)) that a statement assigns to,
-    if `read` is the object that it belongs to: the object itself, or as a type it inherits from."""
-    def matches(value) -> bool:
-        return value is read or (isinstance(value, Core) and value.feature.cast and value.values[0] is read)
-
-    for node in nodes:
-        if node.feature.setter_for is not None and node.feature.accessor == "set" and matches(node.values[0]):
-            if function := called(node):
-                prefix = f"{own_type.word}.{function['name'].rpartition('.')[2]}."
-                return next((f for f in own_type.fields if f.startswith(prefix)), None)
-        for parameter, target in zip(node.feature.parameters, node.values):
-            if parameter.has("lvalue") and isinstance(target, Core) and any(matches(v) for v in target.values):
-                return member(target, "Field")
-    return None
+def assigned_field(nodes: list[Core], read: Core) -> str | None:
+    """The field that a statement assigns to, if `read` is the object that it belongs to: the object itself, or as a
+    type it inherits from. A property without code is its field in its class's constructor: Members.setter_call."""
+    return next((member(target, "Field") for node in nodes for parameter, target in zip(
+        node.feature.parameters, node.values) if parameter.has("lvalue") and isinstance(target, Core) and any(
+            value is read or isinstance(value, Core) and value.feature.cast and value.values[0] is read
+            for value in target.values)), None)
 
 
 def check_exhaustive(checker: Checker, body) -> None:

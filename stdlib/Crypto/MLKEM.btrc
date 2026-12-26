@@ -89,7 +89,7 @@ const u32[128] MLKEM_ZETAS_BASE = [
 /// NIST FIPS 203 ML-KEM-768 post-quantum key encapsulation mechanism.
 public class MLKEM768 {
 	/// In-place forward NTT (FIPS 203 Algorithm 9).
-	@dataIndependentTiming private static void ntt(MemoryRange<u32> f) {
+	private static void ntt(MemoryRange<u32> f) {
 		i64 k = 1;
 		i64 length = 128;
 		while (length >= 2) {
@@ -107,7 +107,7 @@ public class MLKEM768 {
 	}
 
 	/// In-place inverse NTT (FIPS 203 Algorithm 10).
-	@dataIndependentTiming private static void nttInv(MemoryRange<u32> f) {
+	private static void nttInv(MemoryRange<u32> f) {
 		i64 k = 127;
 		i64 length = 2;
 		while (length <= 128) {
@@ -128,7 +128,7 @@ public class MLKEM768 {
 	}
 
 	/// Accumulates `a * b` in NTT domain into `acc` (FIPS 203 Algorithm 11).
-	@dataIndependentTiming private static void multiplyAddNTT(const MemoryRange<u32> a, const MemoryRange<u32> b, MemoryRange<u32> acc) {
+	private static void multiplyAddNTT(const MemoryRange<u32> a, const MemoryRange<u32> b, MemoryRange<u32> acc) {
 		for (i64 i = 0; i < 128; i += 1) {
 			i64 p = i * 2;
 			u32 a0 = a[p];
@@ -145,17 +145,17 @@ public class MLKEM768 {
 	/// Samples a uniform NTT polynomial from public `rho || j || i` (FIPS 203 Algorithm 7).
 	private static void sampleNTT(const MemoryRange<u8> rho, u8 jCoord, u8 iCoord, MemoryRange<u32> out) {
 		SHAKE128 xof = SHAKE128();
-		MemoryRange<u8> coords = MemoryRange.allocate<u8>(2);
-		coords[0] = jCoord;
-		coords[1] = iCoord;
-		xof.update(rho);
-		xof.update(coords);
-		// 168 bytes is both the SHAKE128 rate and an exact multiple of 3 bytes (56 candidate pairs).
-		MemoryRange<u8> block = MemoryRange.allocate<u8>(168);
+		MemoryRange<u8> seed = MemoryRange.allocate<u8>(34);
+		seed.copyRange(0, rho, 0, 32);
+		seed[32] = jCoord;
+		seed[33] = iCoord;
+		xof.update(seed);
+		// Three blocks of SHAKE128 (168 bytes each) are enough for nearly every polynomial, and less never is. They hold 168 pairs of numbers.
+		MemoryRange<u8> block = MemoryRange.allocate<u8>(504);
 		i64 count = 0;
 		while (count < MLKEM_N) {
 			xof.squeezeInto(block);
-			for (i64 pos = 0; pos < 168 && count < MLKEM_N; pos += 3) {
+			for (i64 pos = 0; pos < 504 && count < MLKEM_N; pos += 3) {
 				u32 b0 = u32(block[pos]);
 				u32 b1 = u32(block[pos + 1]);
 				u32 b2 = u32(block[pos + 2]);
@@ -174,7 +174,7 @@ public class MLKEM768 {
 	}
 
 	/// Samples a centered binomial polynomial (`eta = 2`) from `PRF(seed, nonce)` (FIPS 203 Algorithm 8).
-	@dataIndependentTiming private static void samplePolyCBD2(const MemoryRange<u8> seed, u8 nonce, MemoryRange<u32> out) {
+	private static void samplePolyCBD2(const MemoryRange<u8> seed, u8 nonce, MemoryRange<u32> out) {
 		MemoryRange<u8> input = MemoryRange.allocate<u8>(33);
 		MemoryRange<u8> prf = MemoryRange.allocate<u8>(MLKEM_PRF_ETA2_BYTES);
 		try {
@@ -199,7 +199,7 @@ public class MLKEM768 {
 	}
 
 	/// Encodes 256 12-bit coefficients into 384 bytes (FIPS 203 Algorithm 5, `d = 12`).
-	@dataIndependentTiming private static void encodePoly12(const MemoryRange<u32> poly, MemoryRange<u8> out) {
+	private static void encodePoly12(const MemoryRange<u32> poly, MemoryRange<u8> out) {
 		for (i64 i = 0; i < 128; i += 1) {
 			u32 c0 = poly[i * 2];
 			u32 c1 = poly[i * 2 + 1];
@@ -210,7 +210,7 @@ public class MLKEM768 {
 	}
 
 	/// Decodes 384 bytes into 256 coefficients reduced modulo `q` (FIPS 203 Algorithm 6, `d = 12`).
-	@dataIndependentTiming private static void decodePoly12(const MemoryRange<u8> src, MemoryRange<u32> out) {
+	private static void decodePoly12(const MemoryRange<u8> src, MemoryRange<u32> out) {
 		for (i64 i = 0; i < 128; i += 1) {
 			u32 b0 = u32(src[i * 3]);
 			u32 b1 = u32(src[i * 3 + 1]);
@@ -221,7 +221,7 @@ public class MLKEM768 {
 	}
 
 	/// Compresses (`d = 10`) and encodes 256 coefficients into 320 bytes.
-	@dataIndependentTiming private static void compressEncodePoly10(const MemoryRange<u32> poly, MemoryRange<u8> out) {
+	private static void compressEncodePoly10(const MemoryRange<u32> poly, MemoryRange<u8> out) {
 		for (i64 i = 0; i < 64; i += 1) {
 			u64 c0 = u64(compressD(poly[i * 4], 10));
 			u64 c1 = u64(compressD(poly[i * 4 + 1], 10));
@@ -237,7 +237,7 @@ public class MLKEM768 {
 	}
 
 	/// Decodes and decompresses (`d = 10`) 320 bytes into 256 coefficients.
-	@dataIndependentTiming private static void decodeDecompressPoly10(const MemoryRange<u8> src, MemoryRange<u32> out) {
+	private static void decodeDecompressPoly10(const MemoryRange<u8> src, MemoryRange<u32> out) {
 		for (i64 i = 0; i < 64; i += 1) {
 			u64 packed = u64(src[i * 5]) | (u64(src[i * 5 + 1]) << 8) | (u64(src[i * 5 + 2]) << 16) | (u64(src[i * 5 + 3]) << 24) | (u64(src[i * 5 + 4]) << 32);
 			out[i * 4] = decompressD(u32(packed & 0x3FF), 10);
@@ -248,7 +248,7 @@ public class MLKEM768 {
 	}
 
 	/// Compresses (`d = 4`) and encodes 256 coefficients into 128 bytes.
-	@dataIndependentTiming private static void compressEncodePoly4(const MemoryRange<u32> poly, MemoryRange<u8> out) {
+	private static void compressEncodePoly4(const MemoryRange<u32> poly, MemoryRange<u8> out) {
 		for (i64 i = 0; i < 128; i += 1) {
 			u32 c0 = compressD(poly[i * 2], 4);
 			u32 c1 = compressD(poly[i * 2 + 1], 4);
@@ -257,7 +257,7 @@ public class MLKEM768 {
 	}
 
 	/// Decodes and decompresses (`d = 4`) 128 bytes into 256 coefficients.
-	@dataIndependentTiming private static void decodeDecompressPoly4(const MemoryRange<u8> src, MemoryRange<u32> out) {
+	private static void decodeDecompressPoly4(const MemoryRange<u8> src, MemoryRange<u32> out) {
 		for (i64 i = 0; i < 128; i += 1) {
 			u32 b = u32(src[i]);
 			out[i * 2] = decompressD(b & 0x0F, 4);
@@ -266,7 +266,7 @@ public class MLKEM768 {
 	}
 
 	/// Encodes a 32-byte message into a polynomial using `Decompress_1` (FIPS 203 Algorithm 14).
-	@dataIndependentTiming private static void decodeMessage(const MemoryRange<u8> msg, MemoryRange<u32> out) {
+	private static void decodeMessage(const MemoryRange<u8> msg, MemoryRange<u32> out) {
 		for (i64 i = 0; i < 32; i += 1) {
 			u32 b = u32(msg[i]);
 			for (i64 bit = 0; bit < 8; bit += 1) {
@@ -276,7 +276,7 @@ public class MLKEM768 {
 	}
 
 	/// Extracts a 32-byte message from a polynomial using `Compress_1` (FIPS 203 Algorithm 15).
-	@dataIndependentTiming private static void encodeMessage(const MemoryRange<u32> poly, MemoryRange<u8> out) {
+	private static void encodeMessage(const MemoryRange<u32> poly, MemoryRange<u8> out) {
 		for (i64 i = 0; i < 32; i += 1) {
 			u32 acc = 0;
 			for (i64 bit = 0; bit < 8; bit += 1) {
@@ -455,6 +455,7 @@ public class MLKEM768 {
 			dk.copyRange(MLKEM_VEC_BYTES + MLKEM768_EK_BYTES + 32, z, 0, 32);
 			return KeyPair(ek, dk);
 		} finally {
+			dk.wipe();
 			dkPke.wipe();
 			hEk.wipe();
 		}

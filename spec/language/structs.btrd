@@ -164,7 +164,7 @@ i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 /// nothing. `N` is a type parameter that stands for a whole number, so a `u8[16]` isn't a `u8[32]`.
 /// A thread's stack can be as small as 64 KB, so 16 KB is the most that a local variable can take.
 @is(array, value) @referenceCounted(T) @layout(N, most = 2147483647, local = 16384)
-@derives(plain, bitwise, packed, staticInit, gpuElement, gpuParam)
+@derives(plain, bitwise, packed, staticInit, place, gpuElement, gpuParam)
 @derives(gpuElement, grant = gpuStored)
 @derives(IEquatable, grant = IEquatable)
 type FixedArray<T, N : Number>;

@@ -3,6 +3,8 @@
 import io
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import unittest
@@ -18,8 +20,21 @@ from test_build import HELLO, Workspace  # noqa: E402
 
 
 class ToolingTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "a test can't press Ctrl-C there without a console of its own")
+    def test_a_program_ends_by_itself_after_ctrl_c(self):
+        """Where a program can't take the place of btrc-build, both get the signal, and the status is the program's."""
+        program = ("import sys, time\ntry:\n    print('runs', flush=True)\n    time.sleep(60)\n"
+                   "except KeyboardInterrupt:\n    time.sleep(0.6)\n    sys.exit(7)")
+        # A program in the background ignores the signal, and so does each one that it starts. These don't.
+        starts = ("import signal, sys\nfrom btrc import cli\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
+                  "sys.exit(cli.start([sys.executable, '-c', sys.argv[1]], False))")
+        with subprocess.Popen([sys.executable, "-B", "-c", starts, program], stdout=subprocess.PIPE, start_new_session=True,
+                              env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")}) as started:
+            self.assertEqual(started.stdout.readline(), b"runs\n")
+            os.killpg(started.pid, signal.SIGINT)
+            self.assertEqual(started.wait(20), 7)
+
     def test_check_test_fmt_docs_bundle_watch_and_debug_cli(self):
-        import shutil
         ws = Workspace(self)
         shutil.rmtree(ws.package / "build", ignore_errors=True)
         # check (no C compile/link)
@@ -66,6 +81,24 @@ class ToolingTests(unittest.TestCase):
         lldb_script = (ws.package / "build" / "debug.lldb").read_text()
         self.assertIn("target.source-map", lldb_script)
         self.assertIn("Geometry.btrc", lldb_script)
+
+    def test_lldb_stops_at_a_line_of_btrc(self):
+        """After a full build, and after an edit, whose C the compiler gets through its input."""
+        lldb = "/usr/bin/lldb" if sys.platform == "darwin" else shutil.which("lldb")
+        if lldb is None:
+            self.skipTest("there's no LLDB")
+        ws = Workspace(self)
+        for line, old, new in ((5, "x * x;", "x * x;"), (6, "return x * x;", "i32 twice = x + x;\n\treturn x * x + twice - 2 * x;")):
+            ws.edit("Geometry.btrc", old, new)
+            result = ws.build(profile="debug")
+            self.assertEqual(result.diagnostics, [])
+            asked = [f"breakpoint set --file Geometry.btrc --line {line}", "run", "frame variable", "kill"]
+            # The development shell's own SDK has no LLDB, and the system's looks for one there.
+            said = subprocess.run([lldb, "--batch", *(word for each in asked for word in ("-o", each)), result.executable],
+                                  env={"PATH": "/usr/bin:/bin", "HOME": str(ws.root)}, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=120).stdout
+            self.assertRegex(said, rf"stop reason = breakpoint 1\.1\n.*Hello__Geometry__square\(x=1\) at Geometry\.btrc:{line}:")
+            self.assertEqual("(int32_t) twice = 2" in said, line == 6, said)
 
     def test_lsp_starts_the_language_server(self):
         messages = [{"id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": {}}},

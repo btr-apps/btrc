@@ -115,13 +115,18 @@ public class TLSCertificateError extends TLSError {
 	}
 }
 
+/// `serverName` without the brackets that a URL has around an IPv6 address.
+string plainHost(string serverName) {
+	bool bracketed = serverName.startsWith("[") && serverName.endsWith("]");
+	return bracketed ? serverName.slice(1, serverName.length - 1) : serverName;
+}
+
 /// Whom a certificate has to be for if it is to be `serverName`'s: null for `""`, which names nobody.
 X509Host? certificateHost(string serverName) {
 	if (serverName.isEmpty) {
 		return null;
 	}
-	bool bracketed = serverName.startsWith("[") && serverName.endsWith("]");
-	IPAddr? address = tryParseIPAddr(bracketed ? serverName.slice(1, serverName.length - 1) : serverName);
+	IPAddr? address = tryParseIPAddr(plainHost(serverName));
 	if (address == null) {
 		return X509Host.DNS(serverName);
 	}
@@ -255,11 +260,12 @@ public class ECDHEKeyExchange {
 				kemSec.wipe();
 				xSec.wipe();
 			}
+			return KeyPair(pub, sec);
 		} finally {
+			sec.wipe();
 			kem.wipe();
 			x25519.wipe();
 		}
-		return KeyPair(pub, sec);
 	}
 
 	/// Server-side key agreement for `group` against `clientShare`, returning `(serverShare, sharedSecret)`.

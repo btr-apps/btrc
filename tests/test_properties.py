@@ -197,6 +197,29 @@ class Properties(Case):
             "Console.print(ib.item);",
             before=before)
 
+    def test_a_constructor_sets_the_property_of_its_own_class(self):
+        # The object isn't one of the class before its last field is set, so a call of the setter would run the parent's.
+        self.prints(
+            ["70", "3 4", "3 yes", "7"],
+            "Base base = Child(7);",
+            "Console.print(base.size);",
+            "Wide wide = Wide(3);",
+            'Console.print(f"{wide.before} {wide.size}");',
+            "Console.print(Named<string>(3, \"yes\").text);",
+            "Plain last = Named<string>(5, \"no\");",
+            "last.size += 2;",
+            "Console.print(last.size);",
+            before="abstract class Base {\n\tpublic abstract i64 size { get; set; }\n}\n\n"
+                   "class Child extends Base {\n\tpublic override i64 size { get; set; }\n"
+                   "\tpublic Child(i64 w) { self.size = w * 10; }\n}\n\n"
+                   "class Plain {\n\tpublic i64 size { get; set; }\n\tpublic Plain(i64 w) { self.size = w; }\n}\n\n"
+                   "class Wide extends Plain {\n\tpublic const i64 before;\n\tpublic override i64 size { get; set; }\n"
+                   "\tpublic Wide(i64 w) {\n\t\tsuper(w);\n\t\tself.before = w;\n\t\tself.size = w + 1;\n\t}\n}\n\n"
+                   "class Named<T> extends Plain {\n\tpublic T name { get; private set; }\n"
+                   "\tpublic override i64 size { get; set; }\n\tpublic string text { get => f\"{self.size} {self.name}\"; }\n"
+                   "\tpublic Named(i64 w, T name) {\n\t\tsuper(0);\n\t\tself.size = w;\n\t\tself.name = name;\n\t}\n}\n\n",
+            corpus="Gallery")
+
     def test_editing_property_access_and_initializer_rebuilds_cleanly(self):
         workspace = self.workspace("Hello")
         mod = "public class Counter {\n\tpublic i64 n { get; private set; } = 1;\n}\n"

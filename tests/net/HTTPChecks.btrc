@@ -1,0 +1,74 @@
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Concurrency.Task;
+import Library.Net.{HTTP, HTTPClient, TCP};
+import Library.Testing.Expect;
+import NetChecks.Report;
+
+const i64 BODY_BYTES = 300000;
+const i64 UPLOAD_BYTES = 3000000;
+const i64 LETTERS = 26;
+
+string letters(i64 length) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(length);
+	for (i64 i = 0; i < length; i += 1) {
+		bytes[i] = u8('a' + i % LETTERS);
+	}
+	return string.fromBytes(bytes);
+}
+
+/// Reads one request: its head up to the empty line, and as much body as that says.
+HTTPRequest readRequest(TCPStream client) {
+	ByteWriter raw = ByteWriter();
+	string head = "";
+	while (!head.endsWith("\r\n\r\n")) {
+		MemoryRange<u8> next = client.readExact(1);
+		raw.writeBytes(next);
+		head += string.fromBytes(next);
+	}
+	for line in head.split("\r\n") {
+		if (line.toLowerASCII().startsWith("content-length:")) {
+			raw.writeBytes(client.readExact(line.sliceFrom(15).trim().parseI64() || 0));
+		}
+	}
+	return HTTPCodec.decodeRequest(raw.toMemoryRange());
+}
+
+/// Answers one request to a server of this program, and returns what the client made of the answer.
+string answered(Function<HTTPResponse(HTTPRequest)> answer, bool chunked, @send Function<string(string)> ask) {
+	TCPListener listener = TCPListener.bind(ownAddress(false));
+	try {
+		string url = f"http://{listener.localAddr()}/some/path?and=query";
+		Task<string> asking = spawn(() => ask(url));
+		TCPStream client = nextClient(listener);
+		try {
+			client.writeAll(HTTPCodec.encodeResponse(answer(readRequest(client)), chunked));
+		} finally {
+			client.close();
+		}
+		return asking.join();
+	} finally {
+		listener.close();
+	}
+}
+
+string told(HTTPResponse response) {
+	return f"{response.statusCode} {response.reasonPhrase} {response.bodyText()}";
+}
+
+public void checkHTTP(Report report) {
+	report.check("HTTP: a request and its answer", () => {
+		Expect.equal(answered((request) => {
+			return HTTPResponse.withText(404, f"{httpMethodName(request.method)} {request.target} {request.body.length}");
+		}, false, (url) => told(HTTPClient().get(url))), "404 Not Found GET /some/path?and=query 0");
+	});
+	report.check("HTTP: an answer in chunks", () => {
+		string got = answered((request) => HTTPResponse.withText(200, letters(BODY_BYTES)), true, (url) => HTTPClient().get(url).bodyText());
+		Expect.isTrue(got == letters(BODY_BYTES), f"{got.length} bytes");
+	});
+	report.check("HTTP: an upload", () => {
+		Expect.equal(answered((request) => {
+			bool same = request.bodyText() == letters(UPLOAD_BYTES);
+			return HTTPResponse.withText(200, f"{httpMethodName(request.method)} {request.body.length} {same}");
+		}, false, (url) => told(HTTPClient().postText(url, letters(UPLOAD_BYTES)))), f"200 OK POST {UPLOAD_BYTES} true");
+	});
+}

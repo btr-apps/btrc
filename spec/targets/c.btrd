@@ -107,7 +107,7 @@ type void;
 // An optional reference is the reference itself, and C's null pointer is the missing one. It is
 // retained and released as the reference is, and both do nothing to the missing one. An optional
 // address is the address itself, in the same way.
-@when(T, object) @emit("{T}", hash = "{helper.hashObj}")
+@when(T, object) @emit("{T}", hash = "{helper.hashObj}", id = "{T.id}", start = "{T.start}")
 type Optional;
 @when(T, address, closure) @emit("{T}", hash = "btrc__hash_ptr__")
 type Optional;
@@ -244,6 +244,7 @@ helper abstract;
 
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{name}__apart__({parameters.name:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
@@ -258,6 +259,7 @@ helper abstract;
 irreducible function;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({parameters.name:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",

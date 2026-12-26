@@ -120,13 +120,13 @@ public class MCPServer {
 			for command in source.all() {
 				if (!names.has(command.name)) {
 					names.add(command.name);
-					made.push(MCPServer.tool(command));
+					made.push(MCPServer.tool(command, source.keysOf(command)));
 				}
 			}
 		}
 		for command in [Command("undo", "Undo", "Undoes the last step"), Command("redo", "Redo", "Makes the step again that was undone last")] {
 			if (!names.has(command.name)) {
-				made.push(MCPServer.tool(command));
+				made.push(MCPServer.tool(command, ""));
 			}
 		}
 		return made;
@@ -138,7 +138,7 @@ public class MCPServer {
 		return fields == null ? null : fields[name];
 	}
 
-	private static JSONValue tool(Command command) {
+	private static JSONValue tool(Command command, string keys) {
 		JSONValue schema = command.schema();
 		if (command.needsConfirmation) {
 			Map<string, JSONValue>? properties = JSON.asObject(MCPServer.field(schema, "properties"));
@@ -152,7 +152,7 @@ public class MCPServer {
 			"description": JSONValue.Text(command.description.isEmpty ? command.label : command.description),
 			"inputSchema": schema,
 			"annotations": JSONValue.Object({"destructiveHint": JSONValue.Bool(command.destructive)}),
-			"_meta": JSONValue.Object({"shortcut": JSONValue.Text(command.shortcut), "menu": JSONValue.Text(command.menu), "needsConfirmation": JSONValue.Bool(command.needsConfirmation)}),
+			"_meta": JSONValue.Object({"shortcut": JSONValue.Text(keys), "menu": JSONValue.Text(command.menu), "needsConfirmation": JSONValue.Bool(command.needsConfirmation)}),
 		});
 	}
 

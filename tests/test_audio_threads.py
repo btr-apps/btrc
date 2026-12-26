@@ -21,8 +21,9 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from shared_tools import thread_sanitizer  # noqa: E402
 from test_counts import COUNT, WRAPPER  # noqa: E402
-from tests.test_audio_graph import _run, _thread_sanitizer  # noqa: E402
+from tests.test_audio_graph import _run  # noqa: E402
 
 # A thread that calls PLAY with buffers of its own until main has done EDITS edits and it has played some blocks.
 PLAYED = """
@@ -63,12 +64,8 @@ SOUND = """import Library.Core.Concurrency.Task;
 class AudioThreadsTest(unittest.TestCase):
     def runs(self, code: str) -> list[str]:
         """What a program prints that ThreadSanitizer has nothing to say about."""
-        with tempfile.TemporaryDirectory() as raw:
-            compiler = _thread_sanitizer(Path(raw))
-            if compiler is None:
-                self.skipTest("no compiler here links a program with ThreadSanitizer that runs")
-            with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
-                return _run(code, {"TSAN_OPTIONS": "exitcode=66 halt_on_error=1"})
+        with tempfile.TemporaryDirectory() as raw, thread_sanitizer(self, Path(raw)):
+            return _run(code, {"TSAN_OPTIONS": "exitcode=66 halt_on_error=1"})
 
     def edited(self, before: str, play: str, edit: str, after: str) -> list[str]:
         played = PLAYED.replace("PLAY", play).replace("EDIT", edit)

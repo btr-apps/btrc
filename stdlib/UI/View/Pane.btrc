@@ -150,7 +150,7 @@ View splitView(Vector<Pane> panes, Axis axis) {
 }
 
 View onTrack(View view, i64 track, bool across) {
-	return view.with((host, node) => {
+	return view.withAll((host, node) => {
 		host.tree.setGridPlacement(node, across ? track : 0, across ? 0 : track);
 	});
 }

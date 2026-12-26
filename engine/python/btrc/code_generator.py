@@ -18,7 +18,7 @@ The code generator does three things itself, so that no template has to:
 import contextlib
 import hashlib
 
-from . import closure_emit, exclusive, flow_analysis, layout, loop_reads, ownership, workgroups
+from . import closure_emit, exclusive, flow_analysis, layout, loop_reads, ownership, rules, workgroups
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
@@ -69,10 +69,11 @@ class Writer(Control):
         self.places: dict[int, str] = {}  # where a value is made that has a template for that, by its node
         self.kept: dict[Core, tuple] = {}  # what a node is after the lines that it has put before a statement
         self.preconditions, self.postconditions, self.pre_done = [], [], False
+        self.whole: dict[Core, str] = {}  # what follows the statements of a constructor that set the last field
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.renamed: set[Local] = set()  # variables that are another name for a place
         self.following: dict[Core, tuple[list, int]] = {}  # the block of a statement, and where the next one is in it
-        self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
+        self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave, self.fn_first = [], {}, [], [], "enter"
         self.by_value: list[Local] = []  # a closure's parameters, which are values even if they are large
         self.failing, self.copies, self.held, self.moved = False, {}, {}, None
 
@@ -104,10 +105,12 @@ class Writer(Control):
         return inner
 
     def finish_section(self, core: Core, text: str) -> str:
-        """A file section has no surrounding statement to carry an expression's extra lines."""
+        """A section of the file, after the functions of its closures. It has no surrounding statement to carry an
+        expression's extra lines."""
         if any(self.statements[0]):
             self.cannot_hoist(core)
-        return closure_emit.prepend_closures(self, text)
+        made, self.closures[:] = [*self.closures, text], []
+        return "\n\n".join(filter(None, made))
 
     def cannot_hoist(self, core: Core) -> None:
         raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
@@ -182,8 +185,8 @@ class Writer(Control):
                         lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
                 return text if text or name != "init" else self.emit(core)[0]  # the node's own text is data
-        if name == "init":
-            return layout.emit_init(self, core)
+        if name in ("init", "written"):  # a place without a form of its own is written as it is read
+            return layout.emit_init(self, core) if name == "init" else self.emit(core)[0]
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
@@ -310,8 +313,8 @@ class Writer(Control):
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
-            if slot.name == "result":
-                return self.type(core.type, slot.named), 0, ""
+            if slot.name in ("result", "before", "after"):
+                return self.type(core.type, slot.named) if slot.name == "result" else self.around(slot), 0, ""
             if slot.name == "kept":
                 return slot.separator.join(workgroups.keep(self, core)), 0, ""
             return self.cleanup_slot(core, slot), 0, ""
@@ -337,10 +340,14 @@ class Writer(Control):
         if parameter.has("body"):
             texts += closure_emit.box_params(self, [*self.fn_params, *self.by_value])
             # An @inline function is code of its caller, so it raises the realtime depth no more than that does.
-            enter, self.fn_leave = self.hooks(() if self.in_inline else self.fn_hooks)
+            enter, self.fn_leave = self.hooks(() if self.in_inline else self.fn_hooks, self.fn_first)
             texts += enter
             if self.preconditions and not self.pre_done:
                 texts += self.emit_contracts(self.preconditions)
+            if whole := self.target.emit(core, self.types).named.get("whole"):  # an object of the class from there on
+                rules.unset_after(self.types, value, flow_analysis.marked(core, "self"), {}, last := [])
+                self.whole = dict.fromkeys(last or [None], whole.fill(lambda each: self.slot(core, each)[0]))
+                texts.append(self.whole.get(None, ""))
         if branch:
             self.loops.append((len(self.scopes), len(self.statements), False))
         is_stmt = code and slot.named is None and not parameter.has("binds")
@@ -354,7 +361,7 @@ class Writer(Control):
             text = self.named(each, slot.named) if slot.named and isinstance(each, Core) else self.value(
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
-            texts.append(self.end_statement(each, text, "\n" in slot.separator) if is_stmt else text)
+            texts += [self.end_statement(each, text, "\n" in slot.separator) if is_stmt else text, self.whole.get(each)]
         if branch:
             self.loops.pop()
         if parameter.has("body") and self.postconditions and self.return_type is None and not flow_analysis.ends(value):
@@ -401,7 +408,7 @@ class Writer(Control):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
             declared = parameter.has("declares") or parameter.has("self") and "Function" in core.feature.declares
             raw = declared and (value.by_ref or value in self.fn_params)
-            text = self.raw_local(value) if raw else self.local(value)
+            text = self.raw_local(value) if raw else closure_emit.emit_local(self, value, slot.named)
             if not declared and (given := ownership.handed(self, core, value, text)):
                 return given, 1, ""
             if (not parameter.has("declares") and value.boxed and not value.weak

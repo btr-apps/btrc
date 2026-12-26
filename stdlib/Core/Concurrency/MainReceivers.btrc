@@ -1,5 +1,6 @@
 //! MainReceivers: the queues that the main thread takes values from. `MainQueue` uses them.
 
+import Library.Core.Concurrency.WriteWatchers;
 import Library.Core.Map;
 import Library.Core.Math;
 import Library.Core.Vector;
@@ -22,17 +23,6 @@ struct ReceiverPlace {
 	@weak IMainReceiver? receiver;
 }
 
-/// Hears that a state was written which some `Bindings` show.
-public interface IWriteWatcher {
-	@noThrow void onStateWritten();
-}
-
-/// The `Bindings` that hear of each write, until one is theirs.
-interface IWriteListener {
-	/// Returns whether it wants to hear of the next write too.
-	@noThrow bool hearOfWrite(i64 state);
-}
-
 /// Hears of each job that is given on a system without threads, where nobody does it until `runNextJob` is called.
 public interface IJobWatcher {
 	/// It's called in the middle of anything, so it only sees to it that the loop comes back soon.
@@ -41,10 +31,6 @@ public interface IJobWatcher {
 
 /// Something that the program itself keeps, such as the app that `UI.run` has started, so that it stays after `main` has returned.
 public interface IKeptByProgram {}
-
-struct ListenerPlace {
-	@weak IWriteListener? listener;
-}
 
 /// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
 /// The program has one of these, in its pool. A static field would be made at its first use, and that can wait.
@@ -58,19 +44,10 @@ class MainReceivers {
 	/// With how many places `add` looks for those of queues that have ended.
 	private i64 most = 64;
 
-	private Vector<ListenerPlace> listeners = [];
 	private Vector<IKeptByProgram> kept = [];
+	const WriteWatchers watchers = WriteWatchers();
 
 	MainReceivers() {}
-
-	void addListener(IWriteListener listener) {
-		for (i64 i = self.listeners.length - 1; i >= 0; i -= 1) {
-			if (self.listeners[i].listener == null) {
-				self.listeners.removeAt(i);
-			}
-		}
-		self.listeners.push(ListenerPlace(listener));
-	}
 
 	void keep(IKeptByProgram thing) {
 		self.kept.push(thing);
@@ -91,18 +68,6 @@ class MainReceivers {
 			}
 		}
 		return null;
-	}
-
-	/// Tells of a write of `state`, and returns whether somebody wants to hear of the next one.
-	@noThrow bool tellOfWrite(i64 state) {
-		bool isWanted = false;
-		for (i64 i = 0; i < self.listeners.length; i += 1) {
-			IWriteListener? listener = self.listeners[i].listener;
-			if (listener != null && listener.hearOfWrite(state)) {
-				isWanted = true;
-			}
-		}
-		return isWanted;
 	}
 
 	private IMainReceiver? living(i64 number) {
