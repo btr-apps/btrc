@@ -21,27 +21,6 @@ GPUS = {"chrome": VULKAN, "chrome-one-thread": VULKAN,
 
 class Web(Device):
     target, processor, shares_files = "web", "wasm32_threads", True  # the page asks its server for files
-    lacks = {
-        "a page has no files": ["test_system_files", "test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
-                                "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_mapped_file_normal_empty_errors_and_closes_e0141",
-                                "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s."
-                                "test_system_file_ergonomics_uid_atomic_mode_and_open_read_write",
-                                "test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle"],
-        "a page has no sockets": [
-            "test_net_http", "test_net_limits", "test_net_sockets", "test_net_trust", "test_net_uploads", "test_stdlib_tls",
-            "test_stdlib_tls_protocol", "test_stdlib_tls_records", "test_stdlib_system_net.TestLibraryNet",
-            "test_stdlib_x509.TestStdlibX509AndCrypto.test_asn1_hardening_and_x509_v3_critical_nameconstraints_dfs_and_truststore",
-            "test_stdlib_x509.TestStdlibX509AndCrypto.test_directory_name_constraints_and_distrusted_certificates",
-            "test_crypto_memory.TestSecretsAreWiped",
-            "test_crypto_answers.TestBrokenRandomSource",
-            "test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_and_hrr"],
-        "a page has no signals, and other numbers for errors": ["test_system_codes"],
-        "a page has no processes, no environment and no POSIX": [
-            "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
-            "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection",
-            "test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",  # it asks for its memory
-            "test_system_process", "test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
-            "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path"]}
 
     def __init__(self, name: str):
         super().__init__(name)
@@ -63,7 +42,7 @@ class Browser(Web):
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         os.environ.setdefault("BTRC_CHROME_HOME", str(HOME))
         gpu = () if GPUS[self.name] is VULKAN and sys.platform == "darwin" else GPUS[self.name]  # Metal needs no words
-        with (Page(program, arguments, room) as page,
+        with (Page(program, arguments, room, memory=4 << 30) as page,
               web_chrome.Chrome(1000, 700, 1.0, timeout + 60, "--enable-unsafe-webgpu", *gpu) as chrome):
             chrome.open(page.url)
             return page.result(timeout, streams, chrome.told)

@@ -76,7 +76,7 @@ class Device:
 
     target, processor = "", ""
     shares_files = False  # whether these are the files of this computer
-    lacks: dict[str, list[str]] = {}  # what it doesn't have, with the test files, classes or tests that are about that alone
+    lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
 
     def __init__(self, name: str):
         self.name, self.home = name, HOME / name
@@ -140,7 +140,7 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
         room.mkdir()
-        for file in files:
+        for file in map(Path, files):
             (shutil.copytree if file.is_dir() else shutil.copy2)(file, room / file.name)
         given = contents(room)
         output = Path(folder, "output")

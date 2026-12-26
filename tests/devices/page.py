@@ -167,11 +167,13 @@ class Files:
 class Page:
     """Serves one program to a browser of this computer, and waits for its result."""
 
-    def __init__(self, program: Path, arguments: list[str], room: Path):
+    def __init__(self, program: Path, arguments: list[str], room: Path, memory: int = 0):
         self.exit, self.output, self.ended, self.files = 0, b"", threading.Event(), Files(room)
         data = program.read_bytes()
         ours = OURS.replace("ARGUMENTS", json.dumps(arguments).replace("</", "<\\/"))
         page = web_chrome.page_of(data).decode().replace("<script", f"{ours}<script", 1)
+        if memory:  # what `memory-megabytes` in a manifest gives it
+            page = page.replace("<title>", f"<meta name='btrc-memory' content='{memory}'><title>", 1)
         parts = {"/": ("text/html; charset=utf-8", page.encode()), "/program.wasm": ("application/wasm", data)}
 
         class Handler(http.server.BaseHTTPRequestHandler):
