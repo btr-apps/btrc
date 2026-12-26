@@ -62,7 +62,8 @@ public class DesignDistrict extends DrawnTheme {
 	private const Vector<Shadow> cardLight = [around(0.02), below(3.0, 10.0, 0.06), below(6.0, 30.0, 0.02), below(8.0, 36.0, 0.08)];
 	private const Vector<Shadow> cardDark = [ring(0x262626FF), below(2.0, 6.0, 0.24), below(4.0, 18.0, 0.10), below(5.0, 22.0, 0.20)];
 	private const Vector<Shadow> floatLight = [around(0.02), below(8.0, 24.0, 0.10)];
-	private const Vector<Shadow> floatDark = [ring(0x313131FF), below(8.0, 24.0, 0.60)];
+	private const Vector<Shadow> floatDark = [below(8.0, 24.0, 0.60)];
+	private const Vector<Shadow> searchLight = [below(8.0, 24.0, 0.10)];
 	private const Vector<Shadow> panelLight = [below(2.0, 12.0, 0.14)];
 	private const Vector<Shadow> dialogLight = [below(8.0, 28.0, 0.28)];
 	private const Vector<Shadow> panelDark = [ring(0x313131FF), below(8.0, 28.0, 0.96)];
@@ -170,7 +171,8 @@ public class DesignDistrict extends DrawnTheme {
 				if (part.place == Place.Sidebar) {
 					return Room(part.isTouched ? 48.0 : 40.0, 12.0, gap = 12.0);
 				}
-				return Room(part.scale == Scale.Large ? 72.0 : isSmall && !part.isTouched ? 40.0 : 56.0, 8.0, gap = 16.0);
+				// In a card its content begins below the round corner.
+				return Room(part.scale == Scale.Large ? 72.0 : isSmall && !part.isTouched ? 40.0 : 56.0, part.place == Place.Card ? 24.0 : 8.0, gap = 16.0);
 			case Piece.Header:
 				return Room(48.0, 8.0);
 			case Piece.Bar:
@@ -218,7 +220,7 @@ public class DesignDistrict extends DrawnTheme {
 				Look look = self.plate(part, isActive ? DANGER_HOVER : DANGER, INVERSE_TEXT, round);
 				return part.isEnabled ? self.held(look, part) : self.plate(part, OFF_FILL, GROUND, round);
 			case Role.Plain:
-				return self.held(self.pill(part, part.isOn || part.isOpen || part.isPressed, round), part);
+				return self.usable(self.held(self.pill(part, part.isOn || part.isOpen || part.isPressed, round), part), part);
 			case Role.Quiet:
 				return self.held(self.quiet(part), part);
 		}
@@ -249,8 +251,8 @@ public class DesignDistrict extends DrawnTheme {
 
 	/// A long pill that floats over the page.
 	public override Look searchField(Part part) {
-		Look look = self.plate(part, RAISED, part.isEnabled ? TEXT : UNUSABLE, part.height / 2.0).withQuiet(self.ink(part, SECONDARY)).shadowed(part.isDark ? self.floatDark : self.floatLight);
-		return look.bordered(Edge(self.ink(part, part.isFocused ? TEXT : LINE), part.isFocused ? 2.0 : 1.0));
+		Look look = self.plate(part, RAISED, part.isEnabled ? TEXT : UNUSABLE, part.height / 2.0).withQuiet(self.ink(part, SECONDARY)).shadowed(part.isDark ? self.floatDark : self.searchLight);
+		return look.bordered(Edge(self.ink(part, part.isFocused ? TEXT : LINE), part.isFocused ? 2.0 : 1.0, EdgeSide.Outside));
 	}
 
 	public override Look picker(Part part) {
@@ -538,14 +540,13 @@ public class DesignDistrict extends DrawnTheme {
 
 	/// A pill that stands on the page, or lies in it.
 	private Look pill(Part part, bool isSunk, f64 round) {
-		Tone text = part.isEnabled ? TEXT : UNUSABLE;
 		if (part.isHighContrast) {
-			return self.plate(part, isSunk ? FILL_HOVER : RAISED, text, round).bordered(Edge(self.ink(part, LINE), isSunk ? 2.0 : 1.0));
+			return self.plate(part, isSunk ? FILL_HOVER : RAISED, part.isEnabled ? TEXT : UNUSABLE, round).bordered(Edge(self.ink(part, LINE), isSunk ? 2.0 : 1.0));
 		}
 		if (isSunk) {
-			return Look.on(Paint.gradient(part.color(SUNK_TOP), part.color(SUNK)), self.ink(part, text), round).shadowed(part.isDark ? self.sunkDark : self.sunkLight);
+			return Look.on(Paint.gradient(part.color(SUNK_TOP), part.color(SUNK)), self.ink(part, TEXT), round).shadowed(part.isDark ? self.sunkDark : self.sunkLight);
 		}
-		return Look.on(Paint.gradient(part.color(PILL_TOP), part.color(PILL), 90.0, 0.375 * part.height), self.ink(part, text), round).shadowed(part.isDark ? self.raisedDark : self.raisedLight);
+		return Look.on(Paint.gradient(part.color(PILL_TOP), part.color(PILL), 90.0, 0.375 * part.height), self.ink(part, TEXT), round).shadowed(part.isDark ? self.raisedDark : self.raisedLight);
 	}
 
 	private Edge boxLine(Part part) {
