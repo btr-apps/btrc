@@ -12,6 +12,7 @@ arguments as the texts `argument0`, `argument1` and so on: `am` would leave a ba
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import HOME, ROOT, Device, Streams, alone, made, through
+from . import HOME, ROOT, Device, Streams, alone, app_of, made, through
 
 STORE = Path("/nix/store")
 SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
@@ -37,6 +38,9 @@ SERVER = 5641 if PORT == 5600 else PORT + 101  # the port of the adb server, whi
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
 FOLDERS = "/data/data/btrc.run"  # where each plain program has a folder: short, since the name of a Unix socket has at most 107 bytes
+# What Android's names for the words of `[app.asks]` have in them.
+RIGHTS = {"microphone": "RECORD_AUDIO", "camera": "CAMERA", "photos": "READ_(MEDIA|EXTERNAL)_", "location": "ACCESS_(FINE|COARSE)_LOCATION",
+           "notifications": "POST_NOTIFICATIONS", "bluetooth": "BLUETOOTH_(SCAN|CONNECT)"}
 BUSY = 600  # seconds that a phone may take for an answer, while this computer gives its time to others
 # Puts a picture of the screen in place of each .png file that is empty at two looks.
 LOOK = """look() {{
@@ -105,7 +109,8 @@ echo 1 > tracing_on"""
 # Starts the app {0} with the activity {1} and the extras {2}, and waits until its process has ended. The property makes the
 # system start the process with a script, which goes to the folder and takes a file for the output. The files get the owner
 # and the label of the app's own folder. What the app ended with stands in the log of Zygote, which starts all apps: there
-# it's the exit status of the shell that ran the script, so the script notes both processes.
+# it's the exit status of the shell that ran the script, so the script notes both processes. `loaded` gets the line that Android 16
+# writes when it has loaded the program.
 APP = LOOK + """home=/data/data/{0}
 mkdir -p $home/files && cp -r {3}/room/. $home/files/ && cd $home/files || exit 125
 echo 'cd '$home'/files; echo $$ $PPID > ../process; exec "$@" > ../output 2>&1 < /dev/null' > ../start
@@ -117,9 +122,10 @@ am start -W -n {1} {2} > /dev/null
 setprop wrap.{0} ''
 read process parent < ../process || {{ echo 'the app has not started'; exit 125; }}
 while kill -0 $process 2> /dev/null; do look; sleep 0.05; done > /dev/null
-cat ../output
+cp ../output {3}/output
 cp -r $home/files/. {3}/room/
-chown -R shell:shell {3}/room
+chown -R shell:shell {3}/room {3}/output
+logcat -d --pid=$process -s nativeloader | grep 'Load .*libmain.so' > {3}/loaded
 for turn in 1 2 3 4 5 6 7 8 9 10; do
     logcat -d -s Zygote:I | grep -E "Process ($process|$parent) exited" | tail -1 > {3}/ended
     [ -s {3}/ended ] && break
@@ -132,7 +138,7 @@ def newest(pattern: str) -> Path | None:
 
 
 class Emulator(Device):
-    target, processor = "android", "x86_64"
+    target, processor, says_no_to = "android", "x86_64", RIGHTS
 
     def __init__(self, name: str):
         super().__init__(name)
@@ -275,8 +281,16 @@ class Emulator(Device):
         if self.booting(process):
             os.kill(int(process.read_text()), signal.SIGTERM)
 
-    def built(self, package: Path) -> Path:
-        return package if package.suffix == ".apk" else super().built(package)
+    def built(self, package: Path, profile: str = "") -> Path:
+        """A package whose btrc.toml has the table `[app]` becomes an app, and that needs a window on Android."""
+        if package.suffix == ".apk" or not app_of(package):
+            return package if package.suffix == ".apk" else super().built(package, profile)
+        program = super().built(package, "app")
+        apk = self.home / "apps" / hashlib.sha256(f"{package} {program}".encode()).hexdigest()[:16] / f"{package.name}.apk"
+        with alone(self.home / "packing"):
+            apk.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([made(ROOT / "tools/android-package"), "apk", package, program, "--out", apk, "--key", self.home / "run.key"], check=True)
+        return apk
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str],
             place: str = ".", there: str = "") -> int:
@@ -291,7 +305,7 @@ class Emulator(Device):
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
                     done = self.app(program, arguments, timeout, there, streams)
             else:
-                given = [f"{name}={value}" for name, value in {"TMPDIR": "/data/data/btrc.run/cache", **variables}.items()]
+                given = [f"{name}={value}" for name, value in {"HOME": FOLDERS, "TMPDIR": f"{FOLDERS}/cache", **variables}.items()]
                 line = shlex.join(["env", *given, f"{there}/program", *arguments])
                 (room.parent / "command").write_bytes(os.fsencode(
                     f"umask 022; {{ cd {shlex.quote(f'{there}/room/{place}')} && {line}; }} < {there}/in > {there}/out 2> {there}/errors"
@@ -341,16 +355,28 @@ class Emulator(Device):
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
         name = subprocess.run([self.parts["build-tools"] / "aapt2", "dump", "packagename", apk], check=True, capture_output=True, text=True).stdout.strip()
-        self.adb("install", "-r", "-t", "-g", apk)
+        self.adb("install", "-r", "-t", "-g", apk)  # with -g it has every right that its manifest names
         try:
+            for right in re.findall(r"(android\.permission\.\w+): granted=", self.adb("shell", "dumpsys", "package", name) if self.refuses else ""):
+                if any(re.search(RIGHTS[word], right) for word in self.refuses):  # and it may not ask again
+                    self.adb("shell", f"pm revoke {name} {right} && pm set-permission-flags {name} {right} user-fixed")
             activity = self.adb("shell", f"cmd package resolve-activity --brief {name}").splitlines()[-1]
             extras = shlex.join(word for at, each in enumerate(arguments) for word in ("--es", f"argument{at}", each))
-            status = self.shell(f"su 0 sh -c {shlex.quote(APP.format(name, activity, extras, there))}", timeout, name, streams)
-            ended = self.adb("shell", "cat", f"{there}/ended", check=False)
+            for again in (True, False):
+                status = self.shell(f"su 0 sh -c {shlex.quote(APP.format(name, activity, extras, there))}", timeout, name, streams)
+                ended = self.adb("shell", "cat", f"{there}/ended", check=False)
+                loaded = self.level < 36 or "due to signal" not in ended or self.adb("shell", "cat", f"{there}/loaded", check=False).strip()
+                if loaded or not again:
+                    break
+                # Android's own start of an app ends with a signal once in a while. Nothing of btrc has run then.
+                with (self.home / f"{self.name}-not-loaded.txt").open("a") as notes:
+                    notes.write(f"{time.strftime('%F %T')} {name}: Android ended before the program was loaded. {ended.strip()}\n")
+            self.shell(f"cat {there}/output", BUSY, name, streams)
             if status or not (how := re.search(r"exited (cleanly \(|due to signal )(\d+)", ended)):
                 raise RuntimeError(f"{apk.name} has no exit status. {ended}")
             return int(how[2]) + 128 * how[1].startswith("due")
         finally:
+            self.adb("shell", "am", "force-stop", name, check=False)  # otherwise Android can start it again while it goes
             self.adb("uninstall", name, check=False)
 
     def threads(self, process: str) -> str:

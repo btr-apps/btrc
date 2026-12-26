@@ -92,7 +92,7 @@ public class Probe {
 """
 PROGRAM = """import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Time.Clock;
-import Library.Crypto.{X509Chain, X509Identity};
+import Library.Crypto.X509Chain;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Probe, SocketAddr, TLS, TLSConfig, TLSKeySchedule, TLSServer, TrustStore};
 import Library.System.File;
 
@@ -119,10 +119,8 @@ void check(Vector<string> words) {
 /// Answers one request over HTTPS with its first line, for a client that asks for `host` and trusts Windows with `root` as its only root.
 string exchange(string root, string host) {
 	Atomic<i64> port = Atomic<i64>(0);
-	string certificate = File.readText("server.chain");
-	string key = File.readText("leaf.key");
 	Task<string> serving = spawn(() => {
-		TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(certificate, key));
+		TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEMFiles("server.chain", "leaf.key"));
 		try {
 			port.set(i64(server.localAddr().port));
 			TLSStream? stream = server.acceptAndHandshake();

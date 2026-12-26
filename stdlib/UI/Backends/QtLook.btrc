@@ -1,0 +1,612 @@
+//! QtLook: the colors, the fonts and the boxes of the desktop, as Qt knows them. On Plasma they're the ones that a person has chosen in its
+//! settings.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Interop.Qt.Qt;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, ViewLook};
+import Library.UI.MaterialCatalog;
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// Breeze's colors for what is wrong, what needs care and what is fine. Qt has no names for these.
+const u32 BREEZE_DANGER = 0xFFDA4453;
+const u32 BREEZE_WARNING = 0xFFF67400;
+const u32 BREEZE_SUCCESS = 0xFF27AE60;
+/// How much of the text's color a line has, and with more contrast.
+const f64 LINE_PART = 0.2;
+const f64 STRONG_LINE_PART = 0.6;
+/// Breeze's colors for a window that is dark on a light desktop, or light on a dark one: the ground, the texts, what lies in a list or a
+/// field, a button, and what stands out.
+const u32 BREEZE_LIGHT_WINDOW = 0xFFEFF0F1;
+const u32 BREEZE_LIGHT_TEXT = 0xFF232629;
+const u32 BREEZE_LIGHT_VIEW = 0xFFFFFFFF;
+const u32 BREEZE_LIGHT_BUTTON = 0xFFFCFCFC;
+const u32 BREEZE_DARK_WINDOW = 0xFF202326;
+const u32 BREEZE_DARK_TEXT = 0xFFFCFCFC;
+const u32 BREEZE_DARK_VIEW = 0xFF141618;
+const u32 BREEZE_DARK_BUTTON = 0xFF292C30;
+const u32 BREEZE_ACCENT = 0xFF3DAEE9;
+/// The contrast that a text needs with what is behind it (WCAG 2.2, level AA).
+const f64 LEAST_CONTRAST = 4.5;
+/// The least contrast of the line that shows where a field, a box or a rail is.
+const f64 LEAST_LINE_CONTRAST = 3.0;
+/// In how many steps such a line comes near to the color of the text.
+const i64 LINE_STEPS = 20;
+/// How much white is in the cards on a dark ground of a theme, and on a light one.
+const f64 DARK_CARD_PART = 0.06;
+const f64 LIGHT_CARD_PART = 0.7;
+/// How much of the accent is behind a selected row, whose texts keep their colors.
+const f64 SELECTED_PART = 0.3;
+/// How round Breeze makes a control, and a dialog or a menu.
+const f64 BREEZE_CORNER = 5.0;
+
+/// A place as Qt has it. Its right and lower edges are the last points that belong to it.
+QRect qRectOf(i64 x, i64 y, i64 width, i64 height) {
+	return QRect(i32(x), i32(y), i32(x + width - 1), i32(y + height - 1));
+}
+
+QRectF qRectFOf(Rect area) {
+	return QRectF(area.x, area.y, area.width, area.height);
+}
+
+/// A color as one number, with the alpha in the highest byte.
+@realtime u32 argbOf(Color color) {
+	return u32(color.a) << 24 | u32(color.r) << 16 | u32(color.g) << 8 | u32(color.b);
+}
+
+Color colorIn(u32 argb) {
+	return Color(u8(argb >> 16 & 0xFF), u8(argb >> 8 & 0xFF), u8(argb & 0xFF), u8(argb >> 24));
+}
+
+/// `part` of `over`, and the rest of `under`.
+Color mixed(Color under, Color over, f64 part) {
+	return Color(mixedByte(under.r, over.r, part), mixedByte(under.g, over.g, part), mixedByte(under.b, over.b, part));
+}
+
+u8 mixedByte(u8 under, u8 over, f64 part) {
+	return u8(Math.round(f64(under) * (1.0 - part) + f64(over) * part));
+}
+
+class QtColors {
+	private const Qt qt;
+	/// One pixel, on which a brush of Qt shows its color.
+	private const QImage spot;
+	private const Map<Ink, Color> known = {};
+	/// What the controls of each kind have for `Window`, by `lineSourceOf`.
+	private const Map<ControlKind, Color> lineSources = {};
+	/// What they have for the accent, by `accentSourceOf`.
+	private const Map<ControlKind, Color> accentSources = {};
+	/// What is behind the texts of the window and of a button, once a color has been chosen for one.
+	private Vector<Color>? grounds = null;
+	private const Map<u32, QBrush> brushes = {};
+	ThemeMode mode { get; private set; }
+	/// Whether the window is dark. Null if that's the desktop's choice, and it doesn't say so.
+	private bool? isDark;
+	/// The look of the app's own, or null for the desktop's.
+	private Theme? own = null;
+	/// Whether the window is light or dark and the desktop isn't. Null before somebody has asked.
+	private bool? isOther = null;
+	/// The palettes of texts, by their color.
+	private const Map<u32, QPalette> texts = {};
+
+	QtColors(Qt qt, ThemeMode mode) {
+		self.qt = qt;
+		self.mode = mode;
+		self.isDark = isDarkIn(qt, mode);
+		self.spot = makeQImage(qt, 1, 1, QImageFormat.Format_ARGB32);
+	}
+
+	/// The desktop has other colors now, or the window is light or dark.
+	void change(ThemeMode mode) {
+		self.mode = mode;
+		self.isDark = isDarkIn(self.qt, mode);
+		self.isOther = null;
+		self.forget();
+	}
+
+	private void forget() {
+		self.known.clear();
+		self.texts.clear();
+		self.lineSources.clear();
+		self.accentSources.clear();
+		self.grounds = null;
+	}
+
+	void use(Theme? theme) {
+		self.own = theme;
+		self.forget();
+	}
+
+	Color of(Ink ink) {
+		Color? known = self.known[ink];
+		if (known != null) {
+			return known;
+		}
+		Color found = self.themeColor(ink) || self.find(ink);
+		self.known[ink] = found;
+		return found;
+	}
+
+	/// What the app's theme says. A person who has asked for more contrast has their own colors in all apps.
+	private Color? themeColor(Ink ink) {
+		return self.mode == ThemeMode.HighContrast ? null : self.own?.colorOf(ink, self.mode);
+	}
+
+	/// The desktop's colors, or those of Breeze where the window is light or dark and the desktop isn't. Qt can ask the desktop for
+	/// the other ones, but not each desktop has them.
+	private QPalette newPalette() {
+		QPalette found = QGuiApplication.palette(self.qt);
+		bool? isOther = self.isOther;
+		if (isOther == null) {
+			bool isDark = self.colorIn(found, QPaletteColorRole.Window).luminance < self.colorIn(found, QPaletteColorRole.WindowText).luminance;
+			bool? wanted = self.isDark;
+			isOther = wanted != null && wanted != isDark;
+			self.isOther = isOther;
+		}
+		if (isOther == false) {
+			return found;
+		}
+		return self.isDark == true ? self.breeze(BREEZE_DARK_WINDOW, BREEZE_DARK_TEXT, BREEZE_DARK_VIEW, BREEZE_DARK_BUTTON) : self.breeze(BREEZE_LIGHT_WINDOW, BREEZE_LIGHT_TEXT, BREEZE_LIGHT_VIEW, BREEZE_LIGHT_BUTTON);
+	}
+
+	/// A palette with these colors. Qt works out the others from them, such as those of the edges and of what is disabled.
+	private QPalette breeze(u32 window, u32 text, u32 view, u32 button) {
+		QPalette made = makeQPalette(self.qt, makeQColor(self.qt, button), makeQColor(self.qt, window));
+		for each in [(QPaletteColorRole.WindowText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.ToolTipText, text), (QPaletteColorRole.ToolTipBase, view), (QPaletteColorRole.Base, view), (QPaletteColorRole.Accent, BREEZE_ACCENT), (QPaletteColorRole.Highlight, BREEZE_ACCENT), (QPaletteColorRole.HighlightedText, BREEZE_LIGHT_VIEW)] {
+			var (role, color) = each;
+			for group in [QPaletteColorGroup.Active, QPaletteColorGroup.Inactive] {
+				made.setBrush(group, role, self.brushOf(colorIn(color)));
+			}
+		}
+		return made;
+	}
+
+	private Color find(Ink ink) {
+		switch (ink) {
+			case Ink.Canvas:
+				return self.role(QPaletteColorRole.Window);
+			case Ink.Surface:
+				return self.themeColor(Ink.Canvas) || self.role(QPaletteColorRole.Window);
+			case Ink.Elevated:
+				Color? ground = self.themeColor(Ink.Canvas);
+				if (ground == null) {
+					return self.themeColor(Ink.Surface) || self.role(QPaletteColorRole.Base);
+				}
+				// A theme that says only what the ground is has cards that stand out from it a little.
+				return self.themeColor(Ink.Surface) || mixed(ground, colorIn(BREEZE_LIGHT_VIEW), self.mode == ThemeMode.Dark ? DARK_CARD_PART : LIGHT_CARD_PART);
+			case Ink.TextPrimary:
+				return self.role(QPaletteColorRole.WindowText);
+			case Ink.TextSecondary:
+				// More contrast means that no text is weaker than the others.
+				return self.mode == ThemeMode.HighContrast ? self.of(Ink.TextPrimary) : mixed(self.of(Ink.Surface), self.of(Ink.TextPrimary), 0.7);
+			case Ink.Accent:
+				return self.role(QPaletteColorRole.Accent);
+			case Ink.AccentForeground:
+				return self.role(QPaletteColorRole.HighlightedText);
+			case Ink.Border:
+				return mixed(self.of(Ink.Surface), self.of(Ink.TextPrimary), self.mode == ThemeMode.HighContrast ? STRONG_LINE_PART : LINE_PART);
+			case Ink.Danger:
+				return self.readable(BREEZE_DANGER);
+			case Ink.Warning:
+				return self.readable(BREEZE_WARNING);
+			case Ink.Success:
+				return self.readable(BREEZE_SUCCESS);
+			case Ink.Selection:
+				Color accent = self.of(Ink.Accent);
+				return Color(accent.r, accent.g, accent.b, u8(SELECTED_PART * 255.0));
+		}
+	}
+
+	/// A color of Breeze for a text on the window and on a button. Breeze's own have less contrast than a small text needs, so this mixes as
+	/// much of the text's color in as it takes.
+	private Color readable(u32 argb) {
+		Color text = self.of(Ink.TextPrimary);
+		if (self.mode == ThemeMode.HighContrast) {
+			return text;
+		}
+		Vector<Color> grounds = self.grounds || self.drawnGrounds();
+		self.grounds = grounds;
+		for (f64 part = 0.0; part < 1.0; part += 0.05) {
+			Color found = mixed(colorIn(argb), text, part);
+			f64 least = 21.0;
+			for ground in grounds {
+				least = Math.min(least, found.contrast(ground));
+			}
+			if (least >= LEAST_CONTRAST) {
+				return found;
+			}
+		}
+		return text;
+	}
+
+	/// What is behind the texts of the window and of a button. A style draws a button as it likes: Fusion's is lighter than the palette
+	/// says, and lighter at its top than at its bottom.
+	private Vector<Color> drawnGrounds() {
+		Vector<Color> found = [self.of(Ink.Canvas), self.role(QPaletteColorRole.Button)];
+		QPushButton button = makeQPushButton(self.qt);
+		button.setPalette(self.newPalette());
+		QImage drawn = button.grab(qRectOf(0, 0, 64, 24)).toImage();
+		for (i32 eighth = 2; eighth <= 6; eighth += 2) {
+			found.push(colorIn(drawn.pixel(drawn.width() / 2, drawn.height() * eighth / 8)));
+		}
+		return found;
+	}
+
+	/// What a control of `kind` has for `Window`, from which a style makes the line around a field or a box and that of a rail. A card has
+	/// the ground of a field, so on a card this line is all that shows where a control is. Fusion's can't be seen in the dark, and this comes
+	/// as near to the color of the text as it takes for a line with enough contrast. A style that makes its lines from something else keeps them.
+	Color lineSourceOf(ControlKind kind) {
+		Color? known = self.lineSources[kind];
+		if (known != null) {
+			return known;
+		}
+		Color found = self.seenSource(kind, [QPaletteColorRole.Window], null);
+		self.lineSources[kind] = found;
+		return found;
+	}
+
+	/// What a slider or a box has for the accent, from which a style makes the rail up to the knob, or a box that is on. Breeze's own blue is
+	/// weak on a white card, and it lets some of the rail below show through.
+	Color accentSourceOf(ControlKind kind) {
+		Color? known = self.accentSources[kind];
+		if (known != null) {
+			return known;
+		}
+		Color found = self.seenSource(kind, [QPaletteColorRole.Highlight, QPaletteColorRole.Accent], self.lineSourceOf(kind));
+		self.accentSources[kind] = found;
+		return found;
+	}
+
+	/// The color for `roles` that is as near to what a control of `kind` has there as it can be, so that the style's line can be seen. The
+	/// control has `window` for `Window`, if that isn't one of them.
+	private Color seenSource(ControlKind kind, Vector<QPaletteColorRole> roles, Color? window) {
+		Color own = self.colorIn(self.paletteWith([]), roles[0]);
+		Color text = self.role(QPaletteColorRole.WindowText);
+		QWidget card = makeQWidget(self.qt);
+		card.setPalette(self.paletteWith([(QPaletteColorRole.Window, self.of(Ink.Elevated) as Color?)]));
+		QWidget sample = sampleOf(self.qt, kind, card);
+		// Breeze draws no line around a field that is lower than its text with the room around it.
+		sample.setGeometry(qRectOf(8, 8, 80, 48));
+		if (roles[0] == QPaletteColorRole.Highlight) {
+			QSlider? slider = sample as QSlider?;
+			slider?.setRange(0, 1);
+			slider?.setValue(1);
+			(sample as QCheckBox?)?.setChecked(true);
+		}
+		i64 low = 0;
+		i64 high = LINE_STEPS;
+		Color found = own;
+		@ui Function<bool(Color)> isSeen = (source) => {
+			Vector<(QPaletteColorRole, Color?)> colors = [(QPaletteColorRole.Window, window)];
+			for role in roles {
+				colors.push((role, source as Color?));
+			}
+			sample.setPalette(self.paletteWith(colors));
+			return self.isLineSeen(card, kind);
+		};
+		if (!isSeen(own) && isSeen(text)) {
+			while (high - low > 1) {
+				i64 middle = (low + high) / 2;
+				if (isSeen(mixed(own, text, f64(middle) / f64(LINE_STEPS)))) {
+					high = middle;
+				} else {
+					low = middle;
+				}
+			}
+			found = mixed(own, text, f64(high) / f64(LINE_STEPS));
+		}
+		return found;
+	}
+
+	/// Whether the style draws a line for the control of `kind` in `card` that can be told from the card and from the window. It looks at the
+	/// pixels: at the first ones of a box in its middle row, before its mark, and at a column of a field or a rail.
+	private bool isLineSeen(QWidget card, ControlKind kind) {
+		QImage drawn = card.grab(qRectOf(0, 0, 96, 64)).toImage();
+		i32 width = drawn.width();
+		i32 height = drawn.height();
+		bool isAcross = kind == ControlKind.Switch;
+		i32 end = isAcross ? width : height;
+		bool hasBegun = false;
+		for (i32 i = 0; i < end; i += 1) {
+			Color color = colorIn(isAcross ? drawn.pixel(i, height / 2) : drawn.pixel(width * 2 / 3, i));
+			if (isAcross && !hasBegun && color.contrast(self.of(Ink.Elevated)) > 1.1) {
+				hasBegun = true;
+				end = Math.min(end, i + 3);
+			}
+			if (Math.min(color.contrast(self.of(Ink.Elevated)), color.contrast(self.of(Ink.Canvas))) >= LEAST_LINE_CONTRAST) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private Color role(QPaletteColorRole role) {
+		return self.colorIn(self.newPalette(), role);
+	}
+
+	private Color colorIn(QPalette palette, QPaletteColorRole role) {
+		QBrush brush = palette.brush(QPaletteColorGroup.Active, role);
+		self.spot.fill(0);
+		QPainter painter = makeQPainter(self.qt, self.spot);
+		painter.fillRect(QRectF(0.0, 0.0, 1.0, 1.0), brush);
+		painter.close();
+		return colorIn(self.spot.pixel(0, 0));
+	}
+
+	QBrush brushOf(Color color) {
+		u32 number = argbOf(color);
+		QBrush? known = self.brushes[number];
+		if (known != null) {
+			return known;
+		}
+		QColor made = makeQColor(self.qt, number);
+		made.setRgba(number);
+		QBrush brush = makeQBrush(self.qt, made, QtBrushStyle.SolidPattern);
+		self.brushes[number] = brush;
+		return brush;
+	}
+
+	/// The palette of a text in `color`, which all texts in it share.
+	QPalette paletteOfText(Color color) {
+		u32 number = argbOf(color);
+		QPalette? known = self.texts[number];
+		if (known != null) {
+			return known;
+		}
+		QPalette made = self.paletteWith([(QPaletteColorRole.WindowText, color as Color?)]);
+		self.texts[number] = made;
+		return made;
+	}
+
+	/// The colors of the window's widgets, with some of the app's own. Null leaves what is there.
+	QPalette paletteWith(Vector<(QPaletteColorRole, Color?)> own) {
+		QPalette made = self.newPalette();
+		// What a theme says stands out does so in the controls of Qt as well.
+		for each in [(QPaletteColorRole.Accent, Ink.Accent), (QPaletteColorRole.Highlight, Ink.Accent), (QPaletteColorRole.HighlightedText, Ink.AccentForeground)] {
+			var (role, ink) = each;
+			Color? color = self.themeColor(ink);
+			if (color != null) {
+				made.setBrush(QPaletteColorGroup.All, role, self.brushOf(color));
+			}
+		}
+		for each in own {
+			var (role, color) = each;
+			if (color != null) {
+				made.setBrush(QPaletteColorGroup.All, role, self.brushOf(color));
+			}
+		}
+		return made;
+	}
+}
+
+/// Whether only a line that the style draws shows where a control of `kind` is.
+bool isInLine(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Switch || kind == ControlKind.Slider;
+}
+
+/// A control of `kind` with nothing in it, inside of `card`.
+QWidget sampleOf(Qt qt, ControlKind kind, QWidget card) {
+	if (kind == ControlKind.Switch) {
+		return makeQCheckBox(qt, card);
+	}
+	if (kind == ControlKind.Slider) {
+		return makeQSlider(qt, QtOrientation.Horizontal, card);
+	}
+	return makeQLineEdit(qt, card);
+}
+
+/// Whether the person wants no animations. A desktop says so itself, and Plasma's switch also sets the time that they take to 0.
+bool animationsAreOff(Qt qt, QWidget widget) {
+	QAccessibilityHints? wishes = QGuiApplication.styleHints(qt)?.accessibility();
+	if (wishes != null && wishes.motionPreference() == QtMotionPreference.ReducedMotion) {
+		return true;
+	}
+	QStyle? style = widget.style();
+	return style != null && style.styleHint(QStyleStyleHint.SH_Widget_Animation_Duration, null, widget) == 0;
+}
+
+/// How much room a scroll bar takes beside what it scrolls, or 0 if the desktop's style lays it over that.
+f64 barRoomOf(QWidget widget) {
+	QStyle? style = widget.style();
+	if (style == null || style.pixelMetric(QStylePixelMetric.PM_ScrollView_ScrollBarOverlap, null, widget) > 0) {
+		return 0.0;
+	}
+	return f64(style.pixelMetric(QStylePixelMetric.PM_ScrollBarExtent, null, widget));
+}
+
+/// Whether a window in `mode` is dark. One with high contrast is as the desktop, and null if that doesn't say which it is.
+bool? isDarkIn(Qt qt, ThemeMode mode) {
+	if (mode != ThemeMode.HighContrast) {
+		return mode == ThemeMode.Dark;
+	}
+	QtColorScheme found = QGuiApplication.styleHints(qt)?.colorScheme() || QtColorScheme.Unknown;
+	return found == QtColorScheme.Unknown ? null : found == QtColorScheme.Dark;
+}
+
+/// Asks the desktop for its light or its dark colors, and says whether that is new. High contrast has those that the person has chosen, also after
+/// the app has asked for others.
+bool askForColors(Qt qt, ThemeMode mode) {
+	QStyleHints? hints = QGuiApplication.styleHints(qt);
+	bool isDark = mode == ThemeMode.Dark;
+	if (hints == null || mode != ThemeMode.HighContrast && (hints.colorScheme() == QtColorScheme.Dark) == isDark) {
+		return false;
+	}
+	hints.setColorScheme(mode == ThemeMode.HighContrast ? QtColorScheme.Unknown : (isDark ? QtColorScheme.Dark : QtColorScheme.Light));
+	return true;
+}
+
+/// The theme that the desktop has now.
+ThemeMode desktopTheme(Qt qt) {
+	QStyleHints? hints = QGuiApplication.styleHints(qt);
+	QAccessibilityHints? wishes = hints?.accessibility();
+	if (hints == null) {
+		return ThemeMode.Light;
+	}
+	if (wishes != null && wishes.contrastPreference() == QtContrastPreference.HighContrast) {
+		return ThemeMode.HighContrast;
+	}
+	return hints.colorScheme() == QtColorScheme.Dark ? ThemeMode.Dark : ThemeMode.Light;
+}
+
+/// A font, and how large its letters are.
+class QtTextFont {
+	const TextFont asked;
+	const QFont font;
+	const QFontMetrics metrics;
+	const QFontMetricsF exact;
+	/// How high a line is, and the room between two of them.
+	const f64 height;
+	const f64 leading;
+
+	QtTextFont(TextFont asked, QFont font, QFontMetrics metrics, QFontMetricsF exact) {
+		self.asked = asked;
+		self.font = font;
+		self.metrics = metrics;
+		self.exact = exact;
+		self.height = f64(metrics.height());
+		self.leading = f64(metrics.leading());
+	}
+}
+
+/// How much larger a text for `role` is than the usual one. These are the sizes of the headings in Plasma's own apps.
+f64 sizeOfRole(Font role) {
+	switch (role) {
+		case Font.Caption:
+			return 0.85;
+		case Font.Body, Font.Subheadline:
+			return 1.0;
+		case Font.Headline:
+			return 1.1;
+		case Font.Title:
+			return 1.2;
+		case Font.LargeTitle:
+			return 1.35;
+	}
+}
+
+/// The size of a text in points of print, of which 72 are an inch. A display without a setting has 96 of our points there.
+const f64 PRINT_POINTS = 72.0 / 96.0;
+const f64 USUAL_DPI = 96.0;
+
+class QtFonts {
+	private const Qt qt;
+	private const Vector<QtTextFont> made = [];
+
+	QtFonts(Qt qt) {
+		self.qt = qt;
+	}
+
+	/// The desktop has another font now.
+	void forget() {
+		self.made.clear();
+	}
+
+	QtTextFont of(TextFont asked) {
+		for each in self.made {
+			if (each.asked == asked) {
+				return each;
+			}
+		}
+		QFont font = QGuiApplication.font(self.qt);
+		string? family = asked.family;
+		if (family != null) {
+			// Qt takes the desktop's when it hasn't got this one.
+			font.setFamily(family);
+		}
+		Font? role = asked.role;
+		if (role == null) {
+			font.setPointSizeF(asked.size * PRINT_POINTS);
+			font.setWeight(weightOfQt(asked.weight));
+		} else {
+			f64 times = sizeOfRole(role);
+			if (times != 1.0) {
+				f64 size = font.pointSizeF();
+				if (size > 0.0) {
+					font.setPointSizeF(size * times);
+				} else {
+					font.setPixelSize(i32(Math.round(f64(font.pixelSize()) * times)));
+				}
+			}
+			if (role == Font.Headline) {
+				font.setWeight(QFontWeight.DemiBold);
+			}
+		}
+		QtTextFont found = QtTextFont(asked, font, makeQFontMetrics(self.qt, font), makeQFontMetricsF(self.qt, font));
+		self.made.push(found);
+		return found;
+	}
+
+	/// How much larger the desktop shows texts than usual.
+	f64 textScale { get => f64(self.of(TextFont.of(Font.Body)).metrics.fontDpi()) / USUAL_DPI; }
+}
+
+QFontWeight weightOfQt(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return QFontWeight.Normal;
+		case FontWeight.Medium:
+			return QFontWeight.Medium;
+		case FontWeight.Semibold:
+			return QFontWeight.DemiBold;
+		case FontWeight.Bold:
+			return QFontWeight.Bold;
+	}
+}
+
+/// The box behind a view.
+struct QtBoxLook {
+	const Color? fill;
+	const Color? line;
+	const f64 width;
+	const f64 radius;
+
+	bool isSeen { get => self.fill != null || self.line != null && self.width > 0.0; }
+}
+
+/// The box of `node`, from what the app has said of it and what it is.
+QtBoxLook qtBoxOf(ViewTree tree, Handle<View> node, ControlKind kind, QtColors colors) {
+	Color? fill = tree.backgroundOf(node);
+	Color? line = tree.borderColorOf(node);
+	f64 width = tree.borderWidthOf(node);
+	f64 radius = tree.cornerRadiusOf(node);
+	MaterialKind material = tree.materialOf(node);
+	if (material != MaterialKind.None) {
+		// Breeze has no glass, so what lies over other views is solid there.
+		fill = fill || colors.of(Ink.Elevated);
+		line = line || colors.of(Ink.Border);
+		width = Math.max(1.0, width);
+	}
+	if (kind == ControlKind.Surface) {
+		fill = fill || colors.of(Ink.Surface);
+	} else if (kind == ControlKind.Toolbar) {
+		fill = fill || colors.of(Ink.Surface);
+	} else if (kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+		fill = fill || colors.of(Ink.Surface);
+		line = line || colors.of(Ink.Border);
+		width = Math.max(1.0, width);
+	} else if (kind == ControlKind.Section) {
+		// The rows of a group stand on one card, as in the settings of Plasma.
+		fill = fill || colors.of(Ink.Elevated);
+		line = line || colors.of(Ink.Border);
+		width = Math.max(1.0, width);
+		radius = BREEZE_CORNER;
+	}
+	return QtBoxLook(fill, line, line == null ? 0.0 : width, radius);
+}
+
+/// How the settings of Plasma lay out a form: groups on cards, no wider than a person can read.
+FormLook breezeFormLook() {
+	return FormLook(Insets.symmetric(18.0, 18.0), 36.0, Insets.symmetric(12.0, 6.0), mostWidth = 600.0, sectionGap = 18.0, headingGap = 8.0);
+}
+
+/// The numbers of Breeze. The lists of Qt color a selected row from one side to the other, and a `QMessageBox` asks in the usual font.
+ViewLook breezeViewLook(f64 barRoom) {
+	return ViewLook(gap = 6.0, padding = 12.0, toolbarInsets = Insets.uniform(6.0), smallCorner = 3.0, mediumCorner = BREEZE_CORNER, largeCorner = 8.0, sheetCorner = Corner.Medium, rowHeight = 32.0, dimming = 0.3, openerWidth = 24.0, barRoom = barRoom, rowMargin = 6.0, questionFont = Font.Body);
+}

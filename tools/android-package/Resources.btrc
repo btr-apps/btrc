@@ -1,0 +1,111 @@
+//! Resources: the icon of an app as Android's launcher wants it, with resources.arsc, the table by which the system finds it.
+
+import AndroidPackage.{Archive, BinaryXML};
+import AppFacts.AppIcon;
+import Library.Core.Bytes.ByteWriter;
+
+/// The number of the icon, by which the manifest names it: the package of the app, its first type, and the first entry there.
+public const u32 ICON = 0x7F010000;
+/// The picture in the icon. It's the second entry.
+const u32 PICTURE = 0x7F010001;
+const i64 ENTRIES = 2;
+/// An entry that a part of the table has nothing for.
+const u32 NO_ENTRY = 0xFFFFFFFF;
+/// How many points of an icon a person sees at most. Around them are 18 more on each side, which show only while the icon moves.
+const i64 SEEN_POINTS = 72;
+/// What that room is of the whole icon, a sixth, as Android writes a part of 1: a number of 23 bits behind the point.
+const u32 ROOM = 0x15555530;
+const i64 POINTS_IN_AN_INCH = 160;
+
+/// How many pixels an inch has on each kind of display that Android has a name for.
+Vector<i64> kinds() {
+	return [160, 240, 320, 480, 640];
+}
+
+/// Adds the icon from the file `source`: the whole picture in the part that a person sees, on the color of its upper edge.
+public void addIcon(Archive archive, string source) {
+	AppIcon icon = AppIcon(source);
+	Attribute picture = Attribute.ofResource("drawable", 0x01010199, PICTURE);
+	archive.add("res/icon.xml", BinaryXML.bytesOf(Element("adaptive-icon", [], [
+		// As an attribute of the background it would need a number: a launcher asks for a density, and Android looks for that by number.
+		Element("background", [], [Element("color", [Attribute.ofColor("color", 0x010101A5, icon.edgeColor)])]),
+		Element("foreground", [], [Element("inset", [picture, Attribute.ofPart("inset", 0x010104B5, ROOM)])]),
+	])));
+	Vector<string> files = ["res/icon.xml"];
+	for kind in kinds() {
+		files.push(f"res/icon-{kind}.png");
+		archive.add(files[files.length - 1], icon.inSize(SEEN_POINTS * kind / POINTS_IN_AN_INCH));
+	}
+	archive.add("resources.arsc", tableOf(files));
+}
+
+/// The table with the icon, which is the first file, and its picture for each kind of display, which are the others.
+MemoryRange<u8> tableOf(Vector<string> files) {
+	MemoryRange<u8> types = textPool(["mipmap"]);
+	MemoryRange<u8> names = textPool(["icon", "picture"]);
+	ByteWriter parts = ByteWriter();
+	// For each entry: whether it's another one on another kind of display.
+	parts.writeU16LE(0x0202);
+	parts.writeU16LE(16);
+	parts.writeU32LE(u32(16 + 4 * ENTRIES));
+	parts.writeU32LE(1);
+	parts.writeU32LE(u32(ENTRIES));
+	parts.writeU32LE(0);
+	parts.writeU32LE(0x0100);
+	writeEntry(parts, 0, 0, 0);
+	Vector<i64> kinds = kinds();
+	for (i64 i = 0; i < kinds.length; i += 1) {
+		writeEntry(parts, kinds[i], 1, i + 1);
+	}
+	MemoryRange<u8> paths = textPool(files);
+	i64 bytes = 288 + types.length + names.length + parts.length;
+	ByteWriter out = ByteWriter();
+	out.writeU16LE(0x0002);
+	out.writeU16LE(12);
+	out.writeU32LE(u32(12 + paths.length + bytes));
+	out.writeU32LE(1);
+	out.writeBytes(paths);
+	out.writeU16LE(0x0200);
+	out.writeU16LE(288);
+	out.writeU32LE(u32(bytes));
+	out.writeU32LE(ICON >> 24);
+	// The name of the package, of at most 128 letters. The system goes by the one in the manifest.
+	out.writeBytes(MemoryRange.allocate<u8>(256));
+	out.writeU32LE(288);
+	out.writeU32LE(1);
+	out.writeU32LE(u32(288 + types.length));
+	out.writeU32LE(u32(ENTRIES));
+	out.writeU32LE(0);
+	out.writeBytes(types);
+	out.writeBytes(names);
+	out.writeBytes(parts.toMemoryRange());
+	return out.toMemoryRange();
+}
+
+/// The part of the table for displays of one kind, or for all with 0. It has only `entry`, which is the file with the number `path`.
+void writeEntry(ByteWriter out, i64 kind, i64 entry, i64 path) {
+	i64 start = 84 + 4 * ENTRIES;
+	out.writeU16LE(0x0201);
+	out.writeU16LE(84);
+	out.writeU32LE(u32(start + 16));
+	out.writeU32LE(1);
+	out.writeU32LE(u32(ENTRIES));
+	out.writeU32LE(u32(start));
+	// What the part is for: 64 bytes, of which only the kind of the display says something here.
+	out.writeU32LE(64);
+	out.writeU32LE(0);
+	out.writeU32LE(0);
+	out.writeU16LE(0);
+	out.writeU16LE(u16(kind));
+	out.writeBytes(MemoryRange.allocate<u8>(48));
+	for (i64 i = 0; i < ENTRIES; i += 1) {
+		out.writeU32LE(i == entry ? 0 : NO_ENTRY);
+	}
+	out.writeU16LE(8);
+	out.writeU16LE(0);
+	out.writeU32LE(u32(entry));
+	out.writeU16LE(8);
+	out.writeU8(0);
+	out.writeU8(u8(ValueKind.Text));
+	out.writeU32LE(u32(path));
+}

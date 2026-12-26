@@ -357,7 +357,7 @@ void main() {
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
 import Library.Core.Data.JSON;
-import Library.System.{Env, ProcessMetrics};
+import Library.System.{Env, ProcessMetrics, TargetOS};
 import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
@@ -412,7 +412,8 @@ void main() {
 	jobs.close();
 	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && jobs.add(false).isNone);
 
-	// Resident memory is reported in bytes, a whole number of pages.
+	// Resident memory is reported in bytes, a whole number of pages. A page in a browser isn't told it, and says so.
+	bool isKnown = PlatformInfo.current().target != TargetOS.Web;
 	ProcessSnapshot s0 = ProcessMetrics.sample(10);
 	i64 burn = 0;
 	for (i64 i = 0; i < 50000; i += 1) { burn += i; }
@@ -420,8 +421,8 @@ void main() {
 	ProcessDelta d = ProcessMetrics.diff(s0, s1);
 	i64 page = Env.pageSize();
 	ProcessSnapshot unknown = ProcessSnapshot(null, null, s0.wallNanos);
-	Console.print(burn > 0 && s0.hasUsage && s1.hasUsage && !unknown.hasUsage
-		&& page > 0 && s0.rssBytes > 0 && s0.rssBytes % page == 0
+	Console.print(burn > 0 && s0.hasUsage == isKnown && s1.hasUsage == isKnown && !unknown.hasUsage
+		&& page > 0 && (s0.rssBytes > 0) == isKnown && s0.rssBytes % page == 0
 		&& s0.peakRSSBytes >= s0.rssBytes && s1.peakRSSBytes >= s0.peakRSSBytes
 		&& s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && JSON.stringify(s1.toJSONValue()).contains("rss_bytes"));
 }
@@ -514,7 +515,7 @@ void main() {
 			break;
 		}
 	}
-	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.ELF64) && selfSyms.length > 0 && foundMain);
+	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.ELF64 || selfFmt == BinaryFormat.PeCoff) && selfSyms.length > 0 && foundMain);
 }
 """, args=[str(elf_p), str(macho_p), str(pe_p), str(bad_elf_p), str(bad_pe_p)])
             self.assertEqual(lines, ["true"] * 9)

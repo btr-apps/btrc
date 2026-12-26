@@ -118,7 +118,7 @@ class HTTP2SharedConnection {
 
 	/// Waits for the head of an answer.
 	@exclusive @blocking(threadWait) @send HTTPAttempt awaitAnswer(HTTPCall call, @exclusive HTTP2Answer answer, HTTPMethod method, i64? deadlineNs, i32? readTimeoutMs) {
-		string url = call.url.toString();
+		string url = call.url.withoutSecrets();
 		HTTPResponse? head = null;
 		i64? length = 0;
 		try {
@@ -291,7 +291,7 @@ class HTTP2BodySink implements IHTTPBodySink {
 			return false;
 		}
 		full.keep(count);
-		ByteQueue? empty = self.answer.giveOutgoing(full, self.call.url.toString());
+		ByteQueue? empty = self.answer.giveOutgoing(full, self.call.url.withoutSecrets());
 		if (empty == null) {
 			self.isWanted = false;
 			return false;

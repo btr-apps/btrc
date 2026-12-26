@@ -1,0 +1,8 @@
+//! Moved from test_value_text.ValueText.
+
+class Mouse { public string where() { return "x"; } }
+
+void look(Mouse mouse, Function<i64(i64)> twice) { Console.print(f"now {mouse.where}"); } // 72: error E0121: a function has no text: call it, as in `title()`
+
+void aFunctionHasNoText1() {
+}

@@ -124,7 +124,7 @@ class PlatformHTTPTransport {
 			}
 			next = tried.takeRequest(call);
 		}
-		throw noAnswer(call.url.toString());
+		throw noAnswer(call.url.withoutSecrets());
 	}
 
 	/// Has `request` answered over a connection that no other one uses now. If a new one turns out to speak HTTP/2, others can share it from
@@ -211,7 +211,7 @@ class PlatformHTTPTransport {
 		askForWebSocket(request.headers, key);
 		HTTPReservation? reserved = self.livePoller(self.sockets, true).reserve();
 		if (reserved == null) {
-			throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.Other, detail = "the client has too many open connections (see maxOpenConnections)");
+			throw PlatformError("HTTPClient.webSocket", path = call.url.withoutSecrets(), kind = ErrorKind.Other, detail = "the client has too many open connections (see maxOpenConnections)");
 		}
 		HTTPOutbox outbox = HTTPOutbox(reserved.place);
 		HTTPSocket socket = self.connect(call.url.scheme == "https", call.url.host, call.port, call.showsIdentity, false, call.deadlineNs);
@@ -219,7 +219,7 @@ class PlatformHTTPTransport {
 		exchange.send(HTTPCodec.encodeRequestHead(request), request.body, true);
 		string? why = whyNoWebSocket(exchange.receive(), request.headers, key);
 		if (why != null) {
-			throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.ConnectionRefused, detail = why);
+			throw PlatformError("HTTPClient.webSocket", path = call.url.withoutSecrets(), kind = ErrorKind.ConnectionRefused, detail = why);
 		}
 		WebSocketSession session = WebSocketSession(outbox, listen(WebSocketSender(outbox)), false, self.rules.maxMessageBytes, Clock.monotonicNanos());
 		reserved.use(HTTPArrival.made(socket, session, exchange.rest()));

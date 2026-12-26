@@ -1,0 +1,329 @@
+//! WinUIApplication: an app whose windows are made of WinUI 3, with the loop of WinUI.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import Library.Interop.Windows.WideString;
+import Library.Interop.WindowsRuntime.{Raw, RuntimeObject};
+import Library.System.EndRequest;
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, Win32Taskbar, WinUIAccent, WinUIBackend, WinUIMenus, WinUIViews};
+import Library.UI.Input.Keymap;
+import Library.UI.Services.{UIServices, Win32Services};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, Values};
+import Library.UI.Win32.{RawCommonControls, RawWin32};
+import Library.UI.WinUI.{Classes, Raw};
+
+/// What the app posts to itself: that WinUI is ready for windows, that a window was closed, and that a person wants one more.
+const u32 WM_APP_READY = 0x8011;
+const u32 WM_APP_LEFT = 0x8012;
+const u32 WM_APP_ANOTHER = 0x8013;
+/// Windows ends a program that takes longer than five seconds at the end of a session.
+const i64 LONGEST_END_MILLIS = 4000;
+
+struct WinUIPlace {
+	const u64 number;
+	const WinUIBackend backend;
+
+	@noThrow WinUIPlace(u64 number, @closes WinUIBackend backend) {
+		self.number = number;
+		self.backend = backend;
+	}
+}
+
+/// What `useWinUI` has an app run on. A test runs it itself, to get the session of a window.
+public class WinUIApplication implements IUIApplication {
+	private const Vector<WinUIPlace> places = [];
+	/// What the windows need of Windows, once the app runs.
+	private Win32Program? program = null;
+	/// A window that is never seen, while the app runs. What may wait for a lock runs in its messages, and other threads post to it. WinUI
+	/// hands them out, also while Windows has a loop of its own.
+	private HWND? bell = null;
+	private u64 made = 0;
+	private Application? application = null;
+	private const RuntimeHandlers handlers = RuntimeHandlers();
+	private WinUIViews? views = null;
+	private WinUIAccent? accent = null;
+	/// What the person has chosen before the app began.
+	private PersonAccent? person = null;
+	private WinUIMenus? menus = null;
+	private Function<void()>? opening = null;
+	/// Opens one more window, if the app has such windows.
+	private Function<void()>? another = null;
+	private const Win32Services given = Win32Services();
+	/// The message that says that the taskbar was started anew.
+	private u32 newTaskbar = 0;
+
+	public WinUIApplication() {}
+
+	public bool isApple { get => false; }
+	public IUIServices services { get => self.given; }
+	public bool hasManyWindows { get => true; }
+
+	/// A program without a package can't know what a package would say.
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What Windows does with these keys, whatever window has them. It keeps every key with the Windows key too.
+	public bool keepsKeys(string shortcut) {
+		return KeyChord.parse(shortcut).meta == true || isOneOfKeys(shortcut, ["Alt+F4", "Alt+Tab", "Alt+Shift+Tab", "Ctrl+Alt+Tab", "Alt+Escape", "Alt+Space", "Ctrl+Escape", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete"], false);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		withRuntime(true, () => {
+			Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
+				return @weak(self)?.takeCall(window, message, first, second) || 0;
+			});
+			try {
+				Win32Program program = Win32Program();
+				self.program = program;
+				self.person = PersonAccent.read();
+				self.opening = open;
+				self.another = another;
+				self.runWith(program, calls, end);
+				program.rethrow();
+			} finally {
+				calls.close();
+			}
+		});
+	}
+
+	private void runWith(Win32Program program, Win32Calls calls, Function<void()> end) {
+		HWND bell = program.openHidden(nameOfApp());
+		ObjectHandler begin = ObjectHandler((IInspectable? _params) => {
+			try {
+				self.begin();
+				return 0;
+			} catch (IError error) {
+				self.fail(error);
+				return 0;
+			}
+		});
+		try {
+			self.loop(program, calls, bell, begin, end);
+		} finally {
+			begin.close();
+		}
+	}
+
+	private void loop(Win32Program program, Win32Calls calls, HWND bell, ObjectHandler begin, Function<void()> end) {
+		try {
+			followCalls(calls, bell, 0, 0);
+			self.bell = bell;
+			MainThread.wakeWith(() => {
+				PostMessageW(bell, WM_APP_WAKE, 0, 0);
+			});
+			self.newTaskbar = RegisterWindowMessageW(utf8ToWideNullTerminated("TaskbarCreated"));
+			self.given.begin(program, bell);
+			self.given.onBar = () => self.showBar();
+			ApplicationStatics().start(begin);
+		} finally {
+			self.given.end();
+			end();
+			for place in self.places {
+				place.backend.close();
+			}
+			self.places.clear();
+			self.views?.forget();
+			self.views = null;
+			self.accent = null;
+			self.menus = null;
+			self.application = null;
+			self.opening = null;
+			self.another = null;
+			self.bell = null;
+			DestroyWindow(bell);
+		}
+	}
+
+	/// Makes the application object, which WinUI asks for the types of its controls. Their look and what makes them are loaded before the
+	/// first window.
+	private void begin() {
+		XamlControlsResourcesStatics resources = XamlControlsResourcesStatics();
+		Application application = ApplicationStatics().makeWith((LaunchActivatedEventArgs? _event) => {
+			try {
+				VectorOfResourceDictionary? shared = self.application.resources.mergedDictionaries;
+				XamlControlsResources own = resources.make();
+				shared?.append(own);
+				PersonAccent? person = self.person;
+				self.accent = person == null ? null : WinUIAccent(own, person);
+				self.views = WinUIViews();
+				self.menus = WinUIMenus();
+				self.post(WM_APP_READY);
+			} catch (IError error) {
+				self.fail(error);
+			}
+		}, [XamlControlsXamlMetaDataProviderStatics().make()]);
+		self.application = application;
+		// A hidden window rests beside the ones of the app, so the app says itself when it's over.
+		application.dispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
+		application.onUnhandledException(self.handlers, (RuntimeObject? _sender, UnhandledExceptionEventArgs? event) => {
+			if (event != null) {
+				event.handled = true;
+				self.fail(StateError(f"WinUI: {event.message}"));
+			}
+		});
+	}
+
+	private void post(u32 message) {
+		HWND? bell = self.bell;
+		if (bell != null) {
+			PostMessageW(bell, message, 0, 0);
+		}
+	}
+
+	/// Ends the loop with an error, which `run` throws.
+	@noThrow private void fail(IError error) {
+		self.program?.keep(error);
+		try {
+			self.application?.exit();
+		} catch (IError ignored) {}
+	}
+
+	/// Handles what was posted, by this thread or another one.
+	@noThrow private i64 takeCall(u64 window, u32 message, u64 first, i64 second) {
+		try {
+			switch (message) {
+				case WM_APP_FRAME:
+					self.showFrame(first);
+					return 0;
+				case WM_APP_WAKE:
+					if (!takeValues()) {
+						self.post(WM_APP_WAKE);
+					}
+					return 0;
+				case WM_APP_READY:
+					self.open();
+					return 0;
+				case WM_APP_ANOTHER:
+					Function<void()>? another = self.another;
+					if (another != null) {
+						another();
+					}
+					return 0;
+				case WM_APP_LEFT:
+					self.closeLeft();
+					return 0;
+				case WM_APP_ASK:
+					self.given.takeWork();
+					return 0;
+				case WM_APP_TRAY:
+					self.given.takeTray(u32(first), u32(second & 0xFFFFFFFF));
+					return 0;
+				case WM_MEASUREITEM, WM_DRAWITEM:
+					Win32Program? program = self.program;
+					i64? answer = program == null ? null : program.menus.answer(message, second);
+					return answer || passToWindow(window, message, first, second);
+				case WM_QUERYENDSESSION:
+					// Each window says for itself whether it may close.
+					return 1;
+				case WM_ENDSESSION:
+					if (first != 0) {
+						self.finish();
+					}
+					return 0;
+				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
+					self.takeChoices();
+					return passToWindow(window, message, first, second);
+				default:
+					if (message == self.newTaskbar) {
+						self.given.renewTrays(true);
+					}
+					return passToWindow(window, message, first, second);
+			}
+		} catch (IError error) {
+			self.fail(error);
+			return 0;
+		}
+	}
+
+	/// The person leaves Windows. It ends the program as soon as this returns, so what the app does at its end runs now.
+	private void finish() {
+		EndRequest.send();
+		i64 latest = Clock.monotonicMillis() + LONGEST_END_MILLIS;
+		while (!takeValues() && Clock.monotonicMillis() < latest) {}
+	}
+
+	private void open() {
+		Function<void()>? opening = self.opening;
+		self.opening = null;
+		if (opening != null) {
+			opening();
+		}
+		self.leaveIfDone();
+	}
+
+	private void leaveIfDone() {
+		if (self.places.isEmpty) {
+			self.application?.exit();
+		}
+	}
+
+	private void showBar() {
+		for place in self.places {
+			place.backend.showBar(self.given.bar);
+		}
+	}
+
+	private void showFrame(u64 number) {
+		for place in self.places {
+			if (place.number == number) {
+				place.backend.showFrame();
+				return;
+			}
+		}
+	}
+
+	/// Windows says that some setting has changed. So this looks at those that an app follows.
+	private void takeChoices() {
+		Win32Program? program = self.program;
+		if (program == null) {
+			return;
+		}
+		Win32Choices before = program.choices;
+		if (program.readChoices()) {
+			for place in self.places {
+				place.backend.takeChoices(before);
+			}
+			self.given.renewTrays(false);
+		}
+	}
+
+	/// Ends the windows that a person or the app has closed.
+	private void closeLeft() {
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			WinUIPlace place = self.places[i];
+			if (place.backend.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
+			}
+		}
+		self.leaveIfDone();
+	}
+
+	@noThrow public void askForWindow() {
+		try {
+			self.post(WM_APP_ANOTHER);
+		} catch (IError ignored) {
+			// The queue of messages is full, and the person can ask again.
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		Win32Program? program = self.program;
+		HWND? bell = self.bell;
+		WinUIViews? views = self.views;
+		WinUIAccent? accent = self.accent;
+		WinUIMenus? menus = self.menus;
+		if (program == null || bell == null || views == null || accent == null || menus == null) {
+			throw StateError("a window opens while the app runs");
+		}
+		ThemeMode theme = program.choices.theme;
+		self.made += 1;
+		WinUIPlace place = WinUIPlace(self.made, WinUIBackend(program, views, accent, menus, title, width, height, theme, bell, self.made));
+		self.places.push(place);
+		place.backend.window.onLeft = () => self.post(WM_APP_LEFT);
+		place.backend.showBar(self.given.bar);
+		return OpenedWindow(place.backend, place.backend.window.contentSize, place.backend.window.refreshRate || RATE_WITHOUT_DISPLAY, place.backend.window.scale, theme, place.backend);
+	}
+}

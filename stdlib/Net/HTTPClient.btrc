@@ -37,6 +37,9 @@ class HTTPStopped extends Error {
 /// The headers and the body of a request belong to the client from the call on, which saves a copy of them. A program that needs them again
 /// gives it a `clone`.
 ///
+/// Headers and texts are strings, which nothing wipes: a token in one stays in memory after the request, until that is used for something
+/// else. An error names a URL without its user part and its query, and never quotes a header.
+///
 /// Proxy settings, of the system or in the environment, aren't read.
 ///
 /// On the web the browser sends the request as it does for every page, and only a program with threads can wait for the answer. The server
@@ -62,14 +65,14 @@ public class HTTPClient {
 	private static (URL, u16) validateURL(string urlText) {
 		URL url = URL.parse(urlText);
 		if (url.scheme != "http" && url.scheme != "https") {
-			throw InvalidArgumentError(f"unsupported URL scheme '{url.scheme}' (expected 'http' or 'https')");
+			throw InvalidArgumentError("the URL of an HTTP request begins with 'http://' or 'https://'");
 		}
 		if (!url.hasAuthority || url.host.isEmpty) {
-			throw FormatError(f"HTTP URL missing host: '{urlText}'");
+			throw FormatError("HTTP URL missing host");
 		}
 		u16? effPort = url.effectivePort;
 		if (effPort == null || effPort == u16(0)) {
-			throw FormatError(f"HTTP URL missing or invalid port: '{urlText}'");
+			throw FormatError("HTTP URL missing or invalid port");
 		}
 		return (url, effPort);
 	}
@@ -157,7 +160,7 @@ public class HTTPClient {
 		HTTPResponseStream answer = self.open(HTTPMethod.Get, urlText, null, headers);
 		try {
 			if (answer.statusCode != HTTP_STATUS_OK) {
-				throw HTTPError(answer.statusCode, f"no download of {urlText}: {answer.statusCode} {HTTPStatus.reasonPhrase(answer.statusCode)}");
+				throw HTTPError(answer.statusCode, f"no download of {URL.parse(urlText).withoutSecrets()}: {answer.statusCode} {HTTPStatus.reasonPhrase(answer.statusCode)}");
 			}
 			return answer.saveTo(path, goesOn);
 		} finally {
@@ -213,10 +216,10 @@ public class HTTPClient {
 	/// Sends a request and follows redirects until an answer is there. Its body comes from `source` if there is one, and then `goesOn` hears how
 	/// far that is. `coversBody` says whether the time limit is for the body of the answer too.
 	@exclusive @send private HTTPResponseStream begin(HTTPMethod method, string urlText, @exclusive MemoryRange<u8>? body, @exclusive HTTPHeaders headers, @exclusive IHTTPBody? source, bool coversBody, @send Function<bool(i64, i64?)>? goesOn = null) {
-		if (HTTPClient.handsOver(method, headers)) {
-			throw PlatformError("HTTPClient.send", path = urlText, kind = ErrorKind.Unsupported, detail = "the answer to this call would turn the connection into something else; use sendOverTransport for CONNECT and for an upgrade");
-		}
 		var (url, port) = HTTPClient.validateURL(urlText);
+		if (HTTPClient.handsOver(method, headers)) {
+			throw PlatformError("HTTPClient.send", path = url.withoutSecrets(), kind = ErrorKind.Unsupported, detail = "the answer to this call would turn the connection into something else; use sendOverTransport for CONNECT and for an upgrade");
+		}
 		HTTPRequest request = HTTPRequest(method, "", headers, body);
 		if (source == null) {
 			return self.follow(HTTPCall(url, port, true, self.newDeadline(), null, coversBody), request, 0);
@@ -261,7 +264,7 @@ public class HTTPClient {
 			if (!next.isStreamed) {
 				return self.follow(call, next, i + 1);
 			}
-			HTTPClient.startAgain(source, call.url.toString());
+			HTTPClient.startAgain(source, call.url.withoutSecrets());
 		}
 		throw StateError("unreachable");
 	}
@@ -293,7 +296,7 @@ public class HTTPClient {
 		HTTPRequest request = first;
 		for (i64 i = 0; i < HTTP_MOST_ATTEMPTS; i += 1) {
 			if (i > 0) {
-				HTTPClient.startAgain(source, call.url.toString());
+				HTTPClient.startAgain(source, call.url.withoutSecrets());
 			}
 			IHTTPBodySink sink = transport.begin(call, request);
 			HTTPAttempt? tried = null;
@@ -317,7 +320,7 @@ public class HTTPClient {
 			}
 			request = tried.takeRequest(call);
 		}
-		throw noAnswer(call.url.toString());
+		throw noAnswer(call.url.withoutSecrets());
 	}
 
 	/// The call that follows the answer `statusCode`, a redirect to `location`. `request` becomes the one that goes there: another server
@@ -330,12 +333,12 @@ public class HTTPClient {
 		}
 		var (next, nextPort) = HTTPClient.validateURL(call.url.resolve(location).toString());
 		if (call.url.scheme == "https" && next.scheme == "http" && !rules.followInsecureRedirects) {
-			throw PlatformError("HTTPClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused a redirect from https to http (see followInsecureRedirects)");
+			throw PlatformError("HTTPClient.send", path = next.withoutSecrets(), kind = ErrorKind.PermissionDenied, detail = "refused a redirect from https to http (see followInsecureRedirects)");
 		}
 		bool isSame = HTTPClient.isSameOrigin(call.url, call.port, next, nextPort);
 		if (!isSame) {
 			if (request.bodyLength != 0 && !rules.resendBodyToOtherOrigin) {
-				throw PlatformError("HTTPClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused to send the body on to another server (see resendBodyToOtherOrigin)");
+				throw PlatformError("HTTPClient.send", path = next.withoutSecrets(), kind = ErrorKind.PermissionDenied, detail = "refused to send the body on to another server (see resendBodyToOtherOrigin)");
 			}
 			HTTPFraming.removeSecrets(request.headers);
 		}
@@ -390,7 +393,7 @@ public class HTTPClient {
 	@exclusive @send public WebSocketSender webSocket(string urlText, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen, @exclusive HTTPHeaders? headers = null) {
 		URL named = URL.parse(urlText);
 		if (named.scheme != "ws" && named.scheme != "wss") {
-			throw InvalidArgumentError(f"unsupported URL scheme '{named.scheme}' (expected 'ws' or 'wss')");
+			throw InvalidArgumentError("the URL of a web socket begins with 'ws://' or 'wss://'");
 		}
 		// The opening is an HTTP request: `ws` goes over http, and `wss` over https.
 		var (url, port) = HTTPClient.validateURL(f"http{named.toString().sliceFrom(2)}");

@@ -919,7 +919,7 @@ class LanguageFiles(Case):
                      '\n@irreducible("bad")\ni64 bad(@place(line) i64 line);\n')
         # A @prelude type can also declare its categories.
         self.assertEqual(self.language("\n@prelude(A.B) @is(value)\ntype Thing;\n").build().diagnostics, [])
-        self.refused(f"language/btrc.btrd:{ADDED + 1}: @prelude takes 1 values, and this has 0",
+        self.refused(f"language/btrc.btrd:{ADDED}: @prelude takes 1 values, and this has 0",
                      "\n@prelude\ntype Thing;\n")
         for expected, added in (
                 ("@prelude on a type names its full type, as Module.Type", "\n@prelude(Plain)\ntype Thing;\n"),
@@ -934,7 +934,7 @@ class LanguageFiles(Case):
         original = c_file.read_text()
         for replacement, expected in (
                 ('@escape("[ -~]", "\\\\{octal}")\n@escape("[ -~]", "\\\\{hex}")\ntarget c;',
-                 "c already has @escape"),
+                 "'c' already has @escape"),
                 ('@escape("[ -~]", "\\\\{bad}")\ntarget c;',
                  "@escape knows `octal`, `hex` and `decimal`, not `bad`"),
                 ('@escape("[", "\\\\{hex}")\ntarget c;', "@escape regex:"),

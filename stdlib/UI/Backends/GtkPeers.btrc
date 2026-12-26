@@ -52,12 +52,23 @@ class ScrollPeer {
 	}
 }
 
-/// Shows the scroll bars of `view` for the directions in which `mode` scrolls.
-void showBars(GtkObject view, ViewportMode mode) {
-	bool isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
-	bool isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
+/// Shows the scroll bars of `node` in its `view`. Bars that lie over the content belong to GTK, which shows them while a person scrolls.
+/// Those that take room are exactly the ones for which the layout has left it.
+void showBars(GtkObject view, ViewTree? tree, Handle<View> node) {
+	if (tree == null || !tree.isValid(node)) {
+		return;
+	}
+	bool takeRoom = GtkLooks.barsTakeRoom();
+	ViewportMode mode = tree.viewportModeOf(node);
+	var (isDown, isAcross) = tree.barsOf(node);
+	if (!takeRoom) {
+		isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
+		isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
+	}
+	i32 shown = code(takeRoom ? GTK_POLICY_ALWAYS() : GTK_POLICY_AUTOMATIC());
 	// EXTERNAL shows no bar, and still lets the program scroll. NEVER would make the view as wide as its content.
-	gtk_scrolled_window_set_policy(view, code(isAcross ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()), code(isDown ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()));
+	i32 hidden = code(GTK_POLICY_EXTERNAL());
+	gtk_scrolled_window_set_policy(view, isAcross ? shown : hidden, isDown ? shown : hidden);
 }
 
 /// Scrolls the document in the direction of `place` to where `axis` says. GTK learns the length of a document only when it places it,

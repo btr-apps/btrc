@@ -3,6 +3,7 @@
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.PipelineDesc;
 import Library.GPU.Settings;
 import Library.GPU.RawD3D12;
@@ -196,6 +197,14 @@ i32 toD3D12ResourceFlags(u32 usage, GPUFormat format, i32 sampleCount) {
 		return DXGI_FORMAT_R32_TYPELESS;
 	}
 	return format == GPUFormat.D32FloatStencil8 ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS;
+}
+
+/// The color that Direct3D 12 takes to clear a texture of `format` to `clear`. Those of integer formats are whole numbers.
+@realtime f32x4 d3d12ClearColor(f64x4 clear, GPUFormat format) {
+	if (isInteger(format)) {
+		return integerToFloat(integerClear(clear, format), isSignedInteger(format));
+	}
+	return f32x4(f32(clear.x), f32(clear.y), f32(clear.z), f32(clear.w));
 }
 
 /// The `DXGI_FORMAT` through which shaders read a texture: the depth plane of a depth format.

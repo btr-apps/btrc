@@ -143,7 +143,7 @@ class HTTPReader implements IHTTPBodySource {
 			colon += 1;
 		}
 		if (colon == 0 || colon == line.length) {
-			throw FormatError(f"malformed HTTP header line '{UTF8.decodeLossy(line)}'");
+			throw FormatError("a line of an HTTP header has no name before a ':'");
 		}
 		// The name isn't trimmed: RFC 9112, 5.1 forbids blanks before the colon, and `addBytes` refuses them.
 		headers.addBytes(line.sliceTo(colon), withoutBlanks(line.sliceFrom(colon + 1)));

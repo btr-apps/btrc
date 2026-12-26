@@ -102,6 +102,6 @@ class HTTPAttempt {
 		if (holder == null) {
 			throw StateError("a request is given back once");
 		}
-		return holder.awaitRequest(call.url.toString(), call.deadlineNs);
+		return holder.awaitRequest(call.url.withoutSecrets(), call.deadlineNs);
 	}
 }
