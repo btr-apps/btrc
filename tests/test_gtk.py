@@ -93,8 +93,10 @@ void use(GtkWindow window, GtkBackend backend) {
 			backend.attachSession(session);
 			bar.update();
 			bar.install();
+			FrameBuffer unseen = pictureOf(session);
 			backend.showWindow();
 			wait(backend, 1.0);
+			Console.print(f"the picture before it's shown is the one after that: {unseen.surface.bytes == pictureOf(session).surface.bytes}");
 			Console.print(f"a rate of its own: {session.displayRefreshHz > 1.0}");
 			Console.print(f"places: {places(backend, session)}");
 			Console.print(f"spoken: {backend.shown.speaks(slider.handle, "Volume")}, a wrong name: {backend.shown.speaks(slider.handle, "Something")}");
@@ -357,7 +359,7 @@ class GtkTests(test_stdlib_ui.UiProgram):
 
     def test_the_widgets_show_the_app_and_a_person_changes_it(self):
         self.assertEqual(self.lines(WIDGETS), [
-            "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
+            "the picture before it's shown is the one after that: true", "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
             "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5, spoken as 50%: true",
             "menu bar: true, a row that can't run: false, menu of the label: true", "count 2", "clipboard: ½ of it",
             "larger texts: 1.5, places: true, wrong:", "a font of its own, places: true, wrong:",

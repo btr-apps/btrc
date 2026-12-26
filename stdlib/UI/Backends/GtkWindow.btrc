@@ -253,7 +253,10 @@ public class GtkWindow {
 		if (gtk_widget_get_mapped(self.widget) == 0) {
 			// GTK gives a window that isn't shown no size.
 			Size room = self.cover == null ? Size() : self.edges;
-			gtk_widget_size_allocate(self.inside, GdkRectangle(0, 0, i32(Math.ceil(self.asked.width + room.width)), i32(Math.ceil(self.asked.height + room.height))), -1);
+			var (leastWidth, _width) = gtk_widget_measure(self.inside, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+			i32 width = Math.max(leastWidth, i32(Math.ceil(self.asked.width + room.width)));
+			var (leastHeight, _height) = gtk_widget_measure(self.inside, code(GTK_ORIENTATION_VERTICAL()), width);
+			gtk_widget_size_allocate(self.inside, GdkRectangle(0, 0, width, Math.max(leastHeight, i32(Math.ceil(self.asked.height + room.height)))), -1);
 		}
 	}
 
