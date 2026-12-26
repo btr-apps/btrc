@@ -58,7 +58,7 @@ struct Finger {
 	}
 
 	/// Whether a person sees the window, and what they type goes there.
-	bool isSeen { get => View_hasWindowFocus(self.window) && View_isLaidOut(self.window); }
+	bool isSeen { get => View_hasWindowFocus(self.window) && View_isLaidOut(self.window) && !View_isLayoutRequested(self.window); }
 
 	/// All views with `words` in what they show, or in the name that TalkBack says.
 	Vector<SeenView> views(string words, i32 by) {

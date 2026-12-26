@@ -43,6 +43,11 @@ class AndroidWindow {
 	private const AndroidLayouts layouts;
 	private const AndroidInsets insets;
 	private const AndroidContrast contrast;
+	private const AndroidDraws draws;
+	/// Whether the session has heard how large the window is and what covers it. Until then it shows no frame.
+	bool isKnown = false;
+	/// Whether the views are in their places. Android draws nothing before, and leaves its own first picture of the app where it is.
+	private bool isArranged = false;
 	/// What Android calls the window.
 	private string named;
 	AndroidWindowEvents? events = null;
@@ -90,8 +95,35 @@ class AndroidWindow {
 			@weak(self)?.takeContrast();
 		});
 		self.contrast = contrast;
+		AndroidDraws draws = AndroidDraws(() => @weak(self)?.canDraw() != false);
+		self.draws = draws;
+		// A window that waits for its own activity is in none that is drawn.
+		self.isKnown = start != null;
+		ViewTreeObserver? views = View_getViewTreeObserver(root);
+		if (views != null) {
+			ViewTreeObserver_addOnPreDrawListener(views, draws);
+		}
 		View_addOnLayoutChangeListener(root, layouts);
 		View_setOnApplyWindowInsetsListener(root, insets);
+	}
+
+	@noThrow private bool canDraw() {
+		return self.isArranged;
+	}
+
+	/// Says that the views are where the first frame has them.
+	void showContent() {
+		if (!self.isArranged) {
+			self.isArranged = true;
+			self.endWait();
+		}
+	}
+
+	private void endWait() {
+		ViewTreeObserver? views = View_getViewTreeObserver(self.root);
+		if (views != null) {
+			ViewTreeObserver_removeOnPreDrawListener(views, self.draws);
+		}
 	}
 
 	@noThrow private void takeLayout(i64 width, i64 height) {
@@ -269,7 +301,9 @@ class AndroidWindow {
 			self.setBack(false);
 			View_removeOnLayoutChangeListener(self.root, self.layouts);
 			View_setOnApplyWindowInsetsListener(self.root, null);
+			self.endWait();
 		} catch (IError ignored) {}
+		self.draws.close();
 		self.layouts.close();
 		self.insets.close();
 		self.contrast.close();

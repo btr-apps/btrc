@@ -50,6 +50,7 @@ symbols = [
 	"android/view/View.setDefaultFocusHighlightEnabled", "android/view/View.setSaveFromParentEnabled", "android/view/View.setSaveEnabled",
 	"android/view/View.setContentDescription", "android/view/View.getContentDescription", "android/view/View.setImportantForAccessibility", "android/view/View.getImportantForAccessibility", "android/view/View.setAccessibilityHeading", "android/view/View.setAccessibilityTraversalBefore", "android/view/View.setAccessibilityDelegate", "android/view/View.setAccessibilityPaneTitle", "android/view/View.setStateDescription",
 	"android/view/View.sendAccessibilityEvent", "android/view/View.setTooltipText", "android/view/View.setLayoutDirection", "android/view/View.setTextAlignment",
+	"android/view/View.getViewTreeObserver", "android/view/ViewTreeObserver.addOnPreDrawListener", "android/view/ViewTreeObserver.removeOnPreDrawListener",
 	"android/view/View.setOnClickListener", "android/view/View.setOnTouchListener", "android/view/View.setOnFocusChangeListener", "android/view/View.setOnApplyWindowInsetsListener", "android/view/View.setOnScrollChangeListener",
 	"android/view/View.addOnLayoutChangeListener", "android/view/View.removeOnLayoutChangeListener", "android/view/View.addOnUnhandledKeyEventListener", "android/view/View.removeOnUnhandledKeyEventListener",
 	"android/view/View.setOnCreateContextMenuListener", "android/view/View.showContextMenu(FF)Z", "android/view/View.performHapticFeedback(I)Z", "android/view/View.setLeft", "android/view/View.setOutlineProvider", "android/view/View.setLongClickable", "android/view/View.setOnContextClickListener",
@@ -175,6 +176,8 @@ Executor = { types = ["Ljava/util/concurrent/Executor;"] }
 "android/view/View.setOnScrollChangeListener" = { parameters = { arg0 = "nullable_handle:AndroidScrolls" } }
 "android/view/View.addOnLayoutChangeListener" = { parameters = { arg0 = "handle:AndroidLayouts" } }
 "android/view/View.removeOnLayoutChangeListener" = { parameters = { arg0 = "handle:AndroidLayouts" } }
+"android/view/ViewTreeObserver.addOnPreDrawListener" = { parameters = { arg0 = "handle:AndroidDraws" } }
+"android/view/ViewTreeObserver.removeOnPreDrawListener" = { parameters = { arg0 = "handle:AndroidDraws" } }
 "android/view/View.setOnApplyWindowInsetsListener" = { parameters = { arg0 = "nullable_handle:AndroidInsets" } }
 "android/view/View.addOnUnhandledKeyEventListener" = { parameters = { arg0 = "handle:AndroidKeys" } }
 "android/view/View.removeOnUnhandledKeyEventListener" = { parameters = { arg0 = "handle:AndroidKeys" } }
@@ -244,6 +247,14 @@ thread = "caller"
 protocols = ["android/view/View$OnApplyWindowInsetsListener"]
 methods = [
 	{ name = "changed", selector = "onApplyWindowInsets" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidDraws"
+thread = "caller"
+protocols = ["android/view/ViewTreeObserver$OnPreDrawListener"]
+methods = [
+	{ name = "begins", selector = "onPreDraw" },
 ]
 
 [[native.bindings.delegates]]
