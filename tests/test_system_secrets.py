@@ -288,7 +288,7 @@ class TestSecretService(LimitsTestCase):
                          ["", secret, "null", "true", "null"])
         self.assertEqual(self.says(), f"{CHECKS} passed")
         store.kill()
-        self.assertEqual(set(store.stdout.read().split("\n")), {"SearchItems", "OpenSession", "ReadAlias", "CreateItem", "GetSecret", "SetSecret", "Delete", ""})
+        self.assertEqual(set(store.stdout.read().split("\n")), {"SearchItems", "OpenSession", "ReadAlias", "Unlock", "CreateItem", "GetSecret", "SetSecret", "Delete", ""})
 
     def test_a_store_that_asks_the_person(self) -> None:
         """Its answer comes after more than a second, so that the wait goes on after the first look at the store."""
