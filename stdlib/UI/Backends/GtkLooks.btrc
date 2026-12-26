@@ -150,6 +150,10 @@ string swapClass(GtkObject widget, string before, string name) {
 string controlSheet() {
 	return string.join([
 		"label.btrc { padding: 2px 4px; }",
+		// As `AdwComboRow` shows a choice, with its arrow where the other controls of the form end.
+		"dropdown.btrc.flat > button { font-weight: normal; }",
+		"dropdown.btrc.flat:dir(ltr) > button { margin-right: -10px; }",
+		"dropdown.btrc.flat:dir(rtl) > button { margin-left: -10px; }",
 		"levelbar.btrc block.normal { background-color: @accent_bg_color; }",
 		"levelbar.btrc block.warning { background-color: @warning_bg_color; }",
 		"levelbar.btrc block.critical { background-color: @error_bg_color; }",

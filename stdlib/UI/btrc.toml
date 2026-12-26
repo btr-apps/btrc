@@ -496,7 +496,7 @@ symbols = [
 	"gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped", "gtk_widget_get_realized",
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_focusable",
 	"gtk_widget_set_size_request", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign",
-	"GTK_ALIGN_FILL", "GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN",
+	"GTK_ALIGN_FILL", "GTK_ALIGN_END", "gtk_widget_get_first_child", "GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN",
 	"gtk_widget_grab_focus", "gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_remove_css_class",
 	"gtk_widget_set_parent", "gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height",
 	"gtk_widget_measure", "gtk_widget_size_allocate", "gtk_widget_queue_allocate", "gtk_widget_queue_resize", "gtk_widget_queue_draw",

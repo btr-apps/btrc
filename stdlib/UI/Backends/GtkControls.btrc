@@ -216,6 +216,21 @@ void setChoices(GtkObject picker, Vector<string> options, i64 chosen) {
 	gtk_drop_down_set_selected(picker, chosen >= 0 && chosen < options.length ? u32(chosen) : NOTHING_CHOSEN);
 }
 
+/// Shows the choice of `picker` right beside its arrow, as `AdwComboRow` does. GTK has no setting for it, so this looks for the part of
+/// the picker that shows the choice, and leaves one alone that is made otherwise.
+void putChoiceAtEnd(GtkObject picker) {
+	GtkObject? part = picker;
+	for name in ["button", "box", "stack"] {
+		part = part == null ? null : gtk_widget_get_first_child(part);
+		if (part == null || gtk_widget_get_css_name(part) != name) {
+			return;
+		}
+	}
+	if (part != null) {
+		gtk_widget_set_halign(part, code(GTK_ALIGN_END()));
+	}
+}
+
 /// Gives the properties in `dirtyMask` to `widget`, which is the one control of a node.
 void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject widget, u64 dirtyMask) {
 	if (kind == ControlKind.Label) {

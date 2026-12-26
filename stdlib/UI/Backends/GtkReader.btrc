@@ -85,6 +85,34 @@ public struct GtkReader {
 		return peer != null && isGtkControl(peer.kind) && gtk_widget_activate(peer.widget) != 0;
 	}
 
+	/// Holds the button of the mouse down, or lets go of it, for the movements of a slider that `slide` makes.
+	public void hold(bool isDown) {
+		self.backend.ensureOpen();
+		self.backend.input?.hold(isDown);
+	}
+
+	/// Moves the knob of the slider `handle` to `value` through GTK, as an arrow key does. False if it's no slider.
+	public bool slide(Handle<View> handle, f64 value) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null || peer.kind != ControlKind.Slider || !Math.isFinite(value)) {
+			return false;
+		}
+		gtk_range_set_value(peer.widget, value);
+		return true;
+	}
+
+	/// Opens the menu of `handle` below it, as Shift and F10 do. False if it has none, or none with a row.
+	public bool openMenu(Handle<View> handle) {
+		self.backend.ensureOpen();
+		return self.backend.openMenuOf(handle);
+	}
+
+	/// Opens the menu of the app through its button in the header bar. False while the app has none.
+	public bool openMainMenu() {
+		self.backend.ensureOpen();
+		return self.backend.window?.pressMenuButton() == true;
+	}
+
 	/// Types `text` into the field `handle` in place of its text. False if it's no field.
 	public bool type(Handle<View> handle, string text) {
 		NodePeer? peer = self.peerOf(handle);

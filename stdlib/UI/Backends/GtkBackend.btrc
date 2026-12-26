@@ -42,7 +42,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// The node of each widget, by the widget's address.
 	private const Map<u64, Handle<View>> nodes = Map<u64, Handle<View>>();
 	GtkWindow? window { get; private set; } = null;
-	private GtkInput? input = null;
+	GtkInput? input { get; private set; } = null;
 	private GtkFrames? frames = null;
 	/// Whether the session waits for a frame.
 	private bool isFrameWanted = false;
@@ -834,10 +834,14 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & LOOK_BITS) != 0 && kind != ControlKind.Window) {
 			self.syncLook(tree, handle, peer);
 		}
-		if (kind == ControlKind.Button && (dirtyMask & PROP_BIT_TITLE) != 0) {
-			// A button that is a whole row of a form has no edge of its own, as in `AdwButtonRow`.
+		if (kind == ControlKind.Button && (dirtyMask & PROP_BIT_TITLE) != 0 || kind == ControlKind.Picker && (dirtyMask & PROP_BIT_OPTIONS) != 0) {
+			// The row of a form is the edge of a picker, and of a button that has the row for itself, as in `AdwComboRow` and `AdwButtonRow`.
 			Handle<View> row = tree.parentOf(handle);
-			peer.setRole(!row.isNone && tree.kindOf(row) == ControlKind.Row && tree.titleOf(row).isEmpty ? "flat" : "");
+			bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row && (kind == ControlKind.Picker || tree.titleOf(row).isEmpty);
+			peer.setRole(isInRow ? "flat" : "");
+			if (isInRow && kind == ControlKind.Picker) {
+				putChoiceAtEnd(peer.widget);
+			}
 		}
 		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && controlIsContainer(kind) && kind != ControlKind.Window && kind != ControlKind.Viewport) {
 			peer.setMaterial(materialClass(kind, tree.materialOf(handle)));

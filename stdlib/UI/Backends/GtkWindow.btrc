@@ -244,6 +244,11 @@ public class GtkWindow {
 		}
 	}
 
+	/// Does what a click on the button of the app's menu does. False while the button is hidden.
+	bool pressMenuButton() {
+		return !self.isClosed && gtk_widget_get_visible(self.menuButton) != 0 && gtk_widget_activate(self.menuButton) != 0;
+	}
+
 	@closes @noThrow public void close() {
 		if (self.isClosed) {
 			return;

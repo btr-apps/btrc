@@ -46,6 +46,11 @@ class GtkInput {
 	/// Whether a person holds something, such as the knob of a slider.
 	bool isHeld { get => self.isPressed || self.hasFinger; }
 
+	/// Presses the button of the mouse for a test, or lets go of it.
+	void hold(bool isDown) {
+		self.isPressed = isDown;
+	}
+
 	/// Handles the event that GTK has now. True if a key was for the session, so that GTK doesn't get it.
 	private bool handle() {
 		GtkEvent? event = gtk_event_controller_get_current_event(self.controller);
