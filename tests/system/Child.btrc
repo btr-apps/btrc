@@ -165,11 +165,14 @@ public i32 child(string mode, Vector<string> args, string own) {
 		File.writeText(args[0], "here");
 		Console.print("late");
 	} else if (mode == "beat") {
-		string beats = "x";
-		while (true) {
-			File.writeText(args[0], beats);
-			beats += "x";
-			Clock.sleepMillis(20);
+		File file = File.openAppend(args[0]);
+		try {
+			while (true) {
+				file.writeAll("x".toBytes());
+				Clock.sleepMillis(20);
+			}
+		} finally {
+			file.close();
 		}
 	} else if (mode == "runs") {
 		Console.print(Process.run(own, args).stdout.trim());

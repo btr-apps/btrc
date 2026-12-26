@@ -110,18 +110,17 @@ void checkWindowsRuns(Checks check, string own, string top) {
 	string beats = Path.join(top, "beats");
 	ChildProcess parent = Process.spawn(own, ["runs", "beat", beats]);
 	try {
-		for (i32 i = 0; i < 400 && !File.exists(beats); i += 1) {
-			Clock.sleepMillis(50);
-		}
+		check.that(soon(() => File.exists(beats) && File.info(beats).size > 0), "a program runs a child that writes");
 		parent.kill();
 		parent.wait();
 	} finally {
 		parent.close();
 	}
-	Clock.sleepMillis(1000);
-	i64 size = File.info(beats).size;
-	Clock.sleepMillis(1000);
-	check.that(size > 0 && File.info(beats).size == size, "a child ends with the program that ran it");
+	check.that(soon(() => {
+		i64 size = File.info(beats).size;
+		Clock.sleepMillis(1000);
+		return File.info(beats).size == size;
+	}), "a child ends with the program that ran it");
 }
 
 /// What the child wrote, byte by byte, and what isn't a program.

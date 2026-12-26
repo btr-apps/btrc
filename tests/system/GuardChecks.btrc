@@ -1,11 +1,7 @@
 //! What a program has started ends when the program does, unless it may go on.
 
-import Library.Core.Time.Clock;
 import Library.System.{File, OtherProcess, Path, Process, Signal};
 import SystemChecks.Checks;
-
-/// How long the check waits for another process on a busy machine.
-const i64 GUARD_CHECK_MILLIS = 60000;
 
 /// Starts two children, writes their numbers to the file `path`, and waits for the first. The second one keeps running, and the third is
 /// one like it that was told to end with this program.
@@ -29,15 +25,6 @@ i32 parentOfThree(string own, string path) {
 	} finally {
 		ends.close();
 	}
-}
-
-/// Waits until `isTrue` is, and returns whether it is.
-bool soon(Function<bool()> isTrue) {
-	i64 end = Clock.monotonicMillis() + GUARD_CHECK_MILLIS;
-	while (!isTrue() && Clock.monotonicMillis() < end) {
-		Clock.sleepMillis(2);
-	}
-	return isTrue();
 }
 
 void checkGuard(Checks check, string own, string folder) {
