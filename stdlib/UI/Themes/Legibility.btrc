@@ -12,10 +12,12 @@ public struct Unreadable {
 	public const Color ground;
 	public const f64 contrast;
 	public const f64 least;
+	/// What it is that can't be read, or null for what the piece itself has.
+	public const string? label = null;
 
 	/// In words for an error, with a close color that has the contrast.
 	public string toString() {
-		string what = isFill(self.piece) ? "the filled part" : isMark(self.piece) ? "the mark" : "the text";
+		string what = isFill(self.piece) ? "the filled part" : isMark(self.piece) ? "the mark" : self.label || "the text";
 		return f"{self.piece} {stateIn(self.part)}: {what} {self.color} has a contrast of {tenth(self.contrast)} to {self.ground}, and needs {tenth(self.least)}. {closest(self.color, self.ground, self.least)} has it";
 	}
 }
@@ -43,6 +45,9 @@ const i64 GRADIENT_STEPS = 8;
 /// What's behind a piece is what the theme itself has in that place. Through a material a person can see anything, so nobody can promise
 /// a contrast there: it's measured on the theme's own window, and on the solid color that stands in for the material. On a picture a text needs
 /// a ground of its own, which is measured over white and over black.
+///
+/// Labels are asked for in each place too: in the colors that an app can give them, in the theme's own color for each `Font`, and while they stand
+/// for work. The last ones get weaker and stronger, so they need the contrast where a person reads them best.
 public class Legibility {
 	private const DrawnTheme theme;
 	/// For each piece and each limit every pair of colors once, in the first state in which it has them.
@@ -69,6 +74,7 @@ public class Legibility {
 		for (u8 place = 0; place < PLACES; place += 1) {
 			self.grounds.push(self.groundsOf(shown, Place(place), mode));
 		}
+		self.askLabels(shown, mode);
 		for (u8 number = 0; number < PIECES; number += 1) {
 			Piece piece = Piece(number);
 			if (isShown(piece)) {
@@ -80,6 +86,56 @@ public class Legibility {
 						}
 					}
 				}
+			}
+		}
+	}
+
+	/// Asks for labels wherever one can stand.
+	private void askLabels(Appearance shown, ThemeMode mode) {
+		for (u8 number = 0; number < PLACES; number += 1) {
+			Place place = Place(number);
+			if (place == Place.Field || place == Place.Picture) {
+				// No label stands in a field, and what one on a picture has behind it is up to the app.
+				continue;
+			}
+			Part part = self.theme.part(Piece.Window, 200.0, mode);
+			part.place = place;
+			for ink in [Ink.TextPrimary, Ink.TextSecondary, Ink.Accent, Ink.Danger, Ink.Warning, Ink.Success] {
+				self.askLabel(part, [part.ink(ink)], f"a label in {ink}");
+			}
+			for piece in [Piece.Window, Piece.Card, Piece.Row, Piece.Header] {
+				for role in [Font.Caption, Font.Body, Font.Subheadline, Font.Headline, Font.Title, Font.LargeTitle] {
+					Color? own = shown.textColor(piece, role, part);
+					if (own != null) {
+						self.askLabel(part, [own], f"a label in {role}");
+					}
+				}
+			}
+			part.isBusy = true;
+			for ink in [Ink.TextPrimary, Ink.TextSecondary] {
+				Vector<Color> colors = [];
+				for beat in [0, 1] {
+					part.beat = beat;
+					Look look = shown.busyWords(part.ink(ink), part);
+					colors.extend([faded(look.text.from, look.opacity), faded(look.text.to, look.opacity)]);
+				}
+				self.askLabel(part, colors, f"a label in {ink} that stands for work");
+			}
+		}
+	}
+
+	/// Looks at a label that has each of `colors` at some time.
+	private void askLabel(Part part, Vector<Color> colors, string label) {
+		self.asked += 1;
+		f64 least = themeMinContrast(part.mode);
+		for ground in self.grounds[i64(part.place)] {
+			Color best = colors[0].over(ground);
+			for color in colors {
+				Color shown = color.over(ground);
+				best = shown.contrast(ground) > best.contrast(ground) ? shown : best;
+			}
+			if (best.contrast(ground) < least && self.faults.length < self.most) {
+				self.keep(Unreadable(holderOf(part.place), part, best, ground, best.contrast(ground), least, label));
 			}
 		}
 	}
