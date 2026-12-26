@@ -414,8 +414,8 @@ class Scale(unittest.TestCase):
             return 1
 
         def built(saved):
-            engine = queries.Engine(queries.as_rules(file, declaration, parse, module, modules), saved, [],
-                                    mock.Mock(next=lambda wait: None), None)
+            engine = queries.Engine(queries.as_rules(file, declaration, parse, module, modules), queries.Graph(saved),
+                                    [], mock.Mock(next=lambda wait: None), None)
             for each in reads:
                 engine.change(("file", each), reads[each])
             engine.run(("modules",))
