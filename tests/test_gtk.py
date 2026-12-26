@@ -133,7 +133,7 @@ void use(GtkWindow window, GtkBackend backend) {
 			wait(backend, 0.5);
 			Console.print(f"the system's again, places: {places(backend, session)}");
 			FrameBuffer former = pictureOf(session);
-			volume.value = 0.9;
+			commands.press("count.add");
 			FrameBuffer atOnce = pictureOf(session);
 			wait(backend, 0.5);
 			Console.print(f"a picture has the change at once: {atOnce.surface.bytes != former.surface.bytes}, and all of it: {atOnce.surface.bytes == pictureOf(session).surface.bytes}");
