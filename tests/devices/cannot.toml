@@ -25,7 +25,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10"]
+on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
 	"tests.test_memory_range.Ranges.test_a_checked_read_or_write_leaves_its_throw_out_of_the_function_that_uses_it",
@@ -41,7 +41,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["android", "android-10"]
+on = ["android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 ]
@@ -96,4 +96,157 @@ why = "the peer is on this computer, and adb's bridge accepts each connection it
 on = ["android", "android-10"]
 tests = [
 	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_errors.Errors.test_a_checked_division_leaves_its_throw_out_of_the_function_that_uses_it",
+	"tests.test_errors.Errors.test_error_diagnostics_and_c_abi",
+	"tests.test_strings.Strings.test_a_text_that_is_too_long_for_quotes_in_c",
+	"tests.test_strings.Strings.test_f_strings_format_text_numbers_bools_and_formattable_objects",
+	"tests.test_strings.Strings.test_string_literals_print_escape_and_measure_utf8_bytes",
+]
+
+[[cannot]]
+why = "looks at this computer: at the numbers that its C headers give errors and signals. A page has WASI's for errors, and no signals"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_system_codes.TestSystemCodes.test_a_signal_has_the_number_that_the_headers_give_it",
+	"tests.test_system_codes.TestSystemCodes.test_an_errno_has_the_number_that_the_headers_give_it",
+]
+
+[[cannot]]
+why = "a page doesn't tell a program how much memory it has used"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics",
+]
+
+[[cannot]]
+why = "a page has no sockets"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"setUpClass (tests.test_crypto_memory.TestSecretsAreWiped)",
+	"setUpClass (tests.test_net_limits.TestChannelStream)",
+	"setUpClass (tests.test_net_limits.TestDefaultDeadlines)",
+	"setUpClass (tests.test_net_sockets.TestNames)",
+	"setUpClass (tests.test_net_sockets.TestSockets)",
+	"setUpClass (tests.test_net_trust.TestTrust)",
+	"setUpClass (tests.test_stdlib_tls_records.TestRecordPath)",
+	"tests.test_crypto_answers.TestBrokenRandomSource.test_nothing_goes_on_without_random_numbers",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_and_hrr",
+	"tests.test_net_limits.TestInsideSpawn.test_channel",
+	"tests.test_net_limits.TestInsideSpawn.test_http",
+	"tests.test_net_limits.TestInsideSpawn.test_tcp",
+	"tests.test_net_limits.TestInsideSpawn.test_tls_client",
+	"tests.test_net_limits.TestInsideSpawn.test_udp_names_and_signatures",
+	"tests.test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads",
+	"tests.test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline",
+	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_peer_that_never_reads",
+	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_slow_peer_has_one_deadline",
+	"tests.test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_unix_loopback_and_dns",
+	"tests.test_stdlib_tls.TestStdlibTls13.test_adversarial_memory_transport_tls_and_http_framing",
+	"tests.test_stdlib_tls.TestStdlibTls13.test_closes_obligations_and_cross_target_check_only",
+	"tests.test_stdlib_tls.TestStdlibTls13.test_hello_retry_request_key_share_rules",
+	"tests.test_stdlib_tls.TestStdlibTls13.test_pure_btrc_tls13_loopback_p384_mtls_exporter_ipv6_timeout_and_hrr",
+	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_client",
+	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_server",
+	"tests.test_stdlib_x509.TestStdlibX509AndCrypto.test_asn1_hardening_and_x509_v3_critical_nameconstraints_dfs_and_truststore",
+	"tests.test_stdlib_x509.TestStdlibX509AndCrypto.test_directory_name_constraints_and_distrusted_certificates",
+]
+
+[[cannot]]
+why = "a browser lets a page read the answers only of servers that allow it, which the servers of these tests don't"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_net_http.TestHttp.test_a_redirect_out_of_https_is_refused",
+	"tests.test_net_http.TestHttp.test_one_limit_holds_for_the_whole_request",
+	"tests.test_net_http.TestHttp.test_redirects_to_another_server",
+	"tests.test_net_http.TestHttp.test_redirects_to_the_same_server",
+	"tests.test_net_uploads.TestUploads.test_a_refusal_ends_the_upload",
+	"tests.test_net_uploads.TestUploads.test_a_server_that_gives_no_answer",
+	"tests.test_net_uploads.TestUploads.test_an_answer_is_read_after_the_write_has_failed",
+	"tests.test_net_uploads.TestUploads.test_an_answer_of_what_is_still_being_sent",
+	"tests.test_net_uploads.TestUploads.test_an_answer_that_never_ends",
+	"tests.test_net_uploads.TestUploads.test_interim_answers_do_not_end_the_upload",
+]
+
+[[cannot]]
+why = "a page has no folders, and its files have no links, owners, modes or times"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_mapped_file_normal_empty_errors_and_closes_e0141",
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write",
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle",
+	"tests.test_system_files.TestSystemFiles.test_a_copy_that_fails_keeps_the_old_file",
+	"tests.test_system_files.TestSystemFiles.test_a_file_that_may_not_be_written_is_not_replaced",
+	"tests.test_system_files.TestSystemFiles.test_a_time_before_1970",
+	"tests.test_system_files.TestSystemFiles.test_atomic_write_keeps_the_mode",
+	"tests.test_system_files.TestSystemFiles.test_atomic_write_that_fails_leaves_nothing_behind",
+	"tests.test_system_files.TestSystemFiles.test_atomic_write_to_the_longest_name",
+	"tests.test_system_files.TestSystemFiles.test_atomic_write_uses_the_umask_for_a_new_file_and_a_given_mode_as_it_is",
+	"tests.test_system_files.TestSystemFiles.test_atomic_write_writes_through_links",
+	"tests.test_system_files.TestSystemFiles.test_copy_keeps_the_mode",
+	"tests.test_system_files.TestSystemFiles.test_copy_onto_itself_keeps_the_file",
+	"tests.test_system_files.TestSystemFiles.test_copy_over_a_file_keeps_that_files_mode",
+	"tests.test_system_files.TestSystemFiles.test_copy_to_a_device_leaves_the_device",
+	"tests.test_system_files.TestSystemFiles.test_copy_writes_through_a_link",
+	"tests.test_system_files.TestSystemFiles.test_create_all_reads_the_path_as_the_system_does",
+	"tests.test_system_files.TestSystemFiles.test_free_bytes",
+	"tests.test_system_files.TestSystemFiles.test_info_has_nanoseconds_and_the_identity",
+	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
+	"tests.test_system_files.TestSystemFiles.test_read_what_tells_no_size",
+	"tests.test_system_files.TestSystemFiles.test_reading_takes_the_memory_of_the_file_once",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_of_a_deep_tree",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_of_a_link_removes_the_link",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_refuses_a_path_that_names_no_entry",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_removes_links_and_not_what_they_name",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_says_what_it_may_not_remove",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_stays_in_its_folder_for_any_name",
+	"tests.test_system_files.TestSystemFiles.test_the_real_path",
+	"tests.test_system_files.TestSystemFiles.test_the_temporary_folder_is_read_as_the_system_reads_it",
+	"tests.test_system_files.TestSystemFiles.test_walk",
+	"tests.test_system_files.TestSystemFiles.test_walk_says_which_folder_it_may_not_enter",
+	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
+]
+
+[[cannot]]
+why = "a page has no processes, no environment and no POSIX"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection",
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
+]
+
+[[cannot]]
+why = "a page doesn't give a program the file that it was made from"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_binary_symbols_elf64_macho64_pecoff_and_self_exe",
+]
+
+[[cannot]]
+why = "looks at this computer: limits the memory of the program there, and a browser is several programs"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises",
+]
+
+[[cannot]]
+why = "looks at this computer: at its Vulkan drivers"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_draws_the_scenes_as_the_rules_allow",
+]
+
+[[cannot]]
+why = "btrc has no WebGPU backend yet, so a page has only the software device"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
 ]
