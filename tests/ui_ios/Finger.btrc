@@ -1,0 +1,163 @@
+//! Finger: what a person does with the controls of UIKit that this app shows, and what they read.
+//!
+//! No program can make a touch of UIKit's own. So it looks which view gets a touch at a place, and calls that one as UIKit does then.
+
+import PhoneApp.RawFinger;
+
+const u64 UTF8_TEXT = 4;
+const u64 TOUCH_UP_INSIDE = 1 << 6;
+const u64 VALUE_CHANGED = 1 << 12;
+
+NSString textForUIKit(string text) {
+	return NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
+}
+
+string textFromUIKit(NSString? from) {
+	NSData? data = from != null ? NSString_dataUsingEncoding_allowLossyConversion(from, UTF8_TEXT, true) : null;
+	if (data == null || NSData_length(data) == 0) {
+		return "";
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
+	NSData_getBytes_length(data, bytes);
+	return string.fromBytes(bytes);
+}
+
+/// All views in `view`, from the back to the front, without the hidden ones.
+void collect(UIView view, Vector<UIView> into) {
+	if (UIView_isHidden(view)) {
+		return;
+	}
+	into.push(view);
+	NSArray inside = UIView_subviews(view);
+	for (u64 i = 0; i < NSArray_count(inside); i += 1) {
+		UIView? each = NSArray_objectAtIndex(inside, i);
+		if (each != null) {
+			collect(each, into);
+		}
+	}
+}
+
+struct Finger {
+	private const UIView window;
+
+	Finger() {
+		UIView? window = UIApplication_keyWindow(UIApplication_sharedApplication());
+		if (window == null) {
+			throw StateError("the app has no window");
+		}
+		self.window = window;
+	}
+
+	private Vector<UIView> views {
+		get {
+			Vector<UIView> all = [];
+			collect(self.window, all);
+			return all;
+		}
+	}
+
+	/// The control that VoiceOver calls `spoken`, if all of it is in the window and a touch in its middle gets to it.
+	private UIView reach(string spoken) {
+		CGRect whole = UIView_bounds(self.window);
+		for view in self.views {
+			if (!UIView_isUserInteractionEnabled(view) || textFromUIKit(UIView_accessibilityLabel(view)) != spoken) {
+				continue;
+			}
+			CGRect at = UIView_convertRect_toView(view, UIView_bounds(view), self.window);
+			f64 right = at.origin.x + at.size.width;
+			f64 bottom = at.origin.y + at.size.height;
+			if (at.origin.x < 0.0 || at.origin.y < 0.0 || right > whole.size.width || bottom > whole.size.height) {
+				throw StateError(f"'{spoken}' is cut off: it ends at {right}, {bottom}");
+			}
+			UIView? hit = UIView_hitTest_withEvent(self.window, CGPoint(at.origin.x + at.size.width / 2.0, at.origin.y + at.size.height / 2.0), null);
+			if (hit == null || !UIView_isDescendantOfView(hit, view)) {
+				throw StateError(f"a touch on '{spoken}' gets to something else");
+			}
+			return view;
+		}
+		throw StateError(f"there's no control '{spoken}'");
+	}
+
+	void press(string button) {
+		UIControl_sendActionsForControlEvents(self.reach(button), TOUCH_UP_INSIDE);
+	}
+
+	void flip(string flag) {
+		UIView view = self.reach(flag);
+		UISwitch_setOn_animated(view, !UISwitch_isOn(view), true);
+		UIControl_sendActionsForControlEvents(view, VALUE_CHANGED);
+	}
+
+	/// Moves the knob of a slider to each of these values.
+	void slide(string slider, Vector<f64> values) {
+		UIView view = self.reach(slider);
+		for value in values {
+			UISlider_setValue_animated(view, f32(value), false);
+			UIControl_sendActionsForControlEvents(view, VALUE_CHANGED);
+		}
+	}
+
+	/// Where the knob of a slider is, in percent.
+	i64 knobOf(string slider) {
+		return i64(Math.round(f64(UISlider_value(self.reach(slider))) * 100.0));
+	}
+
+	/// Chooses the entry `title` of the menu that a tap on `picker` opens.
+	void choose(string picker, string title) {
+		UIMenuElement? menu = UIButton_menu(self.reach(picker));
+		if (menu == null) {
+			throw StateError(f"'{picker}' has no menu");
+		}
+		NSArray entries = UIMenu_children(menu);
+		for (u64 i = 0; i < NSArray_count(entries); i += 1) {
+			UIMenuElement? entry = NSArray_objectAtIndexedSubscript(entries, i);
+			if (entry != null && textFromUIKit(UIMenuElement_title(entry)) == title) {
+				UIMenuLeaf_performWithSender_target(entry, null, null);
+				return;
+			}
+		}
+		throw StateError(f"'{picker}' has no entry '{title}'");
+	}
+
+	/// Taps a field and types into it.
+	void type(string field, string text) {
+		UIView view = self.reach(field);
+		UIResponder_becomeFirstResponder(view);
+		for letter in text.codepoints {
+			UIKeyInput_insertText(view, textForUIKit(letter));
+		}
+	}
+
+	bool hasKeyboard(string field) {
+		return UIResponder_isFirstResponder(self.reach(field));
+	}
+
+	/// Scrolls the list, the only view that scrolls, to this part of its way.
+	void scroll(f64 part) {
+		for view in self.views {
+			if (class_getName(object_getClass(view)) == "UIScrollView") {
+				UIScrollView_setContentOffset(view, CGPoint(0.0, part * (UIScrollView_contentSize(view).height - UIView_bounds(view).size.height)));
+				return;
+			}
+		}
+		throw StateError("nothing scrolls");
+	}
+
+	/// The texts of all labels that begin with `start`, from the top to the bottom. The ones outside of the window aren't there.
+	Vector<string> textsWith(string start) {
+		f64 bottom = UIView_bounds(self.window).size.height;
+		Vector<(f64, string)> found = [];
+		for view in self.views {
+			if (class_getName(object_getClass(view)) != "UILabel") {
+				continue;
+			}
+			string text = textFromUIKit(UILabel_text(view));
+			CGRect at = UIView_convertRect_toView(view, UIView_bounds(view), self.window);
+			if (text.startsWith(start) && at.origin.y + at.size.height > 0.0 && at.origin.y < bottom) {
+				found.push((at.origin.y, text));
+			}
+		}
+		found.sortBy((each) => each.0);
+		return found.map((each) => each.1);
+	}
+}

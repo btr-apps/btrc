@@ -1,0 +1,119 @@
+//! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.Core.Time.Clock;
+import Library.UI.Items.ItemLayout;
+import Library.UI.View.{UI, View, Window};
+import PhoneApp.{Finger, RawFinger};
+
+/// Long enough for some frames, in which a slider comes to rest and the list shows its rows.
+const i64 BETWEEN_STEPS_NANOS = 300000000;
+
+/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error.
+class Steps {
+	private const MainQueue<i64> numbers;
+
+	Steps(Vector<@ui Function<void()>> steps) {
+		i64 count = steps.length;
+		MainQueue<i64> numbers = MainQueue<i64>((number) => {
+			try {
+				steps[number]();
+			} catch (IError error) {
+				Console.print(f"step {number + 1}: {error.message()}");
+				exit(1);
+			}
+			if (number == count - 1) {
+				exit(0);
+			}
+		});
+		MainSender<i64> sender = numbers.sender;
+		self.numbers = numbers;
+		VoidTask sending = spawn(() => {
+			for (i64 i = 0; i < count; i += 1) {
+				Clock.sleepNanos(BETWEEN_STEPS_NANOS);
+				sender.send(i);
+			}
+		});
+		sending.detach();
+	}
+}
+
+void main() {
+	i64 count = Runtime.args()[1].parseI64() || 0;
+	Steps? steps = null;
+	UI.run((commands) => {
+		Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Flag muted = commands.flag("sound.muted", "Start Muted");
+		Text name = commands.text("sound.name", "Name", "Studio");
+		Command reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		});
+		Vector<string> names = Vector<string>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			names.push(f"Row {i + 1}");
+		}
+		StateList<string> rows = StateList<string>(names);
+		@ui Function<void(string)> say = (done) => {
+			Finger finger = Finger();
+			Console.print(f"{done}: {device.value} {Math.round(volume.value * 100.0)}% {muted.value} {name.value}, {commands.undoCount} steps, knob {finger.knobOf("Volume")}%");
+		};
+		@ui Function<void(string)> sayRows = (done) => {
+			Vector<string> shown = Finger().textsWith("Row ");
+			Console.print(f"{done}: {shown[0]} to {shown[shown.length - 1]}, {shown.length < 40 ? "only those in the window" : "too many"}");
+		};
+		steps = Steps([
+			() => { Finger().flip("Start Muted"); },
+			() => {
+				say("switch");
+				Finger().slide("Volume", [0.7, 0.5, 0.3]);
+			},
+			() => {
+				say("slider");
+				Finger().choose("Output Device", "Headphones");
+			},
+			() => {
+				say("picker");
+				Finger().type("Name", " 2");
+			},
+			() => {
+				say(f"field, keyboard {Finger().hasKeyboard("Name")}");
+				Finger().type("Name", "\n");
+			},
+			() => {
+				say(f"return, keyboard {Finger().hasKeyboard("Name")}");
+				// The knob still glides when the button is pressed, and UIKit moves it after that too.
+				Finger().slide("Volume", [0.4, 0.2]);
+				Finger().press("Reset Sound");
+				Finger().slide("Volume", [0.15, 0.1]);
+			},
+			() => {
+				say("reset while the knob glides");
+				Finger().slide("Volume", [0.6]);
+			},
+			() => {
+				say("slider again");
+				commands.undo();
+				commands.undo();
+			},
+			() => {
+				say("undo of both");
+				sayRows("list");
+				Finger().scroll(0.5);
+			},
+			() => {
+				sayRows("middle");
+				Finger().scroll(1.0);
+			},
+			() => { sayRows("end"); },
+		]);
+		return [UI.window("Phone", 390.0, 800.0).body(UI.column([
+			UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
+			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), Selection()).grow(),
+		]))];
+	});
+}

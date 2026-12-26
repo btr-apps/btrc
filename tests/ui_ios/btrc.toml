@@ -1,0 +1,50 @@
+# The app that tests/test_ui_ios.py uses on an iPhone. It looks at UIKit through a small binding of its own, so what it finds is what
+# any other program would find there.
+[package]
+name = "PhoneApp"
+stdlib = ["Library.Core", "Library.Commands", "Library.UI"]
+
+[[native.libraries]]
+os = ["ios", "ipados"]
+modules = ["PhoneApp.RawFinger"]
+framework = "UIKit"
+
+[[native.bindings]]
+module = "PhoneApp.RawFinger"
+os = ["ios", "ipados"]
+sdk-header = [
+	"stdlib.h", "objc/runtime.h", "CoreGraphics/CGGeometry.h", "Foundation/NSString.h", "Foundation/NSData.h", "Foundation/NSArray.h",
+	"UIKit/UIKit.h",
+]
+symbols = [
+	"exit", "object_getClass", "class_getName",
+	"NSString.stringWithCharacters:length:", "NSString.dataUsingEncoding:allowLossyConversion:", "NSData.length", "NSData.getBytes:length:",
+	"NSArray.count", "NSArray.objectAtIndex:", "NSArray.objectAtIndexedSubscript:",
+	"UIApplication.sharedApplication", "UIApplication.keyWindow",
+	"UIView.subviews", "UIView.bounds", "UIView.isHidden", "UIView.isUserInteractionEnabled", "UIView.accessibilityLabel",
+	"UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
+	"UIControl.sendActionsForControlEvents:", "UISwitch.isOn", "UISwitch.setOn:animated:", "UISlider.value", "UISlider.setValue:animated:",
+	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
+	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UILabel.text",
+	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
+]
+
+[native.bindings.resources]
+ObjcClass = { types = ["Class"], ownership = "borrowed" }
+UIView = { types = [
+	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UISlider", "UISwitch", "UIScrollView", "UIKeyInput",
+] }
+UIApplication = { types = ["UIApplication"] }
+UIEvent = { types = ["UIEvent"] }
+UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf"] }
+NSArray = { types = ["NSArray"] }
+NSString = { types = ["NSString"] }
+NSData = { types = ["NSData"] }
+
+# What an `id` is.
+[native.bindings.overrides]
+object_getClass = { parameters = { obj = "handle:UIView" } }
+class_getName = { result = "text" }
+"NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
+"NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
+"UIMenuLeaf.performWithSender:target:" = { parameters = { sender = "nullable_handle:UIView", target = "nullable_handle:UIView" } }
