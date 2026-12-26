@@ -1,5 +1,6 @@
 //! KeptResults: what came of the tests of a program, kept in the store under the hash of the program.
 
+import BtrcTest.OwnFiles;
 import Library.Core.Bytes.Hex;
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
@@ -39,27 +40,8 @@ public class KeptResults {
 	private const string packages;
 
 	public KeptResults(string store) {
-		self.programs = KeptResults.folderIn(store, "programs");
-		self.packages = KeptResults.folderIn(store, "packages");
-	}
-
-	/// The folder of the store for one kind of results. It has to be there itself and not a link: `sweep` deletes files in it.
-	private static string folderIn(string store, string kind) {
-		string folder = Path.join(Path.join(store, "tests"), kind);
-		Directory.createAll(folder);
-		string real = File.realPath(folder);
-		if (real != Path.join(Path.join(File.realPath(store), "tests"), kind)) {
-			throw StateError(f"{folder} is {real}, and that isn't in {store}: nothing was changed");
-		}
-		return real;
-	}
-
-	/// The file with this name in one of these folders. Every file that is written or deleted here goes through it.
-	private static string fileIn(string folder, string name) {
-		if (name.isEmpty || name == "." || name == ".." || Path.fileName(name) != name) {
-			throw StateError(f"'{name}' is no name of a file in {folder}: nothing was changed");
-		}
-		return Path.join(folder, name);
+		self.programs = ownFolder(store, ["tests", "programs"]);
+		self.packages = ownFolder(store, ["tests", "packages"]);
 	}
 
 	/// The hash of a program and of the files that its tests read.
@@ -108,8 +90,8 @@ public class KeptResults {
 	/// Puts a file in place of another in one step, for others that read it now. It doesn't wait for the disk as `File.atomicWriteText`
 	/// does, which takes minutes on a computer with a busy one: a file that a power failure damages counts as none.
 	private static void put(string folder, string name, string text) {
-		string path = KeptResults.fileIn(folder, name);
-		string made = KeptResults.fileIn(folder, f"{name}.{Clock.monotonicNanos()}");
+		string path = ownFile(folder, name);
+		string made = ownFile(folder, f"{name}.{Clock.monotonicNanos()}");
 		File.writeText(made, text);
 		File.rename(made, path);
 	}
@@ -118,7 +100,7 @@ public class KeptResults {
 	public void sweep(i64 nowSeconds) {
 		for each in Directory.list(self.programs) {
 			if (each.isFile && File.info(each.path).modifiedSec < nowSeconds - KEEP_SECONDS) {
-				File.remove(KeptResults.fileIn(self.programs, each.name));
+				File.remove(ownFile(self.programs, each.name));
 			}
 		}
 	}
