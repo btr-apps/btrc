@@ -200,7 +200,7 @@ class TestUploads(LimitsTestCase):
         # until the server has closed the connection, and fails.
         for tls in (False, True):
             with self.subTest(tls=tls):
-                self.assertEqual(self.post(refuses_the_head, tls, 10, header=SIZE)[0], "431 long")
+                self.assertEqual(self.post(refuses_the_head, tls, 10, header=SIZE // 3)[0], "431 long")
 
     def test_a_server_that_gives_no_answer(self) -> None:
         for tls in (False, True):
