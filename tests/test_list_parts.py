@@ -88,7 +88,7 @@ void main() {
 		i64 runs = 0;
 		bindings.add(() => {
 			runs += 1;
-			IItems<i64> soFar = shown.soFar;
+			IItems<i64> soFar = shown.soFar(0, 40);
 			i64 rows = Math.min(soFar.length, 40);
 			firsts.clear();
 			for (i64 i = 0; i < rows; i += 1) { firsts.push(soFar.get(i)); }
@@ -248,7 +248,7 @@ void main() {
 	least.value = 4;
 	Bindings view = Bindings();
 	i64 rows = 0;
-	view.add(() => { rows = slow.soFar.length; });
+	view.add(() => { rows = slow.soFar(0, 40).length; });
 	// New bindings run once more for what was written before they were there.
 	view.runChanged();
 	i64 part = rows;
@@ -257,6 +257,105 @@ void main() {
 	i64 all = slow.length;
 	view.runChanged();
 	Console.print(f"{wasRunning} {part < all} {rows == all} {slow.isRunning} {all == Wanted(list, 4).rows.length}");
+}
+"""
+
+# A view of 40 rows that jumps about while filters change. What it shows is right in every frame.
+SHOWN = """
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Math.Random;
+import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList};
+
+const i64 ROOM = 40;
+
+/// Shows rows as UI.items does: it asks for those at its place, and again as long as that is another one.
+class View {
+	public Vector<Handle<i64>> keys = [];
+	public i64 first = 0;
+	public i64 wanted = 0;
+	public void show(Filtered<i64> all) {
+		IItems<i64> items = all.soFar(self.first, ROOM);
+		for (i64 round = 0; round < 3; round += 1) {
+			i64 length = items.length;
+			// The first row that was shown and is still there stays the first one.
+			i64 kept = -1;
+			for (i64 i = 0; self.wanted < 0 && i < self.keys.length && kept < 0; i += 1) { kept = items.placeOf(self.keys[i]); }
+			self.first = Math.clamp(self.wanted >= 0 ? self.wanted : Math.max(0, kept), 0, Math.max(0, length - ROOM));
+			items = all.soFar(self.first, ROOM);
+			if (items.length == length) { break; }
+		}
+		self.keys.clear();
+		for (i64 i = self.first; i < Math.min(items.length, self.first + ROOM); i += 1) {
+			self.keys.push(items.keyAt(i));
+			if (items.get(i) < 0) { throw StateError("no number"); }
+		}
+		self.wanted = -1;
+	}
+}
+
+/// Whether the view has rows of the filter only, and none is missing between two of them.
+bool isRight(StateList<i64> list, Vector<Handle<i64>> keys, i64 parts) {
+	i64 before = -1;
+	for key in keys {
+		i64 place = list.placeOf(key);
+		if (place <= before || list[place] % parts != 0) { return false; }
+		for (i64 at = before + 1; before >= 0 && at < place; at += 1) { if (list[at] % parts == 0) { return false; } }
+		before = place;
+	}
+	return true;
+}
+
+void main() {
+	Random random = Random(5);
+	StateList<i64> list = StateList<i64>();
+	Vector<i64> many = [];
+	for (i64 i = 0; i < ROWS; i += 1) { many.push(random.nextRange(0, 1000000)); }
+	list.addAll(many);
+	State<i64> parts = State(1);
+	Filtered<i64> plain = list.filtered((each) => each % parts.value == 0);
+	Filtered<i64> threads = list.filteredBy(() => {
+		i64 now = parts.value;
+		return (each) => each % now == 0;
+	});
+	i64 frames = 0;
+	i64 partial = 0;
+	Vector<string> wrong = [];
+	Vector<i64> filters = [2, 3, 1, 5000, 7, 100, 1, 999983, 3, 20000, 1000001, 2, 1];
+	for shown in [plain, threads] {
+		View view = View();
+		Bindings bindings = Bindings();
+		bindings.add(() => { view.show(shown); });
+		for (i64 turn = 0; turn < 60; turn += 1) {
+			parts.value = filters[turn % filters.length];
+			i64 settled = 0;
+			for (i64 frame = 0; frame < 3000 && settled < 2; frame += 1) {
+				if (frame > 0) { MainThread.waitForValues(2000000); }
+				if (frame < 40 && random.nextRange(0, 4) == 0) {
+					// A scroll to another place, or a change of the list.
+					i64 length = shown.soFar(view.first, ROOM).length;
+					i64 kind = random.nextRange(0, 5);
+					view.wanted = kind == 0 ? 0 : (kind == 1 ? length : random.nextRange(0, length + 1));
+				}
+				if (random.nextRange(0, 6) == 0 && !view.keys.isEmpty) {
+					Selection some = Selection();
+					some.add(view.keys[random.nextRange(0, view.keys.length)]);
+					i64 kind = random.nextRange(0, 3);
+					if (kind == 0) { list.remove(some); } else if (kind == 1) { list.move(some, random.nextRange(0, list.length + 1)); } else { list.insert(list.placeOf(view.keys[0]), 0); }
+				}
+				bindings.runChanged();
+				if (view.wanted >= 0) { view.show(shown); }
+				frames += 1;
+				bool isRunning = shown.isRunning;
+				partial += isRunning ? 1 : 0;
+				settled += isRunning ? 0 : 1;
+				if (!isRight(list, view.keys, parts.value)) { wrong.push(f"turn {turn}, frame {frame}, filter {parts.value}, from {view.first} on"); }
+				if (!isRunning && view.keys.length != Math.min(shown.length, ROOM)) { wrong.push(f"turn {turn}, frame {frame}: {view.keys.length} of {shown.length}"); }
+			}
+			if (settled < 2) { wrong.push(f"turn {turn} never ends"); }
+		}
+	}
+	Console.print(f"wrong {wrong}, partial {partial > 50} of {frames > 200}");
 }
 """
 
@@ -404,6 +503,9 @@ class ListParts(test_stdlib_ui.UiProgram):
 
     def test_a_program_reads_all_rows_of_a_new_filter(self):
         self.assertEqual(self._run_ui_prog(WHOLE.replace("ROWS", "100000")), ["wrong []", "true true true false true"])
+
+    def test_a_view_shows_only_rows_that_a_new_filter_lets_through(self):
+        self.assertEqual(self._run_ui_prog(SHOWN.replace("ROWS", "100000")), ["wrong [], partial true of true"])
 
     def test_a_tree_is_what_a_new_one_would_be(self):
         self.assertEqual(self._run_ui_prog(TREE), ["true", "true", "1019 1 253", "allocated 0"])

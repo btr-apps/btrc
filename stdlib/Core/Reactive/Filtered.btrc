@@ -58,13 +58,20 @@ public class Filtered<T> implements IItems<T> {
 		return self.rows.placeOf(key, true);
 	}
 
-	/// The rows as far as they're known, for a view that can't wait for a new filter. Those that it shows are right at once. All others
-	/// stay as they were until it's their turn in one of the next frames, and what reads them runs again then.
+	/// The rows for a view that can't wait for a new filter: it shows them from the one at `first` on and has room for `count`, also if
+	/// there are fewer. `UI.items` calls this in each frame before it reads rows, and again if `length` says that it's at another place.
+	///
+	/// The rows that the view shows are right at once. All others stay as they were until it's their turn in one of the next frames, and
+	/// what reads them runs again then. If the filter lets so few items through that there's no time to fill the view, these are only the
+	/// rows that have been found, until there are enough.
 	///
 	/// With `filtered` the main thread takes half a millisecond of each frame for them, which is enough for ten thousand quick looks.
 	/// With `filteredBy` other threads look at them, which pays for a function that takes longer than a copy of an item, such as a
 	/// search.
-	public IItems<T> soFar { get => self.shown; }
+	public IItems<T> soFar(i64 first, i64 count) {
+		self.rows.show(first, count);
+		return self.shown;
+	}
 
 	/// Whether there are items left that `soFar` doesn't know the newest filter's answer for.
 	public bool isRunning { get => self.rows.isRunning(); }
@@ -96,5 +103,8 @@ class RowsSoFar<T> implements IItems<T> {
 		return self.rows.placeOf(key, false);
 	}
 
-	public IItems<T> soFar { get => self; }
+	public IItems<T> soFar(i64 first, i64 count) {
+		self.rows.show(first, count);
+		return self;
+	}
 }
