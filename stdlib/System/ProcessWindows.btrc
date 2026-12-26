@@ -20,9 +20,9 @@ import Library.System.RawWinProc;
 import Library.System.Signal;
 import Library.System.WinChildPipe;
 import Library.System.WinOwnedHandle;
+import Library.System.WinProcessEnd;
 import Library.System.WinProcessFormat;
 
-const i32 WIN_SIGNAL_EXIT_BASE = 128;
 const u32 WIN_ENDED_EXIT_CODE = 1;
 /// How long a child that was ended may take to be gone before nobody waits for it any more.
 const u32 WIN_CHILD_END_MILLIS = 1000;
@@ -99,19 +99,7 @@ class PlatformChildProcess {
 		if (h == null) {
 			return;
 		}
-		SignalFacts facts = signalFacts(sig);
-		if (!facts.isEnd) {
-			throw PlatformError("ChildProcess.kill", kind = ErrorKind.Unsupported, detail = f"Windows can only end a process, not send it {sig}");
-		}
-		u32 exitCode = u32(WIN_SIGNAL_EXIT_BASE + facts.linux);
-		try {
-			TerminateProcess(h, exitCode);
-		} catch (PlatformError e) {
-			// Windows denies access to a process that has already exited, which on POSIX is no error before `wait`.
-			if (winWaitSingleChecked(h, 0) != u32(WAIT_OBJECT_0())) {
-				throw e;
-			}
-		}
+		endWinProcess(h, winExitCodeOf(sig, "ChildProcess.kill"));
 	}
 
 	@closes @noThrow void close() {

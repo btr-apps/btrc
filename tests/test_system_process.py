@@ -36,6 +36,7 @@ import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.MappedFile;
+import Library.System.OtherProcess;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
@@ -216,6 +217,19 @@ void run(string command, string a, string b) {
 		Console.print(f"{clocks} {infos} {Runtime.allocationCount() - start} {sum >= 0}");
 	} else if (command == "peak") {
 		Console.print(ProcessMetrics.sample().peakRSSBytes / 1048576);
+	} else if (command == "end") {
+		i32 pid = i32(a.parseI64() || 0);
+		OtherProcess? found = OtherProcess.find(pid);
+		if (found == null) {
+			Console.print("none");
+			return;
+		}
+		bool ran = found.isRunning;
+		found.kill(Signal.SIGKILL);
+		while (found.isRunning) {
+			Clock.sleepMillis(1);
+		}
+		Console.print(f"{ran} {OtherProcess.find(pid) == null}");
 	} else if (command == "sample") {
 		ProcessMetrics.sample();
 		i64 start = Runtime.allocationCount();
@@ -667,6 +681,14 @@ class TestSystemProcess(unittest.TestCase):
         # It can't find out what a child would get, so it says that instead of handing something over.
         child = self.start("full", "echo started", through=(sys.executable, "-c", self.LOWERED))
         self.assertRegex(child.communicate(timeout=60)[0], "^error .* 24\n$")
+
+    def test_a_process_of_another_program_can_be_ended(self):
+        with subprocess.Popen(["sleep", "60"]) as other:
+            self.addCleanup(other.kill)
+            self.assertEqual(self.run_tool("end", str(other.pid)), "true true")  # though nobody has waited for it
+            self.assertEqual(other.wait(60), -signal.SIGKILL)
+            self.assertEqual(self.run_tool("end", str(other.pid)), "none")
+        self.assertEqual(self.run_tool("end", "0"), "none")
 
     @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
     def test_a_child_gets_every_byte_of_a_variable(self):
