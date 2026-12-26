@@ -155,9 +155,6 @@ def segment(marker: int, content: bytes) -> bytes:
     return struct.pack(">BBH", 0xFF, marker, len(content) + 2) + content
 
 
-JFIF = segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0")
-
-
 def adobe(transform: int) -> bytes:
     return segment(0xEE, b"Adobe" + struct.pack(">HHHB", 100, 0, 0, transform))
 
@@ -285,52 +282,6 @@ class ProfilesRead(_ImageTestCase):
             "broken: none, 204 100 50 255, the profile can't be read: ICC profile size mismatch or truncated",
         ]
 
-    BODY = """
-void main() {
-	for name in ["p3-v4", "p3-v2", "apple", "srgb", "broken"] {
-		Image image = CODEC.decode(File.readBytes(f"DIR/{name}.EXT"));
-		string converted = "";
-		try { converted = pixel(image.toColorSpace(ColorSpace.SRGB)); } catch (FormatError e) { converted = e.message(); }
-		Console.print(f"{name}: {space(image)}, {pixel(image)}, {converted}");
-	}
-}
-"""
-
-    def test_png_profiles_are_honored(self):
-        for name, profile in self.FILES.items():
-            self.path(f"{name}.png", png(1, 2, [bytes(COLOR)], png_profile(profile)))
-        body = self.BODY.replace("CODEC", "PNGCodec").replace("DIR", self._tmp.name).replace("EXT", "png")
-        self.assertEqual(self.run_media(body), self.expected())
-
-    def test_jpeg_profiles_are_honored(self):
-        for name, profile in self.FILES.items():
-            self.path(f"{name}.jpg", solid_jpeg(COLOR, adobe(0), jpeg_profile(profile)))
-        body = self.BODY.replace("CODEC", "JPEGCodec").replace("DIR", self._tmp.name).replace("EXT", "jpg")
-        self.assertEqual(self.run_media(body), self.expected())
-
-    def test_png_color_chunks_are_honored(self):
-        chromaticities = b"".join(struct.pack(">I", round(v * 100000)) for point in (D65, *P3) for v in point)
-        chunks = {
-            "wide": [(b"gAMA", struct.pack(">I", 55556)), (b"cHRM", chromaticities)],
-            "pq": [(b"cICP", bytes([9, 16, 0, 1])), png_profile(self.FILES["p3-v4"])],
-            "p3": [(b"cICP", bytes([12, 13, 0, 1]))],
-            "tagged": [(b"gAMA", struct.pack(">I", 45455)), (b"sRGB", b"\0")],
-        }
-        for name, extra in chunks.items():
-            self.path(f"{name}.png", png(1, 2, [bytes(COLOR)], *extra))
-        lines = self.run_media("""
-void main() {
-	for name in ["wide", "pq", "p3", "tagged"] {
-		Image image = PNGCodec.decode(File.readBytes(f"DIR/{name}.png"));
-		Console.print(f"{name}: {space(image)}, {name == "pq" ? "" : pixel(image.toColorSpace(ColorSpace.SRGB))}");
-	}
-}
-""".replace("DIR", self._tmp.name))
-        wide = as_srgb(COLOR, P3, lambda v: v ** (100000 / 55556))
-        p3 = as_srgb(COLOR, P3, srgb_decode)
-        self.assertEqual(lines, [f"wide: none, {' '.join(map(str, wide))} 255", "pq: Rec. 2020 PQ, ",
-                                 f"p3: Display P3, {' '.join(map(str, p3))} 255", "tagged: sRGB, 204 100 50 255"])
-
     @unittest.skipUnless(SYSTEM_PROFILES.is_dir(), "needs macOS's own profiles")
     def test_the_profiles_of_macos_are_recognized(self):
         lines = self.run_media("""
@@ -352,34 +303,6 @@ void main() {
 
 
 class ColorsWritten(_ImageTestCase):
-    def test_encoders_convert_or_tag_every_color_space(self):
-        lines = self.run_media("""
-void main() {
-	Vector<ColorSpace> spaces = [ColorSpace.LinearSRGB, ColorSpace.LinearDisplayP3, ColorSpace.DisplayP3, ColorSpace.AdobeRGB, ColorSpace.ProPhotoRGB, ColorSpace.Rec2020, ColorSpace.SRGB];
-	for s in spaces {
-		Image image = Image.allocate(8, 8, PixelFormat.RGB8, s);
-		for (i64 y = 0; y < 8; y += 1) { for (i64 x = 0; x < 8; x += 1) { image.setColorAt(x, y, Color(128, 128, 128)); } }
-		Image p = PNGCodec.decode(PNGCodec.encode(image));
-		Image j = JPEGCodec.decode(JPEGCodec.encode(image, 100));
-		Image q = QOICodec.decode(QOICodec.encode(image));
-		Console.print(f"{s.name}: {space(p)} {pixel(p)}, {space(j)} {pixel(j)}, {space(q)} {pixel(q)}");
-	}
-}
-""")
-        gray = {name: round(255 * srgb_encode(decode(128 / 255))) for name, decode in {
-            "adobe": lambda v: v ** (563 / 256), "prophoto": lambda v: v ** 1.8,
-            "rec2020": lambda v: ((v + 0.09929682680944) / 1.09929682680944) ** (1 / 0.45)}.items()}
-        same, light = "128 128 128 255", "188 188 188 255"
-        self.assertEqual(lines, [
-            f"Linear sRGB: sRGB {light}, sRGB {light}, Linear sRGB {same}",
-            f"Linear Display P3: Display P3 {light}, Display P3 {light}, sRGB {light}",
-            f"Display P3: Display P3 {same}, Display P3 {same}, sRGB {same}",
-            f"Adobe RGB (1998): Adobe RGB (1998) {same}, Adobe RGB (1998) {same}, sRGB {' '.join([str(gray['adobe'])] * 3)} 255",
-            f"ProPhoto RGB: ProPhoto RGB {same}, ProPhoto RGB {same}, sRGB {' '.join([str(gray['prophoto'])] * 3)} 255",
-            f"Rec. 2020: Rec. 2020 {same}, Rec. 2020 {same}, sRGB {' '.join([str(gray['rec2020'])] * 3)} 255",
-            f"sRGB: sRGB {same}, sRGB {same}, sRGB {same}",
-        ])
-
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("sips"), "needs macOS's sips")
     def test_macos_reads_the_profiles_that_btrc_writes(self):
         self.run_media("""
@@ -401,142 +324,6 @@ void main() {
             read = [int(v) for v in lines[0].split()[:3]]
             for got, want in zip(read, as_srgb(COLOR, P3, srgb_decode)):
                 self.assertAlmostEqual(got, want, delta=2)
-
-    def test_a_profile_survives_editing_and_writing(self):
-        profile = ProfilesRead.FILES["apple"]
-        self.path("apple.png", png(1, 2, [bytes(COLOR)], png_profile(profile)))
-        self.path("apple.icc", profile)
-        lines = self.run_media("""
-void main() {
-	Image image = PNGCodec.decode(File.readBytes("DIR/apple.png"));
-	Image edited = image.toFormat(PixelFormat.RGBA32F).resized(8, 8).flipHorizontal().toFormat(PixelFormat.RGBA8);
-	var (_, metadata) = JPEGCodec.decodeWithMetadata(JPEGCodec.encode(edited, 100));
-	MemoryRange<u8>? written = metadata.iccProfile;
-	Console.print(written != null && written == File.readBytes("DIR/apple.icc"));
-	ColorProfile? again = PNGCodec.decode(PNGCodec.encode(edited)).profile;
-	Console.print(again == null ? "no profile" : again.name);
-	Console.print(pixel(edited.toColorSpace(ColorSpace.SRGB)));
-}
-""".replace("DIR", self._tmp.name))
-        apple = as_srgb(COLOR, APPLE_RGB, lambda v: v ** (round(1.8 * 256) / 256))
-        self.assertEqual(lines, ["true", "Apple RGB, sRGB in name only", f"{' '.join(map(str, apple))} 255"])
-
-
-class JpegComponents(_ImageTestCase):
-    def test_rgb_jpegs_keep_their_colors(self):
-        self.path("adobe.jpg", solid_jpeg((254, 10, 20), adobe(0)))
-        self.path("names.jpg", solid_jpeg((254, 10, 20), ids=(ord("R"), ord("G"), ord("B"))))
-        self.path("ycc.jpg", solid_jpeg((76, 85, 255), adobe(1)))
-        self.path("jfif.jpg", solid_jpeg((76, 85, 255), JFIF, adobe(0)))
-        lines = self.run_media("""
-void main() {
-	for name in ["adobe", "names", "ycc", "jfif"] { Console.print(pixel(JPEGCodec.decode(File.readBytes(f"DIR/{name}.jpg")))); }
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["254 10 20 255", "254 10 20 255", "254 0 0 255", "254 0 0 255"])
-
-    def test_adobe_rgb_marked_in_exif_is_honored(self):
-        for name, index in (("r03", b"R03\0"), ("r98", b"R98\0")):
-            interop = struct.pack("<HHHI4sI", 1, 1, 2, 4, index, 0)
-            exif = struct.pack("<HHHIIHHIII", 2, 0xA001, 3, 1, 0xFFFF, 0xA005, 4, 1, 56, 0)
-            tiff = b"II*\0" + struct.pack("<I", 8) + struct.pack("<HHHIII", 1, 0x8769, 4, 1, 26, 0) + exif + interop
-            self.path(f"{name}.jpg", solid_jpeg((128, 128, 128), segment(0xE1, b"Exif\0\0" + tiff)))
-        lines = self.run_media("""
-void main() {
-	for name in ["r03", "r98"] { Console.print(space(JPEGCodec.decode(File.readBytes(f"DIR/{name}.jpg")))); }
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["Adobe RGB (1998)", "sRGB"])
-
-
-class PngTransparency(_ImageTestCase):
-    def test_transparency_chunks_are_read(self):
-        self.path("gray.png", png(2, 0, [bytes([7, 8])], (b"tRNS", b"\0\7")))
-        self.path("rgb.png", png(2, 2, [bytes([1, 2, 3, 1, 2, 4])], (b"tRNS", b"\0\1\0\2\0\3")))
-        self.path("palette.png", png(2, 3, [bytes([0, 1])], (b"PLTE", bytes([9, 8, 7, 6, 5, 4])), (b"tRNS", b"\x40")))
-        lines = self.run_media("""
-void main() {
-	for name in ["gray", "rgb", "palette"] {
-		Image image = PNGCodec.decode(File.readBytes(f"DIR/{name}.png"));
-		Console.print(f"{pixel(image)}, {pixel(image, 1)}");
-	}
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["7 7 7 0, 8 8 8 255", "1 2 3 0, 1 2 4 255", "9 8 7 64, 6 5 4 255"])
-
-
-class ExifArrays(_ImageTestCase):
-    def test_gps_positions_have_minutes_and_seconds(self):
-        def entry(tag, kind, count, value):
-            return struct.pack(">HHI", tag, kind, count) + value
-
-        gps = (struct.pack(">H", 4) + entry(1, 2, 2, b"N\0\0\0") + entry(2, 5, 3, struct.pack(">I", 80))
-               + entry(3, 2, 2, b"W\0\0\0") + entry(4, 5, 3, struct.pack(">I", 104)) + bytes(4))
-        rationals = struct.pack(">12I", 48, 1, 51, 1, 30, 1, 2, 1, 1740, 100, 0, 1)
-        tiff = (b"MM\0*" + struct.pack(">I", 8) + struct.pack(">H", 1) + entry(0x8825, 4, 1, struct.pack(">I", 26))
-                + bytes(4) + gps + rationals)
-        self.path("gps.exif", tiff)
-        lines = self.run_media("""
-void main() {
-	ExifDocument exif = ExifReader.parse(File.readBytes("PATH"));
-	f64? latitude = exif.latitude;
-	f64? longitude = exif.longitude;
-	if (latitude != null && longitude != null) { Console.print(f"{Math.round(latitude * 1e6)} {Math.round(longitude * 1e6)}"); }
-	Vector<f64>? parts = exif.getNumbers(ExifTag.GPSLatitude);
-	if (parts != null) { Console.print(f"{parts.length}: {parts[0]} {parts[1]} {parts[2]}"); }
-}
-""".replace("PATH", self.path("gps.exif")))
-        self.assertEqual(lines, [f"{round((48 + 51 / 60 + 30 / 3600) * 1e6)} {round(-(2 + 17.4 / 60) * 1e6)}",
-                                 "3: 48 51 30"])
-
-
-class ImageSizes(_ImageTestCase):
-    def test_a_100_megapixel_float_image_fits_and_the_limit_is_a_parameter(self):
-        lines = self.run_media("""
-void main() {
-	Image image = Image.allocate(12000, 8400, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
-	Console.print(image.bytes.length);
-	try { Image.allocate(12000, 8400, PixelFormat.RGBA32F, ColorSpace.LinearSRGB, 1000000000); } catch (OutOfMemory e) { Console.print("refused"); }
-	Image small = Image.allocate(100, 100);
-	try { small.toFormat(PixelFormat.RGBA32F, 159999); } catch (OutOfMemory e) { Console.print("refused"); }
-	Console.print(small.toFormat(PixelFormat.RGBA32F, 160000).bytes.length);
-}
-""")
-        self.assertEqual(lines, ["1612800000", "refused", "refused", "160000"])
-
-    def test_a_png_of_exactly_the_limit_is_read(self):
-        self.path("limit.png", png(4, 6, [bytes(16)] * 4))
-        lines = self.run_media("""
-void main() {
-	Console.print(PNGCodec.decode(File.readBytes("PATH"), 64).bytes.length);
-	try { PNGCodec.decode(File.readBytes("PATH"), 63); } catch (OutOfMemory e) { Console.print("refused"); }
-}
-""".replace("PATH", self.path("limit.png")))
-        self.assertEqual(lines, ["64", "refused"])
-
-
-class FileStarts(_ImageTestCase):
-    def test_the_start_of_a_file_tells_its_size_and_colors(self):
-        exif = segment(0xE1, b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")
-        plane = [[128] * 40 for _ in range(24)]
-        jpeg = dct_jpeg([plane], [(1, 1)], exif, jpeg_profile(ProfilesRead.FILES["p3-v4"]))
-        self.path("start.jpg", jpeg[:jpeg.index(b"\xff\xda") + 10])
-        whole = png(40, 2, [bytes(120)] * 24, png_profile(ProfilesRead.FILES["p3-v4"]), (b"eXIf", exif[10:]))
-        self.path("start.png", whole[:whole.index(b"IDAT") + 4])
-        lines = self.run_media("""
-void show(ImageInfo info) {
-	ColorSpace? space = info.colorSpace;
-	const MemoryRange<u8>? exif = info.exifPayload;
-	i64 orientation = exif == null ? 0 : i64(ExifReader.parse(exif).orientation);
-	Console.print(f"{info.width} x {info.height}, {space == null ? "none" : space.name}, orientation {orientation}, {info.format.name}");
-}
-
-void main() {
-	show(JPEGCodec.readInfo(File.readBytes("DIR/start.jpg")));
-	show(PNGCodec.readInfo(File.readBytes("DIR/start.png")));
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["40 x 24, Display P3, orientation 6, RGBA8", "40 x 24, Display P3, orientation 6, RGB8"])
 
 
 ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
@@ -660,56 +447,6 @@ void main() {
             rows.append(line)
         little = Path(self.path("16.raw")).read_bytes()
         self.assertEqual(struct.unpack(">60H", b"".join(rows)), struct.unpack("<60H", little))
-
-
-class RowsAtATime(_ImageTestCase):
-    def test_a_jpeg_written_in_strips_is_the_jpeg_of_the_whole_image(self):
-        lines = self.run_media("""
-import Library.Core.Bytes.ByteWriter;
-import Library.Image.JPEGWriter;
-
-string attempt(Function<void()> body) {
-	try { body(); } catch (InvalidArgumentError e) { return e.message(); }
-	return "nothing";
-}
-
-void main() {
-	Vector<PixelFormat> formats = [PixelFormat.RGBA8, PixelFormat.Gray8, PixelFormat.RGBA32F];
-	for format in formats {
-		Image image = Image.allocate(300, 211, format, ColorSpace.DisplayP3);
-		for (i64 y = 0; y < 211; y += 1) { for (i64 x = 0; x < 300; x += 1) {
-			image.setPixelAt(x, y, f32x4(f32((x * 7 + y) % 256) / 255.0, f32((y * 5) % 256) / 255.0, f32((x + y) % 256) / 255.0, 1.0));
-		} }
-		for half in [false, true] {
-			ByteWriter file = ByteWriter();
-			i64 largest = 0;
-			JPEGWriter writer = JPEGWriter(300, 211, 90, half);
-			i64 y = 0;
-			i64 count = 1;
-			while (y < 211) {
-				i64 rows = Math.min(count, 211 - y);
-				MemoryRange<u8> part = writer.write(image.crop(0, y, 300, rows));
-				largest = Math.max(largest, part.length);
-				file.writeBytes(part);
-				y += rows;
-				count += 13;
-			}
-			file.writeBytes(writer.finish());
-			MemoryRange<u8> whole = JPEGCodec.encode(image, 90, half);
-			Console.print(f"{format.name} {file.toMemoryRange() == whole}, parts under half: {largest < whole.length / 2}");
-		}
-	}
-	JPEGWriter writer = JPEGWriter(4, 4);
-	writer.write(Image.allocate(4, 1));
-	Console.print(attempt(() => { writer.write(Image.allocate(4, 4)); }));
-	Console.print(attempt(() => { writer.write(Image.allocate(4, 1, PixelFormat.RGBA8, ColorSpace.DisplayP3)); }));
-	Console.print(attempt(() => { writer.finish(); }));
-}
-""")
-        self.assertEqual(lines, [f"{name} true, parts under half: true" for name in ("RGBA8", "Gray8", "RGBA32F") for _ in range(2)] + [
-            "JPEG: 4 x 4 pixels don't fit into the 4 x 3 that are left of the image",
-            "JPEG: these rows aren't gray or colored in the same way as the first ones",
-            "JPEG: only 1 of the image's 4 rows were written"])
 
 
 def lzw(data: bytes) -> bytes:

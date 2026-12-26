@@ -1,4 +1,4 @@
-//! Moved from test_jobs.Jobs.
+//! The queue of jobs: their order while they are moved and taken back, handles, closing, and what it costs.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Task;
@@ -225,6 +225,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 	Console.print(held.group.droppedCount);
 }
 
+/// `close` waits for them, except in a job of the same queue, which would wait for itself.
 @test void closingEndsTheJobsThatRun() {
 	Test.prints(["true", "true", "1", "0"]);
 
@@ -406,6 +407,7 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 	Console.print(f"{tally.made.get() - tally.ended.get()} {waiting} {tally.given.get() - counted - tally.refused.get()}");
 }
 
+/// From a job of the queue, and from threads outside.
 @test void noJobStaysInAQueueThatClosesWhileItComes() {
 	Test.prints(["0 0 0", "0 0 0"]);
 	closeWhileJobsCome(500, 8, false);

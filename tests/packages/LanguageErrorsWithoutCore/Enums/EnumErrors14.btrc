@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum ViaOpt { Wrap(ViaOpt? x), End } // 6: error E0134: 'ViaOpt' contains itself by value
 

@@ -1,0 +1,37 @@
+//! What an RSA private key refuses.
+
+import Library.Core.Memory.Runtime;
+import Library.Crypto.{BigInt, Errors, RSA};
+import Library.Testing.Expect;
+
+/// An odd number of `bytes` bytes.
+BigInt oddNumber(i64 bytes) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes);
+	made.fill(0xff);
+	return BigInt.fromBigEndian(made);
+}
+
+/// How many objects are made until `work` has refused its numbers.
+i64 madeUntilRefused(Function<void()> work) {
+	i64 before = Runtime.allocationCount();
+	try {
+		work();
+	} catch (InvalidKeyError refused) {
+		return Runtime.allocationCount() - before;
+	}
+	throw StateError("the key wasn't refused");
+}
+
+/// The arithmetic with a number takes time that grows with the square of its length, so nothing is worked out before the length is right.
+@test void aModulusThatIsFarTooLargeIsRefusedBeforeAnyArithmetic() {
+	BigInt n = oddNumber(1 << 20);
+	BigInt prime = oddNumber(1 << 19);
+	BigInt e = BigInt.fromU64(65537);
+	i64 plain = madeUntilRefused(() => {
+		RSAPrivateKey(n, e, prime);
+	});
+	i64 withPrimes = madeUntilRefused(() => {
+		RSAPrivateKey.fromCRT(n, e, prime, prime, prime, prime, prime, prime);
+	});
+	Expect.lessOrEqual(withPrimes, plain);
+}

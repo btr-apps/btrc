@@ -1,4 +1,4 @@
-//! Moved from test_properties.Properties.
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
 
 class A {
 	@get @set public void x(i64 a) {} // 7: error E0122: '@set' can't be combined with another property accessor

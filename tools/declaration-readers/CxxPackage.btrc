@@ -87,6 +87,10 @@ public class CxxPackage {
 		for name, number in self.questions.enums {
 			self.enumFor(name, number);
 		}
+		Vector<string> places = self.wanted.words("cxx_fact_places").toVector();
+		for (i64 i = 0; i < places.length; i += 1) {
+			self.refusals.around(() => self.answers.check(places[i], i));
+		}
 		Vector<CxxChosen> free = self.questions.chosen.filter((each) => each.symbol.owner == "");
 		for each in free {
 			self.refusals.around(() => self.function(each, null));
