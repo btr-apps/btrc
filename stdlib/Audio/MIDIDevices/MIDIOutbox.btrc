@@ -145,31 +145,29 @@ class OutputLine {
 			return;
 		}
 		try {
+			self.gather();
 			connection.cancel();
+			self.pass(connection, Clock.monotonicNanos()); // What the app sent just before still goes out.
 			self.sent.end(connection);
 		} catch (IError gone) {} // A device that was pulled out makes no sound any more.
 		connection.close();
 	}
 
-	/// Sends what is there. What comes while no device is open is lost: nobody wants to hear it later.
-	void send() {
-		self.outbox.begin();
-		MIDIConnection? connection = self.connection;
+	/// Puts what has come among what waits, by its time.
+	private void gather() {
 		MIDIMessage? next = self.outgoing.tryPop();
 		while (next != null) {
-			if (connection != null) {
-				i64 at = self.waiting.length;
-				while (at > 0 && self.waiting[at - 1].time > next.time) {
-					at -= 1;
-				}
-				self.waiting.insert(at, next);
+			i64 at = self.waiting.length;
+			while (at > 0 && self.waiting[at - 1].time > next.time) {
+				at -= 1;
 			}
+			self.waiting.insert(at, next);
 			next = self.outgoing.tryPop();
 		}
-		if (connection == null) {
-			return;
-		}
-		i64 due = Clock.monotonicNanos() + (self.keepsTime ? SENT_AHEAD : 0);
+	}
+
+	/// Sends what is to be heard until `due`.
+	private void pass(MIDIConnection connection, i64 due) {
 		i64 count = 0;
 		while (count < self.waiting.length && self.waiting[count].time <= due) {
 			self.sent.note(self.waiting[count]);
@@ -177,6 +175,19 @@ class OutputLine {
 			count += 1;
 		}
 		self.waiting.removeWhere((each) => each.time <= due);
+	}
+
+	/// Sends what is there. What comes while no device is open is lost: nobody wants to hear it later.
+	void send() {
+		self.outbox.begin();
+		self.gather();
+		MIDIConnection? connection = self.connection;
+		if (connection == null) {
+			self.waiting = [];
+			return;
+		}
+		i64 due = Clock.monotonicNanos() + (self.keepsTime ? SENT_AHEAD : 0);
+		self.pass(connection, due);
 		if (!self.waiting.isEmpty) {
 			MIDIOutbox outbox = self.outbox;
 			Timer timer = self.timer || Timer(() => {
