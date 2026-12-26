@@ -427,7 +427,8 @@ symbols = [
 	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
 	"IDWriteTextFormat_SetTrimming", "IDWriteTextFormat_SetLineSpacing", "DWRITE_LINE_METRICS", "IDWriteFactory_CreateEllipsisTrimmingSign",
 	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics",
-	"IDWriteTextLayout_GetLineMetrics", "IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
+	"IDWriteTextLayout_GetLineMetrics", "IDWriteTextLayout_SetTextAlignment", "IDWriteTextLayout_SetTypography", "IDWriteFactory_CreateTypography",
+	"IDWriteTypography_AddFontFeature", "IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
 ]
 
 [native.bindings.resources]
@@ -439,6 +440,7 @@ DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }
 IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "null", arg7 = "wide_text", arg8 = "out_handle:IDWriteTextFormat" } }
 IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_handle:IDWriteTextLayout" } }
 IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:IDWriteInlineObject" } }
+IDWriteFactory_CreateTypography = { parameters = { arg1 = "out_handle:IDWriteTypography" } }
 IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:IDWriteFontCollection" } }
 IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
 releaseLayout = { of = "IDWriteTextLayout_Release", status = "none" }
@@ -499,15 +501,16 @@ system = "oleaut32"
 module = "Library.UI.Win32.RawReaderValues"
 os = ["windows"]
 sdk-header = ["windows.h", "oleauto.h"]
-symbols = ["makeReaderText", "makeReaderList", "SafeArrayPutElement"]
+symbols = ["makeReaderText", "freeReaderText", "makeReaderList", "SafeArrayPutElement"]
 
 [native.bindings.resources]
-# Windows ends both, since it gets them as the answer to a question.
+# Windows ends both when it gets them as the answer to a question.
 ReaderText = { types = ["BSTR"], ownership = "borrowed" }
 ReaderList = { types = ["SAFEARRAY *"], ownership = "borrowed" }
 
 [native.bindings.overrides]
 makeReaderText = { of = "SysAllocString", status = "nullWin", parameters = { arg0 = "wide_text" } }
+freeReaderText = { of = "SysFreeString", status = "none" }
 makeReaderList = { of = "SafeArrayCreateVector", status = "nullWin" }
 SafeArrayPutElement = { parameters = { arg1 = "raw_buffer", arg2 = "raw_buffer" } }
 
@@ -518,7 +521,7 @@ module = "Library.UI.Win32.RawReader"
 os = ["windows"]
 sdk-header = ["windows.h", "uiautomation.h"]
 symbols = [
-	"giveReader", "hostOfWindow", "UiaClientsAreListening", "UiaRaiseAutomationEvent",
+	"giveReader", "hostOfWindow", "UiaClientsAreListening", "UiaRaiseAutomationEvent", "UiaRaiseAutomationPropertyChangedEvent", "VARIANT",
 	"pressingPart", "turningPart", "valuePart", "rangePart", "scrollingPart", "fragmentPart", "rootPart", "windowsPart", "simpleToFragment", "simplePart", "choosingPart", "openingPart",
 ]
 
@@ -526,6 +529,8 @@ symbols = [
 HWND.module = "Library.UI.Win32.RawWin32"
 # Where C wants an object written, which only its address says.
 ObjectResult = { types = ["void **"], ownership = "borrowed" }
+ReaderText.module = "Library.UI.Win32.RawReaderValues"
+ReaderList.module = "Library.UI.Win32.RawReaderValues"
 HostResult = { types = ["IRawElementProviderSimple **"], ownership = "borrowed" }
 
 [native.bindings.overrides]
@@ -533,6 +538,7 @@ giveReader = { of = "UiaReturnRawElementProvider", status = "none" }
 hostOfWindow = { of = "UiaHostProviderFromHwnd", parameters = { elprov = "as:u64" } }
 UiaClientsAreListening = { status = "none" }
 UiaRaiseAutomationEvent = { status = "none" }
+UiaRaiseAutomationPropertyChangedEvent = { status = "none" }
 pressingPart = { of = "IInvokeProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
 turningPart = { of = "IToggleProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
 valuePart = { of = "IValueProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }

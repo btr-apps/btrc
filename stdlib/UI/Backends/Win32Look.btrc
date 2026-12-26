@@ -9,7 +9,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.{Canvas, ImageFit, View};
 
 /// How far the ring around the view with the keys reaches beyond it.
@@ -181,6 +181,7 @@ class Win32Look {
 		}
 		f64 inset = textInsetOf(ControlKind.Label);
 		SetText set = self.texts.setText(node, text, tree.fontOf(node));
+		set.setAlign(textAlignOf(tree, node) || TextAlign.Start);
 		set.fit(area.width - 2.0 * inset, area.height, tree.mostLinesOf(node));
 		painter.text(set, Point(area.x + inset, area.y), tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary), opacity);
 	}

@@ -57,9 +57,12 @@ class SystemFont {
 	const IDWriteInlineObject ellipsis;
 	/// How high one line of it is.
 	const f64 lineHeight;
+	/// How its texts are shaped, or null for the font's own way.
+	const IDWriteTypography? features;
 
-	SystemFont(IDWriteFactory factory, string family, f64 size, i32 weight, bool isForSigns = false) {
+	SystemFont(IDWriteFactory factory, string family, f64 size, i32 weight, bool isForSigns = false, bool hasEqualDigits = false) {
 		self.isForSigns = isForSigns;
+		self.features = hasEqualDigits ? equalDigits(factory) : null;
 		self.family = family;
 		self.size = size;
 		self.weight = weight;
@@ -76,6 +79,25 @@ class SystemFont {
 		self.ellipsis = IDWriteFactory_CreateEllipsisTrimmingSign(factory, format);
 		self.lineHeight = lineHeight;
 	}
+}
+
+/// Shapes a text with digits that are equally wide. Windows leaves out what it does by itself for a text that says how it's shaped, so
+/// that is in it too: the kerning, and the forms of letters beside each other.
+IDWriteTypography equalDigits(IDWriteFactory factory) {
+	IDWriteTypography made = IDWriteFactory_CreateTypography(factory);
+	for name in ["tnum", "kern", "liga", "clig", "calt"] {
+		IDWriteTypography_AddFontFeature(made, DWRITE_FONT_FEATURE(featureNumber(name), 1));
+	}
+	return made;
+}
+
+/// The name of a feature as Windows takes it: four letters in one number, the first one lowest.
+i32 featureNumber(string name) {
+	i32 number = 0;
+	for (i64 i = 3; i >= 0; i -= 1) {
+		number = number << 8 | i32(name.byteAt(i));
+	}
+	return number;
 }
 
 struct KnownFont {
@@ -169,7 +191,12 @@ class SystemFonts {
 			self.units = MemoryRange.allocate<u16>(text.length * 2);
 		}
 		i64 length = writeWideText(text, self.units);
-		return TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
+		TextLayout made = TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
+		IDWriteTypography? features = font.features;
+		if (features != null) {
+			made.shapeWith(features, length);
+		}
+		return made;
 	}
 
 	/// The text with the character `code`, which is made once.
@@ -209,7 +236,7 @@ class SystemFonts {
 		if (own != null && SystemFonts.has(self.known, own)) {
 			family = own;
 		}
-		SystemFont made = SystemFont(self.factory, family, size, weight);
+		SystemFont made = SystemFont(self.factory, family, size, weight, false, wanted.hasEqualDigits);
 		self.fonts.push(KnownFont(wanted, made));
 		return made;
 	}
@@ -276,6 +303,7 @@ class SetText {
 	/// How wide its widest line is when only its own breaks count.
 	f64 naturalWidth { get; private set; } = 0.0;
 	private bool isTrimmed = false;
+	private TextAlign align = TextAlign.Start;
 
 	SetText(SystemFonts fonts, string text, SystemFont font) {
 		self.fonts = fonts;
@@ -308,6 +336,7 @@ class SetText {
 		self.width = f64(ENDLESS);
 		self.height = f64(ENDLESS);
 		self.isTrimmed = false;
+		self.align = TextAlign.Start;
 		self.measure();
 	}
 
@@ -318,14 +347,22 @@ class SetText {
 	}
 
 	i64 linesIn(f64 width) {
-		// Nothing breaks in a width that has room for the widest line.
-		f64 wanted = width >= self.naturalWidth ? f64(ENDLESS) : Math.max(1.0, width);
+		// Nothing breaks in a width that has room for the widest line. But lines that end somewhere need to know where.
+		f64 wanted = width >= self.naturalWidth && self.align == TextAlign.Start ? f64(ENDLESS) : Math.max(1.0, width);
 		if (wanted != self.width) {
 			self.layout.setWidth(wanted);
 			self.width = wanted;
 			self.lines = i64(self.layout.size.lineCount);
 		}
 		return self.lines;
+	}
+
+	/// Says where in their place the lines lie. The next `fit` puts them there.
+	void setAlign(TextAlign align) {
+		if (align != self.align) {
+			self.layout.setAlign(align);
+			self.align = align;
+		}
 	}
 
 	/// Breaks the text for a place of `width` by `height` with room for `most` lines, or 0 for as many as fit. What is too much is cut

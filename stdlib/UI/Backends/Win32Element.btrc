@@ -4,11 +4,11 @@ import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Constants, Win32Peers, Win32Read, Win32Reader};
+import Library.UI.Backends.{Win32Constants, Win32Peers, Win32Read, Win32Reader, Win32Told};
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
 import Library.UI.Win32.{RawReader, RawReaderValues};
-import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeHandlers, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// One view, or the whole window when `node` is none. Windows keeps its object for as long as a reader has it, so the object asks
@@ -29,6 +29,8 @@ class Win32Element {
 	private ScrollSink? scrolling = null;
 	private ChoiceSink? choosing = null;
 	private OpenSink? opening = null;
+	/// What the readers know of its value.
+	const Win32Told told = Win32Told();
 	private i64 partsGiven = 0;
 	private bool isEnded = false;
 
@@ -65,6 +67,18 @@ class Win32Element {
 		if (simple != null) {
 			UiaRaiseAutomationEvent(simple, what);
 		}
+	}
+
+	/// Tells the readers what is new of its value, if one of them listens.
+	void tellValue(ControlHost host, bool isHeard) {
+		self.begin();
+		SimpleSink? simple = self.simple;
+		if (simple == null || !isHeard) {
+			self.told.keep(null);
+			return;
+		}
+		bool isSwitch = host.tree.kindOf(self.node) == ControlKind.Switch;
+		self.told.tell(simple, ReadValue.of(host, self.node), isSwitch ? UIA_TOGGLE_STATE : UIA_OPEN_STATE);
 	}
 
 	/// Writes the element to `result`, as one that has others around it.
@@ -222,6 +236,10 @@ class Win32Element {
 				case UIA_IS_CONTROL, UIA_IS_CONTENT:
 					if (reader.isSaidBeside(host, self.node)) {
 						reader.write(result, IS_BOOL, 0);
+					}
+				case UIA_HEADING:
+					if (kind == ControlKind.Label && isHeading(tree, self.node)) {
+						reader.write(result, IS_NUMBER, u64(UIA_FIRST_HEADING));
 					}
 				case UIA_PLACE_IN_SET, UIA_SIZE_OF_SET, UIA_LEVEL:
 					// Only the cells that are seen exist, so Windows can't count them itself.

@@ -616,6 +616,7 @@ modules = [
 	"Backends/Win32Taskbar.btrc",
 	"Backends/Win32Text.btrc",
 	"Backends/Win32TextLayout.btrc",
+	"Backends/Win32Told.btrc",
 	"Backends/Win32Views.btrc",
 	"Backends/Win32Window.btrc",
 	"Backends/Win32WindowMenus.btrc",
