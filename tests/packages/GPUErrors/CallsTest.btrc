@@ -22,37 +22,37 @@ i32 same(i32 x) {
 void show(GPUCall _call) {}
 
 void aTextureForABuffer(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(GPU.call(clear, picture)); // 7: error E0103: reworded
+	show(GPU.call(clear, picture)); // 23: error E0103: expected ReadWriteBuffer<f32x4>, found Texture2D<f32>
 }
 
 void aBufferOfAnotherType(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(GPU.call(clear, GPUArguments.buffer<ReadWriteBuffer<f32>, Stored>(Handle<Stored>()))); // 7: error E0103: reworded
+	show(GPU.call(clear, GPUArguments.buffer<ReadWriteBuffer<f32>, Stored>(Handle<Stored>()))); // 23: error E0103: expected ReadWriteBuffer<f32x4>, found ReadWriteBuffer<f32>
 }
 
 void noArgument(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(GPU.call(clear)); // 7: error E0103: reworded
+	show(GPU.call(clear)); // 7: error E0103: 'clear' takes 1 argument, not 0
 }
 
 void aBoolForANumber(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(GPU.call(shade, picture, smooth, true)); // 7: error E0103: reworded
+	show(GPU.call(shade, picture, smooth, true)); // 40: error E0103: expected f32, found bool
 }
 
 void oneArgumentTooMany(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(GPU.call(shade, picture, smooth, 1.0, 2.0)); // 7: error E0103: reworded
+	show(GPU.call(shade, picture, smooth, 1.0, 2.0)); // 7: error E0103: 'shade' takes 3 arguments, not 4
 }
 
 void aFunctionOfTheCPU(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(GPU.call(show, output)); // 7: error E0103: reworded
+	show(GPU.call(show, output)); // 22: error E0103: expected GPUCall, found ReadWriteBuffer<f32x4>
 }
 
 void aFunctionOfTheCPUWithItsArgument(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(GPU.call(same, 1)); // 7: error E0136: reworded
+	show(GPU.call(same, 1)); // 7: error E0136: 'GPU.call' takes a function with effect 'gpuEntry', which 'same' doesn't have
 }
 
 void aCallWithoutGPUCall(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {
-	show(clear(output)); // 7: error E0103: reworded
+	show(clear(output)); // 7: error E0103: expected GPUCall, found void
 }
 
 @gpu(compute) void aCallInAShader(ReadWriteBuffer<f32x4> output) {
-	GPUCall call = GPU.call(clear, output); // 17: error E0136: reworded
+	GPUCall call = GPU.call(clear, output); // 17: error E0136: 'GPU.call' has effect 'gpuEntry', forbidden here (gpuEntry)
 }

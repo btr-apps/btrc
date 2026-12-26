@@ -55,7 +55,6 @@
 "test_gpu_call.GpuCalls.test_textures_and_samplers_are_named_too" = ["GPU texturesAndSamplersAreArgumentsToo"]
 "test_gpu_call.GpuCalls.test_a_wrong_argument_is_an_error_of_the_build" = ["GPUErrors CallsTest"]
 "test_gpu_call.GpuCalls.test_a_shader_makes_no_call" = ["GPUErrors CallsTest"]
-"test_gpu_mixed.Mixed.test_an_unproven_index_or_divisor_is_an_error_where_it_is_written" = ["GPUErrors UnprovenTest"]
 "test_stdlib_cpu_shaders.CpuShaders.test_a_whole_function_runs_on_every_core" = ["GPU theCPURunsWholeFunctionsOnEveryCore", "GPU theSoftwareDeviceThrowsWhatAFunctionDidWrong"]
 "test_stdlib_cpu_shaders.CpuShaders.test_metal_gives_the_same_bits" = ["GPU theGPURunsTheSameFunctions", "GPU metalMapsTonesToTheBitsOfTheCPU"]
 "test_stdlib_cpu_stages.CpuStages.test_the_cpu_draws" = ["GPU theCPUDraws", "GPU theCPUDoesNotReadPastABuffer"]
@@ -111,6 +110,7 @@
 
 # Python tests that stay. Each reason begins with what a test in btrc hasn't got.
 [stays]
+"test_gpu_mixed.Mixed.test_an_unproven_index_or_divisor_is_an_error_where_it_is_written" = "errors of four targets: a program for this computer gets other errors for the same mistakes, from its own processor's code"
 "test_gpu_sampling.Sampling.test_a_format_that_is_not_filtered" = "cache: it changes a helper in another file and builds again"
 "test_gpu_codes.GpuCodeTests.test_metal" = "header: it compares the numbers with those of the system's own C headers"
 "test_gpu_codes.GpuCodeTests.test_vulkan" = "header: it compares the numbers with those of the system's own C headers"

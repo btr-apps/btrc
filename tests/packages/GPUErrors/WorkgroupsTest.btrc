@@ -2,64 +2,64 @@
 
 @gpu(compute) void waitInAnIf(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
 	if (n > 0) {
-		GPU.waitForWorkgroup();
-	} // 2: error E0149: reworded
+		GPU.waitForWorkgroup(); // 3: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop there, where every thread of a workgroup comes
+	}
 }
 
 @gpu(compute) void sharedInALoop(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
 	for (u32 i = 0; i < 4; i += 1) {
-		@shared u32[4] tile;
-	} // 2: error E0149: reworded
+		@shared u32[4] tile; // 3: error E0149: '@shared' is for the body of a compute function, where every thread of a workgroup comes
+	}
 }
 
 @gpu(compute) void leavesEarly(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
 	@shared u32[4] tile;
 	if (n > 0) {
-		return;
-	} // 2: error E0149: reworded
+		return; // 3: error E0149: a whole workgroup runs this function together, so no thread can leave it early
+	}
 }
 
 @gpu(compute) void breaksOutOfALoopWithAWait(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
-	for (u32 i = 0; i < 4; i += 1) {
+	for (u32 i = 0; i < 4; i += 1) { // 2: error E0149: threads wait for each other in this loop, so none can leave it or a pass of it early, in the body of 'for'
 		if (i > n) {
 			break;
 		}
 		GPU.waitForWorkgroup();
-	} // 2: error E0149: reworded
+	}
 }
 
 @gpu(compute) void assignsToAParameter(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
-	GPU.waitForWorkgroup();
-	n += 1; // 2: error E0149: reworded
+	GPU.waitForWorkgroup(); // 2: error E0149: a whole workgroup has one 'n', so its threads can't assign to it: copy it into a variable
+	n += 1;
 }
 
 @gpu(compute) void sharesTooMuch(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
-	@shared f32x3[1025] tile; // 2: error E0103: reworded
+	@shared f32x3[1025] tile; // 2: error E0103: a workgroup shares 16400 bytes here, and 16384 is the most that every target has
 }
 
 @gpu(compute) void sharesTooMuchInTwoParts(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
 	@shared u32[4000] tile;
-	@shared f32[97] other; // 2: error E0103: reworded
+	@shared f32[97] other; // 2: error E0103: a workgroup shares 16388 bytes here, and 16384 is the most that every target has
 }
 
 @gpu(compute) void copiesAnAtomicNumber(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
-	var one = bins[0]; // 2: error E0108: reworded
+	var one = bins[0]; // 16: error E0108: 'GPUAtomic<u32>' can't be copied, because the copy would be another cell: use it where it is
 }
 
 @gpu(compute) void assignsAnAtomicNumber(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
-	bins[0] = bins[1]; // 2: error E0108: reworded
+	bins[0] = bins[1]; // 16: error E0108: 'GPUAtomic<u32>' can't be copied, because the copy would be another cell: use it where it is
 }
 
 @gpu(compute) void callsWhatAnAtomicNumberLacks(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
-	bins[0].increase(1); // 2: error E0101: reworded
+	bins[0].increase(1); // 10: error E0101: 'GPUAtomic<u32>' has no member 'increase'
 }
 
 @gpu(compute) void addsAnotherKindOfNumber(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
-	bins[0].add(1.5); // 2: error E0105: reworded
+	bins[0].add(1.5); // 14: error E0105: 1.5 doesn't fit in u32
 }
 
 void helper() {
-	GPU.waitForWorkgroup(); // 2: error E0149: reworded
+	GPU.waitForWorkgroup(); // 2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop there, where every thread of a workgroup comes
 }
 
 @gpu(compute) void calls(ReadWriteBuffer<u32> _output) {
