@@ -68,9 +68,9 @@ void main() {
 KINDS = """import Library.Commands.{Command, Commands};
 import Library.Core.Reactive.State;
 import Library.UI.Services.{Clipboard, FilePicker, PickedFile};
-import Library.UI.View.{UI, View};
+import Library.UI.View.{UI, View, Window};
 
-View all(Commands commands) {
+View all(Commands commands, Window window) {
 	State<string> name = State("");
 	State<bool> isOpen = State(false);
 	State<string> said = State("nothing");
@@ -92,7 +92,7 @@ View all(Commands commands) {
 	Command wipe = Command("wipe", "Wipe", shortcut = "Primary+N", destructive = true);
 	commands.register(wipe, (_args) => { said.value = "wiped"; return JSONValue.Null; });
 	return UI.column([
-		UI.label(f"said: {said.value}, name: {name.value}"),
+		UI.label(f"active: {window.isActive}, said: {said.value}, name: {name.value}"),
 		UI.textField(name, "Name"),
 		UI.row([UI.button(hello), UI.button(open), UI.button(ask), UI.button(tab), UI.button(wipe)]),
 		UI.label("Here is a menu.").menu([hello, copy, never, wipe]).id("menu"),
@@ -101,7 +101,10 @@ View all(Commands commands) {
 }
 
 void main() {
-	UI.run((commands) => [UI.window("Kinds", 500, 400).body(all(commands))], newWindow = (commands) => UI.window("Another", 500, 400));
+	UI.run((commands) => {
+		Window window = UI.window("Kinds", 500, 400);
+		return [window.body(all(commands, window))];
+	}, newWindow = (commands) => UI.window("Another", 500, 400));
 }
 """
 
@@ -242,6 +245,11 @@ class UIWebTest(ChromeTest):
 
     def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
         chrome = self.window("Kinds", KINDS)
+        self.says(chrome, "active: true")
+        chrome.ask("document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); 1")
+        self.says(chrome, "active: false")
+        chrome.ask("delete document.hasFocus; window.dispatchEvent(new Event('focus')); 1")
+        self.says(chrome, "active: true")
         chrome.click(*chrome.center("#n0 input"))
         chrome.type("Zoé")
         chrome.send("Input.imeSetComposition", text="にほ", selectionStart=2, selectionEnd=2)

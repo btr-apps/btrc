@@ -9,6 +9,7 @@ import Library.UI.ThemeCatalog;
 const string DARK_QUERY = "(prefers-color-scheme:dark)";
 const string FORCED_QUERY = "(forced-colors:active)";
 const string CONTRAST_QUERY = "(prefers-contrast:more)";
+const string WINDOW_EVENTS = "resize focus blur visibilitychange";
 
 /// The page, and what the browser says about it: its size, its scale, its theme, and what covers its edges.
 class DomWindow {
@@ -34,16 +35,19 @@ class DomWindow {
 		}
 	}
 
-	/// Calls `changed` from now on when the browser may have another size, scale or look. Only the size is another one if it gets true.
+	/// Calls `changed` from now on when the browser may have another size, scale or look, or when it gives the page the keys or takes them
+	/// away. It gets true when the look is the same as before.
 	void watch(@ui Function<void(bool)> changed) {
 		OnEvent call = OnEvent((event) => {
 			try {
-				changed(event != null && Event_type(event) == "resize");
+				string what = event == null ? "" : Event_type(event);
+				changed(what == "resize" || what == "blur" || what == "visibilitychange");
 			} catch (IError ignored) {}
 		});
 		self.changed = call;
-		listen(call, Window_window(), "resize", false);
-		listen(call, Window_window(), "focus", false);
+		for what in WINDOW_EVENTS.split(" ") {
+			listen(call, Window_window(), what, false);
+		}
 		listenViewport(call, Window_visualViewport(), "resize", false);
 		for media in self.themes {
 			listenMedia(call, media, "change", false);
@@ -70,6 +74,8 @@ class DomWindow {
 
 	Size size { get => Size(Math.max(1.0, Window_innerWidth()), Math.max(1.0, Window_innerHeight())); }
 	f64 scale { get => Window_devicePixelRatio(); }
+	/// Whether the page gets the keys.
+	bool isActive { get => Document_hasFocus(Window_document()) && !Document_hidden(Window_document()); }
 
 	/// How much of each edge the device or its keyboard covers.
 	Insets safeArea {
@@ -115,8 +121,9 @@ class DomWindow {
 			return;
 		}
 		try {
-			unlisten(changed, Window_window(), "resize", false);
-			unlisten(changed, Window_window(), "focus", false);
+			for what in WINDOW_EVENTS.split(" ") {
+				unlisten(changed, Window_window(), what, false);
+			}
 			unlistenViewport(changed, Window_visualViewport(), "resize", false);
 			for media in self.themes {
 				unlistenMedia(changed, media, "change", false);

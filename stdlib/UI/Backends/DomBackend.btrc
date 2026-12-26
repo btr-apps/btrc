@@ -139,7 +139,8 @@ class DomBackend implements IUIBackend {
 	/// A browser doesn't let a page close a window that a person has opened.
 	public void closeWindow() {}
 
-	/// Tells the session how large the page is, how often and how finely the display shows it, what covers its edges, and how it looks.
+	/// Tells the session how large the page is, how often and how finely the display shows it, what covers its edges, how it looks, and
+	/// whether it gets the keys.
 	private void followWindow(bool isSizeOnly) {
 		UISession? session = self.session;
 		if (self.isClosed || session == null || session.isClosed) {
@@ -147,6 +148,10 @@ class DomBackend implements IUIBackend {
 		}
 		self.window.watchScale();
 		session.followWindow(self.window.size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, self.window.safeArea);
+		bool isActive = self.window.isActive;
+		if (isActive != session.isActive) {
+			session.setActive(isActive);
+		}
 		ThemeMode theme = themeOfPage();
 		if (theme != self.systemTheme) {
 			self.systemTheme = theme;
