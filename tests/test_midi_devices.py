@@ -418,19 +418,13 @@ class Printers implements IMIDIBackend {
 	@exclusive @send public MIDIConnection openOutput(MIDIDevice device) { return Printer(); }
 }
 
-class Program {
-	static MIDIEngine? midi = null;
-	static MIDIOutput? output = null;
-}
-
 void main() {
 	MIDIEngine midi = MIDIEngine(() => Printers());
 	MIDIOutput output = midi.openOutput("printer");
 	until("a synthesizer", () => output.state == MIDIState.Connected);
 	output.send(MIDIMessage.noteOn(60));
 	Clock.sleepMillis(200);
-	Program.midi = midi;
-	Program.output = output;
+	// The output is dropped here, and nothing waits for the job that closes it but the program's end.
 }
 """), ["on 60", "off 60", "closed"])
 
