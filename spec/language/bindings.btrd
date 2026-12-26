@@ -399,8 +399,7 @@ Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
 @extern @irreducible("@externCbClose(slot)")
 bool externCbClose(Address<u8> slot);
 
-/// Says that a callback ends here, so that what ends with its closure, or with the object that has its closures, counts for who
-/// drops or closes it. The runtime itself lets go of that, in `@externCbClose`.
+/// Counts what ends with a callback's closure for who drops or closes it. The runtime itself lets go of that, in `@externCbClose`.
 @extern @irreducible("@externCbEnds(type);")
 Statement externCbEnds<T : closure>(Type<T> type);
 
@@ -893,9 +892,9 @@ surface thread;
 	realtime = "@blocking(threadWait) ")
 surface cbEnd;
 
-/// The text of a callback's class and of what C calls. `@externCbEnds` is there so that the end of a callback counts what its closure
-/// holds, and `{tramp}_place` so that making or closing one without a context isn't a call. For sinks, delegates and blocks, making one counts as a
-/// call of the closure, and nothing after it does.
+/// The text of a callback's class and of what C calls. `@externCbEnds` is there so that the end of a callback counts what its closure holds,
+/// and `{tramp}_place` so that making or closing one without a context isn't a call. For sinks, delegates and blocks, making one counts as
+/// a call of the closure, and nothing after it does.
 @surface("",
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",

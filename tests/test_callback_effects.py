@@ -10,7 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from shared_tools import thread_sanitizer  # noqa: E402
 from test_bind_callbacks import _make_pkg, _run_pkg  # noqa: E402
+from test_interop_safety import LATE, TICK, Interop  # noqa: E402
 
 HEADER = """#include <stddef.h>
 typedef void (*call_t)(void);
@@ -180,6 +182,34 @@ class Held {{
 	Held() {{}}
 }}
 """)
+
+
+CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
+
+
+class SeveralThreads(Interop):
+    def test_two_threads_close_the_same_callback(self):
+        # Each closure has an object of its own that says when it ends, so a second release would count too.
+        header = LATE + (
+            "#include <stdatomic.h>\nstatic atomic_int ended;\n"
+            "static inline void note(void) { atomic_fetch_add(&ended, 1); }\n"
+            "static inline int32_t noted(void) { return atomic_load(&ended); }\n"
+            "static inline void keep_worker(tick_fn fn, void *ctx) { (void)fn; (void)ctx; }\n")
+        manifest = ('symbols = ["note", "noted"]\n' + TICK + 'thread = "caller"\n' + CALL
+                    + TICK.replace("Tick", "Work") + 'thread = "worker"\n' + CALL.replace("keep", "keep_worker"))
+        with thread_sanitizer(self, self.folder):
+            self.prints(
+                ["600"], manifest, header,
+                "import Library.Core.Concurrency.Task;\n\nclass Noisy {\n\tpublic i32 own = 5;\n\n\t~Noisy() {\n\t\tnote();\n\t}\n}\n\n"
+                "class Both {\n\tpublic Tick? plain = null;\n\tpublic Work? worker = null;\n}\n\n"
+                "Both made() {\n\tNoisy first = Noisy();\n\tNoisy second = Noisy();\n\tBoth both = Both();\n"
+                "\tboth.plain = Tick((i32 n) => n + first.own);\n\tboth.worker = Work((i32 n) => n + second.own);\n"
+                "\treturn both;\n}\n\n"
+                "void one() {\n\tBoth both = made();\n"
+                "\tVoidTask other = spawn(() => {\n\t\tboth.plain?.close();\n\t\tboth.worker?.close();\n\t});\n"
+                "\tboth.plain?.close();\n\tboth.worker?.close();\n\tother.join();\n}\n\n"
+                "void main() {\n\tfor (i32 i = 0; i < 300; i += 1) {\n\t\tone();\n\t}\n"
+                "\tConsole.print(noted());\n}\n")
 
 
 if __name__ == "__main__":
