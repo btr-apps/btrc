@@ -14,6 +14,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -225,8 +226,10 @@ class TestSecretService(LimitsTestCase):
         cls.program = result.executable
 
     def setUp(self) -> None:
-        self.home = self.tmp / self._testMethodName
-        self.home.mkdir(mode=0o700)
+        self.new_home()
+
+    def new_home(self) -> None:
+        self.home = Path(tempfile.mkdtemp(prefix="", dir=self.tmp))  # the path of a socket has at most 107 bytes
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.home), "LC_ALL": "C.UTF-8"}
 
     def start_bus(self) -> None:
@@ -246,7 +249,7 @@ class TestSecretService(LimitsTestCase):
 
     def says(self, *words: str) -> str:
         done = subprocess.run([self.program, *words], env=self.env, capture_output=True, text=True, timeout=300)
-        self.assertEqual((done.stderr, done.returncode), ("", 0))
+        self.assertEqual((done.stderr, done.returncode), ("", 0), done.stdout)
         return done.stdout.strip()
 
     def test_where_there_is_no_store(self) -> None:
@@ -275,8 +278,7 @@ class TestSecretService(LimitsTestCase):
             "leaves": [r"^FAILED Secrets.write.*the store has ended while it asked the person$", r"^FAILED Secrets.read.*the desktop has no store", "Prompt"],
         }.items():
             with self.subTest(way=way):
-                self.home = self.tmp / f"{self._testMethodName}-{way}"
-                self.home.mkdir(mode=0o700)
+                self.new_home()
                 self.start_bus()
                 store = self.played(way)
                 self.assertRegex(self.says("keep", "a", "01ff"), wanted[0] or "^$")
@@ -289,8 +291,7 @@ class TestSecretService(LimitsTestCase):
         for way, kept, shown in (("replaced", "^$", "^01ff$"), ("damaged", "^$", r"^FAILED .*a secret that can't be decrypted$"),
                                  *((f"weak={key}", r"^FAILED .*a key that can't be one$", "^null$") for key in (0, 1, -1))):
             with self.subTest(way=way):
-                self.home = self.tmp / f"{self._testMethodName}-{way}"
-                self.home.mkdir(mode=0o700)
+                self.new_home()
                 self.start_bus()
                 self.played(way)
                 self.assertRegex(self.says("keep", "a", "01ff"), kept)
@@ -311,8 +312,9 @@ class TestSecretService(LimitsTestCase):
             self.addCleanup(store.kill)
             store.stdin.write(password)
             store.stdin.close()
-            ends = time.monotonic() + 60
-            while self.says("isAvailable") != "true" and time.monotonic() < ends:
+            ends = time.monotonic() + 300  # it writes its files to the disk first, and a disk that is busy takes a minute for that
+            while self.says("isAvailable") != "true":
+                self.assertLess(time.monotonic(), ends, (self.home / f"log{turn}").read_text())
                 time.sleep(0.2)
             if turn == 0:
                 self.assertEqual(self.says("keep", "a", secret), "")

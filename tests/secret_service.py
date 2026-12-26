@@ -25,7 +25,7 @@ import sys
 import time
 
 NAME, PATH = "org.freedesktop.secrets", "/org/freedesktop/secrets"
-COLLECTION, PROMPT, SESSION = f"{PATH}/collection/test", f"{PATH}/prompt/p1", f"{PATH}/session/s1"
+COLLECTION, PROMPT = f"{PATH}/collection/test", f"{PATH}/prompt/p1"
 SECRET = b"not for the bus"
 PRIME = int("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6"
             "D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF", 16)
@@ -174,7 +174,7 @@ class Store:
     def __init__(self, way: str):
         self.way, self.locked, self.has, self.number, self.moves = way, way in ("locked", "refused", "leaves"), way != "empty", 1, 3 if way == "replaced" else 0
         self.items: dict[str, tuple[dict, bytes]] = {}
-        self.cipher: AES | None = None
+        self.ciphers: dict[str, AES] = {}  # one for each session
         self.serial, self.asks, self.after = 0, ("ao", []), None
         self.bus = socket.socket(socket.AF_UNIX)
         self.bus.connect(re.search(r"path=([^,;]+)", os.environ["DBUS_SESSION_BUS_ADDRESS"])[1])
@@ -232,6 +232,10 @@ class Store:
     def lock(self) -> None:
         self.locked = self.way == "locked"
 
+    def opened(self, sent: list) -> bytes:
+        session, start, sealed, _ = sent
+        return self.ciphers[session].open(start, sealed)
+
     def prompt(self, kind: str, value) -> str:
         self.asks = (kind, value)
         return PROMPT
@@ -243,9 +247,9 @@ class Store:
                 own = int.from_bytes(os.urandom(64))
                 shared = pow(int.from_bytes(values[1]), own, PRIME).to_bytes(128)
                 key = hmac.digest(hmac.digest(bytes(32), shared, hashlib.sha256), b"\1", hashlib.sha256)[:16]
-                self.cipher = AES(key)
+                self.ciphers[session := f"{PATH}/session/s{len(self.ciphers)}"] = AES(key)
                 public = int(self.way.partition("=")[2]) % PRIME if self.way.startswith("weak=") else pow(2, own, PRIME)
-                return "vo", (("ay", public.to_bytes(128)), SESSION)
+                return "vo", (("ay", public.to_bytes(128)), session)
             case "SearchItems":
                 found = [path for path, (names, _) in self.items.items() if values[0].items() <= names.items()]
                 return "aoao", ([], found) if self.locked else (found, [])
@@ -262,7 +266,7 @@ class Store:
                 assert values[2] and path == COLLECTION and not self.locked, (values[2], path)
                 same = [path for path, (others, _) in self.items.items() if others == names]
                 self.number += 1
-                self.items[made := same[0] if same else f"{COLLECTION}/{self.number}"] = names, self.cipher.open(values[1][1], values[1][2])
+                self.items[made := same[0] if same else f"{COLLECTION}/{self.number}"] = names, self.opened(values[1])
                 self.lock()
                 return "oo", (made, "/")
         if path not in self.items or self.locked:
@@ -276,13 +280,13 @@ class Store:
                     self.items = {f"{COLLECTION}/{self.number}": self.items.pop(path)}
                     raise Refused("org.freedesktop.Secret.Error.NoSuchObject")
                 start = os.urandom(16)
-                sealed = bytearray(start + self.cipher.seal(start, secret))
+                sealed = bytearray(start + self.ciphers[values[0]].seal(start, secret))
                 if self.way == "damaged":
                     sealed[-17] ^= 128  # this turns the same bit of the last byte, which says how long the text is
                 self.lock()
-                return "(oayays)", ((SESSION, sealed[:16], sealed[16:], "text/plain"),)
+                return "(oayays)", ((values[0], sealed[:16], sealed[16:], "text/plain"),)
             case "SetSecret":
-                self.items[path] = names, self.cipher.open(values[0][1], values[0][2])
+                self.items[path] = names, self.opened(values[0])
                 return "", ()
             case "Delete":
                 del self.items[path]
