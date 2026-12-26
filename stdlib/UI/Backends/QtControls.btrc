@@ -11,7 +11,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{Session, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
@@ -284,6 +284,11 @@ class QtControls {
 			self.fitSegments(peer);
 		}
 	}
+}
+
+/// What a screen reader says for the value of a slider, or "" where the app has no words for it.
+string wordsFor(UISession? session, Handle<View> node) {
+	return session == null ? "" : valueTextOf(session.host, node);
 }
 
 /// Where the knob of a slider is, in the numbers that Qt counts with.

@@ -1,4 +1,4 @@
-"""Secrets decide no jump in the finished machine code of `Library.Crypto` and of TLS's keys: qemu writes down each block of it that a program
+"""Secrets decide no jump in the finished machine code of `Library.Crypto`, `SecretText` and of TLS's keys: qemu writes down each block of it that a program
 runs, for one secret and another. test_crypto_branches counts the branches of the C source, and can't see one that a C compiler adds.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_machine_code
@@ -33,7 +33,7 @@ from tests.devices import device
 LEVELS = sorted({*re.findall(r'^@flags\("(-O\w)"', (ROOT / "spec/targets/c.btrd").read_text(), re.M), "-O3"} - {"-O0"})
 FLAGS = ("-std=c11", "-D_GNU_SOURCE", "-w")
 # The modules whose code is looked at
-MODULES = ("Library.Crypto.", "Library.Net.TLSKeySchedule.")
+MODULES = ("Library.Core.Text.SecretText.", "Library.Crypto.", "Library.Net.TLSKeySchedule.")
 CRYPTO, CONSTANT_TIME = "Library__Crypto__", "Library__Crypto__ConstantTime__ConstantTime__"
 # In Windows' code, what each of these calls for a mask or for the end of a comparison.
 CALLS = {("X25519", "X25519Ladder__swapIf"): "mask", ("BigInt", "MontgomeryContext__settle"): "mask",
