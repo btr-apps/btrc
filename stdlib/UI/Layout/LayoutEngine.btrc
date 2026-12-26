@@ -41,9 +41,14 @@ struct GridCell {
 	return Math.abs(now - before) > LAYOUT_EPS;
 }
 
-/// Whether a node with these `flags` has its label above its control now.
+/// Whether a node with these `flags` has its label above its control now, or its buttons above each other.
 @inline @ui bool isStackedRow(u32 flags) {
 	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
+}
+
+/// Whether the row at `s` is one of a form, with a label and a control. The other rows that can stack have only buttons.
+@inline @ui bool isFormRow(NodeStorage st, i64 s) {
+	return st.kinds[s] == ControlKind.Row;
 }
 
 /// Whether the node at `s` is a sheet at the lower edge of the window, which takes no room from the views around it.
@@ -147,7 +152,8 @@ public class LayoutEngine {
 		return word;
 	}
 
-	/// How wide the row in slot `s` has to be for its label and its control to lie beside each other without a word that is broken.
+	/// How wide the row in slot `s` has to be for its label and its control, or its buttons, to lie beside each other without a word that is
+	/// broken or cut off.
 	@ui private f64 leastRowWidth(NodeStorage st, i64 s) {
 		f64 fixed = 0.0;
 		f64 shares = 0.0;
@@ -158,7 +164,7 @@ public class LayoutEngine {
 			if (hasPlace(st, ch)) {
 				f64 share = st.flexGrows[ch];
 				bool isText = st.kinds[ch] == ControlKind.Label && st.prefW[ch] <= 0.0;
-				f64 least = isText ? self.wordWidth(st, ch) : self.frame.leastW[ch] * (share > 0.0 ? LONG_CONTROL_LEAST : 1.0);
+				f64 least = isText ? self.wordWidth(st, ch) : self.frame.leastW[ch] * (share > 0.0 && isFormRow(st, s) ? LONG_CONTROL_LEAST : 1.0);
 				if (share > 0.0) {
 					shares += share;
 					perShare = Math.max(perShare, least / share);
@@ -349,7 +355,7 @@ public class LayoutEngine {
 		} else {
 			bool isStacked = isStackedRow(st.flags[s]);
 			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
-			gap = isStacked ? STACKED_GAP : gap;
+			gap = isStacked && isFormRow(st, s) ? STACKED_GAP : gap;
 			f64 sumW = 0.0;
 			f64 sumH = 0.0;
 			f64 maxW = 0.0;
@@ -591,7 +597,9 @@ public class LayoutEngine {
 		f64 innerW = Math.max(0.0, fr.currW[s] - left - st.padR[s]);
 		f64 innerH = Math.max(0.0, fr.currH[s] - top - st.padB[s]);
 		bool isStacked = isStackedRow(st.flags[s]);
-		f64 gap = isStacked ? STACKED_GAP : st.gaps[s];
+		// A label stands above its control, but the last button above the others.
+		bool isUpward = isStacked && !isFormRow(st, s);
+		f64 gap = isStacked && !isUpward ? STACKED_GAP : st.gaps[s];
 		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
 		LayoutAlign align = st.alignments[s];
 		ViewportMode scrolled = st.viewportModes[s];
@@ -651,7 +659,8 @@ public class LayoutEngine {
 					f64 w = self.limitedWidth(st, ch, horiz ? mainSz : crossSz);
 					f64 h = self.limitedHeight(st, ch, horiz ? crossSz : mainSz);
 					f64 crossOff = alignedOffset(childAlign, crossAvail - (horiz ? h : w));
-					fr.place(ch, horiz ? cursor : left + crossOff, horiz ? top + crossOff : cursor, w, h);
+					f64 down = isUpward ? 2.0 * top + innerH - cursor - h : cursor;
+					fr.place(ch, horiz ? cursor : left + crossOff, horiz ? top + crossOff : down, w, h);
 					cursor += (horiz ? w : h) + gap;
 				}
 			}
