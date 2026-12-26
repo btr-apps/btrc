@@ -13,7 +13,12 @@ Vector<string> manifests() {
 	Test.needs(TestNeed.GPU);
 	Test.needs(TestNeed.Linux);
 	Test.needs(TestNeed.ChildProcesses);
-	string? manifest = manifests().find((path) => File.exists(path));
+	string? manifest = null;
+	for path in manifests() {
+		if (manifest == null && File.exists(path)) {
+			manifest = path;
+		}
+	}
 	if (manifest == null) {
 		Expect.isFalse((Env.get("BTRC_EXPECT_GPUS") || "").split(",").contains("lavapipe"), "found no manifest of lavapipe");
 		return;

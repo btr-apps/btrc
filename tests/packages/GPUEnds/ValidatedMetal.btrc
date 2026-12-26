@@ -62,8 +62,8 @@ ShaderModule function(GPUDevice device, string name, GPUShaderStage stage) {
 
 MemoryRange<u8> floats(Vector<f32> numbers) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length * 4);
-	for i, number in numbers {
-		Bytes.writeF32LE(bytes, i * 4, number);
+	for (i64 i = 0; i < numbers.length; i += 1) {
+		Bytes.writeF32LE(bytes, i * 4, numbers[i]);
 	}
 	return bytes;
 }

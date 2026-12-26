@@ -30,7 +30,7 @@
 "test_image_files.HostileFiles.test_an_error_names_the_limit_and_what_was_needed" = ["Image anErrorNamesTheLimitAndWhatWasNeeded"]
 "test_image_files.DamagedPictures.test_jpegs" = ["Image aCutJpegGivesTheRowsBeforeTheCut", "Image aCutProgressiveJpegGivesWhatItsScansHave"]
 "test_image_files.DamagedPictures.test_pngs" = ["Image aCutPngGivesTheRowsThatItsChecksumsConfirm"]
-"test_image_files.DamagedPictures.test_tiffs_and_qois" = ["Image aCutTiffGivesTheRowsThatAreThere", "Image aCutQoiGivesTheRowsBeforeTheCut"]
+"test_image_files.DamagedPictures.test_tiffs_and_qois" = ["Image aCutTiffGivesTheRowsThatAreThere", "Image aCutTiffWithTilesGivesTheLeftPartOfTheLastRows", "Image aCutQoiGivesTheRowsBeforeTheCut"]
 "test_image_files.DamagedPictures.test_a_tiff_counts_no_row_that_its_checksum_does_not_confirm" = ["Image aTiffCountsNoRowThatItsChecksumDoesNotConfirm"]
 "test_image_files.DamagedPictures.test_a_png_counts_no_row_from_a_chunk_that_its_checksum_does_not_confirm" = ["Image aPngCountsNoRowFromAChunkThatItsChecksumDoesNotConfirm"]
 "test_image_files.DamagedPictures.test_what_is_wrong_around_a_picture_does_not_hide_it" = ["Image whatIsWrongAroundAPictureDoesNotHideIt"]
