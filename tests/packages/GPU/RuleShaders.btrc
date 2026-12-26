@@ -313,7 +313,7 @@ ShaderModule written(GPUBackendKind kind, string name, GPUShaderStage stage, Vec
 		return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"data/Rules/{name}.spv"), x, y, z);
 	}
 	Vector<ShaderVariable>? outputs = stage == GPUShaderStage.Pixel ? [ShaderVariable(0)] : null;
-	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), RULES_IN_METAL);
+	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), rulesInMetal());
 }
 
 /// In SPIR-V a shader that takes a uniform buffer has another declaration than one that takes push constants. Elsewhere one does both.

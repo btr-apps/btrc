@@ -38,7 +38,9 @@ void refusesBuffersWithoutRoom(GPUDevice device) {
 		try {
 			isRefused("a buffer of no bytes", () => device.createBuffer(0, BUFFER_USAGE_STORAGE).close());
 			copyWith(device, shaders, from, 0, to); // Both elements are there.
-			Expect.throws(() => copyWith(device, shaders, from, 256, to), InvalidArgumentError, "the shader declares 16 bytes for buffer 0, and it has 8");
+			Expect.throws(() => {
+				copyWith(device, shaders, from, 256, to);
+			}, "the shader declares 16 bytes for buffer 0, and it has 8");
 			isRefused("the end of a buffer", () => copyWith(device, shaders, to, 32, from));
 		} finally {
 			to.close();

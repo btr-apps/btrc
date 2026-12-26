@@ -1,7 +1,7 @@
 # Tests. Some were moved from Python by move.py.
 [package]
 name = "GPUTests"
-stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.System", "Library.Testing"]
+stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing"]
 
 [[platform.modules]]
 module = "GPUTests.OtherGPUs"

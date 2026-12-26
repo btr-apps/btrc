@@ -171,7 +171,48 @@
 //! ```
 
 /// The shaders of data/Rules for Metal.
-const string RULES_IN_METAL = "#include <metal_stdlib>\n" + "using namespace metal;\n" + "struct Corner { float2 at [[attribute(0)]]; float column [[attribute(1)]]; float shade [[attribute(2)]]; };\n" + "struct Shaded { float4 at [[position]]; float shade; };\n" + "vertex Shaded pulled(Corner c [[stage_in]]) {\n" + "    return { float4((c.at.x + c.column) / 4 - 1, c.at.y, 0.5, 1), c.shade };\n" + "}\n" + "vertex Shaded numbered(uint id [[vertex_id]], uint copy [[instance_id]]) {\n" + "    uint corner = id % 6;\n" + "    float x = corner == 1 || corner == 4 || corner == 5 ? 1 : 0;\n" + "    float y = corner == 2 || corner == 3 || corner == 5 ? 1 : -1;\n" + "    return { float4((x + float(copy)) / 4 - 1, y, 0.5, 1), float(id / 6 + 1) * 0.4f };\n" + "}\n" + "fragment float4 shaded(Shaded in [[stage_in]]) { return float4(in.shade, 0, 0, 0.6); }\n" + "vertex float4 placed(uint id [[vertex_id]], constant float &column [[buffer(0)]]) {\n" + "    float x = id == 1 || id == 4 || id == 5 ? 1 : 0;\n" + "    return float4((x + column) / 4 - 1, id == 2 || id == 3 || id == 5 ? 1 : -1, 0.5, 1);\n" + "}\n" + "fragment float4 mixed(constant float4 *colors [[buffer(0)]]) { return colors[0] + colors[1]; }\n" + "fragment float4 tinted(constant float &shade [[buffer(0)]]) { return float4(shade, 0, 0, 1); }\n" + "kernel void copyWords(const device uint *src [[buffer(0)]], device uint *dst [[buffer(1)]], uint id [[thread_position_in_grid]]) { dst[id] = src[id]; }\n" + "kernel void paint(texture2d<float, access::write> to [[texture(0)]], texture2d<float, access::read> from [[texture(1)]], uint id [[thread_position_in_grid]]) {\n" + "    to.write(from.read(uint2(id, 0)), uint2(id, 0));\n" + "}\n";
+string rulesInMetal() {
+	return string.join([
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"struct Corner { float2 at [[attribute(0)]]; float column [[attribute(1)]]; float shade [[attribute(2)]]; };",
+		"struct Shaded { float4 at [[position]]; float shade; };",
+		"vertex Shaded pulled(Corner c [[stage_in]]) {",
+		"    return { float4((c.at.x + c.column) / 4 - 1, c.at.y, 0.5, 1), c.shade };",
+		"}",
+		"vertex Shaded numbered(uint id [[vertex_id]], uint copy [[instance_id]]) {",
+		"    uint corner = id % 6;",
+		"    float x = corner == 1 || corner == 4 || corner == 5 ? 1 : 0;",
+		"    float y = corner == 2 || corner == 3 || corner == 5 ? 1 : -1;",
+		"    return { float4((x + float(copy)) / 4 - 1, y, 0.5, 1), float(id / 6 + 1) * 0.4f };",
+		"}",
+		"fragment float4 shaded(Shaded in [[stage_in]]) { return float4(in.shade, 0, 0, 0.6); }",
+		"vertex float4 placed(uint id [[vertex_id]], constant float &column [[buffer(0)]]) {",
+		"    float x = id == 1 || id == 4 || id == 5 ? 1 : 0;",
+		"    return float4((x + column) / 4 - 1, id == 2 || id == 3 || id == 5 ? 1 : -1, 0.5, 1);",
+		"}",
+		"fragment float4 mixed(constant float4 *colors [[buffer(0)]]) { return colors[0] + colors[1]; }",
+		"fragment float4 tinted(constant float &shade [[buffer(0)]]) { return float4(shade, 0, 0, 1); }",
+		"kernel void copyWords(const device uint *src [[buffer(0)]], device uint *dst [[buffer(1)]], uint id [[thread_position_in_grid]]) { dst[id] = src[id]; }",
+		"kernel void paint(texture2d<float, access::write> to [[texture(0)]], texture2d<float, access::read> from [[texture(1)]], uint id [[thread_position_in_grid]]) {",
+		"    to.write(from.read(uint2(id, 0)), uint2(id, 0));",
+		"}",
+	], "\n");
+}
 
 /// The shaders of data/Scenes for Metal.
-const string SCENES_IN_METAL = "// What an `@gpu` function can't say: the size of a point, a sample of a cube, and a comparison. The .hlsl files have the same for Vulkan.\n" + "#include <metal_stdlib>\n" + "using namespace metal;\n" + "struct Point { float4 at [[position]]; float4 value; float size [[point_size]]; };\n" + "vertex Point plainPoint(const device float4 *from [[buffer(0)]], uint id [[vertex_id]]) { return { from[id * 2], from[id * 2 + 1], 1.0 }; }\n" + "kernel void samplesCube(const device float4 *from [[buffer(0)]], device float4 *to [[buffer(3)]], texturecube<float> texels [[texture(1)]], sampler how [[sampler(2)]], uint id [[thread_position_in_grid]]) {\n" + "\tto[id] = texels.sample(how, from[id].xyz, level(from[id].w));\n" + "}\n" + "kernel void compares(const device float4 *from [[buffer(0)]], device float4 *to [[buffer(3)]], depth2d<float> texels [[texture(1)]], sampler how [[sampler(2)]], uint id [[thread_position_in_grid]]) {\n" + "\tto[id] = float4(texels.sample_compare(how, from[id].xy, from[id].z, level(0)), 0.0, 0.0, 0.0);\n" + "}\n";
+string scenesInMetal() {
+	return string.join([
+		"// What an `@gpu` function can't say: the size of a point, a sample of a cube, and a comparison. The files of SPIR-V have the same for Vulkan.",
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"struct Point { float4 at [[position]]; float4 value; float size [[point_size]]; };",
+		"vertex Point plainPoint(const device float4 *from [[buffer(0)]], uint id [[vertex_id]]) { return { from[id * 2], from[id * 2 + 1], 1.0 }; }",
+		"kernel void samplesCube(const device float4 *from [[buffer(0)]], device float4 *to [[buffer(3)]], texturecube<float> texels [[texture(1)]], sampler how [[sampler(2)]], uint id [[thread_position_in_grid]]) {",
+		"\tto[id] = texels.sample(how, from[id].xyz, level(from[id].w));",
+		"}",
+		"kernel void compares(const device float4 *from [[buffer(0)]], device float4 *to [[buffer(3)]], depth2d<float> texels [[texture(1)]], sampler how [[sampler(2)]], uint id [[thread_position_in_grid]]) {",
+		"\tto[id] = float4(texels.sample_compare(how, from[id].xy, from[id].z, level(0)), 0.0, 0.0, 0.0);",
+		"}",
+	], "\n");
+}

@@ -99,12 +99,10 @@ const u32[5] EXACT = [0xFEDCBA98, 0xFEDCBA99, 0xFEDCBA9A, 0xFEDCBA9B, 0x80000001
 									encoder.dispatch(1);
 									encoder.endComputePass();
 									device.queue.submit(encoder.finish());
-									for picture in [wide, wideCopy] {
-										equalBytes(texelsOf(picture), bytes.subrange(0, 16));
-									}
-									for picture in [low, lowCopy] {
-										equalBytes(texelsOf(picture), bytes.subrange(16, 4));
-									}
+									equalBytes(texelsOf(wide), bytes.subrange(0, 16), "drawn");
+									equalBytes(texelsOf(wideCopy), bytes.subrange(0, 16), "copied");
+									equalBytes(texelsOf(low), bytes.subrange(16, 4), "drawn with a sign");
+									equalBytes(texelsOf(lowCopy), bytes.subrange(16, 4), "copied with a sign");
 								} finally {
 									lowCopy.close();
 								}

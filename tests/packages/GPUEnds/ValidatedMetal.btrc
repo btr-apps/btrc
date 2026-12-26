@@ -1,9 +1,9 @@
 //! What a program does under Metal's own validation, which ends it when Metal gets something that it doesn't allow.
 
+import GPUEndsTests.MetalShaders;
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
 import Library.GPU.{Backend, CommandEncoder, Device, Format, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderModule, SoftwareBackend, SoftwareRaster};
-import Library.System.File;
 import Library.Testing.Expect;
 
 const i32 SIDE = 8;
@@ -57,7 +57,7 @@ ShaderModule function(GPUDevice device, string name, GPUShaderStage stage) {
 	if (device.adapterInfo.kind == GPUBackendKind.Software) {
 		return ShaderModule.fromSoftware(name, stage, 1, 1, 1);
 	}
-	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), VALIDATED_SHADERS);
+	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), validatedShaders());
 }
 
 MemoryRange<u8> floats(Vector<f32> numbers) {

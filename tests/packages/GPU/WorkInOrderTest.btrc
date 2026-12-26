@@ -93,8 +93,8 @@ void withBuffer(GPUDevice device, i64 size, u32 usage, Function<void(GPUBuffer)>
 
 MemoryRange<u8> words(Vector<u32> numbers) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length * 4);
-	for i, number in numbers {
-		Bytes.writeU32LE(bytes, i * 4, number);
+	for (i64 i = 0; i < numbers.length; i += 1) {
+		Bytes.writeU32LE(bytes, i * 4, numbers[i]);
 	}
 	return bytes;
 }
@@ -132,8 +132,8 @@ void computesInOrder(GPUDevice device) {
 						encoder.copyBufferToBuffer(second.id, 0, read.id, 0, NUMBERS * 4);
 						device.queue.submit(encoder.finish());
 						MemoryRange<u8> got = read.readBytes(0, NUMBERS * 4);
-						for i, wanted in b {
-							Expect.equal(Bytes.readU32LE(got, i * 4), wanted, f"number {i} on {device.adapterInfo.name}");
+						for (i64 i = 0; i < b.length; i += 1) {
+							Expect.equal(Bytes.readU32LE(got, i * 4), b[i], f"number {i} on {device.adapterInfo.name}");
 						}
 					});
 				});
