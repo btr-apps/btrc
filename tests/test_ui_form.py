@@ -375,6 +375,48 @@ void main() {
 """
 
 
+# Each key is shown before the next one comes, so what that costs counts for each key.
+COUNTED = """import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Testing.Measure;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// How many objects 200 keys make, where each second one goes to the next control and the others move a slider.
+i64 made(UISession session, State<f64> level) {
+	i64 before = Measure.allocations();
+	for (i64 i = 0; i < 100; i += 1) {
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"));
+		level.value = f64(i % 10) * 0.1;
+		session.finishInput();
+	}
+	return Measure.allocations() - before;
+}
+
+void main() {
+	UISession session = UISession.headless(300, 400, 120.0);
+	try {
+		State<string> name = State("");
+		State<f64> level = State(0.5);
+		StateList<i64> numbers = StateList<i64>();
+		for (i64 i = 0; i < 100000; i += 1) { numbers.add(i); }
+		View list = UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Rows(20.0), Selection());
+		UI.window("Keys", 300, 400).body(UI.column([UI.textField(name, "Name"), UI.slider(level), UI.label(f"{level.value > 0.45 ? "loud" : "soft"}"), list])).mount(session.host);
+		session.sync();
+		made(session, level);
+		i64 all = made(session, level);
+		// The event has the key as a text, which the session of an app never reads.
+		i64 before = Measure.allocations();
+		for (i64 i = 0; i < 100; i += 1) { KeyChord.parse("Tab"); }
+		i64 parsed = Measure.allocations() - before;
+		Console.print(f"{all - parsed} objects");
+	} finally { session.close(); }
+}
+"""
+
+
 class Form(test_stdlib_ui.UiProgram):
     packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing", "Library.Testing.UI")
 
@@ -404,6 +446,10 @@ class Form(test_stdlib_ui.UiProgram):
         """At a list with a selection, a text that is longer than its room, and a canvas that takes keys or clicks. Before, a form that fits
         its window, or a picture, took the focus and nothing was seen of it."""
         self.assertEqual(self._run_ui_prog(STOPS), ["piano, plan, text, press, songs"])
+
+    def test_a_key_makes_no_object(self):
+        """The session shows the change of each key at once, with 100,000 rows in the window."""
+        self.assertEqual(self._run_ui_prog(COUNTED), ["0 objects"])
 
     def test_what_ends_as_it_was_is_no_step(self):
         self.assertEqual(self._run_ui_prog(SAME), [
