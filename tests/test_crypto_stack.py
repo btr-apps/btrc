@@ -30,8 +30,8 @@ from test_stdlib_tls import _find_openssl3
 SECONDS = 60
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
-import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, BigInt, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, ECDH, Ed25519, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, PBKDF2, Poly1305, SHA3, SHA512, SecretStream, X25519, X509Key};
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Crypto.{AESGCM, BigInt, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, ECDH, Ed25519, Errors, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, PBKDF2, Poly1305, SHA3, SHA512, SecretStream, X25519, X509Key};
 import Library.Net.{TLSKeySchedule, TLSWireTable};
 import Library.System.Terminal;
 
@@ -80,6 +80,105 @@ void chacha(MemoryRange<u8> key, MemoryRange<u8> text) {
 	ChaCha20Poly1305Scratch scratch = ChaCha20Poly1305Scratch();
 	ChaCha20Poly1305.sealInPlace(key, nonce, text, nonce, scratch);
 	ChaCha20Poly1305.openInPlace(key, nonce, text, nonce, scratch);
+}
+
+/// Has four words of the secret in the variables of its caller.
+@inline void mix(const MemoryRange<u8> key, MemoryRange<u64> out) {
+	u64[4] parts = [Bytes.readU64LE(key, 0), Bytes.readU64LE(key, 8), Bytes.readU64LE(key, 16), Bytes.readU64LE(key, 24)];
+	for (i64 round = 0; round < 40; round += 1) {
+		parts[round & 3] = parts[round + 1 & 3] * 31 + (parts[round & 3] ^ parts[round + 2 & 3]);
+		out[0] = parts[out.length & 3];
+	}
+	out.wipe();
+}
+
+class Made {
+	@dataIndependentTiming Made(MemoryRange<u8> key, MemoryRange<u64> out) { mix(key, out); }
+}
+
+class Ended {
+	private MemoryRange<u8> key;
+	private MemoryRange<u64> out;
+	Ended(MemoryRange<u8> key, MemoryRange<u64> out) {
+		self.key = key;
+		self.out = out;
+	}
+	@dataIndependentTiming ~Ended() {
+		try {
+			mix(self.key, self.out);
+		} catch (IError error) {
+			self.out.wipe();
+		}
+	}
+}
+
+class Asked {
+	private MemoryRange<u8> key;
+	private MemoryRange<u64> out;
+	Asked(MemoryRange<u8> key, MemoryRange<u64> out) {
+		self.key = key;
+		self.out = out;
+	}
+	@dataIndependentTiming void method() { mix(self.key, self.out); }
+	@dataIndependentTiming bool getter {
+		get {
+			mix(self.key, self.out);
+			return true;
+		}
+	}
+	@dataIndependentTiming static void function(MemoryRange<u8> key, MemoryRange<u64> out) { mix(key, out); }
+}
+
+/// Two numbers and four, which are all that these functions have on the stack. The results are always the same.
+@dataIndependentTiming i64 two(u64 secret, i64 index) {
+	u64[2] parts = [secret ^ 0x1111111111111111, secret ^ 0x2222222222222222];
+	parts[index & 1] += 1;
+	return parts[(index + 1) & 1] == 0 ? 2 : 1;
+}
+
+@dataIndependentTiming i64 four(u64 secret, i64 index) {
+	u64[4] parts = [secret ^ 0x1111111111111111, secret ^ 0x2222222222222222, secret ^ 0x3333333333333333, secret ^ 0x4444444444444444];
+	parts[index & 3] += 1;
+	return parts[(index + 1) & 3] == 0 ? 2 : 1;
+}
+
+/// Runs code in each place that can have the annotation, `levels` calls down, where nothing that runs later writes.
+i64 place(i64 levels, string what, MemoryRange<u8> key, MemoryRange<u64> out) {
+	if (levels > 0) {
+		i64 below = place(levels - 1, what, key, out);
+		return below ^ (below >> 3) ^ levels;
+	}
+	if (what == "constructor") {
+		Made(key, out);
+	} else if (what == "destructor") {
+		Ended(key, out);
+	} else if (what == "method") {
+		Asked(key, out).method();
+	} else if (what == "getter") {
+		out[0] = Asked(key, out).getter ? 0 : 1;
+	} else if (what == "function") {
+		Asked.function(key, out);
+	} else if (what == "two") {
+		return two(Bytes.readU64LE(key, 0), levels + 1);
+	} else {
+		return four(Bytes.readU64LE(key, 0), levels + 1);
+	}
+	return 1;
+}
+
+/// Opens what nobody has sealed, so an error leaves the functions.
+void refused(string what, MemoryRange<u8> key, MemoryRange<u8> text) {
+	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
+	try {
+		if (what == "aes") {
+			AESGCM.openInPlace(AESGCMKey(key), nonce, text, nonce, AESGCMScratch());
+		} else {
+			ChaCha20Poly1305.openInPlace(key, nonce, text, nonce, ChaCha20Poly1305Scratch());
+		}
+		throw StateError("it was opened");
+	} catch (AuthenticationError error) {
+		nonce.wipe();
+	}
 }
 
 /// Gives the signature, if there is one.
@@ -160,6 +259,12 @@ MemoryRange<u8> run(string what, MemoryRange<u8> secret) {
 		aes(words[1] == "128" ? key.subrange(0, 16) : key, text);
 	} else if (words[0] == "chacha") {
 		chacha(key, text);
+	} else if (words[0] == "place") {
+		MemoryRange<u64> out = MemoryRange.allocate<u64>(1);
+		fixed[0] = u8(place(300, words[1], key, out) & 255);
+		out.wipe();
+	} else if (words[0] == "refused") {
+		refused(words[1], key, text);
 	} else if (words[0] == "xchacha") {
 		XChaCha20Poly1305.seal(key, fixed.subrange(0, 24), text, fixed).wipe();
 	} else if (words[0] == "poly1305") {
@@ -225,10 +330,11 @@ void main() {
 }
 """.replace("SECONDS", str(SECONDS))
 OPERATIONS = (
-    "nothing", "aes 128", "aes 256", "chacha", "xchacha", "poly1305", "equals", "hmac 256", "hmac 384", "hkdf", "pbkdf2", "blake2b", "blake2s", "shake", "stream",
-    "record aes", "record chacha", "x25519 publicKey", "x25519 sharedSecret", "ed25519 publicKey", "ed25519 sign", "p256 publicKey", "p256 sharedSecret",
-    "p256 sign", "p384 publicKey", "p384 sharedSecret", "p384 sign", "mlkem keyGen", "mlkem encapsulate", "mlkem decapsulate", "ec parse", "rsa parse",
-    "rsa sign")
+    "nothing", "place constructor", "place destructor", "place method", "place getter", "place function", "place two", "place four", "aes 128", "aes 256",
+    "chacha", "refused aes", "refused chacha", "xchacha", "poly1305", "equals", "hmac 256", "hmac 384", "hkdf", "pbkdf2", "blake2b", "blake2s", "shake",
+    "stream", "record aes", "record chacha", "x25519 publicKey", "x25519 sharedSecret", "ed25519 publicKey", "ed25519 sign", "p256 publicKey",
+    "p256 sharedSecret", "p256 sign", "p384 publicKey", "p384 sharedSecret", "p384 sign", "mlkem keyGen", "mlkem encapsulate", "mlkem decapsulate",
+    "ec parse", "rsa parse", "rsa sign")
 ADDR_NO_RANDOMIZE, FUTEX = 0x0040000, 202
 FS_BASE, GUARD = 21 * 8, 0x28  # where the register is in the kernel's list, and the C library's random number behind its address
 PTRACE_ATTACH, PTRACE_DETACH, PTRACE_GETREGSET = 16, 17, 0x4204
@@ -324,12 +430,16 @@ def changing(runs: list[tuple], part: int) -> dict[int, list[str]]:
     return {at * WORD: [word.hex() for word in each] for at, each in enumerate(zip(*(run[part] for run in runs), strict=True)) if each[-1] not in each[:-1]}
 
 
+def pieces(public: bytes) -> set[bytes]:
+    """Every word that is in these bytes, in either order."""
+    return {each[at:at + WORD] for each in (public, public[::-1]) for at in range(len(each) - WORD + 1)}
+
+
 def kept(runs: list[tuple], public: bytes) -> dict[int, str]:
     """The words of the memory outside of the stack that the last run alone has, by their address, without those of `public` in either order of
     bytes. No secret are the lengths of a key's parts either, which are one or two small numbers or an address in a word, nor the program's input."""
     one, two, last = (run[3] for run in runs)
-    known = {each[at:at + WORD] for each in (public, public[::-1]) for at in range(len(each) - WORD + 1)}
-    found = {}
+    known, found = pieces(public), {}
     for start, memory in last.items():
         for page in range(0, len(memory), PAGE):
             if memory[page:page + PAGE] == two[start][page:page + PAGE]:
@@ -361,14 +471,16 @@ class TestNothingIsLeftBehind(LimitsTestCase):
         return {kind: [one, one, other] for kind, (one, other) in made.items()}
 
     def differing(self, program: Path, operation: str, secrets: list[bytes]) -> tuple[dict, dict]:
-        """The words that differ between runs with these secrets: on the stack, counted from the stack pointer, and in the kernel's list of registers.
+        """The words that differ between runs with these secrets and aren't public: on the stack, counted from the stack pointer, and in the kernel's
+        list of registers.
         The C library starts a program with random numbers, which are in the frames that are still in use if nothing is done, too."""
         runs, key = [left(program, operation, secret) for secret in secrets], (program, secrets[0])
         idle = self.idle[key] = self.idle.get(key) or [left(program, "nothing", secret) for secret in secrets]
         [sp], [size] = {run[0] for run in runs + idle}, {len(run[1]) for run in runs + idle}
         top = size * WORD + sp
-        used = {at for at in changing(idle, 1) if at >= top}
-        return {at - top: each for at, each in changing(runs, 1).items() if at not in used}, changing(runs, 2)
+        used, known = {at for at in changing(idle, 1) if at >= top}, pieces(self.public(program, operation, secrets[-1]))
+        stack, held = ({at: each for at, each in changing(runs, part).items() if bytes.fromhex(each[-1]) not in known} for part in (1, 2))
+        return {at - top: each for at, each in stack.items() if at not in used}, held
 
     def public(self, program: Path, operation: str, secret: bytes) -> bytes:
         """What everybody may know after an operation: its result, unless that is secret, and what follows from that alone."""
@@ -397,7 +509,8 @@ class TestNothingIsLeftBehind(LimitsTestCase):
             has_high = " avx512vl " in processor.read()
         # What is cleared below the last annotated function is a number in spec/targets/c/vectors.btrd, and three quarters of it have to be enough:
         # another version of a compiler, or another processor, needs a little more. If this fails, a function between that one and those with the
-        # words that are left computes with a secret and needs the annotation.
+        # words that are left computes with a secret and needs the annotation. An argument that is a number belongs to the caller, and without
+        # optimization the C compiler has it in the caller's variables, so -O0 leaves those two functions out.
         for name, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3")):
             with self.subTest(compiler=name, options=options):
                 if shutil.which(name) is None:
@@ -405,7 +518,8 @@ class TestNothingIsLeftBehind(LimitsTestCase):
                 program = self.program(name, f"{options} -DBTRC_BELOW={6144 if options == '-O0' else 1536}")
                 self.assertGreater(len(self.differing(program, "careless", secrets[""])[0]), 8, "the search finds nothing")
                 self.assertTrue(self.differing(program, "copy", secrets[""])[1] or not has_high, "the search finds nothing in registers")
-                found = {operation: self.differing(program, operation, secrets.get(operation.split()[0], secrets[""])) for operation in OPERATIONS}
+                operations = [each for each in OPERATIONS if options != "-O0" or each not in ("place two", "place four")]
+                found = {operation: self.differing(program, operation, secrets.get(operation.split()[0], secrets[""])) for operation in operations}
                 self.assertEqual({operation: each for operation, each in found.items() if each != ({}, {})}, {})
 
     def test_no_secret_stays_in_memory_that_was_given_back(self) -> None:

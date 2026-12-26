@@ -126,6 +126,7 @@ irreducible callParent;
 // The class's `finalize__` runs the destructor. One that calls what can fail sets aside an error that
 // is on its way out, which its own calls and handlers would take for theirs.
 @emit("void {O.destroy}({O} {self}) {{\n\t{body:\n}\n}}", ending = "{O.destroy}(finalized);",
+	apart = "static __attribute__((noinline)) void {O.destroy}__apart__({O} {self});\n\nvoid {O.destroy}({O} {self}) {{\n\tvoid *saved__ = {helper.error};\n\tvoid (*report__)(void *) = *btrc__report_slot__();\n\t{helper.error} = NULL;\n\t{before:\n}\n\t{O.destroy}__apart__({self});\n\t{after:\n}\n\t{helper.error} = saved__;\n\t*btrc__report_slot__() = report__;\n}}\n\nstatic __attribute__((noinline)) void {O.destroy}__apart__({O} {self}) {{\n\t{body:\n}\n}}",
 	calling = "static void {O.destroy}__body__({O} {self}) {{\n\t{body:\n}\n}}\n\nvoid {O.destroy}({O} {self}) {{\n\tvoid *saved__ = {helper.error};\n\tvoid (*report__)(void *) = *btrc__report_slot__();\n\t{helper.error} = NULL;\n\t{O.destroy}__body__({self});\n\t{helper.error} = saved__;\n\t*btrc__report_slot__() = report__;\n}}",
 	declarations = "void {O.destroy}({O} {self});")
 irreducible destructor;
