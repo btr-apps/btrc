@@ -352,12 +352,10 @@ class D3D12Encoder {
 	/// over the cleared texels.
 	private void clearColor(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, D3D12_CPU_DESCRIPTOR_HANDLE target, ColorAttachmentDesc c) {
 		D3D12TextureEntry tex = self.entries.texture(c.textureId);
-		f64x4 clear = c.clearColor;
-		bool whole = isInteger(tex.format);
-		u32x4 bits = integerClear(clear, tex.format);
-		self.fillColor(whole ? integerToFloat(bits, isSignedInteger(tex.format)) : f32x4(f32(clear.x), f32(clear.y), f32(clear.z), f32(clear.w)));
+		u32x4 bits = integerClear(c.clearColor, tex.format);
+		self.fillColor(d3d12ClearColor(c.clearColor, tex.format));
 		ID3D12GraphicsCommandList_ClearRenderTargetView(cl, target, self.color, 0);
-		if (whole && !fitsFloats(bits, tex.format)) {
+		if (isInteger(tex.format) && !fitsFloats(bits, tex.format)) {
 			self.sync.nextCommand();
 			self.copy.fill(cl, slot.pushes, tex, TextureRegion(c.textureId, 0, 0, self.passWidth, self.passHeight, c.mipLevel, c.arrayLayer), bits);
 			self.sync.nextCommand();

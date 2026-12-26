@@ -16,11 +16,11 @@ here deletes one. Modules that somebody has written by hand stay as they are.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -32,12 +32,14 @@ from pathlib import Path
 import literal
 import losses
 from literal import NOTES, ROOT, Literal, Made
+from own import Own
 
 from btrc import jobs
 from btrc.build import LANGUAGE
 from btrc.lexer import END, NAME, LexError, Tokens, lex
 
 PACKAGES = ROOT / "tests" / "packages"
+OWN = Own(PACKAGES)
 MOVED = PACKAGES / "moved.toml"
 DIGESTS = PACKAGES / "digests.toml"
 SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
@@ -46,6 +48,8 @@ WIDTH = 110
 REPORT = re.compile(r"(?:([^:]+)(?::(\d+):(\d+))?: )?error (E\d{4}): (.*)", re.S)
 FAILED = re.compile(r"FAILED (\S+?): (.*)\. Again: btrc-build test (\S+)(?: (\S+))?$")
 MAIN = re.compile(r"\b(void|i32) main\(\)")
+MENTION = re.compile(r"\bmain\b")  # in an error's message
+ENTRY = "\1main\1"  # stands there until the function has its name, which the compiler says in place of `main`
 OURS = "//! Moved from "  # how a module begins that this tool wrote
 
 
@@ -112,6 +116,13 @@ def declared(tokens: Tokens, first: int, last: int) -> tuple[str, ...]:
             depth += 1
         elif text in (">", ">>"):
             depth -= len(text)
+        elif depth == 0 and text == "(" and not words:  # a tuple in front of the name: `(i64, Function<void()>) run(...)`
+            level = 0
+            while at < last:
+                level += (tokens.text(at) == "(") - (tokens.text(at) == ")")
+                if not level:
+                    break
+                at += 1
         elif depth == 0 and text in ("(", "=", ";", "{"):
             break
         elif depth == 0 and tokens.kinds[at] == NAME:
@@ -157,20 +168,59 @@ def words(source: str) -> set[str]:
     return set(re.findall(r"[A-Za-z_]\w*", source))
 
 
+class Lines:
+    """The lines of a file. What stands on main's line in front of it or in its body gets a line of its own, so that a comment stays
+    with its mistake, and so that the column doesn't depend on the function's name."""
+
+    def __init__(self, text: str):
+        self.breaks: list[tuple[int, int, str]] = []  # a line begins at the second of these places, and with this text
+        if main := MAIN.search(text):
+            begin = text.rfind("\n", 0, main.start()) + 1
+            if (before := text[begin:main.start()].rstrip()).endswith((";", "}")):
+                self.breaks.append((begin + len(before), main.start(), ""))
+            body = text.find("{", main.end()) + 1
+            if body and (first := re.compile(r" *(?=[^\s}])").match(text, body)):
+                self.breaks.append((body, first.end(), "\t"))
+                last = text.find("\n", body) if "\n" in text[body:] else len(text)
+                inside = text[first.end():last].rstrip()
+                if inside.count("}") - inside.count("{") == 1 and inside[:-1].rstrip():
+                    self.breaks.append((first.end() + len(inside[:-1].rstrip()), first.end() + len(inside) - 1, ""))
+        self.main = main
+        self.starts = [0, *(found.end() for found in re.finditer("\n", text))]
+        for end, start, begin in reversed(self.breaks):
+            text = f"{text[:end]}\n{begin}{text[start:]}"
+        self.lines = text.split("\n")
+
+    def place(self, line: int, column: int) -> tuple[int, int]:
+        """Where the character is now that was at this line and column."""
+        at, start = self.starts[line - 1] + column - 1, self.starts[line - 1]
+        for _, first, begin in self.breaks:
+            if first <= at:
+                line += 1
+                start = first - len(begin) if first >= start else start
+        return line, at - start + 1
+
+    def in_head(self, line: int, column: int) -> bool:
+        """Whether that is in `void main()` itself."""
+        at = self.starts[line - 1] + column - 1
+        return self.main is not None and self.main.start(1) < at < self.main.end()
+
+
 def with_comments(made: Made) -> dict[str, str]:
     """The files of a wrong program, with each error beside its line."""
-    lines = {file: text.split("\n") for file, text in made.files.items()}
+    files = {file: Lines(text) for file, text in made.files.items()}
     for error in reversed(made.errors):
         file, line, column, code, message = REPORT.fullmatch(error).groups()
-        if file not in lines or not line:
+        if file not in files or not line:
             raise Unmovable("an error without a line in its modules")
-        if "'main'" in message or "forbidden here (gpu" in message:  # what only a shader may do, main forbids
+        if "forbidden here (gpu" in message:  # what only a shader may do, main forbids
             raise Unmovable("an error about main")
-        text = lines[file][int(line) - 1]
-        if (main := MAIN.search(text)) and int(column) > main.start(1):
-            raise Unmovable("an error in the line of main")
-        lines[file][int(line) - 1] = f"{text.rstrip()} // {column}: error {code}: {' '.join(message.split())}"
-    return {file: "\n".join(text) for file, text in lines.items()}
+        in_head = files[file].in_head(int(line), int(column))  # there, the column depends on the function's name
+        row, column = files[file].place(int(line), int(column))
+        lines = files[file].lines
+        place = "" if in_head else f"{column}: "
+        lines[row - 1] = f"{lines[row - 1].rstrip()} // {place}error {code}: {MENTION.sub(ENTRY, ' '.join(message.split()))}"
+    return {file: "\n".join(each.lines) for file, each in files.items()}
 
 
 def program(test: Literal, made: Made, name: str) -> Program:
@@ -199,13 +249,15 @@ def program(test: Literal, made: Made, name: str) -> Program:
         parts = items(source)
     except LexError:
         parts = []
+    new.words = words(source) - {"main"}
+    if name in new.words or name in SYMBOLS:
+        new.name = name = f"{name}Test"
+    source, new.others = source.replace(ENTRY, name), {file: text.replace(ENTRY, name) for file, text in files.items()}
+    parts = [(Item(item.names, item.text.replace(ENTRY, name)), first, last) for item, first, last in parts]
     if any(each.startswith("error E0001") for each in (error.partition(": ")[2] for error in made.errors or ())) or not parts:
         # What the parser can't read stands as it is.
         new.apart, new.function = True, MAIN.sub(lambda found: f"{found[1]} {name}()", source, count=1).strip("\n")
         return new
-    new.words = words(source) - {"main"}
-    if name in new.words or name in SYMBOLS:
-        new.name = name = f"{name}Test"
     for item, _, _ in parts:
         if item.names == ("import",):
             new.imports += re.findall(r"import [^;]*;(?: //.*)?", item.text)
@@ -358,25 +410,21 @@ def clear(folder: Path) -> None:
     """Removes the modules that this tool wrote, and their data. If nobody has written one by hand, the folder goes too."""
     for name in re.findall(r"data/(\w+)", "".join(path.read_text() for path in folder.rglob("*.btrc")
                                                  if path.read_text().startswith(OURS))):
-        shutil.rmtree(folder / "data" / name, ignore_errors=True)
+        OWN.remove(folder / "data" / name)
     for path in list(folder.rglob("*.btrc")):
         if path.exists() and path.read_text().startswith(OURS):
-            if path.name == "Program.btrc":
-                shutil.rmtree(path.parent)
-            else:
-                path.unlink()
+            OWN.remove(path.parent if path.name == "Program.btrc" else path)
     for path in sorted(folder.rglob("*"), reverse=True):
         if path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
+            OWN.remove(path)
     if not [path for path in folder.rglob("*.btrc") if path.name != "Main.btrc" and "build" not in path.parts]:
-        shutil.rmtree(folder, ignore_errors=True)
+        OWN.remove(folder)
 
 
 def write(package: str, programs: list[Program], errors: bool) -> dict[str, Module]:
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
     clear(folder)
-    folder.mkdir(parents=True, exist_ok=True)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
     stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set())
@@ -390,20 +438,17 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
     lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}"]
     if corpus:
         lines += ["", "[dependencies]", *(f'{each} = {{ path = "../../corpus/{each}" }}' for each in sorted(corpus))]
-    (folder / "btrc.toml").write_text("\n".join(lines) + "\n")
+    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n")
     if not errors:
-        (folder / "Main.btrc").write_text("//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
-                                          "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
+        OWN.write(folder / "Main.btrc", "//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
+                                        "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
     for path, module in found.items():
-        (folder / path).parent.mkdir(parents=True, exist_ok=True)
-        (folder / path).write_text(module.text(errors, f"{name}.{path.removesuffix('.btrc').replace('/', '.')}"))
+        OWN.write(folder / path, module.text(errors, f"{name}.{path.removesuffix('.btrc').replace('/', '.')}"))
         for new in module.programs:
             for file, text in new.others.items():
-                (folder / Path(path).parent / file).parent.mkdir(parents=True, exist_ok=True)
-                (folder / Path(path).parent / file).write_text(text)
+                OWN.write(folder / Path(path).parent / file, text)
             for file, data in new.made.data.items():
-                (folder / new.data / file).parent.mkdir(parents=True, exist_ok=True)
-                (folder / new.data / file).write_bytes(data)
+                OWN.write(folder / new.data / file, data)
     return found
 
 
@@ -465,7 +510,17 @@ def at(file: Path, new: Program, line: int) -> bool:
     return start >= 0 and text.count("\n", 0, start) < line <= text.count("\n", 0, start + len(new.function)) + 1
 
 
+def nameless() -> list[str]:
+    """The tests that notes.toml names and tests/ hasn't got. What the notes said of one that has another name now would be lost."""
+    texts = {file: path.read_text() if (path := ROOT / "tests" / f"{file}.py").exists() else ""
+             for file in {test.split(".")[0] for table in NOTES.values() for test in table}}
+    return sorted({test for table in NOTES.values() for test in table for file, kind, name in [test.split(".")]
+                   if f"def {name}(" not in texts[file] or f"class {kind}(" not in texts[file]})
+
+
 def main(package: str, files: list[str]) -> None:
+    if lost := nameless():
+        raise SystemExit(f"notes.toml names tests that tests/ no longer has: {', '.join(lost)}")
     known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
     all_moved, all_left = known.get("moved", {}), known.get("left", {})
     losses.watch()
@@ -474,10 +529,14 @@ def main(package: str, files: list[str]) -> None:
     if gone := [file for file in files if not (ROOT / "tests" / f"{file}.py").exists()]:
         raise SystemExit(f"tests/ no longer has {', '.join(gone)}. To keep what was moved from there, take the first line out of its modules in "
                          f"tests/packages/{package}, which makes them written by hand, and take its tests out of moved.toml and digests.toml")
-    tests = literal.every(files)
+    tests = literal.every(files, os.environ.get("BTRC_MOVE_STORE") or os.path.expanduser("~/.cache/btrc/store"))
     seen = {each.name: digest(each) for each in tests}  # now, because `program` adds to what a test uses
+    for each in tests:
+        if stays := NOTES["stays"].get(each.name):
+            each.why.insert(0, stays)
     whole = [each for each in tests if not each.why]
-    moved, out = {}, {test.name: test.why[0] for test in tests if test.why and test.why[0].startswith(("changes ", "checks something else"))}
+    moved, out = {}, {test.name: test.why[0] for test in tests if test.why and (
+        test.name in NOTES["stays"] or test.why[0].startswith(("changes ", "checks something else")))}
     # A test with wrong programs and right ones is in both packages. A package without Library.Core gets errors that one with it doesn't.
     for name, wanted in ((package, (False,)), (f"{package}Errors", (True, True)), (f"{package}ErrorsWithoutCore", (True, False))):
         part = [Literal(each.name, [made for made in each.made if wanted == (
@@ -517,7 +576,7 @@ def listed(file: Path, about: str, tables: dict[str, dict[str, dict[str, object]
         for name, tests in sorted(packages.items()):
             text.append(f"\n[{table}{'.' * bool(table)}{name}]\n")
             text += [f"{json.dumps(test)} = {json.dumps(value, ensure_ascii=False)}\n" for test, value in tests.items()]
-    file.write_text("".join(text))
+    OWN.write(file, "".join(text))
 
 
 def digest(test: Literal) -> str:
@@ -530,17 +589,32 @@ def digest(test: Literal) -> str:
 
     Whoever changes this list changes every digest. `--changed` then names every test, and either all groups are moved again, or
     the old form is computed once more over today's tests to show which of them are the same.
+
+    A test that looks for a part of the errors has another one: the hash of its text and of all in its file that is no other test.
+    It starts with an s.
     """
+    if test.recorded:
+        return text_digest(test.name)
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
              each.errors, each.printed, each.warned, each.code, dict(sorted(each.data.items()))) for each in test.made]
     return hashlib.sha256(repr((made, [NOTES[each].get(test.name) for each in ("needs", "limits")])).encode()).hexdigest()[:16]
 
 
+def text_digest(test: str) -> str:
+    file, kind, name = test.split(".")
+    tree = ast.parse((ROOT / "tests" / f"{file}.py").read_text())
+    for each in ast.walk(tree):
+        if isinstance(each, ast.ClassDef):
+            each.body = [part for part in each.body if not getattr(part, "name", "").startswith("test") or (each.name, part.name) == (kind, name)]
+    return "s" + hashlib.sha256(ast.dump(tree).encode()).hexdigest()[:15]
+
+
 def digests_of(file: str) -> dict[str, str]:
-    """The digests of the tests of one Python file as it is now. One that isn't literal any more has none."""
+    """The digests of the tests of one Python file as it is now. One that can't be moved any more has none."""
     if not (ROOT / "tests" / f"{file}.py").exists():
         return {}
-    return {each.name: digest(each) if not each.why or each.name in NOTES["written"] else "" for each in literal.every([file])}
+    return {each.name: digest(each) if not each.why or each.name in NOTES["written"] else "" if each.refused else text_digest(each.name)
+            for each in literal.every([file])}
 
 
 def changed() -> int:

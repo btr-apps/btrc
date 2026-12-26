@@ -11,6 +11,8 @@ const i32 MAY_READ = 1;
 const i32 MAY_WRITE = 2;
 /// What a provider of files calls the kind of a folder.
 const string FOLDER_KIND = "vnd.android.document/directory";
+/// `SEEK_END`: counted from the end of a file.
+const i32 SEEK_END = 2;
 const string NAME_COLUMN = "_display_name";
 const string SIZE_COLUMN = "_size";
 const string KIND_COLUMN = "mime_type";
@@ -112,6 +114,25 @@ struct AddressFacts {
 	}
 }
 
+/// How many bytes the file at `address` has, of which its list of files says `said`. For a moment after a file is made, the list of Android 10
+/// says 0, so then the file itself is asked.
+@send i64 sizeNow(ContentResolver files, Uri address, i64 said) {
+	if (said != 0) {
+		return said;
+	}
+	try {
+		FileDescriptor file = openAddress(files, address, "r");
+		try {
+			return file.seek(0, SEEK_END);
+		} finally {
+			file.close();
+		}
+	} catch (PlatformError ignored) {
+		// It's a pipe, or this app may not read it.
+		return said;
+	}
+}
+
 @send i32 columnOf(Cursor found, string name) {
 	return Cursor_getColumnIndex(found, name);
 }
@@ -138,7 +159,8 @@ struct AddressFacts {
 		i32 kind = columnOf(rows, KIND_COLUMN);
 		bool isFolder = kind >= 0 && Cursor_getString(rows, kind) == FOLDER_KIND;
 		string? shown = name >= 0 ? Cursor_getString(rows, name) : null;
-		return AddressFacts(shown || last, size >= 0 && !isFolder && !Cursor_isNull(rows, size) ? Cursor_getLong(rows, size) : null, isFolder, true);
+		i64? bytes = size >= 0 && !isFolder && !Cursor_isNull(rows, size) ? sizeNow(files, address, Cursor_getLong(rows, size)) : null;
+		return AddressFacts(shown || last, bytes, isFolder, true);
 	} finally {
 		try {
 			Cursor_close(rows);

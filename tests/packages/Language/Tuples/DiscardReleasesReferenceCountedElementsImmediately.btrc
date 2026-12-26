@@ -1,0 +1,29 @@
+//! Moved from test_tuples.Tuples.
+
+import Library.Testing.Test;
+
+class Tracked {
+	public i64 id;
+	public Tracked(i64 id) { self.id = id; }
+	~Tracked() { Console.print(-self.id); }
+}
+
+(Tracked, Tracked) makePair(i64 a, i64 b) {
+	return (Tracked(a), Tracked(b));
+}
+
+(Tracked, i64, Tracked) makeTriple() {
+	return (Tracked(3), 10, Tracked(4));
+}
+
+@test void discardReleasesReferenceCountedElementsImmediately() {
+	Test.prints(["-2", "100", "1", "-5", "-6", "200", "-3", "-4", "300", "10", "-1"]);
+	var (kept, _) = makePair(1, 2);
+	Console.print(i64(100));
+	Console.print(kept.id);
+	var (_, _) = makePair(5, 6);
+	Console.print(i64(200));
+	var (_, mid, _) = makeTriple();
+	Console.print(i64(300));
+	Console.print(mid);
+}

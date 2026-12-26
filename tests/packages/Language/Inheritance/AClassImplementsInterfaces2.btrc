@@ -1,0 +1,72 @@
+//! Moved from test_inheritance.Inheritance.
+
+import Library.Testing.Test;
+
+interface IShape {
+	f64 area();
+}
+
+interface IArea {
+	f64 area();
+}
+
+class A implements IShape, IArea {
+	public f64 area() {
+		return 2.0;
+	}
+}
+
+abstract class B implements IShape {
+}
+
+class C extends B {
+	public f64 area() {
+		return 3.0;
+	}
+}
+
+class D {
+	public i64 n = 0;
+
+	public void bump() {
+		self.n = self.n + 1;
+	}
+}
+
+interface IBump {
+	void bump();
+}
+
+class E extends D implements IBump {
+	public override void bump() {
+		super.bump();
+		self.n = self.n + 10;
+	}
+}
+
+f64 a(IArea shape) {
+	return shape.area();
+}
+
+f64 b(IShape shape) {
+	return shape.area();
+}
+
+void twice(IBump bump) {
+	bump.bump();
+	bump.bump();
+}
+
+/// One method can be the code for two interfaces. An abstract class can leave an interface's method to
+/// the classes that extend it. A method that returns nothing is called the same ways.
+@test void aClassImplementsInterfaces2() {
+	Test.prints(["4", "3", "33"]);
+	A a = A();
+	Console.print(a(a) + b(a));
+	Console.print(b(C()));
+	E e = E();
+	twice(e);
+	D d = e;
+	d.bump();
+	Console.print(d.n);
+}

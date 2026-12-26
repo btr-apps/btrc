@@ -1,6 +1,6 @@
 //! Bundle: what a build has made, in a folder of its own that can be given to others.
 
-import AppFacts.AppFacts;
+import AppFacts.{AppFacts, AppFiles, InfoPlist};
 import AppleApp.{AppFolder, AppSignature, MachProgram};
 import Library.Core.Bytes.Bytes;
 import Library.Core.Data.{JSON, JSONNode, TOML};
@@ -135,9 +135,9 @@ PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, strin
 }
 
 /// Copies what the build `built` made into the folder `out`, and writes `bundle.json` there, which names each file with its size and
-/// its SHA-256. A program for the web is there with its page, `index.html`, so a web server only has to give out the folder. An app is there
-/// as its system starts it, with its name, its icon, its files and what it asks a person for. Returns what is left to do before the system
-/// starts it, or "".
+/// its SHA-256. A program for the web is there with its page, `index.html`, and with the app's files in `Files`, so a web server only has to
+/// give out the folder. Such a program looks in `bundle.json` for the files that it has. An app is there as its system starts it, with its
+/// name, its icon, its files and what it asks a person for. Returns what is left to do before the system starts it, or "".
 public string writeBundle(JSONNode built, string package, string profile, string out, Signer signer) {
 	Vector<string> sources = [];
 	for each in built["outputs"].items {
@@ -146,10 +146,12 @@ public string writeBundle(JSONNode built, string package, string profile, string
 	Directory.createAll(out);
 	Vector<JSONValue> files = [];
 	PackedApp? packed = null;
+	AppFacts? app = null;
 	string target = built["target"].text;
 	if (!built["executable"].isNull) {
 		string program = built["executable"].text;
-		packed = packApp(AppFacts(package), program, sources, target, out, signer);
+		app = AppFacts(package);
+		packed = packApp(app, program, sources, target, out, signer);
 		sources.insert(0, program);
 	}
 	if (packed != null) {
@@ -173,6 +175,11 @@ public string writeBundle(JSONNode built, string package, string profile, string
 			page = pageFor(package, page);
 			File.writeText(Path.join(out, "index.html"), page);
 			files.push(describe("index.html", page.toBytes()));
+			Vector<AppFile> brought = app.files || [];
+			copyFiles(brought, Path.join(out, APP_FILES));
+			for file in brought {
+				files.push(describe(f"{APP_FILES}/{file.name}", File.readBytes(file.source)));
+			}
 		}
 	}
 	JSONValue bundle = JSONValue.Object({

@@ -50,26 +50,70 @@ class ShownLetters {
 	}
 }
 
-/// The text of one label, and how it was broken last. All lengths are in pixels.
+/// How wide texts are in a font, with letters in an array of Java that the next text uses again.
+class TextWidths {
+	private const JavaLetters units = JavaLetters();
+	private U16Array letters = U16Array.make(MORE_LETTERS);
+	private i64 room = MORE_LETTERS;
+
+	/// The widest line of `text` in whole pixels, and how many there are, when only the breaks count that the text has itself.
+	(f64, i64) linesOf(string text, AndroidFont font) {
+		if (text.isEmpty) {
+			return (0.0, 1);
+		}
+		const MemoryRange<u16> units = self.units.of(text);
+		if (units.length > self.room) {
+			self.room = units.length + MORE_LETTERS;
+			self.letters = U16Array.make(self.room);
+		}
+		self.letters.write(units);
+		f64 widest = 0.0;
+		i64 lines = 0;
+		i64 start = 0;
+		bool hasTab = false;
+		for (i64 i = 0; i <= units.length; i += 1) {
+			if (i == units.length || units[i] == '\n') {
+				widest = Math.max(widest, f64(Paint_measureText(font.paint, self.letters, i32(start), i32(i - start))));
+				lines += 1;
+				start = i + 1;
+			} else if (units[i] == '\t') {
+				hasTab = true;
+			}
+		}
+		// Only a layout knows where a tab ends. A text view cuts off what a pixel has no room for.
+		return (Math.ceil(hasTab ? f64(Layout_getDesiredWidth(text, font.paint)) : widest), lines);
+	}
+}
+
+/// The text of one label, and how it was broken last. All lengths are in pixels. A label that gets another text keeps this object, so a row
+/// that comes into view asks for no memory.
 class MeasuredText {
-	private const string text;
-	private const AndroidFont font;
+	private string text = "";
+	private AndroidFont font;
+	/// Whether it's about the text that the label has now.
+	bool isKnown { get; private set; } = false;
 	/// The widest line, and how many there are, when only the breaks count that the text has itself.
-	const f64 widest;
-	const i64 ownLines;
+	f64 widest { get; private set; } = 0.0;
+	i64 ownLines { get; private set; } = 1;
 	private f64 width = -1.0;
 	private i64 lines = 0;
 
-	MeasuredText(string text, AndroidFont font) {
+	MeasuredText(AndroidFont font) {
+		self.font = font;
+	}
+
+	void take(string text, AndroidFont font, TextWidths widths) {
+		var (widest, lines) = widths.linesOf(text, font);
 		self.text = text;
 		self.font = font;
-		// A text view cuts off what a pixel has no room for.
-		self.widest = text.isEmpty ? 0.0 : Math.ceil(f64(Layout_getDesiredWidth(text, font.paint)));
-		i64 lines = 1;
-		for (i64 i = 0; i < text.length; i += 1) {
-			lines += text.byteAt(i) == '\n' ? 1 : 0;
-		}
+		self.widest = widest;
 		self.ownLines = lines;
+		self.width = -1.0;
+		self.isKnown = true;
+	}
+
+	@noThrow void forget() {
+		self.isKnown = false;
 	}
 
 	i64 linesIn(f64 width) {
@@ -94,6 +138,7 @@ class AndroidTextMeasurer implements ITextMeasurer {
 	/// The look whose fonts count. After a change of it all texts are measured again.
 	AndroidLook look { get; private set; }
 	private HandleMap<View, MeasuredText> texts = HandleMap<View, MeasuredText>();
+	private const TextWidths widths = TextWidths();
 	/// How large the view of a control likes to be.
 	@ui Function<Size(Handle<View>)>? sizeOfView = null;
 
@@ -103,18 +148,28 @@ class AndroidTextMeasurer implements ITextMeasurer {
 
 	@ui public f64 textScale { get => self.look.textScale; }
 
+	private MeasuredText textOf(Handle<View> label, AndroidFont font) {
+		MeasuredText? known = self.texts[label];
+		if (known != null) {
+			return known;
+		}
+		MeasuredText made = MeasuredText(font);
+		self.texts[label] = made;
+		return made;
+	}
+
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
 		AndroidFont found = self.look.fontOf(font);
-		MeasuredText made = MeasuredText(text, found);
-		self.texts[label] = made;
+		MeasuredText made = self.textOf(label, found);
+		made.take(text, found, self.widths);
 		return TextExtent(made.widest / self.look.density, made.ownLines, found.lineHeight / self.look.density, found.leading / self.look.density);
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
-		MeasuredText? known = self.texts[label];
-		MeasuredText made = known || MeasuredText(text, self.look.fontOf(font));
-		if (known == null) {
-			self.texts[label] = made;
+		AndroidFont found = self.look.fontOf(font);
+		MeasuredText made = self.textOf(label, found);
+		if (!made.isKnown) {
+			made.take(text, found, self.widths);
 		}
 		// The width comes from points and ends in a rounding error.
 		return made.linesIn(Math.round(width * self.look.density));
@@ -125,7 +180,12 @@ class AndroidTextMeasurer implements ITextMeasurer {
 		return sizeOfView != null ? sizeOfView(control) : Size();
 	}
 
-	/// Forgets `label`, which has another text now or is gone.
+	/// The text of `label` or its font is another one now.
+	void change(Handle<View> label) {
+		self.texts[label]?.forget();
+	}
+
+	/// Forgets `label`, which is gone.
 	@noThrow void forget(Handle<View> label) {
 		self.texts.remove(label);
 	}

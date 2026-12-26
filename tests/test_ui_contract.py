@@ -523,6 +523,143 @@ void main() {
 }
 """
 
+# Lists on systems whose selected row goes from side to side, or stays away from them.
+KEYS = RENEWED[:RENEWED.index("void main()")].replace(
+    "public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }", """
+	/// The control that the system gives the keys to, and what each control shows.
+	public Handle<View> keys = Handle();
+	public Map<Handle<View>, f64> values = {};
+	public Map<Handle<View>, string> written = {};
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && tree.isFocused(handle)) { self.keys = handle; }
+		if ((dirtyMask & PROP_BIT_VALUE) != 0) { self.values[handle] = tree.valueOf(handle); }
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) { self.written[handle] = tree.textOf(handle); }
+	}
+""") + """
+/// Presses keys as a system does it: the session gets each one first, and what it doesn't take goes to the control that has the keys.
+void press(Told backend, UISession session, Vector<string> keys) {
+	for key in keys {
+		Handle<View> at = backend.keys;
+		if (session.dispatchEvent(UISyntheticEvent.KeyPress(key))) { continue; }
+		switch (session.tree.kindOf(at)) {
+			case ControlKind.TextField:
+				backend.written[at] = (backend.written[at] || "") + key;
+				session.host.dispatchSetText(at, backend.written[at] || "");
+			case ControlKind.Slider:
+				backend.values[at] = (backend.values[at] || 0.0) + (key == "right" ? 0.125 : 0.0);
+				session.host.dispatchSlider(at, backend.values[at] || 0.0, true);
+			default:
+				Console.print(f"{key} is for nothing");
+		}
+		session.finishInput();
+	}
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 400.0, 60.0);
+	try {
+		State<string> name = State("");
+		State<string> city = State("");
+		State<string> search = State("");
+		State<bool> isOpen = State(false);
+		State<f64> volume = State(0.5);
+		i64 plays = 0;
+		Command play = session.commands.action("play", "Play", () => { plays += 1; });
+		session.commands.action("mute", "Mute", () => { volume.value = 0.25; }, "Primary+M");
+		session.commands.action("find", "Find", () => { isOpen.value = true; }, "Primary+K");
+		View first = UI.textField(name, "Name");
+		View slider = UI.slider(volume);
+		View full = UI.label("Full");
+		View around = UI.layers([UI.column([first, UI.textField(city, "City"), UI.button(play), slider, full]), UI.dialog(UI.textField(search, "Search"), isOpen)]);
+		UI.window("Songs", 200.0, 400.0).body(around).mount(session.host);
+		// A click on a text leaves the focus where it is.
+		session.host.onClick(full.handle, (_node) => { volume.value = 0.75; });
+		session.sync();
+		session.host.setFocus(first.handle);
+		session.sync();
+		press(backend, session, ["a", "tab", "b", "c"]);
+		Console.print(f"name {name.value}, city {city.value}");
+		press(backend, session, ["tab", "space"]);
+		Console.print(f"played {plays}");
+		press(backend, session, ["tab", "right", "right"]);
+		Console.print(f"volume {volume.value}");
+		press(backend, session, ["Primary+M", "right"]);
+		Console.print(f"after a command {volume.value}");
+		session.dispatchEvent(UISyntheticEvent.Click(full.handle));
+		press(backend, session, ["right"]);
+		Console.print(f"after a click {volume.value}");
+		press(backend, session, ["Primary+K", "d"]);
+		Console.print(f"search {search.value}, city {city.value}");
+	} finally { session.close(); }
+}
+"""
+
+FILLED = """import Library.Core.Reactive.StateList;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main() {
+	StateList<string> songs = StateList<string>(["So What", "Blue in Green"]);
+	Vector<View> views = [UI.items<string>(songs, (song) => UI.label(song.value)), UI.scroll(UI.label("Notes")), UI.scroll(UI.label("Low")).height(40.0),
+		UI.scroll(UI.label("End")).height(30.0).align(LayoutAlign.End)];
+	UISession session = UISession.headless(430, 100, 60.0);
+	try {
+		UI.window("Music", 430, 100).body(UI.row(views, gap = 10.0)).mount(session.host);
+		session.sync();
+		for view in views { Console.print(f"{session.inspectNode(view.handle).frame}"); }
+	} finally { session.close(); }
+}
+"""
+
+MARGINS = RENEWED[:RENEWED.index("void main()")].replace("ViewLook viewLook { get => ViewLook(); }", """ViewLook viewLook { get; private set; } = ViewLook();
+	public void lookLike(ViewLook look) { self.viewLook = look; }""").replace("import Library.Core.Reactive.{State, StateList};", "import Library.Core.Reactive.{Selection, State, StateList};").replace(
+    "import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{") + """
+string placeOf(UISession session, Handle<View> node) {
+	Rect place = session.host.layout.frame.rectOf(session.tree, node) || Rect();
+	return f"{place.x} to {place.right}";
+}
+
+/// Where the first row of a list is that is 200 points wide, and where what it shows is.
+void show(string name, ViewLook look, ItemLayout layout, f64? margin, @ui Function<View()> cell) {
+	Told backend = Told();
+	backend.lookLike(look);
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
+		View list = UI.items<i64>(numbers, (_number) => cell(), layout, Selection(), margin = margin);
+		UI.window("Margins", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		Handle<View> row = session.tree.firstChildOf(list.handle);
+		Handle<View> inside = session.tree.firstChildOf(row);
+		string before = f"{placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}";
+		// The system says another number while the app runs.
+		backend.lookLike(ViewLook(rowMargin = 30.0));
+		session.measureAgain();
+		session.sync();
+		row = session.tree.firstChildOf(list.handle);
+		inside = session.tree.firstChildOf(row);
+		Console.print(f"{name}: {before}; then {placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}");
+	} finally { session.close(); }
+}
+
+void main() {
+	ViewLook phone = ViewLook(rowMargin = 16.0);
+	ViewLook mac = ViewLook(rowMargin = 16.0, selectionMargin = 10.0);
+	@ui Function<View()> text = () => UI.label("text").grow();
+	@ui Function<View()> padded = () => UI.row([UI.label("text").grow()]).pad(8.0);
+	@ui Function<View()> further = () => UI.row([UI.label("text").grow()]).pad(24.0);
+	show("a text on a phone", phone, ItemLayout.SystemRows, null, text);
+	show("a text on a Mac", mac, ItemLayout.Rows(24.0), null, text);
+	show("a row", mac, ItemLayout.Rows(60.0), null, padded);
+	show("a row with more room", mac, ItemLayout.FittedRows(60.0), null, further);
+	show("none", mac, ItemLayout.Rows(24.0), 0.0, text);
+	show("less than the selection", mac, ItemLayout.Rows(24.0), 4.0, text);
+	show("a grid", mac, ItemLayout.Grid(90.0), null, text);
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 
@@ -579,6 +716,25 @@ class Contract(test_stdlib_ui.UiProgram):
             "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
             "window 0, dimming 0, dialog 30, list 0, row 4, column 0, button 6",
             "a button with IconKind.Play, then IconKind.Pause, Play"])
+
+    def test_the_rows_of_a_list_keep_off_its_sides(self):
+        """The system says how far, or the app. What a cell leaves itself counts too, and a grid goes up to the sides."""
+        self.assertEqual(self._run_ui_prog(MARGINS), [
+            "a text on a phone: 0 to 200, 16 to 184; then 0 to 200, 30 to 170", "a text on a Mac: 10 to 190, 16 to 184; then 0 to 200, 30 to 170",
+            "a row: 10 to 190, 24 to 176; then 0 to 200, 38 to 162", "a row with more room: 10 to 190, 40 to 160; then 0 to 200, 54 to 146",
+            "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
+            "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
+
+    def test_a_key_before_the_next_picture_finds_what_the_last_one_has_left(self):
+        """All of it comes in one frame: letters after Tab, Space on the next button, arrows on a slider that a key and a click have
+        moved, and a letter for a dialog that has just opened."""
+        self.assertEqual(self._run_ui_prog(KEYS), [
+            "name a, city bc", "played 1", "volume 0.75", "after a command 0.375", "after a click 0.875", "search d, city bc"])
+
+    def test_a_list_and_a_scrolled_view_fill_the_height_of_a_row(self):
+        """They have no height of their own, so in the middle of the row nobody would see them. What the app says counts."""
+        self.assertEqual(self._run_ui_prog(FILLED), [
+            "Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 30, 100, 40)", "Rect(330, 70, 100, 30)"])
 
     def test_the_room_of_a_scroll_bar(self):
         """Bars that take room get it from the content, and only where there is something to scroll. A text that is longer beside its bar

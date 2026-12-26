@@ -6,7 +6,7 @@ import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.{AndroidControls, AndroidLook, AndroidPainter, AndroidSheets, AndroidText, AndroidWindow};
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
 
@@ -16,42 +16,52 @@ const f64 LONGEST_CONTENT = 16000000.0;
 /// `View.OVER_SCROLL_IF_CONTENT_SCROLLS`.
 const i32 PULLS_IF_IT_SCROLLS = 1;
 
-/// For how many sizes the objects are kept by which Android hears of them.
-const i64 MOST_SIZES = 8;
-
 /// The whole pixel that is next to a place in points, by the rule of the layout.
 f64 pixelOf(f64 points, f64 density) {
 	return Math.round(snapToBackingScale(points, density) * density);
 }
 
-/// A size in pixels with the object that says it to Android.
-struct KnownSize {
-	const i32 width;
-	const i32 height;
-	const LayoutParams said;
-}
+/// Tells Android how large each view is and where, in whole pixels. It's the view's real place and no translation, since Android goes by
+/// that place when it scrolls to what has the focus and when it puts the views in the order in which TalkBack reads them.
+class ViewFrames {
+	private const HandleMap<View, LayoutParams> said = HandleMap();
 
-/// The sizes that views got last. All views of one size share one object, so a row that comes into view needs none of its own.
-class KnownSizes {
-	private const Vector<KnownSize> known = [];
-	private i64 next = 0;
+	/// Puts `view` into `above`, without a size.
+	void begin(Handle<View> handle, AndroidView view, AndroidView above) {
+		LayoutParams empty = FrameLayout_LayoutParams_new(0, 0, AT_TOP_LEFT);
+		self.said[handle] = empty;
+		ViewGroup_addView_2(above, view, empty);
+	}
 
-	/// Lays `view` out with this size.
-	void give(AndroidView view, i32 width, i32 height) {
-		for size in self.known {
-			if (size.width == width && size.height == height) {
-				View_setLayoutParams(view, size.said);
-				return;
-			}
-		}
-		KnownSize size = KnownSize(width, height, FrameLayout_LayoutParams_new(width, height, AT_TOP_LEFT));
-		View_setLayoutParams(view, size.said);
-		if (self.known.length < MOST_SIZES) {
-			self.known.push(size);
+	/// Gives `view` the frame `now`. `before` is the last one, or null after `begin`. A view that only moves isn't laid out again, and asks
+	/// for no object, so a list can scroll with it.
+	void give(Handle<View> handle, AndroidView view, Rect? before, Rect now) {
+		i32 left = i32(now.x);
+		i32 top = i32(now.y);
+		LayoutParams? known = self.said[handle];
+		bool isResized = before == null || before.width != now.width || before.height != now.height;
+		LayoutParams said = known == null || isResized ? FrameLayout_LayoutParams_new(i32(now.width), i32(now.height), AT_TOP_LEFT) : known;
+		// The margins at the end take back those at the start, so a row that isn't shown now doesn't make its list longer.
+		ViewGroup_MarginLayoutParams_setMargins(said, left, top, -left, -top);
+		if (known == null || before == null || isResized) {
+			self.said[handle] = said;
+			View_setLayoutParams(view, said);
 			return;
 		}
-		self.known[self.next] = size;
-		self.next = (self.next + 1) % MOST_SIZES;
+		if (before.x != now.x) {
+			View_offsetLeftAndRight(view, left - i32(before.x));
+		}
+		if (before.y != now.y) {
+			View_offsetTopAndBottom(view, top - i32(before.y));
+		}
+	}
+
+	void leave(Handle<View> handle) {
+		self.said.remove(handle);
+	}
+
+	void clear() {
+		self.said.clear();
 	}
 }
 
@@ -108,8 +118,8 @@ class ScrollPeer {
 		}
 		ViewGroup_removeAllViews(self.frame);
 		self.isHeard = false;
-		self.downwards = isDown ? self.makeScroller(ScrollView_new(context)) : null;
-		self.sideways = isAcross ? self.makeScroller(HorizontalScrollView_new(context)) : null;
+		self.downwards = isDown ? self.makeScroller(ScrollView_new(context), true) : null;
+		self.sideways = isAcross ? self.makeScroller(HorizontalScrollView_new(context), false) : null;
 		AndroidView outer = self.frame;
 		downwards = self.downwards;
 		sideways = self.sideways;
@@ -138,10 +148,15 @@ class ScrollPeer {
 		}
 	}
 
-	private AndroidView makeScroller(AndroidView scroller) {
+	private AndroidView makeScroller(AndroidView scroller, bool isDown) {
 		View_setId(scroller, View_getId(self.frame));
 		View_setFocusable(scroller, false);
 		View_setOverScrollMode(scroller, PULLS_IF_IT_SCROLLS);
+		if (isDown) {
+			// The session glides to what has the focus. Where Android scrolls to it by itself, it's there at once, so they never pull in
+			// two directions.
+			ScrollView_setSmoothScrollingEnabled(scroller, false);
+		}
 		View_setOnScrollChangeListener(scroller, self.scrolls);
 		return scroller;
 	}
@@ -288,6 +303,62 @@ ButtonPlace buttonPlaceOf(HandleMap<View, NodePeer> peers, HandleMap<View, NodeP
 		return ButtonPlace.InRow;
 	}
 	return nodeAround(peers, places, handle, ControlKind.Toolbar).isNone ? ButtonPlace.Alone : ButtonPlace.InBar;
+}
+
+/// Where the control or the label `handle` stands. A label asks for it only when it may have moved.
+ButtonPlace placeIn(ViewTree tree, HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> handle, ControlKind kind, u64 dirty) {
+	if (isUsedControl(kind)) {
+		return buttonPlaceOf(peers, places, handle);
+	}
+	return kind == ControlKind.Label && (dirty & (PROP_BIT_CHILDREN | PROP_BIT_LAYOUT)) != 0 && isValueInRow(tree, handle) ? ButtonPlace.InRow : ButtonPlace.Alone;
+}
+
+/// Whether the label `handle` is a value at the end of a form's row: something stands before it there, and nothing after it.
+bool isValueInRow(ViewTree tree, Handle<View> handle) {
+	bool hasBefore = false;
+	Handle<View> node = handle;
+	while (tree.isValid(node) && tree.kindOf(node) != ControlKind.Row) {
+		Handle<View> parent = tree.parentOf(node);
+		if (!tree.isValid(parent) || tree.isValid(tree.nextSiblingOf(node))) {
+			return false;
+		}
+		hasBefore = hasBefore || tree.firstChildOf(parent) != node;
+		node = parent;
+	}
+	return hasBefore && tree.isValid(node);
+}
+
+/// How many points the view of a control ends behind the end of its node, so that what Android draws in it ends there, as the text of a
+/// value does. Android leaves room behind the arrow of a picker and the line of a field.
+f64 roomAfter(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> handle, ControlKind kind, AndroidLook look) {
+	f64 room = roomInRow(kind);
+	return room == 0.0 || look.isMirrored || nodeAround(peers, places, handle, ControlKind.Row).isNone ? 0.0 : room;
+}
+
+/// Gives the host what a person has typed. Android doesn't say into which field, and an app that fills in passwords writes into fields
+/// without the focus, which `focused` has.
+void takeTyped(ControlHost host, HandleMap<View, NodePeer> peers, Handle<View> focused) {
+	if (!focused.isNone && takeText(host, peers, focused)) {
+		return;
+	}
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		Handle<View> node = peers.handleAt(slot);
+		NodePeer? peer = peers[node];
+		if (peer != null && isTextControl(peer.kind) && takeText(host, peers, node)) {
+			return;
+		}
+	}
+}
+
+/// Gives the host the text of the field `handle`. Returns whether it had another one. Android's keyboards compose every word, so what is
+/// composed counts as typed.
+bool takeText(ControlHost host, HandleMap<View, NodePeer> peers, Handle<View> handle) {
+	NodePeer? peer = peers[handle];
+	if (peer == null || !host.tree.isValid(handle)) {
+		return false;
+	}
+	string text = textOf(TextView_getText(peer.view));
+	return text != host.tree.textOf(handle) && host.dispatchSetText(handle, text);
 }
 
 /// Takes the view of `peer` out of its parent. Its id is no node's any more, so what it still tells reaches nobody.
