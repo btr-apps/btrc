@@ -28,9 +28,17 @@ STORE = os.environ.get("BTRC_DEVICES_STORE") or HOME / "store"
 adb = android.Emulator.adb
 
 
+installed = threading.Event()
+
+
 def without_grant(self, *words, **more):
-    """The runner gives an app every permission when it installs it."""
-    return adb(self, *(each for each in words if each != "-g"), **more)
+    """The runner gives an app every permission when it installs it. An app that a killed run has left has another key."""
+    if words[0] == "install":
+        adb(self, "uninstall", NAME, check=False)
+    said = adb(self, *(each for each in words if each != "-g"), **more)
+    if words[0] == "install":
+        installed.set()
+    return said
 
 
 def built(package, target="", processor="", profile="", **variables) -> str:
@@ -66,9 +74,10 @@ class Person(threading.Thread):
             return ""
 
     def run(self):
+        installed.wait()  # Android 10 can hang when it's asked something while it gets the app
         done, orders = 0, {
             "HEADPHONES": "su 0 am broadcast -a android.media.AUDIO_BECOMING_NOISY", "AWAY": "input keyevent HOME",
-            "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
+            "DARK": "cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
         while not self.isOver:
             lines = self.shell(f"su 0 cat /data/data/{NAME}/output 2> /dev/null").splitlines()
             for line in lines[done:]:
@@ -105,13 +114,17 @@ class AndroidAppTests(unittest.TestCase):
             self.skipTest(f"no {name} here: {why}")
         with tempfile.TemporaryDirectory(prefix="btrc-audio-") as folder, mock.patch.object(android.Emulator, "adb", without_grant):
             apk = packed(phone, folder)
+            installed.clear()
+            colors = adb(phone, "shell", "cmd uimode night", check=False).rpartition(" ")[2] if phone.running() else ""
             person = Person(phone)
             person.start()
             try:
                 done = run_on(name, apk, timeout=600)
             finally:
                 person.isOver = True
+                installed.set()
                 person.join()
+                adb(phone, "shell", "cmd uimode night", colors or "no", check=False)
         print(done.output, person.seen, sep="\n")
         # The emulator's own driver of OpenGL writes there too.
         said = [each for each in done.output.splitlines() if not each.startswith("s_gl")]
@@ -126,7 +139,7 @@ class AndroidAppTests(unittest.TestCase):
             "another app asks for the sound: 1", f"{stopped}, {runs}", "AWAY", f"away: {runs}, {runs}, plays on: true", "BACK",
             f"back: {runs}, {runs}", "HEADPHONES", f"{stopped}, {runs}", "TAP Don.t allow|Deny",
             "MicrophoneAccess.Refused 'this program may not record: the user can allow it in the settings of the system, under "
-            "privacy, microphone'", "SEE Records for a moment, to test btrc.", "TAP OK", "TAP While using the app|Allow",
+            "privacy, microphone'", "SEE Records for a moment, to test btrc.", "TAP OK", "DARK", "dark, and the answer so far is ''", "TAP While using the app|Allow",
             "MicrophoneAccess.Allowed ''", "MicrophoneAccess.Allowed ''", f"records: {runs}", "done"]))
 
     def test_an_app_on_android_16(self):

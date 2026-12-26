@@ -1,7 +1,7 @@
 //! What tests/test_audio_android.py runs as an app on Android: silent streams while another app takes the sound, while the app is put
 //! away, and when headphones are pulled, the list of devices, and the question for the microphone. A line that begins with TAP names a
-//! button that the test presses, and SEE a text that it has to find. HEADPHONES has it pull them, AWAY put the app away, and BACK bring
-//! it back.
+//! button that the test presses, and SEE a text that it has to find. HEADPHONES has it pull them, AWAY put the app away, BACK bring it
+//! back, and DARK switch the phone to dark colors, for which Android makes the activity anew.
 
 import AudioAndroid.RawTest;
 import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls};
@@ -63,6 +63,9 @@ class AudioTest implements IKeptByProgram {
 	private const Atomic<i64> synthBlocks = Atomic<i64>(0);
 	private AudioStreamControls? take = null;
 	private const Atomic<i64> takeBlocks = Atomic<i64>(0);
+	/// When Android made the activity, and when it was asked to make it anew.
+	private i64 madeTime = 0;
+	private i64 darkTime = 0;
 	/// When the app was put away, and how many blocks there were then.
 	private i64 awaySince = 0;
 	private i64 awayMusic = 0;
@@ -92,9 +95,15 @@ class AudioTest implements IKeptByProgram {
 		self.other = OtherApp((_change) => {});
 		self.life = TestActivity((activity, _state) => {
 			try {
-				if (activity != null && self.activity == null) {
-					AndroidApp.enter(activity);
-					self.enter(activity);
+				if (activity == null) {
+					return;
+				}
+				AndroidApp.enter(activity);
+				bool isFirst = self.activity == null;
+				self.activity = activity;
+				self.madeTime = Clock.monotonicNanos();
+				if (isFirst) {
+					self.enter();
 				}
 			} catch (IError error) {
 				self.fail(error, "");
@@ -102,8 +111,7 @@ class AudioTest implements IKeptByProgram {
 		});
 	}
 
-	private void enter(Activity activity) {
-		self.activity = activity;
+	private void enter() {
 		Looper? looper = Looper_getMainLooper();
 		Context? context = AndroidApp.context();
 		if (looper == null || context == null) {
@@ -214,6 +222,11 @@ class AudioTest implements IKeptByProgram {
 			say("TAP OK");
 		});
 		self.wait("the reason", () => self.answer == "" && AndroidApp.activity() == null, () => {
+			self.darkTime = Clock.monotonicNanos();
+			say("DARK");
+		});
+		self.wait("the activity made anew", () => self.madeTime > self.darkTime && Clock.monotonicNanos() - self.madeTime > 1000000000, () => {
+			say(f"dark, and the answer so far is '{self.answer}'");
 			say("TAP While using the app|Allow");
 		});
 		self.wait("a yes", () => self.answer != "", () => {

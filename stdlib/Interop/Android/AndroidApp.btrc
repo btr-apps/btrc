@@ -33,7 +33,7 @@ public class AndroidApp {
 			AndroidCalls calls = AndroidCalls((changed, change) => {
 				AndroidApp.follow(changed, change);
 			}, () => {
-				AndroidApp.showNext();
+				AndroidApp.goOn();
 			}, () => {
 				AndroidApp.agree();
 			}, () => {
@@ -113,7 +113,9 @@ public class AndroidApp {
 
 	// Android's main thread calls the rest. What an app gave to be called is called outside the lock, since it may ask for the app.
 
-	/// Android's question for a permission is an activity of its own, so this one comes to the front again after the answer.
+	/// Android's question for a permission is an activity of its own, so this one comes to the front again after the answer. But Android
+	/// also says so of an activity that it makes anew behind the question, as when the phone switches to dark colors, and at once takes it
+	/// back. So `goOn` looks when Android's main thread is done with that.
 	@noThrow @send private static void follow(Activity? activity, ActivityChange change) {
 		if (activity == null) {
 			return;
@@ -123,13 +125,24 @@ public class AndroidApp {
 			if (change != ActivityChange.Shown) {
 				return;
 			}
-			if (AndroidApp.wordAt(QuestionStage.Asked) != "") {
-				AndroidApp.answer(isAllowed(AndroidApp.requireContext(), AndroidApp.wordAt(QuestionStage.Asked)));
-			}
 			for each in AndroidApp.takeWatchers() {
 				if (each()) {
 					AndroidApp.whenShown(each);
 				}
+			}
+			MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+			guard.value.goOnSoon();
+		} catch (IError error) {
+			logError(error);
+		}
+	}
+
+	/// Passes on the answer to a question that has ended, and shows the next one.
+	@noThrow @send private static void goOn() {
+		try {
+			string ended = AndroidApp.endedWord();
+			if (ended != "") {
+				AndroidApp.answer(isAllowed(AndroidApp.requireContext(), ended));
 			}
 		} catch (IError error) {
 			logError(error);
@@ -173,7 +186,7 @@ public class AndroidApp {
 	/// The reason has gone from the screen. If nobody has agreed, that's a no.
 	@noThrow @send private static void dismiss() {
 		try {
-			if (AndroidApp.wordAt(QuestionStage.Explaining) == "") {
+			if (!AndroidApp.isExplaining()) {
 				return;
 			}
 		} catch (IError error) {
@@ -191,9 +204,14 @@ public class AndroidApp {
 		AndroidApp.showNext();
 	}
 
-	@send private static string wordAt(QuestionStage stage) {
+	@send private static bool isExplaining() {
 		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
-		return guard.value.wordAt(stage);
+		return guard.value.isExplaining;
+	}
+
+	@send private static string endedWord() {
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		return guard.value.endedWord();
 	}
 
 	@exclusive @send private static Vector<@send Function<bool()>> takeWatchers() {
