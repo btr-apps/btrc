@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
+from first_line import first_line  # noqa: E402
 from manifests import manifest  # noqa: E402
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki  # noqa: E402
 
@@ -39,6 +40,7 @@ class TestPostQuantumCrypto(unittest.TestCase):
     _openssl: str | None
     _pki: dict[str, Path] | None
     _counter: int = 0
+    _built: str | None = None
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -63,16 +65,6 @@ class TestPostQuantumCrypto(unittest.TestCase):
             raise AssertionError("\n".join(res.diagnostics))
         assert res.executable is not None
         return res.executable
-
-    def _wait_port(self, proc: subprocess.Popen[str], port_file: Path, label: str, timeout: float = 10.0) -> str:
-        deadline = time.monotonic() + timeout
-        while not port_file.exists() and time.monotonic() < deadline:
-            if proc.poll() is not None:
-                so, se = proc.communicate(timeout=5)
-                self.fail(f"{label} exited early: out={so!r} err={se!r}")
-            time.sleep(0.02)
-        self.assertTrue(port_file.exists(), f"{label} did not publish port")
-        return port_file.read_text().strip()
 
     def test_sha3_shake_and_mlkem768_fips_and_openssl_interop(self) -> None:
         exe = self._compile(
@@ -280,13 +272,12 @@ void main() {
         subprocess.run([exe, "decap_file", str(dk2), str(ct2), str(ss2_btrc)], check=True, capture_output=True)
         self.assertEqual(ss2_btrc.read_bytes(), ss2_ossl.read_bytes())
 
-    def test_tls13_hybrid_x25519mlkem768_openssl_and_hrr(self) -> None:
-        if self._openssl is None or self._pki is None:
-            self.skipTest("OpenSSL 3 binary not found")
-        p = self._pki
-        exe = self._compile(
-            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
-            r"""
+    def _peers(self) -> str:
+        """A client and servers that offer X25519MLKEM768."""
+        if type(self)._built is None:
+            type(self)._built = self._compile(
+                ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
+                r"""
 import Library.Core.Memory.Runtime;
 import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig, TLSServer, TLSWireTable};
 import Library.System.File;
@@ -323,7 +314,8 @@ void main() {
 		}
 		TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 		try {
-			File.atomicWriteText(Runtime.arg(4), f"{srv.localAddr().port}");
+			Console.print(srv.localAddr().port);
+			Console.flush();
 			TLSStream s = srv.acceptAndHandshake();
 			try {
 				MemoryRange<u8> got = s.readExact(7);
@@ -351,9 +343,17 @@ void main() {
 	}
 }
 """,
-        )
+            )
+        return type(self)._built
 
-        # 1. btrc client (X25519MLKEM768) <-> OpenSSL 3.6.5 s_server (-tls1_3 -groups X25519MLKEM768).
+    def _need_openssl(self) -> None:
+        if self._openssl is None or self._pki is None:
+            self.skipTest("OpenSSL 3 binary not found")
+
+    def test_tls13_hybrid_x25519mlkem768_openssl_server(self) -> None:
+        self._need_openssl()
+        exe, p = self._peers(), self._pki
+        # btrc client (X25519MLKEM768) <-> OpenSSL 3.6.5 s_server (-tls1_3 -groups X25519MLKEM768).
         port = _free_port()
         ossl_srv = subprocess.Popen(
             [self._openssl, "s_server", "-accept", f"127.0.0.1:{port}", "-cert", str(p["leaf_p384"]),
@@ -378,14 +378,16 @@ void main() {
             ossl_srv.terminate()
             ossl_srv.communicate(timeout=5)
 
-        # 2. OpenSSL 3.6.5 s_client (-tls1_3 -groups X25519MLKEM768) <-> btrc server (default TLSServerConfig, 1-RTT!).
-        port_file = Path(self._tmp.name) / "pq_srv1.port"
+    def test_tls13_hybrid_x25519mlkem768_openssl_client(self) -> None:
+        self._need_openssl()
+        exe, p = self._peers(), self._pki
+        # OpenSSL 3.6.5 s_client (-tls1_3 -groups X25519MLKEM768) <-> btrc server (default TLSServerConfig, 1-RTT!).
         btrc_srv = subprocess.Popen(
-            [exe, "server_default", str(p["leaf_ec_chain"]), str(p["leaf_ec_key"]), str(port_file)],
+            [exe, "server_default", str(p["leaf_ec_chain"]), str(p["leaf_ec_key"])],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
-            srv_port = self._wait_port(btrc_srv, port_file, "btrc_srv_default")
+            srv_port = first_line(btrc_srv)
             ossl_cli = subprocess.run(
                 [self._openssl, "s_client", "-connect", f"127.0.0.1:{srv_port}", "-servername", "localhost",
                  "-CAfile", str(p["root_ec"]), "-verify_return_error", "-tls1_3", "-groups", "X25519MLKEM768", "-quiet"],
@@ -401,14 +403,16 @@ void main() {
                 btrc_srv.terminate()
                 btrc_srv.communicate(timeout=5)
 
-        # 3. btrc client (default TLSConfig: X25519 first) <-> btrc server (X25519MLKEM768 only) -> HRR upgrade!
-        port_file2 = Path(self._tmp.name) / "pq_srv2.port"
+    def test_tls13_hybrid_x25519mlkem768_after_a_second_hello(self) -> None:
+        self._need_openssl()
+        exe, p = self._peers(), self._pki
+        # btrc client (default TLSConfig: X25519 first) <-> btrc server (X25519MLKEM768 only) -> HRR upgrade!
         btrc_srv2 = subprocess.Popen(
-            [exe, "server_pq_only", str(p["leaf_ec_chain"]), str(p["leaf_ec_key"]), str(port_file2)],
+            [exe, "server_pq_only", str(p["leaf_ec_chain"]), str(p["leaf_ec_key"])],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
-            srv_port2 = self._wait_port(btrc_srv2, port_file2, "btrc_srv_pq_only")
+            srv_port2 = first_line(btrc_srv2)
             btrc_cli2 = subprocess.run(
                 [exe, "client_default", srv_port2, str(p["root_ec"])],
                 capture_output=True, text=True, timeout=20,

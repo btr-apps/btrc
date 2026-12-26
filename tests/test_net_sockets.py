@@ -5,16 +5,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import os
 import re
-import select
 import shutil
 import socket
 import struct
 import subprocess
 import sys
-import threading
 import unittest
 from pathlib import Path
 
@@ -170,9 +166,10 @@ Vector<SocketAddr> osResolveHost(string host) {
 """
 
 NAMES = """import Library.Core.Memory.Runtime;
-import Library.Net.{DNS, IPAddr, SocketAddr, TCP};
+import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.System.{Process, Terminal};
+import Library.Net.{DNS, IPAddr, SocketAddr, TCP};
+import Library.System.{Directory, File};
 
 string asks(i32 timeoutMs) {
 	i64 start = Clock.monotonicMillis();
@@ -199,22 +196,130 @@ void slow() {
 	Clock.sleepMillis(1500);
 }
 
-/// Connects to `host`, says where that led and how long it took, and stays connected until the peer ends the connection.
-void connects(string host, u16 port, i32 limit) {
+/// How many sockets this program has open, or 0 on a system that doesn't show them as files.
+i64 openSockets() {
+	i64 found = 0;
+	if (File.exists("/proc/self/fd")) {
+		for entry in Directory.list("/proc/self/fd") {
+			try {
+				found += File.readLink(f"/proc/self/fd/{entry.name}").startsWith("socket:") ? 1 : 0;
+			} catch (PlatformError e) {
+				// The folder itself was open while it was read.
+			}
+		}
+	}
+	return found;
+}
+
+/// Connects to `host`, and returns where that led, how many milliseconds it took, and how many sockets it left open.
+string connects(string host, u16 port, i32 limit) {
+	i64 before = openSockets();
 	i64 start = Clock.monotonicMillis();
 	try {
 		TCPStream tcp = TCPStream.connectHost(host, port, limit);
 		try {
-			// Not `Console.print`, whose text stays in this program until it ends.
-			Stdio.writeStdout(f"{tcp.peerAddr()} {Clock.monotonicMillis() - start}\\n");
+			i64 took = Clock.monotonicMillis() - start;
 			tcp.writeText("hello");
-			tcp.readAll();
+			return f"{tcp.peerAddr()} {took} {openSockets() - before}";
 		} finally {
 			tcp.close();
 		}
 	} catch (PlatformError e) {
-		Console.print(f"{PlatformError.kindLabel(e.kind).replace(" ", "-")} {Clock.monotonicMillis() - start}");
+		return f"{PlatformError.kindLabel(e.kind).replace(" ", "-")} {Clock.monotonicMillis() - start} {openSockets() - before}";
 	}
+}
+
+/// A connection that waits in the queue of a peer.
+class Waiting {
+	private TCPStream stream;
+
+	Waiting(SocketAddr address, i32 limit) {
+		self.stream = TCPStream.connect(address, limit);
+	}
+
+	~Waiting() {
+		self.stream.close();
+	}
+}
+
+/// Listens at an address of its own. An "open" peer takes everybody. A "full" one takes nobody, and its queue is full, so that the system leaves
+/// the next connection waiting. A "late" one is full until `makeRoom`.
+class Peer {
+	string kind;
+	private TCPListener listener;
+	private Vector<Waiting> queue = [];
+
+	Peer(string address, u16 port, string kind) {
+		self.kind = kind;
+		self.listener = TCPListener.bind(SocketAddr.parse(address.contains(":") ? f"[{address}]:{port}" : f"{address}:{port}"), kind == "open" ? 16 : 0);
+	}
+
+	~Peer() {
+		self.listener.close();
+	}
+
+	u16 port() {
+		return self.listener.localAddr().port;
+	}
+
+	/// The queue has room for one at least. If that takes long, the machine is busy, and the queue isn't full yet.
+	void fill() {
+		try {
+			while (self.queue.length < 600) {
+				self.queue.push(Waiting(self.listener.localAddr(), self.queue.isEmpty ? 20000 : 300));
+			}
+		} catch (PlatformError e) {
+			// There is no more room.
+		}
+	}
+
+	void makeRoom() {
+		while (self.listener.pollAcceptable(0)) {
+			self.listener.accept().close();
+		}
+	}
+
+	/// What the next client says, or "nobody" if there is none.
+	string hears() {
+		if (!self.listener.pollAcceptable(0)) {
+			return "nobody";
+		}
+		TCPStream client = self.listener.accept();
+		try {
+			return string.fromBytes(client.readAll());
+		} finally {
+			client.close();
+		}
+	}
+}
+
+/// Connects to `host` while this program itself listens at the addresses of `peers`, such as "::1=open", on the same port. Late ones make room
+/// after 600 ms.
+void connectsToPeers(string host, string there, i32 limit) {
+	Vector<Peer> peers = [];
+	for each in there.split(",") {
+		Vector<string> parts = each.split("=");
+		peers.push(Peer(parts[0], peers.isEmpty ? 0 : peers[0].port(), parts[1]));
+	}
+	for peer in peers {
+		if (peer.kind != "open") {
+			peer.fill();
+		}
+	}
+	u16 port = peers[0].port();
+	Task<string> connecting = spawn(() => connects(host, port, limit));
+	for peer in peers {
+		if (peer.kind == "late") {
+			Clock.sleepMillis(600);
+			peer.makeRoom();
+		}
+	}
+	string end = connecting.join();
+	string heard = "nobody";
+	for peer in peers {
+		heard = peer.kind == "open" ? peer.hears() : heard;
+	}
+	Console.print(f"{end} {heard}");
 }
 
 void main() {
@@ -222,7 +327,7 @@ void main() {
 	if (step == "slow") {
 		slow();
 	} else if (step == "connect") {
-		connects(Runtime.arg(2), u16(Runtime.arg(3).parseI64() || 0), i32(Runtime.arg(4).parseI64() || 0));
+		connectsToPeers(Runtime.arg(2), Runtime.arg(3), i32(Runtime.arg(4).parseI64() || 0));
 	} else {
 		try {
 			DNS.resolveEndpoints(step, 80);
@@ -315,40 +420,6 @@ class TestSockets(LimitsTestCase):
             self.assertEqual(process.communicate(timeout=KILL_AFTER)[0].splitlines()[-1], "served")
 
 
-class Listener:
-    """Listens at `address`. With `full` it accepts nobody and its queue is full, so that the system leaves the next connection waiting."""
-
-    def __init__(self, address: str, port: int = 0, full: bool = False) -> None:
-        self.address, self.waiting = address, []
-        self.socket = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET)
-        self.socket.bind((address, port))
-        self.socket.listen(0 if full else 16)
-        self.socket.settimeout(KILL_AFTER)
-        self.port = self.socket.getsockname()[1]
-        while full and len(self.waiting) < 600:
-            waiting = socket.socket(self.socket.family)
-            waiting.setblocking(False)
-            waiting.connect_ex(self.socket.getsockname())
-            self.waiting.append(waiting)
-            # The queue has room for one at least. If that takes long, the machine is busy, and the queue isn't full yet.
-            if not select.select([], [waiting], [], 0.3 if len(self.waiting) > 1 else KILL_AFTER)[1]:
-                break
-
-    def make_room(self) -> None:
-        """Lets everybody in who is waiting, and goes away again."""
-        for waiting in self.waiting:
-            waiting.close()
-        self.socket.setblocking(False)
-        with contextlib.suppress(BlockingIOError):
-            while True:
-                self.socket.accept()[0].close()
-        self.socket.settimeout(KILL_AFTER)
-
-    def close(self) -> None:
-        for each in (self.socket, *self.waiting):
-            each.close()
-
-
 class TestNames(LimitsTestCase):
     """What a program does with the resolver's answer, which these tests give themselves."""
 
@@ -380,80 +451,58 @@ class TestNames(LimitsTestCase):
             self.assertEqual(self.lines(f"code {code}"), [f"not found {code}"])
         self.assertEqual(self.lines(f"code {socket.EAI_AGAIN}"), [f"system error {socket.EAI_AGAIN}"])
 
-    def listen(self, address: str, port: int = 0, full: bool = False) -> Listener:
-        listener = Listener(address, port, full)
-        self.addCleanup(listener.close)
-        return listener
-
-    def connect(self, addresses: list[str], port: int, limit: int) -> tuple[str, int]:
-        """Where connecting to a name with these addresses led, or how it failed, and the milliseconds that took."""
-        process = subprocess.Popen([self.program, "connect", "+".join(addresses), str(port), str(limit)], stdout=subprocess.PIPE, text=True)
-        self.addCleanup(process.communicate)
-        self.addCleanup(process.kill)
-        self.process = process
-        end, took = process.stdout.readline().split()
-        return end.rsplit(":", 1)[0].strip("[]"), int(took)
+    def connect(self, addresses: list[str], limit: int, **peers: list[str]) -> tuple[str, int, int, str]:
+        """Where connecting to a name with these addresses led, or how it failed, the milliseconds that took, how many sockets it left open, and
+        what the open peer heard. The program has the `peers` itself: open, full and late ones."""
+        there = ",".join(f"{address}={kind}" for kind, group in peers.items() for address in group)
+        end, took, sockets, heard = self.lines("connect", "+".join(addresses), there, str(limit))[0].split()
+        return end.rsplit(":", 1)[0].strip("[]"), int(took), int(sockets), heard
 
     def test_a_silent_address_costs_a_quarter_of_a_second(self) -> None:
         for silent, working in (("::1", "127.0.0.1"), ("127.0.0.1", "::1")):
             with self.subTest(silent=silent):
-                server = self.listen(working)
-                self.listen(silent, server.port, full=True)
-                end, took = self.connect([silent, working], server.port, 3000)
-                self.assertEqual(end, working)
+                end, took, sockets, heard = self.connect([silent, working], 3000, open=[working], full=[silent])
+                self.assertEqual((end, heard), (working, "hello"))
                 self.assertIn(took, range(250, 1500))
-                with server.socket.accept()[0] as conn:
-                    self.assertEqual(conn.recv(5), b"hello")
-                    if sys.platform == "linux":
-                        links = [os.readlink(entry) for entry in Path(f"/proc/{self.process.pid}/fd").iterdir()]
-                        self.assertEqual(len([link for link in links if link.startswith("socket:")]), 1, "the attempt that lost is still open")
+                if sys.platform == "linux":
+                    self.assertEqual(sockets, 1, "the attempt that lost is still open")
 
     @unittest.skipUnless(sys.platform == "linux", "needs many addresses of this machine")
     def test_an_address_that_refuses_costs_nothing(self) -> None:
-        server = self.listen("127.0.0.99")
-        end, took = self.connect([*(f"127.0.0.{i}" for i in range(2, 22)), server.address], server.port, 10000)
-        self.assertEqual(end, server.address)
+        end, took, _, heard = self.connect([f"127.0.0.{i}" for i in (*range(2, 22), 99)], 10000, open=["127.0.0.99"])
+        self.assertEqual((end, heard), ("127.0.0.99", "hello"))
         self.assertLess(took, 2500, "waiting a quarter of a second after each of 20 addresses takes 5 s")
 
     def test_all_addresses_refuse(self) -> None:
-        port = self.listen("127.0.0.1").port
         for addresses in (["::1"], ["::1"] * 3):
             for limit in (5000, -1):
-                end, took = self.connect(addresses, port, limit)
-                self.assertEqual(end, "connection-refused")
+                end, took, _, heard = self.connect(addresses, limit, open=["127.0.0.1"])
+                self.assertEqual((end, heard), ("connection-refused", "nobody"))
                 self.assertLess(took, 2500)
 
     def test_all_addresses_are_silent(self) -> None:
-        first = self.listen("127.0.0.1", full=True)
-        self.listen("::1", first.port, full=True)
         for addresses in (["127.0.0.1"], ["::1", "127.0.0.1"], ["::1", "127.0.0.1"] * 3):
             for limit in (100, 700):
-                end, took = self.connect(addresses, first.port, limit)
+                end, took, _, _ = self.connect(addresses, limit, full=["127.0.0.1", "::1"])
                 self.assertEqual(end, "timed-out")
                 self.assertIn(took, range(limit, limit + 1000))
 
     @unittest.skipUnless(sys.platform == "linux", "needs many addresses of this machine")
     def test_the_families_take_turns(self) -> None:
-        server = self.listen("::1")
-        silent = [self.listen(f"127.0.0.{i}", server.port, full=True).address for i in range(2, 14)]
-        end, took = self.connect([*silent, "::1"], server.port, 4000)
-        self.assertEqual(end, "::1")
+        silent = [f"127.0.0.{i}" for i in range(2, 14)]
+        end, took, _, heard = self.connect([*silent, "::1"], 4000, open=["::1"], full=silent)
+        self.assertEqual((end, heard), ("::1", "hello"))
         self.assertIn(took, range(250, 2500), "after each of 12 addresses it takes 3 s")
 
     @unittest.skipUnless(sys.platform == "linux", "macOS asks again at other times")
     def test_an_address_that_answers_late_still_wins(self) -> None:
-        late = self.listen("::1", full=True)
-        self.listen("127.0.0.1", late.port, full=True)
         # The system asks again after a second, and then there is room.
-        timer = threading.Timer(0.6, late.make_room)
-        timer.start()
-        self.addCleanup(timer.join)
-        end, took = self.connect(["::1", "127.0.0.1"], late.port, 5000)
+        end, took, _, _ = self.connect(["::1", "127.0.0.1"], 5000, late=["::1"], full=["127.0.0.1"])
         self.assertEqual(end, "::1")
         self.assertIn(took, range(600, 4000))
 
     def test_a_name_with_no_address_at_all(self) -> None:
-        self.assertEqual(self.lines("connect", "nothing", "80", "1000")[0].split()[0], "not-found")
+        self.assertEqual(self.connect(["nothing"], 1000, open=["127.0.0.1"])[0], "not-found")
 
 
 if __name__ == "__main__":
