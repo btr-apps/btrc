@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import queries, scheduler, toolchain  # noqa: E402
-from btrc.build import FORM, Result, build, kept, packed, state_key, state_path  # noqa: E402
+from btrc.build import FORM, Result, build, kept, opened, packed, state_key, state_path  # noqa: E402
 from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
@@ -390,6 +390,30 @@ class Scale(unittest.TestCase):
                 self.assertEqual(workspace.build().diagnostics, [])
             unpacked[modules] = parts
         self.assertEqual(unpacked[4], unpacked[9])
+
+    def test_an_edit_packs_only_the_parts_of_the_graph_that_it_changes(self):
+        packed, pack, seal = {}, queries.Graph.packed, queries.sealed
+        for modules in (4, 9):
+            workspace, parts, kept_ones = self.generated(modules, 2), set(), []
+            self.assertEqual(workspace.build().diagnostics, [])
+
+            def note(nodes, parts=parts):
+                parts.add(os.path.basename(queries.Graph.part(next(iter(nodes)))))
+                return seal(nodes)
+
+            def look(graph, kept_ones=kept_ones):
+                loaded = graph.loaded()
+                kept_ones += [opened(piece) == loaded[part] for part, piece in graph.same.items()]
+                return pack(graph)
+            for old, new in (("total + i * 0;", "total + i * 7;"), ("total + i * 7;", "total + i * 0;")):
+                workspace.edit("Module0.btrc", old, new)
+                with mock.patch.object(queries, "sealed", note), mock.patch.object(queries.Graph, "packed", look):
+                    self.assertEqual(workspace.build().diagnostics, [])
+            self.assertGreater(len(kept_ones), 3)
+            self.assertNotIn(False, kept_ones)
+            packed[modules] = parts
+        self.assertEqual(packed[4], packed[9])
+        self.assertLessEqual(packed[4], {"", "Module0.btrc"})
         # The others were saved as they were, so an edit in one of them finds all that it needs.
         for old, new, wanted in (("i * 0;", "i * 7;", {"parse", "check", "compile", "link"}), ("i * 7;", "i * 0;", set())):
             workspace.edit("Module7.btrc", old, new)
