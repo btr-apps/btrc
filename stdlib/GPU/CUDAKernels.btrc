@@ -102,12 +102,12 @@ class CUDACompiler {
 		try {
 			CUfunction? entry = cuModuleGetFunction(loaded, name);
 			if (entry == null) {
-				throw StateError(f"CUDA found no kernel '{name}'");
+				throw StateError(f"CUDA found no kernel '{shader.name}'");
 			}
 			i64 threads = i64(shader.reflection.workgroupX) * i64(shader.reflection.workgroupY) * i64(shader.reflection.workgroupZ);
 			i64 most = i64(cuFuncGetAttribute(CUDA_KERNEL_MAX_THREADS, entry));
 			if (threads > most) {
-				throw InvalidArgumentError(f"{name} has {threads} threads in a workgroup, and this device has registers for {most} of them");
+				throw InvalidArgumentError(f"{shader.name} has {threads} threads in a workgroup, and this device has registers for {most} of them");
 			}
 			Vector<GPUBindingNeed> parameters = parametersOf(entry, shader.reflection);
 			if (text != null) {
@@ -128,12 +128,12 @@ class CUDACompiler {
 Vector<GPUBindingNeed> parametersOf(CUfunction entry, ShaderReflection shader) {
 	i64 count = cuFuncGetParamCount(entry);
 	if (count > i64(CUDA_MAX_ARGUMENTS)) {
-		throw InvalidArgumentError(f"the CUDA kernel '{shader.entryPoint}' has {count} parameters, and there are {CUDA_MAX_ARGUMENTS} slots");
+		throw InvalidArgumentError(f"the CUDA kernel '{shader.name}' has {count} parameters, and there are {CUDA_MAX_ARGUMENTS} slots");
 	}
 	Vector<GPUBindingNeed> needs = [];
 	for (i32 i = 0; i64(i) < count; i += 1) {
 		var (_, size) = cuFuncGetParamInfo(entry, i64(i));
-		string what = f"parameter {i} of the CUDA kernel '{shader.entryPoint}' has {size} bytes";
+		string what = f"parameter {i} of the CUDA kernel '{shader.name}' has {size} bytes";
 		ShaderBindingKind kind = ShaderBindingKind.Buffer;
 		for binding in shader.bindings {
 			if (binding.slot == i && slotKindOf(binding.kind) != SlotKind.Buffer) {

@@ -1,0 +1,398 @@
+//! Main: the settings window of the UI contract with Qt, light and then dark, and a list of 100,000 rows. Both close by themselves, and leave
+//! their pictures. A step that throws doesn't stop the others, and the program then ends with 1.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Concurrency.{MainQueue, Task};
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.{Clock, Duration};
+import Library.Geometry.Rect;
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.Testing.Measure;
+import Library.UI.Backends.{Qt, QtApplication, QtBackend, UIBackend};
+import Library.UI.Input.HeldKeys;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+import UILook.LookChecks;
+
+class Sound {
+	public const Choice device;
+	public const Parameter volume;
+	public const Flag muted;
+	public const Text name;
+	public const Command reset;
+	/// Changes three values at once, as one step that undo takes back.
+	public const Command change;
+
+	public Sound(Commands commands, Vector<string> devices) {
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Flag muted = commands.flag("sound.muted", "Start Muted");
+		Choice device = commands.choice("sound.device", "Output Device", devices);
+		Text name = commands.text("sound.name", "Name", "Studio");
+		self.device = device;
+		self.volume = volume;
+		self.muted = muted;
+		self.name = name;
+		self.change = commands.action("sound.change", "Use the Kitchen", () => {
+			volume.value = 0.25;
+			device.value = 2;
+			name.value = "Kitchen";
+		});
+		self.reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		}, shortcut = "Primary+R", menu = "Sound");
+	}
+}
+
+/// How many steps each of the two windows has.
+const i64 STEPS = 6;
+const i64 LIST_STEPS = 5;
+/// How often the list is scrolled by two rows to count what a new row costs, and how often before that.
+const i64 COUNTED = 200;
+const i64 UNCOUNTED = 50;
+
+View sliderWithValue(Parameter value, Command reset) {
+	return UI.row([UI.slider(value).menu([reset]).grow(), UI.label(value.text).width(40.0)]).labeled(value.label);
+}
+
+void write(Shot shot) {
+	Image image = Image.allocate(shot.width, shot.height);
+	image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
+	File.writeBytes(f"{shot.name}.png", PNGCodec.encode(image));
+}
+
+/// Does the steps one after the other. Another thread sends them, so each has to wake the window.
+class Steps {
+	private const MainQueue<i64> numbers;
+
+	Steps(i64 count, Function<void(i64)> take) {
+		MainQueue<i64> numbers = MainQueue<i64>(take);
+		MainSender<i64> sender = numbers.sender;
+		self.numbers = numbers;
+		VoidTask sending = spawn(() => {
+			for (i64 i = 0; i < count; i += 1) {
+				Clock.sleep(Duration.fromMillis(500));
+				sender.send(i);
+			}
+		});
+		sending.detach();
+	}
+}
+
+/// Ends a step, with an error if its picture shows something else.
+void tell(Checks seen) {
+	if (!seen.wrong.isEmpty) {
+		throw StateError(f"{seen.shot.name}: {string.join(seen.wrong, "; ")}");
+	}
+}
+
+/// Whether a text is in the window, where a person sees it.
+bool isShown(UISession session, string text) {
+	for node in session.inspectTree() {
+		if (node.shownText == text && node.visible && node.frame.height > 4.0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// A window, its pictures, and how many of its steps are done.
+class Shown {
+	const Vector<Shot> pictures = [];
+	UISession? session = null;
+	Steps? steps = null;
+	i64 done = 0;
+
+	void open(IUIApplication system, Window window, Commands commands, i64 count, Function<void(UISession, i64)> next) {
+		OpenedWindow place = system.openWindow(window.title, window.width, window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = commands);
+		self.session = session;
+		window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		Console.print(f"open, {place.size.width} by {place.size.height} points, scale {place.scale}, {place.refreshHz} Hz, {place.theme}");
+		self.steps = Steps(count, (step) => {
+			try {
+				next(session, step);
+				self.done += 1;
+			} catch (IError error) {
+				Console.print(f"step {step}: {error.message()}");
+			}
+			if (step == count - 1) {
+				session.backend.closeWindow();
+			}
+		});
+	}
+
+	Checks shoot(UISession session, string name) {
+		Shot shot = Shot(session, name);
+		self.pictures.push(shot);
+		return Checks(session, shot);
+	}
+
+	Shot shotOf(string name) {
+		for shot in self.pictures {
+			if (shot.name == name) {
+				return shot;
+			}
+		}
+		throw StateError(f"there's no picture {name}");
+	}
+}
+
+class Try {
+	const Commands commands;
+	const Sound sound;
+	const State<bool> isOpen;
+	const Window window;
+	const Vector<(string, View)> parts;
+	const Shown shown = Shown();
+
+	Try() {
+		Commands commands = Commands();
+		State<bool> isOpen = State(false);
+		Sound sound = Sound(commands, ["Speakers", "Headphones", "Studio Monitors"]);
+		self.commands = commands;
+		self.isOpen = isOpen;
+		self.sound = sound;
+		View device = UI.picker(sound.device);
+		View volume = sliderWithValue(sound.volume, sound.reset);
+		View muted = UI.toggle(sound.muted);
+		View name = UI.textField(sound.name, "Name");
+		View reset = UI.button(sound.reset);
+		Vector<(string, View)> parts = [];
+		parts.push(("device", device));
+		parts.push(("volume", volume));
+		parts.push(("muted", muted));
+		parts.push(("name", name));
+		parts.push(("reset", reset));
+		self.parts = parts;
+		self.window = UI.window("Sound", 480.0, 400.0).body(UI.form([
+			UI.section("Output", [device, volume]),
+			UI.section("Input", [name.visible(!isOpen.value), muted]),
+			reset,
+		]));
+	}
+
+	void open(IUIApplication system) {
+		self.shown.open(system, self.window, self.commands, STEPS, (session, step) => {
+			self.next(session, step);
+		});
+	}
+
+	private void next(UISession session, i64 step) {
+		Console.print(f"step {step}: device {self.sound.device.text}, volume {self.sound.volume.text}, muted {self.sound.muted.value}, name {self.sound.name.value}");
+		switch (step) {
+			case 0:
+				for each in self.parts {
+					var (name, part) = each;
+					Rect place = session.host.layout.frame.rectOf(session.tree, part.handle) || Rect();
+					Console.print(f"{name} {place}");
+				}
+				Checks seen = self.shown.shoot(session, "light");
+				seen.texts();
+				seen.places();
+				seen.expect(seen.ground.luminance > 0.7, f"the window's ground is {written(seen.ground)}");
+				seen.expect(self.sound.volume.text == "80%", f"the volume is {self.sound.volume.text}");
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				tell(seen);
+			case 1:
+				Checks seen = self.shown.shoot(session, "dark");
+				seen.texts();
+				seen.places();
+				seen.expect(seen.ground.luminance < 0.1, f"the window's ground is {written(seen.ground)}");
+				self.commands.press("sound.change");
+				tell(seen);
+			case 2:
+				Checks seen = self.shown.shoot(session, "changed");
+				seen.texts();
+				seen.places();
+				seen.expect(self.sound.volume.text == "25%" && self.sound.device.text == "Studio Monitors" && self.sound.name.value == "Kitchen", "the three values aren't there");
+				for each in self.parts {
+					var (name, part) = each;
+					var (inside, _) = seen.shot.differences(self.shown.shotOf("dark"), seen.rectOf(part));
+					bool isNew = name == "device" || name == "volume" || name == "name";
+					seen.expect(isNew ? inside > 20 : inside == 0, f"{inside} pixels of {name} changed");
+				}
+				var (_picker, device) = self.parts[0];
+				seen.wholeOption(device, "Studio Monitors");
+				self.isOpen.value = true;
+				tell(seen);
+			case 3:
+				Checks seen = self.shown.shoot(session, "hidden");
+				seen.texts();
+				seen.places();
+				seen.expect(!isShown(session, "Name"), "the row with the name is still there");
+				self.isOpen.value = false;
+				self.commands.press("sound.reset");
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+				tell(seen);
+			case 4:
+				Checks seen = self.shown.shoot(session, "again");
+				seen.texts();
+				seen.places();
+				seen.expect(isShown(session, "Name"), "the row with the name isn't there again");
+				for each in self.parts {
+					var (name, part) = each;
+					var (inside, _) = seen.shot.differences(self.shown.shotOf("light"), seen.rectOf(part));
+					seen.expect(name == "device" || name == "name" ? inside > 20 : inside == 0, f"{inside} pixels of {name} are others than at first");
+				}
+				session.dispatchEvent(UISyntheticEvent.Resize(360.0, 480.0));
+				tell(seen);
+			default:
+				Checks seen = self.shown.shoot(session, "narrow");
+				seen.bars();
+				seen.texts();
+				seen.places();
+				seen.margin(false);
+				seen.expect(Math.abs(seen.size.width - 360.0) < 1.0, f"the window is {seen.size.width} points wide");
+				for each in self.parts {
+					var (name, part) = each;
+					Rect place = seen.rectOf(part);
+					// A box of Fusion is 14 points wide.
+					seen.expect(place.x >= 0.0 && place.right <= seen.size.width && place.width >= 14.0, f"{name} is at {place}");
+					if (name == "name") {
+						seen.ends(part, name);
+					}
+				}
+				tell(seen);
+		}
+	}
+}
+
+/// A list of 100,000 songs, and beside it 40 fields that scroll.
+class Lists {
+	const Commands commands;
+	const Window window;
+	const View list;
+	const Vector<View> fields;
+	const Shown shown = Shown();
+
+	Lists() {
+		Commands commands = Commands();
+		Selection chosen = Selection();
+		StateList<string> songs = StateList<string>();
+		for (i64 i = 1; i <= 100000; i += 1) {
+			songs.add(f"Song {i}");
+		}
+		Vector<View> fields = [];
+		for (i64 i = 1; i <= 40; i += 1) {
+			fields.push(UI.textField(commands.text(f"field{i}", f"Field {i}", ""), f"Field {i}"));
+		}
+		View list = UI.items<string>(songs, (song) => UI.label(song.value), ItemLayout.Rows(24.0), selection = chosen).describe((_text) => "Songs").width(220.0).height(360.0);
+		self.commands = commands;
+		self.list = list;
+		self.fields = fields;
+		self.window = UI.window("Songs", 480.0, 400.0).body(UI.row([list, UI.scroll(UI.column(fields)).width(220.0).height(360.0)]));
+	}
+
+	void open(IUIApplication system) {
+		self.shown.open(system, self.window, self.commands, LIST_STEPS, (session, step) => {
+			self.next(session, step);
+		});
+	}
+
+	private void next(UISession session, i64 step) {
+		Rect place = session.host.layout.frame.rectOf(session.tree, self.list.handle) || Rect();
+		f64 x = place.x + place.width / 2.0;
+		f64 y = place.y + 60.0;
+		switch (step) {
+			case 0:
+				Checks seen = self.shown.shoot(session, "list");
+				seen.bars();
+				seen.texts();
+				seen.places();
+				seen.expect(isShown(session, "Song 1") && isShown(session, "Field 1"), "the list doesn't begin with its first row");
+				seen.ends(self.fields[0], "the first field");
+				session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, Clock.monotonicNanos(), HeldKeys()));
+				session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, Clock.monotonicNanos(), HeldKeys()));
+				tell(seen);
+			case 1:
+				Checks seen = self.shown.shoot(session, "list-chosen");
+				seen.texts();
+				seen.places();
+				seen.chosen(self.shown.shotOf("list"), Rect(place.x, place.y + 48.0, place.width - 24.0, 24.0));
+				session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, 1000000.0));
+				tell(seen);
+			case 2:
+				Checks seen = self.shown.shoot(session, "list-far");
+				seen.texts();
+				seen.places();
+				seen.expect(!isShown(session, "Song 1") && isShown(session, "Song 41670"), "the list isn't 1,000,000 points further down");
+				session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, 9000000.0));
+				tell(seen);
+			case 3:
+				Checks seen = self.shown.shoot(session, "list-end");
+				seen.texts();
+				seen.places();
+				seen.expect(isShown(session, "Song 100000"), "the last row isn't there at the end");
+				self.count(session);
+				tell(seen);
+			default:
+				Checks seen = self.shown.shoot(session, "list-counted");
+				seen.texts();
+				seen.places();
+				seen.expect(!isShown(session, "Song 100000"), "the list hasn't moved while it was counted");
+				tell(seen);
+		}
+	}
+
+	/// Prints how many objects the program makes for each new row, scrolled by the program and by the bar.
+	private void count(UISession session) {
+		QtBackend? backend = session.backend as QtBackend?;
+		for isBar in [false, true] {
+			i64 before = 0;
+			i64 started = 0;
+			for (i64 i = 0; i < UNCOUNTED + COUNTED; i += 1) {
+				if (i == UNCOUNTED) {
+					before = Measure.allocations();
+					started = Clock.monotonicNanos();
+				}
+				if (isBar) {
+					backend?.turnBar(self.list.handle, -48.0);
+				} else {
+					session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, -48.0));
+				}
+				session.sync();
+			}
+			i64 made = Measure.allocations() - before;
+			f64 each = f64(Clock.monotonicNanos() - started) / 1000.0 / f64(COUNTED);
+			Console.print(f"{isBar ? "by the bar" : "by the program"}: {made} objects for {COUNTED * 2} new rows, {Math.round(each)} microseconds for two rows");
+		}
+	}
+}
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useQt()) {
+		Console.print("this computer has no Qt 6");
+		return 77;
+	}
+	Try settings = Try();
+	Lists lists = Lists();
+	QtApplication system = QtApplication();
+	system.run(() => {
+		settings.open(system);
+		lists.open(system);
+	}, null, () => {
+		settings.shown.session?.closeAtOnce();
+		lists.shown.session?.closeAtOnce();
+	});
+	i64 pictures = 0;
+	for shown in [settings.shown, lists.shown] {
+		for picture in shown.pictures {
+			write(picture);
+			pictures += 1;
+		}
+	}
+	i64 done = settings.shown.done + lists.shown.done;
+	Console.print(f"{done} of {STEPS + LIST_STEPS} steps, {pictures} pictures");
+	return done == STEPS + LIST_STEPS ? 0 : 1;
+}

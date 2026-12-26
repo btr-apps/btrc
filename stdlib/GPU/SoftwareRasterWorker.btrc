@@ -215,6 +215,14 @@ class SoftwareDraw {
 		}
 	}
 
+	/// Lets go of the targets, so that the memory of a closed one is free after its last pass.
+	void clearTargets() {
+		for slot in self.colors {
+			slot.texture = null;
+		}
+		self.depth.texture = null;
+	}
+
 	/// Sets the size of the targets, and how many samples each of their pixels has.
 	void setTarget(i32 width, i32 samples) {
 		self.width = width;

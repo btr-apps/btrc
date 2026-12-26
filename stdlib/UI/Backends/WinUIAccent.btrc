@@ -1,0 +1,144 @@
+//! WinUIAccent: gives the controls of WinUI the accent color of an app's own theme.
+//!
+//! WinUI's controls have brushes that they share, one set for light windows and one for dark ones, and a brush that gets another color
+//! shows it at once wherever it's used. So this gives those brushes the app's color. The set for a high contrast stays as it is, since
+//! its colors are the person's.
+
+import Library.Image.Color;
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.{Win32Palette, WinUILook, WinUIViews};
+import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.Win32.RawRegistry;
+import Library.UI.WinUI.Classes;
+
+/// The names of WinUI's two sets.
+const string LIGHT_SET = "Light";
+const string DARK_SET = "Default";
+/// The line below a field with the keys. It has two colors, of which the first is the accent.
+const string FIELD_LINE = "TextControlElevationBorderFocusedBrush";
+
+/// The colors that WinUI makes of one accent in light or in dark windows.
+struct AccentSteps {
+	/// What a switch that is on and a slider have.
+	const Color fill;
+	/// What lies on `fill`.
+	const Color onFill;
+	/// What a text in the accent has, and one that stands out more.
+	const Color text;
+	const Color strongText;
+	/// What is behind a chosen text, which is white.
+	const Color chosen;
+
+	/// The ones of a theme, whose accent is `fill`.
+	static AccentSteps of(Color fill, Color onFill, bool isDark) {
+		Color black = Color.hex(0x000000FF);
+		Color white = Color.hex(0xFFFFFFFF);
+		Color light = white.withAlpha(77).over(fill);
+		return isDark ? AccentSteps(fill, onFill, light, light, black.withAlpha(102).over(fill)) : AccentSteps(fill, onFill, black.withAlpha(51).over(fill), black.withAlpha(102).over(fill), fill);
+	}
+
+	/// The ones that the person has chosen in the settings of Windows, or Windows' own blue.
+	static AccentSteps ofPerson(bool isDark) {
+		MemoryRange<u8>? all = settingOf(ACCENT_KEY, "AccentPalette", RRF_RT_REG_BINARY, ACCENTS_LENGTH);
+		Color chosen = accentAt(all, 12, Color.hex(0x0078D4FF));
+		if (isDark) {
+			Color light = accentAt(all, 0, Color.hex(0x99EBFFFF));
+			return AccentSteps(accentAt(all, ACCENT_IN_DARK, Color.hex(0x4CC2FFFF)), Color.hex(0x000000FF), light, light, chosen);
+		}
+		return AccentSteps(accentAt(all, ACCENT_IN_LIGHT, Color.hex(0x0067C0FF)), Color.hex(0xFFFFFFFF), accentAt(all, 20, Color.hex(0x003E92FF)), accentAt(all, 24, Color.hex(0x001A68FF)), chosen);
+	}
+}
+
+/// The person's own colors in light and in dark windows.
+struct PersonAccent {
+	const AccentSteps inLight;
+	const AccentSteps inDark;
+
+	static PersonAccent read() {
+		return PersonAccent(AccentSteps.ofPerson(false), AccentSteps.ofPerson(true));
+	}
+}
+
+class WinUIAccent {
+	private const PropertyValueStatics values = PropertyValueStatics();
+	/// What WinUI's controls take their colors from.
+	private const ResourceDictionary resources;
+	/// Whether the brushes were changed. Until then WinUI follows the person by itself.
+	private bool isChanged = false;
+	/// The app's theme, and the colors of a high contrast that only the app asks for.
+	private Theme? theme = null;
+	private (Color, Color)? contrast = null;
+	private PersonAccent person;
+
+	WinUIAccent(ResourceDictionary resources, PersonAccent person) {
+		self.resources = resources;
+		self.person = person;
+	}
+
+	/// Takes the accent of `theme` from now on, or that of the person if it has none. `show` shows it.
+	void use(Theme? theme) {
+		self.theme = theme;
+	}
+
+	/// Gives the controls their accent. WinUI has a high contrast only for a person who wants it for all apps. So where the app alone asks for
+	/// one, `contrast` is its accent and what is seen on that, and goes before the theme's.
+	void show((Color, Color)? contrast) {
+		self.contrast = contrast;
+		if (contrast != null) {
+			var (fill, onFill) = contrast;
+			self.isChanged = true;
+			self.fill(LIGHT_SET, AccentSteps.of(fill, onFill, false));
+			self.fill(DARK_SET, AccentSteps.of(fill, onFill, true));
+			return;
+		}
+		Theme? theme = self.theme;
+		Color? inLight = theme?.colorOf(Ink.Accent, ThemeMode.Light);
+		Color? inDark = theme?.colorOf(Ink.Accent, ThemeMode.Dark);
+		if (theme != null && inLight != null && inDark != null) {
+			self.isChanged = true;
+			self.fill(LIGHT_SET, AccentSteps.of(inLight, theme.colorOf(Ink.AccentForeground, ThemeMode.Light) || Color.hex(0xFFFFFFFF), false));
+			self.fill(DARK_SET, AccentSteps.of(inDark, theme.colorOf(Ink.AccentForeground, ThemeMode.Dark) || Color.hex(0x000000FF), true));
+		} else if (self.isChanged) {
+			self.fill(LIGHT_SET, self.person.inLight);
+			self.fill(DARK_SET, self.person.inDark);
+		}
+	}
+
+	/// The person has perhaps chosen another accent.
+	void followPerson() {
+		self.person = PersonAccent.read();
+		self.show(self.contrast);
+	}
+
+	private void fill(string name, AccentSteps steps) {
+		RuntimeObject? found = self.resources.themeDictionaries?.lookup(self.values.createString(name));
+		if (found == null) {
+			throw StateError(f"WinUI has no colors with the name {name}");
+		}
+		ResourceDictionary set = ResourceDictionary(found.object);
+		Vector<(string, Color)> brushes = [
+			("AccentFillColorDefaultBrush", steps.fill),
+			("AccentFillColorSecondaryBrush", steps.fill),
+			("AccentFillColorTertiaryBrush", steps.fill),
+			("SystemFillColorAttentionBrush", steps.fill),
+			("TextOnAccentFillColorPrimaryBrush", steps.onFill),
+			("AccentTextFillColorPrimaryBrush", steps.text),
+			("AccentTextFillColorSecondaryBrush", steps.strongText),
+			("AccentTextFillColorTertiaryBrush", steps.fill),
+			("AccentFillColorSelectedTextBackgroundBrush", steps.chosen),
+		];
+		for each in brushes {
+			var (key, color) = each;
+			RuntimeObject? brush = set.lookup(self.values.createString(key));
+			if (brush != null) {
+				SolidColorBrush(brush.object).color = colorOfWinUI(packedColor(color));
+			}
+		}
+		RuntimeObject? field = set.lookup(self.values.createString(FIELD_LINE));
+		GradientStopCollection? parts = field == null ? null : LinearGradientBrush(field.object).gradientStops;
+		GradientStop? line = parts == null || parts.size == 0 ? null : parts.getAt(0);
+		if (line != null) {
+			line.color = colorOfWinUI(packedColor(steps.fill));
+		}
+	}
+}

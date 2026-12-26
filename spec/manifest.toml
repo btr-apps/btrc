@@ -125,8 +125,11 @@ include-dirs = ["{path}"]
 "*" = "{text}"
 
 # A module that btrc writes from the declarations of a library. Without `conventions` it reads them by the rules of the
-# system's own headers. `thread` is for each of its functions, callbacks and delegates that says nothing else: a function
-# that waits, or that realtime code calls, is never one of the UI's thread alone.
+# system's own headers. `declarations` are files that `btrc-build bind` writes, and then a build needs no header. With `idl`
+# it's one, the btrc.toml of a package with the name `module`, which has classes over the declarations: for the metadata of the
+# Windows Runtime (`.winmd`, conventions = "winrt"), where `symbols` are classes and `Class.Member`. `thread` is for
+# each of its functions, callbacks and delegates that says nothing else: a function that waits, or that realtime code calls,
+# is never one of the UI's thread alone.
 [[native.bindings]]
 "module!" = "{module}"
 thread = "ui|caller|worker"
