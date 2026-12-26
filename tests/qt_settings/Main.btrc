@@ -71,7 +71,7 @@ void write(Shot shot) {
 class Steps {
 	private const MainQueue<i64> numbers;
 
-	Steps(i64 count, @ui Function<void(i64)> take) {
+	Steps(i64 count, Function<void(i64)> take) {
 		MainQueue<i64> numbers = MainQueue<i64>(take);
 		MainSender<i64> sender = numbers.sender;
 		self.numbers = numbers;
@@ -109,7 +109,7 @@ class Shown {
 	Steps? steps = null;
 	i64 done = 0;
 
-	void open(IUIApplication system, Window window, Commands commands, i64 count, @ui Function<void(UISession, i64)> next) {
+	void open(IUIApplication system, Window window, Commands commands, i64 count, Function<void(UISession, i64)> next) {
 		OpenedWindow place = system.openWindow(window.title, window.width, window.height);
 		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = commands);
 		self.session = session;
