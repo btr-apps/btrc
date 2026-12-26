@@ -1,0 +1,172 @@
+//! The answer: how a part looks at this moment, and how much room it takes.
+
+import Library.Image.Color;
+import Library.UI.Themes.{Paint, Part, Shape};
+
+/// The room that a part takes in the layout. When it changes it moves as `Change.Room` says, and its neighbors give way. A look never changes
+/// it: what a look adds to a surface is drawn over the neighbors.
+public struct Room {
+	public const f64 height;
+	/// Before the first and after the last thing inside.
+	public const f64 padding;
+	/// Between the things inside, such as an icon and its words.
+	public const f64 gap;
+	/// Above the first and below the last thing inside, for what has no fixed height, such as a card.
+	public const f64 across;
+	/// The least width, or 0.
+	public const f64 width;
+
+	public Room(f64 height, f64 padding, f64 gap = 8.0, f64 across = 0.0, f64 width = 0.0) {
+		self.height = height;
+		self.padding = padding;
+		self.gap = gap;
+		self.across = across;
+		self.width = width;
+	}
+}
+
+/// How a part looks at this moment: a surface, and what lies on it. A theme gives one for each `Part`, and what differs from the look before
+/// moves there, as the theme's `Move` says.
+///
+/// From below to above: the shadows outside, `ground`, `over`, the shadows inside, `edge`, `line`, the content, `innerRing` and `ring`.
+public struct Look {
+	/// Null for nothing, as in a quiet button that nobody touches.
+	public Paint? ground = null;
+	/// On top of the ground: a tint, or a light that follows the pointer.
+	public Paint? over = null;
+	public Edge? edge = null;
+	/// A second line: below a row, or below the text of a field that has the keys.
+	public Edge? line = null;
+	/// The focus ring. `innerRing` is for one of two colors, which can be seen on every ground.
+	public Edge? ring = null;
+	public Edge? innerRing = null;
+	/// The shadows, the first one on top. A theme makes each list once and gives the same one every time.
+	public Vector<Shadow>? depth = null;
+	/// The four corners. `Corners.all` makes them equal.
+	public Corners corner = Corners.all(0.0);
+	/// An outline that no box with round corners has. Then `corner` doesn't count.
+	public Shape? shape = null;
+	/// Points that the surface is wider and higher than its room, half on each side. Below 0 it's smaller.
+	public f64 wider = 0.0;
+	public f64 higher = 0.0;
+	/// Whether the content gets larger and smaller with the surface, or stays as it is.
+	public bool movesContent = true;
+	/// The text, and the icons unless `icon` says something else.
+	public Paint text = Paint.flat(Color.black);
+	public Paint? icon = null;
+	/// How much of the whole part can be seen, with all that is in it, from 0 to 1.
+	public f64 opacity = 1.0;
+	/// How large the whole part is drawn, around its middle, and how far from its place, in points and in parts of its own size.
+	public f64 size = 1.0;
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+	public f64 xOwn = 0.0;
+	public f64 yOwn = 0.0;
+	/// How blurred the whole part is, in points, as for something that comes into focus.
+	public f64 blur = 0.0;
+	/// How near another surface has to come, in points, before both melt into one. 0 is never.
+	public f64 melts = 0.0;
+
+	/// A surface of `ground` with `text` on it and four equal corners.
+	public static Look on(Paint ground, Paint text, f64 corner) {
+		Look look = Look.bare(text);
+		look.ground = ground;
+		look.corner = Corners.all(corner);
+		return look;
+	}
+
+	/// Only the content.
+	public static Look bare(Paint text) {
+		Look look = Look();
+		look.text = text;
+		return look;
+	}
+
+	/// The same look with `amount` of `color` over its ground.
+	public Look tint(Color color, f64 amount) {
+		return self.light(Paint.flat(faded(color, amount)));
+	}
+
+	public Look light(Paint paint) {
+		Look next = self;
+		next.over = paint;
+		return next;
+	}
+
+	public Look round(Corners corner) {
+		Look next = self;
+		next.corner = corner;
+		return next;
+	}
+
+	public Look bordered(Edge edge) {
+		Look next = self;
+		next.edge = edge;
+		return next;
+	}
+
+	public Look lined(Edge line) {
+		Look next = self;
+		next.line = line;
+		return next;
+	}
+
+	/// The same look with a focus ring, of two colors when there's an `inner` one.
+	public Look focused(Edge ring, Edge? inner = null) {
+		Look next = self;
+		next.ring = ring;
+		next.innerRing = inner;
+		return next;
+	}
+
+	public Look shadowed(Vector<Shadow> depth) {
+		Look next = self;
+		next.depth = depth;
+		return next;
+	}
+
+	public Look shaped(Shape shape) {
+		Look next = self;
+		next.shape = shape;
+		return next;
+	}
+
+	public Look melting(f64 distance) {
+		Look next = self;
+		next.melts = distance;
+		return next;
+	}
+
+	/// The surface `wider` and `higher` points larger than its room.
+	public Look grown(f64 wider, f64 higher) {
+		Look next = self;
+		next.wider = wider;
+		next.higher = higher;
+		return next;
+	}
+
+	/// The surface as `factor` of its size. The content moves with it, or stays as it is.
+	public Look scaled(f64 factor, Part part, bool content = true) {
+		Look next = self.grown(part.width * (factor - 1.0), part.height * (factor - 1.0));
+		next.movesContent = content;
+		return next;
+	}
+
+	/// The whole part, with all that is in it, as `opacity` says and as `size` of itself.
+	public Look faded(f64 opacity, f64 size = 1.0) {
+		Look next = self;
+		next.opacity = opacity;
+		next.size = size;
+		return next;
+	}
+
+	/// The whole part away from its place, by points and by parts of its own width and height.
+	public Look moved(f64 x = 0.0, f64 y = 0.0, f64 xOwn = 0.0, f64 yOwn = 0.0) {
+		Look next = self;
+		next.x = x;
+		next.y = y;
+		next.xOwn = xOwn;
+		next.yOwn = yOwn;
+		return next;
+	}
+}

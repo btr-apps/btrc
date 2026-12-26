@@ -1,0 +1,27 @@
+//! How a theme draws an icon.
+
+import Library.UI.IconCatalog;
+
+/// `Object` is a small thing with light on it, which moves once when it's chosen.
+public enum GlyphForm : u8 { Outline = 0, Filled = 1, Object = 2 }
+
+/// How the icon for one meaning is drawn in one place. Its color is that of the look that it lies on.
+public struct Glyph {
+	/// What it means. The theme has the drawing for that.
+	public const IconKind icon;
+	/// The side of the square that it's drawn in, in points.
+	public const f64 size;
+	public const GlyphForm form;
+	/// How wide the lines are, in points at that size.
+	public const f64 stroke;
+	/// The size that the drawing is made for, where a theme has several. Null is `size`.
+	public const f64? cut;
+
+	public Glyph(IconKind icon, f64 size, GlyphForm form = GlyphForm.Outline, f64 stroke = 1.5, f64? cut = null) {
+		self.icon = icon;
+		self.size = size;
+		self.form = form;
+		self.stroke = stroke;
+		self.cut = cut;
+	}
+}
