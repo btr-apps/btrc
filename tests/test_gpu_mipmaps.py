@@ -19,7 +19,7 @@ from pathlib import Path
 
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_faults import find_lavapipe
-from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
+from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 from test_stdlib_gpu_xplat import build as program_builder
 
@@ -103,6 +103,9 @@ void main() {
 		Console.print(f"on {dev.adapterInfo.name}");
 		bool odd = dev.adapterInfo.kind != GPUBackendKind.Metal;
 		for usage in [TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET] {
+			if ((dev.formatSupport(GPUFormat.RGBA8Unorm).usages & usage) != usage) {
+				continue;
+			}
 			for format in [GPUFormat.RGBA8Unorm, GPUFormat.RGBA8UnormSRGB, GPUFormat.R8Unorm, GPUFormat.RGBA16Float] {
 				compare(dev, software, "even", GPUTextureDesc(64, 16, format, usage, mipLevels = 7));
 				compare(dev, software, "odd", odd ? GPUTextureDesc(45, 23, format, usage, mipLevels = 6) : GPUTextureDesc(64, 32, format, usage, mipLevels = 7));
@@ -120,8 +123,9 @@ void main() {
 /// Two textures in the same commands, the larger one last, and a texture whose levels are read by the commands that made them.
 void again(GPUDevice dev) {
 	u32 usage = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST;
-	GPUTexture small = dev.createTexture(8, 8, GPUFormat.BGRA8Unorm, usage, 4); try {
-	GPUTexture large = dev.createTexture(128, 128, GPUFormat.BGRA8Unorm, usage, 8); try {
+	GPUFormat format = dev.formatSupport(GPUFormat.BGRA8Unorm).canFilter ? GPUFormat.BGRA8Unorm : GPUFormat.RGBA8Unorm;
+	GPUTexture small = dev.createTexture(8, 8, format, usage, 4); try {
+	GPUTexture large = dev.createTexture(128, 128, format, usage, 8); try {
 	GPUBuffer ones = dev.createBuffer(128 * 512, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 	GPUBuffer seen = dev.createBuffer(512, BUFFER_USAGE_COPY_DST); try {
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(ones.byteLength);
@@ -147,9 +151,9 @@ def values(width: int, height: int, mips: int, channels: int, layers: int = 1, i
     return sum(max(1, width >> m) * max(1, height >> m) * channels * (max(1, layers >> m) if is_volume else layers) for m in range(1, mips))
 
 
-def expected(odd: tuple[int, int, int] = (45, 23, 6)) -> list[str]:
+def expected(odd: tuple[int, int, int] = (45, 23, 6), kinds: tuple[str, ...] = ("", ", which can be drawn to")) -> list[str]:
     lines = []
-    for drawn in ("", ", which can be drawn to"):
+    for drawn in kinds:
         for name, channels in (("rgba8unorm", 4), ("rgba8unorm-srgb", 4), ("r8unorm", 1), ("rgba16float", 4)):
             lines.append(f"{name} even{drawn}: {values(64, 16, 7, channels)} values")
             lines.append(f"{name} odd{drawn}: {values(*odd, channels)} values")
@@ -162,7 +166,10 @@ class Mipmaps(GpuCase):
     maxDiff = None
 
     def built_here(self, tmp: Path, kind: str) -> str:
-        app = make_gpu_app(tmp, "Mipmaps", PROGRAM.replace("OPENED", f"createForBackend(GPUBackendKind.{kind})"))
+        source = PROGRAM.replace("OPENED", f"createForBackend(GPUBackendKind.{kind})")
+        if kind == "CUDA":  # no system's own kind of device
+            source = "import Library.GPU.CUDABackend;\n" + PROGRAM.replace("OPENED", "GPUDevice.create(CUDABackend.open())")
+        app = make_gpu_app(tmp, "Mipmaps", source)
         made = program_builder.build(app, Path(self.store), jobs=4, language=LANGUAGE)
         self.assertEqual(made.diagnostics, [])
         return str(made.executable)
@@ -197,6 +204,18 @@ class Mipmaps(GpuCase):
                 with self.subTest(driver=driver or "this computer's"):
                     device = self.check(self.run_here(executable, LD_LIBRARY_PATH=str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})), expected())
                     self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with an NVIDIA GPU")
+    def test_cuda(self):
+        """No kernel or pass draws to its textures, so there is one kind."""
+        driver = find_cuda_driver()
+        if driver is None:
+            self.skipTest("found no NVIDIA driver with CUDA")
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            with cross_target_sdkroot("linux", tmp):
+                executable = self.built_here(tmp, "CUDA")
+            self.check(self.run_here(executable, LD_LIBRARY_PATH=str(driver)), expected(kinds=("",)))
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12(self):

@@ -1,0 +1,284 @@
+//! CUDATextures: the textures and samplers of a CUDA device, and copies from and to them.
+//!
+//! A texture is an array for each mip level, whose texels lie in an order of CUDA's own. A kernel reads it through a texture
+//! object, which has the filter in it. So a texture has an object for its texels as they are and one for each sampler that a
+//! dispatch used it with, made at the first one that does.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.CommandEncoder;
+import Library.GPU.CUDAMemory;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
+import Library.GPU.Format;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RawCUDA;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+
+const i32 CUDA_UNSIGNED_8 = 1;
+const i32 CUDA_UNSIGNED_16 = 2;
+const i32 CUDA_UNSIGNED_32 = 3;
+const i32 CUDA_SIGNED_32 = 10;
+const i32 CUDA_HALF = 16;
+const i32 CUDA_FLOAT = 32;
+const u32 CUDA_ARRAY_LAYERED = 1;
+const i32 CUDA_MEMORY_ARRAY = 3;
+// Memory of the GPU or of the CPU that the GPU reaches, by one address.
+const i32 CUDA_MEMORY_UNIFIED = 4;
+const i32 CUDA_RESOURCE_MIPMAPPED = 1;
+const i32 CUDA_ADDRESS_WRAP = 0;
+const i32 CUDA_ADDRESS_CLAMP = 1;
+const i32 CUDA_ADDRESS_MIRROR = 2;
+const i32 CUDA_ADDRESS_BORDER = 3;
+const u32 CUDA_READ_AS_INTEGER = 1;
+const u32 CUDA_NORMALIZED_COORDINATES = 2;
+const u32 CUDA_READ_SRGB = 16;
+
+/// What the channels of `format` are, or null where CUDA has no such texture: it knows none that begins with blue, none whose
+/// channels have different sizes, and no depth.
+i32? cudaChannelKind(GPUFormat format) {
+	switch (format) {
+		case GPUFormat.R8Unorm, GPUFormat.RG8Unorm, GPUFormat.RGBA8Unorm, GPUFormat.RGBA8UnormSRGB:
+			return CUDA_UNSIGNED_8;
+		case GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm, GPUFormat.R16Uint:
+			return CUDA_UNSIGNED_16;
+		case GPUFormat.R32Uint, GPUFormat.RG32Uint, GPUFormat.RGBA32Uint:
+			return CUDA_UNSIGNED_32;
+		case GPUFormat.R32Sint:
+			return CUDA_SIGNED_32;
+		case GPUFormat.R16Float, GPUFormat.RG16Float, GPUFormat.RGBA16Float:
+			return CUDA_HALF;
+		case GPUFormat.R32Float, GPUFormat.RG32Float, GPUFormat.RGBA32Float:
+			return CUDA_FLOAT;
+		case GPUFormat.BGRA8Unorm, GPUFormat.BGRA8UnormSRGB, GPUFormat.RGB10A2Unorm, GPUFormat.D32Float, GPUFormat.D24PlusStencil8, GPUFormat.D32FloatStencil8:
+			return null;
+	}
+}
+
+/// Kernels sample and load them. They have one sample, and no kernel stores to them.
+GPUFormatSupport cudaFormatSupport(GPUFormat format) {
+	return cudaChannelKind(format) == null ? GPUFormatSupport(0, 0, false, false, false) : GPUFormatSupport(COPY_USAGES | TEXTURE_USAGE_SAMPLED, 1, !isInteger(format), false, false);
+}
+
+i32 cudaAddressMode(GPUAddressMode mode) {
+	switch (mode) {
+		case GPUAddressMode.ClampToEdge:
+			return CUDA_ADDRESS_CLAMP;
+		case GPUAddressMode.Repeat:
+			return CUDA_ADDRESS_WRAP;
+		case GPUAddressMode.MirrorRepeat:
+			return CUDA_ADDRESS_MIRROR;
+		case GPUAddressMode.ClampToBorder:
+			return CUDA_ADDRESS_BORDER;
+	}
+}
+
+/// How an object reads texels of `format`: as `sampler` says, or without one as they are, with zeros outside.
+CUDA_TEXTURE_DESC cudaReading(GPUFormat format, SamplerDesc? sampler) {
+	CUDA_TEXTURE_DESC made = CUDA_TEXTURE_DESC();
+	made.flags = CUDA_NORMALIZED_COORDINATES | (isInteger(format) ? CUDA_READ_AS_INTEGER : 0) | (isSRGB(format) ? CUDA_READ_SRGB : 0);
+	if (sampler == null) {
+		made.addressMode = [CUDA_ADDRESS_BORDER, CUDA_ADDRESS_BORDER, CUDA_ADDRESS_BORDER];
+		made.maxMipmapLevelClamp = DEFAULT_SAMPLER_LOD_MAX;
+		return made;
+	}
+	made.addressMode = [cudaAddressMode(sampler.addressU), cudaAddressMode(sampler.addressV), cudaAddressMode(sampler.addressW)];
+	made.filterMode = i32(sampler.minFilter);
+	made.mipmapFilterMode = i32(sampler.mipFilter);
+	made.maxAnisotropy = sampler.maxAnisotropy > 1 ? u32(sampler.maxAnisotropy) : 0;
+	made.minMipmapLevelClamp = sampler.lodMinClamp;
+	made.maxMipmapLevelClamp = sampler.lodMaxClamp;
+	f32 light = sampler.borderColor == GPUBorderColor.OpaqueWhite ? 1.0 : 0.0;
+	made.borderColor = [light, light, light, sampler.borderColor == GPUBorderColor.TransparentBlack ? 0.0 : 1.0];
+	return made;
+}
+
+class CUDASampler {
+	SamplerDesc desc;
+
+	CUDASampler(SamplerDesc desc) {
+		self.desc = desc;
+	}
+}
+
+/// The texture object for one sampler, or for the texels as they are.
+class CUDATextureView implements ICUDAResource {
+	CUDASampler? sampler;
+	u64 object;
+	i64 used { get; set; } = 0;
+
+	CUDATextureView(CUDASampler? sampler, u64 object) {
+		self.sampler = sampler;
+		self.object = object;
+	}
+
+	void release() {
+		cuTexObjectDestroy(self.object);
+	}
+}
+
+class CUDATexture implements ICUDAResource {
+	CUmipmappedArray texels;
+	Vector<CUarray> levels = [];
+	Vector<MipLevelLayout> mips;
+	Vector<CUDATextureView> views = [];
+	GPUFormat format;
+	i32 width;
+	i32 height;
+	i32 layers;
+	bool isD3;
+	bool isLayered;
+	i64 used { get; set; } = 0;
+	/// The mark after the last work that writes it.
+	i64 written = 0;
+
+	CUDATexture(GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
+		i32? kind = cudaChannelKind(desc.format);
+		if (kind == null) {
+			throw InvalidArgumentError(f"CUDA has no textures of {webgpuFormatName(desc.format)}");
+		}
+		bool isLayered = desc.dimension == GPUTextureDimension.D2Array || desc.dimension == GPUTextureDimension.Cube;
+		bool isD3 = desc.dimension == GPUTextureDimension.D3;
+		CUDA_ARRAY3D_DESCRIPTOR size = CUDA_ARRAY3D_DESCRIPTOR(Width = u64(desc.width), Height = u64(desc.height), Depth = isLayered || isD3 ? u64(desc.depthOrArrayLayers) : 0, Format = kind, NumChannels = u32(channelCount(desc.format)), Flags = isLayered ? CUDA_ARRAY_LAYERED : 0);
+		CUmipmappedArray? made = cuMipmappedArrayCreate(size, u32(desc.mipLevels));
+		if (made == null) {
+			throw StateError("CUDA made no texture");
+		}
+		self.texels = made;
+		self.mips = mips;
+		self.format = desc.format;
+		self.width = desc.width;
+		self.height = desc.height;
+		self.layers = desc.depthOrArrayLayers;
+		self.isD3 = isD3;
+		self.isLayered = isLayered;
+		for (i32 level = 0; level < desc.mipLevels; level += 1) {
+			CUarray? one = cuMipmappedArrayGetLevel(made, u32(level));
+			if (one == null) {
+				throw StateError("CUDA gave no mip level");
+			}
+			self.levels.push(one);
+		}
+	}
+
+	@inline i32 mipLevels { get => i32(self.levels.length); }
+
+	/// Its layers, or the slices of a 3D texture at `mipLevel`.
+	@inline i32 layersAt(i32 mipLevel) {
+		return self.isD3 ? textureMipExtent(self.layers, mipLevel) : self.layers;
+	}
+
+	/// The object that reads it with `sampler`, or as it is.
+	u64 objectFor(CUDASampler? sampler) {
+		for view in self.views {
+			if (view.sampler === sampler) {
+				return view.object;
+			}
+		}
+		CUDA_RESOURCE_DESC source = CUDA_RESOURCE_DESC();
+		source.resType = CUDA_RESOURCE_MIPMAPPED;
+		source.res.mipmap.hMipmappedArray = self.texels;
+		u64 made = cuTexObjectCreate(source, cudaReading(self.format, sampler?.desc));
+		self.views.push(CUDATextureView(sampler, made));
+		return made;
+	}
+
+	/// Takes out the object that reads it with `sampler`, which is being closed, if there is one.
+	CUDATextureView? without(CUDASampler sampler) {
+		for (i64 i = 0; i < self.views.length; i += 1) {
+			CUDATextureView view = self.views[i];
+			if (view.sampler === sampler) {
+				self.views.removeAt(i);
+				view.used = self.used;
+				return view;
+			}
+		}
+		return null;
+	}
+
+	void release() {
+		for view in self.views {
+			view.release();
+		}
+		self.views.clear();
+		cuMipmappedArrayDestroy(self.texels);
+	}
+}
+
+/// Copies rows of texels. One description serves for all copies, so none of them allocates.
+class CUDACopier {
+	private CUDA_MEMCPY3D copy = CUDA_MEMCPY3D();
+
+	private void from(CUDATexture texture, TextureRegion at) {
+		self.copy.srcMemoryType = CUDA_MEMORY_ARRAY;
+		self.copy.srcArray = texture.levels[i64(at.mipLevel)];
+		self.copy.srcXInBytes = u64(i64(at.x) * bytesPerPixel(texture.format));
+		self.copy.srcY = u64(at.y);
+		self.copy.srcZ = u64(at.layer);
+	}
+
+	private void to(CUDATexture texture, TextureRegion at) {
+		self.copy.dstMemoryType = CUDA_MEMORY_ARRAY;
+		self.copy.dstArray = texture.levels[i64(at.mipLevel)];
+		self.copy.dstXInBytes = u64(i64(at.x) * bytesPerPixel(texture.format));
+		self.copy.dstY = u64(at.y);
+		self.copy.dstZ = u64(at.layer);
+	}
+
+	private void run(GPUFormat format, TextureRegion region, CUstream stream) {
+		self.copy.WidthInBytes = u64(i64(region.width) * bytesPerPixel(format));
+		self.copy.Height = u64(region.height);
+		self.copy.Depth = 1;
+		cuMemcpy3DAsync(self.copy, stream);
+	}
+
+	/// Copies rows that begin at `address`, `rowPitch` bytes apart, into a texture.
+	void bufferToTexture(u64 address, i64 rowPitch, CUDATexture target, TextureRegion region, CUstream stream) {
+		self.copy.srcMemoryType = CUDA_MEMORY_UNIFIED;
+		self.copy.srcDevice = address;
+		self.copy.srcPitch = u64(rowPitch);
+		self.copy.srcHeight = u64(region.height);
+		self.copy.srcXInBytes = 0;
+		self.copy.srcY = 0;
+		self.copy.srcZ = 0;
+		self.to(target, region);
+		self.run(target.format, region, stream);
+	}
+
+	void textureToBuffer(CUDATexture source, TextureRegion region, u64 address, i64 rowPitch, CUstream stream) {
+		self.from(source, region);
+		self.copy.dstMemoryType = CUDA_MEMORY_UNIFIED;
+		self.copy.dstDevice = address;
+		self.copy.dstPitch = u64(rowPitch);
+		self.copy.dstHeight = u64(region.height);
+		self.copy.dstXInBytes = 0;
+		self.copy.dstY = 0;
+		self.copy.dstZ = 0;
+		self.run(source.format, region, stream);
+	}
+
+	void textureToTexture(CUDATexture source, TextureRegion from, CUDATexture target, TextureRegion to, CUstream stream) {
+		self.from(source, from);
+		self.to(target, to);
+		self.run(source.format, from, stream);
+	}
+
+	/// The rows of one mip level and layer, through `chunk`. The caller has waited for the work that writes them. What lies
+	/// between two rows is zeros.
+	MemoryRange<u8> read(CUDATexture source, TextureRegion whole, CUDAChunk chunk, CUstream stream) {
+		MipLevelLayout mip = source.mips[i64(whole.mipLevel)];
+		i64 rowBytes = i64(whole.width) * bytesPerPixel(source.format);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
+		i32 most = i32(Math.clamp(chunk.length / rowBytes, 1, i64(whole.height)));
+		for (i32 y = 0; y < whole.height; y += most) {
+			i32 rows = Math.min(most, whole.height - y);
+			self.textureToBuffer(source, TextureRegion(whole.texture, 0, y, whole.width, rows, whole.mipLevel, whole.layer), chunk.address, rowBytes, stream);
+			cuStreamSynchronize(stream);
+			for (i32 row = 0; row < rows; row += 1) {
+				chunk.view.copyBytesRangeAt(i64(row) * rowBytes, out, i64(y + row) * mip.rowPitch, rowBytes);
+			}
+		}
+		return out;
+	}
+}

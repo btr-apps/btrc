@@ -9,6 +9,31 @@ const i32 CUDA_ERROR_NOT_READY = 600;
 const i64 CUDA_MAX_MARKS = 64;
 const i64 CUDA_CHUNK_BYTES = 1048576;
 
+/// Something that the driver made and that the GPU may still use after the program has closed it.
+interface ICUDAResource {
+	/// The mark after the last work that uses it.
+	i64 used { get; }
+
+	void release();
+}
+
+class CUDABuffer implements ICUDAResource {
+	u64 address;
+	i64 byteLength;
+	i64 used { get; set; } = 0;
+	/// The mark after the last work that may write it.
+	i64 written = 0;
+
+	CUDABuffer(u64 address, i64 byteLength) {
+		self.address = address;
+		self.byteLength = byteLength;
+	}
+
+	void release() {
+		cuMemFree(self.address);
+	}
+}
+
 /// Events in the stream, called marks and numbered from 1. The GPU reaches them in order.
 class CUDATimeline implements IGPULossReader {
 	CUstream stream;
@@ -20,6 +45,7 @@ class CUDATimeline implements IGPULossReader {
 	i64 submittedTicket = 0;
 	// Whether the stream has work after the last mark.
 	bool unmarked = false;
+	Vector<ICUDAResource> closed = [];
 
 	CUDATimeline(CUstream stream) {
 		Vector<CUevent> made = Vector<CUevent>(CUDA_MAX_MARKS);
@@ -96,6 +122,26 @@ class CUDATimeline implements IGPULossReader {
 	void waitForAll() {
 		self.waitFor(self.unmarked ? self.next : self.placed);
 	}
+
+	/// Releases `resource` now if the GPU has finished with it, or else later.
+	void close(ICUDAResource resource) {
+		if (resource.used <= self.reached) {
+			resource.release();
+		} else {
+			self.closed.push(resource);
+		}
+	}
+
+	/// Releases what was closed and the GPU has finished with.
+	void releaseFinished() {
+		self.closed.removeWhere((old) => {
+			if (old.used > self.reached) {
+				return false;
+			}
+			old.release();
+			return true;
+		});
+	}
 }
 
 /// Memory of the CPU that the GPU copies from and to. Its address is the same for both.
@@ -164,22 +210,6 @@ class CUDAStaging {
 				self.chunks.removeAt(i);
 				self.current = 0;
 			}
-		}
-	}
-}
-
-/// GPU memory or a module that the GPU may still use until it reaches `mark`.
-struct CUDARetired {
-	i64 mark;
-	u64 memory;
-	CUmodule? code;
-
-	void release() {
-		CUmodule? code = self.code;
-		if (code != null) {
-			cuModuleUnload(code);
-		} else {
-			cuMemFree(self.memory);
 		}
 	}
 }

@@ -1,0 +1,212 @@
+//! CUDAMipmaps: the kernels that make the smaller mip levels of a texture. CUDA has no command for that. Each texel is a linear
+//! sample of the level above at its own center, as `vkCmdBlitImage` takes it.
+//!
+//! No kernel stores to a texture, so they write the rows of a level to a buffer, which is then copied.
+
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Core.Math;
+import Library.GPU.CommandEncoder;
+import Library.GPU.CUDAKernels;
+import Library.GPU.CUDALaunch;
+import Library.GPU.CUDAMemory;
+import Library.GPU.CUDATextures;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Format;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RawCUDA;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.ShaderCalls;
+
+const u32 MIP_UNORM = 0;
+const u32 MIP_SRGB = 1;
+const u32 MIP_FLOAT = 2;
+
+/// The level that a kernel makes. Its rows are `rowWords` numbers of 32 bits apart.
+struct CUDAMipOrder {
+	u32 width;
+	u32 height;
+	u32 slice;
+	u32 slices;
+	u32 above;
+	u32 rowWords;
+	u32 channels;
+	u32 channelBits;
+	u32 numbers;
+}
+
+/// The words in a row of `width` texels.
+i32 mipRowWords(GPUFormat format, i32 width) {
+	return i32((i64(width) * bytesPerPixel(format) + 3) / 4);
+}
+
+CUDAMipOrder cudaMipOrder(GPUFormat format, i32 width, i32 height, i32 slice, i32 slices, i32 above) {
+	u32 channels = u32(channelCount(format));
+	return CUDAMipOrder(u32(width), u32(height), u32(slice), u32(slices), u32(above), u32(mipRowWords(format, width)), channels, u32(bytesPerPixel(format)) * 8 / channels, isFloat(format) ? MIP_FLOAT : (isSRGB(format) ? MIP_SRGB : MIP_UNORM));
+}
+
+/// The bits of the nearest f16.
+u32 halfBits(f32 x) {
+	if (x != x) {
+		return 0x7E00;
+	}
+	// The smaller exponent of an f16 begins where that of `x` does after this, and so do the f16s that are below the normal ones.
+	u32 scaled = Math.f32ToBits(abs(x) * Math.f32FromBits(0x07800000));
+	u32 rounded = (scaled + 0xFFF + ((scaled >> 13) & 1)) >> 13;
+	return min(rounded, u32(0x7C00)) | ((Math.f32ToBits(x) >> 16) & 0x8000);
+}
+
+/// One channel of a texel as the texture stores it.
+u32 storedBits(f32 value, bool isColor, CUDAMipOrder order) {
+	if (order.numbers == MIP_FLOAT) {
+		return order.channelBits == 32 ? Math.f32ToBits(value) : halfBits(value);
+	}
+	f32 kept = clamp(value, 0.0, 1.0);
+	if (order.numbers == MIP_SRGB && isColor) {
+		kept = kept <= 0.0031308 ? kept * 12.92 : 1.055 * pow(kept, 1.0 / 2.4) - 0.055;
+	}
+	return u32(kept * (order.channelBits == 8 ? f32(255.0) : f32(65535.0)) + 0.5);
+}
+
+/// The number in its row of channel `i` in word `x`.
+u32 channelAt(u32 x, u32 i, CUDAMipOrder order) {
+	return x * (32 / order.channelBits) + i;
+}
+
+/// The center of the texel that has `channel`, from 0 to 1.
+f32x2 centerOf(u32 channel, u32 y, CUDAMipOrder order) {
+	return f32x2((f32(channel / order.channels) + 0.5) / f32(order.width), (f32(y) + 0.5) / f32(order.height));
+}
+
+/// What `texel` puts into its word for `channel`, the word's channel number `i`.
+u32 partOfWord(f32x4 texel, u32 channel, u32 i, CUDAMipOrder order) {
+	u32 lane = channel % order.channels;
+	return storedBits(texel[lane], lane < 3, order) << (i * order.channelBits);
+}
+
+@gpu(compute, workgroup = [16, 4, 1]) void cudaMipOfPicture(Texture2D<f32> above, Sampler smooth, WriteBuffer<u32> to, CUDAMipOrder order) {
+	u32x3 me = GPU.globalId();
+	if (me.x < order.rowWords && me.y < order.height) {
+		u32 word = 0;
+		for (u32 i = 0; i < 32 / order.channelBits; i += 1) {
+			u32 channel = channelAt(me.x, i, order);
+			word |= partOfWord(sampleLevel(above, smooth, centerOf(channel, me.y, order), f32(order.above)), channel, i, order);
+		}
+		to[me.y * order.rowWords + me.x] = word;
+	}
+}
+
+@gpu(compute, workgroup = [16, 4, 1]) void cudaMipOfLayer(Texture2DArray<f32> above, Sampler smooth, WriteBuffer<u32> to, CUDAMipOrder order) {
+	u32x3 me = GPU.globalId();
+	if (me.x < order.rowWords && me.y < order.height) {
+		u32 word = 0;
+		for (u32 i = 0; i < 32 / order.channelBits; i += 1) {
+			u32 channel = channelAt(me.x, i, order);
+			word |= partOfWord(sampleLevel(above, smooth, centerOf(channel, me.y, order), order.slice, f32(order.above)), channel, i, order);
+		}
+		to[me.y * order.rowWords + me.x] = word;
+	}
+}
+
+@gpu(compute, workgroup = [16, 4, 1]) void cudaMipOfSlice(Texture3D<f32> above, Sampler smooth, WriteBuffer<u32> to, CUDAMipOrder order) {
+	u32x3 me = GPU.globalId();
+	if (me.x < order.rowWords && me.y < order.height) {
+		u32 word = 0;
+		for (u32 i = 0; i < 32 / order.channelBits; i += 1) {
+			u32 channel = channelAt(me.x, i, order);
+			f32x2 at = centerOf(channel, me.y, order);
+			word |= partOfWord(sampleLevel(above, smooth, f32x3(at.x, at.y, (f32(order.slice) + 0.5) / f32(order.slices)), f32(order.above)), channel, i, order);
+		}
+		to[me.y * order.rowWords + me.x] = word;
+	}
+}
+
+/// What kind of texture a mip level is made for.
+enum MipSource : u8 { Picture, Layer, Slice }
+
+/// A call of the kernel for `source`. It has only the value: the launcher binds the rest.
+GPUCall mipCall(MipSource source, CUDAMipOrder order) {
+	Handle<GPUTexture> above = Handle<GPUTexture>();
+	Sampler smooth = GPUArguments.sampler(Handle<GPUSampler>());
+	WriteBuffer<u32> to = GPUArguments.buffer(Handle<GPUBuffer>());
+	switch (source) {
+		case MipSource.Picture:
+			return GPU.call(cudaMipOfPicture, GPUArguments.texture(above), smooth, to, order);
+		case MipSource.Layer:
+			return GPU.call(cudaMipOfLayer, GPUArguments.texture(above), smooth, to, order);
+		case MipSource.Slice:
+			return GPU.call(cudaMipOfSlice, GPUArguments.texture(above), smooth, to, order);
+	}
+}
+
+/// Makes mip levels. It keeps its kernels, which are compiled at their first use, and the buffer that they write to, which grows to
+/// the largest level.
+class CUDAMipmaps {
+	private CUstream stream;
+	private CUDATimeline timeline;
+	private CUDALauncher launcher;
+	private CUDACopier copier;
+	private CUDACompiler compiler;
+	private Vector<CUDAKernel?> kernels = [null, null, null];
+	private CUDASampler smooth = CUDASampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest));
+	private CUDABuffer? rows = null;
+	private MemoryRange<u8> value = MemoryRange.allocate<u8>(CUDA_VALUE_BYTES);
+
+	CUDAMipmaps(CUstream stream, CUDATimeline timeline, CUDALauncher launcher, CUDACopier copier, CUDACompiler compiler) {
+		self.stream = stream;
+		self.timeline = timeline;
+		self.launcher = launcher;
+		self.copier = copier;
+		self.compiler = compiler;
+	}
+
+	private CUDAKernel kernelFor(MipSource source, GPUCall call) {
+		CUDAKernel? have = self.kernels[i64(source)];
+		if (have != null) {
+			return have;
+		}
+		CUDAKernel made = self.compiler.compile(compiledShader(call, GPUBackendKind.CUDA), GPUPipelineFacts());
+		self.kernels[i64(source)] = made;
+		return made;
+	}
+
+	private CUDABuffer roomFor(i64 byteLength) {
+		CUDABuffer? have = self.rows;
+		if (have != null) {
+			if (have.byteLength >= byteLength) {
+				return have;
+			}
+			self.rows = null;
+			self.timeline.close(have);
+		}
+		CUDABuffer made = CUDABuffer(cuMemAlloc(byteLength), byteLength);
+		self.rows = made;
+		return made;
+	}
+
+	/// Makes all levels of `texture` from its first one. The slots of the launcher have something else afterwards.
+	void make(Handle<GPUTexture> id, CUDATexture texture) {
+		MipSource source = texture.isD3 ? MipSource.Slice : (texture.isLayered ? MipSource.Layer : MipSource.Picture);
+		for (i32 level = 1; level < texture.mipLevels; level += 1) {
+			i32 width = textureMipExtent(texture.width, level);
+			i32 height = textureMipExtent(texture.height, level);
+			i32 layers = texture.layersAt(level);
+			i32 rowWords = mipRowWords(texture.format, width);
+			i64 pitch = i64(rowWords) * 4;
+			CUDABuffer rows = self.roomFor(pitch * i64(height));
+			for (i32 layer = 0; layer < layers; layer += 1) {
+				GPUCall call = mipCall(source, cudaMipOrder(texture.format, width, height, layer, layers, level - 1));
+				GPUArguments.copyValue(call, 3, self.value);
+				self.launcher.bindTexture(0, texture);
+				self.launcher.bindSampler(1, self.smooth);
+				self.launcher.bindBuffer(2, rows, 0);
+				self.launcher.bindValue(3, self.value);
+				self.launcher.run(self.kernelFor(source, call), groups(rowWords, 16), groups(height, 4), 1);
+				self.launcher.useTexture(texture, true);
+				self.copier.bufferToTexture(rows.address, pitch, texture, TextureRegion(id, 0, 0, width, height, level, layer), self.stream);
+			}
+		}
+	}
+}

@@ -389,9 +389,6 @@ class GPUCommandCheck {
 
 	private void generateMipmaps(Handle<GPUTexture> id) {
 		string what = "the texture for mipmaps";
-		if (!self.table.features.mipmaps) {
-			throw InvalidArgumentError("this device can't generate mipmaps: upload every mip level instead");
-		}
 		GPUTextureFacts facts = self.table.textureFacts(id, what);
 		if (isDepth(facts.format) || !facts.canFilter || facts.sampleCount != 1 || facts.dimension == GPUTextureDimension.D1) {
 			throw InvalidArgumentError("mipmaps need a color format that the device can filter, one sample, and more than one dimension");

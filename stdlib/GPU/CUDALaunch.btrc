@@ -1,0 +1,119 @@
+//! CUDALaunch: passes buffers, textures and values to kernels and runs them.
+
+import Library.GPU.CUDAKernels;
+import Library.GPU.CUDAMemory;
+import Library.GPU.CUDATextures;
+import Library.GPU.RawCUDA;
+import Library.GPU.ResourceTable;
+
+/// What is bound to one parameter. It has a buffer, a texture and a sampler, as every slot does, and the kernel takes one of them.
+/// Without a buffer the parameter's memory has a value.
+struct CUDAArgument {
+	CUDABuffer? buffer = null;
+	i64 offset = 0;
+	CUDATexture? texture = null;
+	CUDASampler? sampler = null;
+}
+
+class CUDALauncher {
+	private CUstream stream;
+	private CUDATimeline timeline;
+	// The memory of each argument, and the pointers to it that a launch takes.
+	private Vector<CUDAHostSlot> memory;
+	private CUDAParamArray pointers;
+	private CUDAArgument[CUDA_MAX_ARGUMENTS] slots = [CUDAArgument(); CUDA_MAX_ARGUMENTS];
+
+	CUDALauncher(CUstream stream, CUDATimeline timeline) {
+		Vector<CUDAHostSlot> memory = Vector<CUDAHostSlot>(i64(CUDA_MAX_ARGUMENTS));
+		CUDAParamArray pointers = CUDAParamArray(i64(CUDA_MAX_ARGUMENTS));
+		for (i64 i = 0; i < i64(CUDA_MAX_ARGUMENTS); i += 1) {
+			CUDAHostSlot one = cuMemAllocHost(CUDA_VALUE_BYTES);
+			memory.push(one);
+			pointers.set(i, one);
+		}
+		self.stream = stream;
+		self.timeline = timeline;
+		self.memory = memory;
+		self.pointers = pointers;
+	}
+
+	/// Takes everything out of the slots.
+	void clear() {
+		self.slots = [CUDAArgument(); CUDA_MAX_ARGUMENTS];
+	}
+
+	void bindBuffer(i32 slot, CUDABuffer buffer, i64 offset) {
+		self.slots[i64(slot)].buffer = buffer;
+		self.slots[i64(slot)].offset = offset;
+	}
+
+	void bindTexture(i32 slot, CUDATexture texture) {
+		self.slots[i64(slot)].texture = texture;
+	}
+
+	void bindSampler(i32 slot, CUDASampler sampler) {
+		self.slots[i64(slot)].sampler = sampler;
+	}
+
+	/// The check of the commands has made sure that a kernel with a parameter in this slot takes as many bytes. Without one nothing
+	/// reads them.
+	void bindValue(i32 slot, const MemoryRange<u8> bytes) {
+		self.slots[i64(slot)].buffer = null;
+		self.memory[i64(slot)].writeBytesRangeAt(0, bytes, 0, Math.min(bytes.length, CUDA_VALUE_BYTES));
+	}
+
+	/// Notes that work added to the stream now uses `buffer`.
+	void use(CUDABuffer buffer, bool writes) {
+		buffer.used = self.timeline.next;
+		if (writes) {
+			buffer.written = self.timeline.next;
+		}
+		self.timeline.unmarked = true;
+	}
+
+	void useTexture(CUDATexture texture, bool writes) {
+		texture.used = self.timeline.next;
+		if (writes) {
+			texture.written = self.timeline.next;
+		}
+		self.timeline.unmarked = true;
+	}
+
+	/// Writes an object for the texels of the texture as they are, and one for each of `samplers`, a bit for each slot. They are
+	/// at the numbers of their parameters.
+	private void passTexture(i64 slot, u32 samplers) {
+		CUDATexture? texture = self.slots[slot].texture;
+		if (texture == null) {
+			return;
+		}
+		self.memory[slot].writeU64At(slot * 8, texture.objectFor(null));
+		for (u32 left = samplers; left != 0; left &= left - 1) {
+			i64 at = i64(Bits.ctz32(left));
+			CUDASampler? sampler = at < i64(CUDA_MAX_ARGUMENTS) ? self.slots[at].sampler : null;
+			if (sampler != null) {
+				self.memory[slot].writeU64At(at * 8, texture.objectFor(sampler));
+			}
+		}
+		self.useTexture(texture, false);
+	}
+
+	/// Runs `x` by `y` by `z` groups of `kernel` with what is in the slots.
+	void run(CUDAKernel kernel, i32 x, i32 y, i32 z) {
+		for (i64 i = 0; i < kernel.parameters.length; i += 1) {
+			GPUBindingNeed need = kernel.parameters[i];
+			CUDABuffer? buffer = self.slots[i].buffer;
+			if (slotKindOf(need.kind) == SlotKind.Texture) {
+				self.passTexture(i, need.samplers);
+			} else if (slotKindOf(need.kind) == SlotKind.Buffer && buffer != null) {
+				self.memory[i].writeU64At(0, buffer.address + u64(self.slots[i].offset));
+				self.memory[i].writeU64At(8, u64(buffer.byteLength - self.slots[i].offset));
+				// CUDA doesn't say which arguments a kernel writes.
+				self.use(buffer, true);
+			}
+		}
+		kernel.used = self.timeline.next;
+		self.timeline.unmarked = true;
+		// A launch copies the arguments, so the next one can change them.
+		cuLaunchKernel(kernel.entry, u32(x), u32(y), u32(z), kernel.groupX, kernel.groupY, kernel.groupZ, 0, self.stream, kernel.parameters.isEmpty ? null : self.pointers, null);
+	}
+}

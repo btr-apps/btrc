@@ -510,7 +510,7 @@ public class GPUDevice {
 
 	/// Makes any kind of texture, also with three dimensions, as a cube or with several samples.
 	public GPUTexture createTextureWithDesc(GPUTextureDesc desc) {
-		self.requireGraphics("texture");
+		self.requireOpen();
 		requireTextureDesc(desc, self.limits, self.features);
 		GPUFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
 		self.gpuImpl.resources.reserveTexture(desc);
@@ -529,8 +529,8 @@ public class GPUDevice {
 
 	/// Makes a sampler. Without `desc` it filters between texels and mip levels, and repeats the last texel at an edge.
 	public GPUSampler createSampler(SamplerDesc desc = SamplerDesc()) {
-		self.requireGraphics("sampler");
-		requireSamplerDesc(desc);
+		self.requireOpen();
+		requireSamplerDesc(desc, self.features);
 		reserveOne(self.gpuImpl.resources.samplerIds);
 		Handle<GPUSampler> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createSampler(desc));
 		return GPUSampler(self.gpuImpl, id, desc);
