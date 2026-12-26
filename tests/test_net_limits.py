@@ -104,6 +104,17 @@ def reads_slowly(conn: socket.socket, done: threading.Event) -> None:
         pass
 
 
+def certificate(test: unittest.TestCase, folder: Path) -> tuple[Path, Path]:
+    """A certificate for localhost that signs itself, and its key: `cert.pem` and `key.pem` in `folder`."""
+    openssl = _find_openssl3()
+    if openssl is None:
+        test.skipTest("needs OpenSSL 3 to make a certificate")
+    cert, key = folder / "cert.pem", folder / "key.pem"
+    _run_ossl(openssl, folder, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+              "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert))
+    return cert, key
+
+
 class LimitsTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -114,25 +125,23 @@ class LimitsTestCase(unittest.TestCase):
     @classmethod
     def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "", uses: str = "Core Crypto System Net") -> Path:
         """Builds a program from `main`, which `uses` these libraries; `copies` are changed packages to use in place of the ones with these names."""
+        result = build(cls.package(name, main, copies, uses), cls.tmp / "store", jobs=4, profile=profile)
+        if result.diagnostics:
+            raise AssertionError(result.diagnostics)
+        return result.executable
+
+    @classmethod
+    def package(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), uses: str = "Core Crypto System Net") -> Path:
+        """The folder of a new package with the program `main`, which `uses` these libraries."""
         package = cls.tmp / name
         package.mkdir()
         used = [f"Library.{other}" for other in uses.split() if f"Library.{other}" not in copies]
         (package / "btrc.toml").write_text(manifest(name, *used, folders=copies))
         (package / "Main.btrc").write_text(main)
-        result = build(package, cls.tmp / "store", jobs=4, profile=profile)
-        if result.diagnostics:
-            raise AssertionError(result.diagnostics)
-        return result.executable
+        return package
 
     def certificate(self) -> tuple[Path, Path]:
-        """A certificate for localhost that signs itself, and its key."""
-        openssl = _find_openssl3()
-        if openssl is None:
-            self.skipTest("needs OpenSSL 3 to make a certificate")
-        cert, key = self.tmp / "cert.pem", self.tmp / "key.pem"
-        _run_ossl(openssl, self.tmp, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-                  "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert))
-        return cert, key
+        return certificate(self, self.tmp)
 
     def tls(self, serve: Callable[[socket.socket, threading.Event], None]) -> Callable[[socket.socket, threading.Event], None]:
         """`serve` behind a TLS 1.3 handshake."""
@@ -247,6 +256,8 @@ class StuffedTransport implements ITransport {
 		self.tcp.writeAllBefore(data, deadlineNs == null ? null : deadlineNs + tookNs);
 	}
 
+	public i64? readNow(MemoryRange<u8> buffer) { return self.readBefore(buffer, null); }
+	public (i64, bool) writeNow(const MemoryRange<u8> data) { return self.writeUntilReadable(data, null); }
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAllBefore(data, deadlineNs);
 		return (data.length, true);
@@ -297,7 +308,7 @@ void main() {
 				serving.handshakeTimeoutMs = limit;
 			}
 			start = Clock.monotonicNanos();
-			TLSServer.handshakeOverTransport(TCPStream.connect(peer), serving).close();
+			TLSStream.serverOverTransport(TCPStream.connect(peer), serving).close();
 			report("shook hands", start, 0);
 		} else if (step == "channel") {
 			ChannelStream channel = limit > 0 ? ChannelStream.client(TCPStream.connect(peer), own, keys, limit) : ChannelStream.client(TCPStream.connect(peer), own, keys);
@@ -658,10 +669,16 @@ void main() {
 		string rootPem = File.readText(Runtime.arg(3));
 		TCPStream silent = TCPStream.connect(address);
 		try {
-			TLSPendingConnection first = server.accept();
+			TLSPendingConnection? first = server.accept();
+			if (first == null) {
+				throw StateError("no client");
+			}
 			try {
 				Task<string> answer = spawn(() => ask(address, rootPem));
-				TLSPendingConnection second = server.accept();
+				TLSPendingConnection? second = server.accept();
+				if (second == null) {
+					throw StateError("no client");
+				}
 				try {
 					Console.print(HANDSHAKE);
 					Console.print(answer.join());
@@ -693,7 +710,11 @@ SPAWN_CHANNEL = """TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Add
 				channel.close();
 			}
 		});
-		ChannelStream channel = ChannelStream.server(listener.accept(), key(2), trusting(key(1)));
+		TCPStream? accepted = listener.accept();
+		if (accepted == null) {
+			throw StateError("no client");
+		}
+		ChannelStream channel = ChannelStream.server(accepted, key(2), trusting(key(1)));
 		try {
 			channel.send(channel.receive() || MemoryRange.allocate<u8>(0));
 			Console.print(client.join());

@@ -186,6 +186,13 @@ class TestDevices(unittest.TestCase):
             self.assertEqual(own.wait(60), -signal.SIGKILL)
         os.kill(int(other), signal.SIGKILL)
 
+    def test_only_what_an_app_asks_for_can_be_refused(self):
+        for name, package, word, has in (("android", "ui_ios", "camera", "nothing, and the device can refuse microphone, camera, photos"),
+                                         ("iphone", "audio_session", "camera", "microphone, and the device can refuse microphone, photos, location$"),
+                                         ("linux-arm64", "audio_session", "microphone", "microphone, and the device can refuse nothing")):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, rf"no to '{word}' on {name}: \[app.asks\] has {has}"):
+                run_on(name, Path(__file__).parent / package, refuses=[word])
+
     @unittest.skipUnless(sys.platform == "linux", "the emulator runs on Linux")
     def test_a_phone_that_starts_a_program_in_its_own_place_is_still_there(self):
         # In that moment Linux says that the process has no words at all.

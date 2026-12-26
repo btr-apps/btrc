@@ -1,0 +1,111 @@
+//! Two sockets that are connected with each other over this computer's own address. A poller of Windows takes no pipes.
+
+import Library.Core.Concurrency.Atomic;
+import SystemChecks.RawSockets;
+
+const u16 WINSOCK_2_2 = 0x0202;
+/// `FIONBIO` of `winsock2.h`, as a `long` of 32 bits.
+const i32 NEVER_WAIT = -2147195266;
+/// The bytes of an address of IPv4, whose record begins as the one of IPv6 does.
+const i32 ADDRESS_BYTES = 16;
+
+/// What `makeEnds` can make.
+public Vector<string> endKinds() {
+	return ["a socket"];
+}
+
+/// One end. None of its calls waits.
+public class End {
+	private const Socket sock;
+	private const Atomic<bool> isClosed = Atomic<bool>(false);
+
+	/// Takes the socket over.
+	End(Socket sock) {
+		self.sock = sock;
+		var (_, _) = ioctlsocket(sock, NEVER_WAIT, 1);
+		MemoryRange<i32> on = MemoryRange.allocate<i32>(1);
+		on[0] = 1;
+		setsockopt(sock, i32(IPPROTO_TCP()), i32(TCP_NODELAY()), on.asBytes());
+	}
+
+	~End() {
+		self.close();
+	}
+
+	@send public i64 handle { get => i64(self.sock.rawHandleRt()); }
+
+	/// How many bytes were there, 0 at the end, or null if nothing is there now.
+	@send public i64? read(MemoryRange<u8> room) {
+		try {
+			return i64(recv(self.sock, room, 0));
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.WouldBlock) {
+				throw e;
+			}
+		}
+		return null;
+	}
+
+	/// How many bytes were taken, or null if there is no room now.
+	@send public i64? write(const MemoryRange<u8> data) {
+		try {
+			return i64(send(self.sock, data, 0));
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.WouldBlock) {
+				throw e;
+			}
+		}
+		return null;
+	}
+
+	@closes @noThrow @send public void close() {
+		if (self.isClosed.trySet(false, true)) {
+			try {
+				closesocket(self.sock);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// What is written to `writer` comes out of `reader`, and the other way too.
+public class Ends {
+	public const End reader;
+	public const End writer;
+
+	Ends(@closes End reader, @closes End writer) {
+		self.reader = reader;
+		self.writer = writer;
+	}
+
+	~Ends() {
+		self.close();
+	}
+
+	@closes @noThrow public void close() {
+		self.reader.close();
+		self.writer.close();
+	}
+}
+
+/// Winsock works until the program ends, since nothing here ends it.
+public Ends makeEnds(string kind) {
+	WSAStartup(WINSOCK_2_2, WSADATA());
+	Socket listener = socket(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+	try {
+		SOCKADDR_IN6 address = SOCKADDR_IN6();
+		address.sin6_family = i16(AF_INET());
+		// Where the record of IPv4 has its address.
+		MemoryRange<u8> own = MemoryRange.allocate<u8>(4);
+		own[0] = 127;
+		own[3] = 1;
+		address.sin6_flowinfo.copyFrom(own);
+		bind(listener, address, ADDRESS_BYTES);
+		listen(listener, 1);
+		var (_, _) = getsockname(listener, address, i32(SOCKADDR_IN6.byteSize()));
+		Socket writer = socket(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		connect(writer, address, ADDRESS_BYTES);
+		return Ends(End(accept(listener)), End(writer));
+	} finally {
+		closesocket(listener);
+	}
+}

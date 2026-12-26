@@ -1,0 +1,51 @@
+//! Broadcast: sends the same message to many clients.
+
+import Library.Core.Concurrency.Mutex;
+import Library.Net.HTTPAnswer;
+
+/// Any number of streams of events and web sockets that get the same messages. Those that end drop out by themselves.
+///
+/// ```btrc
+/// import Library.Net.{Broadcast, HTTP, HTTPRoutes, WebSocket};
+///
+/// void main() {
+/// 	Broadcast room = Broadcast();
+/// 	HTTPRoutes routes = HTTPRoutes();
+/// 	routes.webSocket("/chat", (request, socket) => {
+/// 		room.add(socket);
+/// 		return WebSocketListener((message) => {
+/// 			room.send(message.text);
+/// 		});
+/// 	});
+/// }
+/// ```
+///
+/// Any thread can use it. Sending never waits for a client.
+public class Broadcast {
+	private const Mutex<Vector<IMessageSender>> all = Mutex<Vector<IMessageSender>>([]);
+
+	public Broadcast() {}
+
+	/// How many get the messages. One that has just gone may still be counted.
+	@send @range(min = 0) public i64 length { get => self.all.lock().value.length; }
+
+	@send public void add(IMessageSender sender) {
+		self.all.lock().value.push(sender);
+	}
+
+	/// Sends `text` to all, and forgets those that have gone.
+	@send public void send(string text) {
+		MutexGuard<Vector<IMessageSender>> all = self.all.lock();
+		i64 kept = 0;
+		for (i64 i = 0; i < all.value.length; i += 1) {
+			IMessageSender sender = all.value[i];
+			if (sender.send(text)) {
+				all.value[kept] = sender;
+				kept += 1;
+			}
+		}
+		while (all.value.length > kept) {
+			all.value.pop();
+		}
+	}
+}

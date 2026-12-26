@@ -1,0 +1,56 @@
+//! HTTPKeptConnections: connections of an `HTTPClient` for HTTP/1.1 that wait for their next request.
+
+import Library.Core.Concurrency.Slot;
+import Library.Core.Time.{Clock, Duration};
+import Library.Net.HTTPSocket;
+
+/// How many connections wait at most, and how long. Many servers close theirs after a minute or less.
+const i64 HTTP_KEPT_CONNECTIONS = 64;
+const i64 HTTP_KEPT_NANOS = 30 * NANOS_PER_SECOND;
+
+/// A connection, and since when it waits for a request to `origin`.
+struct HTTPKeptPlace {
+	const string origin;
+	const i64 since;
+	const Slot<HTTPSocket> slot;
+}
+
+class HTTPKeptConnections {
+	/// The one that has waited longest comes first.
+	private const Vector<HTTPKeptPlace> places = Vector<HTTPKeptPlace>();
+
+	HTTPKeptConnections() {}
+
+	/// The connection to `origin` that was used last, or null if there is none.
+	@exclusive HTTPSocket? take(string origin) {
+		self.dropOld();
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			HTTPKeptPlace place = self.places[i];
+			if (place.origin == origin) {
+				self.places.removeAt(i);
+				return place.slot.take();
+			}
+		}
+		return null;
+	}
+
+	/// Keeps a connection to `origin`, in place of the oldest one if there are too many.
+	void put(string origin, @exclusive HTTPSocket connection) {
+		self.dropOld();
+		if (self.places.length == HTTP_KEPT_CONNECTIONS) {
+			self.places.removeAt(0);
+		}
+		HTTPKeptPlace place = HTTPKeptPlace(origin, Clock.monotonicNanos(), Slot<HTTPSocket>());
+		place.slot.put(connection);
+		self.places.push(place);
+	}
+
+	private void dropOld() {
+		i64 oldest = Clock.monotonicNanos() - HTTP_KEPT_NANOS;
+		self.places.removeWhere((place) => place.since < oldest);
+	}
+
+	void clear() {
+		self.places.clear();
+	}
+}

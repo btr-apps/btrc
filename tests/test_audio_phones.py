@@ -1,4 +1,5 @@
-"""Sound on a phone's own devices, which only plays silence: Apple's simulator on a Mac, and Google's emulator on Linux.
+"""Sound on a phone's own devices: Apple's simulator on a Mac, and Google's emulator on Linux. It plays only silence, and of what a
+microphone hears it keeps nothing.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_audio_phones
@@ -33,6 +34,27 @@ class PhoneTests(unittest.TestCase):
             "AudioStreamState.Interrupted true '', AudioStreamState.Interrupted true ''",
             f"AudioStreamState.Stopped false '', {running}", f"AudioStreamState.Stopped false '', {running}",
             f"{running}, {running}", "main returns while it plays"]))
+
+    def test_an_app_asks_for_the_microphone_of_an_iphone(self):
+        if why := device("iphone").missing():
+            self.skipTest(f"no iphone here: {why}")
+        no = ("MicrophoneAccess.Refused 'this program may not record: the user can allow it in the settings of the system, under privacy, "
+              "microphone'\n")
+        for refuses, said in ((), "MicrophoneAccess.Allowed ''\n"), (("microphone",), no):
+            with self.subTest(refuses):
+                done = run_on("iphone", Path(__file__).parent / "audio_session", ["ask"], refuses=refuses)
+                self.assertEqual((done.exit, done.output), (0, said))
+
+    def test_a_microphone_opens_while_a_game_plays_on_an_iphone(self):
+        if why := device("iphone").missing():
+            self.skipTest(f"no iphone here: {why}")
+        done = run_on("iphone", Path(__file__).parent / "audio_session", ["record"], timeout=150)
+        runs, heard = "true AudioStreamState.Running", "heard something: "
+        said = [each for each in done.output.splitlines() if not each.startswith(heard)]
+        self.assertEqual((done.exit, said), (0, [
+            "true AVAudioSessionCategoryAmbient", "AVAudioSessionCategoryPlayAndRecord", f"true {runs} AVAudioSessionCategoryPlayAndRecord", runs]))
+        if f"{heard}true" not in done.output:
+            self.skipTest("the simulator gets only silence from this Mac: may it use the microphone?")
 
 
 if __name__ == "__main__":
