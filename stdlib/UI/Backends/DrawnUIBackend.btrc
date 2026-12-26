@@ -3,7 +3,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.Backends.SoftwarePainter;
 import Library.UI.BitmapFont;
@@ -16,6 +16,7 @@ import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -40,6 +41,8 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public i64 batchArrangeDepth { get; private set; } = 0;
 	public i64 arrangeCallCount { get; private set; } = 0;
 	public i64 propUpdateCount { get; private set; } = 0;
+	/// How often the session has asked for a frame.
+	public i64 askedFrameCount { get; private set; } = 0;
 
 	/// Creates a deterministic SDF UI backend at logical `(width, height)` and display `backingScale`.
 	public DrawnUIBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0) {
@@ -111,7 +114,16 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public void attachChild(Handle<View> parent, Handle<View> child) {}
 	public void detachChild(Handle<View> parent, Handle<View> child) {}
 	/// Nobody clicks in an image, so no menu opens there.
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+
+	public void attachSession(UISession? _session) {}
+
+	/// Nobody shows its pictures by itself, so it only counts.
+	@noThrow public void askForFrame() {
+		self.askedFrameCount += 1;
+	}
+
+	public void showWindow() {}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.boundTree = tree;

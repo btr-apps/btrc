@@ -231,9 +231,14 @@ class Pool {
 	/// can be there before them.
 	@noThrow @blocking(spawn) @allocates @send void begin() {
 		LineCells shared = LineCells(self.shared.start);
-		if (shared.get(PLACES_END, MemoryOrder.Relaxed) == 0) {
-			return;
+		if (shared.get(PLACES_END, MemoryOrder.Relaxed) != 0) {
+			self.beginAll();
 		}
+	}
+
+	/// Starts them also when there was no queue so far.
+	@noThrow @blocking(spawn) @allocates @send void beginAll() {
+		LineCells shared = LineCells(self.shared.start);
 		while (shared.get(STARTED, MemoryOrder.Relaxed) < self.helperCount) {
 			self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed));
 		}

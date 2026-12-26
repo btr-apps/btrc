@@ -14,6 +14,7 @@ import Library.UI.View.View;
 
 const u64 APPKIT_MOUSE_DOWN = 1;
 const u64 APPKIT_MOUSE_UP = 2;
+const u64 APPKIT_RIGHT_MOUSE_DOWN = 3;
 const u64 APPKIT_MOUSE_DRAGGED = 6;
 const u64 APPKIT_KEY_DOWN = 10;
 const u64 APPKIT_MAGNIFY = 30;

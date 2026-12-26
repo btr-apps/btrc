@@ -2,17 +2,19 @@
 
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 
 class NodeMenu {
-	/// What a menu on `node` shows when it opens now. The items around `node` are selected before `shown` is asked, so its
-	/// commands act on them.
-	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, @ui Function<Vector<Command>()> shown) {
+	/// What a menu on `node` shows when it opens now for a click at the point `at` of the window, or without one. The items around
+	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list.
+	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, Point? at, @ui Function<Vector<Command>()> shown) {
 		if (!host.isInteractable(node)) {
 			return [];
 		}
-		if (NodeMenu.selectAround(host, node)) {
+		Handle<View> clicked = at != null ? host.hitTest(at.x, at.y) : node;
+		if (NodeMenu.selectAround(host, NodeMenu.isIn(host, clicked, node) ? clicked : node)) {
 			// The system draws no frame of the window while the menu is open, so the new selection has to be on screen before.
 			host.syncFrame(host.viewportWidth, host.viewportHeight);
 			if (!host.isInteractable(node)) {
@@ -20,6 +22,14 @@ class NodeMenu {
 			}
 		}
 		return shown();
+	}
+
+	private static bool isIn(ControlHost host, Handle<View> inner, Handle<View> outer) {
+		Handle<View> at = inner;
+		while (at != outer && host.tree.isValid(at)) {
+			at = host.tree.parentOf(at);
+		}
+		return at == outer;
 	}
 
 	/// Selects the items that show `node`, and returns whether one of them wasn't selected.

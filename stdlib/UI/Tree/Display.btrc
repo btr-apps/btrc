@@ -9,6 +9,7 @@ import Library.Core.Reactive.State;
 public class Display {
 	const State<f64> rate;
 	const State<f64> pixels;
+	const State<i64> time = State(0);
 
 	Display(f64 refreshHz, State<f64> pixels) {
 		self.rate = State(refreshHz);
@@ -20,4 +21,9 @@ public class Display {
 
 	/// How many of its pixels are as wide as a point.
 	public f64 scale { get => self.pixels.value; }
+
+	/// When a person will see the picture that is made now, on the clock of `Clock.monotonicNanos`. A binding that reads it runs for
+	/// every picture, and the window rests only when none does. So read it only while something moves:
+	/// `isPlaying.value ? song.beatAt(display.seenAt) : song.stoppedAt.value`.
+	public i64 seenAt { get => self.time.value; }
 }

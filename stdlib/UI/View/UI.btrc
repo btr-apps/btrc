@@ -9,6 +9,7 @@ import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
 import Library.Core.Text.TextBuffer;
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
+import Library.UI.Backends.PlatformApplication;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition};
@@ -16,7 +17,7 @@ import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, RunningApp};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -50,6 +51,21 @@ const f64 PALETTE_ROW = 30.0;
 ///
 /// A container without a `gap` leaves the room that the system leaves.
 public class UI {
+	/// Starts an app with the windows that `open` returns. It gets the commands of the app, which all of them share.
+	///
+	/// ```btrc ignore
+	/// void main() {
+	/// 	UI.run((commands) => [counterWindow(commands)]);
+	/// }
+	/// ```
+	///
+	/// It's the last line of `main`, since by the system it returns when the last window is closed, at once, or never. The UI keeps
+	/// the windows and what they show, so nothing has to stay in a variable of `main`. What has to happen at the end stands in
+	/// `atEnd`. A phone can end an app without saying so, so save what a person does when they do it.
+	public static void run(@ui Function<Vector<Window>(Commands)> open, @ui Function<void()>? atEnd = null) {
+		startApp(platformApplication(), open, atEnd);
+	}
+
 	private static f64 spacing(f64? gap) {
 		return gap || STANDARD_GAP;
 	}

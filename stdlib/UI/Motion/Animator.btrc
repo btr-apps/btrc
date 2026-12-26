@@ -147,6 +147,8 @@ public class Animator {
 	bool isMotionReduced;
 	/// How many animations run.
 	public i64 activeCount { get; private set; } = 0;
+	/// Runs when something begins to move and nothing did before, so that the window asks for a frame.
+	@noThrow @ui Function<void()>? onFirstMotion = null;
 	/// How many animations have ended since the start.
 	public i64 endedCount { get; private set; } = 0;
 
@@ -205,7 +207,7 @@ public class Animator {
 
 	/// Starts an animation to `target`, from `from`, or from where the value is when it moves already. With reduced motion the
 	/// value is there at once. Returns its place, or -1 when all are in use or a value isn't finite.
-	@realtime private i64 start(MotionKind kind, Handle<View> view, u32 property, f64 from, f64 target, f64 velocity, f64 seconds) {
+	private i64 start(MotionKind kind, Handle<View> view, u32 property, f64 from, f64 target, f64 velocity, f64 seconds) {
 		if (!Math.isFinite(from) || !Math.isFinite(target) || !Math.isFinite(velocity)) {
 			return -1;
 		}
@@ -228,6 +230,10 @@ public class Animator {
 		all[i] = now;
 		if (running < 0) {
 			self.activeCount += 1;
+			@noThrow @ui Function<void()>? tell = self.onFirstMotion;
+			if (tell != null && self.activeCount == 1) {
+				tell();
+			}
 		}
 		if (self.isMotionReduced) {
 			self.end(i);
@@ -237,7 +243,7 @@ public class Animator {
 
 	/// Moves `property` of `view` to `target` on a spring. If it moves already, it goes on from its value and with its velocity,
 	/// and `from` and `velocity` aren't used. Returns its place, or -1 when all are in use or a value isn't finite.
-	@realtime public i64 animateSpring(Handle<View> view, u32 property, f64 from, f64 target, Spring spring, f64 velocity = 0.0) {
+	public i64 animateSpring(Handle<View> view, u32 property, f64 from, f64 target, Spring spring, f64 velocity = 0.0) {
 		i64 i = self.start(MotionKind.Spring, view, property, from, target, velocity, 0.0);
 		MemoryRange<Spring> springs = self.springs;
 		if (i >= 0 && i < springs.length) {
