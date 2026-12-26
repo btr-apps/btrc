@@ -16,8 +16,9 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 from collections.abc import Callable
 
 from . import captures, elements, layout, ownership, promises, workgroups
-from .intervals import branch_value, check_range_override, constant
-from .flow_analysis import ends, every, given, marked, member, returns, steps, within
+from .constant_rules import form
+from .intervals import branch_value, check_range_override, constant, literal, unwrap_expr, without_calls
+from .flow_analysis import ends, every, given, marked, member, returns, steps, variable, within
 from .inference import Core
 from .loader import TYPE
 from .reader import PLACE, Parameter
@@ -60,12 +61,13 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
         if declared is not None and declared.feature.kind == checker.language.top:
+            declared.values = without_calls(checker, declared.values)
             for value in declared.values:
                 if isinstance(value, Core):
                     constant(value, types=checker.types, allow_ctor=True)
                     data = layout.static_init_cat(checker.language, checker.target)
-                    name = marked(declared, "declares")
-                    if data in checker.types[name.type].categories or checker.target.emit(
+                    type = checker.types[marked(declared, "declares").type]
+                    if data in type.categories or form(checker.target, type) or checker.target.emit(
                             declared, checker.types).template.slots:  # it is defined as data
                         constant(value, types=checker.types, allow_ctor=True, req_cat=data, target=checker.target,
                                  message="this constant is stored in the program, so its value is written out: "
@@ -192,6 +194,9 @@ def check_exhaustive(checker: Checker, body) -> None:
                         kind = "a text in quotes" if scrut_type.reference_counted else "an integer constant"
                         raise CheckError(where, "E0135", f"branch value must be {kind}")
                     what = f"value {value}"
+                    if isinstance(value, int) and (own := variable(unwrap_expr(written))) and not own.module:
+                        label.values = [literal(checker, each, value) if each is written else each
+                                        for each in label.values]
                 if value in seen:
                     raise CheckError(label.word, "E0135", f"duplicate {what}")
                 seen.add(value)
@@ -375,13 +380,14 @@ def inherits(checker: Checker, core: Core) -> None:
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
             layout.check_static(type, node.word, marked(node, "declares").text)
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
+            node.values = node.values if node.feature.effects else without_calls(checker, node.values)
             for p, v in zip(node.feature.parameters, node.values):
                 if p.takes == "value" and isinstance(v, Core) and not node.feature.effects:  # its value is code
                     vt = types.get(v.type) if v.type else None
                     strict = static_cat is not None and (
                         (vp is not None and not vp.has("immutable"))
                         or (checker.target is not None and "statics" in checker.target.emit(node, types).named)
-                        or (vt is not None and static_cat in vt.categories))
+                        or (vt is not None and static_cat in vt.categories) or form(checker.target, vt))
                     constant(v, types=types, allow_ctor=True,
                              req_cat=static_cat if strict else node.feature.generics.get(p.kind),
                              target=checker.target if strict else None)

@@ -1,0 +1,46 @@
+//! AppleIcon: the picture of an app as Apple's systems want it.
+
+import AppFacts.{AppIcon, InfoPlist};
+import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.System.{Directory, File, Path};
+
+/// How the name of a file with the icon goes on, and how many pixels it has on each side.
+struct IconFile {
+	const string rest;
+	const i64 pixels;
+}
+
+/// A picture in the file that macOS reads: its kind, and how many pixels it has on each side.
+struct IconPart {
+	const string kind;
+	const i64 pixels;
+}
+
+/// Writes the icon into the folder `out`, for macOS or for an iPhone and an iPad.
+void writeIcon(AppIcon icon, bool isOnMac, string out) {
+	Directory.createAll(out);
+	if (isOnMac) {
+		File.writeBytes(Path.join(out, f"{APP_ICON}.icns"), iconForMac(icon));
+		return;
+	}
+	for file in [IconFile("60x60@2x", 120), IconFile("60x60@3x", 180), IconFile("76x76@2x~ipad", 152), IconFile("83.5x83.5@2x~ipad", 167)] {
+		File.writeBytes(Path.join(out, f"{APP_ICON}{file.rest}.png"), icon.inSize(file.pixels));
+	}
+}
+
+/// All sizes in one file: "icns" and its length, and then each picture after its kind and its length.
+MemoryRange<u8> iconForMac(AppIcon icon) {
+	ByteWriter parts = ByteWriter();
+	for part in [IconPart("ic11", 32), IconPart("ic12", 64), IconPart("ic07", 128), IconPart("ic08", 256), IconPart("ic09", 512), IconPart("ic10", 1024)] {
+		MemoryRange<u8> data = icon.inSize(part.pixels);
+		parts.writeBytes(part.kind.toBytes());
+		parts.writeU32BE(u32(data.length + 8));
+		parts.writeBytes(data);
+	}
+	MemoryRange<u8> all = parts.take();
+	ByteWriter file = ByteWriter();
+	file.writeBytes("icns".toBytes());
+	file.writeU32BE(u32(all.length + 8));
+	file.writeBytes(all);
+	return file.take();
+}

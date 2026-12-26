@@ -1,0 +1,355 @@
+//! FLACFrameEncoder: the audio frames of a FLAC stream (RFC 9639, section 9), each with the shortest of the forms that need no search:
+//! constant, as they are, or fixed prediction with Rice codes, and for two channels their middle and difference.
+
+import Library.Audio.ContainerHeaders;
+import Library.Audio.FLACFrameDecoder;
+import Library.Core.Bytes.{BitStream, Bits, CRC8, CRC16};
+
+const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
+/// The highest order of fixed prediction.
+const i64 FLAC_MAX_FIXED_ORDER = 4;
+/// A block is cut into 256 parts with their own Rice parameter at most, as the streamable subset wants it.
+const i64 FLAC_MAX_PARTITION_ORDER = 8;
+/// The highest Rice parameters of 4 and of 5 bits. The one after them says that the numbers follow as they are.
+const i64 FLAC_MAX_SHORT_PARAMETER = 14;
+const i64 FLAC_MAX_PARAMETER = 30;
+/// What the prediction leaves over has to fit in 32 bits, without the lowest number.
+const i64 FLAC_MAX_RESIDUAL = 2147483647;
+
+/// The FLAC subframe types that the encoder writes. The order of a fixed prediction is added to its type.
+enum FLACSubframeType : u8 { Constant = 0, Verbatim = 1, Fixed = 8 }
+
+/// One channel of a block, or the middle or the difference of two, and the shortest way to write it.
+class FLACSubframe {
+	/// The samples, without the low bits that are zero in all of them.
+	MemoryRange<i64> samples;
+	private MemoryRange<i64> residual;
+	/// The sum of the folded residuals in each part, for the finest parts first, and the parameters that were chosen.
+	private MemoryRange<i64> sums;
+	private MemoryRange<i64> parameters;
+	private FLACSubframeType type = FLACSubframeType.Verbatim;
+	private i64 count = 0;
+	private i64 width = 0;
+	private i64 zeroBits = 0;
+	private i64 order = 0;
+	private i64 partitionOrder = 0;
+	/// How many bits it takes. For Rice codes that is the most that they can take.
+	i64 bits = 0;
+
+	FLACSubframe(i64 blockSize) {
+		self.samples = MemoryRange.allocate<i64>(blockSize);
+		self.residual = MemoryRange.allocate<i64>(blockSize);
+		self.sums = MemoryRange.allocate<i64>(1 << FLAC_MAX_PARTITION_ORDER);
+		self.parameters = MemoryRange.allocate<i64>(1 << FLAC_MAX_PARTITION_ORDER);
+	}
+
+	/// Finds the shortest way for the first `count` samples, which have `width` bits.
+	void plan(i64 count, i64 width) {
+		MemoryRange<i64> samples = self.samples;
+		self.count = count;
+		self.width = width;
+		self.zeroBits = 0;
+		i64 first = samples[0];
+		i64 anyBits = 0;
+		bool isConstant = true;
+		for (i64 i = 0; i < count; i += 1) {
+			anyBits |= samples[i];
+			isConstant = isConstant && samples[i] == first;
+		}
+		if (isConstant) {
+			self.type = FLACSubframeType.Constant;
+			self.bits = 8 + width;
+			return;
+		}
+		self.zeroBits = Bits.ctz64(u64(anyBits));
+		self.width -= self.zeroBits;
+		if (self.zeroBits > 0) {
+			for (i64 i = 0; i < count; i += 1) {
+				samples[i] = samples[i] >> self.zeroBits;
+			}
+		}
+		self.type = FLACSubframeType.Verbatim;
+		self.bits = 8 + self.zeroBits + count * self.width;
+		i64 order = self.bestOrder();
+		if (order < 0) {
+			return;
+		}
+		self.predict(order);
+		i64 coded = 8 + self.zeroBits + order * self.width + self.planPartitions(order);
+		if (coded < self.bits) {
+			self.type = FLACSubframeType.Fixed;
+			self.order = order;
+			self.bits = coded;
+		}
+	}
+
+	/// The order of the prediction that leaves the least over, or -1 when there is none that can be used.
+	private i64 bestOrder() {
+		if (self.count <= FLAC_MAX_FIXED_ORDER) {
+			return -1;
+		}
+		MemoryRange<i64> samples = self.samples;
+		i64[5] sums = [0; 5];
+		i64[5] largest = [0; 5];
+		// The differences of the last sample, of its difference, and so on.
+		i64[5] last = [0; 5];
+		for (i64 i = 0; i < self.count; i += 1) {
+			i64 difference = samples[i];
+			for (i64 order = 0; order <= FLAC_MAX_FIXED_ORDER; order += 1) {
+				i64 before = last[order];
+				last[order] = difference;
+				if (i >= FLAC_MAX_FIXED_ORDER) {
+					i64 size = Math.abs(difference);
+					sums[order] += size;
+				}
+				// An order needs as many samples before it.
+				if (i >= order) {
+					largest[order] = Math.max(largest[order], Math.abs(difference));
+				}
+				difference -= before;
+			}
+		}
+		i64 best = -1;
+		for (i64 order = 0; order <= FLAC_MAX_FIXED_ORDER; order += 1) {
+			if (largest[order] <= FLAC_MAX_RESIDUAL && (best < 0 || sums[order] < sums[best])) {
+				best = order;
+			}
+		}
+		return best;
+	}
+
+	/// Leaves in `residual` what the prediction of `order` doesn't say.
+	private void predict(i64 order) {
+		MemoryRange<i64> residual = self.residual;
+		residual.copyRange(0, self.samples, 0, self.count);
+		for (i64 step = 0; step < order; step += 1) {
+			for (i64 i = self.count - 1; i > step; i -= 1) {
+				residual[i] -= residual[i - 1];
+			}
+		}
+	}
+
+	/// A residual as a number that isn't negative: small ones of either sign stay small.
+	@inline private static i64 folded(i64 residual) {
+		return (residual << 1) ^ (residual >> 63);
+	}
+
+	/// The Rice parameter for `count` numbers with this sum, and the most bits that they can take with it.
+	private static (i64, i64) bestParameter(i64 sum, i64 count) {
+		i64 best = 0;
+		i64 bestBits = count + sum;
+		for (i64 parameter = 1; parameter <= FLAC_MAX_PARAMETER; parameter += 1) {
+			i64 bits = count * (parameter + 1) + (sum >> parameter);
+			if (bits >= bestBits) {
+				break; // From here on it only grows.
+			}
+			best = parameter;
+			bestBits = bits;
+		}
+		return (best, bestBits);
+	}
+
+	/// Cuts the residuals into parts, and returns how many bits they take.
+	private i64 planPartitions(i64 order) {
+		MemoryRange<i64> sums = self.sums;
+		i64 finest = Math.min(Bits.ctz64(u64(self.count)), FLAC_MAX_PARTITION_ORDER);
+		while (finest > 0 && self.count >> finest <= order) {
+			finest -= 1;
+		}
+		i64 length = self.count >> finest;
+		sums.fillRange(0, 0, 1 << finest);
+		for (i64 i = order; i < self.count; i += 1) {
+			sums[i / length] += FLACSubframe.folded(self.residual[i]);
+		}
+		i64 best = I64_MAX;
+		for (i64 cut = finest; cut >= 0; cut -= 1) {
+			i64 parts = 1 << cut;
+			if (cut < finest) {
+				for (i64 i = 0; i < parts; i += 1) {
+					sums[i] = sums[2 * i] + sums[2 * i + 1];
+				}
+			}
+			i64 bits = 6;
+			for (i64 i = 0; i < parts; i += 1) {
+				var (_parameter, partBits) = FLACSubframe.bestParameter(sums[i], (self.count >> cut) - (i == 0 ? order : 0));
+				bits += 5 + partBits;
+			}
+			if (bits < best) {
+				best = bits;
+				self.partitionOrder = cut;
+			}
+		}
+		return best;
+	}
+
+	void write(BitWriter out) {
+		bool hasZeroBits = self.zeroBits > 0;
+		i64 kind = i64(u8(self.type)) + (self.type == FLACSubframeType.Fixed ? self.order : 0);
+		out.writeBitsMSB(u64(kind << 1 | (hasZeroBits ? 1 : 0)), 8);
+		if (hasZeroBits) {
+			out.writeBitsMSB(1, self.zeroBits);
+		}
+		MemoryRange<i64> samples = self.samples;
+		switch (self.type) {
+			case FLACSubframeType.Constant:
+				out.writeBitsMSB(u64(samples[0]), self.width);
+			case FLACSubframeType.Verbatim:
+				for (i64 i = 0; i < self.count; i += 1) {
+					out.writeBitsMSB(u64(samples[i]), self.width);
+				}
+			case FLACSubframeType.Fixed:
+				for (i64 i = 0; i < self.order; i += 1) {
+					out.writeBitsMSB(u64(samples[i]), self.width);
+				}
+				self.writeResidual(out);
+		}
+	}
+
+	private void writeResidual(BitWriter out) {
+		i64 parts = 1 << self.partitionOrder;
+		i64 length = self.count >> self.partitionOrder;
+		i64 highest = 0;
+		for (i64 part = 0; part < parts; part += 1) {
+			i64 from = part == 0 ? self.order : part * length;
+			i64 sum = 0;
+			for (i64 i = from; i < (part + 1) * length; i += 1) {
+				sum += FLACSubframe.folded(self.residual[i]);
+			}
+			var (parameter, _bits) = FLACSubframe.bestParameter(sum, (part + 1) * length - from);
+			self.parameters[part] = parameter;
+			highest = Math.max(highest, parameter);
+		}
+		bool isShort = highest <= FLAC_MAX_SHORT_PARAMETER;
+		out.writeBitsMSB(isShort ? 0 : 1, 2);
+		out.writeBitsMSB(u64(self.partitionOrder), 4);
+		for (i64 part = 0; part < parts; part += 1) {
+			i64 parameter = self.parameters[part];
+			out.writeBitsMSB(u64(parameter), isShort ? 4 : 5);
+			for (i64 i = part == 0 ? self.order : part * length; i < (part + 1) * length; i += 1) {
+				FLACSubframe.writeRice(out, FLACSubframe.folded(self.residual[i]), parameter);
+			}
+		}
+	}
+
+	/// Writes as many zeros as the high bits of `number` say, a one, and its `parameter` low bits.
+	@inline private static void writeRice(BitWriter out, i64 number, i64 parameter) {
+		i64 zeros = number >> parameter;
+		while (zeros + parameter + 1 > 56) {
+			i64 some = Math.min(zeros, 56);
+			out.writeBitsMSB(0, some);
+			zeros -= some;
+			if (zeros == 0) {
+				break;
+			}
+		}
+		out.writeBitsMSB(u64(1 << parameter | number & (1 << parameter) - 1), zeros + parameter + 1);
+	}
+}
+
+/// Encodes one frame after another, all of the same length but the last.
+class FLACFrameEncoder {
+	private const i64 bitsPerSample;
+	private const Vector<FLACSubframe> plain;
+	/// The middle and the difference of two channels.
+	private const FLACSubframe? middle;
+	private const FLACSubframe? difference;
+
+	FLACFrameEncoder(i64 channels, i64 bitsPerSample, i64 blockSize) {
+		Vector<FLACSubframe> plain = [];
+		for (i64 c = 0; c < channels; c += 1) {
+			plain.push(FLACSubframe(blockSize));
+		}
+		self.bitsPerSample = bitsPerSample;
+		self.plain = plain;
+		self.middle = channels == 2 ? FLACSubframe(blockSize) : null;
+		self.difference = channels == 2 ? FLACSubframe(blockSize) : null;
+	}
+
+	/// Writes the number of a frame as UTF-8 would write a character, which goes on to six bytes here.
+	private static void writeCodedNumber(BitWriter out, i64 number) {
+		if (number < 0 || number > 0x7FFFFFFF) {
+			throw InvalidArgumentError("FLAC frame number must be in [0, 0x7FFFFFFF]");
+		}
+		if (number < 0x80) {
+			out.writeBitsMSB(u64(number), 8);
+			return;
+		}
+		// Each byte after the first has six bits, and with each the first has one bit less than six for the number.
+		i64 more = 1;
+		while (number >> (5 * more + 6) != 0) {
+			more += 1;
+		}
+		out.writeBitsMSB(u64((0xFF << (7 - more)) & 0xFF | number >> (6 * more)), 8);
+		for (i64 i = more - 1; i >= 0; i -= 1) {
+			out.writeBitsMSB(u64(0x80 | (number >> (6 * i)) & 0x3F), 8);
+		}
+	}
+
+	/// The frame with this number, made of `count` samples of each channel from `offset` on.
+	MemoryRange<u8> encode(Vector<MemoryRange<i32>> channels, i64 offset, i64 count, i64 number) {
+		for (i64 c = 0; c < channels.length; c += 1) {
+			MemoryRange<i64> samples = self.plain[c].samples;
+			for (i64 i = 0; i < count; i += 1) {
+				samples[i] = i64(channels[c][offset + i]);
+			}
+		}
+		i64 code = channels.length - 1;
+		Vector<FLACSubframe> chosen = self.plain;
+		FLACSubframe? middle = self.middle;
+		FLACSubframe? difference = self.difference;
+		if (middle != null && difference != null) {
+			for (i64 i = 0; i < count; i += 1) {
+				i64 left = self.plain[0].samples[i];
+				i64 right = self.plain[1].samples[i];
+				middle.samples[i] = (left + right) >> 1;
+				difference.samples[i] = left - right;
+			}
+			middle.plan(count, self.bitsPerSample);
+			difference.plan(count, self.bitsPerSample + 1);
+		}
+		for each in self.plain {
+			each.plan(count, self.bitsPerSample);
+		}
+		if (middle != null && difference != null) {
+			FLACSubframe left = self.plain[0];
+			FLACSubframe right = self.plain[1];
+			i64 best = left.bits + right.bits;
+			// 8: left and difference, 9: difference and right, 10: middle and difference.
+			if (left.bits + difference.bits < best) {
+				best = left.bits + difference.bits;
+				code = 8;
+				chosen = [left, difference];
+			}
+			if (difference.bits + right.bits < best) {
+				best = difference.bits + right.bits;
+				code = 9;
+				chosen = [difference, right];
+			}
+			if (middle.bits + difference.bits < best) {
+				code = 10;
+				chosen = [middle, difference];
+			}
+		}
+		// The sync code of a stream with fixed block sizes. Zero for the sample rate and the sample size: see STREAMINFO.
+		BitWriter header = BitWriter(16);
+		header.writeBitsMSB(FLAC_SYNC << 2, 16);
+		header.writeBitsMSB(u64(FLAC_BLOCK_SIZE_16_BIT << 4), 8);
+		header.writeBitsMSB(u64(code << 4), 8);
+		FLACFrameEncoder.writeCodedNumber(header, number);
+		header.writeBitsMSB(u64(count - 1), 16);
+		MemoryRange<u8> start = header.finishMSB();
+		i64 bits = 0;
+		for each in chosen {
+			bits += each.bits;
+		}
+		BitWriter out = BitWriter(start.length + 8 + bits / 8);
+		out.writeAlignedBytes(start);
+		out.writeBitsMSB(u64(CRC8.compute(start)), 8);
+		for each in chosen {
+			each.write(out);
+		}
+		MemoryRange<u8> frame = out.finishMSB();
+		out.writeBitsMSB(u64(CRC16.compute(frame)), 16);
+		return out.finishMSB();
+	}
+}

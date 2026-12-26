@@ -12,6 +12,7 @@ import os
 import random
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -97,6 +98,12 @@ i32 main() {
 		first.child.wait();
 	} else if (what == "run") {
 		Process.run("sh", ["-c", args[3]]);
+	} else if (what == "late") {
+		try {
+			Process.run(sleep, ["600"], timeoutMs = 200);
+		} catch (PlatformError error) {
+			Console.print(error.kind == ErrorKind.TimedOut ? "timed out" : error.message());
+		}
 	} else if (what == "restless") {
 		// Starts one child after the other, and all of them stay.
 		Vector<Held> all = [];
@@ -153,9 +160,9 @@ class TestProgramEnd(unittest.TestCase):
         self.sleep.symlink_to(self.tool)
         self.addCleanup(subprocess.run, ["pkill", "-9", "-f", str(self.sleep)])
 
-    def start(self, what: str, *args) -> subprocess.Popen:
+    def start(self, what: str, *args, inside: tuple = ()) -> subprocess.Popen:
         # A shell turns Ctrl-C off for what it starts in the background, and `nohup` the end of the terminal. This test may be such a program.
-        program = subprocess.Popen([self.tool, what, self.path, self.sleep, *map(str, args)], stdout=subprocess.PIPE,
+        program = subprocess.Popen([*inside, self.tool, what, self.path, self.sleep, *map(str, args)], stdout=subprocess.PIPE,
                                    preexec_fn=lambda: [signal.signal(each, signal.SIG_DFL) for each in (signal.SIGINT, signal.SIGHUP)])
         self.addCleanup(program.stdout.close)
         self.addCleanup(program.wait)
@@ -260,6 +267,19 @@ class TestProgramEnd(unittest.TestCase):
         self.assertEqual(sorted(self.running()), sorted(first + self.numbers(".2")))
         program.kill()
         self.all_end()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS alone has this sandbox")
+    def test_a_sandboxed_app_may_not_list_the_processes(self):
+        """The App Sandbox refuses the list. It is tried here without an app, which would leave a container in the user's library."""
+        inside = ("/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny process-info-listpids)")
+        program = self.start("goesOn", inside=inside)
+        ends, goes_on = self.numbers()
+        program.kill()
+        self.assertTrue(self.soon(lambda: not self.runs(ends)))
+        self.assertTrue(self.runs(goes_on))
+        ran = self.start("late", inside=inside)
+        self.assertEqual(ran.communicate(timeout=60)[0], b"timed out\n")
+        self.assertEqual(self.running(), [goes_on])
 
     def test_a_program_that_does_not_use_process_has_no_guard_in_it(self):
         childless = self.built("Childless", """import Library.System.{Directory, Env, File};

@@ -1,0 +1,84 @@
+//! JobTable: objects that only jobs have, for a main thread that must not wait when it lets go of them.
+
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Mutex};
+import Library.Core.Memory.Memory;
+import Library.Core.Vector;
+
+/// An object that no job has now.
+struct JobPlace<T> {
+	i64 number;
+	AtomicSlot<T> slot;
+}
+
+/// Counts the objects of all tables.
+class JobNumbers {
+	static AtomicCell<i64> made = @cell(i64(0));
+}
+
+/// A number for an object in a `JobTable` that no other object gets. A handler can call this, and doesn't wait.
+@noThrow @send public i64 newJobNumber() {
+	return Memory.atomicFetchAdd(JobNumbers.made, 1, i32(MemoryOrder.Relaxed)) + 1;
+}
+
+/// Objects that belong to jobs, each with a number. The main thread has the number and gives jobs to a queue. It doesn't have the
+/// object, so it never waits for the end of one, such as a file, a device or a connection that has to be closed.
+///
+/// A job takes an object out, has it alone, and gives it back. A program has one table for each kind of object, in a static:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{JobQueue, JobTable, MainQueue};
+///
+/// class Counter {
+/// 	i64 count = 0;
+/// 	Counter() {}
+/// }
+///
+/// class Counters {
+/// 	static JobTable<Counter> all = JobTable<Counter>();
+/// }
+///
+/// void main() {
+/// 	i64 counted = 0;
+/// 	MainQueue<i64> results = MainQueue<i64>((count) => { counted = count; });
+/// 	MainSender<i64> sender = results.sender;
+/// 	i64 number = newJobNumber();
+/// 	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(1), 16, (i64 more, RunningJob job) => {
+/// 		Counter counter = Counters.all.tryTake(number) || Counter();
+/// 		counter.count += more;
+/// 		sender.send(counter.count);
+/// 		Counters.all.put(number, counter);
+/// 	});
+/// 	jobs.add(1);
+/// 	jobs.add(2);
+/// 	while (counted < 3) { MainThread.waitForValues(1000000000); }
+/// 	Counters.all.tryTake(number); // The object ends here, where a program would have a job.
+/// 	Console.print(counted); // => 3
+/// }
+/// ```
+public class JobTable<T> {
+	private const Mutex<Vector<JobPlace<T>>> places = Mutex<Vector<JobPlace<T>>>([]);
+
+	/// A table without objects.
+	public JobTable() {}
+
+	/// Puts an object in, or gives it back.
+	@blocking(threadWait) @send public void put(i64 number, @exclusive T item) {
+		AtomicSlot<T> slot = AtomicSlot<T>();
+		slot.tryPut(item);
+		self.places.lock().value.push(JobPlace<T>(number, slot));
+	}
+
+	/// Takes an object out. The job has it alone until it calls `put`, or lets it end. It's `null` when there is none, or when
+	/// another job has it.
+	@exclusive @blocking(threadWait) @send public T? tryTake(i64 number) {
+		AtomicSlot<T>? found = null;
+		MutexGuard<Vector<JobPlace<T>>> guard = self.places.lock();
+		for (i64 i = 0; found == null && i < guard.value.length; i += 1) {
+			if (guard.value[i].number == number) {
+				found = guard.value.removeAt(i).slot;
+			}
+		}
+		guard.unlock();
+		return found?.tryTake();
+	}
+}

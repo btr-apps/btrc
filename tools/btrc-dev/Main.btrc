@@ -1,5 +1,6 @@
 //! btrc-dev: the commands `live`, `watch`, `debug` and `bundle` of `btrc-build`.
 
+import AppleApp.AppSignature;
 import BtrcDev.Bundle;
 import EngineClient.{EngineClient, LiveSession, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
@@ -195,7 +196,10 @@ bool bundle(CommandArguments args) {
 			return false;
 		}
 		string out = args.text("out");
-		writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out);
+		string missing = writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out, Signer(args.text("identity"), args.text("provisioning")));
+		if (!missing.isEmpty) {
+			Console.printError(missing);
+		}
 		return true;
 	} finally {
 		engine.close();
@@ -234,6 +238,8 @@ i32 main(Vector<string> args) {
 	});
 	line.register(Command("bundle", description = "Builds a package, and copies the results into a folder with a list of them", parameters = [
 		package, option("profile", "release", "The target's profile"), processor, library, option("out", "", "The folder, build/bundle by itself"),
+		option("identity", "", "The name of the certificate in this Mac's keychain that signs an app for Apple's systems"),
+		option("provisioning", "", "Apple's file that lets an iPhone or an iPad run the app, whose name ends in .mobileprovision"),
 	]), (given) => {
 		result = bundle(given) ? 0 : 1;
 		return JSONValue.Null;

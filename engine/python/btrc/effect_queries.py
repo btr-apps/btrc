@@ -48,7 +48,7 @@ class EffectQueries:
         """What is wrong only in the whole program: a call that reaches what the caller forbids (`E0136`), and an
         instance of a generic function that has an error for its types, which the check for every type can't find."""
         table, modules = yield [("table",), ("reachable",)]
-        active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
+        active = self.shown(table, modules)
         [errors, *effects] = yield [("effect errors", *active), *(("module effects", path) for path in active)]
         made = [(path, each["module"], each) for path, each in zip(active, effects)]
         failed = {(module, *place): (path, error) for path, module, each in made
@@ -61,16 +61,22 @@ class EffectQueries:
             line = self.places(own, parsed)(label, n, token)[0]
             if user := users.get((module, label, n, *types)):
                 (module, inside, number), wanted = user
-                path, name, label, types = table["names"][module], re.split("['@$]", inside)[0], wanted[1], wanted[3:]
-                [calls] = yield [("calls of", path, name, number)]
-                place = [name, number, next((row[4] for part, row in calls if part == inside and (
-                    effect_graph.plainly(row, 1) == wanted)), 0)]
+                path, label, types = table["names"][module], wanted[1], wanted[3:]
+                place = yield from self.call_in(path, inside, number, wanted)
             given = " and ".join(f"'{self.language.spell(each)}'" for each in types)
             errors.setdefault(path, []).append([
                 *place, code,
                 f"'{label.rstrip("#'$")}' can't be used with {given}: {text} ({self.display(own)}:{line})"])
         parsed = yield [("parse", path) for path in errors]
         return [each for path, one in zip(errors, parsed) for each in self.format_diags(path, one, errors[path])]
+
+    def call_in(self, path: str, inside: str, n: int, wanted: tuple):
+        """Where a part of a declaration calls a function: with these types, or else with any."""
+        label = re.split("['@$]", inside)[0]
+        [calls] = yield [(*self.on, "calls of", path, label, n)]
+        found = [row for part, row in calls if part == inside and (*row[:3],) == wanted[:3]]
+        return [label, n, next((row[4] for row in found if effect_graph.plainly(row, 1) == wanted),
+                               found[0][4] if found else 0)]
 
     def calls_of(self, path: str, label: str, n: int):
         """What each part of a declaration calls, with the tokens. A check leaves them out, so that what it says of

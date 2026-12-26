@@ -279,6 +279,22 @@ PRISM = ("class Prism extends Solid {\n\tpublic i64 side;\n\n\tpublic Prism(i64 
          "\t}\n\n\tpublic override i64 base() {\n\t\treturn self.side * self.side;\n\t}\n}\n\n")
 
 
+# A square replaces one method and one property of a shape.
+SQUARES = """public class Shape {
+\tpublic i64 sides = 0;
+\tpublic void grow(i64 by) { if (by < 0) { throw StateError("no"); } self.sides += by; }
+\tpublic i64 area() { return 1; }
+\tpublic i64 width { get => self.sides; }
+\tpublic i64 height { get => 5; }
+}
+
+class Square extends Shape {
+\tpublic override i64 area() { return 6; }
+\tpublic override i64 height { get => 3; }
+}
+"""
+
+
 class Inheritance(Case):
     def test_a_class_inherits_the_fields_and_methods_of_its_parent(self):
         # A dog is an animal: it has the animal's fields and methods, and goes wherever an animal does. When it
@@ -294,7 +310,7 @@ class Inheritance(Case):
                       "\t\tHello__Program__Animal parent__;\n\t};\n\tint64_t barks;\n};\n", c)
         # A class's table has the method that its objects run for each method a call can reach, the parent's
         # first. A private method isn't in it: its name is its code.
-        self.assertIn("const btrc__slot__ btrc__once__(Hello__Program__Puppy__class__)[] = {\n"
+        self.assertIn("btrc__table__(Hello__Program__Puppy) = {\n"
                       "\t{ .function = (void (*)(void))Hello__Program__Puppy__finalize__ },\n"
                       "\t{ .function = (void (*)(void))Hello__Program__Puppy__drop__ },\n"
                       "\t{ .data = Hello__Program__Puppy__inherits__ },\n"
@@ -304,6 +320,24 @@ class Inheritance(Case):
         self.assertIn("#define Hello__Program__Animal__pace Hello__Program__Animal__pace__direct__\n", c)
         self.assertIn("\treturn ((int64_t (*)(void *, int64_t))((btrc__object__ *)self__)->class__[4 + 0].function)"
                       "(self__, times);\n", c)
+
+    def test_a_method_that_no_class_overrides_is_called_without_the_table(self):
+        lines = ("Vector<Shape> all = [Shape(), Square()];", "all[1].grow(2);", "Console.print(all[1].area() * 100 + all[1].width * 10 + all[1].height);",
+                 "var area = all[1].area;", "Console.print(area());", "try { all[0].grow(-1); } catch (StateError error) { Console.print(error.message()); }")
+        workspace = self.prints(["623", "6", "no"], *lines, before=SQUARES, corpus="Gallery")
+        c = workspace.c("Gallery.Program")
+        direct, table = ("#if {}\n#define Gallery__Program__Shape__{} Gallery__Program__Shape__{}__direct__\n#else\n".format(number, "{0}", "{0}") for number in (1, 0))
+        for name, form in (("grow", direct), ("width", direct), ("area", table), ("height", table)):
+            self.assertIn(form.format(name), c)
+        # Another module can override one more, and then all calls of it look into the table, in every file.
+        workspace.write("Wide.btrc", "import Gallery.Program;\n\nclass Wide extends Shape { public override i64 width { get => 9; } }\n"
+                        "public i64 wide() { Shape shape = Wide(); return shape.width; }\n")
+        workspace.main(*lines, "Console.print(wide());", before="import Gallery.Wide;\n" + SQUARES)
+        result = workspace.build()
+        self.assertEqual((result.diagnostics, workspace.output(result)), ([], ["623", "6", "no", "9"]))
+        c = workspace.c("Gallery.Program")
+        self.assertIn(table.format("width"), c)
+        self.assertIn(direct.format("grow"), c)
 
     def test_an_object_of_a_child_class_goes_where_the_parent_is_expected(self):
         animals = ("class Cat extends Animal {\n\tpublic Cat() {\n\t\tsuper(3);\n\t}\n}\n\n"
