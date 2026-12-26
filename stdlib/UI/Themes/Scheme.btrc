@@ -91,7 +91,7 @@ const u32[144] SCHEME_COLORS = [
 /// ```
 public class Scheme extends Palette {
 	/// Three for each role: light, dark, and dark with the most contrast.
-	private const Vector<Color> colors = Vector<Color>(3 * COLOR_ROLES);
+	private Vector<Color> colors = Vector<Color>(3 * COLOR_ROLES);
 
 	/// The scheme for `seed`, or the one of the standard, whose seed is #6750A4.
 	public Scheme(Color? seed = null) {
@@ -106,6 +106,33 @@ public class Scheme extends Palette {
 	/// The color of `role` in `mode`.
 	public Color of(ColorRole role, ThemeMode mode) {
 		return self.colors[3 * i64(role) + (mode == ThemeMode.Light ? 0 : mode == ThemeMode.Dark ? 1 : 2)];
+	}
+
+	/// The same scheme for a part of the window whose ground is a strong color, such as a player on `PrimaryContainer`: what is on it has the
+	/// color for that, and what is quiet there is as light as the window.
+	public Scheme vibrant() {
+		Scheme next = Scheme();
+		for (i64 i = 0; i < 3 * COLOR_ROLES; i += 1) {
+			next.colors[i] = self.colors[3 * i64(vibrantRole(ColorRole(u8(i / 3)))) + i % 3];
+		}
+		return next;
+	}
+
+	private static ColorRole vibrantRole(ColorRole role) {
+		switch (role) {
+			case ColorRole.SurfaceContainerHighest:
+				return ColorRole.PrimaryContainer;
+			case ColorRole.OnSurface, ColorRole.OnSurfaceVariant:
+				return ColorRole.OnPrimaryContainer;
+			case ColorRole.OutlineVariant:
+				return ColorRole.InversePrimary;
+			case ColorRole.SecondaryContainer:
+				return ColorRole.Surface;
+			case ColorRole.OnSecondaryContainer:
+				return ColorRole.OnSurface;
+			default:
+				return role;
+		}
 	}
 
 	public override Color? colorOf(Ink ink, ThemeMode mode) {
