@@ -135,7 +135,7 @@ class TLSHandshake {
 		const MemoryRange<u8> signature = reader.readBlock(2);
 		reader.expectEnd();
 		MemoryRange<u8> cvContent = TLSKeySchedule.buildCertificateVerifyContent(peerIsServer, preCvHash);
-		if (!pubKey.verifySignature(tlsSignatureSchemeToX509(sigScheme), cvContent, signature, -1, true)) {
+		if (!pubKey.verifySignature(tlsSignatureSchemeToX509(sigScheme), cvContent, signature, strictCurveHash = true)) {
 			throw TLSError("peer CertificateVerify signature verification failed", TLSAlertDescription.DecryptError);
 		}
 	}

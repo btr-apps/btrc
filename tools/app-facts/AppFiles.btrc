@@ -1,0 +1,56 @@
+//! AppFiles: the files that an app brings with it, such as a font, a sound or a text for its help.
+
+import Library.System.{Directory, File, Path};
+
+/// A file that an app brings.
+public struct AppFile {
+	/// Its path in the package, with `/` on every system. The program asks for it by that.
+	public const string name;
+	/// Where it is on this computer.
+	public const string source;
+
+	AppFile(string name, string source) {
+		self.name = name;
+		self.source = source;
+	}
+
+	bool isFont {
+		get {
+			string name = self.name.toLowerASCII();
+			return name.endsWith(".ttf") || name.endsWith(".otf") || name.endsWith(".ttc") || name.endsWith(".otc");
+		}
+	}
+}
+
+/// The files that `named` stands for in the folder `package`: each is the path of a file, or of a folder with all that is in it.
+Vector<AppFile> filesOf(string package, Vector<string> named) {
+	Vector<AppFile> files = [];
+	for name in named {
+		string source = Path.join(package, name);
+		if (Path.isAbsolute(name) || name.split("/").contains("..")) {
+			throw InvalidArgumentError(f"`files` under [app] in btrc.toml has {name}, which isn't in the package");
+		}
+		if (!File.exists(source)) {
+			throw InvalidArgumentError(f"`files` under [app] in btrc.toml has {name}, and the package has no such file");
+		}
+		if (!File.info(source).isDirectory) {
+			files.push(AppFile(name, source));
+			continue;
+		}
+		for entry in Directory.walk(source) {
+			if (entry.isFile) {
+				files.push(AppFile(Path.relativeTo(entry.path, package).replace("\\", "/"), entry.path));
+			}
+		}
+	}
+	return files;
+}
+
+/// Copies `files` into `folder`, each to where its name says.
+public void copyFiles(Vector<AppFile> files, string folder) {
+	for file in files {
+		string target = Path.join(folder, file.name);
+		Directory.createAll(Path.parent(target));
+		File.copy(file.source, target);
+	}
+}

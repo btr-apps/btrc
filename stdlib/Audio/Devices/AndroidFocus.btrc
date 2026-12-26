@@ -1,0 +1,242 @@
+//! AndroidFocus: which app may be heard on Android.
+//!
+//! Android asks every app to say when it plays, and tells it when a call, an alarm or another app does. An app that has lost the sound
+//! has to stop by itself. So there is one request for the whole program, whichever engine or host its streams belong to: it begins with
+//! the first stream that plays and ends with the last one.
+
+import Library.Audio.Devices.AudioPurpose;
+import Library.Audio.Devices.AudioSystemEvents;
+import Library.Audio.Devices.Android.RawAAudio;
+import Library.Audio.Devices.Android.RawAudioManager;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Time.Clock;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+
+/// What Android calls a sound: its use, and what is in it.
+struct AndroidSound {
+	i64 usage;
+	i64 content;
+}
+
+AndroidSound androidSoundOf(AudioPurpose purpose) {
+	switch (purpose) {
+		case AudioPurpose.Movie:
+			return AndroidSound(AAUDIO_USAGE_MEDIA(), AAUDIO_CONTENT_TYPE_MOVIE());
+		case AudioPurpose.Game:
+			return AndroidSound(AAUDIO_USAGE_GAME(), AAUDIO_CONTENT_TYPE_MUSIC());
+		case AudioPurpose.Voice:
+			return AndroidSound(AAUDIO_USAGE_VOICE_COMMUNICATION(), AAUDIO_CONTENT_TYPE_SPEECH());
+		case AudioPurpose.Alert:
+			return AndroidSound(AAUDIO_USAGE_NOTIFICATION(), AAUDIO_CONTENT_TYPE_SONIFICATION());
+		default:
+			return AndroidSound(AAUDIO_USAGE_MEDIA(), AAUDIO_CONTENT_TYPE_MUSIC());
+	}
+}
+
+/// How much of the sound a stream takes from other apps. More comes later.
+enum FocusNeed : u8 { None = 0, Quieter = 1, ForAMoment = 2, Whole = 3 }
+
+/// The service of Android that knows about sound, or null for a program without an app.
+@send AudioManager? audioManager() {
+	Context? context = AndroidApp.context();
+	return context == null ? null : Context_getSystemService(context, AUDIO_SERVICE());
+}
+
+/// A stream that plays, or that waits until it may play again.
+struct FocusMember {
+	i64 number;
+	AudioSystemNews news;
+}
+
+/// How long after a loss a game or an instrument doesn't ask. The other app needs a moment until it's heard.
+const i64 FOCUS_SETTLE_NS = 10000000000;
+
+/// The one request of this program. A Mutex has it, and what Android is asked is asked inside.
+class FocusState {
+	private Vector<FocusMember> members = [];
+	private AudioFocusRequest? request = null;
+	/// What was asked for with `request`.
+	private FocusNeed asked = FocusNeed.None;
+	/// Whether another app has the sound for a moment, and Android will say when it's back.
+	private bool isAway = false;
+	private AndroidFocusChanges? changes = null;
+	/// When another app took the sound for good, or 0.
+	private i64 lostTime = 0;
+	private i64 lastNumber = 0;
+
+	FocusState() {}
+
+	i64 nextNumber() {
+		self.lastNumber += 1;
+		return self.lastNumber;
+	}
+
+	/// Adds a stream that is about to play. It throws if Android gives the sound to somebody else and this stream is for listening.
+	void start(AudioManager manager, i64 number, AudioPurpose purpose, AudioSystemNews news) {
+		FocusNeed need = self.needOf(manager, purpose);
+		if (u8(need) > u8(self.asked) || need != FocusNeed.None && self.isAway) {
+			if (!self.ask(manager, need, purpose) && purpose != AudioPurpose.Game && purpose != AudioPurpose.Instrument) {
+				throw StateError("Android doesn't let this app play now: a call or another app has the sound, or this app isn't in front");
+			}
+		}
+		self.remove(number);
+		self.members.push(FocusMember(number, news));
+	}
+
+	/// What a stream needs. A game or an instrument mixes with music that plays already.
+	private FocusNeed needOf(AudioManager manager, AudioPurpose purpose) {
+		switch (purpose) {
+			case AudioPurpose.Voice:
+				return FocusNeed.ForAMoment;
+			case AudioPurpose.Alert:
+				return FocusNeed.Quieter;
+			case AudioPurpose.Game, AudioPurpose.Instrument:
+				bool isLostNow = self.lostTime != 0 && Clock.monotonicNanos() - self.lostTime < FOCUS_SETTLE_NS;
+				return self.asked == FocusNeed.None && (isLostNow || AudioManager_isMusicActive(manager)) ? FocusNeed.None : FocusNeed.Whole;
+			default:
+				return FocusNeed.Whole;
+		}
+	}
+
+	private bool ask(AudioManager manager, FocusNeed need, AudioPurpose purpose) {
+		AndroidSound sound = androidSoundOf(purpose);
+		AudioAttributesBuilder kind = AudioAttributes_Builder_new();
+		AudioAttributes_Builder_setUsage(kind, i32(sound.usage));
+		AudioAttributes_Builder_setContentType(kind, i32(sound.content));
+		AudioAttributes? attributes = AudioAttributes_Builder_build(kind);
+		Looper? looper = Looper_getMainLooper();
+		if (attributes == null || looper == null) {
+			return false;
+		}
+		AndroidFocusChanges changes = self.changes || AndroidFocusChanges((change) => {
+			AndroidFocus.follow(change);
+		});
+		self.changes = changes;
+		i32 gain = need == FocusNeed.Whole ? AUDIOFOCUS_GAIN() : need == FocusNeed.ForAMoment ? AUDIOFOCUS_GAIN_TRANSIENT() : AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK();
+		AudioFocusRequestBuilder builder = AudioFocusRequest_Builder_new(gain);
+		AudioFocusRequest_Builder_setAudioAttributes(builder, attributes);
+		AudioFocusRequest_Builder_setOnAudioFocusChangeListener(builder, changes, Handler_new(looper));
+		AudioFocusRequest? request = AudioFocusRequest_Builder_build(builder);
+		// One with the same listener takes the place of the one before.
+		if (request == null || AudioManager_requestAudioFocus(manager, request) != AUDIOFOCUS_REQUEST_GRANTED()) {
+			return false;
+		}
+		self.request = request;
+		self.asked = need;
+		self.isAway = false;
+		return true;
+	}
+
+	/// A stream has stopped. While another app has the sound for a moment, it counts on, since it may play again after that.
+	void stop(AudioManager manager, i64 number) {
+		if (!self.isAway) {
+			self.leave(manager, number);
+		}
+	}
+
+	/// Takes a stream away, and gives the sound back after the last one.
+	void leave(AudioManager manager, i64 number) {
+		self.remove(number);
+		AudioFocusRequest? request = self.request;
+		if (self.members.length > 0 || request == null) {
+			return;
+		}
+		self.forget();
+		AudioManager_abandonAudioFocusRequest(manager, request);
+	}
+
+	private void remove(i64 number) {
+		self.members.removeWhere((each) => each.number == number);
+	}
+
+	private void forget() {
+		self.request = null;
+		self.asked = FocusNeed.None;
+		self.isAway = false;
+	}
+
+	/// Notes what Android says, and returns everyone who has to hear it.
+	@exclusive Vector<AudioSystemNews> change(i32 change) {
+		Vector<AudioSystemNews> told = [];
+		for each in self.members {
+			told.push(each.news);
+		}
+		if (change == AUDIOFOCUS_LOSS()) {
+			self.forget();
+			self.lostTime = Clock.monotonicNanos();
+		} else if (change == AUDIOFOCUS_LOSS_TRANSIENT()) {
+			self.isAway = true;
+		} else if (change == AUDIOFOCUS_GAIN()) {
+			self.isAway = false;
+		}
+		return told;
+	}
+}
+
+/// The part of one stream in the program's focus.
+class AndroidFocus {
+	private static Mutex<FocusState> state = Mutex<FocusState>(FocusState());
+
+	private const AudioPurpose purpose;
+	private const AudioSystemNews news;
+	private const i64 number;
+
+	AndroidFocus(AudioPurpose purpose, AudioSystemNews news) {
+		self.purpose = purpose;
+		self.news = news;
+		MutexGuard<FocusState> guard = AndroidFocus.state.lock();
+		self.number = guard.value.nextNumber();
+	}
+
+	/// Asks for the sound, before the stream starts.
+	void start() {
+		AudioManager? manager = audioManager();
+		if (manager == null) {
+			return;
+		}
+		MutexGuard<FocusState> guard = AndroidFocus.state.lock();
+		guard.value.start(manager, self.number, self.purpose, self.news);
+	}
+
+	@noThrow @send void stop() {
+		try {
+			AudioManager? manager = audioManager();
+			if (manager != null) {
+				MutexGuard<FocusState> guard = AndroidFocus.state.lock();
+				guard.value.stop(manager, self.number);
+			}
+		} catch (IError isGone) {}
+	}
+
+	/// The stream is closed and doesn't come back.
+	@noThrow @send void leave() {
+		try {
+			AudioManager? manager = audioManager();
+			if (manager != null) {
+				MutexGuard<FocusState> guard = AndroidFocus.state.lock();
+				guard.value.leave(manager, self.number);
+			}
+		} catch (IError isGone) {}
+	}
+
+	/// Passes on what Android says. After a loss for good only what mixes with others goes on.
+	@noThrow @send static void follow(i32 change) {
+		try {
+			for news in AndroidFocus.note(change) {
+				if (change == AUDIOFOCUS_GAIN()) {
+					news.tell(AudioSystemEvent.Resumed(true));
+				} else if (change == AUDIOFOCUS_LOSS_TRANSIENT()) {
+					news.tell(AudioSystemEvent.Interrupted);
+				} else if (change == AUDIOFOCUS_LOSS()) {
+					news.tell(AudioSystemEvent.Interrupted);
+					news.tell(AudioSystemEvent.Resumed(false));
+				}
+			}
+		} catch (IError outOfMemory) {}
+	}
+
+	@exclusive @send private static Vector<AudioSystemNews> note(i32 change) {
+		MutexGuard<FocusState> guard = AndroidFocus.state.lock();
+		return guard.value.change(change);
+	}
+}

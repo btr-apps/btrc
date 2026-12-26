@@ -5,7 +5,7 @@
 //! limit is exceeded, and also when this program ends in the middle of a run.
 
 import Library.Core.Concurrency.Mutex;
-import Library.Core.Time.Duration;
+import Library.Core.Time.{Clock, Duration};
 import Library.Interop.Windows.Raw;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
@@ -86,14 +86,15 @@ class PlatformChildProcess {
 		return self.waitOnce(0);
 	}
 
+	/// Windows counts a wait in ticks of its timer, up to 16 ms long, and can end it a tick too early. Then it waits again for the rest.
 	i32? waitFor(i64 millis) {
-		i64 left = Math.max(0, millis);
-		i32? code = null;
-		do {
-			i64 part = Math.min(left, WIN_LONGEST_WAIT);
-			code = self.waitOnce(u32(part));
-			left -= part;
-		} while (code == null && left > 0);
+		i64 left = Math.satMul(Math.max(0, millis), NANOS_PER_MILLI);
+		i64 deadline = Math.satAdd(Clock.monotonicNanos(), left);
+		i32? code = self.tryWait();
+		while (code == null && left > 0) {
+			code = self.waitOnce(u32(Math.min(WIN_LONGEST_WAIT, Duration(left).inMillisRoundedUp())));
+			left = deadline - Clock.monotonicNanos();
+		}
 		return code;
 	}
 
@@ -575,7 +576,7 @@ class WinRun {
 				count += 1;
 			}
 		}
-		u32 millis = left == null ? u32(INFINITE()) : u32(Math.min(WIN_LONGEST_WAIT, Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI));
+		u32 millis = left == null ? u32(INFINITE()) : u32(Math.min(WIN_LONGEST_WAIT, Duration(left).inMillisRoundedUp()));
 		u32 first = WaitForMultipleObjects(u32(count), handles, 0, millis);
 		if (first == u32(WAIT_FAILED())) {
 			throw PlatformError("WaitForMultipleObjects", i32(GetLastError()), self.run.program);

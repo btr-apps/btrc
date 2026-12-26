@@ -57,8 +57,9 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
             msg = (f"'{function['name']}' takes at least {least}, not {len(value)}"
                    if not named and defaults else f"'{function['name']}' needs an argument for '{labels[slot]}'")
             raise CheckError(core.word, "E0103", msg)
-        if (placed := function.get("placed", {}).get(str(slot))) is not None:  # it stands at the call: see @place
-            ordered[slot] = checker.node([NODE, placed, *[core.word.token] * 2, []], core.word.expansion)
+        if placed := function.get("placed", {}).get(str(slot)):  # it stands at the call, as @place and a number do
+            words = [[LEAF, core.word.token, each] for each in placed[1:]]
+            ordered[slot] = checker.node([NODE, placed[0], *[core.word.token] * 2, words], core.word.expansion)
             checker.expect(core, wanted, ordered[slot], deferred)
             continue
         arg = Core(checker.language.default_argument,

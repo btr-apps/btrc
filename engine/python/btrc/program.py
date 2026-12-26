@@ -29,6 +29,7 @@ from .loader import COMPILED
 from .queries import Start, as_rules
 from .run import describe
 from .sections import after, order_section
+from .sharing import reached, ways
 from .stages import Stages
 from .store import digest
 
@@ -67,7 +68,7 @@ class Program(Embedded, EffectQueries, Stages):
         function that only the virtual table of a type names is one of them only if the program
         uses a function whose call can reach that entry of the table: see @synthesized(virtualTable)."""
         table, modules = yield [("table",), ("reachable",)]
-        seeds = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
+        seeds = self.shown(table, modules)
         used = yield [("used", path) for path in seeds]
         found = {tuple(use) for uses, _ in used for use in uses}
         entries = [entry for _, each in used for entry in each]
@@ -112,10 +113,11 @@ class Program(Embedded, EffectQueries, Stages):
         return (yield from self.generate(f"{module} instances", text, "instances", module))
 
     def generate(self, label: str, text: str, *path: str):
-        """Writes a generated file in the target's output folder."""
+        """Writes a generated file in the target's output folder, unless this is only a check."""
         folder = joined(self.target_name, self.profile)
         made = yield from self.encoded(text)
-        files = [f"{os.path.join(self.output, folder, *path)}{name}.{self.target.extension}" for name in made]
+        files = [f"{os.path.join(self.output, folder, *path)}{name}.{self.target.extension}" for name in made
+                 if not self.check_only]
         for file, data in zip(files, made.values()):
             self.write(file, data)
             self.generated[file] = text
@@ -180,16 +182,29 @@ class Program(Embedded, EffectQueries, Stages):
 
     def bundled(self, module: str, made: list[dict], seen: set[tuple]):
         """Assembles a self-contained output for a non-linked target, bundling transitively used
-        external declarations and generic instances before the module's own definitions."""
+        external declarations and generic instances before the module's own definitions. An error in another
+        package is reported where this one calls what has it."""
         [table] = yield [("table",)]
+        own = table["owner"][table["names"][module]]
         diags, deferred = [], []
         entries = [entry for each in made for entry in each.get("entries", ())]
         extra = yield from self.all_used("check", (use for each in made for use in each["uses"]), {*seen},
                                          entries=entries)
-        for (other, label, n, *_), each in extra.items():
+        callers = ways((tuple(use), key) for key, one in [*zip(map(tuple, seen), made), *extra.items()] if one
+                       for use in one.get("uses", ()))
+        for key, each in extra.items():
             if each and each["diagnostics"]:
-                path = table["names"][other]
-                [parsed], errors = (yield [("parse", path)]), [(label, n, *one) for one in each["diagnostics"]]
+                path, errors = table["names"][key[0]], [(*key[1:3], *one) for one in each["diagnostics"]]
+                [parsed] = yield [("parse", path)]
+                user = None if table["owner"][path] == own else next((
+                    (caller, called) for called in reached([key], callers) for caller in callers(called)
+                    if table["owner"][table["names"][caller[0]]] == own), None)
+                if user is not None:
+                    errors = [(code.strip(), f"{text} ({said}:{line})") for said, line, _, code, text in
+                              self.format_diags(path, parsed, errors, " ")]
+                    path = table["names"][user[0][0]]
+                    place = yield from self.call_in(path, *user[0][1:3], user[1])
+                    [parsed], errors = (yield [("parse", path)]), [(*place, *one) for one in errors]
                 diags += self.format_diags(path, parsed, errors)
                 deferred += self.format_diags(path, parsed, errors, "E0102")
         if diags or deferred or None in extra.values():
@@ -264,6 +279,11 @@ class Program(Embedded, EffectQueries, Stages):
     def object(self, path: str):
         return (yield from self.compile(("text", path), "objects"))
 
+    def shown(self, table: dict, modules: list[str]) -> list[str]:
+        """The modules with errors of their own. A shader has only what it uses of another package, and an error there
+        is one of the call."""
+        return [path for path in modules if self.compiles or table["owner"][path] == len(table["uses"]) - 1]
+
     def reachable(self):
         """The modules of a build: the package's own, those that the language names, and the ones that they import in
         their turn. A module of another package that nothing imports is never read. The work on a module
@@ -275,37 +295,36 @@ class Program(Embedded, EffectQueries, Stages):
         while wanted:
             found += wanted
             if self.check_only:
-                yield Start(("diagnostics", path) for path in wanted
-                            if self.compiles or not table["prelude"][table["owner"][path]])
+                yield Start(("diagnostics", path) for path in self.shown(table, wanted))
             elif self.compiles:
                 yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
             else:
-                yield Start(query for path in wanted if not table["prelude"][table["owner"][path]]
-                            for query in ((("diagnostics", path), ("text", path))
-                                          if table["owner"][path] == root_idx else (("diagnostics", path),)))
+                yield Start(query for path in self.shown(table, wanted)
+                            for query in (("diagnostics", path), ("text", path)))
             scopes = yield [("scope", path) for path in wanted]
             wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
                       if other not in found]
         return found
 
-    def prelude_diags(self, pre_mods: list[str], pre_ok: list[bool], pre_sc: list[dict]):
-        bad = [p for p, ok in zip(pre_mods, pre_ok) if not ok]
-        out = [d for each in (yield [("diagnostics", p) for p in bad]) for d in each] if bad else []
-        return out + [[self.display(p), ln, col, "E0112", f"there's no module '{nm}'"]
-                      for p, ok, sc in zip(pre_mods, pre_ok, pre_sc) if ok for ln, col, nm in sc["unknown"]]
+    def unread(self, paths: list[str], read: list[bool], scopes: list[dict]):
+        """What keeps modules from being checked at all: an error of the parser, and an import of what isn't there."""
+        bad = [path for path, ok in zip(paths, read) if not ok]
+        out = [d for each in (yield [("diagnostics", path) for path in bad]) for d in each] if bad else []
+        return out + [[self.display(path), line, column, "E0112", f"there's no module '{name}'"]
+                      for path, ok, scope in zip(paths, read, scopes) if ok for line, column, name in scope["unknown"]]
 
     def program(self):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
-        own = [path for path in modules if self.compiles or not table["prelude"][table["owner"][path]]]
-        prelude = [path for path in modules if not self.compiles and table["prelude"][table["owner"][path]]]
+        others = {*modules} - {*(own := self.shown(table, modules))}
+        others = [path for path in modules if path in others]
         links = self.compiles and not self.check_only
         written = own if links else [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
-        kinds = () if self.check_only else ("object", "instance objects") if links else ("text",)
+        kinds = ("object", "instance objects") if links else () if self.compiles else ("text",)
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         groups = [("diagnostics", own), *((kind, written) for kind in kinds), ("declarations", own),
-                  ("parsed ok", prelude), ("scope", prelude)]
+                  ("parsed ok", others), ("scope", others)]
         whole = [("effect diagnostics",), *([("compiled errors",)] if links or self.check_only else [])]
         answers = iter((yield [*((kind, path) for kind, paths in groups for path in paths), *whole,
                                *([("compiler",)] if links else [])]))
@@ -313,7 +332,7 @@ class Program(Embedded, EffectQueries, Stages):
         files = [file for kind in kinds for file in found[kind] if file]
         told = [each for _ in whole for each in next(answers)]
         told += [each for file in files for each in file.get("diagnostics", ())]
-        told += yield from self.prelude_diags(prelude, found["parsed ok"], found["scope"])
+        told += yield from self.unread(others, found["parsed ok"], found["scope"])
         entries = [self.display(path) for path, declarations in zip(own, found["declarations"])
                    if any(entry for _, _, entry in declarations)]
         library = links and self.target.flags_of("name", self.profile)
@@ -347,7 +366,7 @@ class Program(Embedded, EffectQueries, Stages):
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
         top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles and not self.check_only else [])]
         table, modules, *_ = yield top
-        active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
+        active = self.shown(table, modules)
         answers = yield [*(("diagnostics", path) for path in active), ("program",)]
         found = [diagnostic for package in packages for diagnostic in package["diagnostics"]] + table["diagnostics"]
         found += [diagnostic for each in answers[:-1] for diagnostic in each] + answers[-1]["diagnostics"]

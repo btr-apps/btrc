@@ -1,0 +1,168 @@
+//! UIKitPeers: what `UIKitBackend` keeps for each node.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{UIKitControls, UIKitDrawing};
+import Library.UI.ControlCatalog;
+import Library.UI.Services.Menu;
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+
+/// How long the content of a scroll view is at most. UIKit places what is in it with 32-bit numbers, which are exact to an eighth
+/// of a point up to here.
+const f64 LONGEST_CONTENT = 1000000.0;
+
+/// What a control calls. Whoever keeps it closes it.
+struct ControlCalls {
+	const UIKitActionTarget target;
+	/// What a person types into a field.
+	const UIKitFieldEvents? typing;
+	/// What they choose in the menu of a picker.
+	const UIKitMenuChoice? chosen;
+
+	@noThrow ControlCalls(@closes UIKitActionTarget target, @closes UIKitFieldEvents? typing, @closes UIKitMenuChoice? chosen) {
+		self.target = target;
+		self.typing = typing;
+		self.chosen = chosen;
+	}
+
+	/// Closes all, so that UIKit's calls do nothing any more.
+	@noThrow void close() {
+		self.target.close();
+		self.typing?.close();
+		self.chosen?.close();
+	}
+}
+
+/// What a scroll view has besides itself.
+class ScrollPeer {
+	/// The nodes in it, which stay where they are in the content while it scrolls.
+	Vector<Handle<View>> children = [];
+	/// How the scroll view, which has a limit, shows the content in both directions.
+	const ScrollAxis across = ScrollAxis(LONGEST_CONTENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_CONTENT);
+	private const UIKitScrollEvents events;
+
+	/// Calls `scrolled` whenever `view` shows another place, also when the program has set it. `status` says for VoiceOver what is seen
+	/// then, or null.
+	ScrollPeer(UIView view, @ui Function<void()> scrolled, @ui Function<string?()> status) {
+		self.events = UIKitScrollEvents((_view) => {
+			try {
+				scrolled();
+			} catch (IError ignored) {}
+		}, (_view) => {
+			try {
+				string? seen = status();
+				return seen != null ? makeNSString(seen) : null;
+			} catch (IError ignored) {
+				return null;
+			}
+		});
+		try {
+			UIScrollView_setDelegate(view, self.events);
+		} catch (IError error) {
+			self.events.close();
+			throw error;
+		}
+	}
+
+	@noThrow void close() {
+		self.events.close();
+	}
+}
+
+/// What the backend keeps for a node as long as it exists.
+struct NodePeer {
+	const ControlKind kind;
+	const UIView view;
+	/// The view that its children are in.
+	const UIView inside;
+	/// What a control calls. Others have none.
+	const ControlCalls? calls;
+	const ScrollPeer? scroll;
+	/// What a canvas draws, and the picture of an image or a canvas.
+	const CanvasPeer? canvas;
+	const PictureLayer? picture;
+	/// The ground of a form, or the line above a row.
+	const UIView? part;
+	const KeptMenu? menu;
+
+	@noThrow NodePeer(ControlKind kind, UIView view, UIView inside, ControlCalls? calls, ScrollPeer? scroll, CanvasPeer? canvas, PictureLayer? picture, UIView? part, KeptMenu? menu = null) {
+		self.kind = kind;
+		self.view = view;
+		self.inside = inside;
+		self.calls = calls;
+		self.scroll = scroll;
+		self.canvas = canvas;
+		self.picture = picture;
+		self.part = part;
+		self.menu = menu;
+	}
+
+	/// The same peer with another menu, or with none.
+	@noThrow NodePeer withMenu(KeptMenu? menu) {
+		return NodePeer(self.kind, self.view, self.inside, self.calls, self.scroll, self.canvas, self.picture, self.part, menu);
+	}
+
+	/// Takes the view out of its parent, and closes what it calls and its menu.
+	void end() {
+		self.menu.menu?.close();
+		self.canvas?.close();
+		ControlCalls? calls = self.calls;
+		try {
+			if (calls != null) {
+				UIControl_removeTarget_action_forControlEvents(self.view, null, null, ALL_CONTROL_EVENTS);
+				if (calls.typing != null) {
+					UITextField_setDelegate(self.view, null);
+				}
+			}
+			if (self.scroll != null) {
+				UIScrollView_setDelegate(self.view, null);
+			}
+		} finally {
+			calls?.close();
+			self.scroll?.close();
+		}
+		if (self.kind != ControlKind.Window) {
+			UIView_removeFromSuperview(self.view);
+		}
+	}
+}
+
+/// Where a node is. Each arrange writes it, so it is apart from `NodePeer`, whose objects are counted with every copy.
+struct NodePlace {
+	const Handle<View> parent;
+	/// In the window, or null until it is arranged.
+	const Rect? rect;
+	/// The frame of its view in the view around it. A row that scrolls with its list keeps it.
+	const Rect? frame;
+	/// How far from `rect` it's seen while it moves.
+	const Point shift;
+
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null, Point shift = Point()) {
+		self.parent = parent;
+		self.rect = rect;
+		self.frame = frame;
+		self.shift = shift;
+	}
+}
+
+/// Lets UIKit call `calls` for what a person does with a control of this `kind`.
+void listen(UIView view, ControlKind kind, ControlCalls calls) {
+	ObjcSel used = sel_registerName("onUiAction:");
+	switch (kind) {
+		case ControlKind.Button, ControlKind.Disclosure:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, TOUCH_UP_INSIDE);
+		case ControlKind.TextField, ControlKind.SearchField:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, EDITING_CHANGED);
+			UITextField_setDelegate(view, calls.typing);
+		case ControlKind.Slider:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
+			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiTouch:"), TOUCH_DOWN | TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
+		case ControlKind.Switch, ControlKind.SegmentedControl:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
+		default:
+			return;
+	}
+}

@@ -21,18 +21,21 @@ public class ConstantTime {
 				diff |= a[i] ^ b[i];
 			}
 		}
-		return ConstantTime.isZeroU8(diff) == 1;
+		return ConstantTime.isZeroU64(u64(diff)) == 1;
 	}
 
-	/// Returns `1` if `x == 0` and `0` otherwise, without secret-dependent branches.
-	@inline @realtime public static u8 isZeroU8(u8 x) {
-		u32 v = u32(x);
-		return u8(((v | (0 - v)) >> 31) ^ 1);
+	/// `1` if `difference` is 0, else `0`: the end of every comparison of secrets, whose differences the caller has joined with `|`.
+	///
+	/// The annotation puts the body in a function of its own, which the C compiler doesn't inline. So the caller joins all of them and then
+	/// gets one answer. Where it sees both, it tests `a | b` as `a` and then `b`, and the time of a refusal tells which part was wrong.
+	@dataIndependentTiming @realtime public static u64 isZeroU64(u64 difference) {
+		return ((difference | (0 - difference)) >> 63) ^ 1;
 	}
 
-	/// Returns `1` if `x == 0` and `0` otherwise, without secret-dependent branches.
-	@inline @realtime public static u64 isZeroU64(u64 x) {
-		return ((x | (0 - x)) >> 63) ^ 1;
+	/// All bits if `a == b`, else 0, for reading every entry of a table and keeping one.
+	@inline @realtime public static u64 maskIfEqual(u64 a, u64 b) {
+		u64 difference = a ^ b;
+		return ((difference | (0 - difference)) >> 63) - 1;
 	}
 
 	/// Returns `0xFFFFFFFF` if `flag != 0` and `0` if `flag == 0`.

@@ -66,10 +66,6 @@ public class File implements IByteStream {
 		self.appends = appends;
 	}
 
-	~File() {
-		self.inner.close();
-	}
-
 	/// Opens an existing file for reading.
 	public static File openRead(string path) {
 		return File(PlatformFileHandle.openRead(path), path);

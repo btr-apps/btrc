@@ -1,0 +1,135 @@
+//! WAVWriter: writes a WAV file part by part. `createAudio` makes one.
+
+import Library.Audio.AudioWriter;
+import Library.Audio.ContainerHeaders;
+import Library.Audio.DSP.AudioMath;
+import Library.Audio.SampleFormat;
+import Library.Audio.WAVReader;
+import Library.Core.Bytes.Bytes;
+
+/// The size of the chunk that has the sizes of an RF64 file: two of them, the number of frames, and how many more sizes follow. The
+/// room for it is there from the start, as a chunk that nobody reads (EBU Tech 3306, section 3.5).
+const i64 WAV_LONG_SIZES_BYTES = 28;
+
+/// Puts `frames` frames in `out` from byte `at` on, the samples of all channels one after the other.
+void packSamples(MemoryRange<u8> out, i64 at, Vector<MemoryRange<f32>> channels, i64 offset, i64 frames, SampleFormat format) {
+	i64 size = sampleFormatBytes(format);
+	i64 stride = channels.length * size;
+	i64 first = at;
+	for samples in channels {
+		i64 pos = first;
+		for (i64 i = offset; i < offset + frames; i += 1) {
+			packSample(out, pos, samples[i], format);
+			pos += stride;
+		}
+		first += size;
+	}
+}
+
+void packSample(MemoryRange<u8> out, i64 at, f32 sample, SampleFormat format) {
+	switch (format) {
+		case SampleFormat.U8:
+			out[at] = u8(wholeSample(sample, 128.0) + 128);
+		case SampleFormat.I16:
+			Bytes.writeI16LE(out, at, i16(wholeSample(sample, 32768.0)));
+		case SampleFormat.I24:
+			Bytes.writeI24LE(out, at, i32(wholeSample(sample, 8388608.0)));
+		case SampleFormat.I32:
+			Bytes.writeI32LE(out, at, i32(wholeSample(sample, 2147483648.0)));
+		case SampleFormat.F32:
+			Bytes.writeF32LE(out, at, sample);
+		case SampleFormat.F64:
+			Bytes.writeF64LE(out, at, f64(sample));
+	}
+}
+
+/// Writes RIFF/WAVE files, and goes on as RF64 when the file gets too long for that. The sizes in the header are right after each
+/// part.
+class WAVWriter implements IAudioWriter {
+	private const IAudioStore store;
+	private const i64 rate;
+	private const i64 channelCount;
+	private const SampleFormat format;
+	private const u32 speakers;
+	private const i64 frameBytes;
+	/// The first byte of the samples, and how many bytes of them there are.
+	private const i64 start;
+	private i64 dataBytes = 0;
+	private MemoryRange<u8> part = MemoryRange.allocate<u8>(0);
+	private bool isFinished = false;
+
+	WAVWriter(IAudioStore store, f64 sampleRate, i64 channels, SampleFormat format, u32 speakers) {
+		i64 rate = checkedRate(sampleRate, channels, AUDIO_MAX_SAMPLE_RATE, 64, "WAV");
+		i64 frameBytes = channels * sampleFormatBytes(format);
+		if (rate * frameBytes > i64(U32_MAX)) {
+			throw InvalidArgumentError("a WAV file has no room for so many samples a second in all channels");
+		}
+		self.store = store;
+		self.rate = rate;
+		self.channelCount = channels;
+		self.format = format;
+		self.speakers = speakers;
+		self.frameBytes = frameBytes;
+		i64 chunk = Bytes.sizeOf<WAVChunkHeader>();
+		i64 formatBytes = Bytes.sizeOf<WAVFmtPCM>() + (channels > 2 ? Bytes.sizeOf<WAVFmtExtension>() : 0);
+		self.start = Bytes.sizeOf<RIFFHeader>() + chunk + WAV_LONG_SIZES_BYTES + chunk + formatBytes + chunk;
+		store.writeAt(0, self.header());
+	}
+
+	public f64 sampleRate { get => f64(self.rate); }
+	public i64 channels { get => self.channelCount; }
+	public i64 frameCount { get => self.dataBytes / self.frameBytes; }
+
+	public void write(Vector<MemoryRange<f32>> samples, i64 offset, i64 frames) {
+		requirePart(samples, self.channelCount, offset, frames, self.isFinished);
+		if (frames == 0) {
+			return;
+		}
+		// A chunk with an odd size has a zero after it, which the next part takes the place of.
+		i64 size = frames * self.frameBytes;
+		i64 padding = (self.dataBytes + size) & 1;
+		if (self.part.length < size + 1) {
+			self.part = MemoryRange.allocate<u8>(size + 1);
+		}
+		packSamples(self.part, 0, samples, offset, frames, self.format);
+		self.part[size] = 0;
+		self.store.writeAt(self.start + self.dataBytes, self.part.sliceTo(size + padding));
+		self.dataBytes += size;
+		self.store.writeAt(0, self.header());
+	}
+
+	public void finish() {
+		self.isFinished = true;
+	}
+
+	/// All that stands in front of the samples. It's written as one piece, so a crash leaves the old one or the new one.
+	private MemoryRange<u8> header() {
+		i64 chunk = Bytes.sizeOf<WAVChunkHeader>();
+		i64 riffBytes = self.start - chunk + self.dataBytes + (self.dataBytes & 1);
+		bool isLong = riffBytes >= i64(U32_MAX);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.start);
+		out.write(0, RIFFHeader(isLong ? WAV_RF64 : WAV_RIFF, isLong ? U32_MAX : u32(riffBytes)));
+		i64 at = Bytes.sizeOf<RIFFHeader>();
+		out.write(at, WAVChunkHeader(isLong ? WAV_DS64 : WAV_JUNK, u32(WAV_LONG_SIZES_BYTES)));
+		at += chunk;
+		if (isLong) {
+			out.write(at, WAVLongSizes(u64(riffBytes), u64(self.dataBytes)));
+			Bytes.writeU64LE(out, at + Bytes.sizeOf<WAVLongSizes>(), u64(self.frameCount));
+		}
+		at += WAV_LONG_SIZES_BYTES;
+		// Up to two channels every reader knows the plain header, and more of them need the longer one.
+		bool isPlain = self.channelCount <= 2;
+		i64 formatBytes = Bytes.sizeOf<WAVFmtPCM>() + (isPlain ? 0 : Bytes.sizeOf<WAVFmtExtension>());
+		u16 tag = sampleFormatIsFloat(self.format) ? WAV_FORMAT_IEEE_FLOAT : WAV_FORMAT_PCM;
+		u16 bits = u16(sampleFormatBitDepth(self.format));
+		out.write(at, WAVChunkHeader(WAV_FMT, u32(formatBytes)));
+		at += chunk;
+		out.write(at, WAVFmtPCM(isPlain ? tag : WAV_FORMAT_EXTENSIBLE, u16(self.channelCount), u32(self.rate), u32(self.rate * self.frameBytes), u16(self.frameBytes), bits));
+		if (!isPlain) {
+			out.write(at + Bytes.sizeOf<WAVFmtPCM>(), WAVFmtExtension(validBits = bits, speakers = self.speakers, audioFormat = tag));
+		}
+		at += formatBytes;
+		out.write(at, WAVChunkHeader(WAV_DATA, isLong ? U32_MAX : u32(self.dataBytes)));
+		return out;
+	}
+}
