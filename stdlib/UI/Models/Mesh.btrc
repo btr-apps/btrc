@@ -104,25 +104,40 @@ public class Mesh {
 		}
 	}
 
-	/// `outline` as a cushion that is `height` high in the middle, to the front and to the back.
+	/// `outline` as a cushion that is `height` high where it's widest, to the front and to the back. How high it is at a place follows from how
+	/// far that is from the edge, so a circle becomes a ball that is pressed flat, and a corner of the outline doesn't go on as an edge.
 	public void addCushion(Pose pose, Outline outline, f32 height, i32 part) {
 		i64 steps = 8;
 		i64 columns = outline.points.length;
+		// From the edge to the middle: where the points of the front are, and how far each is from the edge.
+		Vector<f32x2> places = Vector<f32x2>((steps + 1) * columns);
+		Vector<f32> depths = Vector<f32>((steps + 1) * columns);
+		f32 widest = 0.0;
+		for (i64 row = 0; row <= steps; row += 1) {
+			f32 across = f32(Math.cos(Math.pi() / 2.0 * f64(row) / f64(steps)));
+			for point in outline.points {
+				f32 depth = row == 0 ? f32(0.0) : Math.max(outline.depthOf(point * across), f32(0.0));
+				places.push(point * across);
+				depths.push(depth);
+				widest = Math.max(widest, depth);
+			}
+		}
 		i64 first = self.points.length;
-		for (i64 row = 0; row <= 2 * steps; row += 1) {
-			f64 angle = Math.pi() / 2.0 * f64(row - steps) / f64(steps);
-			f32 across = f32(Math.cos(angle));
-			f32 up = f32(Math.sin(angle));
+		for (i64 row = -steps; row <= steps; row += 1) {
 			for (i64 column = 0; column < columns; column += 1) {
-				f32x2 at = outline.points[column];
-				f32x2 out = outline.normals[column];
-				// The gradient of how far out a point is, as a part of the way to the outline.
-				f32x2 slope = out * (across / Math.max(dot(at, out), f32(0.02)));
-				self.point(pose, f32x3(at.x * across, at.y * across, height * up), f32x3(slope.x, slope.y, up / height), part);
+				i64 index = Math.abs(row) * columns + column;
+				f32x2 at = places[index];
+				// `left` goes from 1 at the edge to 0 where it's highest, and `up` from 0 to 1.
+				f32 left = 1.0 - depths[index] / widest;
+				f32 up = sqrt(Math.max(1.0 - left * left, f32(0.0)));
+				f32x2 out = row == 0 ? outline.normals[column] : awayFrom(outline, at, widest * 0.06);
+				f32 side = row < 0 ? -1.0 : 1.0;
+				self.point(pose, f32x3(at.x, at.y, side * height * up), f32x3(out.x * left * height / widest, out.y * left * height / widest, side * up), part);
 			}
 		}
 		self.grid(first, 2 * steps + 1, columns, true);
 	}
+
 
 	/// A round rod from `from` to `to` with round ends.
 	public void addRod(f32x3 from, f32x3 to, f32 radius, i32 part) {
@@ -174,4 +189,12 @@ f32 edgeLine(i64 line, i64 steps, f32 half, f32 radius) {
 f32x3 onAxis(f32x3 at, i64 axis, f32 side) {
 	f32 out = at.z * side;
 	return axis == 2 ? f32x3(at.x, at.y, out) : (axis == 0 ? f32x3(out, at.x, at.y) : f32x3(at.y, out, at.x));
+}
+
+/// The way from `at` to the nearest edge of `outline`, with a length of 1 or less. What is `step` around it counts, so that it doesn't jump
+/// where another edge gets nearer.
+f32x2 awayFrom(Outline outline, f32x2 at, f32 step) {
+	f32 across = outline.depthOf(at - f32x2(step, 0.0)) - outline.depthOf(at + f32x2(step, 0.0));
+	f32 along = outline.depthOf(at - f32x2(0.0, step)) - outline.depthOf(at + f32x2(0.0, step));
+	return f32x2(across, along) / (2.0 * step);
 }

@@ -67,18 +67,40 @@ public class Outline {
 		return Outline(points);
 	}
 
-	/// A heart, from its tip at -`size` to the top of its two halves.
+	/// A heart that is about 2 `size` wide: two halves of a circle, two straight sides, and a tip that is a little round.
 	public static Outline heart(f32 size) {
+		f64 round = 0.07;
 		Vector<f32x2> points = Vector<f32x2>(ROUND_STEPS * 2);
-		for (i64 i = 0; i < ROUND_STEPS * 2; i += 1) {
-			f64 angle = 2.0 * Math.pi() * (f64(i) + 0.5) / f64(ROUND_STEPS * 2);
-			f64 side = Math.sin(angle);
-			f64 y = 13.0 * Math.cos(angle) - 5.0 * Math.cos(2.0 * angle) - 2.0 * Math.cos(3.0 * angle) - Math.cos(4.0 * angle);
-			// The curve goes with the clock from its notch, so x is mirrored.
-			points.push(f32x2(f32(-16.0 * side * side * side / 17.0), f32((y + 0.5) / 17.0)) * size);
+		arc(points, 0.0, round * Math.sqrt(2.0), round, -135.0, -45.0, ROUND_STEPS / 8);
+		side(points, round / Math.sqrt(2.0), round / Math.sqrt(2.0), 0.5, 0.5);
+		arc(points, 0.25, 0.75, Math.sqrt(2.0) / 4.0, -45.0, 135.0, ROUND_STEPS / 2);
+		arc(points, -0.25, 0.75, Math.sqrt(2.0) / 4.0, 45.0 + 180.0 / f64(ROUND_STEPS / 2), 225.0, ROUND_STEPS / 2 - 1);
+		side(points, -0.5, 0.5, -round / Math.sqrt(2.0), round / Math.sqrt(2.0));
+		Vector<f32x2> placed = Vector<f32x2>(points.length);
+		for point in points {
+			placed.push((point - f32x2(0.0, 0.56)) * (1.62 * size));
 		}
-		return Outline(points);
+		return Outline(placed);
 	}
+
+	/// How far inside of the line `at` is, or outside of it as a number below 0.
+	public f32 depthOf(f32x2 at) {
+		f32 nearest = 1.0e9;
+		bool isInside = false;
+		for (i64 i = 0; i < self.points.length; i += 1) {
+			f32x2 a = self.points[i] - at;
+			f32x2 b = self.points[(i + 1) % self.points.length] - at;
+			f32x2 way = b - a;
+			f32 share = clamp(-dot(a, way) / Math.max(dot(way, way), f32(1.0e-12)), 0.0, 1.0);
+			f32x2 off = a + way * share;
+			nearest = Math.min(nearest, dot(off, off));
+			if ((a.y > 0.0) != (b.y > 0.0) && a.x - a.y * way.x / way.y > 0.0) {
+				isInside = !isInside;
+			}
+		}
+		return isInside ? sqrt(nearest) : -sqrt(nearest);
+	}
+
 
 	public Outline moved(f32 x, f32 y) {
 		return Outline(self.points.map((f32x2 point) => point + f32x2(x, y)));
@@ -114,4 +136,21 @@ f32x2 outward(f32x2 a, f32x2 b) {
 	f32x2 way = b - a;
 	f32 length = length(way);
 	return length > 0.0 ? f32x2(way.y, -way.x) / length : f32x2(0.0, 0.0);
+}
+
+/// Adds a part of a circle around (`x`, `y`) to `points`, against the clock, with both of its ends. The angles are in degrees.
+void arc(Vector<f32x2> points, f64 x, f64 y, f64 radius, f64 from, f64 to, i64 steps) {
+	for (i64 step = 0; step <= steps; step += 1) {
+		f64 angle = (from + (to - from) * f64(step) / f64(steps)) * Math.pi() / 180.0;
+		points.push(f32x2(f32(x + radius * Math.cos(angle)), f32(y + radius * Math.sin(angle))));
+	}
+}
+
+/// Adds the points between two places to `points`, without the two.
+void side(Vector<f32x2> points, f64 fromX, f64 fromY, f64 toX, f64 toY) {
+	i64 steps = ROUND_STEPS / 4;
+	for (i64 step = 1; step < steps; step += 1) {
+		f64 share = f64(step) / f64(steps);
+		points.push(f32x2(f32(fromX + (toX - fromX) * share), f32(fromY + (toY - fromY) * share)));
+	}
 }
