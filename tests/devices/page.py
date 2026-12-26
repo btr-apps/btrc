@@ -60,7 +60,8 @@ READS, WRITES = 1 << 1, 1 << 6
 class Files:
     """WASI's calls on files, done here. Each returns the bytes of its answer."""
 
-    def __init__(self):
+    def __init__(self, room: Path):
+        self.room = room
         self.open: dict[int, int] = {}
         self.next, self.inside, self.lock = FOLDER + 1, Path(tempfile.gettempdir()).resolve(), threading.Lock()
 
@@ -77,8 +78,8 @@ class Files:
         return self.open[number]
 
     def path(self, name: bytes) -> Path:
-        """WASI's C library leaves out the `/` at the start, so a path can also be from the current folder."""
-        for path in (Path("/", os.fsdecode(name)), Path.cwd() / os.fsdecode(name)):
+        """WASI's C library leaves out the `/` at the start, so a path can also be from the program's folder."""
+        for path in (Path("/", os.fsdecode(name)), self.room / os.fsdecode(name)):
             if any(Path(os.path.realpath(each)).is_relative_to(self.inside) for each in (path, path.parent)):
                 return path
         raise PermissionError(errno.EACCES, "only temporary files")
@@ -166,8 +167,8 @@ class Files:
 class Page:
     """Serves one program to a browser of this computer, and waits for its result."""
 
-    def __init__(self, program: Path, arguments: list[str]):
-        self.exit, self.output, self.ended, self.files = 0, b"", threading.Event(), Files()
+    def __init__(self, program: Path, arguments: list[str], room: Path):
+        self.exit, self.output, self.ended, self.files = 0, b"", threading.Event(), Files(room)
         data = program.read_bytes()
         ours = OURS.replace("ARGUMENTS", json.dumps(arguments).replace("</", "<\\/"))
         page = web_chrome.page_of(data).decode().replace("<script", f"{ours}<script", 1)

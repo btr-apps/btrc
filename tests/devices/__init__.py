@@ -75,7 +75,6 @@ class Device:
     """What each kind of device answers. Only `run` has no answer here."""
 
     target, processor = "", ""
-    has_files = True  # whether a program there can read and write files
     shares_files = False  # whether these are the files of this computer
     lacks: dict[str, list[str]] = {}  # what it doesn't have, with the test files, classes or tests that are about that alone
 
@@ -136,8 +135,6 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
-    if (files := [*map(Path, files)]) and not here.has_files:
-        raise ValueError(f"btrc has no files on {name}, so it can't have {files[0].name}")
     program = here.built(Path(package).resolve())
     started(here)
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:

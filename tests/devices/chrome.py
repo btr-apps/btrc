@@ -20,7 +20,7 @@ GPUS = {"chrome": VULKAN, "chrome-one-thread": VULKAN,
 
 
 class Web(Device):
-    target, processor, has_files, shares_files = "web", "wasm32_threads", False, True  # the page asks its server for files
+    target, processor, shares_files = "web", "wasm32_threads", True  # the page asks its server for files
     lacks = {
         "a page has no files": ["test_system_files", "test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
                                 "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_mapped_file_normal_empty_errors_and_closes_e0141",
@@ -63,7 +63,7 @@ class Browser(Web):
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         os.environ.setdefault("BTRC_CHROME_HOME", str(HOME))
         gpu = () if GPUS[self.name] is VULKAN and sys.platform == "darwin" else GPUS[self.name]  # Metal needs no words
-        with (Page(program, arguments) as page,
+        with (Page(program, arguments, room) as page,
               web_chrome.Chrome(1000, 700, 1.0, timeout + 60, "--enable-unsafe-webgpu", *gpu) as chrome):
             chrome.open(page.url)
             return page.result(timeout, streams, chrome.told)
