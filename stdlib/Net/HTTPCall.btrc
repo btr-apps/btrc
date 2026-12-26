@@ -1,0 +1,58 @@
+//! HTTPCall: one request of an `HTTPClient` on its way to a server, and the answer on its way back.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPFraming;
+import Library.Net.URL;
+
+/// Whoever has it has it alone, so it can go from one thread to another.
+class HTTPCall {
+	const URL url;
+	const u16 port;
+	/// Whether the server may see the client's certificate, which it may not after a redirect to another one.
+	const bool showsIdentity;
+	/// When the answer has to be there, as a time of `Clock.monotonicNanos()`, or null.
+	const i64? deadlineNs;
+	/// What is asked. After an answer that isn't a redirect it's empty.
+	HTTPRequest request;
+	HTTPResponse? response = null;
+	/// Whether the answer is to be decompressed, because the client has asked for that and not the program.
+	bool takesCompressed = false;
+
+	HTTPCall(URL url, u16 port, bool showsIdentity, i64? deadlineNs, HTTPRequest request) {
+		self.url = url;
+		self.port = port;
+		self.showsIdentity = showsIdentity;
+		self.deadlineNs = deadlineNs;
+		self.request = request;
+	}
+
+	/// The call with its answer, which has nothing in common with this one. Only a redirect needs the request once more.
+	@exclusive HTTPCall after(@exclusive HTTPResponse response) {
+		HTTPRequest rest = HTTPRequest(self.request.method, "");
+		if (HTTPFraming.isRedirect(response.statusCode)) {
+			rest.headers = self.request.headers.clone();
+			rest.body = self.request.body.clone();
+			if (self.takesCompressed) {
+				// The client has added it, and does so again. Left here it would look like the program's own.
+				rest.headers.remove("Accept-Encoding");
+			}
+		}
+		HTTPCall done = HTTPCall(URL.parse(self.url.toString()), self.port, self.showsIdentity, self.deadlineNs, rest);
+		done.takesCompressed = self.takesCompressed;
+		done.response = response;
+		return done;
+	}
+
+	/// The same call once more, which has nothing in common with this one.
+	@exclusive HTTPCall again() {
+		HTTPRequest same = HTTPRequest(self.request.method, self.request.target, self.request.headers.clone(), self.request.body.clone());
+		HTTPCall next = HTTPCall(URL.parse(self.url.toString()), self.port, self.showsIdentity, self.deadlineNs, same);
+		next.takesCompressed = self.takesCompressed;
+		return next;
+	}
+
+	/// What tells the connections apart that this call can use from the others.
+	string origin() {
+		return f"{self.url.scheme} {self.url.host.toLowerASCII()} {self.port} {self.showsIdentity}";
+	}
+}

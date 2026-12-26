@@ -14,10 +14,12 @@ from typing import NamedTuple
 
 from . import bounds, ownership, rules
 from .lexer import location
-from .loader import Type
+from .loader import TYPE, Type
 from .lowering import located
+from .parser import LEAF, MANY, NODE
+from .reader import LITERAL
 from .reading import Reading
-from .recovery import collect_facts, extract_doc, fmt_sig, left_out, offset_of, tok_span
+from .recovery import collect_facts, described, extract_doc, fmt_sig, left_out, offset_of, tok_span
 from .symbol_table import CheckError, Local, SymbolTable, UserType, Word, usable
 from .types import Checker
 
@@ -100,18 +102,31 @@ class Places:
 
             errors, found = self.checked(json.loads(job.input["tree"]), start)
             known = {**(found or {"names": [], "captures": []}), "errors": [*map(located, errors)]}
+            known["names"] += self.types_in(real, json.loads(job.input["tree"]))
             if len(self.facts_cache) >= KEPT:
                 del self.facts_cache[next(iter(self.facts_cache))]
         self.facts_cache[job.key] = known  # as the last one
         return known
+
+    def types_in(self, path: str, tree: list) -> Iterator[tuple]:
+        """The types that a declaration names, also inside of other types. The checker only knows the whole of those."""
+        visible, patterns, nodes = self.query(("types", path)) or {}, self.prog.language.grammar.patterns, [tree]
+        for node in nodes:  # which grows
+            inner = node[-1] if node[0] in (NODE, MANY) else ()
+            nodes += inner
+            for each in inner if node[0] == NODE and patterns[node[1]][0].kind == TYPE else ():
+                if each[0] == LEAF and each[2] in visible:
+                    yield each[1], each[2], each[2], ("global", visible[each[2]][1], each[2]), "TypeName"
 
     def names(self, path: str, declared: dict) -> Iterator[Name]:
         """What is known about a declaration's tokens. Its own name comes first, without a check."""
         made, tokens, label = declared["declares"], self.prog.tokens(path), declared["label"]
         if made.get("derived") or declared.get("implicit"):
             return
-        at = made.get("token") if made["name"] else None
-        own = [(at, "", "", ("global", self.query(("module", path)), label), made["kind"])] if at is not None else []
+        own, kind, at = [], made.get("kind"), made.get("token") if made["name"] else None
+        if at is not None:
+            said = described(self.prog.language, made, label, made["labels"]) if kind == "Function" else ""
+            own = [(at, said, said, ("global", self.query(("module", path)), label), kind)]
         for facts in (lambda: own, lambda: self.decl_facts(path, declared)["names"]):
             for token, type, detail, place, kind in facts():
                 if (span := tok_span(declared, tokens, token)) is None:
@@ -183,6 +198,9 @@ class Places:
             return span and self.place(real, span[0], label)
         if (found := self.declaration(of, label)) is None:
             return None
+        found = found[0], next((each for each in self.query(("parse", found[0]))["declarations"] if (  # an operator's
+            each["label"] == label and described(self.prog.language, each["declares"], label,
+                                                 each["declares"]["labels"]) == name.detail)), found[1])
         start = next((each.start for each in self.names(*found) if each.declares and each.place == name.place),
                      self.prog.starts(found[0])[found[1]["first"]])
         return self.place(found[0], start, last_of(label))
@@ -268,7 +286,9 @@ class Places:
         elif sought := self.sought(real, start, end):
             reading, found = sought
             known, *member = found.args if isinstance(found, Reached) else ([],)
-            if named := next((each for each, *_ in reading.parsed["imports"] if SOUGHT in each), None):
+            if words := self.written(source[:start]):
+                yield from ((word, "keyword", "") for word in words)
+            elif named := next((each for each, *_ in reading.parsed["imports"] if SOUGHT in each), None):
                 before = named.partition(SOUGHT)[0]
                 yield from ((each[len(before):].partition(".")[0], "Module", each) for each in sorted(table["names"])
                             if each.startswith(before))
@@ -283,14 +303,22 @@ class Places:
                 yield from ((name, "TypeName", name) for name in sorted(self.query(("types", real)) or ()))
                 yield from ((word, "keyword", "") for word in sorted(self.prog.language.keywords))
 
+    def written(self, before: str) -> list[str]:
+        """The words that the language itself has after the word and the symbol at the end of a text."""
+        last = re.search(r"(\w+)\s*(\W)\s*$", before[-200:])
+        parts = [each.parts for each, *_ in self.prog.language.grammar.patterns] if last else ()
+        return sorted({third[1] for each in parts for first, second, third in zip(each, each[1:], each[2:])
+                       if (first, second, third[0]) == ((LITERAL, last[1]), (LITERAL, last[2]), LITERAL)})
+
     def members(self, table: SymbolTable, type: Type | None, itself: bool) -> Iterator[tuple]:
         """The members of a type that can be used here: of the type itself, or of a value of it."""
         for each in [type, *table.types.inherited(type.name)] if isinstance(type, UserType) else ():
             def usable(name: str, access: str) -> bool:
                 return table.hidden(None, name, access, each.shape["package"], each.name) is None
 
-            for name, (field, access, *_) in sorted((each.static_fields if itself else each.fields).items()):
-                if usable(name, access):
+            cases = each.shape.get("variants") or ()
+            for name, (field, access, *_) in sorted({**each.static_fields, **each.fields}.items()):
+                if itself == (name in cases or name in each.static_fields) and usable(name, access):
                     yield name, "Field", self.prog.language.spell(field)
             for name, overloads in sorted(each.functions.items()):
                 if own := [one for one in overloads if one["object"] != itself and usable(name, one["access"])]:
