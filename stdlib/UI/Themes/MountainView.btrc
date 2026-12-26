@@ -218,12 +218,12 @@ public class MountainView extends DrawnTheme {
 
 	/// The newer field: filled, with the same corners all around and no line below. Only the caret says that it has the keys.
 	public override Look field(Part part) {
-		Look look = part.isWrong ? self.on(part, ColorRole.ErrorContainer, ColorRole.OnErrorContainer, MEDIUM) : self.on(part, groundOn(part), ColorRole.OnSurface, MEDIUM);
+		Look look = part.isWrong ? self.on(part, ColorRole.ErrorContainer, ColorRole.OnErrorContainer, MEDIUM) : self.on(part, MountainView.groundOn(part), ColorRole.OnSurface, MEDIUM);
 		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
 	}
 
 	public override Look searchField(Part part) {
-		Look look = self.on(part, groundOn(part) == ColorRole.SurfaceContainer ? ColorRole.SurfaceContainerHigh : ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
+		Look look = self.on(part, MountainView.groundOn(part) == ColorRole.SurfaceContainer ? ColorRole.SurfaceContainerHigh : ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
 		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
 	}
 
@@ -311,7 +311,7 @@ public class MountainView extends DrawnTheme {
 
 	/// The chosen one is round, and the others have small corners where they meet.
 	public override Look segment(Part part) {
-		Look look = part.isOn ? self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0) : self.on(part, groundOn(part), ColorRole.OnSurfaceVariant, 0.0);
+		Look look = part.isOn ? self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0) : self.on(part, MountainView.groundOn(part), ColorRole.OnSurfaceVariant, 0.0);
 		f64 round = self.half(part);
 		f64 inner = part.isPressed ? EXTRA_SMALL : part.isOn ? round : bySize(part.scale, EXTRA_SMALL, SMALL, SMALL, LARGE);
 		return self.withTouch(look.round(self.inRow(part, round, inner)), part);
@@ -441,10 +441,10 @@ public class MountainView extends DrawnTheme {
 		if (piece == Piece.Badge) {
 			return TextStyle(self.face, 11.0, 16.0, 500.0, 0.0045, cut = 18.0);
 		}
-		if (part.scale == Scale.Huge && isControl(piece)) {
+		if (part.scale == Scale.Huge && MountainView.isControl(piece)) {
 			return TextStyle(self.face, 24.0, 32.0, 500.0);
 		}
-		if (role == Font.Body && isControl(piece)) {
+		if (role == Font.Body && MountainView.isControl(piece)) {
 			return part.scale == Scale.Large ? TextStyle(self.face, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
 		}
 		switch (role) {
