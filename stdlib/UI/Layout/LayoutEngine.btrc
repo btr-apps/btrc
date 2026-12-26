@@ -119,7 +119,7 @@ public class LayoutEngine {
 		if (known.isKnown) {
 			return known;
 		}
-		TextExtent whole = self.texts.measure(st.slotHandles[s], NodeStorage.shownText(st, s), st.fonts[s]);
+		TextExtent whole = self.texts.measure(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s));
 		LaidText laid = LaidText(true, whole, 0.0, 0, whole.lines);
 		st.laidTexts[s] = laid;
 		return laid;
@@ -134,9 +134,9 @@ public class LayoutEngine {
 		string text = NodeStorage.shownText(st, s);
 		f64 word = laid.whole.width;
 		if (text.contains(" ")) {
-			word = self.texts.measure(st.slotHandles[s], text.replace(" ", "\n"), st.fonts[s]).width;
+			word = self.texts.measure(st.slotHandles[s], text.replace(" ", "\n"), st.fontOf(s)).width;
 			// A backend counts the lines of the text that it has measured last.
-			self.texts.measure(st.slotHandles[s], text, st.fonts[s]);
+			self.texts.measure(st.slotHandles[s], text, st.fontOf(s));
 		}
 		st.laidTexts[s] = LaidText(true, laid.whole, laid.width, laid.broken, laid.lines, word);
 		return word;
@@ -231,7 +231,7 @@ public class LayoutEngine {
 			if (width > 0.0 && width < laid.whole.width - COLUMN_EPS) {
 				if (width != broken) {
 					broken = width;
-					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fonts[s], width);
+					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s), width);
 				}
 				lines = brokenLines;
 			}

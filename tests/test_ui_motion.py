@@ -47,12 +47,14 @@ void main() {
 	UISession session = UISession.withBackend(backend, 200.0, 400.0, 120.0);
 	try {
 		State<bool> isOpen = State(true);
+		State<bool> isThere = State(false);
 		State<f64> width = State(100.0);
 		View top = UI.label("top").height(100.0).visible(isOpen.value);
 		View inner = UI.label("inner").height(20.0);
 		View below = UI.column([inner], gap = 0.0);
 		View side = UI.column([], gap = 0.0).align(LayoutAlign.Start);
-		UI.window("Motion", 200, 400).body(UI.column([top, below, side], gap = 0.0).animate()).mount(session.host);
+		View late = UI.label("late").visible(isThere.value);
+		UI.window("Motion", 200, 400).body(UI.column([top, below, side, late], gap = 0.0).animate()).mount(session.host);
 		session.host.bind(side.handle, (live) => { live.tree.setPreferredSize(side.handle, width.value, 10.0); });
 		ViewTree tree = session.tree;
 		session.sync();
@@ -100,6 +102,15 @@ void main() {
 		f64 second = backend.sizes[side.handle].width || 0.0;
 		rest(session, backend);
 		Console.print(f"width: {first}, then more {second > 100.0 && second < 180.0}, at last {backend.sizes[side.handle].width || 0.0}");
+
+		// A view that was hidden from the start fades like any other when it comes.
+		isThere.value = true;
+		session.sync();
+		f64 begin = tree.opacityOf(late.handle);
+		session.frame(FRAME, () => {});
+		f64 next = tree.opacityOf(late.handle);
+		rest(session, backend);
+		Console.print(f"the first time: {begin}, then more {next > 0.0 && next < 1.0}, at last {tree.opacityOf(late.handle)}");
 
 		// A frame needs no memory.
 		isOpen.value = true;
@@ -192,7 +203,7 @@ void main() {
 		Command press = commands.action("press", "Press", () => {});
 		Vector<View> buttons = [];
 		for (i64 i = 0; i < 30; i += 1) { buttons.push(UI.button(press).height(30.0)); }
-		View scroll = UI.scroll(UI.column(buttons, gap = 0.0));
+		View scroll = UI.scroll(UI.column(buttons, gap = 0.0).animate());
 		UI.window("Focus", 200, 200).body(scroll).mount(session.host);
 		session.sync();
 		session.host.setFocus(buttons[20].handle);
@@ -213,7 +224,8 @@ void main() {
 		f64 from = session.tree.viewportScrollYOf(scroll.handle);
 		session.dispatchEvent(UISyntheticEvent.Scroll(scroll.handle, 0.0, 10.0));
 		rest(session, backend);
-		Console.print(f"a scroll wins {session.tree.viewportScrollYOf(scroll.handle) == from + 10.0}");
+		// What a person scrolls is under the finger, also when it has a spring.
+		Console.print(f"a scroll wins {session.tree.viewportScrollYOf(scroll.handle) == from + 10.0}, {backend.shiftCount} shifts");
 		backend.isCalm = true;
 		session.readColorsAgain();
 		session.host.setFocus(buttons[29].handle);
@@ -225,6 +237,8 @@ void main() {
 
 
 class Motion(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+
     def test_a_view_goes_to_its_place_and_fades_when_it_comes_or_goes(self):
         self.assertEqual(self._run_ui_prog(PLACES), [
             "at first: 0 shifts, asked 1",
@@ -236,6 +250,7 @@ class Motion(test_stdlib_ui.UiProgram):
             "at rest: 0, opacity 1, in less than a second true",
             "gone: false false, opacity 1, 0",
             "width: 100, then more true, at last 180",
+            "the first time: 0, then more true, at last 1",
             "allocations: 0",
             "a resize: 0 shifts, 100 wide",
             "less motion on the way: false, 0",
@@ -253,7 +268,7 @@ class Motion(test_stdlib_ui.UiProgram):
 
     def test_the_focus_glides_into_view(self):
         self.assertEqual(self._run_ui_prog(LISTS), [
-            "one frame: 0", "on the way true, goes on true, at rest 472", "a scroll wins true", "less motion: 700"])
+            "one frame: 0", "on the way true, goes on true, at rest 472", "a scroll wins true, 0 shifts", "less motion: 700"])
 
 
 if __name__ == "__main__":

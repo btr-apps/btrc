@@ -331,6 +331,8 @@ void main() {
 
 
 class Form(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+
     def test_what_has_the_focus_is_in_view(self):
         self.assertEqual(self._run_ui_prog(FOCUS), [
             # The text of the field with the focus, where it is in the window, and how far the form and the list in it are scrolled.
