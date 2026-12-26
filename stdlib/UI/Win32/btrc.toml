@@ -47,7 +47,7 @@ module = "Library.UI.Win32.RawWin32"
 os = ["windows"]
 sdk-header = ["windows.h", "winuser.h", "wingdi.h", "winbase.h", "libloaderapi.h", "memoryapi.h", "processthreadsapi.h", "dwmapi.h", "uxtheme.h", "commctrl.h"]
 symbols = [
-	"CreateActCtxW", "GetSystemDirectoryW", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW", "createControl",
+	"CreateActCtxW", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW", "createControl",
 	"DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen",
 	"ScreenToClient", "AdjustWindowRectExForDpi", "GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW",
 	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
@@ -88,11 +88,11 @@ dmSize = "size"
 "WNDCLASSEXW.lpszClassName" = "text"
 "ACTCTXW.lpSource" = "text"
 "ACTCTXW.lpAssemblyDirectory" = "text"
+"ACTCTXW.lpResourceName" = "text"
 "MENUITEMINFOW.dwTypeData" = "text"
 
 [native.bindings.overrides]
-CreateActCtxW = { status = "invalidWin" }
-GetSystemDirectoryW = { status = "none", parameters = { arg0 = "buffer:arg1" } }
+CreateActCtxW = { status = "none" }
 SetProcessDpiAwarenessContext = { status = "none", parameters = { arg0 = "as:u64" } }
 GetClassInfoExW = { parameters = { arg0 = "null", arg1 = "wide_text", arg2 = "handle:WNDCLASSEXW" } }
 RegisterClassExW = { status = "none", parameters = { arg0 = "handle:WNDCLASSEXW" } }

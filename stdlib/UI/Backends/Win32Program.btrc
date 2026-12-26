@@ -2,8 +2,7 @@
 //!
 //! Windows calls one function for the messages of all windows. Each window has a number that says whose it is.
 
-import Library.Interop.Windows.WideString;
-import Library.System.{Directory, File, Path};
+import Library.Interop.Windows.{WidePath, WideString};
 import Library.UI.Backends.{Win32AppIcon, Win32Constants, Win32Drawing, Win32Menus, Win32Palette, Win32Text};
 import Library.UI.Services.Win32FileDialog;
 import Library.UI.Win32.{RawCommonControls, RawDirect2D, RawShell, RawWin32, RawWin32Events};
@@ -14,8 +13,10 @@ const string WINDOW_CLASS = "btrc";
 const string PLAIN_CLASS = "#32770";
 /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`: a window has the pixels of the display that it is on.
 const u64 PER_MONITOR_AWARE = 0xFFFFFFFFFFFFFFFC;
-/// What asks Windows for version 6 of the common controls.
-const string CONTROLS_MANIFEST = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><dependency><dependentAssembly><assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/></dependentAssembly></dependency></assembly>";
+/// Where `shell32.dll` has the manifest that asks for version 6 of the common controls.
+const string CONTROLS_MANIFEST = "#124";
+const u32 ACTCTX_ASSEMBLY_DIRECTORY = 0x04;
+const u32 ACTCTX_RESOURCE_NAME = 0x08;
 const u32 ACTCTX_PROCESS_DEFAULT = 0x10;
 /// Buttons, fields, lists, sliders, progress bars and tabs.
 const u32 ALL_CONTROLS = 0x40FF;
@@ -118,24 +119,17 @@ class Win32Program {
 		});
 	}
 
-	/// Asks for version 6 of the common controls for all of the program. Windows takes that only from a file, and reads it now. A program
-	/// that has it in its own file already keeps that.
+	/// Asks for version 6 of the common controls for all of the program, with the manifest that Windows has for its own shell. One in a file of
+	/// ours took up to seconds, since a virus scanner looks at each new file. A program that has a manifest in itself keeps that. Without
+	/// either, the controls are those of version 5, which only look older, as in Wine.
 	private static void askForControls() {
-		try {
-			string folder = Directory.makeTempDir("btrc_controls_");
-			try {
-				string path = Path.join(folder, "controls.manifest");
-				File.writeText(path, CONTROLS_MANIFEST);
-				ACTCTXW wanted = ACTCTXW();
-				wanted.lpSource = utf8ToWideNullTerminated(path);
-				wanted.dwFlags = ACTCTX_PROCESS_DEFAULT;
-				CreateActCtxW(wanted);
-			} finally {
-				Directory.removeAll(folder);
-			}
-		} catch (IError ignored) {
-			// The controls of version 5 work too. They only look older.
-		}
+		string folder = systemDirectory();
+		ACTCTXW wanted = ACTCTXW();
+		wanted.lpSource = utf8ToWideNullTerminated(f"{folder}\\shell32.dll");
+		wanted.lpAssemblyDirectory = utf8ToWideNullTerminated(folder);
+		wanted.lpResourceName = utf8ToWideNullTerminated(CONTROLS_MANIFEST);
+		wanted.dwFlags = ACTCTX_ASSEMBLY_DIRECTORY | ACTCTX_RESOURCE_NAME | ACTCTX_PROCESS_DEFAULT;
+		CreateActCtxW(wanted);
 	}
 
 	/// Asks Windows again what the person has chosen, and returns whether something is another one.
