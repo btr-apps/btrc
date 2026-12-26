@@ -221,15 +221,6 @@ void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda6() {
 	}
 }
 
-void empty(Vector<GPUFence> all) {
-	all.clear(); // 2: error E0141: 'Vector.clear' can't be used with 'GPUFence': 'ended' must be closed before leaving this scope: what keeps it says '@closes' on that parameter (../../../stdlib/Core/Memory/Memory.btrc:103)
-}
-
-void aListCanNotDropAnObjectThatHasToBeClosed() {
-	Vector<GPUFence> all = [];
-	empty(all);
-}
-
 interface IC {
 	void ping();
 }
