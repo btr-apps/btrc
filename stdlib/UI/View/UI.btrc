@@ -278,7 +278,7 @@ public class UI {
 		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
 			host.tree.setValue(node, now);
 		});
-		return parameter != null ? UI.named(slider, parameter.label) : slider;
+		return parameter != null ? slider.labeled(parameter.label) : slider;
 	}
 
 	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that
@@ -328,7 +328,7 @@ public class UI {
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
-		return field != null ? UI.named(typed, field.label) : typed;
+		return field != null ? typed.labeled(field.label) : typed;
 	}
 
 	/// A switch for `value`. A document's flag brings its label, and turning it is one undo step.
@@ -341,7 +341,7 @@ public class UI {
 		}).bind<bool>(() => value.value, (host, node, now) => {
 			host.tree.setChecked(node, now);
 		});
-		return field != null ? UI.named(toggle, field.label) : toggle;
+		return field != null ? toggle.labeled(field.label) : toggle;
 	}
 
 	/// How much of something is done, from 0 to 1.
@@ -362,14 +362,7 @@ public class UI {
 		}).bind<i64>(() => value.value, (host, node, now) => {
 			host.tree.setSelectedIndex(node, now);
 		});
-		return UI.named(picker, value.label);
-	}
-
-	/// Gives a control the label of its value: a form writes it, and a screen reader says it.
-	private static View named(View control, string label) {
-		return control.labeled(label).with((host, node) => {
-			host.tree.setARIALabel(node, label);
-		});
+		return picker.labeled(value.label);
 	}
 
 	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(photos)`.
@@ -417,6 +410,7 @@ public class UI {
 		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
 		return View(ControlKind.Viewport).grow().with((host, node) => {
 			shown.node = node;
+			host.handlersFor(node).isList = true;
 			if (selection != null) {
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);
@@ -497,7 +491,7 @@ public class UI {
 					commands.press(command.value.name);
 				});
 			}).enabled(commands.isEnabled(command.value.name));
-		}, ItemLayout.SystemRows).grow();
+		}, ItemLayout.SystemRows).labeled("Commands").grow();
 		return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
 	}
 

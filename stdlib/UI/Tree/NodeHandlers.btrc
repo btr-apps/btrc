@@ -26,6 +26,8 @@ class NodeHandlers {
 	@ui Function<bool(KeyChord)>? key = null;
 	/// Selects the item that the node shows, and returns whether it wasn't selected yet. A menu does it before it opens.
 	@ui Function<bool()>? selectItem = null;
+	/// Whether the node shows a list, also when there is nothing in it.
+	bool isList = false;
 	/// The item that the node is the cell of.
 	@ui Function<ShownItem()>? shownItem = null;
 	/// How deep the row of a tree is, and whether it's open, or null when nothing is below it.

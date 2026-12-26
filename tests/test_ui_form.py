@@ -329,9 +329,63 @@ void main() {
 }
 """
 
+NAMES = """import Library.Commands.{Commands, Parameter};
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.Rect;
+import Library.Image.Image;
+import Library.Testing.UI.LayoutAudit;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.{Canvas, UI, View};
+
+void main() {
+	UISession session = UISession.headless(400, 800, 60.0);
+	try {
+		Commands commands = session.commands;
+		Parameter volume = commands.number("volume", "Volume", 0.5);
+		StateList<string> songs = StateList<string>([]);
+		State<string> searched = State("");
+		Vector<View> named = [
+			UI.items<string>(songs, (song) => UI.label(song.value)).height(20.0).labeled("Songs"),
+			UI.canvas((_scene) => {}).height(20.0).labeled("Waveform"),
+			UI.image(Image.allocate(2, 2)).size(20.0, 20.0).labeled("Cover"),
+			UI.textField(searched, "Name").labeled("Find"),
+			UI.slider(volume),
+			UI.slider(volume).labeled("Loudness"),
+			UI.column([UI.label("inside")]).labeled("Group"),
+			UI.button(commands.action("out", "Sign Out", () => {})).labeled("Account"),
+			UI.label("1.2 ms").labeled("Latency"),
+			UI.scroll(UI.label("text")).height(20.0).labeled("Notes").describe("What I wrote"),
+			UI.scroll(UI.label("text")).height(20.0).describe("What I wrote").labeled("Notes")
+		];
+		Vector<View> without = [UI.items<string>(songs, (song) => UI.label(song.value)).height(20.0).id("songs"), UI.canvas((_scene) => {}).height(20.0).id("waveform")];
+		UI.window("Names", 400, 800).body(UI.column([UI.form([UI.section("In a form", [named[0], named[4], named[9]])]).height(300.0), UI.column(named.slice(1, 4)), UI.column(named.slice(5, 9)), named[10], UI.column(without)])).mount(session.host);
+		session.sync();
+		Vector<string> names = ["a list", "a canvas", "a picture", "a field", "a slider", "another label", "a column", "a button", "a text", "described after", "described before"];
+		for (i64 i = 0; i < names.length; i += 1) {
+			UIInspectNode? seen = session.host.inspectNode(named[i].handle);
+			if (seen != null) { Console.print(f"{names[i]}: {seen.ariaLabel.isEmpty ? seen.title.isEmpty ? seen.text : seen.title : seen.ariaLabel}, {seen.role}"); }
+		}
+		for found in LayoutAudit.audit(session).violations {
+			if (found.code == "unnamed_view" || found.code == "unnamed_control") { Console.print(f"{found.severity} {found.message}"); }
+		}
+	} finally { session.close(); }
+}
+"""
+
 
 class Form(test_stdlib_ui.UiProgram):
-    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing", "Library.Testing.UI")
+
+    def test_a_label_is_also_the_name_for_a_screen_reader(self):
+        """In a form and outside of one. What an app has given no name is found by the audit, as a warning."""
+        self.assertEqual(self._run_ui_prog(NAMES), [
+            "a list: Songs, list", "a canvas: Waveform, canvas", "a picture: Cover, img", "a field: Find, textbox", "a slider: Volume, slider",
+            "another label: Loudness, slider", "a column: Group, grid", "a button: Sign Out, button", "a text: 1.2 ms, text",
+            "described after: What I wrote, scrollarea", "described before: What I wrote, scrollarea",
+            'QASeverity.Warning list "songs" has no name for a screen reader: `labeled` or `describe` gives it one',
+            'QASeverity.Warning Canvas "waveform" has no name for a screen reader: `labeled` or `describe` gives it one'])
 
     def test_what_has_the_focus_is_in_view(self):
         self.assertEqual(self._run_ui_prog(FOCUS), [

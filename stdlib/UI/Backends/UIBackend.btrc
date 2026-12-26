@@ -100,7 +100,8 @@
 //! `reducesMotion` is what the person has chosen in the system. Then nothing moves, and all of it is at its end at once. When they
 //! change that, the backend calls `session.readColorsAgain()`.
 //!
-//! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. A cell of a list also tells which item it shows:
+//! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. What the app names with `labeled` has that in
+//! `ariaLabelOf`, and `isListOf(host, node)` says that a node is a list, for "Songs, list". A cell of a list also tells which item it shows:
 //! `shownItemOf(host, node)` gives its place, the count of all items, and whether it's selected. In a tree it also gives the level and
 //! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
 //! works that out when the system asks, and nobody keeps it. Where the system has to be told, `PROP_BIT_ITEM` says when.
