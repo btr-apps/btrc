@@ -16,7 +16,6 @@ import os
 import platform
 import random
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -24,6 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import real_headers
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3
 
@@ -513,11 +513,12 @@ class TestNothingIsLeftBehind(LimitsTestCase):
         # another version of a compiler, or another processor, needs a little more. If this fails, a function between that one and those with the
         # words that are left computes with a secret and needs the annotation. An argument that is a number belongs to the caller, and without
         # optimization the C compiler has it in the caller's variables, so -O0 leaves those two functions out.
-        for name, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3")):
+        for name, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3"), ("clang", "-O0")):
             with self.subTest(compiler=name, options=options):
-                if shutil.which(name) is None:
-                    self.skipTest(f"needs {name}")
-                program = self.program(name, f"{options} -DBTRC_BELOW={6144 if options == '-O0' else 1536}")
+                found = real_headers.c_compiler(name)
+                if found is None:
+                    raise real_headers.missing(self.id(), name)
+                program = self.program(found, f"{options} -DBTRC_BELOW={6144 if options == '-O0' else 1536}")
                 self.assertGreater(len(self.differing(program, "careless", secrets[""])[0]), 8, "the search finds nothing")
                 self.assertTrue(self.differing(program, "copy", secrets[""])[1] or not has_high, "the search finds nothing in registers")
                 operations = [each for each in OPERATIONS if options != "-O0" or each not in ("place two", "place four")]
