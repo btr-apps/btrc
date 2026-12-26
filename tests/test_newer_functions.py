@@ -3,17 +3,21 @@
     python3 -m unittest tests.test_newer_functions
 """
 
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import shared_tools  # noqa: E402, F401
 from native_macos import live_macos  # noqa: E402
+from test_xplat_binder_more import _build_intent_class  # noqa: E402
 
 from btrc import build  # noqa: E402
 
@@ -56,6 +60,30 @@ void main() {
 		}
 	}
 }
+"""
+JAVA = """[package]
+name = "Newer"
+stdlib = ["Library.Core"]
+
+[[native.bindings]]
+module = "Newer.Intent"
+conventions = "android"
+sdk-jar = ["android.jar"]
+symbols = [{symbols}]
+{more}"""
+VERSIONS = """<?xml version="1.0" encoding="utf-8"?>
+<api version="3">
+	<class name="android/content/Intent" since="1">
+		<extends name="java/lang/Object"/>
+		<implements name="android/os/Later" since="98"/>
+		<method name="&lt;init>(Ljava/lang/String;)V"/>
+		<method name="echoBytes([B)[B" since="97"/>
+	</class>
+	<class name="android/os/Later" since="5">
+		<extends name="java/lang/Object"/>
+		<method name="getAction()Ljava/lang/String;"/>
+	</class>
+</api>
 """
 
 
@@ -104,6 +132,31 @@ class NewerFunctions(unittest.TestCase):
         self.assertEqual([], self.said(package, "macos"))
         [made] = package.glob("build/bindings/macos/Newer.Raw.btrc")
         self.assertIn("this computer's system is too old for it, it needs macOS 99.1", made.read_text())
+
+    def test_java_has_the_versions_in_a_file_of_the_sdk(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        package, sdk = Path(folder.name).resolve() / "Newer", Path(folder.name).resolve() / "sdk"
+        for each in (package, sdk / "data"):
+            each.mkdir(parents=True)
+        with zipfile.ZipFile(sdk / "android.jar", "w") as jar:
+            jar.writestr("android/content/Intent.class", _build_intent_class())
+        (package / "Program.btrc").write_text("import Newer.Intent;\n\nvoid main() {}\n")
+
+        def said(*names: str, more: str = "") -> list[str]:
+            (package / "btrc.toml").write_text(JAVA.format(symbols=", ".join(f'"Intent.{each}"' for each in names), more=more))
+            return self.said(package, "android")
+
+        with mock.patch.dict(os.environ, {"SDKROOT": str(sdk)}):
+            self.assertEqual([], said("new", "ints", "echoBytes", "getAction"))  # an SDK without the file says nothing
+            (sdk / "data" / "api-versions.xml").write_text(VERSIONS)
+            self.assertEqual([], said("new", "ints"))
+            for name, version in (("echoBytes", 97), ("getAction", 98)):
+                with self.subTest(name):
+                    [error] = said("new", name)
+                    self.assertIn(f"'Intent.{name}' needs Android API level {version}, and a program can run on a system from 28 on",
+                                  error)
+            self.assertEqual([], said("new", "echoBytes", more='\n[native.bindings.overrides."Intent.echoBytes"]\nnewer = true\n'))
 
     @live_macos
     def test_a_method_that_this_system_lacks_throws(self):

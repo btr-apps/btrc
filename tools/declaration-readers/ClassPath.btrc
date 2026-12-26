@@ -1,7 +1,7 @@
 //! ClassPath: the class files and the archives of them that a binding names. The path of a file in an archive is the name of its
 //! class, so only the classes that the binding wants are opened, and those that these mention.
 
-import DeclarationReaders.{ClassFile, Declarations};
+import DeclarationReaders.{ClassFile, Declarations, Versions};
 import Library.Core.Compression.{CompressionError, Zip};
 
 /// Where a class is: an entry of an archive, or a file of its own.
@@ -16,14 +16,14 @@ struct ClassPlace {
 		self.data = data;
 	}
 
-	ClassFile open(Wanted wanted) {
+	ClassFile open(Wanted wanted, Versions? versions = null) {
 		ZipReader? archive = self.archive;
 		if (archive == null) {
-			return ClassFile(self.data, self.origin, wanted);
+			return ClassFile(self.data, self.origin, wanted, versions);
 		}
 		try {
 			string entry = self.origin.sliceFrom(self.origin.indexOf("!") + 1);
-			return ClassFile(archive.readEntry(entry, 16777216), self.origin, wanted);
+			return ClassFile(archive.readEntry(entry, 16777216), self.origin, wanted, versions);
 		} catch (CompressionError error) {
 			throw FormatError(f"{self.origin}: {error.message()}");
 		}
@@ -44,6 +44,8 @@ public class ClassPath {
 	const Found found;
 	/// The places of the classes with a name, both `android/os/PowerManager` and the short `PowerManager`.
 	Map<string, Vector<ClassPlace>> places = {};
+	/// What the SDK says of the versions of its classes, if its file is there.
+	Versions? versions = null;
 	/// Of each class that was asked for, whether it can be closed.
 	private Map<string, bool> closeable = {};
 
@@ -52,9 +54,15 @@ public class ClassPath {
 		self.found = found;
 	}
 
-	/// Adds a class file, or an archive of them. Of two classes with one name the first counts.
+	/// Adds a class file, an archive of them, or an SDK's file of versions. Of two classes with one name the first counts.
 	public void add(string path, const MemoryRange<u8> data) {
 		string origin = fileName(path);
+		for name in self.wanted.words("java_versions") {
+			if (origin.endsWith(fileName(name))) {
+				self.versions = Versions(data);
+				return;
+			}
+		}
 		i64 dot = origin.lastIndexOf(".");
 		if (dot < 0 || !self.wanted.words("java_jar_ext").has(origin.sliceFrom(dot))) {
 			ClassPlace place = ClassPlace(origin, null, data);
@@ -97,7 +105,7 @@ public class ClassPath {
 		Set<string> mentioned = Set<string>();
 		for owner in self.wanted.owners {
 			for place in self.places[owner] || [] {
-				ClassFile file = place.open(self.wanted);
+				ClassFile file = place.open(self.wanted, self.versions);
 				file.typeInto(self.found, self.canBeClosed(file.name));
 				file.membersInto(self.found, mentioned);
 			}
