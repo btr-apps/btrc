@@ -12,10 +12,12 @@ import math
 import random
 import struct
 from fractions import Fraction
+from functools import cache
+from typing import NamedTuple
 
 from gpu_software_shaders import MSL
 
-PRELUDE = """import Library.Core.Bytes.Bytes;
+PRELUDE = """import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Memory.Runtime;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
@@ -440,10 +442,10 @@ void sampled(Rig rig, string name, string shader, SamplerDesc how, GPUTexture te
 	printWords(name, eachItem(rig, shader, tex, how, at), 0, at.length / 4);
 }
 
-/// The same for a texture of one level with several slices or faces, whose texels are `texels`, 4 bytes each.
+/// The same for a texture of one level with several slices or faces, whose texels are `texels`.
 void sampledSlices(Rig rig, string name, string shader, SamplerDesc how, GPUTextureDesc desc, MemoryRange<u8> texels, MemoryRange<u8> at) {
 	GPUTexture tex = rig.dev.createTextureWithDesc(desc); try {
-		MemoryRange<u8> slice = MemoryRange.allocate<u8>(i64(tex.width) * i64(tex.height) * 4);
+		MemoryRange<u8> slice = MemoryRange.allocate<u8>(i64(tex.width) * i64(tex.height) * bytesPerPixel(tex.format));
 		for (i32 n = 0; i64(n) * slice.length < texels.length; n += 1) {
 			slice.copyRange(0, texels, i64(n) * slice.length, slice.length);
 			upload(rig, tex, 0, n, slice);
@@ -479,8 +481,16 @@ void depths(Rig rig, string name, DepthStencilState state, f32 near, f32 far, Me
 }
 
 /// Draws triangles, each through a viewport and a scissor of its own, and prints the covered pixels of each row as
-/// bits. A case is 32 words: the viewport, the scissor, and three vertices.
-void views(Rig rig, MemoryRange<u8> cases) {
+/// bits. A case is 32 words: the viewport, the scissor, and three vertices. A device whose textures are smaller than
+/// LARGEST gets the `smaller` ones.
+void views(Rig rig, MemoryRange<u8> larger, MemoryRange<u8> smaller) {
+	bool isLarge = rig.dev.limits.maxTextureDimension2D >= LARGEST;
+	i32 side = isLarge ? LARGEST : SMALLER;
+	Console.print(f"views up to: {side}");
+	Console.print(f"device: {rig.dev.adapterInfo.name}");
+	Console.print(f"bits below a pixel: {rig.dev.adapterInfo.subPixelBits}");
+	Console.print(f"filters floats: {rig.dev.formatSupport(GPUFormat.R32Float).canFilter}");
+	MemoryRange<u8> cases = isLarge ? larger : smaller;
 	GPURenderPipeline pipe = rig.pipeline("shown", GPUTopology.TriangleList); try {
 	GPUTexture tex = rig.dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, DRAWN); try {
 		MemoryRange<u8> vertices = MemoryRange.allocate<u8>(96);
@@ -551,8 +561,10 @@ void manyTriangles(Rig rig) {
 
 SIZE = 16
 CELL = 256
-# The largest side of a texture. A viewport starts within 2 times that, and its sides are at most that long.
+# The largest side of a texture, on most devices and on those with the least that WebGPU asks for. A viewport starts within 2
+# times that, and its sides are at most that long.
 LARGEST = 16384
+SMALLER = 8192
 
 
 def packed(form: str, value) -> bytes:
@@ -727,25 +739,6 @@ LINES = shapes_at(2, 80, 2)
 POINTS = shapes_at(1, 24, 12)
 
 
-def text(values: list[int]) -> str:
-    """Whole numbers as an argument: as texts, since a list this long is too deep for the compiler, and with 300 in each,
-    since a C compiler takes texts of up to 4095 characters."""
-    return "words([" + ", ".join('"' + " ".join(map(str, values[n : n + 300])) + '"' for n in range(0, len(values), 300)) + "])"
-
-
-def listed(shapes: list[tuple[int, ...]]) -> str:
-    """White vertices at the corners of some shapes, which are in 1/256 pixel."""
-    return text([w for shape in shapes for x, y in zip(shape[::2], shape[1::2]) for w in vertex(Fraction(x, CELL), Fraction(y, CELL), 0.5, 1.0, (1.0,) * 4)])
-
-
-def everywhere(color: tuple[float, ...]) -> list[int]:
-    return [w for x, y in ((0, 0), (2, 0), (0, 2)) for w in vertex(Fraction(x), Fraction(y), 0.5, 1.0, tuple(color), 1)]
-
-
-def floats_text(values: list[float]) -> str:
-    return "[" + ", ".join(repr(float(v)) for v in values) + "]"
-
-
 def volume_places() -> list[tuple[float, float, float, float]]:
     """Coordinates (u, v, w, level) in a 3D texture, inside and around it."""
     rng = random.Random(13)
@@ -776,7 +769,7 @@ DIRECTIONS = directions()
 COMPARED = [(f32(rng.uniform(-0.2, 1.2)), f32(rng.uniform(-0.2, 1.2)), f32(rng.uniform(0.2, 0.8)), 0.0) for rng in [random.Random(17)] for _ in range(80)]
 
 
-def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int, ...], list[tuple[float, float, float]]]]:
+def view_cases(count: int, seed: int, largest: int) -> list[tuple[tuple[float, ...], tuple[int, ...], list[tuple[float, float, float]]]]:
     """Viewports up to the limits, scissors, and triangles (x, y, w) whose corners are near the target, elsewhere in the
     viewport, or far outside of it."""
     rng = random.Random(seed)
@@ -784,10 +777,10 @@ def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int
     for n in range(count):
         view = []
         for _ in range(2):
-            size = rng.choice((LARGEST, rng.uniform(1, LARGEST), rng.randrange(1, 64)))
+            size = rng.choice((largest, rng.uniform(1, largest), rng.randrange(1, 64)))
             on_target = rng.choice((rng.uniform(-size, 16), -size + rng.randrange(1, 16)))
-            start = on_target if rng.random() < 0.9 else rng.uniform(-2 * LARGEST, 2 * LARGEST - 1 - size)
-            view.append((f32(max(-2 * LARGEST, min(2 * LARGEST - 1 - size, start))), f32(size)))
+            start = on_target if rng.random() < 0.9 else rng.uniform(-2 * largest, 2 * largest - 1 - size)
+            view.append((f32(max(-2 * largest, min(2 * largest - 1 - size, start))), f32(size)))
         (x, width), (y, height) = view
         left, top = rng.randrange(8) if n % 3 == 0 else 0, rng.randrange(8) if n % 3 == 0 else 0
         scissor = (left, top, rng.randrange(1, 17 - left) if n % 3 == 0 else 16, rng.randrange(1, 17 - top) if n % 3 == 0 else 16)
@@ -804,9 +797,7 @@ def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int
     return cases
 
 
-# The largest viewport over the target, from its first pixel to its last one, and at the lowest and the highest start that
-# WebGPU allows, where it shows nothing. The two triangles share the diagonal, which goes through centers of pixels.
-ENDS = [(float(at), float(at), float(LARGEST), float(LARGEST)) for at in (0, -LARGEST // 2, 8 - LARGEST, 16 - LARGEST, -2 * LARGEST, LARGEST - 1)]
+# The two triangles share the diagonal, which goes through centers of pixels.
 HALVES = [[(-1.0, -1.0, 1.0), (1.0, -1.0, 1.0), (-1.0, 1.0, 1.0)], [(1.0, 1.0, 1.0), (-1.0, 1.0, 1.0), (1.0, -1.0, 1.0)]]
 
 
@@ -824,12 +815,25 @@ def visible_halves(view: tuple[float, ...]) -> list[list[tuple[float, float, flo
     return [[(a, -b, 1.0), (b, -b, 1.0), (a, -a, 1.0)], [(b, -a, 1.0), (a, -a, 1.0), (b, -b, 1.0)]]
 
 
-VIEWS = view_cases(400, 18)
-VIEW_PAIRS = {}
-for view in ENDS:
-    start = len(VIEWS)
-    VIEWS.extend((view, (0, 0, SIZE, SIZE), corners) for corners in HALVES + visible_halves(view))
-    VIEW_PAIRS[view] = slice(start, len(VIEWS))
+class Views(NamedTuple):
+    """The viewports, scissors and triangles for a device whose textures have sides up to `largest`, and where the pairs of
+    triangles are that cover each of the largest viewports."""
+
+    largest: int
+    cases: list[tuple[tuple[float, ...], tuple[int, ...], list[tuple[float, float, float]]]]
+    pairs: dict[tuple[float, ...], slice]
+
+
+@cache
+def views_up_to(largest: int) -> Views:
+    """Among them the largest viewport over the target, from its first pixel to its last one, and at the lowest and the
+    highest start that WebGPU allows, where it shows nothing."""
+    cases, pairs = view_cases(400, 18, largest), {}
+    for at in (0, -largest // 2, 8 - largest, 16 - largest, -2 * largest, largest - 1):
+        view, start = (float(at), float(at), float(largest), float(largest)), len(cases)
+        cases.extend((view, (0, 0, SIZE, SIZE), corners) for corners in HALVES + visible_halves(view))
+        pairs[view] = slice(start, len(cases))
+    return Views(largest, cases, pairs)
 
 
 # Positions (x, y, z, w) with a number that isn't finite, or so large that only an f64 holds what the viewport makes of it.
@@ -838,14 +842,14 @@ WILD = [[(odd if k == n else c) for k, c in enumerate((-1.0, -1.0, 0.5, 1.0))] f
 HUGE = [(3e38, 3e38, 0.5, 1.0), (-3e38, 1.0, 5e-21, 1e-20), (0.0, 3e38, 0.5, 3e38), (1.0, 1.0, 5e-26, 1e-25)]
 
 
-def view_words() -> list[int]:
-    """The cases of `views`: those of VIEWS, and triangles with one corner of WILD or HUGE in the largest viewport."""
-    made = []
-    for view, scissor, corners in VIEWS:
+def view_words(views: Views) -> list[int]:
+    """The cases of `views`, and triangles with one corner of WILD or HUGE in the largest viewport."""
+    made, side = [], views.largest
+    for view, scissor, corners in views.cases:
         made += [bits(v) for v in view] + list(scissor) + [bits(v) for x, y, w in corners for v in (x, y, 0.5 * w, w, 1.0, 1.0, 1.0, 1.0)]
     for corner in WILD + HUGE:
         corners = [corner, (3.0, -1.0, 0.5, 1.0), (-1.0, 3.0, 0.5, 1.0)]
-        made += [bits(v) for v in (-LARGEST / 2, -LARGEST / 2, LARGEST, LARGEST)] + [0, 0, 16, 16] + [bits(v) for at in corners for v in (*at, 1.0, 1.0, 1.0, 1.0)]
+        made += [bits(v) for v in (-side / 2, -side / 2, side, side)] + [0, 0, 16, 16] + [bits(v) for at in corners for v in (*at, 1.0, 1.0, 1.0, 1.0)]
     return made
 
 
@@ -858,6 +862,14 @@ def text(values: list[int]) -> str:
 def numbers_text(values) -> str:
     """Floats, given alone or in groups, as an argument."""
     return text([bits(v) for each in values for v in (each if isinstance(each, tuple) else (each,))])
+
+
+def halves_text(values: list[float]) -> str:
+    """Texels of RGBA16Float with these numbers as red. Every device filters that format, and not every one floats of 32 bits. These
+    numbers have all of their digits in 16 bits."""
+    raw = b"".join(struct.pack("<4e", value, 0.0, 0.0, 1.0) for value in values)
+    assert [value for value, *_ in struct.iter_unpack("<4e", raw)] == list(values)
+    return text([word for word, in struct.iter_unpack("<I", raw)])
 
 
 def listed(shapes: list[tuple[int, ...]]) -> str:
@@ -895,23 +907,23 @@ def scene_calls(software: bool) -> list[str]:
         state = f"ColorTargetState(GPUFormat.{form}, blendEnabled = true, srcColorBlend = {a}, dstColorBlend = {b}, colorBlendOp = GPUBlendOp.{ops[0]}, srcAlphaBlend = {c}, dstAlphaBlend = {d}, alphaBlendOp = GPUBlendOp.{ops[1]}, writeMask = {mask})"
         with_constant = f"(GPUCommandEncoder enc) => enc.setBlendColor(f32x4({floats_text(constant)[1:-1]}))"
         calls.append(f'shapes(rig, "blend {form}", GPUTopology.TriangleList, 3, {text(everywhere(source))}, 1, 1, {state}, "shown", {floats_text(target)}, {with_constant});')
-    calls.append("GPUTexture tex = rig.dev.createTexture(5, 3, GPUFormat.R32Float, PLAIN, 2); try {")
+    calls.append("GPUTexture tex = rig.dev.createTexture(5, 3, GPUFormat.RGBA16Float, PLAIN, 2); try {")
     for mip, texels in enumerate(LEVEL_TEXELS):
-        calls.append(f"upload(rig, tex, {mip}, 0, {numbers_text(texels)});")
+        calls.append(f"upload(rig, tex, {mip}, 0, {halves_text(texels)});")
     for mode in MODES:
         for how in ("Nearest", "Linear"):
             calls.append(f'sampled(rig, "sample {mode} {how}", "samples", {sampler(mode, how)}, tex, {numbers_text(COORDINATES)});')
     calls.append(f'sampled(rig, "sample by level", "samples", {sampler("Repeat", "Linear", "Nearest", "Nearest")}, tex, {numbers_text(COORDINATES)});')
     calls.append("} finally { tex.close(); }")
     wide, high, deep = VOLUME
-    volume = f"GPUTextureDesc({wide}, {high}, GPUFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = {deep})"
-    cube = f"GPUTextureDesc({CUBE}, {CUBE}, GPUFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6)"
+    volume = f"GPUTextureDesc({wide}, {high}, GPUFormat.RGBA16Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = {deep})"
+    cube = f"GPUTextureDesc({CUBE}, {CUBE}, GPUFormat.RGBA16Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6)"
     for how in ("Nearest", "Linear"):
         for mode in ("Repeat", "ClampToBorder"):
-            calls.append(f'sampledSlices(rig, "volume {mode} {how}", "samples3D", {sampler(mode, how)}, {volume}, {numbers_text(VOLUME_TEXELS)}, {numbers_text(VOLUME_PLACES)});')
-        calls.append(f'sampledSlices(rig, "cube {how}", "samplesCube", {sampler("ClampToEdge", how)}, {cube}, {numbers_text(CUBE_TEXELS)}, {numbers_text(DIRECTIONS)});')
-    calls.append("GPUTexture mips = rig.dev.createTexture(64, 64, GPUFormat.R32Float, PLAIN, 7); try {")
-    calls.append("for (i32 mip = 0; mip < 7; mip += 1) { MemoryRange<u8> same = MemoryRange.allocate<u8>(i64((64 >> mip) * (64 >> mip)) * 4); for (i64 at = 0; at < same.length; at += 4) { Bytes.writeF32LE(same, at, f32(mip)); } upload(rig, mips, mip, 0, same); }")
+            calls.append(f'sampledSlices(rig, "volume {mode} {how}", "samples3D", {sampler(mode, how)}, {volume}, {halves_text(VOLUME_TEXELS)}, {numbers_text(VOLUME_PLACES)});')
+        calls.append(f'sampledSlices(rig, "cube {how}", "samplesCube", {sampler("ClampToEdge", how)}, {cube}, {halves_text(CUBE_TEXELS)}, {numbers_text(DIRECTIONS)});')
+    calls.append("GPUTexture mips = rig.dev.createTexture(64, 64, GPUFormat.RGBA16Float, PLAIN, 7); try {")
+    calls.append("for (i32 mip = 0; mip < 7; mip += 1) { MemoryRange<u8> same = MemoryRange.allocate<u8>(i64((64 >> mip) * (64 >> mip)) * 8); for (i64 at = 0; at < same.length; at += 8) { Bytes.writeU16LE(same, at, Bits.f32ToF16Bits(f32(mip))); } upload(rig, mips, mip, 0, same); }")
     calls.append("GPUSampler sampler = rig.dev.createSampler(); try { Handle<GPUTexture> from = mips.id; Handle<GPUSampler> how = sampler.id;")
     bound = "(GPUCommandEncoder enc) => { enc.bindTexture(1, from); enc.bindSampler(2, how); }"
     for name, right, down in [("textured", *step) for step in STEPS] + [("chained", 2.0, 2.0)]:
@@ -929,7 +941,7 @@ def scene_calls(software: bool) -> list[str]:
     net = ground()
     calls.append(f'shapes(rig, "ground", GPUTopology.TriangleList, {len(net) // 8}, {text(net)}, 64, 1, ColorTargetState(blendEnabled = true, srcColorBlend = GPUBlendFactor.One, dstColorBlend = GPUBlendFactor.One));')
     calls += ["manyTriangles(rig);", f"inBands(rig, {text(LAYERS)});"]
-    calls.append(f"views(rig, {text(view_words())});")
+    calls.append(f"views(rig, {text(view_words(views_up_to(LARGEST)))}, {text(view_words(views_up_to(SMALLER)))});")
     for form, bias, near, far, shape in DEPTHS:
         state = f"DepthStencilState(GPUFormat.{form}, GPUCompareOp.Always, depthWrite = true, depthBias = DepthBias({bias[0]!r}, slopeScale = {bias[1]!r}, clamp = {bias[2]!r}))"
         calls.append(f'depths(rig, "depth {form}", {state}, {near}, {far}, {text(screen_triangle(shape))});')
@@ -971,4 +983,5 @@ def program(kind: str) -> str:
         source = "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PRELUDE + DEVICE_RIG.replace("SHADER_MODULE", module).replace("BACKEND", kind)
         calls = [guarded(call) for call in calls]
     source = (source + COLORS + SAMPLING + DRAWING).replace("EVERYWHERE", text(everywhere((0.25, 0.5, 0.75, 1.0))))
+    source = source.replace("LARGEST", str(LARGEST)).replace("SMALLER", str(SMALLER))
     return source + "\nvoid main() {\n\tRig rig = Rig(); try {\n\t\t" + "\n\t\t".join(calls) + "\n\t} finally { rig.close(); }\n}\n"

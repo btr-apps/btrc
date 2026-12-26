@@ -14,9 +14,9 @@ class SlowGPU extends SoftwareBackend {
 	public bool refuses = false;
 
 	public SlowGPU() { super(); }
-	public override void submitCommandBuffer(GPUCommandBuffer cmd, i64 ticket, SwapchainFrame? frame) {
+	public override void submitCommandBuffer(GPUCommandBuffer cmd, i64 ticket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		if (self.refuses) { throw StateError("the GPU refuses it"); }
-		super.submitCommandBuffer(cmd, ticket, frame);
+		super.submitCommandBuffer(cmd, ticket, frame, zeros);
 	}
 	public override i64 pollCompletedFence() { return self.done; }
 	public override void waitForFence(i64 ticket) { throw StateError("the frame waited for the GPU"); }

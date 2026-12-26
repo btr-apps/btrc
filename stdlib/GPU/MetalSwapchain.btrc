@@ -1,6 +1,7 @@
 //! MetalSwapchain: shows frames on a `CAMetalLayer`, a new one or the layer of a view.
 
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
 import Library.GPU.FrameRing;
@@ -238,7 +239,13 @@ public class MetalSwapchain implements IGPUSwapchain {
 	public u64 layerHandle { get => self.state.layerHandle(); }
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
-		return self.state.acquireNextDrawable(completedFence, nowNs);
+		GPUDeviceLoss loss = self.state.ring.resources.loss;
+		loss.requireDevice();
+		try {
+			return self.state.acquireNextDrawable(completedFence, nowNs);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 	}
 
 	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
