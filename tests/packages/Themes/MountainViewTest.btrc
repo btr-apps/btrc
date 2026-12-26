@@ -1,11 +1,9 @@
-//! The colors, the shapes and the group of MountainView.
+//! The colors, the shapes and the sizes of MountainView.
 
 import Library.Image.Color;
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.{Person};
-import Library.UI.Themes.{Appearance, HCT, Look, MountainView, Paint, Part, Scheme, Shape};
-import Library.UI.Themes.Motion.RoomRows;
+import Library.UI.Themes.{HCT, Look, MountainView, Paint, Part, Scheme, Shape};
 
 /// The largest difference of two colors in one of their three values.
 i64 difference(Color one, Color other) {
@@ -76,34 +74,12 @@ i64 difference(Color one, Color other) {
 	Expect.equal(theme.button(part).ground.from || Color.transparent, warm.of(ColorRole.Primary, ThemeMode.Light));
 }
 
-@test void theNeighborsGiveTheRoomThatAPressedButtonTakes() {
+@test void onlyButtonsOfAPageGiveWayToEachOther() {
 	MountainView theme = MountainView();
-	Appearance appearance = Appearance(theme, Person());
-	RoomRows rooms = RoomRows();
-	rooms.fit(3);
-	Vector<Part> parts = [];
-	for (i64 i = 0; i < 3; i += 1) {
-		Part part = theme.part(Piece.Button, 100.0);
-		part.index = i;
-		part.count = 3;
-		parts.push(part);
-		rooms.put(i, theme.room(Piece.Button, part));
-	}
-	for (i64 pressed = 0; pressed < 3; pressed += 1) {
-		for (i64 i = 0; i < 3; i += 1) {
-			parts[i].isPressed = i == pressed;
-			parts[i].isPressedBefore = i == pressed + 1;
-			parts[i].isPressedAfter = i == pressed - 1;
-			rooms.go(i, theme.room(Piece.Button, parts[i]), appearance, Piece.Button, parts[i]);
-		}
-		// In every frame the group is as wide as at rest, although its springs swing.
-		for (i64 frame = 0; frame < 60; frame += 1) {
-			rooms.tick(1.0 / 120.0);
-			Expect.near(rooms.seenAt(0).padding + rooms.seenAt(1).padding + rooms.seenAt(2).padding, 48.0, 0.1);
-			rooms.endFrame();
-		}
-		Expect.near(rooms.seenAt(pressed).padding, 16.0 + 7.5, 1.0e-4);
-	}
+	Part part = theme.part(Piece.Button, 100.0);
+	Expect.equal(theme.room(Piece.Button, part).pressedWider, 0.15);
+	part.place = Place.Dialog;
+	Expect.equal(theme.room(Piece.Button, part).pressedWider, 0.0);
 }
 
 @test void aLevelIsFlatAndWhatIsBeingDoneSwings() {
@@ -115,14 +91,16 @@ i64 difference(Color one, Color other) {
 	Expect.isTrue(theme.progressFill(part).wave.height == 0.0);
 }
 
-@test void theRowsOfASectionAreTilesWithTheWindowBetweenThem() {
+@test void theRowsOfASectionAreTiles() {
 	MountainView theme = MountainView();
-	Part part = theme.part(Piece.Divider, 100.0);
+	Part part = theme.part(Piece.Row, 400.0);
 	part.place = Place.Card;
-	Expect.equal(theme.room(Piece.Divider, part).height, 2.0);
-	Expect.isTrue(theme.divider(part).ground.from == theme.window(part).ground.from);
-	part.place = Place.Window;
-	Expect.equal(theme.room(Piece.Divider, part).height, 1.0);
+	part.count = 3;
+	Expect.equal(theme.room(Piece.Row, part).between, 2.0);
+	Expect.equal(theme.row(part).corner.topStart, 16.0);
+	Expect.equal(theme.row(part).corner.bottomStart, 4.0);
+	// On the window they can be seen.
+	Expect.isFalse(theme.row(part).ground.from == theme.window(part).ground.from);
 }
 
 @test void theSignForWaitingHasAnotherShapeWithEachBeat() {

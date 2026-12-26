@@ -15,7 +15,7 @@ import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 
 const f64 WIDTH = 440.0;
-const f64 HEIGHT = 190.0;
+const f64 HEIGHT = 222.0;
 const f64 SCALE = 2.0;
 const f64 FRAMES_PER_SECOND = 60.0;
 /// The dot that stands for the pointer, in points.
@@ -51,6 +51,7 @@ Window filmed(Commands commands) {
 		UI.row([UI.button(save).background(Ink.Accent), UI.button(cancel), UI.button(remove), UI.spacer(), UI.toggle(isOn).labeled("Crossfade")], gap = 12.0),
 		UI.picker(view, PickerStyle.Segments).labeled("View"),
 		UI.slider(volume).labeled("Volume"),
+		UI.progress(volume.value),
 	], gap = 24.0).pad(32.0));
 }
 

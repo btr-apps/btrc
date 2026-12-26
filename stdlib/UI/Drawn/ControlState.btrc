@@ -3,11 +3,11 @@
 import Library.Core.Collections.Handle;
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, MaterialCatalog, ThemeCatalog};
-import Library.UI.Drawn.ControlPieces;
+import Library.UI.Drawn.{ButtonGroup, ControlPieces};
 import Library.UI.Items.ShownItem;
 import Library.UI.Person;
-import Library.UI.Themes.{DrawnTheme, Look, Paint, Part};
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
+import Library.UI.Tree.{ControlHost, Siblings, ViewTree};
 import Library.UI.View.View;
 
 /// What an app has asked for by itself for one view, which goes before the theme.
@@ -82,7 +82,39 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 		part.index = item.index;
 		part.count = item.count;
 	}
+	if (tree.kindOf(node) == ControlKind.Button) {
+		ButtonGroup group = ButtonGroup.of(host, node);
+		part.index = group.index;
+		part.count = group.count;
+		part.isPressedBefore = !group.before.isNone && touch.pressed == group.before;
+		part.isPressedAfter = !group.after.isNone && touch.pressed == group.after;
+	} else if (tree.kindOf(node) == ControlKind.Row) {
+		part.index = countBeside(tree, node, false);
+		part.count = part.index + 1 + countBeside(tree, node, true);
+	}
 	return part;
+}
+
+/// How many siblings of `node` a person can see after it, or before it.
+i64 countBeside(ViewTree tree, Handle<View> node, bool isAfter) {
+	i64 count = 0;
+	Handle<View> at = siblingOf(tree, node, isAfter);
+	while (!at.isNone) {
+		count += 1;
+		at = siblingOf(tree, at, isAfter);
+	}
+	return count;
+}
+
+/// Whether `node` is a section of a form whose rows are tiles, or one of these rows. Its theme says so with a gap between them.
+bool isTiled(ControlHost host, Handle<View> node, Appearance appearance, Touch touch) {
+	ControlKind kind = host.tree.kindOf(node);
+	if (kind != ControlKind.Section && kind != ControlKind.Row) {
+		return false;
+	}
+	Part row = stateOf(host, node, appearance.theme, appearance.person, touch);
+	row.place = Place.Card;
+	return appearance.room(Piece.Row, row).between > 0.0;
 }
 
 /// Whether a person types into `kind`, so that it always shows that it has the keys.

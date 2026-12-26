@@ -26,8 +26,8 @@ const f64 DISABLED_CONTENT = 0.38;
 const f64 DISABLED_GROUND = 0.10;
 const f64 SHADE = 0.32;
 
-/// How much wider a pressed button in a group gets, on each side, as a part of its width.
-const f64 PRESSED_WIDER = 0.075;
+/// How much wider a pressed button in a group gets, as a part of its width.
+const f64 PRESSED_WIDER = 0.15;
 /// How long the sign for waiting keeps a shape, in seconds, and how far it turns meanwhile: a quarter turn with each new shape, and one turn
 /// more in 4.666 seconds.
 const f64 WAITING_BEAT = 0.65;
@@ -147,7 +147,7 @@ public class MountainView extends DrawnTheme {
 			case Piece.Header:
 				return Room(40.0, 16.0);
 			case Piece.Divider:
-				return Room(MountainView.isBetweenTiles(part) ? 2.0 : 1.0, 0.0);
+				return Room(1.0, 0.0);
 			case Piece.Bar:
 				return Room(64.0, 8.0, gap = 4.0);
 			case Piece.Sidebar:
@@ -168,23 +168,13 @@ public class MountainView extends DrawnTheme {
 	}
 
 	/// 40 points high with a mouse and with a finger, for which the standard leaves room around the button. A pressed one in a group gets wider,
-	/// and what stands beside it gives that room.
+	/// and what stands beside it gives that room. The tools of a bar and the answers of a dialog are no such group.
 	private Room buttonRoom(Part part) {
 		f64 height = bySize(part.scale, 32.0, 40.0, 56.0, 96.0);
 		f64 padding = bySize(part.scale, 12.0, 16.0, 24.0, 48.0);
 		f64 gap = bySize(part.scale, 4.0, 8.0, 8.0, 12.0);
-		if (part.count > 1 && part.place != Place.Bar) {
-			f64 wider = part.width * PRESSED_WIDER;
-			if (part.isPressed) {
-				padding += wider;
-			} else {
-				// The one at the end of a group has only one neighbor, which gives all of it.
-				f64 before = part.isPressedBefore ? (part.index == 1 ? 1.0 : 0.5) : 0.0;
-				f64 after = part.isPressedAfter ? (part.index == part.count - 2 ? 1.0 : 0.5) : 0.0;
-				padding -= wider * (before + after);
-			}
-		}
-		return Room(height, Math.max(0.0, padding), gap, between = bySize(part.scale, 18.0, 12.0, 8.0, 8.0));
+		bool isGroup = part.place == Place.Window || part.place == Place.Card || part.place == Place.Picture;
+		return Room(height, padding, gap, between = bySize(part.scale, 18.0, 12.0, 8.0, 8.0), pressedWider = isGroup ? PRESSED_WIDER : 0.0);
 	}
 
 	public override Look window(Part part) {
@@ -366,13 +356,14 @@ public class MountainView extends DrawnTheme {
 		return self.withTouch(look.round(self.inColumn(part, MEDIUM, part.isOn ? MEDIUM : EXTRA_SMALL)), part);
 	}
 
-	/// Rows are tiles with small gaps. Their corners grow under the pointer, and more when they are pressed or chosen.
+	/// Rows are tiles with small gaps. Their corners grow under the pointer, and more when they are pressed or chosen. Those of a form are a little
+	/// darker than the window that they stand on.
 	public override Look row(Part part) {
 		if (part.place == Place.Sidebar) {
 			Look item = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, ColorRole.OnSurfaceVariant));
 			return self.withTouch(item.round(Corners.all(self.half(part))), part);
 		}
-		Look look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : self.on(part, ColorRole.SurfaceBright, ColorRole.OnSurface, 0.0);
+		Look look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : self.on(part, part.place == Place.Card ? ColorRole.SurfaceContainer : ColorRole.SurfaceBright, ColorRole.OnSurface, 0.0);
 		bool isTight = !(part.isOn || part.isPressed || part.isFocused || part.isTarget);
 		return self.withTouch(look.round(self.inColumn(part, LARGE, isTight ? (part.isHovered ? MEDIUM : EXTRA_SMALL) : LARGE)), part);
 	}
@@ -381,13 +372,8 @@ public class MountainView extends DrawnTheme {
 		return Look.bare(self.paint(part, ColorRole.OnSurfaceVariant));
 	}
 
-	/// In a section of a form the window is seen between the rows, so that each is a tile. Elsewhere it's a thin line.
 	public override Look divider(Part part) {
-		return self.on(part, MountainView.isBetweenTiles(part) ? ColorRole.Surface : ColorRole.OutlineVariant, ColorRole.OnSurface, 0.0);
-	}
-
-	private static bool isBetweenTiles(Part part) {
-		return part.place == Place.Card || part.place == Place.List;
+		return self.on(part, ColorRole.OutlineVariant, ColorRole.OnSurface, 0.0);
 	}
 
 	/// At the edge of a window it's a part of that window. On a card or a picture it floats.
@@ -402,11 +388,8 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, 0.0);
 	}
 
-	/// A large card is one that a page is made of, such as a player. One that holds rows is as quiet as they are.
+	/// A large card is one that a page is made of, such as a player.
 	public override Look card(Part part) {
-		if (part.place == Place.List) {
-			return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurface, LARGE);
-		}
 		return self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, part.scale == Scale.Large ? EXTRA_LARGE : MEDIUM);
 	}
 
