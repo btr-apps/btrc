@@ -1,0 +1,26 @@
+//! Moved from test_layouts.Sizes.
+
+enum Color { red, green }
+
+enum Shape { one(i32 point), other(i32[5000] points) } // 14: error E0103: 'one' takes 20000 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+
+struct Nothing { }
+
+void enums() { Color[4097] colors = [Color.green; 4097]; } // 28: error E0103: 'colors' takes 16388 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+
+void cases() { Shape shape = Shape.one(7); } // 22: error E0103: 'shape' takes 20000 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+
+void howMuchAnEnumAndAnEmptyStructTake() {
+	Nothing[16385] all = [Nothing(); 16385]; // 17: error E0103: 'all' takes 16385 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+}
+
+struct Page {
+	public i32[4096] words = [7; 4096];
+	public i32 number = 1;
+}
+
+class Book { public Page page = Page(); }
+
+bool same(Book a, Book b) { return a.page == b.page; } // 43: error E0103: this takes 16388 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+
+void onlyACallOfADerivedOperatorPassesTheLargeStruct() {}

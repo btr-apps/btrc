@@ -422,6 +422,72 @@ void checkClosedWhileWaiting(Checks check) {
 	check.that(lost == 0, "a place hears of the next socket every time");
 }
 
+/// A place gets a handle, hears of room and of what comes, and loses the handle right after its function has said that it waits for room
+/// again. Returns whether it has heard of both.
+bool hearsOfBoth(Heard owner, PollPlace place, Ends ends) {
+	place.watch(ends.reader.handle);
+	i64 had = owner.writes.get();
+	owner.askForRoom(place);
+	bool hasRoom = grows(owner.writes, had);
+	had = owner.reads.get();
+	say(ends.writer, "abc");
+	bool hasData = grows(owner.reads, had);
+	readAll(ends.reader, 3);
+	had = owner.calls.get();
+	owner.askForRoom(place);
+	i64 start = Clock.monotonicMillis();
+	while (owner.calls.get() == had && Clock.monotonicMillis() - start < WAIT_MILLIS) {}
+	place.unwatch();
+	return hasRoom && hasData;
+}
+
+/// A handle goes from one place to the other and back. The one that had it says then what it waits for, which is about nothing any more, and
+/// takes nothing away from the one that has it now.
+void checkMovingHandle(Checks check) {
+	Heard first = Heard();
+	Heard second = Heard();
+	Poller poller = Poller(2, (place, ready) => (place.index == 0 ? first : second).note(ready));
+	Ends ends = makeEnds("a socket");
+	bool isHeard = true;
+	try {
+		for (i64 round = 0; round < ROUNDS && isHeard; round += 1) {
+			isHeard = hearsOfBoth(first, poller.place(0), ends) && hearsOfBoth(second, poller.place(1), ends);
+		}
+	} finally {
+		poller.close();
+		ends.close();
+	}
+	check.that(isHeard, "a place hears of a handle that another place has just had");
+}
+
+/// Something to read comes at the moment when a call of the place says that it waits for that. Nobody reads it, and the place still hears of
+/// the end.
+void checkEndAfterUnread(Checks check) {
+	Heard heard = Heard();
+	Poller poller = Poller(1, (place, ready) => heard.note(ready));
+	i64 lost = 0;
+	try {
+		PollPlace place = poller.place(0);
+		for (i64 round = 0; round < ROUNDS && lost == 0; round += 1) {
+			withEnds("a socket", (ends) => {
+				i64 hadReads = heard.reads.get();
+				i64 hadEnds = heard.ends.get();
+				place.watch(ends.reader.handle);
+				heard.askForRead(place);
+				say(ends.writer, "abc");
+				heard.askForRead(place);
+				lost += grows(heard.reads, hadReads) ? 0 : 1;
+				ends.writer.close();
+				lost += grows(heard.ends, hadEnds) ? 0 : 1;
+				place.unwatch();
+			});
+		}
+	} finally {
+		poller.close();
+	}
+	check.that(lost == 0, "a place that leaves something unread hears of the end every time");
+}
+
 /// A handle that can't be watched, and one that isn't.
 void checkWrongHandles(Checks check) {
 	Poller poller = Poller(40, (place, ready) => PollInterest.Nothing);
@@ -459,5 +525,7 @@ public void checkHandles(Checks check) {
 	withEnds("a socket", (ends) => checkBothAtOnce(check, ends));
 	withEnds("a socket", (ends) => checkLaterInterest(check, ends));
 	checkClosedWhileWaiting(check);
+	checkMovingHandle(check);
+	checkEndAfterUnread(check);
 	checkWrongHandles(check);
 }
