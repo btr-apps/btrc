@@ -114,7 +114,7 @@ public abstract class Field<T> implements IValue<T> {
 		self.live().keepPreview(self.name, self.arguments(self.peek()));
 	}
 
-	/// Whether a drag of it goes on.
+	/// Whether a drag of it goes on. A binding that reads this follows it.
 	public bool isPreviewed { get => self.live().isPreviewing(self.name); }
 
 	/// Whether it has `value` already.

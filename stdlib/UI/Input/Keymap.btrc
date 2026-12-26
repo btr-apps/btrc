@@ -238,6 +238,20 @@ public struct KeyChord {
 	}
 }
 
+/// Whether the keys `shortcut` are among `kept`, on a system of Apple's or another one.
+public bool isOneOfKeys(string shortcut, Vector<string> kept, bool isApple) {
+	KeyChord? asked = KeyChord.parse(shortcut);
+	if (asked == null) {
+		return false;
+	}
+	for each in kept {
+		if (KeyChord.parse(each)?.matches(asked, isApple) == true) {
+			return true;
+		}
+	}
+	return false;
+}
+
 struct KeyBinding {
 	const KeyChord chord;
 	const string commandName;
@@ -245,14 +259,20 @@ struct KeyBinding {
 
 /// Parse a shortcut when the command is registered so the first press costs no more than the next one.
 class CommandShortcuts implements ICommandIndex {
+	private const Commands? commands;
 	Vector<KeyBinding> bindings = [];
+
+	CommandShortcuts(Commands? commands = null) {
+		self.commands = commands;
+	}
 
 	@ui public void clear() {
 		self.bindings.clear();
 	}
 
 	@ui public void add(Command command) {
-		KeyChord? chord = KeyChord.parse(command.shortcut);
+		Commands? commands = self.commands;
+		KeyChord? chord = KeyChord.parse(commands != null ? commands.keysOf(command) : command.shortcut);
 		if (chord != null) {
 			self.bindings.push(KeyBinding(chord, command.name));
 		}
@@ -329,7 +349,7 @@ public class Keymap {
 	/// Lets the shortcut of each command press it, also of one that is registered later. A chord that `bind` gave to another
 	/// command stays with that one.
 	public void bindShortcuts(Commands commands) {
-		CommandShortcuts shortcuts = CommandShortcuts();
+		CommandShortcuts shortcuts = CommandShortcuts(commands);
 		commands.keepIndex(shortcuts);
 		self.shortcuts = shortcuts;
 	}

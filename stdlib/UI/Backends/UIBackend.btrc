@@ -11,9 +11,11 @@
 //!   When the system takes the press away, such as for a scroll or a call, `PointerCancel` ends it. Two fingers send `Pinch` with the
 //!   factor since the last one. Each has the modifier keys, and the time in nanoseconds.
 //! - A button calls `host.dispatchClick`, a switch `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
-//!   change, but not for the characters that an input method still composes, and `host.endTextEditing` when the person leaves it. A
-//!   system that has changed a control already, such as a switch, sets the same in the tree with `host.withQuiet` before it asks, or
-//!   puts its view back.
+//!   change, and `host.endTextEditing` when the person leaves it. The state follows what the field shows. Characters that an input
+//!   method still composes, as in Chinese or Japanese or after a dead key, count when they're finished. A system that marks whole words
+//!   as unfinished while a person types them, as the keyboards of Android do, gives these at once. In both cases undo takes one edit
+//!   back, from the start of the typing to its end. A system that has changed a control already, such as a switch, sets the same in the
+//!   tree with `host.withQuiet` before it asks, or puts its view back.
 //! - A slider calls `dispatchSlider` with `false` for each movement, and once with `true` at the end, which is one step of undo. The
 //!   end is when no finger is on it and the knob has come to rest: a system can let it glide on after the finger has left, as an
 //!   iPhone does for almost half a second. Such a backend calls `host.commitSlider(node)` in the first frame in which both are so. Several
@@ -39,6 +41,10 @@
 //! that is on no display. The backend doesn't answer the size that `resizeSurface` has set itself. A window can be larger or smaller
 //! than the app has asked for, since a system has limits of its own: the size that `followWindow` gives is the one that counts.
 //!
+//! **What an app asks a person for**, such as the microphone, stands with its reason under `[app.asks]` in btrc.toml, and the library that
+//! needs it asks. Where the system's own question has no place for the reason, as on Android, the library shows it in a short
+//! explanation of its own before the system asks a second time. The app writes nothing for that.
+//!
 //! **Look.** How things look belongs to the system. The app says what something is for, and the backend knows how it looks here, as the
 //! person has chosen it.
 //! - Colors: `colorOf` gives the system's color for an `Ink`. The tree keeps that color and what it's for, so a backend can also take a
@@ -46,6 +52,9 @@
 //!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
 //!   contrast: `session.readColorsAgain()`.
 //! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size.
+//! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
+//!   A color that the app gives the button goes before that.
+//! - Menus show the keys of a command that `commands.keysOf` gives.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
 //!   `session.measureAgain()`. It reads `formLook` again as well.
 //! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
@@ -58,6 +67,11 @@
 //! `shownItemOf(host, node)` gives its place, the count of all items, and whether it's selected. In a tree it also gives the level and
 //! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
 //! works that out when the system asks, and nobody keeps it. Where the system has to be told, `PROP_BIT_ITEM` says when.
+//!
+//! A cell that a scroll takes out of view shows another item then. The element of a screen reader is the item and not the cell, so its
+//! identity is `ShownItem.key`, as in the runtime id of UI Automation. When a cell gets another key, the focus of the screen reader doesn't
+//! go along: the backend takes it away from the cell, as if the item had left the window. When the item comes back, in whatever cell, it's
+//! the same element again. The focus of the keyboard needs nothing: the list keeps the cell that has it for its item.
 //!
 //! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
 //! the system calls anything, since that takes a lock. Woken up, the loop calls `takeValues()` of `Tree/Values.btrc`, whatever windows
@@ -203,6 +217,16 @@ public interface IUIApplication {
 
 	/// Whether a person can have more than one window of an app here. It's asked in `open`, and an iPhone says no.
 	bool hasManyWindows { get; }
+
+	/// Whether the package of the app says that it can have more windows: `many-windows` under `[app]` in its btrc.toml, which the tool
+	/// that packs the app writes where the system looks before the app runs, as in the manifest on Android and in Info.plist on an iPad.
+	/// Null for a program that isn't packed, and on a system that needs no such word. If it isn't what `UI.run` gets, that fails.
+	bool? isPackedForManyWindows { get; }
+
+	/// Whether the system keeps the keys `shortcut` for itself, so that the app never gets them, such as Alt+F4 on Windows and Cmd+Tab on
+	/// a Mac, or Primary+N in a browser. A command with such keys has no shortcut here. `shortcut` is written as in `Command.shortcut`, and
+	/// `isOneOfKeys` compares it with a list.
+	bool keepsKeys(string shortcut);
 
 	/// Starts the app, and calls `open` once on the main thread, as soon as the system lets it make windows.
 	///

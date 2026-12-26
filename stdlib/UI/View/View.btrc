@@ -10,6 +10,13 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Layout.LayoutAlign;
 
+/// What a view does to its node when it is mounted: it sets a property, or binds one to a function.
+struct ViewStep {
+	/// Whether it's about the whole view with the room that `pad` leaves around a control, and not about the control in it.
+	const bool isAboutAll;
+	const @ui Function<void(ControlHost, Handle<View>)> run;
+}
+
 /// One node of a screen: a control, a container, a canvas or a window. What is true of every view is a method here, and
 /// what is true of one kind only is an argument of the function that builds it.
 ///
@@ -18,8 +25,7 @@ import Library.UI.Layout.LayoutAlign;
 public class View {
 	ControlKind kind;
 	Vector<View> children;
-	/// What the view does to its node when it is mounted: each sets a property, or binds one to a function.
-	Vector<@ui Function<void(ControlHost, Handle<View>)>> steps = [];
+	private Vector<ViewStep> steps = [];
 	string tag = "";
 	/// What a form writes beside the view, or nothing.
 	string caption = "";
@@ -29,6 +35,9 @@ public class View {
 	@ui Function<bool()>? shownWhen = null;
 	f64 fixedWidth = 0.0;
 	f64 fixedHeight = 0.0;
+	/// The room that `pad` leaves around a text or a control, which has nothing in it that could stand inside of its edges. The view
+	/// is then a box of its own with the control in it.
+	private f64? room = null;
 
 	/// A view of `kind` with `children` in it. Apps call the functions of `UI`.
 	View(ControlKind kind, Vector<View> children = []) {
@@ -41,13 +50,30 @@ public class View {
 
 	/// Adds a step for the mount, and returns the view.
 	View with(@ui Function<void(ControlHost, Handle<View>)> step) {
-		self.steps.push(step);
+		self.steps.push(ViewStep(false, step));
 		return self;
+	}
+
+	/// Adds a step about the whole view, with the room that `pad` leaves around a control. What a container says of a view that it was
+	/// given, such as its place, is one of these.
+	View withAll(@ui Function<void(ControlHost, Handle<View>)> step) {
+		self.steps.push(ViewStep(true, step));
+		return self;
+	}
+
+	/// Adds a step about what is behind the view. A control has a color and corners of its own, and the room around it has none.
+	private View withBehind(@ui Function<void(ControlHost, Handle<View>)> step) {
+		return controlHasText(self.kind) && self.kind != ControlKind.Label ? self.with(step) : self.withAll(step);
 	}
 
 	/// Shows what `read` returns with `show`, now and whenever a state that `read` has read changes.
 	View bind<T>(@ui Function<T()> read, @ui Function<void(ControlHost, Handle<View>, T)> show) {
-		return self.with((host, node) => {
+		return self.with(View.bound<T>(read, show));
+	}
+
+	/// A step that shows what `read` returns with `show`.
+	private static @ui Function<void(ControlHost, Handle<View>)> bound<T>(@ui Function<T()> read, @ui Function<void(ControlHost, Handle<View>, T)> show) {
+		return (host, node) => {
 			host.bind(node, (live) => {
 				T now = read();
 				// What it reads can have ended something that took the view away.
@@ -55,7 +81,7 @@ public class View {
 					show(live, node, now);
 				}
 			});
-		});
+		};
 	}
 
 	/// Shows the text that `read` gives with `show`, now and whenever a state that `read` has read changes. An f-string is
@@ -85,27 +111,32 @@ public class View {
 
 	/// Never lets the view get smaller than `width` by `height`.
 	public View atLeast(f64 width, f64 height = 0.0) {
-		return self.with((host, node) => {
+		return self.withAll((host, node) => {
 			host.tree.setMinSize(node, width, height);
 		});
 	}
 
 	/// Never lets the view get larger than `width` by `height`.
 	public View atMost(f64 width, f64 height) {
-		return self.with((host, node) => {
+		return self.withAll((host, node) => {
 			host.tree.setMaxSize(node, width, height);
 		});
 	}
 
 	/// Gives the view a share of the room that its row or column has left. A view of weight 2 gets twice as much as one of 1.
 	public View grow(f64 weight = 1.0) {
-		return self.with((host, node) => {
+		return self.withAll((host, node) => {
 			host.tree.setFlexGrow(node, weight);
 		});
 	}
 
-	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves.
+	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves. A text, a picture
+	/// or a control gets the room around it, and the view is larger by that. What `background` gives a text is behind that room too.
 	public View pad(f64? points = null) {
+		if (!controlIsContainer(self.kind)) {
+			self.room = points || STANDARD_PADDING;
+			return self;
+		}
 		return self.with((host, node) => {
 			host.tree.setPaddingUniform(node, points || STANDARD_PADDING);
 		});
@@ -113,7 +144,7 @@ public class View {
 
 	/// Places the view across its row or column. `Start` is the left edge, or the right one in a right-to-left language.
 	public View align(LayoutAlign place) {
-		return self.with((host, node) => {
+		return self.withAll((host, node) => {
 			host.tree.setAlignSelf(node, place);
 		});
 	}
@@ -127,9 +158,9 @@ public class View {
 	/// Shows the view only while `shown` is true. A hidden view takes no room.
 	public View visible(@lazy @ui Function<bool()> shown) {
 		self.shownWhen = shown;
-		return self.bind<bool>(shown, (host, node, now) => {
+		return self.withAll(View.bound<bool>(shown, (host, node, now) => {
 			host.tree.setVisible(node, now);
-		});
+		}));
 	}
 
 	/// Lets the view be used only while `usable` is true.
@@ -148,9 +179,9 @@ public class View {
 
 	/// How opaque the view is, from 0 to 1.
 	public View opacity(@lazy @ui Function<f64()> amount) {
-		return self.bind<f64>(amount, (host, node, now) => {
+		return self.withAll(View.bound<f64>(amount, (host, node, now) => {
 			host.tree.setOpacity(node, now);
-		});
+		}));
 	}
 
 	/// The commands that a person gets in a menu at the pointer, with a right click or in the way that the system has for it.
@@ -168,7 +199,7 @@ public class View {
 	/// }
 	/// ```
 	public View menu(@lazy @ui Function<Vector<Command>()> shown) {
-		return self.with((host, node) => {
+		return self.withAll((host, node) => {
 			host.setMenu(node, shown);
 		});
 	}
@@ -178,7 +209,7 @@ public class View {
 	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has
 	/// selected the item already, so the command acts on the selection.
 	public View opens(Command command) {
-		return self.with((host, node) => {
+		return self.withAll((host, node) => {
 			host.onDoubleClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
 			});
@@ -220,7 +251,7 @@ public class View {
 
 	/// The color behind the view: the one that the system has for `ink`.
 	public View background(@lazy @ui Function<Ink()> ink) {
-		return self.with((host, node) => {
+		return self.withBehind((host, node) => {
 			host.bind(node, (live) => {
 				Ink now = ink();
 				live.tree.setBackground(node, live.look.colorOf(now), now);
@@ -237,14 +268,14 @@ public class View {
 
 	/// A color of the app's own behind the view. It's the same in every theme.
 	public View ownBackground(@lazy @ui Function<Color()> color) {
-		return self.bind<Color>(color, (host, node, now) => {
+		return self.withBehind(View.bound<Color>(color, (host, node, now) => {
 			host.tree.setBackground(node, now);
-		});
+		}));
 	}
 
 	/// How round the view's corners are.
 	public View corner(Corner corner) {
-		return self.with((host, node) => {
+		return self.withBehind((host, node) => {
 			host.tree.setCornerRadius(node, radiusPx(corner));
 		});
 	}
@@ -262,21 +293,39 @@ public class View {
 		if (!self.handle.isNone) {
 			throw StateError("the view is mounted already");
 		}
-		Handle<View> made = host.createChild(parent, self.kind, self.tag, (node) => {
-			if (self.fixedWidth > 0.0 || self.fixedHeight > 0.0) {
-				host.tree.setPreferredSize(node, self.fixedWidth, self.fixedHeight);
-			}
+		f64? room = self.room;
+		Handle<View> made = room == null ? self.mountControl(host, parent, 0.0) : host.createChild(parent, ControlKind.Grid, "", (box) => {
+			host.tree.setHorizontal(box, true);
+			host.tree.setAlign(box, LayoutAlign.Stretch);
+			host.tree.setPaddingUniform(box, room);
 			for step in self.steps {
-				step(host, node);
+				if (step.isAboutAll) {
+					step.run(host, box);
+				}
 			}
-			for child in self.children {
-				child.mount(host, node);
-			}
+			host.tree.setFlexGrow(self.mountControl(host, box, room), 1.0);
 		});
 		self.handle = made;
 		// The bindings are the node's now, so what they captured goes with the node and not with this object.
 		self.steps.clear();
 		return made;
+	}
+
+	/// Makes the node of what the view shows, with `room` around it already.
+	private Handle<View> mountControl(ControlHost host, Handle<View> parent, f64 room) {
+		return host.createChild(parent, self.kind, self.tag, (node) => {
+			if (self.fixedWidth > 0.0 || self.fixedHeight > 0.0) {
+				host.tree.setPreferredSize(node, Math.max(0.0, self.fixedWidth - 2.0 * room), Math.max(0.0, self.fixedHeight - 2.0 * room));
+			}
+			for step in self.steps {
+				if (self.room == null || !step.isAboutAll) {
+					step.run(host, node);
+				}
+			}
+			for child in self.children {
+				child.mount(host, node);
+			}
+		});
 	}
 
 	/// Takes the view and its children off the screen, and ends their bindings.

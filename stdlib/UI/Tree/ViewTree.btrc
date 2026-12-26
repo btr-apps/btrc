@@ -5,7 +5,7 @@
 import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
-import Library.Image.{Color, ColorSpace, Image, PixelFormat};
+import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
@@ -156,14 +156,7 @@ public class ViewTree {
 	/// Lets `binding` end with `node`. When this throws, the binding is closed.
 	public void attachBinding(Handle<View> node, Binding binding) {
 		try {
-			NodeBinding entry = NodeBinding(binding);
-			i64 slot = self.requireSlot(node);
-			NodeBinding? next = self.storage.bindings[slot];
-			while (next != null && next.binding.isClosed) {
-				next = next.next;
-			}
-			entry.next = next;
-			self.storage.bindings[slot] = entry;
+			self.storage.addBinding(self.requireSlot(node), binding);
 		} catch (IError error) {
 			binding.close();
 			throw error;
@@ -188,13 +181,7 @@ public class ViewTree {
 
 	/// How many open bindings `node` has.
 	public i64 bindingCountOf(Handle<View> node) {
-		i64 count = 0;
-		NodeBinding? entry = self.isValid(node) ? self.storage.bindings[self.requireSlot(node)] : null;
-		while (entry != null) {
-			count += entry.binding.isClosed ? 0 : 1;
-			entry = entry.next;
-		}
-		return count;
+		return self.isValid(node) ? self.storage.bindingCount(self.requireSlot(node)) : 0;
 	}
 
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
@@ -497,6 +484,10 @@ public class ViewTree {
 	public bool isChecked(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_CHECKED) != 0;
 	}
+	/// Whether pressing the button destroys something.
+	public bool isDestructive(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_DESTRUCTIVE) != 0;
+	}
 	public bool isFocused(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_FOCUSED) != 0;
 	}
@@ -675,6 +666,10 @@ public class ViewTree {
 	public void setFocused(Handle<View> handle, bool focused) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_FOCUSED, focused, PROP_BIT_FOCUSED);
 	}
+	/// Whether pressing the button destroys something, which many systems show in red.
+	public void setDestructive(Handle<View> handle, bool destructive) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_DESTRUCTIVE, destructive, PROP_BIT_DESTRUCTIVE);
+	}
 	public void setHorizontal(Handle<View> handle, bool horizontal) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_HORIZONTAL, horizontal, PROP_BIT_LAYOUT);
 	}
@@ -772,17 +767,12 @@ public class ViewTree {
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
 	}
 
-	/// Whether a node can show `image` as it is: `RGBA8` in sRGB.
-	public static bool canShow(Image image) {
-		return image.format == PixelFormat.RGBA8 && image.colorSpace == ColorSpace.SRGB;
-	}
-
 	/// Shows `image` in `handle`, or nothing for `null`. Throws if it isn't `RGBA8` in sRGB: `UI.image` converts one that isn't,
 	/// in the background.
 	public void setImage(Handle<View> handle, Image? image) {
 		i64 s = self.requireSlot(handle);
 		if (image != null) {
-			if (!ViewTree.canShow(image)) {
+			if (!canShow(image)) {
 				throw InvalidArgumentError("a node shows only a picture of RGBA8 in sRGB: use UI.image, or convert it before");
 			}
 			self.storage.images[s] = image;

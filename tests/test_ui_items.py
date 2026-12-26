@@ -171,6 +171,7 @@ void main() {
 
 PLACES = """import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Outline, Selection, StateList};
+import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ShownItem};
 import Library.UI.Tree.Session;
 import Library.UI.View.UI;
@@ -215,6 +216,25 @@ void main() {
 		session.sync();
 		Console.print(rowsOf(session, branches));
 		Console.print(shownItemOf(session.host, list.handle) == null);
+		// The first cell shows other items after a scroll, and each has the key of its item. The first item has its own again later.
+		Handle<View> cell = session.tree.firstChildOf(list.handle);
+		u64 first = shownItemOf(session.host, cell).key || 0;
+		for down in [5000.0, -5000.0] {
+			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, down));
+			session.sync();
+			i64 right = 0;
+			i64 shown = 0;
+			Handle<View> row = session.tree.firstChildOf(list.handle);
+			while (session.tree.isValid(row)) {
+				ShownItem? item = shownItemOf(session.host, row);
+				if (item != null && session.tree.isVisible(row)) {
+					shown += 1;
+					right += item.key == numbers.keyAt(item.index).bits && (item.key == first) == (item.index == 0) ? 1 : 0;
+				}
+				row = session.tree.nextSiblingOf(row);
+			}
+			Console.print(f"{shown > 0} {right == shown}");
+		}
 	} finally {
 		session.close();
 	}
@@ -326,7 +346,8 @@ class Items(test_stdlib_ui.UiProgram):
     def test_a_screen_reader_hears_which_row_it_is_of_how_many(self):
         self.assertEqual(self._run_ui_prog(PLACES), [
             "1 of 100000, 2 of 100000, 3 of 100000, 4 of 100000", "1 of 99999, 2 of 99999 selected, 3 of 99999, 4 of 99999",
-            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1", "true"])
+            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1", "true",
+            "true true", "true true"])
 
     def test_a_menu_selects_the_item_under_it_first(self):
         """An item that is selected already leaves the others selected too. A disabled view and one without an item have no menu."""

@@ -483,10 +483,10 @@ class ItemsView<T> {
 		if (selection != null) {
 			self.letSelect(view, item, selection);
 		}
-		view.with((live, node) => {
+		view.withAll((live, node) => {
 			live.handlersFor(node).shownItem = () => {
 				ItemsView<T>? list = @weak(self);
-				return ShownItem(item.currentIndex, list != null ? list.count : 0, selection != null ? selection.has<T>(item.currentKey) : null, null, null);
+				return ShownItem(item.currentKey.bits, item.currentIndex, list != null ? list.count : 0, selection != null ? selection.has<T>(item.currentKey) : null, null, null);
 			};
 		});
 		self.reserve(self.slots.length + 1);
@@ -652,7 +652,7 @@ class ItemsView<T> {
 	/// Lets a click on a cell select its item, and shows whether it is. A cell that has its own handler or colour keeps it. A
 	/// menu selects the item in any case, unless it's one of those that are selected.
 	private void letSelect(View cell, Item<T> item, Selection selection) {
-		cell.with((host, node) => {
+		cell.withAll((host, node) => {
 			host.onMenuOpened(node, () => {
 				bool isNew = !selection.has<T>(item.key);
 				if (isNew) {
