@@ -37,13 +37,13 @@ void main() {
 	Console.print(f"{count(7)} {other.join()}");
 }
 """
-SLEEPY = """//! Main: sleeps for two minutes, in many parts, and has a child that sleeps too if it gets an argument.
+SLEEPY = """//! Main: sleeps two minutes, in parts. Its child sleeps for args[1] seconds, on its own if there is an args[2].
 
 import Library.Core.Time.Clock;
 import Library.System.Process;
 
 void main(Vector<string> args) {
-	ChildProcess? child = args.length > 1 ? Process.spawn("sleep", [args[1]]) : null;
+	ChildProcess? child = args.length > 1 ? Process.spawn("sleep", [args[1]], keepsRunning = args.length > 2) : null;
 	try {
 		for (i64 at = 0; at < 12000; at += 1) {
 			Clock.sleepMillis(10);
@@ -395,22 +395,25 @@ class Debugger(unittest.TestCase):
                 with self.subTest(state=state, way=[getattr(each, "__name__", each) for each in way]):
                     end(state, *way)
 
-        # A child of the program goes on, whether LLDB ends the program or the guard does.
-        for name in ("", "lldb-dap"):
-            with self.subTest(children=name):
-                self.run_freely(package, "100")
+        # A child ends with the program, as it does without a debugger, unless the program started it to go on.
+        for words, name in ((("100",), ""), (("100",), "lldb-dap"), (("100", "alone"), "")):
+            with self.subTest(arguments=words, killed=name):
+                self.run_freely(package, *words)
                 child, until = None, time.monotonic() + 60
                 while child is None and time.monotonic() < until:
                     self.session.look()
                     child = next((key for key, each in self.session.started.items() if "sleep" in each), None)
-                del self.session.started[child]
-                self.addCleanup(os.kill, child[0], signal.SIGKILL)  # which fails if it has gone
+                self.assertIsNotNone(child)
+                if len(words) > 1:
+                    del self.session.started[child]
+                    self.addCleanup(os.kill, child[0], signal.SIGKILL)  # which fails if it has gone
                 if name:
                     without_debugger(self.session, name)
                 else:
                     self.session.ask("disconnect")
                 self.assert_gone(self.session.started)
-                self.assertIn(child, processes())
+                if len(words) > 1:
+                    self.assertIn(child, processes())
 
     def test_errors_of_the_compiler(self):
         launch = self.start(self.package_of(
