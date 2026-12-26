@@ -105,7 +105,7 @@ class PNGWriter(unittest.TestCase):
         package.mkdir()
         (package / "btrc.toml").write_text(manifest(name, "Library.Core", "Library.Image", "Library.System"))
         (package / "Main.btrc").write_text(PROGRAM)
-        result = build(package, cls.folder / f"store-{name}", jobs=2)
+        result = build(package, cls.folder / "store", jobs=2)
         if result.diagnostics:
             raise AssertionError(result.diagnostics)
         return result.executable

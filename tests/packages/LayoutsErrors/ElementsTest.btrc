@@ -1,0 +1,24 @@
+//! A change to a part of an element: a field of it, or a call of its @mut method.
+
+struct Body {
+	public f32 x;
+	public i32 hits = 0;
+	public f32[2] at = [0, 0];
+	@mut public void scale(f32 by) { self.x = self.x * by; }
+	@mut public i32 hit() { self.hits += 1; return self.hits; }
+	public f32 twice() { return self.x * 2; }
+}
+
+class Named { public string name = ""; public Named() {} public void rename(string to) { self.name = to; } }
+
+void reads(Map<string, Body> bodies) { f32 x = bodies["a"].twice(); } // 59: error E0121: this may have no value: call the method with `?.`
+
+void misses(Map<string, Body> bodies) { bodies["a"].nope(); } // 53: error E0101: 'Body' has no member 'nope'
+
+void types(Vector<Body> bodies) { bodies[0].x = "s"; } // 47: error E0106: no '=' takes (f32, string)
+
+void calls(Vector<Body> bodies) { bodies.get(0).x = 1; } // 35: error E0108: '=' needs an expression that can be assigned to
+
+void missing(Map<string, Named> all) { all["a"].rename("b"); } // 48: error E0121: this may have no value: call the method with `?.`
+
+void whatIsNoChangeOfAnElement() {}
