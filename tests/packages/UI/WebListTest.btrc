@@ -32,7 +32,8 @@ Vector<string> rowsSeen() {
 			seen.push(i);
 		}
 	}
-	return seen.sortedBy((at) => places[at].y).map((at) => words[at].split("\n")[0]);
+	seen.sortByKey<f64>((at) => places[at].y);
+	return seen.map((at) => words[at].split("\n")[0]);
 }
 
 @test void aListHasElementsOnlyForTheRowsThatShow() {
@@ -45,13 +46,13 @@ Vector<string> rowsSeen() {
 	WebPage.waitUntil("the first row", () => rowsSeen().contains("Row 0"));
 	i64 few = WebPage.count("main *");
 	i64 size = 100;
-	for _ in 0..4 {
+	for (i64 more = 0; more < 4; more += 1) {
 		size *= 10;
 		rows.setAll(numbersBelow(size));
 		WebPage.waitUntil(f"{size} rows", () => WebPage.attributes("[role=option]", "aria-setsize").contains(f"{size}"));
 		Expect.equal(rowsSeen()[0], "Row 0");
 		i64 now = WebPage.count("main *");
-		Expect.isTrue(now < few * 13 / 10, f"{now} elements for {size} rows, and {few} for 100");
+		Expect.lessThan(now, few * 13 / 10, f"{size} rows");
 	}
 	// The rows end 8 points before the scroll bar, what they show 8 points before that, and nothing of the list lies below the bar.
 	Rect list = WebPage.places(".scroll")[0];
@@ -64,5 +65,5 @@ Vector<string> rowsSeen() {
 	WebPage.waitUntil("the last row", () => rowsSeen().contains(f"Row {size - 1}"));
 	WebPage.scroll(".scroll", 0.0);
 	WebPage.waitUntil("the first row again", () => rowsSeen()[0] == "Row 0");
-	Expect.isTrue(WebPage.count("main *") < few * 13 / 10);
+	Expect.lessThan(WebPage.count("main *"), few * 13 / 10);
 }
