@@ -30,6 +30,9 @@ const i64 ALIGN_CENTER = 0;
 const i64 ALIGN_LEADING = 4;
 const i64 ALIGN_TRAILING = 5;
 const i64 UI_ACCESSIBILITY_GROUP = 4;
+/// Whether what is below a row of a tree is shown, for VoiceOver.
+const i64 EXPANDED = 1;
+const i64 COLLAPSED = 2;
 const i64 CLEAR_WHILE_EDITING = 1;
 const i64 RETURN_KEY_SEARCH = 6;
 const i64 RETURN_KEY_DONE = 9;
@@ -180,6 +183,8 @@ UIView? makeField(bool isSearch, SystemFont first) {
 		}
 		UITextField_setClearButtonMode(field, CLEAR_WHILE_EDITING);
 		UITextField_setFont(field, first.font);
+		// So the clear button follows the size of the texts.
+		UIContentSizeCategoryAdjusting_setAdjustsFontForContentSizeCategory(field, true);
 		UITextInputTraits_setReturnKeyType(field, isSearch ? RETURN_KEY_SEARCH : RETURN_KEY_DONE);
 	}
 	return field;

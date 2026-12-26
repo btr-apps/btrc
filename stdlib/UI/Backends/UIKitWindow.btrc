@@ -4,6 +4,7 @@
 
 import Library.Geometry.Rect;
 import Library.UI.Backends.{UIKitColors, UIKitControls};
+import Library.UI.Services.UIKitMenuBar;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Values;
 import Library.UI.UIKit.RawUIKit;
@@ -79,6 +80,10 @@ class UIKitWindow {
 			}
 		}, () => true, (presses, event) => {
 			@weak(self)?.press(presses, event);
+		}, (row) => {
+			tellMenuBar(row, (bar, chosen) => { bar.choose(chosen); });
+		}, (row) => {
+			tellMenuBar(row, (bar, asked) => { bar.validate(asked); });
 		});
 		self.host = host;
 		try {

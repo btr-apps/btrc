@@ -12,6 +12,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer};
 import Library.UI.Services.{Menu, UIKitServices};
 import Library.UI.ThemeCatalog;
@@ -55,12 +56,13 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private i64 batches = 0;
 	public bool isClosed { get; private set; } = false;
 
-	UIKitBackend(UIKitWindow window) {
+	/// Fills `window`. `scene` is its own, or while it waits for one, another scene of the app.
+	UIKitBackend(UIKitWindow window, UIWindowScene? scene) {
 		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
 		self.inks = InkColors(window.root, theme);
-		self.forms = UIKitFormLook(window.root, window.host);
+		self.forms = UIKitFormLook(window, scene);
 		self.formWidth = self.forms.width;
 		self.measurer.sizeOfView = (tree, handle) => @weak(self)?.sizeOf(tree, handle) || Size(FINGER, FINGER);
 		window.events = UIKitWindowEvents(() => {
@@ -285,7 +287,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			if (kind == ControlKind.Viewport) {
 				scroll = ScrollPeer(view, () => {
 					@weak(self)?.takeScroll(handle);
-				});
+				}, () => @weak(self)?.rowsSeenIn(handle));
 			} else if (kind == ControlKind.Canvas) {
 				canvas = CanvasPeer.of(view, self.inks, self.measurer.fonts);
 			}
@@ -413,6 +415,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.measurer.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
 		}
+		if ((dirtyMask & PROP_BIT_ITEM) != 0) {
+			self.tellItem(tree, handle);
+		}
 		if (peer.picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
 			CATransaction_begin();
 			CATransaction_setDisableActions(true);
@@ -439,6 +444,55 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
+	}
+
+	/// Tells VoiceOver whether the item in the cell `cell` is selected, and whether what is below it in a tree is shown. The labels in the
+	/// cell say it, since VoiceOver goes from one to the next.
+	private void tellItem(ViewTree tree, Handle<View> cell) {
+		UISession? session = self.live;
+		ShownItem? item = session != null ? shownItemOf(session.host, cell) : null;
+		if (item != null) {
+			self.tellLabels(tree, cell, item);
+		}
+	}
+
+	private void tellLabels(ViewTree tree, Handle<View> node, ShownItem item) {
+		NodePeer? peer = self.peers[node];
+		if (peer != null && peer.kind == ControlKind.Label) {
+			UIView_setAccessibilityTraits(peer.view, UIAccessibilityTraitStaticText() | (item.isSelected == true ? UIAccessibilityTraitSelected() : 0));
+			if (hasGlass()) {
+				bool? isOpen = item.isOpen;
+				UIView_setAccessibilityExpandedStatus(peer.view, isOpen == null ? 0 : isOpen ? EXPANDED : COLLAPSED);
+			}
+		}
+		Handle<View> child = tree.firstChildOf(node);
+		while (tree.isValid(child)) {
+			self.tellLabels(tree, child, item);
+			child = tree.nextSiblingOf(child);
+		}
+	}
+
+	/// The rows that are seen in the list at `handle`, or null when it isn't one.
+	private string? rowsSeenIn(Handle<View> handle) {
+		UISession? session = self.live;
+		ScrollPeer? scroll = self.peers[handle].scroll;
+		if (session == null || scroll == null) {
+			return null;
+		}
+		Rect shown = self.rectOf(handle) || Rect();
+		i64 first = I64_MAX;
+		i64 last = -1;
+		i64 count = 0;
+		for child in scroll.children {
+			ShownItem? item = shownItemOf(session.host, child);
+			Rect? place = self.rectOf(child);
+			if (item != null && place != null && place.bottom > shown.y && place.y < shown.bottom && session.host.tree.isVisible(child)) {
+				first = Math.min(first, item.index);
+				last = Math.max(last, item.index);
+				count = item.count;
+			}
+		}
+		return last < 0 ? null : f"Rows {first + 1} to {last + 1} of {count}";
 	}
 
 	/// Keeps the menu for `handle`. UIKit opens it with a long press.

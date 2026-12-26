@@ -28,6 +28,7 @@ const u64 LABEL_BITS = TEXT_BITS | LOOK_BITS;
 class SetText {
 	const CTTypesetter breaks;
 	const f64 lineHeight;
+	const f64 leading;
 	/// How many UTF-16 units it has without the spaces that it ends with, which take no line of their own.
 	const i64 length;
 	/// Whether it ends with a line break, after which an empty line follows.
@@ -48,6 +49,7 @@ class SetText {
 		}
 		self.breaks = CTTypesetterCreateWithAttributedString(whole);
 		self.lineHeight = font.lineHeight;
+		self.leading = font.leading;
 		self.length = i64(NSAttributedString_length(whole)) - spaces;
 		self.endsWithBreak = spaces == 0 && text.endsWith("\n");
 	}
@@ -74,6 +76,9 @@ class SetText {
 		self.shape = shape;
 		return self.lines;
 	}
+
+	/// Its size without a limit for the width.
+	TextExtent whole { get => TextExtent(self.longestIn(ENDLESS), self.linesIn(ENDLESS), self.lineHeight, self.leading); }
 
 	/// How wide its longest line is in `width`. In any width from that on up to `width` it breaks at the same places.
 	f64 longestIn(f64 width) {
@@ -122,7 +127,7 @@ class UIKitTextMeasurer implements ITextMeasurer {
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
 		SetText set = SetText(text, self.fonts.of(font));
 		self.texts[label] = set;
-		return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight);
+		return set.whole;
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
@@ -162,12 +167,12 @@ class UIKitTextMeasurer implements ITextMeasurer {
 			return room;
 		}
 		i64 lines = set.linesIn(room.width);
-		i64 fit = i64(Math.floor((room.height + PLACE_ROUNDING) / set.lineHeight));
+		i64 fit = i64(Math.floor((room.height + set.leading + PLACE_ROUNDING) / (set.lineHeight + set.leading)));
 		i64 most = look.most > 0 ? Math.min(look.most, fit) : fit;
 		// What is seen of a text that's cut depends on the width.
 		bool isWhole = lines > most || self.isMirrored;
 		f64 width = isWhole ? room.width : Math.min(room.width, set.longestIn(room.width));
-		return Rect(room.x, room.y, width, Math.max(room.height, Math.ceil(f64(Math.min(lines, most)) * set.lineHeight)));
+		return Rect(room.x, room.y, width, Math.max(room.height, Math.ceil(set.whole.heightOf(Math.min(lines, most)))));
 	}
 
 	/// Takes the look of `label` after a change of `dirty`, and lets go of a text that is another one now.

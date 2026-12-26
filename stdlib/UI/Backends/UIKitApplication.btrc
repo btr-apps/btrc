@@ -16,12 +16,12 @@ struct UIKitPlace {
 	const UIKitWindow window;
 	const UIKitBackend backend;
 
-	/// Makes a window in `scene`, or one that waits for a scene, and what fills it.
-	UIKitPlace(UIWindowScene? scene, string title) {
+	/// Makes a window in `scene`, or one that waits for a scene, and what fills it. `shown` is a scene that the app has already.
+	UIKitPlace(UIWindowScene? scene, UIWindowScene? shown, string title) {
 		UIKitWindow window = UIKitWindow(scene, title);
 		self.window = window;
 		try {
-			self.backend = UIKitBackend(window);
+			self.backend = UIKitBackend(window, scene || shown);
 		} catch (IError error) {
 			window.close();
 			throw error;
@@ -31,9 +31,11 @@ struct UIKitPlace {
 
 class UIKitApplication implements IUIApplication {
 	private Vector<UIKitPlace> places = [];
-	/// The first scene, until a window has taken it.
-	private UIWindowScene? firstScene = null;
+	/// A scene that the system has made, until a window has taken it.
+	private UIWindowScene? newScene = null;
 	private Function<void()>? open = null;
+	/// Opens one more window, in an app that has such a window.
+	private Function<void()>? another = null;
 	private Function<void()>? end = null;
 	private UIKitSceneRefused? refused = null;
 
@@ -43,8 +45,11 @@ class UIKitApplication implements IUIApplication {
 
 	public bool isApple { get => true; }
 
-	public void run(Function<void()> open, Function<void()> end) {
+	public bool hasManyWindows { get => UIApplication_supportsMultipleScenes(UIApplication_sharedApplication()); }
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		self.open = open;
+		self.another = another;
 		self.end = end;
 		UIKitWake wake = UIKitWake();
 		try {
@@ -100,6 +105,19 @@ class UIKitApplication implements IUIApplication {
 		}
 	}
 
+	/// A scene that a window of the app is in, or null when there is none.
+	private UIWindowScene? shownScene {
+		get {
+			for place in self.places {
+				UIWindowScene? scene = place.window.scene;
+				if (scene != null) {
+					return scene;
+				}
+			}
+			return null;
+		}
+	}
+
 	/// Which window waits for `scene`: the one that had it before, or else one that has had none.
 	private i64? placeFor(UIWindowScene scene) {
 		string name = nameOfScene(scene);
@@ -116,19 +134,23 @@ class UIKitApplication implements IUIApplication {
 		return found;
 	}
 
-	/// Gives a new scene to the window that waits for it, or opens the app's windows with the first one.
+	/// Gives a new scene to the window that waits for it. The first one opens the app's windows, and any other one a window more.
 	@noThrow private void connect(UIWindowScene scene) {
 		try {
 			i64? place = self.placeFor(scene);
-			Function<void()>? open = self.open;
+			Function<void()>? open = self.open || self.another;
 			self.open = null;
 			if (place != null) {
 				self.places[place].window.moveTo(scene);
-			} else if (open != null) {
-				self.firstScene = scene;
+				return;
+			}
+			self.newScene = scene;
+			if (open != null) {
 				open();
-			} else {
-				// The app has no window for it, as after "New Window" of iPadOS, and it would stay black.
+			}
+			if (self.newScene != null) {
+				// No window has taken it, and it would stay black.
+				self.newScene = null;
 				self.giveBack(scene);
 			}
 		} catch (IError error) {
@@ -153,9 +175,9 @@ class UIKitApplication implements IUIApplication {
 	}
 
 	public OpenedWindow openWindow(string title, f64 width, f64 height) {
-		UIWindowScene? scene = self.firstScene;
-		self.firstScene = null;
-		UIKitPlace place = UIKitPlace(scene, title);
+		UIWindowScene? scene = self.newScene;
+		self.newScene = null;
+		UIKitPlace place = UIKitPlace(scene, self.shownScene, title);
 		self.places.push(place);
 		if (scene == null) {
 			self.askForScene();
@@ -175,10 +197,15 @@ class UIKitApplication implements IUIApplication {
 
 	/// Asks an iPad for one scene more. On an iPhone an app has one.
 	private void askForScene() {
-		UIApplication app = UIApplication_sharedApplication();
-		if (UIApplication_supportsMultipleScenes(app)) {
-			UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(app, null, null, null, self.refusal);
+		if (self.hasManyWindows) {
+			UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(UIApplication_sharedApplication(), null, null, null, self.refusal);
 		}
+	}
+
+	@noThrow public void askForWindow() {
+		quietly(() => {
+			self.askForScene();
+		});
 	}
 
 	private void giveBack(UIWindowScene scene) {

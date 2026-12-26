@@ -44,12 +44,20 @@ class ScrollPeer {
 	const ScrollAxis down = ScrollAxis(LONGEST_CONTENT);
 	private const UIKitScrollEvents events;
 
-	/// Calls `scrolled` whenever `view` shows another place, also when the program has set it.
-	ScrollPeer(UIView view, @ui Function<void()> scrolled) {
+	/// Calls `scrolled` whenever `view` shows another place, also when the program has set it. `status` says for VoiceOver what is seen
+	/// then, or null.
+	ScrollPeer(UIView view, @ui Function<void()> scrolled, @ui Function<string?()> status) {
 		self.events = UIKitScrollEvents((_view) => {
 			try {
 				scrolled();
 			} catch (IError ignored) {}
+		}, (_view) => {
+			try {
+				string? seen = status();
+				return seen != null ? makeNSString(seen) : null;
+			} catch (IError ignored) {
+				return null;
+			}
 		});
 		try {
 			UIScrollView_setDelegate(view, self.events);

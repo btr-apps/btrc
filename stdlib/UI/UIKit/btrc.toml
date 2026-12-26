@@ -99,7 +99,9 @@ symbols = [
 	"UIView.drawViewHierarchyInRect:afterScreenUpdates:", "UIGraphicsPushContext", "UIGraphicsPopContext", "UIView.isDescendantOfView:", "UIView.setTintColor:", "UIView.traitCollection", "UIView.intrinsicContentSize",
 	"UIView.setAccessibilityLabel:", "UIView.accessibilityLabel", "UIView.setAccessibilityValue:", "UIView.setIsAccessibilityElement:", "UIView.isAccessibilityElement",
 	"UIView.setAccessibilityTraits:", "UIView.setAccessibilityViewIsModal:", "UIView.setAccessibilityCustomActions:",
-	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader",
+	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader", "UIAccessibilityTraitSelected",
+	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityExpandedStatus:",
+	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
 	"UIResponder.pressesBegan:withEvent:",
 	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.layoutDirection",
@@ -177,6 +179,16 @@ symbols = [
 	"UIPasteboard.setItems:",
 	"UIMenu.menuWithTitle:children:", "UIMenu.menuWithTitle:image:identifier:options:children:",
 	"UIAction.actionWithTitle:image:identifier:handler:", "UIAction.setState:", "UIAction.identifier", "UIAction.setAttributes:",
+	"UIMainMenuSystem.sharedSystem", "UIMainMenuSystem.setBuildConfiguration:buildHandler:", "UIMainMenuSystemConfiguration.new",
+	"UIMainMenuSystemConfiguration.setNewScenePreference:", "UIMainMenuSystemConfiguration.setDocumentPreference:",
+	"UIMainMenuSystemConfiguration.setPrintingPreference:", "UIMainMenuSystemConfiguration.setFindingPreference:",
+	"UIMenuSystem.setNeedsRebuild", "UIMenuBuilder.menuForIdentifier:", "UIMenuBuilder.insertElements:atStartOfMenuForIdentifier:",
+	"UIMenuBuilder.insertSiblingMenu:afterMenuForIdentifier:",
+	"UIMenuFile", "UIMenuEdit", "UIMenuFormat", "UIMenuView", "UIMenuWindow", "UIMenuHelp",
+	"UICommand.commandWithTitle:image:action:propertyList:", "UICommand.propertyList", "UICommand.setState:", "UICommand.setAttributes:",
+	"UIKeyCommand.commandWithTitle:image:action:input:modifierFlags:propertyList:",
+	"UIKeyInputUpArrow", "UIKeyInputDownArrow", "UIKeyInputLeftArrow", "UIKeyInputRightArrow", "UIKeyInputEscape", "UIKeyInputPageUp",
+	"UIKeyInputPageDown", "UIKeyInputHome", "UIKeyInputEnd", "UIKeyInputDelete",
 	"UIDocumentPickerViewController.alloc", "UIDocumentPickerViewController.initForOpeningContentTypes:asCopy:",
 	"UIDocumentPickerViewController.initForExportingURLs:asCopy:", "UIDocumentPickerViewController.setDelegate:",
 	"UIDocumentPickerViewController.setAllowsMultipleSelection:", "UIDocumentPickerViewController.allowsMultipleSelection",
@@ -188,7 +200,7 @@ ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UITextField", "UISearchTextField", "UISlider",
 	"UISwitch", "UISegmentedControl", "UIProgressView", "UIImageView", "UIVisualEffectView", "UIScrollView",
-	"UITextInput", "UITextInputTraits", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
+	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
 ] }
 NSIndexPath = { types = ["NSIndexPath"] }
 UILayoutGuide = { types = ["UILayoutGuide"] }
@@ -197,7 +209,10 @@ UIPresentation = { types = ["UIPresentationController", "UISheetPresentationCont
 UIGestureRecognizer = { types = ["UIGestureRecognizer", "UIPinchGestureRecognizer", "UILongPressGestureRecognizer", "UITapGestureRecognizer"] }
 UIEvent = { types = ["UIEvent", "UIPressesEvent"] }
 UIVisualEffect = { types = ["UIVisualEffect", "UIBlurEffect", "UIGlassEffect", "UIGlassContainerEffect"] }
-UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIAction"] }
+UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIAction", "UICommand", "UIKeyCommand"] }
+UIMenuSystem = { types = ["UIMenuSystem", "UIMainMenuSystem"] }
+UIMainMenuSystemConfiguration = { types = ["UIMainMenuSystemConfiguration"] }
+UIMenuBuilder = { types = ["UIMenuBuilder"] }
 UIContextMenuInteraction = { types = ["UIContextMenuInteraction"] }
 UIContextMenuConfiguration = { types = ["UIContextMenuConfiguration"] }
 UITargetedPreview = { types = ["UITargetedPreview"] }
@@ -316,6 +331,10 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIGestureRecognizer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitTouchFilter" } }
 "UIGestureRecognizer.addTarget:action:" = { parameters = { target = "handle:UIKitActionTarget" } }
 "UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:" = { parameters = { resolver = "callback_fn:UIKitSheetHeight" } }
+"UIMainMenuSystem.setBuildConfiguration:buildHandler:" = { parameters = { buildHandler = "callback_fn:UIKitMenuFiller" } }
+"UICommand.commandWithTitle:image:action:propertyList:" = { parameters = { propertyList = "handle:NSString" } }
+"UICommand.propertyList" = { result = "nullable_handle:NSString" }
+"UIKeyCommand.commandWithTitle:image:action:input:modifierFlags:propertyList:" = { parameters = { propertyList = "handle:NSString" } }
 "UIAction.actionWithTitle:image:identifier:handler:" = { parameters = { handler = "callback_fn:UIKitMenuChoice" } }
 "UIDocumentPickerViewController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitFileAnswer" } }
 # UIKit calls all of the delegates on the main thread. This one opens and ends the app, whose functions may use a lock, so it isn't
@@ -359,6 +378,14 @@ methods = [
 	{ name = "onPressed", selector = "pressesBegan:withEvent:", c-result = "void", result = "void", encoding = "v@:@@", params = [
 		{ name = "presses", c-type = "id", role = "handle", handle = "NSSet" },
 		{ name = "event", c-type = "id", role = "handle", handle = "UIEvent" },
+	] },
+	# A row of the app in the menu bar was chosen. All of these rows have this one selector, and their property list is the command's name.
+	{ name = "onCommand", selector = "chooseAppCommand:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "row", c-type = "id", role = "handle", handle = "UIMenuElement" },
+	] },
+	# UIKit asks before it shows a row or takes its keys.
+	{ name = "onValidate", selector = "validateCommand:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "row", c-type = "id", role = "handle", handle = "UIMenuElement" },
 	] },
 ]
 
@@ -456,6 +483,10 @@ methods = [
 	{ name = "onScrolled", selector = "scrollViewDidScroll:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "view", c-type = "uintptr_t", type = "u64" },
 	] },
+	# VoiceOver says it after it has scrolled a page.
+	{ name = "status", selector = "accessibilityScrollStatusForScrollView:", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:@", params = [
+		{ name = "view", c-type = "uintptr_t", type = "u64" },
+	] },
 ]
 
 # The display calls it before each refresh, for as long as its link isn't paused. A frame takes the values of other threads, whose
@@ -520,7 +551,15 @@ c-result = "void"
 result = "void"
 params = [{ name = "action", c-type = "id", role = "handle", handle = "UIMenuElement" }]
 
-# What a controller calls when it has come up or has gone.
+# Fills the menu bar, each time that UIKit makes it anew.
+[[native.bindings.callbacks]]
+name = "UIKitMenuFiller"
+thread = "ui"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "builder", c-type = "id", role = "handle", handle = "UIMenuBuilder" }]
+
 # The rows of a context menu, when it opens.
 [[native.bindings.callbacks]]
 name = "UIKitMenuMaker"
@@ -539,6 +578,7 @@ c-result = "id"
 result = "nullable_handle:UIViewController"
 params = []
 
+# What a controller calls when it has come up or has gone.
 [[native.bindings.callbacks]]
 name = "UIKitDone"
 thread = "ui"

@@ -47,16 +47,17 @@ class SystemFont {
 	/// What the app has asked for.
 	const TextFont asked;
 	const UIFont font;
-	/// How far apart its lines are, or how high one is if that's more. UIKit makes a label a little lower when `leading` isn't 0, as in
-	/// most of its own fonts: `lines * lineHeight + (lines - 1) * leading`.
+	/// How high one line of it is, and the room between two lines, which is less than 0 for very large texts.
 	const f64 lineHeight;
+	const f64 leading;
 
 	SystemFont(TextFont asked, f64 textScale) {
 		Font? role = asked.role;
 		UIFont font = role != null ? UIFont_preferredFontForTextStyle(styleFor(role)) : UIFont_systemFontOfSize_weight(asked.size * textScale, weightFor(asked.weight));
 		self.asked = asked;
 		self.font = font;
-		self.lineHeight = UIFont_lineHeight(font) + Math.max(0.0, UIFont_leading(font));
+		self.lineHeight = UIFont_lineHeight(font);
+		self.leading = UIFont_leading(font);
 	}
 
 	bool isFor(TextFont asked) {

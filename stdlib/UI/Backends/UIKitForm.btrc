@@ -4,7 +4,7 @@
 //! nobody sees it.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{UIKitControls, UIKitFonts};
+import Library.UI.Backends.{UIKitControls, UIKitFonts, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, LayoutAlign};
 import Library.UI.ThemeCatalog;
@@ -64,12 +64,16 @@ Font roleOf(UIView label) {
 	return Font.Headline;
 }
 
-/// Asks a table with two groups in `root`, the view of a window, for its numbers.
-GroupNumbers measureGroups(UIView root) {
+/// Asks a table with two groups for its numbers, in a window of its own in `scene`. It has to be shown for that, since iOS 27 makes the
+/// corners round only then, and it's hidden again before the display shows anything.
+GroupNumbers measureGroups(UIWindowScene? scene) {
 	UIView? made = UITableView_alloc();
-	if (made == null) {
+	UIView? pane = scene != null ? UIWindow_alloc() : UIWindow_new();
+	UIViewController? holder = UIViewController_new();
+	if (made == null || pane == null || holder == null) {
 		throw PlatformError("UITableView.alloc", -1);
 	}
+	UIView window = scene != null ? UIWindow_initWithWindowScene(pane, scene) : pane;
 	UIKitTableRows rows = UIKitTableRows((_table) => 2, (_table, _section) => 1, (_table, _at) => {
 		try {
 			UIView? cell = UITableViewCell_new();
@@ -89,10 +93,12 @@ GroupNumbers measureGroups(UIView root) {
 		}
 	});
 	try {
-		CGSize window = UIView_bounds(root).size;
-		UIView table = UITableView_initWithFrame_style(made, CGRect(CGPoint(0.0, 0.0), CGSize(window.width > 0.0 ? window.width : ENOUGH, ENOUGH)), TABLE_IN_GROUPS);
+		UIWindow_setRootViewController(window, holder);
+		UIView_setHidden(window, false);
+		f64 width = UIView_bounds(window).size.width;
+		UIView table = UITableView_initWithFrame_style(made, CGRect(CGPoint(0.0, 0.0), CGSize(width > 0.0 ? width : ENOUGH, ENOUGH)), TABLE_IN_GROUPS);
 		UITableView_setDataSource(table, rows);
-		UIView_addSubview(root, table);
+		UIView_addSubview(UIViewController_view(holder), table);
 		UIView_layoutIfNeeded(table);
 		GroupNumbers found = numbersOf(table);
 		UITableView_setDataSource(table, null);
@@ -100,6 +106,7 @@ GroupNumbers measureGroups(UIView root) {
 		return found;
 	} finally {
 		rows.close();
+		UIView_setHidden(window, true);
 	}
 }
 
@@ -136,12 +143,14 @@ GroupNumbers numbersOf(UIView table) {
 class UIKitFormLook {
 	private const UIView root;
 	private const UIKitHost host;
+	/// The scene of the window, or another one of the app while it has none, until the numbers are known.
+	private UIWindowScene? scene;
 	private GroupNumbers? known = null;
 
-	/// The look of the forms in the window of `host`, whose view is `root`.
-	UIKitFormLook(UIView root, UIKitHost host) {
-		self.root = root;
-		self.host = host;
+	UIKitFormLook(UIKitWindow window, UIWindowScene? scene) {
+		self.root = window.root;
+		self.host = window.host;
+		self.scene = scene;
 	}
 
 	GroupNumbers numbers {
@@ -150,7 +159,8 @@ class UIKitFormLook {
 			if (known != null) {
 				return known;
 			}
-			GroupNumbers found = measureGroups(self.root);
+			GroupNumbers found = measureGroups(self.scene);
+			self.scene = null;
 			self.known = found;
 			return found;
 		}
