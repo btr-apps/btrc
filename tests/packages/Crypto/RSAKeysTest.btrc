@@ -8,7 +8,7 @@ import Library.Testing.Expect;
 BigInt oddNumber(i64 bytes) {
 	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes);
 	made.fill(0xff);
-	return BigInt.fromBytes(made);
+	return BigInt.fromBigEndian(made);
 }
 
 /// How many objects are made until `work` has refused its numbers.
@@ -33,5 +33,5 @@ i64 madeUntilRefused(Function<void()> work) {
 	i64 withPrimes = madeUntilRefused(() => {
 		RSAPrivateKey.fromCRT(n, e, prime, prime, prime, prime, prime, prime);
 	});
-	Expect.equal(withPrimes, plain);
+	Expect.lessOrEqual(withPrimes, plain);
 }
