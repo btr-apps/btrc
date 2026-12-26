@@ -3,6 +3,7 @@
 import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
 import Library.Testing.{Expect, Test};
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.UI;
 import UITests.WebPage;
@@ -17,7 +18,7 @@ import UITests.WebPage;
 		UI.textField(name).textAlign(TextAlign.End),
 	], align = LayoutAlign.Start))]);
 	WebPage.waitUntil("the texts", () => WebPage.count("#n0 .label") == 6);
-	Expect.equal(WebPage.texts("#n0 [role=heading]"), ["Songs"]);
+	Expect.equalItems(WebPage.texts("#n0 [role=heading]"), ["Songs"]);
 	Vector<string> texts = WebPage.texts("#n0 .label");
 	Vector<Rect> places = WebPage.places("#n0 .label");
 	Vector<Rect> words = WebPage.wordPlaces("#n0 .label");
@@ -28,5 +29,5 @@ import UITests.WebPage;
 		Expect.isTrue(free >= 0.0 && (free < 1.1 || texts[i] == "in the middle"), f"'{texts[i]}' has {free} points more than its words");
 	}
 	Expect.equal(WebPage.styles("#n0 .label", "text-align")[texts.indexOf("in the middle")], "center");
-	Expect.equal(WebPage.styles("#n0 input", "text-align"), ["end"]);
+	Expect.equalItems(WebPage.styles("#n0 input", "text-align"), ["end"]);
 }
