@@ -3,17 +3,21 @@
     nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py <Package> [<test file> ...]
     nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --written <Package>
     nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --changed
+    nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --left [<test file> ...]
+    nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --delete <Package> ...
 
 The first moves the tests of these Python files, and again those of all files that the package has already. The second notes which
 Python tests the ones stand for that somebody has written by hand, as `[written]` in the package's own notes.toml says. The third names
 the Python tests that have changed since they were moved. Their copies in btrc still test the old text until their package is moved again.
+The fourth prints what is left, with the file, the line and a word for each test that left.py explains. The last deletes the Python form
+of what has moved to these packages, as gone.py says.
 If two branches have moved the same package, take either side of `tests/packages/<Package>`, and move it again.
 
 It writes `tests/packages/<Package>`, where each program is a `@test` function, and `tests/packages/<Package>Errors`, where
 a comment beside each mistake has its error. `literal.py` finds what a test expects without a build. So a moved test that
 passes gives what the Python one wants. One that doesn't is written into a module of its own, in case another program was
-in its way, and if it still doesn't pass it is left out and listed. moved.toml in the package says which Python tests have moved;
-nothing here deletes one. Modules that somebody has written by hand stay as they are.
+in its way, and if it still doesn't pass it is left out and listed. moved.toml in the package says which Python tests have moved.
+Modules that somebody has written by hand stay as they are.
 
 A test that has moved can't get lost. If it can't be moved any more, its Python form is gone, or a function that nobody knows is in a
 module that this tool writes, that is an error before anything is written. If it no longer passes, that is one at the end.
@@ -34,9 +38,11 @@ from dataclasses import dataclass, field
 from multiprocessing import get_context
 from pathlib import Path
 
+import gone
 import literal
 import losses
 from literal import NOTES, ROOT, Literal, Made
+from left import show
 from own import Own, lists
 
 from btrc import jobs
@@ -420,27 +426,29 @@ def clear(folder: Path) -> None:
     for path in sorted(folder.rglob("*"), reverse=True):
         if path.is_dir() and not any(path.iterdir()):
             OWN.remove(path)
-    if not [path for path in folder.rglob("*.btrc") if path.name != "Main.btrc" and "build" not in path.parts]:
+    if not (folder / "notes.toml").exists() and not [
+            path for path in folder.rglob("*.btrc") if path.name != "Main.btrc" and "build" not in path.parts]:
         OWN.remove(folder)
 
 
 def write(package: str, programs: list[Program], errors: bool) -> dict[str, Module]:
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
+    known = tomllib.loads((folder / "btrc.toml").read_text()) if (folder / "btrc.toml").exists() else {}
+    if more := known.keys() - {"package", "dependencies"}:
+        raise SystemExit(f"{folder / 'btrc.toml'} has [{', '.join(sorted(more))}], which this tool can't write again: give those tests a package of their own")
     clear(folder)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
-    stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set())
-    corpus = {each for new in programs for each in new.made.corpus
-              if any(f"import {each}." in text for text in (*new.imports, new.function, *new.others.values()))}
-    if (folder / "btrc.toml").exists():
-        known = tomllib.loads((folder / "btrc.toml").read_text())
-        stdlib |= set(known["package"]["stdlib"])
-        corpus |= set(known.get("dependencies", ()))
+    stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set()) | {
+        *known.get("package", {}).get("stdlib", ())}
+    needed = {each: {"path": f"../../corpus/{each}"} for new in programs for each in new.made.corpus
+              if any(f"import {each}." in text for text in (*new.imports, new.function, *new.others.values()))} | known.get("dependencies", {})
     about = "Programs that the compiler refuses. A comment beside each mistake has its error" if errors else "Tests"
-    lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}"]
-    if corpus:
-        lines += ["", "[dependencies]", *(f'{each} = {{ path = "../../corpus/{each}" }}' for each in sorted(corpus))]
+    lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}",
+             *(f"{key} = {json.dumps(value)}" for key, value in known.get("package", {}).items() if key not in ("name", "stdlib"))]  # by hand
+    if needed:
+        lines += ["", "[dependencies]", *(f"{each} = {{ path = {json.dumps(needed[each]['path'])} }}" for each in sorted(needed))]
     OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n")
     if not errors:
         OWN.write(folder / "Main.btrc", "//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
@@ -527,12 +535,12 @@ def main(package: str, files: list[str]) -> None:
     known = lists(PACKAGES).get(package, {"moved": {}, "left": {}})
     losses.watch()
     before = [*known["moved"], *known["left"]]
-    files = sorted({*files, *(test.partition(".")[0] for test in before)})
-    if gone := [file for file in files if not (ROOT / "tests" / f"{file}.py").exists()]:
-        raise SystemExit(f"tests/ no longer has {', '.join(gone)}. To keep what was moved from there, take the first line out of its modules in "
-                         f"tests/packages/{package}, which makes them written by hand, and take its tests out of its moved.toml")
+    done = {test: new for test, new in known["moved"].items() if not is_there(test) and gone.settled(PACKAGES, OURS, new["tests"])}
+    files = sorted({*files, *(test.partition(".")[0] for test in before if is_there(test))})
+    if lacking := [file for file in files if not (ROOT / "tests" / f"{file}.py").exists()]:
+        raise SystemExit(f"tests/ has no {', '.join(lacking)}")
     tests = literal.every(files, os.environ.get("BTRC_MOVE_STORE") or os.path.expanduser("~/.cache/btrc/store"))
-    if lost := [*dropped(package, known["moved"], tests), *strangers(package, known)]:
+    if lost := [*dropped(package, {test: new for test, new in known["moved"].items() if test not in done}, tests), *strangers(package, known)]:
         raise SystemExit("\n".join([f"{package}: nothing was written, since these tests would be lost:", *lost]))
     seen = {each.name: digest(each) for each in tests}  # now, because `program` adds to what a test uses
     for each in tests:
@@ -554,13 +562,47 @@ def main(package: str, files: list[str]) -> None:
         if test in {each.name for each in tests}:
             moved[test] = checked(test, names)
             out.pop(test, None)
-    save(package, {test: {"digest": seen[test], "tests": names} for test, names in moved.items()}, out)
+    save(package, done | {test: {"digest": seen[test], "tests": names} for test, names in moved.items()}, out)
     print(f"{package}: {len(tests)} tests, {len(whole)} literal, {len(moved)} moved")
     for test, why in out.items():
         print(f"  not moved: {test}: {why}")
-    if failed := sorted({*known["moved"]} - {*moved} - {*NOTES["stays"]}):
+    if failed := sorted({*known["moved"]} - {*moved} - {*done} - {*NOTES["stays"]}):
         raise SystemExit(f"{package}: {len(failed)} of its tests had moved and don't pass now. They are no longer in tests/packages, and git "
                          f"has their last form: {', '.join(failed)}")
+
+
+def is_there(test: str) -> bool:
+    """Whether tests/ has a Python test."""
+    file, kind, name = test.split(".")
+    path = ROOT / "tests" / f"{file}.py"
+    return path.exists() and re.search(rf"\bclass {kind}\b", text := path.read_text()) is not None and f"def {name}(" in text
+
+
+def delete(packages: list[str]) -> None:
+    """Deletes the Python form of what has moved to these packages, and says which stay and why."""
+    known = lists(PACKAGES)
+    files = sorted({test.partition(".")[0] for package in packages for test in known[package]["moved"] if is_there(test)})
+    with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:
+        now = {test: seen for each in pool.map(digests_of, files) for test, seen in each.items()}
+    for package in packages:
+        going, why = {}, {}
+        for test, new in known[package]["moved"].items():
+            if not is_there(test):
+                continue
+            if test in NOTES["kept"] or test in NOTES["compiled"]:
+                why[test] = NOTES["kept"].get(test) or f"it goes once {', '.join(new['tests'])} have passed on {', '.join(NOTES['compiled'][test]['on'])}"
+            elif now.get(test) != new["digest"]:
+                why[test] = "it isn't what was moved any more: move it again"
+            elif missing := [name for name in new["tests"] if not written(*name.split(" "))]:
+                why[test] = f"these aren't there: {', '.join(missing)}"
+            else:
+                going[test] = new["tests"]
+        staying, files = gone.delete(ROOT, package, OURS, going)
+        why |= dict.fromkeys(staying, "a test in the same module stays")
+        gone.forget(PACKAGES, {test for test in known[package]["moved"] if not is_there(test)})
+        print(f"{package}: {len(going) - len(staying)} tests deleted in Python, {len(why)} stay there; files that are gone: {', '.join(files) or 'none'}")
+        for test, reason in why.items():
+            print(f"  {test}: {reason}")
 
 
 def save(package: str, moved: dict[str, dict], out: dict[str, str]) -> None:
@@ -621,8 +663,10 @@ def checked(test: str, names: list[str]) -> list[str]:
 
 
 def written(package: str, name: str) -> bool:
-    """Whether a package has a test of this name."""
-    return any(re.search(rf"^@test.* void {name}\(", file.read_text(), re.M) for file in (PACKAGES / package).rglob("*.btrc"))
+    """Whether a package has a test of this name. One of wrong programs has functions without `@test`, or a module of that name."""
+    found = rf"^@test.* void {name}\(" if "Errors" not in package else rf"^[^/\n]*\b{name}[0-9]*\("
+    return any(re.search(found, file.read_text(), re.M) or "Errors" in package and file.stem == pascal(name)
+               for file in (PACKAGES / package).rglob("*.btrc"))
 
 
 def digest(test: Literal) -> str:
@@ -665,7 +709,8 @@ def digests_of(file: str) -> dict[str, str]:
 
 def changed() -> int:
     """Names the moved tests whose Python form has changed since. Their packages have to be moved again."""
-    old = {test: (package, new["digest"]) for package, each in lists(PACKAGES).items() for test, new in each["moved"].items()}
+    old = {test: (package, new["digest"]) for package, each in lists(PACKAGES).items() for test, new in each["moved"].items()
+           if is_there(test) or not gone.settled(PACKAGES, OURS, new["tests"])}
     with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:  # a file for each processor
         now = {test: seen for each in pool.map(digests_of, sorted({test.partition(".")[0] for test in old})) for test, seen in each.items()}
     other = sorted((package, test) for test, (package, seen) in old.items() if now.get(test) != seen)
@@ -679,6 +724,10 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["--changed"]:
             sys.exit(changed())
+        case ["--left", *files]:
+            show(files)
+        case ["--delete", *packages] if packages:
+            delete(packages)
         case ["--written", package]:
             by_hand(package)
         case [package, *files] if not package.startswith("-"):
