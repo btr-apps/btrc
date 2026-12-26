@@ -239,7 +239,15 @@ void main() {
 """
 
 
-class UIWebTest(PageTest):
+# The controls that aren't as large as the browser makes them, or don't lie in the box of a section.
+OUTSIDE = """(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect());
+    return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = each.getBoundingClientRect();
+        return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"""
+
+
+class WindowTest(PageTest):
+    """Opens windows of Library.UI, and looks for their words and presses them."""
+
     def window(self, title: str, source: str, *libraries: str) -> web_chrome.Browser:
         browser = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
         self.text = lambda: browser.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
@@ -275,6 +283,8 @@ class UIWebTest(PageTest):
         """The name of each row that a screen reader finds, in its order, and what the browser calls the thing itself."""
         return [(name, thing) for role, name, thing in browser.readings() if role == "option"]
 
+
+class UIWebTest(WindowTest):
     def test_the_window_of_settings(self):
         browser = self.window("Settings", SETTINGS)
         found = self.read_out(browser)
@@ -289,11 +299,7 @@ class UIWebTest(PageTest):
         self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
                          ["solid", "solid", "none"])  # a button that is alone has no card
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
-        # Every control is as large as the browser makes it, and lies in the box of its section.
-        self.assertEqual(browser.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
-                                    "return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = "
-                                    "each.getBoundingClientRect(); return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && "
-                                    "right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"), [])
+        self.assertEqual(browser.ask(OUTSIDE), [])
         browser.click(*browser.center(switch))
         self.shows(browser, f"document.querySelector({switch!r}).checked", True)
         browser.ask(f"document.querySelector({slider!r}).focus()")
