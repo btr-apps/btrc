@@ -288,7 +288,7 @@ void main() {
         self.assertEqual(chrome.lines[:7], [
             f"{what}: ErrorKind.Unsupported, App.file '{name}': {cannot}" for what, name in (
                 ("text", "help/first 100%?.txt"), ("whole", "song.bin"), ("streamed", "song.bin"), ("empty", "help/empty.txt"), ("path", "song.bin"),
-                ("missing", "help/none.txt"))] + ["folder: ErrorKind.Unsupported, File.readText '/etc/none.txt': a page has no files"])
+                ("missing", "help/none.txt"))] + ["folder: ErrorKind.Unsupported, File.openRead '/etc/none.txt': a page has no files"])
 
     def test_a_program_ends_before_main_with_the_name_of_a_function_that_nobody_has(self):
         page = web_chrome.page_of(self.program("Page", 'void main() { Console.print("ran"); }\n').read_bytes())
