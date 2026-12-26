@@ -73,7 +73,7 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Resets this hasher to its initial (possibly keyed) state without reallocating buffers.
-	@realtime public void reset() {
+	@dataIndependentTiming @realtime public void reset() {
 		self.wipeBlock();
 		self.h = SHA512_START;
 		self.h[0] ^= BLAKE2B_PARAM_BASE ^ (u64(self.keyLen) << 8) ^ u64(self.outLen);
@@ -190,7 +190,7 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Computes an unkeyed BLAKE2b digest of `data` with output length `outLen` (`1..64`).
-	public static MemoryRange<u8> hash(const MemoryRange<u8> data, i64 outLen = 64) {
+	@dataIndependentTiming public static MemoryRange<u8> hash(const MemoryRange<u8> data, i64 outLen = 64) {
 		BLAKE2b hasher = BLAKE2b(outLen);
 		hasher.update(data);
 		return hasher.finish();
@@ -212,7 +212,7 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Computes a keyed BLAKE2b MAC of `data` under `key` with output length `outLen` (`1..64`).
-	public static MemoryRange<u8> hashKeyed(const MemoryRange<u8> key, const MemoryRange<u8> data, i64 outLen = 64) {
+	@dataIndependentTiming public static MemoryRange<u8> hashKeyed(const MemoryRange<u8> key, const MemoryRange<u8> data, i64 outLen = 64) {
 		BLAKE2b hasher = BLAKE2b(outLen, key);
 		hasher.update(data);
 		return hasher.finish();

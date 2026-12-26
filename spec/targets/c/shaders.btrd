@@ -14,20 +14,18 @@ type ReadWriteBuffer;
 type WriteBuffer;
 
 // An element is where the buffer's offset puts it, which can be any multiple of 4 bytes.
-@emit("(*(btrc__gpu_any_{T}__ *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }}))",
-	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
+@emit("(*({T.readAs} *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }})).value")
 irreducible readBufferGet;
 
 @when(T, place) @emit("(({T} *){helper.gpuAtomicAt}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }}))") irreducible rwBufferGet;
-@emit("(*(btrc__gpu_any_{T}__ *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }}))",
-	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
+@emit("(*({T.readAs} *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }})).value",
+	written = "(*({T.writeAs} *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }})).value")
 irreducible rwBufferGet;
 
 @emit("")
 irreducible writeBufferSlot;
 
-@emit("(*(btrc__gpu_any_{T}__ *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }})) = {value}",
-	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
+@emit("(*({T.writeAs} *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }})).value = {value}")
 irreducible writeBufferSet;
 
 // A `@gpu` function becomes one that makes its call. A compute function also becomes one that runs groups of it on the
@@ -66,15 +64,13 @@ irreducible gpuVertexOutputParam;
 irreducible gpuVertexInput;
 @emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
-	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[0], sizeof({T}), &({T}){{ 0 }});",
-	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
+	each = "{T} {name} = (*({T.readAs} *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[0], sizeof({T}), &({T}){{ 0 }})).value;")
 irreducible gpuVertexInput;
 @when(T, struct) @when(T, 17) @emit("const {T} *{name}", pass = "&{name}", helpers = "{next}")
 irreducible gpuInstanceInput;
 @emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
-	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[1], sizeof({T}), &({T}){{ 0 }});",
-	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
+	each = "{T} {name} = (*({T.readAs} *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[1], sizeof({T}), &({T}){{ 0 }})).value;")
 irreducible gpuInstanceInput;
 @emit("{helper.gpuTypes}static inline void {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1} }};\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1} }};\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\tfor (; first__ < end__ && here__.failed__ < 0; first__++) {{\n\t\t{helper.gpuGroup}(&here__, first__, btrc__gpu_x__, btrc__gpu_y__, btrc__gpu_z__);\n\t\tfor (uint32_t z__ = 0U; z__ < btrc__gpu_z__; z__++) {{\n\t\t\tfor (uint32_t y__ = 0U; y__ < btrc__gpu_y__; y__++) {{\n\t\t\t\tfor (uint32_t x__ = 0U; x__ < btrc__gpu_x__ && here__.failed__ < 0; x__++) {{\n\t\t\t\t\t{helper.gpuMove}(&here__, x__, y__, z__);\n\t\t\t\t\t{name}__at__(&here__{parameters.pass+:, });\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\tcall__.size__[0] = {x:|64}U;\n\tcall__.size__[1] = {y:|1}U;\n\tcall__.size__[2] = {z:|1}U;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	waiting = "{helper.gpuTypes}enum {{ {name}__threads__ = {x:|64} * {y:|1} * {z:|1} }};\nstruct {name}__room__ {{\n\tchar none__;\n\t{kept:\n}\n}};\n\nstatic inline void {name}__group__(struct btrc__gpu_place__ *btrc__gpu_here__, struct {name}__room__ *room__{parameters+:, }) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1}, btrc__gpu_threads__ = {name}__threads__ }};\n\t{helper.gpuThreads} {{\n\t\t{body:\n}\n\t}}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\tstruct {name}__room__ *room__ = malloc(sizeof *room__);\n\t{parameters.take:\n}\n\tif (room__ == NULL) {{\n\t\tabort();\n\t}}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\tfor (; first__ < end__ && here__.failed__ < 0; first__++) {{\n\t\t{helper.gpuGroup}(&here__, first__, {x:|64}, {y:|1}, {z:|1});\n\t\t{name}__group__(&here__, room__{parameters.pass+:, });\n\t}}\n\tfree(room__);\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\tcall__.size__[0] = {x:|64}U;\n\tcall__.size__[1] = {y:|1}U;\n\tcall__.size__[2] = {z:|1}U;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",

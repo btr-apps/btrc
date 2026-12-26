@@ -210,9 +210,9 @@ class Members(Inference):
         core.generics, core.types = {**feature.generics, **fn.get("generics", {})}, dict(declaring.arguments)
         if feature.parameters[0].kind in feature.generics:
             core.types[feature.parameters[0].kind] = declaring.name
-        if values[0].type != declaring.name:
-            if (conv := self.conversion(values[0].type, declaring.name, values[0].word)) is not None:
-                core.converted += ((values[0], conv),)
+        if values[0].type != declaring.name and (
+                conv := self.conversion(values[0].type, declaring.name, values[0].word)) is not None:
+            core.converted += ((values[0], conv),)
         for each in [*fn["parameters"], fn["result"]]:
             self.known(core, each, word)
         self.bind(core, feature.result, fn["result"], word)

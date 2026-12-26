@@ -389,10 +389,9 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
         is_field = parameter.takes == "Field" and not has_type
         if (parameter.takes == "Function" and not ok_ctor) or is_field:
             raise CheckError(core.word, code, msg)
-        if isinstance(value, Local):
-            if value.module is None or value.settable:
-                raise CheckError(core.word, code, f"'{value.text}' can get its value from outside the program, so only "
-                                                  "code reads it, and no constant" if value.settable else msg)
+        if isinstance(value, Local) and (value.module is None or value.settable):
+            raise CheckError(core.word, code, f"'{value.text}' can get its value from outside the program, so only "
+                                              "code reads it, and no constant" if value.settable else msg)
         for each in value if isinstance(value, list) else [value]:
             if isinstance(each, Core):
                 constant(each, code, msg, types, allow_ctor, req_cat, target)

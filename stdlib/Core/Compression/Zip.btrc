@@ -68,7 +68,8 @@ public class ZipReader {
 	}
 
 	/// Validates that a ZIP entry path cannot escape an extraction root (rejects empty, absolute paths,
-	/// backslashes, NUL bytes, Windows drive prefixes, and `..` path traversal segments).
+	/// backslashes, NUL bytes, Windows drive prefixes, and `..` path traversal segments). A program that writes the files
+	/// asks `Path.isSafeRelative` too, which also refuses the names that mean something else on Windows.
 	public static bool isSafeEntryName(string name) {
 		i64 n = name.length;
 		if (n == 0) {
