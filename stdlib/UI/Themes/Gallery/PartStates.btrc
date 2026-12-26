@@ -176,6 +176,14 @@ void addStates(Vector<ShownState> all, DrawnTheme theme, Piece piece, Part part,
 		mixed.isMixed = true;
 		all.push(shown(theme, piece, mixed, "mixed"));
 	}
+	if (piece == Piece.ProgressFill) {
+		// Work of which nobody knows how long it takes, at the beginning and one beat later.
+		Part busy = part;
+		busy.isBusy = true;
+		all.push(shown(theme, piece, busy, "no known end"));
+		busy.beat = 1;
+		all.push(shown(theme, piece, busy, "no known end, next beat"));
+	}
 	if (piece == Piece.Field) {
 		Part wrong = part;
 		wrong.isWrong = true;
@@ -220,7 +228,11 @@ ShownState shown(DrawnTheme theme, Piece piece, Part part, string name) {
 		case Piece.SwitchThumb:
 			x += part.isOn ? ground.width - room.padding - size.width : room.padding;
 		case Piece.SliderFill, Piece.ProgressFill:
-			width = ground.width * part.value;
+			if (part.isBusy) {
+				x += (ground.width - size.width) / 2.0;
+			} else {
+				width = ground.width * part.value;
+			}
 		case Piece.SliderThumb:
 			x += (ground.width - size.width) * part.value;
 		default:
