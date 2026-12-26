@@ -47,6 +47,7 @@ modules = [
 	"Backends/AppKitWindow.btrc",
 	"Backends/AppKitKeys.btrc",
 	"Backends/AppKitInput.btrc",
+	"Backends/AppKitReader.btrc",
 	"Services/AppKitServices.btrc",
 ]
 
