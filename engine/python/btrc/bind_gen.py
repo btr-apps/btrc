@@ -7,7 +7,6 @@ recursive `#include`s, and runs readers + classifier + `bind_emit.emit_module` i
 import json
 import os
 import re
-import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -120,8 +119,8 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
             wrong.append(f"unknown convention '{entry['conventions']}'")
     except reader.LanguageError as err:
         wrong.append(str(err))
-    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",), "winmd": ("idl",)}
-    takes["cxx"] = takes["c"]
+    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",)}
+    takes |= {"cxx": takes["c"], "winmd": takes["idl"]}
     wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
               if conv and entry.get(key) and key not in takes[conv.reader]]
     if not wrong and takes[conv.reader] == takes["c"]:  # the compiler finds the headers
@@ -219,32 +218,18 @@ def note_files(source: bind_headers.Source, own: list[Path], names: list[str], s
                 seen[1][place] = None
 
 
-def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str], module="",
-               *parts: bytes) -> list[bytes]:
-    """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
-    names, and the types that they need, or the files of a package with this name, each with its text."""
-    wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
-              "threads": conv.rules_of("thread"), "module": module}
-    return bind_headers.ask(conv, "declaration-readers", json.dumps(wanted).encode(), *parts, *(
-        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
-
-
-def ask_compiler(conv: conventions.Convention, names: list[str], module: str, cc: list[str], lines: str) -> list[bytes]:
-    """The same for headers of C++. The tool writes a file with questions about their types and functions, and finds the
-    answers in the assembly that the C++ compiler makes of it."""
-    def compiled(text: bytes, *kind: str) -> bytes:
-        command = [*cc, *conv.syntax["cxx_flags"], *kind, "-x", "c++", "-", "-o", "-"]
-        ran = subprocess.run(command, input=text, capture_output=True)
-        check_bind(ran.returncode != 0, ran.stderr.decode(errors="replace")[:4000])
-        return ran.stdout
-    headers = compiled(lines := lines.encode(), "-E", *conv.syntax["cxx_marks"])
-    [questions] = ask_reader(conv, names, [], module, headers)
-    return ask_reader(conv, names, [], module, headers, compiled(lines + questions, "-S"))
+def request_of(conv: conventions.Convention, names: list[str], module="") -> dict:
+    """What a tool has to know to read files that aren't C headers: the functions and constants with these names are
+    wanted, and the types that they need, or the files of a package with this name."""
+    return {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
+            "threads": conv.rules_of("thread"), "module": module}
 
 
 def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
     """The declarations in such files. No package that a tool is built from has a binding of one."""
-    return RawUnit(*map(bind_headers.Rows, ask_reader(conv, names, paths)))
+    wanted = json.dumps(request_of(conv, names)).encode()
+    return RawUnit(*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", wanted, *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))))
 
 
 def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),

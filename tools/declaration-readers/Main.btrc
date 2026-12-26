@@ -1,15 +1,11 @@
 //! Main: the program `declaration-readers`. A request has what the binding wants, as JSON, and then two parts for each file, its
 //! path and its bytes. The answer has a part for each kind of declaration: see `Found.parts`. bind_headers.py is the other side.
 //!
-//! For files with metadata of the Windows Runtime the answer has one part, a package: a line for each of its
-//! files, with its name and its text as JSON.
-//!
-//! For headers of C++ the request has the text of all of them after the preprocessor. The answer is a file of C++ for the compiler,
-//! and then the same request with the assembly of that file has such a package as its answer.
+//! A package for classes of the Windows Runtime or of C++ is what `declarations` writes, with `RuntimePackage` and `CxxPackage`.
 //!
 //! This opens no file by itself, because Library.System can't be built without a reader of headers.
 
-import DeclarationReaders.{ClassPath, CxxPackage, Declarations, RuntimePackage, WebIDL};
+import DeclarationReaders.{ClassPath, Declarations, WebIDL};
 import ToolRequests.Requests;
 
 /// What the files of one binding declare.
@@ -33,5 +29,5 @@ Vector<MemoryRange<u8>> declarations(Vector<MemoryRange<u8>> parts) {
 }
 
 void main() {
-	answerRequests((Vector<MemoryRange<u8>> parts) => isRuntime(parts) ? [runtimePackage(parts)] : (isCxx(parts) ? [cxxPackage(parts)] : declarations(parts)));
+	answerRequests(declarations);
 }

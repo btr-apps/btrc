@@ -1,7 +1,6 @@
 """`btrc-build bind`: writes the C declarations that a binding uses into TOML, so that a build needs no header."""
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 from . import bind_com, bind_gen, bind_headers, bind_structs, conventions, jobs, tools
@@ -11,7 +10,7 @@ from .run import BuildError, describe
 def bind(workspace) -> list[str]:
     """Writes the files of declarations that a package's bindings name, and returns a line about each. The headers are
     read here, as a build reads them. What a file needs of them is up to tools/declarations."""
-    run, root, asked, said = workspace.prog, workspace.package, [], []
+    run, root, asked = workspace.prog, workspace.package, []
     manifest, libraries = workspace.query(("manifest", root)), workspace.query(("libraries", root))
     if wrong := manifest["diagnostics"] + libraries["diagnostics"]:
         raise BuildError("E0144", "\n".join(describe(*each) for each in wrong))
@@ -39,14 +38,11 @@ def bind(workspace) -> list[str]:
         try:
             conv = conventions.load_conventions(loaded).get(whole.get("conventions"))
             if conv and conv.reader != "c":  # the tool writes a package: the declarations, and classes over them
-                wanted = replace(conv, store=run.store.root), whole.get("symbols", ())
-                lines = "" if "idl" in whole else bind_headers.includes(conv, found)
-                [files] = bind_gen.ask_compiler(*wanted, whole["module"], run.inputs.cc, lines) if lines else (
-                    bind_gen.ask_reader(*wanted, [path for *_, path in found], whole["module"]))
-                (folder := Path(root, entry["declarations"][0]).parent).mkdir(exist_ok=True)
-                for name, text in bind_headers.Rows(files).items():
-                    (folder / name).write_text(text, "utf-8")
-                    said.append(f"{folder / name}: {len(text.splitlines())} lines")
+                asked.append({
+                    "package": str(Path(root, entry["declarations"][0]).parent), "cc": run.inputs.cc,
+                    "wanted": bind_gen.request_of(conv, whole.get("symbols", ()), whole["module"]),
+                    "files": [path for *_, path in found],
+                    "lines": "" if "idl" in whole else bind_headers.includes(conv, found)})
                 continue
             job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not foreign)
             conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
@@ -64,6 +60,4 @@ def bind(workspace) -> list[str]:
                         for each in (entry, whole)],
             "own": {name: each[0] for name, each in bind_structs.tags_of(unit, entry.get("fields", {})).items()},
             "constant": surface.part("module", "cConstant")})
-    if asked:
-        said += [line.decode() for line in tools.ask(run.store.root, "declarations", json.dumps(asked).encode())]
-    return said
+    return [line.decode() for line in tools.ask(run.store.root, "declarations", json.dumps(asked).encode())]

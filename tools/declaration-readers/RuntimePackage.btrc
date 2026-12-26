@@ -5,22 +5,16 @@ import Library.Core.Data.JSON;
 
 const string SUPPORT = "Library.Interop.WindowsRuntime";
 
-/// Whether a request is for such a package.
-public bool isRuntime(Vector<MemoryRange<u8>> parts) {
-	return JSON.read(string.fromBytes(parts[0]))["reader"].text == "winmd";
-}
-
-/// The files of the package, each name with its text.
-public MemoryRange<u8> runtimePackage(Vector<MemoryRange<u8>> parts) {
-	string request = string.fromBytes(parts[0]);
+/// The files of the package that `request` wants, each name with its text. `metadata` has the files that it is made of, by their names.
+public Map<string, string> runtimePackage(string request, Vector<(string, MemoryRange<u8>)> metadata) {
 	string package = JSON.read(request)["module"].text;
 	Wanted wanted = Wanted(request);
 	RuntimeTypes types = RuntimeTypes();
 	Vector<string> origins = [];
-	for (i64 i = 1; i < parts.length; i += 2) {
-		string name = fileName(string.fromSystemBytes(parts[i]));
+	for each in metadata {
+		var (name, content) = each;
 		origins.push(name);
-		types.add(MetadataFile(parts[i + 1], name));
+		types.add(MetadataFile(content, name));
 	}
 	string source = string.join(origins, ", ");
 	RuntimeTables tables = RuntimeTables(types, wanted);
@@ -29,10 +23,9 @@ public MemoryRange<u8> runtimePackage(Vector<MemoryRange<u8>> parts) {
 		classes.add(name);
 	}
 	string text = classes.text(source, f"{package}.Raw", SUPPORT);
-	Map<string, JSONValue> files = {
-		"Classes.btrc": JSONValue.Text(text),
-		"declarations.toml": JSONValue.Text(tables.declarations(source)),
-		"btrc.toml": JSONValue.Text(f"# `btrc-build bind` wrote this file from {source}. Don't edit it.\n[package]\nname = \"{package}\"\nstdlib = [\"Library.Core\", \"Library.Interop.Windows\", \"{SUPPORT}\"]\n\n{tables.manifest(f"{package}.Raw", "declarations.toml", f"{SUPPORT}.Raw")}"),
+	return {
+		"Classes.btrc": text,
+		"declarations.toml": tables.declarations(source),
+		"btrc.toml": f"# `btrc-build bind` wrote this file from {source}. Don't edit it.\n[package]\nname = \"{package}\"\nstdlib = [\"Library.Core\", \"Library.Interop.Windows\", \"{SUPPORT}\"]\n\n{tables.manifest(f"{package}.Raw", "declarations.toml", f"{SUPPORT}.Raw")}",
 	};
-	return rowsOf(files);
 }

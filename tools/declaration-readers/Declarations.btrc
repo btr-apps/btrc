@@ -85,7 +85,7 @@ public class Found {
 }
 
 /// A line for each name: the name, a tab, and what there is of it as JSON.
-public MemoryRange<u8> rowsOf(Map<string, JSONValue> declarations) {
+MemoryRange<u8> rowsOf(Map<string, JSONValue> declarations) {
 	StringBuilder rows = StringBuilder();
 	for name, each in declarations {
 		rows.append(name);

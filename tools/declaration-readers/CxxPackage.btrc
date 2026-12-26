@@ -11,28 +11,18 @@ const i64 OWN = 1024;
 /// How many words a function of C++ gets when it calls one of the program.
 const string[6] WORDS = ["at", "first", "second", "third", "fourth", "fifth"];
 
-/// Whether a request is for such a package.
-public bool isCxx(Vector<MemoryRange<u8>> parts) {
-	return JSON.read(string.fromBytes(parts[0]))["reader"].text == "cxx";
-}
-
-/// The answer for the headers alone: the file for the compiler. The answer for the headers and what the compiler made of that file:
-/// the files of the package, each name with its text.
-public MemoryRange<u8> cxxPackage(Vector<MemoryRange<u8>> parts) {
-	string request = string.fromBytes(parts[0]);
+/// The files of the package that `request` wants, each name with its text. `headers` is the text of all headers after the preprocessor, and
+/// `compiled` has the compiler make its assembly of a file with questions.
+public Map<string, string> cxxPackage(string request, string headers, Function<string(string)> compiled) {
 	Wanted wanted = Wanted(request);
-	CxxQuestions questions = CxxQuestions(CxxHeaders(string.fromSystemBytes(parts[1]), wanted.words("cxx_signals"), wanted.words("cxx_folders")), wanted);
-	if (parts.length == 2) {
-		return questions.text().toBytes();
-	}
-	CxxPackage made = CxxPackage(questions, CxxAnswers(string.fromSystemBytes(parts[2])), wanted, JSON.read(request)["module"].text);
-	return rowsOf(made.files());
+	CxxQuestions questions = CxxQuestions(CxxHeaders(headers, wanted.words("cxx_signals"), wanted.words("cxx_folders")), wanted);
+	return CxxPackage(questions, CxxAnswers(compiled(questions.text())), wanted, JSON.read(request)["module"].text).files();
 }
 
-/// What a call needs: how btrc declares its parameters, how C does, and what comes before and after it.
 /// What the manifest says of a function that can wait.
 const string WAITING = ", blocking = \"threadWait\"";
 
+/// What a call needs: how btrc declares its parameters, how C does, and what comes before and after it.
 class CxxCall {
 	const Vector<string> declared = [];
 	const Vector<string> inC = [];
@@ -86,7 +76,7 @@ public class CxxPackage {
 		self.classes.appendByte('\n');
 	}
 
-	public Map<string, JSONValue> files() {
+	public Map<string, string> files() {
 		for name, known in self.questions.classes {
 			if (self.forms.isRecord(name)) {
 				self.record(name, known);
@@ -117,9 +107,9 @@ public class CxxPackage {
 			declared.push(f"{name} = {JSON.stringify(JSONValue.Text(text))}");
 		}
 		return {
-			"Classes.btrc": JSONValue.Text(f"{start}{self.classes.toString()}"),
-			"declarations.toml": JSONValue.Text(f"{string.join(declared, "\n")}\n"),
-			"btrc.toml": JSONValue.Text(self.manifest(from, support)),
+			"Classes.btrc": f"{start}{self.classes.toString()}",
+			"declarations.toml": f"{string.join(declared, "\n")}\n",
+			"btrc.toml": self.manifest(from, support),
 		};
 	}
 
