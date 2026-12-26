@@ -3,7 +3,7 @@
 
 import Library.Core.Memory.Runtime;
 import Library.System.{Directory, Path, Process};
-import SystemChecks.{Checks, Child, ClockChecks, FileChecks, HandleChecks, PollerChecks, ProcessChecks, ReplaceChecks, WindowsChecks};
+import SystemChecks.{Checks, Child, ClockChecks, FileChecks, HandleChecks, PollerChecks, ProcessChecks, ReplaceChecks, SignalChecks, WindowsChecks};
 
 i32 main() {
 	Vector<string> args = Runtime.args();
@@ -23,6 +23,7 @@ i32 main() {
 		checkFiles(check, room("files"));
 		checkReplacing(check, own, room("replacing"));
 		checkProcesses(check, own, room("processes"));
+		checkSignals(check, own);
 		if (hostPathStyle() == PathStyle.Windows) {
 			checkWindows(check, own, room("windows"));
 		} else {

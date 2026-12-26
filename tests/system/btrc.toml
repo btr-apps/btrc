@@ -65,7 +65,7 @@ module = "SystemChecks.RawConsole"
 os = ["windows"]
 conventions = "windows"
 sdk-header = ["windows.h"]
-symbols = ["GetConsoleWindow", "FreeConsole"]
+symbols = ["GetConsoleWindow", "FreeConsole", "AllocConsole", "GenerateConsoleCtrlEvent", "CTRL_C_EVENT"]
 
 [native.bindings.overrides.GetConsoleWindow]
 status = "none"

@@ -201,9 +201,9 @@ public class D3D12Backend implements IGPUBackend {
 		// The stencil is a plane of its own. It goes behind the depth, at an offset that Direct3D 12 can copy to.
 		bool both = tex.planes > 1;
 		i64 rowBytes = width * d3d12CopyTexelBytes(tex.format, 0);
-		i64 pitch = d3d12AlignUp(rowBytes, D3D12_ROW_PITCH_ALIGNMENT);
-		i64 stencilPitch = d3d12AlignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
-		i64 stencilAt = d3d12AlignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
+		i64 pitch = Math.alignUp(rowBytes, D3D12_ROW_PITCH_ALIGNMENT);
+		i64 stencilPitch = Math.alignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
+		i64 stencilAt = Math.alignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
 		D3D12BufferEntry staging = self.readbackOf(d3d, both ? stencilAt + stencilPitch * height : pitch * height);
 		TextureRegion whole = TextureRegion(textureId, 0, 0, i32(width), i32(height), mipLevel, layer);
 		D3D12SubmitSlot slot = d3d.submits.begin();
@@ -389,14 +389,13 @@ public class D3D12Backend implements IGPUBackend {
 			return;
 		}
 		// Swapchains first: they still need the queue.
-		for (i64 slot = 0; slot < d3d.entries.swapchains.slotCount; slot += 1) {
-			d3d.entries.swapchains.valueAt(slot)?.close();
+		for swapchain in d3d.entries.swapchains.slots {
+			swapchain?.close();
 		}
 		d3d.submits.waitForEnd(presents = false);
 		try {
 			d3d.submits.leaveOpen();
-			for (i64 slot = 0; slot < d3d.entries.buffers.slotCount; slot += 1) {
-				D3D12BufferEntry? entry = d3d.entries.buffers.valueAt(slot);
+			for entry in d3d.entries.buffers.slots {
 				OpenRanges? open = entry == null ? null : entry.ranges;
 				if (entry != null && open != null) {
 					open.left = D3D12LeftMemory(entry.placed);

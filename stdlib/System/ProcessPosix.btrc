@@ -6,13 +6,13 @@
 
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
-import Library.Core.Time.Clock;
+import Library.Core.Bytes.ByteQueue;
+import Library.Core.Time.{Clock, Duration};
 import Library.System.ChildPipeBackend;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.HostEnvBackend;
-import Library.System.InputBuffer;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.ProcessMux;
@@ -79,6 +79,31 @@ class PlatformChildProcess {
 		}
 		var (wpid, rawStatus) = waitpid(self.pid, i32(WNOHANG()));
 		return wpid == 0 ? null : self.endWith(rawStatus);
+	}
+
+	i32? waitFor(i64 millis) {
+		i32? code = self.tryWait();
+		i64 left = Math.satMul(millis, NANOS_PER_MILLI);
+		if (code != null || left <= 0) {
+			return code;
+		}
+		i64 deadline = Math.satAdd(Clock.monotonicNanos(), left);
+		ProcessMux mux = ProcessMux();
+		try {
+			mux.addChild(self.pid);
+			while (left > 0) {
+				switch (mux.waitOne(left)) {
+					case ProcessEvent.ChildEnded:
+						return self.wait();
+					default:
+						break;
+				}
+				left = deadline - Clock.monotonicNanos();
+			}
+		} finally {
+			mux.close();
+		}
+		return self.tryWait();
 	}
 
 	void kill(Signal sig) {
@@ -209,7 +234,7 @@ i32 waitPosixPid(i32 pid) {
 /// Reads one output stream of a child.
 class PosixOutputReader {
 	@closes private PipePair pipe = privatePipe();
-	private InputBuffer kept = InputBuffer(PIPE_CHUNK);
+	private const ByteQueue kept = ByteQueue(PIPE_CHUNK);
 	bool isAtEnd = false;
 
 	~PosixOutputReader() {
@@ -250,7 +275,7 @@ class PosixOutputReader {
 	}
 
 	MemoryRange<u8> bytes() {
-		return self.kept.bytes();
+		return self.kept.takeAll();
 	}
 
 	@closes @noThrow void close() {

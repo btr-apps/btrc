@@ -1,103 +1,84 @@
 //! Outline: a tree that is shown as rows, such as the folders of a project.
 
 import Library.Core.Collections.{FlatIntMap, Handle};
-import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Math;
+import Library.Core.Reactive.{ItemSource, KeyOrder, Selection};
+import Library.Core.Reactive.State;
+import Library.Core.Reactive.StateList;
 import Library.Core.Vector;
 
-/// Who belongs to whom. Each number is a place in the list of nodes, or -1 for none.
-class Branches {
-	i64 firstRoot = -1;
-	Vector<i64> firstChild = [];
-	Vector<i64> next = [];
-	Vector<i64> parent = [];
-}
+/// Stands for no node.
+const i32 NO_NODE = -1;
 
-/// The nodes that are shown, from the top down.
-class OutlineRows {
-	Vector<i64> places = [];
-	Vector<i64> depths = [];
-	/// The row of each node, or -1 when a node above it is closed.
-	Vector<i64> rowOf = [];
+/// What a node is in the tree. Nodes have the numbers of their slots here.
+struct OutlineNode {
+	i64 number = -1;
+	/// The number of the node that it wants to be under, which there may not be.
+	i64 wanted = -1;
+	/// The node that it's under, or `NO_NODE` for a root.
+	i32 parent = NO_NODE;
+	i32 firstChild = NO_NODE;
+	i32 childCount = 0;
+	i32 depth = 0;
+	/// The roots that want to be under the same number are a list, since a node with that number can still come.
+	i32 nextRoot = NO_NODE;
+	i32 previousRoot = NO_NODE;
+	/// Whether its children are shown, while it's shown itself.
+	bool isOpen = false;
 }
 
 /// The nodes of a tree as rows: each one under its parent, if all above it are open. `StateList.outline` makes one.
 ///
-/// The nodes are in one list, in any order. Each has a number, and knows the number of its parent. Opening a node takes as
-/// long as there are rows to show, and not longer for a larger tree.
+/// The nodes are in one list, in any order. Each has a number, and knows the number of its parent. A node that changes, comes
+/// or goes costs the same however many there are, and one that is opened or closed as much as it has rows to show.
 public class Outline<T> implements IItems<T> {
-	private StateList<T> nodes;
+	private ItemSource<T> nodes;
+	private ChangeRecord changes;
 	private Selection opened;
-	private Computed<Branches> branches;
-	private Computed<OutlineRows> rows;
+	private ChangeRecord openings;
+	private @ui Function<i64(T)> numberOf;
+	private @ui Function<i64(T)> parentOf;
+	/// The states that the two functions have read.
+	private ReadStates reads = ReadStates();
+	/// How many changes of the two are in here.
+	private i64 seen = 0;
+	private i64 seenOpenings = 0;
+	/// Whether the tree has to be made from all nodes, and whether two of them have the same number.
+	private bool isStale = true;
+	private bool hasSameNumbers = false;
 
-	Outline(StateList<T> nodes, @ui Function<i64(T)> numberOf, @ui Function<i64(T)> parentOf, Selection opened) {
+	private Vector<OutlineNode> tree = [];
+	/// All nodes that are in the tree: first the roots, and then the children of each node side by side, as they are in the list.
+	private KeyOrder<T> siblings = KeyOrder<T>();
+	private i64 rootCount = 0;
+	/// The node that has a number, and the first of the roots that want to be under a number that no node has.
+	private FlatIntMap nodeOf = FlatIntMap();
+	private FlatIntMap firstRootFor = FlatIntMap();
+	/// The nodes that are shown, from the top down.
+	private KeyOrder<T> rows = KeyOrder<T>();
+
+	/// What one change needs, with the memory that the last one had: rows that come, nodes that need another parent, and nodes
+	/// that were taken out of the tree and have children.
+	private Vector<Handle<T>> coming = [];
+	private Vector<Handle<T>> loose = [];
+	private Vector<i64> left = [];
+
+	Outline(ItemSource<T> nodes, @ui Function<i64(T)> numberOf, @ui Function<i64(T)> parentOf, Selection opened) {
 		self.nodes = nodes;
+		self.changes = nodes.recorded();
 		self.opened = opened;
-		Computed<Branches> branches = Computed(() => Outline.branchesOf<T>(nodes, numberOf, parentOf));
-		self.branches = branches;
-		self.rows = Computed(() => Outline.rowsOf<T>(nodes, branches.value, opened));
-	}
-
-	private static Branches branchesOf(StateList<T> nodes, @ui Function<i64(T)> numberOf, @ui Function<i64(T)> parentOf) {
-		i64 count = nodes.length;
-		FlatIntMap placeOf = FlatIntMap();
-		placeOf.reserve(count);
-		Branches made = Branches();
-		made.firstChild.resize(count, -1);
-		made.next.resize(count, -1);
-		made.parent.resize(count, -1);
-		for (i64 i = 0; i < count; i += 1) {
-			i64 number = numberOf(nodes.itemAt(i));
-			if (number >= 0 && !placeOf.has(number)) {
-				placeOf[number] = i;
-			}
-		}
-		// From the last one, so that the children of a node are in the order of the list.
-		for (i64 i = count - 1; i >= 0; i -= 1) {
-			// A second node with the same number, or one without any, isn't in the tree.
-			if ((placeOf[numberOf(nodes.itemAt(i))] || -1) != i) {
-				continue;
-			}
-			i64 parent = placeOf[parentOf(nodes.itemAt(i))] || -1;
-			made.parent[i] = parent;
-			if (parent >= 0) {
-				made.next[i] = made.firstChild[parent];
-				made.firstChild[parent] = i;
-			} else {
-				made.next[i] = made.firstRoot;
-				made.firstRoot = i;
-			}
-		}
-		return made;
-	}
-
-	/// Goes from the first root down and to the side. Nodes that are in each other are never reached.
-	private static OutlineRows rowsOf(StateList<T> nodes, Branches tree, Selection opened) {
-		opened.followed();
-		OutlineRows made = OutlineRows();
-		made.rowOf.resize(tree.next.length, -1);
-		i64 at = tree.firstRoot;
-		i64 depth = 0;
-		while (at >= 0) {
-			made.rowOf[at] = made.places.length;
-			made.places.push(at);
-			made.depths.push(depth);
-			if (tree.firstChild[at] >= 0 && opened.holds(nodes.keyAt(at).bits)) {
-				at = tree.firstChild[at];
-				depth += 1;
-				continue;
-			}
-			while (at >= 0 && tree.next[at] < 0) {
-				at = tree.parent[at];
-				depth -= 1;
-			}
-			at = at >= 0 ? tree.next[at] : -1;
-		}
-		return made;
+		self.openings = opened.recorded();
+		self.numberOf = numberOf;
+		self.parentOf = parentOf;
 	}
 
 	/// How many rows there are.
-	@range(min = 0) public i64 length { get => self.rows.value.places.length; }
+	@range(min = 0) public i64 length {
+		get {
+			self.update();
+			return self.rows.length;
+		}
+	}
 
 	public bool isEmpty { get => self.length == 0; }
 
@@ -106,32 +87,38 @@ public class Outline<T> implements IItems<T> {
 	}
 
 	public T get(i64 index) {
-		return self.nodes.get(self.rows.value.places[index]);
+		return self.nodes.valueOf(self.keyAt(index));
 	}
 
 	public Handle<T> keyAt(i64 index) {
-		return self.nodes.keyAt(self.rows.value.places[index]);
+		self.update();
+		return self.rows.at(index);
 	}
 
 	public i64 revisionAt(i64 index) {
-		return self.nodes.revisionAt(self.rows.value.places[index]);
+		return self.nodes.revisionOf(self.keyAt(index));
 	}
 
 	public i64 placeOf(Handle<T> key) {
-		i64 place = self.nodes.placeOf(key);
-		return place >= 0 ? self.rows.value.rowOf[place] : -1;
+		self.update();
+		return self.nodes.find(key) >= 0 ? self.rows.placeOf(key.slot) : -1;
+	}
+
+	/// These items, which are always known in full.
+	public IItems<T> soFar(i64 first, i64 count) {
+		return self;
 	}
 
 	/// How many nodes are above the one in row `index`. A row that isn't there has 0.
 	public i64 depthAt(i64 index) {
-		Vector<i64> depths = self.rows.value.depths;
-		return index >= 0 && index < depths.length ? depths[index] : 0;
+		self.update();
+		return index >= 0 && index < self.rows.length ? i64(self.tree[self.rows.at(index).slot].depth) : 0;
 	}
 
 	/// Whether there are nodes under this one.
 	public bool hasChildren(Handle<T> key) {
-		i64 place = self.nodes.placeOf(key);
-		return place >= 0 && self.branches.value.firstChild[place] >= 0;
+		self.update();
+		return self.nodes.find(key) >= 0 && self.siblings.placeOf(key.slot) >= 0 && self.tree[key.slot].childCount > 0;
 	}
 
 	public bool isOpen(Handle<T> key) {
@@ -143,5 +130,400 @@ public class Outline<T> implements IItems<T> {
 		if (self.hasChildren(key)) {
 			self.opened.toggle<T>(key);
 		}
+	}
+
+	/// Takes in what has changed since the last read. A reader that runs again follows it, also when this throws.
+	private void update() {
+		try {
+			if (self.isStale || self.seen != self.changes.count || self.seenOpenings != self.openings.count || !self.reads.areCurrent()) {
+				self.catchUp();
+			}
+		} finally {
+			if (Reads.recording != 0) {
+				self.nodes.follow();
+				self.opened.followed();
+				self.reads.follow();
+			}
+		}
+	}
+
+	private void catchUp() {
+		bool isStale = self.isStale || !self.changes.reaches(self.seen) || !self.reads.areCurrent();
+		if (isStale) {
+			self.reads.clear();
+		}
+		// It stays so if the two functions throw an error halfway.
+		self.isStale = true;
+		Recording outer = Reads.begin();
+		try {
+			if (isStale || !self.takeChanges()) {
+				self.makeTree();
+			}
+		} finally {
+			self.reads.add(outer);
+			Reads.end(outer);
+		}
+		self.seen = self.changes.count;
+		self.takeOpenings();
+		self.isStale = false;
+	}
+
+	// The whole tree.
+
+	private void makeTree() {
+		i64 count = self.nodes.count();
+		i64 slots = self.nodes.slotCount();
+		self.tree.clear();
+		self.tree.resize(slots, OutlineNode());
+		self.nodeOf.clear();
+		self.nodeOf.reserve(count);
+		self.firstRootFor.clear();
+		self.siblings.reserveSlots(slots);
+		self.rows.reserveSlots(slots);
+		self.hasSameNumbers = false;
+		self.rootCount = 0;
+		for (i64 place = 0; place < count; place += 1) {
+			Handle<T> key = self.nodes.at(place);
+			T node = self.nodes.valueOf(key);
+			i64 number = self.numberOf(node);
+			if (number >= 0 && !self.nodeOf.has(number)) {
+				self.nodeOf[number] = key.slot;
+				self.tree[key.slot].number = number;
+				self.tree[key.slot].wanted = self.parentOf(node);
+			} else {
+				// A second node with the same number, or one without any, isn't in the tree.
+				self.hasSameNumbers = self.hasSameNumbers || number >= 0;
+			}
+		}
+		// How many children each node has, then where they begin, and then the children themselves.
+		i64 inTree = 0;
+		for (i64 slot = 0; slot < slots; slot += 1) {
+			if (self.tree[slot].number < 0) {
+				continue;
+			}
+			inTree += 1;
+			i64 parent = self.nodeOf[self.tree[slot].wanted] || -1;
+			self.tree[slot].parent = i32(parent);
+			if (parent >= 0) {
+				self.tree[parent].childCount += 1;
+			} else {
+				self.rootCount += 1;
+				self.addRoot(slot);
+			}
+		}
+		self.left.clear();
+		self.left.resize(slots, 0);
+		self.loose.clear();
+		self.loose.resize(inTree, Handle<T>());
+		i64 next = self.rootCount;
+		i64 nextRoot = 0;
+		for (i64 place = 0; place < count; place += 1) {
+			Handle<T> key = self.nodes.at(place);
+			i64 slot = key.slot;
+			if (self.tree[slot].number < 0) {
+				continue;
+			}
+			i64 parent = i64(self.tree[slot].parent);
+			i64 at = nextRoot;
+			if (parent < 0) {
+				nextRoot += 1;
+			} else {
+				if (self.tree[parent].firstChild == NO_NODE) {
+					self.tree[parent].firstChild = i32(slot);
+					self.left[parent] = next;
+					next += i64(self.tree[parent].childCount);
+				}
+				at = self.left[parent];
+				self.left[parent] = at + 1;
+			}
+			self.loose[at] = key;
+		}
+		self.siblings.replace(0, self.siblings.length, self.loose);
+		self.showAll();
+	}
+
+	/// Makes the rows of all roots.
+	private void showAll() {
+		self.coming.clear();
+		for (i64 at = 0; at < self.rootCount; at += 1) {
+			self.addRows(self.siblings.at(at), 0);
+		}
+		self.rows.replace(0, self.rows.length, self.coming);
+	}
+
+	/// Adds a node and all that is shown under it to the rows that come. Nodes that are in each other are never reached.
+	private void addRows(Handle<T> top, i32 depth) {
+		Handle<T> at = top;
+		i32 level = depth;
+		while (true) {
+			i64 slot = at.slot;
+			bool isOpen = self.opened.holds(at.bits);
+			self.tree[slot].depth = level;
+			self.tree[slot].isOpen = isOpen;
+			self.coming.push(at);
+			if (isOpen && self.tree[slot].childCount > 0) {
+				at = self.keyOf(self.tree[slot].firstChild);
+				level += 1;
+				continue;
+			}
+			while (true) {
+				if (at == top) {
+					return;
+				}
+				Handle<T> next = self.nextOf(at);
+				if (!next.isNone) {
+					at = next;
+					break;
+				}
+				at = self.keyOf(self.tree[at.slot].parent);
+				level -= 1;
+			}
+		}
+	}
+
+	private Handle<T> keyOf(i32 node) {
+		return self.siblings.at(self.siblings.placeOf(i64(node)));
+	}
+
+	/// The place in `siblings` where the children of a node begin, or where the roots do.
+	private i64 firstOf(i32 parent) {
+		return parent < 0 ? 0 : self.siblings.placeOf(i64(self.tree[i64(parent)].firstChild));
+	}
+
+	private i64 countOf(i32 parent) {
+		return parent < 0 ? self.rootCount : i64(self.tree[i64(parent)].childCount);
+	}
+
+	/// The next node with the same parent, or none.
+	private Handle<T> nextOf(Handle<T> key) {
+		i32 parent = self.tree[key.slot].parent;
+		i64 next = self.siblings.placeOf(key.slot) + 1;
+		return next < self.firstOf(parent) + self.countOf(parent) ? self.siblings.at(next) : Handle<T>();
+	}
+
+	/// The row after a node that is shown and all that is shown under it.
+	private i64 rowAfter(Handle<T> key) {
+		Handle<T> next = self.nextOf(key);
+		i32 parent = self.tree[key.slot].parent;
+		while (next.isNone && parent >= 0) {
+			next = self.nextOf(self.keyOf(parent));
+			parent = self.tree[i64(parent)].parent;
+		}
+		return next.isNone ? self.rows.length : self.rows.placeOf(next.slot);
+	}
+
+	// The roots, by the number that they want to be under.
+
+	private void addRoot(i64 slot) {
+		i64 wanted = self.tree[slot].wanted;
+		i32 next = i32(self.firstRootFor[wanted] || i64(NO_NODE));
+		self.tree[slot].nextRoot = next;
+		self.tree[slot].previousRoot = NO_NODE;
+		if (next >= 0) {
+			self.tree[i64(next)].previousRoot = i32(slot);
+		}
+		self.firstRootFor[wanted] = slot;
+	}
+
+	private void dropRoot(i64 slot) {
+		i32 next = self.tree[slot].nextRoot;
+		i32 previous = self.tree[slot].previousRoot;
+		if (next >= 0) {
+			self.tree[i64(next)].previousRoot = previous;
+		}
+		if (previous >= 0) {
+			self.tree[i64(previous)].nextRoot = next;
+		} else if (next >= 0) {
+			self.firstRootFor[self.tree[slot].wanted] = i64(next);
+		} else {
+			self.firstRootFor.remove(self.tree[slot].wanted);
+		}
+	}
+
+	// The nodes that have changed.
+
+	/// Changes the tree where nodes have changed, and nowhere else. Returns false if that isn't enough, because nodes have the same
+	/// number: then the first of them in the list is in the tree.
+	private bool takeChanges() {
+		if (self.hasSameNumbers) {
+			return false;
+		}
+		i64 slots = self.nodes.slotCount();
+		self.siblings.reserveSlots(slots);
+		self.rows.reserveSlots(slots);
+		if (slots > self.tree.length) {
+			self.tree.resize(slots, OutlineNode());
+		}
+		self.left.clear();
+		self.loose.clear();
+		// All that moved go first, so that the order of the others is that of the list.
+		for (i64 at = self.seen; at < self.changes.count; at += 1) {
+			Handle<T> key = Handle<T>(self.changes.keyOf(at));
+			if (self.siblings.placeOf(key.slot) >= 0 && (self.changes.isMove(at) || !self.isAsBefore(key))) {
+				self.takeOut(key);
+			}
+		}
+		for (i64 at = self.seen; at < self.changes.count; at += 1) {
+			if (!self.takeNumber(Handle<T>(self.changes.keyOf(at)))) {
+				return false;
+			}
+		}
+		for slot in self.left {
+			self.leaveChildren(slot);
+		}
+		for (i64 i = 0; i < self.loose.length; i += 1) {
+			self.putIn(self.loose[i]);
+		}
+		return true;
+	}
+
+	/// Whether a node has the number and the parent that it has in the tree. One that isn't in the list is noted as another change.
+	private bool isAsBefore(Handle<T> key) {
+		if (self.nodes.find(key) < 0) {
+			return true;
+		}
+		T node = self.nodes.valueOf(key);
+		return self.numberOf(node) == self.tree[key.slot].number && self.parentOf(node) == self.tree[key.slot].wanted;
+	}
+
+	/// Takes a node out of the tree. Its children are still its own, since the node often comes back in the same change.
+	private void takeOut(Handle<T> key) {
+		self.detach(key);
+		self.nodeOf.remove(self.tree[key.slot].number);
+		if (self.tree[key.slot].childCount > 0) {
+			self.left.push(key.slot);
+		}
+	}
+
+	/// Takes a node away from its parent, and its rows with it.
+	private void detach(Handle<T> key) {
+		i64 slot = key.slot;
+		i64 row = self.rows.placeOf(slot);
+		if (row >= 0) {
+			self.coming.clear();
+			self.rows.replace(row, self.rowAfter(key), self.coming);
+		}
+		i64 parent = i64(self.tree[slot].parent);
+		if (parent < 0) {
+			self.rootCount -= 1;
+			self.dropRoot(slot);
+		} else {
+			if (self.tree[parent].firstChild == i32(slot)) {
+				Handle<T> next = self.nextOf(key);
+				self.tree[parent].firstChild = next.isNone ? NO_NODE : i32(next.slot);
+			}
+			self.tree[parent].childCount -= 1;
+		}
+		self.siblings.remove(slot);
+	}
+
+	/// Reads the number of a node that has come or changed, and that of its parent. Returns false if another node has it already.
+	private bool takeNumber(Handle<T> key) {
+		i64 slot = key.slot;
+		if (self.nodes.find(key) < 0 || self.siblings.placeOf(slot) >= 0) {
+			return true;
+		}
+		T node = self.nodes.valueOf(key);
+		i64 number = self.numberOf(node);
+		if (number < 0) {
+			return true;
+		}
+		i64? other = self.nodeOf[number];
+		if (other != null) {
+			// The node itself has it, if it has changed twice.
+			return other == slot && self.loose.contains(key);
+		}
+		self.nodeOf[number] = slot;
+		self.tree[slot].number = number;
+		self.tree[slot].wanted = self.parentOf(node);
+		self.loose.push(key);
+		// The roots that have waited for this node go under it.
+		for (i32 root = i32(self.firstRootFor[number] || i64(NO_NODE)); root >= 0; root = i32(self.firstRootFor[number] || i64(NO_NODE))) {
+			Handle<T> waiting = self.keyOf(root);
+			self.detach(waiting);
+			self.loose.push(waiting);
+		}
+		return true;
+	}
+
+	/// Takes the children away from a node that was taken out, unless it still has the number that they want to be under.
+	private void leaveChildren(i64 slot) {
+		while (self.tree[slot].childCount > 0) {
+			Handle<T> child = self.keyOf(self.tree[slot].firstChild);
+			if ((self.nodeOf[self.tree[child.slot].wanted] || -1) == slot) {
+				return;
+			}
+			self.detach(child);
+			self.loose.push(child);
+		}
+	}
+
+	/// Puts a node under its parent, and shows it with all under it if the parent is shown and open.
+	private void putIn(Handle<T> key) {
+		i64 slot = key.slot;
+		i32 parent = i32(self.nodeOf[self.tree[slot].wanted] || i64(NO_NODE));
+		i64 count = self.countOf(parent);
+		i64 first = count == 0 && parent >= 0 ? self.siblings.length : self.firstOf(parent);
+		i64 place = self.nodes.find(key);
+		i64 at = Math.lowerBoundBy(first, first + count, (each) => self.nodes.find(self.siblings.at(each)) < place);
+		self.siblings.reserve(1, self.nodes.slotCount());
+		self.siblings.insert(at, key);
+		self.tree[slot].parent = parent;
+		if (parent < 0) {
+			self.rootCount += 1;
+			self.addRoot(slot);
+			self.show(key, 0);
+			return;
+		}
+		if (at == first) {
+			self.tree[i64(parent)].firstChild = i32(slot);
+		}
+		self.tree[i64(parent)].childCount += 1;
+		if (self.rows.placeOf(i64(parent)) >= 0 && self.tree[i64(parent)].isOpen) {
+			self.show(key, self.tree[i64(parent)].depth + 1);
+		}
+	}
+
+	/// Makes the rows of a node that is in the tree now.
+	private void show(Handle<T> key, i32 depth) {
+		self.coming.clear();
+		self.addRows(key, depth);
+		i64 row = self.rowAfter(key);
+		self.rows.replace(row, row, self.coming);
+	}
+
+	/// Shows the children of nodes that were opened, and hides those of nodes that were closed.
+	private void takeOpenings() {
+		if (!self.openings.reaches(self.seenOpenings)) {
+			self.showAll();
+		} else {
+			for (i64 at = self.seenOpenings; at < self.openings.count; at += 1) {
+				Handle<T> key = Handle<T>(self.openings.keyOf(at));
+				i64 row = self.nodes.find(key) >= 0 ? self.rows.placeOf(key.slot) : -1;
+				if (row >= 0 && self.tree[key.slot].isOpen != self.opened.holds(key.bits)) {
+					self.turn(key, row);
+				}
+			}
+		}
+		self.seenOpenings = self.openings.count;
+	}
+
+	/// Opens the node in a row if it's closed, and closes it if it's open.
+	private void turn(Handle<T> key, i64 row) {
+		self.coming.clear();
+		if (self.tree[key.slot].isOpen) {
+			self.rows.replace(row + 1, self.rowAfter(key), self.coming);
+			self.tree[key.slot].isOpen = false;
+			return;
+		}
+		self.tree[key.slot].isOpen = true;
+		if (self.tree[key.slot].childCount > 0) {
+			Handle<T> child = self.keyOf(self.tree[key.slot].firstChild);
+			while (!child.isNone) {
+				self.addRows(child, self.tree[key.slot].depth + 1);
+				child = self.nextOf(child);
+			}
+		}
+		self.rows.replace(row + 1, row + 1, self.coming);
 	}
 }

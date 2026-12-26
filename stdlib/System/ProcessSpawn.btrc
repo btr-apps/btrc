@@ -6,6 +6,7 @@ import Library.System.RawFolder;
 import Library.System.RawPosix;
 import Library.System.RawSpawn;
 import Library.System.SpawnFolder;
+import Library.System.SpawnSignals;
 import Library.System.SpawnTarget;
 
 /// Where a standard stream of a child leads: to the same place as this program's own, to nothing, or to a descriptor of this program.
@@ -48,7 +49,7 @@ i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, strin
 		posix_spawnattr_t attr = posix_spawnattr_t();
 		posix_spawnattr_init(attr);
 		try {
-			posix_spawnattr_setflags(attr, spawnFlags());
+			posix_spawnattr_setflags(attr, spawnFlags() | childSignals(attr));
 			if (cwd != null) {
 				startInFolder(actions, cwd);
 			}

@@ -57,7 +57,7 @@ class PlatformChildProcess {
 	@inline @realtime i32 terminationSignal { get => 0; }
 
 	/// Waits up to `millis` milliseconds. Returns the exit code, or `null` if the child still runs.
-	private i32? waitFor(u32 millis) {
+	private i32? waitOnce(u32 millis) {
 		WinProcHandle? h = self.waited ? null : self.procHandle?.raw();
 		if (h != null) {
 			if (winWaitSingleChecked(h, millis) == u32(WAIT_TIMEOUT())) {
@@ -71,11 +71,22 @@ class PlatformChildProcess {
 	}
 
 	i32 wait() {
-		return self.waitFor(u32(INFINITE())) || 0;
+		return self.waitOnce(u32(INFINITE())) || 0;
 	}
 
 	i32? tryWait() {
-		return self.waitFor(0);
+		return self.waitOnce(0);
+	}
+
+	i32? waitFor(i64 millis) {
+		i64 left = Math.max(0, millis);
+		i32? code = null;
+		do {
+			i64 part = Math.min(left, WIN_LONGEST_WAIT);
+			code = self.waitOnce(u32(part));
+			left -= part;
+		} while (code == null && left > 0);
+		return code;
 	}
 
 	void kill(Signal sig) {

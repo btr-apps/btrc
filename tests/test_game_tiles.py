@@ -13,7 +13,7 @@ from test_stdlib_game import _run_game_prog
 
 class SweptBoxes(unittest.TestCase):
     def test_a_long_move_ends_at_the_first_wall(self):
-        lines = _run_game_prog("""import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+        lines = _run_game_prog("""import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Game.Tilemap;
 
 string moved(Tilemap map, Bounds2D box, f32x2 by) {
@@ -55,7 +55,7 @@ void main() {
     def test_a_move_ends_where_a_search_of_every_tile_ends_it(self):
         """The same moves as a search that looks at every tile between the box and its goal, on 40 small maps."""
         lines = _run_game_prog("""import Library.Core.Math.Random;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Game.Tilemap;
 
 /// Where the side `edge` of a box ends that moves by `by` on one axis past the tiles that `stops` names.

@@ -9,6 +9,9 @@ import Library.System.ProcessBackend;
 import Library.System.ProcessRun;
 import Library.System.Signal;
 
+/// How long a child that was asked to end may take for it.
+const i64 CHILD_GRACE_MILLIS = 2000;
+
 /// How a child ended, and what it wrote.
 public struct ProcessOutput {
 	public i32 exitCode;
@@ -97,6 +100,35 @@ public class ChildProcess {
 		return self.inner.tryWait();
 	}
 
+	/// Waits up to `millis` milliseconds for the child to end. Returns its exit code, or `null` if it still runs then.
+	public i32? waitFor(i64 millis) {
+		return self.inner.waitFor(millis);
+	}
+
+	/// Asks the child to end with `SIGTERM`, and ends it with `SIGKILL` if it still runs after `graceMs` milliseconds. Returns its exit
+	/// code, or that of a child that had ended before. Windows can't ask, so there it ends at once.
+	///
+	/// ```btrc
+	/// import Library.System.Process;
+	///
+	/// void main() {
+	/// 	ChildProcess waiting = Process.spawn("sleep", ["60"]);
+	/// 	try {
+	/// 		Console.print(waiting.waitFor(10) == null); // => true
+	/// 		Console.print(waiting.stop() == 0); // => false
+	/// 	} finally {
+	/// 		waiting.close();
+	/// 	}
+	/// }
+	/// ```
+	public i32 stop(i64 graceMs = CHILD_GRACE_MILLIS) {
+		self.kill(Signal.SIGTERM);
+		if (self.waitFor(graceMs) == null) {
+			self.kill(Signal.SIGKILL);
+		}
+		return self.wait();
+	}
+
 	/// Sends typed signal `sig` (default `Signal.SIGTERM`). Windows ends the process for a signal that ends one by default,
 	/// and throws `ErrorKind.Unsupported` for any other.
 	public void kill(Signal sig = Signal.SIGTERM) {
@@ -104,7 +136,7 @@ public class ChildProcess {
 	}
 
 	/// Closes the pipes to the child if there are any, waits for its end and releases what belongs to it. One that doesn't end by
-	/// itself needs `kill` before that. Safe to call more than once.
+	/// itself needs `stop` before that. Safe to call more than once.
 	@closes @noThrow public void close() {
 		self.pipeIn?.close();
 		self.pipeOut?.close();
