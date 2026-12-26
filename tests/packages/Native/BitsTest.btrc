@@ -1,0 +1,66 @@
+//! The bits and the hash of a value, and the address of one.
+//! Written by hand.
+
+import Library.Testing.{Expect, Test};
+
+enum Color : u8 {
+	Red = 1,
+	Blue = 2,
+}
+
+interface IKey {
+	u64 keyHash();
+}
+
+class Box implements IKey {
+	private const u64 key;
+
+	Box(u64 key) {
+		self.key = key;
+	}
+
+	public u64 keyHash() {
+		return self.key;
+	}
+}
+
+enum Plain {
+	Item(i64 number),
+}
+
+u64 hashOf<T>(T value, u64 seed = 0) {
+	IKey? key = @tryAs<IKey>(value);
+	return key != null ? key.keyHash() + seed : @hashBits(value) + seed;
+}
+
+/// 1.5 and -2.25 as IEEE 754 writes them: the exponent is 127 and 1023 more than it is, and the first 1 of the fraction is left out.
+@test void aNumberComesBackFromItsBits() {
+	Expect.equal(@f32Bits(f32(1.5)), 0x3FC00000);
+	Expect.equal(@fromF32Bits(@f32Bits(f32(1.5))), f32(1.5));
+	Expect.equal(@f64Bits(-2.25), 0xC002000000000000);
+	Expect.equal(@fromF64Bits(@f64Bits(-2.25)), -2.25);
+	Expect.equal(@sizeOf<u64>(), 8);
+}
+
+@test void theHashOfAnObjectCanBeItsOwn() {
+	Expect.equal(hashOf(Box(99)), 99);
+}
+
+/// 0 and -0 are equal, but their bits differ.
+@test void equalNumbersHaveOneHash() {
+	Expect.equal(hashOf(f64(0.0)), hashOf(f64(-0.0)));
+	Expect.equal(hashOf(f16(0.0)), hashOf(f16(-0.0)));
+	Expect.equal(hashOf(bf16(0.0)), hashOf(bf16(-0.0)));
+}
+
+@test void otherValuesHaveOtherHashes() {
+	Expect.notEqual(hashOf(true), hashOf(false));
+	Expect.notEqual(hashOf(Color.Red), hashOf(Color.Blue));
+	Expect.notEqual(hashOf(Plain.Item(5)), hashOf(Plain.Item(6)));
+}
+
+@test void anAddressOfAnotherTypeIsTheSameAddress() {
+	Address<u8> bytes = @bytes("some");
+	Address<u64> numbers = @reinterpretAddress<u64>(bytes);
+	Expect.equal(@addressInt(numbers), @addressInt(bytes));
+}

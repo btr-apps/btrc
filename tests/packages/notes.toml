@@ -2,9 +2,6 @@
 
 # What a test needs that not every system has: names of Library.Testing.TestNeed.
 [needs]
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Folders"]
-# Its driver listens on a Unix socket. Windows has them since version 1803, so this is only until Library.Net has them there.
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = ["POSIX"]
 
 # The milliseconds that a test may take, where the Python form compares its time, or where 10 s are too short on a busy computer.
 [limits]
@@ -22,7 +19,6 @@
 "test_test_runner" = "runs the test program over packages that it writes with every fault that it has to report"
 "test_tools" = "tests how the engine builds and keeps its tools"
 "test_cycles.Report.test_a_thread_has_nothing_of_the_program_once_its_task_is_over" = "it puts pauses of 0.4 s into the emitted C, before a thread lets go of its closure and after it has said that it is over"
-"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "a program that ends right after it has joined a thread can say that C still has the thread's Ending, on a busy computer"
 
 # Tests that nothing is lost without, with the reason and the names of the tests that check the same.
 [goes]

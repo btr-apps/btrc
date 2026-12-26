@@ -1,0 +1,31 @@
+//! A value of a script can't change while a thread still reads it. ScriptingTests has the same programs with the change after the thread.
+
+import Library.Core.Concurrency.Task;
+import Library.Scripting.{Engine, Value};
+
+void aValueThatAThreadReads() {
+	ScriptValue value = ScriptEngine().eval("[1, 2]");
+	VoidTask reader = spawn(() => {
+		Console.print(value.isList);
+	});
+	value.asList().clear(); // 16: error E0136: 'aValueThatAThreadReads' reaches a write to an object via aValueThatAThreadReads > Vector.clear > Storage.shorten: another thread uses 'value' until 'reader' is joined
+	reader.join();
+}
+
+void aListThatAThreadReads() {
+	Vector<ScriptValue> value = ScriptEngine().eval("[1, 2]").asList();
+	VoidTask reader = spawn(() => {
+		Console.print(value.length);
+	});
+	value.clear(); // 2: error E0136: 'aListThatAThreadReads' reaches a write to an object via aListThatAThreadReads > Vector.clear > Storage.shorten: another thread uses 'value' until 'reader' is joined
+	reader.join();
+}
+
+void aMapThatAThreadReads() {
+	Map<string, ScriptValue> value = ScriptEngine().eval("let m = {a: 1}; m").asMap();
+	VoidTask reader = spawn(() => {
+		Console.print(value.length);
+	});
+	value.clear(); // 2: error E0136: 'aMapThatAThreadReads' reaches a write to an object via aMapThatAThreadReads > KeyTable.clear: another thread uses 'value' until 'reader' is joined
+	reader.join();
+}

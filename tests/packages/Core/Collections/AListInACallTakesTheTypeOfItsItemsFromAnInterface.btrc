@@ -1,4 +1,4 @@
-//! Moved from test_collections.Collections.
+//! Collection literals and loops over collections: Vector literals, Map literals and for ... in.
 
 import Library.Testing.Test;
 
