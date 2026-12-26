@@ -189,6 +189,7 @@ thread = "|ui|caller|worker"
 blocking = "|{blockingKinds}"
 length = "{text}"
 realtime = false
+newer = false
 variadic = ["{c-type}"]
 
 # `text` gives C the string's own bytes and a 0, or UTF-16 where C has units of 16 bits, or an object of the system for an
