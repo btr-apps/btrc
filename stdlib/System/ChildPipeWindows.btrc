@@ -1,5 +1,6 @@
 //! Pipes to a child on Windows.
 
+import Library.System.RawWinHandle;
 import Library.System.RawWinProc;
 import Library.System.WinChildPipe;
 
@@ -16,7 +17,7 @@ class PlatformChildPipe {
 		self.pipe.close();
 	}
 
-	@noThrow WinProcHandle? childEnd() {
+	@noThrow WinHandle? childEnd() {
 		return self.pipe.childEnd();
 	}
 

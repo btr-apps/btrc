@@ -130,7 +130,7 @@ class D3D12Memory {
 	/// Makes a buffer of `byteLength` bytes, whose first state is `state`.
 	D3D12Placed makeBuffer(D3D12_RESOURCE_DESC desc, i32 heap, i64 byteLength, i32 state, bool alone = false) {
 		// Direct3D gives every buffer whole pieces of 64 KB.
-		return self.make(desc, d3d12BufferKind(heap), d3d12AlignUp(byteLength, D3D12_PLACE_BYTES), D3D12_PLACE_BYTES, state, alone);
+		return self.make(desc, d3d12BufferKind(heap), Math.alignUp(byteLength, D3D12_PLACE_BYTES), D3D12_PLACE_BYTES, state, alone);
 	}
 
 	/// Makes a texture in the common state. A `small` one can start at any multiple of 4 KB, if the device agrees. One

@@ -12,8 +12,6 @@
 //! }
 //! ```
 
-import Library.Geometry.Vectors;
-
 /// A vector shorter than the root of this has no direction.
 const f64 BOUNDS_EPSILON = 1.0e-12;
 
@@ -27,7 +25,7 @@ public struct Bounds2D implements IFormattable {
 
 	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
 	public Bounds2D(f32x2 minPoint, f32x2 maxPoint) {
-		if (!isFiniteVec2(minPoint) || !isFiniteVec2(maxPoint)) {
+		if (!Math.isFiniteVec2(minPoint) || !Math.isFiniteVec2(maxPoint)) {
 			throw InvalidArgumentError("Bounds2D bounds must be finite");
 		}
 		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y) {
@@ -39,7 +37,7 @@ public struct Bounds2D implements IFormattable {
 
 	/// The box around `center` that goes `halfExtents` to each side.
 	public static Bounds2D fromCenterExtents(f32x2 center, f32x2 halfExtents) {
-		if (!isFiniteVec2(center) || !isFiniteVec2(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0) {
+		if (!Math.isFiniteVec2(center) || !Math.isFiniteVec2(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0) {
 			throw InvalidArgumentError("Bounds2D center and non-negative halfExtents must be finite");
 		}
 		return Bounds2D(center - halfExtents, center + halfExtents);
@@ -54,7 +52,7 @@ public struct Bounds2D implements IFormattable {
 
 	/// Whether `point` is in the box or on its edge.
 	@inline @realtime public bool contains(f32x2 point) {
-		if (!isFiniteVec2(point)) {
+		if (!Math.isFiniteVec2(point)) {
 			return false;
 		}
 		return point.x >= self.min.x && point.x <= self.max.x && point.y >= self.min.y && point.y <= self.max.y;
@@ -70,7 +68,7 @@ public struct Bounds2D implements IFormattable {
 
 	/// Makes the box as large as it has to be to have `point` in it. A point that isn't finite changes nothing.
 	@mut @inline @realtime public void cover(f32x2 point) {
-		if (!isFiniteVec2(point)) {
+		if (!Math.isFiniteVec2(point)) {
 			return;
 		}
 		self.min = f32x2(Math.min(self.min.x, point.x), Math.min(self.min.y, point.y));
@@ -102,7 +100,7 @@ public struct Circle implements IFormattable {
 
 	/// A circle, or `InvalidArgumentError` for a center or radius that none has.
 	public Circle(f32x2 center, f32 radius) {
-		if (!isFiniteVec2(center) || !Math.isFinite(f64(radius)) || radius < 0.0) {
+		if (!Math.isFiniteVec2(center) || !Math.isFinite(radius) || radius < 0.0) {
 			throw InvalidArgumentError("Circle requires finite center and non-negative finite radius");
 		}
 		self.center = center;
@@ -111,7 +109,7 @@ public struct Circle implements IFormattable {
 
 	/// Whether `point` is in the circle or on its edge.
 	@inline @realtime public bool contains(f32x2 point) {
-		if (!isFiniteVec2(point)) {
+		if (!Math.isFiniteVec2(point)) {
 			return false;
 		}
 		f32x2 d = point - self.center;
@@ -137,7 +135,7 @@ public struct Bounds3D implements IFormattable {
 
 	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
 	public Bounds3D(f32x3 minPoint, f32x3 maxPoint) {
-		if (!isFiniteVec3(minPoint) || !isFiniteVec3(maxPoint)) {
+		if (!Math.isFiniteVec3(minPoint) || !Math.isFiniteVec3(maxPoint)) {
 			throw InvalidArgumentError("Bounds3D bounds must be finite");
 		}
 		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y || minPoint.z > maxPoint.z) {
@@ -149,7 +147,7 @@ public struct Bounds3D implements IFormattable {
 
 	/// The box around `center` that goes `halfExtents` to each side.
 	public static Bounds3D fromCenterExtents(f32x3 center, f32x3 halfExtents) {
-		if (!isFiniteVec3(center) || !isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
+		if (!Math.isFiniteVec3(center) || !Math.isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
 			throw InvalidArgumentError("Bounds3D center and non-negative halfExtents must be finite");
 		}
 		return Bounds3D(center - halfExtents, center + halfExtents);
@@ -161,7 +159,7 @@ public struct Bounds3D implements IFormattable {
 	@inline @realtime public f32 volume { get => (self.max.x - self.min.x) * (self.max.y - self.min.y) * (self.max.z - self.min.z); }
 
 	@inline @realtime public bool contains(f32x3 point) {
-		if (!isFiniteVec3(point)) {
+		if (!Math.isFiniteVec3(point)) {
 			return false;
 		}
 		return point.x >= self.min.x && point.x <= self.max.x && point.y >= self.min.y && point.y <= self.max.y && point.z >= self.min.z && point.z <= self.max.z;
@@ -188,7 +186,7 @@ public struct Bounds3D implements IFormattable {
 
 	/// The point of the box that is next to `point`.
 	@inline @realtime public f32x3 closestPoint(f32x3 point) {
-		if (!isFiniteVec3(point)) {
+		if (!Math.isFiniteVec3(point)) {
 			return self.center;
 		}
 		return f32x3(Math.clamp(point.x, self.min.x, self.max.x), Math.clamp(point.y, self.min.y, self.max.y), Math.clamp(point.z, self.min.z, self.max.z));
@@ -213,7 +211,7 @@ public struct Sphere implements IFormattable {
 
 	/// A sphere, or `InvalidArgumentError` for a center or radius that none has.
 	public Sphere(f32x3 center, f32 radius) {
-		if (!isFiniteVec3(center) || !Math.isFinite(f64(radius)) || radius < 0.0) {
+		if (!Math.isFiniteVec3(center) || !Math.isFinite(radius) || radius < 0.0) {
 			throw InvalidArgumentError("Sphere requires finite center and non-negative finite radius");
 		}
 		self.packed = f32x4(center.x, center.y, center.z, radius);
@@ -223,7 +221,7 @@ public struct Sphere implements IFormattable {
 	@inline @realtime public f32 radius { get => self.packed.w; }
 
 	@inline @realtime public bool contains(f32x3 point) {
-		if (!isFiniteVec3(point)) {
+		if (!Math.isFiniteVec3(point)) {
 			return false;
 		}
 		f32x3 d = point - self.packed.xyz;
@@ -250,7 +248,7 @@ public struct Ray3D implements IFormattable {
 
 	/// A ray from `origin` along `direction` of any length, or `InvalidArgumentError` if that isn't finite or has no length.
 	public Ray3D(f32x3 origin, f32x3 direction) {
-		if (!isFiniteVec3(origin) || !isFiniteVec3(direction)) {
+		if (!Math.isFiniteVec3(origin) || !Math.isFiniteVec3(direction)) {
 			throw InvalidArgumentError("Ray3D origin and direction must be finite");
 		}
 		f64 len2 = f64(direction.x) * f64(direction.x) + f64(direction.y) * f64(direction.y) + f64(direction.z) * f64(direction.z);
@@ -263,7 +261,7 @@ public struct Ray3D implements IFormattable {
 
 	/// The place that is `t` away from the origin.
 	@inline @realtime public f32x3 pointAt(f32 t) {
-		if (!Math.isFinite(f64(t))) {
+		if (!Math.isFinite(t)) {
 			return self.origin;
 		}
 		return self.origin + self.direction * t;
@@ -299,7 +297,7 @@ public struct Ray3D implements IFormattable {
 			return null;
 		}
 		f32 hit = f32(Math.max(minZ, 0.0));
-		return Math.isFinite(f64(hit)) ? hit : null;
+		return Math.isFinite(hit) ? hit : null;
 	}
 
 	/// How far it is to `sphere`, which is 0 from inside of it, or null if the ray misses it. Calculated in `f64`.
@@ -321,12 +319,12 @@ public struct Ray3D implements IFormattable {
 			return null;
 		}
 		f32 hit = f32(Math.max(t0, 0.0));
-		return Math.isFinite(f64(hit)) ? hit : null;
+		return Math.isFinite(hit) ? hit : null;
 	}
 
 	/// How far it is to the plane of all points `p` with `dot(planeNormal, p) + planeD == 0`, or null if the ray misses it.
 	@inline @realtime public f32? intersectPlane(f32x3 planeNormal, f32 planeD) {
-		if (!isFiniteVec3(planeNormal) || !Math.isFinite(f64(planeD))) {
+		if (!Math.isFiniteVec3(planeNormal) || !Math.isFinite(planeD)) {
 			return null;
 		}
 		f64 nx = f64(planeNormal.x);
@@ -342,7 +340,7 @@ public struct Ray3D implements IFormattable {
 			return null;
 		}
 		f32 hit = f32(t);
-		return Math.isFinite(f64(hit)) ? hit : null;
+		return Math.isFinite(hit) ? hit : null;
 	}
 
 	/// The ray as `Ray3D((x, y, z) -> (dx, dy, dz))`.

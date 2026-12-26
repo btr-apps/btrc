@@ -51,7 +51,7 @@ class ScriptOperations {
 	void finish() {
 		self.usage.giveBack(self.taken - self.firstTaken);
 		self.taken = self.firstTaken;
-		self.pinned.resize(self.firstPinned, Slot.ofNull());
+		self.pinned.truncate(self.firstPinned);
 	}
 
 	/// Keeps `slot` until the operation ends.

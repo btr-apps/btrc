@@ -219,29 +219,13 @@ public class string implements IFormattable, IHashable {
 
 	/// Whether this string starts with `prefix`.
 	@noThrow public bool startsWith(string prefix) {
-		if (prefix.bytes > self.bytes) {
-			return false;
-		}
-		for (i64 i = 0; i < prefix.bytes; i += 1) {
-			if (Memory.read(self.start, i) != Memory.read(prefix.start, i)) {
-				return false;
-			}
-		}
-		return true;
+		return prefix.bytes <= self.bytes && TextSearch.areSame(self.start, prefix.start, prefix.bytes);
 	}
 
 	/// Whether this string ends with `suffix`.
 	@noThrow public bool endsWith(string suffix) {
-		if (suffix.bytes > self.bytes) {
-			return false;
-		}
-		i64 off = self.bytes - suffix.bytes;
-		for (i64 i = 0; i < suffix.bytes; i += 1) {
-			if (Memory.read(self.start, off + i) != Memory.read(suffix.start, i)) {
-				return false;
-			}
-		}
-		return true;
+		i64 before = self.bytes - suffix.bytes;
+		return before >= 0 && TextSearch.areSame(Memory.offset(self.start, before), suffix.start, suffix.bytes);
 	}
 
 	/// First byte offset of `needle` at or after `from`, or `-1` if absent.
@@ -504,27 +488,12 @@ public class string implements IFormattable, IHashable {
 
 	/// Whether the bytes are those of another string of the same length.
 	@noThrow private bool sameBytes(string other) {
-		if (@addressInt(self.start) == @addressInt(other.start)) {
-			return true;
-		}
-		for (i64 index = 0; index < self.bytes; index += 1) {
-			if (Memory.read(self.start, index) != Memory.read(other.start, index)) {
-				return false;
-			}
-		}
-		return true;
+		return @addressInt(self.start) == @addressInt(other.start) || TextSearch.areSame(self.start, other.start, self.bytes);
 	}
 
 	/// Lexicographic ordering by UTF-8 bytes.
 	@noThrow public bool operator <(string other) {
-		i64 limit = Math.min(self.bytes, other.bytes);
-		for (i64 index = 0; index < limit; index += 1) {
-			u8 left = Memory.read(self.start, index);
-			u8 right = Memory.read(other.start, index);
-			if (left != right) {
-				return left < right;
-			}
-		}
-		return self.bytes < other.bytes;
+		i64 order = TextSearch.order(self.start, other.start, Math.min(self.bytes, other.bytes));
+		return order == 0 ? self.bytes < other.bytes : order < 0;
 	}
 }

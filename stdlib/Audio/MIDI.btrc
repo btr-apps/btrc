@@ -551,7 +551,7 @@ public class MPEZone {
 
 	/// Updates per-channel MPE pitch bend in semitones (clamped to `[-pitchBendRangeSemitones, pitchBendRangeSemitones]`, `@dsp`).
 	@dsp public void setChannelPitchBend(i32 channel, f32 semitones) {
-		if (!Math.isFinite(f64(semitones))) {
+		if (!Math.isFinite(semitones)) {
 			return;
 		}
 		Vector<MPEVoice> vs = self.voices;
@@ -564,7 +564,7 @@ public class MPEZone {
 
 	/// Updates per-channel MPE timbre (CC 74) normalized in `[0.0, 1.0]` (`@dsp`).
 	@dsp public void setChannelTimbre(i32 channel, f32 value) {
-		if (!Math.isFinite(f64(value))) {
+		if (!Math.isFinite(value)) {
 			return;
 		}
 		Vector<MPEVoice> vs = self.voices;
@@ -576,7 +576,7 @@ public class MPEZone {
 
 	/// Updates per-channel MPE pressure normalized in `[0.0, 1.0]` (`@dsp`).
 	@dsp public void setChannelPressure(i32 channel, f32 value) {
-		if (!Math.isFinite(f64(value))) {
+		if (!Math.isFinite(value)) {
 			return;
 		}
 		Vector<MPEVoice> vs = self.voices;

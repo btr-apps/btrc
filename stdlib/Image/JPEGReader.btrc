@@ -299,10 +299,12 @@ class JPEGBitReader {
 
 	/// The position of the first marker from `pos` on, or the end of the file if there is none.
 	@send static i64 nextMarker(const MemoryRange<u8> data, i64 pos) {
-		for (i64 at = pos; at < data.length - 1; at += 1) {
-			if (data[at] == JPEG_MARKER_PREFIX && data[at + 1] != JPEG_STUFF_ZERO) {
+		i64 at = data.indexOf(JPEG_MARKER_PREFIX, pos);
+		while (at >= 0 && at < data.length - 1) {
+			if (data[at + 1] != JPEG_STUFF_ZERO) {
 				return at;
 			}
+			at = data.indexOf(JPEG_MARKER_PREFIX, at + 2);
 		}
 		return data.length;
 	}

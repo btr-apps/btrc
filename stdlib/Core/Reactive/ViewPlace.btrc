@@ -1,0 +1,19 @@
+//! ViewPlace: where a view is in a list.
+
+/// Where a view is in the items that it shows. Each view has one of its own and hands it to `IItems.soFar` in every frame, so two views of
+/// one list, such as the halves of a split window, are each at their own place.
+///
+/// The view sets `first` when a person scrolls. A list that finds its items a part at a time sets it too, so that the same row stays the
+/// first one when others come or go above it.
+public class ViewPlace {
+	/// The number of the first row that the view shows. 0 is the start of the list, and a view that is there stays there.
+	public i64 first;
+
+	/// For how many rows the view has room.
+	public i64 room;
+
+	public ViewPlace(i64 first, i64 room) {
+		self.first = first;
+		self.room = room;
+	}
+}

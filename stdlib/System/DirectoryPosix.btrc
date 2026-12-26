@@ -73,7 +73,7 @@ string platformTempDirectory() {
 		}
 	}
 	if (currentTargetOS() == TargetOS.Android) {
-		throw PlatformError("Directory.tempDir", kind = ErrorKind.NotFound, detail = "Android has no folder for the temporary files of every program: set TMPDIR to the app's cache folder");
+		throw PlatformError("Directory.tempDir", kind = ErrorKind.NotFound, detail = "Android has no folder for the temporary files of every program, and TMPDIR names none");
 	}
 	return "/tmp";
 }

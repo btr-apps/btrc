@@ -275,15 +275,10 @@ class SoftwareShapes {
 	void reserve() {
 		if (self.count + SW_MAX_PARTS > self.all.length) {
 			i64 room = self.all.length * 2;
-			MemoryRange<SoftwareShape> all = MemoryRange.allocate<SoftwareShape>(room);
-			MemoryRange<i32> tops = MemoryRange.allocate<i32>(room);
-			MemoryRange<i32> bottoms = MemoryRange.allocate<i32>(room);
-			all.copyRange(0, self.all, 0, self.count);
-			tops.copyRange(0, self.tops, 0, self.count);
-			bottoms.copyRange(0, self.bottoms, 0, self.count);
-			self.all = all;
-			self.tops = tops;
-			self.bottoms = bottoms;
+			self.tops = self.tops.grown(room);
+			self.bottoms = self.bottoms.grown(room);
+			// Its length says how much room there is, so it grows last: there may be no memory for one of them.
+			self.all = self.all.grown(room);
 		}
 	}
 
