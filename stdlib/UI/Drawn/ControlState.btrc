@@ -20,10 +20,12 @@ struct OwnLook {
 	const f64? corner = null;
 	/// Whether the view is no part of the theme, only a box that the app has colored.
 	const bool isPlain = false;
+	/// Whether nothing of its surface is drawn, as of a menu whose sections are surfaces.
+	const bool isUnpainted = false;
 
 	/// `look` with it.
 	Look over(Look look) {
-		Look next = self.isPlain ? Look.bare(look.text) : look;
+		Look next = self.isPlain ? Look.bare(look.text) : self.isUnpainted ? look.unpainted() : look;
 		Color? ground = self.ground;
 		if (ground != null) {
 			next.ground = Paint.flat(ground);

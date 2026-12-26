@@ -18,7 +18,8 @@ public struct Room {
 	public const f64 width;
 	/// From this part to the next one of its kind, such as from one row to the next. For the filled part of a slider or a progress bar it's the
 	/// distance to the part that isn't filled. With 0 the track goes through below it. For a `Row` in a `Place.Card` it's the gap between the rows
-	/// of a form's section. Above 0 each of them is a tile with a look of its own, and with 0 they lie on one card with lines between them.
+	/// of a form's section. Above 0 each of them is a tile with a look of its own, and with 0 they lie on one card with lines between them. For a
+	/// `Menu` it's the gap between its sections. Above 0 each of them is a surface with the look of a menu, and with 0 there's a line between them.
 	public const f64 between;
 	/// The share of its width by which a button gets wider while it's pressed, if there are others beside it. They give that room.
 	public const f64 pressedWider;
@@ -107,6 +108,20 @@ public struct Look {
 		Look look = Look();
 		look.text = text;
 		return look;
+	}
+
+	/// The same look without anything of its surface. How it moves and what lies on it stay.
+	public Look unpainted() {
+		Look next = self;
+		next.ground = null;
+		next.over = null;
+		next.edge = null;
+		next.line = null;
+		next.ring = null;
+		next.innerRing = null;
+		next.depth = null;
+		next.cutsContent = false;
+		return next;
 	}
 
 	/// The same look with another color for what is less important than its text.

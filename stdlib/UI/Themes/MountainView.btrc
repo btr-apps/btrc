@@ -146,7 +146,7 @@ public class MountainView extends DrawnTheme {
 			case Piece.ScrollThumb:
 				return Room(24.0, 2.0, width = part.isHovered || part.isPressed ? 8.0 : 4.0);
 			case Piece.Menu:
-				return Room(0.0, 4.0, gap = 0.0, across = 4.0, width = 112.0);
+				return Room(0.0, 4.0, gap = 0.0, across = 4.0, width = 112.0, between = 2.0);
 			case Piece.MenuItem:
 				return Room(part.isTouched ? 48.0 : 44.0, 12.0, between = 4.0);
 			case Piece.Row:
@@ -356,8 +356,9 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.Outline, ColorRole.OnSurface, ROUND);
 	}
 
+	/// Each section is a surface of its own. The corners where two of them meet are smaller.
 	public override Look menu(Part part) {
-		return self.on(part, ColorRole.SurfaceContainerLow, ColorRole.OnSurface, LARGE).shadowed(self.level2);
+		return self.on(part, ColorRole.SurfaceContainerLow, ColorRole.OnSurface, 0.0).round(self.inColumn(part, LARGE, SMALL)).shadowed(self.level2);
 	}
 
 	public override Look popover(Part part) {

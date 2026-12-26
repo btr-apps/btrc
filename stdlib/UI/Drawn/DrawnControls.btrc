@@ -282,11 +282,10 @@ class DrawnControls {
 			// The focus is where the pointer or the arrow keys are, and one sign for both is enough.
 			state.isFocused = false;
 			state.isFocusFromKeys = false;
-			state.index = menu.rowOf(node);
-			state.count = menu.rows.length;
 		}
-		OwnLook own = ownLookOf(tree, node, given != null);
-		Vector<ControlText> texts = menu != null && inMenu == Piece.MenuItem ? menu.textsOf(state.index, self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
+		state = menu != null && inMenu != null ? menu.placed(state, node) : state;
+		OwnLook own = menu != null && menu.isAroundGroups(node) ? OwnLook(isUnpainted = true) : ownLookOf(tree, node, given != null);
+		Vector<ControlText> texts = menu != null && inMenu == Piece.MenuItem ? menu.textsOf(menu.rowOf(node), self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
 		bool isQuiet = !isLabel && !texts.isEmpty && texts[texts.length - 1].isQuiet;
 		self.fitParts(slot, pieces, pieces + (isLabel || isQuiet ? 1 : 0));
 		DrawnNode drawn = self.nodes[slot];
@@ -308,7 +307,7 @@ class DrawnControls {
 		} else if (isQuiet) {
 			self.showQuiet(drawn.firstPart + pieces, drawn.firstPart, size);
 		}
-		ControlSign? sign = menu != null && inMenu == Piece.MenuItem ? menu.signOf(state.index, self.appearance, state, size) : signOf(tree, node, self.appearance, state, size, texts.isEmpty ? 0.0 : self.setter.measure(texts[0].style, texts[0].text).width);
+		ControlSign? sign = menu != null && inMenu == Piece.MenuItem ? menu.signOf(menu.rowOf(node), self.appearance, state, size) : signOf(tree, node, self.appearance, state, size, texts.isEmpty ? 0.0 : self.setter.measure(texts[0].style, texts[0].text).width);
 		self.setLetters(tree, node, state, size, texts, sign, isLabel || isQuiet ? pieces : 0);
 		self.writeBoxes(slot);
 		self.isMoved = true;
