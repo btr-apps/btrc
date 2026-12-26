@@ -14,7 +14,7 @@ import Library.Core.Concurrency.Slot;
 /// What a stream is doing. A `Failed` one has lost a device: `AudioDeviceHost.update` starts it again when the device is
 /// back, or on the next default device. Only a stream of an `AudioEngine` can be `Opening`, while its devices are being opened,
 /// `Asking`, while the system asks the user whether the app may record, or `Interrupted`, while a call or another app has the
-/// sound: it goes on by itself afterwards.
+/// sound, or while an app without `background-sound = true` is put away: it goes on by itself afterwards.
 public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2, Failed = 3, Opening = 4, Asking = 5, Interrupted = 6 }
 
 /// The shortest blocks that `leastDelay` asks for, in seconds. Sound takes as long to go 34 centimeters, so nobody hears what a

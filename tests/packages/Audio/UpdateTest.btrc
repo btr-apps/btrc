@@ -1,4 +1,4 @@
-//! Moved from test_audio_devices.UpdateTests.
+//! `Library.Audio.Devices` above the systems' audio libraries: streams on devices in memory, and on this machine's own.
 
 import Library.Audio.DSP.IStereoSource;
 import Library.Audio.DSP.Resampler;

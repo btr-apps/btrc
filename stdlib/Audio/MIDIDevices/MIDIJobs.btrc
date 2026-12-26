@@ -1,0 +1,467 @@
+//! MIDIJobs: what the jobs of a `MIDIEngine` do with its devices, one after the other and never on the main thread.
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIBus, MIDIDevice, MIDIOutbox};
+import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, JobTable, MainQueue, MPSCRing, Timer};
+import Library.Core.Time.Clock;
+
+/// How many requests can wait.
+const i64 REQUEST_ROOM = 1024;
+
+/// The pause before the next try with a device that couldn't be opened, in nanoseconds. It doubles each time, up to the longest.
+const i64 FIRST_PAUSE = 1000000000;
+const i64 LONGEST_PAUSE = 30000000000;
+
+/// What the jobs do. An input or output has a number.
+enum MIDIRequest {
+	/// Comes first: the queue of the requests, for the timer.
+	Begin(UnstartedJobQueue<MIDIRequest> queue),
+	/// `device` is the id of one, or "" for every keyboard.
+	OpenInput(i64 number, string device, MIDIChoice choice),
+	OpenOutput(i64 number, string device, MIDIOutbox outbox, AtomicSlot<MPSCReader<MIDIMessage>> outgoing),
+	/// Goes on with another device.
+	Choose(i64 number, string device),
+	Close(i64 number),
+	/// Somebody looks at the lists of devices.
+	Watch,
+	/// The system has said something, or the time for the next look has come.
+	Look,
+	/// The app has let go of the engine, as `MIDILink.isOver` says.
+	End,
+}
+
+/// Asks for a look at the list when the system says that it has changed.
+class LookForDevices implements IMIDIChanges {
+	private const UnstartedJobQueue<MIDIRequest> requests;
+
+	LookForDevices(UnstartedJobQueue<MIDIRequest> requests) {
+		self.requests = requests;
+	}
+
+	@realtime @send public void tell() {
+		self.requests.add(MIDIRequest.Look, JobPriority.Critical);
+	}
+}
+
+/// What the main thread gets to know.
+enum MIDIReport {
+	Status(i64 number, MIDIStatus status),
+	Devices(Vector<MIDIDevice> devices),
+	/// There are messages for those who listen on the main thread.
+	Played,
+}
+
+/// What an engine on the main thread and its jobs have in common. Any thread can use it.
+class MIDILink {
+	private const i64 ownNumber = newJobNumber();
+	private const MainSender<MIDIReport> reports;
+	private const MIDIBus messages;
+	private const Atomic<bool> over = Atomic<bool>(false);
+
+	MIDILink(MainSender<MIDIReport> reports, MIDIBus messages) {
+		self.reports = reports;
+		self.messages = messages;
+	}
+
+	/// The engine's number in `MIDIJobs.all`.
+	@noThrow @realtime @send i64 number { get => self.ownNumber; }
+
+	/// What the devices play.
+	@noThrow @realtime @send MIDIBus bus { get => self.messages; }
+
+	@send void tell(@exclusive MIDIReport report) {
+		self.reports.send(report);
+	}
+
+	@noThrow @realtime @send bool isOver { get => self.over.get(); }
+
+	/// Lets the next job, whatever it was for, let go of the devices. Returns false if that was said before.
+	@noThrow @realtime @send bool end() {
+		return self.over.trySet(false, true);
+	}
+}
+
+/// An input or output of the app, for the jobs.
+class MIDIUse {
+	const i64 number;
+	/// The device's id, or "" for every keyboard.
+	string device;
+	/// What an input listens to. It's null for an output.
+	const MIDIChoice? choice;
+	const MIDIOutbox? outbox;
+	/// The device that the output has open, or "".
+	string openDevice = "";
+	string failure = "";
+	/// What the main thread knows.
+	MIDIStatus told = MIDIStatus();
+
+	MIDIUse(i64 number, string device, MIDIChoice? choice, MIDIOutbox? outbox) {
+		self.number = number;
+		self.device = device;
+		self.choice = choice;
+		self.outbox = outbox;
+	}
+
+	/// Ends the notes of an output for good.
+	@noThrow @send void end() {
+		MIDIOutbox? outbox = self.outbox;
+		if (outbox != null) {
+			OutputLines.end(outbox.number);
+		}
+	}
+}
+
+/// A device that plays into the bus.
+class OpenSource {
+	const MIDIDevice device;
+	const i32 port;
+	MIDIConnection? connection = null;
+	/// Why it couldn't be opened.
+	string failure = "";
+
+	OpenSource(MIDIDevice device, i32 port) {
+		self.device = device;
+		self.port = port;
+	}
+
+	@send ~OpenSource() {
+		self.connection?.close();
+	}
+}
+
+/// The queue of an engine's requests. One job runs at a time, in the order in which they came.
+UnstartedJobQueue<MIDIRequest> midiQueue(MIDILink link, @send Function<IMIDIBackend()> connect) {
+	return UnstartedJobQueue<MIDIRequest>(JobGroup(1), REQUEST_ROOM, (MIDIRequest request, RunningJob job) => {
+		MIDIJobs.answer(link, connect, request);
+	});
+}
+
+/// The queue that sends what the app plays. An output that is slow to open doesn't hold up the others.
+UnstartedJobQueue<i64> sendQueue() {
+	return UnstartedJobQueue<i64>(JobGroup(), REQUEST_ROOM, (i64 number, RunningJob job) => {
+		sendFor(number);
+	});
+}
+
+/// The outboxes of all outputs, for the jobs that send.
+@send void sendFor(i64 number) {
+	OutputLine? line = OutputLines.tryTake(number);
+	if (line == null) {
+		return; // Whoever has it asks for another job.
+	}
+	MIDIOutbox outbox = line.outbox;
+	try {
+		line.send();
+	} finally {
+		OutputLines.giveBack(outbox, line);
+	}
+}
+
+/// The devices of an engine and all that the app does with them. The main thread has only a `MIDILink` and a queue.
+class MIDIJobs {
+	static JobTable<MIDIJobs> all = JobTable<MIDIJobs>();
+	private const MIDILink link;
+	private const @send Function<IMIDIBackend()> connect;
+	/// The queue lives as long as this does, also when the main thread has dropped it.
+	private const UnstartedJobQueue<MIDIRequest> requests;
+	private IMIDIBackend? backend = null;
+	/// Why there is no backend.
+	private string failure = "";
+	private bool isUnsupported = false;
+	private Vector<MIDIUse> uses = [];
+	private Vector<OpenSource> sources = [];
+	private Vector<MIDIDevice> known = [];
+	/// The id of each input that was there since the engine was made. Its place is its port, less one.
+	private Vector<string> ports = [];
+	private bool isWatched = false;
+	private Timer? timer = null;
+	private i64 pause = FIRST_PAUSE;
+	/// Whether a device or the system refused something, so that a later try can go better.
+	private bool hasFailed = false;
+
+	@send MIDIJobs(MIDILink link, @send Function<IMIDIBackend()> connect, UnstartedJobQueue<MIDIRequest> requests) {
+		self.link = link;
+		self.connect = connect;
+		self.requests = requests;
+	}
+
+	@send ~MIDIJobs() {
+		for each in self.uses {
+			each.end();
+		}
+	}
+
+	/// Does what the main thread asks of an engine, which one job at a time does.
+	@send static void answer(MIDILink link, @send Function<IMIDIBackend()> connect, @exclusive MIDIRequest request) {
+		MIDIJobs? jobs = MIDIJobs.all.tryTake(link.number);
+		if (link.isOver) {
+			return; // The notes end here, and the devices are closed.
+		}
+		switch (request) {
+			case MIDIRequest.Begin(queue):
+				MIDIJobs.all.put(link.number, MIDIJobs(link, connect, queue));
+			default:
+				if (jobs != null) {
+					try {
+						jobs.follow(request);
+					} finally {
+						MIDIJobs.all.put(link.number, jobs);
+					}
+				}
+		}
+	}
+
+	private void follow(MIDIRequest request) {
+		bool isLook = false;
+		switch (request) {
+			case MIDIRequest.OpenInput(number, device, choice):
+				self.uses.push(MIDIUse(number, device, choice, null));
+			case MIDIRequest.OpenOutput(number, device, outbox, slot):
+				MPSCReader<MIDIMessage>? outgoing = slot.tryTake();
+				if (outgoing != null) {
+					OutputLines.add(OutputLine(outbox, outgoing));
+					self.uses.push(MIDIUse(number, device, null, outbox));
+				}
+			case MIDIRequest.Choose(number, device):
+				for each in self.uses {
+					if (each.number == number) {
+						each.device = device;
+						each.failure = "";
+						each.told.deviceName = "";
+					}
+				}
+			case MIDIRequest.Close(number):
+				for each in self.uses {
+					if (each.number == number) {
+						each.end();
+					}
+				}
+				self.uses.removeWhere((each) => each.number == number);
+			case MIDIRequest.Watch:
+				self.isWatched = true;
+				isLook = true;
+			case MIDIRequest.Look:
+				isLook = true;
+			default:
+				break;
+		}
+		IMIDIBackend? backend = self.reach();
+		if (backend != null) {
+			self.look(backend, isLook);
+			self.followInputs(backend);
+			for each in self.uses {
+				if (each.outbox != null) {
+					self.followOutput(backend, each);
+				}
+			}
+		}
+		self.tellAll();
+		self.lookLater();
+	}
+
+	/// The system's MIDI, or null while it can't be reached. An app that uses none of it doesn't start it.
+	private IMIDIBackend? reach() {
+		if (self.backend != null || self.isUnsupported || self.uses.isEmpty && !self.isWatched) {
+			return self.backend;
+		}
+		self.failure = "";
+		try {
+			IMIDIBackend backend = self.connect();
+			backend.listen(LookForDevices(self.requests));
+			self.backend = backend;
+			self.known = backend.devices();
+			self.tellDevices();
+		} catch (MIDIUnsupportedError none) {
+			self.isUnsupported = true;
+			self.failure = none.message();
+		} catch (IError notNow) {
+			self.failure = notNow.message();
+			self.hasFailed = true;
+		}
+		return self.backend;
+	}
+
+	private void look(IMIDIBackend backend, bool isLook) {
+		if (!isLook) {
+			return;
+		}
+		try {
+			self.known = backend.devices();
+			self.tellDevices();
+		} catch (IError notNow) {
+			self.hasFailed = true;
+		}
+	}
+
+	private void tellDevices() {
+		if (self.isWatched) {
+			Vector<MIDIDevice> devices = self.known.clone();
+			self.link.tell(MIDIReport.Devices(devices));
+		}
+	}
+
+	private MIDIDevice? find(string id, bool isInput) {
+		for each in self.known {
+			if (each.id == id && each.isInput == isInput) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// Whether somebody wants to hear a device.
+	private bool isWanted(MIDIDevice device) {
+		for each in self.uses {
+			if (each.choice != null && (each.device == device.id || each.device == "" && device.kind != MIDIDeviceKind.Loop)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Opens the devices that somebody wants to hear, and lets go of the others.
+	private void followInputs(IMIDIBackend backend) {
+		for (i64 i = self.sources.length - 1; i >= 0; i -= 1) {
+			OpenSource source = self.sources[i];
+			MIDIDevice? now = self.find(source.device.id, true);
+			MIDIConnection? connection = source.connection;
+			if (now == null || !self.isWanted(now) || connection == null || connection.isLost) {
+				connection?.close();
+				source.connection = null;
+				// Nothing comes from it any more, so this is the last that is heard of it.
+				self.link.bus.push(MIDIMessage.gone(source.port));
+				self.sources.removeAt(i);
+			}
+		}
+		for device in self.known {
+			if (device.isInput && self.isWanted(device) && self.sourceOf(device.id) == null) {
+				OpenSource source = OpenSource(device, self.portOf(device));
+				try {
+					source.connection = backend.openInput(device, MIDISource(self.link.bus, source.port));
+				} catch (IError refused) {
+					source.failure = refused.message();
+					self.hasFailed = true;
+				}
+				self.sources.push(source);
+			}
+		}
+		for each in self.uses {
+			OpenSource? source = self.sourceOf(each.device);
+			each.choice?.set(each.device == "" ? EVERY_PORT : source == null || source.connection == null ? NO_PORT : source.port);
+		}
+	}
+
+	private OpenSource? sourceOf(string id) {
+		for each in self.sources {
+			if (each.device.id == id) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// The port of a device, which stays the same for as long as the engine is there.
+	private i32 portOf(MIDIDevice device) {
+		i64 at = 0;
+		while (at < self.ports.length && self.ports[at] != device.id) {
+			at += 1;
+		}
+		if (at == self.ports.length) {
+			self.ports.push(device.id);
+		}
+		return i32(at + 1) | (device.kind == MIDIDeviceKind.Loop ? LOOP_PORT : 0);
+	}
+
+	/// Opens the device of an output, or another one than before.
+	private void followOutput(IMIDIBackend backend, MIDIUse each) {
+		MIDIOutbox? outbox = each.outbox;
+		MIDIDevice? device = self.find(each.device, false);
+		OutputLine? line = outbox == null ? null : OutputLines.take(outbox.number);
+		if (outbox == null || line == null) {
+			return;
+		}
+		try {
+			if (each.openDevice != "" && (device == null || each.openDevice != device.id || !line.isOpen)) {
+				line.close();
+				each.openDevice = "";
+			}
+			if (device != null && each.openDevice == "") {
+				line.connection = self.open(backend, each, device);
+				line.keepsTime = backend.keepsTime;
+				each.openDevice = line.isOpen ? device.id : "";
+			}
+		} finally {
+			OutputLines.giveBack(outbox, line);
+		}
+	}
+
+	/// Opens a device to send to, or returns null and notes why that failed.
+	@exclusive private MIDIConnection? open(IMIDIBackend backend, MIDIUse each, MIDIDevice device) {
+		each.failure = "";
+		try {
+			return backend.openOutput(device);
+		} catch (IError refused) {
+			each.failure = refused.message();
+			self.hasFailed = true;
+			return null;
+		}
+	}
+
+	private MIDIStatus statusOf(MIDIUse each) {
+		if (self.backend == null) {
+			return MIDIStatus(self.failure == "" ? MIDIState.Waiting : MIDIState.Failed, each.told.deviceName, self.failure);
+		}
+		if (each.outbox != null) {
+			MIDIDevice? device = self.find(each.device, false);
+			return MIDIStatus(each.openDevice != "" ? MIDIState.Connected : device != null ? MIDIState.Failed : MIDIState.Waiting, device == null ? each.told.deviceName : device.name, device == null ? "" : each.failure);
+		}
+		Vector<string> names = [];
+		string failure = "";
+		for source in self.sources {
+			if (each.device == source.device.id || each.device == "" && source.device.kind != MIDIDeviceKind.Loop) {
+				if (source.connection != null) {
+					names.push(source.device.name);
+				} else {
+					failure = source.failure;
+				}
+			}
+		}
+		if (names.isEmpty && failure == "") {
+			return MIDIStatus(MIDIState.Waiting, each.device == "" ? "" : each.told.deviceName);
+		}
+		return MIDIStatus(names.isEmpty ? MIDIState.Failed : MIDIState.Connected, string.join(names, ", "), failure);
+	}
+
+	/// Tells the main thread what is new.
+	private void tellAll() {
+		for each in self.uses {
+			MIDIStatus status = self.statusOf(each);
+			if (status != each.told) {
+				each.told = status;
+				self.link.tell(MIDIReport.Status(each.number, status));
+			}
+		}
+	}
+
+	/// Sets the timer, if there is something to look for that the system doesn't say.
+	private void lookLater() {
+		IMIDIBackend? backend = self.backend;
+		i64? next = backend == null || self.uses.isEmpty && !self.isWatched ? null : backend.lookPause;
+		if (self.hasFailed) {
+			next = Math.min(next || self.pause, self.pause);
+			self.pause = Math.min(self.pause * 2, LONGEST_PAUSE);
+		} else {
+			self.pause = FIRST_PAUSE;
+		}
+		self.hasFailed = false;
+		if (next == null) {
+			return;
+		}
+		UnstartedJobQueue<MIDIRequest> requests = self.requests;
+		Timer timer = self.timer || Timer(() => {
+			requests.add(MIDIRequest.Look);
+		});
+		self.timer = timer;
+		timer.setAfter(next);
+	}
+}

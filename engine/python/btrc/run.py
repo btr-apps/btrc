@@ -28,7 +28,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import reader, scheduler, toolchain
-from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
+from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_path,
                     stdlib_files)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
@@ -119,7 +119,8 @@ class Run:
                 in_workers = pool.in_workers
         except (Again, Damaged) as changed:
             if isinstance(changed, Damaged):
-                os.unlink(self.state)
+                with suppress(OSError):
+                    os.unlink(self.state)
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
@@ -247,9 +248,8 @@ class Run:
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"], "owed": value.get("owed", ()),
             "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
-        data = packed(record, self.engine.stale(), graph.packed())
-        write(self.state, data)
-        write(state_key(self.store.root, data), b"")
+        data = packed(record, (self.engine.stale(), pieces := graph.keep(self.state)))
+        self.store.save(self.state, data, pieces)
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
         write(self.store.root / "live" / key(self.state), packed({"graph": self.state}))
@@ -369,9 +369,9 @@ class Run:
         # Top-level modules of a @prelude package are imported unasked; subfolders remain opt-in.
         preludes = [[path for path, _ in package["modules"] if path in modules and os.path.dirname(path) == root]
                     * package["prelude"] for root, package in zip(self.roots, packages)]
-        named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's forms use
         return {"modules": modules, "names": names, "others": others, "owner": owner, "uses": uses, "inside": inside,
-                "language": [names[name] for name in sorted(named) if name in names],
+                "language": {each: names[name] for each in sorted(self.language.prelude.values())
+                             if (name := each.rpartition(".")[0]) in names},
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "generated": generated, "companions": companions, "packages": [p["name"] for p in packages],
                 "prelude": [p["prelude"] for p in packages], "native": [p["native"] for p in packages],
