@@ -285,7 +285,7 @@ void main() {
 import Library.Core.Memory.Runtime;
 import Library.Crypto.X509Certificate;
 import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig, TLSServer, TLSWireTable, TrustStore};
-import Library.System.File;
+import Library.System.{File, Terminal};
 
 void main() {
 	TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
@@ -295,8 +295,7 @@ void main() {
 	cfg.requireClientCert = true;
 	TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 	try {
-		Console.print(srv.localAddr().port);
-		Console.flush();
+		Stdio.writeStdout(f"{srv.localAddr().port}\\n");
 		TLSStream s = srv.acceptAndHandshake();
 		try {
 			MemoryRange<u8> got = s.readExact(19);

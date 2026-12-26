@@ -533,7 +533,7 @@ void main() {
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Net.{TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport};
-import Library.System.File;
+import Library.System.{File, Terminal};
 
 /// A server that answers the first ClientHello with one HelloRetryRequest carrying `extensions`, then ends the stream.
 class RetryingServer implements ITransport {
@@ -722,7 +722,7 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509Certificate, X509Identity};
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};
-import Library.System.File;
+import Library.System.{File, Terminal};
 
 u16 parsePortArg(string s) {
 	i64 n = 0;
@@ -764,8 +764,7 @@ void main() {
 		} else if (sc == "timeout") {
 			TCPListener rawL = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 			try {
-				Console.print(rawL.localAddr().port);
-				Console.flush();
+				Stdio.writeStdout(f"{rawL.localAddr().port}\\n");
 				TCPStream peer = rawL.accept();
 				try {
 					MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
@@ -781,8 +780,7 @@ void main() {
 		}
 		TLSServer srv = TLSServer.bind(bindAddr, cfg);
 		try {
-			Console.print(srv.localAddr().port);
-			Console.flush();
+			Stdio.writeStdout(f"{srv.localAddr().port}\\n");
 			if (sc == "alpn_fail") {
 				bool gotNoAlpn = false;
 				try {

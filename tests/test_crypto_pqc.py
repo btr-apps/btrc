@@ -280,7 +280,7 @@ void main() {
                 r"""
 import Library.Core.Memory.Runtime;
 import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig, TLSServer, TLSWireTable};
-import Library.System.File;
+import Library.System.{File, Terminal};
 
 u16 parsePort(string s) {
 	i64 n = 0;
@@ -314,8 +314,7 @@ void main() {
 		}
 		TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 		try {
-			Console.print(srv.localAddr().port);
-			Console.flush();
+			Stdio.writeStdout(f"{srv.localAddr().port}\n");
 			TLSStream s = srv.acceptAndHandshake();
 			try {
 				MemoryRange<u8> got = s.readExact(7);
