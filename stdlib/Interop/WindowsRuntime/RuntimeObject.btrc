@@ -1,0 +1,171 @@
+//! Objects of the Windows Runtime, the classes that Windows and WinUI have for every language.
+//!
+//! The classes themselves are in packages that `btrc-build bind` makes of the files with their metadata (`.winmd`). Here is what
+//! they all need: an object with its handlers, the texts of the Windows Runtime, and the factories that make objects.
+
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Core.Text.UTF8;
+import Library.Interop.WindowsRuntime.{Raw, RawText};
+import Library.Interop.Windows.WideString;
+
+/// What `RoInitialize` says on a thread that joined another kind of apartment before.
+const i32 RPC_E_CHANGED_MODE = -2147417850;
+/// The status of an error that has no other.
+const i32 E_FAIL = -2147467259;
+/// IActivationFactory, which every class has for all of its objects.
+const string FACTORY_NUMBER = "00000035-0000-0000-c000-000000000046";
+
+/// A handler of an event. It ends with this object, or when `end` says so.
+public interface IKeptHandler {
+	@ui void end();
+}
+
+class HandlerEntry {
+	const IInspectable object;
+	const string event;
+	const i64 token;
+	const IKeptHandler handler;
+
+	HandlerEntry(IInspectable object, string event, i64 token, IKeptHandler handler) {
+		self.object = object;
+		self.event = event;
+		self.token = token;
+		self.handler = handler;
+	}
+}
+
+/// The handlers that a part of a program has added. They work as long as this is there, whatever becomes of btrc's objects for
+/// what has the events, so a window, a control or a menu that is open has one of its own. A function that adds a handler
+/// takes this first.
+public class RuntimeHandlers {
+	private Vector<HandlerEntry> all = [];
+
+	public RuntimeHandlers() {}
+
+	/// Keeps a handler of an event, which adding it gave this number, until `drop` gets the same.
+	public void keep(IInspectable object, string event, i64 token, IKeptHandler handler) {
+		self.all.push(HandlerEntry(object, event, token, handler));
+	}
+
+	@ui public void drop(IInspectable object, string event, i64 token) {
+		for (i64 i = 0; i < self.all.length; i += 1) {
+			HandlerEntry each = self.all[i];
+			if (each.token == token && each.event == event && each.object === object) {
+				self.all.removeAt(i);
+				each.handler.end();
+				return;
+			}
+		}
+	}
+}
+
+/// An object of the Windows Runtime, which lives as long as anything has it.
+public class RuntimeObject {
+	/// The object as COM has it. Only the classes of the packages need it.
+	public const IInspectable object;
+	/// What the object calls in the program: the items of a list, or functions in place of its own.
+	private Vector<IKeptHandler> keptParts = [];
+
+	public RuntimeObject(IInspectable object) {
+		self.object = object;
+	}
+
+	/// The whole name of the object's class, such as `Windows.Foundation.Uri`.
+	public string runtimeClass { get => textOf(IInspectable_GetRuntimeClassName(self.object)); }
+
+	/// Has a part that the object calls end with this.
+	public void keep(IKeptHandler part) {
+		self.keptParts.push(part);
+	}
+}
+
+/// The object as btrc has it, or `null` where C gave none.
+public RuntimeObject? objectOf(IInspectable? object) {
+	return object == null ? null : RuntimeObject(object);
+}
+
+/// Runs `work` on this thread as one that can use the Windows Runtime. No object may outlive it, because what the objects need
+/// ends with it. A thread with windows is the only one in its apartment, and all others share one.
+public void withRuntime(bool hasWindows, Function<void()> work) {
+	i32 status = RoInitialize(i32(hasWindows ? RO_INIT_SINGLETHREADED() : RO_INIT_MULTITHREADED()));
+	if (status < 0) {
+		throw StateError(status == RPC_E_CHANGED_MODE ? "this thread is in another kind of apartment already" : f"the Windows Runtime can't be used: status {status}");
+	}
+	try {
+		work();
+	} finally {
+		RoUninitialize();
+	}
+}
+
+/// A text for a function of the Windows Runtime, which takes the empty one as `null`.
+public HString? textFor(string text) {
+	if (text == "") {
+		return null;
+	}
+	MemoryRange<u16> units = utf8ToWideNullTerminated(text);
+	return WindowsCreateString(units.sliceTo(units.length - 1));
+}
+
+/// The text that a function of the Windows Runtime gave.
+public string textOf(HString? text) {
+	if (text == null) {
+		return "";
+	}
+	return wideToUTF8(WindowsGetStringRawBuffer(text).readWideStringAt(0, i64(WindowsGetStringLen(text))));
+}
+
+/// Makes an object of a class whose objects need nothing to begin with, by what `factoryOf` gave for the class.
+public IInspectable activatedBy(IInspectable factory, string name) {
+	return madeObject(IActivationFactory_ActivateInstance(factory), name);
+}
+
+/// What a class has for all: its static functions and the ones that make objects. The first call for a class may load its
+/// library, so a program asks once, when it starts, and keeps what it gets.
+public IInspectable factoryOf(string name) {
+	return madeObject(RoGetActivationFactory(textFor(name), guidOf(FACTORY_NUMBER)), name);
+}
+
+/// The object that a class made, or an error that names the class.
+public IInspectable madeObject(IInspectable? object, string name) {
+	if (object == null) {
+		throw StateError(f"Windows made no object of the class {name}");
+	}
+	return object;
+}
+
+/// The number of an interface as C has it in memory: three numbers from the smallest byte on, and then eight bytes.
+public MemoryRange<u8> numberBytes(string number) {
+	MemoryRange<u8> digits = Hex.decode(number.replace("-", ""));
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(16);
+	Vector<i64> places = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+	for (i64 i = 0; i < 16; i += 1) {
+		made[i] = digits[places[i]];
+	}
+	return made;
+}
+
+/// The number of an interface, such as `af86e2e0-b12d-4c6a-9c5a-d7aa65101e90`.
+public GUID guidOf(string number) {
+	return guidIn(numberBytes(number));
+}
+
+/// The number of an interface that C has in memory.
+public GUID guidIn(const MemoryRange<u8> bytes) {
+	GUID made = GUID(Bytes.readU32LE(bytes, 0), Bytes.readU16LE(bytes, 4), Bytes.readU16LE(bytes, 6));
+	for (i64 i = 0; i < 8; i += 1) {
+		made.Data4[i] = bytes[8 + i];
+	}
+	return made;
+}
+
+/// The status that a handler gives for an error, which tells the caller of the event.
+@noThrow public i32 statusOf(IError error) {
+	try {
+		throw error;
+	} catch (PlatformError known) {
+		return known.code < 0 ? known.code : E_FAIL;
+	} catch (IError other) {
+		return E_FAIL;
+	}
+}
