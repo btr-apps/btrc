@@ -119,7 +119,7 @@ ApplicationPlace? placeOfApplication() {
 }
 
 /// Makes `system` what the app runs on, for `UI.run` and for a test with an application of its own.
-IUIApplication useApplication(IUIApplication system) {
+public IUIApplication useApplication(IUIApplication system) {
 	ApplicationPlace? before = placeOfApplication();
 	if (before != null) {
 		MainThread.letGo(before);

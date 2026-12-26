@@ -189,7 +189,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			Color matBdr = mat != MaterialKind.None ? materialBorder(self.themeMode, mat) : borderColor;
 			painter.box(Rect(x, y, w, h), rad, fill, matBdr, Math.max(1.0, borderW), op);
 		} else if (kind == ControlKind.Button) {
-			Color btnBg = customBg || acc;
+			Color btnBg = customBg || (tree.isDestructive(handle) ? self.colorOf(Ink.Danger) : acc);
 			Color btnInk = customFg || accInk;
 			painter.box(Rect(x, y, w, h), rad, btnBg, borderColor, borderW, op);
 			string lbl = tree.titleOf(handle);

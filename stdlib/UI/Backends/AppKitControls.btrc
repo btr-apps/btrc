@@ -377,6 +377,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSControl_setFont(v, font);
 		}
 	}
+	if ((dirtyMask & PROP_BIT_DESTRUCTIVE) != 0 && kind == ControlKind.Button) {
+		NSButton_setHasDestructiveAction(v, tree.isDestructive(handle));
+	}
 	if ((dirtyMask & PROP_BIT_MOST_LINES) != 0 && kind == ControlKind.Label) {
 		NSTextField_setMaximumNumberOfLines(v, tree.mostLinesOf(handle));
 	}
