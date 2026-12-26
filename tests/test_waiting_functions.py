@@ -40,7 +40,7 @@ DOES_NOT_WAIT = """
     GetSystemPowerStatus GetSystemInfo GetComputerNameW GetEnvironmentVariableW SetEnvironmentVariableW GetEnvironmentStringsW
     GetCurrentProcess GetCurrentProcessId GetCurrentThreadId QueryPerformanceCounter QueryPerformanceFrequency
     CreateIoCompletionPort PostQueuedCompletionStatus
-    CreateNamedPipeW CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
+    CreateNamedPipeW CreateMutexW ReleaseMutex CredFree CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
     InitializeProcThreadAttributeList UpdateProcThreadAttribute DeleteProcThreadAttributeList CreateJobObjectW
     SetInformationJobObject AssignProcessToJobObject IsProcessInJob TerminateJobObject TerminateProcess GetExitCodeProcess
     CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess OpenProcessToken GetTokenInformation GetProcessId GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode
@@ -60,6 +60,8 @@ DOES_NOT_WAIT = """
     _ZN16QCoreApplication9postEventEP7QObjectP6QEventi QtSlot_metaObject_call QtSlot_ownEnd_call QtSlot_ownEvent_call
     QtSlot_ownCast_call _ZN11QAccessible24queryAccessibleInterfaceEP7QObject _ZN8QVariantC1E9QMetaTypePKv
 
+    android/security/keystore/KeyGenParameterSpec$Builder.setBlockModes
+
     Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language XMLHttpRequest.open
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
 """
@@ -72,7 +74,7 @@ NOT_HERE = {
     "MsgWaitForMultipleObjectsEx": "the event loop itself, which sleeps there until there's something to do",
     "SendMessageW": "for a window of its own thread it's a call",
     "OpenClipboard": "fails at once while another program has the clipboard",
-    "XMLHttpRequest.send": "waits only for a request that `open` made so, and `waitForAnswer`, which makes the only ones, says @blocking",
+    "XMLHttpRequest.send": "waits only for a request that was opened to wait, and only `WaitingRequest.open` does that here, which is blocking",
 }
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
