@@ -1,0 +1,66 @@
+//! A closure written where a value is made stays with the value: the case of an enum, a struct, a tuple or an object keeps it.
+
+import Library.Testing.Expect;
+import Library.Testing.Test;
+
+enum Work {
+	Answer(string text),
+	Ask(Function<string(string)> open, Function<bool(string)> allows)
+}
+
+struct Row {
+	i64 at;
+	Function<i64(i64)> next;
+}
+
+class Step {
+	private const Function<i64(i64)> next;
+
+	Step(Function<i64(i64)> next) {
+		self.next = next;
+	}
+
+	i64 run(i64 value) {
+		return self.next(value);
+	}
+}
+
+/// What a case keeps, called after the function that wrote the closure has returned.
+string answer(Work work, string name) {
+	switch (work) {
+		case Work.Answer(text):
+			return text;
+		case Work.Ask(open, allows):
+			return allows(name) ? open(name) : "refused";
+	}
+}
+
+Work askFor(Vector<string> names, string greeting) {
+	return Work.Ask((name) => f"{greeting} {name}", (name) => names.contains("*") || names.contains(name));
+}
+
+Row rowOf(i64 step) {
+	return Row(step, (value) => value + step);
+}
+
+(i64, Function<i64(i64)>) pairOf(i64 step) {
+	return (step, (value) => value * step);
+}
+
+@test void theCaseOfAnEnumKeepsTheClosuresThatItIsGiven() {
+	Vector<Work> all = [Work.Answer("closed"), askFor(["here"], "hello"), askFor(["*"], "welcome")];
+	Expect.equal(answer(all[0], "here"), "closed");
+	Expect.equal(answer(all[1], "here"), "hello here");
+	Expect.equal(answer(all[1], "there"), "refused");
+	Expect.equal(answer(all[2], "there"), "welcome there");
+}
+
+@test void aStructATupleAndAnObjectKeepTheirs() {
+	Row row = rowOf(3);
+	var (factor, times) = pairOf(4);
+	i64 more = row.at + factor;
+	Step step = Step((value) => value - more);
+	Expect.equal(row.next(1), 4);
+	Expect.equal(times(2), 8);
+	Expect.equal(step.run(10), 3);
+}
