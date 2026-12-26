@@ -1,0 +1,116 @@
+//! Binding: one request for the module of a binding. It has all that the binding's manifest says, its convention and the language, and the
+//! declarations of its files.
+
+import Binder.{Bound, Calls, Classifier, Closures, Facts, Handles, Headers, Language, Matching, Methods, ModuleText, Overrides, Resources, Rows, Rules, Templates, Types, Unit, Words};
+import Library.Core.Data.{JSON, JSONNode};
+
+class Binding {
+	private const JSONNode said;
+	private const JSONNode entry;
+	private const Unit unit;
+	private const Rules rules;
+	private const Language language;
+	private const BoundModule module;
+
+	/// `said` is the request, and `unit` what the files declare.
+	Binding(JSONNode said, Unit unit) {
+		self.said = said;
+		self.entry = said["entry"];
+		self.unit = unit;
+		Rules rules = Rules(said["convention"]);
+		self.rules = rules;
+		self.language = Language(said["language"], Templates(said["language"]));
+		self.module = BoundModule(said["module"].text, rules.reader);
+	}
+
+	/// The answer: what the linker needs, and the text of the module.
+	Vector<MemoryRange<u8>> answer() {
+		const JSONNode entry = self.entry;
+		const BoundModule module = self.module;
+		for each in self.said["headers"].items {
+			module.headers.push(HeaderName(each.items[0].text, each.items[1].boolean));
+		}
+		Vector<string> own = listOf(self.said["symbols"]);
+		Vector<string> texts = listOf(entry["error-text"]);
+		Set<string> symbols = setFrom(own);
+		for table in itemsOf(entry["tables"]) {
+			symbols.unionWith(setFrom(listOf(table["functions"])));
+		}
+		symbols.unionWith(setFrom(texts));
+		Facts facts = Facts(textsOf(entry["fields"]), itemsOf(entry["handle-arrays"]).map((JSONNode each) => each["handle"].text), symbols.toVector());
+		Types types = Types(self.language, self.rules, self.unit);
+		Handles handles = Handles(types, module);
+		Resources(handles, types).prepare(entry, [], []);
+		Matcher matcher = Matcher(types, handles, module);
+		Methods methods = Methods(matcher);
+		Calls calls = Calls(matcher, methods, entry["callbacks"]);
+		Classifier(matcher, methods, calls, Overrides(self.said["overrides"]), facts, entry["thread"].textOr("")).classify(symbols.toVector());
+		Closures(handles, matcher).write(entry, [], []);
+		nameErrors(module.functions, texts, self.language);
+		facts.check();
+		self.addFlags();
+		self.arrange(setFrom(own));
+		Answer head = Answer();
+		head.texts("link_flags", module.linkFlags);
+		return [head.toBytes(), ModuleWriter(module, self.language, self.rules, self.unit).text().toBytes()];
+	}
+
+	/// Gives the module the linker flags that the convention has for its headers, each once. The value of a flag stays with it, as in
+	/// `-framework Foo`.
+	private void addFlags() {
+		Set<string> seen = Set<string>();
+		for header in self.module.headers {
+			for rule in self.rules.of("link_flags") {
+				Vector<string> flags = header.name.startsWith(rule["prefix"]) ? rule.list("flags") : [];
+				for (i64 at = 0; at < flags.length; at += 1) {
+					Vector<string> pair = [flags[at]];
+					if (at + 1 < flags.length && !flags[at + 1].startsWith("-")) {
+						at += 1;
+						pair.push(flags[at]);
+					}
+					if (seen.add(string.join(pair, " "))) {
+						self.module.linkFlags.extend(pair);
+					}
+				}
+			}
+		}
+	}
+
+	/// Gives each table its functions. The module keeps those that `symbols` has too.
+	private void arrange(Set<string> symbols) {
+		const BoundModule module = self.module;
+		module.files = listOf(self.said["load"]);
+		bool isLoaded = !module.files.isEmpty;
+		if (isLoaded) {
+			module.linkFlags = [];
+			for each in module.constants {
+				Constant? constant = self.unit.constants[each.symbol];
+				refuse(constant != null && constant.value == each.symbol, () => f"'{each.name}' is a variable, and a program can open only the functions of a library");
+			}
+		}
+		Map<string, BoundFunction> known = {};
+		for each in module.functions {
+			known[each.key] = each;
+		}
+		Set<string> moved = Set<string>();
+		for table in itemsOf(self.entry["tables"]) {
+			Vector<BoundFunction> functions = [];
+			for name in listOf(table["functions"]) {
+				BoundFunction? found = known[name];
+				if (found == null || moved.has(name)) {
+					throw Refusal([f"'{name}' is no function of its own for the table '{table["name"].text}'"]);
+				}
+				if (!symbols.has(name)) {
+					moved.add(name);
+				}
+				functions.push(found.inTable(table["name"].text));
+			}
+			module.tables.push(BoundTable(table["name"].text, table["owner"].text, table["lookup"].text, functions));
+		}
+		module.functions = module.functions.filter((BoundFunction each) => !moved.has(each.key));
+		for each in module.functions {
+			bool isMissing = !each.newer.isEmpty && each.kind == "c_fn" && !isLoaded;
+			refuse(isMissing, () => f"'{each.name}' needs {each.newer}, so its library has to be one with `load`");
+		}
+	}
+}

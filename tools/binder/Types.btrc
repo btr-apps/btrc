@@ -1,6 +1,7 @@
 //! Types: what the types of the headers stand for, through all the names that they have there, and which number each is in btrc.
 
 import Binder.{Language, Names, Rows, Rules, Unit, Words};
+import ToolRequests.Requests;
 
 /// The declarations that a name leads to, one after the other.
 struct Chain {
@@ -18,6 +19,8 @@ class Types {
 	const Language language;
 	const Rules rules;
 	const Unit unit;
+	/// Reads a type as a manifest writes it, or gives null if it is none.
+	Function<TypeName?(string)> read = (string text) => null;
 	private const Vector<string> keywordRoles = ["c_type_kw", "qualifiers"];
 	private const Vector<string> otherRoles = ["const_tok", "const_kw", "ptr_drop_qual"];
 
@@ -174,6 +177,31 @@ class Types {
 			now = self.unfolded(now, target);
 		}
 		return now;
+	}
+
+	/// The type at the end of all typedefs, also of those that the conventions know.
+	TypeName follow(TypeName type) {
+		Set<string> seen = Set<string>();
+		TypeName now = type;
+		while (now.tag.isEmpty && seen.add(now.base)) {
+			CType? known = self.unit.types[now.base];
+			TypeName? target = known == null ? null : known.target;
+			if (known == null || known.kind != CTypeKind.Alias || target == null) {
+				break;
+			}
+			now = self.unfolded(now, target);
+		}
+		return now;
+	}
+
+	/// A type of C that a manifest names.
+	TypeName spelled(string text) {
+		const Function<TypeName?(string)> read = self.read;
+		TypeName? found = read(text);
+		if (found == null) {
+			throw Refusal([f"'{text}' isn't the name of a C type"]);
+		}
+		return found;
 	}
 
 	/// The type `now`, whose name stands for `target`.

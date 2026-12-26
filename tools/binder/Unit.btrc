@@ -87,7 +87,12 @@ class Unit {
 	/// Whether the C file of the binding has nothing from the header at `path`. Without headers nothing is known.
 	bool isOutsideC(string? path) {
 		bool hasSome = self.included.length > 0 || self.hasOwn || self.objectiveC.length > 0;
-		return hasSome && !(path == null ? self.hasOwn : self.included.has(path));
+		return hasSome && !self.isIncluded(path);
+	}
+
+	/// Whether the C file of the binding includes the header at `path`.
+	bool isIncluded(string? path) {
+		return path == null ? self.hasOwn : self.included.has(path);
 	}
 
 	/// A class, then its protocols and superclasses, in the order in which it takes a method from them.

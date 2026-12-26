@@ -1,0 +1,173 @@
+//! Passing: the parameters and results of callbacks, delegates and COM sinks: what a manifest or a header says of each, and whether btrc has
+//! a type for it.
+
+import Binder.{Bound, Handles, Language, Memory, Rows, Rules, Words};
+import Library.Core.Data.{JSONNode, JSONTape};
+
+/// A text of a manifest, or a number there in its digits.
+string textIn(JSONNode said) {
+	return said.kind == JSONTapeKind.Int ? f"{said.integer}" : said.kind == JSONTapeKind.Number ? f"{said.number}" : said.textOr("");
+}
+
+/// What is said of a parameter.
+struct SaidParameter {
+	const string name;
+	const string cType;
+	/// `value`, `context`, `view`, `handle`, `text` or `texts`.
+	const string role;
+	/// The type in btrc: that of a number, the name of the view or of the class.
+	const string type;
+	const string length;
+
+	SaidParameter(string name, string cType, string role, string type, string length = "") {
+		self.name = name;
+		self.cType = cType;
+		self.role = role;
+		self.type = type;
+		self.length = length;
+	}
+
+	static SaidParameter read(JSONNode said, i64 at) {
+		string role = said["role"].textOr("value");
+		string type = said[role == "view" || role == "handle" ? role : "type"].textOr("");
+		return SaidParameter(said["name"].textOr(f"arg{at}"), said["c-type"].textOr(""), role, type, said["length"].textOr(""));
+	}
+}
+
+/// A parameter that C gives a closure.
+class PassedParameter {
+	const string name;
+	const string role;
+	const string cType;
+	string type = "";
+	string rawType = "";
+	/// The arguments that say how long the memory is, and that the object is lent.
+	string length = "";
+	string lent = "";
+	bool isPointer = false;
+	string retain = "";
+	bool isMemory = false;
+
+	PassedParameter(string name, string role, string cType) {
+		self.name = name;
+		self.role = role;
+		self.cType = cType;
+	}
+}
+
+class Passing {
+	private const Handles handles;
+	private const Language language;
+	private const Rules rules;
+	private const BoundModule module;
+
+	Passing(Handles handles, Language language, Rules rules, BoundModule module) {
+		self.handles = handles;
+		self.language = language;
+		self.rules = rules;
+		self.module = module;
+	}
+
+	private void checkNumber(string type, string what, Vector<string> more) {
+		refuse(!self.language.scalars.has(type) && type != self.language.flag && !more.contains(type), () => f"invalid btrc scalar type '{type}' on {what}");
+	}
+
+	/// The result of a closure in C and in btrc.
+	(string, string) result(string cType, string type, string what) {
+		string empty = self.language.empty;
+		string inC = typeText(cType.isEmpty ? empty : cType, what);
+		refuse(inC.contains("*"), () => f"pointer C type '{inC}' not allowed for scalar {what}");
+		Row known = self.rules.type(inC);
+		string inBtrc = !type.isEmpty ? type : inC == empty ? empty : known["to"];
+		self.checkNumber(inBtrc, what, known.has("value") ? [empty, known["to"]] : [empty]);
+		refuse((inC == empty) != (inBtrc == empty), () => f"type mismatch between '{inC}' and '{inBtrc}' on {what}");
+		return (inC, inBtrc);
+	}
+
+	/// The parameters of a closure. One that `needsContext` has one parameter with its context. `taken` are the names that others have.
+	Vector<PassedParameter> parameters(Vector<SaidParameter> said, string what, bool needsContext, Set<string> taken, bool isRealtime) {
+		bool needs = needsContext;
+		string word = self.rules.constWord;
+		Vector<PassedParameter> made = [];
+		for each in said {
+			string name = each.name;
+			refuse(!isNameText(name) || self.language.names.has(name) || !taken.add(name), () => f"invalid or colliding parameter name '{name}'");
+			string cType = typeText(each.cType, "type");
+			PassedParameter parameter = PassedParameter(name, each.role, cType);
+			parameter.length = each.length;
+			parameter.type = each.type;
+			switch (each.role) {
+				case "context":
+					refuse(!needs || !cType.contains("*"), () => f"invalid or duplicate context '{name}'");
+					needs = false;
+					parameter.type = self.language.pointer;
+				case "view":
+					Pointing points = Pointing(cType, word);
+					string? mode = self.language.views[each.type];
+					refuse(mode == null || points.stars != 1 || mode == "rw" && points.isBaseConst, () => f"callback param '{name}' has invalid view '{each.type}'");
+					self.module.views.add(each.type);
+					parameter.rawType = self.language.pointer;
+				case "handle":
+					self.passObject(parameter, isRealtime);
+				case "text", "texts":
+					self.passText(parameter);
+				default:
+					refuse(cType.contains("*") || cType == self.language.empty, () => f"invalid C type '{cType}' for scalar parameter '{name}'");
+					Row known = self.rules.type(cType); // a number, or a struct that btrc has as a value
+					parameter.type = each.type.isEmpty ? known["to"] : each.type;
+					self.checkNumber(parameter.type, f"parameter '{name}'", known.has("value") ? [known["to"]] : []);
+			}
+			parameter.rawType = parameter.rawType.isEmpty ? parameter.type : parameter.rawType;
+			made.push(parameter);
+		}
+		self.lendLengths(made);
+		refuse(needs, () => f"{what} requires one parameter with role = 'context'");
+		return made;
+	}
+
+	private void passObject(PassedParameter parameter, bool isRealtime) {
+		HandleClass? found = self.handles.find(parameter.type);
+		string problem = f"callback param '{parameter.name}' needs a non-realtime borrowed or reference-counted handle";
+		refuse(found == null || isRealtime && !found.isLent, () => problem);
+		if (found != null) {
+			i64 stars = countOf(parameter.cType, '*');
+			i64 own = countOf(found.cType, '*');
+			bool isOther = found.isPointer ? parameter.cType != found.cType && stars != (own == 0 ? 1 : own) : stars != 0;
+			string retain = found.ownership == "rc" ? found.retain : "";
+			// Java gives the callback a reference.
+			bool isFine = !retain.isEmpty || self.rules.isJava || found.ownership == "borrowed" && found.release.isEmpty;
+			refuse(isOther || !isFine, () => problem);
+			parameter.rawType = found.rawType;
+			parameter.isPointer = found.isPointer;
+			parameter.retain = retain;
+			parameter.isMemory = !found.memory.isEmpty;
+			parameter.lent = found.closer.isEmpty ? "" : self.language.templates.part("handle", "lentArgument");
+		}
+	}
+
+	private void passText(PassedParameter parameter) {
+		bool isList = parameter.role == "texts";
+		Row known = self.rules.type(baseOf(parameter.cType, self.rules.constWord));
+		string element = known.has("element") ? known["element"] : known["to"];
+		bool isWrong = countOf(parameter.cType, '*') != (isList ? 2 : 1) || element != self.language.byte;
+		refuse(isWrong, () => f"'{parameter.name}' with role = '{parameter.role}' has the C type '{parameter.cType}'");
+		refuse(isList && parameter.length.isEmpty, () => f"'{parameter.name}' needs a 'length', the parameter with the number of texts");
+		parameter.type = self.language.callback(f"{parameter.role}Type");
+		parameter.rawType = self.language.pointer;
+	}
+
+	/// Turns the `length` of each parameter, the name of another one, into arguments.
+	private void lendLengths(Vector<PassedParameter> parameters) {
+		Vector<string> numbers = parameters.filter((PassedParameter each) => each.role == "value" && self.language.isWhole(each.type)).map((PassedParameter each) => each.name);
+		for each in parameters {
+			if (each.length.isEmpty) {
+				continue;
+			}
+			bool isFine = numbers.contains(each.length) && (each.role == "view" || each.role == "texts" || each.isMemory);
+			refuse(!isFine, () => f"length '{each.length}' of '{each.name}' is no integer parameter, or '{each.name}' is no memory");
+			if (each.role != "texts") {
+				each.length = Memory(self.language, self.rules).arguments(each.length, each.cType, each.role == "view" ? each.type : "");
+			}
+		}
+	}
+}

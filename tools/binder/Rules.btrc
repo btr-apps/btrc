@@ -30,12 +30,18 @@ class Row {
 		return listIn(self[key]);
 	}
 
-	/// The row with other fields besides, or in place of its own.
-	Row with(Map<string, string> more) {
+	/// All fields, in a map of its own.
+	Map<string, string> all() {
 		Map<string, string> made = {};
 		for key, value in self.said {
 			made[key] = value;
 		}
+		return made;
+	}
+
+	/// The row with other fields besides, or in place of its own.
+	Row with(Map<string, string> more) {
+		Map<string, string> made = self.all();
 		for key, value in more {
 			made[key] = value;
 		}
@@ -169,6 +175,20 @@ class Rules {
 
 	Vector<Row> of(string kind) {
 		return self.rules[kind] || [];
+	}
+
+	/// Adds rules that count before those of the same kinds that are there.
+	void putFirst(Vector<Row> rows) {
+		Map<string, Vector<Row>> first = {};
+		for each in rows {
+			Vector<Row> of = first[each["kind"]] || [];
+			of.push(each);
+			first[each["kind"]] = of;
+		}
+		for kind, of in first {
+			of.extend(self.of(kind));
+			self.rules[kind] = of;
+		}
 	}
 
 	/// All words of a kind of rule's field.

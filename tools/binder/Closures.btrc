@@ -1,0 +1,599 @@
+//! Closures: the classes for callbacks of C, for objects of another language whose methods are closures of the program, as a delegate of
+//! Objective-C is, for sinks of COM, and for arrays of handles.
+
+import Binder.{Bound, Calls, Externs, Handles, Language, Matching, Passing, Resources, Results, Rows, Rules, Templates, Types, Unit, Values, Words};
+import Library.Core.Data.JSONNode;
+import Library.Core.Text.Regex;
+import ToolRequests.Requests;
+
+/// Where C calls a closure.
+class CallSite {
+	/// What an error calls it.
+	const string what;
+	/// What the two functions that lead to the closure are called after.
+	const string name;
+	/// What the closure promises.
+	const string effects;
+	/// The class that has the closures of a sink, and how the closure is reached: a variable, or a field of that class.
+	const string holder;
+	const string callee;
+	/// What C gives before the parameters: the part of the language that writes each, and its name.
+	Map<string, string> first = {};
+	string form = "trampDecl";
+	bool needsContext = false;
+
+	CallSite(string what, string name, string effects, string holder, string callee) {
+		self.what = what;
+		self.name = name;
+		self.effects = effects;
+		self.holder = holder;
+		self.callee = callee;
+	}
+}
+
+/// The closure's type in btrc, the functions that call it, what they give C, and what C gives them.
+struct Reached {
+	const string type;
+	const Vector<string> blocks;
+	const string result;
+	const Vector<PassedParameter> parameters;
+
+	Reached(string type, Vector<string> blocks, string result, Vector<PassedParameter> parameters) {
+		self.type = type;
+		self.blocks = blocks;
+		self.result = result;
+		self.parameters = parameters;
+	}
+}
+
+/// What a header says of a function that a manifest names: its result in C and in btrc, and its parameters.
+struct Declared {
+	const string cResult;
+	const string result;
+	const Vector<SaidParameter> parameters;
+
+	Declared(string cResult, string result, Vector<SaidParameter> parameters) {
+		self.cResult = cResult;
+		self.result = result;
+		self.parameters = parameters;
+	}
+}
+
+/// How a dispatching function passes on what C gave.
+struct PassedOn {
+	const Vector<string> types;
+	const string raw;
+	const string before;
+	const string arguments;
+
+	PassedOn(Vector<string> types, string raw, string before, string arguments) {
+		self.types = types;
+		self.raw = raw;
+		self.before = before;
+		self.arguments = arguments;
+	}
+}
+
+class Closures {
+	private const Handles handles;
+	private const Matcher matcher;
+	private const Types types;
+	private const Language language;
+	private const Rules rules;
+	private const Unit unit;
+	private const BoundModule module;
+	private const Passing passing;
+	/// What takes away an owner later.
+	private const string lends;
+
+	Closures(Handles handles, Matcher matcher) {
+		self.handles = handles;
+		self.matcher = matcher;
+		self.types = matcher.types;
+		self.language = matcher.language;
+		self.rules = matcher.rules;
+		self.unit = matcher.unit;
+		self.module = matcher.module;
+		self.passing = Passing(handles, matcher.language, matcher.rules, matcher.module);
+		string lends = "";
+		for rule in matcher.rules.of("delegate") {
+			lends = lends.isEmpty ? rule["lends"] : lends;
+		}
+		self.lends = lends;
+	}
+
+	/// Writes the classes that a manifest has besides those of the headers' functions. `structs` are the views of structs, and `values`
+	/// those that btrc has as values.
+	void write(JSONNode entry, Vector<HandleClass> structs, Vector<ValueStruct> values) {
+		const BoundModule module = self.module;
+		self.nameClasses(entry, structs);
+		module.taken.unionWith(setFrom(module.functions.map((BoundFunction each) => each.safeName)));
+		module.taken.unionWith(setFrom(module.constants.map((BoundConstant each) => each.name)));
+		module.taken.unionWith(setFrom(module.enums.map((BoundEnum each) => each.name)));
+		for name, handle in module.handles {
+			if (!handle.isSynthetic) {
+				module.taken.add(name);
+			}
+		}
+		Vector<string> names = structs.map((HandleClass each) => each.name);
+		names.extend(values.map((ValueStruct each) => each.name));
+		for name in names {
+			refuse(!self.take(name), () => f"'{name}' is a structure of the header, and another thing in the module: 'of' gives it a name of its own");
+		}
+		Set<string> own = setFrom(values.map((ValueStruct each) => each.name));
+		for each in values {
+			module.blocks.extend(each.text(self.language, own));
+		}
+		for each in itemsOf(entry["callbacks"]) {
+			self.takeFor("callback", each["name"].text);
+			self.addCallback(each);
+		}
+		for each in itemsOf(entry["handle-arrays"]) {
+			self.addArray(each);
+		}
+		for kind in ["delegate", "com-sink"] {
+			for each in itemsOf(entry[f"{kind}s"]) {
+				self.takeFor(kind, each["name"].text);
+				self.addSink(kind, each);
+			}
+		}
+		string read = self.language.callback("readViewName");
+		string write = self.language.callback("writeViewName");
+		for name in [read, write] {
+			bool isWrong = module.taken.has(name) && (module.views.has(read) || module.views.has(write));
+			refuse(isWrong, () => f"built-in view '{name}' collides with existing symbol");
+		}
+	}
+
+	/// Whether nothing else has the name, which this one has from now on.
+	private bool take(string name) {
+		return !self.language.names.has(name) && self.module.taken.add(name);
+	}
+
+	private void takeFor(string kind, string name) {
+		refuse(!self.take(name), () => f"{kind} '{name}' collides with reserved or existing symbol");
+	}
+
+	/// The classes that a declaration can name: the module's, and those of the structs, arrays and sinks.
+	private void nameClasses(JSONNode entry, Vector<HandleClass> structs) {
+		self.handles.nameThoseOfFunctions();
+		for each in structs {
+			self.handles.name(each);
+		}
+		Map<string, string> own = {};
+		for key in ["handle-arrays", "delegates", "com-sinks"] {
+			for each in itemsOf(entry[key]) {
+				own[each["name"].text] = each["handle-c-type"].textOr("");
+			}
+		}
+		for rule in self.rules.handles {
+			const Row said = rule.said;
+			string? type = own[said["name"]];
+			if (type != null && said.has("_synthetic")) {
+				HandleClass made = HandleClass(said["name"], "allocated", self.language.pointer, typeText(type.isEmpty ? said["cType"] : type, "handle-c-type"));
+				made.closes = said.has("_sink");
+				self.handles.name(made);
+			}
+		}
+	}
+
+	/// What a closure promises, and how its class says which thread C calls it on, and whether its end waits.
+	private (string, Map<string, string>) promisesOf(string kind, JSONNode said) {
+		string thread = said["thread"].textOr("");
+		refuse(thread.isEmpty != said["realtime"].booleanOr(false), () => f"{kind} '{said["name"].text}' {self.language.templates.whole("thread", {})}");
+		string by = thread.isEmpty ? "realtime" : thread;
+		string waits = self.language.templates.part("cbEnd", by);
+		return (self.language.templates.part("thread", by), {
+			"waits": waits, "thread": self.language.templates.part("cbThread", by),
+			"wait_flag": self.language.templates.part("wrapper", waits.isEmpty ? "zeroBool" : "trueBool"),
+		});
+	}
+
+	/// What C gets from a closure that is closed: a number or a flag.
+	private string closedValue(JSONNode said, bool isEmpty) {
+		if (isEmpty) {
+			return "";
+		}
+		string given = textIn(said).trim();
+		string text = given.isEmpty ? self.language.templates.part("wrapper", "zeroInt") : given;
+		bool isFlag = text == self.language.templates.part("wrapper", "trueBool") || text == self.language.templates.part("wrapper", "zeroBool");
+		bool isNumber = Regex.compile("^(?:-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?|0x[0-9A-Fa-f]+)$").isMatch(text);
+		refuse(!isFlag && !isNumber, () => f"unsafe closed-value literal '{text}'");
+		return text;
+	}
+
+	/// The number that a type of the headers is, in C and in btrc.
+	private (string, string) numberOf(TypeName type, string what, string place) {
+		string name = withTag(type.raw, type.tag, "");
+		string choice = self.matcher.enumOf(type);
+		if (!choice.isEmpty) {
+			return (name, choice);
+		}
+		refuse(type.pointers > 0 || !self.rules.types.has(name), () => f"{what}: unbindable {place}");
+		return (name, self.rules.type(name)["to"]);
+	}
+
+	/// The class of the first rule with a name, or of a lent struct, whose pattern fits a type.
+	private string classFor(string type, string field) {
+		for rule in self.rules.handles {
+			if (rule.said.has(field) && rule.fits(type)) {
+				return rule.said["name"];
+			}
+		}
+		return "";
+	}
+
+	/// What a manifest can say of a function that a header has. Its result is an object that the manifest gives a class if it `gives` one.
+	private Declared declared(CFunction function, bool hasContext, string what, bool gives) {
+		refuse(function.isVariadic || !hasContext && function.isStatic, () => f"{what}: variadic or non-instance callable is not bindable");
+		string pointer = self.language.callback("cVoidPtr");
+		bool needs = hasContext;
+		Vector<SaidParameter> parameters = [];
+		for (i64 at = 0; at < function.parameters.length; at += 1) {
+			const Parameter each = function.parameters[at];
+			string name = each.name.isEmpty ? f"arg{at}" : each.name;
+			TypeName type = self.types.resolve(each.type);
+			if (needs && type.raw == pointer && !type.isConst) {
+				needs = false;
+				parameters.push(SaidParameter(name, pointer, "context", ""));
+			} else if (type.pointers == 1 && type.function == null) { // C lends what it passes by its address
+				string lent = self.classFor(type.raw, "_lent");
+				string memory = self.language.callback(type.isConst ? "readViewName" : "writeViewName");
+				parameters.push(SaidParameter(name, self.matcher.inC(type), lent.isEmpty ? "view" : "handle", lent.isEmpty ? memory : lent));
+			} else if (self.rules.isJava && !self.rules.types.has(type.raw)) {
+				string named = self.classFor(type.raw, "name");
+				parameters.push(SaidParameter(name, pointer, "handle", named.isEmpty ? className(type.raw, "") : named));
+			} else {
+				var (cType, number) = self.numberOf(type, what, f"parameter '{name}' ({each.type.raw})");
+				parameters.push(SaidParameter(name, cType, "value", number));
+			}
+		}
+		if (gives) {
+			return Declared("", "", parameters);
+		}
+		var (cResult, result) = self.numberOf(self.types.resolve(function.result), what, f"result type '{function.result.raw}'");
+		return Declared(cResult, result, parameters);
+	}
+
+	/// What gives an object of the class `name`, which a closure gives to C, an owner for its caller. `lends` takes that away again later, if
+	/// the name of the method or its header doesn't say that the caller does.
+	private string givesOwner(string name, string what, bool isMethod, CFunction function) {
+		HandleClass? made = self.handles.find(name);
+		string lends = isMethod ? self.lends : "";
+		bool isWrong = made == null || lends.isEmpty || !made.isPointer || made.isSynthetic || made.ownership == "unique";
+		refuse(isWrong, () => f"{what} can't give an object of '{name}': only Objective-C gets one, and 'resources' has to count it");
+		if (made == null || made.retain.isEmpty) {
+			return "";
+		}
+		Vector<string> keeps = [made.retain];
+		if (ownershipOf(function, made, "", self.rules) == "borrowed") {
+			keeps.push(lends);
+			made.lends = lends;
+		}
+		return string.join(keeps.map((string each) => self.language.templates.fill("wrapper", "retainInd", {"retain_fn": helperName(each), "expr": "given_raw"})), "");
+	}
+
+	/// C lends each handle for the call, so a counted one is retained before it is wrapped. Without memory for the copy of a text C gets
+	/// `closed`, as from a callback that is closed.
+	private PassedOn pass(Vector<PassedParameter> parameters, string closed) {
+		Vector<string> types = [];
+		Vector<string> arguments = [];
+		string raw = "";
+		string before = "";
+		for each in parameters {
+			raw += f", {each.rawType} {each.name}";
+			switch (each.role) {
+				case "handle":
+					string argument = f"{each.name}_h";
+					types.push(self.language.module("optType", {"inner": each.type}));
+					arguments.push(argument);
+					before += wrapOptional(self.language.templates, each.type, each.isPointer, each.retain, each.name, argument, each.length + each.lent) + "\n";
+				case "text", "texts":
+					types.push(each.type);
+					arguments.push(f"{each.name}_text");
+					before += self.language.callback(f"{each.role}Copy", {"name": each.name, "length": each.length, "closed": closed});
+				case "view":
+					types.push(each.type);
+					arguments.push(self.language.templates.fill("wrapper", "wrapHandle", {"type": each.type, "expr": each.name + each.length}));
+				default:
+					types.push(each.type);
+					arguments.push(each.name);
+			}
+		}
+		return PassedOn(types, raw, before, string.join(arguments, ", "));
+	}
+
+	/// The function that C calls, and the one that it calls to give a closure its arguments. The types are those that the manifest has
+	/// `said`, or those of the function `known` in the header.
+	private Reached reach(CallSite site, JSONNode said, CFunction? known) {
+		const Language language = self.language;
+		const string what = site.what;
+		string cResult = said["c-result"].textOr("");
+		string result = said["result"].textOr("");
+		string form = partBefore(result, ":");
+		string held = partAfter(result, ":");
+		bool gives = !held.isEmpty && (form == "handle" || form == "nullable_handle");
+		Vector<SaidParameter> given = [];
+		if (known != null) {
+			Declared found = self.declared(known, site.needsContext, what, gives);
+			cResult = cResult.isEmpty ? found.cResult : cResult;
+			result = result.isEmpty ? found.result : result;
+			given = found.parameters;
+		} else {
+			for each in itemsOf(said["params"]) {
+				given.push(SaidParameter.read(each, given.length));
+			}
+		}
+		string keep = "";
+		if (gives) {
+			CFunction function = known || CFunction(said["selector"].textOr(""), TypeName("", ""), [], false);
+			if (known == null) {
+				function.kind = "objc_msg";
+			}
+			keep = self.givesOwner(held, what, site.first.length > 0, function);
+			cResult = cResult.isEmpty ? self.rules.word("objc_id") : cResult;
+			result = language.pointer;
+		} else {
+			var (inC, inBtrc) = self.passing.result(cResult, result, f"{what} result");
+			cResult = inC;
+			result = inBtrc;
+		}
+		bool isStruct = self.rules.type(cResult).has("value");
+		refuse(isStruct && site.first.has("cbComSelf"), () => f"{what}: COM gets no structure by its value");
+		string own = partBefore(site.callee, ".");
+		Set<string> taken = setFrom(site.first.values());
+		taken.add(own);
+		Vector<PassedParameter> parameters = self.passing.parameters(given, what, site.needsContext, taken, said["realtime"].booleanOr(false));
+		bool isEmpty = result == language.empty;
+		string closed = self.closedValue(said["closed-value"], isEmpty);
+		string zero = language.templates.part("wrapper", "zeroInt");
+		refuse((gives || isStruct) && closed != zero, () => f"{what}: a closed one gives no object, and a structure of zeros");
+		bool isZero = closed == zero && !language.floats.has(result);
+		string empty = isStruct ? language.callback("valueZero", {"type": result}) : isZero ? language.templates.zero(result) : closed;
+		PassedOn passed = self.pass(parameters.filter((PassedParameter each) => each.role != "context"), empty);
+		string back = !gives ? result : form == "handle" ? held : language.module("optType", {"inner": held});
+		string type = language.callback("fnType", {"effects": site.effects, "params": string.join(passed.types, ", "), "ret": back});
+		Vector<string> inC = [];
+		for part, name in site.first {
+			inC.push(language.callback(part, {"name": name}));
+		}
+		for each in parameters {
+			string part = each.role == "context" ? "cbCtx" : self.rules.isJava && each.role == "handle" ? "cbJavaObject" : "cbParam";
+			inC.push(language.callback(part, {"c_type": each.cType, "raw_type": each.rawType, "name": each.name}));
+		}
+		return Reached(type, [
+			language.callback(gives ? "dispObject" : "dispFn", {
+				"attrs": site.effects, "raw_result": result, "name": f"_disp_{site.name}", "ctx_type": site.holder.isEmpty ? type : site.holder,
+				"ctx_name": own, "extra_params": passed.raw, "pre": passed.before, "callee": site.callee, "args": passed.arguments, "type": held,
+				"keep": keep, "ret_pfx": isEmpty ? "" : language.callback("dispRetPfx"),
+			}),
+			language.callback(site.form, {
+				"c_result": cResult, "fallback": closed, "dispatch": f"_disp_{site.name}", "raw_result": result, "name": f"_tramp_{site.name}",
+				"params": string.join(inC, ", "),
+			}),
+		], gives ? cResult : result, parameters);
+	}
+
+	private void addCallback(JSONNode said) {
+		Callback callback = Callback(said);
+		const string name = callback.name;
+		string what = f"callback '{name}'";
+		bool isPlain = said["contextless"].booleanOr(false);
+		bool isBlock = callback.mode == "objcBlock";
+		refuse(isPlain && (callback.mode != "c" || said["realtime"].booleanOr(false)), () => f"{what} has invalid mode, realtime, contextless or calls setting");
+		CFunction? known = null;
+		string type = said["sig-type"].textOr("");
+		if (!type.isEmpty) {
+			refuse(said["params"].exists, () => f"{what} cannot specify both 'sig-type' and 'params'");
+			known = self.types.functionNamed(type);
+			refuse(known == null, () => f"{what} sig-type '{type}' not found as function pointer");
+		}
+		var (effects, given) = self.promisesOf("callback", said);
+		CallSite site = CallSite(what, name, effects, "", "cb_handler");
+		site.needsContext = callback.takesContext;
+		if (isBlock) {
+			site.first = {"cbBlockCtx": "blk_ctx"};
+		}
+		if (isPlain) {
+			site.form = "staticTrampDecl";
+		}
+		Reached reached = self.reach(site, said, known);
+		self.module.blocks.extend(reached.blocks);
+		given["name"] = name;
+		given["fn_type"] = reached.type;
+		given["tramp"] = f"_tramp_{name}";
+		self.module.blocks.push(self.language.callback(isBlock ? "blkClass" : isPlain ? "cbStaticClass" : "cbClass", given));
+	}
+
+	/// The types of a method as the runtime of Objective-C writes them. It gets its object and its selector first.
+	private string encodingOf(string what, Reached reached) {
+		Map<string, string> codes = pairsIn(self.language.callback("objcEnc"));
+		bool isWrong = !codes.has(reached.result);
+		for each in reached.parameters {
+			isWrong = isWrong || !codes.has(each.rawType);
+		}
+		refuse(isWrong, () => f"{what} has a structure by its value, so it needs an 'encoding'");
+		string pointer = codes[self.language.pointer] || "";
+		string made = (codes[reached.result] || pointer) + "@:";
+		for each in reached.parameters {
+			made += codes[each.type] || codes[each.cType] || pointer;
+		}
+		return made;
+	}
+
+	/// The class for objects of another language or of COM whose methods are closures of the program. What the names of a delegate can be
+	/// stands in the convention. Its objects are also some of the module's class for the superclass.
+	private void addSink(string kind, JSONNode said) {
+		const Language language = self.language;
+		string name = said["name"].text;
+		bool isDelegate = kind == "delegate";
+		Vector<Row> all = self.rules.of("delegate");
+		refuse(isDelegate && all.isEmpty, () => f"delegate '{name}': the convention has no classes for delegates");
+		Row rule = isDelegate ? all[0] : Row();
+		string family = isDelegate ? rule["family"] : "com";
+		var (effects, given) = self.promisesOf(kind, said);
+		string holder = f"_Hold_{name}";
+		string factory = f"_mk_{name}";
+		string parent = said["super"].textOr(language.callback(family + "Root"));
+		Vector<string> protocols = listOf(said["protocols"]);
+		string own = said["objc-name"].textOr(filled(rule["own"], {"name": name}));
+		Vector<string> kinds = [own, parent];
+		kinds.extend(protocols);
+		self.checkFits(rule, name, "type", kinds);
+		// The system's objects tell their methods which one it is.
+		string ownType = said["made-by"].exists ? f"L{parent};" : "";
+		Map<string, string> first = pairsIn(language.callback(family + "First"));
+		Map<string, string> fields = {};
+		Vector<string> blocks = [];
+		string methods = "";
+		for method in itemsOf(said["methods"]) {
+			string field = method["name"].textOr(f"m{fields.length}");
+			string selector = method["selector"].textOr("");
+			string what = f"{kind} '{name}.{field}'";
+			bool isTaken = !isNameText(field) || language.names.has(field) || fields.has(field) || field == "cb_hold";
+			refuse(isTaken, () => f"{kind} '{name}' has invalid or duplicate entry '{field}'");
+			self.checkFits(rule, name, "selector", [selector]);
+			CFunction? known = isDelegate && !method["params"].exists ? self.methodOf(protocols, parent, selector, name) : null;
+			string code = known == null ? "" : known.signature;
+			if (known != null && !ownType.isEmpty) {
+				known = known.copy();
+				Vector<Parameter> parameters = [Parameter("own_object", TypeName(ownType, ""))];
+				parameters.extend(known.parameters);
+				known.parameters = parameters;
+			}
+			CallSite site = CallSite(what, f"{name}_{field}", effects, holder, f"cb_hold.{field}");
+			site.first = first;
+			Reached reached = self.reach(site, method, known);
+			fields[field] = reached.type;
+			blocks.extend(reached.blocks);
+			if (isDelegate) {
+				code = code.isEmpty ? method["encoding"].textOr("") : code;
+				code = code.isEmpty ? self.encodingOf(what, reached) : code;
+				self.checkFits(rule, name, "encoding", [code]);
+			}
+			methods += ", " + language.callback(family + "Method", {
+				"selector": selector, "encoding": code, "how": method["super"].textOr(""), "tramp": f"_tramp_{name}_{field}",
+			});
+		}
+		Vector<string> parameters = [];
+		Vector<string> assigns = [];
+		Vector<string> lines = [];
+		for field, type in fields {
+			parameters.push(f"{type} {field}");
+			assigns.push(language.callback("holdAssign", {"name": field}));
+			lines.push(language.callback("holdField", {"type": type, "name": field}));
+		}
+		self.module.blocks.push(language.callback("holdClass", {
+			"name": holder, "params": string.join(parameters, ", "), "assigns": string.join(assigns, "\n"), "fields": string.join(lines, "\n"),
+		}));
+		self.module.blocks.extend(blocks);
+		HandleClass? above = isDelegate && ownType.isEmpty ? self.handles.above(parent) : null;
+		self.module.blocks.push(language.callback(family + "Decl", {
+			"cls_name": own, "super_name": parent, "factory": factory, "methods": methods, "own": ownType, "made_by": said["made-by"].textOr(""),
+			"protos": string.join(protocols.map((string each) => ", " + language.callback(family + "Proto", {"name": each})), ""),
+			"iids": string.join(listOf(said["iids"]).map((string each) => language.callback(family + "Iid", {"bytes": bytesOfID(each)})), ", "),
+		}));
+		for part in ["sinkParent", "sinkFirst", "sinkOverride", "sinkRealtime"] { // those of a class that extends another
+			given[part] = above == null ? "" : language.callback(part, {"parent": above.name});
+		}
+		given["name"] = name;
+		given["params"] = string.join(parameters, ", ");
+		given["holder"] = holder;
+		given["args"] = string.join(fields.keys(), ", ");
+		given["factory"] = factory;
+		given["release"] = language.callback(family + "Release");
+		self.module.blocks.push(language.callback("sinkClass", given));
+	}
+
+	private void checkFits(Row rule, string name, string what, Vector<string> texts) {
+		if (rule[what].isEmpty) {
+			return;
+		}
+		Regex pattern = Regex.compile(f"^(?:{rule[what]})$");
+		for text in texts {
+			refuse(!pattern.isMatch(text), () => f"delegate '{name}' can't have the {what} '{text}'");
+		}
+	}
+
+	/// The method of a protocol or a superclass that a closure is.
+	private CFunction methodOf(Vector<string> protocols, string parent, string selector, string name) {
+		for each in protocols {
+			CFunction? found = self.unit.message(f"-{each}.{selector}");
+			if (found != null) {
+				return found;
+			}
+		}
+		CFunction? found = self.unit.message(f"-{parent}.{selector}");
+		if (found == null) {
+			throw Refusal([f"delegate '{name}' selector '{selector}' not found in headers"]);
+		}
+		return found;
+	}
+
+	/// The class for an array of handles as C has one.
+	private void addArray(JSONNode said) {
+		const Language language = self.language;
+		string name = said["name"].text;
+		string of = said["handle"].text;
+		refuse(name == of || !self.isFree(name), () => f"handle-array '{name}' collides with element handle, reserved, or existing symbol");
+		HandleClass? handle = self.handles.find(of);
+		if (handle == null) {
+			throw Refusal([f"handle-array '{name}' references unknown handle '{of}'"]);
+		}
+		self.module.taken.add(name);
+		string stated = said["c-type"].textOr("");
+		string type = typeText(stated.isEmpty ? handle.cType : stated, "handle-array c-type");
+		bool isWrong = type.isEmpty || type == language.empty || !handle.isPointer && type.contains("*");
+		refuse(isWrong, () => f"handle-array '{name}' has incompatible c-type '{type}' for '{of}'");
+		string body = language.callback("harrAtPin");
+		if (handle.ownership == "borrowed" || handle.isCounted) {
+			body = language.callback("harrAtRaw", {
+				"raw_type": handle.rawType, "c_type": type, "null_cond": language.callback(handle.isPointer ? "nullPointerCheck" : "nullNumberCheck"),
+				"retain": handle.ownership == "rc" ? language.callback("handleArrayRetain", {"retain_fn": helperName(handle.retain)}) : "", "handle": of,
+			});
+		}
+		Map<string, string> given = {
+			"name": name, "handle": of, "c_type": type, "raw_type": handle.rawType, "zero": language.templates.zero(handle.rawType), "at_body": body,
+		};
+		for part in ["harrNumber", "harrNumberAt", "harrNumberSet"] {
+			given[part] = type == language.callback("cVoidPtr") ? language.callback(part, {"c_type": type}) : "";
+		}
+		self.module.blocks.push(language.callback("harrClass", given));
+	}
+
+	private bool isFree(string name) {
+		return !self.language.names.has(name) && !self.module.taken.has(name);
+	}
+}
+
+/// The items of a list that a manifest can leave out.
+Vector<JSONNode> itemsOf(JSONNode said) {
+	Vector<JSONNode> made = [];
+	if (said.exists) {
+		for each in said.items {
+			made.push(each);
+		}
+	}
+	return made;
+}
+
+/// The pairs of a text such as `a:b,c:d`.
+Map<string, string> pairsIn(string text) {
+	Map<string, string> made = {};
+	for each in text.split(",") {
+		made[partBefore(each, ":")] = partAfter(each, ":");
+	}
+	return made;
+}
+
+/// The 16 bytes of the ID of a COM interface, whose first three numbers begin with their lowest byte.
+string bytesOfID(string text) {
+	string digits = text.replace("-", "").toLowerASCII();
+	refuse(!Regex.compile("^[0-9a-f]{32}$").isMatch(digits), () => f"'{text}' is no ID of an interface");
+	Vector<string> made = [];
+	const Vector<i64> order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+	for at in order {
+		made.push(f"{"0123456789abcdef".indexOf(digits.slice(at * 2, at * 2 + 1)) * 16 + "0123456789abcdef".indexOf(digits.slice(at * 2 + 1, at * 2 + 2))}");
+	}
+	return string.join(made, ", ");
+}

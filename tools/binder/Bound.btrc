@@ -207,6 +207,30 @@ class BoundFunction {
 
 	string check { get => self.status["check"] || ""; }
 
+	/// The function as a method of the class `table`.
+	BoundFunction inTable(string table) {
+		BoundFunction made = BoundFunction(self.name, self.key, self.kind);
+		made.owner = self.owner;
+		made.isStatic = self.isStatic;
+		made.signature = self.signature;
+		made.cResult = self.cResult;
+		made.result = self.result;
+		made.status = self.status;
+		made.parameters = self.parameters;
+		made.thread = self.thread;
+		made.waits = self.waits;
+		made.header = self.header;
+		made.safeName = self.safeName;
+		made.wholeResult = self.wholeResult;
+		made.isRealtime = self.isRealtime;
+		made.length = self.length;
+		made.method = self.method;
+		made.table = table;
+		made.newer = self.newer;
+		made.runs = self.runs;
+		return made;
+	}
+
 	/// Whether a check takes its result, so that the wrapper doesn't give it back.
 	bool consumesResult(bool hasResults) {
 		string mode = self.status["consumes"] || "";

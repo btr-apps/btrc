@@ -238,6 +238,26 @@ class Matcher {
 		return isPlain && self.rules.type(type.base)["to"] == self.language.empty ? type.pointers : 0;
 	}
 
+	/// A result that is memory: a view, a `copy` or, as a `str_array`, a copy of a list of texts. A function can also give the address of the
+	/// variable with such a list, as `_NSGetEnviron` does.
+	BoundResult memoryResult(string said, TypeName type, string key) {
+		bool isList = said == "str_array";
+		string view = withoutStart(said, "view:");
+		bool isPointer = isList ? type.pointers == 2 || type.pointers == 3 : type.pointers == 1;
+		bool isFine = isPointer && type.arrayLength == null;
+		if (isList || said == "copy") {
+			isFine = isFine && self.language.isByte(self.elementOf(type) || "");
+		} else {
+			isFine = isFine && self.language.views.has(view) && !(self.language.views[view] == "rw" && type.isConst);
+		}
+		refuse(!isFine, () => f"result override '{said}' is incompatible with '{key}'");
+		if (isList || said == "copy") {
+			return BoundResult(said, isList ? self.texts : self.range(self.language.byte, false), self.language.pointer);
+		}
+		self.module.views.add(view);
+		return BoundResult("view", view, self.language.pointer, handle = view);
+	}
+
 	bool isPointerUnion(TypeName type) {
 		return self.rules.isC && type.pointers == 0 && self.types.isPointerUnion(type.base, type.tag);
 	}

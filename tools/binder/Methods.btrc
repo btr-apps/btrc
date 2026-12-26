@@ -1,0 +1,244 @@
+//! Methods: the functions that an object of C has in a table, as one of COM does, and which types of C are the same one.
+
+import Binder.{Matching, Rows, Rules, Types, Unit, Words};
+import Library.Core.Text.Regex;
+
+/// Whether a text is a field of a struct in C, or a field inside one, as `x.y[2]`.
+bool isFieldPath(string text) {
+	return Regex.compile("^[A-Za-z_][A-Za-z0-9_]*(?:\\[(?:0|[1-9][0-9]*)\\])*(?:\\.[A-Za-z_][A-Za-z0-9_]*(?:\\[(?:0|[1-9][0-9]*)\\])*)*$").isMatch(text);
+}
+
+class Methods {
+	private const Matcher matcher;
+	private const Types types;
+	private const Rules rules;
+	private const Unit unit;
+
+	Methods(Matcher matcher) {
+		self.matcher = matcher;
+		self.types = matcher.types;
+		self.rules = matcher.rules;
+		self.unit = matcher.unit;
+	}
+
+	/// The type that `type` names once all its typedefs are followed: a struct or a union by its tag, if it has one.
+	private TypeName inC(TypeName type) {
+		TypeName found = self.types.follow(type);
+		CType? known = found.tag.isEmpty ? self.unit.types[found.base] : null;
+		if (known == null || known.tag.isEmpty || !known.isStruct) {
+			return found;
+		}
+		TypeName made = found.copy();
+		made.raw = found.raw.replace(found.base, known.tag);
+		made.base = known.tag;
+		made.tag = self.rules.word(known.kind == CTypeKind.Struct ? "struct_kw" : "union_kw");
+		return made;
+	}
+
+	/// The name of a C type, one name for two spellings of a type and for all objects of Objective-C.
+	string nameOf(TypeName type) {
+		string object = self.rules.word("objc_id");
+		if (type.pointers == 1 && self.unit.classes.has(type.base)) {
+			return object;
+		}
+		if (type.pointers == 0 && type.base == object) {
+			return type.base;
+		}
+		TypeName found = self.inC(type).copy();
+		Row known = self.rules.type(found.base);
+		if (known.has("same")) {
+			found.raw = found.raw.replace(found.base, known["same"]);
+		}
+		return withoutImplied(self.matcher.inC(found));
+	}
+
+	/// The type of each field of a struct that the headers show, and as `in.x` those of a struct inside it.
+	Map<string, TypeName> fieldsOf(TypeName record) {
+		Map<string, TypeName> found = {};
+		for each in self.types.fieldsOf(self.inC(record)) {
+			if (each.bits != null) {
+				continue;
+			}
+			TypeName type = self.matcher.resolve(each.type);
+			found[each.name] = type;
+			if (type.pointers == 0 && type.arrayLength == null) {
+				for name, inner in self.fieldsOf(type) {
+					found[f"{each.name}.{name}"] = inner;
+				}
+			}
+		}
+		return found;
+	}
+
+	private TypeName? firstFieldOf(TypeName record) {
+		Map<string, TypeName> fields = self.fieldsOf(record);
+		return fields.length == 0 ? null : fields.valueAt(0);
+	}
+
+	/// The function that `<type>_<method>` names: one in the table that an object of the C type `type` leads to. The object's first field
+	/// points to the table, as in COM, or the object does itself, as in Apple's plugins, or the manifest says how to get there. Only the
+	/// last counts if it has to be stated, before a function of that name in the header.
+	CFunction? find(string name, bool isStated = false) {
+		for (i64 at = name.length - 1; at >= 0; at -= 1) {
+			if (name.byteAt(at) == '_') {
+				CFunction? found = self.findOf(name, name.slice(0, at), name.sliceFrom(at + 1), isStated);
+				if (found != null) {
+					return found;
+				}
+			}
+		}
+		return null;
+	}
+
+	private CFunction? findOf(string name, string of, string method, bool isStated) {
+		string field = self.rules.word("field_of");
+		TypeName own = pointerTo(of, self.unit.types.has(of) ? "" : self.rules.word("struct_kw"));
+		TypeName table = own;
+		Map<string, string> where = {"entry": method, "first": ""};
+		Row? rule = null;
+		for each in self.rules.of("methods") {
+			rule = rule == null && each["of"] == of ? each : rule;
+		}
+		if (rule != null) {
+			refuse(!isFieldPath(rule["table"]) || !isFieldPath(rule["first"]), () => f"the methods of '{of}' have an invalid 'table' or 'first'");
+			table = self.types.spelled(rule["functions"]);
+			where["object"] = f"{rule["record"]} *";
+			where["table"] = field + rule["table"];
+			where["first"] = field + rule["first"];
+		} else if (isStated) {
+			return null;
+		} else {
+			Map<string, TypeName> fields = self.fieldsOf(own);
+			if (fields.length == 0) {
+				return null;
+			}
+			if (fields.has(method)) {
+				own = own.copy();
+				own.raw = f"{of} **";
+				own.pointers = 2;
+				where["table"] = self.rules.word("pointed");
+			} else {
+				table = fields.valueAt(0);
+				where["table"] = field + fields.keyAt(0);
+			}
+			where["object"] = self.matcher.inC(own);
+		}
+		TypeName? entry = self.fieldsOf(table)[method];
+		CFunction? function = entry == null ? null : self.types.functionOf(entry);
+		if (function == null || function.parameters.isEmpty) {
+			return null;
+		}
+		where["functions"] = tagged(table.base, table.tag).inC("");
+		CFunction made = function.copy();
+		made.name = name;
+		made.method = where;
+		Vector<Parameter> rest = function.parameters.sliceFrom(1);
+		if (!rest.isEmpty && self.rules.words("result_address").contains(rest[0].name)) {
+			made.result = function.result.copy();
+			made.result.raw = function.result.base;
+			made.result.pointers = 0;
+			rest = rest.sliceFrom(1);
+		}
+		made.parameters = [Parameter(function.parameters[0].name, own)];
+		made.parameters.extend(rest);
+		return made;
+	}
+
+	/// The number that a field is, whatever its sign, or its type in C: what it takes to be at the same place.
+	private string layoutOf(TypeName type) {
+		string name = self.nameOf(type);
+		Row known = self.rules.type(name);
+		string text = known.has("to") ? known["to"] : name;
+		while (text.startsWith("i") || text.startsWith("u")) {
+			text = text.sliceFrom(1);
+		}
+		return text;
+	}
+
+	private Vector<string> layoutsOf(TypeName record) {
+		Vector<string> found = [];
+		for name, type in self.fieldsOf(record) {
+			if (!name.contains(".")) {
+				found.push(self.layoutOf(type));
+			}
+		}
+		return found;
+	}
+
+	/// Whether C code can have the address of an `own` as a `type`: that goes to numbers, or to the struct that is the first field, or that
+	/// has the same fields up to its last one, as a `sockaddr` and a `sockaddr_in` do.
+	private bool startsWith(TypeName own, TypeName type) {
+		Vector<string> here = self.layoutsOf(own);
+		Vector<string> there = self.layoutsOf(type);
+		if (type.pointers != 1 || here.isEmpty) {
+			return false;
+		}
+		if (there.isEmpty) {
+			return self.matcher.elementOf(type) != null;
+		}
+		i64 count = there.length - 1;
+		if (count > 0 && beginsWith(here, there.slice(0, count))) {
+			return true;
+		}
+		TypeName? first = self.firstFieldOf(own);
+		if (first == null || first.pointers > 0) {
+			return false;
+		}
+		TypeName pointer = first.copy();
+		pointer.raw = f"{first.raw} *";
+		pointer.pointers = 1;
+		TypeName wanted = type.copy();
+		wanted.isConst = false;
+		return self.nameOf(pointer) == self.nameOf(wanted) || self.startsWith(first, type);
+	}
+
+	/// Whether an object of the C type `name` is one of `type` too: its functions begin with the other's. The class `name` of a struct is,
+	/// if C code can have the address of the struct for `type`.
+	bool standsFor(string name, TypeName type) {
+		for rule in self.rules.handles {
+			if (rule.said["name"] == name && rule.said.has("cType")) {
+				TypeName own = self.types.spelled(rule.said["cType"]).copy();
+				own.pointers = 0;
+				if (self.startsWith(own, type)) {
+					return true;
+				}
+				break;
+			}
+		}
+		Vector<string> base = self.namesInTable(type);
+		Vector<string> own = self.namesInTable(pointerTo(name));
+		return type.pointers == 1 && !base.isEmpty && beginsWith(own, base);
+	}
+
+	/// The names of the functions in the table that the first field of an object leads to.
+	private Vector<string> namesInTable(TypeName type) {
+		TypeName? first = self.firstFieldOf(type);
+		return first == null ? [] : self.fieldsOf(first).keys();
+	}
+}
+
+/// Whether the first texts of `all` are those of `first`.
+bool beginsWith(Vector<string> all, Vector<string> first) {
+	for (i64 at = 0; at < first.length; at += 1) {
+		if (at >= all.length || all[at] != first[at]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// A type without the words that C lets a header leave out: `signed` before any number but a `char`, and `int` after `unsigned`, `short` or
+/// `long`.
+string withoutImplied(string type) {
+	Vector<string> words = wordsIn(type);
+	Vector<string> kept = [];
+	for (i64 at = 0; at < words.length; at += 1) {
+		string before = at == 0 ? "" : words[at - 1];
+		bool isSign = words[at] == "signed" && at + 1 < words.length && words[at + 1] != "char";
+		bool isRest = words[at] == "int" && (before == "unsigned" || before == "signed" || before == "short" || before == "long");
+		if (!isSign && !isRest) {
+			kept.push(words[at]);
+		}
+	}
+	return string.join(kept, " ");
+}
