@@ -179,6 +179,29 @@ void use(AppKitBackend backend, UISession session) {
 }
 """
 
+QUICK = """
+void use(AppKitBackend backend, UISession session) {
+	State<string> name = State("");
+	State<string> city = State("");
+	State<bool> isOpen = State(false);
+	State<string> search = State("");
+	session.commands.action("find", "Find", () => { isOpen.value = true; }, "Primary+K");
+	View first = UI.textField(name, "Name");
+	View all = UI.layers([UI.column([first, UI.textField(city, "City")]), UI.dialog(UI.textField(search, "Search"), isOpen)]);
+	UI.window("Songs", WIDTH, HEIGHT).body(all).mount(session.host);
+	session.sync();
+	session.host.setFocus(first.handle);
+	session.sync();
+	key(i32('a'));
+	key(0x9, 48);
+	key(i32('b'));
+	key(i32('k'), 40, COMMAND);
+	key(i32('c'));
+	backend.pumpEvents(64);
+	Console.print(f"name {name.value}, city {city.value}, search {search.value}");
+}
+"""
+
 SCROLLING = """
 void use(AppKitBackend backend, UISession session) {
 	Handle<View> root = session.host.createNode(ControlKind.Window, "window");
@@ -243,6 +266,11 @@ class AppKitInput(unittest.TestCase):
             "city: R", "city: Ro", "city: Rom", "city ended  kept false", "shown: hé, ",
             "city: B", "city: Be", "city: Ber", "city: Bern", "city ended Bern kept true", "opened",
             "city: O", "city: Os", "city: Osl", "city: Oslo", "shown: Oslo"])
+
+    @live_session
+    def test_keys_that_come_before_the_next_picture(self):
+        """AppKit gives a letter to its own field, so that has to have changed right after Tab and after a dialog has opened."""
+        self.assertEqual(self.lines(QUICK), ["name a, city b, search c"])
 
     @live_session
     def test_a_long_list_scrolls_with_the_fingers(self):
