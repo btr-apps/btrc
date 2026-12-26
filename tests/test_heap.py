@@ -399,6 +399,35 @@ static int64_t after(void *(*thread)(void *), unsigned count, int more) {
 }
 static inline int64_t after_waiting(void) { return after(make_and_wait, 4, 0); }
 static inline int64_t after_large(void) { return after(make_free_and_wait, 64, 20000); }
+/* After 16 threads that allocate, free what the next one has allocated, allocate a little again and wait. */
+static void *small_of[16];
+static void *larger_of[16];
+static pthread_barrier_t all_made;
+static void *pass_and_wait(void *number) {
+	size_t own = (size_t)(uintptr_t)number;
+	small_of[own] = fill(4, 200);
+	larger_of[own] = fill(4, 1000);
+	(void)pthread_barrier_wait(&all_made);
+	empty(small_of[(own + 1) % 16]);
+	empty(larger_of[(own + 1) % 16]);
+	for (int each = 0; each < 10; each++) { free(take(200)); }
+	(void)pthread_barrier_wait(&made_all);
+	(void)pthread_barrier_wait(&may_end);
+	return NULL;
+}
+static inline int64_t after_passing(void) {
+	pthread_t threads[16];
+	(void)pthread_barrier_init(&all_made, NULL, 16);
+	(void)pthread_barrier_init(&made_all, NULL, 17);
+	(void)pthread_barrier_init(&may_end, NULL, 17);
+	int64_t before = held();
+	for (size_t each = 0; each < 16; each++) { (void)pthread_create(&threads[each], NULL, pass_and_wait, (void *)(uintptr_t)each); }
+	(void)pthread_barrier_wait(&made_all);
+	int64_t left = held() - before;
+	(void)pthread_barrier_wait(&may_end);
+	for (size_t each = 0; each < 16; each++) { (void)pthread_join(threads[each], NULL); }
+	return left;
+}
 /* Whether a process that may have 300 MB gets blocks of each size after it has had all of its memory in those of the one before. */
 static inline int64_t fills_again(void) {
 	(void)fflush(stdout);
@@ -468,6 +497,7 @@ void main() {
 	say("own blocks", after_own());
 	say("blocks of threads that wait", after_waiting());
 	say("large blocks that they freed", after_large());
+	say("blocks that others freed", after_passing());
 	Console.print(fills_again() == 1 ? "all memory again" : "no memory");
 }
 """
@@ -536,13 +566,13 @@ class Heap(unittest.TestCase):
         (self.folder / "Keeping" / "raw.h").write_text(KEPT)
         declared = manifest("Keeping", "Library.Core", native=True) + (
             '\n[[native.bindings]]\nmodule = "Keeping.Raw"\nconventions = "posix"\nheader = ["raw.h"]\n'
-            'symbols = ["after_ends", "after_own", "after_waiting", "after_large", "fills_again"]\n')
+            'symbols = ["after_ends", "after_own", "after_waiting", "after_large", "after_passing", "fills_again"]\n')
         program = self.program("Keeping", KEEPING, declared, "release")
         for more in ({}, {"NO_KEYS": "1"}):
             with self.subTest(more):
                 done = subprocess.run([program], capture_output=True, text=True, timeout=600, env={**os.environ, **more})
                 self.assertEqual(["threads leave nothing", "own blocks: little", "blocks of threads that wait: little",
-                                  "large blocks that they freed: little", "all memory again"],
+                                  "large blocks that they freed: little", "blocks that others freed: little", "all memory again"],
                                  done.stdout.splitlines(), done.stderr[-2000:])
 
     def test_main_returns_while_threads_allocate_and_end(self):

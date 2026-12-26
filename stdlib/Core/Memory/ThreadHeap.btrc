@@ -56,7 +56,8 @@ const i64 SPARE_SIZES = 20;
 const i64 SHARED = SPARE + SPARE_SIZES * HEADER_UNITS;
 
 /// The largest block that a thread keeps although it belongs to another heap, how many of one size, and how many bytes
-/// of all sizes together. So no thread keeps more than 64 KB, and what it keeps goes back when it ends.
+/// of all sizes together. So no thread keeps more than 64 KB, however many sizes and threads there are, and all of it
+/// goes back when it ends. Until then the spans of these blocks stay as well.
 const u64 MOST_SPARE = 1024;
 const u64 SPARE_BLOCKS = 64;
 const u64 SPARE_BYTES = 65536;
