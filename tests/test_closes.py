@@ -252,6 +252,51 @@ class SubPipe extends Pipe {
         self.reports_code("E0141", "Vector<GPUFence> all = [];", "empty(all);", before=FENCE + empty,
                           contains="error E0141: 'Vector.clear' can't be used with 'GPUFence': 'ended' must be closed")
 
+    def test_a_type_parameter_can_say_that_the_object_is_taken(self):
+        kept = """
+class Room<T> {
+    public const T door;
+    public i64 number = 0;
+    @noThrow public Room(@closes T door) { self.door = door; }
+}
+
+class Hall<T> {
+    public const T door;
+    public Hall(@closes T door) { check(1); self.door = door; }
+}
+
+class Shed<T> {
+    public const T door;
+    @noThrow public Shed(T door) { self.door = door; }
+}
+
+void check(i64 number) {
+    if (number < 0) { throw StateError("no"); }
+}
+
+Room<T> room<T>(@closes T door) { return Room<T>(door); }
+
+void shed<T>(Function<T()> make) {
+    T door = make();
+    var kept = Shed<T>(door);
+    check(1);
+}
+"""
+        # A type with nothing to close is as it was, and a second use of what a room has taken is an error.
+        self.prints(["7 true"], "u32 plain = 7;", "Room<u32> number = room<u32>(plain);",
+                    "Room<GPUFence> held = room<GPUFence>(openFence(5));",
+                    'Console.print(f"{number.door} {held.number == 0}");', before=FENCE + kept)
+        self.reports_code("E0141", "GPUFence f = openFence(5);", "Room<GPUFence> held = room<GPUFence>(f);", "f.finish();",
+                          before=FENCE + kept, contains="'f' was already closed")
+        # An error between taking and keeping would lose it.
+        self.prints(["7"], "Console.print(Hall<u32>(7).door);", before=FENCE + kept)
+        self.reports_code("E0141", "Hall<GPUFence> held = Hall<GPUFence>(openFence(5));", before=FENCE + kept,
+                          contains="'door' may not be closed if an error occurs")
+        # Without the word it's refused for a type that has something to close, and the error names the word.
+        self.prints(["ok"], "shed<u32>(() => 7);", 'Console.print("ok");', before=FENCE + kept)
+        self.reports_code("E0141", "shed<GPUFence>(() => openFence(5));", before=FENCE + kept,
+                          contains="what keeps it says '@closes' on that parameter")
+
     def test_soundness_compound_conditions_try_scope_loops_callables_and_moves(self):
         # Valid closure factory returning @closes resource when closed, and valid move transfer.
         self.prints(

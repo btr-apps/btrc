@@ -227,7 +227,7 @@ void checkStop(Checks check, string own) {
 			i64 began = Clock.monotonicMillis();
 			i32? none = waiting.waitFor(30);
 			i64 waited = Clock.monotonicMillis() - began;
-			check.that(none == null && waited >= 29 && waiting.waitFor(0) == null && waiting.waitFor(-1) == null, f"a child that runs has no exit code after {waited} ms");
+			check.that(none == null && waited >= 30 && waiting.waitFor(0) == null && waiting.waitFor(-1) == null, f"a child that runs has no exit code after {waited} ms");
 			if (round == 0) {
 				waiting.input.close();
 				check.that(waiting.waitFor(60000) == 0 && waiting.waitFor(0) == 0, "waiting ends with the child");

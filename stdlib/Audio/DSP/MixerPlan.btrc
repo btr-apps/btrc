@@ -218,12 +218,3 @@ class MixerPlan {
 		}
 	}
 }
-
-/// The largest magnitude among the first `count` samples.
-@dsp f32 peakOf(const MemoryRange<f32> samples, i64 count) {
-	f32 peak = 0.0;
-	for (i64 i = 0; i < count && i < samples.length; i += 1) {
-		peak = Math.max(peak, Math.abs(samples[i]));
-	}
-	return peak;
-}

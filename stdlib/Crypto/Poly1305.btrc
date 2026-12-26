@@ -28,8 +28,10 @@ public class Poly1305 {
 		self.wipe();
 	}
 
-	/// Wipes the key, the sum and the part of a block. Any thread can call it, one at a time.
+	/// Wipes the key, the sum and the part of a block, and refuses more data until `reset` gives another key. Any thread can call it, one
+	/// at a time.
 	@dsp public void wipe() {
+		self.finished = true;
 		@wipe(self.r);
 		@wipe(self.pad);
 		@wipe(self.h);
@@ -84,7 +86,7 @@ public class Poly1305 {
 
 	private void requireUnfinished() {
 		if (self.finished) {
-			throw StateError("Poly1305 authenticator has already been finalized");
+			throw StateError("the Poly1305 authenticator has finished its tag or was wiped, and needs another key");
 		}
 	}
 
