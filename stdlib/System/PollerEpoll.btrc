@@ -1,7 +1,7 @@
 //! Linux and Android: waits for many handles with epoll.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, AtomicArray};
 import Library.Core.Time.Duration;
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.RawLinux;
@@ -28,7 +28,7 @@ class PlatformPoller {
 	/// What is added to it.
 	private const MemoryRange<u8> one;
 
-	PlatformPoller() {
+	PlatformPoller(AtomicArray<i64> handles) {
 		MemoryRange<u8> one = MemoryRange.allocate<u8>(8);
 		Bytes.writeU64LE(one, 0, 1);
 		self.one = one;
@@ -60,6 +60,11 @@ class PlatformPoller {
 		return 0;
 	}
 
+	/// Nothing to ask the kernel for, since it tells of each change.
+	@inline @send i64 awaitRead(i64 handle, u32 place, u32 use) {
+		return 0;
+	}
+
 	/// Watches a handle for room too, and brings an event at once if there is some already. Watched for it from the start, a Unix socket
 	/// would tell of room after every write that the other end has read. Once it has been asked for, that is so until the handle is removed.
 	@send i64 awaitRoom(i64 handle, u32 place, u32 use) {
@@ -67,7 +72,7 @@ class PlatformPoller {
 		return 0;
 	}
 
-	@noThrow @send void remove(i64 handle) {
+	@noThrow @send void remove(i64 handle, u32 place) {
 		try {
 			epoll_ctl(self.epoll.raw(), i32(EPOLL_CTL_DEL()), i32(handle), null);
 		} catch (IError notWatched) {}

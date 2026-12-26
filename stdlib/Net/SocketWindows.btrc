@@ -10,6 +10,8 @@ const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
 const i32 WIN_FIONBIO = -2147195266;
 /// `SIO_UDP_CONNRESET` of `mswsock.h` (`_WSAIOW(IOC_VENDOR, 12)` = `0x9800000C`).
 const i32 WIN_UDP_CONNRESET = -1744830452;
+/// `SIO_BASE_HANDLE` of `mswsock.h` (`_WSAIOR(IOC_WS2, 34)`).
+const u32 WIN_BASE_HANDLE = 0x48000022;
 const i32 WIN_CONNECT_CHECK_MS = 250;
 const i32 WIN_SO_ERROR_BYTES = 4;
 /// The most that one `send` gets. A socket with any room at all takes everything that a call gives it, however much that is and
@@ -114,8 +116,18 @@ class PlatformRawSocket {
 		return PlatformRawSocket.adopt(PlatformRawSocket.openSocket(domain, sockType, protocol));
 	}
 
-	/// The number that a `Poller` waits for.
-	i64 handle { get => i64(self.rawSocketId()); }
+	/// The number that a `Poller` waits for. Old programs that filter connections put a socket of their own in front of the system's, which is
+	/// the one that this asks for.
+	i64 handle {
+		get {
+			MemoryRange<u64> base = MemoryRange.allocate<u64>(1);
+			base[0] = self.rawSocketId();
+			try {
+				WSAIoctl(self.sock, WIN_BASE_HANDLE, 0, base.asBytes());
+			} catch (PlatformError notInFront) {}
+			return i64(base[0]);
+		}
+	}
 
 	u64 rawSocketId() {
 		if (self.isClosed) {

@@ -1,10 +1,11 @@
-//! Systems where nothing waits for many handles yet: a browser, which has none, and Windows, whose completion ports are to come.
+//! A browser, which has no handles that a program could wait for.
 
+import Library.Core.Concurrency.AtomicArray;
 import Library.System.Poller;
 
 /// Stands for the system's side of a `Poller`, and can't be made.
 class PlatformPoller {
-	PlatformPoller() {
+	PlatformPoller(AtomicArray<i64> handles) {
 		throw PlatformError("Poller", kind = ErrorKind.Unsupported, detail = "this system has no way to wait for many handles at once");
 	}
 
@@ -12,11 +13,15 @@ class PlatformPoller {
 		return 0;
 	}
 
+	@send i64 awaitRead(i64 handle, u32 place, u32 use) {
+		return 0;
+	}
+
 	@send i64 awaitRoom(i64 handle, u32 place, u32 use) {
 		return 0;
 	}
 
-	@noThrow @send void remove(i64 handle) {}
+	@noThrow @send void remove(i64 handle, u32 place) {}
 
 	@send void wake() {}
 

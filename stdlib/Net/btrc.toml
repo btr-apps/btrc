@@ -460,6 +460,7 @@ symbols = [
 	"getpeername",
 	"closesocket",
 	"ioctlsocket",
+	"WSAIoctl",
 	"WSAPoll",
 	"getaddrinfo",
 	"freeaddrinfo",
@@ -587,6 +588,15 @@ arg2 = "inout"
 status = "wsa"
 [native.bindings.overrides.ioctlsocket.parameters]
 arg2 = "inout"
+
+[native.bindings.overrides.WSAIoctl]
+status = "wsa"
+[native.bindings.overrides.WSAIoctl.parameters]
+arg2 = "null"
+arg4 = "buffer:arg5"
+arg6 = "out"
+arg7 = "null"
+arg8 = "null"
 
 [native.bindings.overrides.WSAPoll]
 status = "wsa"

@@ -91,7 +91,8 @@ modules = [
 	{ module = "Library.System.ProcessTable", os = ["linux", "android"], file = "ProcessTableLinux.btrc" },
 	{ module = "Library.System.PollerBackend", os = ["linux", "android"], file = "PollerEpoll.btrc" },
 	{ module = "Library.System.PollerBackend", os = ["macos", "ios", "ipados"], file = "PollerKqueue.btrc" },
-	{ module = "Library.System.PollerBackend", os = ["windows", "web"], file = "PollerUnsupported.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["windows"], file = "PollerWindows.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["web"], file = "PollerUnsupported.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["windows"], file = "ProcessTableWindows.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["web"], file = "ProcessTableWeb.btrc" },
 ]
@@ -636,6 +637,30 @@ status = "nullWin"
 arg0 = "inout_buffer:arg1"
 [native.bindings.overrides.GetModuleFileNameW.parameters]
 arg0 = "nullable"
+
+[[native.bindings]]
+module = "Library.System.RawWinPoll"
+os = ["windows"]
+declarations = ["afd.toml"]
+symbols = ["NtDeviceIoControlFile", "CreateIoCompletionPort", "GetQueuedCompletionStatusEx", "PostQueuedCompletionStatus", "CancelIoEx"]
+
+[native.bindings.resources]
+WinHandle.module = "Library.System.RawWinHandle"
+
+[native.bindings.overrides.NtDeviceIoControlFile]
+status = "none"
+parameters = { event = "null", routine = "null", request = "raw_buffer", output = "raw_buffer" }
+[native.bindings.overrides.CreateIoCompletionPort]
+status = "nullWin"
+parameters = { file = "nullable", port = "nullable" }
+[native.bindings.overrides.GetQueuedCompletionStatusEx]
+status = "winBool"
+parameters = { entries = "buffer:count", taken = "out" }
+[native.bindings.overrides.PostQueuedCompletionStatus]
+status = "winBool"
+[native.bindings.overrides.CancelIoEx]
+status = "none"
+parameters = { request = "nullable_raw_buffer" }
 
 [[native.bindings]]
 module = "Library.System.RawWinProc"

@@ -1,6 +1,6 @@
 //! macOS, iOS and iPadOS: waits for many handles with a kqueue.
 
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, AtomicArray};
 import Library.Core.Time.Duration;
 import Library.Interop.Posix.FileDescriptor;
 import Library.System.Poller;
@@ -17,7 +17,7 @@ class PlatformPoller {
 	/// The change that causes that event.
 	private const MemoryRange<kevent64_s> ring;
 
-	PlatformPoller() {
+	PlatformPoller(AtomicArray<i64> handles) {
 		MemoryRange<kevent64_s> ring = MemoryRange.allocate<kevent64_s>(1);
 		ring[0] = kevent64_s(KQUEUE_WAKE, i16(EVFILT_USER()), 0, u32(NOTE_TRIGGER()), 0, 0);
 		self.ring = ring;
@@ -52,6 +52,11 @@ class PlatformPoller {
 		return 0;
 	}
 
+	/// Nothing to ask the kernel for, since it tells of each change.
+	@inline @send i64 awaitRead(i64 handle, u32 place, u32 use) {
+		return 0;
+	}
+
 	/// Watches a handle for room until there is some. Watched for longer, it would tell of room after every write that the other end has read.
 	/// Returns what there is to tell at once: an end, if the other end is gone already, which the kernel answers with EPIPE.
 	@send i64 awaitRoom(i64 handle, u32 place, u32 use) {
@@ -67,7 +72,7 @@ class PlatformPoller {
 	}
 
 	/// Most handles aren't watched for room at the moment, so the second of these often finds nothing.
-	@noThrow @send void remove(i64 handle) {
+	@noThrow @send void remove(i64 handle, u32 place) {
 		self.drop(handle, EVFILT_READ());
 		self.drop(handle, EVFILT_WRITE());
 	}

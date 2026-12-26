@@ -94,9 +94,7 @@ class HTTPClientPoller {
 	HTTPClientPoller(i64 capacity) {
 		HTTPClientTable table = HTTPClientTable(capacity);
 		self.table = table;
-		self.poller = Poller(capacity + 1, (place, ready) => {
-			table.goOnWithConnection(place, ready);
-		});
+		self.poller = Poller(capacity + 1, (place, ready) => table.goOnWithConnection(place, ready));
 	}
 
 	~HTTPClientPoller() {

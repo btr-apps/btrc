@@ -1,0 +1,15 @@
+//! What a poller of Windows says to handles that it can't watch. What it hears of sockets is in the tests of `Library.Net`.
+
+import Library.System.Poller;
+import SystemChecks.Checks;
+
+public void checkHandles(Checks check) {
+	Poller poller = Poller(40, (place, ready) => PollInterest.Nothing);
+	try {
+		poller.place(39).unwatch();
+		check.kind(ErrorKind.Other, "watching a handle that isn't open", () => poller.place(39).watch(1000000));
+		check.kind(ErrorKind.Other, "and once more, since the place is free again", () => poller.place(39).watch(1000000));
+	} finally {
+		poller.close();
+	}
+}

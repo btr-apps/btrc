@@ -61,6 +61,17 @@ class HTTPArrival {
 		return HTTPArrival(socket, null, HTTPBeginning(session, unread));
 	}
 
+	/// Ends it, if nobody takes it.
+	@noThrow void drop() {
+		HTTPBeginning? beginning = self.beginning;
+		if (beginning != null) {
+			try {
+				beginning.session.onEnd();
+			} catch (IError ignored) {}
+		}
+		self.socket.close(false);
+	}
+
 	/// The same number for all addresses that one client has: its IPv4 address, also inside an IPv6 one, or the first 64 bits of an IPv6
 	/// address.
 	u64 clientKey() {
@@ -107,6 +118,8 @@ abstract class HTTPConnection {
 	/// How fast the other side takes what is sent, since there last was nothing to send.
 	private HTTPPace pace = HTTPPace();
 	private bool isSending = false;
+	/// Whether the last read has found nothing more.
+	private bool hasReadAll = false;
 	/// When something came or went last.
 	private i64 workedAt = 0;
 	/// The time that the poller has for this place.
@@ -160,11 +173,13 @@ abstract class HTTPConnection {
 		self.step = HTTPConnectionStep.Open;
 	}
 
-	/// Does whatever there is to do. An error of the connection ends it, and nobody else has to hear of that.
-	void goOn(Readiness ready, i64 now) {
+	/// Does whatever there is to do, and returns what the connection waits for then. An error of the connection ends it, and nobody else has to
+	/// hear of that.
+	PollInterest goOn(Readiness ready, i64 now) {
 		if (self.step == HTTPConnectionStep.Free) {
-			return;
+			return PollInterest.Nothing;
 		}
+		self.hasReadAll = false;
 		if (ready.hasEnded) {
 			self.hasHangUp = true;
 		}
@@ -181,6 +196,11 @@ abstract class HTTPConnection {
 			self.tls?.rest();
 		}
 		self.setAlarm(now);
+		bool waitsForRoom = self.isSending && self.step != HTTPConnectionStep.Free;
+		if (self.hasReadAll && self.step != HTTPConnectionStep.Free) {
+			return waitsForRoom ? PollInterest.ReadAndRoom : PollInterest.Read;
+		}
+		return waitsForRoom ? PollInterest.Room : PollInterest.Nothing;
 	}
 
 	/// Whether nothing is under way, so that nobody uses the memory of the wire.
@@ -201,6 +221,7 @@ abstract class HTTPConnection {
 				if (self.hasHangUp) {
 					self.close();
 				}
+				self.hasReadAll = true;
 				return;
 			}
 			self.startSession(now);
@@ -308,6 +329,7 @@ abstract class HTTPConnection {
 			count = stream.readNow(room);
 		}
 		if (count == null) {
+			self.hasReadAll = true;
 			return false;
 		}
 		self.wire.keepInput(room, count);
@@ -329,11 +351,7 @@ abstract class HTTPConnection {
 		var (count, isOut) = stream.writeNow(output.waiting());
 		output.drop(count);
 		self.pace.add(count);
-		if (isOut) {
-			self.isSending = false;
-		} else {
-			self.place.awaitRoom(self.handle);
-		}
+		self.isSending = !isOut;
 		return count > 0;
 	}
 
@@ -347,7 +365,7 @@ abstract class HTTPConnection {
 			self.session?.onEnd();
 		} catch (IError ignored) {}
 		self.session = null;
-		self.place.unwatch(self.handle);
+		self.place.unwatch();
 		self.socket?.close(false);
 		self.stream = null;
 		self.tls = null;

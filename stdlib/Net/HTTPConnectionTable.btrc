@@ -61,6 +61,8 @@ abstract class HTTPConnectionTable {
 	private const Vector<AtomicSlot<HTTPArrival>> arrivals;
 	/// Wakes whoever waits for the last connection to end.
 	private const CondVar emptied = CondVar();
+	/// Whether nobody goes on with the connections any more.
+	private const Atomic<bool> isOver = Atomic<bool>(false);
 
 	HTTPConnectionTable(i64 capacity, i64? mostOfOne) {
 		self.places = Mutex<HTTPPlaces>(HTTPPlaces(capacity, mostOfOne));
@@ -93,10 +95,14 @@ abstract class HTTPConnectionTable {
 	@send void welcome(PollPlace place, @exclusive HTTPArrival arrival) {
 		self.arrivals[place.index].tryPut(arrival);
 		place.call();
+		// Either this sees that the end has come, or `stop` finds the arrival.
+		if (self.isOver.get(MemoryOrder.SequentiallyConsistent)) {
+			self.arrivals[place.index].tryTake()?.drop();
+		}
 	}
 
-	/// Does what there is to do for the connection at a place.
-	@send void goOnWithConnection(PollPlace place, Readiness ready) {
+	/// Does what there is to do for the connection at a place, and returns what it waits for then.
+	@send PollInterest goOnWithConnection(PollPlace place, Readiness ready) {
 		// Nobody else has the connection, since the poller never calls a place twice at once.
 		HTTPConnection connection = self.connections[place.index].tryTake() || self.make(place);
 		i64 now = Clock.monotonicNanos();
@@ -110,12 +116,13 @@ abstract class HTTPConnectionTable {
 				connection.close();
 			}
 		}
-		connection.goOn(ready, now);
+		PollInterest next = connection.goOn(ready, now);
 		bool isDone = connection.isFree && isTaken;
 		self.connections[place.index].tryPut(connection);
 		if (isDone) {
 			self.release(place, key);
 		}
+		return next;
 	}
 
 	/// Gives a place back once its connection is over.
@@ -149,10 +156,11 @@ abstract class HTTPConnectionTable {
 		}
 		self.awaitEnd(Math.satMul(graceMillis, NANOS_PER_MILLI));
 		poller.close();
+		self.isOver.set(true, MemoryOrder.SequentiallyConsistent);
 		// Nobody else has the connections now.
 		for (i64 i = 0; i < self.connections.length; i += 1) {
 			self.connections[i].tryTake()?.close();
-			self.arrivals[i].tryTake();
+			self.arrivals[i].tryTake()?.drop();
 		}
 	}
 }

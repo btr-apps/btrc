@@ -166,29 +166,26 @@ class HTTPServerCore extends HTTPConnectionTable {
 	}
 
 	/// Does what there is to do for one place of the poller.
-	@send void goOn(PollPlace place, Readiness ready) {
-		if (place.index == HTTP_LISTENER_PLACE) {
-			self.accept(place);
-		} else {
-			self.goOnWithConnection(place, ready);
-		}
+	@send PollInterest goOn(PollPlace place, Readiness ready) {
+		return place.index == HTTP_LISTENER_PLACE ? self.accept(place) : self.goOnWithConnection(place, ready);
 	}
 
-	/// Accepts the clients that wait, as long as there are free places.
-	@send private void accept(PollPlace place) {
+	/// Accepts the clients that wait, as long as there are free places. After that nothing waits for the next one until a place is free.
+	@send private PollInterest accept(PollPlace place) {
 		HTTPListener? listener = self.listener.tryTake();
 		if (listener == null) {
-			return;
+			return PollInterest.Nothing;
 		}
 		if (self.isStopping.get()) {
-			i64 handle = listener.handle();
-			place.unwatch(handle);
+			place.unwatch();
 			listener.close();
-			return;
+			return PollInterest.Nothing;
 		}
+		PollInterest next = PollInterest.Nothing;
 		while (self.hasRoom()) {
 			HTTPArrival? arrival = listener.acceptNow();
 			if (arrival == null) {
+				next = listener.hasFailed ? PollInterest.Nothing : PollInterest.Read;
 				break;
 			}
 			u64 key = arrival.clientKey();
@@ -202,6 +199,7 @@ class HTTPServerCore extends HTTPConnectionTable {
 			place.callAt(Clock.monotonicNanos() + HTTP_ACCEPT_PAUSE_NANOS);
 		}
 		self.listener.tryPut(listener);
+		return next;
 	}
 
 	@exclusive @send override HTTPConnection make(PollPlace place) {
@@ -260,9 +258,7 @@ public class HTTPServer {
 		self.service = service;
 		self.core = core;
 		self.bound = bound;
-		Poller poller = Poller(service.limits.maxConnections + 1, (place, ready) => {
-			core.goOn(place, ready);
-		});
+		Poller poller = Poller(service.limits.maxConnections + 1, (place, ready) => core.goOn(place, ready));
 		self.poller = poller;
 		poller.place(HTTP_LISTENER_PLACE).watch(handle);
 	}

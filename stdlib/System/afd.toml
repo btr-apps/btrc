@@ -1,0 +1,11 @@
+# What the poller of Windows asks the system for. The driver behind Winsock, \Device\Afd, has no header, but its call and its record have
+# been the same since Windows XP. What only comes back is a number here, and memory that the system writes to for itself is `const`,
+# because nothing in the program looks at it.
+HANDLE = "typedef void *HANDLE;"
+AFD_POLL_INFO = "typedef struct _AFD_POLL_INFO { int64_t Timeout; uint32_t NumberOfHandles; uint32_t Exclusive; uint64_t Handle; uint32_t Events; int32_t Status; } AFD_POLL_INFO;"
+PORT_ENTRY = "typedef struct _PORT_ENTRY { uint64_t Key; uint64_t Context; uint64_t Status; uint64_t Bytes; } PORT_ENTRY;"
+NtDeviceIoControlFile = "__attribute__ ((dllimport)) int32_t __attribute__ ((__stdcall__)) NtDeviceIoControlFile(HANDLE file, HANDLE event, void *routine, uint64_t context, const void *request, uint32_t code, const AFD_POLL_INFO *input, uint32_t inputBytes, const void *output, uint32_t outputBytes);"
+CreateIoCompletionPort = "__attribute__ ((dllimport)) HANDLE __attribute__ ((__stdcall__)) CreateIoCompletionPort(HANDLE file, HANDLE port, uint64_t key, uint32_t threads);"
+GetQueuedCompletionStatusEx = "__attribute__ ((dllimport)) int __attribute__ ((__stdcall__)) GetQueuedCompletionStatusEx(HANDLE port, PORT_ENTRY *entries, uint32_t count, uint32_t *taken, uint32_t milliseconds, int alertable);"
+PostQueuedCompletionStatus = "__attribute__ ((dllimport)) int __attribute__ ((__stdcall__)) PostQueuedCompletionStatus(HANDLE port, uint32_t bytes, uint64_t key, uint64_t context);"
+CancelIoEx = "__attribute__ ((dllimport)) int __attribute__ ((__stdcall__)) CancelIoEx(HANDLE file, const void *request);"

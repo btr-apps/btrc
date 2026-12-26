@@ -20,7 +20,7 @@ file = "HandleChecks.btrc"
 [[platform.modules]]
 module = "SystemChecks.HandleChecks"
 os = ["windows"]
-file = "NoHandleChecks.btrc"
+file = "HandleChecksWindows.btrc"
 
 [[platform.modules]]
 module = "SystemChecks.SocketPair"
