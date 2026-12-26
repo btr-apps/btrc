@@ -102,12 +102,19 @@ class Uses(Places):
                 if all(counts) and not each["declares"].get("derived") and "memberwise" not in each["declares"]:
                     yield path, each, counts[0]
 
+    def counted(self, text: str, each: list) -> Iterator:
+        """Goes through all that a question has to look at, and says how far it is."""
+        for number, one in enumerate(each, 1):
+            self.say(text.format(number, len(each)))
+            yield one
+
     def places(self, name: Name, path: str, declared: dict) -> tuple[list[tuple], list[tuple]]:
         """Where a program names something: the file, the start, and whether it's declared there. And the declarations
         that do, or have the word where the check says nothing about it, as where a call names an argument."""
         means = meaning(name.place)
         family, word, places, having = self.family(means), last_of(means[2]), set(), []
-        for each, one, count in self.having(self.reach(family, word) if means[0] == "global" else [path], word):
+        files = self.reach(family, word) if means[0] == "global" else [path]
+        for each, one, count in self.having(self.counted("reads file {} of {}", files), word):
             if means[0] == "global" or (one["label"], one["n"]) == (declared["label"], declared["n"]):
                 found = [use for use in self.names(each, one) if use.written and last_of(use.place[2]) == word]
                 uses = {(each, use.start, use.declares) for use in found if meaning(use.place) in family}
@@ -171,7 +178,8 @@ class Uses(Places):
             whole = {("global", self.query(("module", path)), declared["label"])}
             named = [(*each[:2], ()) for each in self.having(self.reach(whole, old), old)
                      if "Arguments" in each[1]["mentions"]]
-        for each, one, words in [*named, *((*each, (old, name)) for each in having)]:
+        for each, one, words in self.counted("checks declaration {} of {}", [
+                *named, *((*each, (old, name)) for each in having)]):
             wrong, said = self.told(each, one, words)
             meant = [(*of, label[:-len(old)] + name if (*of, label) in family else label)
                      for *of, label in said.values()]
@@ -181,7 +189,8 @@ class Uses(Places):
         with self.prog.instead(texts):
             for each in sorted(texts):
                 errors += [error for error in self.query(("diagnostics", each, True)) if tuple(error[:2]) not in alone]
-            for (each, number), (words, wrong, meant) in sorted(before.items()) if not errors else ():
+            for (each, number), (words, wrong, meant) in self.counted(
+                    "checks declaration {} of {} with the new name", sorted(before.items()) if not errors else []):
                 one = (parsed := self.query(("parse", each)))["declarations"][number]
                 found, said = self.told(each, one, words)
                 errors += self.prog.format_diags(each, parsed, [

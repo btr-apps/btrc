@@ -220,6 +220,7 @@ class IdeTests(unittest.TestCase):
                     lambda: server.set_buffer(path, text or ""), lambda: server.set_buffer(path, None),
                     lambda: server.diagnostics(path, whole=False), lambda: server.diagnostics(path),
                     lambda: server.hover("Program.btrc", 6, 5), lambda: server.hover("Made.btrc", 4, 3),
+                    lambda: server.rename("Made.btrc", 3, 12, "kept"), lambda: server.rename("Made.btrc", 1, 12, "two"),
                     lambda: server.rest(path, save=True), None])
                 if question is None:
                     (ws.package / path).unlink(missing_ok=True)

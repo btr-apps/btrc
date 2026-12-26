@@ -14,7 +14,7 @@ const i64 FROM_EDITOR = 0;
 const i64 KEEP_AGAIN_MS = 30000;
 
 /// What a question to the engine is about.
-enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Uses, CanRename, Rename, Kinds, Tests, Rest, Keep }
+enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Uses, CanRename, Rename, Kinds, Tests, Rest, Keep, Stop }
 
 /// A question that the engine hasn't answered yet, and which request of the editor wants the answer.
 class Question {
@@ -30,6 +30,8 @@ class Question {
 	bool canDrop = false;
 	/// When it was asked, in milliseconds.
 	i64 askedAt = 0;
+	/// The name under which the editor shows how far it is, or an empty text while it doesn't.
+	string token = "";
 
 	Question(QuestionKind kind, string path = "", i64 version = 0, JSONValue? id = null) {
 		self.kind = kind;
@@ -40,6 +42,9 @@ class Question {
 			self.parameters["path"] = JSONValue.Text(path);
 		}
 	}
+
+	/// Whether it can take so long that the engine should end it when nobody wants the answer any more.
+	bool isLong { get => self.kind == QuestionKind.Rename || self.kind == QuestionKind.Uses; }
 
 	/// The engine's name for it.
 	string name {
@@ -77,6 +82,8 @@ class Question {
 					return "rest";
 				case QuestionKind.Keep:
 					return "keep";
+				case QuestionKind.Stop:
+					return "stop";
 			}
 		}
 	}
@@ -203,22 +210,33 @@ class Engine {
 		})) + "\n");
 	}
 
+	/// Has it end what it works on, also a question that it can't leave for another one.
+	void stop() {
+		self.ask(Question(QuestionKind.Stop));
+	}
+
+	/// The question with this number, while it waits for its answer.
+	Question? asking(i64 id) {
+		return self.waiting[id];
+	}
+
 	/// The question that the answer with this `id` is for.
 	Question? answered(i64 id) {
 		return self.waiting.remove(id);
 	}
 
-	/// Forgets which request a question is for, if that is this one. Returns whether it was.
-	bool drop(JSONValue id) {
+	/// Forgets which request a question is for, if that is this one. Returns that question, or null.
+	Question? drop(JSONValue id) {
 		string wanted = JSON.stringify(id);
 		for number in self.waiting.keys() {
 			JSONValue? asked = self.waiting[number].id;
 			if (asked != null && JSON.stringify(asked) == wanted) {
+				Question dropped = self.waiting[number];
 				self.waiting[number] = Question(QuestionKind.Text);
-				return true;
+				return dropped;
 			}
 		}
-		return false;
+		return null;
 	}
 
 	/// The questions that no answer has come for.
