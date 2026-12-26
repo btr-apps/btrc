@@ -26,6 +26,8 @@ public class PictureTexture {
 	/// The rows of pixels that were written since a painter last copied them, with the layers below each other.
 	const ChangedRows changedRows;
 	private i64 taken = 0;
+	/// How many layers it can get.
+	private i64 most = MOST_LAYERS;
 
 	public PictureTexture(i64 layers) {
 		if (layers < 1 || layers > MOST_LAYERS) {
@@ -36,7 +38,7 @@ public class PictureTexture {
 	}
 
 	/// How many more layers it can get.
-	i64 free { get => MOST_LAYERS - self.layers; }
+	i64 free { get => self.most - self.layers; }
 
 	/// Gets `count` more layers. A painter follows with its next frame.
 	void grow(i64 count) {
@@ -48,6 +50,14 @@ public class PictureTexture {
 		}
 		self.changedRows.grow(layers * PICTURE_SIDE);
 		self.layers = layers;
+	}
+
+	/// Goes back to `layers` layers for good, because a GPU has no memory for more. What was in the others is gone.
+	void shrink(i64 layers) {
+		self.layers = layers;
+		self.most = layers;
+		self.taken = Math.min(self.taken, layers);
+		self.changedRows.forgetFrom(layers * PICTURE_SIDE);
 	}
 
 	/// The first of `count` layers beside each other that nobody else gets.

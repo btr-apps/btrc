@@ -39,6 +39,14 @@ class Shelves {
 		self.layers += count;
 	}
 
+	/// Forgets all pictures and the layers after the first `count`.
+	void keepLayers(i64 count) {
+		self.filled.truncate(count);
+		self.layers = count;
+		self.clear();
+	}
+
+	/// Forgets all pictures.
 	void clear() {
 		self.shelves.clear();
 		for (i64 layer = 0; layer < self.layers; layer += 1) {

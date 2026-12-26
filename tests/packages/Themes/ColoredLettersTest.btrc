@@ -53,3 +53,21 @@ i64 countSeen(GlyphTexture texture, Squares squares, i64 count) {
 	GlyphSpot first = Expect.notNull(texture.spotOf(squares, 0, 60.0, 0), "the first");
 	Expect.equal(pictures.texelAt(first.column, first.row, first.layer).x, f32(1) / f32(255));
 }
+
+@test void withoutMemoryForMoreTheOldOnesGo() {
+	PictureTexture pictures = PictureTexture(1);
+	GlyphTexture texture = GlyphTexture(1, pictures, 1);
+	Squares squares = Squares();
+	countSeen(texture, squares, 20);
+	Expect.equal(countSeen(texture, squares, 20), 20);
+	Expect.equal(pictures.layers, 2);
+	// A painter says so when the device refuses a larger texture.
+	pictures.shrink(1);
+	Expect.isTrue(texture.isShort, "the next frame has to ask again");
+	Expect.equal(countSeen(texture, squares, 20), 16);
+	Expect.isFalse(texture.isShort, "there will never be more room, so no frame waits for it");
+	Expect.equal(pictures.layers, 1);
+	texture.begin();
+	GlyphSpot another = Expect.notNull(texture.spotOf(squares, 30, 60.0, 0), "the old ones make room for it");
+	Expect.equal(another.layer, 0);
+}

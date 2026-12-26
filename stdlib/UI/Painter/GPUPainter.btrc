@@ -81,8 +81,8 @@ public class GPUPainter {
 
 	/// Records what draws the list into `target`, which begins at the corner of the window. What was in the target is gone.
 	///
-	/// Returns false if the device is so far behind that there was no room for all changes. Then nothing is drawn, what was recorded
-	/// still has to be submitted, and a later frame copies the rest.
+	/// Returns false if the device is so far behind that there was no room for all changes, or has no memory for more pictures. Then nothing is
+	/// drawn, what was recorded still has to be submitted, and a later frame copies the rest.
 	public bool draw(GPUCommandEncoder encoder, GPUTexture target) {
 		if (!self.copyChanges(encoder)) {
 			return false;
@@ -182,7 +182,9 @@ public class GPUPainter {
 
 	private bool copyChanges(GPUCommandEncoder encoder) {
 		DrawList list = self.list;
-		self.fitPictures(encoder);
+		if (!self.fitPictures(encoder)) {
+			return false;
+		}
 		bool isDone = self.copyRows(encoder, list.changedOrder, list.order.asBytes(), 4, self.order);
 		isDone = isDone && self.copyRows(encoder, list.changedInstances, list.instances.asBytes(), 32, self.instances);
 		isDone = isDone && self.copyRows(encoder, list.changedParts, list.parts.asBytes(), 48, self.parts);
@@ -193,15 +195,21 @@ public class GPUPainter {
 		return isDone && self.copyTexture(encoder, self.list.glyphs.changedRows, self.list.glyphs.texels, GLYPH_SIDE, 1, self.letters) && self.copyTexture(encoder, self.list.pictures.changedRows, self.list.pictures.texels, PICTURE_SIDE, 4, self.pictures);
 	}
 
-	/// Gets as many layers for the pictures as the list has now. What was in them is copied on the GPU, which may have drawn some of it.
-	private void fitPictures(GPUCommandEncoder encoder) {
+	/// Gets as many layers for the pictures as the list has now. What was in them is copied on the GPU, which may have drawn some of it. False if the
+	/// device has no memory for them. Then the list goes back to those that there are, and is filled again for the next frame.
+	private bool fitPictures(GPUCommandEncoder encoder) {
 		self.fewerPictures = null;
 		i64 layers = self.list.pictures.layers;
 		if (layers == self.pictureLayers) {
-			return;
+			return true;
 		}
 		GPUTexture before = self.pictures;
-		GPUTexture made = picturesOf(self.device, layers);
+		GPUTexture? larger = self.morePictures(layers);
+		if (larger == null) {
+			self.list.pictures.shrink(self.pictureLayers);
+			return false;
+		}
+		GPUTexture made = larger;
 		i32 side = i32(PICTURE_SIDE);
 		for (i64 layer = 0; layer < self.pictureLayers; layer += 1) {
 			encoder.copyTextureToTexture(TextureRegion(before.id, 0, 0, side, side, layer = i32(layer)), TextureRegion(made.id, 0, 0, side, side, layer = i32(layer)));
@@ -209,6 +217,15 @@ public class GPUPainter {
 		self.fewerPictures = before;
 		self.pictures = made;
 		self.pictureLayers = layers;
+		return true;
+	}
+
+	private GPUTexture? morePictures(i64 layers) {
+		try {
+			return picturesOf(self.device, layers);
+		} catch (IError none) {
+			return null;
+		}
 	}
 
 	/// Copies the changed rows of a table, each `stride` bytes long. False if there was no room for all of them.

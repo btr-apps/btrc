@@ -8,7 +8,8 @@ import Library.UI.Painter.{ChangedRows, PictureTexture, Shelves};
 public const i64 GLYPH_SIDE = 1024;
 /// How many places in a pixel a letter can begin at.
 public const i64 GLYPH_QUARTERS = 4;
-/// Up to this many layers with colored letters it gets more of them when they are full. After that, the letters go that nobody sees any more.
+/// Up to this many layers with colored letters it gets more of them when they are full, if it can. After that, the letters go that nobody sees any
+/// more.
 const i64 KEPT_LAYERS = 64;
 
 /// Which picture of a letter it is.
@@ -53,8 +54,9 @@ public class GlyphTexture {
 	private const Map<GlyphKey, GlyphSpot> spots = {};
 	private const Shelves shelves;
 	private const GlyphSpace space = GlyphSpace();
-	/// Whether a letter with colors has found no room since `begin`.
-	public bool isShort { get; private set; } = false;
+	/// Whether the next frame has to ask for its letters again: one with colors has found no room since `begin`, or a GPU had none for its layer.
+	public bool isShort { get => self.hasLeftOut || self.hasLostLayers; }
+	private bool hasLeftOut = false;
 	/// Where the letters with colors go, or null in a list that has no room for them, and which of its layers they have.
 	private const PictureTexture? pictures;
 	private const Vector<i64> pictureLayers = [];
@@ -90,13 +92,35 @@ public class GlyphTexture {
 	public void begin() {
 		self.isEmptied = false;
 		PictureTexture? pictures = self.pictures;
-		if (pictures != null && self.isShort) {
+		if (pictures != null && self.hasLostLayers) {
+			while (self.hasLostLayers) {
+				self.pictureLayers.truncate(self.pictureLayers.length - 1);
+			}
+			self.pictureShelves.keepLayers(self.pictureLayers.length);
+			self.empty();
+			self.isEmptied = true;
+		} else if (pictures != null && self.hasLeftOut) {
 			i64 more = Math.min(self.pictureShelves.layers, pictures.free);
 			pictures.grow(more);
 			self.takePictures(pictures, more);
 			self.generation += 1;
 		}
-		self.isShort = false;
+		self.hasLeftOut = false;
+	}
+
+	/// Whether the texture of the pictures no longer has all layers that letters are in.
+	private bool hasLostLayers {
+		get {
+			PictureTexture? pictures = self.pictures;
+			return pictures != null && !self.pictureLayers.isEmpty && self.pictureLayers[self.pictureLayers.length - 1] >= pictures.layers;
+		}
+	}
+
+	private void empty() {
+		self.spots.clear();
+		self.shelves.clear();
+		self.pictureShelves.clear();
+		self.generation += 1;
 	}
 
 	/// Where `glyph` of `shapes` is, for a text that is `pixels` high and begins `quarter` quarters of a pixel to the right of a whole
@@ -156,18 +180,16 @@ public class GlyphTexture {
 			return null;
 		}
 		ShelfSpot? spot = shelves.take(width, height);
-		if (spot == null && hasColors && (self.isEmptied || shelves.layers < KEPT_LAYERS)) {
+		PictureTexture? pictures = self.pictures;
+		bool canGrow = pictures != null && pictures.free > 0;
+		if (spot == null && hasColors && (self.isEmptied || canGrow && shelves.layers < KEPT_LAYERS)) {
 			// With as many layers as every GPU has, even the smallest emoji fill many screens.
-			PictureTexture? pictures = self.pictures;
-			self.isShort = pictures != null && pictures.free > 0;
+			self.hasLeftOut = canGrow;
 			return null;
 		}
 		if (spot == null) {
-			self.spots.clear();
-			self.shelves.clear();
-			self.pictureShelves.clear();
+			self.empty();
 			self.isEmptied = true;
-			self.generation += 1;
 			spot = shelves.take(width, height);
 		}
 		if (spot == null) {
