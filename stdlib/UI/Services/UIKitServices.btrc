@@ -22,6 +22,7 @@ UIPasteboard resolvePasteboard(string? boardName) {
 
 /// A menu of UIKit. It's made anew each time that it opens, with what the commands say then.
 class UIKitMenu implements IMenuPeer {
+	/// The title as UIKit shows it, with U+FFFD for what isn't UTF-8.
 	public string title { get; private set; }
 	private @ui Function<void(string)>? invoke;
 	private @ui Function<(bool, bool)(string)>? stateOf;
@@ -35,7 +36,7 @@ class UIKitMenu implements IMenuPeer {
 
 	/// `onInvoke` runs what a person chooses. `stateOf` says whether a row can be chosen now, and whether it has a mark.
 	UIKitMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
-		self.title = title;
+		self.title = textOf(makeNSString(title));
 		self.invoke = onInvoke;
 		self.stateOf = stateOf;
 		self.chosen = UIKitMenuChoice((entry) => {

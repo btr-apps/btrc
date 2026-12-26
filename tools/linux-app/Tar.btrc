@@ -1,0 +1,85 @@
+//! Tar: files with their folders as one file, in the format `ustar` of POSIX, which every Linux can unpack.
+
+import Library.Core.Bytes.ByteWriter;
+
+const i64 BLOCK = 512;
+/// How long a name can be, and the folders before it.
+const i64 MOST_NAME = 100;
+const i64 MOST_FOLDERS = 155;
+/// 1 January 1981, so that the same program makes the same file.
+const i64 DATE = 347155200;
+const i64 PROGRAM_MODE = 0o755;
+const i64 FILE_MODE = 0o644;
+
+public class Tar {
+	private const ByteWriter out = ByteWriter();
+
+	public Tar() {}
+
+	/// Adds a file. Its `name` has `/` between its parts.
+	public void add(string name, const MemoryRange<u8> data, bool isProgram) {
+		i64 cut = placeToCut(name);
+		MemoryRange<u8> head = MemoryRange.allocate<u8>(BLOCK);
+		put(head, 0, name.slice(cut == 0 ? 0 : cut + 1, name.length));
+		putNumber(head, 100, 8, isProgram ? PROGRAM_MODE : FILE_MODE);
+		putNumber(head, 108, 8, 0);
+		putNumber(head, 116, 8, 0);
+		putNumber(head, 124, 12, data.length);
+		putNumber(head, 136, 12, DATE);
+		put(head, 156, "0");
+		put(head, 257, "ustar");
+		put(head, 263, "00");
+		put(head, 265, "root");
+		put(head, 297, "root");
+		put(head, 345, name.slice(0, cut));
+		// The sum counts its own place as spaces.
+		put(head, 148, "        ");
+		i64 sum = 0;
+		for byte in head {
+			sum += i64(byte);
+		}
+		putNumber(head, 148, 7, sum);
+		self.out.writeBytes(head);
+		self.out.writeBytes(data);
+		self.fill();
+	}
+
+	private void fill() {
+		self.out.writeBytes(MemoryRange.allocate<u8>((BLOCK - self.out.length % BLOCK) % BLOCK));
+	}
+
+	/// The whole file, which ends with two empty blocks.
+	public MemoryRange<u8> finish() {
+		self.out.writeBytes(MemoryRange.allocate<u8>(2 * BLOCK));
+		return self.out.take();
+	}
+}
+
+/// Where a long name is cut into its folders and the rest, or 0 for one that fits as it is.
+i64 placeToCut(string name) {
+	if (name.length <= MOST_NAME) {
+		return 0;
+	}
+	i64 cut = name.indexOf("/", name.length - MOST_NAME - 1);
+	if (cut <= 0 || cut > MOST_FOLDERS) {
+		throw InvalidArgumentError(f"the name {name} is too long for a tar file");
+	}
+	return cut;
+}
+
+void put(MemoryRange<u8> head, i64 at, string text) {
+	MemoryRange<u8> bytes = text.toBytes();
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		head[at + i] = bytes[i];
+	}
+}
+
+/// Writes a number in octal digits with zeros before them, into `room` bytes of which the last is 0.
+void putNumber(MemoryRange<u8> head, i64 at, i64 room, i64 number) {
+	i64 rest = number;
+	for (i64 i = room - 2; i >= 0; i -= 1) {
+		head[at + i] = u8(48 + rest % 8);
+		rest /= 8;
+	}
+	head[at + room - 1] = 0;
+}

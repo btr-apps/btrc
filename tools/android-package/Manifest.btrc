@@ -72,7 +72,7 @@ public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool uses
 		nameOf("android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"), Attribute.ofTruth("value", 0x01010024, app.hasManyWindows),
 	]));
 	inApp.push(Element("activity", [
-		nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true), Attribute.ofNumber("launchMode", 0x0101001D, 2),
+		nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true),
 		Attribute.ofFlags("configChanges", 0x0101001F, CHANGES), Attribute.ofFlags("windowSoftInputMode", 0x0101022B, RESIZE), Attribute.ofTruth("resizeableActivity", 0x010104F6, true),
 	], [
 		Element("intent-filter", [], [
