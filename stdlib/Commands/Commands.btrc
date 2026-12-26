@@ -152,7 +152,7 @@ public class Commands implements IUndoLog {
 	public @ui Function<void(Command, string)>? showError = null;
 	/// Whether the system, or the browser that shows the app, keeps these keys for itself, such as Primary+N. The UI sets it.
 	public @ui Function<bool(string)>? isKept = null;
-	/// Whether the window has a dialog open, so that its menu bar runs nothing. The UI sets it.
+	/// Whether the window has a dialog open, so that its menu bar runs only the commands with `ofApp`. The UI sets it.
 	public @ui Function<bool()>? hasDialog = null;
 	/// Tells the window that a command, or undo, has kept the open previews, so that the drags behind them have ended. The UI sets it.
 	public @ui Function<void()>? previewsKept = null;
@@ -288,9 +288,10 @@ public class Commands implements IUndoLog {
 		}
 	}
 
-	/// Adds a command that takes no arguments and answers nothing, and returns it. It can run only while `isEnabled` gives true.
-	public Command action(string name, string label, @ui Function<void()> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null) {
-		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section);
+	/// Adds a command that takes no arguments and answers nothing, and returns it. It can run only while `isEnabled` gives true. With
+	/// `ofApp` it belongs to the app and not to a window.
+	public Command action(string name, string label, @ui Function<void()> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null, bool ofApp = false) {
+		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, ofApp = ofApp);
 		self.register(command, (args) => {
 			run();
 			return JSONValue.Null;

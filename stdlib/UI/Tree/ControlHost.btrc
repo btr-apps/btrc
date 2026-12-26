@@ -46,6 +46,8 @@ public class ControlHost {
 	public i64 quietDepth { get; private set; } = 0;
 	const FocusScopes focus = FocusScopes();
 	Handle<View> capturedNode = Handle();
+	/// Hears that a person has used something in the window. The session sets it.
+	@ui Function<void()>? onUsed = null;
 	/// The modifier keys that were held at the last input of the pointer. A handler of a click reads them here.
 	public HeldKeys held = HeldKeys();
 	/// Whether the system is one of Apple's, where Command is the key for shortcuts and for a selection of several items.
@@ -718,10 +720,23 @@ public class ControlHost {
 		return handler != null;
 	}
 
+	/// Whether a person can use `target` now, who does something there. So the window is the one that the commands ask in. What the
+	/// program itself sets in a control says nothing about a person.
+	private bool isUsable(Handle<View> target) {
+		if (!self.isInteractable(target)) {
+			return false;
+		}
+		@ui Function<void()>? used = self.quietDepth == 0 ? self.onUsed : null;
+		if (used != null) {
+			used();
+		}
+		return true;
+	}
+
 	/// Clicks `target`. The click goes to its handler, or else to the nearest container around it that has one, as a real
 	/// click on a label goes to the card that the label is in. Returns whether something took it.
 	public bool dispatchClick(Handle<View> target) {
-		if (!self.isInteractable(target)) {
+		if (!self.isUsable(target)) {
 			return false;
 		}
 		self.focus.press(self, target);
@@ -734,7 +749,7 @@ public class ControlHost {
 
 	/// Double-clicks `target`, which reaches an `onDoubleClick` handler as `dispatchClick` reaches an `onClick` one.
 	public bool dispatchDoubleClick(Handle<View> target) {
-		if (!self.isInteractable(target)) {
+		if (!self.isUsable(target)) {
 			return false;
 		}
 		self.focus.press(self, target);
@@ -743,7 +758,7 @@ public class ControlHost {
 
 	/// Dispatches an option or segment selection index change on `target` (`Picker` / `SegmentedControl`).
 	public bool dispatchSelect(Handle<View> target, i64 index) {
-		if (index < 0 || !self.isInteractable(target)) {
+		if (index < 0 || !self.isUsable(target)) {
 			return false;
 		}
 		Vector<string> opts = self.tree.optionsOf(target);
@@ -787,7 +802,7 @@ public class ControlHost {
 
 	/// Replaces the text of the field `target`, or of any node with a text handler. False when `target` takes no text.
 	public bool dispatchSetText(Handle<View> target, string text) {
-		if (!self.isInteractable(target)) {
+		if (!self.isUsable(target)) {
 			return false;
 		}
 		ControlKind kind = self.tree.kindOf(target);
@@ -852,7 +867,7 @@ public class ControlHost {
 
 	/// Turns the switch `target`, or any node with a toggle handler. False when `target` doesn't turn.
 	public bool dispatchToggle(Handle<View> target) {
-		if (!self.isInteractable(target) || self.tree.kindOf(target) != ControlKind.Switch && self.handlers[target].toggle == null) {
+		if (!self.isUsable(target) || self.tree.kindOf(target) != ControlKind.Switch && self.handlers[target].toggle == null) {
 			return false;
 		}
 		bool next = !self.tree.isChecked(target);
@@ -884,7 +899,7 @@ public class ControlHost {
 
 	/// Gives the slider `target` a value while it's dragged, and with `commit` the last one of the drag.
 	public bool dispatchSlider(Handle<View> target, f64 value, bool commit) {
-		if (!Math.isFinite(value) || !self.isSlider(target)) {
+		if (!Math.isFinite(value) || !self.isSlider(target) || !self.isUsable(target)) {
 			return false;
 		}
 		if (self.sliders.of(target) == null) {

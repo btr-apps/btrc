@@ -46,10 +46,6 @@ class RunningApp implements IKeptByProgram {
 	/// Opens all windows, each with its content in the first picture.
 	void open() {
 		IUIApplication system = self.system;
-		bool? isPacked = system.isPackedForManyWindows;
-		if (isPacked != null && isPacked != (self.newWindow != null)) {
-			throw StateError(isPacked ? "btrc.toml says `many-windows = true` under [app], but UI.run got no `newWindow`" : "UI.run got a `newWindow`, but btrc.toml doesn't say `many-windows = true` under [app]");
-		}
 		self.commands.isKept = (shortcut) => system.keepsKeys(shortcut);
 		bool canOpenMore = self.newWindow != null && self.system.hasManyWindows;
 		if (canOpenMore) {
@@ -59,6 +55,11 @@ class RunningApp implements IKeptByProgram {
 		Vector<Window> wanted = self.make(self.commands);
 		if (wanted.isEmpty) {
 			throw InvalidArgumentError("UI.run needs at least one window");
+		}
+		bool hasMany = self.newWindow != null || wanted.length > 1;
+		bool? isPacked = system.isPackedForManyWindows;
+		if (isPacked != null && isPacked != hasMany) {
+			throw StateError(isPacked ? "btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`" : "the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]");
 		}
 		if (canOpenMore) {
 			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
@@ -76,7 +77,7 @@ class RunningApp implements IKeptByProgram {
 		IUIApplication system = self.system;
 		self.commands.action(NEW_WINDOW, "New Window", () => {
 			system.askForWindow();
-		}, shortcut = shortcut, menu = "File", section = "New");
+		}, shortcut = shortcut, menu = "File", section = "New", ofApp = true);
 	}
 
 	/// Opens one more window, for which the system has a place now. An error is told, and the other windows go on.
@@ -115,6 +116,7 @@ class RunningApp implements IKeptByProgram {
 		window.session = session;
 		window.mount(session.host);
 		session.sync();
+		self.use(session);
 		place.backend.attachSession(session);
 		place.backend.showWindow();
 	}
@@ -127,16 +129,20 @@ class RunningApp implements IKeptByProgram {
 		}
 	}
 
-	/// Lets go of a window that is closed.
+	/// Lets go of a window that is closed. The commands go on with the window that was used last, or with another one if it's that.
 	void forget(UISession session) {
 		for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
 			if (self.windows[i].session === session) {
 				self.windows.removeAt(i);
 			}
 		}
+		UISession? next = self.used !== session ? self.used : null;
+		if (next == null && !self.windows.isEmpty) {
+			next = self.windows[self.windows.length - 1].session;
+		}
 		self.used = null;
-		if (!self.windows.isEmpty) {
-			self.use(self.windows[self.windows.length - 1].session);
+		if (next != null) {
+			self.use(next);
 		}
 	}
 

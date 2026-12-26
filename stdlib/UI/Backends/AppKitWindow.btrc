@@ -153,8 +153,9 @@ public class AppKitWindow {
 	}
 
 	/// Calls `changed` when the window has another size, or its display another scale or rate, `scrolled` when one of the views of
-	/// `watchScrolls` has scrolled, and `recolored` when macOS has another appearance or other colors. Null ends that.
-	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null) {
+	/// `watchScrolls` has scrolled, `recolored` when macOS has another appearance or other colors, and `activated` when the window has got
+	/// the keys or lost them. Null ends that.
+	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null, @ui Function<void(bool)>? activated = null) {
 		UIWindowEvents? before = self.events;
 		self.events = null;
 		self.watch?.close();
@@ -193,6 +194,14 @@ public class AppKitWindow {
 			AppKitWindow? window = @weak(self);
 			if (window != null) {
 				window.isLeft = true;
+			}
+		}, (u64 _gained) => {
+			if (activated != null) {
+				quietly(() => activated(true));
+			}
+		}, (u64 _lost) => {
+			if (activated != null) {
+				quietly(() => activated(false));
 			}
 		});
 		self.events = events;
