@@ -12,6 +12,9 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 
+/// The width or height of a view that has to have none. Every display rounds it to 0.
+const f64 NO_LENGTH = 1e-6;
+
 /// What a view does to its node when it is mounted: it sets a property, or binds one to a function.
 struct ViewStep {
 	/// Whether it's about the whole view with the room that `pad` leaves around a control, and not about the control in it.
@@ -35,8 +38,9 @@ public class View {
 	bool isSection = false;
 	/// Whether the view is shown, if the app has said so. A form hides the view's whole row with it.
 	@ui Function<bool()>? shownWhen = null;
-	f64 fixedWidth = 0.0;
-	f64 fixedHeight = 0.0;
+	/// The size that the app has given.
+	private @ui Function<f64()>? givenWidth = null;
+	private @ui Function<f64()>? givenHeight = null;
 	/// The room that `pad` leaves around a text or a control, which has nothing in it that could stand inside of its edges. The view
 	/// is then a box of its own with the control in it.
 	private bool hasRoom = false;
@@ -96,20 +100,54 @@ public class View {
 
 	/// Makes the view `width` points wide. Without it, the view is as wide as its content. A view with a text gets wider when the
 	/// person has larger texts.
-	public View width(f64 width) {
-		self.fixedWidth = width;
+	///
+	/// ```btrc ignore
+	/// // The list makes room for the details, and glides there.
+	/// UI.row([list.grow(), details.width(isOpen.value ? 240.0 : 0.0)]).animate()
+	/// ```
+	public View width(@lazy @ui Function<f64()> width) {
+		self.givenWidth = width;
 		return self;
 	}
 
 	/// Makes the view `height` points high. Without it, the view is as high as its content.
-	public View height(f64 height) {
-		self.fixedHeight = height;
+	public View height(@lazy @ui Function<f64()> height) {
+		self.givenHeight = height;
 		return self;
 	}
 
 	/// Makes the view `width` by `height` points large.
-	public View size(f64 width, f64 height) {
-		return self.width(width).height(height);
+	public View size(@lazy @ui Function<f64()> width, @lazy @ui Function<f64()> height) {
+		self.givenWidth = width;
+		self.givenHeight = height;
+		return self;
+	}
+
+	/// Whether the app has said how wide the view is.
+	bool hasWidth { get => self.givenWidth != null; }
+
+	/// Gives `node` the size that the app has given, now and whenever a state in it changes.
+	private void giveSize(ControlHost host, Handle<View> node) {
+		@ui Function<f64()>? width = self.givenWidth;
+		@ui Function<f64()>? height = self.givenHeight;
+		if (width == null && height == null) {
+			return;
+		}
+		host.bind(node, (live) => {
+			f64 wide = View.given(width);
+			f64 high = View.given(height);
+			// What they read can have ended something that took the view away.
+			if (live.tree.isValid(node)) {
+				live.tree.setPreferredSize(node, wide, high);
+			}
+		});
+	}
+
+	/// How long `length` is now. In the tree, 0 is a length that nobody has given, so a view that has to have none gets one that no display
+	/// shows.
+	private static f64 given(@ui Function<f64()>? length) {
+		f64 now = length != null ? length() : 0.0;
+		return length != null && now == 0.0 ? NO_LENGTH : now;
 	}
 
 	/// Never lets the view get smaller than `width` by `height`.
@@ -159,6 +197,14 @@ public class View {
 	public View labeled(string text) {
 		self.caption = text;
 		return self;
+	}
+
+	/// What a screen reader says for the view's value, such as "-6 dB". A slider of a command's number has the number's own text already, and
+	/// needs this no more than a label does. It's asked for when somebody wants to hear it.
+	public View valueText(@ui Function<string()> text) {
+		return self.withAll((host, node) => {
+			host.handlersFor(node).valueText = text;
+		});
 	}
 
 	/// Shows the view only while `shown` is true. A hidden view takes no room.
@@ -348,9 +394,7 @@ public class View {
 	/// Sets up the node of the view, but not what is in it. The bindings are the node's then, so what they captured goes with the node and
 	/// not with this object.
 	private void fill(ControlHost host, Handle<View> node) {
-		if (self.fixedWidth > 0.0 || self.fixedHeight > 0.0) {
-			host.tree.setPreferredSize(node, self.fixedWidth, self.fixedHeight);
-		}
+		self.giveSize(host, node);
 		if (self.kind != ControlKind.Label && self.kind != ControlKind.Button) {
 			// What `describe` says comes after it.
 			host.tree.setARIALabel(node, self.caption);
@@ -358,6 +402,9 @@ public class View {
 		for step in self.steps {
 			step.run(host, node);
 		}
+		self.steps.clear();
+		self.givenWidth = null;
+		self.givenHeight = null;
 	}
 
 	/// Makes the node of this view and those of its children at the end of `parent`. After an error none of them is there.
@@ -371,7 +418,6 @@ public class View {
 				child.mount(host, node);
 			}
 		});
-		self.steps.clear();
 		return self.handle;
 	}
 
@@ -410,7 +456,6 @@ public class View {
 			self.fill(host, same);
 		});
 		self.handle = node;
-		self.steps.clear();
 		for (i64 i = 0; i < taken.length; i += 1) {
 			if (taken[i].isNone) {
 				self.children[i].mount(host, node);
