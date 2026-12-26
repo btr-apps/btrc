@@ -434,31 +434,34 @@ public class MountainView extends DrawnTheme {
 	/// below 18, which is why the small ones are so close to each other.
 	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		if (use == TextUse.Code) {
-			return TextStyle(self.code, 14.0, 20.0, 400.0, hasEqualDigits = true);
+			return TextStyle(self.mono, 14.0, 20.0, 400.0, hasEqualDigits = true);
 		}
 		if (piece == Piece.Badge) {
-			return TextStyle(self.face, 11.0, 16.0, 500.0, 0.0045, cut = 18.0);
+			return TextStyle(self.flex, 11.0, 16.0, 500.0, 0.0091, cut = 18.0);
+		}
+		if (piece == Piece.Tooltip) {
+			return TextStyle(self.flex, 12.0, 16.0, 400.0, 0.0058, cut = 18.0);
 		}
 		if (part.scale == Scale.Huge && isControl(piece)) {
-			return TextStyle(self.face, 24.0, 32.0, 500.0);
+			return TextStyle(self.flex, 24.0, 32.0, 500.0);
 		}
 		if (role == Font.Body && isControl(piece)) {
-			return part.scale == Scale.Large ? TextStyle(self.face, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
+			return part.scale == Scale.Large ? TextStyle(self.flex, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.flex, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
 		}
 		switch (role) {
 			case Font.Caption:
-				return TextStyle(self.face, 12.0, 16.0, 500.0, 0.0083, cut = 18.0);
+				return TextStyle(self.flex, 12.0, 16.0, 500.0, 0.0083, cut = 18.0);
 			case Font.Body:
 				bool isLarge = use == TextUse.Reading || piece == Piece.Field || piece == Piece.SearchField || piece == Piece.Row && part.place != Place.Sidebar;
-				return isLarge ? TextStyle(self.face, 16.0, 24.0, 400.0, 0.005, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 400.0, 0.005, cut = 18.0);
+				return isLarge ? TextStyle(self.flex, 16.0, 24.0, 400.0, 0.005, cut = 18.0) : TextStyle(self.flex, 14.0, 20.0, 400.0, 0.005, cut = 18.0);
 			case Font.Subheadline:
-				return TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
+				return TextStyle(self.flex, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
 			case Font.Headline:
-				return TextStyle(self.face, 16.0, 24.0, 500.0, 0.0044, cut = 18.0);
+				return TextStyle(self.flex, 16.0, 24.0, 500.0, 0.0044, cut = 18.0);
 			case Font.Title:
-				return TextStyle(self.face, 24.0, 32.0, 400.0);
+				return TextStyle(self.flex, 24.0, 32.0, 400.0);
 			case Font.LargeTitle:
-				return TextStyle(self.face, 32.0, 40.0, 500.0);
+				return TextStyle(self.flex, 32.0, 40.0, 500.0);
 		}
 	}
 
