@@ -223,12 +223,16 @@ void main() {
 				keys[next[i]] = list.keyAt(i);
 			}
 		} else if (kind == 2) {
-			made += 1;
-			string one = f"item {made}";
-			next = now.slice(0, at);
-			next.push(one);
-			next.extend(now.sliceFrom(at));
-			commands.transaction("insert", () => { keys[one] = list.insert(at, one); });
+			next = now.clone();
+			commands.transaction("insert", () => {
+				for (i64 i = random.nextRange(1, 7); i > 0; i -= 1) {
+					made += 1;
+					string one = f"item {made}";
+					i64 place = random.nextRange(0, next.length + 1);
+					next.insert(place, one);
+					keys[one] = list.insert(place, one);
+				}
+			});
 		} else if (kind == 3) {
 			next = without(now, chosen);
 			commands.transaction("remove", () => { list.remove(some); });
@@ -321,6 +325,30 @@ void main() {
 """
 
 
+# How many objects a list makes while its length doubles, one item after the other, without undo and with it.
+OBJECTS = """
+import Library.Commands.Commands;
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.StateList;
+
+void double(string what, StateList<i64> list) {
+	for (i64 i = 0; i < ROWS; i += 1) { list.add(i); }
+	i64 before = Runtime.allocationCount();
+	for (i64 i = 0; i < ROWS / 2; i += 1) { list.add(i); }
+	for (i64 i = 0; i < ROWS / 2; i += 1) { list.insert(i * 2, i); }
+	Console.print(f"{what} {Runtime.allocationCount() - before}");
+}
+
+void main() {
+	double("plain", StateList<i64>());
+	Commands commands = Commands();
+	StateList<i64> list = commands.list<i64>();
+	commands.transaction("Fill", () => { double("undone", list); });
+	Console.print(f"{commands.undo()} {list.length} {commands.redo()} {list.length}");
+}
+"""
+
+
 class ListMemory(test_stdlib_ui.UiProgram):
     packages = ("Library.Core", "Library.System")
 
@@ -333,6 +361,14 @@ class ListMemory(test_stdlib_ui.UiProgram):
 
 class StateLists(test_stdlib_ui.UiProgram):
     packages = ("Library.Core", "Library.Commands")
+
+    def test_a_list_makes_no_objects_for_an_item(self):
+        rows = 2 ** 13
+        plain, undone, back = self._run_ui_prog(OBJECTS.replace("ROWS", str(rows)))
+        for line in (plain, undone):
+            # Only the blocks for many items at once, and the arrays that double.
+            self.assertLess(int(line.split()[1]), rows / 64, line)
+        self.assertEqual(back, f"true 0 true {rows * 2}")
 
     def test_random_changes_agree_with_a_plain_list(self):
         self.assertEqual(self._run_ui_prog(RANDOM), ["true 0", "true 0 -1"])
