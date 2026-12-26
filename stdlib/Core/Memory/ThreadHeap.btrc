@@ -1,0 +1,479 @@
+//! ThreadHeap: the heap of one thread, which has the spans for its small blocks. The thread takes blocks from it and puts them
+//! back with no lock. Blocks that another thread frees come back in batches, and the heap of a thread that has ended goes on
+//! to the next one that starts.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.HeapChunks;
+import Library.Core.Memory.HeapPages;
+import Library.Core.Memory.HeapUnit;
+import Library.Core.Memory.Memory;
+
+/// The units of a heap. `HEAP_STATE` has one of the two states below, and only whoever has the heap's lock may read it.
+const i64 HEAP_STATE = 0;
+const u64 HEAP_LIVES = 0;
+const u64 HEAP_ENDED = 1;
+/// The blocks that other threads gave back, for whoever has the lock, and the number of the heap, which never changes.
+const i64 RETURNED = 1;
+/// The next heap in the list of those whose threads have ended.
+const i64 NEXT_ENDED = 2;
+/// The number of bytes of other heaps' blocks that this thread has freed since it last gave all of them back.
+const i64 FREED = 2;
+/// Spans with no blocks in use, and how many there are.
+const i64 EMPTY = 3;
+/// Blocks from `RETURNED` that the thread hasn't put back yet.
+const i64 PENDING = 4;
+/// The batches of blocks that belong to other heaps, one for each lock. A batch has the heap and the number of its blocks,
+/// then the first block, then the last.
+const i64 BATCHES = 8;
+const i64 BATCH_UNITS = 3;
+const i64 HEAP_LOCKS = LOCKS - 1;
+/// The spans that blocks are taken from, one for each size in steps of 16 bytes up to 1 KB, and of 256 bytes above.
+const i64 SHARED = BATCHES + HEAP_LOCKS * BATCH_UNITS;
+
+/// How many blocks a batch may have, and how many bytes a thread may hold back in all of them.
+const u64 MOST_IN_BATCH = 64;
+const u64 MOST_HELD_BACK = 65536;
+/// How many blocks that came back are put away at once. The others wait, so that no allocation takes long.
+const i64 PUT_AT_ONCE = 256;
+/// How many empty spans a thread keeps for itself.
+const u64 KEEP_EMPTY = 4;
+/// How many bytes of a span become blocks at once, so that the system gives memory only for those in use.
+const i64 MAKE_AT_ONCE = 4096;
+
+/// The number of blocks in use at which a span wants no notice: none can be reached.
+const u64 NO_NOTICE = ~u64(0);
+
+/// The heap of the calling thread, or null before its first allocation.
+@inline @noThrow Address<HeapUnit>? ownHeap() {
+	return Memory.read(Memory.own<Address<HeapUnit>?>(OWN_HEAP), 0);
+}
+
+@noThrow void setOwnHeap(Address<HeapUnit>? heap) {
+	Memory.put<Memory, Address<HeapUnit>?>(null, Memory.own<Address<HeapUnit>?>(OWN_HEAP), 0, heap);
+}
+
+/// The unit of a heap that leads to the span for blocks of `bytes` bytes.
+@inline @noThrow i64 sharedUnit(u64 bytes) {
+	return bytes <= 1024 ? SHARED + i64((bytes + 15) >> 4) : SHARED + 60 + i64((bytes + 255) >> 8);
+}
+
+/// The size of a block for `bytes` bytes: steps of 16 up to 128, and then four sizes for each power of two. No block wastes
+/// more than a fifth of itself above that.
+@noThrow u64 sizeFor(u64 bytes) {
+	if (bytes <= 128) {
+		return bytes == 0 ? 16 : (bytes + 15) & ~u64(15);
+	}
+	u64 step = 32;
+	while (step * 8 < bytes) {
+		step *= 2;
+	}
+	return (bytes + step - 1) & ~(step - 1);
+}
+
+/// Makes `header` the first of the spans with blocks of `size` bytes.
+@noThrow void setFirst(Address<HeapUnit> heap, u64 size, Address<HeapUnit>? header) {
+	u64 smaller = size - 16;
+	if (size > 128) {
+		u64 step = 32;
+		while (step * 8 < size) {
+			step *= 2;
+		}
+		smaller = size - step;
+	}
+	i64 last = sharedUnit(size);
+	for (i64 unit = smaller == 0 ? SHARED : sharedUnit(smaller) + 1; unit <= last; unit += 1) {
+		setLink(heap, unit, header);
+	}
+	if (header != null) {
+		setLink(header, PREVIOUS, null);
+		// The first span may be empty, so that a block that is taken and freed again and again costs no more than that. Once the
+		// thread has ended, nothing takes from it any more.
+		setNumber(header, PREVIOUS, numberAt(heap, HEAP_STATE) == HEAP_LIVES ? NO_NOTICE : 0);
+	}
+}
+
+/// Takes a span out of the list for its size.
+@noThrow void unlistSpan(Address<HeapUnit> heap, Address<HeapUnit> header) {
+	Address<HeapUnit>? next = linkAt(header, NEXT);
+	Address<HeapUnit>? previous = linkAt(header, PREVIOUS);
+	if (previous == null) {
+		setFirst(heap, numberAt(header, OWNER), next);
+	} else {
+		setLink(previous, NEXT, next);
+		if (next != null) {
+			setLink(next, PREVIOUS, previous);
+		}
+	}
+	setLink(header, NEXT, null);
+	setLink(header, PREVIOUS, null);
+}
+
+/// What a span wants when as many of its blocks are in use as it asked for: it was full and has room again, or it's empty.
+@noThrow void settleSpan(Address<HeapUnit> heap, Address<HeapUnit> header, u64 used) {
+	if (used == 0) {
+		unlistSpan(heap, header);
+		setLink(header, NEXT, linkAt(heap, EMPTY));
+		setLink(heap, EMPTY, header);
+		setNumber(heap, EMPTY, numberAt(heap, EMPTY) + 1);
+		return;
+	}
+	u64 size = numberAt(header, OWNER);
+	Address<HeapUnit>? first = linkAt(heap, sharedUnit(size));
+	if (first == null) {
+		setFirst(heap, size, header);
+		return;
+	}
+	// It comes second, so that the first one is used up before.
+	Address<HeapUnit>? next = linkAt(first, NEXT);
+	setLink(header, NEXT, next);
+	setLink(header, PREVIOUS, first);
+	setNumber(header, PREVIOUS, 0);
+	setLink(first, NEXT, header);
+	if (next != null) {
+		setLink(next, PREVIOUS, header);
+	}
+}
+
+/// Puts a block back into its span, for the thread that has the heap.
+@inline @noThrow void putBlock(Address<HeapUnit> heap, Address<HeapUnit> header, Address<HeapUnit> block, Address<HeapUnit>? first) {
+	setLink(block, 0, first);
+	setLink(header, BLOCKS, block);
+	u64 used = numberAt(header, BLOCKS) - 1;
+	setNumber(header, BLOCKS, used);
+	if (used == numberAt(header, PREVIOUS)) {
+		settleSpan(heap, header, used);
+	}
+}
+
+/// Gives spans from a list back that begins with `header`.
+@noThrow void giveList(Address<HeapUnit>? header) {
+	Address<HeapUnit>? given = header;
+	while (given != null) {
+		Address<HeapUnit>? next = linkAt(given, NEXT);
+		giveSpans(given, 1);
+		given = next;
+	}
+}
+
+/// Gives empty spans back until the thread has no more than `kept`.
+@noThrow void giveEmpty(Address<HeapUnit> heap, u64 kept) {
+	while (numberAt(heap, EMPTY) > kept) {
+		Address<HeapUnit>? header = linkAt(heap, EMPTY);
+		if (header == null) {
+			return;
+		}
+		setLink(heap, EMPTY, linkAt(header, NEXT));
+		setNumber(heap, EMPTY, numberAt(heap, EMPTY) - 1);
+		giveSpans(header, 1);
+	}
+}
+
+/// The lock for what other threads do with a heap.
+@inline @noThrow i64 lockOf(Address<HeapUnit> heap) {
+	return 1 + i64(numberAt(heap, RETURNED) & u64(HEAP_LOCKS - 1));
+}
+
+/// Counts the heaps with a lock that have blocks to take back, so that their threads needn't take the lock to know.
+@inline @noThrow Address<AtomicCell<i32>> waitingCell(i64 lock) {
+	return Memory.offset(lockCell(lock), 1);
+}
+
+/// Puts blocks away that other threads gave back, `most` at once. Returns whether there were any.
+@noThrow bool takeReturned(Address<HeapUnit> heap, i64 most) {
+	Address<HeapUnit>? block = linkAt(heap, PENDING);
+	if (block == null) {
+		i64 lock = lockOf(heap);
+		if (Memory.atomicLoad(Memory.read(waitingCell(lock), 0), i32(MemoryOrder.Relaxed)) == 0) {
+			return false;
+		}
+		takeLock(lock);
+		block = linkAt(heap, RETURNED);
+		if (block != null) {
+			setLink(heap, RETURNED, null);
+			Memory.atomicFetchAdd(Memory.read(waitingCell(lock), 0), -1, i32(MemoryOrder.Relaxed));
+		}
+		leaveLock(lock);
+	}
+	if (block == null) {
+		return false;
+	}
+	for (i64 put = 0; block != null && put < most; put += 1) {
+		Address<HeapUnit>? next = linkAt(block, 0);
+		Address<HeapUnit> header = headerOf(block);
+		putBlock(heap, header, block, linkAt(header, BLOCKS));
+		block = next;
+	}
+	setLink(heap, PENDING, block);
+	giveEmpty(heap, KEEP_EMPTY);
+	return true;
+}
+
+/// Gives blocks back to the heap that they belong to: a list from `first` to `last`. If the thread of that heap has ended,
+/// they are put away at once, since nobody else would do it.
+@noThrow void returnBlocks(Address<HeapUnit> owner, Address<HeapUnit> first, Address<HeapUnit> last) {
+	i64 lock = lockOf(owner);
+	takeLock(lock);
+	Address<HeapUnit>? empty = null;
+	if (numberAt(owner, HEAP_STATE) == HEAP_LIVES) {
+		Address<HeapUnit>? before = linkAt(owner, RETURNED);
+		setLink(last, 0, before);
+		setLink(owner, RETURNED, first);
+		if (before == null) {
+			Memory.atomicFetchAdd(Memory.read(waitingCell(lock), 0), 1, i32(MemoryOrder.Relaxed));
+		}
+	} else {
+		Address<HeapUnit>? block = first;
+		while (block != null) {
+			Address<HeapUnit>? next = linkAt(block, 0);
+			Address<HeapUnit> header = headerOf(block);
+			putBlock(owner, header, block, linkAt(header, BLOCKS));
+			block = next;
+		}
+		empty = linkAt(owner, EMPTY);
+		setLink(owner, EMPTY, null);
+		setNumber(owner, EMPTY, 0);
+	}
+	leaveLock(lock);
+	giveList(empty);
+}
+
+/// Gives one batch back.
+@noThrow void returnBatch(Address<HeapUnit> heap, i64 batch) {
+	Address<HeapUnit>? owner = linkAt(heap, batch);
+	Address<HeapUnit>? first = linkAt(heap, batch + 1);
+	Address<HeapUnit>? last = linkAt(heap, batch + 2);
+	setLink(heap, batch, null);
+	setNumber(heap, batch, 0);
+	setLink(heap, batch + 1, null);
+	if (owner != null && first != null && last != null) {
+		returnBlocks(owner, first, last);
+	}
+}
+
+/// Gives all blocks of other heaps back that the thread has freed.
+@noThrow void returnBatches(Address<HeapUnit> heap) {
+	if (numberAt(heap, FREED) == 0) {
+		return;
+	}
+	setNumber(heap, FREED, 0);
+	for (i64 batch = BATCHES; batch < SHARED; batch += BATCH_UNITS) {
+		if (numberAt(heap, batch) > 0) {
+			returnBatch(heap, batch);
+		}
+	}
+}
+
+/// Takes a block that belongs to another heap into the batch for it.
+@noThrow void addToBatch(Address<HeapUnit> heap, Address<HeapUnit> owner, Address<HeapUnit> block, u64 size) {
+	i64 batch = BATCHES + (lockOf(owner) - 1) * BATCH_UNITS;
+	if (numberAt(heap, batch) > 0 && !isSame(owner, linkAt(heap, batch))) {
+		returnBatch(heap, batch);
+	}
+	u64 count = numberAt(heap, batch) + 1;
+	if (count == 1) {
+		setLink(heap, batch, owner);
+		setLink(heap, batch + 2, block);
+	}
+	setLink(block, 0, linkAt(heap, batch + 1));
+	setLink(heap, batch + 1, block);
+	setNumber(heap, batch, count);
+	u64 freed = numberAt(heap, FREED) + size;
+	setNumber(heap, FREED, freed);
+	if (freed > MOST_HELD_BACK) {
+		returnBatches(heap);
+	} else if (count == MOST_IN_BATCH) {
+		returnBatch(heap, batch);
+	}
+}
+
+/// Makes the next blocks of a span. Returns the first of them, or null if the span has no room for more.
+@noThrow Address<HeapUnit>? makeBlocks(Address<HeapUnit> header) {
+	i64 size = i64(numberAt(header, OWNER));
+	if (size < UNIT_BYTES) {
+		return null;
+	}
+	i64 made = i64(numberAt(header, NEXT));
+	i64 count = i64(SPAN_BYTES) / size - made;
+	if (count <= 0) {
+		return null;
+	}
+	i64 most = size < MAKE_AT_ONCE ? MAKE_AT_ONCE / size : 1;
+	if (count > most) {
+		count = most;
+	}
+	Address<HeapUnit> first = unitAt(startOf(header), made * size / UNIT_BYTES);
+	Address<HeapUnit> block = first;
+	for (i64 rest = count - 1; rest > 0; rest -= 1) {
+		Address<HeapUnit> next = unitAt(block, size / UNIT_BYTES);
+		setLink(block, 0, next);
+		block = next;
+	}
+	setLink(block, 0, null);
+	setNumber(header, NEXT, u64(made + count));
+	setLink(header, BLOCKS, first);
+	return first;
+}
+
+/// Takes a span for blocks of `size` bytes. It returns null if there is no memory.
+@noThrow Address<HeapUnit>? takeSpan(Address<HeapUnit> heap, u64 size) {
+	Address<HeapUnit>? header = linkAt(heap, EMPTY);
+	if (header != null) {
+		setLink(heap, EMPTY, linkAt(header, NEXT));
+		setNumber(heap, EMPTY, numberAt(heap, EMPTY) - 1);
+	} else {
+		header = takeSpans(1, 1);
+	}
+	if (header == null) {
+		return null;
+	}
+	setLink(header, OWNER, heap);
+	setNumber(header, OWNER, size);
+	setLink(header, BLOCKS, null);
+	setNumber(header, BLOCKS, 0);
+	setLink(header, NEXT, null);
+	setNumber(header, NEXT, 0);
+	setFirst(heap, size, header);
+	return header;
+}
+
+/// The first span for blocks of `bytes` bytes. If there is none, blocks that came back can bring one, and then the shared
+/// memory. It returns null if there is no memory.
+@noThrow Address<HeapUnit>? firstSpan(Address<HeapUnit> heap, u64 bytes) {
+	Address<HeapUnit>? header = linkAt(heap, sharedUnit(bytes));
+	while (header == null && takeReturned(heap, PUT_AT_ONCE)) {
+		header = linkAt(heap, sharedUnit(bytes));
+	}
+	return header == null ? takeSpan(heap, sizeFor(bytes)) : header;
+}
+
+/// Takes a block for `bytes` when the first span for them has none ready. It returns null if there is no memory.
+@noThrow Address<HeapUnit>? findBlock(Address<HeapUnit> heap, u64 bytes) {
+	takeReturned(heap, PUT_AT_ONCE);
+	Address<HeapUnit>? header = firstSpan(heap, bytes);
+	while (header != null) {
+		Address<HeapUnit>? block = linkAt(header, BLOCKS);
+		if (block == null) {
+			block = makeBlocks(header);
+		}
+		if (block != null) {
+			setLink(header, BLOCKS, linkAt(block, 0));
+			setNumber(header, BLOCKS, numberAt(header, BLOCKS) + 1);
+			return block;
+		}
+		// All its blocks are in use. It's in no list until one of them comes back.
+		unlistSpan(heap, header);
+		setNumber(header, PREVIOUS, numberAt(header, BLOCKS) - 1);
+		header = firstSpan(heap, bytes);
+	}
+	return null;
+}
+
+/// Says what the first span of each size wants, which differs once the thread has ended.
+@noThrow void noticeFirst(Address<HeapUnit> heap, u64 notice) {
+	for (i64 unit = SHARED; unit <= sharedUnit(MOST_SHARED); unit += 1) {
+		Address<HeapUnit>? first = linkAt(heap, unit);
+		if (first != null) {
+			setNumber(first, PREVIOUS, notice);
+		}
+	}
+}
+
+/// Takes room for a heap, if there is any.
+@noThrow Address<HeapUnit>? takeHeapRoom() {
+	takeLock(CHUNKS_LOCK);
+	u64 left = numberAt(heapState(), HEAP_ROOM);
+	Address<HeapUnit>? heap = left == 0 ? null : linkAt(heapState(), HEAP_ROOM);
+	u64 number = numberAt(heapState(), ENDED_HEAPS);
+	if (heap != null) {
+		setNumber(heapState(), HEAP_ROOM, left - 1);
+		setLink(heapState(), HEAP_ROOM, unitAt(heap, HEAP_UNITS));
+		setNumber(heapState(), ENDED_HEAPS, number + 1);
+	}
+	leaveLock(CHUNKS_LOCK);
+	if (heap != null) {
+		clearUnits(heap, HEAP_UNITS);
+		setNumber(heap, RETURNED, number);
+	}
+	return heap;
+}
+
+/// Makes a heap. It returns null if there is no memory.
+@noThrow Address<HeapUnit>? makeHeap() {
+	Address<HeapUnit>? heap = takeHeapRoom();
+	while (heap == null) {
+		Address<HeapUnit>? header = takeSpans(1, 1);
+		if (header == null) {
+			return null;
+		}
+		setNumber(header, PREVIOUS, KIND_HEAPS);
+		takeLock(CHUNKS_LOCK);
+		bool isNeeded = numberAt(heapState(), HEAP_ROOM) == 0;
+		if (isNeeded) {
+			setLink(heapState(), HEAP_ROOM, startOf(header));
+			setNumber(heapState(), HEAP_ROOM, u64(SPAN_UNITS / HEAP_UNITS));
+		}
+		leaveLock(CHUNKS_LOCK);
+		// The first chunk brings room of its own, and another thread can have been faster.
+		if (!isNeeded) {
+			giveSpans(header, 1);
+		}
+		heap = takeHeapRoom();
+	}
+	return heap;
+}
+
+/// Gives the calling thread a heap: that of a thread that has ended, or a new one. It returns null if there is no memory.
+@noThrow Address<HeapUnit>? beginThread() {
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit>? heap = linkAt(heapState(), ENDED_HEAPS);
+	if (heap != null) {
+		setLink(heapState(), ENDED_HEAPS, linkAt(heap, NEXT_ENDED));
+	}
+	leaveLock(CHUNKS_LOCK);
+	if (heap == null) {
+		heap = makeHeap();
+	} else {
+		i64 lock = lockOf(heap);
+		takeLock(lock);
+		setNumber(heap, HEAP_STATE, HEAP_LIVES);
+		noticeFirst(heap, NO_NOTICE);
+		leaveLock(lock);
+	}
+	if (heap != null) {
+		setOwnHeap(heap);
+		callSystem(CALL_BEGIN_THREAD, heap);
+	}
+	return heap;
+}
+
+/// Gives back what the heap of a thread that ends doesn't need, and leaves the rest for the next thread. The target calls it.
+@noThrow void endThread(Address<HeapUnit> heap) {
+	setOwnHeap(null);
+	returnBatches(heap);
+	i64 lock = lockOf(heap);
+	while (true) {
+		while (takeReturned(heap, PUT_AT_ONCE)) {}
+		takeLock(lock);
+		if (linkAt(heap, RETURNED) == null) {
+			break;
+		}
+		leaveLock(lock);
+	}
+	setNumber(heap, HEAP_STATE, HEAP_ENDED);
+	noticeFirst(heap, 0);
+	for (i64 unit = SHARED; unit <= sharedUnit(MOST_SHARED); unit += 1) {
+		Address<HeapUnit>? first = linkAt(heap, unit);
+		if (first != null && numberAt(first, BLOCKS) == 0) {
+			settleSpan(heap, first, 0);
+		}
+	}
+	Address<HeapUnit>? empty = linkAt(heap, EMPTY);
+	setLink(heap, EMPTY, null);
+	setNumber(heap, EMPTY, 0);
+	leaveLock(lock);
+	giveList(empty);
+	takeLock(CHUNKS_LOCK);
+	setLink(heap, NEXT_ENDED, linkAt(heapState(), ENDED_HEAPS));
+	setLink(heapState(), ENDED_HEAPS, heap);
+	leaveLock(CHUNKS_LOCK);
+}

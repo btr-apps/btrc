@@ -13,4 +13,7 @@ modules = [
 	{ module = "Library.Core.Errors.HostErrors", os = ["web"], file = "Errors/HostErrorsWeb.btrc" },
 	{ module = "Library.Core.Concurrency.HostThreads", os = ["linux", "android", "macos", "ios", "ipados", "windows"], file = "Concurrency/HostThreads.btrc" },
 	{ module = "Library.Core.Concurrency.HostThreads", os = ["web"], file = "Concurrency/HostThreadsWeb.btrc" },
+	{ os = ["linux", "web"], modules = ["Heap.btrc", "Memory/HeapChunks.btrc", "Memory/HeapUnit.btrc", "Memory/ThreadHeap.btrc"] },
+	{ module = "Library.Core.Memory.HeapPages", os = ["linux"], file = "Memory/HeapPagesLinux.btrc" },
+	{ module = "Library.Core.Memory.HeapPages", os = ["web"], file = "Memory/HeapPagesWeb.btrc" },
 ]

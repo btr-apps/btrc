@@ -1,0 +1,30 @@
+//! The heap of Core as the functions of C, for the systems where a program brings its own: see Library.Core.Heap. A target
+//! that does fills `heapPlaces` and `targetEntryState` with what is here.
+
+// The places from 9 on that `Memory.own` has for the heap.
+@emit("\tcase 9: return &btrc__heap__;\n\tcase 10: return btrc__heap_state__;\n\tcase 11: return btrc__heap_locks__;\n\tcase 12: return &btrc__heap_call__;\n",
+	declarations = "extern _Thread_local void *btrc__heap__;\nextern unsigned char btrc__heap_state__[256];\nextern _Atomic int32_t btrc__heap_locks__[272];\nextern const void *btrc__heap_call__;")
+@include("stdatomic.h", "stdint.h")
+helper heapCases;
+
+// The places that `Memory.own` really has: `heapCases` in a target whose programs may need the heap.
+@emit("")
+helper heapPlaces;
+
+// Whether a program needs a heap of its own, as a condition for the preprocessor, and how many bytes a page has.
+@emit("0")
+helper heapNeeded;
+@emit("4096U")
+helper heapPage;
+
+// What the heap asks of the system, with the numbers from Library.Core.Memory.HeapUnit.
+@emit("static void *btrc__heap_system__(int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__);")
+@include("stdint.h")
+helper heapSystem;
+
+// The names that a program calls. Nothing in C may be inlined through them or be taken for one of them: a compiler knows what
+// `malloc` and `free` mean, and leaves out writes to a block that ends, which the heap has its lists in. In a library the program
+// around it decides, and the sanitizers bring heaps that see more.
+@emit("#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)\n#define btrc__heap_brought__\n#elif defined(__has_feature)\n#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)\n#define btrc__heap_brought__\n#endif\n#endif\n#if {helper.heapNeeded} && !defined(BTRC_EXPORT) && !defined(btrc__heap_brought__)\n#if defined(__clang__)\n#define btrc__heap_name__ __attribute__((noinline, no_builtin))\n#else\n#define btrc__heap_name__ __attribute__((noinline))\n#endif\nvoid *Library__Core__Heap__allocate(uint64_t bytes__);\nvoid *Library__Core__Heap__allocateZeroed(uint64_t count__, uint64_t each__);\nvoid *Library__Core__Heap__allocateAligned(uint64_t alignment__, uint64_t bytes__);\nvoid *Library__Core__Heap__resize(void *block__, uint64_t bytes__);\nvoid Library__Core__Heap__release(void *block__);\nuint64_t Library__Core__Heap__usableBytes(void *block__);\nvoid Library__Core__Memory__ThreadHeap__endThread(void *heap__);\nvoid Library__Core__Heap__beforeFork(void);\nvoid Library__Core__Heap__afterFork(void);\n\nbtrc__heap_name__ void *malloc(size_t bytes__) {{\n\treturn Library__Core__Heap__allocate(bytes__);\n}}\nbtrc__heap_name__ void *calloc(size_t count__, size_t each__) {{\n\treturn Library__Core__Heap__allocateZeroed(count__, each__);\n}}\nbtrc__heap_name__ void *realloc(void *block__, size_t bytes__) {{\n\treturn Library__Core__Heap__resize(block__, bytes__);\n}}\nbtrc__heap_name__ void *reallocarray(void *block__, size_t count__, size_t each__) {{\n\treturn Library__Core__Heap__resize(block__, each__ != 0U && count__ > SIZE_MAX / each__ ? UINT64_MAX : (uint64_t)count__ * each__);\n}}\nbtrc__heap_name__ void free(void *block__) {{\n\tLibrary__Core__Heap__release(block__);\n}}\nbtrc__heap_name__ void *aligned_alloc(size_t alignment__, size_t bytes__) {{\n\treturn Library__Core__Heap__allocateAligned(alignment__, bytes__);\n}}\nbtrc__heap_name__ void *memalign(size_t alignment__, size_t bytes__) {{\n\treturn Library__Core__Heap__allocateAligned(alignment__, bytes__);\n}}\nbtrc__heap_name__ void *valloc(size_t bytes__) {{\n\treturn Library__Core__Heap__allocateAligned({helper.heapPage}, bytes__);\n}}\nbtrc__heap_name__ int posix_memalign(void **to__, size_t alignment__, size_t bytes__) {{\n\tint before__ = errno;\n\tvoid *made__ = alignment__ < sizeof(void *) ? NULL : Library__Core__Heap__allocateAligned(alignment__, bytes__);\n\tint why__ = alignment__ < sizeof(void *) ? EINVAL : errno;\n\terrno = before__;\n\tif (made__ == NULL) {{\n\t\treturn why__;\n\t}}\n\t*to__ = made__;\n\treturn 0;\n}}\nbtrc__heap_name__ size_t malloc_usable_size(void *block__) {{\n\treturn (size_t)Library__Core__Heap__usableBytes(block__);\n}}\n\n// The C library calls this before a fork, and after it in both processes, if the program has threads.\n__attribute__((weak)) void __malloc_atfork(int when__) {{\n\tif (when__ < 0) {{\n\t\tLibrary__Core__Heap__beforeFork();\n\t}} else {{\n\t\tLibrary__Core__Heap__afterFork();\n\t}}\n}}\n\n// Has the C library say when a thread ends that has a heap.\nstatic void btrc__heap_begin__(void *heap__) {{\n\tstatic pthread_key_t key__;\n\tstatic _Atomic int32_t state__ = 0;\n\tint32_t none__ = 0;\n\tif (atomic_compare_exchange_strong(&state__, &none__, 1)) {{\n\t\tatomic_store(&state__, pthread_key_create(&key__, Library__Core__Memory__ThreadHeap__endThread) == 0 ? 2 : 3);\n\t}}\n\twhile (atomic_load(&state__) == 1) {{\n\t}}\n\tif (atomic_load(&state__) == 2) {{\n\t\t(void)pthread_setspecific(key__, heap__);\n\t}}\n}}\n#else\nstatic void btrc__heap_begin__(void *heap__) {{\n\t(void)heap__;\n}}\n#endif\n")
+@include("errno.h", "malloc.h", "pthread.h", "stdatomic.h", "stddef.h", "stdint.h", "stdlib.h")
+helper heapNames;

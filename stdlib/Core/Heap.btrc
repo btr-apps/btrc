@@ -1,0 +1,217 @@
+//! Heap: the functions behind malloc, free and the others of C, for programs whose C library has none that is good enough:
+//! those with musl, and web pages with threads. The target has the C names, which call what is here.
+
+import Library.Core.Memory.HeapChunks;
+import Library.Core.Memory.HeapPages;
+import Library.Core.Memory.HeapUnit;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.ThreadHeap;
+
+/// No block has more bytes than this. It leaves room to add an alignment to it.
+const u64 MOST_BYTES = u64(1) << 60;
+
+/// A block of at least `bytes` bytes at a multiple of 16, or null if there is no memory.
+@noThrow Address<HeapUnit>? allocate(u64 bytes) {
+	Address<HeapUnit>? heap = ownHeap();
+	if (heap != null && bytes <= MOST_SHARED) {
+		Address<HeapUnit>? header = linkAt(heap, sharedUnit(bytes));
+		if (header != null) {
+			Address<HeapUnit>? block = linkAt(header, BLOCKS);
+			if (block != null) {
+				setLink(header, BLOCKS, linkAt(block, 0));
+				setNumber(header, BLOCKS, numberAt(header, BLOCKS) + 1);
+				return block;
+			}
+		}
+	}
+	return allocateSlowly(bytes);
+}
+
+@noThrow Address<HeapUnit>? allocateSlowly(u64 bytes) {
+	Address<HeapUnit>? block = null;
+	if (bytes <= MOST_SHARED) {
+		Address<HeapUnit>? heap = ownHeap();
+		if (heap == null) {
+			heap = beginThread();
+		}
+		if (heap != null) {
+			block = findBlock(heap, bytes);
+		}
+	} else if (bytes <= MOST_BYTES) {
+		block = allocateSpans(bytes, SPAN_BYTES);
+	}
+	if (block == null) {
+		callSystem(CALL_REFUSE, null, null, NO_MEMORY);
+	}
+	return block;
+}
+
+/// A block of whole spans.
+@noThrow Address<HeapUnit>? allocateSpans(u64 bytes, u64 alignment) {
+	if (bytes + alignment > CHUNK_BYTES) {
+		return takeLarge(bytes, alignment);
+	}
+	Address<HeapUnit>? header = takeSpans(spansFor(bytes), i64(alignment >> SPAN_BITS));
+	return header == null ? null : startOf(header);
+}
+
+/// A block for `count` values of `each` bytes, all zero.
+@noThrow Address<HeapUnit>? allocateZeroed(u64 count, u64 each) {
+	u64 bytes = count * each;
+	if ((count | each) >> 32 != 0 && count != 0 && bytes / count != each) {
+		bytes = ~u64(0);
+	}
+	Address<HeapUnit>? block = allocate(bytes);
+	if (block != null && !(bytes > MOST_SHARED && isZeroed(headerOf(block)))) {
+		clearUnits(block, i64((bytes + 15) >> 4));
+	}
+	return block;
+}
+
+/// Whether a new block of whole spans has nothing but zeros.
+@noThrow bool isZeroed(Address<HeapUnit> header) {
+	return numberAt(header, PREVIOUS) == KIND_LARGE ? PAGES_ARE_ZERO : numberAt(header, NEXT) == 1;
+}
+
+/// A block at a multiple of `alignment`, which has to be a power of two.
+@noThrow Address<HeapUnit>? allocateAligned(u64 alignment, u64 bytes) {
+	if (alignment == 0 || alignment & (alignment - 1) != 0) {
+		callSystem(CALL_REFUSE, null, null, BAD_ALIGNMENT);
+		return null;
+	}
+	if (alignment <= 16) {
+		return allocate(bytes);
+	}
+	if (alignment > MOST_BYTES || bytes > MOST_BYTES) {
+		return allocate(~u64(0));
+	}
+	// The blocks of a span are at multiples of their size, so one whose size is a multiple of the alignment will do.
+	u64 size = sizeFor(bytes < alignment ? alignment : bytes);
+	while (size <= MOST_SHARED && size & (alignment - 1) != 0) {
+		size = sizeFor(size + 1);
+	}
+	if (size <= MOST_SHARED) {
+		return allocate(size);
+	}
+	Address<HeapUnit>? block = allocateSpans(bytes, alignment < SPAN_BYTES ? SPAN_BYTES : alignment);
+	if (block == null) {
+		callSystem(CALL_REFUSE, null, null, NO_MEMORY);
+	}
+	return block;
+}
+
+/// Frees a block. With the address 0 it does nothing.
+@noThrow void release(Address<HeapUnit> block) {
+	u64 place = placeInChunk(block);
+	// The start of a chunk has no block, except for some of the large ones.
+	if (place != 0) {
+		Address<HeapUnit> header = unitAt(block, i64(place >> SPAN_BITS) * HEADER_UNITS - i64(place >> 4));
+		Address<HeapUnit>? heap = ownHeap();
+		if (heap != null && isSame(heap, linkAt(header, OWNER))) {
+			Address<HeapUnit>? first = linkAt(header, BLOCKS);
+			if (isSame(block, first) || place & 15 != 0) {
+				endForBlock();
+			}
+			putBlock(heap, header, block, first);
+			return;
+		}
+	}
+	if (@addressInt(block) != 0) {
+		releaseSlowly(block, headerOf(block));
+	}
+}
+
+/// Frees a block that isn't one of the thread's own small ones.
+@noThrow void releaseSlowly(Address<HeapUnit> block, Address<HeapUnit> header) {
+	checkBlock(block, header);
+	Address<HeapUnit>? owner = linkAt(header, OWNER);
+	Address<HeapUnit>? heap = ownHeap();
+	if (owner == null) {
+		if (numberAt(header, PREVIOUS) == KIND_LARGE) {
+			giveLarge(block, header);
+		} else {
+			giveSpans(header, i64(numberAt(header, OWNER) >> SPAN_BITS));
+		}
+	} else if (heap == null) {
+		// The thread has allocated nothing, or it ends. It needs no heap for this.
+		setLink(block, 0, null);
+		returnBlocks(owner, block, block);
+	} else {
+		addToBatch(heap, owner, block, numberAt(header, OWNER));
+	}
+}
+
+/// Ends the program if there can be no block at that address.
+@noThrow void checkBlock(Address<HeapUnit> block, Address<HeapUnit> header) {
+	bool isGood = @addressInt(block) & 15 == 0 && numberAt(chunkOf(header), OWNER) == CHUNK_MARK && spanOf(header) != 0;
+	if (isGood && linkAt(header, OWNER) == null) {
+		u64 kind = numberAt(header, PREVIOUS);
+		isGood = kind == KIND_LARGE || kind == KIND_ROW && isSame(block, startOf(header));
+	}
+	if (!isGood) {
+		endForBlock();
+	}
+}
+
+@noThrow void endForBlock() {
+	endProgram("a block of memory was freed twice, or it never was one");
+}
+
+/// How many bytes a block has room for.
+@noThrow u64 usableBytes(Address<HeapUnit> block) {
+	return @addressInt(block) == 0 ? 0 : numberAt(headerOf(block), OWNER);
+}
+
+/// Makes a block longer or shorter. If it has to move, what it has is copied, and the old one ends. It returns null, and leaves
+/// the block as it is, if there is no memory.
+@noThrow Address<HeapUnit>? resize(Address<HeapUnit> block, u64 bytes) {
+	if (@addressInt(block) == 0) {
+		return allocate(bytes);
+	}
+	Address<HeapUnit> header = headerOf(block);
+	u64 room = numberAt(header, OWNER);
+	if (linkAt(header, OWNER) == null) {
+		checkBlock(block, header);
+		Address<HeapUnit>? resized = resizeWhole(block, header, bytes);
+		if (resized != null) {
+			return resized;
+		}
+	}
+	if (bytes <= room && (bytes > room / 2 || room == 16)) {
+		return block;
+	}
+	Address<HeapUnit>? made = allocate(bytes);
+	if (made != null) {
+		u64 kept = bytes < room ? bytes : room;
+		Memory.move(made, block, i64((kept + 15) >> 4));
+		release(block);
+	}
+	return made;
+}
+
+/// Makes a block of whole spans longer or shorter without a copy. It returns null if it can't, or if the block gets so short that
+/// it should share a span, or the other way round.
+@noThrow Address<HeapUnit>? resizeWhole(Address<HeapUnit> block, Address<HeapUnit> header, u64 bytes) {
+	bool isLarge = bytes + SPAN_BYTES > CHUNK_BYTES;
+	if (bytes <= MOST_SHARED || bytes > MOST_BYTES || isLarge != (numberAt(header, PREVIOUS) == KIND_LARGE)) {
+		return null;
+	}
+	if (isLarge) {
+		return resizeLarge(block, header, bytes);
+	}
+	return resizeSpans(header, i64(numberAt(header, OWNER) >> SPAN_BITS), spansFor(bytes)) ? block : null;
+}
+
+/// Takes all locks before the process makes a copy of itself with `fork`, so that no other thread has one at that moment.
+@noThrow void beforeFork() {
+	for (i64 lock = LOCKS - 1; lock >= 0; lock -= 1) {
+		takeLock(lock);
+	}
+}
+
+/// Lets go of them, in the process and in its copy. What the heaps of the other threads had stays in use in the copy.
+@noThrow void afterFork() {
+	for (i64 lock = 0; lock < LOCKS; lock += 1) {
+		leaveLock(lock);
+	}
+}

@@ -660,7 +660,7 @@ helper threadStart;
 // is, the tasks that go on without anything that could join them, and the function that takes the lines.
 @emit("(({T} *)btrc__own__({place}))",
 	declarations = "extern _Alignas(8) unsigned char btrc__pool__[16];\nextern _Atomic int64_t btrc__tasks__[17];\nextern _Thread_local int64_t btrc__seat__;\nextern _Thread_local int64_t btrc__held__;\nextern _Thread_local int64_t btrc__error_text__[129];",
-	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tcase 5: return btrc__tasks__;\n\tcase 6: return btrc__error_text__;\n\tcase 7: return &{helper.lines};\n\tcase 8: return &btrc__held__;\n\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
+	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tcase 5: return btrc__tasks__;\n\tcase 6: return btrc__error_text__;\n\tcase 7: return &{helper.lines};\n\tcase 8: return &btrc__held__;\n{helper.heapPlaces}\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
 @include("stdint.h")
 native Library.Core.Memory.Memory.Memory.own;
 // An object with room behind its fields, which starts where the first slot is aligned.
@@ -742,6 +742,11 @@ helper liveDecl;
 	types = "typedef void (*btrc__live_fn__)(void);")
 @include("dlfcn.h", "pthread.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h")
 helper liveImpl;
+
+// The words that the heap of Core keeps, and the function that it calls: see Library.Core.Memory.HeapUnit.
+@emit("_Thread_local void *btrc__heap__ = NULL;\n_Alignas(64) unsigned char btrc__heap_state__[256] = {{ 0 }};\n_Alignas(64) _Atomic int32_t btrc__heap_locks__[272] = {{ 0 }};\n\nstatic void btrc__heap_begin__(void *heap__);\n\n{helper.heapSystem}\n\nstatic void *btrc__heap_answer__(void *self__, int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__) {{\n\tint before__ = errno;\n\t(void)self__;\n\tswitch (call__) {{\n\tcase 7: btrc__heap_begin__(first__); break;\n\tcase 8: before__ = bytes__ == 0 ? ENOMEM : EINVAL; break;\n\tcase 9: (void)memset(first__, 0, (size_t)bytes__); break;\n\tcase 10: abort();\n\tdefault: first__ = btrc__heap_system__(call__, first__, second__, bytes__, more__); break;\n\t}}\n\terrno = before__;\n\treturn first__;\n}}\n\nstatic const struct {{\n\t{helper.object} object__;\n\tvoid *(*invoke__)(void *, int64_t, void *, void *, int64_t, int64_t);\n}} btrc__heap_closure__ = {{ {{ .references__ = -1 }}, btrc__heap_answer__ }};\nconst void *btrc__heap_call__ = &btrc__heap_closure__;\n")
+@include("errno.h", "stddef.h", "stdatomic.h", "stdint.h", "stdlib.h", "string.h")
+helper heapWords;
 
 @emit("")
 helper targetEntryState;

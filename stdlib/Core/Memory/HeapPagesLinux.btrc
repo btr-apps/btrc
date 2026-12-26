@@ -1,0 +1,67 @@
+//! HeapPages on Linux: the memory that the heap gets from the system, and gives back to it.
+
+import Library.Core.Memory.HeapUnit;
+import Library.Core.Memory.Memory;
+
+/// A chunk has 4 MB. The system gives memory only to the pages that something writes to, so its size costs nothing.
+const u64 CHUNK_BITS = 22;
+/// A span has 64 KB, and a chunk has 64 of them.
+const u64 SPAN_BITS = 16;
+const i64 SPAN_UNITS = 4096;
+const i64 SPANS = 64;
+/// A bit for each span that a chunk can give away. The first one describes the others.
+const u64 ALL_SPANS = 0xFFFFFFFFFFFFFFFE;
+/// How many units the heap of a thread has: 117, and one for each 256 bytes of the largest block that shares a span.
+const i64 HEAP_UNITS = 248;
+/// The memory of a large block is a multiple of 64 KB, which every size of page is a part of.
+const u64 LARGE_BITS = 16;
+
+/// Whether all memory from `reservePages` is zero.
+const bool PAGES_ARE_ZERO = true;
+
+/// `bytes` of memory, a multiple of a span, at a multiple of a chunk. It returns null if the system has none.
+@noThrow Address<HeapUnit>? reservePages(i64 bytes) {
+	u64 chunk = u64(1) << CHUNK_BITS;
+	Address<HeapUnit>? first = callSystem(CALL_MAP, null, null, bytes);
+	if (first == null || @addressInt(first) & (chunk - 1) == 0) {
+		return first;
+	}
+	// The system puts the next mapping below the last one, so after this one they fit as they come.
+	releasePages(first, bytes);
+	i64 whole = bytes + i64(chunk);
+	Address<HeapUnit>? start = callSystem(CALL_MAP, null, null, whole);
+	if (start == null) {
+		return null;
+	}
+	i64 before = i64((chunk - (@addressInt(start) & (chunk - 1))) & (chunk - 1));
+	Address<HeapUnit> wanted = unitAt(start, before / UNIT_BYTES);
+	if (before > 0) {
+		releasePages(start, before);
+	}
+	releasePages(unitAt(wanted, bytes / UNIT_BYTES), whole - before - bytes);
+	return wanted;
+}
+
+/// Gives memory back that nothing uses any more.
+@noThrow void releasePages(Address<HeapUnit> start, i64 bytes) {
+	callSystem(CALL_UNMAP, start, null, bytes);
+}
+
+/// Gives the memory back and keeps its addresses. Returns whether it reads as zero from now on.
+@noThrow bool discardPages(Address<HeapUnit> start, i64 bytes) {
+	return callSystem(CALL_DISCARD, start, null, bytes) != null;
+}
+
+/// Makes a mapping longer or shorter, which moves its pages and copies nothing. Returns where it is afterwards, again at a
+/// multiple of a chunk, or null if it stays as it was.
+@noThrow Address<HeapUnit>? resizePages(Address<HeapUnit> start, i64 bytes, i64 wanted) {
+	if (callSystem(CALL_RESIZE, start, null, bytes, wanted) != null) {
+		return start;
+	}
+	Address<HeapUnit>? place = reservePages(wanted);
+	if (place == null || callSystem(CALL_MOVE, start, place, bytes, wanted) != null) {
+		return place;
+	}
+	releasePages(place, wanted);
+	return null;
+}
