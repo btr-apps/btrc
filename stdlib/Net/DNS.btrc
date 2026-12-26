@@ -213,7 +213,7 @@ public class DNS {
 	}
 
 	/// Resolves `host` to its IPv4 addresses, in the order of `resolveAddrs`.
-	public static Vector<IPv4Addr> resolveIPv4(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+	public static Vector<IPv4Addr> resolveIPv4(string host, i32? timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv4Addr> out = Vector<IPv4Addr>();
 		for endpoint in DNS.resolveEndpoints(host, 0, timeoutMs) {
 			IPv4Addr? address = endpoint.ipv4;
@@ -225,7 +225,7 @@ public class DNS {
 	}
 
 	/// Resolves `host` to its IPv6 addresses, in the order of `resolveAddrs`.
-	public static Vector<IPv6Addr> resolveIPv6(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+	public static Vector<IPv6Addr> resolveIPv6(string host, i32? timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv6Addr> out = Vector<IPv6Addr>();
 		for endpoint in DNS.resolveEndpoints(host, 0, timeoutMs) {
 			IPv6Addr? address = endpoint.ipv6;
@@ -237,16 +237,16 @@ public class DNS {
 	}
 
 	/// The addresses of `host` without their interface; see `resolveEndpoints`.
-	public static Vector<IPAddr> resolveAddrs(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+	public static Vector<IPAddr> resolveAddrs(string host, i32? timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		return DNS.resolveEndpoints(host, 0, timeoutMs).map((endpoint) => endpoint.addr);
 	}
 
 	/// Resolves `host` (a name, or an IPv4 or IPv6 literal) with one question to the system's resolver, keeping the RFC 6724 order it returns.
 	/// The hosts file, mDNS, VPN and split DNS are its job, and so is the interface in `fe80::1%eth0`.
 	///
-	/// Throws `PlatformError` after `timeoutMs` (`< 0` for no limit), or with the system's code: `NotFound` for a name that doesn't exist, and
+	/// Throws `PlatformError` after `timeoutMs` (null for no limit), or with the system's code: `NotFound` for a name that doesn't exist, and
 	/// another kind if the name server gave no answer.
-	public static Vector<SocketAddr> resolveEndpoints(string host, u16 port, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+	public static Vector<SocketAddr> resolveEndpoints(string host, u16 port, i32? timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		return DNS.resolveBefore(host, port, SocketDeadline.after(timeoutMs));
 	}
 
@@ -270,19 +270,5 @@ public class DNS {
 			// RFC 6761, 6.3: this name always means the loopback addresses, also where the system doesn't list it.
 			return [SocketAddr.v4(IPv4Addr.localhost(), port), SocketAddr.v6(IPv6Addr.localhost(), port)];
 		}
-	}
-
-	/// Resolves `host` to canonical IP address strings (IPv4 and IPv6).
-	public static Vector<string> resolve(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		Vector<string> out = Vector<string>();
-		for addr in DNS.resolveAddrs(host, timeoutMs) {
-			switch (addr) {
-				case IPAddr.V4(v4):
-					out.push(v4.toString());
-				case IPAddr.V6(v6):
-					out.push(v6.toString());
-			}
-		}
-		return out;
 	}
 }

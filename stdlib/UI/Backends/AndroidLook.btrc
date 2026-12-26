@@ -173,11 +173,9 @@ void dressFamily(AndroidView text, TextFont font) {
 T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
 	TypedArray values = Context_obtainStyledAttributes(context, intsOf([name]));
 	try {
-		T found = read(values);
-		TypedArray_recycle(values);
-		return found;
+		return read(values);
 	} finally {
-		values.close();
+		TypedArray_recycle(values);
 	}
 }
 
@@ -185,11 +183,9 @@ T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
 T styledIn<T>(Context context, i32 style, i32 name, Function<T(TypedArray)> read) {
 	TypedArray values = Context_obtainStyledAttributes_2(context, null, intsOf([name]), style, 0);
 	try {
-		T found = read(values);
-		TypedArray_recycle(values);
-		return found;
+		return read(values);
 	} finally {
-		values.close();
+		TypedArray_recycle(values);
 	}
 }
 

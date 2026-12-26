@@ -1,0 +1,222 @@
+//! GtkLibrary: opens GTK 4 and libadwaita, which the program isn't linked with, and says what this computer has of them.
+
+import Library.Core.Error;
+import Library.UI.Gtk.RawGtk;
+
+/// The oldest GTK that has all that the backend calls: 4.12, which computers have since 2023.
+const u32 GTK_MAJOR = 4;
+const u32 GTK_LEAST_MINOR = 12;
+/// The first with a setting for the contrast and for light and dark.
+const u32 GTK_CONTRAST_MINOR = 20;
+/// The version from which on a style sheet can have variables, which libadwaita takes its colors from since 1.6.
+const u32 GTK_VARIABLES_MINOR = 16;
+/// The version from which on GTK knows that a person wants less motion.
+const u32 GTK_MOTION_MINOR = 22;
+
+/// `made`, or an error if GTK didn't make the `what` that was asked for.
+GtkObject need(GtkObject? made, string what) {
+	if (made == null) {
+		throw PlatformError(what, detail = "GTK gave none");
+	}
+	return made;
+}
+
+/// A number of GTK's headers as its functions take it.
+@inline i32 code(i64 constant) {
+	return i32(constant);
+}
+
+/// How large a `GValue` is on every system at most: its type, and two places of eight bytes.
+const u64 VALUE_SIZE = 24;
+
+/// What `property` of `object` is now. GObject gives an empty value the type of the property.
+GtkValue propertyOf(GtkObject object, string property) {
+	GtkValue value = g_value_make(VALUE_SIZE);
+	g_object_get_property(object, property, value);
+	return value;
+}
+
+i32 numberOf(GtkObject object, string property) {
+	return g_value_get_int(propertyOf(object, property));
+}
+
+/// The value of a `property` that is an enum.
+i32 choiceOf(GtkObject object, string property) {
+	return g_value_get_enum(propertyOf(object, property));
+}
+
+string wordsOf(GtkObject object, string property) {
+	return g_value_get_string(propertyOf(object, property)) || "";
+}
+
+bool flagOf(GtkObject object, string property) {
+	return g_value_get_boolean(propertyOf(object, property)) != 0;
+}
+
+void setNumber(GtkObject object, string property, i32 number) {
+	GtkValue value = propertyOf(object, property);
+	g_value_set_int(value, number);
+	g_object_set_property(object, property, value);
+}
+
+/// Gives `property` one of the values of its enum.
+void setChoice(GtkObject object, string property, i64 choice) {
+	GtkValue value = propertyOf(object, property);
+	g_value_set_enum(value, code(choice));
+	g_object_set_property(object, property, value);
+}
+
+void setFlag(GtkObject object, string property, bool isOn) {
+	GtkValue value = propertyOf(object, property);
+	g_value_put_flag(value, isOn ? 1 : 0);
+	g_object_set_property(object, property, value);
+}
+
+enum GtkProblem : i32 { NotTried = 0, None = 1, NoLibrary = 2, TooOld = 3, NoDisplay = 4 }
+
+/// GTK in this program. It's opened once, by `UI.run` or the first backend. That reads files, so no answer to a click can do it.
+public class Gtk {
+	private static bool wasOpened = false;
+	private static bool foundAdwaita = false;
+	private static bool foundToggleGroup = false;
+	private static bool foundSheet = false;
+	/// Why GTK can't be used, once that is known.
+	private static GtkProblem problem = GtkProblem.NotTried;
+
+	/// Whether the program can use GTK now.
+	public static bool isOpen() {
+		return Gtk.wasOpened;
+	}
+
+	/// Whether libadwaita is there too, which gives the look of GNOME's own apps. Without it, GTK's own look is shown.
+	public static bool hasAdwaita() {
+		return Gtk.foundAdwaita;
+	}
+
+	/// Whether libadwaita has its control for several choices beside each other, which is new in 1.7.
+	static bool hasToggleGroup() {
+		return Gtk.foundToggleGroup;
+	}
+
+	/// Whether libadwaita has its sheet at the lower edge of a window, which is new in 1.6.
+	static bool hasSheet() {
+		return Gtk.foundSheet;
+	}
+
+	/// Whether GTK is at least 4.`minor`. Only for a GTK that is open.
+	static bool isAtLeast(u32 minor) {
+		return gtk_get_major_version() > GTK_MAJOR || gtk_get_minor_version() >= minor;
+	}
+
+	/// Why this program can't show a window with GTK here, or null if it can. The first call opens GTK. An app that gets a
+	/// reason can take another backend, such as `DrawnUIBackend`.
+	public static string? whyNot() {
+		if (Gtk.problem == GtkProblem.NotTried) {
+			Gtk.problem = Gtk.start();
+			Gtk.wasOpened = Gtk.problem == GtkProblem.None;
+		}
+		return Gtk.whyNotNow();
+	}
+
+	/// The same, but it opens nothing.
+	static string? whyNotNow() {
+		switch (Gtk.problem) {
+			case GtkProblem.NotTried:
+				return "the app has no GTK yet: `UI.run` opens it";
+			case GtkProblem.NoLibrary:
+				return "this computer has no GTK 4 (libgtk-4.so.1)";
+			case GtkProblem.TooOld:
+				return f"GTK {gtk_get_major_version()}.{gtk_get_minor_version()} is too old, and 4.{GTK_LEAST_MINOR} is the least";
+			case GtkProblem.NoDisplay:
+				return "GTK found no display: neither WAYLAND_DISPLAY nor DISPLAY names one that it can use";
+			default:
+				return null;
+		}
+	}
+
+	/// Opens GTK, or throws an error that says what is missing.
+	public static void open() {
+		Gtk.whyNot();
+		Gtk.need();
+	}
+
+	/// Throws unless GTK is open.
+	static void need() {
+		string? reason = Gtk.whyNotNow();
+		if (reason != null) {
+			throw PlatformError("GTK 4", kind = ErrorKind.Unsupported, detail = reason);
+		}
+	}
+
+	private static GtkProblem start() {
+		if (!RawGtkLibrary.isLoaded()) {
+			return GtkProblem.NoLibrary;
+		}
+		if (!Gtk.isAtLeast(GTK_LEAST_MINOR)) {
+			return GtkProblem.TooOld;
+		}
+		if (gtk_init_check() == 0) {
+			return GtkProblem.NoDisplay;
+		}
+		Gtk.foundAdwaita = RawGtkLibrary.has(RawGtkFunction.adw_init);
+		Gtk.foundToggleGroup = RawGtkLibrary.has(RawGtkFunction.adw_toggle_group_new);
+		Gtk.foundSheet = RawGtkLibrary.has(RawGtkFunction.adw_bottom_sheet_new);
+		if (Gtk.foundAdwaita) {
+			adw_init();
+		}
+		return GtkProblem.None;
+	}
+
+	/// The versions of what is open, for a report of an error.
+	public static string version() {
+		Gtk.open();
+		string adwaita = Gtk.foundAdwaita ? "with libadwaita" : "without libadwaita";
+		return f"GTK {gtk_get_major_version()}.{gtk_get_minor_version()}.{gtk_get_micro_version()} {adwaita}";
+	}
+
+	/// The display that the program's windows are on.
+	static GtkObject display() {
+		return need(gdk_display_get_default(), "gdk_display_get_default");
+	}
+
+	/// Handles one thing that has come for the program, such as an event or a timer. If there is none, it waits for one when it
+	/// `canWait`, or until another thread calls `wake`. False if there was none.
+	static bool turn(bool canWait) {
+		return g_main_context_iteration(canWait ? 1 : 0) != 0;
+	}
+
+	/// Handles up to `most` things that have come, and returns how many there were. If there is none, it sleeps up to `waitSeconds`.
+	static i64 handle(i64 most, f64 waitSeconds) {
+		i64 count = 0;
+		while (count < most && Gtk.turn(false)) {
+			count += 1;
+		}
+		if (count > 0 || most <= 0 || !(waitSeconds > 0.0)) {
+			return count;
+		}
+		bool isOver = false;
+		GtkTimer timer = GtkTimer(() => {
+			isOver = true;
+			return 0;
+		});
+		try {
+			u32 number = g_timeout_add(timer, u32(Math.clamp(Math.ceil(waitSeconds * 1000.0), 1.0, 1e9)));
+			bool hasMore = Gtk.turn(true) && !isOver;
+			if (!isOver) {
+				g_source_remove(number);
+			}
+			while (hasMore && count < most) {
+				count += 1;
+				hasMore = Gtk.turn(false);
+			}
+		} finally {
+			timer.close();
+		}
+		return count;
+	}
+
+	/// Ends a wait in `turn`. Any thread can call it.
+	@send static void wake() {
+		g_main_context_wakeup();
+	}
+}

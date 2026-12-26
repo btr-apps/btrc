@@ -1,0 +1,233 @@
+//! HTTP2ClientStream: one request of a client over HTTP/2 and its answer.
+
+import Library.Core.Bytes.{ASCII, ByteQueue};
+import Library.Core.Concurrency.Slot;
+import Library.Net.HPACK;
+import Library.Net.HTTP;
+import Library.Net.HTTP1Session;
+import Library.Net.HTTP2Frames;
+import Library.Net.HTTP2SharedConnection;
+import Library.Net.HTTP2Stream;
+import Library.Net.HTTPBodyDecoder;
+import Library.Net.HTTPCall;
+import Library.Net.HTTPFraming;
+
+/// Sends what `order` asks for, and collects what comes back until all of it is there.
+class HTTP2ClientStream implements IHeaderReceiver {
+	const HTTP2Order order;
+	const HTTPCall call;
+	/// The number of its stream.
+	const i64 stream;
+	private const HTTPLimits limits;
+	HTTP2Window window = HTTP2Window(H2_CLIENT_WINDOW);
+	i64 sendWindow { get; private set; }
+	/// What of the request's body is still to be sent.
+	MemoryRange<u8> left { get; private set; }
+	/// When the request began, and when something of it went out or something of the answer came last.
+	const i64 begunAt;
+	i64 workedAt { get; private set; }
+	/// What is wrong with the headers, or null.
+	private string? problem = null;
+	private i64 headerBytes = 0;
+	private i32 statusCode = 0;
+	private bool isPastStatus = false;
+	private HTTPHeaders headers = HTTPHeaders();
+	private i64 interimAnswers = 0;
+	/// Whether the headers of the answer are there, and whether they aren't only interim ones.
+	bool hasAnswer { get; private set; } = false;
+	private bool hasBody = false;
+	/// How long the body is, if the server says so, and how many bytes of it have come.
+	private i64? length = null;
+	private i64 received = 0;
+	private const Slot<ByteQueue> body = Slot<ByteQueue>();
+	/// Whether all of the answer is there.
+	bool isDone { get; private set; } = false;
+
+	HTTP2ClientStream(HTTP2Order order, HTTPCall call, i64 stream, i64 sendWindow, HTTPLimits limits, i64 now) {
+		self.order = order;
+		self.call = call;
+		self.stream = stream;
+		self.sendWindow = sendWindow;
+		self.limits = limits;
+		self.left = call.request.body;
+		self.begunAt = now;
+		self.workedAt = now;
+	}
+
+	/// Lets this side send `count` more bytes, or fewer if that is less than zero. Returns false if that is more than there can be.
+	bool growWindow(i64 count) {
+		self.sendWindow += count;
+		return self.sendWindow <= H2_LARGEST_WINDOW;
+	}
+
+	/// Notes that the next `count` bytes of the body went out.
+	void noteSent(i64 count, i64 now) {
+		self.left = self.left.sliceFrom(count);
+		self.sendWindow -= count;
+		self.workedAt = now;
+	}
+
+	private HTTP2Error error(string text, HTTP2Code code = HTTP2Code.ProtocolError) {
+		return HTTP2Error(code, text, self.stream);
+	}
+
+	public void takeHeader(const MemoryRange<u8> name, const MemoryRange<u8> value) {
+		self.headerBytes += name.length + value.length + HPACK_ENTRY_BYTES;
+		i64 most = self.hasAnswer ? self.limits.maxTrailerBytes : self.limits.maxHeaderBytes;
+		if (self.problem == null) {
+			self.problem = self.headerBytes > most ? f"HTTP header exceeds {most} bytes" : headerProblem(name, value) || self.keepHeader(name, value);
+		}
+	}
+
+	/// Returns what is wrong, or null.
+	private string? keepHeader(const MemoryRange<u8> name, const MemoryRange<u8> value) {
+		if (name[0] == ':') {
+			if (!isText(name, ":status") || self.statusCode != 0 || self.isPastStatus || self.hasAnswer) {
+				return "a header with a colon doesn't belong where it is";
+			}
+			self.statusCode = HTTP2ClientStream.statusOf(value);
+			return self.statusCode == 0 ? "the status of an answer isn't a number from 100 to 999" : null;
+		}
+		self.isPastStatus = true;
+		if (!self.hasAnswer) {
+			try {
+				self.headers.addBytes(name, value);
+			} catch (FormatError e) {
+				return e.message();
+			}
+		}
+		return null;
+	}
+
+	/// The number in `:status`, or 0 if there is none.
+	private static i32 statusOf(const MemoryRange<u8> value) {
+		i32 status = 0;
+		for (i64 i = 0; i < value.length && value.length == 3; i += 1) {
+			if (!ASCII.isDigit(value[i])) {
+				return 0;
+			}
+			status = status * 10 + i32(value[i] - '0');
+		}
+		return status < 100 ? 0 : status;
+	}
+
+	/// Goes on once all headers of an answer are there, or those behind its body. `ends` says that nothing follows.
+	void takeHeaders(bool ends, i64 now) {
+		self.workedAt = now;
+		string? problem = self.problem;
+		if (problem != null) {
+			throw self.error(problem);
+		}
+		if (self.hasAnswer) {
+			if (!ends) {
+				throw self.error("the headers behind the body aren't the end of the answer");
+			}
+			self.takeEnd();
+			return;
+		}
+		if (self.statusCode < HTTP_STATUS_OK) {
+			self.passOver(ends);
+			return;
+		}
+		self.hasAnswer = true;
+		self.headerBytes = 0;
+		self.hasBody = HTTPCodec.mayHaveBody(self.statusCode, self.call.request.method);
+		MemoryRange<u8>? length = self.headers.bytesOf("Content-Length");
+		if (length != null && self.hasBody) {
+			self.length = self.readLength(length);
+		}
+		if (ends) {
+			self.takeEnd();
+		}
+	}
+
+	/// Leaves out an answer that only says that another one follows.
+	private void passOver(bool ends) {
+		if (self.statusCode == 0 || ends) {
+			throw self.error(ends ? "an answer ends before it begins" : "an answer has no status");
+		}
+		if (self.statusCode == HTTP_STATUS_SWITCHING) {
+			throw self.error("the HTTP server switched protocols without being asked");
+		}
+		self.interimAnswers += 1;
+		if (self.interimAnswers > self.limits.maxInterimResponses) {
+			throw self.error("exceeded maximum HTTP 1xx interim responses", HTTP2Code.EnhanceYourCalm);
+		}
+		self.statusCode = 0;
+		self.isPastStatus = false;
+		self.headerBytes = 0;
+		self.headers = HTTPHeaders();
+	}
+
+	private i64 readLength(const MemoryRange<u8> text) {
+		if (self.headers.count("Content-Length") > 1) {
+			throw self.error("an answer has more than one Content-Length");
+		}
+		i64 length = 0;
+		try {
+			length = decimalLength(text);
+		} catch (FormatError e) {
+			throw self.error(e.message());
+		}
+		if (length > self.limits.maxBodyBytes) {
+			throw self.error(f"HTTP body of {length} bytes exceeds {self.limits.maxBodyBytes} bytes", HTTP2Code.Cancel);
+		}
+		return length;
+	}
+
+	/// Takes the next bytes of the body. `counted` is what they take from the window.
+	void takeData(const MemoryRange<u8> bytes, i64 counted, bool ends, i64 now) {
+		self.workedAt = now;
+		if (!self.hasAnswer || (!bytes.isEmpty && !self.hasBody)) {
+			throw self.error("data came where no body belongs");
+		}
+		if (!self.window.take(counted)) {
+			throw self.error("more data came than the window allows", HTTP2Code.FlowControlError);
+		}
+		self.received += bytes.length;
+		if (self.received > (self.length || I64_MAX)) {
+			throw self.error("the body is longer than its Content-Length");
+		}
+		if (self.received > self.limits.maxBodyBytes) {
+			throw self.error(f"HTTP body exceeds {self.limits.maxBodyBytes} bytes", HTTP2Code.Cancel);
+		}
+		if (!bytes.isEmpty) {
+			i64 most = Math.min(self.length || I64_MAX, self.limits.maxBodyBytes);
+			ByteQueue body = self.body.take() || ByteQueue(Math.min(most, HTTP_BODY_FIRST_BYTES), limit = most);
+			makeBodyRoom(body, bytes.length, self.length);
+			body.push(bytes);
+			self.body.put(body);
+		}
+		if (ends) {
+			self.takeEnd();
+		}
+	}
+
+	private void takeEnd() {
+		if (self.hasBody && self.length != null && self.received != self.length) {
+			throw self.error("the body is shorter than its Content-Length");
+		}
+		self.isDone = true;
+	}
+
+	/// Whether the same request can go out again after the connection was lost.
+	bool mayRepeat() {
+		return !self.hasAnswer && HTTPFraming.mayRepeat(self.call.request.method);
+	}
+
+	/// Gives the call back with its answer.
+	void finish() {
+		MemoryRange<u8>? body = self.body.take()?.takeAll();
+		self.order.finish(HTTP2Outcome.of(self.call.after(HTTPResponse(self.statusCode, "", self.headers.clone(), body, "HTTP/2"))));
+	}
+
+	/// Gives the call back as it was.
+	void giveBack() {
+		self.order.finish(HTTP2Outcome.of(self.call.again()));
+	}
+
+	/// Ends the call with an error. `kind` is null if the server has broken a rule.
+	void fail(string problem, ErrorKind? kind) {
+		self.order.finish(HTTP2Outcome.failed(problem, kind));
+	}
+}

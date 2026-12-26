@@ -727,8 +727,7 @@ void main() {
 	SocketAddr sa4 = SocketAddr.parse("127.0.0.1:8080");
 	SocketAddr sa6 = SocketAddr.parse("[::1]:9000");
 	Console.print(sa4.toString() == "127.0.0.1:8080" && sa6.toString() == "[::1]:9000" && SocketAddr.tryParse("bad") == null);
-	Vector<string> locIps = DNS.resolve("localhost");
-	Console.print(locIps.contains("127.0.0.1"));
+	Console.print(DNS.resolveIPv4("localhost").contains(IPv4Addr.localhost()));
 	Vector<string> hostHits = DNS.parseHostsContent("# comment\\n10.0.0.5\\tapi.local mybox\\n", "API.LOCAL");
 	Console.print(hostHits.length == 1 && hostHits[0] == "10.0.0.5");
 
@@ -757,7 +756,10 @@ void main() {
 		TCPStream client = TCPStream.connect(bound);
 		try {
 			Console.print(!client.isClosed && listener.pollAcceptable(2000));
-			TCPStream server = listener.accept();
+			TCPStream? server = listener.accept();
+			if (server == null) {
+				throw StateError("no client");
+			}
 			try {
 				Console.print(!server.isClosed && client.peerAddr().port == bound.port && server.peerAddr().port == client.localAddr().port);
 				HTTPHeaders h = HTTPHeaders();
@@ -783,7 +785,10 @@ void main() {
 		MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
 		TCPStream c2 = TCPStream.connect(bound);
 		try {
-			TCPStream s2 = listener.accept();
+			TCPStream? s2 = listener.accept();
+			if (s2 == null) {
+				throw StateError("no client");
+			}
 			s2.close();
 			c2.pollReadable(2000);
 			c2.read(drain);
@@ -838,7 +843,7 @@ import Library.System.File;
 bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 	Task<bool> t = spawn(() => {
 		cli.sendLine("worker-line");
-		MemoryRange<u8>? fr = cli.recvFrame(1024, -1);
+		MemoryRange<u8>? fr = cli.recvFrame(1024, null);
 		if (fr != null) {
 			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
 		}
@@ -847,7 +852,7 @@ bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 	string? got = null;
 	bool workerOk = false;
 	try {
-		got = srv.recvLine(1024, -1);
+		got = srv.recvLine(1024, null);
 		srv.sendFrame("reply".toBytes());
 	} catch (IError error) {
 		srv.disconnect();
@@ -872,11 +877,11 @@ void main() {
 					string? gotLine = uServer.recvLine(1024, 2000);
 					uServer.sendFrame("bin-frame-42".toBytes());
 					MemoryRange<u8>? gotFrame = uClient.recvFrame(1024, 2000);
-					// Also verify -1 blocking delegation on read/recvLine/recvFrame and @send ops from worker thread.
+					// Also verify calls without a limit on read/recvLine/recvFrame and @send ops from worker thread.
 					uClient.sendLine("neg-timeout-line");
-					string? gotNegLine = uServer.recvLine(1024, -1);
+					string? gotNegLine = uServer.recvLine(1024, null);
 					uServer.sendFrame("neg-timeout-frame".toBytes());
-					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, -1);
+					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, null);
 					bool sendThreadOk = unixSendBlockingRoundTrip(uClient, uServer);
 					bool timedOut = false;
 					try {

@@ -1,0 +1,367 @@
+//! WebSocket: messages in both directions over one connection (RFC 6455), at a server and at a client.
+
+import Library.Core.Bytes.{Base64, ByteQueue, Bytes};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Duration;
+import Library.Crypto.Legacy;
+import Library.Crypto.SystemRandom;
+import Library.Net.HTTP;
+import Library.Net.HTTPAnswer;
+import Library.Net.HTTPWire;
+import Library.Net.WebSocketFrames;
+
+/// The most bytes that a message may have unless the app says otherwise.
+public const i64 WEB_SOCKET_MAX_MESSAGE_BYTES = 1048576;
+/// What RFC 6455 has a server add to the client's key.
+const string WS_KEY_END = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const i64 WS_KEY_BYTES = 16;
+/// After this long without a sign of the other side it's asked for one, and it has as long again to answer.
+const i64 WS_PING_NANOS = 30000000000;
+/// How many random bytes a client gets at once from the system for its masks.
+const i64 WS_MASKS_BYTES = 256;
+/// How long the other side has to answer a close frame.
+const i64 WS_CLOSE_NANOS = 5000000000;
+
+/// A message, which holds until the function that got it returns.
+public class WebSocketMessage {
+	/// The bytes of the message, or its text in UTF-8.
+	public const MemoryRange<u8> bytes { get; private set; }
+	/// Whether the other side sent it as text.
+	public bool isText { get; private set; } = false;
+
+	WebSocketMessage() {
+		self.bytes = MemoryRange.allocate<u8>(0);
+	}
+
+	void set(WebSocketEvent event) {
+		self.bytes = event.bytes;
+		self.isText = event.kind == WS_TEXT;
+	}
+
+	/// The message as text. What isn't UTF-8 becomes U+FFFD, which only a message of bytes can have.
+	public string text { get => UTF8.decodeLossy(self.bytes); }
+}
+
+/// What the app does with a web socket's messages. Its functions are called one after the other, never on two threads at once.
+public class WebSocketListener {
+	private const Function<void(WebSocketMessage)> receiving;
+	private const Function<void(i32, string)>? closing;
+
+	/// Calls `receive` with each message, and once `closed` with the code and the reason at the end: 1000 is a normal end, and 1006 a connection
+	/// that was lost.
+	public WebSocketListener(Function<void(WebSocketMessage)> receive, Function<void(i32, string)>? closed = null) {
+		self.receiving = receive;
+		self.closing = closed;
+	}
+
+	void receive(WebSocketMessage message) {
+		self.receiving(message);
+	}
+
+	void closed(i32 code, string reason) {
+		Function<void(i32, string)>? closing = self.closing;
+		if (closing != null) {
+			closing(code, reason);
+		}
+	}
+}
+
+/// Sends messages over a web socket, from any thread and without waiting. The connection stays open if the app lets go of this object.
+public class WebSocketSender implements IMessageSender {
+	private const HTTPOutbox outbox;
+	private const Atomic<bool> hasClosed = Atomic<bool>(false);
+
+	WebSocketSender(HTTPOutbox outbox) {
+		self.outbox = outbox;
+	}
+
+	/// Sends `text`. Returns false once the other side is gone. One that reads so slowly that a mebibyte waits for it counts as gone.
+	@send public bool send(string text) {
+		return !self.hasClosed.get() && self.outbox.put(HTTPMessage(WS_TEXT, text, null));
+	}
+
+	/// Sends a message of bytes.
+	@send public bool sendBytes(const MemoryRange<u8> bytes) {
+		return self.sendFrame(WS_BINARY, bytes);
+	}
+
+	/// Whether messages can still be sent, as far as anybody knows.
+	@send public bool isOpen { get => !self.outbox.isClosed; }
+
+	/// Ends the connection after what was sent, and tells the other side why.
+	@send public void close(i32 code = 1000, string reason = "") {
+		if (code != WS_CLOSE_NORMAL && code != WS_CLOSE_GOING_AWAY && (code < 1007 || code > 4999 || code > 1014 && code < 3000)) {
+			throw InvalidArgumentError(f"a web socket can't be closed with the code {code}");
+		}
+		if (reason.length > WS_MAX_CONTROL_BYTES - 2) {
+			throw InvalidArgumentError(f"the reason for closing a web socket has at most {WS_MAX_CONTROL_BYTES - 2} bytes");
+		}
+		self.sendCode(code, reason);
+	}
+
+	/// Sends a close frame with a code that only the protocol itself may use.
+	@send void sendCode(i32 code, string reason = "") {
+		MemoryRange<u8> payload = MemoryRange.allocate<u8>(2 + reason.length);
+		Bytes.writeU16BE(payload, 0, u16(code));
+		reason.copyIntoRange(payload.sliceFrom(2));
+		self.sendClose(payload);
+	}
+
+	/// Sends a close frame, if none was sent yet, and nothing after it.
+	@send void sendClose(const MemoryRange<u8> payload) {
+		if (self.hasClosed.trySet(false, true)) {
+			self.outbox.put(HTTPMessage(WS_CLOSE, null, payload.clone()));
+			self.outbox.close();
+		}
+	}
+
+	@send bool sendFrame(u8 kind, const MemoryRange<u8> bytes) {
+		return !self.hasClosed.get() && self.outbox.put(HTTPMessage(kind, null, bytes.clone()));
+	}
+}
+
+/// The four bytes of a mask as `maskWebSocketBytes` takes them.
+u32 webSocketMask(const MemoryRange<u8> bytes) {
+	return u32(bytes[0]) | (u32(bytes[1]) << 8) | (u32(bytes[2]) << 16) | (u32(bytes[3]) << 24);
+}
+
+/// What a server answers to the key of a client, which shows that it knows web sockets.
+string webSocketAccept(string key) {
+	SHA1 digest = SHA1();
+	digest.update(f"{key}{WS_KEY_END}".toBytes());
+	return Base64.encode(digest.finish());
+}
+
+/// Checks that `request` opens a web socket (RFC 6455, 4.2.1), and returns the answer that opens it. Throws an `HTTPError` if it doesn't.
+///
+/// The answer to one that asks for something else says what this server has here.
+HTTPResponse acceptWebSocket(HTTPRequest request) {
+	HTTPHeaders headers = request.headers;
+	if (request.method != HTTPMethod.Get || !headers.lists("Upgrade", "websocket") || !headers.lists("Connection", "upgrade")) {
+		return webSocketRefusal("this address is for web sockets");
+	}
+	if (headers["Sec-WebSocket-Version"] != "13") {
+		return webSocketRefusal("this server speaks version 13 of web sockets");
+	}
+	string key = headers["Sec-WebSocket-Key"] || "";
+	bool isKey = false;
+	try {
+		isKey = headers.count("Sec-WebSocket-Key") == 1 && Base64.decode(key).length == WS_KEY_BYTES;
+	} catch (IError notBase64) {}
+	if (!isKey) {
+		throw HTTPError(400, "a web socket needs a key of 16 bytes");
+	}
+	HTTPResponse response = HTTPResponse(HTTP_STATUS_SWITCHING);
+	response.headers.add("Upgrade", "websocket");
+	response.headers.add("Connection", "Upgrade");
+	response.headers.add("Sec-WebSocket-Accept", webSocketAccept(key));
+	return response;
+}
+
+/// A new key for a client's request, which the answer has to match.
+string webSocketKey() {
+	return Base64.encode(SystemRandom.bytes(WS_KEY_BYTES));
+}
+
+/// Adds to `headers` what asks a server for a web socket (RFC 6455, 4.1).
+void askForWebSocket(HTTPHeaders headers, string key) {
+	headers.set("Upgrade", "websocket");
+	headers.set("Connection", "Upgrade");
+	headers.set("Sec-WebSocket-Version", "13");
+	headers.set("Sec-WebSocket-Key", key);
+	// No extension is written here, so none may be offered.
+	headers.remove("Sec-WebSocket-Extensions");
+}
+
+/// Says what is wrong with the answer to a request with the headers `asked`, or null if it opens the web socket (RFC 6455, 4.1).
+string? whyNoWebSocket(HTTPResponse response, HTTPHeaders asked, string key) {
+	HTTPHeaders headers = response.headers;
+	if (response.statusCode != HTTP_STATUS_SWITCHING) {
+		return f"the server answered with status {response.statusCode}";
+	}
+	if (!headers.lists("Upgrade", "websocket") || !headers.lists("Connection", "upgrade")) {
+		return "the server switched to something that isn't a web socket";
+	}
+	if (headers.count("Sec-WebSocket-Accept") != 1 || headers["Sec-WebSocket-Accept"] != webSocketAccept(key)) {
+		return "the server's answer doesn't match the key of the request";
+	}
+	if (headers.has("Sec-WebSocket-Extensions")) {
+		return "the server uses an extension that nobody asked for";
+	}
+	string? chosen = headers["Sec-WebSocket-Protocol"];
+	if (chosen != null && (headers.count("Sec-WebSocket-Protocol") != 1 || chosen.isEmpty || !asked.lists("Sec-WebSocket-Protocol", chosen))) {
+		return "the server chose a protocol that nobody asked for";
+	}
+	return null;
+}
+
+HTTPResponse webSocketRefusal(string text) {
+	HTTPResponse refusal = HTTPResponse.withText(426, text);
+	refusal.headers.add("Upgrade", "websocket");
+	refusal.headers.add("Connection", "Upgrade");
+	refusal.headers.add("Sec-WebSocket-Version", "13");
+	return refusal;
+}
+
+/// A web socket over a connection, once both sides have agreed on it. Everything that it sends goes through the outbox, so that no frame gets
+/// into the middle of another one.
+class WebSocketSession implements IHTTPSession {
+	private const HTTPOutboxReader outgoing;
+	private const WebSocketSender sender;
+	private const WebSocketListener listener;
+	private const bool isServer;
+	private const WebSocketMessage message = WebSocketMessage();
+	private const WebSocketReader reader;
+	private bool heardClose = false;
+	private bool wroteClose = false;
+	/// The mask of the message that goes out, at a client, and the random bytes for the next ones.
+	private u32 mask = 0;
+	private MemoryRange<u8> masks;
+	private i64 masksUsed;
+	private bool toldListener = false;
+	private bool ended = false;
+	/// When something came last, and whether the other side was asked for a sign since then.
+	private i64 heardAt;
+	private bool hasAsked = false;
+	/// When the other side has to have answered the close frame.
+	private i64? closeUntil = null;
+
+	WebSocketSession(HTTPOutbox outbox, WebSocketListener listener, bool isServer, i64 maxMessageBytes, i64 now) {
+		self.outgoing = HTTPOutboxReader(outbox);
+		self.sender = WebSocketSender(outbox);
+		self.isServer = isServer;
+		self.listener = listener;
+		self.reader = WebSocketReader(isServer, maxMessageBytes);
+		self.heardAt = now;
+		i64 size = isServer ? 0 : WS_MASKS_BYTES;
+		self.masks = MemoryRange.allocate<u8>(size);
+		self.masksUsed = size;
+	}
+
+	/// Four random bytes that nobody can guess, for the mask of one message.
+	private MemoryRange<u8> newMask() {
+		if (self.masksUsed == self.masks.length) {
+			SystemRandom.fill(self.masks);
+			self.masksUsed = 0;
+		}
+		self.masksUsed += 4;
+		return self.masks.subrange(self.masksUsed - 4, 4);
+	}
+
+	public bool wantsInput() {
+		return !self.heardClose;
+	}
+
+	public bool isIdle() {
+		return self.outgoing.left == 0;
+	}
+
+	public bool isOver() {
+		return self.ended;
+	}
+
+	public IHTTPSession? next() {
+		return null;
+	}
+
+	public i64? deadline() {
+		return self.closeUntil || self.heardAt + (self.hasAsked ? 2 * WS_PING_NANOS : WS_PING_NANOS);
+	}
+
+	public void goOn(HTTPWire wire, i64 now) {
+		try {
+			while (!self.heardClose && self.outgoing.outbox.length < WIRE_OUTPUT_BYTES) {
+				WebSocketEvent? event = self.reader.next(wire.input);
+				if (event == null) {
+					if (wire.inputEnded) {
+						self.onEnd();
+						return;
+					}
+					break;
+				}
+				self.heardAt = now;
+				self.hasAsked = false;
+				self.take(event);
+			}
+		} catch (WebSocketError e) {
+			self.sender.sendCode(e.code);
+			self.heardClose = true;
+			self.tell(e.code, e.message());
+		}
+		self.send(wire);
+		if (self.outgoing.outbox.isFull) {
+			self.tell(WS_CLOSE_LOST, "the other side reads too slowly");
+			self.ended = true;
+		} else if (self.wroteClose && self.outgoing.left == 0) {
+			self.ended = self.heardClose;
+			self.closeUntil = self.closeUntil || now + WS_CLOSE_NANOS;
+		}
+	}
+
+	/// Puts what waits into the output, as far as there is room.
+	private void send(HTTPWire wire) {
+		while (wire.outputRoom() > WS_MAX_HEADER_BYTES) {
+			if (self.outgoing.left == 0) {
+				HTTPMessage? message = self.wroteClose ? null : self.outgoing.begin();
+				if (message == null) {
+					return;
+				}
+				self.wroteClose = message.kind == WS_CLOSE;
+				MemoryRange<u8>? mask = self.isServer ? null : self.newMask();
+				self.mask = mask == null ? 0 : webSocketMask(mask);
+				wire.output.keep(writeWebSocketHeader(wire.output.room(WS_MAX_HEADER_BYTES), message.kind, message.length(), mask));
+			}
+			i64 at = self.outgoing.begun;
+			MemoryRange<u8> part = self.outgoing.moveTo(wire.output, wire.outputRoom());
+			if (!self.isServer) {
+				maskWebSocketBytes(part, self.mask, at);
+			}
+		}
+	}
+
+	private void take(WebSocketEvent event) {
+		switch (event.kind) {
+			case WS_PING:
+				self.sender.sendFrame(WS_PONG, event.bytes);
+			case WS_PONG:
+				return;
+			case WS_CLOSE:
+				var (code, reason) = WebSocketReader.closeReason(event.bytes);
+				self.sender.sendClose(event.bytes.sliceTo(Math.min(event.bytes.length, 2)));
+				self.heardClose = true;
+				self.tell(code, reason);
+			default:
+				self.message.set(event);
+				self.listener.receive(self.message);
+		}
+	}
+
+	/// Tells the app how it ended, once.
+	private void tell(i32 code, string reason) {
+		if (!self.toldListener) {
+			self.toldListener = true;
+			self.listener.closed(code, reason);
+		}
+	}
+
+	public void onLate(HTTPWire wire, i64 now) {
+		if (self.closeUntil != null || self.hasAsked) {
+			self.onEnd();
+		} else {
+			self.hasAsked = true;
+			self.sender.sendFrame(WS_PING, MemoryRange.allocate<u8>(0));
+			self.send(wire);
+		}
+	}
+
+	public void stop() {
+		self.sender.close(WS_CLOSE_GOING_AWAY);
+	}
+
+	public void onEnd() {
+		self.ended = true;
+		self.outgoing.outbox.close();
+		self.tell(WS_CLOSE_LOST, "the connection is lost");
+	}
+}

@@ -1,0 +1,154 @@
+//! Sends large bodies both ways, and breaks connections in the middle of one.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Time.Clock;
+import Library.Crypto.X509Certificate;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr, TCP, TLSConfig};
+import Library.System.{Directory, File, Path};
+import Library.Testing.Expect;
+import NetChecks.Report;
+
+const i64 MEGABYTE = 1048576;
+/// How long the bytes go on before they repeat. It's a prime, so that no piece of a body looks like the one before.
+const i64 PERIOD = 65521;
+
+/// The bytes of a large body from `at` on, which differ by their place.
+void fillBody(MemoryRange<u8> into, i64 at) {
+	for (i64 i = 0; i < into.length; i += 1) {
+		i64 place = (at + i) % PERIOD;
+		into[i] = u8((place ^ (place >> 8)) & 0xFF);
+	}
+}
+
+/// Whether `bytes` are those of a large body from `at` on.
+bool isBody(const MemoryRange<u8> bytes, i64 at) {
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		i64 place = (at + i) % PERIOD;
+		if (bytes[i] != u8((place ^ (place >> 8)) & 0xFF)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Sends a body of `length` bytes to a server, which looks at it as it comes, and gets a file of the same bytes back.
+void sendsLarge(HTTPServer server, HTTPClient client, string url, i64 length) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(length);
+	fillBody(body, 0);
+	Expect.equal(client.post(f"{url}/look", body).bodyText(), f"{length} true");
+	HTTPResponse got = client.get(f"{url}/files/large");
+	Expect.equal(got.statusCode, 200);
+	Expect.equal(got.body.length, length);
+	Expect.isTrue(isBody(got.body, 0), "the file came with other bytes");
+	client.stop();
+	server.stop(LIMIT_MS);
+}
+
+/// Runs `work` with the routes for large bodies. The file that they send has `length` bytes.
+void withLarge(i64 length, Function<void(HTTPRoutes)> work) {
+	string folder = Directory.makeTempDir("net_large_");
+	try {
+		File file = File.create(Path.join(folder, "large"));
+		try {
+			MemoryRange<u8> piece = MemoryRange.allocate<u8>(MEGABYTE);
+			for (i64 at = 0; at < length; at += MEGABYTE) {
+				fillBody(piece, at);
+				file.writeAll(piece);
+			}
+		} finally {
+			file.close();
+		}
+		HTTPRoutes routes = HTTPRoutes();
+		routes.files("/files", folder);
+		routes.upload(HTTPMethod.Post, "/look", (request) => {
+			i64 count = 0;
+			bool same = true;
+			return HTTPUpload((bytes) => {
+				same = same && isBody(bytes, count);
+				count += bytes.length;
+			}, () => HTTPResponse.withText(200, f"{count} {same}"));
+		});
+		work(routes);
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+/// A client leaves in the middle of what it uploads: the app hears of it, and the server goes on.
+void clientBreaks() {
+	Atomic<i64> came = Atomic<i64>(0);
+	Atomic<i64> cancelled = Atomic<i64>(0);
+	HTTPRoutes routes = HTTPRoutes();
+	routes.get("/", (request) => HTTPResponse.withText(200, "here"));
+	routes.upload(HTTPMethod.Post, "/look", (request) => HTTPUpload((bytes) => {
+		came.add(bytes.length);
+	}, () => HTTPResponse(200), () => {
+		cancelled.add(1);
+	}));
+	HTTPServer server = HTTPServer.start(ownAddress(false), routes);
+	TCPStream breaking = TCPStream.connect(server.address, LIMIT_MS);
+	try {
+		breaking.writeText(f"POST /look HTTP/1.1\r\nHost: {server.address}\r\nContent-Length: {MEGABYTE}\r\n\r\n");
+		breaking.writeAll(MemoryRange.allocate<u8>(MEGABYTE / 2));
+		i64 end = Clock.monotonicMillis() + i64(LIMIT_MS);
+		while (came.get() < MEGABYTE / 2 && Clock.monotonicMillis() < end) {
+			Clock.sleepMillis(1);
+		}
+	} finally {
+		breaking.close();
+	}
+	i64 end = Clock.monotonicMillis() + i64(LIMIT_MS);
+	while (cancelled.get() == 0 && Clock.monotonicMillis() < end) {
+		Clock.sleepMillis(1);
+	}
+	Expect.equal(came.get(), MEGABYTE / 2);
+	Expect.equal(cancelled.get(), 1);
+	HTTPClient client = HTTPClient();
+	Expect.equal(client.get(f"http://{server.address}/").bodyText(), "here");
+	client.stop();
+	server.stop(LIMIT_MS);
+}
+
+/// A server leaves in the middle of its answer: the client says so and gives back nothing that is only a part.
+void serverBreaks() {
+	TCPListener listener = TCPListener.bind(ownAddress(false));
+	try {
+		string url = f"http://{listener.localAddr()}/";
+		Task<string> asking = spawn(() => {
+			try {
+				return f"{HTTPClient().get(url).body.length} bytes";
+			} catch (IError e) {
+				return e.message();
+			}
+		});
+		TCPStream client = nextClient(listener);
+		try {
+			client.read(MemoryRange.allocate<u8>(MEGABYTE));
+			client.writeText("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nonly this");
+		} finally {
+			client.close();
+		}
+		Expect.equal(asking.join(), "truncated HTTP body");
+	} finally {
+		listener.close();
+	}
+}
+
+public void checkLoad(Report report, i64 megabytes) {
+	report.check(f"server: {megabytes} MB each way over HTTP/1.1", () => withLarge(megabytes * MEGABYTE, (routes) => {
+		HTTPServer server = HTTPServer.start(ownAddress(false), routes);
+		HTTPClientConfig config = HTTPClientConfig();
+		config.maxBodyBytes = megabytes * MEGABYTE;
+		sendsLarge(server, HTTPClient(config), f"http://{server.address}", megabytes * MEGABYTE);
+	}));
+	report.check(f"server: {megabytes} MB each way over HTTP/2 and TLS", () => withLarge(megabytes * MEGABYTE, (routes) => {
+		string certificate = File.readText(CERTIFICATE);
+		HTTPServer server = HTTPServer.start(ownAddress(false), routes, tls = TLSServerConfig.fromPEM(certificate, File.readText(KEY)));
+		HTTPClientConfig config = HTTPClientConfig();
+		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(certificate)[0].rawDER];
+		config.maxBodyBytes = megabytes * MEGABYTE;
+		sendsLarge(server, HTTPClient(config), f"https://localhost:{server.address.port}", megabytes * MEGABYTE);
+	}));
+	report.check("server: a client that leaves in the middle of an upload", clientBreaks);
+	report.check("HTTP: a server that leaves in the middle of its answer", serverBreaks);
+}

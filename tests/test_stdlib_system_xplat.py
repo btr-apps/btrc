@@ -198,7 +198,10 @@ void main() {
                         "GetConsoleMode",
                     ):
                         self.assertIn(api, joined_c, f"Expected real Win32 API `{api}` in emitted C")
-                    for forbidden in ("SetStdHandle", "PeekNamedPipe", "OpenProcess", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
+                    # Only a process that another program started is opened by its number. A child's handle comes with it.
+                    self.assertEqual([p for p in r_app.outputs if "OpenProcess" in Path(p).read_text()
+                                      and "ProcessTable" not in p and "RawWinProc" not in p], [])
+                    for forbidden in ("SetStdHandle", "PeekNamedPipe", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
                         self.assertNotIn(forbidden, joined_c, f"Forbidden workaround `{forbidden}` still present in Windows C")
 
                     windows.compile(r_app.outputs, td)
@@ -262,8 +265,8 @@ void main() {
 	MutexGuard<bool> guard = isReady.lock();
 	try {
 		cv.wait(guard);
-	} catch (StateError e) {
-		waitUnsupported = e.message().contains("unsupported");
+	} catch (PlatformError e) {
+		waitUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 
 	PowerState ps = PowerState.current();
@@ -290,13 +293,14 @@ void main() {
 	Env.unset("BTRC_WEB_KEY");
 	string cfg = ApplicationDirectories.configDir("btrc");
 
-	bool fileUnsupported = !File.exists("demo.txt");
+	// The page of a test gives its program a folder, so there are files here, and this one is missing.
+	bool fileMissing = !File.exists("demo.txt");
 	try {
 		File f = File.openRead("demo.txt");
 		f.close();
-		fileUnsupported = false;
+		fileMissing = false;
 	} catch (PlatformError e) {
-		fileUnsupported = fileUnsupported && e.kind == ErrorKind.Unsupported;
+		fileMissing = fileMissing && e.kind == ErrorKind.NotFound;
 	}
 	bool dirUnsupported = false;
 	try {
@@ -330,7 +334,7 @@ void main() {
 	bool usageUnknown = !snap.hasUsage && JSON.stringify(snap.toJSONValue(), sortKeys = true).contains("\\"rss_bytes\\": null");
 	bool ttyFalse = !Terminal.isTTY();
 	string styled = Terminal.style("web", SGRStyle.Bold);
-	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOS.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
+	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOS.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileMissing}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
 }
 """)
             with real_headers.system("web", self) as web:
