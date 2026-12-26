@@ -18,7 +18,8 @@ class FirstUse(Programs):
 void main() {}
 """, ["Main.btrc:2:37: E0136: 'count' forbids 'throws', reached 'throws' via count > Table.all > Vector.push",
       "Main.btrc:2:37: E0136: 'count' forbids 'allocates', reached 'allocates' via count > Table.all",
-      "Main.btrc:2:37: E0136: 'count' forbids 'blocks', reached 'blocks' via count > Table.all"])
+      "Main.btrc:2:37: E0136: 'count' forbids 'blocks', reached 'blocks' via count > Table.all: 'Table.all' is made when it's first used, "
+      "and another thread may be making it then: read it before, and give this code the object in a variable or a field"])
 
     def test_a_field_that_needs_itself_is_an_error(self):
         self.reports("""class Names { public static Vector<string> all = [Table.first()]; public static i64 count() { return Names.all.length; } }

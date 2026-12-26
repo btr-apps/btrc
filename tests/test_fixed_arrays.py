@@ -755,7 +755,7 @@ void main() {}
 
     def test_a_static_text_keeps_its_value(self):
         """Another thread could be reading the text while an assignment ends it."""
-        why = "is one value for all threads, so it can't be assigned: a field of an object can"
+        why = "is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it"
         self.reports("""struct Row { public string name = ""; public i32 code = 0; }
 class Table {
 	public static string title = "a";

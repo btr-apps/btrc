@@ -11,3 +11,11 @@ public string valueTextOf(ControlHost host, Handle<View> node) {
 	@ui Function<string()>? text = own.valueText;
 	return text != null ? text() : "";
 }
+
+/// The same for a system whose own words for a slider are its number between 0 and 1: then it's the part of the way in percent.
+public string spokenValueOf(ControlHost host, Handle<View> node) {
+	string said = valueTextOf(host, node);
+	f64 least = host.tree.minValueOf(node);
+	f64 whole = host.tree.maxValueOf(node) - least;
+	return said != "" || whole <= 0.0 ? said : f"{i64(Math.round(100.0 * (host.tree.valueOf(node) - least) / whole))}%";
+}
