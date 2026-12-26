@@ -1,0 +1,67 @@
+//! TextColors: whether the texts of this app have the system's own colors, and how well a person can read them.
+
+import Library.Image.Color;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{UI, View};
+import PhoneApp.{Finger, RawFinger};
+
+/// `UIAccessibilityContrastHigh`.
+const i64 HIGH = 1;
+
+struct SystemText {
+	const Ink ink;
+	const string words;
+	const UIColor color;
+}
+
+/// A text for each color that a text can have, with the color that UIKit has for that.
+Vector<SystemText> systemTexts() {
+	return [
+		SystemText(Ink.TextPrimary, "Usual", UIColor_labelColor()),
+		SystemText(Ink.TextSecondary, "Less important", UIColor_secondaryLabelColor()),
+		SystemText(Ink.Danger, "Dangerous", UIColor_systemRedColor()),
+		SystemText(Ink.Accent, "Accent", UIColor_systemBlueColor()),
+	];
+}
+
+View textsInColors() {
+	Vector<View> texts = [];
+	for text in systemTexts() {
+		texts.push(UI.label(text.words).color(text.ink));
+	}
+	return UI.column(texts);
+}
+
+Color colorIn(UIColor color, UITraitCollection traits) {
+	var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(color, traits));
+	return Color(partOf(red), partOf(green), partOf(blue), partOf(alpha));
+}
+
+u8 partOf(f64 share) {
+	return u8(Math.round(Math.clamp(share, 0.0, 1.0) * 255.0));
+}
+
+/// Asks for more contrast as the system does when a person switches it on in Settings: through the scene, whose windows get it from there.
+void askForMoreContrast() {
+	UIWindowScene? scene = UIWindow_windowScene(Finger().window);
+	if (scene != null) {
+		UIMutableTraits_setAccessibilityContrast(UIWindowScene_traitOverrides(scene), HIGH);
+	}
+}
+
+/// Which texts have another color than UIKit has for them now, and the least contrast of all.
+string sayColors() {
+	Finger finger = Finger();
+	UITraitCollection traits = UIView_traitCollection(finger.window);
+	Color ground = colorIn(UIColor_systemBackgroundColor(), traits);
+	Vector<string> wrong = [];
+	f64 least = 21.0;
+	for text in systemTexts() {
+		Color wanted = colorIn(text.color, traits);
+		if (colorIn(UILabel_textColor(finger.labelOf(text.words)), traits) != wanted) {
+			wrong.push(text.words);
+		}
+		least = Math.min(least, wanted.over(ground).contrast(ground));
+	}
+	return f"{wrong.isEmpty ? "the system's" : f"not the system's: {string.join(wrong, ", ")}"}, at least {Math.round(least * 100.0) / 100.0} to 1";
+}

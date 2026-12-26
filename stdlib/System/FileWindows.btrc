@@ -72,10 +72,6 @@ class PlatformFileHandle {
 		self.filePath = path;
 	}
 
-	~PlatformFileHandle() {
-		self.close();
-	}
-
 	private static PlatformFileHandle openWin(string path, u32 access, u32 creation, u32 mode = PERMISSION_BITS, bool empty = false) {
 		try {
 			// The rights and attributes count only for a file that is new.

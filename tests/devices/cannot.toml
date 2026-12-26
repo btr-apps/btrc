@@ -81,7 +81,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["android", "android-10", "windows"]
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",
 ]
@@ -91,6 +91,13 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10"]
 tests = [
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
+]
+
+[[cannot]]
+why = "looks at this computer: gives its C compiler an option, and a build for a page uses zig"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_the_address_sanitizer_finds_nothing",
 ]
 
 [[cannot]]
@@ -263,6 +270,7 @@ tests = [
 	"setUpClass (tests.test_net_sockets.TestNames)",
 	"setUpClass (tests.test_net_sockets.TestSockets)",
 	"setUpClass (tests.test_net_trust.TestTrust)",
+	"setUpClass (tests.test_stdlib_tls_blocked_peer.TestBlockedPeer)",
 	"setUpClass (tests.test_stdlib_tls_records.TestRecordPath)",
 	"tests.test_crypto_answers.TestBrokenRandomSource.test_nothing_goes_on_without_random_numbers",
 	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello",
@@ -283,6 +291,8 @@ tests = [
 	"tests.test_stdlib_tls.TestStdlibTls13.test_closes_obligations_and_cross_target_check_only",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_hello_retry_request_key_share_rules",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_pure_btrc_tls13_loopback_p384_mtls_exporter_ipv6_timeout_and_hrr",
+	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_an_openssl_client_with_p384_and_a_certificate_of_its_own",
+	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_live_openssl3_interop_p384_mtls_https_redirects_gzip_and_s_server",
 	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_client",
 	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_server",
 	"tests.test_stdlib_x509.TestStdlibX509AndCrypto.test_asn1_hardening_and_x509_v3_critical_nameconstraints_dfs_and_truststore",
@@ -347,6 +357,7 @@ tests = [
 why = "a page has no processes, no environment and no POSIX"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
+	"setUpClass (tests.test_system_process.TestSystemProcess)",
 	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection",
 	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
@@ -365,6 +376,24 @@ why = "looks at this computer: limits the memory of the program there, and a bro
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises",
+]
+
+[[cannot]]
+why = "looks at this computer: at the memory and the registers of the process that it starts there, which has no secret of the page"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_crypto_memory.TestNoCompilerRemovesAWipe.test_a_wiped_key_is_gone",
+	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_in_memory_that_was_given_back",
+	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_on_the_stack_or_in_a_register",
+]
+
+[[cannot]]
+why = "this page has no threads, so nothing can wait in it"
+on = ["chrome-one-thread"]
+tests = [
+	"tests.test_crypto_threads.TestSharedKeys.test_everything_with_a_secret_ends_on_any_thread",
+	"tests.test_crypto_threads.TestSharedKeys.test_the_thread_sanitizer_finds_nothing",
+	"tests.test_crypto_threads.TestSharedKeys.test_threads_sign_with_the_same_keys",
 ]
 
 [[cannot]]

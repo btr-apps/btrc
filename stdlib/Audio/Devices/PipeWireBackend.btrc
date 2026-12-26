@@ -1,14 +1,16 @@
 //! PipeWireBackend: audio on Linux through PipeWire (`pipewire/pipewire.h`), which mixes the sound of all programs.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.PipeWireGraph;
 import Library.Audio.Devices.PipeWireStream;
 import Library.Audio.Devices.Linux.RawPipeWire;
 
 /// Native Linux backend.
-public class PipeWireBackend implements IAudioDeviceBackend {
+public class PipeWireBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 	public const AudioBackendKind kind = AudioBackendKind.PipeWire;
+	const AudioSystemNews news;
 	PipeWireGraph graph;
 	/// Changes of the graphs that others took the place of.
 	i64 earlierChanges = 0;
@@ -19,7 +21,9 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 			throw PipeWireUnavailableError("this computer has no PipeWire library");
 		}
 		pw_init(null, null);
-		self.graph = PipeWireGraph.open();
+		AudioSystemNews news = AudioSystemNews();
+		self.news = news;
+		self.graph = PipeWireGraph.open(news);
 	}
 
 	public string name { get => "PipeWire"; }
@@ -28,7 +32,7 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 	/// Streams that run keep the connection that they were opened on.
 	private PipeWireGraph connected() {
 		if (self.graph.isOutdated) {
-			PipeWireGraph fresh = PipeWireGraph.open();
+			PipeWireGraph fresh = PipeWireGraph.open(self.news);
 			self.earlierChanges += self.graph.objects.version;
 			self.graph = fresh;
 		}
@@ -44,6 +48,13 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 			return [];
 		}
 	}
+
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+	}
+
+	/// The daemon tells of every object that comes and goes, for as long as it runs.
+	public bool isListening { get => !self.graph.isOutdated; }
 
 	public i64 deviceVersion() {
 		try {
