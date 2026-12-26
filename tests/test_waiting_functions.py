@@ -78,6 +78,10 @@ SOUNDS_ONLY = """
     UIViewController.sheetPresentationController UIViewController.setModalPresentationStyle: UIPresentationController.setDelegate:
     UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents
     UISheetPresentationController.setPrefersGrabberVisible: UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:
+    android/os/Handler.sendEmptyMessage android/os/Handler.sendEmptyMessageDelayed android/view/View.sendAccessibilityEvent
+    android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
+    android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
+    android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}
