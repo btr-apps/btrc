@@ -1,12 +1,11 @@
 """The threads that run `parallel for`: the deque they steal from, who takes part, how a loop ends, and what it costs."""
 
-import os
 import subprocess
 import unittest
-from unittest import mock
 
 from test_soundness import Programs
 from manifests import manifest
+from shared_tools import thread_sanitizer
 
 # A module that a test puts into its own copy of Core, because the deque and the seats aren't public.
 PROBE = """
@@ -285,14 +284,7 @@ class Pools(Programs):
             var (wrong, stolen) = Probe.race(30000, 7);
             Console.print(wrong);
             Console.print(loops(20));""",), LOOPS, "Gallery", {})
-        checked, trial = workspace.root / "checked-cc", workspace.root / "trial"
-        checked.write_text('#!/bin/sh\nexec "${CC_BELOW:-cc}" -fsanitize=thread "$@"\n')
-        checked.chmod(0o755)
-        tried = subprocess.run([str(checked), "-x", "c", "-", "-o", str(trial)], text=True, capture_output=True,
-                               input="int main(void) { return 0; }\n")
-        if tried.returncode or subprocess.run([str(trial)], capture_output=True).returncode:
-            self.skipTest("a program with ThreadSanitizer does not build or run here")
-        with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
+        with thread_sanitizer(self, workspace.root):
             workspace.store = workspace.root / "store"
             result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
