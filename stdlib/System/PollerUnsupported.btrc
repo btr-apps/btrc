@@ -1,0 +1,33 @@
+//! A browser, which has no handles that a program could wait for.
+
+import Library.Core.Concurrency.AtomicArray;
+import Library.System.Poller;
+
+/// Stands for the system's side of a `Poller`, and can't be made.
+class PlatformPoller {
+	PlatformPoller(AtomicArray<i64> handles) {
+		throw PlatformError("Poller", kind = ErrorKind.Unsupported, detail = "this system has no way to wait for many handles at once");
+	}
+
+	@send i64 add(i64 handle, u32 place, u32 use) {
+		return 0;
+	}
+
+	@send i64 awaitNext(i64 handle, u32 place, u32 use, bool wantsRead, bool wantsRoom) {
+		return 0;
+	}
+
+	@noThrow @send void remove(i64 handle, u32 place) {}
+
+	@send void wake() {}
+
+	@send static i64 room(i64 count) {
+		return count;
+	}
+
+	@send (i64, bool) wait(i64 raw, MemoryRange<PollEvent> into, i64? nanos) {
+		return (0, false);
+	}
+
+	@closes @noThrow @send void close() {}
+}

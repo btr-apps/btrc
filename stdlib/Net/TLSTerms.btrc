@@ -1,0 +1,175 @@
+//! TLSTerms: what the handshakes of a client and of a server need of their configuration.
+
+import Library.Crypto.X509Certificate;
+import Library.Crypto.X509Chain;
+import Library.Crypto.X509Identity;
+import Library.Crypto.X509Key;
+import Library.Net.TLSConfig;
+import Library.Net.TLSKeySchedule;
+import Library.Net.TLSWireCodec;
+import Library.Net.TLSWireTable;
+import Library.Net.TrustStore;
+
+/// A configuration, made ready for handshakes. Nothing of it changes, so any number of threads can shake hands with it at once.
+class TLSTerms {
+	private const X509PrivateKey? key;
+	/// The message with this side's certificates, which is the same for each peer. Without a key it has none.
+	private const MemoryRange<u8> certificates;
+	private const Vector<TLSCipherSuite> suites;
+	private const Vector<TLSNamedGroup> groups;
+	private const Vector<string> protocols;
+	private const i64? time;
+	private const TLSTimeouts limits;
+
+	TLSTerms(X509Identity? identity, Vector<TLSCipherSuite> suites, Vector<TLSNamedGroup> groups, Vector<string> protocols, i64? time, TLSTimeouts limits) {
+		self.key = identity == null ? null : identity.privateKey;
+		self.certificates = TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), identity == null ? Vector<const MemoryRange<u8>>() : identity.chainDER);
+		self.suites = suites.clone();
+		self.groups = groups.clone();
+		self.protocols = protocols.clone();
+		self.time = time;
+		self.limits = limits;
+	}
+
+	/// The suites, groups and protocols that this side takes, the one that it likes best first, and null behind the last.
+	@send TLSCipherSuite? cipherSuite(i64 at) {
+		return at < self.suites.length ? self.suites[at] : null;
+	}
+
+	@send TLSNamedGroup? group(i64 at) {
+		return at < self.groups.length ? self.groups[at] : null;
+	}
+
+	@send string? protocol(i64 at) {
+		return at < self.protocols.length ? self.protocols[at] : null;
+	}
+
+	/// All of them, for a client, which offers them to the server.
+	@exclusive @send Vector<TLSCipherSuite> allCipherSuites() {
+		return self.suites.clone();
+	}
+
+	@exclusive @send Vector<TLSNamedGroup> allGroups() {
+		return self.groups.clone();
+	}
+
+	@exclusive @send Vector<string> allProtocols() {
+		return self.protocols.clone();
+	}
+
+	/// What kind of key this side has, or null if it has none, and whether that is one of RSA that signs only with PSS.
+	@send X509PublicKeyKind? keyKind() {
+		X509PrivateKey? key = self.key;
+		return key == null ? null : key.kind;
+	}
+
+	@send bool isPSSOnly() {
+		X509PrivateKey? key = self.key;
+		return key != null && key.isPSSOnly;
+	}
+
+	/// The one algorithm that the parameters of an RSASSA-PSS key allow, or null if they don't say.
+	@send X509SignatureAlgorithm? pssRequired() {
+		X509PrivateKey? key = self.key;
+		return key == null ? null : key.pssRequiredAlgo;
+	}
+
+	@exclusive @send MemoryRange<u8> sign(TLSSignatureScheme scheme, @exclusive MemoryRange<u8> content) {
+		X509PrivateKey? key = self.key;
+		if (key == null) {
+			throw TLSError("a signature without a key", TLSAlertDescription.InternalError);
+		}
+		return key.sign(tlsSignatureSchemeToX509(scheme), content);
+	}
+
+	@exclusive @send MemoryRange<u8> certificateMessage() {
+		return self.certificates.clone();
+	}
+
+	/// The time at which the peer's certificate has to be valid, if it's another one than now.
+	@send i64? verificationTimeUnix() {
+		return self.time;
+	}
+
+	@send TLSTimeouts timeouts() {
+		return self.limits;
+	}
+}
+
+/// What a server shakes hands with.
+class TLSServerTerms extends TLSTerms {
+	private const bool demandsCertificate;
+	/// The certificates that a client's chain has to end in, or null if no client is asked for one.
+	private const TrustAnchors? clientAnchors;
+	private const bool retries;
+
+	TLSServerTerms(TLSServerConfig config) {
+		super(config.identity, config.cipherSuites, config.supportedGroups, config.alpnProtocols, config.verificationTimeUnix, TLSTimeouts(config.handshakeTimeoutMs, config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs));
+		self.demandsCertificate = config.requireClientCert;
+		self.clientAnchors = config.clientTrustStore?.anchors();
+		self.retries = config.alwaysRetries;
+	}
+
+	/// Whether a client has to show a certificate, and whether it's asked for one.
+	@send bool requiresClientCert() {
+		return self.demandsCertificate;
+	}
+
+	@send bool asksForCertificate() {
+		return self.clientAnchors != null;
+	}
+
+	/// Checks the certificates of a client, `TrustAnchors.joined`, and returns its own.
+	@exclusive @send X509Certificate verifyClient(@exclusive const MemoryRange<u8> chain) {
+		TrustAnchors? anchors = self.clientAnchors;
+		if (anchors == null) {
+			throw TLSError("a client certificate that nobody asked for", TLSAlertDescription.InternalError);
+		}
+		return anchors.verifyPeerChain(chain, "", self.verificationTimeUnix(), false, true);
+	}
+
+	/// Whether every client has to begin twice, which only tests want.
+	@send bool alwaysRetries() {
+		return self.retries;
+	}
+}
+
+/// What a client shakes hands with. The server's name isn't a part of it, so one of these is enough for a client with many servers.
+class TLSClientTerms extends TLSTerms {
+	/// Who decides about the server's certificate, or null for the system.
+	private const ICertificateVerifier? verifier;
+	private const SystemTrustCache systemTrust;
+	private const bool verifies;
+	private const bool wantsOCSP;
+
+	TLSClientTerms(TLSConfig config) {
+		super(config.identity, config.cipherSuites, config.supportedGroups, config.alpnProtocols, config.verificationTimeUnix, TLSTimeouts(config.handshakeTimeoutMs, config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs));
+		ICertificateVerifier? verifier = config.certificateVerifier;
+		TrustStore? pinned = config.trustStore;
+		if (verifier == null && pinned != null) {
+			verifier = pinned.anchors();
+		}
+		self.verifier = verifier;
+		self.systemTrust = config.systemTrust;
+		self.verifies = config.verifyCertificates;
+		self.wantsOCSP = config.requestOCSPStapling;
+	}
+
+	/// Whether the server's certificate is checked, and whether the server is asked for an OCSP response with it.
+	@send bool verifiesServer() {
+		return self.verifies;
+	}
+
+	@send bool requestsOCSP() {
+		return self.wantsOCSP;
+	}
+
+	/// Checks the certificates of the server `serverName`, `TrustAnchors.joined`, and returns its own.
+	@exclusive @send X509Certificate verifyServer(@exclusive const MemoryRange<u8> chain, string serverName) {
+		if (serverName.isEmpty) {
+			throw TLSCertificateError("TLS server certificate verification requires a non-empty serverName", X509VerifyStatus.HostnameMismatch);
+		}
+		ICertificateVerifier verifier = self.verifier || self.systemTrust.verifier();
+		return verifier.verifyPeerChain(chain, serverName, self.verificationTimeUnix(), true, false);
+	}
+}

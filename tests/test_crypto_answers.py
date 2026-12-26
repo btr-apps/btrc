@@ -308,7 +308,7 @@ string make(string what) {
 				TLSStream.clientOverTransport(TCPStream.connect(there), config, "localhost").close();
 			} else {
 				TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
-				TLSServer.handshakeOverTransport(TCPStream.connect(there), config).close();
+				TLSStream.serverOverTransport(TCPStream.connect(there), config).close();
 			}
 		}
 		return "made";

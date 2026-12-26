@@ -47,7 +47,7 @@ void main() {
 	headers.add("X-Long", "x".repeat(Runtime.arg(3).parseI64() || 0));
 	i64 start = Clock.monotonicMillis();
 	try {
-		HTTPResponse got = HTTPClient(config).post(Runtime.arg(1), data, headers);
+		HTTPResponse got = HTTPClient(config).post(Runtime.arg(1), data.clone(), headers);
 		string said = got.body.length < 100 ? got.bodyText() : got.body == data ? "the same" : f"{got.body.length} other bytes";
 		Console.print(f"{got.statusCode} {said}");
 	} catch (PlatformError e) {

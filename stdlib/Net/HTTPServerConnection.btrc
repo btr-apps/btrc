@@ -1,0 +1,51 @@
+//! HTTPServerConnection: a connection of an `HTTPServer`, from its handshake on.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Duration;
+import Library.Crypto.X509Certificate;
+import Library.Net.HTTP;
+import Library.Net.HTTP1Session;
+import Library.Net.HTTP2ServerSession;
+import Library.Net.HTTPClientCertificate;
+import Library.Net.HTTPConnection;
+import Library.Net.HTTPService;
+import Library.Net.HTTPSocket;
+import Library.Net.HTTPWire;
+import Library.Net.SocketAddr;
+import Library.Net.TLS;
+import Library.Net.TLSTerms;
+import Library.System.Poller;
+
+/// Has one client of the server after the other.
+class HTTPServerConnection extends HTTPConnection {
+	private const HTTPService service;
+	private SocketAddr? address = null;
+
+	HTTPServerConnection(HTTPService service, PollPlace place) {
+		super(place, 2 * Math.max(service.limits.maxHeaderBytes, HTTP_CHUNK_BYTES), service.limits.minBytesPerSecond);
+		self.service = service;
+	}
+
+	override void open(HTTPArrival arrival, i64 now) {
+		self.address = arrival.peer;
+		HTTPSocket socket = arrival.socket;
+		TLSServerTerms? terms = (self.service.tls)();
+		if (terms != null) {
+			socket.startTLS(arrival.peer, terms);
+		}
+		self.take(socket, arrival.clientKey(), terms != null, after(now, self.service.limits.headerTimeoutMs), now);
+	}
+
+	override IHTTPSession begin(TLSStream? tls, i64 now) {
+		X509Certificate? shown = tls == null ? null : tls.peerCertificate;
+		HTTPPeer client = HTTPPeer(self.address, shown == null ? null : HTTPClientCertificate(shown));
+		if (tls != null && tls.alpnProtocol == "h2") {
+			return HTTP2ServerSession(self.service, self.place, client, now);
+		}
+		return HTTP1Session(self.service, self.place, client, now);
+	}
+
+	override bool mustStop() {
+		return self.service.isStopping.get();
+	}
+}

@@ -1,0 +1,89 @@
+//! Both ends of a pipe, or of two connected sockets, on systems with POSIX.
+
+import Library.Interop.Posix.FileDescriptor;
+import SystemChecks.RawHandles;
+import SystemChecks.SocketPair;
+
+/// What `makeEnds` can make.
+public Vector<string> endKinds() {
+	return ["a pipe", "a socket"];
+}
+
+/// One end. None of its calls waits.
+public class End {
+	@closes private const FileDescriptor file;
+
+	End(@closes FileDescriptor file) {
+		self.file = file;
+	}
+
+	~End() {
+		self.close();
+	}
+
+	@send public i64 handle { get => i64(self.file.raw()); }
+
+	/// How many bytes were there, 0 at the end, or null if nothing is there now.
+	@send public i64? read(MemoryRange<u8> room) {
+		try {
+			return self.file.readBytes(room);
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.WouldBlock) {
+				throw e;
+			}
+		}
+		return null;
+	}
+
+	/// How many bytes were taken, or null if there is no room now.
+	@send public i64? write(const MemoryRange<u8> data) {
+		try {
+			return self.file.writeBytes(data);
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.WouldBlock) {
+				throw e;
+			}
+		}
+		return null;
+	}
+
+	@closes @noThrow @send public void close() {
+		self.file.close();
+	}
+}
+
+/// What is written to `writer` comes out of `reader`. With sockets it also goes the other way.
+public class Ends {
+	public const End reader;
+	public const End writer;
+
+	Ends(@closes End reader, @closes End writer) {
+		self.reader = reader;
+		self.writer = writer;
+	}
+
+	~Ends() {
+		self.close();
+	}
+
+	@closes @noThrow public void close() {
+		self.reader.close();
+		self.writer.close();
+	}
+}
+
+void neverWait(FileDescriptor file) {
+	fcntl(file.raw(), i32(F_SETFL()), fcntl(file.raw(), i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
+}
+
+public Ends makeEnds(string kind) {
+	PipePair both = kind == "a pipe" ? PipePair.create() : socketPair();
+	try {
+		// A copy of a descriptor doesn't wait either.
+		neverWait(both.reader);
+		neverWait(both.writer);
+		return Ends(End(both.reader.duplicate()), End(both.writer.duplicate()));
+	} finally {
+		both.close();
+	}
+}
