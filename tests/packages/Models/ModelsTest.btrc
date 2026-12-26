@@ -1,0 +1,87 @@
+//! Small lit models move the same at every refresh rate, and are drawn only while they move.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.{CommandEncoder, Device, Format, RenderPassDesc, Settings};
+import Library.Testing.{Expect, Measure, Test};
+import Library.UI.Models.{Model, ModelLight, ModelMotion, ModelTiles};
+import Library.UI.Models.Objects;
+
+const i32 SIDE = 80;
+
+/// How far two motions are from each other at most, over all joints.
+f64 apart(ModelMotion a, ModelMotion b) {
+	f64 most = 0.0;
+	for (i64 i = 0; i < a.model.joints.length; i += 1) {
+		JointRows one = a.jointAt(i);
+		JointRows other = b.jointAt(i);
+		for off in [one.x - other.x, one.y - other.y, one.z - other.z] {
+			most = Math.max(most, f64(length(off)));
+		}
+	}
+	return most;
+}
+
+@test void everyRefreshRateGivesTheSameMotion() {
+	for model in [recordCrate(), recordPlayer(), cassette(), volumeKnob(), heart()] {
+		ModelMotion slow = ModelMotion(model);
+		ModelMotion fast = ModelMotion(model);
+		slow.change(true, false);
+		fast.change(true, false);
+		// After 0.2 seconds it's in the air, and after 0.6 it has landed.
+		for (i64 part = 0; part < 6; part += 1) {
+			for (i64 frame = 0; frame < 6; frame += 1) { slow.advance(1.0 / 60.0); }
+			for (i64 frame = 0; frame < 50; frame += 1) { fast.advance(1.0 / 500.0); }
+			Expect.lessThan(apart(slow, fast), 0.004);
+		}
+	}
+}
+
+@test void aChangeInTheMiddleGoesOnFromThere() {
+	for model in [recordCrate(), recordPlayer(), cassette(), volumeKnob(), heart()] {
+		ModelMotion motion = ModelMotion(model);
+		ModelMotion before = ModelMotion(model);
+		motion.change(true, true);
+		before.change(true, true);
+		motion.advance(0.12);
+		before.advance(0.12);
+		motion.change(false, false);
+		motion.advance(0.00001);
+		Expect.lessThan(apart(motion, before), 0.004);
+		for (i64 frame = 0; frame < 1200 && motion.isMoving; frame += 1) { motion.advance(1.0 / 120.0); }
+		Expect.isFalse(motion.isMoving);
+	}
+}
+
+@test void aModelIsDrawnOnlyWhileItMovesAndWithoutAllocations() {
+	GPUDevice device = GPUDevice.createSoftware(); try {
+	GPUTexture pictures = device.createTextureWithDesc(GPUTextureDesc(SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = 2)); try {
+		ModelTiles tiles = ModelTiles(device, pictures, [1]);
+		Handle<ModelTile>? opened = tiles.open(cassette(), 36.0, 1.0, ModelLight.Day);
+		Expect.isTrue(opened != null);
+		Expect.isTrue(tiles.open(heart(), 36.0, 1.0, ModelLight.Day) == null);
+		if (opened == null) { return; }
+		GPUCommandEncoder first = device.createCommandEncoder();
+		tiles.draw(first);
+		device.queue.submit(first.finish());
+		MemoryRange<u8> rest = pictures.readMipBytes(0, 1);
+		ModelTile tile = tiles.tile(opened);
+		i64 middle = i64(tile.height / 2) * pictures.mipRowPitch(0) + i64(tile.width / 2) * 4;
+		Expect.equal(rest[3], 0);
+		Expect.equal(rest[middle + 3], 255);
+		Expect.isFalse(tiles.advance(1.0 / 60.0));
+
+		tiles.change(opened, true, false);
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		i64 made = 0;
+		for (i64 frame = 0; frame < 10; frame += 1) {
+			encoder.reset();
+			i64 before = Measure.allocations();
+			Expect.isTrue(tiles.advance(1.0 / 120.0));
+			tiles.draw(encoder);
+			if (frame > 0) { made += Measure.allocations() - before; }
+		}
+		Expect.equal(made, 0);
+		device.queue.submit(encoder.finish());
+		Expect.isFalse(pictures.readMipBytes(0, 1) == rest);
+	} finally { pictures.close(); } } finally { device.close(); }
+}

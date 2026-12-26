@@ -1,0 +1,5 @@
+# Small lit objects as real geometry, for a theme's icons or for an app: what an object is made of and how it moves (`Model`), and the
+# pictures of it that the GPU draws again only while it moves (`ModelTiles`). `Model` and what it's made of import nothing of the GPU.
+[package]
+name = "Library.UI.Models"
+stdlib = ["Library.Core", "Library.Geometry", "Library.GPU", "Library.UI"]

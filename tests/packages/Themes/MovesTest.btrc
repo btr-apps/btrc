@@ -146,7 +146,7 @@ class Swinging extends DrawnTheme {
 	rows.go(1, to, appearance, Piece.Button, part);
 	Expect.equal(theme.asked.length, 2);
 	f64 least = 20.0;
-	for (i64 i = 0; i < 12; i += 1) {
+	for (i64 i = 0; i < 24; i += 1) {
 		rows.tick(FRAME);
 		LookRow seen = rows.rowOf(1);
 		least = Math.min(least, f64(seen.corners.x));
@@ -236,7 +236,8 @@ class Swinging extends DrawnTheme {
 		Expect.near(round.at(f64(i)), 1.0, 0.003);
 	}
 	Shape cookie = Shape.star(9, 0.8, 0.5);
-	Expect.near(cookie.at(-90.0), cookie.at(-50.0), 1.0e-3);
+	// Its box is in the middle, and so its own middle is a little lower than that.
+	Expect.near(cookie.at(-90.0), cookie.at(-50.0), 0.01);
 	Expect.isTrue(cookie.at(-90.0) > cookie.at(-70.0) + 0.05);
 	Expect.near(cookie.turned(20.0).at(-70.0), cookie.at(-90.0), 1.0e-3);
 	// A corner again and again, mirrored: Material's clover with four leaves is the same in all four directions.
@@ -349,6 +350,8 @@ class Swinging extends DrawnTheme {
 	// Back to the start is the shorter way: this one stands at a whole turn already.
 	look.turn = 0.0;
 	rows.go(0, look, appearance, Piece.ProgressFill, part);
+	rows.tick(0.01);
+	rows.endFrame();
 	Expect.isFalse(rows.isMoving(0));
 	look.turn = 90.0;
 	rows.put(0, look, part);

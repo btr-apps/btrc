@@ -49,6 +49,9 @@ public struct Paint {
 	public const f64? length = null;
 	/// How far from the side where it comes from the gradient begins, in points. Before that everything is `from`.
 	public const f64 start = 0.0;
+	/// A third color between the two, and where it is on the way from `from` at 0 to `to` at 1. Null is what both mix to there.
+	public const Color? middle = null;
+	public const f64 middleAt = 0.5;
 	/// Whether `to` is in the middle and `from` on both sides, as in a light that runs through a text.
 	public const bool isBand = false;
 	/// The radius of the light around the pointer, in points, or 0 for a paint that doesn't follow it.
@@ -60,13 +63,13 @@ public struct Paint {
 		return Paint(color, color);
 	}
 
-	public static Paint gradient(Color from, Color to, f64 angle = 90.0, f64? length = null, f64 start = 0.0) {
-		return Paint(from, to, angle, length, start);
+	public static Paint gradient(Color from, Color to, f64 angle = 90.0, f64? length = null, f64 start = 0.0, Color? middle = null, f64 middleAt = 0.5) {
+		return Paint(from, to, angle, length, start, middle, middleAt);
 	}
 
 	/// `light` in the middle of a band that is `length` points long and begins at `start`, and `color` on both sides of it.
 	public static Paint band(Color color, Color light, f64 length, f64 start = 0.0, f64 angle = 0.0) {
-		return Paint(color, light, angle, length, start, true);
+		return Paint(color, light, angle, length, start, isBand = true);
 	}
 
 	/// `light` at the pointer, which gets weaker until nothing is left at `radius`.
@@ -85,7 +88,10 @@ public struct Paint {
 
 	/// The same paint with `amount` of its strength.
 	public Paint faded(f64 amount) {
-		return Paint(faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.start, self.isBand, self.spot, self.material, self.blend);
+		Color? middle = self.middle;
+		return Paint(
+			faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.start, middle == null ? null : faded(middle, amount), self.middleAt, self.isBand, self.spot,
+			self.material, self.blend);
 	}
 }
 
@@ -105,7 +111,7 @@ public struct Edge {
 	/// The room between the line and the surface, as a focus ring has it.
 	public const f64 gap;
 	public const EdgeSpan span;
-	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge.
+	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge. Then its ends are round.
 	public const f64 inset;
 
 	public Edge(Paint paint, f64 width, EdgeSide side = EdgeSide.Inside, f64 gap = 0.0, EdgeSpan span = EdgeSpan.All, f64 inset = 0.0) {
@@ -154,6 +160,15 @@ public struct Corners {
 		self.bottomEnd = bottomEnd;
 		self.bottomStart = bottomStart;
 		self.smooth = smooth;
+	}
+
+	/// The corners of an outline that lies `distance` points further out, or further in below 0. A square corner stays square.
+	public Corners further(f64 distance) {
+		return Corners(self.next(self.topStart, distance), self.next(self.topEnd, distance), self.next(self.bottomEnd, distance), self.next(self.bottomStart, distance), self.smooth);
+	}
+
+	private f64 next(f64 radius, f64 distance) {
+		return radius == 0.0 ? 0.0 : Math.max(0.0, radius + distance);
 	}
 
 	/// Four equal corners.

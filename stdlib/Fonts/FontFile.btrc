@@ -75,7 +75,7 @@ public class FontFile {
 	public Vector<FontAxis> axes { get => self.settings.axes.clone(); }
 
 	const FontTables tables;
-	const f32 unit;
+	public const f32 unit;
 	const FontAxes settings;
 	const LetterMap letters;
 	const GlyphTable glyphs;
