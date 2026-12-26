@@ -308,6 +308,8 @@ def replace_build(name: str) -> None:
         return result
 
     build.build = built
+    import manifests  # before the tests take `here` from it, which names the folder of a build
+    manifests.here = lambda: build.joined(here.target, here.processor)
     if not here.shares_files:
         import shared_tools
         shared_tools.memory_of = lambda process: here.memory(process.pid)
@@ -427,7 +429,8 @@ def main(words: list[str]) -> int:
         return 1
     os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
 
-    ours = {file for file in (HOME / "store").rglob("*") if file.is_file()}
+    small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
+    ours = {file for file in (HOME / "store").rglob("*") if file.is_file()} if small else set()
 
     gate, running = threading.Condition(), set()
 
@@ -451,7 +454,7 @@ def main(words: list[str]) -> int:
 
     def run(each: str) -> list[list[str]]:
         with gate:
-            if sys.platform == "darwin":  # the Mac's disk is small
+            if small:
                 tidy()
             running.add(each)
         try:
