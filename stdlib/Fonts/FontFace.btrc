@@ -36,10 +36,10 @@ public struct LineSetting {
 	public const bool hasEqualDigits = false;
 }
 
-/// A font at one setting of its axes. Nothing in it changes, so all threads can use it. All lengths are parts of the text's size.
+/// A font at one setting of its axes. Nothing in it changes. All lengths are parts of the text's size.
 public class FontFace implements IGlyphShapes {
 	public const FontFile file;
-	@send public u32 number { get => self.id; }
+	public u32 number { get => self.id; }
 	/// How far the font says that a line goes above and below the baseline. Both are above 0.
 	public const f64 ascent;
 	public const f64 descent;
@@ -79,21 +79,21 @@ public class FontFace implements IGlyphShapes {
 	}
 
 	/// The outline for `code`, or 0 if the font doesn't have the letter.
-	@inline @send public i64 glyphOf(i64 code, bool hasEqualDigits = false) {
+	@inline public i64 glyphOf(i64 code, bool hasEqualDigits = false) {
 		return hasEqualDigits && code >= FIRST_DIGIT && code < FIRST_DIGIT + 10 ? self.file.equalDigits[code - FIRST_DIGIT] : self.file.letters.glyphOf(code);
 	}
 
 	/// How far it is from the origin of `glyph` to that of the next letter.
-	@inline @send public f32 widthOf(i64 glyph) {
+	@inline public f32 widthOf(i64 glyph) {
 		return self.widths[glyph];
 	}
 
 	/// How much closer or farther than usual `right` stands after `left`.
-	@send public f32 between(i64 left, i64 right) {
+	public f32 between(i64 left, i64 right) {
 		return self.kerning.between(left, right);
 	}
 
-	@send public void outlineOf(i64 glyph, GlyphSpace space) {
+	public void outlineOf(i64 glyph, GlyphSpace space) {
 		try {
 			self.file.glyphs.outlineOf(glyph, self.places, self.file.unit, space.points, space.outline);
 		} catch (FormatError damaged) {
@@ -103,7 +103,7 @@ public class FontFace implements IGlyphShapes {
 
 	/// Sets the bytes of `text` from `start` to before `end` as one line, and returns how long it is in points, without the space after its last
 	/// letter. If there is `into`, each letter is added there, with the line's start at `(x, y)`. The length is the same with and without.
-	@send public f64 setLine(string text, i64 start, i64 end, LineSetting setting, Vector<PlacedGlyph>? into = null, f64 x = 0.0, f64 y = 0.0) {
+	public f64 setLine(string text, i64 start, i64 end, LineSetting setting, Vector<PlacedGlyph>? into = null, f64 x = 0.0, f64 y = 0.0) {
 		FontPen pen = FontPen(self, setting);
 		i64 at = start;
 		while (at < end) {
