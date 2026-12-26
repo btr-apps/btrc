@@ -8,14 +8,8 @@ stages.py, adds the queries that parse, check and generate code. These are the o
     files(root)            a package's source files                         leaf
     compiler()             the C compiler's identity                        leaf
     toolchain()            how to run the compiler and linker directly      job: probe
-    table()                every module, by path and by name
-    module(path)           a module's name
-    imports(path), parsed ok(path)
-                           parts of a parse
-    scope(path)            the modules a module imports
-    healthy(path)          whether it and every module it imports parsed without errors
 
-The subclass supplies `package(root)`, `parse(path)` and the root, `build()`. In `setup` it loads
+modules.py has those that know which modules there are. The subclass supplies the root, `build()`. In `setup` it loads
 the language, sets `flags`, the arguments the C compiler gets, and lists the packages' source
 files with `inputs.find` if build.py couldn't.
 """
@@ -150,8 +144,7 @@ class Run:
                 # With links resolved: another checkout of the compiler has the standard library somewhere else.
                 "uses": lambda root: leaf(self.uses.get(root, [])), "compiler": self.compiler_leaf,
                 "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), **dict.fromkeys(NATIVE, self.native_rule),
-                **as_rules(self.file, self.toolchain, self.table, self.module, self.imports, self.parsed_ok, self.scope,
-                        self.healthy)}
+                **as_rules(self.file, self.toolchain)}
 
     # Before and after the queries
 
@@ -320,87 +313,6 @@ class Run:
     def native_rule(self, *asked):
         from . import libraries  # which loads the binder
         return (yield from libraries.RULES[self.engine.current[0]](self, *asked))
-
-    # Modules
-
-    def table(self):
-        n = len(self.roots)
-        answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots),
-                         *(("libraries", r) for r in self.roots)]
-        packages, bound, libraries = (answers[at:at + n] for at in range(0, 3 * n, n))
-        modules, names, owner, generated, companions = {}, {}, {}, {}, {}
-        # For each package, the packages it depends on. One that isn't the package its folder has is an error.
-        uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
-        wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
-                 f"not '{name}'" for package in packages for name, root, where in package["uses"]
-                 if packages[self.roots.index(root)]["name"] not in (None, name)]
-
-        def add(path: str, name: str, index: int) -> None:
-            if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
-                wrong.append(f"two modules are named '{name}': {self.display(names[name])} and {self.display(path)}")
-            modules[path], names[name], owner[path] = name, path, index
-
-        for index, package in enumerate(packages):
-            for path, name in package["modules"] if package["name"] is not None else ():
-                if name := bound[index]["names"].get(path, name):  # a file for another system has none
-                    add(path, name, index)
-        bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
-        for index, binfo in enumerate(bound):
-            for gpath, (gname, *_) in binfo["entries"].items():
-                generated[gpath] = [gname, *binfo["shares"].get(gpath, ())]
-                if gname in names and owner[names[gname]] == index and names[gname] not in generated:
-                    companions.setdefault(names[gname], []).append(gpath)
-                    gname += ".Bindings"
-                add(gpath, gname, index)
-        inside: dict[str, list[str]] = {}  # for each module that has modules inside it: their names
-        for name in names:
-            outer, _, last = name.rpartition(".")
-            if outer in names:
-                inside.setdefault(names[outer], []).append(last)
-        # Top-level modules of a @prelude package are imported unasked; subfolders remain opt-in.
-        preludes = [[path for path, _ in package["modules"]
-                     if path in modules and os.path.dirname(path) == self.roots[index]] * package["prelude"]
-                    for index, package in enumerate(packages)]
-        named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's forms use
-        return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
-                "language": [names[name] for name in sorted(named) if name in names],
-                "implicit": [[path for other in each for path in preludes[other]] for each in uses],
-                "generated": generated, "companions": companions, "packages": [p["name"] for p in packages],
-                "prelude": [p["prelude"] for p in packages], "native": [p["native"] for p in packages],
-                "diagnostics": [["", 0, 0, "E0004", message] for message in wrong] + bind_diags}
-
-    def module(self, path: str):
-        [table] = yield [("table",)]
-        return table["modules"].get(path)
-
-    def imports(self, path: str):
-        [parsed] = yield [("parse", path)]
-        return parsed.get("imports", []) if parsed else []
-
-    def parsed_ok(self, path: str):
-        [parsed] = yield [("parse", path)]
-        return parsed is not None and not parsed["diagnostics"]
-
-    def scope(self, path: str):
-        """The modules that a module imports. It can import those of its own package and of the
-        packages that its package depends on, and has imported those of a prelude among them."""
-        imports, table = yield [("imports", path), ("table",)]
-        own, missing = table["owner"][path], []
-        visible = [*table["implicit"][own], *table.get("companions", {}).get(path, ())]
-        for name, line, column in imports:
-            other = table["names"].get(name)
-            if other is not None and table["owner"][other] in (own, *table["uses"][own]):
-                visible.append(other)
-            else:
-                missing.append([line, column, name])
-        return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing,
-                "inside": table["inside"].get(path, [])}
-
-    def healthy(self, path: str):
-        [scope] = yield [("scope", path)]
-        if scope["unknown"]:
-            return False
-        return all((yield [("parsed ok", other) for other in [path, *scope["visible"]]]))
 
     # The C toolchain
 

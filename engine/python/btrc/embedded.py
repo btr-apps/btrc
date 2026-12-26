@@ -116,7 +116,7 @@ class Embedded:
     def in_use(self):
         table, modules = yield [("table",), ("reachable",)]
         if self.target.entries:  # only the package's own: a library's are for the packages that use them
-            modules = [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
+            modules = [path for path in modules if table["owner"][path] == self.package]
         listed = yield [("declarations", path) for path in modules]
         every = [(entry, (table["modules"][path], label, n))
                  for path, each in zip(modules, listed) for label, n, entry in each]

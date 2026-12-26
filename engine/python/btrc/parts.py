@@ -90,7 +90,7 @@ def confirm(checker) -> None:
                              f"'{split(owner)[0].rpartition('.')[2]}' can't be made without arguments")
 
 
-def tests(run, root: int):
+def tests(run, root: str):
     """The tests in the modules of a package: each as its module, its type or None, its name, the milliseconds that it
     may take and its line."""
     [table], found = (yield [("table",)]), []
@@ -107,10 +107,11 @@ def tests(run, root: int):
 def emitted(run, path: str):
     """The declarations of a module that the program has, as `declarations` gives them: its tests are only in one that
     lists them."""
-    declarations, parsed, table = yield [("declarations", path), ("parse", path), ("table",)]
+    declarations, parsed = yield [("declarations", path), ("parse", path)]
     marked = [bool(each["declares"].get("test")) for each in (parsed or {}).get("declarations", [])]
     if not any(marked):
         return declarations
+    table = yield from run.near(path)
     own = yield [("parse", other) for other, owner in table["owner"].items() if owner == table["owner"][path]]
     if any("Tests" in each["mentions"] for module in own if module for each in module.get("declarations", [])):
         return declarations

@@ -269,8 +269,7 @@ class Program(Embedded, EffectQueries, Stages):
         their turn. A module of another package that nothing imports is never read. The work on a module
         starts when it is found, so no module waits until the last one is."""
         [table] = yield [("table",)]
-        root_idx = len(table["uses"]) - 1
-        own = [path for path, index in table["owner"].items() if index == root_idx]
+        own = [path for path, root in table["owner"].items() if root == self.package]
         found, wanted = [], list(dict.fromkeys([*own, *table["language"]]))
         while wanted:
             found += wanted
@@ -282,7 +281,7 @@ class Program(Embedded, EffectQueries, Stages):
             else:
                 yield Start(query for path in wanted if not table["prelude"][table["owner"][path]]
                             for query in ((("diagnostics", path), ("text", path))
-                                          if table["owner"][path] == root_idx else (("diagnostics", path),)))
+                                          if table["owner"][path] == self.package else (("diagnostics", path),)))
             scopes = yield [("scope", path) for path in wanted]
             wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
                       if other not in found]
@@ -300,7 +299,7 @@ class Program(Embedded, EffectQueries, Stages):
         own = [path for path in modules if self.compiles or not table["prelude"][table["owner"][path]]]
         prelude = [path for path in modules if not self.compiles and table["prelude"][table["owner"][path]]]
         links = self.compiles and not self.check_only
-        written = own if links else [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
+        written = own if links else [path for path in modules if table["owner"][path] == self.package]
         kinds = () if self.check_only else ("object", "instance objects") if links else ("text",)
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.

@@ -121,16 +121,16 @@ def linked(run):
             "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside]}
 
 
-def c_name(table: dict) -> str:
+def c_name(run, table: dict) -> str:
     """The name of the package that is built, as a part of a name in C."""
-    return re.sub(r"\W", "_", table["packages"][-1], flags=re.A)
+    return re.sub(r"\W", "_", table["packages"][run.package], flags=re.A)
 
 
 def exports(run):
     """The functions of the package that is built that C can call: each one's line in the header and its code."""
     [table] = yield [("table",)]
-    own = [path for path, package in sorted(table["owner"].items()) if package == len(table["uses"]) - 1]
-    parsed, taken = (yield [("parse", path) for path in own]), {f"{c_name(table)}_error": ()}
+    own = [path for path, package in sorted(table["owner"].items()) if package == run.package]
+    parsed, taken = (yield [("parse", path) for path in own]), {f"{c_name(run, table)}_error": ()}
     for path, file in zip(own, parsed):
         for found in (each for each in (file or {}).get("declarations", ()) if "exported" in each["declares"]):
             place, name = (path, found["label"], found["n"]), found["declares"]["exported"][0]
@@ -148,10 +148,10 @@ def exports(run):
 def header(run):
     """Writes the C header of a package that is built as a library."""
     table, flags, more, given = yield [("table",), ("link flags",), ("linked",), ("exports",)]
-    part, name = conventions.load_surface(run.language).part, table["packages"][-1]
+    part, name = conventions.load_surface(run.language).part, table["packages"][run.package]
     made = os.path.join(run.output, "lib", f"{run.target_name}-{run.profile}", f"{name}.h")
     run.write(made, part("module", "cHeader").format(
-        name=name, guard=c_name(table).upper() + "_H", c_name=c_name(table),
+        name=name, guard=c_name(run, table).upper() + "_H", c_name=c_name(run, table),
         functions="\n".join(each["sections"]["inlinePrototype"] for each in given),
         flags=" ".join([*more["flags"], *(each for each in run.target.flags_of("link") if each[:2] == "-l"), *flags])
     ).encode())
@@ -163,7 +163,7 @@ def runtime(run):
     from .code_generator import Writer, grouped
     [table, given], writer = (yield [("table",), ("exports",)]), Writer(run.target, None)
     text = conventions.load_surface(run.language).part("module", "cErrorText")
-    state = [writer.helper("libraryState"), text.format(c_name=c_name(table))]
+    state = [writer.helper("libraryState"), text.format(c_name=c_name(run, table))]
     made = [{"definition": "\n\n".join(state), "includes": writer.includes, "uses": [], "needs": grouped(writer.needs)},
             *({**each, "definition": each["sections"]["inlineWrapper"]} for each in given)]
     text = yield from run.assembled("runtime", made, [])

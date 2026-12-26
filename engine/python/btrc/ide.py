@@ -188,8 +188,8 @@ class IdeWorkspace:
     def dependencies(self) -> dict:
         """The package's name, and the folder of each package that it depends on."""
         table = self.query(("table",))
-        return {"name": table["packages"][-1],
-                "uses": {table["packages"][number]: self.prog.roots[number] for number in table["uses"][-1]}}
+        return {"name": table["packages"][self.package],
+                "uses": {table["packages"][root]: root for root in table["uses"][self.package]}}
 
     def query(self, node: tuple):
         self.in_edit = False

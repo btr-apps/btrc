@@ -29,7 +29,8 @@ class Constants:
             return None
         names, files, others = type_names.names(text), [path], []
         if names:
-            scope, table = yield [("scope", path), ("table",)]
+            table = yield from self.near(path)
+            [scope] = yield [("scope", path)]
             files += reversed(scope["visible"])
             others = yield [("module variables", each) for each in files]
         found = [next(((file, there[name]["type"]) for file, there in zip(files, others)
@@ -57,7 +58,8 @@ class Constants:
 
     def nameable(self, path: str):
         """What a module can name, as `types` has it, with the type of an alias as it is written."""
-        scope, table, own = yield [("scope", path), ("table",), ("exported types", path)]
+        table = yield from self.near(path)
+        scope, own = yield [("scope", path), ("exported types", path)]
         others = yield [("exported types", other) for other in scope["visible"]]
         found = {}
         for other, declared in zip([*scope["visible"], path], [*others, own]):
