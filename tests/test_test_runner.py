@@ -122,6 +122,14 @@ void nobodySaysThis() { half("a"); }
 """
 
 
+# In place of tests/packages/device.py: a device on which three modules don't compile, and that lacks sockets.
+DEVICE = """import json
+
+left = {f"{name}.btrc": "no module 'Library.Net.Sockets'" for name in ("Right", "Misspelled", "Silent")}
+print(json.dumps({"program": "built", "left": left, "lacks": {"Sockets": "a page has no sockets"}, "exit": 0, "output": "", "errors": ""}))
+"""
+
+
 class TestRunner(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -143,7 +151,7 @@ class TestRunner(unittest.TestCase):
     @classmethod
     def run_tests(cls, *words: str) -> tuple[int, list[str]]:
         ran = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "test", *words, "--store", str(cls.folder / "store")],
-                             capture_output=True, text=True, timeout=300, cwd=cls.folder,
+                             capture_output=True, text=True, timeout=1200, cwd=cls.folder,  # the first one builds from nothing
                              env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
         return ran.returncode, (ran.stdout + ran.stderr).splitlines()
 
@@ -189,6 +197,25 @@ class TestRunner(unittest.TestCase):
         how, device, test, _, why = results.read_text().rstrip("\n").split("\t")
         self.assertEqual((how, device, test), ("FAILED", "", "Broken"))
         self.assertIn("Some.btrc:3:", why)
+
+    def test_a_module_that_a_device_has_no_room_for_says_what_it_needs(self):
+        """A device that lacks sockets, and a package with three modules that don't compile there: only the one whose tests all name
+        what the device lacks ran nowhere. A misspelled need, and a test that names none, are failures."""
+        needs = "\n".join(f"@test void {name}() {{\n\tTest.needs(TestNeed.{need});\n}}\n" for name, need in (("calls", "Sockets"), ("listens", "Sockets")))
+        self.package("Repository", {})
+        repository = self.folder / "Repository"
+        self.addCleanup(shutil.rmtree, repository)
+        self.package("Repository/Net", {"Main.btrc": MAIN, "Right.btrc": needs, "Misspelled.btrc": needs.replace("Sockets", "Sockts"),
+                                        "Silent.btrc": needs + "\n@test void adds() {}\n"}, "Library.Core", "Library.Testing")
+        for file, text in {"tests/devices/__init__.py": "", "tests/packages/device.py": DEVICE}.items():
+            (repository / file).parent.mkdir(parents=True, exist_ok=True)
+            (repository / file).write_text(text)
+        code, lines = self.run_tests("Repository/Net", "--on=chrome")
+        self.assertEqual(code, 1)
+        self.assertEqual(sorted(line.split(":")[0] for line in lines if line.startswith("FAILED ")),
+                         ["FAILED Misspelled.btrc", "FAILED Silent.btrc"], lines)
+        self.assertIn("ran nowhere, needs Sockets: a page has no sockets on chrome: Repository/Net Right.btrc", lines)
+        self.assertRegex(lines[-1], r"^0 passed, 2 failed, 1 ran nowhere, in ")
 
     def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
         self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)

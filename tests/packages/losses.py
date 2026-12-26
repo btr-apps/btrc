@@ -223,6 +223,10 @@ def run(copy: Path, packages: list[str], names: list[str], **more: str) -> tuple
     return [line.split("\t") for line in results.read_text().splitlines()], (done.stdout.splitlines() or [""])[-1]
 
 
+def wrong_packages(copy: Path, moved: dict[str, dict[str, list[str]]]) -> list[str]:
+    return sorted(each.name for each in (copy / "tests/packages").iterdir() if any(each.name in (f"{one}Errors", f"{one}ErrorsWithoutCore") for one in moved))
+
+
 def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
     copy = Path(folder).resolve()
     shutil.rmtree(copy, ignore_errors=True)
@@ -243,9 +247,14 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
                     lines[call][name] = max(lines[call][name], len(re.findall(STRING, values)))
             if "Program(), i32(0));" in body:
                 codes.append(name)
-    results, last = run(copy, right, sorted(lines["prints"]))
-    unnoticed, changes = [f"{each[2]}: fails without a change" for each in results if each[0] == "FAILED"], 0
-    print(f"without a change: {last}", flush=True)
+    results, last = run(copy, [*right, *wrong_packages(copy, moved)], [])
+    failing = {each[2].rpartition(".")[2] for each in results if each[0] == "FAILED"}  # they say nothing about a change
+    for tests in lines.values():
+        for name in failing & set(tests):
+            del tests[name]
+    codes = [name for name in codes if name not in failing]
+    unnoticed, changes = [], 0
+    print(f"without a change: {last}; {len(failing)} leave the search", *sorted(f"  {each[2]}: {each[-1]}" for each in results if each[0] == "FAILED"), sep="\n", flush=True)
     for call, tests in lines.items():
         for at, how in [(0, "more"), *((at, how) for at in range(max(tests.values(), default=0)) for how in ("other", "less"))]:
             names = [name for name, length in tests.items() if how == "more" or length > at]
@@ -265,7 +274,7 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
         passed = [each[2] for each in results if each[0] == "passed" and each[2].rpartition(".")[2] in codes]
         changes, unnoticed = changes + len(codes) - len(passed), unnoticed + [f"{each}: the exit code" for each in passed]
         print(f"another exit code: {len(codes) - len(passed)} noticed, {len(passed)} not ({last})", flush=True)
-    wrong = sorted(each.name for each in (copy / "tests/packages").iterdir() if any(each.name in (f"{one}Errors", f"{one}ErrorsWithoutCore") for one in moved))
+    wrong = wrong_packages(copy, moved)
     texts = {file: file.read_text() for each in wrong for file in (copy / "tests/packages" / each).rglob("*.btrc")}
     most = max((len(COMMENT.findall(line)) for text in texts.values() for line in text.split("\n")), default=0)
     ways = {"message": lambda found: f"{found[0]}not ", "column": lambda found: found[0].replace(found[1], f"{int(found[1]) + 1}", 1),

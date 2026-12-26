@@ -37,6 +37,7 @@
 "test_threads.Threads.test_a_task_can_use_the_objects_that_it_makes" = ["Concurrency aTaskCanUseTheObjectsThatItMakes"]
 "test_threads.Threads.test_code_can_change_what_a_thread_used_once_its_task_is_joined" = ["Concurrency codeCanChangeWhatAThreadUsedOnceItsTaskIsJoined"]
 "test_threads.Threads.test_each_call_of_a_parallel_loop_gets_a_part_of_its_own" = ["Concurrency eachCallOfAParallelLoopGetsAPartOfItsOwn"]
+"test_threads.Threads.test_the_program_says_what_a_dropped_task_did" = ["Concurrency theProgramSaysWhatADroppedTaskDid"]
 "test_threads.Threads.test_threads_can_count_with_the_same_static_cell" = ["Concurrency threadsCanCountWithTheSameStaticCell"]
 "test_concurrency.Concurrency.test_atomic_operations_and_contention" = ["Concurrency atomicOperationsAndContention"]
 "test_concurrency.Concurrency.test_concurrent_task_join_and_lockfree_weak_load_in_realtime" = ["Concurrency concurrentTaskJoinAndLockfreeWeakLoadInRealtime"]
@@ -815,9 +816,8 @@
 "test_app_effects.AppEffects.test_an_annotation_that_no_module_in_sight_declares" = "changes another package"
 "test_app_effects.AppEffects.test_an_error_names_a_rule_that_its_module_doesnt_import" = "changes another package"
 "test_app_effects.AppEffects.test_an_implementation_keeps_the_rule_of_its_interface" = "changes another package"
-"test_concurrency.Concurrency.test_spawn_value_and_void_tasks" = "spawnValueAndVoidTasks: it writes to its error output: the program ended while tasks that nothing had joined still ran: 2, started in spawnValueAndVoidTasks"
 "test_threads.Threads.test_a_guard_protects_what_a_thread_keeps" = "aGuardProtectsWhatAThreadKeeps: it writes to its error output: the program ended while tasks that nothing had joined still ran: 1, started in aGuardProtectsWhatAThreadKeeps"
-"test_threads.Threads.test_the_program_says_what_a_dropped_task_did" = "theProgramSaysWhatADroppedTaskDid: it writes to its error output: unhandled error in a task that 'Shelf.before' started: after 0 unhandled error in a task that 'Shelf.late' started: after 100 the program ended while tasks that nothing had joined still ran: 20, started in Shelf.slow"
+"test_concurrency.Concurrency.test_spawn_value_and_void_tasks" = "spawnValueAndVoidTasks: it writes to its error output: the program ended while tasks that nothing had joined still ran: 2, started in spawnValueAndVoidTasks"
 
 [left.Core]
 "test_core_maps.TheProgramInside.test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand" = "a program that Python makes, too long for a module"
