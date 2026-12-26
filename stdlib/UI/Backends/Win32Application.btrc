@@ -27,7 +27,8 @@ struct Win32Place {
 	}
 }
 
-class Win32Application implements IUIApplication {
+/// What an app on Windows runs on. A test runs it itself, to get the session of a window.
+public class Win32Application implements IUIApplication {
 	private const Vector<Win32Place> places = [];
 	/// What the windows need of Windows, once the app runs.
 	private Win32Program? program = null;
@@ -43,7 +44,7 @@ class Win32Application implements IUIApplication {
 	/// Until when the app has to be done, since the session ends, or null.
 	private i64? endsBy = null;
 
-	Win32Application() {}
+	public Win32Application() {}
 
 	public bool isApple { get => false; }
 	public IUIServices services { get => self.given; }
