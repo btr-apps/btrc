@@ -1,6 +1,6 @@
 //! What a field is for, what Return does in one, and a password, which nobody finds outside of its field and the app.
 
-import Library.Commands.{Command, Commands, ParameterKind};
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.State;

@@ -3,7 +3,7 @@
 import Library.Commands.{Commands, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, State, StateList};
-import Library.Geometry.Size;
+import Library.Geometry.Rect;
 import Library.Testing.Test;
 import Library.UI.Backends.{DrawnUIBackend, UIBackend};
 import Library.UI.Inspection;
@@ -51,7 +51,7 @@ class Unseen extends DrawnUIBackend {
 		super(400, 400, ThemeMode.Dark, 1.0);
 	}
 
-	override public void attachSession(UISession? session) {
+	public override void attachSession(UISession? session) {
 		self.session = session;
 	}
 }
@@ -108,9 +108,6 @@ class Shelf {
 	const Selection chosen = Selection();
 	const StateList<string> later = StateList<string>(["Snow"]);
 	const Selection chosenLater = Selection();
-	Handle<View> songList = Handle();
-	Handle<View> laterList = Handle();
-	Handle<View> field = Handle();
 
 	Shelf() {}
 
@@ -131,17 +128,13 @@ class Shelf {
 	}
 
 	View body(Commands commands) {
-		View songs = self.list(commands, "songs", self.songs, self.chosen).height(150.0);
-		View later = self.list(commands, "later", self.later, self.chosenLater).height(100.0);
-		View field = UI.textField(State("title"));
+		View songs = self.list(commands, "songs", self.songs, self.chosen).height(150.0).id("songs");
+		View later = self.list(commands, "later", self.later, self.chosenLater).height(100.0).id("later");
+		View field = UI.textField(State("title")).id("title");
 		View note = UI.label("Notes").takes(commands.receive("note.add", "Add a Note", [ContentType.text()], (given) => {
 			Console.print(f"notes {given.text}");
 		}));
-		return UI.column([songs, later, field, note]).with((_host, _node) => {
-			self.songList = songs.handle;
-			self.laterList = later.handle;
-			self.field = field.handle;
-		});
+		return UI.column([songs, later, field, note]);
 	}
 }
 
@@ -179,7 +172,7 @@ void use(Function<void(UISession, Shelf, Board)> person) {
 		"later: Snow River, copy true",
 	]);
 	use((session, shelf, board) => {
-		session.host.setFocus(shelf.songList);
+		session.host.setFocus(session.tree.findByTag("songs"));
 		session.sync();
 		Console.print(f"nothing selected: {offered(session)}");
 		shelf.chosen.set<string>(shelf.songs.keyAt(0));
@@ -195,7 +188,7 @@ void use(Function<void(UISession, Shelf, Board)> person) {
 		session.sync();
 		press(session, "Ctrl+V");
 		press(session, "Ctrl+V");
-		session.host.setFocus(shelf.laterList);
+		session.host.setFocus(session.tree.findByTag("later"));
 		press(session, "Ctrl+V");
 	});
 }
@@ -203,16 +196,16 @@ void use(Function<void(UISession, Shelf, Board)> person) {
 @test void aTextOfAnotherAppGoesToTheOnlyViewThatTakesOne() {
 	Test.prints(["empty: selectAll", "with a text: paste selectAll", "notes hello", "in a field: ", "all: 4"]);
 	use((session, shelf, board) => {
-		session.host.setFocus(shelf.songList);
+		session.host.setFocus(session.tree.findByTag("songs"));
 		session.sync();
 		Console.print(f"empty: {offered(session)}");
 		board.put(Content.ofText("hello"));
 		Console.print(f"with a text: {offered(session)}");
 		press(session, "Ctrl+V");
-		session.host.setFocus(shelf.field);
+		session.host.setFocus(session.tree.findByTag("title"));
 		// The drawn window has no fields of a system that could do it.
 		Console.print(f"in a field: {offered(session)}");
-		session.host.setFocus(shelf.songList);
+		session.host.setFocus(session.tree.findByTag("songs"));
 		session.commands.press("edit.selectAll");
 		Console.print(f"all: {shelf.chosen.length}");
 	});

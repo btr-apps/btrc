@@ -1,6 +1,6 @@
 //! What a view of an app does with a finger, a pen and a mouse: `press`, `drag`, `stroke`, `hover`, `wheel` and `transform`.
 
-import Library.Commands.Command;
+import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 import Library.Core.Reactive.State;
@@ -14,8 +14,13 @@ import Library.UI.View.{Axis, UI, View};
 /// A window with `view`, which is 200 wide and 100 high.
 UISession windowOf(View view) {
 	UISession session = UISession.headless(300, 200, 120.0);
-	UI.window("Pad", 300, 200).body(UI.column([view.width(200.0).height(100.0)])).mount(session.host);
-	session.sync();
+	try {
+		UI.window("Pad", 300, 200).body(UI.column([view.width(200.0).height(100.0)])).mount(session.host);
+		session.sync();
+	} catch (IError error) {
+		session.close();
+		throw error;
+	}
 	return session;
 }
 
@@ -81,7 +86,7 @@ Point on(UISession session, View view, f64 x, f64 y) {
 		"DragPhase.Move first true: 9 9 1", "DragPhase.Cancel first false: ", "points 0, steps 0",
 	]);
 	i64 points = 0;
-	UISession? own = null;
+	Commands? commands = null;
 	Command draw = Command("mask.draw", "Draw");
 	View pad = UI.canvas((_canvas) => {}).stroke((stroke) => {
 		Vector<string> each = stroke.points.map<string>((point) => f"{point.at.x} {point.at.y} {point.pressure}");
@@ -90,12 +95,12 @@ Point on(UISession session, View view, f64 x, f64 y) {
 		i64 after = points + stroke.points.length;
 		if (after != before) {
 			points = after;
-			own.commands?.record(() => { points = before; }, () => { points = after; });
+			commands?.record(() => { points = before; }, () => { points = after; });
 		}
 	}, step = draw);
 	UISession session = windowOf(pad);
-	own = session;
 	try {
+		commands = session.commands;
 		session.commands.register(draw, (_args) => JSONValue.Null);
 		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 1.0, 1.0))));
 		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(on(session, pad, 2.0, 1.0), kind = PointerKind.Pen, pressure = 0.5)));
@@ -110,7 +115,7 @@ Point on(UISession session, View view, f64 x, f64 y) {
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
 		Console.print(f"points {points}, steps {session.commands.undoCount}");
 	} finally {
-		own = null;
+		commands = null;
 		session.close();
 	}
 }

@@ -16,15 +16,17 @@ string namesOf(StateList<string> songs) {
 
 /// Commands that take pictures, a text, and songs that change their places.
 class Shelf {
-	const Commands commands = Commands();
-	const StateList<string> songs = StateList<string>(["Lake", "River", "Sea"]);
+	const Commands commands;
+	const StateList<string> songs;
 	const Command add;
 	const Command note;
 	const Command move;
 
 	Shelf() {
-		StateList<string> songs = self.songs;
-		Commands commands = self.commands;
+		StateList<string> songs = StateList<string>(["Lake", "River", "Sea"]);
+		Commands commands = Commands();
+		self.songs = songs;
+		self.commands = commands;
 		self.add = commands.receive("photos.add", "Add Photos", [ContentType.files([".png", ".jpg"])], (given) => {
 			Console.print(f"adds {string.join(given.files.map<string>((file) => file.name), ", ")} at {given.index || -1}");
 			commands.record(() => { Console.print("takes them away"); }, () => { Console.print("adds them again"); });

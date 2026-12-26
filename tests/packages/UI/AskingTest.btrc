@@ -33,6 +33,16 @@ Choice sorting(Commands commands) {
 	return commands.choice("view.sort", "Sort", ["By Name", "By Date"], menu = "View");
 }
 
+/// How many rows a menu with `shown` in it has.
+i64 rowsOf(Commands commands, Vector<Command> shown) {
+	Menu menu = Menu("View", shown, commands);
+	try {
+		return menu.itemCount;
+	} finally {
+		menu.close();
+	}
+}
+
 @test void aChoiceIsAMenuOfItsOptionsWithAMark() {
 	Test.prints([
 		"alone 2 rows, with another 2", "true: By Date, marks false true", "undone: By Name", "false: By Name", "'view.sort' has no option 'By Size': it is one of By Name, By Date",
@@ -40,11 +50,9 @@ Choice sorting(Commands commands) {
 	Commands commands = Commands();
 	Choice sort = sorting(commands);
 	Command reload = commands.action("view.reload", "Reload", () => {}, menu = "View");
-	Menu alone = Menu("Sort", [sort.command], commands);
-	Menu both = Menu("View", [sort.command, reload], commands);
+	Console.print(f"alone {rowsOf(commands, [sort.command])} rows, with another {rowsOf(commands, [sort.command, reload])}");
 	MenuBar bar = MenuBar(commands);
 	try {
-		Console.print(f"alone {alone.itemCount} rows, with another {both.itemCount}");
 		bool isChosen = bar.triggerItem("view.sort=By Date");
 		Console.print(f"{isChosen}: {sort.text}, marks {commands.isOn("view.sort", "By Name") == true} {commands.isOn("view.sort", "By Date") == true}");
 		commands.undo();
@@ -55,8 +63,6 @@ Choice sorting(Commands commands) {
 		Console.print(error.message());
 	} finally {
 		bar.close();
-		both.close();
-		alone.close();
 	}
 }
 
