@@ -4,12 +4,16 @@
 import Library.Image.PNGCodec;
 import Library.System.File;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, MountainView, SanJose, SoMa};
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SanJose, SoMa};
 import Library.UI.Themes.Gallery.{PartStates, ThemeGallery};
 import Library.UI.View.UI;
 
 Vector<GalleryTheme> allThemes() {
-	return [GalleryTheme("SoMa", () => SoMa()), GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("San Jose", () => SanJose())];
+	return [
+		GalleryTheme("Cupertino", () => Cupertino()), GalleryTheme("Design District", () => DesignDistrict()), GalleryTheme("Dogpatch", () => Dogpatch()),
+		GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("Redmond", () => Redmond()), GalleryTheme("San Jose", () => SanJose()),
+		GalleryTheme("SoMa", () => SoMa())
+	];
 }
 
 void write(string folder) {

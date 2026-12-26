@@ -1,10 +1,9 @@
 //! What has to be seen in every theme and every mode. No prototype has more contrast, so there are no pictures to compare with for that.
 
-import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, MountainView, Part, SanJose, SoMa};
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Part, Redmond, SanJose, SoMa};
 import Library.UI.Themes.Gallery.{LookPictures, PartStates, ThemeGallery};
 import ThemePicturesTests.Difference;
 
@@ -15,7 +14,11 @@ const f64 EDGE_CONTRAST = 3.0;
 const f64 SEEN = 0.02;
 
 Vector<GalleryTheme> allThemes() {
-	return [GalleryTheme("SoMa", () => SoMa()), GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("San Jose", () => SanJose())];
+	return [
+		GalleryTheme("Cupertino", () => Cupertino()), GalleryTheme("Design District", () => DesignDistrict()), GalleryTheme("Dogpatch", () => Dogpatch()),
+		GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("Redmond", () => Redmond()), GalleryTheme("San Jose", () => SanJose()),
+		GalleryTheme("SoMa", () => SoMa())
+	];
 }
 
 /// The largest contrast that a pixel of `image` has with `ground`.
@@ -35,7 +38,7 @@ f64 mostContrast(Image image, Color ground) {
 }
 
 /// A control with the focus looks different from one without it, in every mode. A field has its caret for that.
-@test void aFocusIsSeen() {
+@test(timeoutMs = 60000) void aFocusIsSeen() {
 	Vector<string> unseen = [];
 	for each in allThemes() {
 		DrawnTheme theme = each.make();
@@ -50,8 +53,10 @@ f64 mostContrast(Image image, Color ground) {
 						continue;
 					}
 					Image rest = pictures.draw(states[i].parts, states[i].size, ground, 1.0);
+					Image empty = Image.allocate(rest.width, rest.height);
+					empty.fill(ground);
 					Image focused = pictures.draw(states[i + 3].parts, states[i + 3].size, ground, 1.0);
-					if (difference(rest, focused, Rect(0.0, 0.0, states[i].size.width, states[i].size.height), ground, [], 1.0).share < SEEN) {
+					if (difference(rest, focused, empty, [], 1.0).share < SEEN) {
 						unseen.push(f"{each.name}, {mode}: {wordFor(piece)} {states[i + 3].name}");
 					}
 				}
@@ -62,7 +67,7 @@ f64 mostContrast(Image image, Color ground) {
 }
 
 /// With more contrast every control stands out from the window, by its ground or by its line.
-@test void withMoreContrastEveryControlHasAnEdge() {
+@test(timeoutMs = 60000) void withMoreContrastEveryControlHasAnEdge() {
 	Vector<string> faint = [];
 	for each in allThemes() {
 		DrawnTheme theme = each.make();

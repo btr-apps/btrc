@@ -1,10 +1,11 @@
 //! Each theme against the pictures of its prototype, cell by cell.
 
+import Library.Geometry.Rect;
 import Library.Image.{Color, Image, PNGCodec};
 import Library.System.{Env, File};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{Cupertino, DesignDistrict, DrawnTheme, MountainView, Palette, Redmond, SanJose, SoMa};
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Palette, Redmond, SanJose, SoMa};
 import Library.UI.Themes.Gallery.LookPictures;
 import ThemePicturesTests.{Difference, PrototypeSheet};
 
@@ -90,4 +91,8 @@ string percent(f64 share) {
 
 @test(timeoutMs = 60000) void soMaLooksLikeItsPrototype() {
 	compare("soma", SoMa());
+}
+
+@test(timeoutMs = 60000) void dogpatchLooksLikeItsPrototype() {
+	compare("dogpatch", Dogpatch());
 }

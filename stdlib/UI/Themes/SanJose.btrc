@@ -459,7 +459,7 @@ public class SanJose extends DrawnTheme {
 		// Arrows and check marks have a small drawing of their own.
 		f64 step = 2.0 * f64(i64(part.scale));
 		if (piece == Piece.Picker || piece == Piece.Checkbox) {
-			return Glyph(icon, 11.0 + step, GlyphForm.Outline, 1.5, 20.0);
+			return Glyph(icon, 11.0 + step, GlyphForm.Outline, 1.5);
 		}
 		f64 size = 16.0 + step;
 		return Glyph(icon, size, GlyphForm.Outline, 1.5 * size / 20.0, 20.0);
