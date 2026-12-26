@@ -1,7 +1,8 @@
 """What an editor asks the engine, each question and answer a line of JSON. tools/btrc-editor is the server that asks.
 
 The answers come from the queries in editing.py, and those about a place in a text from places.py. A question that has
-`droppable` ends when another one comes, and its answer then says `dropped`: what it found out by then stays.
+`droppable` ends when another one comes, and any ends when `stop` does. Its answer then says `dropped`: what it found
+out by then stays. A line with the `id` of a question and `progress` comes before the answer, and says how far that is.
 """
 
 import json
@@ -45,13 +46,14 @@ class IdeWorkspace(Uses):
         self.language, self.target, self.jobs, self.keep_days = os.path.realpath(language), target, jobs, keep_days
         self.overlays: dict[str, str] = {}
         super().__init__()
-        self.droppable, self.others = False, lambda: False  # this question, and whether another one is there
+        self.droppable, self.ends = False, lambda droppable: False  # this question, and whether another one ends it
+        self.say: Callable[[str], None] = lambda text: None  # tells the editor how far this question is
 
     @cached_property
     def prog(self) -> OverlayProgram:
         inputs = Inputs(self.package, self.language, self.target)
         return OverlayProgram(self.package, self.store_path, inputs, self.overlays,
-                              lambda: self.droppable and self.others())
+                              lambda: self.ends(self.droppable))
 
     def norm(self, path: str | Path) -> str:
         p = str(path)
@@ -199,12 +201,16 @@ class Lines:
         self.file, self.data, self.ended = file, b"", False
 
     def read(self, wait: bool) -> bool:
-        if b"\n" not in self.data and not self.ended:
+        if not self.ended and not (wait and b"\n" in self.data):
             os.set_blocking(self.file, wait)
             with suppress(BlockingIOError):
                 found = os.read(self.file, 1 << 20)
                 self.data, self.ended = self.data + found, not found
         return self.ended or b"\n" in self.data
+
+    def ends(self, droppable: bool) -> bool:
+        """Whether a line is there that ends the question before it."""
+        return self.read(wait=False) and (droppable or b'"query":"stop"' in self.data)
 
     def __iter__(self) -> Iterator[str]:
         while self.data or not self.ended:
@@ -222,6 +228,7 @@ QUERIES = {
     "variables": IdeWorkspace.variables, "cases": IdeWorkspace.cases, "tests": IdeWorkspace.tests,
     "dependencies": IdeWorkspace.dependencies, "live": IdeWorkspace.live, "patch": IdeWorkspace.patch,
     "keep": lambda ws: ws.prog.keep(),  # saves what is known, for the next start
+    "stop": lambda ws: None,
     "syntax": lambda ws: grammar_of(ws.prog.language, ws.prog.store.root),  # the file for the formatter
     "language": lambda ws: outline.entry(ws.language),
     "outline": lambda ws, **given: outline.outline(ws.language, **given)}
@@ -245,18 +252,24 @@ def serve(ws: IdeWorkspace, stdin=None, stdout=None) -> int:
     """Answers each question on the input, a line of JSON, with a line, until `shutdown` or the end of the input."""
     out = stdout or open(1, "w", encoding="utf-8", errors="replace", newline="\n", closefd=False)
     lines = Lines()
-    ws.others = (lambda: False) if stdin else lambda: lines.read(wait=False)
+
+    def write(answer: dict) -> None:
+        out.write(json.dumps(answer, separators=(",", ":"), ensure_ascii=False) + "\n")
+        out.flush()
+
+    if not stdin:
+        ws.ends = lines.ends
     for line in stdin or lines:
         if not line.strip():
             continue
         try:
             if not isinstance(asked := json.loads(line), dict):
                 raise ValueError("request must be a JSON object")
+            ws.say = lambda text, number=asked.get("id"): write({"id": number, "progress": text})
             answer, stop = dispatch(ws, asked)
         except ValueError as error:
             answer, stop = {"id": None, "error": f"invalid request: {error}"}, False
-        out.write(json.dumps(answer, separators=(",", ":"), ensure_ascii=False) + "\n")
-        out.flush()
+        write(answer)
         if stop:
             break
     return 0

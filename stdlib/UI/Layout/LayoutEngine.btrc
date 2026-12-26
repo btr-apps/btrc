@@ -63,7 +63,7 @@ public class LayoutEngine {
 	/// How much room a scroll bar takes beside what it scrolls: `ViewLook.barRoom`.
 	private f64 roomOfBar = 0.0;
 
-	f64 barRoom {
+	public f64 barRoom {
 		get => self.roomOfBar;
 		set {
 			f64 room = Math.isFinite(value) ? Math.max(0.0, value) : 0.0;

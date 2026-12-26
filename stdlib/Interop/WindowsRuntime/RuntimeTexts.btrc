@@ -1,0 +1,48 @@
+//! RuntimeTexts: the texts of a list for the Windows Runtime, and texts that a function of it gave.
+
+import Library.Interop.Windows.WideString;
+import Library.Interop.WindowsRuntime.{RawLentText, RawText, RuntimeObject};
+
+/// What is in a list.
+public interface IRuntimeItems {
+	i64 length { get; }
+	/// Writes an element to an address, as one that the reader there has to release, and gives the status.
+	i32 give(i64 index, u64 address);
+	/// Whether an element is the text or the object at an address.
+	bool matches(i64 index, u64 address);
+}
+
+/// Texts for a list.
+public class RuntimeTexts implements IRuntimeItems {
+	const Vector<string> texts;
+	const Vector<HString?> items;
+
+	public RuntimeTexts(Vector<string> items) {
+		self.texts = items.clone();
+		self.items = items.map((string each) => textFor(each));
+	}
+
+	public i64 length { get => self.items.length; }
+
+	public i32 give(i64 index, u64 address) {
+		return WindowsDuplicateString(self.items[index], address);
+	}
+
+	public bool matches(i64 index, u64 address) {
+		return self.texts[index] == lentText(address);
+	}
+}
+
+/// The text at an address that a function of the Windows Runtime gave for one call.
+public string lentText(u64 address) {
+	return address == 0 ? "" : wideToUTF8(WindowsGetStringRawBuffer(address).readWideStringAt(0, i64(WindowsGetStringLen(address))));
+}
+
+/// The text at an address that the caller of a function has to end, which this does.
+public string givenText(u64 address) {
+	try {
+		return lentText(address);
+	} finally {
+		WindowsDeleteString(address);
+	}
+}
