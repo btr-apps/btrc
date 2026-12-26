@@ -28,11 +28,11 @@ public class MovingRows {
 	private const Vector<i64> starts;
 	private const i64 groups;
 	/// How near to its end each vector has to be for its group to rest.
-	private const MemoryRange<f32> limits;
+	private MemoryRange<f32> limits;
 	public const MoveTable table;
 
 	/// The row that goes somewhere next: whoever wants that writes its ends in here, and then calls `go` for each group, or `put`.
-	public const MemoryRange<f32x4> next;
+	public MemoryRange<f32x4> next;
 	/// What is seen, and where it goes.
 	private MemoryRange<f32x4> shown = MemoryRange.allocate<f32x4>(0);
 	private MemoryRange<f32x4> ends = MemoryRange.allocate<f32x4>(0);
