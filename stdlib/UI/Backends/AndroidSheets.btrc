@@ -66,7 +66,7 @@ class AndroidSheet {
 		GradientDrawable_setCornerRadius(shape, f32(PULL_BAR_HEIGHT * look.density));
 		View_setBackground(bar, shape);
 		View_setImportantForAccessibility(bar, NOT_SPOKEN);
-		View_setY(bar, f32(PULL_BAR_TOP * look.density));
+		View_setTranslationY(bar, f32(PULL_BAR_TOP * look.density));
 		self.clicks = AndroidClicks((_shade) => {
 			@weak(self)?.leave();
 		});
@@ -98,20 +98,20 @@ class AndroidSheet {
 		if (before == null || before.width != place.width || before.height != place.height) {
 			View_setLayoutParams(self.view, FrameLayout_LayoutParams_new(i32(place.width), i32(place.height), AT_TOP_LEFT));
 		}
-		View_setX(self.view, f32(place.x));
+		View_setTranslationX(self.view, f32(place.x));
 		if (!self.isShown) {
-			View_setY(self.view, f32(place.bottom));
+			View_setTranslationY(self.view, f32(place.bottom));
 		} else if (self.isComing) {
 			self.moveTo(place.y, 1.0);
 		} else if (!self.isPulled) {
-			View_setY(self.view, f32(place.y));
+			View_setTranslationY(self.view, f32(place.y));
 		}
 	}
 
 	/// Moves the sheet to `y`, and gives the shade so much of its color. The speed and the curve are the system's.
 	private void moveTo(f64 y, f64 darkness) {
 		ViewPropertyAnimator moving = always(View_animate(self.view));
-		ViewPropertyAnimator_y(moving, f32(y));
+		ViewPropertyAnimator_translationY(moving, f32(y));
 		ViewPropertyAnimator_withEndAction(moving, self.end);
 		ViewPropertyAnimator_alpha(always(View_animate(self.shade)), f32(darkness));
 	}
@@ -137,7 +137,7 @@ class AndroidSheet {
 			View_setVisibility(self.view, VISIBLE());
 			View_setVisibility(self.shade, VISIBLE());
 			View_setAlpha(self.shade, 0.0);
-			View_setY(self.view, f32(place.bottom));
+			View_setTranslationY(self.view, f32(place.bottom));
 			self.isComing = true;
 			self.moveTo(place.y, 1.0);
 		} else {
@@ -184,7 +184,7 @@ class AndroidSheet {
 			self.isPulled = self.isPulled || at - self.start > room;
 			if (self.isPulled) {
 				f64 down = Math.max(0.0, at - self.start - room);
-				View_setY(self.view, f32(place.y + down));
+				View_setTranslationY(self.view, f32(place.y + down));
 				View_setAlpha(self.shade, f32(Math.clamp(1.0 - down / place.height, 0.0, 1.0)));
 			}
 			return self.isPulled;
@@ -243,6 +243,8 @@ class AndroidSheet {
 			takeOut(self.bar);
 			takeOut(self.shade);
 			takeOut(self.view);
+			View_setTranslationX(self.view, 0.0);
+			View_setTranslationY(self.view, 0.0);
 		} catch (IError ignored) {}
 		self.clicks?.close();
 		self.end?.close();

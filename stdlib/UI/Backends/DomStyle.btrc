@@ -125,6 +125,8 @@ string domSheet() {
 		inkRules(),
 		placeRules(),
 		"@supports (font:-apple-system-body){@media (pointer:coarse){html{font:-apple-system-body}}}",
+		// In the dark, Chrome gives a control the light track if the accent color has less than 3 to 1 on its dark one, #3B3B3B. A color on
+		// which white can be read, with 4.5 to 1, has 2.49 there at most. So no blue has both, and the track of a slider stays light.
 		"html{background:var(--ink2);color:var(--ink3);accent-color:var(--ink5)}",
 		"html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}",
 		"main,main *,.ruler *{box-sizing:border-box}",
