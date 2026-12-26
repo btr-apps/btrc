@@ -24,7 +24,9 @@ class ToolingTests(unittest.TestCase):
         """Where a program can't take the place of btrc-build, both get the signal, and the status is the program's."""
         program = ("import sys, time\ntry:\n    print('runs', flush=True)\n    time.sleep(60)\n"
                    "except KeyboardInterrupt:\n    time.sleep(0.6)\n    sys.exit(7)")
-        starts = "import sys\nfrom btrc import cli\nsys.exit(cli.start([sys.executable, '-c', sys.argv[1]], False))"
+        # A program in the background ignores the signal, and so does each one that it starts. These don't.
+        starts = ("import signal, sys\nfrom btrc import cli\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
+                  "sys.exit(cli.start([sys.executable, '-c', sys.argv[1]], False))")
         with subprocess.Popen([sys.executable, "-B", "-c", starts, program], stdout=subprocess.PIPE, start_new_session=True,
                               env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")}) as started:
             self.assertEqual(started.stdout.readline(), b"runs\n")
