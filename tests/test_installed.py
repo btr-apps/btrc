@@ -111,7 +111,8 @@ class Installed(unittest.TestCase):
         editor = ide.IdeWorkspace(self.package, self.root / "store")
         self.addCleanup(editor.shutdown)
         self.assertEqual(["E0101"], [each["code"] for each in editor.diagnostics("Program.btrc")])
-        self.assertEqual([], editor.open("Program.btrc", PROGRAM))
+        editor.set_buffer("Program.btrc", PROGRAM)
+        self.assertEqual([], editor.diagnostics("Program.btrc"))
         ran = collections.Counter(stage for stage, _, did in editor.prog.engine.steps if did)
         self.assertLessEqual(ran["check"], 4, ran)
 
