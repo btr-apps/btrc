@@ -5,7 +5,8 @@ From the repository root, with nothing else running:
     nix develop -c python3 tests/benchmark.py --limits
 
 --limits runs the workload that limits.toml names, prints it against the [speed] limits with the
-machine's load, and fails if a number is over its limit.
+machine's load, and fails if a number is over its limit. It also builds a package of the same size that uses
+Library.Core, as programs do, and prints its numbers, which have no limits yet.
 
 Each function loops, does wrapping arithmetic and calls the function before it, and the first
 function of each module calls into the module before, so checks read other modules' declarations
@@ -140,17 +141,20 @@ def limits(repeat: int) -> int:
     one = measure(speed["modules"], speed["functions"], 1, repeat)
     many = measure(speed["modules"], speed["functions"], speed["jobs"], repeat)
     cold = best(many["cold"])
+    core = measure(speed["modules"], speed["functions"], speed["jobs"], repeat, realistic=True)
     rows = [("no-op", best(many["no-op"]), "ms", speed["noop_ms"]),
             ("body edit", best(many["body edit"]), "ms", speed["edit_ms"]),
             ("cold", cold, "ms", speed["cold_ms"]),
-            ("speedup", best(one["cold"]) / cold, "x", speed["speedup"])]
+            ("speedup", best(one["cold"]) / cold, "x", speed["speedup"]),
+            *((f"{name}, Core", best(core[name]), "ms", None) for name in ("no-op", "body edit", "cold"))]
     print(f"{speed['modules']} modules of {speed['functions']} functions, {speed['jobs']} jobs, best of {repeat}. "
           f"Limits are for {speed['machine']}. Load: {os.getloadavg()[0]:.1f}")
     over = 0
     for name, now, measure_in, limit in rows:
-        is_over = now < limit if name == "speedup" else now > limit
+        is_over = limit is not None and (now < limit if name == "speedup" else now > limit)
         over += is_over
-        print(f"{name:<10}{now:9.1f} {measure_in:<3} limit {limit:<7}{'OVER THE LIMIT' if is_over else ''}")
+        said = "no limit" if limit is None else f"limit {limit:<7}{'OVER THE LIMIT' if is_over else ''}"
+        print(f"{name:<16}{now:9.1f} {measure_in:<3} {said}")
     return over
 
 

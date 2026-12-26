@@ -24,7 +24,9 @@ themselves run in the pool.
 import marshal
 from collections import deque
 from collections.abc import Callable, Generator
+from hashlib import sha256
 
+from .build import opened
 from .scheduler import Job, Pool
 from .store import Store
 
@@ -34,22 +36,35 @@ from .store import Store
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
-class Graph(dict):
-    """The nodes of a graph. A saved one has them in parts: what is about one declaration is in a part for its file,
-    with the file's parse, and the rest in one, which each build reads. A part stays as it was saved until something
-    asks for a node in it, so an edit unpacks and packs the parts that it reaches, and copies the others."""
+# What an edit of a file usually leaves as it was, and most of a program reads. A build settles the first group of
+# these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one of its
+# own or a later group, not even through others: if a new one does, `Engine.mark` ends the build that would be wrong,
+# and tests/test_edits.py fails. This is for edits after which the package has the same modules.
+FIRST = ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",)
 
-    def __init__(self, saved: dict[str, bytes]):
+# The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
+# file's own queries read. The others say what the file is for the rest of the program.
+EACH = {"file", "declarations", "diagnostics", "text", "object", "instances", "instance objects", "harmless", "keeps",
+        "libraries", "bind entry"}
+OWN = {"parse", "declaration", "check", "check uses", "forward", "used", "used instance", "module effects"}
+
+
+class Graph(dict):
+    """The nodes of a graph. A saved one has them in parts: what is about one file is in two parts for it, and the rest
+    in one, which each build reads. A part stays as it was saved until something asks for a node in it, so an edit
+    unpacks and packs the parts that it reaches, and copies the others."""
+
+    def __init__(self, saved: dict[str, tuple]):
         super().__init__()
         self.saved = saved
 
     @staticmethod
     def part(node: tuple) -> str:
-        return node[1] if node[2:] and node[0] != "bind entry" or node[0] == "parse" else ""
+        return "" if node[0] in EACH or not node[1:] else f"own {node[1]}" if node[0] in OWN else node[1]
 
     def load(self, part: str) -> None:
         if part in self.saved:
-            self.update(marshal.loads(self.saved.pop(part)))
+            self.update(opened(self.saved.pop(part)))
 
     def __missing__(self, node: tuple) -> list:
         if (entry := self.get(node)) is None:
@@ -70,11 +85,12 @@ class Graph(dict):
             self.load(part)
         return [node for node in self if node[0] in names]
 
-    def packed(self) -> dict[str, bytes]:
+    def packed(self) -> dict[str, tuple]:
         parts = {}
         for node, entry in self.items():
             parts.setdefault(self.part(node), {})[node] = entry
-        return self.saved | {part: marshal.dumps(nodes) for part, nodes in parts.items()}
+        return self.saved | {part: (data := marshal.dumps(nodes), sha256(data).digest())
+                             for part, nodes in parts.items()}
 
 
 class Untracked(list):
@@ -107,13 +123,15 @@ class Wait:
 
 
 class Engine:
-    def __init__(self, rules: dict[str, Callable], graph: dict[tuple, bytes], stale: list, pool: Pool, store: Store):
+    def __init__(self, rules: dict[str, Callable], graph: dict[str, tuple], stale: list, pool: Pool, store: Store):
         self.rules = rules
         self.graph = Graph(graph)
         self.pool = pool
         self.store = store
         self.maybe: set = set(stale)  # nodes a change may reach, the last build's unchecked ones included
         self.forced: set = set()  # nodes whose rule runs again whatever their inputs say
+        self.changed: list = []  # leaves with another value, since the last run
+        self.held: dict = {}  # the nodes at which marking has stopped, by their query's name
         self.done: dict = {}  # nodes finished in this build, and whether their value changed
         self.waits: dict = {}  # node being evaluated -> the waits for it
         self.ready: deque = deque()  # (task, what to send it)
@@ -132,7 +150,7 @@ class Engine:
             return
         entry[VALUE] = value
         self.done[node] = True
-        self.mark(entry[DEPENDENTS])
+        self.changed.append(node)
 
     def force(self, node: tuple) -> None:
         """Runs a node's rule again even if its inputs didn't change, as when its output file is gone."""
@@ -145,13 +163,31 @@ class Engine:
         while pending:
             node = pending.pop()
             if node not in self.maybe:
+                if node in self.done:
+                    raise RuntimeError(f"`{node[0]}` had its value before what it reads was settled: see FIRST")
                 self.maybe.add(node)
-                pending.extend(self.graph[node][DEPENDENTS])
+                held = self.held.get(node[0])
+                pending.extend(self.graph[node][DEPENDENTS]) if held is None else held.append(node)
 
     # The build
 
-    def run(self, root: tuple):
-        self.ready.append((self.ask([root]), None))
+    def settled(self, root: tuple, first: tuple) -> Generator:
+        """Asks for each group of `first`, and for the root after them."""
+        for names in first:
+            nodes = [node for name in names for node in self.held[name]]
+            answers = yield ("changes", nodes)
+            for name in names:
+                del self.held[name]
+            for node, changed in zip(nodes, answers):
+                self.mark(self.graph[node][DEPENDENTS] if changed else ())
+        yield ("values", [root])
+
+    def run(self, root: tuple, first: tuple = ()):
+        readers = [each for node in self.changed for each in self.graph[node][DEPENDENTS]]
+        first = first if all(each[0] == "parse" for each in readers) else ()
+        self.changed, self.held = [], {name: [] for names in first for name in names}
+        self.mark(readers)
+        self.ready.append((self.settled(root, first), None))
         while root not in self.done:
             finished = self.pool.next(wait=not self.ready)  # comes first, because more can start then
             if finished is None:
@@ -236,7 +272,8 @@ class Engine:
             if isinstance(request, Peek):
                 sent = [self.peek(other) for other in request]
             elif isinstance(request, Start):
-                sent = self.ready.append((self.ask(list(request)), None))
+                # What starts before the marks are complete could take a stale value for a good one.
+                sent = None if self.held else self.ready.append((self.ask(list(request)), None))
             elif isinstance(request, Job):
                 if request.key:
                     self.use(node, request.key)

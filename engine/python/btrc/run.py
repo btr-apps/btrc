@@ -28,9 +28,9 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import reader, scheduler, toolchain
-from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
+from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
-from .queries import Engine, Peek, Untracked, as_rules
+from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key, write
 
@@ -61,7 +61,7 @@ class Run:
         self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
-        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}, "", ""], False
+        self.last, self.graph, self.tools, self.unsure = last, ([], {}), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
         self.early = self.spare = self.answering = None  # `spare` is the early compiler until a file has it
@@ -90,8 +90,8 @@ class Run:
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
             saved, self.graph = kept(self.state, True, self.store.root)
-            here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
-            self.last = saved if here else None
+            place = [self.package, str(self.store.root)]
+            self.last = saved if saved and [saved["roots"][-1], saved["store"]] == place else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
                 self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
@@ -103,12 +103,12 @@ class Run:
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
-            graph, stale = self.prepare()
+            stale, graph = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
-                value = self.engine.run(("build",))
+                value = self.engine.run(("build",), FIRST)
                 self.settle()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
                 if not self.check_only:
@@ -116,29 +116,28 @@ class Run:
             finally:
                 pool.stop()
                 in_workers = pool.in_workers
-            diagnostics, executable = value["diagnostics"], value["executable"]
-        except Again as changed:
+        except (Again, Damaged) as changed:
+            if isinstance(changed, Damaged):
+                os.unlink(self.state)
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
-            diagnostics, value = [f"error E0900: {changed} changed each time the build read it"], {}
-            executable = None
+            value = {"diagnostics": [f"error E0900: {changed} changed each time the build read it"]}
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
-            diagnostics, executable, value = [f"error {code}: {error}"], None, {}
+            value = {"diagnostics": [f"error {code}: {error}"]}
             if not self.check_only and code == "E0900":  # a compiler can be faster than the check of the whole program
                 inputs = Inputs(self.package, self.inputs.language, self.target_name, self.profile, True,
                                 self.inputs.processor)
                 check = type(self)(self.package, str(self.store.root), self.jobs, inputs, self.keep_seconds, None)
-                diagnostics = check.run(started).diagnostics or diagnostics
+                value["diagnostics"] = check.run(started).diagnostics or value["diagnostics"]
         finally:
             if self.early:
                 self.early.end()
             if self.asked:
                 self.asked.communicate()  # what stopped this build came before the question
-        return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
-                      time.perf_counter() - started, in_workers, value.get("outputs", ()),
-                      value.get("why", ""))
+        return Result(steps, value["diagnostics"], value.get("executable"), self.reads, self.store.lookups,
+                      time.perf_counter() - started, in_workers, value.get("outputs", ()), value.get("why", ""))
 
     @staticmethod
     def no_compiler() -> str:
@@ -188,14 +187,14 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[dict, list]:
+    def prepare(self) -> tuple[list, dict]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
+        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ([], {})
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
@@ -240,7 +239,7 @@ class Run:
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"],
             "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
-        data = packed(record, (graph.packed(), self.engine.stale()))
+        data = packed(record, self.engine.stale(), graph.packed())
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
@@ -303,8 +302,7 @@ class Run:
         return root.startswith(os.path.join(self.store.root, "packages", ""))
 
     def owned_root(self, path: str, kind: str) -> str | None:
-        parent = os.path.dirname(path)
-        return next((root for root in self.roots if parent == self.scoped_dir(kind, root)), None)
+        return next((root for root in self.roots if os.path.dirname(path) == self.scoped_dir(kind, root)), None)
 
     def file(self, path: str):
         if self.owned_root(path, "bindings") is None:
@@ -343,12 +341,9 @@ class Run:
             modules[path], names[name], owner[path] = name, path, index
 
         for index, package in enumerate(packages):
-            if package["name"] is None:
-                continue
-            for path, name in package["modules"]:
-                if not (name := bound[index]["names"].get(path, name)):
-                    continue  # a file for another system
-                add(path, name, index)
+            for path, name in package["modules"] if package["name"] is not None else ():
+                if name := bound[index]["names"].get(path, name):  # a file for another system has none
+                    add(path, name, index)
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, (gname, *_) in binfo["entries"].items():
@@ -405,8 +400,7 @@ class Run:
         [scope] = yield [("scope", path)]
         if scope["unknown"]:
             return False
-        parsed = yield [("parsed ok", other) for other in [path, *scope["visible"]]]
-        return all(parsed)
+        return all((yield [("parsed ok", other) for other in [path, *scope["visible"]]]))
 
     # The C toolchain
 

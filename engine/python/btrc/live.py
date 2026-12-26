@@ -69,7 +69,7 @@ class Edits:
         last, self.seen = self.seen, (record["saved"], diagnostics)
         if last == self.seen or diagnostics:
             return None if last == self.seen else {"diagnostics": diagnostics, "restart": False, "files": []}
-        graph = Graph(kept(self.state, True, self.store)[1][0])
+        graph = Graph(kept(self.state, True, self.store)[1][1])
         now, out = interfaces(graph), os.path.dirname(self.state) + os.sep + f"{self.target.name}-debug"
         own = {os.path.join(out, f"{graph['module', path][0]}.{self.target.extension}") for path in entries(graph)}
         emitted = {path: entry[3] for path, entry in record["outputs"].items()

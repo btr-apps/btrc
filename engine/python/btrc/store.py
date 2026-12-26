@@ -26,14 +26,13 @@ looked up at all.
 
 import hashlib
 import json
-import marshal
 import os
 import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
 
-from .build import kept, packed, stamp_of
+from .build import Damaged, kept, opened, packed, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
@@ -165,11 +164,11 @@ class Store:
         live = set(self.used)
         for path in (self.root / "live").glob("*"):
             entry, _ = kept(path)
-            if entry is None or path.name != own and (stamp_of(path) or (0, 0))[1] < cutoff:
-                continue
-            graph, *_ = kept(entry["graph"], True, self.root)[1] or [{}]
-            live.update(a for part in graph.values() for n, v in marshal.loads(part).items() for a in (
-                *v[3], *([n[1]] if n[0] == "package" else ())))
+            if entry is not None and (path.name == own or (stamp_of(path) or (0, 0))[1] >= cutoff):
+                with suppress(Damaged):
+                    live.update(a for part in (kept(entry["graph"], True, self.root)[1] or [{}])[-1].values()
+                                for n, v in opened(part).items() for a in (
+                                    *v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
                                        "states/*") for path in self.root.glob(kind)):
