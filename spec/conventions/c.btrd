@@ -46,6 +46,9 @@ syntax attribute_list;
 syntax ignored;
 @syntax("__extension__", "__stdcall", "__cdecl", "__fastcall")
 syntax bare_ignored;
+// The options that a C file of btrc is compiled with aren't for the headers of a package, whose author never saw them.
+@syntax("#pragma GCC diagnostic ignored \"-Wpedantic\"\n")
+syntax before_headers;
 // How a C file includes a header of the system, one of the package, and one that may not be there.
 @syntax("#include <{name}>")
 syntax include_system;

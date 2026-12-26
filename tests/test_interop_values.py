@@ -58,6 +58,17 @@ static inline int bits(void) { return (int)(sizeof(size_t) * 1000 + sizeof(long)
 """
 
 
+class HeadersThatArentStrict(Interop):
+    """btrc asks the compiler for more than C does, for its own C only."""
+
+    def test_a_header_with_what_only_compilers_know_and_without_a_last_newline(self):
+        self.prints(["3 1 1"], 'symbols = ["next", "less", "one"]\n', (
+            "static inline int one();\nstatic inline int one() { return 1; }\n"
+            "static inline int next(int n) { return ({ int more = n + 1; more; }); }\n"
+            "static inline int less(int a, unsigned b) { return a < b; }\n  "),
+            'void main() {\n\tConsole.print(f"{next(2)} {less(1, 2)} {one()}");\n}\n')
+
+
 class WidthsOfATarget(Interop):
     """An address and a `long` have 32 bits for some targets, and 64 for others."""
 
