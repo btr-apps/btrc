@@ -325,28 +325,41 @@ class Win32Reader {
 		self.write(result, IS_TEXT, makeReaderText(utf8ToWideNullTerminated(text.replace("\0", ""))).rawAddress());
 	}
 
-	/// Tells the readers that `node` has the keys now. Windows does so itself for a control that has a window.
-	void tellFocus(Handle<View> node) {
+	/// What has the keys for a reader while `node` has the focus. In a list with a selection that's the selected row, which the arrow keys
+	/// move, and of several the one that was selected last. While no such row is shown, and in all else, it's `node` itself.
+	Handle<View> keysIn(ControlHost host, Handle<View> node) {
+		if (node.isNone || !isListOf(host, node)) {
+			return node;
+		}
+		Handle<View> found = Handle();
+		for row in self.childrenOf(host, node) {
+			ShownItem? item = shownItemOf(host, row);
+			if (item != null && item.isSelected == true) {
+				if (item.key == self.told) {
+					return row;
+				}
+				found = found.isNone ? row : found;
+			}
+		}
+		return found.isNone ? node : found;
+	}
+
+	/// Tells the readers that `node` has got the focus. Windows does so itself for a control that has a window.
+	void tellFocus(ControlHost host, Handle<View> node) {
 		if (UiaClientsAreListening() != 0) {
-			self.elementOf(node).tell(UIA_FOCUS_CHANGED);
+			self.elementOf(self.keysIn(host, node)).tell(UIA_FOCUS_CHANGED);
 		}
 	}
 
-	/// Tells the readers which item is selected now, once for each.
+	/// Tells the readers which item is selected now, once for each, and that it has the keys if its list has them.
 	void tellItem(ControlHost host, Handle<View> cell) {
 		ShownItem? item = UiaClientsAreListening() == 0 ? null : shownItemOf(host, cell);
 		if (item != null && item.isSelected == true && self.told != item.key) {
 			self.told = item.key;
 			self.elementOf(cell).tell(UIA_ITEM_SELECTED);
-		}
-	}
-
-	/// Tells the readers that the switch or the slider with the keys is set to something else. The event for that has the new value as a
-	/// union, which a binding can't pass, so the element says once more that it has the keys, and is read with its value.
-	void tellValue(ViewTree tree, Handle<View> node) {
-		ControlKind kind = tree.kindOf(node);
-		if ((kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Disclosure) && tree.isFocused(node)) {
-			self.tellFocus(node);
+			if (self.keysIn(host, host.focusedHandle) == cell) {
+				self.elementOf(cell).tell(UIA_FOCUS_CHANGED);
+			}
 		}
 	}
 

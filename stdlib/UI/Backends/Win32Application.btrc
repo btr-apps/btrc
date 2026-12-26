@@ -297,11 +297,12 @@ class Win32Application implements IUIApplication {
 			if (place == null || !self.takeInput(place.backend, next)) {
 				TranslateMessage(next);
 				DispatchMessageW(next);
+				if (place != null && !isWheel(next.message)) {
+					// A control of Windows has handled it by itself.
+					place.backend.session?.finishInput();
+				}
 			}
 			program.rethrow();
-			if (place != null && !isWheel(next.message)) {
-				place.backend.takeChanges();
-			}
 			self.finishWork();
 		}
 	}
