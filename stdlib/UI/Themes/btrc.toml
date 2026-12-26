@@ -1,6 +1,7 @@
 # The language of the themes that draw every control themselves: what a part of a control may depend on (`Part`), how much room it takes
 # (`Room`), how it looks (`Look`, made of `Paint`, `Edge`, `Shadow` and `Material`), how it moves (`Move`), and the class that gives these
-# answers (`DrawnTheme`). It draws nothing. Each theme is a package of its own in a folder here, so an app has only those that it names.
+# answers (`DrawnTheme`). It draws nothing. Each theme is one module beside these, such as `SoMa`, and a program has only the one that it
+# imports.
 [package]
 name = "Library.UI.Themes"
 stdlib = ["Library.Core", "Library.Image", "Library.UI"]

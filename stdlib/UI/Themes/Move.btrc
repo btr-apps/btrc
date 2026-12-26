@@ -30,22 +30,15 @@ public enum ColorMixing : u8 { Stored = 0, Oklab = 1, Linear = 2 }
 /// ```
 public struct Move {
 	/// Null for one that goes along `curve`.
-	public const Spring? spring;
-	public const Curve? curve;
+	public const Spring? spring = null;
+	public const Curve? curve = null;
 	/// About how long it takes, without the delay.
-	public const f64 seconds;
+	public const f64 seconds = 0.0;
 	/// How long it waits first.
-	public const f64 delay;
+	public const f64 delay = 0.0;
 
 	/// It's there at once.
-	public static const Move none = Move(null, null, 0.0, 0.0);
-
-	private Move(Spring? spring, Curve? curve, f64 seconds, f64 delay) {
-		self.spring = spring;
-		self.curve = curve;
-		self.seconds = seconds;
-		self.delay = delay;
-	}
+	public static const Move none = Move();
 
 	public static Move on(Spring spring, f64 delay = 0.0) {
 		return Move(spring, null, spring.seconds, delay);
