@@ -1,5 +1,5 @@
 //! Asking where there is no Win32. No test comes to it.
 
-void useQuestions() {
+void useQuestions(bool _isHasty = false) {
 	throw StateError("only Windows has Win32");
 }

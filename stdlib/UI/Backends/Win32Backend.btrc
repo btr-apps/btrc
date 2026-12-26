@@ -107,8 +107,12 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 			// The bar is measured before the window has its content.
 			return self.isClosed ? null : self.program.menus.answer(message, second);
 		}
+		// These two also come when the session has closed while the window asked.
+		if (message == WM_ENTERIDLE && first == MSGF_DIALOGBOX) {
+			self.asking.meet(u64(second));
+			return null;
+		}
 		if (message == WM_APP_ANSWER) {
-			// It also comes when the session has closed while the window asked.
 			return self.takeAnswer(session, i32(first), i32(second));
 		}
 		if (session == null) {
@@ -151,11 +155,6 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 				return self.reading.answer(Handle(), first, second);
 			case WM_ACTIVATE:
 				self.takeActivation(session, first, second);
-				return null;
-			case WM_ENTERIDLE:
-				if (first == MSGF_DIALOGBOX) {
-					self.asking.meet(u64(second));
-				}
 				return null;
 			case WM_INITMENU:
 				self.menus.prepareBar();

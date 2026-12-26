@@ -47,9 +47,16 @@ import Win32Tests.{Asking, Look, Settings};
 		"in the dark it's the dialog of the library",
 		"ends",
 		"returned",
-		"the dialog has gone: true"
+		"it has gone: true"
 	]);
 	useQuestions();
+}
+
+@test(timeoutMs = 300000) void aWindowClosesBeforeItsDialogShows() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints(["ends", "returned", "it has gone: true"]);
+	useQuestions(true);
 }
 
 @test(timeoutMs = 300000) void theLookIsRight() {

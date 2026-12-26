@@ -130,6 +130,10 @@ class Asking {
 				self.session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
 				self.session.sync();
 				break;
+			case "ask and close":
+				self.ask();
+				self.session.backend.closeWindow();
+				break;
 			case "close":
 				self.session.backend.closeWindow();
 				break;
@@ -145,10 +149,15 @@ class Asking {
 	}
 }
 
-/// Uses the questions, and closes the window while it asks one more. Returns the dialog of that.
-HWND driveQuestions(MainSender<string> wishes, Atomic<i64> answered) {
+/// Uses the questions, and closes the window while it asks one more. Returns the dialog of that. With `isHasty` it only asks one, and closes
+/// the window at once, which it returns.
+HWND driveQuestions(MainSender<string> wishes, Atomic<i64> answered, bool isHasty) {
 	Asker app = Asker(wishes, answered);
-	windowOf("Songs");
+	HWND top = windowOf("Songs");
+	if (isHasty) {
+		app.ask("ask and close");
+		return top;
+	}
 	app.ask("look");
 	app.ask("ask");
 	HWND button = dialogButton("Löschen 1");
@@ -190,7 +199,7 @@ HWND driveQuestions(MainSender<string> wishes, Atomic<i64> answered) {
 }
 
 /// Opens the window, and returns when it has asked all and is closed.
-void useQuestions() {
+void useQuestions(bool isHasty = false) {
 	Win32Application system = Win32Application();
 	Asking? asking = null;
 	MainQueue<string>? kept = null;
@@ -215,9 +224,9 @@ void useQuestions() {
 		});
 		kept = wishes;
 		MainSender<string> sender = wishes.sender;
-		using = spawn(() => driveQuestions(sender, answered));
+		using = spawn(() => driveQuestions(sender, answered, isHasty));
 	}, null, () => { Console.print("ends"); });
 	Console.print("returned");
 	HWND? last = using?.join();
-	Console.print(f"the dialog has gone: {last != null && IsWindow(last) == 0}");
+	Console.print(f"it has gone: {last != null && IsWindow(last) == 0}");
 }
