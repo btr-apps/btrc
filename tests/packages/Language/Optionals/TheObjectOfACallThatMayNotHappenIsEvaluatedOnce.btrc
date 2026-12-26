@@ -1,0 +1,66 @@
+//! Moved from test_optionals.Optionals.
+
+import Library.Testing.Test;
+
+class Node {
+	public i64 value = 0;
+	public Node? next = null;
+
+	public Node(i64 value) {
+		self.value = value;
+	}
+
+	~Node() {
+		Console.print(-self.value);
+	}
+
+	public i64 twice() {
+		return self.value * 2;
+	}
+
+	public void show() {
+		Console.print(self.value);
+	}
+
+	public void add(i64 more) {
+		self.value += more;
+	}
+
+	public Node? following() {
+		return self.next;
+	}
+
+	public Node made() {
+		return Node(self.value + 1);
+	}
+}
+
+Node? find(bool some) {
+	if (some) {
+		return Node(7);
+	}
+	return null;
+}
+
+i64 loud() {
+	Console.print(i64(100));
+	return 1;
+}
+
+/// The statement keeps it, and releases it at its end: -7 is the node that `find` made. A call on what
+/// such a call returns may not happen either.
+@test void theObjectOfACallThatMayNotHappenIsEvaluatedOnce() {
+	Test.prints(["7", "-7", "14", "-7", "2", "4", "2", "2", "-2", "-1", "-2"]);
+	find(true)?.show();
+	find(false)?.show();
+	Console.print(find(true)?.twice() || 0);
+	Node head = Node(1);
+	head.next = Node(2);
+	Node? first = head;
+	first?.following()?.show();
+	first?.following()?.following()?.show();
+	Console.print(first?.following()?.twice() || 0);
+	Console.print(first?.following().value || 0);
+	Node? made = first?.made();
+	made?.show();
+}

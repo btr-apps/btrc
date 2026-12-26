@@ -1,0 +1,5 @@
+public enum Quality { Draft, Full }
+public enum Edit {
+	Label(string text, i64 weight = 1),
+	Reverse
+}

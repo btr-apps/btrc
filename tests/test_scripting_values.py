@@ -115,6 +115,7 @@ void main() {
 	engine.eval("for (let i = 0; i < 3000; i += 1) { let r = [i]; r[0] = r; }");
 	mine[0] = ScriptValue.ofInt(2);
 	Console.print(f"{mine.length} {(mine[1].asMap()["list"] || ScriptValue.ofNull()).asList() === mine}");
+	mine.clear(); // it has a map that has it
 }
 """)
         self.assertEqual(lines, ["true", "[x, x, y]", "2 true"])

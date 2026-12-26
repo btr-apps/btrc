@@ -1,0 +1,7 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "CoreTests"
+stdlib = ["Library.Commands", "Library.Core", "Library.Testing"]
+
+[dependencies]
+Hello = { path = "../../corpus/Hello" }

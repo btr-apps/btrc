@@ -1,0 +1,23 @@
+//! Moved from test_native.Native.
+
+@native i64 ticks(); // 1: error E0123: only a package with `native = true` can declare a function with '@native'
+
+void onlyAPackageThatSaysNativeCanDeclareOne1() {
+	Console.print(true);
+}
+
+void onlyAPackageThatSaysNativeCanDeclareOne2() {
+	Address<i64>? start = null; // 2: error E0123: only a package with `native = true` can name 'Address'
+}
+
+void clear(Address<i64> start) { // 12: error E0123: only a package with `native = true` can name 'Address'
+}
+
+void onlyAPackageThatSaysNativeCanDeclareOne3() {
+	Console.print(true);
+}
+
+/// The runtime package keeps its own to itself: what it doesn't export, no other package can call.
+void onlyAPackageThatSaysNativeCanDeclareOne4() {
+	Console.print(Memory.read(1, 2)); // 16: error E0101: unknown name 'Memory'
+}

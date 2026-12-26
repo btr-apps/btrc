@@ -1,0 +1,27 @@
+//! Moved from test_scripting_random.RandomScripts.
+
+import Library.Scripting.{Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+@test void everyInstructionLimitStopsRightAfterIt() {
+	Test.prints(["0 wrong"]);
+	i64 wrong = 0;
+	for (i64 limit = 1; limit <= 400; limit += 1) {
+		ScriptPermissions permissions = ScriptPermissions();
+		permissions.maxInstructions = limit;
+		ScriptEngine engine = ScriptEngine(permissions);
+		Vector<ScriptValue> seen = [ScriptValue.ofInt(0)];
+		string end = "none";
+		try {
+			engine.setGlobal("seen", ScriptValue.ofList(seen));
+			engine.eval("fn count() { let n = 0; while (true) { n += 1; let half = n / 2; let isSmall = half < 3; let one = 1; let none = null; seen[0] = n; let sum = n + one; } }\ncount();");
+		} catch (ScriptBudgetError error) {
+			end = error.text;
+		}
+		if (end != f"instruction budget exceeded ({limit})" || engine.instructionsUsed != limit + 1) {
+			wrong += 1;
+			Console.print(f"{limit}: {end}, {engine.instructionsUsed}");
+		}
+	}
+	Console.print(f"{wrong} wrong");
+}

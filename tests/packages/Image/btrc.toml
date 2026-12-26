@@ -1,0 +1,4 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "ImageTests"
+stdlib = ["Library.Core", "Library.Image", "Library.System", "Library.Testing"]

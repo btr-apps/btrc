@@ -1,0 +1,9 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	public void bad { get; set; } // 14: error E0103: 'bad' can't be void, which has no values
+}
+
+void propertyMisusesReportRealNames7() {
+	Console.print(true);
+}

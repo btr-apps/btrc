@@ -1,0 +1,176 @@
+//! GtkPlacing: a widget whose children are where the layout of btrc puts them.
+//!
+//! GTK's own containers place their children by rules of their own, and `GtkFixed` makes a window at least as large as what is in
+//! it. A box with a `GtkCustomLayout` does neither: GTK asks the program for its size and tells it to place the children.
+
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{GtkLibrary, GtkSignals};
+import Library.UI.Gtk.RawGtk;
+import Library.UI.Tree.Values;
+
+/// A widget in a box, and where it is there, in points.
+class PlacedChild {
+	const GtkObject widget;
+	Rect frame = Rect();
+	/// How far from there it's seen while it moves to its place.
+	Point shift = Point();
+
+	PlacedChild(GtkObject widget) {
+		self.widget = widget;
+	}
+}
+
+/// A box, as long as somebody has it.
+struct PlacedPlace {
+	@weak PlacedBox? box;
+}
+
+/// GTK gives the functions of a `GtkCustomLayout` only the widget, so these two serve all boxes of the program and find each by its
+/// address. `GtkProgram` has them.
+class PlacingCalls {
+	private const Map<u64, PlacedPlace> boxes;
+	private const GtkMeasured measured;
+	private const GtkPlaced placed;
+
+	PlacingCalls() {
+		Map<u64, PlacedPlace> boxes = Map<u64, PlacedPlace>();
+		self.boxes = boxes;
+		self.measured = GtkMeasured((widget, orientation, _forSize, least, natural, _leastLine, _naturalLine) => {
+			try {
+				PlacedBox? box = boxes[widget.rawAddress()].box;
+				i32 length = box == null ? 0 : box.leastLength(orientation == u32(GTK_ORIENTATION_HORIZONTAL()));
+				least.writeI32At(0, length);
+				natural.writeI32At(0, length);
+			} catch (IError error) {
+				tellOfError(error);
+			}
+		});
+		self.placed = GtkPlaced((widget, width, height, _baseline) => {
+			try {
+				boxes[widget.rawAddress()].box?.place(width, height);
+			} catch (IError error) {
+				tellOfError(error);
+			}
+		});
+	}
+
+	/// Gives `box` a layout that asks it.
+	void add(PlacedBox box) {
+		self.boxes[box.widget.rawAddress()] = PlacedPlace(box);
+		gtk_widget_set_layout_manager(box.widget, need(newPlacing(self.measured, self.placed), "gtk_custom_layout_new"));
+	}
+
+	@noThrow void remove(PlacedBox box) {
+		try {
+			self.boxes.remove(box.widget.rawAddress());
+		} catch (IError ignored) {}
+	}
+}
+
+/// A widget that puts its children where they are told to be. Whoever makes one ends it.
+class PlacedBox {
+	const GtkObject widget;
+	private const PlacingCalls calls;
+	private const Vector<PlacedChild> children = [];
+	/// How large it is at least. A window can get smaller than what is in it, so only the document of a scroll view has this.
+	private Size least = Size();
+	/// Called when GTK has given it a size.
+	@ui Function<void(Size)>? sized = null;
+
+	PlacedBox(PlacingCalls calls) {
+		self.calls = calls;
+		self.widget = need(gtk_box_new(code(GTK_ORIENTATION_VERTICAL()), 0), "gtk_box_new");
+		calls.add(self);
+	}
+
+	i32 leastLength(bool isAcross) {
+		return i32(Math.ceil(isAcross ? self.least.width : self.least.height));
+	}
+
+	void setLeast(Size least) {
+		if (least != self.least) {
+			self.least = least;
+			gtk_widget_queue_resize(self.widget);
+		}
+	}
+
+	PlacedChild add(GtkObject widget) {
+		PlacedChild child = PlacedChild(widget);
+		self.children.push(child);
+		gtk_box_append(self.widget, widget);
+		return child;
+	}
+
+	/// What is in it, with what is in front last.
+	Vector<GtkObject> widgets { get => self.children.map<GtkObject>((child) => child.widget); }
+
+	void remove(PlacedChild child) {
+		for (i64 i = 0; i < self.children.length; i += 1) {
+			if (self.children[i] === child) {
+				self.children.removeAt(i);
+				gtk_box_remove(self.widget, child.widget);
+				return;
+			}
+		}
+	}
+
+	/// Moves `child` to `frame`, with the next frame. False if it's there already.
+	bool move(PlacedChild child, Rect frame) {
+		if (child.frame == frame) {
+			return false;
+		}
+		child.frame = frame;
+		gtk_widget_queue_allocate(self.widget);
+		return true;
+	}
+
+	/// Shows `child` and all that is in it by `shift` from its frame, with the next frame. Its size stays, so nothing in it is placed anew.
+	void shift(PlacedChild child, Point shift) {
+		if (child.shift != shift) {
+			child.shift = shift;
+			gtk_widget_queue_allocate(self.widget);
+		}
+	}
+
+	/// Moves all children to `frame`.
+	void fill(Rect frame) {
+		for child in self.children {
+			self.move(child, frame);
+		}
+	}
+
+	/// Places the children on whole points. Edges are rounded and not lengths, so what touches still does.
+	void place(i32 width, i32 height) {
+		@ui Function<void(Size)>? sized = self.sized;
+		if (sized != null) {
+			sized(Size(f64(width), f64(height)));
+		}
+		for (i64 i = 0; i < self.children.length; i += 1) {
+			PlacedChild child = self.children[i];
+			if (gtk_widget_should_layout(child.widget) == 0) {
+				continue;
+			}
+			Rect frame = child.frame.snapped(1.0);
+			i32 wide = i32(frame.width);
+			i32 high = i32(frame.height);
+			// A widget never gets less than it needs. One that needs more than its place stays in the middle of it.
+			var (leastWidth, _naturalWidth) = gtk_widget_measure(child.widget, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+			i32 givenWidth = Math.max(wide, leastWidth);
+			var (leastHeight, _naturalHeight) = gtk_widget_measure(child.widget, code(GTK_ORIENTATION_VERTICAL()), givenWidth);
+			i32 givenHeight = Math.max(high, leastHeight);
+			f64 x = frame.x - f64((givenWidth - wide) / 2) + child.shift.x;
+			f64 y = frame.y - f64((givenHeight - high) / 2) + child.shift.y;
+			if (x == Math.floor(x) && y == Math.floor(y)) {
+				gtk_widget_size_allocate(child.widget, GdkRectangle(i32(x), i32(y), givenWidth, givenHeight), -1);
+			} else {
+				// Between two points, while it moves on a display with more pixels than that. Only this needs an object.
+				gtk_widget_allocate(child.widget, givenWidth, givenHeight, -1, gsk_transform_translate(graphene_point_t(f32(x), f32(y))));
+			}
+		}
+	}
+
+	@noThrow void end() {
+		self.sized = null;
+		self.calls.remove(self);
+	}
+}

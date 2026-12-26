@@ -1,0 +1,67 @@
+//! Moved from test_core_containers.WhatADestructorSees.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	Vector<Item> list = [];
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(list)}"); };
+	for (i64 id = 1; id <= 3; id += 1) { list.push(Item(id, see)); }
+	list.clear();
+	Console.print(f"cleared {list.length}");
+	list.push(Item(1, see));
+	list.push(Item(3, see));
+	list.resize(1, Item(0));
+	Console.print(f"resized {list.length}");
+	list[0] = Item(7, see);
+	Console.print("set");
+	list.push(Item(8, see));
+	list.push(Item(9, see));
+	list.removeAt(0);
+	Console.print("removed");
+	list.swapRemove(0);
+	Console.print("swapped");
+	list.pop();
+	Console.print("popped");
+}
+
+@test void vector() {
+	Test.prints([
+		"1: ", "2: ", "3: ", "cleared 0", "3: 1 ", "resized 1", "1: 7 ", "set", "7: 8 9 ", "removed", "8: 9 ",
+		"swapped", "9: ", "popped", "errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

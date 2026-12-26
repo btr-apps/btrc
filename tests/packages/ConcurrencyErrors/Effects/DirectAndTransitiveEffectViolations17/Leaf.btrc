@@ -1,0 +1,2 @@
+@blocking(gpuWait)
+public void waitGpu() {}

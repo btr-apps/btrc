@@ -1,0 +1,354 @@
+//! Moved from test_language.Errors.
+
+import Library.Testing.Test;
+
+interface INamed { i64 id(); }
+
+class Box implements INamed {
+	i64 v;
+	public Box(i64 v) { self.v = v; }
+	public i64 id() { return self.v; }
+	public bool operator ==(Box other) { return self.v == other.v; }
+}
+
+@realtime @noThrow bool checkRt(Box a, Box b, Box? opt) { return a === b && opt !== b; }
+
+@test void referenceIdentityOperators() {
+	Test.prints(["true", "false", "true", "true", "false", "true", "true", "false", "true"]);
+	Box a = Box(7); Box b = Box(7); Box alias = a; INamed iface = a; Box? none = null; Box? some = a;
+	Console.print(a == b);
+	Console.print(a === b);
+	Console.print(a !== b);
+	Console.print(a === alias);
+	Console.print(a !== alias);
+	Console.print(iface === a);
+	Console.print(some === a);
+	Console.print(none === a);
+	Console.print(checkRt(a, alias, none));
+}
+
+i64 pick(Vector<i64> numbers, i64 at) {
+	i64 failed = 1;
+	i64 call = 2;
+	i64 old = 3;
+	i64 temporary = 4;
+	i64 found = numbers[at];
+	{
+		i64 failed = 10;
+		i64 call = 20;
+		found = found + numbers[at - 1] + failed + call;
+	}
+	return found + failed + call + old + temporary;
+}
+
+@test void aProgramSOwnFailedAndCallAreApartFromThoseOfACallThatThrows() {
+	Test.prints(["49"]);
+	Console.print(pick([4, 5], 1));
+}
+
+class Note {
+	public i64 id;
+	public Note(i64 id) {
+		self.id = id;
+	}
+	~Note() {
+		Console.print(-self.id);
+	}
+}
+
+Note failNote(i64 id) {
+	Note tmp = Note(id);
+	throw Error("nope");
+}
+
+bool failBool(i64 id) {
+	Note tmp = Note(id);
+	throw Error("bool-nope");
+}
+
+string failStr(i64 id) {
+	Note tmp = Note(id);
+	throw Error("str-nope");
+}
+
+void takeThree(Note a, Note b, Note c) {
+	Console.print(a.id + b.id + c.id);
+}
+
+class WithBodyFail {
+	public Note a = Note(20);
+	public WithBodyFail() {
+		throw Error("ctor-body");
+	}
+	~WithBodyFail() {
+		Console.print(i64(9999));
+	}
+}
+
+class WithFieldFail {
+	public Note first = Note(21);
+	public Note second = failNote(22);
+	~WithFieldFail() {
+		Console.print(i64(9998));
+	}
+}
+
+class Parent {
+	public Note p;
+	public Parent(Note p) {
+		self.p = p;
+	}
+	~Parent() {
+		Console.print(i64(9997));
+	}
+}
+
+class Child extends Parent {
+	public Note c = Note(24);
+	public Child(bool badSuper) {
+		super(badSuper ? failNote(23) : Note(25));
+		throw Error("child-fail");
+	}
+	~Child() {
+		Console.print(i64(9996));
+	}
+}
+
+/// Note destructors print -id; partial ctors must NOT print 9996..9999!
+@test void arcUnwindReleasesEverythingWithoutLeaks() {
+	Test.prints([
+		"-2", "-1", "caught-args", "-4", "-3", "caught-list", "-6", "-5", "caught-fstr", "-7", "caught-and", "-8",
+		"caught-while", "-20", "caught-body", "-22", "-21", "caught-field", "-23", "caught-super", "-24", "-25",
+		"caught-child",
+	]);
+	try {
+		takeThree(Note(1), failNote(2), Note(99));
+	} catch (IError e) {
+		Console.print("caught-args");
+	}
+	try {
+		Vector<Note> xs = [Note(3), failNote(4)];
+		Console.print(xs.length);
+	} catch (IError e) {
+		Console.print("caught-list");
+	}
+	try {
+		Note holder = Note(5);
+		string s = f"id={holder.id}:{failStr(6)}";
+		Console.print(s);
+	} catch (IError e) {
+		Console.print("caught-fstr");
+	}
+	bool skip = false && failBool(99);
+	try {
+		bool boom = true && failBool(7);
+		Console.print(boom);
+	} catch (IError e) {
+		Console.print("caught-and");
+	}
+	try {
+		while (failBool(8)) {
+			Console.print(i64(99));
+		}
+	} catch (IError e) {
+		Console.print("caught-while");
+	}
+	try { WithBodyFail w = WithBodyFail(); } catch (IError e) { Console.print("caught-body"); }
+	try { WithFieldFail w = WithFieldFail(); } catch (IError e) { Console.print("caught-field"); }
+	try { Child c = Child(true); } catch (IError e) { Console.print("caught-super"); }
+	try { Child c = Child(false); } catch (IError e) { Console.print("caught-child"); }
+}
+
+@test void checkedDivisionAndRemainder() {
+	Test.prints([
+		"5", "1", "2", "1", "-128", "0", "-32768", "0", "-2147483648", "0", "-9223372036854775808", "0", "3", "2",
+		"inf", "zero-div-s", "zero-rem-s", "zero-div-u", "zero-rem-u",
+	]);
+	i64 q = 10 / 2;
+	u8 r = 10 % 3;
+	Console.print(q);
+	Console.print(r);
+	i32 a = 7;
+	a /= 3;
+	Console.print(a);
+	a %= 1;
+	i16 s16 = 5;
+	Console.print(s16 % 2);
+	i8 m8 = -128;
+	i8 neg8 = -1;
+	Console.print(m8 / neg8);
+	Console.print(m8 % neg8);
+	i16 m16 = -32768;
+	i16 neg16 = -1;
+	Console.print(m16 / neg16);
+	Console.print(m16 % neg16);
+	i32 m32 = -2147483648;
+	i32 neg32 = -1;
+	Console.print(m32 / neg32);
+	Console.print(m32 % neg32);
+	i64 m64 = -9223372036854775808;
+	i64 neg64 = -1;
+	Console.print(m64 / neg64);
+	Console.print(m64 % neg64);
+	u32 u = 11;
+	u64 u2 = 11;
+	Console.print(u / 3);
+	Console.print(u2 % 3);
+	f64 f = 1.0 / 0.0;
+	Console.print(f);
+	i64 z = 0;
+	try { i64 bad = 10 / z; Console.print(bad); } catch (ArithmeticError e) { Console.print("zero-div-s"); }
+	try { i64 bad = 10 % z; Console.print(bad); } catch (ArithmeticError e) { Console.print("zero-rem-s"); }
+	u64 uz = 0;
+	try { u64 bad = 10 / uz; Console.print(bad); } catch (ArithmeticError e) { Console.print("zero-div-u"); }
+	try { u64 bad = 10 % uz; Console.print(bad); } catch (ArithmeticError e) { Console.print("zero-rem-u"); }
+}
+
+@test void coreBoundsAndAllocationErrors() {
+	Test.prints(["vec-get-oob", "vec-neg-oob", "vec-set-oob", "str-oob", "cap-neg", "cap-oom"]);
+	Vector<i64> xs = [10, 20];
+	try { Console.print(xs[2]); } catch (IndexError e) { Console.print("vec-get-oob"); }
+	try { Console.print(xs[-1]); } catch (IndexError e) { Console.print("vec-neg-oob"); }
+	try { xs[5] = 1; } catch (IndexError e) { Console.print("vec-set-oob"); }
+	string s = "hi";
+	try { Console.print(s.byteAt(2)); } catch (IndexError e) { Console.print("str-oob"); }
+	try { Vector<i64> bad = Vector(-1); Console.print(bad.length); } catch (IndexError e) { Console.print("cap-neg"); }
+	try { Vector<i64> huge = Vector(9223372036854775807); Console.print(huge.length); } catch (OutOfMemory e) { Console.print("cap-oom"); }
+}
+
+i64 returnWithFinally() {
+	try {
+		return 10;
+	} finally {
+		Console.print(i64(99));
+	}
+}
+
+Note finallyOverridesReturn() {
+	try {
+		return Note(1);
+	} finally {
+		return Note(2);
+	}
+}
+
+i64 finallyOverridesThrow() {
+	try {
+		Note n = Note(3);
+		throw Error("swallowed");
+	} finally {
+		return 77;
+	}
+}
+
+void nestedFinally() {
+	for (i64 i = 0; i < 4; i++) {
+		try {
+			try {
+				if (i == 1) {
+					continue;
+				}
+				if (i == 3) {
+					break;
+				}
+				Console.print(i);
+			} finally {
+				Console.print(i + 100);
+			}
+		} finally {
+			Console.print(i + 200);
+		}
+	}
+}
+
+void switchAndInnerLoop() {
+	for (i64 i = 0; i < 2; i++) {
+		switch (i) {
+			case 0:
+				try {
+					i64 k = 0;
+					while (k < 5) {
+						if (k == 1) {
+							break;
+						}
+						k++;
+					}
+					Console.print(k + 50);
+					continue;
+				} finally {
+					Console.print(i64(60));
+				}
+			default:
+				Console.print(i + 70);
+		}
+		Console.print(i + 80);
+	}
+}
+
+@test void finallyControlFlowMatrix() {
+	Test.prints([
+		"99", "10", "-1", "2", "-2", "-3", "77", "0", "100", "200", "101", "201", "2", "102", "202", "103", "203", "51",
+		"60", "71", "81",
+	]);
+	Console.print(returnWithFinally());
+	{
+		Note got = finallyOverridesReturn();
+		Console.print(got.id);
+	}
+	Console.print(finallyOverridesThrow());
+	nestedFinally();
+	switchAndInnerLoop();
+}
+
+class ParentFail {
+	public Note p;
+	public ParentFail(Note p) { self.p = p; throw Error("parent-fails"); }
+	~ParentFail() { Console.print(i64(9999)); }
+}
+
+class ChildFail extends ParentFail {
+	public ChildFail() { super(Note(25)); }
+}
+
+@test void step9SoundnessRegressions1() {
+	Test.prints(["-25", "caught-parent"]);
+	try { ChildFail c = ChildFail(); } catch (IError e) { Console.print("caught-parent"); }
+}
+
+void breakReleases(i64 x) {
+	Note n = Note(31);
+	switch (x) {
+		case 0:
+			try { return; } finally { break; }
+		default:
+			return;
+	}
+}
+
+i64 innerLoopBreakOk() {
+	try {
+		return 7;
+	} finally {
+		while (true) { break; }
+	}
+}
+
+@test void step9SoundnessRegressions2() {
+	Test.prints(["-31", "7"]);
+	breakReleases(0);
+	Console.print(innerLoopBreakOk());
+}
+
+/// 3. Symmetric numeric widening on checked / and %.
+@test void step9SoundnessRegressions3() {
+	Test.prints(["5", "1", "2", "2", "5", "1"]);
+	u8 a = 10; i64 b = 2; Console.print(a / b); Console.print(b * 5 / a);
+	u8 a2 = 10; i64 b2 = 4; Console.print(a2 % b2); Console.print(b2 % a2 == 4 ? i64(2) : i64(0));
+	i32 i = 10; f64 f = 2.0; Console.print(i / f); Console.print((f * 5.0) / i);
+}
+
+@test void step9SoundnessRegressions4() {
+	Test.prints(["arith", "err"]);
+	try { @raise(ArithmeticError("arith"), Error.report) } catch (IError e) { Console.print(e.message()); }
+	try { throw Error("err"); } catch (IError e) { Console.print(e.message()); }
+}
