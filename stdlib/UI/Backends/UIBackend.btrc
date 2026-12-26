@@ -90,6 +90,8 @@
 //!   contrast theme of Windows or forced colors in a browser. Then no color of the theme applies, and `colorOf` gives the person's.
 //! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
 //!   A color that the app gives the button goes before that.
+//! - A menu at the pointer has what the function of `setMenu` gives when it opens. `ViewLook.menusLeaveOut` says whether the system leaves out
+//!   there what can't run now, and then it isn't among them. The menu bar shows all commands, and those that can't run gray.
 //! - Menus show the keys of a command that `commands.keysOf` gives, as `KeyChord.shown` writes them where the system doesn't do that. The menu "Edit" has Undo and Redo first, as rows like all others
 //!   with the names `undo` and `redo`. A system that puts two of its own there takes those away.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls

@@ -265,6 +265,7 @@ public class View {
 
 	/// The commands that a person gets in a menu at the pointer, with a right click or in the way that the system has for it.
 	/// The menu of an inner view goes first. `shown` is read each time before the menu opens, and an empty list opens none.
+	/// A command that can't run now isn't in it on systems of Apple and on Windows, and is gray on the others, as each has it.
 	///
 	/// On a cell of `UI.items`, the item under the pointer is selected first, so the commands act on the selection. Where
 	/// several items are selected and it's one of them, all of them stay selected. A menu of the whole list selects nothing.

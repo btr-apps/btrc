@@ -1,6 +1,6 @@
 //! NodeMenu: what the menu of a view shows, in the same way for every backend.
 
-import Library.Commands.Command;
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Tree.ControlHost;
@@ -8,7 +8,8 @@ import Library.UI.View.View;
 
 class NodeMenu {
 	/// What a menu on `node` shows when it opens now for a click at the point `at` of the window, or without one. The items around
-	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list.
+	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list. What can't
+	/// run now isn't there on a system that leaves it out.
 	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, Point? at, @ui Function<Vector<Command>()> shown) {
 		if (!host.isInteractable(node)) {
 			return [];
@@ -23,7 +24,9 @@ class NodeMenu {
 				return [];
 			}
 		}
-		return shown();
+		Vector<Command> all = shown();
+		Commands? commands = host.commands;
+		return commands != null && host.look.viewNow.menusLeaveOut ? all.filter((command) => commands.isEnabled(command.name)) : all;
 	}
 
 	private static bool isIn(ControlHost host, Handle<View> inner, Handle<View> outer) {

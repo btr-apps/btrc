@@ -370,7 +370,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	public ViewLook viewLook {
 		get {
 			f64 line = self.program.fonts.of(TextFont.of(Font.Body)).lineHeight;
-			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3);
+			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3, menusLeaveOut = true);
 		}
 	}
 
