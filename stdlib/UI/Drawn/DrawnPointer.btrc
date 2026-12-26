@@ -1,0 +1,36 @@
+//! DrawnPointer: what a press means in a control that has several parts and is drawn here. A system's own control knows that by itself.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Drawn.ControlPieces;
+import Library.UI.Themes.{Appearance, Part};
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// Which choice of the segmented control `node` is at the point `at` of the window, or -1 for any other control.
+i64 choiceAt(ControlHost host, Handle<View> node, Point at, Appearance appearance, Part part) {
+	ViewTree tree = host.tree;
+	if (node.isNone || tree.kindOf(node) != ControlKind.SegmentedControl) {
+		return -1;
+	}
+	Rect? solved = host.layout.frame.rectOf(tree, node);
+	if (solved == null) {
+		return -1;
+	}
+	i64 count = tree.optionsOf(node).length;
+	Size size = Size(solved.width, solved.height);
+	f64 gap = appearance.room(Piece.SegmentTrack, part).gap / 2.0;
+	for (i64 choice = 0; choice < count; choice += 1) {
+		Rect place = placeOfPiece(tree, node, choice + 1, size, appearance, part);
+		// The room between two of them belongs to the nearer one, and that at the ends to the outer ones.
+		bool isAfter = at.x - solved.x >= place.x - gap;
+		bool isBefore = at.x - solved.x < place.x + place.width + gap;
+		bool isFirst = part.isRightToLeft ? choice == count - 1 : choice == 0;
+		bool isLast = part.isRightToLeft ? choice == 0 : choice == count - 1;
+		if ((isAfter || isFirst) && (isBefore || isLast)) {
+			return choice;
+		}
+	}
+	return -1;
+}

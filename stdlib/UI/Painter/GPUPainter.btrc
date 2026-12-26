@@ -39,7 +39,7 @@ public class GPUPainter {
 		self.groups = tableOf(device, list.groups.asBytes(), "groups");
 		self.looks = tableOf(device, list.looks.asBytes(), "looks");
 		self.shapes = tableOf(device, list.shapes.asBytes(), "shapes");
-		self.letters = device.createTexture(i32(GLYPH_SIDE), i32(GLYPH_SIDE), GPUFormat.R8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 1, i32(list.glyphs.layers), "letters");
+		self.letters = device.createTextureWithDesc(GPUTextureDesc(i32(GLYPH_SIDE), i32(GLYPH_SIDE), format = GPUFormat.R8Unorm, usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(list.glyphs.layers), label = "letters"));
 	}
 
 	~GPUPainter() {
