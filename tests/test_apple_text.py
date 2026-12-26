@@ -81,6 +81,7 @@ void main() {
     @live_session
     def test_the_clipboard_and_a_menu_hold_any_text(self):
         self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Core.Concurrency.MainQueue;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.Menu;
 """ + BROKEN + """

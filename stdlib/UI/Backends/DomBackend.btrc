@@ -114,6 +114,7 @@ class DomBackend implements IUIBackend {
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
 	public bool reducesMotion { get => self.look.isStill; }
+	public bool hasHighContrast { get => themeOfPage() == ThemeMode.HighContrast; }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {
@@ -129,7 +130,7 @@ class DomBackend implements IUIBackend {
 				DomPeer? peer = self.peers.valueAt(slot);
 				if (peer != null) {
 					// The first views were made before anyone could ask the session about them.
-					self.showUse(session.host, self.peers.handleAt(slot), peer);
+					self.showUse(session.host, self.peers.handleAt(slot), peer, peer.rect.x || 0.0);
 					self.showPlace(session.host, self.peers.handleAt(slot), peer);
 				}
 			}
@@ -429,6 +430,21 @@ class DomBackend implements IUIBackend {
 		}
 	}
 
+	/// Whether the label `node` at `x` is the last thing in a row of a form, beside another one, such as the value of a slider. Its text ends
+	/// where the row ends then, like every control in a form.
+	private bool endsRow(ViewTree tree, Handle<View> node, f64 x) {
+		Handle<View> line = tree.parentOf(node);
+		if (!tree.isValid(line) || tree.isValid(tree.nextSiblingOf(node))) {
+			return false;
+		}
+		Handle<View> around = tree.parentOf(line);
+		if (tree.kindOf(line) != ControlKind.Row && (!tree.isValid(around) || tree.kindOf(around) != ControlKind.Row || tree.isValid(tree.nextSiblingOf(line)))) {
+			return false;
+		}
+		Rect? whole = self.peers[line].rect;
+		return whole != null && x > whole.x;
+	}
+
 	/// The point of the window at which the places in the element of `parent` begin.
 	private Point originIn(DomPeer? parent) {
 		Rect? rect = parent.rect;
@@ -469,7 +485,7 @@ class DomBackend implements IUIBackend {
 		}
 		UISession? session = self.session;
 		if (peer.rect == null && session != null) {
-			self.showUse(session.host, handle, peer);
+			self.showUse(session.host, handle, peer, x);
 		}
 		if (peer.kind == ControlKind.Row && session != null) {
 			self.showLine(session.host.tree, handle, peer);
@@ -498,7 +514,8 @@ class DomBackend implements IUIBackend {
 
 	/// Tells the browser how a person uses `node`. A view that a finger drags or zooms gets the moves of the finger, which would scroll the
 	/// page or zoom it otherwise. Tab stops at a drawing that does something. The button that opens a row has the name of what is beside it.
-	private void showUse(ControlHost host, Handle<View> node, DomPeer peer) {
+	/// A label at `x` can be the value of a setting.
+	private void showUse(ControlHost host, Handle<View> node, DomPeer peer, f64 x) {
 		if (!peer.isCover && host.tree.coversWindow(node)) {
 			self.makeCover(node, peer);
 		}
@@ -521,6 +538,8 @@ class DomBackend implements IUIBackend {
 			if (opened != null) {
 				Element_setAttribute(peer.element, "aria-labelledby", Element_id(opened.element));
 			}
+		} else if (peer.kind == ControlKind.Label && self.endsRow(host.tree, node, x)) {
+			Element_setAttribute(peer.element, "data-end", "");
 		}
 	}
 

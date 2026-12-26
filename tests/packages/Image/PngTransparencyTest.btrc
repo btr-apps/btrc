@@ -1,0 +1,23 @@
+//! Moved from test_image_color.PngTransparency.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void transparencyChunksAreRead() {
+	Test.prints(["7 7 7 0, 8 8 8 255", "1 2 3 0, 1 2 4 255", "9 8 7 64, 6 5 4 255"]);
+	for name in ["gray", "rgb", "palette"] {
+		Image image = PNGCodec.decode(File.readBytes(f"data/TransparencyChunksAreRead/{name}.png"));
+		Console.print(f"{pixel(image)}, {pixel(image, 1)}");
+	}
+}

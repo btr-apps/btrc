@@ -1,0 +1,9 @@
+//! Moved from test_alias.Aliases.
+
+import Library.Testing.Test;
+
+@test void aliasIsStillAName() {
+	Test.prints(["3"]);
+	i64 alias = 3;
+	Console.print(alias);
+}

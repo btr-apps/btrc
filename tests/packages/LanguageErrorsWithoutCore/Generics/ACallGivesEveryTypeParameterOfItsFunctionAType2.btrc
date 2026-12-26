@@ -1,0 +1,10 @@
+//! Moved from test_language.Generics.
+
+A keep<A, B>(A a) {
+	return a;
+}
+
+void aCallGivesEveryTypeParameterOfItsFunctionAType2() {
+	i64 n = 3;
+	Console.print(keep(n)); // 16: error E0104: can't infer which type 'B' is: write it out in the call
+}

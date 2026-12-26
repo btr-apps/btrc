@@ -1,0 +1,7 @@
+//! Moved from test_language.Generics.
+
+import LanguageErrorsWithoutCore.Generics.ACallThatFitsNoTypeIsAnError2.Geometry;
+
+void aCallThatFitsNoTypeIsAnError2() {
+	Console.print(larger(true, false)); // 23: error E0103: expected an integer, found bool
+}

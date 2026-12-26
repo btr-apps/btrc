@@ -1,0 +1,66 @@
+//! Builder: engines that build several packages at once, each on a thread of its own.
+
+import BtrcTest.{KeptResults, SuiteEvent};
+import EngineClient.EngineClient;
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+
+/// A package to build. One of wrong programs is built too, and not only checked: the engine keeps what came of a build with its
+/// errors, so that one that hasn't changed costs a look at its files.
+struct BuildRequest {
+	/// Its number in the suite.
+	const i64 package;
+	const string folder;
+	const string profile;
+	/// The files that its tests read.
+	const Vector<string> data;
+}
+
+/// What came of a build.
+struct BuiltPackage {
+	const i64 package;
+	const Vector<string> errors;
+	/// The program, or an empty text if there is none.
+	const string program;
+	/// The hash of the program and of what its tests read.
+	const string hash;
+	const i64 nanos;
+}
+
+/// One builder's work: it builds what comes into `requests`, until that is closed, and puts each result into `events`.
+void buildAll(BlockingQueue<BuildRequest> requests, i64 jobs, BlockingQueue<SuiteEvent> events) {
+	BuildRequest? request = requests.pop();
+	if (request == null) {
+		return;
+	}
+	EngineClient engine = EngineClient(jobs = jobs);
+	try {
+		while (request != null) {
+			events.push(SuiteEvent.Built(built(engine, request)));
+			request = requests.pop();
+		}
+	} finally {
+		engine.close();
+	}
+}
+
+@exclusive BuiltPackage built(EngineClient engine, BuildRequest request) {
+	i64 start = Clock.monotonicNanos();
+	Vector<string> errors = [];
+	string program = "";
+	string hash = "";
+	try {
+		JSONNode answer = engine.ask("build", {"package": JSONValue.Text(request.folder), "profile": JSONValue.Text(request.profile)});
+		for each in answer["diagnostics"].items {
+			errors.push(each.text);
+		}
+		program = answer["executable"].textOr("");
+		if (!program.isEmpty && errors.isEmpty) {
+			hash = KeptResults.hashOf(program, request.data);
+		}
+	} catch (IError error) {
+		errors.push(error.message());
+	}
+	return BuiltPackage(request.package, errors.clone(), program, hash, Clock.monotonicNanos() - start);
+}

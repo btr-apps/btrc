@@ -1,0 +1,27 @@
+//! The files that an app brings, on Android.
+
+import Library.Core.Bytes.ByteStream;
+
+PlatformError notYet(string operation, string name) {
+	return PlatformError(operation, path = name, kind = ErrorKind.Unsupported, detail = "btrc does not read the files in the package of an Android app yet");
+}
+
+bool hasAppFile(string name) {
+	throw notYet("App.file", name);
+}
+
+Vector<string> appFileNames() {
+	return [];
+}
+
+string? appFilePath(string name) {
+	return null;
+}
+
+IByteStream openAppFile(string name) {
+	throw notYet("AppFile.openRead", name);
+}
+
+MemoryRange<u8> readAppFile(string name) {
+	throw notYet("AppFile.readBytes", name);
+}

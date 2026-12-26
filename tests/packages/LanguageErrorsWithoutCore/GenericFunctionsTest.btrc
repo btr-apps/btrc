@@ -1,0 +1,10 @@
+//! Moved from test_optionals.GenericFunctions.
+
+T half<T : number>(T? value) {
+	return value || 1;
+}
+
+void aValueGoesWhereAGenericFunctionTakesAnOptional() {
+	bool flag = true;
+	Console.print(half(flag)); // 21: error E0103: expected an optional, found bool
+}

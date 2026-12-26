@@ -1,0 +1,75 @@
+//! Moved from test_scripting_work.ScriptWork.
+
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.Bytecode;
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	} catch (ScriptSandboxError e) {
+		return f"denied: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+/// Default permissions with every host function in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+const i64 TEXT_BYTES = 65536;
+
+ScriptPermissions roomy() {
+	ScriptPermissions permissions = granting(["again", "text"]);
+	permissions.maxInstructions = 1000000000000;
+	permissions.maxMemoryItems = 1000000000;
+	return permissions;
+}
+
+/// KEY in a source is a name of 64 KB, LOCALS makes 1,000 variables, and SUM reads 256 of them.
+string filled(string source) {
+	StringBuilder locals = StringBuilder();
+	StringBuilder sum = StringBuilder();
+	for (i64 i = 0; i < 1000; i += 1) { locals.append(f"let v{i} = 0; "); }
+	for (i64 i = 0; i < 256; i += 1) { sum.append(f"v{i} + "); }
+	return source.replace("KEY", "k".repeat(TEXT_BYTES)).replace("LOCALS", locals.toString()).replace("SUM", sum.toString() + "0");
+}
+
+/// What `source` counts after `setup`.
+i64 counted(string setup, string source, ScriptPermissions? permissions = null) {
+	string key = "k".repeat(TEXT_BYTES);
+	ScriptEngine engine = ScriptEngine(permissions || roomy());
+	engine.setGlobal("big", ScriptValue.ofText(key));
+	engine.setGlobal("same", ScriptValue.ofText("k".repeat(TEXT_BYTES)));
+	engine.registerHostFunction("text", (args) => ScriptValue.ofText(key));
+	CompiledScript inner = engine.compile("if (false) { " + "1; ".repeat(16384) + "}");
+	engine.registerHostFunction("again", (args) => engine.run(inner));
+	engine.eval(filled(setup));
+	CompiledScript script = engine.compile(filled(source));
+	engine.run(script);
+	return engine.instructionsUsed;
+}
+
+@test void theTimeLimitHoldsWhileABuiltinLooksForWhatIsNotThere() {
+	Test.prints(["limit: time limit exceeded (50ms) after 52 looks"]);
+	ScriptPermissions permissions = roomy();
+	Vector<i64> looks = [0];
+	permissions.limitTime(Duration.fromMillis(50), () => {
+		looks[0] += 1;
+		return looks[0] * 1000000;
+	});
+	ScriptEngine engine = ScriptEngine(permissions);
+	engine.setGlobal("large", ScriptValue.ofText("a".repeat(16777216)));
+	Console.print(f"{attempt(engine, "contains(large, 'b')")} after {looks[0]} looks");
+}
