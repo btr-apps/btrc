@@ -211,10 +211,21 @@ class SoftwareResourceTable implements ICPUTextures {
 		Bytes.writeF32LE(bytes, 12, value.w);
 	}
 
-	/// A texel as floats. A texture of whole numbers gives the floats nearest to them.
+	/// Where a texel lies in `tex`, or null if its level has no such texel: a load gives zeros then, and a store does
+	/// nothing. What a level gives that isn't there depends on the GPU, so here it's an error.
+	@send private i64? texelAt(SoftwareTextureData tex, i32 x, i32 y, i32 mipLevel, i32 layer) {
+		if (mipLevel < 0 || mipLevel >= tex.mipLevels) {
+			throw SoftwareShaderError("a software shader asked for mip level #, which the texture doesn't have", mipLevel);
+		}
+		return tex.offsetInside(x, y, mipLevel, layer);
+	}
+
+	/// A texel as floats, or zeros outside of the texture, with an alpha of 1 if the format has none. A texture of whole
+	/// numbers gives the floats nearest to them.
 	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
 		SoftwareTextureData tex = self.requireTexture(slot);
-		return tex.read(tex.nearestTexel(x, y, mipLevel, layer));
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		return at == null ? f32x4(0.0, 0.0, 0.0, f32(tex.outsideAlpha)) : tex.read(at);
 	}
 
 	@send public u32x4 texel(i32 slot, CPUTexel kind, u32x3 at, u32 level) {
@@ -225,7 +236,7 @@ class SoftwareResourceTable implements ICPUTextures {
 		if (kind != CPUTexel.Float) {
 			return self.loadBits(slot, kind == CPUTexel.Int, nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z));
 		}
-		f32x4 color = tex.read(tex.nearestTexel(nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z)));
+		f32x4 color = self.loadTexel2D(slot, nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z));
 		return u32x4(Math.f32ToBits(color.x), Math.f32ToBits(color.y), Math.f32ToBits(color.z), Math.f32ToBits(color.w));
 	}
 
@@ -254,8 +265,9 @@ class SoftwareResourceTable implements ICPUTextures {
 	/// Stores floats. A texture of whole numbers takes them rounded towards zero.
 	@send public void storeTexel2D(i32 slot, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		SoftwareTextureData tex = self.requireTexture(slot);
-		if (tex.hasTexel(x, y, mipLevel, layer)) {
-			tex.write(tex.texelOffset(x, y, mipLevel, layer), rgba);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at != null) {
+			tex.write(at, rgba);
 		}
 	}
 
@@ -263,14 +275,16 @@ class SoftwareResourceTable implements ICPUTextures {
 	@send u32x4 loadBits(i32 slot, bool isSigned, i32 x, i32 y, i32 mipLevel, i32 layer) {
 		SoftwareTextureData tex = self.requireTexture(slot);
 		tex.requireIntegers(isSigned);
-		return readIntegerPixel(tex.bytes, tex.nearestTexel(x, y, mipLevel, layer), tex.format);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		return at == null ? u32x4(0, 0, 0, tex.outsideAlpha) : readIntegerPixel(tex.bytes, at, tex.format);
 	}
 
 	@send void storeBits(i32 slot, bool isSigned, i32 x, i32 y, u32x4 bits, i32 mipLevel, i32 layer) {
 		SoftwareTextureData tex = self.requireTexture(slot);
 		tex.requireIntegers(isSigned);
-		if (tex.hasTexel(x, y, mipLevel, layer)) {
-			writeIntegerPixel(tex.bytes, tex.texelOffset(x, y, mipLevel, layer), tex.format, bits);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at != null) {
+			writeIntegerPixel(tex.bytes, at, tex.format, bits);
 		}
 	}
 

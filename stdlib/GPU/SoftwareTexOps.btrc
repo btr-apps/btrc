@@ -22,6 +22,12 @@ import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 
 const i64 SW_CLEAR_SCRATCH_BYTES = 16;
+// What a pass finds in an attachment that it doesn't load: colors far from the usual clear colors in every format, a depth
+// that hides some triangles and not others, and a stencil value that nobody uses.
+const u8 SW_SPOILED_EVEN = 0xCD;
+const u8 SW_SPOILED_ODD = 0x4B;
+const f32 SW_SPOILED_DEPTH = 0.3;
+const u8 SW_SPOILED_STENCIL = 0xCD;
 const u32 SW_RGB10_MAX = 1023;
 const u32 SW_A2_MAX = 3;
 const u32 SW_D24_MAX = 16777215;
@@ -315,19 +321,14 @@ class SoftwareTextureData {
 		}
 	}
 
-	/// The offset of the texel nearest to the one named, so that a load outside the texture reads its edge.
-	@send i64 nearestTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
-		i32 mip = Math.clamp(mipLevel, 0, self.mipLevels - 1);
-		i32 slice = Math.clamp(layer, 0, self.sliceCountForMip(mip) - 1);
-		i32 inX = Math.clamp(x, 0, textureMipExtent(self.width, mip) - 1);
-		i32 inY = Math.clamp(y, 0, textureMipExtent(self.height, mip) - 1);
-		return self.texelOffset(inX, inY, mip, slice);
+	/// Where a texel of a level that the texture has lies, or null if the level has no such texel.
+	@send i64? offsetInside(i32 x, i32 y, i32 mip, i32 layer) {
+		bool isInside = x >= 0 && y >= 0 && x < textureMipExtent(self.width, mip) && y < textureMipExtent(self.height, mip) && layer >= 0 && layer < self.sliceCountForMip(mip);
+		return isInside ? self.texelOffset(x, y, mip, layer) : null;
 	}
 
-	/// Whether the texture has such a texel. A store to one that it doesn't have does nothing.
-	@send bool hasTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
-		return mipLevel >= 0 && mipLevel < self.mipLevels && layer >= 0 && layer < self.sliceCountForMip(mipLevel) && x >= 0 && y >= 0 && x < textureMipExtent(self.width, mipLevel) && y < textureMipExtent(self.height, mipLevel);
-	}
+	/// What a load outside of the texture gives for an alpha: 0, or 1 as always if the format has none.
+	@inline @send u32 outsideAlpha { get => channelCount(self.format) == 4 ? 0 : 1; }
 }
 
 /// Fills all samples of a mip level's slice with one color. `scratch` has room for one texel.
@@ -352,6 +353,20 @@ void clearSoftwareColor(SoftwareTextureData tex, i32 mip, i32 layer, f64x4 rgba,
 			if (row != first) {
 				tex.bytes.copyRange(row, tex.bytes, first, i64(width) * texel);
 			}
+		}
+	}
+}
+
+/// Puts a pattern into every sample of a mip level's slice, whose rows differ, for a pass that begins with
+/// `GPULoadOp.DontCare`. A program that relies on what was there sees it in the picture, as it would on some GPU.
+void spoilSoftwareColor(SoftwareTextureData tex, i32 mip, i32 layer) {
+	i64 pitch = tex.mips[i64(mip)].rowPitch;
+	i64 rowBytes = i64(textureMipExtent(tex.width, mip)) * tex.texelBytes;
+	i32 height = textureMipExtent(tex.height, mip);
+	for (i64 s = 0; s < i64(tex.sampleCount); s += 1) {
+		i64 first = tex.sliceBaseOffset(mip, layer) + s * tex.sampleStrideBytes;
+		for (i32 y = 0; y < height; y += 1) {
+			tex.bytes.fillRange((y & 1) == 0 ? SW_SPOILED_EVEN : SW_SPOILED_ODD, first + i64(y) * pitch, rowBytes);
 		}
 	}
 }
@@ -395,8 +410,8 @@ void clearSoftwareDepthStencil(SoftwareTextureData tex, i32 mip, i32 layer, f32?
 ///
 /// Each texel is a linear sample of the level above at its own center, which is what `vkCmdBlitImage` with a linear
 /// filter does: the average of 2 x 2 texels where a side is even. Where a side is odd, the four texels nearest to the
-/// center count by their distance. sRGB colors are averaged as linear ones. Direct3D 12 has no such command, and Metal
-/// doesn't say how `generateMipmaps` weighs the texels of an odd side.
+/// center count by their distance. sRGB colors are averaged as linear ones. Direct3D 12 draws its
+/// levels the same way. Metal doesn't say how `generateMipmaps` weighs the texels of an odd side.
 void generateSoftwareMipmaps(SoftwareTextureData tex) {
 	i32 layers = tex.dimension == GPUTextureDimension.D3 ? 1 : tex.arrayLayers;
 	for (i32 m = 1; m < tex.mipLevels; m += 1) {

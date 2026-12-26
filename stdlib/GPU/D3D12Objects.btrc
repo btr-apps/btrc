@@ -11,12 +11,12 @@ import Library.GPU.PassUses;
 /// let go of all of them when they close, also while the program still holds the closed objects: a program that lost
 /// its device can't open a new one before.
 class D3D12Objects {
-	D3D12OpenDevice gpu;
-	D3D12CPUHeaps heaps;
-	D3D12Entries entries;
-	D3D12SubmitQueue submits;
-	D3D12Encoder encoder;
-	D3D12LayoutCache layouts;
+	const D3D12OpenDevice gpu;
+	const D3D12CPUHeaps heaps;
+	const D3D12Entries entries;
+	const D3D12SubmitQueue submits;
+	const D3D12Encoder encoder;
+	const D3D12LayoutCache layouts;
 
 	D3D12Objects(D3D12OpenDevice gpu, GPUPassUses uses) {
 		D3D12CPUHeaps cpuHeaps = D3D12CPUHeaps(gpu.device);

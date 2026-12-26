@@ -13,7 +13,7 @@ const i32 MAX_SAMPLER_ANISOTROPY = 16;
 
 /// Throws unless each limit is at least 1 and each alignment a power of two.
 void requireLimits(GPULimits limits) {
-	i64[17] counts = [limits.maxBufferBytes, i64(limits.maxTextureDimension2D), i64(limits.maxTextureDimension3D), i64(limits.maxTextureArrayLayers), i64(limits.maxBindGroups), i64(limits.maxVertexBuffers), i64(limits.maxColorAttachments), i64(limits.maxComputeWorkgroupSizeX), i64(limits.maxComputeWorkgroupSizeY), i64(limits.maxComputeWorkgroupSizeZ), i64(limits.maxComputeInvocationsPerWorkgroup), i64(limits.maxComputeWorkgroupsPerDimension), i64(limits.maxStorageBuffersPerStage), i64(limits.maxStorageTexturesPerStage), limits.maxUniformBufferBindingBytes, limits.maxColorAttachmentBytesPerSample, limits.maxStorageBufferBindingBytes];
+	i64[18] counts = [limits.maxBufferBytes, i64(limits.maxTextureDimension2D), i64(limits.maxTextureDimension3D), i64(limits.maxTextureArrayLayers), i64(limits.maxBindGroups), i64(limits.maxVertexBuffers), i64(limits.maxColorAttachments), i64(limits.maxComputeWorkgroupSizeX), i64(limits.maxComputeWorkgroupSizeY), i64(limits.maxComputeWorkgroupSizeZ), i64(limits.maxComputeInvocationsPerWorkgroup), i64(limits.maxComputeWorkgroupsPerDimension), i64(limits.maxStorageBuffersPerStage), i64(limits.maxStorageTexturesPerStage), limits.maxUniformBufferBindingBytes, limits.maxColorAttachmentBytesPerSample, limits.maxStorageBufferBindingBytes, limits.maxComputeWorkgroupStorageBytes];
 	for count in counts {
 		if (count < 1) {
 			throw InvalidArgumentError(f"GPULimits has a size or count of {count}, and each is at least 1: leave out those that you don't ask for");
@@ -104,7 +104,13 @@ void requireSamples(GPUTextureDesc desc, GPUFeatures features) {
 	}
 }
 
-void requireSamplerDesc(SamplerDesc desc) {
+void requireSamplerDesc(SamplerDesc desc, GPUFeatures features) {
+	if (desc.magFilter != desc.minFilter && !features.magFilter) {
+		throw InvalidArgumentError("this device has one filter for textures that are shown larger and smaller: give the sampler's minFilter and magFilter the same");
+	}
+	if (desc.compareOp != null && !features.comparisonSamplers) {
+		throw InvalidArgumentError("this device has no samplers with a compareOp");
+	}
 	if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
 		throw InvalidArgumentError(f"a sampler's maxAnisotropy is 1 to {MAX_SAMPLER_ANISOTROPY}, and not {desc.maxAnisotropy}");
 	}

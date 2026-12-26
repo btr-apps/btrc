@@ -4,17 +4,21 @@
 //! limit, and nothing here ever sleeps between two looks. A job holds the child and what it starts: Windows ends all of them when a
 //! limit is exceeded, and also when this program ends in the middle of a run.
 
+import Library.Core.Concurrency.Mutex;
 import Library.Core.Time.Duration;
 import Library.Interop.Windows.Raw;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
+import Library.System.ChildPipe;
 import Library.System.ChildPipeBackend;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.Path;
 import Library.System.Process;
+import Library.System.ProcessFacts;
 import Library.System.ProcessRun;
+import Library.System.ProcessTable;
 import Library.System.RawWinHandle;
 import Library.System.RawWinProc;
 import Library.System.Signal;
@@ -42,12 +46,14 @@ u32 winWaitSingleChecked(WinHandle h, u32 timeoutMs) {
 class PlatformChildProcess {
 	@closes private const WinOwnedHandle procHandle;
 	const i32 pid;
+	private const bool keepsRunning;
 	private bool waited = false;
 	private i32 cachedExit = 0;
 
-	PlatformChildProcess(@closes WinOwnedHandle procHandle, i32 pid) {
+	PlatformChildProcess(@closes WinOwnedHandle procHandle, i32 pid, bool keepsRunning) {
 		self.procHandle = procHandle;
 		self.pid = pid;
+		self.keepsRunning = keepsRunning;
 	}
 
 	~PlatformChildProcess() {
@@ -103,13 +109,12 @@ class PlatformChildProcess {
 	}
 
 	@closes @noThrow void close() {
-		if (!self.waited) {
+		if (!self.waited && !self.keepsRunning) {
 			try {
 				self.wait();
-			} catch (IError ignored) {
-				self.waited = true;
-			}
+			} catch (IError ignored) {}
 		}
+		self.waited = true;
 		self.procHandle.close();
 	}
 }
@@ -237,21 +242,156 @@ MemoryRange<u16>? winChildFolder(string? cwd) {
 	return cwd != null ? utf8ToWideNullTerminated(fullPath(cwd)) : null;
 }
 
-/// With `input` and `output` the child gets their ends in place of the two streams of this program.
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
-	string path = winProgramPath(program);
-	if (input != null && output != null) {
-		return spawnWinPiped(path, program, args, env, cwd, inheritEnv, input, output);
+/// A process that isn't a child but ends with this program, and its job. Each has one of its own: a job that has a process already takes
+/// no other whose jobs so far are different ones, such as that of a terminal around this program.
+struct TakenProcess {
+	ProcessFacts process;
+	WinHandle job;
+}
+
+/// The job of the children that `Process.spawn` starts, and of what they start. Only this program has its handle, so Windows ends them all
+/// when this program ends in any way.
+class ProgramJob {
+	private static Mutex<ProgramJob> job = Mutex<ProgramJob>(ProgramJob());
+	@closes private WinOwnedHandle? owned = null;
+	private const Vector<TakenProcess> taken = [];
+
+	ProgramJob() {}
+
+	@closes @noThrow void close() {
+		self.owned?.close();
 	}
-	STARTUPINFOEXW startup = STARTUPINFOEXW();
-	startup.StartupInfo.cb = u32(STARTUPINFOEXW.byteSize());
-	PROCESS_INFORMATION started = PROCESS_INFORMATION();
+
+	/// Makes the job for the first child. Returns `null` if there can't be one.
+	private WinHandle? opened() {
+		if (self.owned == null) {
+			WinOwnedHandle made = WinOwnedHandle(CreateJobObjectW(null, null));
+			self.owned?.close();
+			self.owned = made;
+			WinHandle? job = made.rawIfOpen();
+			if (job != null) {
+				setWinJobEnd(job, endsProcesses = true);
+			}
+		}
+		return self.owned?.rawIfOpen();
+	}
+
+	/// Closes the jobs of the processes that have ended. What those have started goes on.
+	private void forgetEnded() {
+		for (i64 i = self.taken.length - 1; i >= 0; i -= 1) {
+			TakenProcess each = self.taken[i];
+			ProcessFacts? now = readProcessFacts(each.process.pid);
+			if (now == null || now.hasEnded || !(now == each.process)) {
+				self.taken.removeAt(i);
+				setWinJobEnd(each.job, endsProcesses = false);
+				CloseHandle(each.job);
+			}
+		}
+	}
+
+	private void add(ProcessFacts other) {
+		self.forgetEnded();
+		for each in self.taken {
+			if (each.process == other) {
+				return;
+			}
+		}
+		WinOwnedHandle process = openWinProcess(other.pid, u32(PROCESS_TERMINATE() | PROCESS_SET_QUOTA() | PROCESS_QUERY_INFORMATION()));
+		try {
+			WinHandle? children = self.owned?.rawIfOpen();
+			// What a child has started is in the job of the children already.
+			if (!(factsOf(process.raw(), other.pid) == other) || (children != null && IsProcessInJob(process.raw(), children) != 0)) {
+				return;
+			}
+			WinHandle job = CreateJobObjectW(null, null);
+			try {
+				setWinJobEnd(job, endsProcesses = true);
+				AssignProcessToJobObject(job, process.raw());
+				self.taken.push(TakenProcess(other, job));
+			} catch (PlatformError e) {
+				CloseHandle(job);
+				throw e;
+			}
+		} finally {
+			process.close();
+		}
+	}
+
+	static void take(ProcessFacts other) {
+		ProgramJob.job.lock().value.add(other);
+	}
+
+	static WinHandle? handle() {
+		try {
+			return ProgramJob.job.lock().value.opened();
+		} catch (PlatformError refused) {
+			return null;
+		}
+	}
+}
+
+bool platformTakeProcess(ProcessFacts other) {
 	try {
-		CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, 0, winStartFlags(), winChildEnv(env, inheritEnv), winChildFolder(cwd), startup, started);
-		WinOwnedHandle.of(started.hThread).close();
-		return PlatformChildProcess(WinOwnedHandle.of(started.hProcess), i32(started.dwProcessId));
+		ProgramJob.take(other);
 	} catch (PlatformError e) {
-		throw winStartError(e, program, cwd);
+		ProcessFacts? now = readProcessFacts(other.pid);
+		if (now != null && !now.hasEnded && now == other) {
+			throw e;
+		}
+	}
+	return true;
+}
+
+PlatformChildProcess platformSpawnProcess(ChildStart start) {
+	string path = winProgramPath(start.program);
+	try {
+		PROCESS_INFORMATION started = start.keepsRunning || start.input != null ? spawnWithEnds(path, start) : spawnWinChild(path, start, null);
+		WinOwnedHandle.of(started.hThread).close();
+		start.closeChildEnds();
+		return PlatformChildProcess(WinOwnedHandle.of(started.hProcess), i32(started.dwProcessId), start.keepsRunning);
+	} catch (PlatformError e) {
+		throw winStartError(e, start.program, start.cwd);
+	}
+}
+
+/// Starts a child with its ends of the pipes, and with this program's own streams where there is no pipe. Those are open here until the
+/// child has them.
+PROCESS_INFORMATION spawnWithEnds(string path, ChildStart start) {
+	WinHandleArray ends = WinHandleArray(3);
+	WinOwnedHandle? input = start.input == null ? openWinSharedStream(u32(STD_INPUT_HANDLE()), u32(GENERIC_READ())) : null;
+	try {
+		WinOwnedHandle? output = start.output == null ? openWinSharedStream(u32(STD_OUTPUT_HANDLE()), u32(GENERIC_WRITE())) : null;
+		try {
+			WinOwnedHandle? errors = start.errors == null ? openWinSharedStream(u32(STD_ERROR_HANDLE()), u32(GENERIC_WRITE())) : null;
+			try {
+				ends.set(0, start.input?.childEnd() || input?.rawIfOpen());
+				ends.set(1, start.output?.childEnd() || output?.rawIfOpen());
+				ends.set(2, start.errors?.childEnd() || errors?.rawIfOpen());
+				return spawnWinChild(path, start, ends);
+			} finally {
+				errors?.close();
+			}
+		} finally {
+			output?.close();
+		}
+	} finally {
+		input?.close();
+	}
+}
+
+/// Starts a child in the job of this program. One that keeps running is outside of every job, and has no console, which would end it when
+/// its window is closed. A job around this program can forbid either, and then the child only is in that one.
+PROCESS_INFORMATION spawnWinChild(string path, ChildStart start, WinHandleArray? ends) {
+	WinHandle? job = start.keepsRunning ? null : ProgramJob.handle();
+	i64 different = start.errorsTo == ChildErrors.WithOutput ? 2 : 3;
+	u32 alone = start.keepsRunning ? u32(DETACHED_PROCESS()) : 0;
+	try {
+		return createWinChild(path, start.args, start.env, start.cwd, start.inheritEnv, ends, different, job, alone | (start.keepsRunning ? u32(CREATE_BREAKAWAY_FROM_JOB()) : 0));
+	} catch (PlatformError e) {
+		if (e.code != i32(ERROR_ACCESS_DENIED())) {
+			throw e;
+		}
+		return createWinChild(path, start.args, start.env, start.cwd, start.inheritEnv, ends, different, null, alone);
 	}
 }
 
@@ -260,15 +400,16 @@ PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, M
 /// Without such a list, `CreateProcessW` gives a child every inheritable handle of this program, and so the pipe ends that another
 /// thread has just made for its own child.
 class WinChildAttributes {
-	private WinHandleArray handles;
+	private WinHandleArray? handles;
 	private WinHandleArray jobs = WinHandleArray(1);
 	private WinAttributeList attributes;
 	private bool isMade = false;
 
-	/// Makes `handles` inheritable. They and `job` must stay open until the child has started.
-	WinChildAttributes(WinHandleArray handles, WinHandle? job) {
+	/// Makes the first `different` handles inheritable: Windows refuses a list that has one of them twice. They and `job` must stay open
+	/// until the child has started. One of the two has to be there.
+	WinChildAttributes(WinHandleArray? handles, i64 different, WinHandle? job) {
 		self.handles = handles;
-		u32 count = job == null ? 1 : 2;
+		u32 count = handles == null || job == null ? 1 : 2;
 		// The first call fails by design: it only says how many bytes the list takes.
 		var (_, bytes) = InitializeProcThreadAttributeList(null, count, 0, 0);
 		i64 slotBytes = i64(PVOID.byteSize());
@@ -278,14 +419,16 @@ class WinChildAttributes {
 			throw PlatformError("InitializeProcThreadAttributeList", i32(GetLastError()));
 		}
 		self.isMade = true;
-		u32 inherit = u32(HANDLE_FLAG_INHERIT());
-		for (i64 i = 0; i < handles.length; i += 1) {
-			WinHandle? handle = handles.at(i);
-			if (handle != null) {
-				SetHandleInformation(handle, inherit, inherit);
+		if (handles != null) {
+			u32 inherit = u32(HANDLE_FLAG_INHERIT());
+			for (i64 i = 0; i < different; i += 1) {
+				WinHandle? handle = handles.at(i);
+				if (handle != null) {
+					SetHandleInformation(handle, inherit, inherit);
+				}
 			}
+			UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_HANDLE_LIST()), handles, different * slotBytes, null, null);
 		}
-		UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_HANDLE_LIST()), handles, handles.length * slotBytes, null, null);
 		if (job != null) {
 			self.jobs.set(0, job);
 			UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_JOB_LIST()), self.jobs, slotBytes, null, null);
@@ -328,43 +471,28 @@ WinOwnedHandle openWinSharedStream(u32 which, u32 access) {
 	return WinOwnedHandle.of(DuplicateHandle(process, own, process, 0, 1, u32(DUPLICATE_SAME_ACCESS())));
 }
 
-/// Starts the program `path` with the three standard streams `ends`, and in `job` if there is one.
-PROCESS_INFORMATION createWinChild(string path, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, WinHandleArray ends, WinHandle? job) {
+/// Starts the program `path` with the three standard streams `ends`, or with this program's console without them, and in `job` if there
+/// is one. The first `different` of the ends are all that there are. `flags` are more of those that `CreateProcessW` takes.
+PROCESS_INFORMATION createWinChild(string path, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, WinHandleArray? ends, i64 different, WinHandle? job, u32 flags = 0) {
 	PROCESS_INFORMATION started = PROCESS_INFORMATION();
-	WinChildAttributes attributes = WinChildAttributes(ends, job);
+	WinChildAttributes? attributes = ends == null && job == null ? null : WinChildAttributes(ends, different, job);
 	try {
 		STARTUPINFOEXW startup = STARTUPINFOEXW();
 		startup.StartupInfo.cb = u32(STARTUPINFOEXW.byteSize());
-		startup.StartupInfo.dwFlags = u32(STARTF_USESTDHANDLES());
-		startup.StartupInfo.hStdInput = ends.at(0);
-		startup.StartupInfo.hStdOutput = ends.at(1);
-		startup.StartupInfo.hStdError = ends.at(2);
-		startup.lpAttributeList = attributes.list();
-		CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, 1, winStartFlags(), winChildEnv(env, inheritEnv), winChildFolder(cwd), startup, started);
+		if (ends != null) {
+			startup.StartupInfo.dwFlags = u32(STARTF_USESTDHANDLES());
+			startup.StartupInfo.hStdInput = ends.at(0);
+			startup.StartupInfo.hStdOutput = ends.at(1);
+			startup.StartupInfo.hStdError = ends.at(2);
+		}
+		if (attributes != null) {
+			startup.lpAttributeList = attributes.list();
+		}
+		CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, ends == null ? 0 : 1, winStartFlags() | flags, winChildEnv(env, inheritEnv), winChildFolder(cwd), startup, started);
 	} finally {
-		attributes.close();
+		attributes?.close();
 	}
 	return started;
-}
-
-/// Starts a child that reads from `input` and writes to `output`. Its errors go where those of this program go.
-PlatformChildProcess spawnWinPiped(string path, string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe input, PlatformChildPipe output) {
-	WinOwnedHandle errors = openWinSharedStream(u32(STD_ERROR_HANDLE()), u32(GENERIC_WRITE()));
-	try {
-		WinHandleArray ends = WinHandleArray(3);
-		ends.set(0, input.childEnd());
-		ends.set(1, output.childEnd());
-		ends.set(2, errors.rawIfOpen());
-		PROCESS_INFORMATION started = createWinChild(path, args, env, cwd, inheritEnv, ends, null);
-		WinOwnedHandle.of(started.hThread).close();
-		input.closeChildEnd();
-		output.closeChildEnd();
-		return PlatformChildProcess(WinOwnedHandle.of(started.hProcess), i32(started.dwProcessId));
-	} catch (PlatformError e) {
-		throw winStartError(e, program, cwd);
-	} finally {
-		errors.close();
-	}
 }
 
 /// One run of a child, with the job that holds the child and what it starts.
@@ -400,7 +528,7 @@ class WinRun {
 	/// Starts the child with its three `ends`. Returns whether Windows let it into `job`.
 	private bool startIn(WinHandle? job, string path, WinHandleArray ends) {
 		try {
-			PROCESS_INFORMATION started = createWinChild(path, self.run.args, self.run.env, self.run.cwd, self.run.inheritEnv, ends, job);
+			PROCESS_INFORMATION started = createWinChild(path, self.run.args, self.run.env, self.run.cwd, self.run.inheritEnv, ends, ends.length, job);
 			WinOwnedHandle process = WinOwnedHandle.of(started.hProcess);
 			self.process?.close();
 			self.process = process;
