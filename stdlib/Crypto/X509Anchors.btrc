@@ -1,0 +1,150 @@
+//! X509Anchors: the certificates that a chain may end in, as bytes that nothing changes any more, found by the subject's name.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Crypto.ASN1;
+import Library.Crypto.X509Certificate;
+
+/// One of the certificates: where its DER is, and what is needed before it is parsed.
+struct X509Anchor {
+	/// The hash of the subject's name. The anchors are sorted by it.
+	const u64 name;
+	/// The hash of the key's identifier, or 0 if the certificate names none.
+	const u64 key;
+	const i64 start;
+	const i64 length;
+	/// The part of it that its issuer signed.
+	const i64 signedStart;
+	const i64 signedLength;
+	/// The purposes that somebody trusts this certificate for, and those that it is rejected for.
+	const X509Purposes trusted;
+	const X509Purposes rejected;
+}
+
+/// Collects the certificates that a chain may end in, each once.
+public class X509AnchorList {
+	private Vector<X509Anchor> anchors = [];
+	private Vector<const MemoryRange<u8>> certificates = [];
+
+	/// How many certificates there are, counting those that are only here to be rejected.
+	@inline @realtime @range(min = 0) public i64 length { get => self.anchors.length; }
+
+	/// Adds `certificate` as it is now: what changes in it later doesn't count here. If it is here already, it is rejected for what either
+	/// of the two is rejected for.
+	public void add(X509Certificate certificate) {
+		// What the caller does with its memory later doesn't count either.
+		const MemoryRange<u8> der = certificate.rawDER.clone();
+		u64 name = certificate.canonicalSubject.hashCode();
+		X509Purposes rejected = certificate.rejected;
+		for (i64 i = 0; i < self.anchors.length; i += 1) {
+			X509Anchor known = self.anchors[i];
+			if (known.name == name && self.certificates[i] == der) {
+				self.anchors[i] = X509Anchor(name, known.key, 0, known.length, known.signedStart, known.signedLength, known.trusted, known.rejected.with(rejected));
+				return;
+			}
+		}
+		i64 header = der.length - ASN1.parseExact(der).content.length;
+		self.anchors.push(X509Anchor(name, X509Anchors.keyHash(certificate.subjectKeyId), 0, der.length, header, certificate.tbsRaw.length, certificate.trusted, rejected));
+		self.certificates.push(der);
+	}
+
+	/// The certificates collected so far, in memory of their own.
+	public X509Anchors finish() {
+		Vector<i64> order = [];
+		for (i64 i = 0; i < self.anchors.length; i += 1) {
+			order.push(i);
+		}
+		order.sortBy((a, b) => self.anchors[a].name < self.anchors[b].name ? -1 : (self.anchors[a].name > self.anchors[b].name ? 1 : 0));
+		ByteWriter bytes = ByteWriter();
+		MemoryRange<X509Anchor> sorted = MemoryRange.allocate<X509Anchor>(order.length);
+		for (i64 i = 0; i < order.length; i += 1) {
+			X509Anchor anchor = self.anchors[order[i]];
+			i64 start = bytes.length;
+			sorted[i] = X509Anchor(anchor.name, anchor.key, start, anchor.length, start + anchor.signedStart, anchor.signedLength, anchor.trusted, anchor.rejected);
+			bytes.writeBytes(self.certificates[order[i]]);
+		}
+		return X509Anchors(bytes.take(), sorted);
+	}
+}
+
+/// The certificates that a chain may end in. Nothing changes them any more, so any number of threads can check chains against them at the same
+/// time. A search parses only those that have the name it looks for.
+public class X509Anchors {
+	private const MemoryRange<u8> certificates;
+	private const MemoryRange<X509Anchor> anchors;
+
+	X509Anchors(const MemoryRange<u8> certificates, const MemoryRange<X509Anchor> anchors) {
+		self.certificates = certificates;
+		self.anchors = anchors;
+	}
+
+	/// The hash of a key's identifier, or 0 for none.
+	static u64 keyHash(Optional<const MemoryRange<u8>> identifier) {
+		return identifier == null ? 0 : identifier.hashCode();
+	}
+
+	/// The first anchor whose name has the hash `name`, or the first one behind where it would be.
+	@send private i64 firstWith(u64 name) {
+		i64 low = 0;
+		i64 high = self.anchors.length;
+		while (low < high) {
+			i64 middle = (low + high) >> 1;
+			if (self.anchors[middle].name < name) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		return low;
+	}
+
+	@send private const MemoryRange<u8> bytesOf(X509Anchor anchor) {
+		return self.certificates.subrange(anchor.start, anchor.length);
+	}
+
+	/// The certificate at `index`, with bytes of its own.
+	@exclusive @send X509Certificate certificate(i64 index) {
+		X509Anchor anchor = self.anchors[index];
+		X509Certificate made = X509Certificate.parseDER(self.bytesOf(anchor).clone(), true);
+		made.trusted = anchor.trusted;
+		made.rejected = anchor.rejected;
+		return made;
+	}
+
+	/// Whether the certificate with this subject and this `signedPart` is rejected here as a server's or a client's, or for every purpose. The
+	/// signature doesn't matter: for some algorithms anybody can write another one that is right as well.
+	@send bool rejects(string subject, const MemoryRange<u8> signedPart, bool asServer, bool asClient) {
+		u64 name = subject.hashCode();
+		for (i64 i = self.firstWith(name); i < self.anchors.length && self.anchors[i].name == name; i += 1) {
+			X509Anchor anchor = self.anchors[i];
+			bool counts = anchor.rejected.all || anchor.rejected.server && asServer || anchor.rejected.client && asClient;
+			if (counts && self.certificates.subrange(anchor.signedStart, anchor.signedLength) == signedPart) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The place of the certificate with this subject and these bytes, or null if it isn't here.
+	@send i64? indexOf(string subject, const MemoryRange<u8> der) {
+		u64 name = subject.hashCode();
+		for (i64 i = self.firstWith(name); i < self.anchors.length && self.anchors[i].name == name; i += 1) {
+			if (self.bytesOf(self.anchors[i]) == der) {
+				return i;
+			}
+		}
+		return null;
+	}
+
+	/// The places of those with the name `issuer`, first the ones whose key has an identifier with the hash `key`. Another name can have the
+	/// same hash.
+	@exclusive @send Vector<i64> named(string issuer, u64 key) {
+		u64 name = issuer.hashCode();
+		Vector<i64> first = [];
+		Vector<i64> others = [];
+		for (i64 i = self.firstWith(name); i < self.anchors.length && self.anchors[i].name == name; i += 1) {
+			(key != 0 && self.anchors[i].key == key ? first : others).push(i);
+		}
+		first.extend(others);
+		return first;
+	}
+}

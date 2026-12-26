@@ -6,7 +6,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from shared_tools import thread_sanitizer
+from shared_tools import address_sanitizer, thread_sanitizer
 from test_build import run_program
 from test_soundness import Programs
 
@@ -106,7 +106,7 @@ void handValues(i64 rounds) {
 	Console.print(f"{tally.made.get() - tally.ended.get()} {taken > 0}");
 }
 
-/// Jobs that still send when `main` returns, to a queue that the program keeps.
+/// Jobs that still send when `main` returns, to a queue that the program keeps. They don't stop between two values unless many wait.
 class Working implements IKeptByProgram {
 	const Panel panel;
 	MainQueue<Ends> queue;
@@ -120,7 +120,9 @@ class Working implements IKeptByProgram {
 		self.panel = panel;
 		self.queue = queue;
 		self.jobs = JobQueue<i64>(JobGroup(), 8, (i64 _number, RunningJob job) => {
-			while (!job.isStale) { sender.send(tally.make()); }
+			while (!job.isStale) {
+				if (tally.made.get() - tally.ended.get() < 1000) { sender.send(tally.make()); } else { Clock.sleepMillis(1); }
+			}
 		});
 	}
 
@@ -187,13 +189,9 @@ class MainQueues(Programs):
             self.runs_clean(Path(folder))
 
     def test_the_address_sanitizer_finds_nothing(self):
-        with tempfile.TemporaryDirectory() as raw:
-            folder = Path(raw)
-            compiler = folder / "asan"
-            compiler.write_text("#!/bin/sh\nexec cc -fsanitize=address -g \"$@\"\n")
-            compiler.chmod(0o755)
-            with unittest.mock.patch.dict(os.environ, BTRC_CC=str(compiler), ASAN_OPTIONS="detect_leaks=0"):
-                self.runs_clean(folder)
+        with (tempfile.TemporaryDirectory() as folder, address_sanitizer(self, Path(folder)),
+              unittest.mock.patch.dict(os.environ, ASAN_OPTIONS="detect_leaks=0")):
+            self.runs_clean(Path(folder))
 
     def runs_clean(self, folder: Path):
         workspace = self.program(("handValues(1000);", *ENDS), HANDED, "Gallery", {})

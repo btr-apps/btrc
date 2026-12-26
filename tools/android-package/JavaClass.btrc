@@ -1,0 +1,187 @@
+//! JavaClass: the classes of Java that a program declares. The program has them as text in the section `btrc_java`, where the
+//! C code of `@externJavaClass` leaves them: for each class its name, its superclass and interfaces, who makes its objects, and
+//! a line for each method.
+
+import Library.Core.Bytes.ByteReader;
+import Library.Core.Text.UTF8;
+
+/// The section with the classes.
+const string CLASSES = "btrc_java";
+const u32 ELF_MAGIC = 0x464C457F;
+
+/// When the superclass's own method runs: never, before the program's, or after it if that one didn't say `true`. With `Only` the
+/// program has no method of its own.
+public enum SuperCall { None, First, UnlessTrue, Only }
+
+/// One method, which the program's code replaces.
+public struct JavaMethod {
+	public const string name;
+	/// Its types as the JVM writes them: `(Landroid/view/View;)V`.
+	public const string descriptor;
+	public const SuperCall superCall;
+
+	public JavaMethod(string name, string descriptor, SuperCall superCall) {
+		self.name = name;
+		self.descriptor = descriptor;
+		self.superCall = superCall;
+	}
+
+	/// The types of its parameters.
+	public Vector<string> parameters {
+		get {
+			Vector<string> types = [];
+			i64 at = 1;
+			while (self.descriptor.byteAt(at) != ')') {
+				i64 end = at;
+				while (self.descriptor.byteAt(end) == '[') {
+					end += 1;
+				}
+				end = self.descriptor.byteAt(end) == 'L' ? self.descriptor.indexOf(";", end) + 1 : end + 1;
+				types.push(self.descriptor.slice(at, end));
+				at = end;
+			}
+			return types;
+		}
+	}
+
+	public string result { get => self.descriptor.sliceFrom(self.descriptor.indexOf(")") + 1); }
+}
+
+/// A class that btrc writes.
+public class JavaClass {
+	/// `btrc/ClickListener`.
+	public const string name;
+	public const string superclass;
+	public const Vector<string> interfaces;
+	/// Whether the system makes its objects, as it does with an activity. Then they have one slot together.
+	public const bool isMadeBySystem;
+	public const Vector<JavaMethod> methods;
+
+	public bool isActivity { get => self.isMadeBySystem && self.superclass == "android/app/Activity"; }
+
+	JavaClass(string text) {
+		Vector<string> lines = text.split("\n");
+		if (lines.length < 3) {
+			throw FormatError(f"'{text}' describes no class of Java");
+		}
+		Vector<string> parents = lines[1].split(", ");
+		Vector<JavaMethod> methods = [];
+		for line in lines.sliceFrom(3) {
+			if (line.isEmpty) {
+				continue;
+			}
+			Vector<string> words = line.split(" ");
+			if (words.length != 3 || !words[1].startsWith("(")) {
+				throw FormatError(f"'{line}' describes no method of {lines[0]}");
+			}
+			methods.push(JavaMethod(words[0], words[1], words[2] == "first" ? SuperCall.First : words[2] == "unless-true" ? SuperCall.UnlessTrue : SuperCall.None));
+		}
+		self.name = lines[0];
+		self.superclass = parents[0];
+		self.interfaces = parents.sliceFrom(1);
+		self.isMadeBySystem = lines[2] == "system";
+		self.methods = methods;
+		if (self.isActivity) {
+			// The program starts and ends in these, also if it has nothing of its own to do there.
+			for name, descriptor in {"onCreate": "(Landroid/os/Bundle;)V", "onDestroy": "()V"} {
+				if (methods.filter((JavaMethod each) => each.name == name).isEmpty) {
+					methods.push(JavaMethod(name, descriptor, SuperCall.Only));
+				}
+			}
+		}
+	}
+
+	/// The classes that the shared library `data` declares, by their names. `path` is for errors.
+	public static Vector<JavaClass> declaredIn(const MemoryRange<u8> data, string path) {
+		Map<string, string> found = {};
+		for text in textsIn(sectionOf(data, CLASSES, path)) {
+			string name = text.slice(0, Math.max(text.indexOf("\n"), 0));
+			string? other = found[name];
+			if (other != null && other != text) {
+				throw StateError(f"{path}: two bindings have a class with the name {name}");
+			}
+			found[name] = text;
+		}
+		Vector<string> names = found.keys();
+		names.sort();
+		return names.map((string name) => JavaClass(found[name] || ""));
+	}
+}
+
+/// The texts in a section. Each ends with a 0, and the linker can leave more of them between two texts.
+Vector<string> textsIn(const MemoryRange<u8> section) {
+	Vector<string> texts = [];
+	i64 start = 0;
+	for (i64 at = 0; at < section.length; at += 1) {
+		if (section[at] == 0) {
+			if (at > start) {
+				texts.push(UTF8.decodeLossy(section.subrange(start, at - start)));
+			}
+			start = at + 1;
+		}
+	}
+	return texts;
+}
+
+/// A section of a shared library in ELF for 64 or 32 bits, or nothing if it has none with that name.
+const MemoryRange<u8> sectionOf(const MemoryRange<u8> data, string name, string path) {
+	SectionTable table = SectionTable(data, path);
+	const MemoryRange<u8> names = table.section(table.names);
+	for (i64 i = 0; i < table.count; i += 1) {
+		i64 start = table.nameAt(i);
+		i64 end = start;
+		while (end < names.length && names[end] != 0) {
+			end += 1;
+		}
+		if (UTF8.decodeLossy(names.subrange(start, end - start)) == name) {
+			return table.section(i);
+		}
+	}
+	return data.sliceTo(0);
+}
+
+/// A number that is as long as an address in the file.
+i64 readAddress(ByteReader file, bool isLong) {
+	return isLong ? i64(file.readU64LE()) : i64(file.readU32LE());
+}
+
+/// The table of an ELF file that says where its sections are.
+class SectionTable {
+	const MemoryRange<u8> data;
+	const ByteReader file;
+	const bool isLong;
+	const i64 start;
+	const i64 size;
+	public const i64 count;
+	/// Which section has the names of all of them.
+	public const i64 names;
+
+	public SectionTable(const MemoryRange<u8> data, string path) {
+		ByteReader file = ByteReader(data, f"{path}: the library ends too early");
+		if (file.readU32LE() != ELF_MAGIC) {
+			throw FormatError(f"{path} isn't a library for Android");
+		}
+		bool isLong = file.readU8() == 2;
+		self.data = data;
+		self.file = file;
+		self.isLong = isLong;
+		file.seek(isLong ? 40 : 32);
+		self.start = readAddress(file, isLong);
+		file.seek(isLong ? 58 : 46);
+		self.size = i64(file.readU16LE());
+		self.count = i64(file.readU16LE());
+		self.names = i64(file.readU16LE());
+	}
+
+	/// Where the name of a section begins among the names.
+	public i64 nameAt(i64 section) {
+		self.file.seek(self.start + section * self.size);
+		return i64(self.file.readU32LE());
+	}
+
+	public const MemoryRange<u8> section(i64 at) {
+		self.file.seek(self.start + at * self.size + (self.isLong ? 24 : 16));
+		i64 offset = readAddress(self.file, self.isLong);
+		return self.data.subrange(offset, readAddress(self.file, self.isLong));
+	}
+}

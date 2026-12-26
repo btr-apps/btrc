@@ -5,6 +5,7 @@ import Library.Core.Time.Clock;
 import Library.System.ProcessFacts;
 import Library.System.ProcessTable;
 import Library.System.RawPosix;
+import Library.System.Signal;
 
 /// How long to look for processes that start faster than they're ended.
 const i64 TREE_SEARCH_NANOS = 1000000000;
@@ -79,9 +80,10 @@ class ProcessTree {
 		if (one.hasEnded) {
 			self.lookAgainAfter(one);
 		} else if (!self.notOurs.contains(one)) {
-			if (endProcess(one)) {
+			try {
+				signalProcess(one, Signal.SIGKILL, inGroup = true);
 				self.hasEndedOne = true;
-			} else {
+			} catch (PlatformError refused) {
 				self.notOurs.push(one);
 			}
 		}

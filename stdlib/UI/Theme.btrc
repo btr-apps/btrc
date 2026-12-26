@@ -36,7 +36,8 @@ struct OwnColor {
 /// The views name what something is for, as `Ink.Accent`, `Corner.Medium` or `Font.Title`, and never change for a theme. The controls of
 /// the system take the accent where the system has a call for that.
 ///
-/// A person who wants more contrast gets the system's colors for that, unless the app gives some of its own. Larger text for the whole
+/// A person who wants more contrast gets the system's colors for that, unless the app gives some of its own. One who has chosen colors for
+/// all apps, as with a contrast theme of Windows or forced colors in a browser, sees those and none of the app's. Larger text for the whole
 /// system makes the fonts of the app larger too.
 ///
 /// A text in these colors has to be readable: WCAG's AA asks for a contrast of 4.5 to what is behind it, and AAA for 7 when the person

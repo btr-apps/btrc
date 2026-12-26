@@ -1,4 +1,4 @@
-//! Keymap: platform-neutral `KeyChord` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere)
+//! Keymap: platform-neutral `KeyChord` (`Primary+` is Command on Apple, and Control elsewhere)
 //! and keyboard shortcut routing to `Commands`.
 
 import Library.Commands.{Command, Commands};
@@ -212,24 +212,66 @@ public struct KeyChord {
 		return self.primary ? (self.modifiers & ~MODIFIER_PRIMARY) | (isApple ? MODIFIER_META : MODIFIER_CTRL) : self.modifiers;
 	}
 
-	/// Formats this chord resolved for `isApple` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere).
+	/// The chord as the system writes it in its menus: `⇧⌘Z` on Apple, and `Ctrl+Shift+Z` elsewhere. Whoever shows keys to a person takes
+	/// them from here.
 	public string format(bool isApple) {
 		u8 held = self.heldOn(isApple);
 		StringBuilder sb = StringBuilder();
 		if ((held & MODIFIER_CTRL) != 0) {
-			sb.append("Ctrl+");
+			sb.append(isApple ? "⌃" : "Ctrl+");
 		}
 		if (self.alt) {
-			sb.append("Alt+");
+			sb.append(isApple ? "⌥" : "Alt+");
 		}
 		if (self.shift) {
-			sb.append("Shift+");
+			sb.append(isApple ? "⇧" : "Shift+");
 		}
 		if ((held & MODIFIER_META) != 0) {
-			sb.append(isApple ? "Cmd+" : "Meta+");
+			sb.append(isApple ? "⌘" : "Meta+");
 		}
-		sb.append(self.key.toUpperASCII());
+		sb.append(KeyChord.written(self.key, isApple));
 		return sb.toString();
+	}
+
+	/// The keys of a command, such as `Primary+Shift+Z`, as the system writes them. A text that names no keys stays as it is.
+	public static string shown(string keys, bool isApple) {
+		return KeyChord.parse(keys)?.format(isApple) || keys;
+	}
+
+	/// How the system writes the key called `key`.
+	private static string written(string key, bool isApple) {
+		switch (key) {
+			case "return", "enter":
+				return isApple ? "↩" : "Enter";
+			case "escape":
+				return isApple ? "⎋" : "Esc";
+			case "tab":
+				return isApple ? "⇥" : "Tab";
+			case "backspace":
+				return isApple ? "⌫" : "Backspace";
+			case "delete":
+				return isApple ? "⌦" : "Delete";
+			case "left":
+				return isApple ? "←" : "Left";
+			case "right":
+				return isApple ? "→" : "Right";
+			case "up":
+				return isApple ? "↑" : "Up";
+			case "down":
+				return isApple ? "↓" : "Down";
+			case "home":
+				return isApple ? "↖" : "Home";
+			case "end":
+				return isApple ? "↘" : "End";
+			case "pageup":
+				return isApple ? "⇞" : "Page Up";
+			case "pagedown":
+				return isApple ? "⇟" : "Page Down";
+			case "space":
+				return "Space";
+			default:
+				return key.toUpperASCII();
+		}
 	}
 
 	/// Whether this chord matches `other` after resolving `Primary+` for `isApple`.

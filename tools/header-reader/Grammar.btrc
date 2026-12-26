@@ -1,0 +1,936 @@
+//! Grammar: C's grammar for declarations, over the tokens of a text that a C compiler has preprocessed and accepts.
+//!
+//! A declaration has a base type and then names, and each name's type is what C writes around it, from the name outwards: `*`, `[`
+//! or `(`. The words of the language come from the convention.
+
+import HeaderReader.{Convention, Names, Numbers, Rows, Source};
+
+/// Starts the tag that a struct or an enum without one gets.
+const string ANONYMOUS = "__anon_";
+/// How many types can be inside each other.
+const i64 MAX_DEPTH = 200;
+
+/// The grammar has no rule for the next token. The declaration is left out, so a binding can't use its names.
+class Unreadable extends Error {
+	Unreadable() {
+		super("no rule of the grammar fits here");
+	}
+}
+
+struct Span {
+	const i64 start;
+	const i64 end;
+
+	Span(i64 start, i64 end) {
+		self.start = start;
+		self.end = end;
+	}
+}
+
+/// The type that a declaration starts with. `made` is the struct or enum whose body it has.
+class Base {
+	Vector<string> words = [];
+	bool isConst = false;
+	string tag = "";
+	CType? made = null;
+	Span at = Span(0, 0);
+}
+
+/// One part of a type around a name: `*` or another pointer, `[` with a length, or `(` with parameters.
+class Shape {
+	const i64 token;
+	bool isConst = false;
+	bool? nullable = null;
+	/// Null for `[]`, and 0 if only the C compiler knows it.
+	i64? length = null;
+	Vector<Parameter> parameters = [];
+	bool isVariadic = false;
+
+	Shape(i64 token) {
+		self.token = token;
+	}
+}
+
+/// A name of a declaration: `shape` is its type from the name outwards, and `said` what the words around it say.
+class Named {
+	string name;
+	Vector<Shape> shape;
+	Said said;
+	Span at;
+	Vector<i64>? value = null;
+	i64? bits = null;
+
+	Named(string name, Vector<Shape> shape, Said said, Span at) {
+		self.name = name;
+		self.shape = shape;
+		self.said = said;
+		self.at = at;
+	}
+
+	static Named none(Said said) {
+		return Named("", [], said, Span(0, 0));
+	}
+
+	bool isFunction { get => self.shape.length > 0 && self.shape[0].token == OPEN; }
+
+	/// Whether there are parameters anywhere in its type.
+	bool hasFunction { get => self.has(OPEN); }
+
+	/// Whether its type has nothing but `*`.
+	bool isPlain { get => !self.has(OPEN) && !self.has(OPEN_SQUARE); }
+
+	private bool has(i64 token) {
+		for part in self.shape {
+			if (part.token == token) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+/// Reads the declaration at `at` in `tokens`.
+class Grammar {
+	const Convention convention;
+	const Names names;
+	const Evaluator numbers;
+	const Declarations found = Declarations();
+	Vector<i64> tokens = [];
+	/// The number of tokens, after which there are some that are `END`.
+	i64 end = 0;
+	i64 at = 0;
+	/// Whether a pointer is never null here if nothing else is said of it.
+	bool isNonNull = false;
+	/// The header by the name that includes it, and by its path.
+	Place place = Place("", null);
+	Vector<Packing> packs = [Packing(0, 0)];
+	/// Whether the token at each place isn't part of a type.
+	private Vector<bool> dropped = [];
+	/// The names of the classes and protocols of Objective-C.
+	const Set<string> classes = Set<string>();
+	private const TokenSet voids;
+	private const TokenSet dots;
+	private const TokenSet enums;
+	private const TokenSet unions;
+	private const TokenSet begins;
+	private const TokenSet ends;
+	private const string structWord;
+	private i64 anonymous = 0;
+	private i64 depth = 0;
+
+	Grammar(Convention convention) {
+		self.convention = convention;
+		self.names = convention.names;
+		self.numbers = Evaluator(convention);
+		self.voids = convention.tokens(["void_tok"]);
+		self.dots = convention.tokens(["varargs"]);
+		self.enums = convention.tokens(["enum_kw"]);
+		self.unions = convention.tokens(["union_kw"]);
+		self.begins = convention.tokens(["assume_nonnull_begin"]);
+		self.ends = convention.tokens(["assume_nonnull_end"]);
+		self.structWord = convention.first("struct_kw");
+		for role in ["objc_id", "objc_sel", "objc_instancetype"] {
+			for word in convention.words(role) {
+				self.classes.add(word);
+			}
+		}
+	}
+
+	@inline i64 token { get => self.tokens[self.at]; }
+
+	/// Keeps a type, or a tag if it has the word of one.
+	void know(string name, CType made, string tag) {
+		if (tag == "") {
+			self.found.types[name] = made;
+		} else {
+			self.found.tags[name] = made;
+		}
+	}
+
+	void knowFunction(string name, CFunction made) {
+		self.found.functions[name] = made;
+	}
+
+	/// Reads a declaration of C that stands among the methods of a class, where it counts for the whole file.
+	void readInside() {
+		self.skip();
+	}
+
+	/// What a constant expression is worth, if this reader knows.
+	Number? valueOf(Vector<i64> tokens) {
+		Number? value = self.numbers.evaluate(tokens);
+		return value != null && value.worth == Worth.Known ? value : null;
+	}
+
+	/// The place after the bracket that closes the one here.
+	i64 close() {
+		i64 end = matchedClose(self.tokens, self.at);
+		if (end < 0) {
+			throw Unreadable();
+		}
+		return end;
+	}
+
+	void take(i64 wanted) {
+		if (self.token != wanted) {
+			throw Unreadable();
+		}
+		self.at += 1;
+	}
+
+	/// The tokens before the next `,` or `end` that isn't between brackets.
+	Vector<i64> until(i64 end) {
+		i64 start = self.at;
+		while (self.token != COMMA && self.token != end) {
+			if (self.token == END) {
+				throw Unreadable();
+			}
+			self.at = closing(self.token) != END ? self.close() : self.at + 1;
+		}
+		return self.tokens.slice(start, self.at);
+	}
+
+	private void appendText(StringBuilder text, Span span) {
+		for (i64 at = span.start; at < span.end; at += 1) {
+			if (!self.dropped[at]) {
+				if (!text.isEmpty) {
+					text.appendByte(' ');
+				}
+				text.append(self.names[self.tokens[at]]);
+			}
+		}
+	}
+
+	private void drop(i64 start) {
+		for (i64 at = start; at < self.at; at += 1) {
+			self.dropped[at] = true;
+		}
+	}
+
+	/// Takes the consecutive words that annotate a declaration and records what they say.
+	bool says(Said said) {
+		i64 first = self.at;
+		while (true) {
+			i64 token = self.token;
+			Said? fact = self.convention.factOf(token);
+			if (fact == null) {
+				break;
+			}
+			self.at += 1;
+			if (self.convention.isGrouped(token) && self.token == OPEN) {
+				i64 start = self.at;
+				self.at = self.close();
+				if (fact.direction != "") {
+					said.count = self.names.joined(self.tokens, "", start + 1, self.at - 1);
+				} else if (self.convention.isAttribute(token)) {
+					self.readAttributes(start, said);
+				}
+			}
+			said.add(fact);
+		}
+		self.drop(first);
+		return self.at != first;
+	}
+
+	/// Only the names in the double parentheses are attributes. Their arguments can use the same names.
+	private void readAttributes(i64 start, Said said) {
+		i64 depth = 0;
+		for (i64 at = start; at < self.at; at += 1) {
+			i64 token = self.tokens[at];
+			depth += token == OPEN ? 1 : token == CLOSE ? -1 : 0;
+			NoteKind note = self.convention.noteOf(token);
+			if (depth != 2 || note == NoteKind.None) {
+				continue;
+			}
+			Vector<i64> inside = [];
+			if (self.tokens[at + 1] == OPEN) {
+				i64 end = matchedClose(self.tokens, at + 1);
+				inside = end < 0 ? [] : self.tokens.slice(at + 2, end - 1);
+			}
+			switch (note) {
+				case NoteKind.Availability:
+					string text = self.names.joined(inside, " ");
+					said.availability += said.availability == "" || text == "" ? text : "; " + text;
+				case NoteKind.NeverNull:
+					if (inside.isEmpty) {
+						said.neverNull.push(EVERY);
+					}
+					for each in inside {
+						i64? number = self.names.isDecimal(each) ? self.names[each].parseI64() : null;
+						if (number != null) {
+							said.neverNull.push(number - 1);
+						}
+					}
+				case NoteKind.Owner:
+					said.owner = self.convention.ownerOf(token);
+				case NoteKind.Mode:
+					said.mode = inside.isEmpty ? said.mode : self.names[inside[0]];
+				case NoteKind.OtherType:
+					said.mode = self.names[token];
+				case NoteKind.First:
+					said.isFirst = true;
+				case NoteKind.Ends:
+					said.isEnding = true;
+				case NoteKind.Packed:
+					said.pack = 1;
+				default:
+			}
+		}
+	}
+
+	/// Takes what Objective-C has in angle brackets after a type, and returns the tokens between them.
+	Vector<i64> angle() {
+		Vector<i64> inner = [];
+		if (self.token != LESS) {
+			return inner;
+		}
+		i64 depth = 1;
+		i64 at = self.at + 1;
+		while (at < self.tokens.length && !isClosing(self.tokens[at])) {
+			i64 token = self.tokens[at];
+			if (closing(token) != END) {
+				i64 end = matchedClose(self.tokens, at);
+				if (end < 0) {
+					return [];
+				}
+				while (at < end) {
+					inner.push(self.tokens[at]);
+					at += 1;
+				}
+				continue;
+			}
+			at += 1;
+			// Two lists can end at once.
+			for (i64 i = 0; i < (token == SHIFT_RIGHT ? 2 : 1); i += 1) {
+				i64 each = token == SHIFT_RIGHT ? MORE : token;
+				if (depth == 0) {
+					return [];
+				}
+				depth += each == LESS ? 1 : each == MORE ? -1 : 0;
+				if (depth > 0) {
+					inner.push(each);
+				}
+			}
+			if (depth == 0) {
+				if (!inner.isEmpty) {
+					i64 start = self.at;
+					self.at = at;
+					self.drop(start);
+				}
+				return inner;
+			}
+		}
+		return [];
+	}
+
+	/// The type at the start of a declaration, among the words that C allows there in any order.
+	Base base(Said said) {
+		self.depth += 1;
+		if (self.depth > MAX_DEPTH) {
+			throw Unreadable();
+		}
+		Base found = Base();
+		Said after = Said();
+		i64 start = self.at;
+		bool isTyped = false;
+		while (true) {
+			self.says(isTyped ? after : said);
+			i64 token = self.token;
+			WordKind kind = self.convention.kindOf(token);
+			if (!isTyped && (kind == WordKind.Tag || kind == WordKind.NamedEnum)) {
+				if (kind == WordKind.Tag) {
+					self.readTag(found, said);
+				} else {
+					self.readNamedEnum(found);
+				}
+				isTyped = true;
+				continue;
+			}
+			if (kind == WordKind.Wrapper && self.tokens[self.at + 1] == OPEN) {
+				i64 begin = self.at;
+				self.at += 1;
+				self.at = self.close();
+				isTyped = true;
+				for (i64 at = begin; at < self.at; at += 1) {
+					found.words.push(self.names[self.tokens[at]]);
+				}
+				continue;
+			}
+			if (kind == WordKind.ReadOnly) {
+				found.isConst = true;
+			} else if (kind == WordKind.Part || kind == WordKind.Qualifier || kind == WordKind.Wrapper) {
+				found.words.push(self.names[token]);
+				isTyped = isTyped || kind == WordKind.Part;
+			} else if (kind == WordKind.None && !isTyped && self.names.isName(token)) {
+				found.words.push(self.names[token]);
+				isTyped = true;
+			} else if (kind != WordKind.Dropped) {
+				break;
+			}
+			self.at += 1;
+			self.angle();
+		}
+		if (!isTyped) {
+			throw Unreadable();
+		}
+		if (after.nullable != null) {
+			said.baseNull = after.nullable;
+			after.nullable = null;
+		}
+		said.add(after);
+		found.at = Span(start, self.at);
+		self.depth -= 1;
+		return found;
+	}
+
+	private string nextAnonymous() {
+		self.anonymous += 1;
+		return f"{ANONYMOUS}{self.anonymous}";
+	}
+
+	/// A `struct x`, with its body if there is one.
+	private void readTag(Base found, Said said) {
+		i64 word = self.token;
+		bool isEnum = self.enums.has(word);
+		bool isUnion = self.unions.has(word);
+		Said inner = Said();
+		found.tag = isEnum || isUnion ? self.names[word] : self.structWord;
+		self.at += 1;
+		self.says(inner);
+		string name = "";
+		if (self.names.isName(self.token)) {
+			name = self.names[self.token];
+			self.at += 1;
+		}
+		self.says(inner);
+		TypeName? under = null;
+		if (isEnum && self.token == COLON && !self.names.isDecimal(self.tokens[self.at + 1])) {
+			self.at += 1;
+			under = self.typeOf(self.base(Said()), Named.none(Said()));
+		}
+		string tag = name == "" ? self.nextAnonymous() : name;
+		found.words.push(tag);
+		if (self.token == OPEN_BRACE) {
+			CType made = isEnum ? self.readVariants(name, under) : self.readStruct(name, isUnion, inner, said);
+			CType tagged = made.named(tag);
+			found.made = tagged;
+			TypeName? before = null;
+			CType? known = self.found.types[name];
+			if (known != null) {
+				before = known.target;
+			}
+			self.know(tag, tagged, found.tag);
+			if (under != null && before != null && before.tag == self.names[word]) {
+				self.know(name, made, ""); // `typedef enum E : T E;` came before
+			}
+		}
+		said.isFirst = said.isFirst || inner.isFirst;
+	}
+
+	/// What `#pragma pack` says here, or 0.
+	i64 packing() {
+		for (i64 i = self.packs.length - 1; i > 0; i -= 1) {
+			if (self.packs[i].at <= self.at) {
+				return self.packs[i].limit;
+			}
+		}
+		return 0;
+	}
+
+	/// The body of a struct or union. What the words after it say of the declaration goes into `said`.
+	private CType readStruct(string name, bool isUnion, Said before, Said said) {
+		i64 limit = self.packing();
+		Said after = Said();
+		CType made = CType(name, isUnion ? CTypeKind.Union : CTypeKind.Struct, self.place.header);
+		made.fields = self.readFields();
+		self.says(after);
+		made.pack = after.pack || before.pack || limit;
+		made.tag = name;
+		after.pack = null;
+		said.add(after);
+		return made;
+	}
+
+	/// What Apple's `CF_ENUM(type, name) { ... }` declares: an enum of that type, by that name if it has one.
+	private void readNamedEnum(Base found) {
+		self.at += 1;
+		self.take(OPEN);
+		TypeName under = self.typeOf(self.base(Said()), Named.none(Said()));
+		string name = "";
+		if (self.token == COMMA) {
+			name = self.names[self.tokens[self.at + 1]];
+			self.at += 2;
+		}
+		self.take(CLOSE);
+		found.words = [name == "" ? self.nextAnonymous() : name];
+		if (self.token == OPEN_BRACE) {
+			CType made = self.readVariants(name, under);
+			if (name != "") {
+				self.know(name, made, "");
+			}
+		}
+	}
+
+	/// Keeps a constant that an enum declares.
+	void knowVariant(string name, Number value, string type) {}
+
+	/// The integer that a type stands for, or null if it is none.
+	IntegerType? integerOf(TypeName type) {
+		return null;
+	}
+
+	/// The names of an enum with their values, from `{` to `}`.
+	private CType readVariants(string name, TypeName? under) {
+		self.take(OPEN_BRACE);
+		Vector<string> names = [];
+		Vector<Vector<i64>?> given = [];
+		while (self.token != CLOSE_BRACE) {
+			if (!self.names.isName(self.token)) {
+				throw Unreadable();
+			}
+			names.push(self.names[self.token]);
+			self.at += 1;
+			self.says(Said());
+			if (self.token == EQUALS) {
+				self.at += 1;
+				given.push(self.until(CLOSE_BRACE));
+			} else {
+				given.push(null);
+			}
+			if (self.token == COMMA) {
+				self.at += 1;
+			}
+		}
+		self.at += 1;
+		CType made = CType(name, CTypeKind.Enum, self.place.header);
+		made.underlying = under == null ? "" : under.tag == "" ? under.raw : f"{under.tag} {under.raw}";
+		IntegerType? limits = under == null ? null : self.integerOf(under);
+		if (under != null && limits == null) {
+			made.hasFailed = true;
+			return made;
+		}
+		made.hasFailed = self.countUp(names, given, limits, made);
+		return made;
+	}
+
+	/// Works out the value of each name in an enum, and returns whether one can't be told. `limits` is the type that the enum is
+	/// declared with. Each name has the type that C 6.7.2.2 gives it.
+	private bool countUp(Vector<string> names, Vector<Vector<i64>?> given, IntegerType? limits, CType made) {
+		Map<string, Number> known = self.numbers.known;
+		Vector<string> found = [];
+		Vector<Number> values = [];
+		bool hasFailed = false;
+		Number zero = Number(0, INT);
+		Number? next = limits == null ? zero : zero.cast(limits);
+		for (i64 i = 0; i < names.length; i += 1) {
+			Vector<i64>? tokens = given[i];
+			Number? value = tokens == null ? next : self.valueOf(tokens);
+			if (value != null && limits != null) {
+				value = value.isIn(limits, tokens != null) ? value.cast(limits) : null;
+			} else if (value != null && value.isInt) {
+				value = Number(value.bits, INT);
+			}
+			if (value == null) {
+				known.remove(names[i]);
+				hasFailed = true;
+				next = null;
+				continue;
+			}
+			known[names[i]] = value;
+			next = nextValue(value);
+			found.push(names[i]);
+			values.push(value);
+		}
+		if (limits == null && found.length > 0) {
+			i64? kind = hasFailed ? null : kindOfAll(values);
+			hasFailed = kind == null;
+			for (i64 i = 0; i < found.length; i += 1) {
+				if (kind == null) {
+					known.remove(found[i]);
+				} else {
+					known[found[i]] = Number(values[i].bits, kind);
+				}
+			}
+		}
+		for (i64 i = 0; i < found.length; i += 1) {
+			made.variants.push(Variant(found[i], values[i].digits()));
+			Number? value = known[found[i]];
+			if (value != null) {
+				self.knowVariant(found[i], values[i], made.underlying);
+			}
+		}
+		return hasFailed;
+	}
+
+	private Vector<Parameter> readFields() {
+		self.take(OPEN_BRACE);
+		Vector<Parameter> fields = [];
+		while (self.token != CLOSE_BRACE) {
+			Said said = Said();
+			self.says(said);
+			if (self.token == SEMICOLON) {
+				self.at += 1;
+				continue;
+			}
+			Base base = self.base(said);
+			Vector<Named> names = [];
+			bool goesOn = self.hasName;
+			while (goesOn) {
+				names.push(self.nextName(said));
+				goesOn = self.takesComma();
+			}
+			self.take(SEMICOLON);
+			CType? made = base.made;
+			if (made != null && made.kind != CTypeKind.Enum && names.isEmpty) {
+				names.push(Named.none(said)); // `union { int a; };`, whose fields bind_rules.fields_of has
+			}
+			for each in names {
+				fields.push(Parameter(each.name, self.typeOf(base, each), each.bits));
+			}
+		}
+		self.at += 1;
+		return fields;
+	}
+
+	/// Whether a declaration has a name here.
+	bool hasName { get => self.token != SEMICOLON && self.token != OPEN_BRACE && self.token != CLOSE_BRACE; }
+
+	/// Takes the `,` before another name. Each name can be known before the next is read.
+	bool takesComma() {
+		if (self.token != COMMA) {
+			return false;
+		}
+		self.at += 1;
+		return self.hasName;
+	}
+
+	/// The next name of a declaration whose base type is read.
+	Named nextName(Said said) {
+		i64 start = self.at;
+		Said own = said.copy();
+		Named each = self.declarator(own, true);
+		each.at = Span(start, self.at);
+		if (self.token == COLON) {
+			self.at += 1;
+			Number? width = self.valueOf(self.until(SEMICOLON));
+			each.bits = width == null ? -1 : i64(width.bits);
+		}
+		if (self.token == EQUALS) {
+			self.at += 1;
+			each.value = self.until(SEMICOLON);
+		}
+		if (self.token != COMMA && self.token != SEMICOLON && self.token != OPEN_BRACE) { // something else about this name
+			throw Unreadable();
+		}
+		return each;
+	}
+
+	/// Whether the parenthesis here is around a name, and not around parameters. Where a name is `isNeeded`, that of a type is
+	/// declared again.
+	private bool nests(bool isNeeded) {
+		i64 at = self.at + 1;
+		while (self.convention.factOf(self.tokens[at]) != null) {
+			at += 1;
+			if (self.tokens[at] == OPEN && self.convention.isGrouped(self.tokens[at - 1])) {
+				at = matchedClose(self.tokens, at);
+				if (at < 0) {
+					throw Unreadable();
+				}
+			}
+		}
+		i64 token = self.tokens[at];
+		if (self.convention.isPointer(token) || token == OPEN || token == OPEN_SQUARE) {
+			return true;
+		}
+		string name = self.names[token];
+		return self.names.isName(token) && self.convention.kindOf(token) == WordKind.None && (isNeeded || !self.convention.types.has(name) && !self.found.types.has(name) && !self.classes.has(name));
+	}
+
+	/// A name, or "" without one if it isn't needed, and the shape of its type from the name outwards.
+	Named declarator(Said said, bool isNeeded = false) {
+		self.depth += 1;
+		if (self.depth > MAX_DEPTH) {
+			throw Unreadable();
+		}
+		Vector<Shape> stars = [];
+		Said own = Said();
+		while (true) {
+			i64 token = self.token;
+			WordKind kind = self.convention.kindOf(token);
+			Shape? last = stars.last();
+			if (self.convention.isPointer(token)) {
+				stars.push(Shape(token));
+			} else if (self.convention.factOf(token) != null) {
+				self.says(own);
+				if (last != null && own.nullable != null) {
+					last.nullable = own.nullable;
+					own.nullable = null;
+				}
+				continue;
+			} else if (last != null && (kind == WordKind.ReadOnly || kind == WordKind.Dropped || kind == WordKind.Qualifier)) {
+				last.isConst = last.isConst || kind == WordKind.ReadOnly;
+			} else if (last != null && kind == WordKind.Wrapper && self.tokens[self.at + 1] != OPEN) {
+				own.mode = self.names[token]; // an atomic pointer
+			} else {
+				break;
+			}
+			self.at += 1;
+		}
+		Named made = Named("", [], said, Span(0, 0));
+		if (self.token == OPEN && self.nests(isNeeded)) {
+			self.at += 1;
+			made = self.declarator(said, isNeeded);
+			self.take(CLOSE);
+		} else if (self.names.isName(self.token) && self.convention.kindOf(self.token) == WordKind.None) {
+			made.name = self.names[self.token];
+			self.at += 1;
+		}
+		while (true) {
+			if (self.token == OPEN) {
+				made.shape.push(self.readParameters());
+			} else if (self.token == OPEN_SQUARE) {
+				made.shape.push(self.readDimension());
+			} else if (!self.says(own)) {
+				break;
+			}
+		}
+		said.add(own);
+		stars.reverse();
+		made.shape.extend(stars);
+		self.depth -= 1;
+		return made;
+	}
+
+	private Shape readDimension() {
+		i64 end = self.close();
+		self.at += 1;
+		Said said = Said();
+		while (self.says(said) || self.convention.kindOf(self.token) != WordKind.None) {
+			if (self.convention.kindOf(self.token) != WordKind.None) {
+				self.at += 1;
+			}
+		}
+		Shape made = Shape(OPEN_SQUARE);
+		if (self.at < end - 1) {
+			Number? length = self.valueOf(self.tokens.slice(self.at, end - 1));
+			made.length = length == null || length.isBelowZero ? 0 : i64(length.bits);
+		}
+		self.at = end;
+		made.nullable = said.nullable;
+		return made;
+	}
+
+	private Shape readParameters() {
+		self.take(OPEN);
+		Shape made = Shape(OPEN);
+		i64 first = self.token;
+		if (self.voids.has(first) && self.tokens[self.at + 1] == CLOSE) {
+			self.at += 1;
+		}
+		while (self.token != CLOSE) {
+			i64 token = self.token;
+			if (self.dots.has(token)) {
+				made.isVariadic = true;
+				self.at += 1;
+			} else {
+				made.parameters.push(self.parameter());
+			}
+			if (self.token != CLOSE) {
+				self.take(COMMA);
+			}
+		}
+		self.at += 1;
+		return made;
+	}
+
+	Parameter parameter() {
+		Said said = Said();
+		Base base = self.base(said);
+		i64 start = self.at;
+		Named made = self.declarator(said);
+		if (made.isFunction) {
+			made.shape.insert(0, Shape(STAR)); // a function is given by its address
+		} else if (made.shape.length > 0 && made.shape[0].token == OPEN_SQUARE && made.shape[0].length == null) {
+			Shape pointer = Shape(STAR);
+			pointer.nullable = made.shape[0].nullable;
+			made.shape[0] = pointer;
+		}
+		made.at = Span(start, self.at);
+		return Parameter(made.name, self.typeOf(base, made));
+	}
+
+	/// The type of a name. With `skip`, the one that its shape has after so many parts.
+	TypeName typeOf(Base base, Named named, i64 skip = 0) {
+		Said said = named.said;
+		Vector<i64> dimensions = [];
+		i64 first = skip;
+		while (first < named.shape.length && named.shape[first].token == OPEN_SQUARE) {
+			dimensions.push(named.shape[first].length || 0);
+			first += 1;
+		}
+		Vector<Shape> shape = named.shape.sliceFrom(first);
+		i64 count = shape.length;
+		bool isPlain = count == 0 || shape[0].token == STAR;
+		for part in shape {
+			isPlain = isPlain && self.convention.isPointer(part.token);
+		}
+		if (!isPlain) {
+			return self.typeOfFunction(base, named, shape, dimensions);
+		}
+		Vector<string> words = said.mode == "" ? base.words : self.convention.withMode(base.words, said.mode);
+		string name = string.join(words, " ");
+		if (words.length > 1 && !self.convention.types.has(name)) {
+			Vector<string> sorted = words.clone();
+			sorted.sort();
+			name = self.convention.spelled[string.join(sorted, " ")] || name;
+		}
+		string constant = self.convention.constWord;
+		bool isMiddle = count == 2 && shape[1].isConst;
+		bool isTop = count > 0 && shape[0].isConst;
+		bool isConst = base.isConst;
+		for (i64 i = 1; i < count; i += 1) {
+			isConst = isConst || shape[i].isConst;
+		}
+		string raw = (isMiddle ? base.isConst : isConst) && (count > 0 || dimensions.length > 0) ? f"{constant} {name}" : name;
+		raw += isMiddle ? f" * {constant} *" : count > 0 ? " " + "*".repeat(count) : "";
+		if (dimensions.length > 0) {
+			raw += isTop ? f" {constant} " : " ";
+			for length in dimensions {
+				raw += length == 0 ? "[]" : f"[{length}]";
+			}
+		}
+		bool? inside = count > 1 && shape[1].nullable != null ? shape[1].nullable : said.baseNull;
+		bool? inner = said.innerNull != null ? said.innerNull : count > 0 ? inside : null;
+		bool isNear = self.isNonNull && !said.isNamed;
+		bool? nullable = count > 0 && shape[0].nullable != null ? shape[0].nullable : said.nullable;
+		if (nullable == null && count < 2) {
+			nullable = count > 0 ? inner : inside;
+		}
+		TypeName made = TypeName(raw, name);
+		made.pointers = count;
+		made.isConst = isConst;
+		made.nullable = nullable == null && isNear && count == 1 ? false : nullable;
+		made.arrayLength = dimensions.isEmpty ? null : dimensions.length == 1 ? dimensions[0] : 0;
+		made.direction = said.direction;
+		made.count = said.count;
+		made.owner = said.owner;
+		made.isInNonNull = isNear;
+		made.dimensions = dimensions;
+		made.tag = base.tag;
+		made.isInBytes = said.isInBytes;
+		made.innerNull = inner;
+		made.isTopConst = isTop;
+		made.isMiddleConst = isMiddle;
+		return made;
+	}
+
+	/// The type of a pointer to a function, or of what isn't that, a number, a struct or a pointer to one. No binding can use the
+	/// last ones: they have no function, and no name of a type.
+	private TypeName typeOfFunction(Base base, Named named, Vector<Shape> shape, Vector<i64> dimensions) {
+		StringBuilder text = StringBuilder();
+		self.appendText(text, base.at);
+		self.appendText(text, named.at);
+		bool isFunction = shape.length > 1 && self.convention.isPointer(shape[0].token) && shape[1].token == OPEN;
+		for (i64 i = 2; i < shape.length; i += 1) {
+			isFunction = isFunction && shape[i].token == STAR;
+		}
+		TypeName made = TypeName(text.toString(), text.toString());
+		if (isFunction) {
+			TypeName result = self.typeOf(base, Named("", shape.sliceFrom(2), Said(), named.at));
+			made.function = CFunction(named.name, result, shape[1].parameters, shape[1].isVariadic);
+		}
+		bool? own = self.convention.isPointer(shape[0].token) ? shape[0].nullable : null;
+		bool? nullable = own != null ? own : named.said.nullable;
+		bool isNear = self.isNonNull && !named.said.isNamed;
+		made.pointers = 1;
+		made.nullable = nullable == null && isNear ? false : nullable;
+		made.dimensions = dimensions;
+		made.isInNonNull = isNear;
+		made.arrayLength = dimensions.length > 0 || !isFunction ? 0 : null;
+		return made;
+	}
+
+	CFunction function(Base base, Named named) {
+		Shape shape = named.shape[0];
+		CFunction made = CFunction(named.name, self.typeOf(base, named, 1), shape.parameters, shape.isVariadic);
+		made.availability = named.said.availability;
+		made.header = self.place.header;
+		made.path = self.place.path;
+		Vector<i64> neverNull = [];
+		bool isEvery = named.said.neverNull.contains(EVERY);
+		for (i64 i = 0; i < (isEvery ? shape.parameters.length : 0); i += 1) {
+			neverNull.push(i);
+		}
+		if (!isEvery) {
+			for each in named.said.neverNull {
+				if (!neverNull.contains(each)) {
+					neverNull.push(each);
+				}
+			}
+			neverNull.sort();
+		}
+		made.neverNull = neverNull;
+		return made;
+	}
+
+	/// Starts at the first of some tokens.
+	void start(Vector<i64> tokens) {
+		self.tokens = tokens.clone();
+		self.end = tokens.length;
+		self.tokens.extend([END, END, END]);
+		self.dropped = [];
+		self.dropped.resize(self.tokens.length, false);
+		self.begin(0);
+	}
+
+	/// Starts another statement: one that was left in the middle doesn't count.
+	void begin(i64 at) {
+		self.at = at;
+		self.depth = 0;
+	}
+
+	/// Takes a mark of where pointers start or end to be never null, or a stray `;`.
+	bool takeRegion() {
+		i64 token = self.token;
+		bool isBegin = self.begins.has(token);
+		if (isBegin || self.ends.has(token)) {
+			self.isNonNull = isBegin;
+		} else if (token != SEMICOLON && token != CLOSE_BRACE) {
+			return false;
+		}
+		self.at += 1;
+		return true;
+	}
+
+	/// Goes past a declaration that the grammar doesn't have.
+	void skip() {
+		bool isCalled = false;
+		while (self.token != SEMICOLON && self.token != END) {
+			i64 token = self.token;
+			if (closing(token) == END) {
+				self.at += 1;
+				continue;
+			}
+			i64 end = matchedClose(self.tokens, self.at);
+			self.at = end > 0 ? end : self.end;
+			if (token == OPEN_BRACE && isCalled) { // a function's body
+				return;
+			}
+			isCalled = isCalled || token == OPEN;
+		}
+		if (self.token == SEMICOLON) {
+			self.at += 1;
+		}
+	}
+
+	/// The type that a text is, or null if it is none.
+	TypeName? typeIn(string text) {
+		self.start(Source(self.names, text.toBytes(), Set<string>(), "").tokens);
+		try {
+			TypeName type = self.parameter().type;
+			return self.at == self.end ? type : null;
+		} catch (Unreadable error) {
+			return null;
+		}
+	}
+}

@@ -82,6 +82,7 @@ def found() -> dict:
 
 class Simulator(Device):
     target, shares_files = "ios", True
+    lacks = {"ChildProcesses": "iOS lets no app start another program"}
 
     def missing(self) -> str:
         if sys.platform != "darwin":
@@ -89,8 +90,9 @@ class Simulator(Device):
         if not os.path.exists("/usr/bin/xcrun") or not xcrun("--sdk", "iphonesimulator", "--show-sdk-path", check=False):
             return "it needs Xcode with the SDK of the simulator"
         runtimes = json.loads(xcrun("simctl", "list", "runtimes", "--json"))["runtimes"]
-        return "" if any(each["isAvailable"] and each["platform"] == "iOS" for each in runtimes) else (
-            "Xcode has no iOS for the simulator: xcodebuild -downloadPlatform iOS")
+        if not any(each["isAvailable"] and each["platform"] == "iOS" for each in runtimes):
+            return "Xcode has no iOS for the simulator: xcodebuild -downloadPlatform iOS"
+        return "" if found() else f"the simulator has no {NAME}, and a run never makes one: xcrun simctl create {NAME} '{MODEL}'"
 
     def compiler(self) -> tuple[list[str], Path | None]:
         return clang(), Path(clang()[2])
@@ -98,13 +100,13 @@ class Simulator(Device):
     def running(self) -> bool:
         return found().get("state") == "Booted"
 
+    # The device is everyone's, and macOS and the apps on this Mac ask its owner again about each new one. So nothing here
+    # creates, erases, deletes or shuts down a device.
     def start(self) -> None:
-        if not found():
-            xcrun("simctl", "create", NAME, MODEL)
         xcrun("simctl", "bootstatus", found()["udid"], "-b")
 
     def stop(self) -> None:
-        xcrun("simctl", "shutdown", NAME)
+        raise RuntimeError(f"{NAME} stays on, because everyone uses it")
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         variables = {f"SIMCTL_CHILD_{name}": value for name, value in variables.items()} | {

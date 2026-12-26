@@ -47,7 +47,7 @@ public class BLAKE2s implements IDigest {
 		self.reset();
 	}
 
-	~BLAKE2s() {
+	@send ~BLAKE2s() {
 		@wipe(self.h);
 		@wipe(self.keyBlock);
 		self.wipeBlock();

@@ -2,7 +2,7 @@
 
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
-import Library.System.{Directory, Env, File, Path, Process, StdioStream, Terminal};
+import Library.System.{Directory, Env, File, Path, Process, Signal, SignalListener, StdioStream, Terminal};
 import SystemChecks.{ConsoleWindow, SignalChecks};
 
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
@@ -75,6 +75,17 @@ public i32 child(string mode, Vector<string> args, string own) {
 		while (!text.isEmpty) {
 			Stdio.writeStdout(text);
 			text = Stdio.readStdin(65536);
+		}
+	} else if (mode == "stubborn") {
+		// Is told to end and doesn't. It says when it listens.
+		SignalListener signals = SignalListener([Signal.SIGTERM]);
+		try {
+			Stdio.writeStdout("ready");
+			for (i64 i = 0; i < 1000; i += 1) {
+				signals.next(1000);
+			}
+		} finally {
+			signals.close();
 		}
 	} else if (mode == "echo") {
 		StdioStream stream = Stdio.stream();
