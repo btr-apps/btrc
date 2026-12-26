@@ -227,7 +227,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private bool isOutdated { get => self.patches != Runtime.patchCount(); }
 
 	/// Whether something has to be shown or moved now.
-	bool needsFrame { get => self.isOutdated || self.drops.isScrolling || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+	bool needsFrame { get => self.isOutdated || self.drops.isScrolling || self.pointing.isWaiting || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -347,6 +347,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
+		self.pointing.tell();
 		self.drops.scroll(self, seconds);
 		self.followPatches();
 		self.host.motions.tick(self.host, seconds);
@@ -616,19 +617,27 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.pointing.dragFrom(target, Point(startX, startY), Point(endX, endY), optionFine, commit);
 			case UISyntheticEvent.PointerDown(pointer):
 				self.useCommands();
-				return self.pointing.press(pointer);
+				bool isPressed = self.pointing.press(pointer);
+				if (self.pointing.isWaiting) {
+					self.askForFrame();
+				}
+				return isPressed;
 			case UISyntheticEvent.PointerMove(pointer):
-				return self.pointing.move(pointer);
+				bool isFollowed = self.pointing.move(pointer);
+				if (self.pointing.isWaiting) {
+					self.askForFrame();
+				}
+				return isFollowed;
 			case UISyntheticEvent.PointerUp(pointer):
 				return self.pointing.release(pointer);
 			case UISyntheticEvent.PointerCancel(pointer):
-				return self.pointing.isPressing(pointer) && self.pointing.cancel();
+				return self.pointing.lose(pointer);
 			case UISyntheticEvent.Hover(pointer):
 				return self.pointing.hover(pointer);
 			case UISyntheticEvent.Wheel(pointer, x, y):
 				return self.pointing.wheel(pointer, x, y);
-			case UISyntheticEvent.Pinch(x, y, factor, turn, moved):
-				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved));
+			case UISyntheticEvent.Pinch(x, y, factor, turn, moved, phase):
+				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved, phase));
 			case UISyntheticEvent.KeyPress(chord):
 				KeyChord? pressed = KeyChord.parse(chord);
 				return pressed != null && !self.typesInField(pressed) && self.pressKey(pressed);
@@ -735,6 +744,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.commands.hasDialog = null;
 		try {
 			self.app?.forget(self);
+		} catch (IError ignored) {}
+		try {
+			self.pointing.close();
 		} catch (IError ignored) {}
 		try {
 			Handle<View> rootH = self.host.root;

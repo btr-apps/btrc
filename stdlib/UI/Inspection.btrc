@@ -178,8 +178,8 @@ public enum UISyntheticEvent {
 	/// true a view has used it for something else, so nothing scrolls.
 	Wheel(Pointer pointer, f64 x, f64 y),
 	/// Two fingers around `(x, y)`: what is there gets `factor` times as large as it is now, turns by `turn` radians to the right, and moves by
-	/// `moved` with the fingers.
-	Pinch(f64 x, f64 y, f64 factor, f64 turn = 0.0, Point moved = Point()),
+	/// `moved` with the fingers. `phase` is `End` when they're lifted, so that all of it is one undo step.
+	Pinch(f64 x, f64 y, f64 factor, f64 turn = 0.0, Point moved = Point(), DragPhase phase = DragPhase.Move),
 	/// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
 	KeyPress(string chord),
 	/// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.

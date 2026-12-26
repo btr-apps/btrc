@@ -15,9 +15,13 @@
 //!   the pressure, the tilt, and the clicks as the system counts them. What it doesn't say keeps its default. The other buttons are
 //!   sent as the first one is, and when the session doesn't take one, the system does what it does with it, such as opening a menu. All
 //!   movements since the last picture are sent one after the other, also those that the system has put together in one event.
+//! - A finger that comes down where `takesPressAt` is true is the session's at once, and each finger has its own `finger` number, so that several
+//!   views can be pressed. Anywhere else the system decides first whether it scrolls, and only a tap is sent. When `PointerMove` returns
+//!   false for a finger that was taken, the backend sends `PointerCancel` and lets the system scroll.
 //! - A mouse or a pen that moves without a press sends `Hover`, and `Hover(null)` when it leaves the window. A finger sends none.
 //! - A wheel, or two fingers on a touchpad, sends `Wheel` before the system scrolls. For true nothing scrolls. Two fingers on a screen send
-//!   `Pinch` with what they have done since the last one, and on a touchpad the system's gestures for a zoom and a turn do.
+//!   `Pinch` with what they have done since the last one, and on a touchpad the system's gestures for a zoom and a turn do. When
+//!   the fingers are lifted, one more says `DragPhase.End`, and that makes one undo step of it.
 //! - A button calls `host.dispatchClick`, a switch and a disclosure `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
 //!   change, and `host.endTextEditing` when the person leaves it. The state follows what the field shows. Characters that an input
 //!   method still composes, as in Chinese or Japanese or after a dead key, count when they're finished. A system that marks whole words

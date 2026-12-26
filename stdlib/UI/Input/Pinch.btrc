@@ -1,6 +1,7 @@
 //! Pinch: two fingers on a view, on a touchpad or on the screen.
 
 import Library.Geometry.Point;
+import Library.UI.Input.Drag;
 
 /// What two fingers have done since the last call: they move apart or together, turn around each other, or move side by side.
 public struct Pinch {
@@ -12,4 +13,7 @@ public struct Pinch {
 	public const f64 turn = 0.0;
 	/// How far it moves with the fingers.
 	public const Point moved = Point();
+	/// `End` when the fingers are lifted, and `Cancel` when the system took them for something else. Both change nothing by themselves. A wheel
+	/// that zooms with a key has neither.
+	public const DragPhase phase = DragPhase.Move;
 }

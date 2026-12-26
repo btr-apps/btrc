@@ -4,10 +4,10 @@ import Library.Commands.{Command, Commands, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Text.SecretText;
 import Library.Geometry.Point;
-import Library.UI.Input.{Drag, Drop, Keymap, Pinch, Pointer};
+import Library.UI.Input.{Drag, Drop, Keymap, Pinch, Pointer, Stroke};
 import Library.UI.Items.ShownItem;
-import Library.UI.Tree.ControlHost;
-import Library.UI.View.View;
+import Library.UI.Tree.{ControlHost, HeldPresses, PointerTakers};
+import Library.UI.View.{Axis, View};
 
 /// The handlers of one node. `ControlHost` has one for each node with a handler, so a node without any costs nothing.
 class NodeHandlers {
@@ -21,6 +21,12 @@ class NodeHandlers {
 	/// What Return runs in a field.
 	@ui Function<void()>? submit = null;
 	@ui Function<void(Handle<View>, Drag)>? drag = null;
+	/// In which directions the drag goes. Across that, a finger scrolls what the node is in.
+	Axis along = Axis.Both;
+	/// Takes all points of a drag, in place of `drag`.
+	@ui Function<void(Stroke)>? stroke = null;
+	/// What a press does before it's a click or a drag.
+	PressTaker? press = null;
 	@ui Function<void(Handle<View>, f64, DragPhase)>? slider = null;
 	@ui Function<void(Handle<View>, bool)>? toggle = null;
 	@ui Function<void(Handle<View>, i64)>? select = null;
@@ -65,6 +71,10 @@ class NodeHandlers {
 			}
 		}
 		return "";
+	}
+
+	bool hasUse(PointerUse use) {
+		return use == PointerUse.Press ? self.press != null : self.drag != null || self.stroke != null;
 	}
 
 	/// The handler of a click, or of a double click.

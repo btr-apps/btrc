@@ -1,0 +1,142 @@
+//! What a view of an app does with a finger, a pen and a mouse: `press`, `drag`, `stroke`, `hover`, `wheel` and `transform`.
+
+import Library.Commands.Command;
+import Library.Core.Data.JSON;
+import Library.Core.Math;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Test;
+import Library.UI.Input.{Drag, Pinch, Pointer, Stroke};
+import Library.UI.Inspection;
+import Library.UI.Tree.{ControlHost, PointerTakers, Session};
+import Library.UI.View.{Axis, UI, View};
+
+/// A window with `view`, which is 200 wide and 100 high.
+UISession windowOf(View view) {
+	UISession session = UISession.headless(300, 200, 120.0);
+	UI.window("Pad", 300, 200).body(UI.column([view.width(200.0).height(100.0)])).mount(session.host);
+	session.sync();
+	return session;
+}
+
+/// The point of the window that is `x` and `y` from the top left of `view`.
+Point on(UISession session, View view, f64 x, f64 y) {
+	Rect place = session.host.layout.frame.rectOf(session.tree, view.handle) || Rect();
+	return Point(place.x + x, place.y + y);
+}
+
+@test void eachFingerPressesForItself() {
+	Test.prints(["finger 1 at 10 20", "finger 2 at 60 20", "taken true", "up", "up", "finger 3 at 5 5", "up", "held 0"]);
+	i64 held = 0;
+	View pad = UI.column([]).press((pointer) => {
+		held += 1;
+		Console.print(f"finger {pointer.finger} at {pointer.at.x} {pointer.at.y}");
+	}, () => {
+		held -= 1;
+		Console.print("up");
+	});
+	UISession session = windowOf(pad);
+	try {
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 10.0, 20.0), kind = PointerKind.Finger, finger = 1)));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 60.0, 20.0), kind = PointerKind.Finger, finger = 2)));
+		Console.print(f"taken {takesPressAt(session.host, on(session, pad, 1.0, 1.0))}");
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(290.0, 190.0), kind = PointerKind.Finger, finger = 1)));
+		session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(kind = PointerKind.Finger, finger = 2)));
+		// The view goes away while it's pressed.
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 5.0, 5.0), kind = PointerKind.Finger, finger = 3)));
+		pad.unmount(session.host);
+		session.sync();
+		session.frame(1.0 / 120.0, () => {});
+		Console.print(f"held {held}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aDragChangesAValueAndEscapeTakesItBack() {
+	Test.prints(["0.5", "0.75", "0.5", "sideways false, still 0.5"]);
+	State<f64> pan = State(0.5);
+	View knob = UI.column([]).drag<f64>(pan, (from, drag) => Math.clamp(from - drag.y / 200.0, 0.0, 1.0), along = Axis.Vertical);
+	UISession session = windowOf(knob);
+	try {
+		Point start = on(session, knob, 50.0, 80.0);
+		Console.print(pan.value);
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(start)));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(start.x, start.y - 50.0))));
+		Console.print(pan.value);
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Console.print(pan.value);
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(start.x, start.y - 50.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(start)));
+		bool isTaken = session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(start.x + 30.0, start.y - 5.0))));
+		Console.print(f"sideways {isTaken}, still {pan.value}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aStrokeIsDrawnOnceForEachFrameAndIsOneStep() {
+	Test.prints([
+		"DragPhase.Move first true: 1 1 1, 2 1 0.5, 3 1 1", "DragPhase.End first false: 4 1 1", "points 4, steps 1", "points 0",
+		"DragPhase.Move first true: 9 9 1", "DragPhase.Cancel first false: ", "points 0, steps 0",
+	]);
+	i64 points = 0;
+	UISession? own = null;
+	Command draw = Command("mask.draw", "Draw");
+	View pad = UI.canvas((_canvas) => {}).stroke((stroke) => {
+		Vector<string> each = stroke.points.map<string>((point) => f"{point.at.x} {point.at.y} {point.pressure}");
+		Console.print(f"{stroke.phase} first {stroke.isFirst}: {string.join(each, ", ")}");
+		i64 before = points;
+		i64 after = points + stroke.points.length;
+		if (after != before) {
+			points = after;
+			own?.commands.record(() => { points = before; }, () => { points = after; });
+		}
+	}, step = draw);
+	UISession session = windowOf(pad);
+	own = session;
+	try {
+		session.commands.register(draw, (_args) => JSONValue.Null);
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 1.0, 1.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(on(session, pad, 2.0, 1.0), kind = PointerKind.Pen, pressure = 0.5)));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(on(session, pad, 3.0, 1.0))));
+		session.frame(1.0 / 120.0, () => {});
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(on(session, pad, 4.0, 1.0))));
+		Console.print(f"points {points}, steps {session.commands.undoCount}");
+		session.commands.undo();
+		Console.print(f"points {points}");
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 9.0, 9.0))));
+		session.frame(1.0 / 120.0, () => {});
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Console.print(f"points {points}, steps {session.commands.undoCount}");
+	} finally {
+		own = null;
+		session.close();
+	}
+}
+
+@test void aPointerOverAViewAWheelAndTwoFingers() {
+	Test.prints(["over 10 10", "left", "wheel 0 12 at 10 10", "2", "3", "2"]);
+	State<f64> size = State(1.0);
+	View pad = UI.column([]).hover((pointer) => {
+		Console.print(pointer != null ? f"over {pointer.at.x} {pointer.at.y}" : "left");
+	}).wheel((pointer, x, y) => {
+		Console.print(f"wheel {x} {y} at {pointer.at.x} {pointer.at.y}");
+	}).transform<f64>(size, (now, two) => now * two.factor);
+	UISession session = windowOf(pad);
+	try {
+		Point at = on(session, pad, 10.0, 10.0);
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(at)));
+		session.dispatchEvent(UISyntheticEvent.Hover(null));
+		session.dispatchEvent(UISyntheticEvent.Wheel(Pointer(at), 0.0, 12.0));
+		session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 2.0));
+		session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0, phase = DragPhase.End));
+		Console.print(size.value);
+		session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.5));
+		Console.print(size.value);
+		session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0, phase = DragPhase.Cancel));
+		Console.print(size.value);
+	} finally {
+		session.close();
+	}
+}

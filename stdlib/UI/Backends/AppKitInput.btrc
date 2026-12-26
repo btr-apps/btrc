@@ -6,7 +6,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Backends.{AppKitBackend, AppKitDrags, AppKitKeys, AppKitWindow};
-import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pointer};
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
 import Library.UI.Tree.{ControlHost, Session};
@@ -28,6 +28,9 @@ const u64 APPKIT_OTHER_MOUSE_DOWN = 25;
 const u64 APPKIT_OTHER_MOUSE_UP = 26;
 const u64 APPKIT_OTHER_MOUSE_DRAGGED = 27;
 const u64 APPKIT_MAGNIFY = 30;
+/// The bits of `NSEvent.phase` for fingers that are lifted, and for a gesture that the system has taken.
+const u64 APPKIT_PHASE_ENDED = 8;
+const u64 APPKIT_PHASE_CANCELED = 16;
 /// What `NSEvent.subtype` says of a mouse event that a pen has made.
 const i64 APPKIT_TABLET_POINT = 1;
 /// What `NSEvent.pointingDeviceType` calls the end of a pen that rubs out.
@@ -97,7 +100,12 @@ class AppKitInput {
 			Point at = window.pointOf(event);
 			// AppKit turns to the left, in degrees.
 			f64 turn = kind == APPKIT_ROTATE ? -f64(NSEvent_rotation(event)) * Math.pi() / 180.0 : 0.0;
-			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, kind == APPKIT_MAGNIFY ? 1.0 + NSEvent_magnification(event) : 1.0, turn));
+			f64 factor = kind == APPKIT_MAGNIFY ? 1.0 + NSEvent_magnification(event) : 1.0;
+			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, factor, turn));
+			u64 phase = NSEvent_phase(event);
+			if ((phase & (APPKIT_PHASE_ENDED | APPKIT_PHASE_CANCELED)) != 0) {
+				session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0, phase = (phase & APPKIT_PHASE_ENDED) != 0 ? DragPhase.End : DragPhase.Cancel));
+			}
 		} else if (self.isUsed(session, window, event, kind)) {
 			return;
 		}
