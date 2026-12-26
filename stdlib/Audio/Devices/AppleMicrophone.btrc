@@ -2,8 +2,46 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.Apple.RawAppleMicrophone;
+import Library.Core.Concurrency.{AtomicSlot, Mutex};
 
-/// The user's decision. Asking for it here shows nothing: the system asks the user when a stream records for the first time.
+/// The system's question. The program has at most one, and keeps it: the system calls the block at any time.
+class MicrophoneQuestion {
+	static AtomicSlot<MicrophoneQuestion> asked = AtomicSlot<MicrophoneQuestion>();
+	/// Who wants to know that there is an answer.
+	static Mutex<Vector<@realtime @send Function<void()>>> waiting = Mutex<Vector<@realtime @send Function<void()>>>([]);
+	@closes private const MicrophoneAnswer block = MicrophoneAnswer((granted) => {
+		try {
+			MicrophoneQuestion.tellAll();
+		} catch (IError nobodyLeft) {}
+	});
+
+	private MicrophoneQuestion() {}
+
+	~MicrophoneQuestion() {
+		self.block.close();
+	}
+
+	@send private static void tellAll() {
+		MutexGuard<Vector<@realtime @send Function<void()>>> guard = MicrophoneQuestion.waiting.lock();
+		for answered in guard.value {
+			answered();
+		}
+		guard.value.clear();
+	}
+
+	@send static void ask(@realtime @send Function<void()> answered) {
+		MutexGuard<Vector<@realtime @send Function<void()>>> guard = MicrophoneQuestion.waiting.lock();
+		guard.value.push(answered);
+		guard.unlock();
+		if (MicrophoneQuestion.asked.isEmpty) {
+			MicrophoneQuestion question = MicrophoneQuestion();
+			AVAudioApplication_requestRecordPermissionWithCompletionHandler(question.block);
+			MicrophoneQuestion.asked.tryPut(question);
+		}
+	}
+}
+
+/// The user's decision. Only `ask` shows the question. The system also asks by itself when a stream records before anybody has.
 class AppleMicrophone {
 	private static i64 permission() {
 		AppleRef? application = AVAudioApplication_sharedInstance();
@@ -11,13 +49,17 @@ class AppleMicrophone {
 	}
 
 	/// Whether the user hasn't decided yet.
-	static bool isUndecided() {
+	@send static bool isUndecided() {
 		return AppleMicrophone.permission() == i64(AVAudioApplicationRecordPermissionUndetermined());
 	}
 
 	/// Whether the user or a restriction of the system said no. An input then has only silence.
-	static bool isRefused() {
+	@send static bool isRefused() {
 		return AppleMicrophone.permission() == i64(AVAudioApplicationRecordPermissionDenied());
+	}
+
+	static MicrophoneAccess access() {
+		return AppleMicrophone.isUndecided() ? MicrophoneAccess.Undecided : AppleMicrophone.isRefused() ? MicrophoneAccess.Refused : MicrophoneAccess.Allowed;
 	}
 
 	/// Throws `AudioPermissionError` when the user said no.
@@ -25,5 +67,17 @@ class AppleMicrophone {
 		if (AppleMicrophone.isRefused()) {
 			throw AudioPermissionError("this program may not record: the user can allow it in the system's settings, under Privacy & Security, Microphone");
 		}
+	}
+
+	/// Shows the system's question, and calls `answered` on another thread when the user has answered. The system ends an app that asks
+	/// and doesn't say why in its Info.plist, so this throws then. A program without a bundle asks in the name of the one that
+	/// started it, such as the Terminal.
+	static void ask(@realtime @send Function<void()> answered) {
+		AppleRef? bundle = NSBundle_mainBundle();
+		AppleRef? key = NSString_stringWithUTF8String("NSMicrophoneUsageDescription");
+		if (bundle != null && key != null && NSBundle_bundleIdentifier(bundle) != null && NSBundle_objectForInfoDictionaryKey(bundle, key) == null) {
+			throw AudioPermissionError("this app may not record: its Info.plist has no NSMicrophoneUsageDescription, which says why it does");
+		}
+		MicrophoneQuestion.ask(answered);
 	}
 }

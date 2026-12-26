@@ -694,11 +694,11 @@ class WasapiStream extends DeviceStream {
 		self.urgent.set(opened.isUrgent, MemoryOrder.Release);
 	}
 
-	~WasapiStream() {
+	@send ~WasapiStream() {
 		self.close();
 	}
 
-	override bool deviceIsLost() {
+	@send override bool deviceIsLost() {
 		return self.link.isLost;
 	}
 
@@ -707,7 +707,7 @@ class WasapiStream extends DeviceStream {
 		self.link.ask(WasapiOrder.Start);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		try {
 			self.link.ask(WasapiOrder.Stop);
 		} catch (IError deviceLost) {}
@@ -715,7 +715,7 @@ class WasapiStream extends DeviceStream {
 	}
 
 	/// The thread stops the device and releases everything of COM's before it ends.
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -776,7 +776,7 @@ class WasapiWatch {
 	}
 
 	/// Ends the reports, and waits for one that is under way.
-	@noThrow void end() {
+	@noThrow @send void end() {
 		IMMDeviceEnumerator? watched = self.devices;
 		WasapiNotifySink? listener = self.sink;
 		self.devices = null;
@@ -790,7 +790,7 @@ class WasapiWatch {
 	}
 
 	/// Call it after `end`, once nothing of COM's is left here.
-	@noThrow void leave() {
+	@noThrow @send void leave() {
 		self.apartment.close();
 	}
 }
@@ -804,7 +804,7 @@ public class WasapiBackend implements IAudioDeviceBackend {
 		self.watch.begin();
 	}
 
-	~WasapiBackend() {
+	@send ~WasapiBackend() {
 		self.watch.end();
 		self.watch.leave();
 	}

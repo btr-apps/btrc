@@ -120,11 +120,11 @@ class AAudioDeviceStream extends DeviceStream {
 		self.loss = loss;
 	}
 
-	~AAudioDeviceStream() {
+	@send ~AAudioDeviceStream() {
 		self.close();
 	}
 
-	override bool deviceIsLost() {
+	@send override bool deviceIsLost() {
 		return self.loss.isLost;
 	}
 
@@ -139,7 +139,7 @@ class AAudioDeviceStream extends DeviceStream {
 	}
 
 	/// It also waits until the device has stopped, so that the stream can start again.
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		AAudioStreamHandle? stream = self.stream;
 		if (stream == null || !self.isRunning) {
 			return null;
@@ -156,7 +156,7 @@ class AAudioDeviceStream extends DeviceStream {
 	}
 
 	/// Closes the stream before its callbacks. After `stop` nothing else has it.
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		self.stop();
 		self.stream = null;
 		AAudioDataCallback? blocks = self.blocks;

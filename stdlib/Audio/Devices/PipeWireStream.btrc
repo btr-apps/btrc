@@ -426,7 +426,7 @@ class PipeWireLink {
 
 	/// Removes the node, which waits for the data thread. The last reference has to go under the connection's lock, when nothing
 	/// else has `stream`.
-	~PipeWireLink() {
+	@send ~PipeWireLink() {
 		self.stream = null;
 		self.process.close();
 		self.changed.close();
@@ -507,8 +507,8 @@ class PipeWireNodes {
 	private bool isRunning = false;
 	const Atomic<i64> steadyCycles = Atomic<i64>(0);
 	const PipeWireFate fate = PipeWireFate();
-	/// The node that plays comes before the one that records.
-	const Vector<PipeWireLink> links = [];
+	private PipeWireLink? plays = null;
+	private PipeWireLink? records = null;
 	PwStream? output = null;
 	PwStream? input = null;
 
@@ -518,7 +518,11 @@ class PipeWireNodes {
 
 	private PipeWireLink add(bool isInput, PwProxy core, DeviceRequest request, AudioDevice device, string group) {
 		PipeWireLink link = PipeWireLink(isInput, self.slot, isInput ? self.output : null, self.fate);
-		self.links.push(link);
+		if (isInput) {
+			self.records = link;
+		} else {
+			self.plays = link;
+		}
 		link.make(core, request, device, group);
 		return link;
 	}
@@ -539,14 +543,16 @@ class PipeWireNodes {
 				self.input = self.add(true, core, request, input, group).stream;
 			}
 			self.give(PipeWireCycle(self.output, self.input, output == null ? 0 : output.outputs.count, input == null ? 0 : input.inputs.count, request.sampleRate, self.steadyCycles));
-			for link in self.links {
-				AudioDevice? device = link.isInput ? input : output;
-				if (device != null) {
-					link.connect(device, request.sampleRate, !isDuplex ? 0 : link.isInput ? PW_STREAM_FLAG_ASYNC() : PW_STREAM_FLAG_TRIGGER());
-				}
-			}
+			PipeWireNodes.join(self.plays, output, request, isDuplex);
+			PipeWireNodes.join(self.records, input, request, isDuplex);
 		} finally {
 			self.connection.unlock();
+		}
+	}
+
+	private static void join(PipeWireLink? link, AudioDevice? device, DeviceRequest request, bool isDuplex) {
+		if (link != null && device != null) {
+			link.connect(device, request.sampleRate, !isDuplex ? 0 : link.isInput ? PW_STREAM_FLAG_ASYNC() : PW_STREAM_FLAG_TRIGGER());
 		}
 	}
 
@@ -557,7 +563,7 @@ class PipeWireNodes {
 	}
 
 	/// Waits until the data thread has left its cycle, and takes that away. The calls that still come do nothing.
-	@exclusive @noThrow PipeWireCycle? takeCycle() {
+	@exclusive @noThrow @send PipeWireCycle? takeCycle() {
 		if (!self.isRunning) {
 			return null;
 		}
@@ -590,23 +596,26 @@ class PipeWireNodes {
 
 	bool areGone { get => self.fate.hasEnded || self.connection.isBroken; }
 
-	void setActive(bool active) {
+	@send private static void activate(PipeWireLink? link, bool active) {
+		PwStream? stream = link == null ? null : link.stream;
+		if (stream != null) {
+			pw_stream_set_active(stream, active);
+		}
+	}
+
+	@send void setActive(bool active) {
 		self.connection.lock();
 		try {
-			for link in self.links {
-				PwStream? stream = link.stream;
-				if (stream != null) {
-					pw_stream_set_active(stream, active);
-				}
-			}
+			PipeWireNodes.activate(self.plays, active);
+			PipeWireNodes.activate(self.records, active);
 		} finally {
 			self.connection.unlock();
 		}
 	}
 
 	/// Removes the nodes. A second call does nothing.
-	@noThrow void end() {
-		if (self.links.length == 0) {
+	@noThrow @send void end() {
+		if (self.plays == null && self.records == null) {
 			return;
 		}
 		self.takeCycle();
@@ -615,9 +624,8 @@ class PipeWireNodes {
 			self.output = null;
 			self.input = null;
 			// The input's node goes first, since its calls start the output's.
-			while (self.links.length > 0) {
-				self.links.pop();
-			}
+			self.records = null;
+			self.plays = null;
 			self.connection.unlock();
 		} catch (IError connectionIsGone) {}
 	}
@@ -636,7 +644,7 @@ class PipeWireStream extends DeviceStream {
 		self.urgent.set(isUrgent, MemoryOrder.Release);
 	}
 
-	~PipeWireStream() {
+	@send ~PipeWireStream() {
 		self.nodes.end();
 	}
 
@@ -673,7 +681,7 @@ class PipeWireStream extends DeviceStream {
 		return PipeWireStream(graph, nodes, format, isUrgent);
 	}
 
-	override bool deviceIsLost() {
+	@send override bool deviceIsLost() {
 		return self.nodes.areGone;
 	}
 
@@ -683,7 +691,7 @@ class PipeWireStream extends DeviceStream {
 		self.nodes.setActive(true);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		try {
 			if (!self.deviceIsLost()) {
 				self.nodes.setActive(false);
@@ -693,7 +701,7 @@ class PipeWireStream extends DeviceStream {
 		return cycle == null ? null : cycle.callback;
 	}
 
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		self.nodes.end();
 	}
 }

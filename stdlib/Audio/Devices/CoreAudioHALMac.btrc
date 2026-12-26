@@ -12,6 +12,7 @@ import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.Apple.RawCoreAudioHAL;
 import Library.Audio.Devices.StreamProgress;
+import Library.Core.Concurrency.Mutex;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
 
@@ -119,7 +120,8 @@ AudioDeviceChannels halChannels(u32 id, bool isInput) {
 
 /// The devices of this Mac, and what the streams of one host change about them.
 class CoreAudioPlatformDevices {
-	Vector<HALDeviceUse> uses = [];
+	/// Each behind a mutex, because a stream can end on another thread than the one that opens the next.
+	Vector<Mutex<HALDeviceUse>> uses = [];
 
 	/// macOS shows every input at once, and asks the user when a stream records for the first time.
 	CoreAudioPlatformDevices(bool records) {}
@@ -173,14 +175,14 @@ class CoreAudioPlatformDevices {
 		return request.exclusive ? output.outputs.offers(rate) && input.inputs.offers(rate) : output.outputs.sampleRate == rate && input.inputs.sampleRate == rate;
 	}
 
-	private HALDeviceUse useOf(u32 id, string name) {
+	private Mutex<HALDeviceUse> useOf(u32 id, string name) {
 		for use in self.uses {
-			if (use.id == id) {
+			if (use.lock().value.id == id) {
 				return use;
 			}
 		}
-		HALDeviceUse made = HALDeviceUse(id, name);
-		self.uses.removeWhere((use) => !use.isNeeded);
+		Mutex<HALDeviceUse> made = Mutex<HALDeviceUse>(HALDeviceUse(id, name));
+		self.uses.removeWhere((use) => !use.lock().value.isNeeded);
 		self.uses.push(made);
 		return made;
 	}
@@ -203,7 +205,7 @@ class CoreAudioPlatformDevices {
 		if (id == 0) {
 			throw StateError(f"there is no audio device '{device.name}' any more");
 		}
-		HALDeviceUse use = self.useOf(id, device.name);
+		Mutex<HALDeviceUse> use = self.useOf(id, device.name);
 		CoreAudioEndpoint endpoint = CoreAudioEndpoint(kAudioUnitSubType_HALOutput(), id, DeviceFormat(), 0, 0);
 		endpoint.mayBeRefused = request.input != null && AppleMicrophone.isUndecided();
 		HALHold hold = HALHold(use);
@@ -214,7 +216,7 @@ class CoreAudioPlatformDevices {
 				if (!channels.offers(request.sampleRate)) {
 					throw DeviceRequest.wrongRate(device.name, channels.rateList, request.sampleRate);
 				}
-				use.take(request.sampleRate);
+				use.lock().value.take(request.sampleRate);
 				hold.isExclusive = true;
 			}
 			describeHALDevice(request, endpoint, hold);
@@ -228,25 +230,29 @@ class CoreAudioPlatformDevices {
 
 /// What one stream changed about its device.
 class HALHold extends CoreAudioHold {
-	HALDeviceUse use;
+	const Mutex<HALDeviceUse> use;
 	bool isExclusive = false;
 	i64? wish = null;
 
-	HALHold(HALDeviceUse use) {
+	HALHold(Mutex<HALDeviceUse> use) {
 		super();
 		self.use = use;
 	}
 
-	@noThrow override void release() {
+	@noThrow @send override void release() {
 		i64? wish = self.wish;
 		self.wish = null;
-		if (wish != null) {
-			self.use.leave(wish);
-		}
-		if (self.isExclusive) {
-			self.isExclusive = false;
-			self.use.giveBack();
-		}
+		bool wasExclusive = self.isExclusive;
+		self.isExclusive = false;
+		try {
+			MutexGuard<HALDeviceUse> guard = self.use.lock();
+			if (wish != null) {
+				guard.value.leave(wish);
+			}
+			if (wasExclusive) {
+				guard.value.giveBack();
+			}
+		} catch (IError neverComes) {}
 	}
 }
 
@@ -288,7 +294,7 @@ class CoreAudioLateBlocks {
 	}
 
 	/// Call it after the device's last block.
-	@closes @noThrow void close() {
+	@closes @noThrow @send void close() {
 		HALOverloadCallback? ending = self.listener;
 		self.listener = null;
 		if (ending != null) {
@@ -322,8 +328,10 @@ void describeHALDevice(DeviceRequest request, CoreAudioEndpoint endpoint, HALHol
 	f64 rate = request.input == null ? request.sampleRate : deviceRate;
 	// The device counts in its own rate, the stream in the one it was opened with.
 	f64 ratio = rate / deviceRate;
-	hold.wish = hold.use.join(i64(Math.round(f64(request.bufferFrames) / ratio)));
-	i64 deviceFrames = hold.use.bufferFrames;
+	MutexGuard<HALDeviceUse> use = hold.use.lock();
+	hold.wish = use.value.join(i64(Math.round(f64(request.bufferFrames) / ratio)));
+	i64 deviceFrames = use.value.bufferFrames;
+	use.unlock();
 	if (deviceFrames <= 0) {
 		throw StateError("CoreAudio: the device reports no buffer size");
 	}

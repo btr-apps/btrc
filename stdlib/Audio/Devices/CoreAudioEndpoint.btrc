@@ -7,7 +7,7 @@ class CoreAudioHold {
 	CoreAudioHold() {}
 
 	/// Sets it back, as far as no other stream needs it so.
-	@noThrow void release() {}
+	@noThrow @send void release() {}
 }
 
 /// What `CoreAudioPlatform` finds out for a request.

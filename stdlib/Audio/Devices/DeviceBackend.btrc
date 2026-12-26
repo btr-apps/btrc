@@ -114,7 +114,7 @@ public abstract class DeviceStream {
 	}
 
 	/// Whether the device went away, or changed so that this stream can't go on.
-	public bool isLost { get => self.gone.get(MemoryOrder.Acquire) || self.deviceIsLost(); }
+	@send public bool isLost { get => self.gone.get(MemoryOrder.Acquire) || self.deviceIsLost(); }
 
 	/// Whether the system runs the audio thread before all others, as sound without gaps needs.
 	public bool hasRealtimePriority { get => self.urgent.get(MemoryOrder.Acquire); }
@@ -125,7 +125,7 @@ public abstract class DeviceStream {
 	}
 
 	/// Asks the system about the device, for a backend that isn't told.
-	bool deviceIsLost() {
+	@send bool deviceIsLost() {
 		return false;
 	}
 
@@ -134,15 +134,16 @@ public abstract class DeviceStream {
 
 	/// Ends the calls, waits until the audio thread has left the callback, and gives it back, also when the device is gone. It's
 	/// `null` if the device has none.
-	@exclusive @noThrow public abstract DeviceCallback? stop();
+	@exclusive @noThrow @send public abstract DeviceCallback? stop();
 
 	/// Lets the device run for this long.
 	void letRun(i64 nanoseconds) {
 		Clock.sleepNanos(nanoseconds);
 	}
 
-	/// Ends the calls, waits for the last one, then frees everything of the system's.
-	@closes @noThrow public abstract void close();
+	/// Ends the calls, waits for the last one, then frees everything of the system's. Any thread can do it, since the last one that
+	/// has the stream may be a job; no other thread uses it any more.
+	@closes @noThrow @send public abstract void close();
 }
 
 /// The audio library of one system, or another way to reach a device.
@@ -164,6 +165,16 @@ public interface IAudioDeviceBackend {
 	/// Opens a device. It throws when the device isn't there any more, and when it can't do what was asked and neither can
 	/// the system: a conversion is never silent.
 	DeviceStream open(DeviceRequest request);
+}
+
+/// A backend whose system asks the user before a program may record.
+public interface IMicrophoneAccess {
+	/// What the user has decided so far. Reading it asks nobody.
+	MicrophoneAccess microphoneAccess { get; }
+
+	/// Has the system ask the user, and calls `answered` on any thread once there is an answer. It throws when the system
+	/// wouldn't show the question.
+	void askForMicrophone(@realtime @send Function<void()> answered);
 }
 
 /// Backend of a system on which this library can't play or record: every operation throws `AudioUnsupportedError`.

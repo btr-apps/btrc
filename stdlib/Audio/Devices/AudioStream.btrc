@@ -274,8 +274,9 @@ public class AudioStream {
 	/// Blocks of the device that calls the callback, in frames of the stream, and those of an input beside it, in its own.
 	i64 givenBlock = 0;
 	i64 givenInputBlock = 0;
-	/// Why the stream has no device.
+	/// Why the stream has no device, and whether that is because the user or the system doesn't let this program record.
 	string lostReason = "";
+	bool wasRefused = false;
 	/// Whether the host already told that the stream lost its device.
 	bool toldLoss = false;
 	bool isStarted = false;
@@ -309,7 +310,8 @@ public class AudioStream {
 		}
 	}
 
-	~AudioStream() {
+	/// The last one that has the stream can be a job, so no other thread uses it any more.
+	@send ~AudioStream() {
 		self.close();
 	}
 
@@ -422,7 +424,7 @@ public class AudioStream {
 	}
 
 	/// Fades the sound out, and waits until the device's thread has left the callback for good.
-	@closes @noThrow public void close() {
+	@closes @noThrow @send public void close() {
 		if (!self.isClosed) {
 			self.disconnect();
 			self.isClosed = true;
@@ -469,13 +471,18 @@ public class AudioStream {
 				self.startDevices();
 			}
 			self.lostReason = "";
+			self.wasRefused = false;
 			return true;
+		} catch (AudioPermissionError refused) {
+			self.lostReason = refused.message();
+			self.wasRefused = true;
 		} catch (IError notYet) {
 			// The device went again, isn't ready or can't do what was asked. The stream is `Failed` until it can.
-			self.disconnect();
 			self.lostReason = notYet.message();
-			return false;
+			self.wasRefused = false;
 		}
+		self.disconnect();
+		return false;
 	}
 
 	/// Goes on with other devices or other channels. What is `null` stays as it is. A stream whose new device isn't there is

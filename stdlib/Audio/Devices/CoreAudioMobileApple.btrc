@@ -282,5 +282,5 @@ class CoreAudioLateBlocks {
 
 	void listen(StreamProgress progress) {}
 
-	@closes @noThrow void close() {}
+	@closes @noThrow @send void close() {}
 }

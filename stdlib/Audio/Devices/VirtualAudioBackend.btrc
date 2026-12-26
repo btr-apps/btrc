@@ -97,7 +97,7 @@ class VirtualStream extends DeviceStream {
 		self.thread = thread;
 	}
 
-	override bool deviceIsLost() {
+	@send override bool deviceIsLost() {
 		return self.devices.lock().value.isLost(self.thread);
 	}
 
@@ -109,7 +109,7 @@ class VirtualStream extends DeviceStream {
 		self.devices.lock().value.start(self.thread, callback);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		try {
 			return self.devices.lock().value.stop(self.thread);
 		} catch (IError neverComes) {
@@ -117,7 +117,7 @@ class VirtualStream extends DeviceStream {
 		}
 	}
 
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		try {
 			self.devices.lock().value.close(self.thread);
 		} catch (IError neverComes) {}
@@ -136,8 +136,21 @@ class VirtualDevices {
 	i64 threadCount = 0;
 	f64 now = 0.0;
 	i64 version = 0;
+	MicrophoneAccess access = MicrophoneAccess.Allowed;
+	/// Who waits for the user's answer.
+	Vector<@realtime @send Function<void()>> waiting = [];
 
 	VirtualDevices() {}
+
+	void decide(MicrophoneAccess access) {
+		self.access = access;
+		if (access == MicrophoneAccess.Allowed || access == MicrophoneAccess.Refused) {
+			for answered in self.waiting {
+				answered();
+			}
+			self.waiting.clear();
+		}
+	}
 
 	void plugIn(AudioDevice device, f64 speed) {
 		self.version += 1;
@@ -184,6 +197,16 @@ class VirtualDevices {
 			}
 		}
 		throw InvalidArgumentError(f"there is no virtual device '{id}'");
+	}
+
+	void addGap(string id) {
+		for thread in self.threads {
+			DeviceCallback? callback = thread.device.device.id == id ? thread.callback.take() : null;
+			if (callback != null) {
+				callback.miss();
+				thread.callback.put(callback);
+			}
+		}
 	}
 
 	void run(f64 seconds) {
@@ -260,7 +283,7 @@ class VirtualDevices {
 }
 
 /// Devices that a test makes up.
-public class VirtualAudioBackend implements IAudioDeviceBackend {
+public class VirtualAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess {
 	private const Mutex<VirtualDevices> all = Mutex<VirtualDevices>(VirtualDevices());
 
 	public VirtualAudioBackend() {}
@@ -285,8 +308,8 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 
 	/// Adds a device, or brings back one that was unplugged, with its sound and what it played. Its clock runs at `speed`
 	/// times the right one.
-	@send public void plugIn(@exclusive AudioDevice device, f64 speed = 1.0) {
-		self.all.lock().value.plugIn(device, speed);
+	@send public void plugIn(AudioDevice device, f64 speed = 1.0) {
+		self.all.lock().value.plugIn(device.copy(), speed);
 	}
 
 	/// Pulls the plug of a device. Its streams are lost.
@@ -310,6 +333,11 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		return self.all.lock().value.require(id).played[channel].clone();
 	}
 
+	/// Says that a block of each stream that runs on a device came too late.
+	@send public void addGap(string id) {
+		self.all.lock().value.addGap(id);
+	}
+
 	/// Lets this many seconds pass: each device calls back whenever its clock says so.
 	@send public void run(f64 seconds) {
 		self.all.lock().value.run(seconds);
@@ -318,6 +346,22 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 	@send @exclusive public Vector<AudioDevice> devices() {
 		return self.all.lock().value.listed();
 	}
+
+	/// What the user of the virtual computer has decided about recording. It's `Allowed` unless a test says something else.
+	@send public MicrophoneAccess microphoneAccess { get => self.all.lock().value.access; }
+
+	/// Decides for the user. After `Undecided`, a stream with an input has the user asked, and this is the answer.
+	@send public void setMicrophoneAccess(MicrophoneAccess access) {
+		self.all.lock().value.decide(access);
+	}
+
+	/// Notes who wants the answer. `setMicrophoneAccess` gives it.
+	@send public void askForMicrophone(@realtime @send Function<void()> answered) {
+		self.all.lock().value.waiting.push(answered);
+	}
+
+	/// How many wait for the user's answer.
+	@send public i64 questions { get => self.all.lock().value.waiting.length; }
 
 	@send public i64 deviceVersion() {
 		return self.all.lock().value.version;

@@ -91,7 +91,7 @@ class PipeWireConnection {
 		});
 	}
 
-	~PipeWireConnection() {
+	@send ~PipeWireConnection() {
 		self.dispose();
 	}
 
@@ -120,14 +120,14 @@ class PipeWireConnection {
 	}
 
 	/// Keeps PipeWire's thread out until `unlock`.
-	void lock() {
+	@send void lock() {
 		PwThreadLoop? loop = self.loop;
 		if (loop != null) {
 			pw_thread_loop_lock(loop);
 		}
 	}
 
-	void unlock() {
+	@send void unlock() {
 		PwThreadLoop? loop = self.loop;
 		if (loop != null) {
 			pw_thread_loop_unlock(loop);
@@ -159,7 +159,7 @@ class PipeWireConnection {
 	}
 
 	/// Ends the thread, then everything that lives on the connection. The streams must be gone.
-	@noThrow void dispose() {
+	@noThrow @send void dispose() {
 		PwThreadLoop? loop = self.loop;
 		PwContext? context = self.context;
 		self.loop = null;
@@ -523,7 +523,7 @@ class PipeWireGraph {
 		});
 	}
 
-	~PipeWireGraph() {
+	@send ~PipeWireGraph() {
 		self.dispose();
 	}
 
@@ -667,7 +667,7 @@ class PipeWireGraph {
 
 	/// Ends the connection before the callbacks, so that nothing calls back any more. "Client must explicitly destroy all
 	/// proxies" (PipeWire's proxy.c), and `pw_context_destroy` ends only the connection's own.
-	@noThrow void dispose() {
+	@noThrow @send void dispose() {
 		PwProxy? registry = self.registry;
 		self.registry = null;
 		if (registry != null) {

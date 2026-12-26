@@ -145,7 +145,7 @@ class ALSADevices {
 	}
 
 	/// Lets go of the PCMs, which close once no thread uses them.
-	@noThrow void close() {
+	@noThrow @send void close() {
 		self.output = null;
 		self.input = null;
 	}
@@ -331,7 +331,7 @@ class ALSAStream extends DeviceStream {
 		self.devices = devices;
 	}
 
-	~ALSAStream() {
+	@send ~ALSAStream() {
 		self.close();
 	}
 
@@ -354,7 +354,7 @@ class ALSAStream extends DeviceStream {
 		self.urgent.set(wish.hasPriority.get(MemoryOrder.Acquire), MemoryOrder.Release);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		self.wish.isWanted.set(false, MemoryOrder.Release);
 		VoidTask? ending = self.worker;
 		self.worker = null;
@@ -365,7 +365,7 @@ class ALSAStream extends DeviceStream {
 	}
 
 	/// The worker holds the cards until it ends.
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		self.stop();
 		self.devices.close();
 	}

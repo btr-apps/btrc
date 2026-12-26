@@ -169,17 +169,17 @@ class CoreAudioStream extends DeviceStream {
 		self.lateBlocks = CoreAudioLateBlocks(endpoint.deviceId);
 	}
 
-	~CoreAudioStream() {
+	@send ~CoreAudioStream() {
 		self.close();
 	}
 
-	override bool deviceIsLost() {
+	@send override bool deviceIsLost() {
 		AudioUnitHandle? unit = self.unit;
 		return unit == null || self.isRefused() || coreAudioStreamLost(unit, self.endpoint, self.isRunning);
 	}
 
 	/// Whether the user said no when the system asked if this program may record.
-	private bool isRefused() {
+	@send private bool isRefused() {
 		if (self.endpoint.mayBeRefused && !AppleMicrophone.isUndecided()) {
 			self.endpoint.mayBeRefused = false;
 			self.wasRefused = AppleMicrophone.isRefused();
@@ -203,7 +203,7 @@ class CoreAudioStream extends DeviceStream {
 		AudioOutputUnitStart(unit);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		AudioUnitHandle? unit = self.unit;
 		if (unit == null || !self.isRunning) {
 			return null;
@@ -217,7 +217,7 @@ class CoreAudioStream extends DeviceStream {
 		return run.callback;
 	}
 
-	@noThrow private void uninitialize() {
+	@noThrow @send private void uninitialize() {
 		AudioUnitHandle? unit = self.unit;
 		if (unit != null && self.isInitialized) {
 			self.isInitialized = false;
@@ -229,7 +229,7 @@ class CoreAudioStream extends DeviceStream {
 
 	/// Stops the unit and waits for a running slice, then disposes the unit before the callback it calls. After `stop` nothing
 	/// else has the unit.
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		if (self.unit == null) {
 			return;
 		}
@@ -292,7 +292,7 @@ AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) 
 }
 
 /// Native Apple CoreAudio backend (`macos`, `ios`, `ipados`).
-public class CoreAudioBackend implements IAudioDeviceBackend {
+public class CoreAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess {
 	public const AudioBackendKind kind = AudioBackendKind.CoreAudio;
 	CoreAudioPlatformDevices system;
 
@@ -305,6 +305,12 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 
 	public Vector<AudioDevice> devices() {
 		return self.system.list();
+	}
+
+	public MicrophoneAccess microphoneAccess { get => AppleMicrophone.access(); }
+
+	public void askForMicrophone(@realtime @send Function<void()> answered) {
+		AppleMicrophone.ask(answered);
 	}
 
 	public i64 deviceVersion() {
