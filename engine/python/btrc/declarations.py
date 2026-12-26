@@ -1,6 +1,7 @@
 """`btrc-build bind`: writes the C declarations that a binding uses into TOML, so that a build needs no header."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from . import bind_com, bind_gen, bind_structs, conventions, jobs, tools
@@ -33,13 +34,13 @@ def bind(workspace) -> list[str]:
         if wrong:
             raise BuildError("E0144", wrong[0])
         if "idl" in whole:  # no headers: the tool writes a package, with the declarations and with classes over them
-            conv = conventions.load_conventions(loaded)[whole["conventions"]]
+            conv = replace(conventions.load_conventions(loaded)[whole["conventions"]], store=run.store.root)
             paths = [path for _, _, path in found]
-            made = bind_gen.ask_reader(conv, run.store.root, whole.get("symbols", ()), paths, whole["module"])
+            [files] = bind_gen.ask_reader(conv, whole.get("symbols", ()), paths, whole["module"])
             (folder := Path(root, entry["declarations"][0]).parent).mkdir(exist_ok=True)
-            for name, text in zip(made[::2], made[1::2]):
-                (folder / name.decode()).write_bytes(text)
-                said.append(f"{folder / name.decode()}: {len(text.splitlines())} lines")
+            for name, text in files.items():
+                (folder / name).write_text(text, "utf-8")
+                said.append(f"{folder / name}: {len(text.splitlines())} lines")
             continue
         read = {}
         job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)

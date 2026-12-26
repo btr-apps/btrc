@@ -923,7 +923,7 @@ class BindingReaderTests(unittest.TestCase):
         self.assertTrue(disc.result.is_promise)
         self.assertTrue(disc.params[0].optional)
         self.assertTrue(disc.params[0].type.nullable)
-        self.assertEqual(u.types["WakeLockType"].variants, [("screen", 0), ("system", 1)])
+        self.assertEqual(u.types["WakeLockType"].variants, [["screen", 0], ["system", 1]])
 
     @live_macos
     def test_c_reader_reads_live_macos_sdk_headers(self):
