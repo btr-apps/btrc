@@ -14,8 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
-from test_stdlib_gpu_xplat import cross_target_sdkroot  # noqa: E402
 from manifests import manifest  # noqa: E402
 from test_build import run_program  # noqa: E402
 
@@ -878,7 +878,7 @@ void main() {
             game_copy = td / "GameCopy"
             shutil.copytree(ROOT / "stdlib" / "Game", game_copy, ignore=shutil.ignore_patterns("build"))
             for tgt in (("macos", "ios", "ipados") if sys.platform == "darwin" else ()) + ("linux", "android", "windows", "web"):
-                with self.subTest(target=tgt), cross_target_sdkroot(tgt, td):
+                with self.subTest(target=tgt), real_headers.for_target(tgt, self):
                     res = build(game_copy, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"Library.Game check_only failed on target={tgt}: {res.diagnostics}")
             self.assertFalse((game_copy / "build").exists())

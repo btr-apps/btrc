@@ -139,7 +139,7 @@ class Limbs {
 		}
 		out.fill(0);
 		for (i64 entry = 0; entry < LIMB_CHOICES; entry += 1) {
-			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(entry));
+			u64 mask = ConstantTime.maskIfEqual(choice, u64(entry));
 			i64 start = from + entry * width;
 			for (i64 i = 0; i < width; i += 1) {
 				out[i] |= table[start + i] & mask;

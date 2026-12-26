@@ -36,7 +36,7 @@ void main() {
 }
 """
 
-NO_NUMBER = "E0102: a length is a whole number, or a constant of a module that is one"
+NO_NUMBER = "E0102: a length is a whole number, or a constant that is one"
 WRONG = {
     "[0, 1, 1]": "E0102: a length is a whole number from 1, not 0",
     "[8, 8, TILE - 4]": "E0102: a length is a whole number from 1, not 0",

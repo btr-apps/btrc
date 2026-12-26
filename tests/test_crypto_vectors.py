@@ -190,13 +190,13 @@ import Library.Crypto.{{Digest, Errors, RSA}};
 
 /// The signature verifies; another message, salt length or hash, and a change in the first or last byte, don't.
 void check(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature) {{
-	bool good = RSA.verifyPSS(key, message, signature) && RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 32);
+	bool good = RSA.verifyPSS(key, message, signature) && RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, 32);
 	bool bad = RSA.verifyPSS(key, "other".toBytes(), signature)
-		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 20)
-		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 0)
-		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, I64_MAX)
-		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, I64_MAX - 10)
-		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA384, message, signature)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, 20)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, 0)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, I64_MAX)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, I64_MAX - 10)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA384)
 		|| RSA.verifyPSS(key, message, signature.subrange(1, signature.length - 1));
 	signature[0] ^= 1;
 	bad = bad || RSA.verifyPSS(key, message, signature);
@@ -245,10 +245,10 @@ void main() {{
 	// The factors the other way round (qInv then belongs to neither), and one wrong CRT exponent: the signature must still be right.
 	RSAPrivateKey swapped = RSAPrivateKey.fromCRT(n, e, d, q, p, dQ, dP, qInv);
 	RSAPrivateKey wrong = RSAPrivateKey.fromCRT(n, e, d, p, q, dP + BigInt.fromU64(2), dQ, qInv);
-	Console.print(Hex.encode(RSA.signPSSWithSalt(plain, message, salt)));
-	Console.print(Hex.encode(RSA.signPSSWithSalt(crt, message, salt)));
-	Console.print(Hex.encode(RSA.signPSSWithSalt(swapped, message, salt)));
-	Console.print(Hex.encode(RSA.signPSSWithSalt(wrong, message, salt)));
+	Console.print(Hex.encode(RSA.signPSS(plain, message, salt = salt)));
+	Console.print(Hex.encode(RSA.signPSS(crt, message, salt = salt)));
+	Console.print(Hex.encode(RSA.signPSS(swapped, message, salt = salt)));
+	Console.print(Hex.encode(RSA.signPSS(wrong, message, salt = salt)));
 }}
 """)
         self.assertEqual(lines, [want] * 4)

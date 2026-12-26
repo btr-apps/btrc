@@ -380,6 +380,15 @@ def owned(types: Types, owner: str | None) -> Iterator[tuple[str, bool]]:
                 yield from ((one, False) for one in inside(types[name]) if counted(types, one))
 
 
+def kept(types: Types, name: str) -> list[str]:
+    """The types of the objects that a value of a type refers to, and of all that these own in their turn."""
+    todo = objects(types, name)
+    for each in todo:
+        found = owned(types, each) if isinstance(types[each], UserType) else ()
+        todo += {one: None for owns, _ in found for one in objects(types, owns) if one not in todo}
+    return todo
+
+
 def inside(type: Type) -> list[str]:
     """The types of the values that a value of a type has in it."""
     return value_parts(type) if isinstance(type, UserType) else arguments(type)

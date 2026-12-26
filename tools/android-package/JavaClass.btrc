@@ -59,7 +59,8 @@ public class JavaClass {
 
 	public bool isActivity { get => self.isMadeBySystem && self.superclass == "android/app/Activity"; }
 
-	JavaClass(string text) {
+	/// Reads the text of one class.
+	public JavaClass(string text) {
 		Vector<string> lines = text.split("\n");
 		if (lines.length < 3) {
 			throw FormatError(f"'{text}' describes no class of Java");

@@ -154,7 +154,11 @@ class IdeWorkspace(Uses):
         parsed = self.query(("parse", real))
         if parsed is None:
             return []
-        raw = list(self.query(("diagnostics", real)))
+        raw, table, missing = list(self.query(("diagnostics", real))), self.query(("table",)), []
+        for name, line, column in parsed["imports"]:  # what is wrong with a binding stands where the file needs it
+            bound = table["names"].get(name) in table["generated"]
+            missing += [[self.prog.display(real), line, column, *each[3:]]
+                        for each in (self.query(("diagnostics", table["names"][name])) if bound else ())]
         used = self.query(("module", real)) is not None  # a file for another system isn't
         if used and whole and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
@@ -172,8 +176,10 @@ class IdeWorkspace(Uses):
                 for errors, into in (first, raw), (more, program):
                     items = self.prog.format_diags(real, parsed, [(d["label"], d["n"], *each) for each in errors])
                     into += [item for item in items if item not in raw and item[1] not in broken]
-        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg, "whole": number >= len(raw)}
-                for number, (f, ln, col, code, msg) in enumerate([*raw, *program])]
+        # Without a binding, that its names aren't there is no news.
+        shown = [each for each in [*missing, *raw] if not missing or each[3] not in ("E0101", "E0102")]
+        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg, "whole": number >= len(shown)}
+                for number, (f, ln, col, code, msg) in enumerate([*shown, *program])]
 
     def package_errors(self) -> list[dict]:
         """What is wrong with the package's manifest, or missing that it asks for, each at its line there if one is

@@ -621,47 +621,21 @@ class JobSlots<T> implements IJobSource {
 	}
 }
 
-/// Jobs that are values of one type, and the function that does one. The program's threads do them in the background, the most
-/// urgent first.
-///
-/// ```btrc
-/// import Library.Core.Concurrency.{Atomic, JobQueue};
-///
-/// void main() {
-/// 	JobGroup group = JobGroup();
-/// 	Atomic<i64> sum = Atomic<i64>(0);
-/// 	JobQueue<i64> squares = JobQueue<i64>(group, 16, (i64 number, RunningJob job) => {
-/// 		sum.add(number * number);
-/// 	});
-/// 	squares.add(3);
-/// 	squares.add(4, JobPriority.Background);
-/// 	while (group.doneCount < 2) {
-/// 		runNextJob();
-/// 	}
-/// 	Console.print(sum.get()); // => 25
-/// }
-/// ```
-///
-/// The memory for all of them is taken at the start, and what was never used costs nothing: the system gives a page of
-/// memory only when it is written. Giving a job never waits for another thread, so code that draws a frame can do it.
-///
-/// All queues of a program share its threads, one for each processor. The first queue starts them, so make it when the program
-/// starts and not in a handler, which has `Background` for its work. An error in a job ends that job, and its group counts it.
-/// The queue ends with its last user: it drops the jobs that wait, and one that runs goes on to its end.
-public class JobQueue<T> {
+/// A `JobQueue` that a handler can make too, since it doesn't start the program's threads. A window starts them in its first
+/// frame, `MainThread.waitForValues` does in a program without one, and so does the first `JobQueue`. Until then the jobs wait.
+public class UnstartedJobQueue<T> {
 	private JobGroup group;
 	private JobSlots<T> slots;
 
 	/// A queue with room for `capacity` jobs that wait.
-	public JobQueue(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
+	@allocates public UnstartedJobQueue(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
 		JobSlots<T> slots = JobSlots<T>(group, capacity, handler);
 		slots.open();
-		Pool.ready().begin();
 		self.group = group;
 		self.slots = slots;
 	}
 
-	public ~JobQueue() {
+	public ~UnstartedJobQueue() {
 		self.slots.close();
 	}
 
@@ -707,6 +681,41 @@ public class JobQueue<T> {
 	@noThrow @blocking(threadWait) @send public void close() {
 		self.slots.close();
 		self.slots.waitForEnd();
+	}
+}
+
+/// Jobs that are values of one type, and the function that does one. The program's threads do them in the background, the most
+/// urgent first.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{Atomic, JobQueue};
+///
+/// void main() {
+/// 	JobGroup group = JobGroup();
+/// 	Atomic<i64> sum = Atomic<i64>(0);
+/// 	JobQueue<i64> squares = JobQueue<i64>(group, 16, (i64 number, RunningJob job) => {
+/// 		sum.add(number * number);
+/// 	});
+/// 	squares.add(3);
+/// 	squares.add(4, JobPriority.Background);
+/// 	while (group.doneCount < 2) {
+/// 		runNextJob();
+/// 	}
+/// 	Console.print(sum.get()); // => 25
+/// }
+/// ```
+///
+/// The memory for all of them is taken at the start, and what was never used costs nothing: the system gives a page of
+/// memory only when it is written. Giving a job never waits for another thread, so code that draws a frame can do it.
+///
+/// All queues of a program share its threads, one for each processor. The first queue starts them, so make it when the program
+/// starts and not in a handler, which has `Background` for its work. An error in a job ends that job, and its group counts it.
+/// The queue ends with its last user: it drops the jobs that wait, and one that runs goes on to its end.
+public class JobQueue<T> extends UnstartedJobQueue<T> {
+	/// A queue with room for `capacity` jobs that wait.
+	public JobQueue(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
+		super(group, capacity, handler);
+		Pool.ready().begin();
 	}
 }
 

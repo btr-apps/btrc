@@ -27,6 +27,11 @@ public class Slot<T> {
 		self.item = item;
 	}
 
+	/// The object in the slot, which stays there, or `null`. It's for the thread that has the slot, as long as it has it.
+	@dsp public T? peek() {
+		return self.item;
+	}
+
 	/// The object in the slot, which is empty then, or `null` if it was.
 	@exclusive @dsp public T? take() {
 		T? item = self.item;

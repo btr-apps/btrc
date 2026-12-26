@@ -76,10 +76,9 @@ class Core:
     def described(self, spell) -> str:
         """Its type for an error message. While that isn't inferred: its category, or else what
         is known of the type."""
-        if self.type or ("<" in (self.pending or "") and not self.packs
-                         and self.category not in self.feature.language.wraps):
-            return spell(self.type or self.pending)
-        return a(self.category or "value")
+        known = self.type or "<" in (self.pending or "") and not self.packs and (
+            self.category not in self.feature.language.wraps)
+        return spell(self.type or self.pending) if known else a(self.category or "value")
 
     def expand(self, feature: Feature, count: int) -> tuple[str, ...]:
         """Gives the pack of a variadic feature `count` type parameters, and returns their names."""
@@ -190,7 +189,7 @@ class Inference(TypeCode):
                 continue
             found = value.category if isinstance(value, Core) else None
             if known:
-                fine = (found is None or found in self.types[type].categories or self.other(value, type) is not None
+                fine = (found is None or found in self.types[type].categories or self.can_be(value, type)
                         or self.through(type, found, value.word) is not None)
                 name = core.slot(wanted)
                 if not fine and name in (core.loose or ()) and (wider := self.wider(type, found, value.word)):
@@ -290,17 +289,19 @@ class Inference(TypeCode):
     def other(self, value: Core, type: str) -> list | None:
         """How to make an expression of the type its context expects from an overload that wasn't chosen for
         it: that overload, and then @coercion features. A list literal is a `Vector`, and a fixed array where
-        one is expected. The chosen one fits again if each expression in it converts: `[square]` as `Vector<IShape>`."""
+        one is expected. The chosen one fits again if each expression in it converts: `[square]` as `Vector<IShape>`,
+        and `(1, "a")` as `(i64, string?)`."""
         for feature, order, given in value.others:
             for result in self.result_types(feature.result):
                 made = Core(feature, [], value.word)
+                if feature.variadic is not None:  # a tuple as it is written, with as many values as it has
+                    made.generics, made.packs = value.generics, value.packs
                 if not self.binds(made, result, type, value.word):
                     continue
                 [found] = self.fit(feature, order, given, value.word, [], made.types)
                 if isinstance(found, Core):
-                    steps = [] if result == feature.result else self.conversion(found.type, type, value.word)
-                    if steps is not None:
-                        return [found, *steps]
+                    if (ways := result != feature.result and self.conversion(found.type, type, value.word)) is not None:
+                        return [found, *(ways or ())]
                 elif split(feature.result)[0] != split(value.type or value.pending)[0]:
                     raise found
         for made, known, source in self.makers(type, value.word) if value.others else ():
@@ -439,9 +440,10 @@ class Inference(TypeCode):
             if head == found:
                 raise CheckError(word, "E0103",
                                  f"expected {len(arguments)} elements, found {self.language.spell(type)}")
-            category = self.category(core, expected)
-            raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}") if (
-                category) else self.mismatch(word, expected, type)
+            category, has = self.category(core, expected), self.types.get(type)
+            if category and (has is None or category not in has.categories):
+                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
+            raise self.mismatch(word, expected, type)
         child_top = top and head in self.language.flattens
         for each, given in zip(arguments, types):
             self.bind(core, each, given, word, child_top)
@@ -473,9 +475,8 @@ class Inference(TypeCode):
                 raise miss or next(filter(None, missing), None) or CheckError(
                     where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
                     + both_ways(self.language, value))
-        if core.pending is None and len(core.generics) > len(core.feature.generics):
-            if any(name not in core.types and name not in core.feature.generics for name in core.generics):
-                raise unknown(core)
+        if core.pending is None and core.generics.keys() - core.types.keys() - core.feature.generics.keys():
+            raise unknown(core)
 
     def supercategory(self, categories: list[str]) -> str | None:
         """The narrowest category containing all of `categories`, if those categories are pairwise disjoint."""

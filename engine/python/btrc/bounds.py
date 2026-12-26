@@ -8,7 +8,7 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 
 from . import layout, lengths, loop_ends, ownership
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
-from .flow_analysis import ends, every, given, in_order, marked, steps, variable
+from .flow_analysis import ends, every, given, in_order, loop_test, marked, steps, variable
 from .inequalities import Env, join, only
 from .inference import Core
 from .intervals import (
@@ -249,6 +249,9 @@ def check(checker, declaration: Core) -> None:
                         node.values[fn_idx] = {**cand, "entry": True} if fn.get("entry") else cand
                         checker.types.facts.clear()
                         break
+                else:
+                    if kind != "index":
+                        lengths.unproven(checker, args[1], "divisor isn't proven not to be zero: compare it with 0")
         ran(node, cur, checker)
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:
@@ -325,8 +328,7 @@ def check(checker, declaration: Core) -> None:
             for v in code.values:
                 if v is not body and v is not cond:
                     walk_expr(v, step)
-            test = next(v for p, v in zip(feat.parameters, code.values) if p.takes == "value" and p.guard is None)
-            if not last or loop_ends.ends(test, step, loop_ends.written(code, checker), checker):
+            if not last or loop_ends.ends(loop_test(code), step, loop_ends.written(code, checker), checker):
                 checker.bounded.add(code)
             return loop_env
         if feat.condition is not None:
