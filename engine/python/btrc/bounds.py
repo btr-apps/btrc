@@ -249,6 +249,9 @@ def check(checker, declaration: Core) -> None:
                         node.values[fn_idx] = {**cand, "entry": True} if fn.get("entry") else cand
                         checker.types.facts.clear()
                         break
+                else:
+                    if kind != "index":
+                        lengths.unproven(checker, args[1], "divisor isn't proven not to be zero: compare it with 0")
         ran(node, cur, checker)
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:
