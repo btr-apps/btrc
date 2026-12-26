@@ -43,8 +43,9 @@ i64 difference(Color one, Color other) {
 		(ColorRole.OnError, ColorRole.Error), (ColorRole.OnErrorContainer, ColorRole.ErrorContainer), (ColorRole.OnSurface, ColorRole.SurfaceContainerHighest),
 		(ColorRole.OnSurfaceVariant, ColorRole.SurfaceContainerHighest), (ColorRole.InverseOnSurface, ColorRole.InverseSurface),
 	];
-	for seed in [0x6750A4FF, 0xE0603CFF, 0x1A73E8FF, 0x2E7D32FF, 0xFFEB3BFF, 0x000000FF, 0xFF0000FF] {
-		Scheme scheme = Scheme(Color.hex(u32(seed)));
+	Vector<u32> seeds = [0x6750A4FF, 0xE0603CFF, 0x1A73E8FF, 0x2E7D32FF, 0xFFEB3BFF, 0x000000FF, 0xFF0000FF];
+	for seed in seeds {
+		Scheme scheme = Scheme(Color.hex(seed));
 		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
 			for pair in pairs {
 				var (text, ground) = pair;
@@ -72,7 +73,7 @@ i64 difference(Color one, Color other) {
 	// Another scheme for a part of the window changes its colors and nothing else.
 	Scheme warm = Scheme(Color.hex(0xE0603CFF));
 	part.palette = warm;
-	Expect.equal(theme.button(part).ground?.from || Color.transparent, warm.of(ColorRole.Primary, ThemeMode.Light));
+	Expect.equal(theme.button(part).ground.from || Color.transparent, warm.of(ColorRole.Primary, ThemeMode.Light));
 }
 
 @test void theNeighborsGiveTheRoomThatAPressedButtonTakes() {
@@ -88,7 +89,7 @@ i64 difference(Color one, Color other) {
 		parts.push(part);
 		rooms.put(i, theme.room(Piece.Button, part));
 	}
-	for pressed in [0, 1, 2] {
+	for (i64 pressed = 0; pressed < 3; pressed += 1) {
 		for (i64 i = 0; i < 3; i += 1) {
 			parts[i].isPressed = i == pressed;
 			parts[i].isPressedBefore = i == pressed + 1;
@@ -129,5 +130,5 @@ i64 difference(Color one, Color other) {
 		}
 	}
 	part.beat = 7;
-	Expect.isTrue(theme.progressFill(part).shape == seen[0]);
+	Expect.isTrue(theme.progressFill(part).shape === seen[0]);
 }

@@ -166,7 +166,7 @@ Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, bool isMirr
 }
 
 /// One corner while the outline is made: the directions to the corners before and after it, and how much of its two sides it wants.
-struct Corner {
+struct RoundCorner {
 	const Point place;
 	const Point before;
 	const Point after;
@@ -176,7 +176,7 @@ struct Corner {
 	const f64 arc;
 	const f64 whole;
 
-	Corner(ShapePoint corner, ShapePoint before, ShapePoint after) {
+	RoundCorner(ShapePoint corner, ShapePoint before, ShapePoint after) {
 		Point toBefore = unitOf(Point(before.x - corner.x, before.y - corner.y));
 		Point toAfter = unitOf(Point(after.x - corner.x, after.y - corner.y));
 		self.place = Point(corner.x, corner.y);
@@ -217,18 +217,18 @@ class ShapeOutline {
 
 	ShapeOutline(Vector<ShapePoint> polygon) {
 		i64 count = polygon.length;
-		Vector<Corner> corners = Vector<Corner>(count);
+		Vector<RoundCorner> corners = Vector<RoundCorner>(count);
 		for (i64 i = 0; i < count; i += 1) {
-			corners.push(Corner(polygon[i], polygon[(i + count - 1) % count], polygon[(i + 1) % count]));
+			corners.push(RoundCorner(polygon[i], polygon[(i + count - 1) % count], polygon[(i + 1) % count]));
 		}
 		for (i64 i = 0; i < count; i += 1) {
-			Corner corner = corners[i];
+			RoundCorner corner = corners[i];
 			self.round(corner, ShapeOutline.roomOf(corner, corners[(i + count - 1) % count]), ShapeOutline.roomOf(corner, corners[(i + 1) % count]));
 		}
 	}
 
 	/// How much of the side between `corner` and `other` the first one gets. When both want too much, the curves give way first.
-	private static f64 roomOf(Corner corner, Corner other) {
+	private static f64 roomOf(RoundCorner corner, RoundCorner other) {
 		f64 side = Math.hypot(other.place.x - corner.place.x, other.place.y - corner.place.y);
 		f64 arcs = corner.arc + other.arc;
 		f64 wholes = corner.whole + other.whole;
@@ -238,7 +238,7 @@ class ShapeOutline {
 		return wholes > side ? corner.arc + (corner.whole - corner.arc) * (side - arcs) / (wholes - arcs) : corner.whole;
 	}
 
-	private void round(Corner corner, f64 roomBefore, f64 roomAfter) {
+	private void round(RoundCorner corner, f64 roomBefore, f64 roomAfter) {
 		f64 cut = Math.min(Math.min(roomBefore, roomAfter), corner.arc);
 		if (cut < SHAPE_EPSILON) {
 			self.points.push(corner.place);
@@ -267,7 +267,7 @@ class ShapeOutline {
 	}
 
 	/// Adds the curve from the side in `direction` into the arc, or with `isBack` the one out of it, and returns where it meets the arc.
-	private Point curve(Corner corner, Point direction, Point near, Point far, Point middle, f64 radius, f64 cut, f64 smooth, bool isBack) {
+	private Point curve(RoundCorner corner, Point direction, Point near, Point far, Point middle, f64 radius, f64 cut, f64 smooth, bool isBack) {
 		Point end = ShapeOutline.arcEnd(near, far, middle, radius, smooth);
 		if (smooth <= 0.0) {
 			return end;
