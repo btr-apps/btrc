@@ -933,7 +933,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			Handle<View> handle = self.nodeOf(view);
 			NodePeer? peer = self.peers[handle];
 			if (spoken != null && peer != null && session.host.tree.isValid(handle)) {
-				describe(session.host, handle, peer.kind, spoken);
+				describe(self.look.context, session.host, handle, peer.kind, spoken);
 				self.voice.note(handle, shownItemOf(session.host, handle).key);
 			}
 		});

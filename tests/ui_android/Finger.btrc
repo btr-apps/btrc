@@ -81,8 +81,8 @@ struct Finger {
 	private SeenView reach(string name, i32 by = BY_NAME) {
 		for view in self.views(name, by) {
 			// Everything around the view can cut it off too: a form gets shorter as long as the keyboard is there.
-			AndroidRect seen = AndroidRect_new();
-			if (!View_getGlobalVisibleRect(view, seen) || AndroidRect_width(seen) < View_getWidth(view) || AndroidRect_height(seen) < View_getHeight(view)) {
+			AndroidRect seen = Rect_new();
+			if (!View_getGlobalVisibleRect(view, seen) || Rect_width(seen) < View_getWidth(view) || Rect_height(seen) < View_getHeight(view)) {
 				throw HiddenError(f"'{name}' is cut off");
 			}
 			return view;

@@ -110,7 +110,7 @@ symbols = [
 	"android/R$color.system_surface_bright_light", "android/R$color.system_surface_bright_dark", "android/R$color.system_surface_container_highest_light",
 	"android/R$color.system_surface_container_highest_dark", "android/R$color.system_outline_light", "android/R$color.system_outline_dark",
 	"android/R$color.system_on_primary_light", "android/R$color.system_on_primary_dark", "android/R$color.system_error_light", "android/R$color.system_error_dark", "android/R$color.system_primary_light", "android/R$color.system_primary_dark",
-	"android/view/accessibility/AccessibilityNodeInfo.setHintText", "android/view/accessibility/AccessibilityNodeInfo.setHeading",
+	"android/view/accessibility/AccessibilityNodeInfo.setHintText", "android/view/accessibility/AccessibilityNodeInfo.setContentDescription", "android/view/accessibility/AccessibilityNodeInfo.setStateDescription", "android/view/accessibility/AccessibilityNodeInfo.setHeading",
 	"android/R$layout.simple_spinner_item", "android/R$layout.simple_spinner_dropdown_item", "android/R$attr.state_checked", "android/R$attr.state_enabled", "android/R$attr.state_expanded",
 	"android/R$attr.dialogCornerRadius", "android/R$attr.backgroundDimAmount", "android/R$attr.alertDialogTheme", "android/R$attr.groupIndicator", "android/R$attr.expandableListViewStyle",
 	# A sheet comes up and goes down.

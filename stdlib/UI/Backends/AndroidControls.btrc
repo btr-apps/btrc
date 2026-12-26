@@ -124,7 +124,6 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			AndroidView opener = CheckBox_new(context);
 			CompoundButton_setButtonDrawable(opener, null);
 			View_setBackground(opener, look.opener());
-			View_setContentDescription(opener, nameOfOpener(context, false));
 			return opener;
 		case ControlKind.Picker:
 			return Spinner_new(context);
@@ -395,11 +394,9 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	if ((dirty & PROP_BIT_ENABLED) != 0 && isUsedControl(kind)) {
 		View_setEnabled(view, tree.isEnabled(handle));
 	}
-	if (((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 || kind == ControlKind.Disclosure && (dirty & PROP_BIT_CHECKED) != 0) && kind != ControlKind.Window) {
-		string own = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
-		string spoken = kind == ControlKind.Disclosure && own.isEmpty ? nameOfOpener(look.context, tree.isChecked(handle)) : own;
-		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`.
-		View_setContentDescription(view, isTextControl(kind) ? "" : spoken);
+	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
+		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`, as the name of a row's arrow.
+		View_setContentDescription(view, isTextControl(kind) ? "" : spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle)));
 	}
 	switch (kind) {
 		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
