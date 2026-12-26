@@ -6,6 +6,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import struct
@@ -19,9 +20,10 @@ from unittest import mock
 
 from btrc.build import build
 
-from tests import native_sdks, real_headers
+from tests import native_sdks, real_headers, web_chrome
 from tests.test_audio_graph import ROOT, manifest
 from tests.test_system_dbus import private_bus
+from tests.test_web_page import PageTest
 
 STORE = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(STORE.cleanup)
@@ -124,7 +126,7 @@ class NowPlayingTests(unittest.TestCase):
             (package / "Main.btrc").write_text("\n".join([*uses, APP, *own]))
             built = build(package, Path(STORE.name), jobs=2)
             self.assertEqual(built.diagnostics, [], built.diagnostics)
-            done = subprocess.run([built.executable], capture_output=True, text=True, timeout=120, env={**os.environ, "BTRC_REPORT": "fail", **(env or {})})
+            done = subprocess.run([built.executable], check=False, capture_output=True, text=True, timeout=120, env={**os.environ, "BTRC_REPORT": "fail", **(env or {})})
             self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
             return done.stdout.splitlines()
 
@@ -332,10 +334,126 @@ class WindowsTests(unittest.TestCase):
             place = Path(built.executable).parent
             (place / "cover.png").write_bytes(png(60, 40))
             (place / "remote.ps1").write_text(REMOTE)
-            done = subprocess.run([real_headers.wine(), built.executable], cwd=place, capture_output=True, text=True, timeout=400)
+            done = subprocess.run([real_headers.wine(), built.executable], check=False, cwd=place, capture_output=True, text=True, timeout=400)
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
         self.assertEqual(done.stdout.splitlines(), [
             "So What, Miles Davis, Kind of Blue, 562 s", f"picture of {len(png(60, 40))} bytes", "next True back False", "gone", "''"])
+
+
+# A page is a player for the browser only while it's heard, so this one hums as long as its song plays.
+PAGE = """import Library.Audio.Devices.{AudioBlock, AudioEngine, AudioStream, AudioStreamControls};
+import Library.Core.Bytes.Base64;
+import Library.UI.View.{UI, View, Window};
+
+class Hum implements IAudioCallback {
+	private f64 phase = 0.0;
+
+	Hum() {}
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		for (i64 i = 0; i < block.frames; i += 1) {
+			self.phase += 110.0 / block.sampleRate;
+			self.phase -= Math.floor(self.phase);
+			for (i64 c = 0; c < outputs.length; c += 1) {
+				MemoryRange<f32> samples = outputs[c];
+				if (i < samples.length) { samples[i] = f32(0.1 * Math.sin(Math.tau() * self.phase)); }
+			}
+		}
+	}
+}
+
+void main() {
+	Album album = Album(["So What", "Blue in Green"]);
+	AudioEngine audio = AudioEngine();
+	AudioStreamControls sound = audio.open(AudioStreamConfig(AudioEndpoint()), Hum());
+	MemoryRange<u8> cover = Base64.decode("COVER");
+	NowPlaying shown = NowPlaying(album.commands, () => {
+		Track? track = album.track();
+		return track == null ? null : Track(track.playback, track.title, artist = track.artist, album = track.album, cover = cover);
+	}, next = album.next, previous = album.previous);
+	UI.run((commands) => {
+		Command play = commands.action("play", "Play", () => {
+			sound.start();
+			album.player.play();
+		});
+		Command close = commands.action("close", "Close", () => { album.isOpen.value = false; });
+		return [UI.window("Album", 400, 300).body(UI.column([
+			UI.button(play), UI.button(close),
+			UI.label(f"{album.titles[album.number.value]} {album.player.isPlaying ? "plays" : "waits"} after {album.player.jumps} jumps at {i64(album.player.place)}"),
+			UI.label(shown.failure),
+		]))];
+	});
+}
+""".replace("COVER", base64.b64encode(png(60, 40)).decode())
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("dbus-daemon"), "needs a system with dbus-daemon")
+class WebTests(PageTest):
+    """Chrome tells a Linux desktop of a page that plays as any other player does, here on a bus of the test's own."""
+
+    def ask(self, address: str, *given: str) -> str:
+        done = subprocess.run(["dbus-send", f"--bus={address}", "--print-reply=literal", *given], check=False, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return " ".join(done.stdout.split())
+
+    def test_the_browser_shows_what_a_page_plays_and_its_keys_run_the_apps_commands(self):
+        uses, own = [line for line in PAGE.splitlines() if line.startswith("import ")], [line for line in PAGE.splitlines() if not line.startswith("import ")]
+        program = self.program("Album", "\n".join([*uses, APP, *own]), "Library.Audio", "Library.Audio.Devices", "Library.Audio.NowPlaying",
+                               "Library.Commands", "Library.UI")
+        web_chrome.write_page(program, program.parent / "page")
+        server = web_chrome.Server(program.parent / "page")
+        self.addCleanup(server.close)
+        _, address = private_bus(self, self.folder)
+        with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": address}):
+            chrome = web_chrome.Chrome(400, 300, 1.0, 400)
+        self.addCleanup(chrome.close)
+        chrome.open(server.url)
+
+        def shows(text: str) -> None:
+            chrome.wait_for(f"document.body.innerText.includes({text!r})", 120)
+
+        def players() -> list[str]:
+            names = self.ask(address, "--dest=org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames")
+            return [each for each in names.split() if each.startswith("org.mpris.MediaPlayer2.")]
+
+        def player(member: str, *given: str) -> str:
+            return self.ask(address, f"--dest={players()[0]}", "/org/mpris/MediaPlayer2", member, *given)
+
+        def until(what: str, is_so) -> None:
+            for _ in range(200):
+                if is_so():
+                    return
+                chrome.wait(0.1)
+            self.fail(f"it never came: {what}")
+
+        def facts() -> str:
+            return player("org.freedesktop.DBus.Properties.GetAll", "string:org.mpris.MediaPlayer2.Player")
+
+        shows("So What waits")
+        self.assertEqual(players(), [])
+        chrome.click(*chrome.center("button"))
+        until("the player", players)
+        until("the song", lambda: "xesam:title variant So What" in facts())
+        told = facts()
+        for each in ("xesam:artist variant array [ Miles Davis ]", "xesam:album variant Kind of Blue", "mpris:length variant int64 562000000",
+                     "PlaybackStatus variant Playing", "CanGoNext variant boolean true", "CanGoPrevious variant boolean false", "mpris:artUrl"):
+            self.assertIn(each, told)
+        player("org.mpris.MediaPlayer2.Player.Pause")
+        shows("So What waits after 0 jumps")
+        until("the pause", lambda: "PlaybackStatus variant Paused" in facts())
+        player("org.mpris.MediaPlayer2.Player.Next")
+        shows("Blue in Green waits after 1 jumps")
+        until("the next song", lambda: "xesam:title variant Blue in Green" in facts())
+        until("its keys", lambda: "CanGoNext variant boolean false" in facts() and "CanGoPrevious variant boolean true" in facts())
+        track = facts().partition("mpris:trackid variant ")[2].split()[0]
+        player("org.mpris.MediaPlayer2.Player.SetPosition", f"objpath:{track}", "int64:100000000")
+        shows("Blue in Green waits after 2 jumps at 100")
+        player("org.mpris.MediaPlayer2.Player.Play")
+        shows("Blue in Green plays")
+        chrome.click(*chrome.middle("[...document.querySelectorAll('button')].at(-1)", "Close"))
+        chrome.wait_for("navigator.mediaSession.metadata === null && navigator.mediaSession.playbackState === 'none'")
+        self.assertEqual(chrome.errors, [])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "MediaPlayer.framework is Apple's")
@@ -375,7 +493,7 @@ void main(Vector<string> args) {
 """)
             built = build(package, Path(STORE.name), jobs=2)
             self.assertEqual(built.diagnostics, [], built.diagnostics)
-            done = subprocess.run([built.executable, Path(raw) / "cover.png", package / "btrc.toml"], capture_output=True, text=True, timeout=120)
+            done = subprocess.run([built.executable, Path(raw) / "cover.png", package / "btrc.toml"], check=False, capture_output=True, text=True, timeout=120)
             self.assertEqual((done.returncode, done.stderr, done.stdout.splitlines()),
                              (0, "", ["60.0 by 40.0", "60.0 by 40.0", "true", "true"]))
 
