@@ -1,0 +1,7 @@
+//! PlatformNowPlaying on Android.
+
+import Library.Audio.NowPlaying.{AndroidNowPlaying, BackgroundPlace, NowPlayingSystem};
+
+INowPlayingSystem platformNowPlaying() {
+	return BackgroundPlace(() => AndroidNowPlaying());
+}

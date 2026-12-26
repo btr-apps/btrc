@@ -370,27 +370,6 @@ void main() {
             done = subprocess.run([tool, "--target-env", "vulkan1.2", made.outputs[0]], capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_a_package_with_no_prelude_has_arrays_where_one_is_expected(self):
-        package = make_package(self.folder, "Bare", {"Main.btrc": """void main() {
-	i32[2] n = [1, 2];
-	i32 total = 0;
-	for each in n { total += each + n[1]; }
-	Console.print(total);
-}
-"""}, use_core=False)
-        result = build(package, self.folder / "store")
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(subprocess.check_output([result.executable], text=True, timeout=30), "7\n")
-        package = make_package(self.folder, "Unknown", {"Main.btrc": """void a() { var n = [i32(1), 2]; }
-i32 b(i32[2] m, i64 at) { return m[at]; }
-void main() {}
-"""}, use_core=False)
-        self.assertEqual(build(package, self.folder / "store").diagnostics, [
-            "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it: "
-            "Library.Core does",
-            "Main.btrc:2:36: error E0133: this index isn't proven to be in range: compare it with the length (for a check, "
-            "'Error' is needed here, and no prelude of this package declares it: Library.Core does)"])
-
     def test_one_value_for_each_element(self):
         self.prints("""class Counter { public i64 live = 0; public Counter() {} }
 

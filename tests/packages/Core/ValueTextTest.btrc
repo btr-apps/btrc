@@ -1,4 +1,4 @@
-//! Moved from test_value_text.ValueText.
+//! Tests for the text of any value: `f"{value}"` with a struct, an enum, a list, or whatever a generic function has.
 
 import Library.Core.Memory.Runtime;
 import Library.Core.Text.TextBuffer;
@@ -36,6 +36,7 @@ class Song implements IFormattable {
 
 string shown<T>(T value) { return f"{value}"; }
 
+/// The text of a call was meant. A type parameter can stand for a function, and a struct can have one: those are written.
 @test void aFunctionHasNoText() {
 	Test.prints(["Function<i32()> Row(n = 1, call = Function<i32()>) null"]);
 	Function<i32()> one = () => 1;

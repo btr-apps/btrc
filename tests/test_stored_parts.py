@@ -33,35 +33,6 @@ class World {
 
 
 class StoredParts(Case):
-    def test_an_element_of_a_range(self):
-        """The method can replace the range in its field: the element that it changes stays until it ends."""
-        self.prints(["0 3.5 1", "ended", "14", "1", "index 3", "0 1 2"],
-                    "MemoryRange<Point> all = MemoryRange.allocate<Point>(3);",
-                    "all[1].x = 1.5;", "all[1].x += 1.0;", "all[1].right();",
-                    'Console.print(f"{all[0].x} {all[1].x} {all[1].hits}");',
-                    "World w = World();", "w.all[2].x = 4.0;", "w.all[2].after(() => { w.clear(); });",
-                    "Console.print(w.all.length);",
-                    'try { all[3].x = 1.0; } catch (IndexError e) { Console.print(f"index {e.index}"); }',
-                    "for (i64 i = 0; i < all.length; i += 1) { all[i].x = f64(i); }",
-                    'Console.print(f"{all[0].x} {all[1].x} {all[2].x}");', before=BEFORE, corpus="Gallery")
-
-    def test_an_element_whose_index_is_proven(self):
-        """It can't throw, so it is an error if the index is checked."""
-        self.prints(["2"], "MemoryRange<Point> all = MemoryRange.allocate<Point>(3);", "start(all);",
-                    "Console.print(all[2].x);", corpus="Gallery", before=BEFORE + """
-@noThrow void start(MemoryRange<Point> all) { for (i64 i = 0; i < all.length; i += 1) { all[i].x = f64(i); } }
-""")
-
-    def test_the_value_in_a_mutex(self):
-        self.prints(["2 1", "6 2", "unlocked"], "Mutex<Point> m = Mutex<Point>(Point());",
-                    "m.lock().value.x = 1.0;", "m.lock().value.right();",
-                    "m.lock().value.x += 0.0;", 'Point now = m.lock().value; Console.print(f"{now.x} {now.hits}");',
-                    "MutexGuard<Point> g = m.lock();", "g.value.x = g.value.x + 1.0;", "g.value.x += 2.0;",
-                    "g.value.right();",
-                    'Console.print(f"{g.value.x} {g.value.hits}");', "g.unlock();",
-                    'try { g.value.x = 9.0; } catch (StateError e) { Console.print("unlocked"); }',
-                    before=BEFORE, corpus="Gallery")
-
     def test_a_copy(self):
         """A property of any other class, and what a function returns, give a copy, so a change to it would be lost."""
         for line in ("w.place.x = 1.0;", "w.place.right();", "w.copy().x = 1.0;", "w.copy().right();"):

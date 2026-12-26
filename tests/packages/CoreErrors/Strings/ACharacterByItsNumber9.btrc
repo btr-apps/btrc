@@ -1,4 +1,4 @@
-//! Moved from test_strings.Strings.
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
 
 void aCharacterByItsNumber9() {
 	Console.print('\u{e9}'); // 17: error E0001: a character in single quotes is one byte, up to '\u{7f}'

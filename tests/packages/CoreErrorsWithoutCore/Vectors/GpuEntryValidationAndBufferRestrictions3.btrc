@@ -1,4 +1,4 @@
-//! Moved from test_vectors.Vectors.
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
 
 @gpu(compute) i32 b() { return 1; } // 15: error E0103: expected void, found i32
 

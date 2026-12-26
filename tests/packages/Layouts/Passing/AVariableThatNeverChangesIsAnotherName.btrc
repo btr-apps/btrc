@@ -1,4 +1,4 @@
-//! Moved from test_layouts.Passing.
+//! A struct or an array of more than 16 bytes goes to a function by its address, and is a copy all the same.
 
 import Library.Core.MemoryRange;
 import Library.Testing.Test;
@@ -35,6 +35,7 @@ class Scene {
 
 f32 local(Matrix m) { Matrix was = m; Matrix other = was; other.at[0] = 9.0; return was.first() + other.first(); }
 
+/// It has no copy of the field, unless something changes the field while the variable is used.
 @test void aVariableThatNeverChangesIsAnotherName() {
 	Test.prints(["68 16 3 7 12", "6 268 6656 3 6768 18 17 116 216"]);
 	Scene scene = Scene();

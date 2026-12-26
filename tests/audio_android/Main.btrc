@@ -194,13 +194,13 @@ class AudioTest implements IKeptByProgram {
 		self.wait("music again", () => self.are(AudioStreamState.Running, AudioStreamState.Running), () => {
 			say("AWAY");
 		});
-		self.wait("the app put away", () => AndroidApp.activity() == null, () => {
+		self.wait("silence while the app is put away", () => AndroidApp.activity() == null && self.are(AudioStreamState.Interrupted, AudioStreamState.Interrupted), () => {
 			self.awaySince = Clock.monotonicNanos();
 			self.awayMusic = self.musicBlocks.get();
 			self.awaySynth = self.synthBlocks.get();
 		});
 		self.wait("three seconds away", () => Clock.monotonicNanos() - self.awaySince > 3000000000, () => {
-			bool playsOn = self.musicBlocks.get() > self.awayMusic && self.synthBlocks.get() > self.awaySynth;
+			bool playsOn = self.musicBlocks.get() > self.awayMusic || self.synthBlocks.get() > self.awaySynth;
 			say(f"away: {self.states}, plays on: {playsOn}");
 			say("BACK");
 		});
