@@ -32,7 +32,7 @@ from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, p
                     stdlib_files)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
-from .store import Store, bring, digest, key, read_settled, settled, other_place, write
+from .store import Store, bring, digest, key, other_place, read_settled, settled, write
 
 NATIVE = (  # in bind_gen.py and libraries.py
     "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "c source", "exports", "header",

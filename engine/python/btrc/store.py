@@ -141,7 +141,8 @@ def placed(state: str, pieces: dict[str, tuple]) -> dict[str, tuple]:
     """The pieces of a graph, each with its place in a file beside `state` instead of its bytes. Those without a place
     are written behind the others, so a build writes only what it has changed, and one that ends in the middle changes
     nothing for the next. If more than half of the file would be of no use, all pieces go to the other one."""
-    path, new = place_of(pieces), {name: checked(piece) for name, piece in pieces.items() if isinstance(piece[0], bytes)}
+    new = {name: checked(piece) for name, piece in pieces.items() if isinstance(piece[0], bytes)}
+    path = place_of(pieces)
     end, used = (stamp_of(path) or (0,))[0], sum(data[2] for data, _ in pieces.values() if isinstance(data, tuple))
     if not path or os.path.islink(path) or end > 2 * used + sum(map(len, new.values())):
         path, end, new = other_place(state, pieces), 0, {name: checked(piece) for name, piece in pieces.items()}
