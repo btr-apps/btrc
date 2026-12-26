@@ -1,0 +1,123 @@
+//! AppleNowPlaying: what plays, in Control Center, on the lock screen and on a watch, and the media keys, through MediaPlayer.framework.
+
+import Library.Audio.NowPlaying.Apple.RawMediaPlayer;
+import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
+import Library.Core.Concurrency.MainQueue;
+
+/// The keys of the system with what each is for. The system has one center for the whole program.
+class AppleMediaKeys {
+	private const MediaRef center;
+	private Vector<AppleMediaKey> keys = [];
+
+	AppleMediaKeys(MediaRef center, MainSender<PlayingWish> wishes) {
+		self.center = center;
+		self.add(MPRemoteCommandCenter_playCommand(center), wishes, (event) => PlayingWish.Play);
+		self.add(MPRemoteCommandCenter_pauseCommand(center), wishes, (event) => PlayingWish.Pause);
+		self.add(MPRemoteCommandCenter_togglePlayPauseCommand(center), wishes, (event) => PlayingWish.Toggle);
+		self.add(MPRemoteCommandCenter_stopCommand(center), wishes, (event) => PlayingWish.Stop);
+		self.add(MPRemoteCommandCenter_nextTrackCommand(center), wishes, (event) => PlayingWish.Next);
+		self.add(MPRemoteCommandCenter_previousTrackCommand(center), wishes, (event) => PlayingWish.Previous);
+		self.add(MPRemoteCommandCenter_changePlaybackPositionCommand(center), wishes, (event) => PlayingWish.GoTo(MPChangePlaybackPositionCommandEvent_positionTime(event)));
+	}
+
+	private void add(MediaRef? command, MainSender<PlayingWish> wishes, @send Function<PlayingWish(MediaRef)> wish) {
+		if (command != null) {
+			self.keys.push(AppleMediaKey(command, wishes, wish));
+		}
+	}
+
+	/// The system shows a key in grey that does nothing now.
+	void show(TrackFacts track) {
+		setEnabled(MPRemoteCommandCenter_nextTrackCommand(self.center), track.canGoNext);
+		setEnabled(MPRemoteCommandCenter_previousTrackCommand(self.center), track.canGoBack);
+		setEnabled(MPRemoteCommandCenter_changePlaybackPositionCommand(self.center), track.duration > 0.0);
+	}
+}
+
+void setEnabled(MediaRef? command, bool isEnabled) {
+	if (command != null) {
+		MPRemoteCommand_setEnabled(command, isEnabled);
+	}
+}
+
+/// One key, which calls the app as long as this exists.
+class AppleMediaKey {
+	private const MediaRef command;
+	private const MediaKeyBlock block;
+	private MediaRef? target = null;
+
+	AppleMediaKey(MediaRef command, MainSender<PlayingWish> wishes, @send Function<PlayingWish(MediaRef)> wish) {
+		self.command = command;
+		self.block = MediaKeyBlock((event) => {
+			if (event != null) {
+				pass(wishes, wish(event));
+			}
+			return MPRemoteCommandHandlerStatusSuccess();
+		});
+		self.target = MPRemoteCommand_addTargetWithHandler(command, self.block);
+	}
+
+	~AppleMediaKey() {
+		try {
+			MediaRef? target = self.target;
+			if (target != null) {
+				MPRemoteCommand_removeTarget(self.command, target);
+			}
+		} catch (IError neverComes) {}
+		self.block.close();
+	}
+}
+
+/// The place of an app's tracks on macOS, iOS and iPadOS.
+class AppleNowPlaying implements IPlayingPlace {
+	private const MediaRef center = here(MPNowPlayingInfoCenter_defaultCenter());
+	private AppleMediaKeys? keys = null;
+
+	AppleNowPlaying() {}
+
+	~AppleNowPlaying() {
+		self.keys = null;
+		try {
+			MPNowPlayingInfoCenter_setNowPlayingInfo(self.center, null);
+			MPNowPlayingInfoCenter_setPlaybackState(self.center, MPNowPlayingPlaybackStateStopped());
+		} catch (IError neverComes) {}
+	}
+
+	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
+		AppleMediaKeys keys = self.keys || AppleMediaKeys(here(MPRemoteCommandCenter_sharedCommandCenter()), wishes);
+		self.keys = keys;
+		keys.show(track);
+		MediaRef info = here(NSMutableDictionary_dictionaryWithCapacity(8));
+		put(info, MPMediaItemPropertyTitle(), textRef(track.title));
+		put(info, MPMediaItemPropertyArtist(), textRef(track.artist));
+		put(info, MPMediaItemPropertyAlbumTitle(), textRef(track.album));
+		put(info, MPNowPlayingInfoPropertyElapsedPlaybackTime(), NSNumber_numberWithDouble(track.now));
+		put(info, MPNowPlayingInfoPropertyPlaybackRate(), NSNumber_numberWithDouble(track.isPlaying ? 1.0 : 0.0));
+		if (track.duration > 0.0) {
+			put(info, MPMediaItemPropertyPlaybackDuration(), NSNumber_numberWithDouble(track.duration));
+		} else {
+			put(info, MPNowPlayingInfoPropertyIsLiveStream(), NSNumber_numberWithDouble(1.0));
+		}
+		MPNowPlayingInfoCenter_setNowPlayingInfo(self.center, info);
+		// iOS knows this from the app's sound. macOS doesn't, and gives the media keys to the app that says that it plays.
+		MPNowPlayingInfoCenter_setPlaybackState(self.center, track.isPlaying ? MPNowPlayingPlaybackStatePlaying() : MPNowPlayingPlaybackStatePaused());
+	}
+}
+
+MediaRef here(MediaRef? object) {
+	if (object == null) {
+		throw StateError("the system has no place for what plays");
+	}
+	return object;
+}
+
+MediaRef? textRef(string text) {
+	return text.isEmpty ? null : NSString_stringWithUTF8String(text);
+}
+
+/// Leaves out what there is nothing for.
+void put(MediaRef info, MediaRef? key, MediaRef? value) {
+	if (key != null && value != null) {
+		NSMutableDictionary_setObject_forKeyedSubscript(info, value, key);
+	}
+}
