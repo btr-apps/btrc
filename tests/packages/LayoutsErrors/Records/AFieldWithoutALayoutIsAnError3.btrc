@@ -1,0 +1,5 @@
+//! How types lie in memory and in files: structs with a `@layout`, offsets of fields, and how large a value can be.
+
+@layout(big) @layout(little) struct Outer { u16 number = 0; } // 14: error E0122: '@layout' is already on this declaration
+
+void aFieldWithoutALayoutIsAnError3() { }
