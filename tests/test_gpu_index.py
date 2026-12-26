@@ -76,6 +76,34 @@ public void ways(ReadWriteBuffer<Pair> pairs, WriteBuffer<f32x4x4> many, ReadWri
 }
 """
 
+EXCHANGED = """
+u32 through(ReadBuffer<u32> from, ReadBuffer<u32> other, bool isOther, u32 at) {
+	if (isOther) {
+		from = other;
+	}
+	return from[at];
+}
+
+/// The odd threads exchange the buffers of 4 elements and those of 64. Each thread reads and writes the element of its number.
+@gpu(compute)
+public void exchanged(ReadBuffer<u32> few, ReadBuffer<u32> many, ReadWriteBuffer<u32> toFew, ReadWriteBuffer<u32> toMany, WriteBuffer<u32> seen) {
+	u32 me = GPU.globalId().x;
+	bool isOdd = (me & 1) == 1;
+	var chosen = isOdd ? many : few;
+	seen[me * 4] = chosen[me];
+	seen[me * 4 + 1] = through(many, few, isOdd, me);
+	if (isOdd) {
+		var before = few;
+		few = many;
+		many = before;
+		toFew = toMany;
+	}
+	seen[me * 4 + 2] = few[me];
+	seen[me * 4 + 3] = many[me];
+	toFew[me] = 100 + me;
+}
+"""
+
 REFUSED_SRC = """import Library.Core.GPU.GPUArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -163,6 +191,24 @@ class Outside(GpuCase):
         self.assertEqual(made[:2], INSIDE[:2])
         self.assertEqual(struct.unpack("<16f", made[2]), (*range(13), 7, 14, 15))
         self.assertEqual(made[3][:12], INSIDE[3][:12])
+
+    def test_a_buffer_brings_its_length_along(self) -> None:
+        """A variable or a parameter that gets another buffer gets that one's length too. A read outside gives 0 on CUDA and
+        the last element on Metal."""
+        few, many = [1, 2, 3, 4], [*range(1001, 1065)]
+        for target in ("ptx", "metal"):
+            path = self.built(self.package("Shaders", {"Kernels.btrc": EXCHANGED}), target).outputs[0]
+            given = [struct.pack(f"<{len(each)}I", *each) for each in (few, many, few, many)]
+            made = gpu_devices.run(target, path, "Shaders_qKernels_qexchanged", [*(Longer.by(each, AROUND) for each in given), bytes(16 * THREADS)], THREADS)
+            if made is None:
+                continue
+            with self.subTest(target=target):
+                short = [*few, *[0 if target == "ptx" else few[-1]] * (THREADS - len(few))]
+                read = [(many[n], short[n]) if n % 2 else (short[n], many[n]) for n in range(THREADS)]
+                self.assertEqual([*struct.iter_unpack("<4I", made[4])], [(*two, *two) for two in read])
+                self.assertEqual(made[:2], [each + AROUND for each in given[:2]])
+                self.assertEqual(made[2], struct.pack("<4I", 100, 2, 102, 4) + AROUND)
+                self.assertEqual(made[3], struct.pack("<64I", *(100 + n if n % 2 else many[n] for n in range(THREADS))) + AROUND)
 
     def test_ways_to_write_an_element(self) -> None:
         """Inside a buffer, an element, a part of one and a change of one, on both GPUs that btrc checks the index for."""

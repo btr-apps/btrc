@@ -89,11 +89,11 @@ helper vout;
 
 // Shader entry points and context-passing calls.
 
-@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "const {type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "const device {E}* {name}_qin [[buffer({n})]]")
+@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "{type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "const device {E}* {name}_qin [[buffer({n})]]")
 irreducible gpuReadBufferParam;
-@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "const {type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "device {E}* {name}_qin [[buffer({n})]]")
+@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "{type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "device {E}* {name}_qin [[buffer({n})]]")
 irreducible gpuRwBufferParam;
-@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "const {type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "device {E}* {name}_qin [[buffer({n})]]")
+@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "{type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "device {E}* {name}_qin [[buffer({n})]]")
 irreducible gpuWriteBufferParam;
 @emit("{type} {name}", name = "{name}_qin", gpuInit = "{T} {name} = {name}_qin;", implParam = "{T} {name}", gpuParam = "constant {T}& {name}_qin [[buffer({n})]]")
 irreducible gpuValueParam;

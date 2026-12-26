@@ -217,8 +217,9 @@ def cuda(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fas
 
 def cuda_objects(api, texture: Texture, slot: int, buffers: list[bytes | Texture]) -> C.Array:
     """What a kernel gets for a texture: 16 texture objects, of which the one with the texture's own number gives its
-    texels as they are, and the one with a sampler's number filters. A sampler itself is nothing."""
-    objects = (C.c_uint64 * 16)()
+    texels as they are, and the one with a sampler's number filters. Behind them come the bits of an alpha that the format
+    lacks, and none do here. A sampler itself is nothing."""
+    objects = (C.c_uint64 * 17)()
     if texture is SAMPLER:
         return objects
     layered, (width, height, depth) = texture.form == 5, texture.size
