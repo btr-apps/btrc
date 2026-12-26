@@ -1,6 +1,6 @@
 //! GtkServices: the clipboard, menus and file dialogs of GTK, for programs that show a window with it.
 //!
-//! The first use opens GTK, and fails with the reason where it or a display is missing. A menu also works without, but nobody sees
+//! They need the GTK that `UI.run` has opened, and otherwise fail with the reason. A menu also works without, but nobody sees
 //! it. An icon in the panel needs the desktop's own protocol, which isn't here yet.
 
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
@@ -47,7 +47,7 @@ class PendingAnswer implements IKeptByProgram {
 
 /// The clipboard `name` of the system, or why there is none.
 (GtkObject?, string) systemClipboard(string? name) {
-	string? problem = Gtk.whyNot();
+	string? problem = Gtk.whyNotNow();
 	if (problem != null) {
 		return (null, problem);
 	}
@@ -329,7 +329,7 @@ class GtkServices implements IUIServices {
 	///
 	/// GTK asks for files or for folders, and not for both at once. Then files can be chosen.
 	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-		Gtk.open();
+		Gtk.need();
 		GtkObject dialog = makeFileDialog(options, options.canChooseFiles);
 		GtkObject? parent = activeWindow();
 		@ui Function<void(GtkObject?)> takeOne = (file) => {
@@ -360,7 +360,7 @@ class GtkServices implements IUIServices {
 
 	/// Asks where to save a file, and returns. `write` writes it once the place is known, and then `answer` gets the file.
 	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
-		Gtk.open();
+		Gtk.need();
 		GtkObject dialog = makeFileDialog(options, true);
 		gtk_file_dialog_save(PendingAnswer.of((result) => {
 			saveAtPath(pathOf(gtk_file_dialog_save_finish(dialog, result)), write, answer);

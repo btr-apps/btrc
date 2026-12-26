@@ -1,0 +1,257 @@
+"""The backend of GTK 4 with real widgets, in a display of the test's own: weston without a screen. Nobody's desktop is touched.
+
+From the repository root on Linux, in a shell that also has `weston`, and GTK 4 and libadwaita for `pkg-config`:
+    env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_gtk.py
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from collections.abc import Iterator
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import native_sdks
+import test_stdlib_ui
+import test_ui_run
+
+WIDGETS = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkBackend, GtkWindow};
+import Library.UI.Services.{Clipboard, Menu};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+void wait(GtkBackend backend, f64 seconds) {
+	i64 end = Clock.monotonicNanos() + i64(seconds * 1.0e9);
+	while (Clock.monotonicNanos() < end) {
+		backend.pumpEvents(64);
+		Clock.sleepMillis(2);
+	}
+}
+
+/// How many nodes GTK shows, and whether each is where the layout has put it.
+string places(GtkBackend backend, UISession session) {
+	i64 count = 0;
+	string wrong = "";
+	for node in session.inspectTree() {
+		Rect? there = backend.shown.frameOf(node.handle);
+		if (there != null && ["text", "button", "slider", "switch"].contains(node.role)) {
+			count += 1;
+			Rect ours = node.frame;
+			if (Math.abs(ours.x - there.x) + Math.abs(ours.y - there.y) + Math.abs(ours.width - there.width) + Math.abs(ours.height - there.height) > 0.01) {
+				wrong += f" {node.role} '{node.shownText}': {ours.x} {ours.y} {ours.width} {ours.height}, not {there.x} {there.y} {there.width} {there.height}";
+			}
+		}
+	}
+	return f"{count > 4}, wrong:{wrong}";
+}
+
+void main() {
+	Commands commands = Commands();
+	State<i64> count = State(0);
+	Parameter volume = commands.number("sound.volume", "Volume", 0.5);
+	Field<bool> muted = commands.flag("sound.muted", "Start Muted", false);
+	Command add = commands.action("count.add", "Add One", () => { count.value += 1; }, "Primary+J", "Count");
+	Command never = commands.action("count.never", "Not Now", () => { count.value += 100; }, "", "Count", isEnabled = () => false);
+	GtkBackend backend = GtkBackend(ThemeMode.Light);
+	GtkWindow window = GtkWindow("Widgets");
+	window.setContentSize(420.0, 360.0);
+	backend.attachWindow(window);
+	var (_rate, scale) = window.display;
+	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, null, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
+	try {
+		View slider = UI.slider(volume);
+		View label = UI.label(f"Pressed {count.value} times").menu([add, never]);
+		View button = UI.button(add);
+		View toggle = UI.toggle(muted);
+		UI.window("Widgets", 420.0, 360.0).body(UI.form([
+			UI.section("Count", [label, button]),
+			UI.section("Sound", [slider.labeled("Volume"), toggle])
+		])).mount(session.host);
+		session.sync();
+		backend.attachSession(session);
+		MenuBar bar = MenuBar(commands);
+		try {
+			bar.update();
+			bar.install();
+			backend.showWindow();
+			wait(backend, 1.0);
+			Console.print(f"a rate of its own: {session.displayRefreshHz > 1.0}");
+			Console.print(f"places: {places(backend, session)}");
+			Console.print(f"spoken: {backend.shown.speaks(slider.handle, "Volume")}, a wrong name: {backend.shown.speaks(slider.handle, "Something")}");
+			backend.shown.click(toggle.handle);
+			backend.shown.click(button.handle);
+			wait(backend, 0.6);
+			Console.print(f"muted {muted.value}, count {count.value}, shown '{backend.shown.textOf(label.handle)}'");
+			i64 before = commands.undoCount;
+			backend.shown.hold(slider.handle, true);
+			for (i64 i = 0; i < 6; i += 1) {
+				backend.shown.slide(slider.handle, 0.55 + 0.05 * f64(i));
+				wait(backend, 0.05);
+			}
+			i64 held = commands.undoCount - before;
+			backend.shown.hold(slider.handle, false);
+			wait(backend, 0.3);
+			Console.print(f"slider: {held} steps while it's held, {commands.undoCount - before} after, at {volume.value}");
+			commands.undo();
+			wait(backend, 0.3);
+			Console.print(f"undone: {volume.value}, shown {backend.shown.valueOf(slider.handle)}");
+			Console.print(f"menu bar: {bar.triggerItem("count.add")}, a row that can't run: {bar.triggerItem("count.never")}, menu of the label: {backend.shown.openMenu(label.handle)}");
+			wait(backend, 0.3);
+			Console.print(f"count {count.value}");
+			Clipboard.writeText("½ of it");
+			Clipboard.readText((text) => { Console.print(f"clipboard: {text || "nothing"}"); });
+			wait(backend, 0.3);
+			backend.shown.setTextScale(1.5);
+			wait(backend, 0.5);
+			Console.print(f"larger texts: {backend.texts.textScale}, places: {places(backend, session)}");
+			backend.closeWindow();
+			wait(backend, 0.1);
+			Console.print(f"left {window.isLeft}");
+		} finally { bar.close(); }
+	} finally {
+		session.close();
+		backend.close();
+		window.close();
+	}
+}
+"""
+
+VALUES = """import Library.Core.Concurrency.{MainQueue, Task};
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+import Library.UI.View.{UI, Window};
+
+void main() {
+	State<bool> isPopoverOpen = State(false);
+	State<bool> isDialogOpen = State(false);
+	MainQueue<i64>? kept = null;
+	UI.run((_commands) => {
+		Window first = UI.window("First", 420.0, 300.0);
+		first.body(UI.layers([
+			UI.column([UI.label("First"), UI.popover(UI.label("Popover"), isPopoverOpen)]),
+			UI.dialog(UI.label("Dialog"), isDialogOpen)
+		]));
+		Window second = UI.window("Second", 420.0, 200.0);
+		second.body(UI.label("Second"));
+		MainQueue<i64> values = MainQueue<i64>((step) => {
+			switch (step) {
+				case 0:
+					Console.print("sent before the loop");
+				case 1:
+					isPopoverOpen.value = true;
+				case 2:
+					Console.print(f"popover {isPopoverOpen.value}");
+					isPopoverOpen.value = false;
+					isDialogOpen.value = true;
+				case 3:
+					Console.print(f"dialog {isDialogOpen.value}");
+					isDialogOpen.value = false;
+				case 4:
+					first.close();
+				case 5:
+					Console.print("after the first window has closed");
+				default:
+					second.close();
+			}
+		});
+		kept = values;
+		MainSender<i64> sender = values.sender;
+		sender.send(0);
+		VoidTask sending = spawn(() => {
+			for (i64 i = 1; i < 7; i += 1) {
+				Clock.sleepNanos(500000000);
+				sender.send(i);
+			}
+		});
+		sending.detach();
+		return [first, second];
+	}, () => { Console.print("ends"); });
+}
+"""
+
+ALONE = """import Library.UI.View.{UI, Window};
+
+void main() {
+	UI.run((_commands) => [UI.window("Alone", 420.0, 300.0).body(UI.label("Alone"))]);
+}
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the backend of GTK is Linux's")
+class GtkTests(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+
+    @contextlib.contextmanager
+    def display(self) -> Iterator[dict[str, str]]:
+        """Runs a compositor without a screen, and gives the variables of a program that shows its windows there."""
+        for program in ("weston", "pkg-config"):
+            if shutil.which(program) is None:
+                native_sdks._missing(self, program)
+        asked = [subprocess.run(["pkg-config", "--variable=libdir", name], capture_output=True, text=True) for name in ("libadwaita-1", "gtk4")]
+        if any(each.returncode for each in asked):
+            native_sdks._missing(self, "GTK 4 and libadwaita for pkg-config")
+        with TemporaryDirectory() as room, contextlib.ExitStack() as running:
+            own = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
+            own |= {"XDG_RUNTIME_DIR": room, "HOME": room, "XDG_CONFIG_HOME": room, "XDG_CACHE_HOME": room}
+            weston = subprocess.Popen(["weston", "--backend=headless", "--renderer=pixman", "--socket=test", "--idle-time=0"], env=own,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            running.callback(weston.wait)
+            running.callback(weston.kill)
+            for _ in range(100):
+                if (Path(room) / "test").exists():
+                    break
+                time.sleep(0.1)
+            yield own | {"WAYLAND_DISPLAY": "test", "GDK_BACKEND": "wayland", "LD_LIBRARY_PATH": ":".join(each.stdout.strip() for each in asked),
+                         "GSETTINGS_BACKEND": "memory", "GTK_A11Y": "test", "GSK_RENDERER": "cairo", "BTRC_GUI_BACKGROUND": "1"}
+
+    def program(self, text: str) -> str:
+        folder, made = self._build_ui_prog(text)
+        self.addCleanup(folder.cleanup)
+        self.assertEqual(made.diagnostics, [])
+        return made.executable
+
+    def lines(self, text: str) -> list[str]:
+        """What a program prints that shows its windows with GTK."""
+        program = self.program(text)
+        with self.display() as environment:
+            done = subprocess.run([program], capture_output=True, text=True, timeout=60, env=environment)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout.splitlines()
+
+    def test_the_widgets_show_the_app_and_a_person_changes_it(self):
+        self.assertEqual(self.lines(WIDGETS), [
+            "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
+            "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5",
+            "menu bar: true, a row that can't run: false, menu of the label: true", "count 2", "clipboard: ½ of it",
+            "larger texts: 1.5, places: true, wrong:", "left true"])
+
+    def test_values_of_other_threads_arrive_whatever_is_open(self):
+        self.assertEqual(self.lines(VALUES), [
+            "sent before the loop", "popover true", "dialog true", "after the first window has closed", "ends"])
+
+    def test_an_app_shows_a_picture_for_each_refresh_and_rests(self):
+        self.assertEqual(self.lines(test_ui_run.APP), [
+            "rests: true, read 1 times", "read 2 times, in a new picture: true", "a picture for each refresh: true, allocations: 0",
+            "rests again: true", "ends", "returned"])
+
+    def test_without_gtk_the_app_says_so(self):
+        done = subprocess.run([self.program(ALONE)], capture_output=True, text=True, timeout=60,
+                              env={"PATH": os.environ["PATH"], "BTRC_GUI_BACKGROUND": "1"})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("libgtk-4.so.1", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

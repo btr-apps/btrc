@@ -57,7 +57,7 @@ void setFlag(GtkObject object, string property, bool isOn) {
 
 enum GtkProblem : i32 { NotTried = 0, None = 1, NoLibrary = 2, TooOld = 3, NoDisplay = 4 }
 
-/// GTK in this program. It's opened once, when the first window, backend or service asks for it.
+/// GTK in this program. It's opened once, by `UI.run` or the first backend. That reads files, so no answer to a click can do it.
 public class Gtk {
 	private static bool wasOpened = false;
 	private static bool foundAdwaita = false;
@@ -92,7 +92,14 @@ public class Gtk {
 			Gtk.problem = Gtk.start();
 			Gtk.wasOpened = Gtk.problem == GtkProblem.None;
 		}
+		return Gtk.whyNotNow();
+	}
+
+	/// The same, but it opens nothing.
+	static string? whyNotNow() {
 		switch (Gtk.problem) {
+			case GtkProblem.NotTried:
+				return "the app has no GTK yet: `UI.run` opens it";
 			case GtkProblem.NoLibrary:
 				return "this computer has no GTK 4 (libgtk-4.so.1)";
 			case GtkProblem.TooOld:
@@ -106,7 +113,13 @@ public class Gtk {
 
 	/// Opens GTK, or throws an error that says what is missing.
 	public static void open() {
-		string? reason = Gtk.whyNot();
+		Gtk.whyNot();
+		Gtk.need();
+	}
+
+	/// Throws unless GTK is open.
+	static void need() {
+		string? reason = Gtk.whyNotNow();
 		if (reason != null) {
 			throw PlatformError("GTK 4", kind = ErrorKind.Unsupported, detail = reason);
 		}
