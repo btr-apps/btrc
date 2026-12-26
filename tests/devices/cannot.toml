@@ -609,6 +609,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "iOS and iPadOS let no app open HID devices"
+on = ["iphone", "iphone27", "ipad"]
+tests = [
+	"tests.test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_live_macos_coreaudio_iokit_and_virtual_dsp",
+]
+
+[[cannot]]
 why = "an app has one window on an iPhone"
 on = ["iphone", "iphone27"]
 tests = [
