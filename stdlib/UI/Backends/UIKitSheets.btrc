@@ -105,6 +105,8 @@ class UIKitSheets {
 	private Vector<UIKitSheet> shown = [];
 	/// Whether UIKit moves a sheet now. It opens and closes only one at a time.
 	private bool isMoving = false;
+	/// Whether what it moves now leaves the display.
+	private bool isLeaving = false;
 	private const UIKitDone moved;
 	private const UIKitQuestion question = UIKitQuestion();
 
@@ -172,6 +174,16 @@ class UIKitSheets {
 		}
 		Handle<View> dialog = host.focus.dialog;
 		return dialog.isNone || FocusScopes.isIn(host.tree, sheet.node, dialog);
+	}
+
+	/// Whether a sheet or a question is over the view `node`, or is just leaving. As it leaves, UIKit gives the keyboard back to what had it
+	/// before, and a field that has got it meanwhile loses it.
+	bool covers(Handle<View> node) {
+		if (self.question.isShown || self.isLeaving) {
+			return true;
+		}
+		ControlHost? host = self.backend.session.host;
+		return !self.shown.isEmpty && host != null && !FocusScopes.isIn(host.tree, node, self.shown[self.shown.length - 1].node);
 	}
 
 	/// Opens and closes what has changed since the last frame, one sheet after the other.
@@ -246,6 +258,7 @@ class UIKitSheets {
 		UIViewController? alert = self.question.leave();
 		if (alert != null) {
 			self.isMoving = true;
+			self.isLeaving = true;
 			UIViewController_dismissViewControllerAnimated_completion(alert, true, self.moved);
 		}
 	}
@@ -286,12 +299,14 @@ class UIKitSheets {
 			self.shown.pop();
 		}
 		self.isMoving = true;
+		self.isLeaving = true;
 		UIViewController_dismissViewControllerAnimated_completion(below, isAnimated, self.moved);
 	}
 
 	/// Goes on after UIKit has moved a sheet.
 	@noThrow private void rest() {
 		self.isMoving = false;
+		self.isLeaving = false;
 		self.backend?.giveKeys();
 		self.backend?.askForFrame();
 	}

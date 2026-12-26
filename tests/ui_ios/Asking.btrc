@@ -7,8 +7,9 @@ import Library.UI.Question;
 import Library.UI.View.Window;
 import PhoneApp.{Finger, RawFinger};
 
-/// `UIKeyInputEscape` as UIKit writes it.
-const string ESCAPE = "UIKeyInputEscape";
+/// The numbers of two keys on a USB keyboard.
+const i64 RETURN = 0x28;
+const i64 ESCAPE = 0x29;
 
 /// What the window shows over all that is in it, or null.
 UIView? topOf(UIView window) {
@@ -56,12 +57,6 @@ void pressAnswer(string label) {
 		}
 	}
 	throw StateError(f"the alert has no '{label}'");
-}
-
-/// Presses a key of a keyboard while the alert is open.
-void pressKey(string key) {
-	Finger finger = Finger();
-	finger.pressKey(key, 0, topOf(finger.window));
 }
 
 /// How often something has been answered or done.
@@ -114,11 +109,11 @@ Vector<@ui Function<void()>> questionSteps(Commands commands, @ui Function<Windo
 		},
 		() => {
 			say("in German");
-			pressKey("\r");
+			Finger().pressKey(RETURN);
 		},
 		() => {
 			say("Return");
-			pressKey(ESCAPE);
+			Finger().pressKey(ESCAPE);
 		},
 		() => {
 			say("Escape");
@@ -145,11 +140,11 @@ Vector<@ui Function<void()>> questionSteps(Commands commands, @ui Function<Windo
 		},
 		() => {
 			say("another");
-			pressKey("\r");
+			Finger().pressKey(RETURN);
 		},
 		() => {
 			say("what failed");
-			pressKey(ESCAPE);
+			Finger().pressKey(ESCAPE);
 		},
 		() => {
 			say("read");

@@ -146,6 +146,20 @@ class Asked {
 	Console.print(f"{last != null && last.answer(1)}, closed {app.backend.closed}");
 }
 
+@test void aQuestionThatIsReplacedAndAnsweredAtOnceGivesTheFocusBack() {
+	Test.prints(["nothing, dialogs 0, focus name, cleared 0, restarted 1", "nothing, dialogs 0, focus name, cleared 1, restarted 1"]);
+	Asked app = Asked();
+	app.session.commands.press("song.clear");
+	app.session.sync();
+	app.session.commands.press("song.restart");
+	app.session.dispatchEvent(UISyntheticEvent.Answer(1));
+	Console.print(app.state());
+	app.session.commands.press("song.clear");
+	app.session.dispatchEvent(UISyntheticEvent.Answer(1));
+	Console.print(app.state());
+	app.session.close();
+}
+
 @test void anAppWithAThemeAsksInADialogOfItsOwnLook() {
 	Test.prints([
 		"Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 1, focus , cleared 0, restarted 0", "shown 0",
