@@ -2,8 +2,13 @@
 //! ```btrc
 //! import Library.System.ProgramEnd;
 //!
+//! class Farewell implements IProgramEndWork {
+//! 	Farewell() {}
+//! 	@send public void run() { Console.print("goodbye"); }
+//! }
+//!
 //! void main() {
-//! 	ProgramEnd.call(() => { Console.print("goodbye"); });
+//! 	ProgramEnd.call(Farewell());
 //! 	Console.print("hello");
 //! 	// => hello
 //! 	// => goodbye
@@ -13,26 +18,32 @@
 import Library.Core.Concurrency.Mutex;
 import Library.System.ProgramEndCall;
 
-/// The functions that are still to be called.
+/// Something that has to be done before the program is gone.
+public interface IProgramEndWork {
+	/// Does it, on the thread that ends the program. An error is dropped.
+	@send void run();
+}
+
+/// The work that is still to be done.
 class EndingWork {
-	Vector<@send Function<void()>> waiting = [];
+	Vector<IProgramEndWork> waiting = [];
 	/// Whether the system calls `callAll` when the program ends.
 	bool isArmed = false;
 
 	EndingWork() {}
 }
 
-/// Calls functions when the program ends.
+/// Does work when the program ends.
 public class ProgramEnd {
 	private static Mutex<EndingWork> all = Mutex<EndingWork>(EndingWork());
 
-	/// Calls `work` once when the program ends: after `main` has returned or something has ended the program with an exit
+	/// Runs `work` once when the program ends: after `main` has returned or something has ended the program with an exit
 	/// status, as a failed check does. The last work that was given is done first. It runs on the thread that ends the program,
-	/// while the other threads go on, and what `main` had is gone by then. An error in it is dropped.
+	/// while the other threads go on, and what `main` had is gone by then.
 	///
-	/// Nothing calls it when the program crashes or another one kills it. So iOS and Android end an app, and a browser a page.
+	/// Nothing runs it when the program crashes or another one kills it. So iOS and Android end an app, and a browser a page.
 	/// Keep the work short, since the user has closed the program and may start it again at once.
-	@blocking(threadWait) @send public static void call(@send Function<void()> work) {
+	@blocking(threadWait) @send public static void call(@exclusive IProgramEndWork work) {
 		MutexGuard<EndingWork> guard = ProgramEnd.all.lock();
 		if (!guard.value.isArmed) {
 			callAtProgramEnd();
@@ -42,7 +53,7 @@ public class ProgramEnd {
 	}
 
 	/// The work that is next, or `null` when all is done.
-	@blocking(threadWait) @send private static @send Function<void()>? takeNext() {
+	@blocking(threadWait) @send private static IProgramEndWork? takeNext() {
 		return ProgramEnd.all.lock().value.waiting.pop();
 	}
 
@@ -51,10 +62,10 @@ public class ProgramEnd {
 		bool isDone = false;
 		while (!isDone) {
 			try {
-				@send Function<void()>? work = ProgramEnd.takeNext();
+				IProgramEndWork? work = ProgramEnd.takeNext();
 				isDone = work == null;
 				if (work != null) {
-					work();
+					work.run();
 				}
 			} catch (IError nobodyIsLeftToHearOfIt) {}
 		}
