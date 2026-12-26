@@ -1,5 +1,6 @@
 # Two interfaces of classic COM that objects of the Windows Runtime have beside their own. The metadata of WinUI and Windows lacks them, and
 # Microsoft Learn declares them: IWindowNative gives the HWND of a window, and IBufferByteAccess the memory of a buffer.
+HWND = "typedef struct HWND__ *HWND;"
 IWinRT_Part = "typedef struct IWinRT_Part IWinRT_Part; typedef struct IWinRT_PartTable { HRESULT (*QueryInterface)(IWinRT_Part *self, const GUID *id, IWinRT_Part **result); void *AddRef_; void *Release_; } IWinRT_PartTable; struct IWinRT_Part { const IWinRT_PartTable *table; };"
 IWinRT_WindowNative = "typedef struct IWinRT_WindowNative IWinRT_WindowNative; typedef struct IWinRT_WindowNativeTable { void *QueryInterface_; void *AddRef_; void *Release_; HRESULT (*get_WindowHandle)(IWinRT_WindowNative *self, HWND *result); } IWinRT_WindowNativeTable; struct IWinRT_WindowNative { const IWinRT_WindowNativeTable *table; };"
 IWinRT_BufferByteAccess = "typedef struct IWinRT_BufferByteAccess IWinRT_BufferByteAccess; typedef struct IWinRT_BufferByteAccessTable { void *QueryInterface_; void *AddRef_; void *Release_; HRESULT (*Buffer)(IWinRT_BufferByteAccess *self, uint8_t **result); } IWinRT_BufferByteAccessTable; struct IWinRT_BufferByteAccess { const IWinRT_BufferByteAccessTable *table; };"

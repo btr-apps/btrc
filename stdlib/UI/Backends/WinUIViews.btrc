@@ -159,7 +159,7 @@ class WinUIViews {
 
 	/// Shows `pixels` in `image`: `width` by `height` of them, each as blue, green, red and an alpha that they are multiplied by.
 	void setPixels(Image image, i64 width, i64 height, const MemoryRange<u8> pixels) {
-		WriteableBitmap? shown = writeableBitmapOf(self.bitmaps.createInstanceWithDimensions(i32(width), i32(height))?.object);
+		WriteableBitmap? shown = writeableBitmapOf(self.bitmaps.createInstanceWithDimensions(i32(width), i32(height)).object);
 		BufferInterface? buffer = shown == null ? null : shown.pixelBuffer;
 		if (shown == null || buffer == null) {
 			throw StateError("WinUI made no picture");
@@ -175,7 +175,7 @@ class WinUIViews {
 		if (known != null) {
 			return known;
 		}
-		if (self.brushes.size >= MOST_BRUSHES) {
+		if (self.brushes.length >= MOST_BRUSHES) {
 			self.brushes.clear();
 		}
 		SolidColorBrush made = self.colors.make();
@@ -190,7 +190,7 @@ class WinUIViews {
 		if (known != null) {
 			return known;
 		}
-		TextBlock? sample = textBlockOf(self.reader.load(f"<TextBlock xmlns='{XAML_NAMES}' FontFamily='{name}'/>")?.object);
+		TextBlock? sample = textBlockOf(self.reader.load(f"<TextBlock xmlns='{XAML_NAMES}' FontFamily='{name}'/>").object);
 		FontFamily? made = sample == null ? null : sample.fontFamily;
 		if (made != null) {
 			self.families[name] = made;
@@ -304,7 +304,8 @@ class WinUIViews {
 
 /// Whether an element has a pointer that is pressed.
 bool hasPointer(UIElement view) {
-	return (view.pointerCaptures.size || 0) > 0;
+	u32? held = view.pointerCaptures.size;
+	return held != null && held > 0;
 }
 
 /// The window of Windows that has the content of `window`.

@@ -401,12 +401,22 @@ public class RuntimeClasses {
 		string name = shortNameOf(type.name);
 		if (type.kind == TypeKind.Choice && !self.choices.has(name)) {
 			Vector<string> values = [];
+			Map<i64, string> named = {};
+			string others = "";
 			for each in self.types.find(type.name).fields() {
-				if (each.name != "value__") {
-					values.push(f"{each.name} = {each.value}");
+				string? known = named[each.value];
+				if (each.name == "value__") {
+					continue;
 				}
+				// An enum of btrc has one name for a value.
+				if (known != null) {
+					others = f"{others} `{each.name}` is `{known}`.";
+					continue;
+				}
+				named[each.value] = each.name;
+				values.push(f"{each.name} = {each.value}");
 			}
-			self.choices[name] = f"/// `{type.name}`.\npublic enum {name} : {self.numberOf(type)} \{ {string.join(values, ", ")} \}\n";
+			self.choices[name] = f"/// `{type.name}`.{others}\npublic enum {name} : {self.numberOf(type)} \{ {string.join(values, ", ")} \}\n";
 		}
 		return name;
 	}

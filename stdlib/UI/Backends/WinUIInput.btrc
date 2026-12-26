@@ -5,13 +5,16 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{Win32Constants, Win32Input, Win32Keys, WinUIViews};
+import Library.UI.Backends.{Win32Constants, Win32Input, Win32Keys, Win32Scroll, WinUIViews};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.Tree.Session;
 import Library.UI.WinUI.Classes;
 
 const i64 NANOS_IN_A_MICROSECOND = 1000;
+
+/// What a pointer has done.
+enum PointerStep { Press, Move, Release, Cancel, Wheel }
 
 class WinUIInput {
 	/// The pointer whose press the session has now.
@@ -21,8 +24,23 @@ class WinUIInput {
 
 	WinUIInput() {}
 
+	void take(PointerStep step, UISession session, UIElement root, PointerRoutedEventArgs event) {
+		switch (step) {
+			case PointerStep.Press:
+				self.press(session, root, event);
+			case PointerStep.Move:
+				self.move(session, root, event);
+			case PointerStep.Release:
+				self.release(session, root, event);
+			case PointerStep.Cancel:
+				self.cancel(session, root, event);
+			case PointerStep.Wheel:
+				self.wheel(session, root, event);
+		}
+	}
+
 	/// Takes a press on a view that is no control of WinUI.
-	void press(UISession session, UIElement root, PointerRoutedEventArgs event) {
+	private void press(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		self.isByKey = false;
 		PointerPoint? point = event.getCurrentPoint(root);
 		if (point == null || self.held != null || point.properties.isLeftButtonPressed != true) {
@@ -36,7 +54,7 @@ class WinUIInput {
 		}
 	}
 
-	void move(UISession session, UIElement root, PointerRoutedEventArgs event) {
+	private void move(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
 		if (point != null) {
 			var (x, y, micros) = placeOfPointer(point);
@@ -44,7 +62,7 @@ class WinUIInput {
 		}
 	}
 
-	void release(UISession session, UIElement root, PointerRoutedEventArgs event) {
+	private void release(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
 		if (point != null) {
 			self.held = null;
@@ -55,7 +73,7 @@ class WinUIInput {
 	}
 
 	/// WinUI takes the pointer away, such as for a scroll with a finger.
-	void cancel(UISession session, UIElement root, PointerRoutedEventArgs event) {
+	private void cancel(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
 		if (point != null) {
 			self.held = null;
@@ -65,7 +83,7 @@ class WinUIInput {
 	}
 
 	/// A turn of the wheel that no scroll view has taken. With Control it makes a content larger.
-	void wheel(UISession session, UIElement root, PointerRoutedEventArgs event) {
+	private void wheel(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		PointerPoint? point = event.getCurrentPoint(root);
 		if (point != null && heldKeys().ctrl) {
 			var (x, y, _micros) = placeOfPointer(point);

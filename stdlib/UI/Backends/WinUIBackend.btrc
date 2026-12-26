@@ -20,6 +20,7 @@ import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.WinUI.Classes;
 
 const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_CHILDREN | PROP_BIT_TITLE;
@@ -109,22 +110,22 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 
 	private void watchRoot(Canvas root) {
 		root.onPointerPressed((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(event, (session, at, root) => self.input.press(session, root, at));
+			@weak(self)?.takePointer(PointerStep.Press, event);
 		});
 		root.onPointerMoved((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(event, (session, at, root) => self.input.move(session, root, at));
+			@weak(self)?.takePointer(PointerStep.Move, event);
 		});
 		root.onPointerReleased((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(event, (session, at, root) => self.input.release(session, root, at));
+			@weak(self)?.takePointer(PointerStep.Release, event);
 		});
 		root.onPointerCanceled((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(event, (session, at, root) => self.input.cancel(session, root, at));
+			@weak(self)?.takePointer(PointerStep.Cancel, event);
 		});
 		root.onPointerCaptureLost((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(event, (session, at, root) => self.input.cancel(session, root, at));
+			@weak(self)?.takePointer(PointerStep.Cancel, event);
 		});
 		root.onPointerWheelChanged((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(event, (session, at, root) => self.input.wheel(session, root, at));
+			@weak(self)?.takePointer(PointerStep.Wheel, event);
 		});
 		root.onPreviewKeyDown((RuntimeObject? _sender, KeyRoutedEventArgs? event) => {
 			@weak(self)?.takeKey(event);
@@ -134,9 +135,9 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 		});
 	}
 
-	private void takePointer(PointerRoutedEventArgs? event, @ui Function<void(UISession, PointerRoutedEventArgs, UIElement)> work) {
+	private void takePointer(PointerStep step, PointerRoutedEventArgs? event) {
 		if (event != null) {
-			self.answer((session) => work(session, event, self.window.root));
+			self.answer((session) => self.input.take(step, session, self.window.root, event));
 		}
 	}
 
@@ -475,14 +476,14 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 		});
 		ToggleSwitch? toggle = peer.core as ToggleSwitch?;
 		toggle?.onToggled((RuntimeObject? sender, RoutedEventArgs? _event) => {
-			ToggleSwitch? changed = toggleSwitchOf(sender?.object);
+			ToggleSwitch? changed = toggleSwitchOf(sender.object);
 			if (changed != null) {
 				@weak(self)?.takeToggle(node, changed);
 			}
 		});
 		ComboBox? picker = peer.core as ComboBox?;
 		picker?.onSelectionChanged((RuntimeObject? sender, SelectionChangedEventArgs? _event) => {
-			ComboBox? changed = comboBoxOf(sender?.object);
+			ComboBox? changed = comboBoxOf(sender.object);
 			if (changed != null) {
 				@weak(self)?.takeChoice(node, i64(changed.selectedIndex));
 			}
@@ -785,6 +786,11 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		peer.rect = Rect(x, y, width, height);
+		ViewTree? tree = self.tree;
+		if (peer.kind == ControlKind.Button && tree != null && isLoneButton(tree, tree.parentOf(handle))) {
+			// It has no card around it, so it begins where the cards do.
+			peer.rect = Rect(x - self.formLook.rowInsets.left, y, width, height);
+		}
 		if (peer.kind != ControlKind.Window) {
 			self.placeAgain(handle, peer);
 		}

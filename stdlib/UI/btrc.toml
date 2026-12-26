@@ -966,7 +966,7 @@ HWND.module = "Library.UI.RawWin32"
 [native.bindings.overrides]
 asWindowNative = { of = "IWinRT_Part_QueryInterface", parameters = { id = "constant:IID_WindowNative", result = "out_handle:IInspectable" } }
 asBufferByteAccess = { of = "IWinRT_Part_QueryInterface", parameters = { id = "constant:IID_BufferByteAccess", result = "out_handle:IInspectable" } }
-IWinRT_WindowNative_get_WindowHandle = { parameters = { result = "out_handle:HWND" } }
+IWinRT_WindowNative_get_WindowHandle = { parameters = { result = "out" } }
 IWinRT_BufferByteAccess_Buffer = { parameters = { result = "out_view:ForeignWriteView" } }
 
 # WinUI 3, for an app that says `useWinUI()`. `btrc-build bind` writes the package `Library.UI.WinUI` from Microsoft's own description.

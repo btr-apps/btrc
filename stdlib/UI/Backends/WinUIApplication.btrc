@@ -4,12 +4,12 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
 import Library.Interop.WindowsRuntime.{Raw, RuntimeObject};
-import Library.UI.Backends.{UIBackend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, WinUIBackend, WinUIMenus, WinUIViews};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, WinUIBackend, WinUIMenus, WinUIViews};
 import Library.UI.{RawCommonControls, RawWin32};
 import Library.UI.Services.{UIServices, Win32Services};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, Values};
-import Library.UI.WinUI.Classes;
+import Library.UI.WinUI.{Classes, Raw};
 
 /// What the app posts to itself: that WinUI is ready for windows, and that a window was closed.
 const u32 WM_APP_READY = 0x8011;
@@ -65,6 +65,7 @@ public class WinUIApplication implements IUIApplication {
 	}
 
 	private void runWith(Win32Program program, Win32Calls calls, Function<void()> end) {
+		HWND bell = program.openHidden();
 		ObjectHandler begin = ObjectHandler((IInspectable? _params) => {
 			try {
 				self.begin();
@@ -75,7 +76,14 @@ public class WinUIApplication implements IUIApplication {
 			}
 		});
 		try {
-			HWND bell = program.openHidden();
+			self.loop(program, calls, bell, begin, end);
+		} finally {
+			begin.close();
+		}
+	}
+
+	private void loop(Win32Program program, Win32Calls calls, HWND bell, ObjectHandler begin, Function<void()> end) {
+		try {
 			followCalls(calls, bell, 0, 0);
 			self.bell = bell;
 			MainThread.wakeWith(() => {
@@ -96,12 +104,8 @@ public class WinUIApplication implements IUIApplication {
 			self.menus = null;
 			self.application = null;
 			self.opening = null;
-			HWND? bell = self.bell;
 			self.bell = null;
-			if (bell != null) {
-				DestroyWindow(bell);
-			}
-			begin.close();
+			DestroyWindow(bell);
 		}
 	}
 
@@ -170,7 +174,9 @@ public class WinUIApplication implements IUIApplication {
 					self.given.takeTray(u32(first), u32(second & 0xFFFFFFFF));
 					return 0;
 				case WM_MEASUREITEM, WM_DRAWITEM:
-					return self.program?.menus.answer(message, second) || passToWindow(window, message, first, second);
+					Win32Program? program = self.program;
+					i64? answer = program == null ? null : program.menus.answer(message, second);
+					return answer || passToWindow(window, message, first, second);
 				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
 					self.takeChoices();
 					return passToWindow(window, message, first, second);
