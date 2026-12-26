@@ -42,10 +42,10 @@ public class DrawnObjects {
 	/// Whether a control has asked for an object and got none, because the GPU wasn't ready.
 	private bool isAwaited = false;
 
-	/// Pictures in `layers` of `texture`, which has the format RGBA8Unorm and can be drawn into. With `isAtOnce` the first `show` makes all that
-	/// the GPU needs, however long that takes, as for a picture without a display. Without it `prepare` does that, a pipeline at a time.
-	public DrawnObjects(GPUDevice device, GPUTexture texture, Vector<i32> layers, bool isAtOnce = false) {
-		self.tiles = ModelTiles(device, texture, layers);
+	/// Pictures in `layers` of the painter's texture. With `isAtOnce` the first `show` makes all that the GPU needs, however long that takes, as
+	/// for a picture without a display. Without it `prepare` does that, a pipeline at a time.
+	public DrawnObjects(GPUDevice device, Vector<i32> layers, bool isAtOnce = false) {
+		self.tiles = ModelTiles(device, i32(PICTURE_SIDE), layers);
 		self.isAtOnce = isAtOnce;
 	}
 
@@ -119,9 +119,10 @@ public class DrawnObjects {
 		return self.tiles.advance(seconds);
 	}
 
-	/// Records the drawing of every picture that has changed, outside of any pass.
-	public void draw(GPUCommandEncoder encoder) {
-		self.tiles.draw(encoder);
+	/// Records the drawing of every picture that has changed, outside of any pass and before the painter draws. `pictures` is
+	/// `GPUPainter.pictures`. Read it from the painter in each frame, because it becomes a larger texture when the painter needs more layers.
+	public void draw(GPUCommandEncoder encoder, GPUTexture pictures) {
+		self.tiles.draw(encoder, pictures);
 	}
 }
 
@@ -159,7 +160,7 @@ public class CopiedObjects {
 			layers.push(i32(first + i));
 			copied.push(0);
 		}
-		self.objects = DrawnObjects(device, drawn.texture, layers, isAtOnce = true);
+		self.objects = DrawnObjects(device, layers, isAtOnce = true);
 		self.device = device;
 		self.drawn = drawn;
 		self.pictures = pictures;
@@ -172,7 +173,7 @@ public class CopiedObjects {
 			return;
 		}
 		GPUCommandEncoder encoder = self.device.createCommandEncoder();
-		self.objects.draw(encoder);
+		self.objects.draw(encoder, self.drawn.texture);
 		self.device.queue.submit(encoder.finish());
 		self.device.queue.waitIdle();
 		for (i64 i = 0; i < self.copied.length; i += 1) {

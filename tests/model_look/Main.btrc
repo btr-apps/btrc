@@ -32,7 +32,7 @@ void main(Vector<string> args) {
 	bool isNative = args.length > 2 && args[2] == "native";
 	GPUDevice device = isNative ? openNativeDevice() : GPUDevice.createSoftware(); try {
 	GPUTexture pictures = device.createTextureWithDesc(GPUTextureDesc(SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = 10)); try {
-		ModelTiles tiles = ModelTiles(device, pictures, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		ModelTiles tiles = ModelTiles(device, SIDE, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 		Vector<Handle<ModelTile>> all = [];
 		for model in [recordCrate(), recordPlayer(), cassette(), volumeKnob(), heart()] {
 			Console.print(f"{model.mesh.corners.length / 3} triangles, {model.parts.length} parts");
@@ -49,7 +49,7 @@ void main(Vector<string> args) {
 			tiles.advance(moments[row]);
 			i64 before = Clock.monotonicNanos();
 			GPUCommandEncoder encoder = device.createCommandEncoder();
-			tiles.draw(encoder);
+			tiles.draw(encoder, pictures);
 			device.queue.submit(encoder.finish());
 			device.queue.waitIdle();
 			Console.print(f"ten pictures took {f64(Clock.monotonicNanos() - before) / 1000000.0} ms");
@@ -67,7 +67,7 @@ void main(Vector<string> args) {
 			tiles.change(all[0], frame % 20 < 10, false);
 			i64 first = Measure.allocations();
 			tiles.advance(1.0 / 120.0);
-			tiles.draw(again);
+			tiles.draw(again, pictures);
 			i64 drawn = Measure.allocations();
 			device.queue.submit(again.finish());
 			device.queue.waitIdle();

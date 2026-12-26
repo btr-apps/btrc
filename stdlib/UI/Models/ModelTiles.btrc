@@ -1,11 +1,11 @@
 //! ModelTiles: the pictures of the models on a screen, which the GPU draws again only while something in them moves.
 //!
 //! ```btrc ignore
-//! ModelTiles tiles = ModelTiles(device, pictures, [0, 1, 2, 3]);
+//! ModelTiles tiles = ModelTiles(device, pictures.width, [0, 1, 2, 3]);
 //! Handle<ModelTile>? album = tiles.open(turntable, 36.0, 2.0, ModelLight.Day);
 //! tiles.change(album, isChosen = true, isNear = false);
 //! // In each frame, before the pass that shows the pictures:
-//! if (tiles.advance(seconds)) { tiles.draw(encoder); }
+//! if (tiles.advance(seconds)) { tiles.draw(encoder, pictures); }
 //! ```
 
 import Library.Core.Collections.Handle;
@@ -92,7 +92,8 @@ public class ModelTile {
 	public const i32 layer;
 	@realtime public i32 width { get; private set; } = 0;
 	@realtime public i32 height { get; private set; } = 0;
-	const RenderPassDesc pass;
+	/// What draws into the texture of now. Null before there is one, and while it doesn't have this layer.
+	RenderPassDesc? pass = null;
 	LoadedModel? shown = null;
 	ModelMotion? motion = null;
 	ModelLight light = ModelLight.Day;
@@ -101,9 +102,12 @@ public class ModelTile {
 	/// How often it was drawn. Whoever keeps a copy knows by it when to make a new one.
 	@realtime public i64 drawings { get; private set; } = 0;
 
-	ModelTile(i32 layer, Handle<GPUTexture> texture) {
+	ModelTile(i32 layer) {
 		self.layer = layer;
-		self.pass = RenderPassDesc([ColorAttachmentDesc(texture, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), arrayLayer = layer)]);
+	}
+
+	void drawInto(GPUTexture texture) {
+		self.pass = self.layer < texture.arrayLayers ? RenderPassDesc([ColorAttachmentDesc(texture.id, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), arrayLayer = self.layer)]) : null;
 	}
 
 	void show(LoadedModel shown, i32 width, i32 height, ModelLight light) {
@@ -127,7 +131,7 @@ public class ModelTile {
 	}
 }
 
-/// Draws models into layers of a texture, one for each picture. The texture belongs to whoever shows it.
+/// Draws models into layers of a texture, one for each picture. The texture belongs to whoever shows it, and can be another one in each frame.
 ///
 /// Its size is fixed: as many pictures as there are layers, and each at most as large as one. From the second frame on it allocates nothing,
 /// and it draws nothing while all models stand still. A pixel has its colors multiplied by its alpha, as numbers of sRGB, and the shadow of a
@@ -148,22 +152,23 @@ public class ModelTiles {
 	const RenderPassDesc litPass;
 	const RenderPassDesc largePass;
 	private i64 prepared = 0;
+	/// The texture that the pictures were drawn into last.
+	private Handle<GPUTexture> target = Handle<GPUTexture>();
 
-	/// Pictures in `layers` of `texture`, an array in the format RGBA8Unorm that can be drawn into.
-	public ModelTiles(GPUDevice device, GPUTexture texture, Vector<i32> layers) {
-		if (texture.format != GPUFormat.RGBA8Unorm) {
-			throw InvalidArgumentError("pictures of models need a texture in the format RGBA8Unorm");
+	/// Pictures in `layers` of the texture that `draw` gets, whose layers are at least `side` pixels wide and high.
+	public ModelTiles(GPUDevice device, i32 side, Vector<i32> layers) {
+		if (side < 1) {
+			throw InvalidArgumentError("pictures of models need layers of at least one pixel");
 		}
 		self.device = device;
 		self.shaders = ShaderCalls(device);
-		i32 side = Math.min(texture.width, texture.height);
 		self.side = side;
 		Vector<ModelTile> tiles = Vector<ModelTile>(layers.length);
 		for layer in layers {
-			if (layer < 0 || layer >= texture.arrayLayers) {
-				throw InvalidArgumentError(f"the texture has {texture.arrayLayers} layers, and none with the number {layer}");
+			if (layer < 0) {
+				throw InvalidArgumentError(f"no texture has a layer with the number {layer}");
 			}
-			tiles.push(ModelTile(layer, texture.id));
+			tiles.push(ModelTile(layer));
 		}
 		self.tiles = tiles;
 		i32 twice = side * 2;
@@ -302,18 +307,35 @@ public class ModelTiles {
 	}
 
 	/// Records the drawing of every picture that is old, outside of any pass. It records nothing when there is none.
-	public void draw(GPUCommandEncoder encoder) {
+	///
+	/// `texture` is an array in the format RGBA8Unorm that can be drawn into. When it isn't the one of the last call, whoever made it has copied
+	/// the pictures into it, and only that frame allocates. A picture whose layer it doesn't have yet stays old until it does.
+	public void draw(GPUCommandEncoder encoder, GPUTexture texture) {
+		if (self.target != texture.id) {
+			self.drawInto(texture);
+		}
 		for tile in self.tiles {
 			LoadedModel? shown = tile.shown;
 			ModelMotion? motion = tile.motion;
-			if (tile.isOld && shown != null && motion != null) {
-				self.drawTile(encoder, tile, shown, sceneOf(motion, tile.light, tile.width, tile.height));
+			RenderPassDesc? pass = tile.pass;
+			if (tile.isOld && shown != null && motion != null && pass != null) {
+				self.drawTile(encoder, tile, pass, shown, sceneOf(motion, tile.light, tile.width, tile.height));
 				tile.wasDrawn();
 			}
 		}
 	}
 
-	private void drawTile(GPUCommandEncoder encoder, ModelTile tile, LoadedModel shown, ModelScene scene) {
+	private void drawInto(GPUTexture texture) {
+		if (texture.format != GPUFormat.RGBA8Unorm || Math.min(texture.width, texture.height) < self.side) {
+			throw InvalidArgumentError(f"pictures of models need a texture in the format RGBA8Unorm with layers of {self.side} x {self.side} pixels");
+		}
+		for tile in self.tiles {
+			tile.drawInto(texture);
+		}
+		self.target = texture.id;
+	}
+
+	private void drawTile(GPUCommandEncoder encoder, ModelTile tile, RenderPassDesc pass, LoadedModel shown, ModelScene scene) {
 		GPUCall depth = GPU.call(depthColor);
 		encoder.beginRenderPassWithDesc(self.litPass);
 		for (u32 isSky = 0; isSky < 2; isSky += 1) {
@@ -328,7 +350,7 @@ public class ModelTiles {
 		self.shaders.draw(encoder, GPU.call(floorPlace, scene), GPU.call(floorColor, self.lit.texture.argument(), scene), 6);
 		encoder.endRenderPass();
 
-		encoder.beginRenderPassWithDesc(tile.pass);
+		encoder.beginRenderPassWithDesc(pass);
 		encoder.setViewport(Rect(0.0, 0.0, f64(tile.width), f64(tile.height)));
 		self.shaders.draw(encoder, GPU.call(tilePlace), GPU.call(tileColor, self.large.texture.argument()), 3);
 		encoder.endRenderPass();
