@@ -2,9 +2,10 @@
 
 import Library.Fonts.{FontFace, GlyphOutline};
 import Library.Geometry.Rect;
-import Library.UI.Drawn.ControlTexts;
+import Library.Image.Color;
+import Library.UI.Drawn.{ControlTexts, MovingWords};
 import Library.UI.Painter.DrawList;
-import Library.UI.Themes.{Glyph, TextSetter};
+import Library.UI.Themes.{Glyph, TextSetter, TextStyle};
 
 /// How far from its place a letter may be drawn, in pixels, before all of them are written again.
 const f64 LETTER_DRIFT = 1.0 / 256.0;
@@ -29,6 +30,14 @@ class NodeLetters {
 	private const Vector<i64> parts = [];
 	private i64 count = 0;
 	private PlacedSign? sign = null;
+	/// Which of the letters cross over, or null if all are at rest.
+	private WordChange? change = null;
+	/// Of a label: its text, how it was set, its color, how far to the right it began, and since when it has had this text, in seconds.
+	private string words = "";
+	private TextStyle? style = null;
+	private Color color = Color.black;
+	private f64 offset = 0.0;
+	private f64 changedAt = 0.0;
 	/// Where in a pixel the node was when they were written, how many pixels a point had, and which places in the texture counted.
 	private f64 left = 0.0;
 	private f64 top = 0.0;
@@ -42,7 +51,8 @@ class NodeLetters {
 	/// How many instances they need at most. A letter without anything to draw needs none.
 	i64 room {
 		get {
-			i64 room = self.sign == null ? 0 : 1;
+			WordChange? change = self.change;
+			i64 room = (self.sign == null ? 0 : 1) + (change == null ? 0 : change.leavingCount);
 			for (i64 i = 0; i < self.count; i += 1) {
 				room += self.texts[i].glyphs.length;
 			}
@@ -54,7 +64,40 @@ class NodeLetters {
 	void clear() {
 		self.count = 0;
 		self.sign = null;
+		self.change = null;
 		self.generation = -1;
+	}
+
+	/// Whether the label shows letters in `style`, so that they can cross over to others.
+	bool isSetIn(TextStyle style) {
+		TextStyle? last = self.style;
+		return self.count == 1 && self.texts[0].face != null && last != null && last == style;
+	}
+
+	/// Whether they can cross over to those of `now`, after `seconds` on the clock of the window: it's another text in the same style, and the
+	/// last one has been there long enough to be read.
+	bool canChange(ControlText now, f64 seconds) {
+		return self.isSetIn(now.style) && self.words != now.text && seconds - self.changedAt >= UNREAD_SECONDS;
+	}
+
+	/// Gives `change` the letters that are there, before others come.
+	void begin(WordChange change, i64 slot) {
+		change.begin(slot, self.texts[0], self.offset, self.color);
+	}
+
+	void keepFor(WordChange change) {
+		change.keep(self.texts[0], self.offset);
+	}
+
+	/// Remembers how the label shows `text`, which it has just been given, and which letters `change` lets come.
+	void remember(ControlText text, Color color, f64 offset, f64 seconds, WordChange? change) {
+		self.changedAt = self.words == text.text ? self.changedAt : seconds;
+		self.words = text.text;
+		self.style = text.style;
+		self.color = color;
+		self.offset = offset;
+		self.change = change;
+		change?.compare(self.texts[0], offset);
 	}
 
 	/// Adds `text`, which is on the part `at`, whose upper left corner is at `(x, y)` in the control. It has at most `lines` lines.
@@ -92,6 +135,10 @@ class NodeLetters {
 		self.top = y * scale - Math.floor(y * scale);
 		self.generation = rows.glyphs.generation;
 		i64 next = first;
+		WordChange? change = self.change;
+		if (change != null) {
+			next = change.writeLeaving(rows, next, u32(part + self.parts[0] + 2));
+		}
 		for (i64 i = 0; i < self.count; i += 1) {
 			PlacedText text = self.texts[i];
 			FontFace? face = text.face;
@@ -101,7 +148,8 @@ class NodeLetters {
 			u32 on = u32(part + self.parts[i]);
 			for (i64 at = 0; at < text.glyphs.length; at += 1) {
 				PlacedGlyph glyph = text.glyphs[at];
-				next += rows.setGlyph(next, on, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x) + lead, f64(glyph.y)) ? 1 : 0;
+				u32 to = change != null && change.isComing(at) ? on + 1 : on;
+				next += rows.setGlyph(next, to, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x) + lead, f64(glyph.y)) ? 1 : 0;
 			}
 		}
 		PlacedSign? sign = self.sign;

@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.UI.Drawn.ControlState;
-import Library.UI.Themes.Part;
+import Library.UI.Themes.{Look, Paint, Part};
 
 /// What the theme was asked for one part. The same question again needs no answer.
 struct Asked {
@@ -21,6 +21,18 @@ struct Asked {
 		part.windowHeight = before.part.windowHeight;
 		return Asked(self.piece, part, self.own, self.isQuiet) == before;
 	}
+}
+
+/// How many shadows `look` has inside the outline, or outside of it.
+i64 shadowCountOf(Look look, bool isInside) {
+	i64 count = 0;
+	Vector<Shadow>? depth = look.depth;
+	if (depth != null) {
+		for shadow in depth {
+			count += shadow.isInside == isInside ? 1 : 0;
+		}
+	}
+	return count;
 }
 
 /// What is drawn of one node: a run of parts, and a run of instances.

@@ -31,16 +31,16 @@ string shown(TextEdit edit) {
 	Expect.equal(shown(edit), "Late [Night]");
 	edit.type("Morning");
 	Expect.equal(shown(edit), "Late Morning|");
-	edit.type("\nand\tmore\u0007");
+	edit.type("\nand\tmore\u{7}");
 	Expect.equal(edit.text, "Late Morning and more");
 }
 
 @test void aLetterIsAllThatBelongsToIt() {
-	TextEdit edit = TextEdit("e\u0301👨‍👩‍👧🇫🇷x");
+	TextEdit edit = TextEdit("e\u{301}👨‍👩‍👧🇫🇷x");
 	press(edit, "Left Backspace", true);
-	Expect.equal(edit.text, "e\u0301👨‍👩‍👧x");
+	Expect.equal(edit.text, "e\u{301}👨‍👩‍👧x");
 	press(edit, "Backspace", true);
-	Expect.equal(edit.text, "e\u0301x");
+	Expect.equal(edit.text, "e\u{301}x");
 	press(edit, "Left", true);
 	Expect.equal(edit.caret, 0);
 	press(edit, "Delete", true);

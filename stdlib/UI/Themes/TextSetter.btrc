@@ -2,12 +2,13 @@
 
 import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Reactive.{Background, State};
-import Library.Fonts.{FontFace, FontFamily, FontFile, KeySigns};
+import Library.Fonts.{FontFace, FontFamily, FontFile, JoinedLetters, KeySigns};
+import Library.Fonts.System.SystemLetters;
 import Library.Geometry.Rect;
 import Library.System.App;
 import Library.UI.Layout.TextLines;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.TextStyle;
+import Library.UI.Themes.{DrawnTheme, Part, TextStyle};
 
 const i64 ELLIPSIS = 0x2026;
 /// Wider than any text, for one that never breaks by itself.
@@ -18,6 +19,8 @@ const f64 ROUNDING = 0.01;
 const f64 KEY_PEN = 0.018;
 const f64 KEY_PEN_GROWS = 0.0155;
 const i64 KEY_WEIGHTS = 9;
+/// From this weight on the system draws its letters in bold.
+const f64 BOLD = 600.0;
 
 /// A text's letters in their places. Whoever shows a text keeps one and has it filled again when the text or its place changes, and then it asks
 /// for no memory unless the text is longer than all before.
@@ -51,19 +54,24 @@ struct SetLine {
 
 /// Sets texts in the fonts of themes. An app has one for all its windows, since it keeps the fonts that it has loaded.
 ///
-/// A font is loaded in the background when a text needs it for the first time. Until it's there, `measure` counts all letters as equally
-/// wide, and `set` places none. `changed` goes up when a font has come, so a view that reads it is laid out again.
+/// A font is loaded in the background when a text needs it for the first time. Until it's there, the text has the nearest weight of its family.
+/// Without any of the family, `measure` counts all letters as equally wide, and `set` places none. `changed` goes up when a font has come, so a
+/// view that reads it is laid out again. `prepare` and `DrawnBackend.isReady` see to it that nobody sees a window without its letters.
 public class TextSetter {
 	/// How many fonts have come so far.
 	public const State<i64> changed = State<i64>(0);
 	private const Vector<LoadedFont> fonts = [];
 	private const Vector<LoadedFace> faces = [];
-	/// The signs of keys for texts of the weights 100 to 900.
-	private const Vector<KeySigns> signs = [];
+	/// What the fonts lack, for texts of the weights 100 to 900.
+	private const Vector<OtherLetters> others = [];
+	private const SystemLetters regular;
+	private const SystemLetters bold;
 
 	public TextSetter() {
+		self.regular = SystemLetters(false, self.changed);
+		self.bold = SystemLetters(true, self.changed);
 		for (i64 step = 1; step <= KEY_WEIGHTS; step += 1) {
-			self.signs.push(KeySigns(KEY_PEN + f64(step) * KEY_PEN_GROWS));
+			self.others.push(OtherLetters(KeySigns(KEY_PEN + f64(step) * KEY_PEN_GROWS), f64(step) * 100.0 >= BOLD ? self.bold : self.regular));
 		}
 	}
 
@@ -126,7 +134,7 @@ public class TextSetter {
 		i64 at = 0;
 		f64 before = 0.0;
 		while (at < text.length) {
-			i64 end = letterAt(text, at).end;
+			i64 end = wholeAt(text, at).end;
 			pen.addText(text, at, end);
 			if (x < (before + pen.next) * 0.5) {
 				return at;
@@ -147,9 +155,11 @@ public class TextSetter {
 		f64 size = style.size * type.size;
 		f64? own = type.cut;
 		f64? asked = style.cut;
-		FontFace? face = self.faceFor(type.shipped.sourceFor(style.weight), fit.axis, own != null ? own : asked != null ? asked : style.size);
+		FontSource source = type.shipped.sourceFor(style.weight);
+		var (axis, cut) = source.axesFor(fit.axis, own != null ? own : asked != null ? asked : style.size);
+		FontFace? face = self.faceFor(type.shipped, source, axis, cut);
 		// The numbers of the style are parts of its own size, and those of a line are parts of the font's.
-		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits, self.signsFor(style.weight));
+		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits, self.othersFor(style.weight));
 		if (face == null) {
 			return TextSetting(null, line, style.line * 0.75 - style.raised);
 		}
@@ -160,22 +170,53 @@ public class TextSetter {
 		return TextSetting(face, line, (style.line - ascent - descent) * 0.5 + ascent - style.raised);
 	}
 
-	/// The signs of keys that go with a text as heavy as `weight`.
-	@ui private KeySigns signsFor(f64 weight) {
-		return self.signs[Math.clamp(i64(Math.round(weight / 100.0)), 1, KEY_WEIGHTS) - 1];
+	/// Has the system draw the letters that texts have asked for since the last time. Whoever draws a frame calls it at the end.
+	@ui public void askSystem() {
+		self.regular.send();
+		self.bold.send();
 	}
 
-	/// The font of `source` at a weight and a cut, or null while it's made.
-	@ui private FontFace? faceFor(FontSource source, f64 axis, f64 cut) {
+	/// What a text as heavy as `weight` gets from elsewhere.
+	@ui private OtherLetters othersFor(f64 weight) {
+		return self.others[Math.clamp(i64(Math.round(weight / 100.0)), 1, KEY_WEIGHTS) - 1];
+	}
+
+	/// The font of `source` at a weight and a cut. While that is made, it's the one of `family` that is nearest to it, or null without any.
+	@ui private FontFace? faceFor(FontFamily family, FontSource source, f64 axis, f64 cut) {
+		FontFace? nearest = null;
+		f64 least = Math.inf();
+		bool isAsked = false;
 		for face in self.faces {
-			if (face.axis == axis && face.cut == cut && face.font.source.file == source.file) {
-				return face.face;
+			FontFace? made = face.face;
+			bool isSame = face.axis == axis && face.cut == cut && face.font.source.file == source.file;
+			if (isSame && made != null) {
+				return made;
+			}
+			isAsked = isAsked || isSame;
+			f64 distance = Math.abs(face.axis - axis) + Math.abs(face.cut - cut);
+			if (made != null && distance < least && family.has(face.font.source)) {
+				nearest = made;
+				least = distance;
 			}
 		}
-		LoadedFace made = LoadedFace(self.fontFor(source), axis, cut, self.changed);
-		self.faces.push(made);
-		made.make();
-		return null;
+		if (!isAsked) {
+			LoadedFace made = LoadedFace(self.fontFor(source), axis, cut, self.changed);
+			self.faces.push(made);
+			made.make();
+		}
+		return nearest;
+	}
+
+	/// Starts to load the fonts that `theme` has for the texts of a window. An app does it before anything else: they are read while the window is
+	/// made, and are there for its first frame.
+	@ui public void prepare(DrawnTheme theme, ThemeMode mode) {
+		Part part = Part();
+		part.theme = theme;
+		part.mode = mode;
+		for role in [Font.Body, Font.Headline, Font.LargeTitle, Font.Title, Font.Subheadline, Font.Caption] {
+			self.settingOf(theme.text(Piece.Window, role, TextUse.Control, part));
+		}
+		self.settingOf(theme.text(Piece.Button, Font.Body, TextUse.Control, part));
 	}
 
 	@ui private LoadedFont fontFor(FontSource source) {
@@ -190,9 +231,12 @@ public class TextSetter {
 		return font;
 	}
 
-	/// Whether a font that a text needs is still on its way.
+	/// Whether a font or a letter that a text needs is still on its way.
 	@ui public bool isWaiting {
 		get {
+			if (self.regular.isWaiting || self.bold.isWaiting) {
+				return true;
+			}
 			for face in self.faces {
 				if (face.face == null && face.error == "" && face.font.error == "") {
 					return true;
@@ -215,8 +259,24 @@ public class TextSetter {
 					return face.error;
 				}
 			}
-			return "";
+			return self.regular.error != "" ? self.regular.error : self.bold.error;
 		}
+	}
+}
+
+/// What the fonts lack: the signs of keys, which are drawn here, and all else from the system.
+class OtherLetters implements ILetterSource {
+	private const KeySigns keys;
+	private const SystemLetters system;
+
+	OtherLetters(KeySigns keys, SystemLetters system) {
+		self.keys = keys;
+		self.system = system;
+	}
+
+	public OtherLetter? letterFor(string text, i64 start, i64 end) {
+		OtherLetter? key = self.keys.letterFor(text, start, end);
+		return key != null ? key : self.system.letterFor(text, start, end);
 	}
 }
 
@@ -309,7 +369,7 @@ class LoadedFace {
 		if (text.byteAt(at) == '\n') {
 			return isLast ? cutLineAt(setting, text, start, width) : SetLine(end, at + 1, endWidth);
 		}
-		TextLetter letter = letterAt(text, at);
+		TextLetter letter = wholeAt(text, at);
 		if (isBreakingSpace(letter.code)) {
 			pen.addText(text, at, letter.end);
 			at = letter.end;
@@ -349,7 +409,7 @@ class LoadedFace {
 	i64 end = start;
 	f64 endWidth = dots.length;
 	while (at < text.length && text.byteAt(at) != '\n') {
-		TextLetter letter = letterAt(text, at);
+		TextLetter letter = wholeAt(text, at);
 		pen.addText(text, at, letter.end);
 		at = letter.end;
 		if (isBreakingSpace(letter.code)) {
@@ -371,4 +431,10 @@ class LoadedFace {
 	FontPen pen = FontPen(setting.face, setting.line);
 	pen.addText(text, start, end);
 	return pen;
+}
+
+/// The letter at the byte `at` of `text`, or the word there if its letters join.
+@ui TextLetter wholeAt(string text, i64 at) {
+	TextLetter letter = letterAt(text, at);
+	return isJoined(i64(letter.code)) ? TextLetter(letter.code, letter.columns, wholeEnd(text, at)) : letter;
 }
