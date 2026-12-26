@@ -17,11 +17,11 @@ const f64 PEN_TOLERANCE = 0.0004;
 const i64 MOST_PEN_STEPS = 32;
 
 /// Reads the letters and numbers of a path. It takes them as closely written as SVG allows, such as `a1 1 0 01.5.5`.
-struct PathText {
+struct PathLetters {
 	private const string text;
 	private i64 at = 0;
 
-	PathText(string text) {
+	PathLetters(string text) {
 		self.text = text;
 	}
 
@@ -112,7 +112,7 @@ public class LinePath {
 		self.points.truncate(0);
 		self.ends.truncate(0);
 		self.isClosed.truncate(0);
-		PathText text = PathText(path);
+		PathLetters text = PathLetters(path);
 		u8 command = 'M';
 		f64 x = 0.0;
 		f64 y = 0.0;
