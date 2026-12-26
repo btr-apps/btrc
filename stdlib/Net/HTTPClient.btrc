@@ -27,6 +27,9 @@ import Library.Net.WebSocket;
 /// The headers and the body of a request belong to the client from the call on, which saves a copy of them. A program that needs them again
 /// gives it a `clone`.
 ///
+/// Headers and texts are strings, which nothing wipes: a token in one stays in memory after the request, until that is used for something
+/// else. An error names a URL without its user part and its query, and never quotes a header.
+///
 /// Proxy settings, of the system or in the environment, aren't read.
 ///
 /// On the web the browser sends the request as it does for every page. The server has to allow the page to read the answer if it's another
@@ -51,14 +54,14 @@ public class HTTPClient {
 	private static (URL, u16) validateURL(string urlText) {
 		URL url = URL.parse(urlText);
 		if (url.scheme != "http" && url.scheme != "https") {
-			throw InvalidArgumentError(f"unsupported URL scheme '{url.scheme}' (expected 'http' or 'https')");
+			throw InvalidArgumentError("the URL of an HTTP request begins with 'http://' or 'https://'");
 		}
 		if (!url.hasAuthority || url.host.isEmpty) {
-			throw FormatError(f"HTTP URL missing host: '{urlText}'");
+			throw FormatError("HTTP URL missing host");
 		}
 		u16? effPort = url.effectivePort;
 		if (effPort == null || effPort == u16(0)) {
-			throw FormatError(f"HTTP URL missing or invalid port: '{urlText}'");
+			throw FormatError("HTTP URL missing or invalid port");
 		}
 		return (url, effPort);
 	}
@@ -88,10 +91,10 @@ public class HTTPClient {
 	///
 	/// A server that refuses the request, with a status of 300 or more, before it has all of it gets no more of it.
 	@exclusive @send public HTTPResponse send(HTTPMethod method, string urlText, @exclusive MemoryRange<u8>? body = null, @exclusive HTTPHeaders? headers = null) {
-		if (HTTPClient.handsOver(method, headers)) {
-			throw PlatformError("HTTPClient.send", path = urlText, kind = ErrorKind.Unsupported, detail = "the answer to this call would turn the connection into something else; use sendOverTransport for CONNECT and for an upgrade");
-		}
 		var (url, port) = HTTPClient.validateURL(urlText);
+		if (HTTPClient.handsOver(method, headers)) {
+			throw PlatformError("HTTPClient.send", path = url.withoutSecrets(), kind = ErrorKind.Unsupported, detail = "the answer to this call would turn the connection into something else; use sendOverTransport for CONNECT and for an upgrade");
+		}
 		HTTPCall call = HTTPCall(url, port, true, self.newDeadline(), HTTPRequest(method, "", headers, body));
 		for (i64 hops = 0; true; hops += 1) {
 			call = self.transport.run(call);
@@ -176,7 +179,7 @@ public class HTTPClient {
 	@exclusive @send public WebSocketSender webSocket(string urlText, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen, @exclusive HTTPHeaders? headers = null) {
 		URL named = URL.parse(urlText);
 		if (named.scheme != "ws" && named.scheme != "wss") {
-			throw InvalidArgumentError(f"unsupported URL scheme '{named.scheme}' (expected 'ws' or 'wss')");
+			throw InvalidArgumentError("the URL of a web socket begins with 'ws://' or 'wss://'");
 		}
 		// The opening is an HTTP request: `ws` goes over http, and `wss` over https.
 		var (url, port) = HTTPClient.validateURL(f"http{named.toString().sliceFrom(2)}");

@@ -1,6 +1,21 @@
 //! App: what a program knows of the app that it is, starting with the files that it brought with it.
+//! ```btrc
+//! import Library.Core.Concurrency.MainQueue;
+//! import Library.System.App;
+//!
+//! void main() {
+//! 	Run loading = App.file("help/start.txt").load((bytes) => { Console.print(string.fromBytes(bytes)); });
+//! 	while (!loading.isDone) { MainThread.waitForValues(1000000000); }
+//! 	Console.print(loading.error);
+//! 	// => App.file 'help/start.txt': the app brings no such file. It has none: `files` under [app] in btrc.toml names the files and folders that it brings
+//! }
+//! ```
+//!
+//! What draws a window or answers a click can't wait for a file. It calls `load`, which returns at once. A job, and a program without a
+//! window, can wait, and reads with `readBytes`, `readText` or `openRead`.
 
 import Library.Core.Bytes.ByteStream;
+import Library.Core.Reactive.Background;
 import Library.System.AppFilesBackend;
 
 /// How many of the app's files an error names.
@@ -15,18 +30,38 @@ public struct AppFile {
 		self.name = name;
 	}
 
+	/// Reads the whole file in the background, and then calls `use` on the thread of the window with the bytes, which are its own. On the web
+	/// they come over the network, and the page goes on meanwhile. This returns at once. If the file can't be read, `error` of what this
+	/// returns says why, and nobody else does. Only a browser also notes in its console what a server doesn't have.
+	///
+	/// A window that can close before it has the file cancels the work then, or has `@weak(self)` in `use`.
+	public Run load(@ui Function<void(MemoryRange<u8>)> use) {
+		AppFile file = self;
+		return loadAppFile(self.name, () => file.readBytes(), use);
+	}
+
 	/// Where the file is, for what only takes a path. It's `null` on Android, which keeps the file inside the app's package, and on the
-	/// web, where it comes over the network. A program that wants to run everywhere uses `openRead`, `readBytes` and `readText`.
+	/// web, where it comes over the network. A program that wants to run everywhere uses `load`, or the calls that read.
 	/// Nothing should write to this path: the app may not be allowed to, and an update of the app replaces the file.
-	public string? path { get => appFilePath(self.name); }
+	public string? path {
+		get {
+			string? place = appFilePath(self.name);
+			if (place != null) {
+				self.find();
+			}
+			return place;
+		}
+	}
 
 	/// Opens the file for reading. The caller closes the stream.
 	public IByteStream openRead() {
+		self.find();
 		return openAppFile(self.name);
 	}
 
 	/// Reads the whole file into a buffer of its own, which the caller may change.
 	public MemoryRange<u8> readBytes() {
+		self.find();
 		return readAppFile(self.name);
 	}
 
@@ -34,32 +69,33 @@ public struct AppFile {
 	public string readText() {
 		return string.fromBytes(self.readBytes());
 	}
+
+	private void find() {
+		if (!hasAppFile(self.name)) {
+			throw noSuchFile(self.name, appFileNames());
+		}
+	}
 }
 
 /// The app that this program is.
 public class App {
 	/// The file `name` that the app brings with it: one that `files` under [app] in its btrc.toml names, or one in a folder that is
 	/// named there. `name` is the path from the folder with btrc.toml, with `/` on every system, as in `App.file("help/start.txt")`.
-	/// Upper and lower case count on most systems, so write it as the file's name is. Throws `ErrorKind.NotFound` if the app has no
-	/// such file, and says which ones it has.
+	/// Upper and lower case count on most systems, so write it as the file's name is. This only names the file, and whatever reads it
+	/// fails with `ErrorKind.NotFound` if the app has no such file, and says which ones it has.
 	///
-	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. Reading one waits for the disk, and
-	/// on the web for the network, so do it in a background job. The handler of an event can't wait for the network there: see
-	/// `Runtime.canWait`.
+	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. `load` is there for everything with a
+	/// window. The calls that read wait for the disk, and on the web for the network. The handler of an event in a page with one thread
+	/// can't wait, and they throw `ErrorKind.Unsupported` there: see `Runtime.canWait`.
 	public static AppFile file(string name) {
-		if (!hasAppFile(name)) {
-			throw PlatformError("App.file", path = name, kind = ErrorKind.NotFound, detail = f"the app brings no such file. {brought()}");
-		}
 		return AppFile(name);
 	}
 }
 
-/// What the app has in place of a file that it doesn't have.
-string brought() {
-	Vector<string> names = appFileNames();
-	if (names.isEmpty) {
-		return "It has none: `files` under [app] in btrc.toml names the files and folders that it brings";
-	}
+/// The error of a file that the app doesn't have, with the `names` of what it has.
+PlatformError noSuchFile(string name, Vector<string> names) {
 	string more = names.length > NAMED_FILES ? f" and {names.length - NAMED_FILES} more" : "";
-	return f"It has {string.join(names.slice(0, Math.min(names.length, NAMED_FILES)), ", ")}{more}";
+	string brought = names.isEmpty ? "none: `files` under [app] in btrc.toml names the files and folders that it brings"
+		: f"{string.join(names.slice(0, Math.min(names.length, NAMED_FILES)), ", ")}{more}";
+	return PlatformError("App.file", path = name, kind = ErrorKind.NotFound, detail = f"the app brings no such file. It has {brought}");
 }

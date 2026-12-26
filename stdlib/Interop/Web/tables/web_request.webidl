@@ -13,5 +13,6 @@ interface XMLHttpRequest {
   undefined setRequestHeader(ByteString name, ByteString value);
   DOMString? send(Uint8Array body);
   ByteString getAllResponseHeaders();
+  undefined abort();
   undefined addEventListener(DOMString type, AnswerListener callback, boolean capture);
 };

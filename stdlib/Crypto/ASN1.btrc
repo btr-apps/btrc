@@ -63,7 +63,7 @@ const u32 UNICODE_SURROGATE_MIN = 0xD800;
 const u32 UNICODE_SURROGATE_MAX = 0xDFFF;
 const u32 UNICODE_MAX_SCALAR = 0x10FFFF;
 
-/// A decoded X.690 DER element.
+/// A decoded X.690 DER element. Its bytes are in the memory that was read, so they change with that.
 public struct ASN1Element {
 	/// The identifier octet.
 	public const u8 tag;

@@ -80,17 +80,18 @@ public class File implements IByteStream {
 		return File(PlatformFileHandle.openReadWrite(path), path);
 	}
 
-	/// Opens or creates a file for writing (truncating any existing contents).
+	/// Opens or creates a file for writing (truncating any existing contents). Only a new file gets `mode`: one that is there keeps its own, so
+	/// whoever could read it can read what is written now. For keys and passwords, use `atomicWrite` with a mode, or `createNew`.
 	public static File openWrite(string path, u32 mode = 0o644) {
 		return File(PlatformFileHandle.openWrite(path, mode), path);
 	}
 
-	/// Opens or creates a file for appending at the end.
+	/// Opens or creates a file for appending at the end. Only a new file gets `mode`.
 	public static File openAppend(string path, u32 mode = 0o644) {
 		return File(PlatformFileHandle.openAppend(path, mode), path, appends = true);
 	}
 
-	/// Creates or truncates a file for reading and writing.
+	/// Creates or truncates a file for reading and writing. Only a new file gets `mode`, as with `openWrite`.
 	public static File create(string path, u32 mode = 0o644) {
 		return File(PlatformFileHandle.create(path, mode), path);
 	}
