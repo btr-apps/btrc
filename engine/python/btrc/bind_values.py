@@ -339,7 +339,11 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     if not kind:
         return None
     u16, rp = cls._mp("rawU16"), cls._mp("rawPtr")
-    ok = (cls._has_rule(kind, ref, "inp")
+    if kind == "text" and ref.pointers == 1 and cls._buf_elem(ref) == u16:
+        kind = "utf16"  # A string for the program, and units for C
+    elif kind == "text" and cls._has_rule("object_text", ref, "inp"):
+        kind = "object_text"
+    ok = (kind == "utf16" or cls._has_rule(kind, ref, "inp")
           or (kind == "text" and ref.pointers == 1 and not cls.has_handle(ref)
               and cls._buf_elem(ref) in cls.surf.bytes)
           or (kind == "wide_text" and ref.pointers == 1 and cls._buf_elem(ref) == u16)
@@ -347,10 +351,12 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     check_bind(not ok, f"{kind} override on incompatible '{p.name or pname}' of '{sym_key}'")
     is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
     bt, raw_t, elem = (
-        (cls._mp("textType"), rp, "") if kind == "text" else
+        (cls._mp("textType"), rp, "") if kind in ("text", "object_text") else
+        (cls._mp("textType"), cls._addr(u16), u16) if kind == "utf16" else
         (cls._range(u16, ref), cls._addr(u16), u16)
         if kind == "wide_text" else (cls._mp("vecType").format(elem=cls._mp("textType")), cls._mp("ptrListType"), ""))
-    return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, is_null, elem_type=elem)
+    return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, is_null, elem_type=elem,
+                      check="" if ref.is_const else "own text")  # C can write into it
 
 
 def add_receiver(cls, fn, sym_key: str, taken: set[str], params: list[BoundParam]) -> None:
