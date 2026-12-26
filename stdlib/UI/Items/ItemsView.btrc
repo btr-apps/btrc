@@ -209,7 +209,9 @@ class ItemsView<T> {
 		f64 highest = Math.inf();
 		for slot in self.slots {
 			host.tree.setVisible(slot.view.handle, slot.index >= 0 || slot.isHeld);
-			setSides(host.tree, slot.view.handle, self.inside);
+			if (!slot.view.isControl) {
+				setSides(host.tree, slot.view.handle, self.inside);
+			}
 			if (slot.index >= 0) {
 				self.place(host, slot, places, from);
 				if (slot.start + slot.step > from && slot.start < highest) {
@@ -545,8 +547,10 @@ class ItemsView<T> {
 
 	private void place(ControlHost host, ItemSlot<T> slot, ItemPlaces places, f64 from) {
 		Rect at = places.at(slot.index);
-		if (self.outside > 0.0) {
-			at = Rect(at.x + self.outside, at.y, Math.max(0.0, at.width - 2.0 * self.outside), at.height);
+		// A row that is only a text or a control has nothing in it that could keep off its sides, so all of the margin is around it.
+		f64 side = self.outside + (slot.view.isControl ? self.inside : 0.0);
+		if (side > 0.0) {
+			at = Rect(at.x + side, at.y, Math.max(0.0, at.width - 2.0 * side), at.height);
 		}
 		slot.start = places.isSideways ? at.x : at.y;
 		slot.step = places.stepOf(slot.index);
@@ -602,7 +606,9 @@ class ItemsView<T> {
 		view.mount(host, self.node);
 		// The list says how large a cell is, also of one that would fill the room of a row.
 		host.tree.setFlexGrow(view.handle, 0.0);
-		setSides(host.tree, view.handle, self.inside);
+		if (!view.isControl) {
+			setSides(host.tree, view.handle, self.inside);
+		}
 		self.slots.push(ItemSlot<T>(item, view));
 		return self.slots.length - 1;
 	}
@@ -764,7 +770,7 @@ class ItemsView<T> {
 	/// Lets a click on a cell select its item, and shows whether it is. A cell that has its own handler or colour keeps it. A
 	/// menu selects the item in any case, unless it's one of those that are selected.
 	private void letSelect(View cell, Item<T> item, Selection selection) {
-		cell.withAll((host, node) => {
+		cell.onSurface((host, node) => {
 			host.onMenuOpened(node, () => {
 				bool isNew = !selection.has<T>(item.key);
 				if (isNew) {
