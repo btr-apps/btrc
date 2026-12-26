@@ -46,6 +46,11 @@ class PlatformChildPipe {
 		self.ends.close();
 	}
 
+	/// The end that this program keeps.
+	i32 ownFd() {
+		return self.isInput ? self.ends.writer.raw() : self.ends.reader.raw();
+	}
+
 	i32 childFd() {
 		return self.isInput ? self.ends.reader.raw() : self.ends.writer.raw();
 	}
