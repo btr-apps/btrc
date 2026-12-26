@@ -1,0 +1,201 @@
+//! Externs: the declarations through which a module calls what is foreign.
+
+import Binder.{Bound, Templates};
+
+/// A parameter as C has it: one of the wrapper's, or the length of one.
+struct ForeignParameter {
+	const i64 place;
+	/// None for a length.
+	const BoundParameter? parameter;
+	const string name;
+	const string cType;
+	const string lengthType;
+	const bool isBoth;
+
+	ForeignParameter(i64 place, string name, string cType, BoundParameter? parameter = null, string lengthType = "", bool isBoth = false) {
+		self.place = place;
+		self.name = name;
+		self.cType = cType;
+		self.parameter = parameter;
+		self.lengthType = lengthType;
+		self.isBoth = isBoth;
+	}
+}
+
+/// The name in a module for a function that keeps or ends an object.
+string helperName(string symbol) {
+	StringBuilder made = StringBuilder();
+	bool isBetween = false;
+	for (i64 at = 0; at < symbol.length; at += 1) {
+		u8 letter = symbol.byteAt(at);
+		bool isKept = letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' || letter >= '0' && letter <= '9';
+		if (isKept) {
+			if (isBetween && made.length > 0) {
+				made.appendByte('_');
+			}
+			made.appendByte(letter);
+		}
+		isBetween = !isKept;
+	}
+	return "hlp_" + (made.length == 0 ? "fn" : made.toString());
+}
+
+/// Writes the declarations of the functions of one module.
+class ExternWriter {
+	private const Templates texts;
+	private const Map<string, ForeignFunction> functions;
+	/// What reads the declarations: `c`, `java`, or another one for the web.
+	private const string reader;
+	private const string objectType;
+	private const string selectorType;
+	/// The helpers that the module has already.
+	private const Set<string> written = Set<string>();
+
+	ExternWriter(Templates texts, Map<string, ForeignFunction> functions, string reader, string objectType, string selectorType) {
+		self.texts = texts;
+		self.functions = functions;
+		self.reader = reader;
+		self.objectType = objectType;
+		self.selectorType = selectorType;
+	}
+
+	private string parameter(string template, string cType, string type, string name, i64 count = 0) {
+		return self.texts.fill("module", template, {"c_type": cType, "raw_type": type, "name": name, "count": f"{count}"});
+	}
+
+	/// The declaration of a function that keeps or ends the objects of a class, or "" if the module has it already.
+	string helper(string symbol, HandleClass handle) {
+		bool isLending = symbol == handle.lends;
+		if (symbol.isEmpty || !self.written.add(symbol)) {
+			return "";
+		}
+		string nothing = self.texts.part("module", "rawVoid");
+		Map<string, string> given = {"raw_name": helperName(symbol), "raw_result": nothing};
+		if (self.reader != "c") {
+			given["symbol"] = quotable(symbol, "symbol");
+			given["raw_params"] = self.parameter("abiParam", quotable(handle.rawType, "abi"), handle.rawType, "h_raw");
+			return self.texts.fill("module", self.reader == "java" ? "jniHelperBridge" : "wasmHelperBridge", given);
+		}
+		ForeignFunction? known = self.functions[symbol];
+		string type = isLending ? self.objectType : handle.cType;
+		if (known != null && known.tagged.length > 0 && !isLending && !handle.hasOwnType) {
+			type = known.tagged[0];
+		}
+		given["raw_params"] = self.parameter("abiParam", self.texts.checkedType(type), handle.rawType, "h_raw");
+		given["symbol"] = self.texts.checkedName(symbol);
+		given["c_result"] = self.texts.checkedType(known == null ? nothing : known.result);
+		return self.texts.fill("module", "cBridge", given);
+	}
+
+	/// The parameters of a function in the order of C.
+	private Vector<ForeignParameter> ordered(BoundFunction function) {
+		Vector<ForeignParameter> made = [];
+		bool isC = function.kind == "c_fn" || function.isMessage;
+		for each in function.parameters {
+			if (!isC || each.role != "objc_self") {
+				made.push(ForeignParameter(each.place, each.name, each.cType, each));
+			}
+		}
+		ForeignFunction? known = self.functions[function.key] || self.functions[function.name];
+		for each in function.parameters {
+			if (!isC || each.lengthPlace < 0 || !["buffer", "text", "utf16", "inout_buffer", "handle"].contains(each.role)) {
+				continue;
+			}
+			string type = each.lengthCType;
+			if (type.isEmpty && known != null && each.lengthPlace < known.types.length) {
+				type = known.types[each.lengthPlace];
+			}
+			if (!type.isEmpty) {
+				made.push(ForeignParameter(each.lengthPlace, each.name, type, lengthType = each.lengthType, isBoth = each.role == "inout_buffer"));
+			}
+		}
+		made.sortByKey((ForeignParameter each) => each.place);
+		return made;
+	}
+
+	private string length(BoundFunction function, ForeignParameter each, string cType) {
+		string whole = self.texts.part("module", "rawI64");
+		string name = f"{each.name}_len";
+		if (each.isBoth) {
+			return self.parameter("abiInoutParam", cType, self.texts.fill("module", "addrType", {"elem": each.lengthType}), name);
+		}
+		return self.parameter("abiParam", cType, function.isMessage && !each.lengthType.isEmpty ? each.lengthType : whole, name);
+	}
+
+	private string templateOf(BoundParameter each) {
+		switch (each.check) {
+			case "const_ptr":
+				return "abiPtrParam";
+			case "in_union":
+				return "abiUnionParam";
+			case "out_struct":
+				return "abiOutStructParam";
+			case "in_structs":
+				return "abiArrayParam";
+			case "inout_structs":
+				return "abiInoutArrayParam";
+			case "c_constant":
+				return "abiConstantParam";
+			case "inside":
+				return "abiInsideParam";
+			default:
+				return each.role == "inout_scalar" || each.role == "out_scalar" ? "abiInoutParam" : "abiParam";
+		}
+	}
+
+	private string bridgeOf(BoundFunction function) {
+		if (!function.table.isEmpty) {
+			return "pointerBridge";
+		}
+		if (function.isMethod) {
+			return "methodBridge";
+		}
+		switch (function.kind) {
+			case "c_fn":
+				return "cBridge";
+			case "objc_msg":
+				return "objcBridge";
+			case "jvm_fn":
+				return function.name == "<init>" ? "jniCtorBridge" : function.isStatic ? "jniClsBridge" : "jniInstBridge";
+			default:
+				return "wasmBridge";
+		}
+	}
+
+	string declaration(BoundFunction function) {
+		Vector<string> parameters = [];
+		string pointer = self.texts.pointer;
+		if (!function.table.isEmpty) {
+			parameters.push(self.texts.part("library", "atParam"));
+		}
+		if (function.isMessage) {
+			parameters.push(self.parameter("abiParam", self.objectType.isEmpty ? pointer : self.texts.checkedType(self.objectType), pointer, "recv_obj"));
+			parameters.push(self.parameter("abiParam", self.selectorType.isEmpty ? pointer : self.texts.checkedType(self.selectorType), pointer, "cmd_sel"));
+		}
+		bool isC = function.kind == "c_fn" || function.isMessage;
+		for each in self.ordered(function) {
+			string cType = isC ? self.texts.checkedType(each.cType) : quotable(each.cType, "abi");
+			BoundParameter? parameter = each.parameter;
+			parameters.push(parameter == null ? self.length(function, each, cType) : self.parameter(self.templateOf(parameter), cType, parameter.rawType, parameter.name, parameter.count));
+		}
+		string result = isC ? self.texts.checkedType(function.cResult) : quotable(function.cResult, "abi");
+		Map<string, string> given = placeOf(self.texts, function);
+		given["owner"] = quotable(function.owner, "owner");
+		given["symbol"] = function.kind == "c_fn" ? self.texts.checkedName(function.name) : quotable(function.name, "symbol");
+		given["sig"] = quotable(function.signature, "sig");
+		given["c_result"] = result + (function.kind == "idl_fn" && function.isNullable ? "?" : "");
+		given["raw_result"] = function.rawResult;
+		given["raw_name"] = function.rawName;
+		given["raw_params"] = string.join(parameters, ", ");
+		return self.texts.fill("module", self.bridgeOf(function), given);
+	}
+}
+
+/// Where an object has a method, each part as one that C can have there.
+Map<string, string> placeOf(Templates texts, BoundFunction function) {
+	Map<string, string> made = Map<string, string>();
+	for name, said in function.method {
+		made[name] = name == "object" || name == "functions" ? texts.checkedType(said) : quotable(said, name);
+	}
+	return made;
+}
