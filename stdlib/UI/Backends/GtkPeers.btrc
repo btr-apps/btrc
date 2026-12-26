@@ -12,8 +12,6 @@ import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
 
-/// What the style sheet leaves free above and below the text of a label, together.
-const f64 LABEL_MARGIN = 4.0;
 /// How long a document of a scroll view is at most. GTK draws what is in it with 32-bit numbers, which are exact to a
 /// sixteenth of a point up to here.
 const f64 LONGEST_DOCUMENT = 1000000.0;

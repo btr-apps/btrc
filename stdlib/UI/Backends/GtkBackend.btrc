@@ -393,7 +393,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (rect == null) {
 			return;
 		}
-		i64 room = self.labelTexts.linesFor(node, rect.height - LABEL_MARGIN);
+		i64 room = self.labelTexts.linesFor(node, rect.height);
 		peer.showLines(room == 0 ? peer.mostLines : peer.mostLines == 0 ? room : Math.min(room, peer.mostLines));
 	}
 

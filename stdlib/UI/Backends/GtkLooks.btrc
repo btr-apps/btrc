@@ -146,10 +146,9 @@ string swapClass(GtkObject widget, string before, string name) {
 	return name;
 }
 
-/// The room beside and above the text of a label is the layout's.
+/// What the backend's own widgets look like.
 string controlSheet() {
 	return string.join([
-		"label.btrc { padding: 2px 4px; }",
 		// As `AdwComboRow` shows a choice, with its arrow where the other controls of the form end.
 		"dropdown.btrc.flat > button { font-weight: normal; }",
 		"dropdown.btrc.flat:dir(ltr) > button { margin-right: -10px; }",

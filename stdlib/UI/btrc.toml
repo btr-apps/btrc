@@ -468,7 +468,7 @@ symbols = [
 	"adw_toggle_group_new", "adw_toggle_group_add", "adw_toggle_group_remove_all", "adw_toggle_group_set_active",
 	"adw_toggle_group_get_active", "adw_toggle_group_get_n_toggles", "adw_toggle_new", "adw_toggle_set_label",
 	"gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version", "gtk_get_micro_version",
-	"g_main_context_iteration", "g_main_context_wakeup", "g_source_remove", "g_set_prgname",
+	"g_main_context_iteration", "g_main_context_wakeup", "g_timeout_source_new", "g_source_set_ready_time", "g_source_attach", "g_main_context_find_source_by_id", "g_source_remove", "g_set_prgname",
 	"g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect", "g_value_set_boolean",
 	"g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_make", "g_value_set_enum", "g_value_put_flag",
 	"g_bytes_new", "g_list_model_get_n_items", "g_list_model_get_object", "g_list_store_new", "g_list_store_append",
@@ -584,6 +584,8 @@ GtkEvent = { types = ["GdkEvent"], retain = "gdk_event_ref", release = "gdk_even
 GtkNode = { types = ["GskRenderNode"], release = "gsk_render_node_unref", nullable = true }
 GtkPath = { types = ["GskPath"], release = "gsk_path_unref" }
 GtkPathBuilder = { types = ["GskPathBuilder"], release = "gsk_path_builder_unref" }
+# Any thread may make it ready.
+GtkSource = { types = ["GSource"], retain = "g_source_ref", release = "g_source_unref", send = true }
 GtkStroke = { types = ["GskStroke"], release = "gsk_stroke_free" }
 GtkDownloader = { types = ["GdkTextureDownloader"], release = "gdk_texture_downloader_free" }
 GtkTextLooks = { types = ["PangoAttrList"], retain = "pango_attr_list_ref", release = "pango_attr_list_unref" }
@@ -641,6 +643,10 @@ gtk_event_controller_legacy_new.thread = "ui"
 gtk_menu_button_new.thread = "ui"
 gtk_file_filter_get_type.thread = "ui"
 g_timeout_add.thread = "ui"
+g_timeout_source_new = { thread = "ui", result = "owned" }
+g_source_set_callback = { parameters = { notify = "null" } }
+g_source_attach = { parameters = { context = "null" } }
+g_main_context_find_source_by_id = { thread = "ui", parameters = { context = "null" } }
 g_main_context_iteration = { parameters = { context = "null" } }
 g_main_context_wakeup = { thread = "ui", parameters = { context = "null" } }
 g_closure_new_simple = { thread = "ui", parameters = { data = "null" } }
@@ -783,6 +789,15 @@ c-result = "gboolean"
 result = "i32"
 params = [{ name = "user_data", role = "context", c-type = "void *" }]
 calls = [{ name = "g_timeout_add", symbol = "g_timeout_add", fn = "function", ctx = "data" }]
+
+# What takes the values of other threads, whose functions may use a lock.
+[[native.bindings.callbacks]]
+name = "GtkTaking"
+thread = "caller"
+c-result = "gboolean"
+result = "i32"
+params = [{ name = "user_data", role = "context", c-type = "void *" }]
+calls = [{ name = "g_source_set_callback", symbol = "g_source_set_callback", fn = "func", ctx = "data" }]
 
 # The answer of a file dialog, or of the clipboard, which another program can have.
 [[native.bindings.callbacks]]
