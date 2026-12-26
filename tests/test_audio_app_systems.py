@@ -103,7 +103,7 @@ class AppTests(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop("SDKROOT", None)
             if sdk is not None:
-                os.environ["SDKROOT"] = str(sdk.root)
+                os.environ.update(SDKROOT=str(sdk.root), BTRC_CC=native_sdks._script(folder / "cc", list(sdk.compiler)))
             result = build(package, Path(STORE.name), jobs=2, target=target, check_only=True)
         self.assertEqual(result.diagnostics, [], result.diagnostics)
 

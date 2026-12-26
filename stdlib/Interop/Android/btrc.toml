@@ -1,7 +1,7 @@
 # The log of Android, and the app that a program is there: its context, its activity, and what the user lets it do.
 [package]
 name = "Library.Interop.Android"
-stdlib = ["Library.Core"]
+stdlib = ["Library.Core", "Library.Interop.Posix"]
 
 # Generated bindings of `android/log.h`.
 
@@ -21,6 +21,7 @@ os = ["android"]
 sdk-jar = ["platforms/android-36/android.jar"]
 symbols = [
 	"android/content/Context.checkSelfPermission", "android/content/Context.getPackageManager", "android/content/Context.getPackageName",
+	"android/content/Context.getFilesDir", "android/content/Context.getCacheDir", "java/io/File.getPath",
 	"android/content/pm/PackageManager.PERMISSION_GRANTED", "android/content/pm/PackageManager.GET_META_DATA",
 	"android/content/pm/PackageManager.getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
 	"java/lang/Object.getClass", "java/lang/Class.getField", "java/lang/reflect/Field.get",
@@ -41,7 +42,7 @@ Context = { types = ["Landroid/content/Context;", "Landroid/view/ContextThemeWra
 Handler = { types = ["Landroid/os/Handler;"], send = true }
 PackageManager = { types = ["Landroid/content/pm/PackageManager;"], send = true }
 # What a field holds is an `Object` for Java, whatever it is.
-JavaObject = { types = ["Ljava/lang/Object;", "Landroid/content/pm/ApplicationInfo;", "Landroid/os/BaseBundle;", "Landroid/os/Bundle;"] }
+JavaObject = { types = ["Ljava/lang/Object;", "Landroid/content/pm/ApplicationInfo;", "Landroid/os/BaseBundle;", "Landroid/os/Bundle;", "Ljava/io/File;"] }
 
 # What Java's types leave open.
 [native.bindings.overrides]

@@ -1,0 +1,9 @@
+//! A thread that no listener has to know of, on Apple's systems: there the listener gets its signals from the kernel, whatever threads there
+//! are.
+
+import Library.Core.Concurrency.Task;
+
+/// Does `work` on a thread of its own. Nobody waits for the thread.
+void startQuietThread(@send Function<void()> work) {
+	spawn(work).detach();
+}

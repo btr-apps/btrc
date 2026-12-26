@@ -282,7 +282,7 @@ class WindowsTests(unittest.TestCase):
             package.mkdir()
             (package / "btrc.toml").write_text(manifest("App", "Library.Core", "Library.Audio", "Library.Audio.MIDIDevices"))
             (package / "Main.btrc").write_text("""import Library.Audio.MIDIMessage;
-import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine};
+import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine, MIDIInput};
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;
 """ + UNTIL + """
@@ -320,7 +320,7 @@ void main() {
 """)
             with real_headers.system("windows", self) as windows:
                 compiler = native_sdks._script(folder / "cc", windows.compiler)
-                with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler), "SDKROOT": str(windows.headers)}):
+                with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
                     built = build(package, folder / "store", target="windows")
             self.assertEqual(built.diagnostics, [])
             done = subprocess.run([real_headers.wine(), built.executable], cwd=folder, capture_output=True, text=True, timeout=300)

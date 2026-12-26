@@ -2,6 +2,7 @@
 
 import Library.Core.Concurrency.Mutex;
 import Library.Interop.Android.{AndroidAppState, AndroidLog, RawAndroidApp};
+import Library.Interop.Posix.Raw;
 
 /// What a person has decided about something that an app asks for. Android doesn't tell a question that nobody has asked from a no, so
 /// it's `Undecided` until this run of the program has asked.
@@ -22,6 +23,9 @@ public class AndroidApp {
 
 	/// Takes the activity that this program begins with. Its `onCreate` calls this, before anything asks for the app. The app then hears by
 	/// itself of its other activities, and lets go of each that ends. A second call only takes the new activity.
+	///
+	/// From then on `HOME` and `TMPDIR` name the app's own folders for its files and for temporary ones, where Android names none, so
+	/// `ApplicationDirectories` and `Directory.tempDir` work as on every other system.
 	@blocking(threadWait) public static void enter(Activity activity) {
 		Context? context = Activity_getApplication(activity);
 		if (context == null) {
@@ -30,6 +34,8 @@ public class AndroidApp {
 		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
 		guard.value.add(activity);
 		if (guard.value.context == null) {
+			nameFolder("HOME", Context_getFilesDir(context));
+			nameFolder("TMPDIR", Context_getCacheDir(context));
 			AndroidCalls calls = AndroidCalls((changed, change) => {
 				AndroidApp.follow(changed, change);
 			}, () => {

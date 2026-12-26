@@ -739,7 +739,7 @@ void main() {
         self.assertEqual(lines, ["reactive:true:true:true"])
 
     def test_a_watcher_hears_of_the_next_write_whatever_was_written_before(self):
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Concurrency.WriteWatchers;
 import Library.Core.Reactive.{Bindings, State};
 
