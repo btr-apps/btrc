@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 from gpu_software_shaders import MSL
 
-PRELUDE = """import Library.Core.Bytes.Bytes;
+PRELUDE = """import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Memory.Runtime;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
@@ -442,10 +442,10 @@ void sampled(Rig rig, string name, string shader, SamplerDesc how, GPUTexture te
 	printWords(name, eachItem(rig, shader, tex, how, at), 0, at.length / 4);
 }
 
-/// The same for a texture of one level with several slices or faces, whose texels are `texels`, 4 bytes each.
+/// The same for a texture of one level with several slices or faces, whose texels are `texels`.
 void sampledSlices(Rig rig, string name, string shader, SamplerDesc how, GPUTextureDesc desc, MemoryRange<u8> texels, MemoryRange<u8> at) {
 	GPUTexture tex = rig.dev.createTextureWithDesc(desc); try {
-		MemoryRange<u8> slice = MemoryRange.allocate<u8>(i64(tex.width) * i64(tex.height) * 4);
+		MemoryRange<u8> slice = MemoryRange.allocate<u8>(i64(tex.width) * i64(tex.height) * bytesPerPixel(tex.format));
 		for (i32 n = 0; i64(n) * slice.length < texels.length; n += 1) {
 			slice.copyRange(0, texels, i64(n) * slice.length, slice.length);
 			upload(rig, tex, 0, n, slice);
@@ -487,6 +487,9 @@ void views(Rig rig, MemoryRange<u8> larger, MemoryRange<u8> smaller) {
 	bool isLarge = rig.dev.limits.maxTextureDimension2D >= LARGEST;
 	i32 side = isLarge ? LARGEST : SMALLER;
 	Console.print(f"views up to: {side}");
+	Console.print(f"device: {rig.dev.adapterInfo.name}");
+	Console.print(f"bits below a pixel: {rig.dev.adapterInfo.subPixelBits}");
+	Console.print(f"filters floats: {rig.dev.formatSupport(GPUFormat.R32Float).canFilter}");
 	MemoryRange<u8> cases = isLarge ? larger : smaller;
 	GPURenderPipeline pipe = rig.pipeline("shown", GPUTopology.TriangleList); try {
 	GPUTexture tex = rig.dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, DRAWN); try {
@@ -736,25 +739,6 @@ LINES = shapes_at(2, 80, 2)
 POINTS = shapes_at(1, 24, 12)
 
 
-def text(values: list[int]) -> str:
-    """Whole numbers as an argument: as texts, since a list this long is too deep for the compiler, and with 300 in each,
-    since a C compiler takes texts of up to 4095 characters."""
-    return "words([" + ", ".join('"' + " ".join(map(str, values[n : n + 300])) + '"' for n in range(0, len(values), 300)) + "])"
-
-
-def listed(shapes: list[tuple[int, ...]]) -> str:
-    """White vertices at the corners of some shapes, which are in 1/256 pixel."""
-    return text([w for shape in shapes for x, y in zip(shape[::2], shape[1::2]) for w in vertex(Fraction(x, CELL), Fraction(y, CELL), 0.5, 1.0, (1.0,) * 4)])
-
-
-def everywhere(color: tuple[float, ...]) -> list[int]:
-    return [w for x, y in ((0, 0), (2, 0), (0, 2)) for w in vertex(Fraction(x), Fraction(y), 0.5, 1.0, tuple(color), 1)]
-
-
-def floats_text(values: list[float]) -> str:
-    return "[" + ", ".join(repr(float(v)) for v in values) + "]"
-
-
 def volume_places() -> list[tuple[float, float, float, float]]:
     """Coordinates (u, v, w, level) in a 3D texture, inside and around it."""
     rng = random.Random(13)
@@ -880,6 +864,14 @@ def numbers_text(values) -> str:
     return text([bits(v) for each in values for v in (each if isinstance(each, tuple) else (each,))])
 
 
+def halves_text(values: list[float]) -> str:
+    """Texels of RGBA16Float with these numbers as red. Every device filters that format, and not every one floats of 32 bits. These
+    numbers have all of their digits in 16 bits."""
+    raw = b"".join(struct.pack("<4e", value, 0.0, 0.0, 1.0) for value in values)
+    assert [value for value, *_ in struct.iter_unpack("<4e", raw)] == list(values)
+    return text([word for word, in struct.iter_unpack("<I", raw)])
+
+
 def listed(shapes: list[tuple[int, ...]]) -> str:
     """White vertices at the corners of some shapes, which are in 1/256 pixel."""
     return text([w for shape in shapes for x, y in zip(shape[::2], shape[1::2]) for w in vertex(Fraction(x, CELL), Fraction(y, CELL), 0.5, 1.0, (1.0,) * 4)])
@@ -915,23 +907,23 @@ def scene_calls(software: bool) -> list[str]:
         state = f"ColorTargetState(GPUFormat.{form}, blendEnabled = true, srcColorBlend = {a}, dstColorBlend = {b}, colorBlendOp = GPUBlendOp.{ops[0]}, srcAlphaBlend = {c}, dstAlphaBlend = {d}, alphaBlendOp = GPUBlendOp.{ops[1]}, writeMask = {mask})"
         with_constant = f"(GPUCommandEncoder enc) => enc.setBlendColor(f32x4({floats_text(constant)[1:-1]}))"
         calls.append(f'shapes(rig, "blend {form}", GPUTopology.TriangleList, 3, {text(everywhere(source))}, 1, 1, {state}, "shown", {floats_text(target)}, {with_constant});')
-    calls.append("GPUTexture tex = rig.dev.createTexture(5, 3, GPUFormat.R32Float, PLAIN, 2); try {")
+    calls.append("GPUTexture tex = rig.dev.createTexture(5, 3, GPUFormat.RGBA16Float, PLAIN, 2); try {")
     for mip, texels in enumerate(LEVEL_TEXELS):
-        calls.append(f"upload(rig, tex, {mip}, 0, {numbers_text(texels)});")
+        calls.append(f"upload(rig, tex, {mip}, 0, {halves_text(texels)});")
     for mode in MODES:
         for how in ("Nearest", "Linear"):
             calls.append(f'sampled(rig, "sample {mode} {how}", "samples", {sampler(mode, how)}, tex, {numbers_text(COORDINATES)});')
     calls.append(f'sampled(rig, "sample by level", "samples", {sampler("Repeat", "Linear", "Nearest", "Nearest")}, tex, {numbers_text(COORDINATES)});')
     calls.append("} finally { tex.close(); }")
     wide, high, deep = VOLUME
-    volume = f"GPUTextureDesc({wide}, {high}, GPUFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = {deep})"
-    cube = f"GPUTextureDesc({CUBE}, {CUBE}, GPUFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6)"
+    volume = f"GPUTextureDesc({wide}, {high}, GPUFormat.RGBA16Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = {deep})"
+    cube = f"GPUTextureDesc({CUBE}, {CUBE}, GPUFormat.RGBA16Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6)"
     for how in ("Nearest", "Linear"):
         for mode in ("Repeat", "ClampToBorder"):
-            calls.append(f'sampledSlices(rig, "volume {mode} {how}", "samples3D", {sampler(mode, how)}, {volume}, {numbers_text(VOLUME_TEXELS)}, {numbers_text(VOLUME_PLACES)});')
-        calls.append(f'sampledSlices(rig, "cube {how}", "samplesCube", {sampler("ClampToEdge", how)}, {cube}, {numbers_text(CUBE_TEXELS)}, {numbers_text(DIRECTIONS)});')
-    calls.append("GPUTexture mips = rig.dev.createTexture(64, 64, GPUFormat.R32Float, PLAIN, 7); try {")
-    calls.append("for (i32 mip = 0; mip < 7; mip += 1) { MemoryRange<u8> same = MemoryRange.allocate<u8>(i64((64 >> mip) * (64 >> mip)) * 4); for (i64 at = 0; at < same.length; at += 4) { Bytes.writeF32LE(same, at, f32(mip)); } upload(rig, mips, mip, 0, same); }")
+            calls.append(f'sampledSlices(rig, "volume {mode} {how}", "samples3D", {sampler(mode, how)}, {volume}, {halves_text(VOLUME_TEXELS)}, {numbers_text(VOLUME_PLACES)});')
+        calls.append(f'sampledSlices(rig, "cube {how}", "samplesCube", {sampler("ClampToEdge", how)}, {cube}, {halves_text(CUBE_TEXELS)}, {numbers_text(DIRECTIONS)});')
+    calls.append("GPUTexture mips = rig.dev.createTexture(64, 64, GPUFormat.RGBA16Float, PLAIN, 7); try {")
+    calls.append("for (i32 mip = 0; mip < 7; mip += 1) { MemoryRange<u8> same = MemoryRange.allocate<u8>(i64((64 >> mip) * (64 >> mip)) * 8); for (i64 at = 0; at < same.length; at += 8) { Bytes.writeU16LE(same, at, Bits.f32ToF16Bits(f32(mip))); } upload(rig, mips, mip, 0, same); }")
     calls.append("GPUSampler sampler = rig.dev.createSampler(); try { Handle<GPUTexture> from = mips.id; Handle<GPUSampler> how = sampler.id;")
     bound = "(GPUCommandEncoder enc) => { enc.bindTexture(1, from); enc.bindSampler(2, how); }"
     for name, right, down in [("textured", *step) for step in STEPS] + [("chained", 2.0, 2.0)]:
