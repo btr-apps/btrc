@@ -54,7 +54,8 @@ Rect placeOfBar(UISession session) {
 		session.sync();
 		backend.advance(0.0);
 		Expect.equal(placeOfBar(session).height, 38.0);
-		Expect.near(backend.nextBeat || 0.0, 0.65, 1.0e-9);
+		// It moves from the first frame on.
+		Expect.near(backend.nextBeat || 1.0, 0.0, 1.0e-9);
 		Expect.isTrue(backend.advance(0.25), "it turns, so the window needs a frame");
 		Expect.near(backend.nextBeat || 0.0, 0.40, 1.0e-9);
 		backend.advance(0.5);
