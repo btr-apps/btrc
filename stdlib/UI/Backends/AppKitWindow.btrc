@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.System.Env;
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitControls, AppKitInput};
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
@@ -125,8 +125,29 @@ public class AppKitWindow {
 		}
 	}
 
-	/// Calls `changed` when the window has another size, or its display another scale or rate. Null ends that.
-	void follow(@ui Function<void()>? changed) {
+	/// Whether a person has closed the window.
+	bool isLeft { get; private set; } = false;
+
+	/// The window for AppKit, or null after `close`.
+	NSView? handle { get => self.win; }
+
+	/// Tells of the scrolls of `clip` from now on, or no more.
+	void watchScrolls(NSView clip, bool isOn) {
+		UIWindowEvents? events = self.events;
+		if (events == null) {
+			return;
+		}
+		if (isOn) {
+			NSView_setPostsBoundsChangedNotifications(clip, true);
+			NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onScrolled:"), NSViewBoundsDidChangeNotification(), clip);
+		} else {
+			NSNotificationCenter_removeObserver_name_object(NSNotificationCenter_defaultCenter(), events, NSViewBoundsDidChangeNotification(), clip);
+		}
+	}
+
+	/// Calls `changed` when the window has another size, or its display another scale or rate, and `scrolled` when one of the views of
+	/// `watchScrolls` has scrolled. Null ends that.
+	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null) {
 		UIWindowEvents? before = self.events;
 		self.events = null;
 		NSView? w = self.win;
@@ -151,6 +172,15 @@ public class AppKitWindow {
 			quietly(changed);
 		}, (u64 _set) => {
 			quietly(changed);
+		}, (u64 _scrolled) => {
+			if (scrolled != null) {
+				quietly(scrolled);
+			}
+		}, (u64 _closing) => {
+			AppKitWindow? window = @weak(self);
+			if (window != null) {
+				window.isLeft = true;
+			}
 		});
 		self.events = events;
 		NSWindow_setDelegate(w, events);
@@ -180,6 +210,20 @@ public class AppKitWindow {
 		CGPoint at = NSEvent_locationInWindow(event);
 		CGPoint place = root != null ? NSView_convertPoint_fromView(root, at, null) : at;
 		return Point(place.x, place.y);
+	}
+
+	/// The point of the window that is clicked now, or null when no click in the window is handled.
+	Point? clickedPoint {
+		get {
+			NSApplication? app = NSApplication_sharedApplication();
+			NSEvent? now = app != null ? NSApplication_currentEvent(app) : null;
+			if (now == null) {
+				return null;
+			}
+			u64 kind = NSEvent_type(now);
+			bool isClick = kind == APPKIT_MOUSE_DOWN || kind == APPKIT_RIGHT_MOUSE_DOWN;
+			return isClick && NSEvent_windowNumber(now) == self.number ? self.pointOf(now) : null;
+		}
 	}
 
 	/// The editor that AppKit puts into the field in which a person types, or null while there is no such field.
