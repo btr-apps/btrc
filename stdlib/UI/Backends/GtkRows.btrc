@@ -17,13 +17,15 @@ class GtkRows {
 	/// Whether the widget with the focus shows another item now, which nobody has chosen.
 	private bool isLeft = false;
 
-	/// Takes that `cell` shows another item, or one that is chosen now.
-	void take(Handle<View> cell, bool isChosen) {
+	/// Takes that `cell` shows another item, or one that is chosen now. True if the focus may have to move, which `follow` does with the
+	/// next picture.
+	bool take(Handle<View> cell, bool isChosen) {
 		if (isChosen) {
 			self.chosen = cell;
 		} else if (cell == self.focused) {
 			self.isLeft = true;
 		}
+		return isChosen || self.isLeft;
 	}
 
 	/// Another node has got the keys. If it's a `list` with a chosen row in view, that row gets the focus.

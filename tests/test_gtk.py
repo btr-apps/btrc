@@ -205,6 +205,7 @@ ROWS = """import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, StateList};
 import Library.Core.Time.Clock;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
+import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ShownItem};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
