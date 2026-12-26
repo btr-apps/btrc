@@ -42,20 +42,22 @@ struct SetLine {
 	const bool isCut = false;
 }
 
-/// Sets texts in the fonts of themes.
+/// Sets texts in the fonts of themes. An app has one for all its windows, since it keeps the fonts that it has loaded.
 ///
 /// A font is loaded in the background when a text needs it for the first time. Until it's there, `measure` counts all letters as equally
 /// wide, and `set` places none. `changed` goes up when a font has come, so a view that reads it is laid out again.
 public class TextSetter {
 	/// How many fonts have come so far.
-	public static const State<i64> changed = State<i64>(0);
-	private static const Vector<LoadedFont> fonts = [];
-	private static const Vector<LoadedFace> faces = [];
+	public const State<i64> changed = State<i64>(0);
+	private const Vector<LoadedFont> fonts = [];
+	private const Vector<LoadedFace> faces = [];
+
+	public TextSetter() {}
 
 	/// How much room `text` takes. Its lines are at most `width` wide, and there are at most `lines` of them, or as many as it needs if that's 0.
 	/// The width is that of its longest line, without the space after its last letter. A text without letters has the height of a line.
-	@ui public static Size measure(TextStyle style, string text, f64 width = F64_INFINITY, i64 lines = 0) {
-		TextSetting setting = TextSetter.settingOf(style);
+	@ui public Size measure(TextStyle style, string text, f64 width = F64_INFINITY, i64 lines = 0) {
+		TextSetting setting = self.settingOf(style);
 		f64 widest = 0.0;
 		i64 count = 0;
 		i64 at = 0;
@@ -70,8 +72,8 @@ public class TextSetter {
 
 	/// Fills `into` with the letters of `text` in `area`, from its top down, in the same lines that `measure` counts for its width. What doesn't
 	/// fit into `lines` ends with three dots; 0 is as many lines as it needs. In an app that's read from right to left, a text starts on the right.
-	@ui public static void set(TextStyle style, string text, Rect area, TextAlign align, i64 lines, PlacedText into, bool isRightToLeft = false) {
-		TextSetting setting = TextSetter.settingOf(style);
+	@ui public void set(TextStyle style, string text, Rect area, TextAlign align, i64 lines, PlacedText into, bool isRightToLeft = false) {
+		TextSetting setting = self.settingOf(style);
 		FontFace? face = setting.face;
 		into.glyphs.truncate(0);
 		into.face = face;
@@ -99,7 +101,7 @@ public class TextSetter {
 	}
 
 	/// The font for `style`, if it's there, and the numbers for its lines. A font that isn't is loaded.
-	@ui private static TextSetting settingOf(TextStyle style) {
+	@ui private TextSetting settingOf(TextStyle style) {
 		Typeface? type = style.face;
 		if (type == null) {
 			return TextSetting(null, LineSetting(style.size, style.tracking, style.wordSpace, style.hasEqualDigits), style.line * 0.75);
@@ -108,7 +110,7 @@ public class TextSetter {
 		f64 size = style.size * type.size;
 		f64? own = type.cut;
 		f64? asked = style.cut;
-		FontFace? face = TextSetter.faceFor(type.shipped.sourceFor(style.weight), fit.axis, own != null ? own : asked != null ? asked : style.size);
+		FontFace? face = self.faceFor(type.shipped.sourceFor(style.weight), fit.axis, own != null ? own : asked != null ? asked : style.size);
 		// The numbers of the style are parts of its own size, and those of a line are parts of the font's.
 		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits);
 		if (face == null) {
@@ -122,39 +124,39 @@ public class TextSetter {
 	}
 
 	/// The font of `source` at a weight and a cut, or null while it's made.
-	@ui private static FontFace? faceFor(FontSource source, f64 axis, f64 cut) {
-		for face in TextSetter.faces {
+	@ui private FontFace? faceFor(FontSource source, f64 axis, f64 cut) {
+		for face in self.faces {
 			if (face.axis == axis && face.cut == cut && face.font.source.file == source.file) {
 				return face.face;
 			}
 		}
-		LoadedFace made = LoadedFace(TextSetter.fontFor(source), axis, cut);
-		TextSetter.faces.push(made);
+		LoadedFace made = LoadedFace(self.fontFor(source), axis, cut, self.changed);
+		self.faces.push(made);
 		made.make();
 		return null;
 	}
 
-	@ui private static LoadedFont fontFor(FontSource source) {
-		for font in TextSetter.fonts {
+	@ui private LoadedFont fontFor(FontSource source) {
+		for font in self.fonts {
 			if (font.source.file == source.file) {
 				return font;
 			}
 		}
 		LoadedFont font = LoadedFont(source);
-		TextSetter.fonts.push(font);
+		self.fonts.push(font);
 		font.load();
 		return font;
 	}
 
 	/// Why a font isn't there, for whoever looks for a text that nobody sees, or "".
-	@ui public static string error {
+	@ui public string error {
 		get {
-			for font in TextSetter.fonts {
+			for font in self.fonts {
 				if (font.error != "") {
 					return font.error;
 				}
 			}
-			for face in TextSetter.faces {
+			for face in self.faces {
 				if (face.error != "") {
 					return face.error;
 				}
@@ -181,7 +183,7 @@ class LoadedFont {
 	@ui void load() {
 		string name = self.source.file;
 		Run loading = App.file(name).load((bytes) => {
-			Run reading = Run.start<FontFile>(() => FontFile(bytes, name), (file) => {
+			Run reading = Run.start<FontFile>(() => FontFile(bytes), (file) => {
 				self.file = file;
 				for face in self.waiting {
 					face.make();
@@ -189,7 +191,7 @@ class LoadedFont {
 				self.waiting.truncate(0);
 			});
 			self.reading = reading;
-			reading.whenDone((ended) => { self.error = ended.error; });
+			reading.whenDone((ended) => { self.error = ended.error == "" ? "" : f"{name}: {ended.error}"; });
 		});
 		self.loading = loading;
 		loading.whenDone((ended) => {
@@ -211,12 +213,14 @@ class LoadedFace {
 	const f64 cut;
 	FontFace? face = null;
 	string error = "";
+	private const State<i64> changed;
 	private Run? making = null;
 
-	LoadedFace(LoadedFont font, f64 axis, f64 cut) {
+	LoadedFace(LoadedFont font, f64 axis, f64 cut, State<i64> changed) {
 		self.font = font;
 		self.axis = axis;
 		self.cut = cut;
+		self.changed = changed;
 	}
 
 	/// Makes it in the background, once its file is there.
@@ -230,7 +234,7 @@ class LoadedFace {
 		f64 cut = self.cut;
 		Run making = Run.start<FontFace>(() => file.face(axis, cut), (face) => {
 			self.face = face;
-			TextSetter.changed.value += 1;
+			self.changed.value += 1;
 		});
 		self.making = making;
 		making.whenDone((ended) => { self.error = ended.error; });

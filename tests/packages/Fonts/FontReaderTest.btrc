@@ -7,7 +7,7 @@ import Library.System.File;
 import Library.Testing.{Expect, Test};
 
 FontFile fileOf(string name) {
-	return FontFile(File.readBytes(f"../../../stdlib/Fonts/{name}"), name);
+	return FontFile(File.readBytes(f"../../../stdlib/Fonts/{name}"));
 }
 
 FontFace faceOf(string name, string weight, string cut) {
@@ -74,7 +74,7 @@ i64 wholeIn(string text) {
 			bytes[random.nextRange(0, i % 2 == 0 ? Math.min(length, 400) : length)] = u8(random.nextRange(0, 256));
 		}
 		try {
-			FontFace face = FontFile(bytes, "damaged").face(600.0);
+			FontFace face = FontFile(bytes).face(600.0);
 			for (i64 glyph = 0; glyph < face.file.glyphCount; glyph += 7) {
 				GlyphBounds bounds = GlyphPicture.boundsOf(face, glyph, 12.0, 0.0, space);
 				if (bounds.width * bounds.height < 4096) {
