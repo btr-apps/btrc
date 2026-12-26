@@ -9,6 +9,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Layout.{TextLines, TextMeasurer};
+import Library.UI.Question;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -194,6 +195,8 @@ public enum UISyntheticEvent {
 	Focus(Handle<View> target),
 	/// Blur keyboard focus from `target`.
 	Blur(Handle<View> target),
+	/// Gives the question of the window its answer at `place`, also when the system shows it.
+	Answer(i64 place),
 	/// Switch appearance theme mode (`Light`, `Dark`, or `HighContrast`).
 	SetTheme(ThemeMode mode),
 	/// Update display backing scale factor.
@@ -209,6 +212,9 @@ public interface IUIDriverTarget {
 
 	/// Returns the snapshot for `handle`, or `null` if invalid or destroyed.
 	UIInspectNode? inspectNode(Handle<View> handle);
+
+	/// What the window asks a person now, or null. A question that the system shows has no nodes, and one in a dialog of the library has.
+	Question? question { get; }
 
 	/// Dispatches a synthetic event directly to the host without injecting OS HID events.
 	bool dispatchEvent(UISyntheticEvent ev);

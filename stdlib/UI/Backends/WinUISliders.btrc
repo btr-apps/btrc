@@ -1,0 +1,88 @@
+//! WinUISliders: a slider of WinUI whose value a screen reader gets as a text, such as "-6 dB".
+//!
+//! WinUI's own slider tells UI Automation a number between its two ends. Here the slider has another peer, WinUI's word for what
+//! answers UI Automation: it's the one that the class has, with a text for the value beside the number.
+
+import Library.UI.WinUI.Classes;
+
+class SpokenSlider {
+	const Slider slider;
+	private const SpokenPeer spoken;
+
+	private SpokenSlider(Slider slider, SpokenPeer spoken) {
+		self.slider = slider;
+		self.spoken = spoken;
+	}
+
+	/// Has UI Automation ask `text` for the value as a person reads it.
+	void say(@ui Function<string()> text) {
+		self.spoken.text = text;
+	}
+
+	/// Tells the ones who listen that the text may be another one.
+	void changed() {
+		self.spoken.changed();
+	}
+
+	static SpokenSlider made(SliderStatics sliders, SpokenPeers peers) {
+		SpokenPeer spoken = SpokenPeer(peers);
+		Slider slider = sliders.makeWith(() => @weak(spoken)?.begin(), []);
+		spoken.slider = slider;
+		return SpokenSlider(slider, spoken);
+	}
+}
+
+/// What makes the peers of all sliders.
+class SpokenPeers {
+	const SliderAutomationPeerStatics made = SliderAutomationPeerStatics();
+	const AutomationPeerStatics all = AutomationPeerStatics();
+	const AutomationProperty? value = ValuePatternIdentifiersStatics().valueProperty;
+	const PropertyValueStatics texts = PropertyValueStatics();
+}
+
+/// The peer of one slider, once somebody asks for it.
+class SpokenPeer {
+	private const SpokenPeers peers;
+	private const ValueProvider provider;
+	@weak Slider? slider = null;
+	@ui Function<string()> text = () => "";
+	private SliderAutomationPeer? peer = null;
+	/// What was told last.
+	private string told = "";
+
+	SpokenPeer(SpokenPeers peers) {
+		self.peers = peers;
+		// A reader would say of a value that is only read that nobody can change it, so setting it is an error here.
+		self.provider = makeValueProvider(() => false, () => @weak(self)?.now() || "", (string _text) => {
+			throw StateError("a slider is set by its number");
+		});
+	}
+
+	private string now() {
+		self.told = self.text();
+		return self.told;
+	}
+
+	AutomationPeer? begin() {
+		Slider? slider = self.slider;
+		if (slider == null) {
+			return null;
+		}
+		ValueProvider provider = self.provider;
+		SliderAutomationPeer made = self.peers.made.makeWith(slider, (PatternInterface asked) => asked == PatternInterface.Value ? provider : null, []);
+		self.peer = made;
+		return made;
+	}
+
+	void changed() {
+		SliderAutomationPeer? peer = self.peer;
+		if (peer == null || !self.peers.all.listenerExists(AutomationEvents.PropertyChanged)) {
+			return;
+		}
+		string before = self.told;
+		string now = self.now();
+		if (now != before) {
+			peer.raisePropertyChangedEvent(self.peers.value, self.peers.texts.createString(before), self.peers.texts.createString(now));
+		}
+	}
+}

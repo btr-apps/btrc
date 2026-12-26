@@ -34,9 +34,50 @@ void fill(StackPanel panel, Vector<string> seen) {
 	panel.children?.append(made);
 }
 
+/// A slider whose value a screen reader gets as a text too, beside the number that the class gives it.
+class SpokenSlider {
+	const SliderAutomationPeerStatics peers = SliderAutomationPeerStatics();
+	const ValueProvider text;
+	Slider? slider = null;
+	/// What Windows asks. It asks the slider for it once.
+	SliderAutomationPeer? peer = null;
+
+	SpokenSlider(@ui Function<string()> value, @ui Function<void(string)> change) {
+		self.text = makeValueProvider(() => false, value, change);
+	}
+
+	AutomationPeer? makePeer() {
+		ValueProvider text = self.text;
+		SliderAutomationPeer made = self.peers.makeWith(self.slider, (PatternInterface asked) => asked == PatternInterface.Value ? text : null, []);
+		self.peer = made;
+		return made;
+	}
+}
+
+void ask() {
+	Vector<string> written = [];
+	SpokenSlider spoken = SpokenSlider(() => "-6 dB", (string text) => {
+		written.push(text);
+	});
+	Slider slider = SliderStatics().makeWith(() => @weak(spoken)?.makePeer(), []);
+	spoken.slider = slider;
+	slider.value = 40.0;
+	AutomationPeer? peer = FrameworkElementAutomationPeerStatics().createPeerForElement(slider);
+	if (peer == null) {
+		Console.print("the slider has no peer");
+		return;
+	}
+	ValueProvider? text = valueProviderOf(peer.getPattern(PatternInterface.Value).object);
+	RangeValueProvider? number = rangeValueProviderOf(peer.getPattern(PatternInterface.RangeValue).object);
+	text?.setValue("-3 dB");
+	Console.print(f"{peer.getClassName()} {peer.isEnabled()} {text.value} {text.isReadOnly} {number.value} {written}");
+	Console.print(f"{peer.getPattern(PatternInterface.Grid) == null}");
+}
+
 void main() {
 	withRuntime(true, () => {
 		WindowsXamlManager? manager = WindowsXamlManagerStatics().initializeForCurrentThread();
+		ask();
 		Vector<string> seen = [];
 		StackPanel panel = StackPanelStatics().make();
 		fill(panel, seen);

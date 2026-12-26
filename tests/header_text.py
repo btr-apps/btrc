@@ -108,7 +108,7 @@ def spent() -> float:
 
 
 def ask(convention: Convention, request: bytes, *texts: bytes) -> list[bytes]:
-    return bind_headers.ask(replace(convention, store=os.environ["BTRC_TOOL_STORE"]), "header-reader", request, *texts)
+    return bind_headers.ask(replace(convention, store=os.environ["BTRC_TOOL_STORE"]), "binder", request, *texts)
 
 
 def eval_int(convention: Convention, expr: str, type_ranges: dict | None = None, long_bits: int = 0) -> int | None:
