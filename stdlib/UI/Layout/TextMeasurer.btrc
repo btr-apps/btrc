@@ -26,6 +26,14 @@ public struct TextExtent {
 	/// How many lines these are.
 	public const i64 lines;
 	public const f64 lineHeight;
+	/// The room that the system leaves between two lines, beside their own height. It's less than 0 where they overlap a little, as the
+	/// very large texts of an iPhone do.
+	public const f64 leading = 0.0;
+
+	/// How high `count` lines of it are.
+	@inline @realtime public f64 heightOf(i64 count) {
+		return f64(count) * self.lineHeight + f64(Math.max(0, count - 1)) * self.leading;
+	}
 }
 
 /// How large `control` is on a Mac and in a window that we draw, whose texts are as large as `measure` says.
@@ -37,7 +45,7 @@ public struct TextExtent {
 			string title = tree.titleOf(control);
 			TextExtent text = measure(title.isEmpty ? tree.textOf(control) : title, font);
 			f64 icon = tree.iconOf(control) != IconKind.None ? ICON_ROOM : 0.0;
-			return Size(Math.max(64.0, text.width + icon + 24.0), Math.max(28.0, f64(text.lines) * text.lineHeight + 10.0));
+			return Size(Math.max(64.0, text.width + icon + 24.0), Math.max(28.0, text.heightOf(text.lines) + 10.0));
 		case ControlKind.TextField, ControlKind.SearchField:
 			return Size(180.0, 28.0);
 		case ControlKind.Slider:
