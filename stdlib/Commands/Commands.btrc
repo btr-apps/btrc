@@ -12,6 +12,7 @@ import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.Background;
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
+import Library.Core.Text.SecretText;
 import Library.Core.Time.Clock;
 
 const i64 UNDO_LIMIT = 512;
@@ -391,18 +392,20 @@ public class Commands implements IUndoLog {
 
 	/// Runs a command and returns what it answers. Its arguments are checked first. Inside another command, it's a part of that
 	/// one. A command that works in the background is only begun, and what this returns is Null: `start` says when it's done.
-	public JSONValue execute(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
-		return self.start(name, arguments, confirmed).answer;
+	///
+	/// `secrets` are the arguments of the kind `Secret`, such as what a password field gives. No journal has them.
+	public JSONValue execute(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false, Map<string, SecretText>? secrets = null) {
+		return self.start(name, arguments, confirmed, secrets).answer;
 	}
 
 	/// Runs a command as `execute` does, and returns a run that ends when the command is done, with what it answers. Only one
 	/// that works in the background isn't done yet. What goes wrong before that work begins is thrown.
-	public CommandRun start(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
+	public CommandRun start(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false, Map<string, SecretText>? secrets = null) {
 		RegisteredCommand found = self.registeredAs(name);
 		Command command = found.command;
 		@ui Function<JSONValue(CommandArguments)>? handler = found.handler;
 		CommandRun run = CommandRun();
-		CommandArguments values = CommandArguments.check(command, arguments, self, handler == null ? run : null);
+		CommandArguments values = CommandArguments.check(command, arguments, self, handler == null ? run : null, secrets);
 		if (!found.canRun()) {
 			throw StateError(f"'{name}' can't run now");
 		}

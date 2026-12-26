@@ -1,0 +1,93 @@
+//! HiddenInput: what every system does in the same way while somebody types a password.
+
+import Library.Core.Concurrency.Mutex;
+import Library.System.HiddenInputBackend;
+import Library.System.ProgramEnd;
+import Library.System.TerminalBackend;
+
+/// A line that was read, without its end.
+struct SecretLine {
+	const i64 length;
+	/// The byte that ended it, or null at the end of the input.
+	const u8? end;
+
+	/// Whether nothing came any more.
+	bool isMissing { get => self.end == null && self.length == 0; }
+}
+
+/// Throws for a line of `length` bytes that doesn't fit into `room`. Nobody gets a part of a password in place of the whole one.
+void requireRoom(i64 length, i64 room) {
+	if (length > room) {
+		throw FormatError(f"a password has at most {room} bytes here");
+	}
+}
+
+/// Reads up to the first of the bytes in `ends`. It takes one byte at a time, so what comes behind the line is there for whoever reads next.
+SecretLine readSecretLine(MemoryRange<u8> into, const MemoryRange<u8> ends) {
+	MemoryRange<u8> next = MemoryRange.allocate<u8>(1);
+	i64 length = 0;
+	u8? end = null;
+	try {
+		while (end == null && platformStdioRead(next) > 0) {
+			if (ends.indexOf(next[0]) >= 0) {
+				end = next[0];
+			} else {
+				if (length < into.length) {
+					into[length] = next[0];
+				}
+				length += 1;
+			}
+		}
+	} finally {
+		next.wipe();
+	}
+	requireRoom(length, into.length);
+	return SecretLine(length, end);
+}
+
+/// What there is to put right in the terminal.
+class HiddenState {
+	/// How the terminal was, as long as it shows nothing.
+	TerminalMode? before = null;
+	/// Whether the end of the program puts it right.
+	bool isArmed = false;
+
+	HiddenState() {}
+}
+
+/// Puts the terminal right when another thread ends the program while a password is typed.
+class ShownAtEnd implements IProgramEndWork {
+	ShownAtEnd() {}
+
+	@send public void run() {
+		HiddenTerminal.show();
+	}
+}
+
+/// The terminal of this program, which shows nothing of what is typed between `hide` and `show`.
+class HiddenTerminal {
+	private static Mutex<HiddenState> state = Mutex<HiddenState>(HiddenState());
+
+	static void hide(@exclusive TerminalMode mode) {
+		MutexGuard<HiddenState> guard = HiddenTerminal.state.lock();
+		if (guard.value.before != null) {
+			throw StateError("another thread waits for a password already");
+		}
+		if (!guard.value.isArmed) {
+			ProgramEnd.call(ShownAtEnd());
+			guard.value.isArmed = true;
+		}
+		mode.hide();
+		guard.value.before = mode;
+	}
+
+	/// Makes the terminal what it was. The second time it does nothing.
+	@noThrow @blocking(threadWait) @send static void show() {
+		try {
+			MutexGuard<HiddenState> guard = HiddenTerminal.state.lock();
+			TerminalMode? before = guard.value.before;
+			guard.value.before = null;
+			before?.show();
+		} catch (IError nobodyIsAtTheTerminalAnyMore) {}
+	}
+}

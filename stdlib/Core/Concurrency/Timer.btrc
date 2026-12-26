@@ -1,6 +1,6 @@
 //! Timer: a function that is called once a time has passed.
 
-import Library.Core.Concurrency.{Atomic, Mutex, Task, Thread};
+import Library.Core.Concurrency.{Atomic, LongSleep, Mutex, Task, Thread};
 import Library.Core.IError;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
@@ -89,7 +89,8 @@ class TimerList {
 			i32 heard = Memory.atomicLoad(self.bell, i32(MemoryOrder.SequentiallyConsistent));
 			i64 left = self.callDue();
 			if (left > 0) {
-				Thread.wait(self.bell, heard, left);
+				LongSleep sleep = LongSleep(left);
+				while (sleep.goesOn(Thread.wait(self.bell, heard, sleep.part()))) {}
 			}
 		}
 	}

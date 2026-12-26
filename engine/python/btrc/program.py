@@ -41,8 +41,8 @@ class Program(Embedded, EffectQueries, Stages):
         return {**super().rules(), "tests": partial(parts.tests, self), "on": self.on_target,
                 "emitted": partial(parts.emitted, self), COMPILED: self.compiled, **as_rules(
                     self.text, self.object, self.used, self.instances_used, self.instances_of, self.used_instance,
-                    self.instances, self.instance_objects, self.reachable, self.module_effects, self.keeps, self.kept,
-                    self.effect_errors, self.effect_diagnostics, self.calls_of, self.reached, self.in_use,
+                    self.instances, self.instance_objects, self.forms, self.reachable, self.module_effects, self.keeps,
+                    self.kept, self.effect_errors, self.effect_diagnostics, self.calls_of, self.reached, self.in_use,
                     self.check_uses, self.compiled_errors, self.program, self.build)}
 
     def on_target(self, target: str, query: str, *rest):
@@ -288,14 +288,20 @@ class Program(Embedded, EffectQueries, Stages):
         is one of the call."""
         return [path for path in modules if self.compiles or table["owner"][path] == len(table["uses"]) - 1]
 
+    def forms(self, path: str):
+        """The classes that the language's forms are made of, for the forms that a module has."""
+        [parsed] = yield [("parse", path)]
+        return sorted({name for each in (parsed or {}).get("declarations", ())
+                       for name in each["mentions"].get("Prelude", ())})
+
     def reachable(self):
-        """The modules of a build: the package's own, those that the language names, and the ones that they import in
-        their turn. A module of another package that nothing imports is never read. The work on a module
-        starts when it is found, so no module waits until the last one is."""
+        """The modules of a build: the package's own, and in their turn the ones that they import or that the
+        language's forms in them need. Any other module of another package is never read. The work on a module starts
+        when it is found, so no module waits until the last one is."""
         [table] = yield [("table",)]
         root_idx = len(table["uses"]) - 1
         own = [path for path, index in table["owner"].items() if index == root_idx]
-        found, wanted = [], list(dict.fromkeys([*own, *table["language"]]))
+        found, wanted = [], own
         while wanted:
             found += wanted
             if self.check_only:
@@ -306,9 +312,11 @@ class Program(Embedded, EffectQueries, Stages):
             else:
                 yield Start(query for path in self.shown(table, wanted)
                             for query in (("diagnostics", path), ("text", path)))
-            scopes = yield [("scope", path) for path in wanted]
-            wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
-                      if other not in found]
+            answers = yield [*(("scope", path) for path in wanted), *(("forms", path) for path in wanted)]
+            needed = [table["language"].get(name) for names in answers[len(wanted):] for name in names]
+            wanted = [other for other in dict.fromkeys(
+                [*(other for scope in answers[:len(wanted)] for other in scope["visible"]), *needed])
+                if other and other not in found]
         return found
 
     def unread(self, paths: list[str], read: list[bool], scopes: list[dict]):

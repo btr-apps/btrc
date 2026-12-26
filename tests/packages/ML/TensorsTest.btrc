@@ -1,4 +1,4 @@
-//! Moved from test_ml_tensors.Tensors.
+//! What `Library.ML.Tensor` and `Library.ML.Quantization` compute, against the rules of the formats and of numpy.
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
@@ -26,6 +26,7 @@ void compare(i64 rows, i64 inner, i64 columns) {
 	Console.print(f"{c.dim(0)}x{c.dim(1)}: {different}");
 }
 
+/// With sizes below, at and above the blocks that `matMul` works in, down to the last bit.
 @test void productsOfMatricesAreTheSumsOfThePlainLoop() {
 	Test.prints(["1x1: 0", "3x5: 0", "2x512: 0", "2x515: 0", "70x3: 0", "1x1025: 0"]);
 	compare(1, 1, 1);
@@ -125,6 +126,7 @@ bool elements(GPUDevice device, ShaderCalls shaders, i64 count) {
 	}
 }
 
+/// The embedding of Gemma 3 27B has 262,208 rows of 5,376 numbers, more than 2^30.
 @test void theLayoutOfTheLargestTensorsOfPublishedModels() {
 	Test.prints(["1409630208 5376", "true", "too large"]);
 	var (count, strides) = Tensor.checkedLayout([262208, 5376]);
@@ -138,6 +140,7 @@ bool elements(GPUDevice device, ShaderCalls shaders, i64 count) {
 	}
 }
 
+/// numpy and PyTorch give NaN for relu, with the gradient that comes in, and the place of the first NaN for argmax.
 @test void whatIsNotANumberStaysVisible() {
 	Test.prints(["0 true 2 0", "1", "0 1 1 0"]);
 	f32 none = f32(Math.nan());
