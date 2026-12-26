@@ -118,6 +118,8 @@ public class Redmond extends DrawnTheme {
 		self.symbols = FluentSymbols();
 		self.menuPlace = MenuPlace.OverChosen;
 		self.caretBeat = 0.53;
+		// 24 points end the text, and 24 more begin the part with the buttons.
+		self.answersRoom = 40.0;
 		self.color(Ink.Canvas, Color.hex(BASE.light), Color.hex(BASE.dark));
 		self.color(Ink.Surface, Color.hex(PAPER.light), Color.hex(PAPER.dark));
 		self.color(Ink.Elevated, Color.hex(OPENED.light), Color.hex(OPENED.dark));

@@ -2,6 +2,7 @@
 //! it with Tab.
 
 import Library.Core.Collections.Handle;
+import Library.Core.MemoryRange;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Image;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection};
@@ -136,11 +137,13 @@ void take(UISession session, DrawnBackend backend, Handle<View> node, FrameBuffe
 	i64 right = Math.min(all.width, i64((place.x + place.width + AROUND) * scale));
 	i64 top = Math.max(0, i64((place.y - AROUND) * scale));
 	i64 bottom = Math.min(all.height, i64((place.y + place.height + AROUND) * scale));
+	// `pixels` copies all of them, so it's asked once.
+	MemoryRange<u8> pixels = frame.pixels();
 	for (i64 y = top; y < bottom; y += 1) {
 		for (i64 x = left; x < right; x += 1) {
 			i64 at = (y * all.width + x) * 4;
 			for (i64 channel = at; channel < at + 4; channel += 1) {
-				u8 now = frame.pixels()[channel];
+				u8 now = pixels[channel];
 				if (now != before.bytes[channel]) {
 					all.bytes[channel] = now;
 				}
