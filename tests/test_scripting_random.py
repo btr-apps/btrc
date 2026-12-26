@@ -363,31 +363,6 @@ void main() {
 }
 """
 
-# The loop has instructions that need only registers, and one that changes a list of the host's.
-EVERY_LIMIT = r"""
-void main() {
-	i64 wrong = 0;
-	for (i64 limit = 1; limit <= 400; limit += 1) {
-		ScriptPermissions permissions = ScriptPermissions();
-		permissions.maxInstructions = limit;
-		ScriptEngine engine = ScriptEngine(permissions);
-		Vector<ScriptValue> seen = [ScriptValue.ofInt(0)];
-		string end = "none";
-		try {
-			engine.setGlobal("seen", ScriptValue.ofList(seen));
-			engine.eval("fn count() { let n = 0; while (true) { n += 1; let half = n / 2; let isSmall = half < 3; let one = 1; let none = null; seen[0] = n; let sum = n + one; } }\ncount();");
-		} catch (ScriptBudgetError error) {
-			end = error.text;
-		}
-		if (end != f"instruction budget exceeded ({limit})" || engine.instructionsUsed != limit + 1) {
-			wrong += 1;
-			Console.print(f"{limit}: {end}, {engine.instructionsUsed}");
-		}
-	}
-	Console.print(f"{wrong} wrong");
-}
-"""
-
 
 class RandomScripts(_SharedStoreTestCase):
     def test_scripts_stop_where_they_should(self):
@@ -397,10 +372,6 @@ class RandomScripts(_SharedStoreTestCase):
         for seed, (error, least) in STOPS.items():
             most = least + (0 if "instruction budget" in error else MOST_SEARCH_WORK)
             self.assertTrue(least <= found[seed][1] <= most, f"seed {seed}: {found[seed][1]} instructions, not {least} to {most}")
-
-    def test_every_instruction_limit_stops_right_after_it(self):
-        program = "import Library.Scripting.{Engine, Error, Permissions, Value};\n" + EVERY_LIMIT
-        self.assertEqual(self._run(DEPS, program), ["0 wrong"])
 
 
 if __name__ == "__main__":

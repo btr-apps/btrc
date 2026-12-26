@@ -1,4 +1,4 @@
-//! Moved from test_operators.Operators.
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
 
 i64 operator +(i64 a) { // 5: error E0101: 'operator +' is for a member of a type
 	return a;

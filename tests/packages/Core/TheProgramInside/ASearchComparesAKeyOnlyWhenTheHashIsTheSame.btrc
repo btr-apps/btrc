@@ -1,4 +1,4 @@
-//! Moved from test_core_maps.TheProgramInside.
+//! Code of the program that a call of a container runs, and that uses the same container.
 
 import Library.Testing.Test;
 
