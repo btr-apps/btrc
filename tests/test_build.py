@@ -404,17 +404,17 @@ class Scale(unittest.TestCase):
             yield [("declaration", "H")]
             return 1
 
-        def module(name):
+        def healthy(name):
             [other] = yield [("file", name)]
             yield [("parse", other), ("declaration", "G")]
             return 1
 
         def modules():
-            yield [("module", name) for name in reads]
+            yield [("healthy", name) for name in reads]
             return 1
 
         def built(saved):
-            engine = queries.Engine(queries.as_rules(file, declaration, parse, module, modules), queries.Graph(saved),
+            engine = queries.Engine(queries.as_rules(file, declaration, parse, healthy, modules), queries.Graph(saved),
                                     [], mock.Mock(next=lambda wait: None), None)
             for each in reads:
                 engine.change(("file", each), reads[each])
@@ -429,7 +429,7 @@ class Scale(unittest.TestCase):
         reads["A"] = reads["F"] = "C"  # each query but the file's has the same value as before
         second = built({**first})
         self.assertEqual(nodes(second), nodes(built({})))
-        self.assertNotEqual(nodes(second)["module", "A"], nodes(first)["module", "A"])
+        self.assertNotEqual(nodes(second)["healthy", "A"], nodes(first)["healthy", "A"])
         self.assertEqual({part for part in first if second[part] is first[part]}, {"D", "E"})
 
     def test_an_edit_packs_only_the_parts_of_the_graph_that_it_changes(self):
