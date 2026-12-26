@@ -272,8 +272,9 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
     check_bind(not constant and (idx in fn.never_null or ref.nullable is False or (
                ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir))),
                f"parameter '{name}' of '{sym_key}' is never null, so it can't be left out")
+    union = not constant and br.is_ptr_union_val(p.type.base, p.type.c_tag, cls.unit)  # its first member is null
     return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant or cls.surf.part("cb", "cNull"),
-                      check="c_constant")
+                      check="" if union else "c_constant")
 
 
 def _void_stars(cls, ref: RawTypeRef) -> int:
