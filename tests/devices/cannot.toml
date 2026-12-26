@@ -49,14 +49,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "Android's rules let its shell user, who runs these programs, make no Unix socket with a path. An app in its own folder is not tried yet"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
-	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
-]
-
-[[cannot]]
 why = "iOS has no shell, which the test looks for with `findExecutable`"
 on = ["iphone"]
 tests = [
@@ -372,4 +364,18 @@ why = "looks at this computer: at its clock"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps",
+]
+
+[[cannot]]
+why = "a name there is text in UTF-16 and not bytes"
+on = ["windows"]
+tests = [
+	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
+]
+
+[[cannot]]
+why = "the test's own C includes sys/resource.h, which Windows doesn't have"
+on = ["windows"]
+tests = [
+	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
 ]

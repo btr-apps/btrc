@@ -2,10 +2,11 @@
 the oldest one that btrc is tested on. The emulator, its systems, `adb` and the NDK come from the Nix store. The phone, its
 files and its `adb` are ones of their own in `HOME/android`, away from those of the person who uses the machine.
 
-A plain program runs in adb's shell. An app is a finished `.apk` file in place of the package: it's installed, started,
-and taken off again, one at a time, because only one is on the screen. Its folder is the `files` folder that the system
-gives to the app, and the intent that starts it has the arguments as the texts `argument0`, `argument1` and so on: `am`
-would leave a backslash before each comma in a list.
+A plain program runs with the rights of an app, `btrc.run` from tests/devices/app, as the programs of a person's app do:
+adb's shell may do some things that no app may, and can't make a hard link or a Unix socket. A finished `.apk` file in
+place of the package is an app itself: it's installed, started, and taken off again, one at a time, because only one is
+on the screen. Its folder is the `files` folder that the system gives to the app, and the intent that starts it has the
+arguments as the texts `argument0`, `argument1` and so on: `am` would leave a backslash before each comma in a list.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import HOME, Device, Streams, alone, through
+from . import HOME, ROOT, Device, Streams, alone, made, through
 
 STORE = Path("/nix/store")
 SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
@@ -35,9 +36,9 @@ PORT = int(os.environ.get("BTRC_DEVICES_PORT") or 5600)
 SERVER = 5641 if PORT == 5600 else PORT + 101  # the port of the adb server, which is no emulator's for a phone of one's own
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
+FOLDERS = "/data/data/btrc.run"  # where each plain program has a folder: short, since the name of a Unix socket has at most 107 bytes
 BUSY = 600  # seconds that a phone may take for an answer, while this computer gives its time to others
-# Runs `command`, a file because a line for `adb` can't be long, and meanwhile puts a picture of the screen in place of each .png file that is
-# empty at two looks. {0} is the folder, and {1} the one in its `room` where the program starts.
+# Puts a picture of the screen in place of each .png file that is empty at two looks.
 LOOK = """look() {{
     for each in $before; do
         [ -f "$each" ] && [ ! -s "$each" ] && screencap -p > "$each.new" && cat "$each.new" > "$each" && rm "$each.new"
@@ -45,12 +46,47 @@ LOOK = """look() {{
     before=$(find . -name '*.png' -size 0)
 }}
 """
-RUN = LOOK + """umask 022
-mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
-while [ -e {0}/command ] && sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
-sh {0}/command
-status=$?
-rm -f {0}/command
+# Starts the app whose rights the programs get, with the script `start` in place of its code. That script starts `serve`, which runs each file
+# `command` in a folder whose name comes through `commands`. Then the app ends for Android, and `serve` leaves its groups first, so that Android
+# neither ends it nor stops it when no app is on the screen.
+SERVE = """home=/data/data/btrc.run
+rm -rf $home/serve $home/serving $home/commands $home/moved
+echo 'echo $$ > '$home'/serving; exec 3<> '$home'/commands; while read -r there <&3; do setsid sh $there/command & done' > $home/serve
+echo 'setsid sh '$home'/serve & while [ ! -e '$home'/moved ]; do sleep 0.05; done' > $home/start
+mkfifo $home/commands
+chown $(stat -c %u:%g $home) $home/serve $home/start $home/commands
+chcon $(ls -dZ $home | cut -d ' ' -f 1) $home/serve $home/start $home/commands
+dumpsys deviceidle whitelist +btrc.run
+setprop wrap.btrc.run "sh $home/start > /dev/null 2>&1 < /dev/null"
+am start -n btrc.run/android.app.NativeActivity
+for turn in $(seq 600); do [ -s $home/serving ] && break; sleep 0.1; done
+setprop wrap.btrc.run ''
+for each in /sys/fs/cgroup /acct /dev/memcg /dev/cpuset /dev/cpuctl /dev/stune; do cat $home/serving > $each/cgroup.procs; done 2> /dev/null
+echo -900 > /proc/$(cat $home/serving)/oom_score_adj
+touch $home/moved
+am force-stop btrc.run
+grep -q btrc.run /proc/$(cat $home/serving)/cmdline"""
+SERVING = "grep -q btrc.run /proc/$(cat /data/data/btrc.run/serving)/cmdline && getprop sys.boot_completed"
+# Makes the folder {0} of a run from an archive. The program gets the label of what an app brings with it, which is all that an app may start.
+UNPACK = """mkdir {0} && cd {0} && tar -x -p && mkfifo in out errors ended || exit 125
+chown -h -R $(stat -c %u:%g ..) . && chcon -h -R $(ls -dZ $PWD/.. | cut -d ' ' -f 1) . && chcon u:object_r:apk_data_file:s0 program"""
+# Runs `command` in the folder {0} as the app, passes on what it reads and writes, and ends with its status. What it wrote has all been
+# passed on once `cat` waits to read more, though something that the program started may still hold the other end. A `cat` whose own output
+# is full waits in the call `write`, which has the number 1.
+RUN = LOOK + """cd {0} || exit 125
+exec 3<&0
+cat out & output=$!
+cat errors >&2 & errors=$!
+cat <&3 > in & input=$!
+(cd room; while [ -e ../command ] && sleep 0.05; do look; done) > /dev/null 2>&1 < /dev/null &
+echo {0} > ../commands
+status=$(cat ended)
+rm command
+exec 2> /dev/null
+for each in $output $errors; do
+    while [ -d /proc/$each ] && ! (grep -qE 'pipe_(read|wait)' /proc/$each/wchan && ! grep -q '^1 ' /proc/$each/syscall); do sleep 0.01; done
+done
+kill $output $errors $input
 exit $status"""
 # Lets the phone's firewall lead a connection to 127.0.0.1 to this computer, which the emulator has at 10.0.2.2. The phone hands out port
 # numbers of its own that this computer doesn't, so that no program there gets one that leads here. And it doesn't ask the emulator for
@@ -168,11 +204,11 @@ class Emulator(Device):
         if done.returncode or pack.returncode and wrong:
             raise RuntimeError(f"a folder couldn't be copied: {' '.join(wrong) or done.stderr}")
 
-    def running(self) -> bool:
+    def running(self, said: str = f"su 0 sh -c {shlex.quote(SERVING)}") -> bool:
         end = time.monotonic() + BUSY
         while True:  # a phone that is there but busy lets `adb` wait
             with contextlib.suppress(subprocess.TimeoutExpired):
-                return self.adb("shell", "getprop", "sys.boot_completed", check=False, timeout=60) == "1"
+                return self.adb("shell", said, check=False, timeout=60) == "1"
             if time.monotonic() > end:
                 raise RuntimeError(f"{self.name} hasn't answered for 10 minutes: {self.home / f'{self.name}.log'} may say why")
 
@@ -216,7 +252,7 @@ class Emulator(Device):
             process.write_text(str(emulator.pid))
             threading.Thread(target=emulator.wait, daemon=True).start()  # so that it's gone from the list of processes when it ends
         end = time.monotonic() + BUSY
-        while not self.running():
+        while not self.running("getprop sys.boot_completed"):
             if not self.booting(process) or time.monotonic() > end:
                 raise RuntimeError(f"Android's emulator didn't start: {said} says why")
             time.sleep(1)
@@ -225,6 +261,10 @@ class Emulator(Device):
             self.adb("shell", "settings", "put", "global", setting, 0)
         self.adb("shell", "svc power stayon true; wm dismiss-keyguard")
         self.adb("shell", f"su 0 sh -c {shlex.quote(NOTING)}")
+        apk = self.home / "run.apk"
+        subprocess.run([made(ROOT / "tests/devices/app"), apk, self.home / "run.key"], check=True)
+        self.adb("install", "-r", "-t", apk)
+        self.adb("shell", f"su 0 sh -c {shlex.quote(SERVE)}")
 
     def stop(self) -> None:
         process = self.home / f"{self.name}.pid"  # `adb emu kill` needs a password from the home folder, which another emulator may have changed
@@ -237,30 +277,35 @@ class Emulator(Device):
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str],
             place: str = ".", there: str = "") -> int:
         """`place` is the folder in `room` where a plain program starts, and `there` the folder on the phone that gets `room`."""
-        there = there or self.folder()
-        self.adb("shell", "mkdir", "-p", f"{there}/room")
+        is_app = program.suffix == ".apk"
+        there = there or self.folder("/data/local/tmp" if is_app else FOLDERS)
+        root = "" if is_app else "su 0 "
         try:
-            pack = ["tar", "-c", "--owner=shell:2000", "--group=shell:2000", "-C", room, "."]
-            self.copy(pack, ["shell", "-T", f"tar -x -p -C {there}/room"])
-            if program.suffix == ".apk":
+            if is_app:
+                self.adb("shell", "mkdir", "-p", f"{there}/room")
+                self.copy(["tar", "-c", "--owner=shell:2000", "--group=shell:2000", "-C", room, "."], ["shell", "-T", f"tar -x -p -C {there}/room"])
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
                     done = self.app(program, arguments, timeout, there, streams)
             else:
-                self.adb("push", program, f"{there}/program")
-                command = room.parent / "command"
-                given = (f"{name}={value}" for name, value in variables.items())
-                command.write_bytes(os.fsencode("exec " + shlex.join(["env", *given, f"{there}/program", *arguments])
-                                   + " 2>&1" * (streams.errors == subprocess.STDOUT)))
-                self.adb("push", command, f"{there}/command")
-                done = self.shell(RUN.format(there, shlex.quote(place)), timeout, there, streams)
+                given = [f"{name}={value}" for name, value in {"TMPDIR": "/data/data/btrc.run/cache", **variables}.items()]
+                line = shlex.join(["env", *given, f"{there}/program", *arguments])
+                (room.parent / "command").write_bytes(os.fsencode(
+                    f"umask 022; {{ cd {shlex.quote(f'{there}/room/{place}')} && {line}; }} < {there}/in > {there}/out 2> {there}/errors"
+                    f"{' 2>&1' * (streams.errors == subprocess.STDOUT)}; echo $? > {there}/ended"))
+                try:
+                    os.link(program.resolve(), room.parent / "program")
+                except OSError:  # the program is on another disk
+                    shutil.copy(program, room.parent / "program")
+                self.copy(["tar", "-c", "-C", room.parent, "command", "program", "room"], ["shell", "-T", f"su 0 sh -c {shlex.quote(UNPACK.format(there))}"])
+                done = self.shell(f"su 0 sh -c {shlex.quote(RUN.format(there))}", timeout, there, streams)
             after = room.with_name(f"{room.name}.after")  # `room` stays as it was if the way back fails
             after.mkdir()
-            self.copy(["shell", "-T", f"tar -c -C {there}/room ."], ["tar", "-x", "-p", "-C", after])
+            self.copy(["shell", "-T", f"{root}tar -c -C {there}/room ."], ["tar", "-x", "-p", "-C", after])
             shutil.rmtree(room)
             after.rename(room)
             return done
         finally:
-            self.adb("shell", "rm", "-rf", there)
+            self.adb("shell", f"{root}rm -rf {there}")
 
     @contextlib.contextmanager
     def reaching(self, ports: set[tuple[str, int]]):
@@ -279,15 +324,15 @@ class Emulator(Device):
             self.adb("shell", f"su 0 sh -c {shlex.quote(rules.format('D'))}", check=False)
 
     @staticmethod
-    def folder() -> str:
+    def folder(inside: str = FOLDERS) -> str:
         """The name of a new folder on the phone, with this process's number."""
-        return f"/data/local/tmp/btrc-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        return f"{inside}/btrc-{os.getpid()}-{uuid.uuid4().hex[:12]}"
 
     def tidy(self) -> None:
-        for each in self.adb("shell", "ls", "/data/local/tmp").split():
-            if (made := re.fullmatch(r"btrc-(\d+)-\w+", each)) and not Path(f"/proc/{made[1]}").exists():
-                self.adb("shell", f"pkill -KILL -f /data/local/tmp/{each}", check=False)  # which ends its own shell too
-                self.adb("shell", "rm", "-rf", f"/data/local/tmp/{each}", check=False)
+        for each in self.adb("shell", f"su 0 sh -c 'ls -d /data/local/tmp/btrc-* {FOLDERS}/btrc-*'", check=False).split():
+            if (of := re.fullmatch(r"/\S+/btrc-(\d+)-\w+", each)) and not Path(f"/proc/{of[1]}").exists():
+                self.adb("shell", f"su 0 pkill -KILL -f {each}", check=False)  # which ends its own shell too
+                self.adb("shell", f"su 0 rm -rf {each}", check=False)
 
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
@@ -310,7 +355,7 @@ class Emulator(Device):
                                  f"ps -A -o PID,PPID,ETIME,STAT,WCHAN,ARGS | grep -F {process} | cut -c1-300", check=False)
 
     def memory(self, number: int) -> bytes:
-        said = self.adb("shell", f"for p in $(pgrep -f '^/data/local/tmp/btrc-{number}-[^/]*/program'); do echo $p; su 0 cat /proc/$p/maps; done")
+        said = self.adb("shell", f"for p in $(pgrep -f '^{FOLDERS}/btrc-{number}-[^/]*/program'); do echo $p; su 0 cat /proc/$p/maps; done")
         process, *lines = said.splitlines()
         reads = []
         for line in lines:  # Android's shell counts with 32 bits, so that the numbers of the pages are made here

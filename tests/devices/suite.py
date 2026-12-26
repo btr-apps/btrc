@@ -366,8 +366,9 @@ class Lines(unittest.TextTestResult):
 
     def stopTest(self, test) -> None:
         super().stopTest(test)
-        if self.how[0] == "passed" and not self.prepared and self.started.stat().st_size == self.before:
-            self.how = "here", ""
+        if not self.prepared and self.started.stat().st_size == self.before:
+            how, why = self.how
+            self.how = ("here", "") if how == "passed" else (how, f"before it started a program there: {why}" if how == "FAILED" else why)
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
