@@ -6,11 +6,13 @@ It needs Windows itself, for Wine lacks most of these classes: the `bin` folder 
 
 from __future__ import annotations
 
-import base64
+import functools
+import io
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -20,7 +22,7 @@ from unittest import mock
 from btrc import build
 from tests import native_sdks, real_headers
 
-FOLDER = "$env:windir\\System32\\WinMetadata"
+HERE = Path(__file__).parent
 SECONDS = 120
 CLASSES = """\
 Windows.Data.Json.JsonObject Gr\u00fc\u00dfe 42.5 {"name":"Gr\u00fc\u00dfe","count":42.5,"more":"set here"}
@@ -50,19 +52,27 @@ left
 """
 
 
-def metadata(folder: Path) -> None:
-    """Copies Windows' own files with the metadata that a program's manifest names into its folder."""
-    [binding, *_] = tomllib.loads((folder / "btrc.toml").read_text())["native"]["bindings"]
+@functools.cache
+def metadata() -> dict[str, bytes]:
+    """Windows' own files with the metadata that the programs' manifests name. One command of the guest gives all of them."""
+    names = sorted({name for path in HERE.glob("windows_runtime_*/btrc.toml")
+                    for each in tomllib.loads(path.read_text())["native"]["bindings"] for name in each.get("idl", ())})
     if sys.platform == "win32":
-        for name in binding["idl"]:
-            shutil.copy(Path(os.environ["windir"], "System32", "WinMetadata", name), folder)
-        return
+        return {name: Path(os.environ["windir"], "System32", "WinMetadata", name).read_bytes() for name in names}
+    command = (f"tar -cf all.tar -C \"$env:windir\\System32\\WinMetadata\" {' '.join(names)}; "
+               "$all = [IO.File]::ReadAllBytes(\"$pwd\\all.tar\"); [Console]::OpenStandardOutput().Write($all, 0, $all.Length)")
     with tempfile.TemporaryDirectory(prefix="btrc-nothing-") as nothing:
-        for name in binding["idl"]:
-            command = f"[Convert]::ToBase64String([IO.File]::ReadAllBytes(\"{FOLDER}\\{name}\"))"
-            said = subprocess.run(["bash", os.environ["BTRC_WINDOWS_LIVE"], "once", nothing, str(SECONDS), command],
-                                  capture_output=True, check=True, timeout=2 * SECONDS).stdout
-            (folder / name).write_bytes(base64.b64decode(said))
+        for left in (2, 1, 0):  # Windows leaves a session hanging now and then, and takes three seconds otherwise
+            try:
+                said = subprocess.run(["bash", os.environ["BTRC_WINDOWS_LIVE"], "once", nothing, "40", command], check=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=80).stdout
+                break
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                print(f"copying the metadata: {error}", file=sys.stderr)
+                if not left:
+                    raise
+    with tarfile.open(fileobj=io.BytesIO(said)) as pack:
+        return {name: pack.extractfile(name).read() for name in names}
 
 
 @unittest.skipUnless(real_headers.REAL_WINDOWS, "needs Windows, which a `wine` first on PATH stands for")
@@ -71,8 +81,9 @@ class TestWindowsRuntime(unittest.TestCase):
         """Binds, builds and runs one of the programs, compares what it prints, and returns the classes that `bind` wrote."""
         with tempfile.TemporaryDirectory(prefix="btrc-winrt-", ignore_cleanup_errors=True) as root:
             folder, store, place = Path(root, "Checks"), Path(root, "store"), Path(root, "run")
-            shutil.copytree(Path(__file__).parent / name, folder, ignore=shutil.ignore_patterns("build", "Classes"))
-            metadata(folder)
+            shutil.copytree(HERE / name, folder, ignore=shutil.ignore_patterns("build", "Classes"))
+            for path, text in metadata().items():
+                (folder / path).write_bytes(text)
             place.mkdir()
             with real_headers.system("windows", self) as sdk:
                 compiler = native_sdks._script(Path(root, "cc"), sdk.compiler)
