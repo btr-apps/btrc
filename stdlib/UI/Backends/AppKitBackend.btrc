@@ -18,7 +18,7 @@ import Library.UI.Backends.{AppKitDrawing, AppKitForm, AppKitFrames, AppKitInput
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Question;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
@@ -869,7 +869,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			scroll.showBars(v, tree, handle);
 			f64 zoom = tree.viewportZoomOf(handle);
-			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			Size content = contentSizeOf(tree, handle);
 			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}

@@ -1,0 +1,72 @@
+//! ValueEnds: where the values of a form end in a picture of the window, so that a test can tell whether they all end at one edge.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection};
+import Library.UI.View.View;
+
+/// A channel of a pixel differs from the ground of its row by at least this much where something is drawn.
+const i32 SEEN_DIFFERENCE = 24;
+
+/// Where the value of one row of a form ends.
+public struct ValueEnd {
+	/// The label of the row.
+	public const string label;
+	/// How many points of the row are empty after the last thing that the value draws.
+	public const f64 room;
+
+	@noThrow ValueEnd(string label, f64 room) {
+		self.label = label;
+		self.room = room;
+	}
+}
+
+/// Looks at a picture of `target` and says where the value of each row with a label ends, from the top down. A row that isn't whole in the
+/// picture, or that shows nothing, is left out. The rows have to be on a ground of one color, as those of a form are.
+///
+/// All that a system draws for a value counts, also its frame, so the numbers show what a person sees and not what the layout has
+/// given. For one right edge they differ by less than 2 points, which the round end of a letter needs.
+public Vector<ValueEnd> valueEndsOf(IUIDriverTarget target) {
+	FrameBuffer picture = FrameBuffer();
+	target.captureFrame(picture);
+	f64 scale = picture.backingScale;
+	Vector<UIInspectNode> nodes = target.inspectTree();
+	Vector<ValueEnd> ends = [];
+	for row in nodes {
+		if (row.kind != ControlKind.Row || row.title.isEmpty || !row.visible) {
+			continue;
+		}
+		for value in nodes {
+			if (value.parentHandle != row.handle || !value.visible || value.kind == ControlKind.Label && value.text == row.title) {
+				continue;
+			}
+			i64 top = i64(Math.ceil(value.frame.y * scale));
+			i64 bottom = i64(Math.floor(value.frame.bottom * scale));
+			i64 left = i64(Math.ceil(value.frame.x * scale));
+			i64 right = i64(Math.floor(row.frame.right * scale)) - 1;
+			if (left < 0 || top < 0 || right >= picture.width || bottom > picture.height || right <= left || bottom <= top) {
+				continue;
+			}
+			i64? last = lastDrawn(picture, left, right, top, bottom);
+			if (last != null) {
+				ends.push(ValueEnd(row.title, row.frame.right - f64(last + 1) / scale));
+			}
+		}
+	}
+	return ends;
+}
+
+/// The last column from `left` to `right` in which a pixel differs from the ground, which is at the right edge, or null.
+i64? lastDrawn(FrameBuffer picture, i64 left, i64 right, i64 top, i64 bottom) {
+	Color ground = picture.surface.colorAt(right, (top + bottom) / 2);
+	for (i64 x = right; x >= left; x -= 1) {
+		for (i64 y = top; y < bottom; y += 1) {
+			Color seen = picture.surface.colorAt(x, y);
+			i32 most = Math.max(Math.abs(i32(seen.r) - i32(ground.r)), Math.max(Math.abs(i32(seen.g) - i32(ground.g)), Math.abs(i32(seen.b) - i32(ground.b))));
+			if (most >= SEEN_DIFFERENCE) {
+				return x;
+			}
+		}
+	}
+	return null;
+}

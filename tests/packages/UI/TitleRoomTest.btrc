@@ -1,0 +1,40 @@
+//! The content of a window begins below its title, and a dialog and a sheet lie over the title and keep off the bars of the system only.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Testing.Test;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+Rect placeIn(UISession session, Handle<View> node) {
+	return session.host.layout.frame.rectOf(session.tree, node) || Rect();
+}
+
+/// Where the content begins, where the middle of the dialog is, and where the sheet begins and ends.
+void tell(UISession session, View content, View question, View sheet) {
+	session.sync();
+	Rect dialog = placeIn(session, session.tree.firstChildOf(question.handle));
+	Rect low = placeIn(session, sheet.handle);
+	Console.print(f"content {placeIn(session, content.handle).y}, dialog {dialog.y + dialog.height / 2.0}, sheet {low.y} to {low.bottom}");
+}
+
+@test void onlyTheContentLeavesTheTitleFree() {
+	Test.prints(["content 102, dialog 360, sheet 50 to 670", "content 102, dialog 386, sheet 102 to 670", "content 0, dialog 350, sheet 0 to 700"]);
+	UISession session = UISession.headless(400, 700, 120.0);
+	try {
+		View content = UI.label("Songs");
+		View question = UI.dialog(UI.label("Export").width(200.0), State(true));
+		View sheet = UI.popover(UI.label("All songs").height(1000.0), State(true));
+		UI.window("Songs", 400, 700).body(UI.layers([content, question, sheet])).mount(session.host);
+		session.followWindow(Size(400.0, 700.0), null, null, Insets(0.0, 50.0, 0.0, 30.0), 52.0);
+		tell(session, content, question, sheet);
+		// The bars of the system take what the title had.
+		session.followWindow(Size(400.0, 700.0), null, null, Insets(0.0, 102.0, 0.0, 30.0));
+		tell(session, content, question, sheet);
+		session.followWindow(Size(400.0, 700.0), null, null);
+		tell(session, content, question, sheet);
+	} finally {
+		session.close();
+	}
+}

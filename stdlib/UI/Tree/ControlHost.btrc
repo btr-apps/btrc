@@ -201,7 +201,7 @@ public class ControlHost {
 		}
 		if (self.rootNode.isNone && kind == ControlKind.Window) {
 			self.rootNode = h;
-			leaveFree(self, self.safeArea);
+			leaveFree(self, self.safeArea, self.layout.titleRoom);
 			self.rebuilds.count(self.tree, Handle(), h);
 		}
 		return h;
@@ -540,7 +540,7 @@ public class ControlHost {
 			self.arranged = 0;
 			self.toArrange = changed;
 			try {
-				if (!self.sizeHandlers.tell(self.tree, fr, changed) && !self.focus.keepInView(self)) {
+				if (!self.sizeHandlers.tell(self.tree, fr, changed) && !self.focus.keepInView(self) && self.tree.dirtyNodeCount == 0) {
 					break;
 				}
 				self.bindings.settle(MOST_LAYOUT_PASSES);

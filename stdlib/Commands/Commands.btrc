@@ -253,6 +253,21 @@ public class Commands implements IUndoLog {
 		return true;
 	}
 
+	/// Puts the command called `name` before all others, so that it stands first in its menu.
+	public void putFirst(string name) {
+		Map<string, RegisteredCommand> registered = self.registered.peek();
+		RegisteredCommand? found = registered[name];
+		if (found == null) {
+			return;
+		}
+		Map<string, RegisteredCommand> ordered = {};
+		ordered[name] = found;
+		for (i64 i = 0; i < registered.length; i += 1) {
+			ordered[registered.keyAt(i)] = registered.valueAt(i);
+		}
+		self.showList(ordered);
+	}
+
 	/// Fills `index` now and keeps it up to date as long as its owner keeps it. Give each index to one list, once.
 	public void keepIndex(ICommandIndex index) {
 		Commands.fill(index, self.registered.peek());
@@ -296,9 +311,9 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Adds a command that takes no arguments and answers nothing, and returns it. It can run only while `isEnabled` gives true. With
-	/// `ofApp` it belongs to the app and not to a window.
-	public Command action(string name, string label, @ui Function<void()> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null, bool ofApp = false) {
-		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, ofApp = ofApp);
+	/// `ofApp` it belongs to the app and not to a window, and with `destructive` it does something that can't be undone.
+	public Command action(string name, string label, @ui Function<void()> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null, bool ofApp = false, bool destructive = false) {
+		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, destructive = destructive, ofApp = ofApp);
 		self.register(command, (args) => {
 			run();
 			return JSONValue.Null;
