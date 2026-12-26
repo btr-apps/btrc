@@ -1,0 +1,138 @@
+//! Signature: the signature of an APK in the form that Android calls v2, with a key that is made on the spot. It's for the phones of
+//! those who write the app: a store wants the key of the app's owner.
+
+import AndroidPackage.Archive;
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Crypto.{ASN1, NISTCurve, SHA256, SystemRandom};
+import Library.System.File;
+
+const i64 KEY_BYTES = 32;
+/// ECDSA with SHA-256, as the scheme numbers it.
+const u32 ALGORITHM = 0x0201;
+const u32 SCHEME = 0x7109871A;
+/// The file is hashed in parts of this size.
+const i64 PART_BYTES = 1048576;
+
+/// A key and its certificate. An update of an app needs the same certificate, so the file keeps both.
+public class DebugKey {
+	const MemoryRange<u8> secret;
+	const MemoryRange<u8> certificate;
+
+	DebugKey(const MemoryRange<u8> secret, const MemoryRange<u8> certificate) {
+		self.secret = secret;
+		self.certificate = certificate;
+	}
+
+	/// The key in the file `path`, which is made if there is none.
+	public static DebugKey keptIn(string path) {
+		if (File.exists(path)) {
+			MemoryRange<u8> kept = File.readBytes(path);
+			if (kept.length <= KEY_BYTES) {
+				throw FormatError(f"{path} has no key and certificate");
+			}
+			return DebugKey(kept.sliceTo(KEY_BYTES), kept.sliceFrom(KEY_BYTES));
+		}
+		const MemoryRange<u8> secret = NISTCurve.p256().generateKeyPair().secretKey;
+		DebugKey made = DebugKey(secret, certify(secret));
+		File.atomicWrite(path, joined([made.secret, made.certificate]), 0o600);
+		return made;
+	}
+
+	/// The archive with its signature between the entries and their list.
+	public MemoryRange<u8> sign(Archive archive) {
+		const MemoryRange<u8> entries = archive.contents;
+		const MemoryRange<u8> directory = archive.directory();
+		// The hash is over an end that says that the directory begins where the signature does.
+		const MemoryRange<u8> hash = hashOf([entries, directory, archive.end(entries.length, directory.length)]);
+		const MemoryRange<u8> signedData = joined([
+			framed(framed(joined([numbered(ALGORITHM), framed(hash)]))), framed(framed(self.certificate)), framed(MemoryRange.allocate<u8>(0)),
+		]);
+		const MemoryRange<u8> signature = ASN1.encodeECDSASignature(NISTCurve.p256().sign(self.secret, signedData), KEY_BYTES);
+		const MemoryRange<u8> signer = joined([
+			framed(signedData), framed(framed(joined([numbered(ALGORITHM), framed(signature)]))), framed(publicKeyInfo(self.secret)),
+		]);
+		const MemoryRange<u8> signers = framed(framed(signer));
+		ByteWriter block = ByteWriter();
+		i64 size = 8 + 4 + signers.length + 8 + 16;
+		block.writeU64LE(u64(size));
+		block.writeU64LE(u64(4 + signers.length));
+		block.writeU32LE(SCHEME);
+		block.writeBytes(signers);
+		block.writeU64LE(u64(size));
+		block.writeString("APK Sig Block 42");
+		return joined([entries, block.toMemoryRange(), directory, archive.end(entries.length + block.length, directory.length)]);
+	}
+}
+
+MemoryRange<u8> joined(Vector<const MemoryRange<u8>> parts) {
+	ByteWriter out = ByteWriter();
+	for each in parts {
+		out.writeBytes(each);
+	}
+	return out.toMemoryRange();
+}
+
+/// The bytes with their number in front.
+MemoryRange<u8> framed(const MemoryRange<u8> data) {
+	return joined([numbered(u32(data.length)), data]);
+}
+
+MemoryRange<u8> numbered(u32 number) {
+	ByteWriter out = ByteWriter();
+	out.writeU32LE(number);
+	return out.toMemoryRange();
+}
+
+/// The hash of the hashes of all parts of the three sections.
+MemoryRange<u8> hashOf(Vector<const MemoryRange<u8>> sections) {
+	ByteWriter hashes = ByteWriter();
+	i64 count = 0;
+	for section in sections {
+		for (i64 at = 0; at < section.length; at += PART_BYTES) {
+			const MemoryRange<u8> part = section.subrange(at, Math.min(PART_BYTES, section.length - at));
+			hashes.writeBytes(SHA256.hash(marked(0xA5, u32(part.length), part)));
+			count += 1;
+		}
+	}
+	return SHA256.hash(marked(0x5A, u32(count), hashes.toMemoryRange()));
+}
+
+MemoryRange<u8> marked(u8 mark, u32 number, const MemoryRange<u8> data) {
+	ByteWriter out = ByteWriter(data.length + 5);
+	out.writeU8(mark);
+	out.writeU32LE(number);
+	out.writeBytes(data);
+	return out.toMemoryRange();
+}
+
+/// What the certificate names, in DER as hexadecimal digits: ECDSA with SHA-256, a public key on a curve, the curve P-256 and a common name.
+const string ECDSA_WITH_SHA256 = "06082A8648CE3D040302";
+const string EC_PUBLIC_KEY = "06072A8648CE3D0201";
+const string P256 = "06082A8648CE3D030107";
+const string COMMON_NAME = "0603550403";
+
+MemoryRange<u8> publicKeyInfo(const MemoryRange<u8> secret) {
+	return ASN1.encodeSequence([ASN1.encodeSequence([Hex.decode(EC_PUBLIC_KEY), Hex.decode(P256)]), bitString(NISTCurve.p256().publicKey(secret))]);
+}
+
+MemoryRange<u8> bitString(const MemoryRange<u8> data) {
+	return ASN1.encodeTLV(ASN1_TAG_BIT_STRING, joined([MemoryRange.allocate<u8>(1), data]));
+}
+
+MemoryRange<u8> textValue(u8 tag, string text) {
+	return ASN1.encodeTLV(tag, text.toBytes());
+}
+
+/// A certificate for the key that the key itself has signed.
+MemoryRange<u8> certify(const MemoryRange<u8> secret) {
+	const MemoryRange<u8> algorithm = ASN1.encodeSequence([Hex.decode(ECDSA_WITH_SHA256)]);
+	const MemoryRange<u8> name = ASN1.encodeSequence([ASN1.encodeTLV(ASN1_TAG_SET, ASN1.encodeSequence([Hex.decode(COMMON_NAME), textValue(ASN1_TAG_UTF8_STRING, "Android Debug")]))]);
+	const MemoryRange<u8> validity = ASN1.encodeSequence([textValue(ASN1_TAG_UTC_TIME, "250101000000Z"), textValue(ASN1_TAG_GENERALIZED_TIME, "20600101000000Z")]);
+	const MemoryRange<u8> serial = SystemRandom.bytes(16);
+	
+	const MemoryRange<u8> facts = ASN1.encodeSequence([
+		ASN1.encodeTLV(0xA0, ASN1.encodeUnsignedInteger(Hex.decode("02"))), ASN1.encodeUnsignedInteger(serial), algorithm, name, validity, name, publicKeyInfo(secret),
+	]);
+	const MemoryRange<u8> signature = ASN1.encodeECDSASignature(NISTCurve.p256().sign(secret, facts), KEY_BYTES);
+	return ASN1.encodeSequence([facts, algorithm, bitString(signature)]);
+}

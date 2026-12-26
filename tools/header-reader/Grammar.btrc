@@ -151,6 +151,11 @@ class Grammar {
 		self.found.functions[name] = made;
 	}
 
+	/// Reads a declaration of C that stands among the methods of a class, where it counts for the whole file.
+	void readInside() {
+		self.skip();
+	}
+
 	/// What a constant expression is worth, if this reader knows.
 	Number? valueOf(Vector<i64> tokens) {
 		Number? value = self.numbers.evaluate(tokens);

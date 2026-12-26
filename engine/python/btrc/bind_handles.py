@@ -79,11 +79,19 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
         used_views.add(surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
     ut = unit.types.get(raw) or unit.types.get(hname)
     closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
+    elem = br.pascal_handle(raw[1:], "") if "holds" in spec and "elem" not in spec else ""
+    said = {"name": hname, "elem": spec.get("elem", elem), "java": raw[2:-1], "kind": raw[1:],
+            "send": surf.part("handle", "sendMark") * spec.get("send", "").startswith("t"),
+            "zero": bshare.zero_literal(surf, spec.get("elem", ""))}
+    parts = ("elements", spec["holds"]) if "holds" in spec else ()
+    holds = tuple(surf.part("handle", each).format(**said) for each in parts)
     return HandleSpec(hname, spec["ownership"], raw_t, spec.get("cType", br.format_c_abi(raw, c_tag, const)),
-                      spec.get("retain", ""), spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
-                      spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""), mem, sig,
-                      "_synthetic" in spec, spec.get("send", "").startswith("t"), raw_t == raw_ptr,
-                      spec.get("module", ""), "_lent" in spec)
+                      retain=spec.get("retain", ""), release=spec.get("release", ""), closes=closes,
+                      nullable=spec.get("nullable", "").startswith("t"), explicit_c_type="cType" in spec,
+                      out_retain=spec.get("outRetain", "").startswith("t"), abi_type=spec.get("abiType", ""),
+                      memory=mem, sig=sig, is_synthetic="_synthetic" in spec, is_ptr=raw_t == raw_ptr,
+                      send=spec.get("send", "").startswith("t"), module=spec.get("module", ""), lent="_lent" in spec,
+                      holds=holds, element=elem)
 
 
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
@@ -96,6 +104,12 @@ def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: 
                                      spec.get("noAggregate", "").startswith("t"),
                                      bool(spec.get("abiType") or "_synthetic" in spec),
                                      spec.get("noTag", "").startswith("t"))
+
+
+def rule_of(conv: Convention, unit: RawUnit, surf: Surface, raw: str, tag: str = "") -> dict[str, str]:
+    """The first rule with a class for the C type `raw`, or an empty one."""
+    return next((h for h in conv.handles if not h.get("catchAll") and re.match(h["pattern"], raw)
+                 and spec_ok(h, raw, tag, conv, unit, surf)), {})
 
 
 def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
@@ -123,7 +137,8 @@ def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
     is_type = conv.reader != "c" or hname in unit.types
     for spec in conv.handles if is_type or hname in unit.tags else ():
         if not spec.get("name") and not spec.get("catchAll", "").startswith("t"):
-            if found := first(spec, [(each, "" if is_type else struct) for each in (f"{hname} *", hname)
+            if found := first(spec, [(each, "" if is_type else struct) for each in (
+                    unit.types if conv.reader == "java" else (f"{hname} *", hname))
                                      if br.pascal_handle(each, spec.get("strip", "")) == hname]):
                 return found
     return None
@@ -139,7 +154,23 @@ def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule,
         br.check_helper_headers([h], conv, unit)
         used_top.add(hname)
         mod.handles[hname] = handle_meta[hname] = h
+        if h.element:
+            materialize_conv_handle(h.element, conv, mod, surf, handle_meta, unit, used_top)
     return handle_meta.get(hname)
+
+
+def class_above(conv: Convention, mod: ClassifiedModule, unit: RawUnit, surf: Surface, mat_h,
+                name: str) -> HandleSpec | None:
+    """The class of the module for objects of `name`, a class of Objective-C that the manifest extends, or else for
+    those of the nearest one that `name` extends. The new class is one of it, unless other threads use its objects or
+    the program has to end each itself."""
+    for raw in (f"{each} *" for each in unit.family(name)):
+        rule = rule_of(conv, unit, surf, raw)
+        held = mat_h(rule["name"]) if "name" in rule else mod.handles.get(br.pascal_handle(raw, rule.get("strip", "")))
+        if held is not None:
+            other = held.is_synthetic or held.send or held.closes or held.ownership == "unique" or not held.is_ptr
+            return None if other else held
+    return None
 
 
 def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:

@@ -24,12 +24,12 @@ public class Poly1305 {
 		self.reset(key);
 	}
 
-	~Poly1305() {
+	@send ~Poly1305() {
 		self.wipe();
 	}
 
-	/// Wipes the key, the sum and the part of a block.
-	@noThrow public void wipe() {
+	/// Wipes the key, the sum and the part of a block. Any thread can call it, one at a time.
+	@dsp public void wipe() {
 		@wipe(self.r);
 		@wipe(self.pad);
 		@wipe(self.h);

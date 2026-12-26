@@ -273,7 +273,9 @@ void main() {
 	TLSConfig config = TLSConfig("localhost");
 	config.verifyCertificates = false;
 	if (limit > 0) {
-		config.handshakeTimeoutMs = limit;
+		if (step != "tls-close") {
+			config.handshakeTimeoutMs = limit;
+		}
 		config.closeTimeoutMs = limit;
 	}
 	Ed25519SigningKey own = Ed25519SigningKey.fromSeed(MemoryRange.allocate<u8>(32));

@@ -18,7 +18,7 @@ from test_stdlib_tls import _find_openssl3
 benchmark_runtime.PROGRAM = """import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
-import Library.Crypto.{AESGCM, ChaCha20, Digest, Ed25519, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, Poly1305, RSA, SystemRandom, X25519, X509Key};
+import Library.Crypto.{AESGCM, ASN1, ChaCha20, Digest, Ed25519, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, Poly1305, RSA, SystemRandom, X25519, X509Key};
 import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};
 import Library.System.{Env, File};
 
@@ -107,7 +107,13 @@ i64 run(string name, i64 items, i64 rounds) {
 	KeyPair kem = MLKEM768.keyGenFromSeeds(key, key);
 	NISTCurve p256 = NISTCurve.p256();
 	X509PrivateKey? rsa = name.startsWith("RSA") ? X509PrivateKey.parsePEM(made(name.endsWith("2048") ? "rsa2048.pem" : "rsa3072.pem")) : null;
-	string roots = name == "150 roots" ? made("roots.pem") : "";
+	string roots = name.contains("roots") ? made("roots.pem") : made("root.pem");
+	bool checks = name.startsWith("chain");
+	TrustStore store = checks ? TrustStore.fromPEM(roots) : TrustStore();
+	Vector<const MemoryRange<u8>> chain = [];
+	if (checks) {
+		chain.push(ASN1.decodePEMBlocks(made("leaf.pem"))[0].der);
+	}
 	HMAC mac = HMAC(HashAlgorithm.SHA256, key);
 	MemoryRange<u8> curveKey = X25519.publicKey(key);
 	i64 sum = 0;
@@ -125,6 +131,8 @@ i64 run(string name, i64 items, i64 rounds) {
 			sum += i64(HKDF.expand(HashAlgorithm.SHA256, key, nonce, 32)[0]);
 		} else if (name == "150 roots") {
 			sum += TrustStore.fromPEM(roots).length;
+		} else if (checks) {
+			sum += store.verifyPeerChain(chain, "localhost").version;
 		} else if (name == "X25519") {
 			sum += i64(X25519.scalarMult(key, curveKey)[0]);
 		} else if (name == "Ed25519 sign") {
@@ -148,7 +156,8 @@ void main() {
 }
 """
 benchmark_runtime.CASES = ("TLS AES sealed", "TLS AES opened", "TLS ChaCha20 sealed", "TLS ChaCha20 opened", "AES-256-GCM", "ChaCha20-Poly1305", "HMAC-SHA-256",
-                           "HKDF-SHA-256", "150 roots", "X25519", "Ed25519 sign", "P-256 sign", "ML-KEM-768", "RSA 2048", "RSA 3072", "handshake")
+                           "HKDF-SHA-256", "150 roots", "chain, 1 root", "chain, 150 roots", "X25519", "Ed25519 sign",
+                           "P-256 sign", "ML-KEM-768", "RSA 2048", "RSA 3072", "handshake")
 benchmark_runtime.PACKAGES = ("Library.Core", "Library.Crypto", "Library.Net", "Library.System")
 
 
@@ -167,5 +176,8 @@ if __name__ == "__main__":
             openssl(Path(keys), "req", "-x509", "-key", "key.pem", "-days", "2", "-subj", f"/CN=Root {at}", "-out", "root.pem")
             roots.append((Path(keys) / "root.pem").read_text())
         (Path(keys) / "roots.pem").write_text("".join(roots))
+        openssl(Path(keys), "req", "-x509", "-key", "key.pem", "-CA", "root.pem", "-CAkey", "key.pem", "-days", "2",
+                "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                "-addext", "basicConstraints=critical,CA:FALSE", "-out", "leaf.pem")
         os.environ["BTRC_BENCHMARK_KEYS"] = keys
         benchmark_runtime.main()

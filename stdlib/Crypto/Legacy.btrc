@@ -19,7 +19,7 @@ public class SHA1 implements IDigest {
 	/// Creates a new legacy SHA-1 hasher.
 	public SHA1() {}
 
-	~SHA1() {
+	@send ~SHA1() {
 		@wipe(self.state);
 		@wipe(self.schedule);
 	}
@@ -197,7 +197,7 @@ public class MD5 implements IDigest {
 	/// Creates a new legacy MD5 hasher.
 	public MD5() {}
 
-	~MD5() {
+	@send ~MD5() {
 		@wipe(self.state);
 		@wipe(self.schedule);
 	}
