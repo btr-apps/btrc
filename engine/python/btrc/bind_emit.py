@@ -297,7 +297,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers
             and not unit.declared]
-    for macro in sorted(conv.syntax_set("processors") & conv.syntax_set("predefined")):
+    for macro in sorted(conv.syntax_union("processors") & conv.syntax_union("predefined")):
         hdrs.insert(0, surf.part("module", "processor").format(macro=macro))
     if conv.foreign:
         hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))

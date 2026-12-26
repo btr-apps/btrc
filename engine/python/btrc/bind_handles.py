@@ -86,10 +86,12 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
     parts = ("elements", spec["holds"]) if "holds" in spec else ()
     holds = tuple(surf.part("handle", each).format(**said) for each in parts)
     return HandleSpec(hname, spec["ownership"], raw_t, spec.get("cType", br.format_c_abi(raw, c_tag, const)),
-                      spec.get("retain", ""), spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
-                      spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""), mem, sig,
-                      "_synthetic" in spec, spec.get("send", "").startswith("t"), raw_t == raw_ptr,
-                      spec.get("module", ""), "_lent" in spec, holds, elem)
+                      retain=spec.get("retain", ""), release=spec.get("release", ""), closes=closes,
+                      nullable=spec.get("nullable", "").startswith("t"), explicit_c_type="cType" in spec,
+                      out_retain=spec.get("outRetain", "").startswith("t"), abi_type=spec.get("abiType", ""),
+                      memory=mem, sig=sig, is_synthetic="_synthetic" in spec, is_ptr=raw_t == raw_ptr,
+                      send=spec.get("send", "").startswith("t"), module=spec.get("module", ""), lent="_lent" in spec,
+                      holds=holds, element=elem)
 
 
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:

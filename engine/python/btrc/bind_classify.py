@@ -330,8 +330,9 @@ class Classifier:
         thread = ov.get("thread", "" if blocking or is_rt else self.thread or fn.thread)
         return BoundFunc(fn.name, sym_key, fn.kind, fn.owner, fn.is_static, fn.jni_sig, raw_res, c_res, ret_role,
                          ret_type, ret_null, ret_own, ret_h, status, params,
-                         thread, blocking, fn.header, sname,
-                         bshare.together(self.surf, [kind for _, kind, _ in back], raw_void), is_rt, length, fn.method)
+                         thread=thread, blocking=blocking, header=fn.header, safe_name=sname, realtime=is_rt,
+                         emitted_result=bshare.together(self.surf, [kind for _, kind, _ in back], raw_void),
+                         length=length, method=fn.method)
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []

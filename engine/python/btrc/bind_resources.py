@@ -34,7 +34,7 @@ def _spellings(written: str, conv: Convention, unit: RawUnit, needed: bool = Tru
     ref = br.resolve_alias(RawTypeRef(name, name), unit, conv, lambda *_: False)
     if stars or ref.pointers or name in conv.syntax_union("objc_id", "objc_sel"):
         return [(f"{name} {'*' * stars}".rstrip(), "")], ""
-    if ref.c_tag in keywords or ref.base in conv.syntax_set("void_tok") or (
+    if ref.c_tag in keywords or ref.base in conv.syntax_union("void_tok") or (
             ref.base in unit.types and unit.types[ref.base].kind in STRUCT_KINDS):
         names, tag = tag_aliases(name, conv, unit)
         return [(f"{each} *", "") for each in names] + ([(f"{tag[1]} *", tag[0])] if tag else []), ""
