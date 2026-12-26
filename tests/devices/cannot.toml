@@ -396,7 +396,6 @@ why = "a page doesn't tell a program how much memory it has used"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics",
 ]
 
 [[cannot]]
@@ -497,7 +496,6 @@ why = "a page has no processes, no environment and no POSIX"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_system_process.TestSystemProcess)",
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection",
 	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
