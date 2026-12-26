@@ -374,10 +374,12 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             r4 = build.build(str(pkg4), str(td / "store"), 1, str(SPEC))
             self.assertTrue(r4.diagnostics, "expected error for main(i64 args)")
 
-            # void main(Vector<string> args) rejected
+            # void main(Vector<string> args) receiving command-line arguments
             pkg5 = self._make_pkg(td, {"Program.btrc": "void main(Vector<string> args) {\n\tConsole.print(args.length);\n}\n"}, name="VoidArgs")
             r5 = build.build(str(pkg5), str(td / "store"), 1, str(SPEC))
-            self.assertTrue(r5.diagnostics, "expected error for void main(Vector<string> args)")
+            self.assertEqual(r5.diagnostics, [])
+            p5 = subprocess.run([r5.executable, "alpha"], capture_output=True, text=True)
+            self.assertEqual((p5.returncode, p5.stdout), (0, "2\n"))
 
             # Unhygienic argIdx shadowing prevented AND @arg OOB throws IndexError cleanly
             pkg6 = self._make_pkg(td, {

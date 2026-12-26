@@ -181,15 +181,21 @@ class Members(Inference):
             recv = recv.values[0]
         recv_type = self.types[recv.type]
         if setter.name not in self.language.setter_operators:
-            if not setter.accessor:
-                made = self.fitted(Core(setter, [left.values[0], *left.values[1:], given[1]], word), None)
-                if isinstance(made, CheckError):
-                    raise made
-                return self.commit(made) if commit else made
-            prop_name = left.values[1]["name"].rpartition(".")[2]
-            declaring, fn = self.table.member(recv_type, Word(prop_name, word.token, word.expansion),
-                                              False, False, accessor=setter.accessor)
-            return self.finish_operator(setter, [recv, fn, given[1]], declaring, fn, [given[1]], word, commit)
+            made = Core(setter, [left.values[0], *left.values[1:], given[1]], word)
+            if setter.accessor:
+                prop_name = left.values[1]["name"].rpartition(".")[2]
+                declaring, fn = self.table.member(recv_type, Word(prop_name, word.token, word.expansion),
+                                                  False, False, accessor=setter.accessor)
+                field = next((each for each in recv_type.fields if each.startswith(f"{recv_type.word}.{prop_name}.")
+                              ), None) if self.table.own.get("constructor") and recv.values == [self.object] else None
+                if field is None:
+                    return self.finish_operator(setter, [recv, fn, given[1]], declaring, fn, [given[1]], word, commit)
+                # The object isn't one of the class until this has set the last field, so no table has the setter yet.
+                made = Core(self.language.member, [recv, Word(field, word.token, word.expansion)], word)
+                made = Core(first, [self.fitted(made, None), given[1]], word)
+            if isinstance(made := self.fitted(made, None), CheckError):
+                raise made
+            return self.commit(made) if commit else made
         op_name, arity, _ = self.language.setter_operators[setter.name]
         found = self.operator_member(recv_type, op_name, arity, word) if isinstance(recv_type, UserType) else None
         if not found:
