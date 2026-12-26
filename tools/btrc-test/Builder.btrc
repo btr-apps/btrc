@@ -15,6 +15,8 @@ struct BuildRequest {
 	const string profile;
 	/// The files that its tests read.
 	const Vector<string> data;
+	/// Whether the package is only checked, so there is no program.
+	const bool isCheck;
 }
 
 /// What came of a build.
@@ -51,7 +53,7 @@ void buildAll(BlockingQueue<BuildRequest> requests, i64 jobs, BlockingQueue<Suit
 	string program = "";
 	string hash = "";
 	try {
-		JSONNode answer = engine.ask("build", {"package": JSONValue.Text(request.folder), "profile": JSONValue.Text(request.profile)});
+		JSONNode answer = engine.ask("build", {"package": JSONValue.Text(request.folder), "profile": JSONValue.Text(request.profile), "check": JSONValue.Bool(request.isCheck)});
 		for each in answer["diagnostics"].items {
 			errors.push(each.text);
 		}

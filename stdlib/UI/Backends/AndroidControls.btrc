@@ -21,6 +21,7 @@ const i32 FOCUS_LINE_ID = 0x7FFFFF;
 /// `Gravity`: in the middle from top to bottom, and at the start of the line, at its end, or in its middle.
 const i32 GRAVITY_START = 0x800013;
 const i32 GRAVITY_END = 0x800015;
+const i32 GRAVITY_END_ABOVE = 0x800035;
 const i32 GRAVITY_CENTER = 0x11;
 /// `InputType.TYPE_CLASS_TEXT`, and `EditorInfo`: Return searches, or is done, and no keyboard covers the whole window.
 const i32 TYPES_TEXT = 1;
@@ -39,6 +40,12 @@ const f64 ICON_GAP = 8.0;
 const f64 ICON_ROOM = 12.0;
 /// What the colors of a button depend on.
 const u64 BUTTON_COLOR_BITS = PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_ENABLED;
+/// The room behind the arrow of the system's picker and behind the line of its field, and how wide the arrow is, by Material.
+const f64 ARROW_ROOM = 19.0;
+const f64 FIELD_ROOM = 4.0;
+const f64 ARROW_WIDTH = 10.0;
+/// `View.TEXT_ALIGNMENT_VIEW_END`.
+const i32 TEXT_AT_END = 6;
 const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
 /// The corner of a segment, and the shadows of what lies over the window, in points.
@@ -117,7 +124,6 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			AndroidView opener = CheckBox_new(context);
 			CompoundButton_setButtonDrawable(opener, null);
 			View_setBackground(opener, look.opener());
-			View_setContentDescription(opener, nameOfOpener(context, false));
 			return opener;
 		case ControlKind.Picker:
 			return Spinner_new(context);
@@ -147,6 +153,12 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			}
 			return group;
 	}
+}
+
+/// How much room Android leaves behind what it draws in a control of this `kind`, in points.
+/// Android 10's picture of a switch has room of its own: it ends about 3 points before the other values when it's on, and 11 when off.
+@noThrow f64 roomInRow(ControlKind kind) {
+	return kind == ControlKind.Picker ? ARROW_ROOM : isTextControl(kind) ? FIELD_ROOM : 0.0;
 }
 
 /// How large the view of a control likes to be, in points. In a row of a form the row gives it the room for a finger.
@@ -179,7 +191,7 @@ Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 			}
 			return Size(Math.ceil(f64(widest * count) / density), isInRow ? height : Math.max(FINGER, height));
 		default:
-			return Size(width, isInRow ? height : Math.max(FINGER, height));
+			return Size(width - (isInRow ? roomInRow(kind) : 0.0), isInRow ? height : Math.max(FINGER, height));
 	}
 }
 
@@ -249,7 +261,11 @@ void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLoo
 		Color ink = tree.foregroundOf(handle) || look.colorOf(tree.isDestructive(handle) ? Ink.Danger : isPlain ? Ink.Accent : Ink.TextPrimary);
 		Color shown = isPlain ? ink : look.readable(ink, look.buttonGround);
 		TextView_setTextColor(view, argbOf(share == 0xFF ? shown : shown.withAlpha(share)));
-		View_setBackgroundTintList(view, isPlain ? null : ColorStateList_valueOf(argbOf(look.buttonGround.withAlpha(share))));
+		if (!isPlain && look.mode == ThemeMode.HighContrast) {
+			View_setBackground(view, look.outlinedButton(shown.withAlpha(share)));
+		} else {
+			View_setBackgroundTintList(view, isPlain ? null : ColorStateList_valueOf(argbOf(look.buttonGround.withAlpha(share))));
+		}
 	}
 }
 
@@ -379,17 +395,15 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	if ((dirty & PROP_BIT_ENABLED) != 0 && isUsedControl(kind)) {
 		View_setEnabled(view, tree.isEnabled(handle));
 	}
-	if (((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 || kind == ControlKind.Disclosure && (dirty & PROP_BIT_CHECKED) != 0) && kind != ControlKind.Window) {
-		string own = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
-		string spoken = kind == ControlKind.Disclosure && own.isEmpty ? nameOfOpener(look.context, tree.isChecked(handle)) : own;
-		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`.
-		View_setContentDescription(view, isTextControl(kind) ? "" : spoken);
+	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
+		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`, as the name of a row's arrow.
+		View_setContentDescription(view, isTextControl(kind) ? "" : spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle)));
 	}
 	switch (kind) {
 		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
-			if (isTextControl(kind) && place == ButtonPlace.InRow) {
+			if (place == ButtonPlace.InRow) {
 				// What a row shows ends at its end.
-				TextView_setGravity(view, GRAVITY_END);
+				TextView_setGravity(view, kind == ControlKind.Label ? GRAVITY_END_ABOVE : GRAVITY_END);
 			}
 			showText(tree, handle, kind, view, look, dirty);
 		case ControlKind.Button:
@@ -398,6 +412,11 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 				showIcon(tree, handle, view, look);
 			}
 		case ControlKind.Picker:
+			if (place == ButtonPlace.InRow && (dirty & (PROP_BIT_CHILDREN | PROP_BIT_OPTIONS)) != 0) {
+				// The text stands beside the arrow, also when it's shorter than another option. It has a little room of its own.
+				View_setTextAlignment(view, TEXT_AT_END);
+				View_setPaddingRelative(view, 0, View_getPaddingTop(view), i32(Math.round((ARROW_ROOM + ARROW_WIDTH) * look.density)), View_getPaddingBottom(view));
+			}
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
 				showOptions(tree, handle, view, look, dirty);
 			}

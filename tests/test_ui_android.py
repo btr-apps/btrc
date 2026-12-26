@@ -47,6 +47,10 @@ class OnAndroid:
         }, self.done.output)
         self.assertEqual(self.said.get("keyboard"), "true for 'Name'", self.done.output)
 
+    def test_talkback_reads_from_the_top_to_the_bottom(self):
+        self.assertEqual(self.said.get("order"), "Output Device, Speakers, Volume, Name, Studio, Start Muted, Reset Sound, Row 1, Row 2, Row 3, Row 4, Row 5",
+                         self.done.output)
+
     def test_a_long_list_has_only_the_rows_in_the_window(self):
         rows = r"Row (\d+) to Row (\d+), only those in the window, the last is (\d+) of (\d+)"
         seen = {step: re.fullmatch(rows, self.said.get(step, "")) for step in ("list", "middle", "end", "1 selected")}
@@ -85,6 +89,7 @@ class OnAndroid:
             "cover: fades", "behind: pressed",
             "sheet: open, its list is at the top", "a pull up: open, its list has scrolled",
             "a pull down: open, its list is at the top", "a pull down at the top: closed",
+            "spoken: Behind, Open, Gain" + self.gain[0] + ", Expand Upper, Upper", "slider: Gain" + self.gain[1],
             "branch: opened, 1 open", "branch: closed, 0 open",
         ], done.output)
 
@@ -113,10 +118,12 @@ class OnAndroid:
 
 class TestAndroid16(OnAndroid, unittest.TestCase):
     name = "android"
+    gain = ("", ": -6 dB")  # what TalkBack hears of a slider behind its name, and beside it
 
 
 class TestAndroid10(OnAndroid, unittest.TestCase):
     name = "android-10"
+    gain = (", -6 dB", ", -6 dB")  # it has no words of its own for a value
 
 
 if __name__ == "__main__":

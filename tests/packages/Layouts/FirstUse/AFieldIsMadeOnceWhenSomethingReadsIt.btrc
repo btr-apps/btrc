@@ -1,0 +1,55 @@
+//! Moved from test_static_fields.FirstUse.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+import Library.Testing.Test;
+
+class MimeType {
+	private static Map<string, string> byExtension = {"html": "text/html", "css": "text/css"};
+	public static string forPath(string extension) { return MimeType.byExtension[extension] || "unknown"; }
+}
+
+struct Row { public string name = ""; public Vector<i32> all = []; }
+
+class Table {
+	public static Vector<i32> all = [Table.of(1), Table.of(2)];
+	public static Vector<string> names = MimeType.forPath("css").split("/");
+	public static i32? some = Table.of(4);
+	public static Row[2] rows = [Row("b", [3]), Row("c", [4, 5])];
+	public static (i32, string) unread = (Table.of(5), "d");
+	public static i32 of(i32 a) { Console.print(f"of {a}"); return a * 10; }
+}
+
+i64 count(Vector<i32> list) { return list.length; }
+
+@test void aFieldIsMadeOnceWhenSomethingReadsIt() {
+	Test.prints(["start", "text/css unknown", "of 1", "of 2", "2 20", "of 4", "30 text 40 40 c 2", "text/html"]);
+	Console.print("start");
+	Console.print(MimeType.forPath("css") + " " + MimeType.forPath("png"));
+	Console.print(f"{Table.all.length} {Table.all[1]}");
+	i32 sum = 0;
+	for each in Table.all { sum += each; }
+	Console.print(f"{sum} {Table.names[0]} {Table.some || 0} {Table.some || 1} {Table.rows[1].name} {count(Table.rows[1].all)}");
+	VoidTask reading = spawn(() => { Console.print(MimeType.forPath("html")); });
+	reading.join();
+}
+
+class Slow {
+	public static Vector<i64> all = Slow.make();
+	public static Atomic<i64> made = Atomic<i64>(0);
+	static Vector<i64> make() {
+		Slow.made.add(1);
+		Vector<i64> list = [];
+		for (i64 i = 0; i < 100000; i += 1) { list.push(i); }
+		return list;
+	}
+}
+
+@test void threadsThatComeAtOnceGetOneValue() {
+	Test.prints(["1599992 1"]);
+	Vector<Task<i64>> tasks = [];
+	for (i32 i = 0; i < 8; i += 1) { tasks.push(spawn(() => { return Slow.all[99999] + Slow.all.length; })); }
+	i64 sum = 0;
+	for each in tasks { sum += each.join(); }
+	Console.print(f"{sum} {Slow.made.get()}");
+}
