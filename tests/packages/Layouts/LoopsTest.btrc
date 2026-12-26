@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Loops.
+//! A loop over an array reads it where it is stored, unless something can change it before the loop ends.
 
 import Library.Testing.Test;
 

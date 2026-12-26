@@ -1,4 +1,4 @@
-//! Moved from test_value_types.Values.
+//! Small types of the stdlib that never change are values: making one allocates only what it holds.
 
 import Library.Core.Collections.PersistentMap;
 import Library.Core.Data.{JSON, JSONNode};
@@ -22,6 +22,7 @@ i64 made(Function<void()> work) {
 	Console.print(f"{two.has("b")} {one.has("b")} {two.length} {one.length}");
 }
 
+/// It is the cursor, which remembers where the last item was. Copies share it.
 @test void theItemsOfADocumentTakeOneObject() {
 	Test.prints(["1", "1", "6 3", "3 1 3"]);
 	JSONNode node = JSON.read("[1, 2, 3]");

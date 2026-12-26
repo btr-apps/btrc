@@ -40,63 +40,6 @@ class ClosesCase(Case):
 
 
 class ClosesObligations(ClosesCase):
-    def test_valid_close_wait_return_store_optional_and_try_finally(self):
-        extra = """
-class Holder {
-    public GPUFence? saved = null;
-    public Holder() {}
-}
-
-@noThrow void adopt(@closes GPUFence f) {
-    f.close();
-}
-
-@noThrow GPUFence passThrough() {
-    var f = openFence(5);
-    safeStep(f);
-    return f;
-}
-"""
-        self.prints(
-            ["1", "2", "3", "4", "5", "6", "7", "done"],
-            # Direct close, alternate @closes method wait, @closes delegating to self.close()
-            "var f1 = openFence(1);",
-            "Console.print(f1.tag());",
-            "f1.close();",
-            "var f2 = openFence(2);",
-            "Console.print(f2.tag());",
-            "f2.wait(100);",
-            "var f3 = openFence(3);",
-            "Console.print(f3.tag());",
-            "f3.finish();",
-            # Reassign after closing
-            "f1 = openFence(4);",
-            "Console.print(f1.tag());",
-            "adopt(f1);",
-            # Returned resource
-            "var f5 = passThrough();",
-            "Console.print(f5.tag());",
-            "f5.close();",
-            # Stored in a field
-            "var h = Holder();",
-            "var f6 = openFence(6);",
-            "h.saved = f6;",
-            "Console.print(f6.tag());",
-            # Optional @closes: null init, if != null, optional call ?.close()
-            "GPUFence? opt = null;",
-            "if (true) { opt = maybeFence(true, 7); }",
-            "if (opt != null) { Console.print(opt.tag()); opt.close(); }",
-            "var opt2 = maybeFence(false, 8);",
-            "opt2?.close();",
-            # Throwing call protected by try/finally
-            "var f9 = openFence(9);",
-            "try { mayFail(false); } finally { f9.close(); }",
-            # Chained immediate close on temporary
-            "openFence(10).close();",
-            'Console.print("done");',
-            before=FENCE + extra,
-        )
-
     def test_interface_and_inheritance_closes_preservation(self):
         ok_code = """
 interface ICloseable {

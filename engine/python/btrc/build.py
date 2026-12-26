@@ -23,8 +23,8 @@ COMPILER_ENVIRONMENT = ("BTRC_CC", "BTRC_AR", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_
 
 # How a file begins that btrc keeps for itself, in a store or in a build folder. What begins in another way counts as
 # not there, so this is another number whenever one of those files has something else in it.
-FORM = b"btrc 4.%d\n" % marshal.version
-HEAD = len(FORM) + 56  # with the lengths of the three parts and the hash of the second
+FORM = b"btrc 5.%d\n" % marshal.version
+HEAD = len(FORM) + 48  # with the lengths of the two parts and the hash of the second
 UNLOCKED: set[str] = set()  # the packages of which this process said that nothing keeps other builds apart
 
 
@@ -213,48 +213,54 @@ class Damaged(ValueError):
     """A piece of a file isn't what was written there."""
 
 
-def packed(value, more=None, pieces: dict[str, tuple] | None = None) -> bytes:
-    """What `kept` reads: a value, a second one that not every reader needs, and pieces that `opened` reads, each with
-    its hash. In one file they are always of one build, when several run at once."""
-    pieces = pieces or {}
-    first, second = marshal.dumps(value), marshal.dumps((more, [(name, len(data), hash) for name, (
-        data, hash) in pieces.items()]))
-    third = b"".join(data for data, _ in pieces.values())
-    sizes = (len(each).to_bytes(8) for each in (first, second, third))
-    return b"".join((FORM, *sizes, hashlib.sha256(second).digest(), first, second, third))
+def packed(value, more=None) -> bytes:
+    """What `kept` reads: a value, and a second one that not every reader needs."""
+    first, second = marshal.dumps(value), marshal.dumps(more)
+    sizes = len(first).to_bytes(8) + len(second).to_bytes(8)
+    return b"".join((FORM, sizes, hashlib.sha256(second).digest(), first, second))
 
 
 def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike | None = None) -> tuple:
-    """The value that this version of btrc keeps in a file, and with `whole` the second one with the pieces. Both are
-    None if the file isn't there, if another version wrote it, if a part of it is missing or is another one, or if
-    `trust` is a store that didn't write it. Nothing in a part is used before the part is checked: the store knows the
-    first one, which has the hash of the second, which has that of each piece. The file is read once, here. What is
-    hashed and what is unpacked later are the same bytes in memory, whatever happens to the file."""
+    """The value that this version of btrc keeps in a file, and with `whole` the second one. Both are None if the file
+    isn't there, if another version wrote it, if a part of it is missing or is another one, or if `trust` is a store
+    that didn't write it. Nothing in a part is used before the part is checked: the store knows the first one, which has
+    the hash of the second. What is hashed and what is unpacked are the same bytes in memory, whatever happens to the
+    file."""
     try:
         with open(path, "rb") as file:
             head = file.read(HEAD)
             sizes = [int.from_bytes(head[at:at + 8]) for at in range(len(FORM), HEAD - 32, 8)]
             if not head.startswith(FORM) or os.stat(file.fileno()).st_size != HEAD + sum(sizes):
                 return None, None
-            front, rest = head + file.read(sizes[0]), memoryview(file.read() if whole else b"")
+            front, rest = head + file.read(sizes[0]), file.read() if whole else b""
         if (trust is None or os.path.exists(state_key(trust, front))) and (
-                not whole or hashlib.sha256(rest[:sizes[1]]).digest() == head[-32:]):
-            if not whole:
-                return marshal.loads(front[HEAD:]), None
-            (more, index), pieces, at = marshal.loads(rest[:sizes[1]]), {}, sizes[1]
-            for name, size, hash in index:
-                pieces[name], at = (rest[at:at + size], hash), at + size
-            return marshal.loads(front[HEAD:]), (more, pieces)
+                not whole or hashlib.sha256(rest).digest() == head[-32:]):
+            return marshal.loads(front[HEAD:]), marshal.loads(rest) if whole else None
     except (OSError, EOFError, ValueError, TypeError, MemoryError):
         pass
     return None, None
 
 
+def checked(piece: tuple) -> bytes:
+    """The bytes of a piece of a graph, which are in memory or, if it has a place, in a file. The state that the store
+    knows has the hash of each, so what is wrong or missing in that file is found before anything uses it."""
+    data, hash = piece
+    try:
+        if isinstance(data, tuple):
+            path, at, size = data
+            with open(path, "rb") as file:
+                file.seek(at)
+                data = file.read(size)
+        if hashlib.sha256(data).digest() == hash:
+            return data
+    except OSError:
+        pass
+    raise Damaged("the saved graph is damaged")
+
+
 def opened(piece: tuple):
-    """What is in one of the pieces that `kept` returned: the bytes that are hashed here are those that are unpacked."""
-    if hashlib.sha256(piece[0]).digest() != piece[1]:
-        raise Damaged("the saved graph is damaged")
-    return marshal.loads(piece[0])
+    """What is in a piece. The bytes that are hashed here are those that are unpacked."""
+    return marshal.loads(checked(piece))
 
 
 def stamp_of(file: str | int) -> list | None:

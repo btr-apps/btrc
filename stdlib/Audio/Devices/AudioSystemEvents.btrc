@@ -12,6 +12,9 @@ public enum AudioSystemEvent {
 	Resumed(bool goesOn),
 	/// The headphones went, so the whole room would hear what plays.
 	Unplugged,
+	/// The user put the app away on a phone, and its btrc.toml doesn't say `background-sound = true` under `[app]`. It's silent until
+	/// `Returned`, whatever comes before that.
+	PutAway,
 	/// The user came back to the app, such as from the system's settings, where they may have allowed it to record.
 	Returned,
 }

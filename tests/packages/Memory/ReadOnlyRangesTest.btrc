@@ -1,4 +1,4 @@
-//! Moved from test_read_only_ranges.ReadOnlyRanges.
+//! `const MemoryRange<T>`: a range that its holder reads and doesn't write, and `@writes` on the methods that write.
 
 import Library.Core.Math;
 import Library.Testing.Test;
@@ -66,6 +66,7 @@ f32 first(Function<const MemoryRange<f32>?()> next) { return maybe(next()); }
 
 MemoryRange<f32>? nothing() { return null; }
 
+/// In C an optional of a read-only range is the same as one of a range.
 @test void aFunctionThatGivesOneAndAPropertyThatKeepsOne() {
 	Test.prints(["2", "2", "2", "-1", "1", "false", "true"]);
 	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);
@@ -107,6 +108,7 @@ MemoryRange<f32>? nothing() { return null; }
 	Console.print((states == null ? 0 : states.length) + (some == null ? 0 : some.length));
 }
 
+/// And a read-only one sees what is written through the other: it is the same memory.
 @test void aRangeGoesWhereAReadOnlyOneIsExpected() {
 	Test.prints(["2", "2", "-1", "2", "1", "7", "7", "8", "16", "0", "true"]);
 	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);

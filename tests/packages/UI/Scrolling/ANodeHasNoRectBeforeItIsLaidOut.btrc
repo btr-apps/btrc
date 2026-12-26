@@ -1,4 +1,4 @@
-//! Moved from test_ui_scrolling.Scrolling.
+//! What a scroll moves, what stays in place, and what it costs.
 
 import Library.Core.Collections.Handle;
 import Library.Testing.QASuite;
@@ -133,6 +133,7 @@ void scroll(UISession session, string name, Handle<View> node, f64 x, f64 y) {
 	}
 }
 
+/// The camera counts in units of the content, so at zoom 2 a scroll of 10 points moves it by 5 of them.
 @test void aScrollMovesTheContentAsFarAsTheFingerAtEveryZoom() {
 	Test.prints([
 		"moved 0 10", "zoom 1, by 10: true, at 10", "moved 0 90", "zoom 1, by 1000: true, at 100", "moved 0 10",

@@ -1,0 +1,305 @@
+//! SequencerEvents: between the events of the Linux kernel's sequencer (`sound/asequencer.h`) and `MIDIMessage`.
+//!
+//! Since Linux 6.5 an event can have a packet of MIDI 2.0 in it, and the kernel translates for whoever has something older. Before that,
+//! and in a kernel that was built without it, each kind of message has an event of its own.
+
+import Library.Audio.{MIDIMessage, MIDITranslator};
+import Library.Audio.MIDIDevices.MIDIBackend;
+import Library.Core.Bytes.Bytes;
+
+/// The bytes of an event, and of one with room for a packet.
+const i64 EVENT_BYTES = 28;
+const i64 PACKET_EVENT_BYTES = 32;
+
+/// Where an event has what.
+const i64 EVENT_FLAGS = 1;
+const i64 EVENT_TAG = 2;
+const i64 EVENT_QUEUE = 3;
+const i64 EVENT_SECONDS = 4;
+const i64 EVENT_NANOSECONDS = 8;
+const i64 EVENT_SOURCE = 12;
+const i64 EVENT_DESTINATION = 14;
+const i64 EVENT_DATA = 16;
+
+/// The flags: the time is a real one and no number of ticks, more bytes follow, the event has a packet.
+const u8 HAS_REAL_TIME = 1;
+const u8 HAS_MORE = 4;
+const u8 HAS_PACKET = 32;
+
+/// The kinds of events that are messages.
+const u8 EVENT_NOTE_ON = 6;
+const u8 EVENT_NOTE_OFF = 7;
+const u8 EVENT_NOTE_PRESSURE = 8;
+const u8 EVENT_CONTROL = 10;
+const u8 EVENT_PROGRAM = 11;
+const u8 EVENT_PRESSURE = 12;
+const u8 EVENT_PITCH_BEND = 13;
+const u8 EVENT_WIDE_CONTROL = 14;
+const u8 EVENT_OWN_SETTING = 15;
+const u8 EVENT_SETTING = 16;
+const u8 EVENT_POSITION = 20;
+const u8 EVENT_SONG = 21;
+const u8 EVENT_QUARTER_FRAME = 22;
+const u8 EVENT_START = 30;
+const u8 EVENT_CONTINUE = 31;
+const u8 EVENT_STOP = 32;
+const u8 EVENT_CLOCK = 36;
+const u8 EVENT_TUNE = 40;
+const u8 EVENT_RESET = 41;
+const u8 EVENT_SENSING = 42;
+/// Something came, went or changed: a program or a port.
+const u8 EVENT_FIRST_NEWS = 60;
+const u8 EVENT_LAST_NEWS = 65;
+/// The backend sends this one to itself, to end its thread.
+const u8 EVENT_END = 90;
+const u8 EVENT_EXCLUSIVE = 130;
+
+/// The status bytes of the kinds that have no data, or 0 for any other kind.
+u32 plainStatus(u8 kind) {
+	switch (kind) {
+		case EVENT_START:
+			return 0xFA;
+		case EVENT_CONTINUE:
+			return 0xFB;
+		case EVENT_STOP:
+			return 0xFC;
+		case EVENT_CLOCK:
+			return 0xF8;
+		case EVENT_TUNE:
+			return 0xF6;
+		case EVENT_RESET:
+			return 0xFF;
+		case EVENT_SENSING:
+			return 0xFE;
+		default:
+			return 0;
+	}
+}
+
+/// An event from the kernel, without the bytes that can follow it.
+struct KernelEvent {
+	const u8 kind;
+	const u8 flags;
+	const i32 sender;
+	const i32 port;
+	/// The time of the queue, in nanoseconds.
+	const i64 stamp;
+	/// What the event says, which each kind has in its own way.
+	const u32 first;
+	const u32 second;
+	const u32 third;
+	const u32 fourth;
+
+	/// Reads the event at the place `at`.
+	KernelEvent(const MemoryRange<u8> events, i64 at) {
+		self.kind = events[at];
+		self.flags = events[at + EVENT_FLAGS];
+		self.sender = i32(events[at + EVENT_SOURCE]);
+		self.port = i32(events[at + EVENT_DESTINATION + 1]);
+		self.stamp = i64(Bytes.readU32LE(events, at + EVENT_SECONDS)) * 1000000000 + i64(Bytes.readU32LE(events, at + EVENT_NANOSECONDS));
+		self.first = Bytes.readU32LE(events, at + EVENT_DATA);
+		self.second = Bytes.readU32LE(events, at + EVENT_DATA + 4);
+		self.third = Bytes.readU32LE(events, at + EVENT_DATA + 8);
+		self.fourth = (events[at + EVENT_FLAGS] & HAS_PACKET) == 0 ? 0 : Bytes.readU32LE(events, at + EVENT_DATA + 12);
+	}
+
+	bool hasPacket { get => (self.flags & HAS_PACKET) != 0; }
+
+	/// How many bytes follow the event.
+	i64 more { get => (self.flags & HAS_MORE) == 0 ? 0 : i64(self.first); }
+}
+
+/// Reads what one device or program sends.
+class EventReader {
+	private const MIDITranslator cable = MIDITranslator();
+	private const MIDISource source;
+
+	EventReader(MIDISource source) {
+		self.source = source;
+	}
+
+	/// Passes on a byte of a system exclusive message, which follow their event.
+	void readByte(u8 byte, i64 time) {
+		self.pass(self.cable.read(byte), time);
+	}
+
+	/// Passes on what an event says that came at `time` on the monotonic clock.
+	void read(KernelEvent event, i64 time) {
+		if (event.hasPacket) {
+			self.source.play(MIDIMessage(event.first, event.second, event.third, event.fourth), time);
+			return;
+		}
+		u8 kind = event.kind;
+		if (plainStatus(kind) != 0) {
+			self.pass(self.cable.message(plainStatus(kind), 0, 0), time);
+			return;
+		}
+		u32 channel = event.first & 0xF;
+		u32 number = event.second;
+		u32 value = event.third;
+		switch (kind) {
+			case EVENT_NOTE_ON, EVENT_NOTE_OFF, EVENT_NOTE_PRESSURE:
+				u32 status = kind == EVENT_NOTE_ON ? 0x90 : kind == EVENT_NOTE_OFF ? 0x80 : 0xA0;
+				self.pass(self.cable.message(status | channel, event.first >> 8 & 0x7F, event.first >> 16 & 0x7F), time);
+			case EVENT_CONTROL:
+				self.control(channel, number, value, time);
+			case EVENT_WIDE_CONTROL:
+				self.control(channel, number, number < 32 ? value >> 7 : value, time);
+				if (number < 32) {
+					self.control(channel, number + 32, value, time);
+				}
+			case EVENT_SETTING, EVENT_OWN_SETTING:
+				u32 first = kind == EVENT_SETTING ? 101 : 99;
+				self.control(channel, first, number >> 7, time);
+				self.control(channel, first - 1, number, time);
+				self.control(channel, 6, value >> 7, time);
+				self.control(channel, 38, value, time);
+			case EVENT_PROGRAM:
+				self.pass(self.cable.message(0xC0 | channel, value & 0x7F, 0), time);
+			case EVENT_PRESSURE:
+				self.pass(self.cable.message(0xD0 | channel, value & 0x7F, 0), time);
+			case EVENT_PITCH_BEND:
+				u32 bend = u32(Math.clamp(i64(i32(value)) + 8192, 0, 16383));
+				self.pass(self.cable.message(0xE0 | channel, bend & 0x7F, bend >> 7), time);
+			case EVENT_POSITION:
+				self.pass(self.cable.message(0xF2, value & 0x7F, value >> 7 & 0x7F), time);
+			case EVENT_SONG:
+				self.pass(self.cable.message(0xF3, value & 0x7F, 0), time);
+			case EVENT_QUARTER_FRAME:
+				self.pass(self.cable.message(0xF1, value & 0x7F, 0), time);
+			default:
+				break;
+		}
+	}
+
+	private void control(u32 channel, u32 number, u32 value, i64 time) {
+		self.pass(self.cable.message(0xB0 | channel, number & 0x7F, value & 0x7F), time);
+	}
+
+	private void pass(MIDIMessage? message, i64 time) {
+		if (message != null) {
+			self.source.play(message, time);
+		}
+	}
+
+	/// Ends the notes, since the kernel had no more room and some events are lost.
+	void lose() {
+		self.source.lose();
+	}
+}
+
+/// The most bytes that `writeEvents` writes: four events, or one with a part of a system exclusive message.
+const i64 MOST_EVENT_BYTES = 4 * PACKET_EVENT_BYTES;
+
+/// Writes the events that say `message`, and returns how many bytes they have. `header` is what they have in common, the first 16 bytes. It's 0
+/// for what an older kernel can't pass on.
+i64 writeEvents(MIDIMessage message, bool hasPackets, const MemoryRange<u8> header, MemoryRange<u8> into) {
+	if (hasPackets) {
+		beginEvent(into, 0, header, 0, HAS_PACKET);
+		Bytes.writeU32LE(into, EVENT_DATA, message.first);
+		Bytes.writeU32LE(into, EVENT_DATA + 4, message.second);
+		Bytes.writeU32LE(into, EVENT_DATA + 8, message.third);
+		Bytes.writeU32LE(into, EVENT_DATA + 12, message.fourth);
+		return PACKET_EVENT_BYTES;
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(MAX_MIDI_BYTES);
+	i64 count = writeMIDIBytes(message, bytes);
+	if (message.kind == MIDIKind.SystemExclusive) {
+		beginEvent(into, 0, header, EVENT_EXCLUSIVE, HAS_MORE);
+		Bytes.writeU32LE(into, EVENT_DATA, u32(count));
+		into.subrange(EVENT_BYTES, count).copyFrom(bytes.sliceTo(count));
+		return EVENT_BYTES + count;
+	}
+	i64 at = 0;
+	i64 length = 0;
+	while (at < count) {
+		u32 status = u32(bytes[at]);
+		i64 more = i64(dataBytesOf(bytes[at]));
+		if (at + 1 + more > count) {
+			break;
+		}
+		length += writeEvent(into, length, header, status, more > 0 ? u32(bytes[at + 1]) : 0, more > 1 ? u32(bytes[at + 2]) : 0);
+		at += 1 + more;
+	}
+	return length;
+}
+
+void beginEvent(MemoryRange<u8> into, i64 at, const MemoryRange<u8> header, u8 kind, u8 flags) {
+	MemoryRange<u8> event = into.subrange(at, PACKET_EVENT_BYTES);
+	event.fill(0);
+	event.sliceTo(EVENT_DATA).copyFrom(header.sliceTo(EVENT_DATA));
+	event[0] = kind;
+	event[EVENT_FLAGS] = header[EVENT_FLAGS] | flags;
+}
+
+/// Writes the event of one message of MIDI 1.0 at the place `at`, and returns how many bytes it has.
+i64 writeEvent(MemoryRange<u8> into, i64 at, const MemoryRange<u8> header, u32 status, u32 one, u32 two) {
+	u8 kind = 0;
+	u32 number = 0;
+	u32 value = one;
+	switch (status >> 4) {
+		case 0x8:
+			kind = EVENT_NOTE_OFF;
+		case 0x9:
+			kind = EVENT_NOTE_ON;
+		case 0xA:
+			kind = EVENT_NOTE_PRESSURE;
+		case 0xB:
+			kind = EVENT_CONTROL;
+			number = one;
+			value = two;
+		case 0xC:
+			kind = EVENT_PROGRAM;
+		case 0xD:
+			kind = EVENT_PRESSURE;
+		case 0xE:
+			kind = EVENT_PITCH_BEND;
+			value = u32(i64(one | two << 7) - 8192 & 0xFFFFFFFF);
+		default:
+			kind = systemEvent(status);
+			value = status == 0xF2 ? one | two << 7 : one;
+	}
+	if (kind == 0) {
+		return 0;
+	}
+	beginEvent(into, at, header, kind, 0);
+	if (status < 0xF0) {
+		into[at + EVENT_DATA] = u8(status & 0xF);
+	}
+	if (status < 0xB0) {
+		into[at + EVENT_DATA + 1] = u8(one);
+		into[at + EVENT_DATA + 2] = u8(two);
+	} else {
+		Bytes.writeU32LE(into, at + EVENT_DATA + 4, number);
+		Bytes.writeU32LE(into, at + EVENT_DATA + 8, value);
+	}
+	return EVENT_BYTES;
+}
+
+/// The kind of event for a message to all channels.
+u8 systemEvent(u32 status) {
+	switch (status) {
+		case 0xF1:
+			return EVENT_QUARTER_FRAME;
+		case 0xF2:
+			return EVENT_POSITION;
+		case 0xF3:
+			return EVENT_SONG;
+		case 0xF6:
+			return EVENT_TUNE;
+		case 0xF8:
+			return EVENT_CLOCK;
+		case 0xFA:
+			return EVENT_START;
+		case 0xFB:
+			return EVENT_CONTINUE;
+		case 0xFC:
+			return EVENT_STOP;
+		case 0xFE:
+			return EVENT_SENSING;
+		case 0xFF:
+			return EVENT_RESET;
+		default:
+			return 0;
+	}
+}
