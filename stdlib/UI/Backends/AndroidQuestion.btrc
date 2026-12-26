@@ -39,6 +39,10 @@ class AndroidQuestion {
 	private AndroidDialog? dialog = null;
 	private AndroidAnswers? answers = null;
 	private AndroidLeaving? leaving = null;
+	/// Tells the app of an error in what it does with an answer.
+	@ui Function<void(IError)> report = (error) => {
+		tellOfError(error);
+	};
 
 	/// Whether a dialog of Android is over the window.
 	bool isShown { get => self.dialog != null; }
@@ -72,6 +76,7 @@ class AndroidQuestion {
 			return;
 		}
 		Vector<i32> buttons = buttonsFor(question);
+		@ui Function<void(IError)> report = self.report;
 		AndroidAnswers answers = AndroidAnswers((_dialog, button) => {
 			try {
 				for (i64 place = 0; place < buttons.length; place += 1) {
@@ -81,7 +86,7 @@ class AndroidQuestion {
 					}
 				}
 			} catch (IError error) {
-				tellOfError(error);
+				report(error);
 			}
 		});
 		self.answers = answers;
@@ -90,7 +95,7 @@ class AndroidQuestion {
 			try {
 				question.leave();
 			} catch (IError error) {
-				tellOfError(error);
+				report(error);
 			}
 		});
 		self.leaving = leaving;
