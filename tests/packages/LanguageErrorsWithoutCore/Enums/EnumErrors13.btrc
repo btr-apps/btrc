@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum ViaTuple { Wrap((i64, ViaTuple) p), End } // 6: error E0134: 'ViaTuple' contains itself by value
 

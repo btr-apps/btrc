@@ -1,4 +1,4 @@
-//! Moved from test_fixed_arrays.Arrays.
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
 
 import Library.Testing.Test;
 
