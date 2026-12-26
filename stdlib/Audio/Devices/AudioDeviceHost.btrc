@@ -118,9 +118,9 @@ public class AudioDeviceHost {
 		i64? seen = self.seenVersion;
 		bool isNew = seen != null && seen != version;
 		bool changed = isNew;
-		self.streams = self.streams.filter((reference) => {
+		self.streams.removeWhere((reference) => {
 			AudioStream? stream = reference.value;
-			return stream != null && !stream.isClosed;
+			return stream == null || stream.isClosed;
 		});
 		bool anyLost = false;
 		for reference in self.streams {

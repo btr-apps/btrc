@@ -34,11 +34,11 @@ def fill_cell(writer, type_name: str, named: str, register: bool = True, **vals:
     return fill(emit.named[named], **vals)
 
 
-def emit_local(writer, local: Local) -> str:
+def emit_local(writer, local: Local, named: str | None = None) -> str:
     """Emits a `Local` read/write expression, dereferencing active boxed capture cells or by-ref receivers."""
     base = writer.raw_local(local)
     if local.by_ref:
-        return layout.deref_by_ref(writer, local.type, base)
+        return layout.deref_by_ref(writer, local.type, base, named or "deref")
     if (local in writer.fn_params or local in writer.renamed) and local not in writer.env_map and (
             local not in writer.boxed_active) and (large := writer.target.by_address(writer.types, local.type)):
         return writer.addressed(large, "value", local.type, base)
@@ -142,6 +142,9 @@ def chosen(writer, core: Core, emit, name: str = ""):
         form = "sharing"
     elif "kept" in emit.named and not writer.env_map.keys().isdisjoint(flow_analysis.declared(core)):
         form = "kept"
+    elif "apart" in emit.named and not writer.profile_tpl and any(
+            "apart" in writer.target.emits[each.name][-1].named for each in writer.fn_hooks):
+        form = "apart"
     return emit.named.get(form) or emit.named.get(writer.profile_tpl, emit.template)
 
 
@@ -243,10 +246,3 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     # In this frame it counts nothing: the variables that it takes are there until the statement ends.
     extra |= {"lent": [writer.lent[core]], "made": [writer.hold_temp(core.type, made, False)]}
     return filled(emit.named["lentExpr"]), 0, ""
-
-
-def prepend_closures(writer, text: str) -> str:
-    """Prepends and drains hoisted closure definitions ahead of `text`."""
-    out = "\n\n".join(filter(None, [*writer.closures, text]))
-    writer.closures.clear()
-    return out

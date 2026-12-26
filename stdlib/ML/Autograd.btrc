@@ -55,9 +55,7 @@ public class AutogradTape {
 		}
 		VarNode node = VarNode(self.nodes.length, data, true);
 		// With room in the second list, only the first can fail, and then the tape is as it was.
-		if (self.registeredParams.length == self.registeredParams.capacity) {
-			self.registeredParams.reserve(Math.max(8, self.registeredParams.length * 2));
-		}
+		self.registeredParams.makeRoom();
 		self.nodes.push(node);
 		self.registeredParams.push(node);
 		return node;
@@ -208,7 +206,7 @@ public class AutogradTape {
 			f64 mx = f64(logits.value.data[base]);
 			for (i64 c = 0; c < cols; c += 1) {
 				f64 v = f64(logits.value.data[base + c]);
-				if (!Math.isFinite(v) || !Math.isFinite(f64(targetProbs.value.data[base + c]))) {
+				if (!Math.isFinite(v) || !Math.isFinite(targetProbs.value.data[base + c])) {
 					throw InvalidArgumentError("crossEntropy inputs must be finite");
 				}
 				if (v > mx) {

@@ -72,9 +72,32 @@ Effect uiEffect();
 /// void main() { Console.print(equal([1, 2, 3], [1, 2, 4])); } // => false
 /// ```
 ///
-/// It only concerns single instructions. A branch or an index that depends on a secret still shows in the time. On an x86
-/// processor, on Windows, and on an ARM processor without the bit it does nothing. An `@inline` function is code of its caller, so
-/// the caller has the annotation.
+/// This only concerns single instructions. A branch or an index that depends on a secret still shows in the time. An x86
+/// processor doesn't need the bit; on Windows, and on an ARM processor without it, the time stays as it is.
+///
+/// The function also leaves no copies of the secrets behind that the C compiler made, on any processor. When it ends, and no
+/// other function with the annotation called it, it clears the registers and the part of the stack that it and what it called
+/// had in use. That part ends 2 KiB below the variables of the deepest function with the annotation that ran, so a function
+/// that computes with the secret further down needs it too. What the program keeps in memory of its own it wipes itself, with
+/// `@wipe`.
+///
+/// The arguments and the result belong to the caller. A number or a struct that goes in or out by value can stay on the stack
+/// where the caller had it, above all in a build without optimization. So a secret is given in memory that the caller wipes,
+/// such as a `MemoryRange`, and a secret result is written to such memory. In a build for live reload, copies in the
+/// function's own variables stay too: only what it called is cleared there.
+///
+/// A lambda that uses a secret variable of the function has a copy of it in memory of its own, which nobody wipes when the
+/// lambda is released.
+///
+/// Only the function's own thread is cleared: work that it gives to another thread needs the annotation there. What the
+/// system saves stays too. If a signal comes while the function runs and the program has a handler for it, the system puts
+/// all registers on the stack, or on the one that the program gave the handler, and that can be deeper than what is
+/// cleared. btrc's own library has no such handler, but a C library in the program can have one. On Linux the loader can
+/// save registers as well, when it looks for a C function at its first call. Programs and shared libraries are linked
+/// with `-z now`, so that it looks for all of them at the start. A static library can't have that option inside: whoever
+/// links it gives it to the linker, as the header of the library says.
+///
+/// An `@inline` function is code of its caller, so the caller has the annotation.
 @irreducible("@dataIndependentTiming")
 Effect dataIndependentTimingEffect();
 

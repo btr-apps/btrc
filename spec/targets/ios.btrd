@@ -2,6 +2,10 @@
 
 @extends(c)
 @flags("-D_DARWIN_C_SOURCE")
+// The oldest system that a program runs on, for the simulator too. Its number is also in @predefined below, for a compiler
+// that has no such flag.
+@flags("-miphoneos-version-min=17.0")
+@flags("-miphoneos-version-min=17.0", stage = link)
 @flags("-lpthread", stage = link)
 @flags("-Wl,-dead_strip", stage = link, profile = release)
 @flags("-Wl,-install_name,@rpath/{file}", stage = link, profile = shared)

@@ -1,22 +1,13 @@
-//! Starts a child on every POSIX system. `Process.run` and `Process.spawn` differ only in where the child's three standard streams lead.
+//! Starts a child on every POSIX system but Android.
 
 import Library.Interop.Posix.Raw;
+import Library.System.ChildStreams;
 import Library.System.ProcessRun;
-import Library.System.RawFolder;
 import Library.System.RawPosix;
 import Library.System.RawSpawn;
 import Library.System.SpawnFolder;
+import Library.System.SpawnSignals;
 import Library.System.SpawnTarget;
-
-/// Where a standard stream of a child leads: to the same place as this program's own, to nothing, or to a descriptor of this program.
-enum ChildStream { Shared, Empty, Descriptor(i32 fd) }
-
-/// The three standard streams of a child.
-struct ChildStreams {
-	const ChildStream input;
-	const ChildStream output;
-	const ChildStream errors;
-}
 
 void addStream(posix_spawn_file_actions_t actions, ChildStream from, i32 to) {
 	switch (from) {
@@ -29,16 +20,6 @@ void addStream(posix_spawn_file_actions_t actions, ChildStream from, i32 to) {
 	}
 }
 
-/// Whether this program may run the file `path`, or enter it if it's a folder.
-bool mayRunOrEnter(string path) {
-	try {
-		faccessat(i32(AT_FDCWD()), path, i32(X_OK()), accessFlag());
-		return true;
-	} catch (PlatformError refused) {
-		return false;
-	}
-}
-
 /// Starts the program `path` in the folder `cwd` and returns its process id. It stays in the process group of this program: a
 /// terminal sends Ctrl-C to that group, and stops every other one that reads from it.
 i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams) {
@@ -48,7 +29,7 @@ i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, strin
 		posix_spawnattr_t attr = posix_spawnattr_t();
 		posix_spawnattr_init(attr);
 		try {
-			posix_spawnattr_setflags(attr, spawnFlags());
+			posix_spawnattr_setflags(attr, spawnFlags() | childSignals(attr));
 			if (cwd != null) {
 				startInFolder(actions, cwd);
 			}

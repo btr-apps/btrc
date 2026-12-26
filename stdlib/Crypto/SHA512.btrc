@@ -55,7 +55,7 @@ class SHA512Core {
 		self.state = is384 ? SHA384_START : SHA512_START;
 	}
 
-	~SHA512Core() {
+	@send ~SHA512Core() {
 		@wipe(self.state);
 		@wipe(self.schedule);
 	}

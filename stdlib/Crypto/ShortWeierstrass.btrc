@@ -31,7 +31,7 @@ class ShortWeierstrass<N : Number> {
 	@realtime CurvePoint<N> infinity { get => CurvePoint<N>(LimbArray<N>(), self.field.one, LimbArray<N>()); }
 
 	/// `p + q` for any two points (algorithm 4).
-	@realtime CurvePoint<N> add(CurvePoint<N> p, CurvePoint<N> q) {
+	@dataIndependentTiming @realtime CurvePoint<N> add(CurvePoint<N> p, CurvePoint<N> q) {
 		PrimeField<N> f = self.field;
 		LimbArray<N> xx = f.multiply(p.x, q.x);
 		LimbArray<N> yy = f.multiply(p.y, q.y);
@@ -118,7 +118,7 @@ class CurveMultiple<N : Number> {
 	private CurvePoint<N> sum;
 
 	/// Null leaves out either product: `a`, or `b` and `p`.
-	CurveMultiple(ShortWeierstrass<N> curve, const MemoryRange<u64>? a, const MemoryRange<u64>? b, CurvePoint<N>? p) {
+	@dataIndependentTiming CurveMultiple(ShortWeierstrass<N> curve, const MemoryRange<u64>? a, const MemoryRange<u64>? b, CurvePoint<N>? p) {
 		self.sum = curve.infinity;
 		if (p != null) {
 			self.multiples[0] = curve.infinity;
@@ -145,7 +145,7 @@ class CurveMultiple<N : Number> {
 		}
 	}
 
-	~CurveMultiple() {
+	@send ~CurveMultiple() {
 		self.wipe();
 	}
 
@@ -163,7 +163,7 @@ class CurveMultiple<N : Number> {
 
 	@realtime CurvePoint<N> point { get => self.sum; }
 
-	@realtime void wipe() {
+	@dsp void wipe() {
 		@wipe(self.sum);
 		@wipe(self.multiples);
 	}

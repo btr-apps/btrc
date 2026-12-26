@@ -1,6 +1,5 @@
 //! Clock: the time, and letting some of it pass.
 
-import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Concurrency.Thread;
 import Library.Core.Time.Duration;
@@ -40,14 +39,14 @@ public class Clock {
 		return Duration(Clock.read(true)).inMillis();
 	}
 
-	/// Lets the calling thread sleep for at least `nanos` nanoseconds. A page in a browser can't sleep: there it throws
+	/// Lets the calling thread sleep for at least `nanos` nanoseconds. A page without threads can't wait: there it throws
 	/// `ErrorKind.Unsupported`.
 	public static void sleepNanos(i64 nanos) {
 		if (nanos <= 0) {
 			return;
 		}
 		if (!Thread.runBeside()) {
-			throw PlatformError("Clock.sleep", kind = ErrorKind.Unsupported, detail = "a page in a browser can't sleep");
+			throw Thread.cantWait("Clock.sleep");
 		}
 		i64 end = Math.satAdd(Clock.monotonicNanos(), nanos);
 		i64 left = nanos;

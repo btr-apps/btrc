@@ -398,6 +398,25 @@ public class ASN1 {
 		return root;
 	}
 
+	/// The elements in `data`, which stand one behind the other there, each as its own DER.
+	public static Vector<const MemoryRange<u8>> split(const MemoryRange<u8> data) {
+		Vector<const MemoryRange<u8>> elements = [];
+		ByteReader reader = ASN1.readerOf(data);
+		while (!reader.isEOF) {
+			elements.push(ASN1.read(reader, 0).raw);
+		}
+		return elements;
+	}
+
+	/// The opposite of `split`. Throws a `FormatError` if one of `elements` isn't exactly one element of DER.
+	public static MemoryRange<u8> join(Vector<const MemoryRange<u8>> elements) {
+		ByteWriter all = ByteWriter();
+		for element in elements {
+			all.writeBytes(ASN1.parseExact(element).raw);
+		}
+		return all.take();
+	}
+
 	/// The elements of the SEQUENCE that is all of `data`. There has to be one at least, or else the error says that `what` is empty.
 	static Vector<ASN1Element> parseItems(const MemoryRange<u8> data, string what) {
 		ASN1Element sequence = ASN1.parseExact(data);

@@ -388,19 +388,13 @@ class VulkanSwapchainState {
 
 	/// Destroys the earlier swapchains that nothing uses any more.
 	private void collect() {
-		i64 kept = 0;
-		for (i64 i = 0; i < self.former.length; i += 1) {
-			VkSwapchainImages chain = self.former[i];
-			if (chain.lastUse() <= self.submits.finishedSerial) {
-				chain.destroy(self.gpu.device);
-			} else {
-				self.former[kept] = chain;
-				kept += 1;
+		self.former.removeWhere((chain) => {
+			if (chain.lastUse() > self.submits.finishedSerial) {
+				return false;
 			}
-		}
-		while (self.former.length > kept) {
-			VkSwapchainImages? dropped = self.former.pop();
-		}
+			chain.destroy(self.gpu.device);
+			return true;
+		});
 	}
 
 	/// Takes an image of the display without waiting. Returns null if there's none now.

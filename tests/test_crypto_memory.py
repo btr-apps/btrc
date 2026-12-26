@@ -10,7 +10,6 @@ import hmac
 import os
 import random
 import re
-import shutil
 import socket
 import ssl
 import subprocess
@@ -21,6 +20,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from unittest import mock
 
+import real_headers
 from shared_tools import without_sanitizer
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
@@ -472,11 +472,12 @@ class TestNoCompilerRemovesAWipe(LimitsTestCase):
     def test_a_wiped_key_is_gone(self) -> None:
         for compiler, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O3 -flto"), ("clang", "-O2"), ("clang", "-O3")):
             with self.subTest(compiler=compiler, options=options):
-                if shutil.which(compiler) is None:
-                    self.skipTest(f"needs {compiler}")
+                found = real_headers.c_compiler(compiler)
+                if found is None:
+                    raise real_headers.missing(self.id(), compiler)
                 name = re.sub(r"\W", "", f"Freed{compiler}{options}")
                 script = self.tmp / f"{name}.sh"
-                script.write_text(f'#!/bin/sh\nexec {compiler} "$@" {options}\n')
+                script.write_text(f'#!/bin/sh\nexec {found} "$@" {options}\n')
                 script.chmod(0o755)
                 with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):
                     program = self.build(name, FREED, profile="release")

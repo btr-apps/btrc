@@ -1,6 +1,7 @@
 //! Selection: what a person has selected, in one list or in several.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.ItemSource;
 import Library.Core.Reactive.State;
 import Library.Core.Set;
 import Library.Core.Vector;
@@ -12,6 +13,8 @@ import Library.Core.Vector;
 public class Selection {
 	private Set<u64> keys = Set<u64>();
 	private State<i64> version = State(0);
+	/// There is one as soon as somebody has asked for it.
+	private ChangeRecord? changes = null;
 
 	/// With nothing in it.
 	public Selection() {}
@@ -30,11 +33,27 @@ public class Selection {
 		return self.keys.has(number);
 	}
 
-	/// Adds an item, or takes it out if it's in, without telling anybody.
-	private void flip(u64 number) {
-		if (!self.keys.remove(number)) {
-			self.keys.add(number);
+	/// The keys that came or went from now on.
+	ChangeRecord recorded() {
+		ChangeRecord record = self.changes || ChangeRecord();
+		self.changes = record;
+		return record;
+	}
+
+	private void put(u64 number) {
+		self.keys.add(number);
+		self.changes?.add(number, isMove = true);
+	}
+
+	/// Takes all items out, without telling anybody.
+	private void removeAll() {
+		ChangeRecord? changes = self.changes;
+		if (changes != null && changes.takes(self.keys.length)) {
+			for key in self.keys {
+				changes.add(key, isMove = true);
+			}
 		}
+		self.keys.clear();
 	}
 
 	/// How many items are selected.
@@ -49,34 +68,38 @@ public class Selection {
 
 	/// Selects this item, and no other.
 	public void set<T>(Handle<T> key) {
-		self.keys.clear();
+		self.removeAll();
 		self.add<T>(key);
 	}
 
 	/// Selects these items, and no others.
 	public void setAll<T>(Vector<Handle<T>> keys) {
-		self.keys.clear();
+		self.removeAll();
 		for key in keys {
-			self.keys.add(key.bits);
+			self.put(key.bits);
 		}
 		self.changed();
 	}
 
 	/// Selects this item too.
 	public void add<T>(Handle<T> key) {
-		self.keys.add(key.bits);
+		self.put(key.bits);
 		self.changed();
 	}
 
 	/// Selects this item too, or no longer if it is selected.
 	public void toggle<T>(Handle<T> key) {
-		self.flip(key.bits);
+		if (self.keys.remove(key.bits)) {
+			self.changes?.add(key.bits, isMove = true);
+		} else {
+			self.put(key.bits);
+		}
 		self.changed();
 	}
 
 	/// Selects nothing.
 	public void clear() {
-		self.keys.clear();
+		self.removeAll();
 		self.changed();
 	}
 

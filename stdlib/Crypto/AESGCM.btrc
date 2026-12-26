@@ -63,8 +63,8 @@ public class AESGCMScratch {
 		self.hash = GHASH();
 	}
 
-	/// Wipes what the last text left here. The workspace does that by itself when it ends.
-	@noThrow public void wipe() {
+	/// Wipes what the last text left here. The workspace does that by itself when it ends. Any thread can call it, one at a time.
+	@dsp public void wipe() {
 		self.blocks.wipe();
 		self.hash.wipe();
 	}

@@ -376,10 +376,12 @@ public class Path {
 		}
 	}
 
-	/// Whether `path` stays inside the folder it is joined to on every system, as the names in a downloaded archive must: it is
-	/// relative and not empty, and `..` never leads out of it. It has no NUL, control characters, `\`, `:` or Windows-illegal
-	/// characters (`<`, `>`, `"`, `|`, `?`, `*`), no name that is a device on Windows, and none that ends with a dot or a space,
-	/// which Windows drops.
+	/// Whether the text of `path` leads out of the folder it is joined to on no system, as the names in a downloaded archive must: it is
+	/// relative and not empty, and has no `..`. Not even `a/../b` is safe, since `a` can be a link to a folder somewhere else. It has
+	/// no NUL, control characters, `\`, `:` or Windows-illegal characters (`<`, `>`, `"`, `|`, `?`, `*`), no name that is a device on
+	/// Windows, and none that ends with a dot or a space, which Windows drops.
+	///
+	/// This looks at no file. If something in the folder can be a link that the program didn't make, the path can still lead out through it.
 	public static bool isSafeRelative(string path) {
 		if (path.isEmpty || path.startsWith("/")) {
 			return false;
@@ -390,13 +392,8 @@ public class Path {
 				return false;
 			}
 		}
-		i64 depth = 0;
 		for name in Path.split(path, PathStyle.Posix) {
-			if (name == ".") {
-				continue;
-			}
-			depth += name == ".." ? -1 : 1;
-			if (depth < 0 || (name != ".." && (name.endsWith(".") || name.endsWith(" ") || Path.isDeviceName(name)))) {
+			if (name != "." && (name.endsWith(".") || name.endsWith(" ") || Path.isDeviceName(name))) {
 				return false;
 			}
 		}

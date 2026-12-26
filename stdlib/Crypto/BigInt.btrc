@@ -93,7 +93,7 @@ public struct BigInt implements IHashable {
 	}
 
 	/// Encodes this integer as exactly `byteLen` big-endian bytes (throwing if it does not fit).
-	public MemoryRange<u8> toBigEndian(i64 byteLen) {
+	@exclusive public MemoryRange<u8> toBigEndian(i64 byteLen) {
 		if (byteLen < 0) {
 			throw InvalidArgumentError("BigInt byte length must be non-negative");
 		}
@@ -464,8 +464,8 @@ public struct BigInt implements IHashable {
 /// A context has working memory, so each thread needs its own.
 public class MontgomeryContext {
 	private i64 limbCount;
-	/// `-m^(-1) mod 2^64`.
-	private u64 inverse;
+	/// `-m^(-1) mod 2^64`, which tells the last 64 bits of `m`, so it is in memory that is wiped.
+	private MemoryRange<u64> inverse;
 	/// The modulus in `n` limbs.
 	MemoryRange<u64> modulus { get; private set; }
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
@@ -480,7 +480,7 @@ public class MontgomeryContext {
 	private MemoryRange<u64> sumB;
 
 	/// Precomputes what an odd `modulus > 1` needs, in time that only its bit length decides.
-	public MontgomeryContext(BigInt modulus) {
+	@dataIndependentTiming public MontgomeryContext(BigInt modulus) {
 		if (modulus <= BigInt.one() || !modulus.isOdd) {
 			throw InvalidArgumentError("MontgomeryContext requires an odd modulus > 1");
 		}
@@ -493,7 +493,7 @@ public class MontgomeryContext {
 		}
 		self.limbCount = n;
 		self.modulus = m;
-		self.inverse = 0 - inverse;
+		self.inverse = MemoryRange.allocate<u64>(1);
 		self.plainOne = MemoryRange.allocate<u64>(n);
 		self.one = MemoryRange.allocate<u64>(n);
 		self.r2Arr = MemoryRange.allocate<u64>(n);
@@ -502,6 +502,7 @@ public class MontgomeryContext {
 		self.part = MemoryRange.allocate<u64>(n);
 		self.sumA = MemoryRange.allocate<u64>(n);
 		self.sumB = MemoryRange.allocate<u64>(n);
+		self.inverse[0] = 0 - inverse;
 		self.plainOne[0] = 1;
 		// Start at 2^(64*(n-1)) < m (since m is odd, m > 1, and top limb is non-zero) and double 64 times so work depends only on n.
 		self.one[n - 1] = 1;
@@ -535,8 +536,9 @@ public class MontgomeryContext {
 		}
 	}
 
-	~MontgomeryContext() {
+	@send ~MontgomeryContext() {
 		self.modulus.wipe();
+		self.inverse.wipe();
 		self.one.wipe();
 		self.r2Arr.wipe();
 		self.r3Arr.wipe();
@@ -544,7 +546,7 @@ public class MontgomeryContext {
 	}
 
 	/// Wipes the working memory.
-	@noThrow public void wipeScratch() {
+	@dsp public void wipeScratch() {
 		self.scratch.wipe();
 		self.part.wipe();
 		self.sumA.wipe();
@@ -573,7 +575,7 @@ public class MontgomeryContext {
 
 	/// `out = base^exp mod m` in Montgomery form for a secret exponent of `bits` bits, whose number alone decides the work; `out` may be
 	/// `base`. Four bits at a time choose one of 16 powers.
-	void powInto(const MemoryRange<u64> base, const MemoryRange<u64> exp, i64 bits, MemoryRange<u64> out) {
+	@dataIndependentTiming void powInto(const MemoryRange<u64> base, const MemoryRange<u64> exp, i64 bits, MemoryRange<u64> out) {
 		i64 n = self.n;
 		MemoryRange<u64> work = MemoryRange.allocate<u64>(n * (LIMB_CHOICES + 2));
 		MemoryRange<u64> power = work.subrange(LIMB_CHOICES * n, n);
@@ -599,7 +601,7 @@ public class MontgomeryContext {
 	}
 
 	/// `out = base^exp mod m` in Montgomery form for a public exponent, whose bits decide the work; `out` may be `base`.
-	void powPublicInto(const MemoryRange<u64> base, BigInt exp, MemoryRange<u64> out) {
+	@dataIndependentTiming void powPublicInto(const MemoryRange<u64> base, BigInt exp, MemoryRange<u64> out) {
 		MemoryRange<u64> acc = self.one.clone();
 		for (i64 i = exp.bitLength - 1; i >= 0; i -= 1) {
 			self.mulInto(acc, acc, acc);
@@ -651,11 +653,12 @@ public class MontgomeryContext {
 		i64 n = self.n;
 		const MemoryRange<u64> m = self.modulus;
 		MemoryRange<u64> t = self.scratch;
+		u64 inverse = self.inverse[0];
 		t.fill(0);
 		for (i64 i = 0; i < n; i += 1) {
 			u64 x = a[i];
 			var (low, high) = Limbs.multiplyAdd(x, b[0], t[0], 0);
-			u64 q = low * self.inverse;
+			u64 q = low * inverse;
 			var (_, carried) = Limbs.multiplyAdd(q, m[0], low, 0);
 			u64 one = high;
 			u64 two = carried;

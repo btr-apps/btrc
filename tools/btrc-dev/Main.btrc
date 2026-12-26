@@ -5,9 +5,13 @@ import EngineClient.{EngineClient, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
-import Library.System.{Directory, File, Path, Process};
+import Library.System.{Directory, File, Path, Process, Signal, SignalListener};
 
 const i64 RUN_MILLISECONDS = 60000;
+/// How long the end of the debugger can go unnoticed.
+const i32 DEBUGGER_MILLISECONDS = 20;
+/// The exit code of a program that a signal has ended is this and the signal's number.
+const i32 SIGNAL_EXIT_CODE = 128;
 
 /// Builds the package that a command was given, as its options say, and returns the engine's answer.
 JSONNode build(EngineClient engine, CommandArguments args, string profile) {
@@ -25,32 +29,41 @@ string errorsOf(JSONNode built) {
 	return string.join(lines, "\n");
 }
 
-/// Runs a package's program and puts the edits of its code into it, until it ends or `most` looks were taken. Returns its exit code,
-/// and 1 if it can't be built at first.
+/// Runs a package's program and puts the edits of its code into it, until it ends or `most` looks were taken. A signal ends the program
+/// too, also if only this command gets it. Returns the program's exit code, and 1 if it can't be built at first.
 i32 runLive(CommandArguments args) {
 	i64 most = args.integer("maxCycles");
-	EngineClient engine = EngineClient(args.text("package"));
+	SignalListener signals = SignalListener();
 	try {
-		LiveSession session = LiveSession(engine, File.realPath(args.text("package")), args.text("log"));
+		EngineClient engine = EngineClient(args.text("package"));
 		try {
-			session.update();
-			if (!session.hasProgram) {
-				return 1;
-			}
-			for (i64 cycles = 0; most == 0 || cycles < most; cycles += 1) {
-				i32? code = session.exitCode();
-				if (code != null) {
-					return code;
-				}
+			LiveSession session = LiveSession(engine, File.realPath(args.text("package")), args.text("log"));
+			try {
 				session.update();
-				Clock.sleepMillis(args.integer("interval"));
+				if (!session.hasProgram) {
+					return 1;
+				}
+				for (i64 cycles = 0; most == 0 || cycles < most; cycles += 1) {
+					i32? code = session.exitCode();
+					if (code != null) {
+						return code;
+					}
+					session.update();
+					Signal? signal = signals.next(timeoutMs = i32(args.integer("interval")));
+					if (signal != null) {
+						// A terminal gives Ctrl-C to the program as well, which may still have something to save.
+						return (signal == Signal.SIGINT ? session.waitForEnd() : null) || SIGNAL_EXIT_CODE + Process.signalNumber(signal);
+					}
+				}
+				return 0;
+			} finally {
+				session.close();
 			}
-			return 0;
 		} finally {
-			session.close();
+			engine.close();
 		}
 	} finally {
-		engine.close();
+		signals.close();
 	}
 }
 
@@ -118,12 +131,33 @@ i32 debugProgram(CommandArguments args) {
 		Console.print(string.join(command, " "));
 		return 0;
 	}
-	ChildProcess debugger = Process.spawn(command[0], command.sliceFrom(1));
+	SignalListener signals = SignalListener();
 	try {
-		return debugger.wait();
+		ChildProcess debugger = Process.spawn(command[0], command.sliceFrom(1));
+		try {
+			return waitForDebugger(debugger, signals);
+		} finally {
+			debugger.close();
+		}
 	} finally {
-		debugger.close();
+		signals.close();
 	}
+}
+
+/// Returns the debugger's exit code. Ctrl-C is for the debugger, which gets it from the terminal and stops the program then. It gets any
+/// other signal from here.
+i32 waitForDebugger(ChildProcess debugger, SignalListener signals) {
+	while (true) {
+		i32? code = debugger.tryWait();
+		if (code != null) {
+			return code;
+		}
+		Signal? signal = signals.next(timeoutMs = DEBUGGER_MILLISECONDS);
+		if (signal != null && signal != Signal.SIGINT) {
+			debugger.kill(signal);
+		}
+	}
+	return 0;
 }
 
 /// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong.

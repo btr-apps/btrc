@@ -107,13 +107,10 @@ def read_in_place(checker, declaration: Core) -> None:
 def check_copied(checker, declaration: Core) -> None:
     """Refuses a copy of a cell. The copy would be another cell, which no other thread writes to or wakes. A feature
     that has the type of a cell itself for its parameter gets the cell, and no copy."""
-    for node in every(declaration):
-        if "names" in releases.called(node):  # a native function gets the cell itself
-            continue
-        for parameter, value in operands_of(node):
-            if parameter.has("lvalue") or "<" in parameter.kind or not releases.is_place(checker.types, value):
-                continue
-            if releases.called(value) or value.feature.annotation("lvalue") is not None:
+    for node in every(declaration):  # a native function gets the cell itself
+        for parameter, value in operands_of(node) if "names" not in releases.called(node) else ():
+            if (not parameter.has("lvalue") and "<" not in parameter.kind and releases.is_place(checker.types, value)
+                    and (releases.called(value) or value.feature.annotation("lvalue") is not None)):
                 raise CheckError(value.word, "E0108", f"'{checker.language.spell(value.type)}' can't be copied, "
                                                       "because the copy would be another cell: use it where it is")
 

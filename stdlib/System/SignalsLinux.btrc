@@ -1,0 +1,82 @@
+//! Signals on Linux and Android.
+//!
+//! A listener holds its signals back in its own thread and in all that this one starts, and asks the kernel for them. So no code of
+//! this program ever runs in the middle of another thread's work.
+
+import Library.Core.Time.{Clock, Duration};
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.Raw;
+import Library.System.ProcFile;
+import Library.System.RawPosix;
+import Library.System.RawSignalMask;
+import Library.System.Signal;
+
+/// The bits of the signals that this program ignores already.
+u32 ignoredSignals() {
+	return u32(numberAfter(ownStatus(), "SigIgn:", 16) << 1 & 0xFFFFFFFF);
+}
+
+MemoryRange<u8> ownStatus() {
+	return readProcFile("/proc/self/status", MemoryRange.allocate<u8>(STATUS_BYTES));
+}
+
+/// The signals of one listener.
+class PlatformSignalListener {
+	private const Vector<Signal> signals;
+	private const sigset_t set = sigset_t();
+	/// What this thread held back before.
+	private const sigset_t before = sigset_t();
+	private bool isOpen = false;
+
+	PlatformSignalListener(Vector<Signal> signals) {
+		self.signals = signals;
+		sigemptyset(self.set);
+		for each in signals {
+			sigaddset(self.set, hostSignalNumber(each));
+		}
+		if (numberAfter(ownStatus(), "Threads:") > 1) {
+			throw StateError("make a SignalListener before the first thread: Linux gives a signal to any thread that doesn't hold it back");
+		}
+		pthread_sigmask(i32(SIG_BLOCK()), self.set, self.before);
+		self.isOpen = true;
+	}
+
+	~PlatformSignalListener() {
+		self.close();
+	}
+
+	/// `deadline` is a time of `Clock.monotonicNanos`.
+	Signal? next(i64? deadline) {
+		while (true) {
+			NoTime time = NoTime();
+			if (deadline != null) {
+				i64 left = Math.max(0, deadline - Clock.monotonicNanos());
+				time.tv_sec = left / NANOS_PER_SECOND;
+				time.tv_nsec = left % NANOS_PER_SECOND;
+			}
+			try {
+				i32 number = sigtimedwait(self.set, deadline == null ? null : time);
+				for each in self.signals {
+					if (hostSignalNumber(each) == number) {
+						return each;
+					}
+				}
+			} catch (PlatformError e) {
+				if (e.code == i32(EAGAIN())) {
+					return null;
+				}
+				passInterrupted(e);
+			}
+		}
+		return null;
+	}
+
+	@closes @noThrow void close() {
+		if (self.isOpen) {
+			self.isOpen = false;
+			try {
+				pthread_sigmask(i32(SIG_SETMASK()), self.before, null);
+			} catch (IError ignored) {}
+		}
+	}
+}

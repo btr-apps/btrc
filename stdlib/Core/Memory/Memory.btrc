@@ -26,6 +26,8 @@ const i32 OWN_LINES = 7;
 /// How many mutexes the calling thread has locked, an `i64`. While `main` has one, it doesn't end what realtime code of other
 /// threads let go of, because a destructor could need the same mutex.
 const i32 OWN_HELD = 8;
+/// An `i64` that nothing changes: 1 where the system runs threads beside this one, and 0 in a page without threads.
+const i32 OWN_THREADS = 9;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;
@@ -101,6 +103,30 @@ class Memory {
 	/// Whether the values at `start` hold references, so that a copy has to retain what each of them refers to.
 	@realtime @inline @noThrow static bool holdsReferences<T>(Address<T> start) {
 		return !Memory.move(start, start, 0);
+	}
+
+	/// Where the first of the values from `from` to `end` is that equals `value`, or -1. It compares sixteen before it looks at what came
+	/// out, which the C compiler turns into a few instructions for a plain number. `==` can be code of the program, so the caller makes
+	/// sure that the memory stays.
+	static i64 firstOf<T : IEquatable>(Address<T> start, i64 from, i64 end, T value) {
+		i64 at = from;
+		while (end - at >= 16) {
+			u32 there = 0;
+			for (i64 i = 0; i < 16; i += 1) {
+				there |= Memory.read(start, at + i) == value ? 1 : 0;
+			}
+			if (there != 0) {
+				break;
+			}
+			at += 16;
+		}
+		while (at < end) {
+			if (Memory.read(start, at) == value) {
+				return at;
+			}
+			at += 1;
+		}
+		return -1;
 	}
 
 	/// Prints `length` bytes and a newline, to standard error if `toError` says so. The function at `OWN_LINES` gets them if the

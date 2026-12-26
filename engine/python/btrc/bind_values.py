@@ -260,24 +260,21 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
 
 def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str, sym_key: str,
                       idx: int, constant: str) -> BoundParam:
-    """Classifies a pointer that the btrc function doesn't have. C gets null or a constant, whatever it points to."""
-    name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
+    """Classifies a pointer that the btrc function doesn't have. C gets null or a constant, whatever it points to. The
+    call has the constant itself: null in a variable doesn't end a list of arguments for GCC."""
+    name = p.name or pname
     pointed = br.resolve_alias(ref, cls.unit, cls.conv, lambda *_: False).pointers
-    check_bind(fn.kind not in ("c_fn", "objc_msg") or not (pointed or takes_fn or ref.array_len is not None),
+    check_bind(fn.kind not in ("c_fn", "objc_msg") or not (
+               pointed or br.is_callback_ref(ref, cls.unit) or ref.array_len is not None),
                f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
-    if constant:
-        check_bind(constant not in cls.unit.macros,
-                   f"override '{sym_key}.parameters.{name}' names '{constant}', which no header defines")
-        return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant, check="c_constant")
-    check_bind(idx in fn.never_null or ref.nullable is False or (
-               ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir)),
+    check_bind(constant and constant not in cls.unit.macros,
+               f"override '{sym_key}.parameters.{name}' names '{constant}', which no header defines")
+    check_bind(not constant and (idx in fn.never_null or ref.nullable is False or (
+               ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir))),
                f"parameter '{name}' of '{sym_key}' is never null, so it can't be left out")
-    c_type = cls.surf.part("cb", "cVoidPtr")
-    if p.type.fn_ptr is not None and fn.kind == "c_fn":
-        c_type = " ".join(t for t in p.type.raw.split() if t != p.type.fn_ptr.name)
-    elif takes_fn:
-        c_type = cls._c_abi(p.type)
-    return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), c_type)
+    union = not constant and br.is_ptr_union_val(p.type.base, p.type.c_tag, cls.unit)  # its first member is null
+    return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant or cls.surf.part("cb", "cNull"),
+                      check="" if union else "c_constant")
 
 
 def _void_stars(cls, ref: RawTypeRef) -> int:
@@ -292,7 +289,8 @@ def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, of: str = "resul
     if not (name := said.partition("handle:")[2]):
         return None
     any_object = ref.raw == cls.conv.first_token("objc_id") or (
-        _void_stars(cls, ref) == 1 and not ref.is_const or cls.stands_for(name, ref))
+        ref.raw[:1] in ("L", "[") if cls.conv.reader == "java"  # whose class files don't say all superclasses
+        else _void_stars(cls, ref) == 1 and not ref.is_const or cls.stands_for(name, ref))
     h = bhand.materialize_in_classifier(cls, name) if any_object else cls._match_handle(ref.raw, ref.c_tag)
     check_bind(h is None or h.name != name or h.raw_type != cls._mp("rawPtr") or (h.ownership == "allocated" and of),
                f"{of}override '{said}' is incompatible with '{sym_key}'")
@@ -319,8 +317,8 @@ def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, b
                            params: list[BoundParam]) -> None:
     """Enforces strict `@realtime` safety on C functions marked `realtime = true`."""
     ref = cls._resolve_alias(fn.result)
-    lent = ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
-    check_bind(fn.kind != "c_fn" or status or blocking or not lent and ret_role not in ("unit", "scalar", "view"),
+    free = ret_role in ("unit", "scalar", "view") or ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
+    check_bind(fn.kind not in ("c_fn", "idl_fn") or status or blocking or not free,
                f"realtime override on '{sym_key}' forbids status checks, blocking, or heap/text results")
     ok_roles = ("scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer",
                 "out_scalar", "inout_scalar", "handle", "callback_ctx", "left_out")

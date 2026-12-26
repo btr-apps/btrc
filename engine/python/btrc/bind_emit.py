@@ -73,7 +73,7 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     is_c = fn.kind in ("c_fn", "objc_msg")
     chk_abi = _check_c_abi if is_c else (lambda v: _check_lit(v, "abi"))
     ordered = (_abi_order(fn, unit) if is_c
-               else [(p.orig_idx, p, p.c_type, "", False) for p in fn.params])
+               else [(p.orig_idx, p, p.c_type, "", False) for p in sorted(fn.params, key=lambda each: each.orig_idx)])
     raw_i64, addr_t = surf.part("module", "rawI64"), surf.part("module", "addrType")
     for _, item, c_type, len_btrc, is_inout in ordered:
         if isinstance(item, BoundParam):
@@ -92,8 +92,8 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     return surf.part("module", bridge).format(
         **_where(fn),
         owner=_check_lit(fn.owner, "owner"), symbol=sym_s, sig=_check_lit(fn.jni_sig, "sig"),
-        c_result=chk_abi(fn.c_result), raw_result=fn.raw_result, raw_name=fn.raw_name,
-        raw_params=", ".join(raw_params),
+        c_result=chk_abi(fn.c_result) + "?" * (fn.kind == "idl_fn" and fn.ret_nullable),
+        raw_result=fn.raw_result, raw_name=fn.raw_name, raw_params=", ".join(raw_params),
     )
 
 
@@ -297,7 +297,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers
             and not unit.declared]
-    for macro in sorted(conv.syntax_set("processors") & conv.syntax_set("predefined")):
+    for macro in sorted(conv.syntax_union("processors") & conv.syntax_union("predefined")):
         hdrs.insert(0, surf.part("module", "processor").format(macro=macro))
     if conv.foreign:
         hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))
@@ -308,17 +308,20 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in bshare.listed(rule, "symbols")}
     classes = sorted((h for h in mod.handles.values() if not h.is_synthetic), key=lambda x: x.name)
     for h in classes:
-        for sym in (h.retain, "" if h.module else h.release):  # the module with the class ends an object
+        for sym in (h.retain, "" if h.module else h.release, h.lends):  # the module with the class ends an object
             rule = given.get(sym, {})
-            if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
-                                   emitted_hlp, h.explicit_c_type)):
+            lends = bool(sym) and sym == h.lends
+            if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type,
+                                   conv.first_token("objc_id") if lends else h.c_type,
+                                   emitted_hlp, lends or h.explicit_c_type)):
                 blocks.append(bshare.waits(surf, mod.waits.get(sym)) + ln)
                 if rule and rule["role"] not in preludes:
                     preludes.add(rule["role"])
                     hdrs.append(surf.part("module", rule["role"]))
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
-    blocks.extend(bmem.emit_handle_class(surf, h, mod.waits.get(h.release)) for h in classes if not h.module)
+    blocks.extend(bmem.emit_handle_class(surf, h, mod.waits.get(h.release), conv.reader != "java") for h in classes
+                  if not h.module)
     blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)

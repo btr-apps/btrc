@@ -32,7 +32,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .build import kept, packed, stamp_of
+from .build import Damaged, kept, opened, packed, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
@@ -103,8 +103,12 @@ def keep(place: str, files: dict[str, bytes]) -> None:
             os.makedirs(os.path.dirname(file), exist_ok=True)
             with open(file, "xb") as out:
                 out.write(data)
-        if not os.path.exists(place) and not os.path.islink(place):  # another build can have been faster
-            os.rename(os.path.join(folder, "made"), place)
+        if not os.path.lexists(place):
+            try:
+                os.rename(os.path.join(folder, "made"), place)
+            except OSError:
+                if not os.path.isdir(place):  # else another build was faster
+                    raise
 
 
 class Store:
@@ -148,10 +152,10 @@ class Store:
         wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
         write(os.path.join(self.root, "actions", action[:2], action), wire, again)
 
-    def sweep(self, keep_seconds: float, using: set[str]) -> int:
+    def sweep(self, keep_seconds: float, own: str = "") -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
-        `keep_seconds`, then the blobs nothing points to. `using` is the actions and packages of this build,
-        which stay whatever their age. It runs at most once per `keep_seconds` and returns how many entries
+        `keep_seconds`, then the blobs nothing points to. What this build used, whose entry in `live` is
+        `own`, stays whatever its age. It runs at most once per `keep_seconds` and returns how many entries
         it deleted. Other packages not built within that time stop protecting theirs. Builds beside it can go on
         writing: it passes over what they rename or delete, and over their temporary files."""
         now = time.time_ns()
@@ -161,13 +165,14 @@ class Store:
         if now - (swept or now) < age:
             return 0
         cutoff = now - age
-        live = self.used | using
+        live = set(self.used)
         for path in (self.root / "live").glob("*"):
             entry, _ = kept(path)
-            if entry is None or (stamp_of(path) or (0, 0))[1] < cutoff:
-                continue
-            graph, _ = kept(entry["graph"], True, self.root)[1] or ({}, [])
-            live.update(a for n, v in graph.items() for a in (*v[3], *([n[1]] if n[0] == "package" else ())))
+            if entry is not None and (path.name == own or (stamp_of(path) or (0, 0))[1] >= cutoff):
+                with suppress(Damaged):
+                    live.update(a for part in (kept(entry["graph"], True, self.root)[1] or [{}])[-1].values()
+                                for n, v in opened(part).items() for a in (
+                                    *v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
                                        "states/*") for path in self.root.glob(kind)):
