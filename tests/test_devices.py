@@ -21,7 +21,7 @@ from unittest import mock
 from btrc.build import packed
 from btrc.store import Store, write
 from patience import connection_of
-from tests.devices import DEVICES, Missing, available, device, run_on, suite, windows
+from tests.devices import DEVICES, Missing, available, device, end_all_of, run_on, suite, windows
 from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
@@ -161,6 +161,18 @@ class TestDevices(unittest.TestCase):
             with here.reaching({("tcp", 7)}):
                 self.assertEqual(asked(), ["forward", "cancel", "forward"])
 
+    def test_what_runs_from_a_folder_ends_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.ExitStack() as opened:
+            (folder := Path(room, "1")).mkdir()
+            inside, beside, about = (opened.enter_context(subprocess.Popen(["sh", "-c", "sleep 90; :", str(word)]))
+                                     for word in (folder / "x", f"{folder}1/x", folder))
+            opened.callback(lambda: [each.kill() for each in (inside, beside, about)])
+            end_all_of(folder)
+            self.assertEqual((inside.wait(30), beside.poll(), about.poll()), (-signal.SIGKILL, None, None))
+        for each in ("", "/", "/tmp", "x/y/z", Path.home(), Path.home().parent):
+            with self.subTest(each), self.assertRaises(ValueError):
+                end_all_of(each)
+
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
             with self.subTest(name), subprocess.Popen(
@@ -226,7 +238,7 @@ class TestDevices(unittest.TestCase):
                     self.skipTest(f"no {name} here: {why}")
                 if device(name).target == "android" or name == "chrome-one-thread":
                     self.skipTest("App.file doesn't open files there yet")
-                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder"])
+                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder", "loaded: one file"])
 
     def test_a_device_that_is_missing_is_an_error(self):
         for name in DEVICES:

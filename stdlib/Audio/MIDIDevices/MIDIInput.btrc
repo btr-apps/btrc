@@ -1,0 +1,218 @@
+//! MIDIInput and MIDIOutput: what an app with a window has of the keyboards that it hears and the devices that it plays.
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIBus, MIDIDevice, MIDIEngine, MIDIJobs, MIDIOutbox, MIDIReader};
+import Library.Core.Reactive.State;
+
+/// One keyboard, or all of them, for the main thread. Each call returns at once. A view that reads one of the values changes when it
+/// does.
+///
+/// It listens until nothing has it any more, or until `close`. A sound that its notes make ends then.
+public class MIDIInput {
+	/// Keeps the engine as long as one of its inputs is in use.
+	private const MIDIEngine engine;
+	const i64 number;
+	private const MIDIChoice choice;
+	private const State<MIDIStatus> shown = State(MIDIStatus());
+	private const State<string> chosen;
+	private bool isOver = false;
+	private bool isReaderTaken = false;
+	/// Who listens on the main thread, and what of it is new.
+	private const MIDIFilter? incoming;
+	private const @ui Function<void(MIDIMessage)>? heard;
+
+	MIDIInput(MIDIEngine engine, i64 number, MIDIChoice choice, string device, @ui Function<void(MIDIMessage)>? heard) {
+		self.engine = engine;
+		self.number = number;
+		self.choice = choice;
+		self.chosen = State(device);
+		self.heard = heard;
+		self.incoming = heard == null ? null : MIDIFilter(engine.bus.newReader(), choice);
+	}
+
+	public ~MIDIInput() {
+		self.end();
+	}
+
+	/// All that there is to show, as it was a moment ago.
+	public MIDIStatus status { get => self.shown.value; }
+
+	/// Whether a keyboard plays into it. It's `Waiting` while none is plugged in, or not the one that was chosen.
+	public MIDIState state { get => self.shown.value.state; }
+
+	/// The names of the keyboards that it hears, with commas in between.
+	public string deviceName { get => self.shown.value.deviceName; }
+
+	/// Why a keyboard can't be used, in words, or "".
+	public string failure { get => self.shown.value.failure; }
+
+	/// The id of the keyboard that was chosen, or "" for all of them.
+	public string device { get => self.chosen.value; }
+
+	/// Listens to the keyboard with this id, or with "" to all of them. What the others hold ends. If it isn't plugged in, it's heard as soon
+	/// as it is. When a command of the engine's log calls this, an undo goes back to the one of before.
+	public void choose(string device) {
+		string before = self.chosen.peek();
+		self.use(device);
+		self.engine.recordChoice(() => {
+			@weak(self)?.use(before);
+		}, () => {
+			@weak(self)?.use(device);
+		});
+	}
+
+	private void use(string device) {
+		if (self.isOver) {
+			throw StateError("the MIDI input is closed");
+		}
+		self.engine.request(MIDIRequest.Choose(self.number, device));
+		self.chosen.value = device;
+	}
+
+	/// The end for an audio callback, which has it alone from then on. An input gives it once; an app that wants the same notes in two
+	/// callbacks opens two.
+	@exclusive public MIDIReader takeReader() {
+		if (self.isReaderTaken) {
+			throw StateError("the MIDI input's reader was taken already");
+		}
+		self.isReaderTaken = true;
+		return MIDIReader(MIDIFilter(self.engine.bus.newReader(), self.choice));
+	}
+
+	/// Plays a message into the input, as if one of its keyboards had, such as a key on the screen.
+	public void play(MIDIMessage message) {
+		self.engine.play(message, self.choice.own);
+	}
+
+	/// Stops listening. The notes that it holds end.
+	public void close() {
+		if (!self.isOver) {
+			self.end();
+			self.shown.value = MIDIStatus(MIDIState.Closed);
+		}
+	}
+
+	@noThrow private void end() {
+		if (!self.isOver) {
+			self.isOver = true;
+			self.choice.close();
+			self.engine.closeUse(self.number);
+		}
+	}
+
+	/// Whether somebody on the main thread wants the messages.
+	bool isHeard { get => self.heard != null; }
+
+	void show(MIDIStatus status) {
+		if (!self.isOver) {
+			self.shown.value = status;
+		}
+	}
+
+	/// Passes on what has come for the main thread.
+	void hear() {
+		MIDIFilter? incoming = self.incoming;
+		@ui Function<void(MIDIMessage)>? heard = self.heard;
+		if (incoming == null || heard == null) {
+			return;
+		}
+		MIDIMessage? next = incoming.tryNext();
+		while (next != null) {
+			heard(next);
+			next = incoming.tryNext();
+		}
+	}
+}
+
+/// A synthesizer or another device that the app plays, for the main thread. Each call returns at once.
+///
+/// The device is let go when nothing has the output any more, or after `close`, and also when the program ends. The notes that it still
+/// plays end then.
+public class MIDIOutput {
+	private const MIDIEngine engine;
+	const i64 number;
+	private const MIDIOutbox outbox;
+	private const State<MIDIStatus> shown = State(MIDIStatus());
+	private const State<string> chosen;
+	private bool isOver = false;
+
+	MIDIOutput(MIDIEngine engine, i64 number, MIDIOutbox outbox, string device) {
+		self.engine = engine;
+		self.number = number;
+		self.outbox = outbox;
+		self.chosen = State(device);
+	}
+
+	public ~MIDIOutput() {
+		self.end();
+	}
+
+	/// All that there is to show, as it was a moment ago.
+	public MIDIStatus status { get => self.shown.value; }
+
+	/// Whether the device is there. What is sent while it isn't, nobody hears.
+	public MIDIState state { get => self.shown.value.state; }
+
+	/// The name of the device, or "" while it was never seen.
+	public string deviceName { get => self.shown.value.deviceName; }
+
+	/// Why the device can't be used, in words, or "".
+	public string failure { get => self.shown.value.failure; }
+
+	/// The id of the device.
+	public string device { get => self.chosen.value; }
+
+	/// Goes on with the device that has this id. The notes on the one before end. When a command of the engine's log calls this, an undo
+	/// goes back to it.
+	public void choose(string device) {
+		string before = self.chosen.peek();
+		self.use(device);
+		self.engine.recordChoice(() => {
+			@weak(self)?.use(before);
+		}, () => {
+			@weak(self)?.use(device);
+		});
+	}
+
+	private void use(string device) {
+		if (self.isOver) {
+			throw StateError("the MIDI output is closed");
+		}
+		self.engine.request(MIDIRequest.Choose(self.number, device));
+		self.chosen.value = device;
+	}
+
+	/// Sends a message, to be heard at once, or at `message.time` if that isn't 0.
+	public void send(MIDIMessage message) {
+		if (self.isOver) {
+			throw StateError("the MIDI output is closed");
+		}
+		if (!self.outbox.send(message)) {
+			throw StateError("the MIDI output has too much to send");
+		}
+	}
+
+	/// The same for other threads, such as an audio callback.
+	public MIDIWriter writer { get => MIDIWriter(self.outbox); }
+
+	/// Ends the notes and lets go of the device.
+	public void close() {
+		if (!self.isOver) {
+			self.end();
+			self.shown.value = MIDIStatus(MIDIState.Closed);
+		}
+	}
+
+	@noThrow private void end() {
+		if (!self.isOver) {
+			self.isOver = true;
+			self.engine.closeUse(self.number);
+		}
+	}
+
+	void show(MIDIStatus status) {
+		if (!self.isOver) {
+			self.shown.value = status;
+		}
+	}
+}

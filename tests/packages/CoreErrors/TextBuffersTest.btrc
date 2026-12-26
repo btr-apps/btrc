@@ -1,4 +1,4 @@
-//! Moved from test_text_buffer.TextBuffers.
+//! Tests for `TextBuffer`: an f-string that is written into memory that is there already, and `@isUnique`.
 
 void onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique() {
 	string text = "a";

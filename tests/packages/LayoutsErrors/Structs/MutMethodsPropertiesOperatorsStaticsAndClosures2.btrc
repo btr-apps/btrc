@@ -1,0 +1,8 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+struct S { i64 x; @mut void inc() { self.x += 1; } }
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures2() {
+	const S s = S(1); s.inc(); // 22: error E0108: 's' is a constant, so it can't be mutated
+}

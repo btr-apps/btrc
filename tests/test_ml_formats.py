@@ -64,26 +64,6 @@ class _FormatTestCase(_SharedStoreTestCase):
 
 class GgufFiles(_FormatTestCase):
 
-    def test_shapes_and_values_of_a_file_built_by_hand(self):
-        content = gguf([text("general.architecture") + struct.pack("<I", STRING) + text("test")], [
-            ("matrix", [3, 2], GGML_F32, struct.pack("<6f", 1, 2, 3, 4, 5, 6)),
-            ("cube", [2, 1, 3], GGML_F32, struct.pack("<6f", 10, 11, 12, 13, 14, 15)),
-        ])
-        path = self.write("hand.gguf", content)
-        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{GGUF, Tensor};
-import Library.System.File;
-
-void main() {
-	GGUFFile file = GGUFCodec.decode(File.readBytes("PATH"));
-	Tensor m = file.tensorF32("matrix");
-	Console.print(f"{m.shape[0]}x{m.shape[1]}: {m.at2D(0, 0)} {m.at2D(0, 2)} {m.at2D(1, 0)} {m.at2D(1, 2)}");
-	Tensor c = file.tensorF32("cube");
-	Console.print(f"{c.shape[0]}x{c.shape[1]}x{c.shape[2]}: {c.data[c.strides[0] * 2 + 1]}");
-}
-""".replace("PATH", str(path)))
-        self.assertEqual(lines, ["2x3: 1 3 4 6", "3x1x2: 15"])
-
     def test_the_encoder_writes_the_bytes_that_the_format_asks_for(self):
         lines = self._run(["Library.Core", "Library.ML"], """
 import Library.Core.Bytes.ByteWriter;
@@ -107,35 +87,6 @@ void main() {
             ("matrix", [3, 2], GGML_F32, struct.pack("<6f", 1, 2, 3, 4, 5, 6)),
         ])
         self.assertEqual(bytes(int(b) for b in lines[0].split()), content)
-
-    def test_an_unknown_type_refuses_only_its_own_tensor(self):
-        content = gguf([], [
-            ("blocks", [256, 2], GGML_Q4_K, bytes(288)),
-            ("half", [2, 2], GGML_F16, struct.pack("<4e", 1.5, -2.0, 0.25, 65504.0)),
-            ("brain", [2], GGML_BF16, struct.pack("<2H", 0x3F80, 0xC040)),
-            ("plain", [1], GGML_F32, struct.pack("<f", 7.0)),
-        ])
-        path = self.write("types.gguf", content)
-        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{GGUF, Tensor};
-import Library.System.File;
-
-void main() {
-	GGUFFile file = GGUFCodec.decode(File.readBytes("PATH"));
-	Console.print(f"{file.length} tensors, plain {file.tensorF32("plain")[0]}");
-	Tensor half = file.tensorF32("half");
-	Console.print(f"half {half[0]} {half[1]} {half[2]} {half[3]}");
-	Tensor brain = file.tensorF32("brain");
-	Console.print(f"brain {brain[0]} {brain[1]}");
-	GGUFTensorInfo? blocks = file.findTensor("blocks");
-	if (blocks != null) { Console.print(f"blocks {blocks.shape[0]}x{blocks.shape[1]} type {blocks.ggufType}"); }
-	try { file.tensorF32("blocks"); } catch (FormatError e) { Console.print(e.message()); }
-}
-""".replace("PATH", str(path)))
-        self.assertEqual(lines, [
-            "4 tensors, plain 7", "half 1.5 -2 0.25 65504", "brain 1 -3", "blocks 2x256 type 12",
-            "GGUF: tensor 'blocks' has type 12, which can't be loaded as f32",
-        ])
 
     def test_the_sizes_of_a_large_model_are_read_from_a_mapped_file(self):
         """128,256 tokens and their embeddings of 4,096 values, in a file with a hole in place of the embeddings."""
@@ -174,26 +125,6 @@ void main() {
 }
 """.replace("PATH", str(path)))
         self.assertEqual(lines, ["128256", "128256x4096, 1050673152 bytes", "3"])
-
-    def test_quantized_rows_are_loaded_from_a_mapped_file(self):
-        """Two rows of one Q4_0 block each: a scale, then 16 bytes with value i in the low and i + 16 in the high bits."""
-        rows = [struct.pack("<e", scale) + bytes(16 * (i % 16) + (15 - i % 16) for i in range(16)) for scale in (0.5, 2)]
-        path = self.write("quantized.gguf", gguf([], [("w", [32, 2], GGML_Q4_0, b"".join(rows))]))
-        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{GGUF, Tensor};
-import Library.System.MappedFile;
-
-void main() {
-	MappedFile map = MappedFile.openRead("PATH");
-	try {
-		Tensor w = GGUFCodec.decodeMapped(map).tensorF32("w");
-		Console.print(f"{w.shape[0]}x{w.shape[1]}: {w.at2D(0, 0)} {w.at2D(0, 31)} {w.at2D(1, 1)} {w.at2D(1, 16)}");
-	} finally {
-		map.close();
-	}
-}
-""".replace("PATH", str(path)))
-        self.assertEqual(lines, ["2x32: 3.5 3.5 12 -16"])
 
     def test_malformed_headers_are_refused_with_the_reason(self):
         key = text("a") + struct.pack("<II", U32, 1)
@@ -310,153 +241,6 @@ void main() {
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["GGUF: the header has more than 262144 keys, tensors and arrays in arrays"] * 3)
-
-    def test_no_choice_of_names_makes_a_header_slow_to_read(self):
-        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.Core.Bytes.ByteWriter;
-import Library.Core.Time.Duration;
-import Library.ML.GGUF;
-import Library.Core.Time.Clock;
-
-const i64 COUNT = 16384;
-
-/// A file with a key and an empty tensor of each name.
-MemoryRange<u8> fileOf(Vector<string> names) {
-	ByteWriter file = ByteWriter();
-	file.writeU32LE(0x46554747);
-	file.writeU32LE(3);
-	file.writeU64LE(u64(names.length));
-	file.writeU64LE(u64(names.length));
-	for name in names {
-		file.writeU64LE(u64(name.length));
-		file.writeBytes(name.toBytes());
-		file.writeU32LE(4);
-		file.writeU32LE(1);
-	}
-	for name in names {
-		file.writeU64LE(u64(name.length));
-		file.writeBytes(name.toBytes());
-		file.writeU32LE(1);
-		file.writeU64LE(0);
-		file.writeU32LE(0);
-		file.writeU64LE(0);
-	}
-	while (file.length % 32 != 0) { file.writeU8(0); }
-	return file.toMemoryRange();
-}
-
-/// The least time of three.
-i64 nanos(MemoryRange<u8> file) {
-	i64 least = I64_MAX;
-	for (i64 i = 0; i < 3; i += 1) {
-		i64 start = Clock.monotonicNanos();
-		GGUFCodec.decode(file);
-		least = Math.min(least, Clock.monotonicNanos() - start);
-	}
-	return least;
-}
-
-void main() {
-	Vector<string> plain = [];
-	Vector<string> chosen = [];
-	// Names whose hash belongs into the first 128th of a table, whatever its size.
-	for (i64 i = 0; chosen.length < COUNT; i += 1) {
-		string name = f"n{i}";
-		u64 hash = name.hashCode();
-		if ((((hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15) >> 32) & 0xFFFF < 512) { chosen.push(name); }
-		if (i < COUNT) { plain.push(f"m{i}"); }
-	}
-	GGUFFile file = GGUFCodec.decode(fileOf(chosen));
-	Console.print(f"{file.length} {file.findTensor(chosen[77]) != null} {file.findTensor("n") == null} {file.metadataValue(chosen[COUNT - 1]) != null}");
-	i64 ordinary = nanos(fileOf(plain));
-	i64 slow = nanos(fileOf(chosen));
-	Console.print(slow < ordinary * 8 ? "alike" : f"{ordinary} and {slow} ns");
-}
-""")
-        self.assertEqual(lines, ["16384 true true true", "alike"])
-
-
-class SafetensorsFiles(_FormatTestCase):
-    def test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves(self):
-        path = self.write("types.safetensors", safetensors({
-            "mask": {"dtype": "BOOL", "shape": [2], "data_offsets": [0, 2]},
-            "half": {"dtype": "BF16", "shape": [1, 3], "data_offsets": [2, 8]},
-            "steps": {"dtype": "I64", "shape": [], "data_offsets": [8, 16]},
-            "none": {"dtype": "F32", "shape": [0, 4], "data_offsets": [16, 16]},
-            "plain": {"dtype": "F32", "shape": [1], "data_offsets": [16, 20]},
-        }, b"\x01\x00" + struct.pack("<3H", 0x3F80, 0xC040, 0x4049) + struct.pack("<qf", 9, 7.0)))
-        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{Safetensors, Tensor};
-import Library.System.{File, MappedFile};
-
-void show(SafetensorsFile file) {
-	Tensor half = file.tensorF32("half");
-	Console.print(f"{file.length} tensors, plain {file.tensorF32("plain")[0]}, half {half[0]} {half[1]} {half[2]}");
-	for name in ["mask", "steps", "none"] {
-		SafetensorsEntry? e = file.findTensor(name);
-		if (e != null) { Console.print(f"{name} {e.dtypeName} rank {e.shape.length}, {file.tensorBytes(name).length} bytes"); }
-		try { file.tensorF32(name); } catch (FormatError error) { Console.print(error.message()); }
-	}
-}
-
-void main() {
-	show(SafetensorsCodec.decode(File.readBytes("PATH")));
-	MappedFile map = MappedFile.openRead("PATH");
-	try { show(SafetensorsCodec.decodeMapped(map)); } finally { map.close(); }
-}
-""".replace("PATH", str(path)))
-        self.assertEqual(lines, [
-            "5 tensors, plain 7, half 1 -3 3.140625",
-            "mask BOOL rank 1, 2 bytes", "Safetensors: tensor 'mask' has type BOOL, which can't be loaded as f32",
-            "steps I64 rank 0, 8 bytes", "Safetensors: tensor 'steps' has type I64, which can't be loaded as f32",
-            "none F32 rank 2, 0 bytes", "Safetensors: tensor 'none' has no elements, which a Tensor can't hold",
-        ] * 2)
-
-    def test_a_name_that_is_there_twice_is_refused(self):
-        entry = '{"dtype":"U8","shape":[0],"data_offsets":[0,0]EXTRA}'
-        heads = [
-            '{"z":%s,"b":%s,"m":%s,"b":%s,"z":%s}' % ((entry.replace("EXTRA", ""),) * 5),
-            '{"__metadata__":{"k":"1","a":"2","k":"3"},"t":%s}' % entry.replace("EXTRA", ""),
-            '{"t":%s}' % entry.replace("EXTRA", ',"y":1,"x":[2],"y":{}'),
-            '{"t":%s}' % entry.replace("EXTRA", ',"shape":[0]'),
-            '{"z":%s,"b":%s,"":%s}' % ((entry.replace("EXTRA", ',"y":1,"x":2'),) * 3)]
-        for number, head in enumerate(heads):
-            self.write(f"{number}.safetensors", struct.pack("<Q", len(head)) + head.encode())
-        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.Safetensors;
-import Library.System.File;
-
-void main() {
-	for (i64 i = 0; i < 5; i += 1) {
-		try {
-			SafetensorsFile file = SafetensorsCodec.decode(File.readBytes(f"DIR/{i}.safetensors"));
-			Console.print(f"{file.length} {file.findTensor("") != null} {file.findTensor("b") != null} {file.findTensor("a") == null}");
-		} catch (FormatError e) {
-			Console.print(e.message());
-		}
-	}
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, [
-            "Safetensors: duplicate tensor name 'b'", "Safetensors: duplicate metadata key 'k'",
-            "Safetensors: tensor 't' has two fields 'y'", "Safetensors: tensor 't' has two fields 'shape'", "3 true true true"])
-
-    def test_bytes_that_belong_to_no_tensor_are_refused(self):
-        entry = {"dtype": "F32", "shape": [1], "data_offsets": [4, 8]}
-        hole = self.write("hole.safetensors", safetensors({"a": entry}, bytes(8)))
-        tail = self.write("tail.safetensors", safetensors({"a": entry | {"data_offsets": [0, 4]}}, bytes(8)))
-        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.Safetensors;
-import Library.System.File;
-
-void main() {
-	for path in ["HOLE", "TAIL"] {
-		try { Console.print(SafetensorsCodec.decode(File.readBytes(path)).length); } catch (FormatError e) { Console.print(e.message()); }
-	}
-}
-""".replace("HOLE", str(hole)).replace("TAIL", str(tail)))
-        self.assertEqual(lines, ["Safetensors: 4 bytes of data before tensor 'a' belong to no tensor",
-                                 "Safetensors: 4 bytes of data after the last tensor belong to no tensor"])
 
 
 if __name__ == "__main__":

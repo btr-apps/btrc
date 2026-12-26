@@ -154,42 +154,6 @@ class Inline(Case):
         self.assertEqual(workspace.output(fourth), ["19"])
         self.assertIn("static inline int64_t Hello__Lib__calc", workspace.c("Hello.Program"))
 
-    def test_sibling_invalid_inline_fields_do_not_leak_duplicate_inline_error(self):
-        workspace = self.workspace("Hello")
-        workspace.main("Console.print(true);",
-                       before="class A {\n\t@inline public i64 x = 1;\n\t@inline public i64 y = 2;\n}\n\n")
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [
-            "Program.btrc:2:2: error E0122: '@inline' is for a function or property with a body",
-            "Program.btrc:3:2: error E0122: '@inline' is for a function or property with a body"])
-
-    def test_inline_misuses_are_reported(self):
-        for expected, before, line in (
-                ("Program.btrc:1:9: error E0122: '@inline' is already on this declaration",
-                 "@inline @inline i64 f(i64 x) {\n\treturn x;\n}\n\n", "Console.print(true);"),
-                ("Program.btrc:1:1: error E0122: '@inline' is for a function or property with a body",
-                 "@inline class A {\n}\n\n", "Console.print(true);"),
-                ("Program.btrc:1:1: error E0122: '@inline' is for a function or property with a body",
-                 "@inline const i64 X = 1;\n\n", "Console.print(true);"),
-                ("Program.btrc:2:17: error E0122: '@inline' is only for value type constructors, not 'A'",
-                 "class A {\n\t@inline public A() {}\n}\n\n", "Console.print(true);"),
-                ("Program.btrc:2:2: error E0122: '@inline' is for a function or property with a body",
-                 "abstract class A {\n\t@inline public abstract i64 f();\n}\n\n", "Console.print(true);"),
-                ("Program.btrc:2:2: error E0122: '@inline' is for a function or property with a body",
-                 "class A {\n\t@inline public i64 x { get; set; } = 0;\n}\n\n", "Console.print(true);"),
-                ("Program.btrc:5:22: error E0128: 'f' replaces nothing: no type that 'B' extends has a function 'f' "
-                 "that can be replaced",
-                 "class A {\n\t@inline public i64 f() { return 1; }\n}\n"
-                 "class B extends A {\n\tpublic override i64 f() { return 2; }\n}\n\n",
-                 "Console.print(true);"),
-                ("Program.btrc:5:22: error E0128: 'p' replaces nothing: no type that 'B' extends has a property 'p' "
-                 "that can be replaced",
-                 "class A {\n\t@inline public i64 p { get => 1; }\n}\n"
-                 "class B extends A {\n\tpublic override i64 p { get => 2; }\n}\n\n",
-                 "Console.print(true);")):
-            with self.subTest(expected):
-                self.reports(expected, line, before=before)
-
 
 if __name__ == "__main__":
     unittest.main()

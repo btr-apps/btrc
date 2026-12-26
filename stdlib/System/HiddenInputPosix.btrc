@@ -1,0 +1,122 @@
+//! What somebody types while the terminal shows nothing of it, on POSIX systems.
+//!
+//! The terminal still lets the user correct the line, but it sends no signals. The keys for them, such as Ctrl-C and Ctrl-Z, end the line
+//! instead and come with it, and this program sends the signal itself once the terminal is what it was. So no function runs in the middle
+//! of another thread's work, as one for a signal does, and it doesn't matter which threads there are.
+
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.Raw;
+import Library.System.HiddenInput;
+import Library.System.RawTermios;
+import Library.System.Signal;
+import Library.System.TerminalBackend;
+
+const u8 LINE_FEED = 0x0A;
+/// Linux and macOS each have one of these for a key that the terminal doesn't have.
+const u8 NO_KEY = 0x00;
+const u8 NO_KEY_APPLE = 0xFF;
+
+/// The keys of a terminal that send a signal. One that it doesn't have is a line feed, which ends every line.
+struct SignalKeys {
+	const u8 interrupt;
+	const u8 suspend;
+	const u8 quit;
+
+	/// The signal that `end` asks for, or null.
+	Signal? signalOf(u8? end) {
+		if (end == null || end == LINE_FEED) {
+			return null;
+		}
+		return end == self.interrupt ? Signal.SIGINT : (end == self.suspend ? Signal.SIGTSTP : Signal.SIGQUIT);
+	}
+
+	MemoryRange<u8> lineEnds() {
+		MemoryRange<u8> ends = MemoryRange.allocate<u8>(4);
+		ends[0] = LINE_FEED;
+		ends[1] = self.interrupt;
+		ends[2] = self.suspend;
+		ends[3] = self.quit;
+		return ends;
+	}
+}
+
+/// `flags` without those of `off` and with those of `on`.
+T changedFlags<T : integer>(T flags, i64 off, i64 on) {
+	return T((i64(flags) & ~off) | on);
+}
+
+/// The key at `index` that sends a signal, or a line feed if there is none.
+u8 keyAt(termios mode, i64 index) {
+	u8 key = mode.c_cc[index];
+	return key == NO_KEY || key == NO_KEY_APPLE || (i64(mode.c_lflag) & i64(ISIG())) == 0 ? LINE_FEED : key;
+}
+
+/// How the terminal is, and how it is while it shows nothing.
+class TerminalMode {
+	private const termios before;
+	private const termios hidden;
+	const SignalKeys keys;
+
+	TerminalMode() {
+		termios before = termios();
+		termios hidden = termios();
+		tcgetattr(i32(STDIN_FILENO()), before);
+		tcgetattr(i32(STDIN_FILENO()), hidden);
+		SignalKeys keys = SignalKeys(keyAt(before, i64(VINTR())), keyAt(before, i64(VSUSP())), keyAt(before, i64(VQUIT())));
+		hidden.c_lflag = changedFlags(before.c_lflag, i64(ECHO()) | i64(ISIG()), i64(ECHONL()));
+		// A terminal has two places for characters that end a line like the line feed. The third key, for SIGQUIT, acts with the line's end.
+		hidden.c_cc[i64(VEOL())] = keys.interrupt;
+		hidden.c_cc[i64(VEOL2())] = keys.suspend;
+		self.before = before;
+		self.hidden = hidden;
+		self.keys = keys;
+	}
+
+	@send private static void set(i32 when, termios mode) {
+		while (true) {
+			try {
+				tcsetattr(i32(STDIN_FILENO()), when, mode);
+				return;
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+	}
+
+	/// What was typed before is dropped, since the terminal has shown it.
+	void hide() {
+		TerminalMode.set(i32(TCSAFLUSH()), self.hidden);
+	}
+
+	@send void show() {
+		TerminalMode.set(i32(TCSANOW()), self.before);
+	}
+}
+
+/// Reads a line into `into` while the terminal shows nothing of it. Returns its length, or null if the input is at its end or a signal came
+/// that the program takes itself.
+i64? readHiddenLine(string prompt, MemoryRange<u8> into) {
+	while (true) {
+		TerminalMode mode = TerminalMode();
+		SignalKeys keys = mode.keys;
+		SecretLine line = SecretLine(0, null);
+		HiddenTerminal.hide(mode);
+		try {
+			platformStdioWriteStderr(prompt);
+			line = readSecretLine(into, keys.lineEnds());
+		} finally {
+			HiddenTerminal.show();
+		}
+		Signal? signal = keys.signalOf(line.end);
+		if (signal == null) {
+			return line.isMissing ? null : line.length;
+		}
+		into.wipe();
+		// To this program and to all that the terminal would have sent it to.
+		kill(0, hostSignalNumber(signal));
+		if (signal != Signal.SIGTSTP) {
+			return null;
+		}
+	}
+	return null;
+}

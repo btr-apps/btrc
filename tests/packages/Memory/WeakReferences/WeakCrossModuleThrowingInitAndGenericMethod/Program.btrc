@@ -1,4 +1,4 @@
-//! Moved from test_weak.WeakReferences.
+//! Tests for atomic ARC and `@weak` optional heap-object fields and locals.
 
 import Library.Testing.Test;
 import MemoryTests.WeakReferences.WeakCrossModuleThrowingInitAndGenericMethod.Lib;

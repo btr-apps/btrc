@@ -1,0 +1,8 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+struct S { static const i64 K = 1; }
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures4() {
+	S.K = 2; // 3: error E0108: 'K' is a constant, so it can't be assigned
+}
