@@ -53,5 +53,5 @@ public struct FormLook {
 
 /// How a form looks on a Mac and in a window that we draw: groups, as in the settings of macOS.
 public FormLook desktopFormLook() {
-	return FormLook(Insets.uniform(20.0), 36.0, Insets.symmetric(10.0, 4.0), headingInset = 10.0, buttonAlign = LayoutAlign.End);
+	return FormLook(Insets.uniform(20.0), 36.0, Insets.symmetric(10.0, 6.0), mostWidth = 704.0, sectionGap = 30.0, headingGap = 10.0, headingInset = 10.0, buttonAlign = LayoutAlign.Start);
 }
