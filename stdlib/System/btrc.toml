@@ -271,7 +271,7 @@ sdk-header = ["spawn.h", "signal.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
-	"posix_spawn_file_actions_addchdir_np", "posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "readMask", "sigdelset", "SIG_BLOCK",
+	"posix_spawn_file_actions_addchdir_np", "posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "pthread_sigmask", "sigdelset", "SIG_BLOCK",
 ]
 
 [native.bindings.overrides]
@@ -283,7 +283,7 @@ posix_spawn_file_actions_addclose.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
 posix_spawnattr_setsigmask.status = "nonZero"
-readMask = { of = "pthread_sigmask", status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
+pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
 posix_spawn_file_actions_addchdir_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
@@ -295,7 +295,7 @@ os = ["android"]
 conventions = "posix"
 sdk-header = ["unistd.h", "fcntl.h", "signal.h", "string.h", "errno.h", "sys/syscall.h"]
 symbols = [
-	"fork", "startOf", "sigfillset", "sigdelset", "holdSignals", "readMask", "SIG_BLOCK", "SIG_SETMASK",
+	"fork", "startOf", "sigfillset", "sigdelset", "holdSignals", "pthread_sigmask", "SIG_BLOCK", "SIG_SETMASK",
 	"setMask", "setAction", "copyInChild", "openInChild", "closeInChild", "enterFolder", "runProgram", "SYS_openat", "AT_FDCWD", "SYS_chdir", "SYS_execve", "SYS_write", "errorPlace", "sendByte", "sendError", "endChild",
 ]
 
@@ -303,7 +303,7 @@ symbols = [
 startOf = { of = "memmove", result = "view:ForeignReadView", parameters = { arg0 = "raw_buffer" } }
 sigfillset = { parameters = { arg0 = "handle:sigset_t" } }
 holdSignals = { of = "pthread_sigmask", status = "nonZero", parameters = { arg1 = "handle:sigset_t", arg2 = "handle:sigset_t" } }
-readMask = { of = "pthread_sigmask", status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
+pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
 setMask = { of = "pthread_sigmask", status = "none", realtime = true, parameters = { arg1 = "handle:sigset_t", arg2 = "null" } }
 setAction = { of = "sigaction", status = "none", realtime = true, parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
 copyInChild = { of = "dup2", status = "none", realtime = true }
