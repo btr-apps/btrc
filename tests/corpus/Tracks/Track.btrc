@@ -1,0 +1,37 @@
+//! Track: a drum track.
+
+/// Where something is.
+public struct Place {
+	public f64 x;
+	public i32 y;
+
+	public Place(f64 x, i32 y) {
+		self.x = x;
+		self.y = y;
+	}
+}
+
+/// A drum track.
+public class Track {
+	public string name;
+	public Vector<i64> beats = [1, 2, 3];
+	private i64 count;
+
+	public Track(string name, i64 count) {
+		self.name = name;
+		self.count = count;
+	}
+
+	/// The sum of all beats, counted from `from`.
+	public i64 sum(i64 from) {
+		i64 total = self.count;
+		for (i64 at = from; at < self.beats.length; at += 1) {
+			total += self.beats[at];
+		}
+		return total;
+	}
+
+	public void fail() {
+		throw StateError("it failed");
+	}
+}

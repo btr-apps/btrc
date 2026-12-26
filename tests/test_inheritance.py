@@ -310,7 +310,7 @@ class Inheritance(Case):
                       "\t\tHello__Program__Animal parent__;\n\t};\n\tint64_t barks;\n};\n", c)
         # A class's table has the method that its objects run for each method a call can reach, the parent's
         # first. A private method isn't in it: its name is its code.
-        self.assertIn("const btrc__slot__ Hello__Program__Puppy__class__[] = {\n"
+        self.assertIn("const btrc__slot__ btrc__once__(Hello__Program__Puppy__class__)[] = {\n"
                       "\t{ .function = (void (*)(void))Hello__Program__Puppy__finalize__ },\n"
                       "\t{ .function = (void (*)(void))Hello__Program__Puppy__drop__ },\n"
                       "\t{ .data = Hello__Program__Puppy__inherits__ },\n"
