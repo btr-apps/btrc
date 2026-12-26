@@ -1,0 +1,9 @@
+//! Moved from test_audio_players.PlayerTest.
+
+import Library.Audio.DSP.{AudioBusMixer, EffectChain, SignalGraph};
+import Library.Audio.Devices.{AudioBlock, StereoOutput};
+import Library.Core.Concurrency.{SPSCRing, Task};
+
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1() {
+	StereoOutput output = StereoOutput(SignalGraph(48000.0)); // 37: error E0103: expected IStereoSource, found SignalGraph: its 'takePlayer()' gives one
+}
