@@ -168,12 +168,7 @@ public class Array<T> implements IIterable<T> {
 
 	/// Index of first element equal to `target`, or `-1` if absent.
 	@when(T : IEquatable) public i64 indexOf(T target) {
-		for (i64 i = 0; i < self.storage.count; i += 1) {
-			if (Memory.read(self.storage.start, i) == target) {
-				return i;
-			}
-		}
-		return -1;
+		return Memory.firstOf(self.storage.start, 0, self.storage.count, target);
 	}
 
 	/// Whether any element equals `target`.

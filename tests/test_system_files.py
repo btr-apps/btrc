@@ -23,6 +23,7 @@ from pathlib import Path
 
 from btrc import build
 from manifests import manifest
+from shared_tools import without_sanitizer
 
 TOOL = r"""import Library.Core.Memory.Runtime;
 import Library.System.Directory;
@@ -403,6 +404,7 @@ class TestSystemFiles(unittest.TestCase):
                 self.assertEqual(len(self.reads(self.dir / "sized")), length)
 
     def test_reading_takes_the_memory_of_the_file_once(self):
+        without_sanitizer("its own memory for each byte of the program's counts too")
         size = 64 * 2**20
         with (self.dir / "large").open("wb") as file:
             for _ in range(64):

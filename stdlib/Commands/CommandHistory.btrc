@@ -122,9 +122,7 @@ class CommandHistory {
 		if (last == null) {
 			return false;
 		}
-		if (self.undone.length == self.undone.capacity) {
-			self.undone.reserve(Math.max(8, self.undone.length * 2));
-		}
+		self.undone.makeRoom();
 		last.undo();
 		self.done.popBack();
 		self.undone.push(last);

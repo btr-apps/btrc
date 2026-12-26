@@ -242,7 +242,7 @@ class D3D12Encoder {
 	}
 
 	private void setPushConstants(D3D12SubmitSlot slot, i64 at, u32 stageMask, MemoryRange<u8> bytes) {
-		i64 size = d3d12AlignUp(bytes.length, D3D12_CONSTANT_ALIGNMENT);
+		i64 size = Math.alignUp(bytes.length, D3D12_CONSTANT_ALIGNMENT);
 		D3D12Place place = slot.pushes.take(self.submits.gpu.memory, size, D3D12_CONSTANT_ALIGNMENT);
 		ForeignWriteView? memory = place.buffer.mapped;
 		if (memory == null) {
@@ -635,7 +635,7 @@ class D3D12Encoder {
 		i64 offset = place.offset;
 		i64 end = place.pushMemory >= 0 ? offset + place.pushLength : buf.byteLength;
 		if (b.kind == ShaderBindingKind.UniformBuffer) {
-			i64 bytes = Math.min(d3d12AlignUp(end - offset, D3D12_CONSTANT_ALIGNMENT), D3D12_MAX_CONSTANT_BYTES);
+			i64 bytes = Math.min(Math.alignUp(end - offset, D3D12_CONSTANT_ALIGNMENT), D3D12_MAX_CONSTANT_BYTES);
 			ID3D12Device_CreateConstantBufferView(self.device, D3D12_CONSTANT_BUFFER_VIEW_DESC(buf.address + u64(offset), u32(bytes)), to);
 			return;
 		}

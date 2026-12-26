@@ -202,7 +202,7 @@ class AAudioBackend implements IAudioDeviceBackend {
 
 	/// Forgets a device that the app added, when Android says that it is gone.
 	public void remove(string id) {
-		self.known = self.known.filter((device) => device.id != id);
+		self.known.removeWhere((device) => device.id == id);
 		self.changes += 1;
 	}
 

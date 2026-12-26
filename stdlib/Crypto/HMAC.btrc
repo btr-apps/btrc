@@ -37,7 +37,7 @@ public class HMAC {
 		self.opad = opadBuf;
 	}
 
-	~HMAC() {
+	@send ~HMAC() {
 		self.ipad.wipe();
 		self.opad.wipe();
 	}

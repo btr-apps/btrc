@@ -36,7 +36,7 @@ public class Quantization {
 		f32 found = 0.0;
 		for (i64 i = start; i < start + 32; i += 1) {
 			f32 v = t.data[i];
-			if (!Math.isFinite(f64(v))) {
+			if (!Math.isFinite(v)) {
 				throw InvalidArgumentError("quantization requires finite elements");
 			}
 			if (Math.abs(f64(v)) > Math.abs(f64(found))) {
@@ -53,7 +53,7 @@ public class Quantization {
 			throw InvalidArgumentError("the scale of a block exceeds the finite binary16 range");
 		}
 		f32 inverse = d == 0.0 ? 0.0 : f32(1.0) / d;
-		return Math.isFinite(f64(inverse)) ? inverse : 0.0;
+		return Math.isFinite(inverse) ? inverse : 0.0;
 	}
 
 	/// Dequantizes GGUF `Q8_0` blocks into a dense `f32` `Tensor` of `shape`.

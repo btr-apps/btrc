@@ -46,17 +46,13 @@ class D3D12UploadArena {
 
 	/// Starts over. Chunks that one large write needed are let go.
 	void reset() {
-		for (i64 i = self.chunks.length - 1; i >= 0; i -= 1) {
-			if (self.chunks[i].allocated > D3D12_UPLOAD_CHUNK_BYTES) {
-				self.chunks.removeAt(i);
-			}
-		}
+		self.chunks.removeWhere((chunk) => chunk.allocated > D3D12_UPLOAD_CHUNK_BYTES);
 		self.chunk = 0;
 		self.used = 0;
 	}
 
 	D3D12Place take(D3D12Memory memory, i64 byteLength, i64 alignment) {
-		i64 at = d3d12AlignUp(self.used, alignment);
+		i64 at = Math.alignUp(self.used, alignment);
 		while (self.chunk < self.chunks.length && at + byteLength > self.chunks[self.chunk].allocated) {
 			self.chunk += 1;
 			at = 0;
@@ -477,19 +473,11 @@ class D3D12SubmitQueue {
 	}
 
 	private void collect() {
-		i64 kept = 0;
 		self.waitsForRange = false;
-		for (i64 i = 0; i < self.retired.length; i += 1) {
-			D3D12Retired item = self.retired[i];
+		self.retired.removeWhere((item) => {
 			bool isMapped = item.isMapped();
-			if (item.serial > self.finishedSerial || isMapped) {
-				self.waitsForRange = self.waitsForRange || isMapped;
-				self.retired[kept] = item;
-				kept += 1;
-			}
-		}
-		while (self.retired.length > kept) {
-			D3D12Retired? dropped = self.retired.pop();
-		}
+			self.waitsForRange = self.waitsForRange || isMapped;
+			return item.serial <= self.finishedSerial && !isMapped;
+		});
 	}
 }
