@@ -541,7 +541,7 @@ class EditorServer(unittest.TestCase):
         self.change("TrackTest", 0, 0, 0, "\n")  # what failed moves with its line, and goes when that changes
         editor.shown(self.uri("TrackTest"), lambda errors: {each["range"]["start"]["line"] for each in errors} == {13, 17, 21, 31})
         for line in (13, 17, 21, 31):
-            self.change("TrackTest", line, 2, 2, " ")
+            self.change("TrackTest", line, 1, 1, " ")
         editor.shown(self.uri("TrackTest"), lambda errors: errors == [])
         self.assertEqual({each["title"] for each in marks("TrackTest").values()}, {"Run"})
 
