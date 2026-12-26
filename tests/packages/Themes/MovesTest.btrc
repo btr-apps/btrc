@@ -394,3 +394,18 @@ class Swinging extends DrawnTheme {
 	rows.forget(0);
 	Expect.isFalse(rows.endFrame());
 }
+
+@test void whatIsThereAtOnceIsDrawnOnce() {
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Swinging theme = Swinging();
+	Appearance still = Appearance(theme, Person(lessMotion = true));
+	Part part = theme.part(Piece.Button, 80.0);
+	rows.put(0, theme.button(part), part);
+	Expect.equal(rows.count, 0);
+	part.isPressed = true;
+	rows.go(0, still.look(Piece.Button, part), still, Piece.Button, part);
+	rows.tick(1.0 / 120.0);
+	Expect.equal(rows.count, 1);
+	rows.endFrame();
+}

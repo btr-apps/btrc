@@ -21,7 +21,7 @@ public class MoveTable {
 	/// The number of `move`: 0 for one that is there at once, and also for a spring on which nothing comes to rest.
 	public u8 numberOf(Move move) {
 		Spring? spring = move.spring;
-		bool isAtOnce = spring != null ? !spring.isUsable : move.curve == null || !(move.seconds > 0.0);
+		bool isAtOnce = spring != null ? !isUsable(spring) : move.curve == null || !(move.seconds > 0.0);
 		if (isAtOnce && !(move.curve != null && move.delay > 0.0)) {
 			return 0;
 		}
@@ -76,4 +76,9 @@ public class MoveTable {
 		f64 span = Math.min(time, SPEED_SPAN);
 		return span > 0.0 ? (self.leftAt(number, time, share) - self.leftAt(number, time - span, share)) / span : 0.0;
 	}
+}
+
+/// Whether something comes to rest on `spring`.
+bool isUsable(Spring spring) {
+	return Math.isFinite(spring.seconds) && spring.seconds > 0.0 && spring.bounce >= 0.0 && spring.bounce < 1.0;
 }

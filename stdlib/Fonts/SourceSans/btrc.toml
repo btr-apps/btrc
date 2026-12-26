@@ -1,0 +1,6 @@
+# Source Sans 3, a sans serif for the labels of apps, with weights from 200 to 900. The files are as their makers give them out, under the SIL Open Font License in OFL.txt, which goes along with every app that
+# has this font.
+[package]
+name = "Library.Fonts.SourceSans"
+stdlib = ["Library.Core", "Library.Fonts"]
+files = ["SourceSans3VF-Upright.ttf", "OFL.txt"]

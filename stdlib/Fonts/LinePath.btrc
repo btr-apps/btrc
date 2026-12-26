@@ -1,0 +1,462 @@
+//! LinePath: a drawing of lines and curves, as the path of an SVG says it, and the shape that a pen of some width leaves along it.
+
+import Library.Fonts.GlyphOutline;
+
+/// How a line ends that isn't closed, and how two of them meet: round, or straight with a sharp corner.
+public enum LineEnds : u8 { Round = 0, Straight = 1 }
+
+/// A quarter of a circle is drawn with three curves.
+const f64 ARC_PIECE = 0.5235987755982988;
+/// Two pieces that turn less than this, as a cosine, meet without a corner.
+const f64 SMOOTH_TURN = 0.97;
+/// A sharp corner that would go farther than this many half widths is cut off.
+const f64 FARTHEST_CORNER = 4.0;
+/// How far a curve may be from the lines that a pen follows, as part of the drawing's side.
+const f64 PEN_TOLERANCE = 0.0004;
+const i64 MOST_PEN_STEPS = 32;
+
+/// Reads the letters and numbers of a path. It takes them as closely written as SVG allows, such as `a1 1 0 01.5.5`.
+struct PathText {
+	private const string text;
+	private i64 at = 0;
+
+	PathText(string text) {
+		self.text = text;
+	}
+
+	private void skipSpace() {
+		while (self.at < self.text.length) {
+			u8 next = self.text.byteAt(self.at);
+			if (next != ' ' && next != ',' && next != '\n' && next != '\t' && next != '\r') {
+				return;
+			}
+			self.at += 1;
+		}
+	}
+
+	bool isAtEnd() {
+		self.skipSpace();
+		return self.at >= self.text.length;
+	}
+
+	/// The letter that comes next, or `before` if a number does, which repeats the last command.
+	u8 command(u8 before) {
+		self.skipSpace();
+		u8 next = self.text.byteAt(self.at);
+		if (next >= 'A' && next <= 'Z' || next >= 'a' && next <= 'z') {
+			self.at += 1;
+			return next;
+		}
+		return before;
+	}
+
+	/// One of the two signs of an arc, which is a single 0 or 1.
+	bool sign() {
+		self.skipSpace();
+		if (self.at >= self.text.length || self.text.byteAt(self.at) != '0' && self.text.byteAt(self.at) != '1') {
+			throw FormatError(f"a path has no 0 or 1 at {self.at}: {self.text}");
+		}
+		self.at += 1;
+		return self.text.byteAt(self.at - 1) == '1';
+	}
+
+	f64 number() {
+		self.skipSpace();
+		i64 start = self.at;
+		bool isBelow = false;
+		if (self.at < self.text.length && (self.text.byteAt(self.at) == '-' || self.text.byteAt(self.at) == '+')) {
+			isBelow = self.text.byteAt(self.at) == '-';
+			self.at += 1;
+		}
+		f64 value = 0.0;
+		f64 share = 0.0;
+		i64 digits = 0;
+		while (self.at < self.text.length) {
+			u8 next = self.text.byteAt(self.at);
+			if (next == '.' && share == 0.0) {
+				share = 1.0;
+			} else if (next >= '0' && next <= '9') {
+				digits += 1;
+				if (share == 0.0) {
+					value = value * 10.0 + f64(next - '0');
+				} else {
+					share *= 0.1;
+					value += f64(next - '0') * share;
+				}
+			} else {
+				break;
+			}
+			self.at += 1;
+		}
+		if (digits == 0) {
+			throw FormatError(f"a path has no number at {start}: {self.text}");
+		}
+		return isBelow ? -value : value;
+	}
+}
+
+/// Lines of straight and curved pieces, open or closed. It's filled again and again, as a `GlyphOutline` is.
+public class LinePath {
+	/// For each line its start, and then for each piece its control point and its end.
+	private const Vector<OutlinePoint> points = [];
+	private const Vector<i64> ends = [];
+	private const Vector<bool> isClosed = [];
+	/// The corners of one line while a pen follows it.
+	private const Vector<OutlinePoint> corners = [];
+
+	public LinePath() {}
+
+	/// Takes the lines of `path`, which has the commands of SVG, with `scale` for each of its units.
+	public void read(string path, f64 scale) {
+		self.points.truncate(0);
+		self.ends.truncate(0);
+		self.isClosed.truncate(0);
+		PathText text = PathText(path);
+		u8 command = 'M';
+		f64 x = 0.0;
+		f64 y = 0.0;
+		f64 startX = 0.0;
+		f64 startY = 0.0;
+		// The last control point, for the commands that go on smoothly from it, and the power of its curve.
+		f64 lastX = 0.0;
+		f64 lastY = 0.0;
+		i64 power = 1;
+		while (!text.isAtEnd()) {
+			command = text.command(command);
+			bool isFromLast = command >= 'a';
+			f64 fromX = isFromLast ? x : 0.0;
+			f64 fromY = isFromLast ? y : 0.0;
+			u8 kind = isFromLast ? command - 32 : command;
+			i64 before = power;
+			power = 1;
+			if (kind != 'M' && self.points.isEmpty) {
+				throw FormatError(f"a path has to start with M: {path}");
+			}
+			if (kind != 'M' && kind != 'Z' && self.isAtLineEnd) {
+				self.start(startX * scale, startY * scale); // after Z a line goes on from where the closed one began
+			}
+			switch (kind) {
+				case 'M':
+					self.finish(false);
+					x = fromX + text.number();
+					y = fromY + text.number();
+					startX = x;
+					startY = y;
+					self.start(x * scale, y * scale);
+					command = isFromLast ? 'l' : 'L'; // more points after the first are lines
+				case 'L':
+					x = fromX + text.number();
+					y = fromY + text.number();
+					self.lineTo(x * scale, y * scale);
+				case 'H':
+					x = fromX + text.number();
+					self.lineTo(x * scale, y * scale);
+				case 'V':
+					y = fromY + text.number();
+					self.lineTo(x * scale, y * scale);
+				case 'Q', 'T':
+					f64 controlX = kind == 'Q' ? fromX + text.number() : before == 2 ? x * 2.0 - lastX : x;
+					f64 controlY = kind == 'Q' ? fromY + text.number() : before == 2 ? y * 2.0 - lastY : y;
+					x = fromX + text.number();
+					y = fromY + text.number();
+					self.curveTo(controlX * scale, controlY * scale, x * scale, y * scale);
+					lastX = controlX;
+					lastY = controlY;
+					power = 2;
+				case 'C', 'S':
+					f64 firstX = kind == 'C' ? fromX + text.number() : before == 3 ? x * 2.0 - lastX : x;
+					f64 firstY = kind == 'C' ? fromY + text.number() : before == 3 ? y * 2.0 - lastY : y;
+					lastX = fromX + text.number();
+					lastY = fromY + text.number();
+					x = fromX + text.number();
+					y = fromY + text.number();
+					self.cubicTo(firstX * scale, firstY * scale, lastX * scale, lastY * scale, x * scale, y * scale);
+					power = 3;
+				case 'A':
+					f64 radiusX = text.number();
+					f64 radiusY = text.number();
+					f64 turn = text.number() * Math.PI / 180.0;
+					bool isLarge = text.sign();
+					bool isClockwise = text.sign();
+					f64 toX = fromX + text.number();
+					f64 toY = fromY + text.number();
+					self.arcTo(x, y, radiusX, radiusY, turn, isLarge, isClockwise, toX, toY, scale);
+					x = toX;
+					y = toY;
+				case 'Z':
+					self.finish(true);
+					x = startX;
+					y = startY;
+				default:
+					throw FormatError(f"a path has a command that isn't known here: {path}");
+			}
+		}
+		self.finish(false);
+	}
+
+	/// Whether no line has begun that isn't finished.
+	private bool isAtLineEnd { get => self.points.length == (self.ends.isEmpty ? 0 : self.ends[self.ends.length - 1]); }
+
+	private void start(f64 x, f64 y) {
+		self.points.push(OutlinePoint(f32(x), f32(y)));
+	}
+
+	private void finish(bool isClosed) {
+		if (!self.isAtLineEnd) {
+			self.ends.push(self.points.length);
+			self.isClosed.push(isClosed);
+		}
+	}
+
+	private void curveTo(f64 controlX, f64 controlY, f64 x, f64 y) {
+		self.points.push(OutlinePoint(f32(controlX), f32(controlY)));
+		self.points.push(OutlinePoint(f32(x), f32(y)));
+	}
+
+	private void lineTo(f64 x, f64 y) {
+		OutlinePoint last = self.points[self.points.length - 1];
+		self.curveTo((f64(last.x) + x) * 0.5, (f64(last.y) + y) * 0.5, x, y);
+	}
+
+	/// A curve with two control points, as four with one.
+	private void cubicTo(f64 x1, f64 y1, f64 x2, f64 y2, f64 x3, f64 y3) {
+		OutlinePoint last = self.points[self.points.length - 1];
+		f64 x0 = f64(last.x);
+		f64 y0 = f64(last.y);
+		f64 beforeX = x0;
+		f64 beforeY = y0;
+		f64 wayX = (x1 - x0) * 0.75;
+		f64 wayY = (y1 - y0) * 0.75;
+		for (i64 i = 1; i <= 4; i += 1) {
+			f64 t = f64(i) * 0.25;
+			f64 s = 1.0 - t;
+			f64 x = x0 * s * s * s + x1 * 3.0 * s * s * t + x2 * 3.0 * s * t * t + x3 * t * t * t;
+			f64 y = y0 * s * s * s + y1 * 3.0 * s * s * t + y2 * 3.0 * s * t * t + y3 * t * t * t;
+			f64 nextX = ((x1 - x0) * s * s + (x2 - x1) * 2.0 * s * t + (x3 - x2) * t * t) * 0.75;
+			f64 nextY = ((y1 - y0) * s * s + (y2 - y1) * 2.0 * s * t + (y3 - y2) * t * t) * 0.75;
+			self.curveTo((beforeX + x) * 0.5 + (wayX - nextX) * 0.25, (beforeY + y) * 0.5 + (wayY - nextY) * 0.25, x, y);
+			beforeX = x;
+			beforeY = y;
+			wayX = nextX;
+			wayY = nextY;
+		}
+	}
+
+	/// The part of an ellipse from `(fromX, fromY)` to `(toX, toY)` that the two signs choose among the four that there are.
+	private void arcTo(
+		f64 fromX, f64 fromY, f64 radiusX, f64 radiusY, f64 turn, bool isLarge, bool isClockwise, f64 toX, f64 toY, f64 scale,
+	) {
+		f64 rx = Math.abs(radiusX);
+		f64 ry = Math.abs(radiusY);
+		if (rx == 0.0 || ry == 0.0 || fromX == toX && fromY == toY) {
+			self.lineTo(toX * scale, toY * scale);
+			return;
+		}
+		// In a space where the ellipse is a circle of radius 1 around 0.
+		f64 cos = Math.cos(turn);
+		f64 sin = Math.sin(turn);
+		f64 halfX = (fromX - toX) * 0.5;
+		f64 halfY = (fromY - toY) * 0.5;
+		f64 x = (halfX * cos + halfY * sin) / rx;
+		f64 y = (halfY * cos - halfX * sin) / ry;
+		f64 far = x * x + y * y;
+		if (far > 1.0) {
+			f64 more = Math.sqrt(far); // too small to reach: it grows until it does
+			rx *= more;
+			ry *= more;
+			x /= more;
+			y /= more;
+			far = 1.0;
+		}
+		f64 aside = Math.sqrt(Math.max(0.0, 1.0 / far - 1.0)) * (isLarge == isClockwise ? -1.0 : 1.0);
+		f64 middleX = aside * y;
+		f64 middleY = -aside * x;
+		f64 angle = Math.atan2(y - middleY, x - middleX);
+		f64 way = Math.atan2(-y - middleY, -x - middleX) - angle;
+		if (isClockwise && way <= 0.0) {
+			way += Math.PI * 2.0;
+		} else if (!isClockwise && way >= 0.0) {
+			way -= Math.PI * 2.0;
+		}
+		f64 centerX = (fromX + toX) * 0.5 + middleX * rx * cos - middleY * ry * sin;
+		f64 centerY = (fromY + toY) * 0.5 + middleX * rx * sin + middleY * ry * cos;
+		i64 pieces = Math.max(1, i64(Math.ceil(Math.abs(way) / ARC_PIECE - 1e-9)));
+		f64 half = way / f64(pieces) * 0.5;
+		f64 beyond = 1.0 / Math.cos(half);
+		for (i64 i = 0; i < pieces; i += 1) {
+			f64 at = angle + f64(i * 2 + 1) * half;
+			f64 controlX = Math.cos(at) * beyond * rx;
+			f64 controlY = Math.sin(at) * beyond * ry;
+			f64 endX = Math.cos(at + half) * rx;
+			f64 endY = Math.sin(at + half) * ry;
+			bool isLast = i == pieces - 1;
+			self.curveTo(
+				(centerX + controlX * cos - controlY * sin) * scale, (centerY + controlX * sin + controlY * cos) * scale,
+				isLast ? toX * scale : (centerX + endX * cos - endY * sin) * scale, isLast ? toY * scale : (centerY + endX * sin + endY * cos) * scale,
+			);
+		}
+	}
+
+	/// Adds what the lines go around to `outline`.
+	public void fill(GlyphOutline outline) {
+		i64 start = 0;
+		for end in self.ends {
+			OutlinePoint first = self.points[start];
+			outline.moveTo(first.x, first.y);
+			for (i64 i = start + 1; i + 1 < end; i += 2) {
+				OutlinePoint control = self.points[i];
+				OutlinePoint to = self.points[i + 1];
+				outline.curveTo(control.x, control.y, to.x, to.y);
+			}
+			start = end;
+		}
+		outline.close();
+	}
+
+	/// Adds what a pen of `width` leaves along the lines to `outline`.
+	public void stroke(f64 width, LineEnds ends, GlyphOutline outline) {
+		i64 start = 0;
+		for (i64 i = 0; i < self.ends.length; i += 1) {
+			self.flatten(start, self.ends[i]);
+			PenLine(self.corners, width * 0.5, ends, outline).follow(self.isClosed[i]);
+			start = self.ends[i];
+		}
+		outline.close();
+	}
+
+	/// Fills `corners` with the points from `start` to before `end`, and with enough between them to follow the curves. No two that follow each
+	/// other are at the same place.
+	private void flatten(i64 start, i64 end) {
+		self.corners.truncate(0);
+		OutlinePoint from = self.points[start];
+		self.corners.push(from);
+		for (i64 i = start + 1; i + 1 < end; i += 2) {
+			OutlinePoint control = self.points[i];
+			OutlinePoint to = self.points[i + 1];
+			f64 bend = Math.hypot(f64(from.x - control.x * 2.0 + to.x), f64(from.y - control.y * 2.0 + to.y));
+			i64 steps = Math.clamp(i64(Math.ceil(Math.sqrt(bend * 0.25 / PEN_TOLERANCE))), 1, MOST_PEN_STEPS);
+			for (i64 step = 1; step <= steps; step += 1) {
+				f32 t = f32(step) / f32(steps);
+				f32 rest = 1.0 - t;
+				f32 x = step == steps ? to.x : from.x * rest * rest + control.x * 2.0 * rest * t + to.x * t * t;
+				f32 y = step == steps ? to.y : from.y * rest * rest + control.y * 2.0 * rest * t + to.y * t * t;
+				OutlinePoint last = self.corners[self.corners.length - 1];
+				if (Math.abs(x - last.x) > 1e-6 || Math.abs(y - last.y) > 1e-6) {
+					self.corners.push(OutlinePoint(x, y));
+				}
+			}
+			from = to;
+		}
+	}
+}
+
+/// A pen along the corners of one line. It goes along one side and comes back along the other.
+struct PenLine {
+	private const Vector<OutlinePoint> corners;
+	private const f64 half;
+	private const LineEnds ends;
+	private const GlyphOutline outline;
+
+	PenLine(Vector<OutlinePoint> corners, f64 half, LineEnds ends, GlyphOutline outline) {
+		self.corners = corners;
+		self.half = half;
+		self.ends = ends;
+		self.outline = outline;
+	}
+
+	void follow(bool isClosed) {
+		i64 count = self.corners.length;
+		OutlinePoint first = self.corners[0];
+		if (count == 1) {
+			// A dot.
+			if (self.ends == LineEnds.Round) {
+				self.outline.moveTo(first.x + f32(self.half), first.y);
+				self.arc(f64(first.x), f64(first.y), self.half, 0.0, Math.PI * 2.0);
+			}
+			return;
+		}
+		OutlinePoint last = self.corners[count - 1];
+		if (isClosed && count > 2 && Math.abs(first.x - last.x) <= 1e-6 && Math.abs(first.y - last.y) <= 1e-6) {
+			count -= 1;
+		}
+		bool isRing = isClosed && count > 2;
+		self.side(count, true, isRing, true);
+		self.side(count, false, isRing, isRing);
+	}
+
+	/// Goes along one side, forward or backward, and at the end of an open line around it to the other side.
+	private void side(i64 count, bool isForward, bool isRing, bool isStart) {
+		i64 pieces = isRing ? count : count - 1;
+		f64 beforeX = 0.0;
+		f64 beforeY = 0.0;
+		f64 firstX = 0.0;
+		f64 firstY = 0.0;
+		for (i64 i = 0; i < pieces; i += 1) {
+			OutlinePoint a = self.corners[isForward ? i : count - 1 - i];
+			i64 next = i + 1 == count ? 0 : i + 1;
+			OutlinePoint b = self.corners[isForward ? next : count - 1 - next];
+			f64 x = f64(b.x - a.x);
+			f64 y = f64(b.y - a.y);
+			f64 each = self.half / Math.hypot(x, y);
+			// From the line to its side.
+			f64 toX = y * each;
+			f64 toY = -x * each;
+			if (i > 0) {
+				self.join(f64(a.x), f64(a.y), beforeX, beforeY, toX, toY);
+			} else {
+				firstX = toX;
+				firstY = toY;
+				if (isStart) {
+					self.outline.moveTo(f32(f64(a.x) + toX), f32(f64(a.y) + toY));
+				}
+			}
+			self.outline.lineTo(f32(f64(b.x) + toX), f32(f64(b.y) + toY));
+			beforeX = toX;
+			beforeY = toY;
+		}
+		OutlinePoint end = self.corners[isRing ? (isForward ? 0 : count - 1) : isForward ? count - 1 : 0];
+		if (isRing) {
+			self.join(f64(end.x), f64(end.y), beforeX, beforeY, firstX, firstY);
+		} else if (self.ends == LineEnds.Round) {
+			self.arc(f64(end.x), f64(end.y), beforeX, beforeY, Math.PI);
+		} else {
+			self.outline.lineTo(f32(f64(end.x) - beforeX), f32(f64(end.y) - beforeY));
+		}
+	}
+
+	/// Goes around the corner at `(x, y)`, from one side to the next one.
+	private void join(f64 x, f64 y, f64 fromX, f64 fromY, f64 toX, f64 toY) {
+		f64 square = self.half * self.half;
+		f64 along = (fromX * toX + fromY * toY) / square;
+		f64 across = (fromX * toY - fromY * toX) / square;
+		if (along < SMOOTH_TURN) {
+			if (across <= 0.0 && along > -0.9999) {
+				// The inner side goes through the corner itself, so that no part of the way runs backward around it.
+				self.outline.lineTo(f32(x), f32(y));
+			} else if (self.ends == LineEnds.Round) {
+				self.arc(x, y, fromX, fromY, across <= 0.0 ? Math.PI : Math.atan2(across, along));
+				return;
+			} else if (2.0 / (1.0 + along) < FARTHEST_CORNER * FARTHEST_CORNER) {
+				self.outline.lineTo(f32(x + (fromX + toX) / (1.0 + along)), f32(y + (fromY + toY) / (1.0 + along)));
+			}
+		}
+		self.outline.lineTo(f32(x + toX), f32(y + toY));
+	}
+
+	/// Goes around `(x, y)` by `angle`, from the place that is `(fromX, fromY)` away from it.
+	private void arc(f64 x, f64 y, f64 fromX, f64 fromY, f64 angle) {
+		i64 pieces = Math.max(1, i64(Math.ceil(angle / ARC_PIECE - 1e-9)));
+		f64 half = angle / f64(pieces) * 0.5;
+		f64 cos = Math.cos(half);
+		f64 sin = Math.sin(half);
+		f64 atX = fromX;
+		f64 atY = fromY;
+		for (i64 i = 0; i < pieces; i += 1) {
+			f64 middleX = atX * cos - atY * sin;
+			f64 middleY = atX * sin + atY * cos;
+			atX = middleX * cos - middleY * sin;
+			atY = middleX * sin + middleY * cos;
+			self.outline.curveTo(f32(x + middleX / cos), f32(y + middleY / cos), f32(x + atX), f32(y + atY));
+		}
+	}
+}

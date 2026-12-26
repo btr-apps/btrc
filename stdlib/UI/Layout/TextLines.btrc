@@ -21,14 +21,16 @@ public struct TextLine {
 }
 
 /// One letter with all that belongs to it, such as an accent.
-struct TextLetter {
+public struct TextLetter {
 	/// Its first code point.
-	const i32 code;
-	const i64 columns;
-	const i64 end;
+	public const i32 code;
+	public const i64 columns;
+	/// Where the next one starts.
+	public const i64 end;
 }
 
-@ui TextLetter letterAt(string text, i64 at) {
+/// The letter of `text` that starts at the byte `at`.
+@ui public TextLetter letterAt(string text, i64 at) {
 	u8 first = text.byteAt(at);
 	if (first < 0x80 && (at + 1 >= text.length || text.byteAt(at + 1) < 0x80)) {
 		return TextLetter(i32(first), 1, at + 1);
@@ -40,7 +42,7 @@ struct TextLetter {
 }
 
 /// Whether a line can end after a space such as `code`.
-@inline @ui bool isBreakingSpace(i32 code) {
+@inline @ui public bool isBreakingSpace(i32 code) {
 	return code == ' ' || code == '\t' || code == '\r' || code == ZERO_WIDTH_SPACE || code == 0x3000 || (code >= 0x2000 && code <= 0x200A && code != 0x2007);
 }
 
@@ -57,7 +59,7 @@ struct TextLetter {
 
 /// Whether a line can end between two letters without a space between them: beside those of Chinese, Japanese and Korean, but
 /// not before a mark that closes or after one that opens, and after a hyphen or a slash within a word.
-@ui bool breaksBetween(i32 before, TextLetter next, bool isInWord) {
+@ui public bool breaksBetween(i32 before, TextLetter next, bool isInWord) {
 	if (before < 0x80 && next.code < 0x80) {
 		return isInWord && (before == '-' || before == '/') && Unicode.isLetter(next.code);
 	}
