@@ -112,6 +112,66 @@ void main() {{
 }}
 """
 
+# What a connection has for its records moves between threads with it, and each time only one of them has it.
+RECORDS = """import Library.Core.Concurrency.{Atomic, JobQueue};
+import Library.Core.Time.{Clock, Duration};
+import Library.Crypto.{AESGCM, ChaCha20, Poly1305, SystemRandom};
+
+class Records {
+	private const AESGCMKey key = AESGCMKey(SystemRandom.bytes(32));
+	private const AESGCMScratch aes = AESGCMScratch();
+	private const ChaCha20Poly1305Scratch chacha = ChaCha20Poly1305Scratch();
+	private const Poly1305 poly = Poly1305(SystemRandom.bytes(32));
+
+	Records() {}
+
+	@send ~Records() {
+		self.close();
+	}
+
+	@noThrow @send void close() {
+		self.aes.wipe();
+		self.chacha.wipe();
+		self.poly.wipe();
+	}
+
+	@send i64 number() {
+		return 1;
+	}
+}
+
+JobQueue<Records> queue(JobGroup group, Atomic<i64> seen) {
+	JobQueue<Records> jobs = JobQueue<Records>(group, 16, (Records records, RunningJob _job) => {
+		seen.add(records.number());
+	});
+	for (i64 i = 0; i < 16; i += 1) {
+		jobs.add(Records());
+	}
+	return jobs;
+}
+
+void main() {
+	JobGroup group = JobGroup();
+	Atomic<i64> seen = Atomic<i64>(0);
+	JobQueue<Records> jobs = queue(group, seen);
+	while (group.doneCount < 16) {
+		Clock.sleep(Duration.fromMillis(1));
+	}
+	jobs.close();
+	Console.print(seen.get());
+}
+"""
+TWO_AT_ONCE = """import Library.Core.Concurrency.Task;
+import Library.Crypto.Poly1305;
+
+void main() {
+	Poly1305 poly = Poly1305(MemoryRange.allocate<u8>(32));
+	VoidTask wiping = spawn(() => { poly.wipe(); });
+	poly.wipe();
+	wiping.join();
+}
+"""
+
 
 class TestSharedKeys(_SharedStoreTestCase):
     def signed(self, rounds: int) -> None:
@@ -124,6 +184,13 @@ class TestSharedKeys(_SharedStoreTestCase):
     def test_the_thread_sanitizer_finds_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as raw, thread_sanitizer(self, Path(raw)):
             self.signed(1)
+
+    def test_what_records_need_ends_on_any_thread(self) -> None:
+        self.assertEqual(self._run(["Library.Core", "Library.Crypto"], RECORDS), ["16"])
+
+    def test_two_threads_cant_wipe_the_same_sum_at_once(self) -> None:
+        errors = self._build_diagnostics(["Library.Core", "Library.Crypto"], TWO_AT_ONCE)
+        self.assertRegex("\n".join(errors), "E0136: .*another thread uses 'poly' until 'wiping' is joined")
 
 
 if __name__ == "__main__":
