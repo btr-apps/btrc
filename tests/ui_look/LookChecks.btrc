@@ -162,6 +162,43 @@ public class Shot {
 		});
 		return (inside, beside);
 	}
+
+	/// The first pixel that is another one than in `other`, with its place in pixels and both colors, and how many there are. Where `other`
+	/// has one color all around a pixel, both have to be the same. At an edge, as letters have it, they may be `atEdges` apart.
+	public (string, i64) changed(Shot other, i64 atEdges) {
+		if (self.width != other.width || self.height != other.height) {
+			return (f"it's {self.width} by {self.height} pixels large and was {other.width} by {other.height}", self.width * self.height);
+		}
+		string first = "";
+		i64 found = 0;
+		for (i64 y = 0; y < self.height; y += 1) {
+			for (i64 x = 0; x < self.width; x += 1) {
+				Color before = other.colorAt(x, y);
+				Color now = self.colorAt(x, y);
+				if (isNear(now, before, 0) || isNear(now, before, atEdges) && !other.isEven(x, y)) {
+					continue;
+				}
+				if (found == 0) {
+					first = f"{written(now)} and not {written(before)} at pixel {x} {y}";
+				}
+				found += 1;
+			}
+		}
+		return (first, found);
+	}
+
+	/// Whether the pixels around this one have the same color as it.
+	private bool isEven(i64 x, i64 y) {
+		Color here = self.colorAt(x, y);
+		for (i64 down = Math.max(0, y - 1); down <= Math.min(self.height - 1, y + 1); down += 1) {
+			for (i64 across = Math.max(0, x - 1); across <= Math.min(self.width - 1, x + 1); across += 1) {
+				if (!isNear(self.colorAt(across, down), here, 0)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
 }
 
 public Size sizeOf(UISession session) {

@@ -26,9 +26,9 @@ import UILook.LookChecks;
 /// How many steps the window has. The last pictures of a movement have numbers from `MOVING` on.
 public const i64 LOOK_STEPS = 14;
 const i64 MOVING = 100;
-/// How far the parts of a pixel at the edge of a letter may be apart. After another theme WinUI smooths the same text in the same color a
-/// little differently, by 9 of 255 in each part.
-const i64 EDGE_DIFFERENCE = 27;
+/// How far the three parts of a pixel at the edge of a letter may be apart together. After another theme WinUI smooths the same text in the
+/// same color a little differently, by up to 9 of 255 in each part at 100% and 12 at 125%. Without another theme in between it's the same.
+const i64 EDGE_DIFFERENCE = 3 * 16;
 /// The number of a look whether the window shows anything yet, how many of those there are at most, and how long it is until the next.
 const i64 FIRST = -1;
 const i64 FIRST_LOOKS = 100;
@@ -355,8 +355,8 @@ public class LookWindow {
 
 	/// The window looks as it did before.
 	private void isSame(Checks seen, string name) {
-		var (found, _) = seen.shot.differences(self.shotOf(name), Rect(0.0, 0.0, 10000.0, 10000.0), EDGE_DIFFERENCE);
-		seen.expect(found == 0, f"{found} pixels are others than in {name}");
+		var (first, found) = seen.shot.changed(self.shotOf(name), EDGE_DIFFERENCE);
+		seen.expect(found == 0, f"{found} pixels are others than in {name}: {first}");
 	}
 
 	private void isShown(UISession session, Checks seen, string text) {
