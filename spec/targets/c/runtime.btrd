@@ -722,6 +722,11 @@ native Library.Core.Concurrency.Thread.Thread.start;
 native Library.Core.Concurrency.Thread.Thread.wait;
 @emit("{helper.wake}(&({cell}), {all})")
 native Library.Core.Concurrency.Thread.Thread.wake;
+@emit("true")
+@include("stdbool.h")
+helper hasThreads;
+@emit("{helper.hasThreads}")
+native Library.Core.Concurrency.Thread.Thread.hasOthers;
 @emit("{helper.clock}({since1970})")
 native Library.Core.Time.Clock.Clock.read;
 @emit("({helper.settleFirst}(), {helper.pause}({nanos}))")

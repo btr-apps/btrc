@@ -357,13 +357,13 @@ class Waits(Programs):
             Console.print(Runtime.hasThreads());
             MutexGuard<i64> guard = n.lock();
             CondVar changed = CondVar();
-            Console.print(changed.wait(guard, 1000));
-            try { changed.wait(guard); } catch (StateError e) { Console.print(e.message()); }
+            Console.print(changed.wait(guard, 0));
+            try { changed.wait(guard, 1000); } catch (PlatformError e) { Console.print(e.message()); }
+            try { changed.wait(guard); } catch (PlatformError e) { Console.print(e.message()); }
             Console.print(n.tryLock() == null);
             n.lock();""")
         self.assertEqual(ran.stdout.splitlines(), [
-            "5", "false", "0", "CondVar.wait is unsupported here: the system has no other thread that could end it",
-            "true"])
+            "5", "false", "0", *["CondVar.wait: this page has no threads, so nothing can wait in it"] * 2, "true"])
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("hasOtherThreads", ran.stderr)
 
