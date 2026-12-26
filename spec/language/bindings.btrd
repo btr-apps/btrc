@@ -669,7 +669,7 @@ surface host;
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",
-	value = "public struct {name}{holds} {{\n\tprivate {raw_type} raw;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n{extra}}}",
+	value = "/// The address of something that a system or a library ends. It's only a value: it keeps nothing alive, and nothing\n/// notices when a program keeps it longer than it is valid.\npublic struct {name}{holds} {{\n\tprivate {raw_type} raw;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n{extra}}}",
 	valueGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandle() {{\n\t\treturn {handle};\n\t}}\n",
 	valueRtGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandleRt() {{\n\t\treturn {handle};\n\t}}\n",
 	closeMethod = "\n\t@closes @noThrow {waits}public void close() {{\n\t\t{close_body}\n\t}}\n",
