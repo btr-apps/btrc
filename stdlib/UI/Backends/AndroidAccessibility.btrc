@@ -1,0 +1,220 @@
+//! AndroidAccessibility: what TalkBack hears of a node that its view doesn't say itself.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidControls, AndroidFades, AndroidLook, AndroidPeers, AndroidWindow};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// `View.IMPORTANT_FOR_ACCESSIBILITY_YES`. Android would leave a view out that only has others in it.
+const i32 IMPORTANT = 1;
+/// `AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS`.
+const i32 LEAVE = 0x80;
+/// `AccessibilityNodeInfo.ACTION_EXPAND` and `ACTION_COLLAPSE`.
+const i32 OPEN = 0x40000;
+const i32 CLOSE = 0x80000;
+/// The first version of Android in which a view says which thing it shows.
+const i32 HAS_UNIQUE_IDS = 33;
+/// `AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED`: what TalkBack knows of a view is old.
+const i32 CONTENT_CHANGED = 0x800;
+/// The first version of Android in which a view says whether it's open, and how it says that.
+const i32 HAS_OPEN_VIEWS = 36;
+const i32 CLOSED_VIEW = 1;
+const i32 OPEN_VIEW = 3;
+
+/// Makes `view`, which shows an item of a list or another one than before, one thing for TalkBack, with all that is in it.
+void speakAsItem(AndroidView view, AndroidSpeech speech) {
+	View_setAccessibilityDelegate(view, speech);
+	View_setImportantForAccessibility(view, IMPORTANT);
+	View_setScreenReaderFocusable(view, true);
+	View_sendAccessibilityEvent(view, CONTENT_CHANGED);
+}
+
+/// Takes TalkBack's focus away from `view`, if it's there.
+void leaveView(AndroidView view) {
+	if (View_isAccessibilityFocused(view)) {
+		View_performAccessibilityAction(view, LEAVE, null);
+	}
+}
+
+/// Takes TalkBack's focus away from the view of `handle` and from all that is in it.
+void leaveNodes(ViewTree tree, HandleMap<View, NodePeer> peers, Handle<View> handle) {
+	NodePeer? peer = peers[handle];
+	if (peer != null) {
+		leaveView(peer.view);
+	}
+	Handle<View> child = tree.firstChildOf(handle);
+	while (tree.isValid(child)) {
+		leaveNodes(tree, peers, child);
+		child = tree.nextSiblingOf(child);
+	}
+}
+
+/// Lets TalkBack jump to the heading of `section`, a label in the line above it.
+void markHeading(ViewTree tree, HandleMap<View, NodePeer> peers, Handle<View> section) {
+	Handle<View> line = tree.firstChildOf(tree.parentOf(section));
+	NodePeer? heading = line != section && tree.isValid(line) ? peers[tree.firstChildOf(line)] : null;
+	if (heading != null && heading.kind == ControlKind.Label) {
+		View_setAccessibilityHeading(heading.view, true);
+	}
+}
+
+/// One of the items that the list `handle` shows, or null when it has none.
+ShownItem? itemIn(ControlHost host, Handle<View> handle) {
+	Handle<View> child = host.tree.firstChildOf(handle);
+	while (host.tree.isValid(child)) {
+		ShownItem? item = shownItemOf(host, child);
+		if (item != null) {
+			return item;
+		}
+		child = host.tree.nextSiblingOf(child);
+	}
+	return null;
+}
+
+/// How Android counts, which has no more than 32 bits for it.
+i32 countOf(i64 many) {
+	return i32(Math.min(many, i64(I32_MAX)));
+}
+
+/// Tells TalkBack of the node `handle`.
+void describe(ControlHost host, Handle<View> handle, ControlKind kind, AccessibilityNodeInfo spoken) {
+	ViewTree tree = host.tree;
+	if (isTextControl(kind)) {
+		string name = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		AccessibilityNodeInfo_setHintText(spoken, name.isEmpty ? tree.placeholderOf(handle) : name);
+	} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
+		AccessibilityNodeInfo_setClassName(spoken, "android.widget.ImageView");
+	} else if (kind == ControlKind.Disclosure) {
+		// Android's own class for it is a box to check, which TalkBack would say.
+		AccessibilityNodeInfo_setClassName(spoken, "android.widget.Button");
+		AccessibilityNodeInfo_setCheckable(spoken, false);
+		showOpen(spoken, tree.isChecked(handle));
+	} else if (isListOf(host, handle)) {
+		ShownItem? one = itemIn(host, handle);
+		AccessibilityNodeInfo_setCollectionInfo(spoken, always(AccessibilityNodeInfo_CollectionInfo_obtain(countOf(one.count || 0), 1, one.level != null)));
+	}
+	ShownItem? item = shownItemOf(host, handle);
+	if (item == null) {
+		return;
+	}
+	if (android_get_device_api_level() >= HAS_UNIQUE_IDS) {
+		// An item that comes back is the same one for TalkBack, in whatever view.
+		AccessibilityNodeInfo_setUniqueId(spoken, f"item {item.key}");
+	}
+	bool isSelected = item.isSelected == true;
+	AccessibilityNodeInfo_setSelected(spoken, isSelected);
+	AccessibilityNodeInfo_setCollectionItemInfo(spoken, always(AccessibilityNodeInfo_CollectionItemInfo_obtain(countOf(item.index), 1, countOf(item.level || 0), 1, false, isSelected)));
+	bool? isOpen = item.isOpen;
+	if (isOpen != null) {
+		showOpen(spoken, isOpen);
+		// TalkBack says "collapsed" for what can be opened, and "expanded" for what can be closed.
+		AccessibilityNodeInfo_addAction(spoken, isOpen ? CLOSE : OPEN);
+	}
+}
+
+/// The arrow of a tree's row in the cell `handle`, or none.
+Handle<View> openerIn(ViewTree tree, Handle<View> handle) {
+	Handle<View> child = tree.firstChildOf(handle);
+	while (tree.isValid(child)) {
+		Handle<View> found = tree.kindOf(child) == ControlKind.Disclosure ? child : openerIn(tree, child);
+		if (!found.isNone) {
+			return found;
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return Handle();
+}
+
+/// Opens or closes the branch in the cell `handle`, if that's the `action`.
+bool openBy(ControlHost host, Handle<View> handle, i32 action) {
+	if (action != OPEN && action != CLOSE || !host.tree.isValid(handle)) {
+		return false;
+	}
+	Handle<View> opener = openerIn(host.tree, handle);
+	if (opener.isNone || host.tree.isChecked(opener) == (action == OPEN)) {
+		return false;
+	}
+	host.dispatchToggle(opener);
+	return true;
+}
+
+/// Tells TalkBack whether what a view opens is open, on a version of Android that has a word for it.
+void showOpen(AccessibilityNodeInfo spoken, bool isOpen) {
+	if (android_get_device_api_level() >= HAS_OPEN_VIEWS) {
+		AccessibilityNodeInfo_setExpandedState(spoken, isOpen ? OPEN_VIEW : CLOSED_VIEW);
+	}
+}
+
+/// What Android's own button for that is called, in the language of the person, or nothing if this version has no such words.
+string nameOfOpener(Context context, bool isOpen) {
+	Resources? resources = Context_getResources(context);
+	i32 name = resources != null ? Resources_getIdentifier(resources, isOpen ? "expand_button_content_description_expanded" : "expand_button_content_description_collapsed", "string", "android") : 0;
+	return name != 0 ? Context_getString(context, name) : "";
+}
+
+/// What TalkBack knows of the views of a window.
+class AndroidVoice {
+	/// The item that each cell had when TalkBack asked last.
+	private HandleMap<View, u64> items = HandleMap<View, u64>();
+	/// The dialog or the sheet in front, or none, and the views around it with what each was before. They say nothing until it closes.
+	private Handle<View> front = Handle();
+	private const Vector<SilentView> silent = [];
+
+	/// Notes which item TalkBack hears of in the cell `handle`.
+	void note(Handle<View> handle, u64? key) {
+		if (key != null) {
+			self.items[handle] = key;
+		}
+	}
+
+	/// Whether TalkBack knows the cell `handle` with another item than the one with this `key`. It's asked once for each change.
+	bool forgets(Handle<View> handle, u64? key) {
+		u64? before = self.items[handle];
+		if (before == null || key == before) {
+			return false;
+		}
+		self.items.remove(handle);
+		return true;
+	}
+
+	/// Keeps TalkBack in `view`, which shows the dialog or the sheet `front`, or lets it go everywhere for null.
+	void setFront(Handle<View> front, AndroidView? view) {
+		if (front == self.front) {
+			return;
+		}
+		for each in self.silent {
+			View_setImportantForAccessibility(each.view, each.before);
+		}
+		self.silent.clear();
+		self.front = front;
+		AndroidView? inner = view;
+		AndroidView? around = view != null ? View_getParent(view) : null;
+		// The view of the window has an id, and what Android has around it has none.
+		while (inner != null && around != null && View_getId(around) != NO_ID) {
+			for (i32 i = 0; i < ViewGroup_getChildCount(around); i += 1) {
+				AndroidView? other = ViewGroup_getChildAt(around, i);
+				if (other != null && View_getId(other) != View_getId(inner)) {
+					self.silent.push(SilentView(other, View_getImportantForAccessibility(other)));
+					View_setImportantForAccessibility(other, SILENT);
+				}
+			}
+			inner = around;
+			around = View_getParent(around);
+		}
+	}
+
+	@noThrow void forget(Handle<View> handle) {
+		self.items.remove(handle);
+	}
+
+	void clear() {
+		self.items.clear();
+		self.silent.clear();
+		self.front = Handle();
+	}
+}

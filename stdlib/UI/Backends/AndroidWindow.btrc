@@ -1,0 +1,248 @@
+//! AndroidWindow: the activity that shows a window of an app, how large it is, and what covers its edges.
+//!
+//! A window can also wait for its activity. Its views are made with another one then, and made again when its own comes.
+
+import Library.Geometry.Rect;
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidLook;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Values;
+
+/// `View.SYSTEM_UI_FLAG_...`: the content is behind the bars of the system, which show dark symbols on a light window.
+const i32 BEHIND_BARS = 0x100 | 0x200 | 0x400;
+const i32 DARK_SYMBOLS = 0x2000 | 0x10;
+/// `View.NO_ID`.
+const i32 NO_ID = -1;
+/// The first version of Android that asks an app beforehand whether it wants to hear of the gesture for back.
+const i32 HAS_BACK_GESTURE = 33;
+
+/// What an activity tells of its window. All of it may run the app's code.
+struct AndroidWindowEvents {
+	/// The size of the content, its display or what covers it may be another one.
+	const Function<void()> resized;
+	/// Android has laid the views out.
+	const Function<void()> laidOut;
+	/// A person goes back while something is open that it closes.
+	const @ui Function<void()> wentBack;
+}
+
+class AndroidWindow {
+	private const Activity activity;
+	/// Has Android make the activity, or null when it's there.
+	private const @ui Function<void()>? start;
+	private const SystemWindow window;
+	/// The view that has all others.
+	const AndroidView root;
+	private const AndroidLayouts layouts;
+	private const AndroidInsets insets;
+	AndroidWindowEvents? events = null;
+	/// In pixels, or 0 before the first layout.
+	private i64 width = 0;
+	private i64 height = 0;
+	private WindowInsets? covers = null;
+	/// Hears of the gesture for back while something is open that it closes.
+	private AndroidBack? back = null;
+
+	/// With `start` the window only borrows `activity`, and `show` calls it.
+	AndroidWindow(Activity activity, string title, @ui Function<void()>? start = null) {
+		self.activity = activity;
+		self.start = start;
+		SystemWindow? window = Activity_getWindow(activity);
+		if (window == null) {
+			throw PlatformError("Activity.getWindow", -1);
+		}
+		self.window = window;
+		if (start == null) {
+			Activity_requestWindowFeature(activity, FEATURE_NO_TITLE());
+			Activity_setTitle(activity, title);
+			Window_setStatusBarColor(window, 0);
+			Window_setNavigationBarColor(window, 0);
+		}
+		AndroidView root = FrameLayout_new(contextOf(window));
+		self.root = root;
+		// The shade below a dialog reaches behind the bars of the system.
+		ViewGroup_setClipChildren(root, false);
+		// The app's own state says what a view shows. What Android had kept of the old views would write over it.
+		View_setSaveFromParentEnabled(root, false);
+		// Without a view that takes the focus, Android gives it to the first field, and opens the keyboard.
+		View_setFocusableInTouchMode(root, true);
+		View_setDefaultFocusHighlightEnabled(root, false);
+		AndroidLayouts layouts = AndroidLayouts((_view, left, top, right, bottom, _l, _t, _r, _b) => {
+			@weak(self)?.takeLayout(i64(right - left), i64(bottom - top));
+		});
+		self.layouts = layouts;
+		AndroidInsets insets = AndroidInsets((_view, now) => {
+			@weak(self)?.takeCovers(now);
+		});
+		self.insets = insets;
+		View_addOnLayoutChangeListener(root, layouts);
+		View_setOnApplyWindowInsetsListener(root, insets);
+	}
+
+	@noThrow private void takeLayout(i64 width, i64 height) {
+		bool isNew = width != self.width || height != self.height;
+		self.width = width;
+		self.height = height;
+		AndroidWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.laidOut);
+			if (isNew) {
+				quietly(events.resized);
+			}
+		}
+	}
+
+	@noThrow private void takeCovers(WindowInsets? now) {
+		self.covers = now;
+		AndroidWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.resized);
+		}
+	}
+
+	void show() {
+		@ui Function<void()>? start = self.start;
+		if (start != null) {
+			start();
+			return;
+		}
+		Activity_setContentView(self.activity, self.root);
+		View_requestFocus(self.root);
+	}
+
+	/// Shows the ground of the window and the symbols of the system in the colors of `look`.
+	void setLook(AndroidLook look) {
+		View_setBackgroundColor(self.root, argbOf(look.colorOf(Ink.Canvas)));
+		View_setSystemUiVisibility(self.root, look.mode == ThemeMode.Light ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
+	}
+
+	Context context { get => contextOf(self.window); }
+
+	/// The display that the window is on.
+	private Display? display {
+		get {
+			Display? now = View_getDisplay(self.root);
+			WindowManager? manager = now == null ? Activity_getWindowManager(self.activity) : null;
+			return now != null ? now : manager != null ? WindowManager_getDefaultDisplay(manager) : null;
+		}
+	}
+
+	/// How many pictures a second the display shows, or null while the window is on none.
+	f64? rate {
+		get {
+			Display? display = self.display;
+			return display != null ? f64(Display_getRefreshRate(display)) : null;
+		}
+	}
+
+	/// The size of the content in pixels.
+	Size pixels {
+		get {
+			Display? display = self.width == 0 ? self.display : null;
+			return display != null ? Size(f64(Display_getWidth(display)), f64(Display_getHeight(display))) : Size(f64(self.width), f64(self.height));
+		}
+	}
+
+	/// How many pixels at each edge the bars of the system, a hole for a camera or the keyboard cover, or null until Android has said it.
+	Insets? covered {
+		get {
+			WindowInsets? now = self.covers || View_getRootWindowInsets(self.root);
+			if (now == null) {
+				return null;
+			}
+			f64 left = f64(WindowInsets_getSystemWindowInsetLeft(now));
+			f64 top = f64(WindowInsets_getSystemWindowInsetTop(now));
+			f64 right = f64(WindowInsets_getSystemWindowInsetRight(now));
+			f64 bottom = f64(WindowInsets_getSystemWindowInsetBottom(now));
+			DisplayCutout? hole = WindowInsets_getDisplayCutout(now);
+			if (hole == null) {
+				return Insets(left, top, right, bottom);
+			}
+			return Insets(Math.max(left, f64(DisplayCutout_getSafeInsetLeft(hole))), Math.max(top, f64(DisplayCutout_getSafeInsetTop(hole))), Math.max(right, f64(DisplayCutout_getSafeInsetRight(hole))), Math.max(bottom, f64(DisplayCutout_getSafeInsetBottom(hole))));
+		}
+	}
+
+	/// Brings the keyboard for `field`, which has the focus, or puts it away for null.
+	void showKeyboard(AndroidView? field) {
+		SystemService? keyboard = Context_getSystemService(self.context, "input_method");
+		IBinder? token = View_getWindowToken(self.root);
+		if (keyboard == null) {
+			return;
+		}
+		if (field != null) {
+			InputMethodManager_showSoftInput(keyboard, field, 0);
+		} else if (token != null) {
+			InputMethodManager_hideSoftInputFromWindow(keyboard, token, 0);
+		}
+	}
+
+	/// Ends the activity soon, and with it the window.
+	void finish() {
+		if (self.start == null) {
+			Activity_finish(self.activity);
+		}
+	}
+
+	/// Says whether the app hears when a person goes back, in place of Android. Older versions send a key for it.
+	void setBack(bool isHeard) {
+		if (isHeard == (self.back != null) || self.start != null || android_get_device_api_level() < HAS_BACK_GESTURE) {
+			return;
+		}
+		OnBackInvokedDispatcher? source = Activity_getOnBackInvokedDispatcher(self.activity);
+		AndroidBack? before = self.back;
+		if (source == null) {
+			return;
+		}
+		if (before != null) {
+			OnBackInvokedDispatcher_unregisterOnBackInvokedCallback(source, before);
+			before.close();
+			self.back = null;
+		} else {
+			AndroidBack made = AndroidBack(() => {
+				@weak(self)?.takeBack();
+			});
+			self.back = made;
+			OnBackInvokedDispatcher_registerOnBackInvokedCallback(source, 0, made);
+		}
+	}
+
+	@noThrow private void takeBack() {
+		AndroidWindowEvents? events = self.events;
+		if (events == null) {
+			return;
+		}
+		try {
+			events.wentBack();
+		} catch (IError ignored) {}
+	}
+
+	/// Lets go of the activity, which is gone or going.
+	@closes @noThrow void close() {
+		self.events = null;
+		try {
+			self.setBack(false);
+			View_removeOnLayoutChangeListener(self.root, self.layouts);
+			View_setOnApplyWindowInsetsListener(self.root, null);
+		} catch (IError ignored) {}
+		self.layouts.close();
+		self.insets.close();
+	}
+}
+
+Context contextOf(SystemWindow window) {
+	Context? found = Window_getContext(window);
+	if (found == null) {
+		throw PlatformError("Window.getContext", -1);
+	}
+	return found;
+}
+
+/// Runs `work`, whose errors nobody would catch, because Android has called. The standard error says them.
+@noThrow void quietly(Function<void()> work) {
+	try {
+		work();
+	} catch (IError error) {
+		tellOfError(error);
+	}
+}
