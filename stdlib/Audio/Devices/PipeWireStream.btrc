@@ -53,6 +53,8 @@ string pipeWireRole(AudioPurpose purpose) {
 			return "Communication";
 		case AudioPurpose.Alert:
 			return "Notification";
+		case AudioPurpose.Instrument:
+			return "Production";
 		default:
 			return "Music";
 	}

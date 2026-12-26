@@ -6,7 +6,8 @@ import Library.Core.Concurrency.Atomic;
 
 /// Any thread can use this.
 class StreamSignals {
-	private const Atomic<bool> started = Atomic<bool>(false);
+	/// How often the app has started the stream, as a negative number while it's stopped. The main thread writes it.
+	private const Atomic<i64> starts = Atomic<i64>(0);
 	private const Atomic<bool> over = Atomic<bool>(false);
 	/// Whether the window has shown the last levels and wants the next ones.
 	private const Atomic<bool> asked = Atomic<bool>(false);
@@ -19,10 +20,14 @@ class StreamSignals {
 	StreamSignals() {}
 
 	/// Whether the app wants the stream to run.
-	@noThrow @realtime @send bool isStarted { get => self.started.get(); }
+	@noThrow @realtime @send bool isStarted { get => self.starts.get() > 0; }
+
+	/// Which start of the app's the stream runs for: 1 for the first one, or a number that isn't above 0 while it's stopped.
+	@noThrow @realtime @send i64 start { get => self.starts.get(); }
 
 	@noThrow @realtime @send void setStarted(bool isStarted) {
-		self.started.set(isStarted);
+		i64 before = Math.abs(self.starts.get());
+		self.starts.set(isStarted ? before + 1 : -before);
 	}
 
 	/// Whether the app has closed the stream.

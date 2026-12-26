@@ -6,6 +6,7 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.Android.RawAAudio;
 import Library.Audio.Devices.Linux.RawLinuxClock;
@@ -84,11 +85,11 @@ class AAudioRun {
 /// Whether the system took a stream's device away.
 class AAudioLoss {
 	private const Atomic<bool> lost = Atomic<bool>(false);
-	/// Counts the lost streams of the whole backend.
-	private const Atomic<i64> losses;
+	/// Hears of the lost streams of the whole backend.
+	private const AudioSystemNews news;
 
-	AAudioLoss(Atomic<i64> losses) {
-		self.losses = losses;
+	AAudioLoss(AudioSystemNews news) {
+		self.news = news;
 	}
 
 	@send bool isLost { get => self.lost.get(MemoryOrder.Acquire); }
@@ -96,7 +97,9 @@ class AAudioLoss {
 	/// The system calls it on a thread of its own.
 	@send @noThrow void note() {
 		if (self.lost.trySet(false, true, MemoryOrder.AcquireRelease)) {
-			self.losses.add(1);
+			try {
+				self.news.tell(AudioSystemEvent.Devices);
+			} catch (IError outOfMemory) {}
 		}
 	}
 }
@@ -180,10 +183,9 @@ struct AAudioKnownDevice {
 }
 
 /// Native Android backend.
-class AAudioBackend implements IAudioDeviceBackend {
+class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 	public const AudioBackendKind kind = AudioBackendKind.AAudio;
-	Atomic<i64> losses = Atomic<i64>(0);
-	i64 changes = 0;
+	private const AudioSystemNews news = AudioSystemNews();
 	Vector<AAudioKnownDevice> known = [];
 
 	public AAudioBackend() {}
@@ -203,7 +205,7 @@ class AAudioBackend implements IAudioDeviceBackend {
 	/// Forgets a device that the app added, when Android says that it is gone.
 	public void remove(string id) {
 		self.known.removeWhere((device) => device.id == id);
-		self.changes += 1;
+		self.news.tell(AudioSystemEvent.Devices);
 	}
 
 	private i32 numberOf(string id) {
@@ -230,12 +232,12 @@ class AAudioBackend implements IAudioDeviceBackend {
 	/// blocks.
 	private static void describeUse(AAudioBuilder builder, DeviceRequest request) {
 		AudioPurpose purpose = request.purpose;
-		bool answers = purpose == AudioPurpose.Game || purpose == AudioPurpose.Voice;
+		bool answers = purpose == AudioPurpose.Game || purpose == AudioPurpose.Voice || purpose == AudioPurpose.Instrument;
 		if (request.input != null || request.bufferFrames > 0 || request.exclusive || answers) {
 			AAudioStreamBuilder_setPerformanceMode(builder, i32(AAUDIO_PERFORMANCE_MODE_LOW_LATENCY()));
 		}
 		if (request.input != null) {
-			i64 preset = purpose == AudioPurpose.Music ? AAUDIO_INPUT_PRESET_UNPROCESSED() : purpose == AudioPurpose.Voice ? AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION() : AAUDIO_INPUT_PRESET_GENERIC();
+			i64 preset = wantsPlainInput(purpose) ? AAUDIO_INPUT_PRESET_UNPROCESSED() : purpose == AudioPurpose.Voice ? AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION() : AAUDIO_INPUT_PRESET_GENERIC();
 			AAudioStreamBuilder_setInputPreset(builder, i32(preset));
 			return;
 		}
@@ -304,8 +306,14 @@ class AAudioBackend implements IAudioDeviceBackend {
 	/// Android ends the streams on a device that goes, and those on the default one when it changes. That is all the NDK says;
 	/// an app hears the rest from `AudioManager` and passes it on with `add` and `remove`.
 	public i64 deviceVersion() {
-		return self.changes + self.losses.get(MemoryOrder.Acquire);
+		return self.news.changeCount;
 	}
+
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+	}
+
+	public bool isListening { get => true; }
 
 	public bool runsTogether(DeviceRequest request) {
 		return false;
@@ -335,7 +343,7 @@ class AAudioBackend implements IAudioDeviceBackend {
 		}
 		i64 count = channels.count;
 		DeviceFormat format = DeviceFormat(request.sampleRate, channels.sampleRate, isInput ? count : 0, isInput ? 0 : count, block, block, isInput ? block : 0, isInput ? 0 : 2 * block);
-		return AAudioBackend.openStream(builder, format, AAudioLoss(self.losses), device.name, request.exclusive);
+		return AAudioBackend.openStream(builder, format, AAudioLoss(self.news), device.name, request.exclusive);
 	}
 
 	private static DeviceStream openStream(AAudioBuilder builder, DeviceFormat wanted, AAudioLoss loss, string name, bool exclusive) {

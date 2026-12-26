@@ -108,6 +108,39 @@ c-result = "void"
 result = "void"
 params = [{ name = "granted", c-type = "BOOL", type = "bool" }]
 
+# What an app can have the system tell it. The block runs on the thread that has something to tell, since there is no queue.
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawAppleNotifications"
+os = ["macos", "ios", "ipados"]
+sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h", "Foundation/NSNotification.h"]
+symbols = [
+	"NSNotificationCenter.defaultCenter",
+	"NSNotificationCenter.addObserverForName:object:queue:usingBlock:",
+	"NSNotificationCenter.removeObserver:",
+	"NSNotification.name",
+	"NSNotification.userInfo",
+	"NSDictionary.objectForKey:",
+	"NSNumber.unsignedIntegerValue",
+	"NSString.stringWithUTF8String:",
+	"NSString.UTF8String",
+]
+
+# All of these are "generally considered to be thread-safe. You can use the same instance from multiple threads without first
+# acquiring a lock" (Threading Programming Guide, "Thread Safety Summary").
+[native.bindings.resources]
+AppleRef = { types = ["NSString", "NSDictionary", "NSNumber", "NSNotification", "NSNotificationCenter", "id"], retain = "CFRetain", release = "CFRelease", send = true }
+
+[native.bindings.overrides]
+"NSNotificationCenter.addObserverForName:object:queue:usingBlock:" = { parameters = { block = "callback_fn:NotificationBlock" } }
+
+[[native.bindings.callbacks]]
+name = "NotificationBlock"
+thread = "worker"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "notification", role = "handle", handle = "AppleRef", c-type = "id" }]
+
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawCoreAudioHAL"
 os = ["macos"]
@@ -205,6 +238,13 @@ symbols = [
 	"AVAudioSession.maximumInputNumberOfChannels",
 	"AVAudioSession.maximumOutputNumberOfChannels",
 	"AVAudioSession.setActive:error:",
+	"AVAudioSession.setActive:withOptions:error:",
+	"AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation",
+	"AVAudioSessionInterruptionTypeBegan",
+	"AVAudioSessionInterruptionOptionShouldResume",
+	"AVAudioSessionInterruptionReasonAppWasSuspended",
+	"AVAudioSessionInterruptionReasonRouteDisconnected",
+	"AVAudioSessionRouteChangeReasonOldDeviceUnavailable",
 	"AVAudioSession.category",
 	"AVAudioSession.categoryOptions",
 	"AVAudioSession.setCategory:mode:options:error:",
@@ -214,6 +254,7 @@ symbols = [
 	"AVAudioSession.setPreferredSampleRate:error:",
 	"AVAudioSessionCategoryOptionAllowBluetoothA2DP",
 	"AVAudioSessionCategoryOptionDefaultToSpeaker",
+	"AVAudioSessionCategoryOptionMixWithOthers",
 	"AVAudioSession.availableCategories",
 	"AVAudioSession.availableModes",
 	"AVAudioSessionChannelDescription.channelLabel",

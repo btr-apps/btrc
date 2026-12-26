@@ -182,7 +182,7 @@ class CoreAudioStream extends DeviceStream {
 
 	@send override bool deviceIsLost() {
 		AudioUnitHandle? unit = self.unit;
-		return unit == null || self.isRefused() || coreAudioStreamLost(unit, self.endpoint, self.isRunning);
+		return unit == null || self.endpoint.hold.isLost || self.isRefused() || coreAudioStreamLost(unit, self.endpoint, self.isRunning);
 	}
 
 	/// Whether the user said no when the system asked if this program may record.
@@ -202,6 +202,7 @@ class CoreAudioStream extends DeviceStream {
 		StreamProgress progress = callback.progress;
 		self.slot.tryPut(CoreAudioRun(unit, self.format, self.endpoint.inputNanoseconds, self.endpoint.outputNanoseconds, callback));
 		self.isRunning = true;
+		self.endpoint.hold.prepareStart();
 		if (!self.isInitialized) {
 			AudioUnitInitialize(unit);
 			self.isInitialized = true;

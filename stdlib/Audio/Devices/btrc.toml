@@ -45,7 +45,7 @@ file = "CoreAudioMobileApple.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["AppleAudioClock.btrc", "AppleMicrophone.btrc", "CoreAudioBackend.btrc", "CoreAudioBytes.btrc", "CoreAudioChannels.btrc", "CoreAudioConstants.btrc", "CoreAudioEndpoint.btrc"]
+modules = ["AppleAudioClock.btrc", "AppleMicrophone.btrc", "AppleNotifications.btrc", "CoreAudioBackend.btrc", "CoreAudioBytes.btrc", "CoreAudioChannels.btrc", "CoreAudioConstants.btrc", "CoreAudioEndpoint.btrc"]
 
 [[platform.modules]]
 os = ["macos"]

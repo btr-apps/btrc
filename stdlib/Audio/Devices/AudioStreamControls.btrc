@@ -47,11 +47,12 @@ public class AudioStreamControls {
 	/// What the stream does. A `Failed` one goes on by itself when its device is back.
 	public AudioStreamState state { get => self.shown.value.state; }
 
-	/// Why the stream is `Failed`, in words, or "".
+	/// Why the stream is `Failed`, or why the system stopped it, in words, or "".
 	public string failure { get => self.shown.value.failure; }
 
 	/// Whether the app has started it, which `start` and `stop` change at once. A button shows this. Whether there is sound,
-	/// `state` says.
+	/// `state` says. The system stops a stream too, as `AudioPurpose` says: when the headphones were pulled out of a phone, or when
+	/// another app keeps the sound.
 	public bool isStarted { get => self.started.value; }
 
 	/// The same, without following it.
@@ -93,6 +94,13 @@ public class AudioStreamControls {
 			self.started.value = isStarted;
 			self.signals.setStarted(isStarted);
 			self.engine.request(EngineRequest.Follow(self.number));
+		}
+	}
+
+	/// Stops the stream for the system, unless the app has started it again meanwhile.
+	void halt(i64 start) {
+		if (!self.signals.isOver && self.signals.start == start) {
+			self.follow(false);
 		}
 	}
 

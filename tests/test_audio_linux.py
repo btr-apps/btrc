@@ -357,7 +357,7 @@ void flood(PipeWireBackend backend, AudioDeviceHost host, AudioStream stream) {
 void main() {
 	PipeWireBackend backend = PipeWireBackend();
 	// Room for what the daemon has at the start, but not for a hundred settings more.
-	backend.graph = PipeWireGraph.open(64);
+	backend.graph = PipeWireGraph.open(backend.news, 64);
 	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
 	AudioStreamConfig config = AudioStreamConfig(AudioEndpoint("test-sink"), bufferFrames = 256);
 	AudioStream stream = host.open(config, Levels(Tally()));

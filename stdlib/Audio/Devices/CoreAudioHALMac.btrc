@@ -1,6 +1,7 @@
 //! CoreAudioPlatform on macOS: the HAL's devices, what they offer, and what a stream opens with.
 
 import Library.Audio.Devices.AppleMicrophone;
+import Library.Audio.Devices.AppleNotifications;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.CoreAudioChannels;
@@ -181,6 +182,7 @@ class CoreAudioPlatformDevices {
 	Vector<Mutex<HALDeviceUse>> uses = [];
 	private const AudioSystemNews news;
 	private const HALWatch watch;
+	private const AppleNotifications notifications;
 	/// The version of the devices, and what the HAL had said when it was read.
 	private i64 known = 0;
 	private i64? knownAt = null;
@@ -189,6 +191,9 @@ class CoreAudioPlatformDevices {
 	CoreAudioPlatformDevices(bool records, AudioSystemNews news) {
 		self.news = news;
 		self.watch = HALWatch(news);
+		self.notifications = AppleNotifications(["NSApplicationDidBecomeActiveNotification"], (name, numbers) => {
+			news.tell(AudioSystemEvent.Returned);
+		});
 	}
 
 	/// Every device of the HAL that plays or records.

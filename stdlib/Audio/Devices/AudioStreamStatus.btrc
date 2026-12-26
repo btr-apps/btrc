@@ -6,7 +6,7 @@ import Library.Audio.Devices.AudioStream;
 /// What a window can show of a stream.
 public struct AudioStreamStatus {
 	public AudioStreamState state = AudioStreamState.Opening;
-	/// Why the stream is `Failed`, in words, or "".
+	/// Why the stream is `Failed`, or why the system stopped it, in words, or "".
 	public string failure = "";
 	/// The devices that it runs on, or "" without one.
 	public string outputId = "";

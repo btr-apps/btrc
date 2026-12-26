@@ -3,17 +3,16 @@
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.AudioStreamStatus;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamSignals;
 import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, JobTable, MainQueue, Slot, Timer};
 import Library.Core.Time.Clock;
 
-/// How long after one look at the devices the next one is, in nanoseconds.
-const i64 LOOK_PAUSE = 250000000;
-
-/// How long a no about the microphone is taken for granted, in nanoseconds. Asking the system for it takes 10 ms on macOS.
+/// How long the first no about the microphone is taken for granted, in nanoseconds. Asking the system for it takes 10 ms on macOS.
 const i64 REFUSAL_PAUSE = 2000000000;
 
 /// How many requests can wait. The jobs do what the last one of a kind says, so more than a few wait only while a device
@@ -25,6 +24,14 @@ const string BUSY_DEVICES = "the audio devices have too much to do: they don't a
 
 /// What a stream says after a no. The user finds the question again in the settings of the system.
 const string REFUSED_MICROPHONE = "this program may not record: the user can allow it in the settings of the system, under privacy, microphone";
+
+/// What a stream that plays what it records says when its device went.
+string goneReason(string device) {
+	return f"'{device}' is gone. A stream that plays what it records can howl on other devices, so it goes on with them only when it's started again";
+}
+
+/// What such a stream says when the headphones went.
+const string HEADPHONES_GONE = "the headphones are gone. A stream that plays what it records can howl through a speaker, so it goes on only when it's started again";
 
 /// What to open.
 class StreamOpening {
@@ -70,7 +77,7 @@ enum EngineRequest {
 	WatchMicrophone,
 	/// The user has answered.
 	Answer(MicrophoneAccess access),
-	/// The time for the next look has come.
+	/// The system has said something, or the time for the next look has come.
 	Look,
 	/// The app has let go of the engine, as `EngineLink.isOver` says.
 	End,
@@ -79,6 +86,8 @@ enum EngineRequest {
 /// What the main thread gets to know.
 enum EngineReport {
 	Stream(i64 stream, AudioStreamStatus status),
+	/// The system stopped the stream, which the app had started for the time with this number.
+	Halt(i64 stream, i64 start),
 	Devices(Vector<AudioDevice> devices),
 	Microphone(MicrophoneAccess access),
 	/// There are new levels.
@@ -92,7 +101,17 @@ class EngineStream {
 	/// What to open, until the stream is made.
 	StreamOpening? opening;
 	const bool records;
+	/// Whether it plays what it records, or could.
+	const bool isThrough;
+	/// Whether somebody listens to it for itself.
+	const bool isListenedTo;
 	AudioStream? stream = null;
+	/// The start of the app's that a call or another app has interrupted, and the one that the system has ended for good. The next
+	/// start is another one, so the app can always try.
+	i64 interrupted = 0;
+	i64 halted = 0;
+	/// Why the system ended it, or "".
+	string haltReason = "";
 	/// What the main thread knows.
 	AudioStreamStatus told = AudioStreamStatus();
 
@@ -100,8 +119,24 @@ class EngineStream {
 		self.number = number;
 		self.signals = opening.signals;
 		self.records = opening.config.input != null;
+		self.isThrough = opening.config.input != null && opening.config.output != null;
+		self.isListenedTo = isListenedTo(opening.config.purpose);
 		self.opening = opening;
 	}
+
+	/// Whether the stream should run now.
+	bool shouldRun {
+		get {
+			i64 start = self.signals.start;
+			return start > 0 && start != self.interrupted && start != self.halted;
+		}
+	}
+
+	/// Whether the stream goes on when a call or another app gives the sound back.
+	bool isInterrupted { get => self.signals.isStarted && self.signals.start == self.interrupted; }
+
+	/// Whether the system ended what the app had started last.
+	bool isHalted { get => self.halted != 0 && Math.abs(self.signals.start) == self.halted; }
 
 	/// Fades out and closes the devices.
 	@send ~EngineStream() {
@@ -147,20 +182,25 @@ UnstartedJobQueue<EngineRequest> engineQueue(EngineLink link, @send Function<IAu
 class EngineJobs {
 	static JobTable<EngineJobs> all = JobTable<EngineJobs>();
 	private const EngineLink link;
+	private const AudioSystemInbox news = AudioSystemInbox();
 	/// Gives the devices, which can take long.
 	private const @send Function<IAudioDeviceBackend()> connect;
 	private const UnstartedJobQueue<i64> levels;
 	/// The queue lives as long as this does, also when the main thread has dropped it.
 	private const UnstartedJobQueue<EngineRequest> requests;
 	private AudioDeviceHost? host = null;
+	/// When to ask for the devices again if the system had none to give.
+	private const RetryPause connecting = RetryPause();
 	private Vector<EngineStream> streams = [];
 	private Timer? timer = null;
+	/// When the timer rings, or 0.
+	private i64 lookTime = 0;
 	private bool isWatched = false;
 	private i64? listedVersion = null;
 	/// What the user has decided, or `null` while nobody needed to know. An app that only plays never asks the system.
 	private MicrophoneAccess? access = null;
-	/// When to ask the system again. A yes stays until a stream is refused.
-	private i64 accessEnd = 0;
+	/// When to ask the system again after a no. A yes stays until a stream is refused.
+	private const RetryPause refusal = RetryPause(REFUSAL_PAUSE);
 	private bool isAccessWatched = false;
 	private MicrophoneAccess toldAccess = MicrophoneAccess.Undecided;
 
@@ -192,6 +232,7 @@ class EngineJobs {
 	}
 
 	private void follow(EngineRequest request) {
+		bool isLook = false;
 		switch (request) {
 			case EngineRequest.Open(number, slot):
 				StreamOpening? opening = slot.tryTake();
@@ -210,9 +251,15 @@ class EngineJobs {
 			case EngineRequest.Answer(access):
 				self.noteAccess(access);
 			case EngineRequest.Look:
-				self.look();
+				isLook = true;
 			default:
 				break; // All streams are looked after below.
+		}
+		// If there was no room for the request of an event, any other one does.
+		Vector<AudioSystemEvent> events = self.news.take();
+		if (isLook || events.length > 0) {
+			self.lookTime = 0;
+			self.look(events);
 		}
 		for each in self.streams {
 			self.lookAfter(each);
@@ -220,9 +267,7 @@ class EngineJobs {
 		if (self.isAccessWatched) {
 			self.lookAtAccess();
 		}
-		if (self.streams.length > 0 || self.isWatched || self.isAccessWatched && self.access != MicrophoneAccess.Allowed) {
-			self.lookLater();
-		}
+		self.lookLater();
 	}
 
 	/// The devices. It throws when the system can't give them now, and tries again the next time.
@@ -231,14 +276,26 @@ class EngineJobs {
 		if (known != null) {
 			return known;
 		}
+		self.connecting.begin();
 		AudioDeviceHost host = AudioDeviceHost.withBackend(self.connect());
 		self.host = host;
+		UnstartedJobQueue<EngineRequest> requests = self.requests;
+		AudioSystemInbox news = self.news;
+		(host.backend as IAudioSystemEvents?)?.listen((event) => {
+			if (news.add(event)) {
+				requests.add(EngineRequest.Look, JobPriority.Critical);
+			}
+		});
 		return host;
 	}
 
-	private void look() {
+	private void look(Vector<AudioSystemEvent> events) {
 		try {
 			AudioDeviceHost host = self.devices();
+			for event in events {
+				self.hear(event, host);
+			}
+			self.haltBeforeOthers(host);
 			host.update();
 			self.tellDevices(host.seenVersion);
 		} catch (IError notNow) {
@@ -246,13 +303,92 @@ class EngineJobs {
 		}
 	}
 
+	/// Does what the system wants, before the streams are looked after.
+	private void hear(AudioSystemEvent event, AudioDeviceHost host) {
+		switch (event) {
+			case AudioSystemEvent.Devices:
+				break; // `update` finds out what changed.
+			case AudioSystemEvent.Interrupted:
+				for each in self.streams {
+					each.interrupted = each.shouldRun ? each.signals.start : each.interrupted;
+				}
+			case AudioSystemEvent.Resumed(goesOn):
+				for each in self.streams {
+					if (each.isInterrupted && each.isListenedTo && !goesOn) {
+						self.halt(each, "");
+					}
+					each.interrupted = 0;
+				}
+				host.retry.reset();
+			case AudioSystemEvent.Unplugged:
+				for each in self.streams {
+					if (each.isListenedTo || each.isThrough) {
+						self.halt(each, each.isThrough ? HEADPHONES_GONE : "");
+					}
+				}
+			case AudioSystemEvent.Returned:
+				// Not every interruption has an end that the system tells. A stream that can't start yet tries it again.
+				for each in self.streams {
+					each.interrupted = each.isListenedTo ? each.interrupted : 0;
+				}
+				self.refusal.reset();
+				host.retry.reset();
+		}
+	}
+
+	/// Ends what the app has started, and has the main thread show it.
+	private void halt(EngineStream each, string reason) {
+		if (each.shouldRun || each.isInterrupted) {
+			each.halted = each.signals.start;
+			each.haltReason = reason;
+			self.link.tell(EngineReport.Halt(each.number, each.halted));
+		}
+	}
+
+	/// Halts a stream that plays what it records if its device went and `update` would go on with others: a microphone hears a speaker.
+	private void haltBeforeOthers(AudioDeviceHost host) {
+		for each in self.streams {
+			AudioStream? stream = each.stream;
+			string gone = stream != null && each.isThrough && stream.isStarted && stream.isLost ? stream.goneDefault(host.knownDevices()) : "";
+			if (stream != null && gone != "") {
+				self.halt(each, goneReason(gone));
+				stream.stop();
+			}
+		}
+	}
+
+	/// Sets the timer, if there is something to look for that the system doesn't say.
 	private void lookLater() {
+		i64? pause = self.nextLook();
+		if (pause == null) {
+			return;
+		}
+		i64 time = Clock.monotonicNanos() + pause;
+		if (self.lookTime != 0 && self.lookTime <= time) {
+			return; // It rings before that anyway.
+		}
 		UnstartedJobQueue<EngineRequest> requests = self.requests;
 		Timer timer = self.timer || Timer(() => {
 			requests.add(EngineRequest.Look);
 		});
 		self.timer = timer;
-		timer.setAfter(LOOK_PAUSE);
+		self.lookTime = time;
+		timer.setAfter(pause);
+	}
+
+	/// Nanoseconds until the next look, or `null` if the system says everything that matters now.
+	private i64? nextLook() {
+		AudioDeviceHost? host = self.host;
+		if (host == null) {
+			return self.streams.length > 0 || self.isWatched || self.isAccessWatched ? self.connecting.left : null;
+		}
+		i64? next = host.nextUpdate(self.isWatched);
+		for each in self.streams {
+			if (each.records && each.shouldRun && self.access == MicrophoneAccess.Refused) {
+				next = Math.min(next || I64_MAX, self.refusal.left);
+			}
+		}
+		return next;
 	}
 
 	/// Opens, starts or stops a stream, as the app wants it now.
@@ -265,15 +401,26 @@ class EngineJobs {
 			if (stream == null) {
 				return;
 			}
-			if (each.signals.isStarted && !stream.isStarted) {
+			bool shouldRun = each.shouldRun;
+			if (shouldRun && !stream.isStarted) {
 				stream.startWhenReady();
-			} else if (!each.signals.isStarted && stream.isStarted) {
+				if (stream.isLost) {
+					self.devices().retry.reset(); // Whoever starts it wants to know now whether it can.
+					self.devices().update();
+				}
+			} else if (!shouldRun && stream.isStarted) {
 				stream.stop();
 			}
 			if (each.records && (stream.wasRefused || !stream.isLost)) {
 				self.noteAccess(stream.wasRefused ? MicrophoneAccess.Refused : MicrophoneAccess.Allowed);
 			}
-			self.report(each, AudioStreamStatus.of(stream));
+			AudioStreamStatus status = AudioStreamStatus.of(stream);
+			if (status.state == AudioStreamState.Stopped && each.isInterrupted) {
+				status.state = AudioStreamState.Interrupted;
+			} else if (status.state == AudioStreamState.Stopped && each.isHalted) {
+				status.failure = each.haltReason;
+			}
+			self.report(each, status);
 		} catch (IError failed) {
 			self.report(each, AudioStreamStatus.failed(failed.message()));
 		}
@@ -315,10 +462,10 @@ class EngineJobs {
 		return self.access == MicrophoneAccess.Allowed;
 	}
 
-	/// What the user has decided. The system is asked at most once in `REFUSAL_PAUSE`, and not after a yes.
+	/// What the user has decided. After a no the system is asked again only after a pause, and after a yes not at all.
 	private MicrophoneAccess accessNow(IMicrophoneAccess microphone) {
 		MicrophoneAccess? known = self.access;
-		if (known != null && (known == MicrophoneAccess.Allowed || Clock.monotonicNanos() < self.accessEnd)) {
+		if (known != null && (known == MicrophoneAccess.Allowed || self.refusal.left > 0)) {
 			return known;
 		}
 		MicrophoneAccess access = microphone.microphoneAccess;
@@ -330,8 +477,14 @@ class EngineJobs {
 	}
 
 	private void noteAccess(MicrophoneAccess access) {
+		if (access == MicrophoneAccess.Refused) {
+			if (self.refusal.left == 0) {
+				self.refusal.begin();
+			}
+		} else {
+			self.refusal.reset();
+		}
 		self.access = access;
-		self.accessEnd = Clock.monotonicNanos() + REFUSAL_PAUSE;
 		self.tellAccess();
 	}
 

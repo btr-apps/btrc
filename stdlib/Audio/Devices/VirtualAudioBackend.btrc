@@ -4,6 +4,7 @@
 //! and made the default while streams play. Any thread can use the backend, so a test keeps it while an `AudioEngine` has it.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Core.Concurrency.{Mutex, Slot};
 
@@ -283,8 +284,9 @@ class VirtualDevices {
 }
 
 /// Devices that a test makes up.
-public class VirtualAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess {
+public class VirtualAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicrophoneAccess {
 	private const Mutex<VirtualDevices> all = Mutex<VirtualDevices>(VirtualDevices());
+	private const AudioSystemNews news = AudioSystemNews();
 
 	public VirtualAudioBackend() {}
 
@@ -310,17 +312,31 @@ public class VirtualAudioBackend implements IAudioDeviceBackend, IMicrophoneAcce
 	/// times the right one.
 	@send public void plugIn(AudioDevice device, f64 speed = 1.0) {
 		self.all.lock().value.plugIn(device.copy(), speed);
+		self.news.tell(AudioSystemEvent.Devices);
 	}
 
 	/// Pulls the plug of a device. Its streams are lost.
 	@send public void unplug(string id) {
 		self.all.lock().value.unplug(id);
+		self.news.tell(AudioSystemEvent.Devices);
 	}
 
 	/// Makes a device the default for one direction.
 	@send public void setDefault(string id, bool isInput) {
 		self.all.lock().value.setDefault(id, isInput);
+		self.news.tell(AudioSystemEvent.Devices);
 	}
+
+	/// Says what a system would say, such as that a call has the sound. A device that comes or goes is told without this.
+	@send public void tell(AudioSystemEvent event) {
+		self.news.tell(event);
+	}
+
+	@send public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+	}
+
+	@realtime @send public bool isListening { get => true; }
 
 	/// Sets what the inputs of a device hear: the sample of a channel at a number of seconds.
 	@send public void setSound(string id, @send Function<f32(i64, f64)> sound) {

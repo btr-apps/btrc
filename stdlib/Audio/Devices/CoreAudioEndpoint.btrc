@@ -6,6 +6,12 @@ import Library.Audio.Devices.DeviceBackend;
 class CoreAudioHold {
 	CoreAudioHold() {}
 
+	/// Gets the system ready for a stream that starts.
+	void prepareStart() {}
+
+	/// Whether the system has forgotten what the stream opened.
+	@send bool isLost { get => false; }
+
 	/// Sets it back, as far as no other stream needs it so.
 	@noThrow @send void release() {}
 }

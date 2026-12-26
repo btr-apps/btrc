@@ -212,6 +212,8 @@ public class AudioEngine {
 		switch (report) {
 			case EngineReport.Stream(number, status):
 				self.find(number)?.show(status);
+			case EngineReport.Halt(number, start):
+				self.find(number)?.halt(start);
 			case EngineReport.Levels(number):
 				self.find(number)?.showLevels();
 			case EngineReport.Microphone(access):

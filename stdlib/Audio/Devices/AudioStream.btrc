@@ -13,8 +13,9 @@ import Library.Core.Concurrency.Slot;
 
 /// What a stream is doing. A `Failed` one has lost a device: `AudioDeviceHost.update` starts it again when the device is
 /// back, or on the next default device. Only a stream of an `AudioEngine` can be `Opening`, while its devices are being opened,
-/// or `Asking`, while the system asks the user whether the app may record.
-public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2, Failed = 3, Opening = 4, Asking = 5 }
+/// `Asking`, while the system asks the user whether the app may record, or `Interrupted`, while a call or another app has the
+/// sound: it goes on by itself afterwards.
+public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2, Failed = 3, Opening = 4, Asking = 5, Interrupted = 6 }
 
 /// The shortest blocks that `leastDelay` asks for, in seconds. Sound takes as long to go 34 centimeters, so nobody hears what a
 /// shorter one would win, and each half costs twice as many calls.
@@ -157,20 +158,32 @@ public struct AudioStreamConfig {
 	}
 }
 
-/// The shortest block that is worth asking these devices for, in frames at `sampleRate`: a power of two, as devices like it.
+/// The shortest block that is worth asking these devices for, in frames at `sampleRate`: the shortest one of the slower device, or a
+/// power of two, as devices like it, if theirs are too short.
 i64 shortestBlock(AudioDevice? output, AudioDevice? input, f64 sampleRate) {
-	f64 frames = LEAST_BLOCK_SECONDS * sampleRate;
+	f64 frames = 0.0;
 	if (output != null && output.outputs.sampleRate > 0.0) {
-		frames = Math.max(frames, f64(output.outputs.minBufferFrames) * sampleRate / output.outputs.sampleRate);
+		frames = f64(output.outputs.minBufferFrames) * sampleRate / output.outputs.sampleRate;
 	}
 	if (input != null && input.inputs.sampleRate > 0.0) {
 		frames = Math.max(frames, f64(input.inputs.minBufferFrames) * sampleRate / input.inputs.sampleRate);
 	}
+	if (frames >= LEAST_BLOCK_SECONDS * sampleRate) {
+		return i64(Math.ceil(frames));
+	}
 	i64 block = 1;
-	while (f64(block) < frames) {
+	while (f64(block) < LEAST_BLOCK_SECONDS * sampleRate) {
 		block *= 2;
 	}
 	return block;
+}
+
+/// The name of `device` if it was the default one and isn't among `devices` any more, or "".
+string goneFrom(Vector<AudioDevice> devices, AudioEndpoint? endpoint, AudioDevice? device) {
+	if (endpoint == null || device == null || endpoint.deviceId != "") {
+		return "";
+	}
+	return devices.filter((each) => each.id == device.id).isEmpty ? device.name : "";
 }
 
 /// What runs on the open devices of a stream.
@@ -437,6 +450,20 @@ public class AudioStream {
 		}
 	}
 
+	/// Whether the stream waits for a device that isn't there, so that only another device can change that.
+	bool lacksDevice { get; private set; } = false;
+
+	/// The name of the default device that the stream ran on and that isn't among `devices` any more, or "". The stream would go on with
+	/// another one.
+	string goneDefault(Vector<AudioDevice> devices) {
+		StreamRoute? route = self.route;
+		if (route == null || !self.isLost) {
+			return "";
+		}
+		string output = goneFrom(devices, self.config.output, route.output);
+		return output != "" ? output : goneFrom(devices, self.config.input, route.input);
+	}
+
 	/// Whether a device of the stream is gone.
 	bool isLost {
 		get {
@@ -453,7 +480,8 @@ public class AudioStream {
 		AudioEndpoint? wantedInput = self.config.input;
 		AudioDevice? output = wantedOutput == null ? null : wantedOutput.find(devices, false);
 		AudioDevice? input = wantedInput == null ? null : wantedInput.find(devices, true);
-		if (wantedOutput != null && output == null || wantedInput != null && input == null) {
+		self.lacksDevice = wantedOutput != null && output == null || wantedInput != null && input == null;
+		if (self.lacksDevice) {
 			if (self.route == null) {
 				self.lostReason = output == null && wantedOutput != null ? wantedOutput.missing(false) : wantedInput != null ? wantedInput.missing(true) : "";
 			}
