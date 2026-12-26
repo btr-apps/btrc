@@ -23,6 +23,8 @@ void wrongTextureValues(GPUDevice dev, GPUDevice other) {
 	wrong("texture without a mip level", () => makeWith(dev, GPUTextureDesc(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, mipLevels = 0)));
 	wrong("texture without a layer", () => makeWith(dev, GPUTextureDesc(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, depthOrArrayLayers = 0)));
 	wrong("one dimension with a height", () => makeWith(dev, GPUTextureDesc(16, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D1)));
+	wrong("texture to clear to a depth of 2", () => makeWith(dev, GPUTextureDesc(16, 16, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, clearDepth = 2.0)));
+	wrong("texture to clear to a color that is no number", () => makeWith(dev, GPUTextureDesc(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, clearColor = f64x4(Math.nan()))));
 	wrong("sampler from level 4 to 2", () => dev.createSampler(SamplerDesc(lodMinClamp = 4.0, lodMaxClamp = 2.0)).close());
 	wrong("swapchain without a width", () => dev.createSwapchain(SwapchainDesc(0, N)).close());
 	wrong("swapchain of integers", () => dev.createSwapchain(SwapchainDesc(N, N, GPUFormat.R32Uint)).close());
@@ -174,9 +176,10 @@ void copyWidth(GPUDevice dev, GPUTexture from, GPUTexture to, i32 width) {
 	dev.queue.submit(enc.finish());
 }
 
-/// The channels of the first and the last pixel after a pass that only clears the second mip level of the second layer.
+/// The channels of the first and the last pixel after a pass that only clears the second mip level of the second layer, to the color that the
+/// texture names.
 void clearedTo(GPUDevice dev, GPUFormat format, f64x4 color) {
-	GPUTexture tex = dev.createTextureWithDesc(GPUTextureDesc(300, 40, format, DRAWN, GPUTextureDimension.D2Array, 2, 2)); try {
+	GPUTexture tex = dev.createTextureWithDesc(GPUTextureDesc(300, 40, format, DRAWN, GPUTextureDimension.D2Array, 2, 2, clearColor = color)); try {
 		emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(tex.id, clearColor = color, mipLevel = 1, arrayLayer = 1)]));
 		MemoryRange<u8> texels = tex.readMipBytes(1, 1);
 		i64 last = 19 * tex.mipRowPitch(1) + 149 * bytesPerPixel(format);
@@ -260,6 +263,8 @@ VALUES_EXPECTED = [
     "texture without a mip level: InvalidArgumentError",
     "texture without a layer: InvalidArgumentError",
     "one dimension with a height: InvalidArgumentError",
+    "texture to clear to a depth of 2: InvalidArgumentError",
+    "texture to clear to a color that is no number: InvalidArgumentError",
     "sampler from level 4 to 2: InvalidArgumentError",
     "swapchain without a width: InvalidArgumentError",
     "swapchain of integers: InvalidArgumentError",

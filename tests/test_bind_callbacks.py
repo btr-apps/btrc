@@ -643,7 +643,8 @@ class BindCallbackTests(unittest.TestCase):
     def test_concurrent_self_close_and_drain_live_pthreads(self):
         """Live multi-threaded pthread proof for Judge B B1 + M1:
         1) Mutual concurrent self-close by two foreign threads never deadlocks.
-        2) Non-self close() waits until foreign self-close finishes destructor AND live_threads > 0 throughout."""
+        2) Non-self close() of a "worker" callback waits until foreign self-close finishes destructor AND
+           live_threads > 0 throughout. One of a "caller" callback never waits."""
         hdr = (
             "#include <pthread.h>\n"
             "#include <stdatomic.h>\n"
@@ -688,14 +689,20 @@ class BindCallbackTests(unittest.TestCase):
             'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "kind", c-type = "int32_t", type = "i32" }]\n'
             'calls = [\n'
             '    { symbol = "run_mutual_self_close", fn = "fn", ctx = "ctx", fn-c-type = "ping_cb_t" },\n'
-            '    { symbol = "spawn_self_closer", fn = "fn", ctx = "ctx", fn-c-type = "ping_cb_t" },\n'
             ']\n'
+            '[[native.bindings.callbacks]]\nname = "WorkCb"\nthread = "worker"\nc-result = "void"\nresult = "void"\n'
+            'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "kind", c-type = "int32_t", type = "i32" }]\n'
+            'calls = [{ symbol = "spawn_self_closer", fn = "fn", ctx = "ctx", fn-c-type = "ping_cb_t" }]\n'
         )
         main_src = (
             "import ConcApp.Raw;\n"
-            "import Library.Core.Concurrency.Atomic;\n"
+            "import Library.Core.Concurrency.{Atomic, Mutex};\n"
+            "class Held {\n"
+            "\tWorkCb? made = null;\n"
+            "\tHeld() {}\n"
+            "}\n"
             "class SlowCap {\n"
-            "\tAtomic<i64> dtorDone;\n"
+            "\tconst Atomic<i64> dtorDone;\n"
             "\tpublic SlowCap(Atomic<i64> d) { self.dtorDone = d; }\n"
             "\t~SlowCap() {\n"
             "\t\tsleep_ms(40);\n"
@@ -716,23 +723,24 @@ class BindCallbackTests(unittest.TestCase):
             "\t// 2. Non-self close() must wait for slow destructor on self-closing foreign thread.\n"
             "\tAtomic<i64> entered2 = Atomic<i64>(0);\n"
             "\tAtomic<i64> dtorDone = Atomic<i64>(0);\n"
-            "\tPingCb? scb = null;\n"
+            "\tMutex<Held> held = Mutex<Held>(Held());\n"
             "\ttry {\n"
-            "\t\t{\n"
-            "\t\t\tSlowCap cap = SlowCap(dtorDone);\n"
-            "\t\t\tscb = PingCb((i32 k) => {\n"
-            "\t\t\t\tSlowCap keep = cap;\n"
-            "\t\t\t\tentered2.set(1);\n"
-            "\t\t\t\tif (scb != null) { scb.close(); }\n"
-            "\t\t\t});\n"
-            "\t\t}\n"
-            "\t\tif (scb != null) {\n"
-            "\t\t\tspawn_self_closer(scb);\n"
-            "\t\t\twhile (entered2.get() == 0) { sleep_ms(1); }\n"
-            "\t\t\tsleep_ms(10);\n"
-            "\t\t}\n"
+            "\t\tSlowCap cap = SlowCap(dtorDone);\n"
+            "\t\tvar first = held.lock();\n"
+            "\t\tfirst.value.made = WorkCb((i32 k) => {\n"
+            "\t\t\tSlowCap keep = cap;\n"
+            "\t\t\ttry {\n"
+            "\t\t\t\tvar own = held.lock();\n"
+            "\t\t\t\town.value.made?.close();\n"
+            "\t\t\t} catch (IError e) {}\n"
+            "\t\t\tentered2.set(1);\n"
+            "\t\t});\n"
+            "\t\tWorkCb? made = first.value.made;\n"
+            "\t\tif (made != null) { spawn_self_closer(made); }\n"
             "\t} finally {\n"
-            "\t\tif (scb != null) { scb.close(); }\n"
+            "\t\twhile (entered2.get() == 0) { sleep_ms(1); }\n"
+            "\t\tvar last = held.lock();\n"
+            "\t\tlast.value.made?.close();\n"
             "\t}\n"
             "\ti64 doneAtCloseReturn = dtorDone.get();\n"
             "\tjoin_self_closer();\n"
