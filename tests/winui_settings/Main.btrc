@@ -64,6 +64,9 @@ const i64 UNCOUNTED = 50;
 /// The most objects that a new row may make. It should be none: 65 is what one makes since a row with one control has a box around it, and
 /// the step fails if that grows.
 const i64 KNOWN_OBJECTS = 65;
+/// The most views that may be moved for a new row: its own cell, and all that are seen once in many steps, when the document of a long list goes to
+/// where its scroll bar says.
+const i64 MOST_MOVES = 2;
 /// How many the window does that counts what a new row makes.
 const i64 ROW_STEPS = 1;
 /// How many the window with controls of several sizes does: one for its first pictures, and one for each option.
@@ -443,11 +446,14 @@ class Lists {
 		session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, 1000000.0));
 		session.sync();
 		string first = string.join(self.shownRows(session), ", ");
+		WinUIBackend? backend = session.backend as WinUIBackend?;
 		i64 before = 0;
+		i64 moved = 0;
 		i64 started = 0;
 		for (i64 i = 0; i < UNCOUNTED + COUNTED; i += 1) {
 			if (i == UNCOUNTED) {
 				before = Measure.allocations();
+				moved = backend?.moves || 0;
 				started = Clock.monotonicNanos();
 			}
 			session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, -48.0));
@@ -455,10 +461,11 @@ class Lists {
 		}
 		i64 made = Measure.allocations() - before;
 		f64 each = f64(Clock.monotonicNanos() - started) / 1000.0 / f64(COUNTED);
+		moved = (backend?.moves || 0) - moved;
 		string last = string.join(self.shownRows(session), ", ");
 		Console.print(f"  first {first}, last {last}, {Math.round(each)} microseconds for two rows");
-		bool isKnown = made <= COUNTED * 2 * KNOWN_OBJECTS && first != last;
-		Console.print(f"driver: {COUNTED * 2} new rows{isKnown ? "" : " failed:"} make {made} objects");
+		bool isKnown = made <= COUNTED * 2 * KNOWN_OBJECTS && moved <= COUNTED * 2 * MOST_MOVES && first != last;
+		Console.print(f"driver: {COUNTED * 2} new rows{isKnown ? "" : " failed:"} make {made} objects, and {moved} views are moved");
 		session.backend.closeWindow();
 	}
 

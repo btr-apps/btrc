@@ -27,6 +27,8 @@ class WinUIScroll {
 	f64 knownY = 0.0;
 	/// The nodes in it, which stay at their places in the document while it scrolls.
 	const Vector<Handle<View>> children = [];
+	/// Whether the document has moved since they got their places in it.
+	bool isMoved = false;
 
 	WinUIScroll(ScrollViewer view, Canvas document) {
 		self.view = view;
