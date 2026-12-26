@@ -86,6 +86,7 @@ class Session:
         self.events: list[dict] = []
         self.answers: dict[int, dict] = {}
         self.sent = 0
+        self.started: dict[tuple[int, str], str] = {}  # each process that `look` has seen below this one
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self) -> None:
@@ -93,6 +94,10 @@ class Session:
             size = int(line.split(b":")[1])
             self.process.stdout.readline()
             self.messages.put(json.loads(self.process.stdout.read(size)))
+
+    def look(self) -> None:
+        if self.process.poll() is None:
+            self.started |= below(self.process.pid)
 
     def take(self) -> None:
         message = self.messages.get(timeout=180)
@@ -189,28 +194,28 @@ class Debugger(unittest.TestCase):
         return {name: rest for name, *rest in self.inside(scope["variablesReference"])}
 
     def end(self) -> None:
-        started = below(self.session.process.pid)
+        self.session.look()
         self.session.ask("disconnect")
         self.assertEqual(self.session.process.wait(60), 0)
-        self.assertEqual(self.left(started), {})
+        self.assert_gone(self.session.started)
 
-    def left(self, started: dict) -> dict:
-        """Which of these processes still run after a while."""
+    def assert_gone(self, started: dict) -> None:
+        """Waits until none of these processes runs. One that still does after a while is ended, which is a failure."""
         until = time.monotonic() + 30
-        while (here := {key: name for key, name in started.items() if key in processes()}) and time.monotonic() < until:
+        while (left := {key: name for key, name in started.items() if key in processes()}) and time.monotonic() < until:
             time.sleep(0.05)
-        return here
+        for pid, _ in left:
+            os.kill(pid, signal.SIGKILL)
+        self.assertEqual(left, {})
 
     def finish(self, session: Session) -> None:
-        """Ends a session whose test has failed, with all that is left of it."""
-        started = below(session.process.pid) if session.process.poll() is None else {}
+        """Ends a session in every case, with all that it has started."""
+        session.look()
         session.process.kill()
         session.process.wait()
         session.process.stdin.close()
         session.process.stdout.close()
-        for pid, _ in (left := self.left(started)):
-            os.kill(pid, signal.SIGKILL)
-        self.assertEqual(left, {})
+        self.assert_gone(session.started)
 
     def package_of(self, name: str, text: str) -> Path:
         package = self.package.parent / name
@@ -324,27 +329,30 @@ class Debugger(unittest.TestCase):
 
         def end(state: str, way, *rest) -> None:
             self.run_freely(package)
-            session, started = self.session, below(self.session.process.pid)
-            self.assertTrue(any("Sleepy" in name for name in started.values()), started)
+            session = self.session
+            session.look()
+            self.assertTrue(any("Sleepy" in name for name in session.started.values()), session.started)
             if state != "runs":
                 session.ask("pause", threadId=1)
             if state == "is stopped":
                 self.stopped()
-            way(session, started, *rest)
-            self.assertEqual(self.left(started), {})
+            try:
+                way(session, *rest)
+            finally:
+                self.assert_gone(session.started)
 
-        def without_editor(session: Session, started: dict) -> None:
+        def without_editor(session: Session) -> None:
             session.process.stdin.close()
 
-        def killed(session: Session, started: dict, sign: signal.Signals) -> None:
+        def killed(session: Session, sign: signal.Signals) -> None:
             session.process.send_signal(sign)
 
-        def without_debugger(session: Session, started: dict, *names: str) -> None:
-            for (pid, _), name in started.items():
+        def without_debugger(session: Session, *names: str) -> None:
+            for (pid, _), name in session.started.items():
                 if any(each in name for each in names):
                     os.kill(pid, signal.SIGKILL)
             session.event("terminated")
-            self.assertEqual(self.left({key: name for key, name in started.items() if "Sleepy" in name}), {})
+            self.assert_gone({key: name for key, name in session.started.items() if "Sleepy" in name})
             session.ask("disconnect")
 
         for state in ("runs", "is stopping", "is stopped"):
