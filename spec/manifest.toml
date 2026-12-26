@@ -52,7 +52,9 @@ version = "{text}"
 build = 0
 android.permissions = ['(?a:[A-Za-z]\w*(?:\.[A-Za-z]\w*)*)']
 
-# What the app asks a person for, each with the reason that the system shows. tools/app-facts says what every system calls these.
+# What the app asks a person for, each with the reason that the system shows. tools/app-facts has Apple's names for these, and
+# Library.Interop.Android those of Android. With `bluetooth` and without `location`, an app promises Android that it doesn't find out by
+# Bluetooth where a person is, and then gets no beacons.
 [app.asks]
 microphone = "{text}"
 camera = "{text}"

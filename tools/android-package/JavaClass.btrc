@@ -9,8 +9,9 @@ import Library.Core.Text.UTF8;
 const string CLASSES = "btrc_java";
 const u32 ELF_MAGIC = 0x464C457F;
 
-/// When the superclass's own method runs: never, before the program's, or after it if that one didn't say `true`.
-public enum SuperCall { None, First, UnlessTrue }
+/// When the superclass's own method runs: never, before the program's, or after it if that one didn't say `true`. With `Only` the
+/// program has no method of its own.
+public enum SuperCall { None, First, UnlessTrue, Only }
 
 /// One method, which the program's code replaces.
 public struct JavaMethod {
@@ -80,6 +81,14 @@ public class JavaClass {
 		self.interfaces = parents.sliceFrom(1);
 		self.isMadeBySystem = lines[2] == "system";
 		self.methods = methods;
+		if (self.isActivity) {
+			// The program starts and ends in these, also if it has nothing of its own to do there.
+			for name, descriptor in {"onCreate": "(Landroid/os/Bundle;)V", "onDestroy": "()V"} {
+				if (methods.filter((JavaMethod each) => each.name == name).isEmpty) {
+					methods.push(JavaMethod(name, descriptor, SuperCall.Only));
+				}
+			}
+		}
 	}
 
 	/// The classes that the shared library `data` declares, by their names. `path` is for errors.
