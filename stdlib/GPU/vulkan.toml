@@ -236,6 +236,7 @@ vkResetCommandPool = "VkResult vkResetCommandPool(VkDevice device, VkCommandPool
 vkAllocateCommandBuffers = "VkResult vkAllocateCommandBuffers(VkDevice device, const VkCommandBufferAllocateInfo *pAllocateInfo, VkCommandBuffer *pCommandBuffers);"
 vkBeginCommandBuffer = "VkResult vkBeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBeginInfo *pBeginInfo);"
 vkEndCommandBuffer = "VkResult vkEndCommandBuffer(VkCommandBuffer commandBuffer);"
+vkCmdFillBuffer = "void vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDeviceSize dstOffset, VkDeviceSize size, uint32_t data);"
 vkCmdCopyBuffer = "void vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer, uint32_t regionCount, const VkBufferCopy *pRegions);"
 vkCmdCopyImage = "void vkCmdCopyImage(VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, const VkImageCopy *pRegions);"
 vkCmdCopyBufferToImage = "void vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, const VkBufferImageCopy *pRegions);"

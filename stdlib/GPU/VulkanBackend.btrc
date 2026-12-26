@@ -80,7 +80,12 @@ public class VulkanBackend implements IGPUBackend {
 	public Handle<GPUBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.requireOpen();
 		VkBufferEntry entry = createVkBuffer(self.gpu.memory, byteLength, alignedByteLength, usage);
-		entry.clear();
+		try {
+			entry.start();
+		} catch (IError err) {
+			VkRetired.ofBuffer(0, entry).destroy(self.gpu.memory);
+			throw err;
+		}
 		Handle<GPUBuffer> id = self.resources.addBuffer(byteLength, usage);
 		self.objects.buffers[id] = entry;
 		return id;
@@ -88,20 +93,32 @@ public class VulkanBackend implements IGPUBackend {
 
 	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
 		self.requireOpen();
-		self.objects.buffer(bufferId).write(at, src);
+		self.reachable(bufferId, at == 0 ? src.length : 0).write(at, src);
 	}
 
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
 		self.requireOpen();
-		return self.objects.buffer(bufferId).bytes();
+		return self.reachable(bufferId, 0).bytes();
+	}
+
+	/// A buffer for the CPU to use, of which it writes the first `written` bytes at once. The others have their zeros by
+	/// then: from the CPU, or from the first submission that used the buffer, and only then this waits.
+	private VkBufferEntry reachable(Handle<GPUBuffer> bufferId, i64 written) {
+		VkBufferEntry entry = self.objects.buffer(bufferId);
+		if (entry.sync.unfilled != null) {
+			entry.clearFrom(written);
+		} else if (entry.sync.filledSerial > self.submits.finishedSerial) {
+			self.submits.waitForSerial(entry.sync.filledSerial);
+		}
+		return entry;
 	}
 
 	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
 		self.requireOpen();
-		VkBufferEntry buf = self.objects.buffer(bufferId);
 		if (dst.isEmpty) {
 			return;
 		}
+		VkBufferEntry buf = self.reachable(bufferId, 0);
 		if (buf.cached || dst.length <= VK_DIRECT_READ_BYTES) {
 			self.submits.waitForSerial(buf.sync.lastSerial);
 			buf.read(at, dst);

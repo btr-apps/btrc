@@ -104,6 +104,38 @@ class Buffers {
 		} finally { to.close(); }
 		return wrong;
 	}
+
+	/// How many new buffers lose something that is written after the first bytes, or have more than that. A command reads
+	/// the first bytes, before the write or after it.
+	i64 written(i64[7] sizes) {
+		i64 wrong = 0;
+		GPUBuffer to = self.device.createBuffer(4096, self.usage); try {
+			for size in sizes {
+				for commandFirst in [true, false] {
+					if (size < 4096 + 1000) {
+						continue;
+					}
+					Held made = Held(self.device, size, self.usage);
+					GPUCommandEncoder encoder = self.device.createCommandEncoder();
+					encoder.copyBufferToBuffer(made.buffer.id, 0, to.id, 0, 4096);
+					if (commandFirst) {
+						self.device.queue.submit(encoder.finish());
+						made.buffer.writeBytes(4096, self.pattern.sliceTo(1000));
+					} else {
+						made.buffer.writeBytes(4096, self.pattern.sliceTo(1000));
+						self.device.queue.submit(encoder.finish());
+					}
+					self.open.push(made);
+					MemoryRange<u8> bytes = self.found.sliceTo(size);
+					made.buffer.readInto(0, bytes);
+					bool kept = bytes.subrange(4096, 1000) == self.pattern.sliceTo(1000);
+					bytes.subrange(4096, 1000).fill(0);
+					wrong += kept && isZero(bytes) ? 0 : 1;
+				}
+			}
+		} finally { to.close(); }
+		return wrong;
+	}
 }
 
 bool isZero(MemoryRange<u8> bytes) {
@@ -139,6 +171,9 @@ void check(GPUDevice device, string name, u32 usage) {
 		device.queue.waitIdle();
 		Console.print(f"{name}, read by a command: {buffers.copied(SIZES)}");
 		buffers.close();
+		device.queue.waitIdle();
+		Console.print(f"{name}, written in the middle: {buffers.written(OTHERS)}");
+		buffers.close();
 	}
 	device.queue.waitIdle();
 }
@@ -156,7 +191,7 @@ void main() {
 
 WHEN = ("first", "the same sizes", "other sizes", "while the device works")
 EXPECTED = [f"{name}, {when}: 0" for name in ("storage", "upload", "readback", "vertices")
-            for when in (WHEN + ("read by a command",) if name == "storage" else WHEN)]
+            for when in (WHEN + ("read by a command", "written in the middle") if name == "storage" else WHEN)]
 
 
 class NewBuffers(GpuCase):

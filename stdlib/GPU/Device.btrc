@@ -137,7 +137,8 @@ public class GPUBuffer {
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
 	/// Copies `src` into this buffer from byte `at` on. It doesn't wait for the GPU, so the caller makes sure that no
-	/// submission in flight uses those bytes.
+	/// submission in flight uses those bytes. Only if one is the first that uses a new buffer, which nobody wrote to
+	/// before, this may wait until the GPU has filled the buffer with zeros.
 	public void writeBytes(i64 at, const MemoryRange<u8> src) {
 		self.requireBytes(at, src.length);
 		if (!src.isEmpty) {

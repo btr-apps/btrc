@@ -19,7 +19,7 @@ import Library.GPU.VulkanSets;
 import Library.GPU.VulkanSwapchain;
 import Library.GPU.VulkanSync;
 
-// How many zeros a new buffer gets at a time.
+// How many zeros the CPU writes at a time. A new buffer that is larger gets its zeros from the GPU.
 const i64 VK_ZEROS_BYTES = 65536;
 
 /// A Vulkan buffer that the CPU can reach for as long as it exists.
@@ -66,11 +66,26 @@ class VkBufferEntry {
 		self.mapped.copyBytesRangeAt(self.place.offset + at, dst, 0, dst.length);
 	}
 
-	/// Writes zeros to all of it. The memory may have what a closed resource left there.
-	void clear() {
-		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(Math.min(self.alignedByteLength, VK_ZEROS_BYTES));
-		for (i64 at = 0; at < self.alignedByteLength; at += zeros.length) {
+	/// Writes zeros from `start` to the end. The memory may have what a closed resource left there.
+	void clearFrom(i64 start) {
+		self.sync.unfilled = null;
+		i64 length = self.alignedByteLength - start;
+		if (length <= 0) {
+			return;
+		}
+		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(Math.min(length, VK_ZEROS_BYTES));
+		for (i64 at = start; at < self.alignedByteLength; at += zeros.length) {
 			self.write(at, zeros.sliceTo(Math.min(zeros.length, self.alignedByteLength - at)));
+		}
+	}
+
+	/// Sees to the zeros of a new buffer. The GPU fills a large one before its first use, which costs nothing if the app
+	/// writes all of it first.
+	void start() {
+		if (self.alignedByteLength > VK_ZEROS_BYTES) {
+			self.sync.unfilled = self.buffer;
+		} else {
+			self.clearFrom(0);
 		}
 	}
 }

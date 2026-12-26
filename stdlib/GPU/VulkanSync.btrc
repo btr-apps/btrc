@@ -6,6 +6,8 @@ import Library.GPU.VulkanHelpers;
 
 // Image barriers recorded together before one `vkCmdPipelineBarrier`.
 const i64 VK_BARRIER_BATCH = 64;
+// As a size in Vulkan: up to the end of the buffer.
+const u64 VK_TO_THE_END = ~u64(0);
 
 /// The barrier that one use needs.
 struct VkWait {
@@ -51,6 +53,10 @@ class VkSyncTrack {
 	i64 lastSerial = 0;
 	// What the first submission that uses a swapchain image waits for.
 	VkSemaphore? acquired = null;
+	// A buffer that still has what a closed one left in its memory. The first submission that uses it fills it with zeros.
+	VkBuffer? unfilled = null;
+	// The submission that did.
+	i64 filledSerial = 0;
 
 	VkSyncTrack(i64 subresources) {
 		MemoryRange<VkSyncState> now = MemoryRange.allocate<VkSyncState>(subresources);
@@ -69,6 +75,15 @@ class VkSyncTrack {
 		self.states.fill(start);
 		self.wholeStages = 0;
 		self.acquired = semaphore;
+	}
+
+	/// Notes that the buffer is filled in front of its first use, which so needs a barrier.
+	void filled() {
+		VkUse fill = VkUse.copyTarget();
+		VkSyncState now = VkSyncState();
+		now.writeStages = fill.stages;
+		now.writeAccess = fill.access;
+		self.states[0] = now;
 	}
 
 	/// Records `use` of one subresource and returns the barrier it needs, to be emitted with `batch`, or null.
@@ -126,6 +141,8 @@ class VkSyncTrack {
 /// `vkCmdEndRendering`.
 class VkSyncRecorder {
 	const Vector<VkSyncTrack> used;
+	// The buffers that get their zeros before the next barrier.
+	const Vector<VkBuffer> unfilled;
 	const VkImageMemoryBarrier images;
 	const VkMemoryBarrier memory;
 	i64 imageCount = 0;
@@ -139,6 +156,7 @@ class VkSyncRecorder {
 
 	VkSyncRecorder() {
 		self.used = Vector<VkSyncTrack>(64);
+		self.unfilled = Vector<VkBuffer>(16);
 		VkImageMemoryBarrier images = VkImageMemoryBarrier(VK_BARRIER_BATCH);
 		for (i64 i = 0; i < VK_BARRIER_BATCH; i += 1) {
 			images[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -149,9 +167,16 @@ class VkSyncRecorder {
 	}
 
 	private void track(VkSyncTrack t) {
-		if (!t.recording) {
-			t.save();
-			self.used.push(t);
+		if (t.recording) {
+			return;
+		}
+		t.save();
+		self.used.push(t);
+		VkBuffer? buffer = t.unfilled;
+		if (buffer != null) {
+			self.unfilled.push(buffer);
+			t.filled();
+			self.bufferWritten = true;
 		}
 	}
 
@@ -225,11 +250,15 @@ class VkSyncRecorder {
 		self.imageCount += 1;
 	}
 
-	/// Emits every collected barrier.
+	/// Emits every collected barrier, after the zeros of the new buffers that wait for one.
 	void flush(VkCommandBuffer cb) {
 		if (!self.memoryPending && self.imageCount == 0) {
 			return;
 		}
+		for buffer in self.unfilled {
+			vkCmdFillBuffer(cb, buffer, 0, VK_TO_THE_END, 0);
+		}
+		self.unfilled.clear();
 		self.memory.srcAccessMask = self.srcAccess;
 		self.memory.dstAccessMask = self.dstAccess;
 		self.images.length = self.imageCount;
@@ -264,6 +293,10 @@ class VkSyncRecorder {
 			t.recording = false;
 			t.lastSerial = serial;
 			t.acquired = null;
+			if (t.unfilled != null) {
+				t.unfilled = null;
+				t.filledSerial = serial;
+			}
 		}
 		self.used.clear();
 	}
@@ -274,6 +307,7 @@ class VkSyncRecorder {
 			t.restore();
 		}
 		self.used.clear();
+		self.unfilled.clear();
 		self.nextBatch();
 		self.bufferWritten = false;
 	}
