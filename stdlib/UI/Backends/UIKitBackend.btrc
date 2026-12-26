@@ -15,6 +15,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{Menu, UIKitServices};
+import Library.UI.Question;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ValueText, ViewTree};
@@ -25,7 +26,7 @@ import Library.UI.Virtual.ViewportMode;
 /// Closer places in a content are the same one.
 const f64 SAME_PLACE = 0.01;
 
-public class UIKitBackend implements IUIBackend, IFrameCapture {
+public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	const UIKitWindow window;
@@ -542,7 +543,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.sheets.follow(tree, handle, peer.view);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
-			self.fields.showFocus(handle, peer, tree.isFocused(handle));
+			self.fields.showFocus(handle, peer, tree.isFocused(handle), self.sheets);
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
@@ -887,7 +888,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	@noThrow void giveKeys() {
-		self.fields.giveKeys();
+		self.fields.giveKeys(self.sheets);
 	}
 
 	/// Tells the app that a person has pulled down the sheet of the popover `node`.
@@ -902,10 +903,20 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Draws the window as it is now, with what the system draws itself.
+	public bool showQuestion(Question question) {
+		self.ensureOpen();
+		self.sheets.ask(question);
+		return true;
+	}
+
+	@noThrow public void closeQuestion() {
+		self.askForFrame();
+	}
+
+	/// Draws the window as it is now, with what the system draws itself, and what lies over it.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
-		captureView(self.window.root, self.window.contentSize, self.scale, into);
+		captureView(self.window.whole, self.window.contentSize, self.scale, into);
 	}
 
 	/// The name of the class of UIKit that shows `handle`, or null if it has no view.

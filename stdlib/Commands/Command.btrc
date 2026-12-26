@@ -4,7 +4,12 @@
 import Library.Core.Data.JSON;
 
 /// What kind of value a parameter takes.
-public enum ParameterKind : u8 { Text = 0, Integer = 1, Number = 2, Flag = 3, List = 4, Object = 5 }
+public enum ParameterKind : u8 {
+	Text = 0, Integer = 1, Number = 2, Flag = 3, List = 4, Object = 5,
+	/// A password, a token or another text that isn't for everybody. `CommandArguments.secret` gives it as a `SecretText`. The journal, the
+	/// errors of `Commands` and `CommandArguments.values` never have it, and a command line asks for it.
+	Secret = 6,
+}
 
 /// One parameter of a command.
 public struct CommandParameter {
@@ -20,6 +25,9 @@ public struct CommandParameter {
 	public const bool positional;
 
 	public CommandParameter(string name, ParameterKind kind = ParameterKind.Text, bool required = true, string description = "", JSONValue? fallback = null, string letter = "", bool positional = false) {
+		if (kind == ParameterKind.Secret && (fallback != null || positional)) {
+			throw InvalidArgumentError(f"'{name}' is secret, so it has no fallback and no place on a command line");
+		}
 		self.name = name;
 		self.kind = kind;
 		self.required = required && fallback == null;
@@ -32,7 +40,7 @@ public struct CommandParameter {
 	/// The name of a kind in a JSON Schema.
 	@inline @noThrow public static string schemaType(ParameterKind kind) {
 		switch (kind) {
-			case ParameterKind.Text:
+			case ParameterKind.Text, ParameterKind.Secret:
 				return "string";
 			case ParameterKind.Integer:
 				return "integer";
@@ -47,10 +55,13 @@ public struct CommandParameter {
 		}
 	}
 
+	/// Whether its option on a command line stands alone, as `--hidden` does.
+	bool takesNoValue { get => self.kind == ParameterKind.Flag || self.kind == ParameterKind.Secret; }
+
 	/// Whether `value` is of this parameter's kind. A whole number is one of kind Number too.
 	@noThrow public bool accepts(JSONValue value) {
 		switch (self.kind) {
-			case ParameterKind.Text:
+			case ParameterKind.Text, ParameterKind.Secret:
 				return JSON.asString(value) != null;
 			case ParameterKind.Integer:
 				return JSON.asInt(value) != null;
@@ -73,6 +84,9 @@ public struct CommandParameter {
 		JSONValue? fallback = self.fallback;
 		if (fallback != null) {
 			made["default"] = fallback;
+		}
+		if (self.kind == ParameterKind.Secret) {
+			made["writeOnly"] = JSONValue.Bool(true);
 		}
 		return JSONValue.Object(made);
 	}
