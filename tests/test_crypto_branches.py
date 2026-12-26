@@ -23,6 +23,7 @@ from manifests import here, manifest
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
+import Library.Core.Text.SecretText;
 import Library.Crypto.{AESGCM, BigInt, ChaCha20, ConstantTime, Digest, Ed25519, Errors, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, Poly1305, RSA};
 import Library.Crypto.{PBKDF2, SecretStream, SHA3, X25519, X509Key};
 import Library.Net.TLSKeySchedule;
@@ -90,7 +91,7 @@ void compare(MemoryRange<u8> key, MemoryRange<u8> text, i64 changed) {
 	mac[changed] ^= 1;
 	MemoryRange<u8> tag = Poly1305.compute(key, text);
 	tag[changed & 15] ^= 1;
-	Console.print(f"{ConstantTime.equals(key, other)} {HMAC.verify(HashAlgorithm.SHA256, key, text, mac)} {Poly1305.verify(key, text, tag)}");
+	Console.print(f"{ConstantTime.equals(key, other)} {SecretText(key) == SecretText(other)} {HMAC.verify(HashAlgorithm.SHA256, key, text, mac)} {Poly1305.verify(key, text, tag)}");
 }
 
 /// Refuses the last message of TLS's handshake, in which one byte is wrong, as the handshake does. Both sides make it from a secret.
@@ -298,6 +299,11 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
             self.same_branches("password", (pick.randbytes(length).hex(),), (pick.randbytes(length).hex(),))
         for changed in ("01", "1f"):
             self.same_branches("finished", (pick.randbytes(32).hex(), "00"), (pick.randbytes(32).hex(), changed), same_result=True)
+
+    def test_comparisons(self) -> None:
+        pick = random.Random(13)
+        for changed in ("01", "0f", "10", "1f"):
+            self.same_branches("compare", (*(key := (pick.randbytes(32).hex(), pick.randbytes(100).hex())), "00"), (*key, changed), same_result=True)
 
     def test_a_private_key_in_pem(self) -> None:
         def pem(seed: bytes) -> str:
