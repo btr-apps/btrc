@@ -27,7 +27,7 @@ class Safari(Web):
         self.phone.start()
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
-        with alone(HOME / "iphone/screen"), Page(program, arguments, room) as page:
+        with alone(HOME / "iphone/screen"), Page(program, arguments, room, variables) as page:
             xcrun("simctl", "openurl", PHONE, page.url)
             return page.result(timeout, streams, lambda: "Safari sent no result")
 

@@ -12,7 +12,7 @@ import Library.Image.Image;
 import Library.Testing.Test;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.LayoutAlign;
@@ -271,7 +271,7 @@ void state(UISession session, i64 cleared, string what) {
 }
 
 void drag(UISession session, DragPhase phase, f64 distance) {
-	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Point(242.0 + distance, 90.0)));
+	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Pointer(Point(242.0 + distance, 90.0))));
 	session.sync();
 }
 
