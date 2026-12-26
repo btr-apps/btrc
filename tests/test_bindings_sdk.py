@@ -775,8 +775,9 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 self.assertEqual(r_tu.unit.types["dispatch_object_t"].kind, "union_agg", tu_hdr)
                 if "int transparent_union" in tu_hdr:
                     self.assertIn("transparent_union", r_tu.unit.functions)
-                with self.assertRaises(conventions.BindingError, msg=tu_hdr):
-                    bound(convs_l["apple"], r_tu.unit, ["f1"])
+                # C gets the whole union, and not the pointer in it.
+                self.assertIn('raw_f1(@abiInside("dispatch_object_t") Address<u8> o)',
+                              bound(convs_l["apple"], r_tu.unit, ["f1"]), tu_hdr)
             # Round-25/26 ReDoS, Unicode-digit, and targeted `_replay_defs` speed guards.
             import time as _time
             t0 = _time.process_time()  # other programs on the computer don't count

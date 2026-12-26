@@ -479,7 +479,6 @@ class BindCallbackTests(unittest.TestCase):
         """Verifies opt-in `wide_text` (`LPCWSTR` -> `const MemoryRange<u16>` + NUL check) and `wsa`/`invalidWin`/`nullWin`."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         rw = HeaderReader(convs["windows"], type_ranges=tr)
@@ -656,7 +655,6 @@ class BindCallbackTests(unittest.TestCase):
         # 4. mid_const alias: preserves `char * const *` / `const char * const *` AND blocks read-only `const my_file_t *` out_handle (M9).
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         rp = HeaderReader(convs["posix"], type_ranges=tr)
@@ -793,7 +791,6 @@ class BindCallbackTests(unittest.TestCase):
         """Verifies ObjC @property setter synthesis, unify handles, and enum returns."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         objc_hdr = (
@@ -826,7 +823,11 @@ class BindCallbackTests(unittest.TestCase):
         self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
         src = bound(unified, r1.unit, ["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
                                        "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"])
-        print("UI", src)
+        for function in ("f64 NSView_alphaValue(NSView target)", "void NSView_setAlphaValue(NSView target, f64 alphaValue)",
+                         "void NSView_applyLevel(NSView target, i64 level)", "i64 NSView_activationPolicy(NSView target)",
+                         "void NSView_addSubview(NSView target, NSView subview)", "NSView? NSButton_makeButton()"):
+            self.assertIn(f"public {function} {{", src)
+
     def test_send_soundness_for_structs_and_handles(self):
         """A handle that is closed or consumed must stay non-@send (E0136), and a C struct may go to another thread."""
         hdr = (

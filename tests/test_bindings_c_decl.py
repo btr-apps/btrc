@@ -25,7 +25,6 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         loaded = bjobs.language({"language": str(ROOT / "spec"), "identity": "bind-c-decl-test"})
-        cls.surf = conventions.load_surface(loaded)
         cls.convs = conventions.load_conventions(loaded)
         mac = bjobs.language({"language": str(ROOT / "spec"), "identity": "bind-c-decl-test", "target": "macos"})
         cls.convs["apple"] = cls.convs["apple"].compiled_for(mac.targets, "macos", [])
@@ -441,7 +440,9 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertEqual(r_init.unit.consts["X"].value, "10")
         self.assertEqual([f.name for f in r_init.unit.tags["RealS"].fields], ["a", "b"])
         self.assertEqual([f.name for f in r_init.unit.tags["RealU"].fields], ["p"])
-        self._refused("apple", "union RealU { void *p; } __attribute__((__transparent_union__));\nvoid f(union RealU x);\n")
+        _, real_u = self._classify("apple", "union RealU { void *p; } __attribute__((__transparent_union__));\nvoid f(union RealU x);\n", ["f"])
+        self.assertIn("public class RealU {", real_u)
+        self.assertIn('raw_f(@abiInside("union RealU") Address<u8> x)', real_u)
         # Round-38: depth-0 `{` scan in split_fn_proto preserves return ownership/nullability/avail and rejects `= 0`.
         r_fn = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_fn.read_text(
@@ -565,11 +566,12 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertNotIn("S2", r_sc.unit.consts)
 
     def read_beside_plain(self, target, text, names=()):
-        """What the reader made of `text`, the processor time it took, and the time for 4,000 plain typedefs measured beside it: the
-        load of the computer makes both slower. Each is the best of three. The plain ones take 60 ms on an M1 Max."""
+        """What the reader made of `text`, the processor time it took, and the time for 16,000 plain typedefs measured beside it: the
+        load of the computer makes both slower. Each is the best of three. The plain ones take 120 ms on the PC, whose clock for a
+        process has steps of 10 ms."""
         took = {}
         for _ in range(3):
-            for each in ("\n".join(f"typedef int T_{i};" for i in range(4000)) + "\n", text):
+            for each in ("\n".join(f"typedef int T_{i};" for i in range(16000)) + "\n", text):
                 t0 = spent()
                 reader = HeaderReader(self.convs[target], type_ranges=self.tr)
                 reader.read_text(each, names=names if each is text else [])
@@ -589,7 +591,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "#if " + "!" * 1500 + "1\nint x;\n#endif\n",
         ):
             _, took, plain = self.read_beside_plain("apple", src)
-            self.assertLess(took, plain * 8, src[:40])
+            self.assertLess(took, plain * 4, src[:40])
         # Adversarial O(N) scaling guards (no cubic/quadratic blowup).
         nested = "16"
         for k in range(200):
@@ -791,7 +793,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("unclosed_str_3000", "windows", '"' + '\\"' * 3000 + '\\', None),
         ):
             r, took, plain = self.read_beside_plain(cn, src, [check_c[0]] if check_c else [])  # as a binding does
-            self.assertLess(took, plain * 8, label)
+            self.assertLess(took, plain * 4, label)
             if check_c is not None:
                 self.assertEqual(r.unit.consts[check_c[0]].value, check_c[1], label)
         # Live macOS SDK cleanliness: dispatch, NSException, Metal, AppKit (incl. umbrella), CoreGraphics.

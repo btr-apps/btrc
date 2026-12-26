@@ -41,7 +41,6 @@ class BindingGeneratorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "bindings-unit"})
-        cls.surf = conventions.load_surface(cls.loaded)
         cls.convs = conventions.load_conventions(cls.loaded)
         cls.type_ranges = {name: (t.lowest, t.highest) for name, t in cls.loaded.types.items()
                            if t.lowest is not None and t.highest is not None and t.mantissa is None}
