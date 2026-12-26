@@ -114,6 +114,9 @@ class GtkTextMeasurer implements ITextMeasurer {
 		}
 	}
 
+	/// How high one line of the usual text is. A new label has the font of now, since GTK tells one outside of a window of no change.
+	f64 lineHeight { get => naturalSize(need(gtk_label_new(""), "gtk_label_new")).height; }
+
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
 		GtkObject? widget = self.widgets[control];
 		if (widget == null) {

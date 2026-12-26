@@ -547,7 +547,7 @@ symbols = [
 	"gtk_entry_new", "gtk_entry_set_placeholder_text", "gtk_search_entry_new", "gtk_search_entry_set_placeholder_text", "gtk_editable_set_text",
 	"gtk_editable_get_text", "gtk_editable_set_position", "gtk_scale_new_with_range", "gtk_scale_set_draw_value", "gtk_range_set_value",
 	"gtk_range_set_range", "gtk_range_set_round_digits", "gtk_range_get_value", "gtk_range_get_adjustment", "gtk_switch_new", "gtk_switch_set_active",
-	"gtk_switch_get_active", "gtk_string_list_new", "gtk_drop_down_new", "gtk_drop_down_set_model", "gtk_drop_down_set_selected",
+	"gtk_switch_get_active", "gtk_expander_new", "gtk_expander_set_expanded", "gtk_expander_get_expanded", "g_dgettext", "gtk_string_list_new", "gtk_drop_down_new", "gtk_drop_down_set_model", "gtk_drop_down_set_selected",
 	"gtk_drop_down_get_selected", "gtk_progress_bar_new", "gtk_progress_bar_set_fraction", "gtk_progress_bar_get_fraction", "gtk_level_bar_new",
 	"gtk_level_bar_set_min_value", "gtk_level_bar_set_max_value", "gtk_level_bar_set_value", "gtk_level_bar_get_value",
 	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_image_set_pixel_size",
@@ -586,7 +586,7 @@ symbols = [
 [native.bindings.resources.GtkObject]
 types = [
 	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
-	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkStringList",
+	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
 	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
 	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
 	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider",
@@ -660,6 +660,8 @@ gtk_entry_new.thread = "ui"
 gtk_search_entry_new.thread = "ui"
 gtk_scale_new_with_range.thread = "ui"
 gtk_switch_new.thread = "ui"
+gtk_expander_new = { thread = "ui", parameters = { label = "null" } }
+g_dgettext.thread = "ui"
 gtk_progress_bar_new.thread = "ui"
 gtk_level_bar_new.thread = "ui"
 gtk_image_new.thread = "ui"

@@ -7,7 +7,7 @@ import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Backends.GtkLibrary;
 import Library.UI.ControlCatalog;
-import Library.UI.Layout.FormLook;
+import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.RawGtk;
 import Library.UI.ThemeCatalog;
@@ -26,6 +26,16 @@ const f64 PAGE_DOWN = 24.0;
 const f64 ROW_HEIGHT = 50.0;
 const f64 ROW_ACROSS = 12.0;
 const f64 ROW_DOWN = 6.0;
+/// The room between its controls, and how round its buttons, its cards and its windows are. Popovers and dialogs are as round as windows.
+const f64 CONTROL_GAP = 6.0;
+const f64 BUTTON_CORNER = 9.0;
+const f64 CARD_CORNER = 12.0;
+const f64 WINDOW_CORNER = 15.0;
+/// How high a row of its sidebars is at least, and the room above and below the text of a higher one.
+const f64 LEAST_ROW = 36.0;
+const f64 ROW_ROOM = 8.0;
+/// A dialog of libadwaita makes the window darker with the color of its shadows, twice as strong.
+const f64 DIALOG_SHADE = 2.0;
 
 /// The names of the colors, and the group of a form, which libadwaita has itself.
 string plainColors() {
@@ -35,6 +45,7 @@ string plainColors() {
 		"@define-color view_bg_color @theme_base_color;",
 		"@define-color card_bg_color @theme_base_color;",
 		"@define-color card_shade_color alpha(@theme_fg_color, 0.1);",
+		"@define-color shade_color alpha(black, 0.07);",
 		"@define-color accent_bg_color @theme_selected_bg_color;",
 		"@define-color accent_fg_color @theme_selected_fg_color;",
 		"@define-color accent_color @theme_selected_bg_color;",
@@ -166,7 +177,10 @@ string controlSheet() {
 		"levelbar.btrc block.critical { background-color: @error_bg_color; }",
 		".btrc-sidebar { background-color: @sidebar_bg_color; }",
 		".btrc-toolbar { background-color: @headerbar_bg_color; }",
-		".btrc-popover { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05), 0 0 0 1px alpha(black, 0.05); }",
+		// Inside the edges, since a view above it in the tree may cut off what is outside.
+		".btrc-focus { outline: 2px solid alpha(@accent_color, 0.5); outline-offset: -2px; }",
+		".btrc-shade { color: @shade_color; }",
+		".btrc-popover { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 15px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05), 0 0 0 1px alpha(black, 0.05); }",
 		".btrc-sheet { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 15px; box-shadow: 0 3px 9px 1px alpha(black, 0.5), 0 0 0 1px alpha(black, 0.15); }",
 		".btrc-osd { background-color: alpha(@popover_bg_color, 0.92); color: @popover_fg_color; border-radius: 12px; }",
 	], "\n");
@@ -175,7 +189,7 @@ string controlSheet() {
 /// What high contrast adds: edges around the backend's own boxes, and around all that a person can use where GTK `isOld` and does
 /// nothing for it itself.
 string contrastSheet(bool isOld) {
-	string boxes = ".btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }";
+	string boxes = ".btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }\n.btrc-focus { outline-color: alpha(@accent_color, 0.8); }";
 	return isOld ? f"{boxes}\n.card \{ box-shadow: 0 0 0 1px currentColor; \}\nbutton.btrc, entry.btrc, dropdown.btrc > button, toggle-group.btrc, scale.btrc > trough, switch.btrc \{ box-shadow: inset 0 0 0 1px currentColor; \}" : boxes;
 }
 
@@ -287,13 +301,21 @@ class GtkLooks {
 		if (known != null) {
 			return known;
 		}
-		// A new one, since GTK tells a widget outside of a window nothing of another theme.
-		GtkObject probe = need(gtk_label_new(""), "gtk_label_new");
-		gtk_widget_add_css_class(probe, probeClass(ink));
-		GdkRGBA found = gtk_widget_get_color(probe);
+		GdkRGBA found = GtkLooks.found(probeClass(ink));
 		Color color = Color(channelOf(found.red), channelOf(found.green), channelOf(found.blue), channelOf(found.alpha));
 		self.colors[ink] = color;
 		return color;
+	}
+
+	/// How dark a dialog makes the window, from 0 to 1.
+	f64 dimming { get => Math.min(1.0, f64(GtkLooks.found("btrc-shade").alpha) * DIALOG_SHADE); }
+
+	/// The color that the class `name` gives a text.
+	private static GdkRGBA found(string name) {
+		// A new one, since GTK tells a widget outside of a window nothing of another theme.
+		GtkObject probe = need(gtk_label_new(""), "gtk_label_new");
+		gtk_widget_add_css_class(probe, name);
+		return gtk_widget_get_color(probe);
 	}
 
 	/// The theme has other colors now.
@@ -375,6 +397,11 @@ class GtkLooks {
 			gtk_style_context_remove_provider_for_display(Gtk.display(), before);
 		}
 	}
+}
+
+/// The room and the corners of libadwaita, and rows with room for a text of `lineHeight`. A popover is the same in a window of any width.
+ViewLook roomLook(f64 lineHeight, f64 dimming) {
+	return ViewLook(CONTROL_GAP, PAGE_ACROSS, Insets.uniform(CONTROL_GAP), BUTTON_CORNER, CARD_CORNER, WINDOW_CORNER, rowHeight = Math.max(LEAST_ROW, lineHeight + 2.0 * ROW_ROOM), sheetsBelow = 0.0, dimming = dimming);
 }
 
 /// As `AdwPreferencesPage` lays out its groups, also where there is no libadwaita.

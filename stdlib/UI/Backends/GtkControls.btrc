@@ -16,17 +16,24 @@ const f64 LEVEL_CRITICAL_RATIO = 0.9;
 const u32 NOTHING_CHOSEN = 0xFFFFFFFF;
 /// How many digits a slider rounds its value to: none.
 const i32 NO_ROUNDING = -1;
+/// What GTK calls the texts that it shows itself, which it has in many languages.
+const string GTK_WORDS = "gtk40";
 /// How far a slider goes with an arrow key, as a part of its range.
 const f64 SLIDER_STEP = 0.01;
 
 /// Whether GTK handles the presses on a control of this `kind`.
 @inline @realtime bool isGtkControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isGtkField(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isGtkField(kind);
 }
 
 /// Whether a person types text into a control of this `kind`.
 @inline @realtime bool isGtkField(ControlKind kind) {
 	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether GTK's switch, or its button that opens a row, is on.
+bool isOnNow(ControlKind kind, GtkObject widget) {
+	return (kind == ControlKind.Switch ? gtk_switch_get_active(widget) : gtk_expander_get_expanded(widget)) != 0;
 }
 
 /// Several choices beside each other: libadwaita's `AdwToggleGroup`, or GTK's own buttons, of which one stays down.
@@ -136,6 +143,9 @@ GtkObject makeControl(ControlKind kind) {
 			GtkObject made = need(gtk_switch_new(), "gtk_switch_new");
 			gtk_widget_set_halign(made, code(GTK_ALIGN_START()));
 			return atOwnHeight(made);
+		case ControlKind.Disclosure:
+			// Without a label and without content, only the arrow is left, and GTK tells a screen reader whether it's open.
+			return atOwnHeight(need(gtk_expander_new(), "gtk_expander_new"));
 		case ControlKind.Picker:
 			return need(gtk_drop_down_new(), "gtk_drop_down_new");
 		case ControlKind.ProgressIndicator:
@@ -158,6 +168,8 @@ string? signalOf(ControlKind kind) {
 			return "clicked";
 		case ControlKind.Switch:
 			return "notify::active";
+		case ControlKind.Disclosure:
+			return "notify::expanded";
 		case ControlKind.Slider:
 			return "value-changed";
 		case ControlKind.Picker:
@@ -271,6 +283,10 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 		if ((dirtyMask & PROP_BIT_CHECKED) != 0) {
 			gtk_switch_set_active(widget, tree.isChecked(node) ? 1 : 0);
 		}
+	} else if (kind == ControlKind.Disclosure) {
+		if ((dirtyMask & PROP_BIT_CHECKED) != 0) {
+			gtk_expander_set_expanded(widget, tree.isChecked(node) ? 1 : 0);
+		}
 	} else if (kind == ControlKind.Picker) {
 		Vector<string> options = tree.optionsOf(node);
 		if ((dirtyMask & (PROP_BIT_OPTIONS | PROP_BIT_TITLE)) != 0) {
@@ -343,6 +359,23 @@ void speakState(GtkObject widget, i64 state, bool? isOn) {
 	} else {
 		gtk_accessible_say_state(widget, code(state), isOn ? 1 : 0, -1);
 	}
+}
+
+/// The properties that change what a screen reader calls a node of this `kind`.
+u64 nameBits(ControlKind kind) {
+	return PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | (kind == ControlKind.Disclosure ? PROP_BIT_CHECKED : 0);
+}
+
+/// What a screen reader calls `node`: the app's name, or for the button that opens a row GTK's own word in the language of the person.
+string readerNameOf(ViewTree tree, Handle<View> node, ControlKind kind) {
+	string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
+	if (!spoken.isEmpty) {
+		return spoken;
+	}
+	if (kind == ControlKind.Disclosure) {
+		return g_dgettext(GTK_WORDS, tree.isChecked(node) ? "Close" : "Expand") || "";
+	}
+	return kind == ControlKind.Section || kind == ControlKind.Row ? tree.titleOf(node) : "";
 }
 
 /// Says to a screen reader what `widget` is called.

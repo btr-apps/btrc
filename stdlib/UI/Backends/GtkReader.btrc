@@ -33,10 +33,10 @@ public struct GtkReader {
 		return peer.kind == ControlKind.Button ? gtk_button_get_label(peer.widget) : isGtkField(peer.kind) ? gtk_editable_get_text(peer.widget) : null;
 	}
 
-	/// Whether GTK's switch for `handle` is on, or null for another view.
+	/// Whether GTK's switch for `handle` is on, or its button that opens a row, or null for another view.
 	public bool? switchStateOf(Handle<View> handle) {
 		NodePeer? peer = self.peerOf(handle);
-		return peer == null || peer.kind != ControlKind.Switch ? null : gtk_switch_get_active(peer.widget) != 0;
+		return peer == null || peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure ? null : isOnNow(peer.kind, peer.widget);
 	}
 
 	/// The number of the choice that GTK shows in a picker or a segmented control, or null for another view.
