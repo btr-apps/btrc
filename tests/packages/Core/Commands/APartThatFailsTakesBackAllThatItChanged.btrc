@@ -15,7 +15,7 @@ import Library.Testing.{Expect, Test};
 		list.changeItem(list.keyAt(0), (_old) => text);
 		list.add(text);
 	};
-	Function<string()> now = () => f"{name.value} {list.get(0)} {list.length}";
+	@ui Function<string()> now = () => f"{name.value} {list.get(0)} {list.length}";
 	commands.register(Command("fails"), (_args) => {
 		write("inner");
 		write("inner twice");
