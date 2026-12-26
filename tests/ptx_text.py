@@ -92,6 +92,7 @@ class Text:
             assert each in self.labels, f"{line}: no such label"
         elif what == "memory":
             assert re.fullmatch(r"\[.*\]", each), f"{line}: {each} is no address"
+            assert re.fullmatch(r"\[[%\w]+(\+\d+(\*\d+)?)?(,.*)?\]", each), f"{line}: an address has one register or parameter, and a number"
             for n, name in enumerate(re.findall(r"%\w+|\bp\d+", each)):  # an address, then the coordinates of a texel
                 self.operand(name, "any" if name[0] == "p" else 32 if n else 64, line, False)
         elif each[0] in "-0123456789":
