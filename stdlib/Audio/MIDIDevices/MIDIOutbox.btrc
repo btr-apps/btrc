@@ -118,7 +118,14 @@ class OutputLine {
 	}
 
 	@send ~OutputLine() {
-		self.finish();
+		MIDIConnection? connection = self.connection;
+		if (connection != null) {
+			try {
+				connection.cancel();
+				self.sent.end(connection);
+			} catch (IError gone) {}
+			connection.close();
+		}
 	}
 
 	i64 number { get => self.outbox.number; }
@@ -131,26 +138,23 @@ class OutputLine {
 		}
 	}
 
-	/// Ends all notes and lets go of the device. Another one can follow.
+	/// Sends what the app gave just before, ends all notes and lets go of the device. What was meant for later is dropped. Another device can
+	/// follow.
 	void close() {
-		self.finish();
-		self.connection = null;
-		self.waiting = [];
-		self.sent.clear();
-	}
-
-	@noThrow private void finish() {
 		MIDIConnection? connection = self.connection;
 		if (connection == null) {
 			return;
 		}
 		try {
-			self.gather();
 			connection.cancel();
-			self.pass(connection, Clock.monotonicNanos()); // What the app sent just before still goes out.
+			self.gather();
+			self.pass(connection, Clock.monotonicNanos());
 			self.sent.end(connection);
 		} catch (IError gone) {} // A device that was pulled out makes no sound any more.
 		connection.close();
+		self.connection = null;
+		self.waiting = [];
+		self.sent.clear();
 	}
 
 	/// Puts what has come among what waits, by its time.
@@ -174,7 +178,13 @@ class OutputLine {
 			connection.send(self.waiting[count]);
 			count += 1;
 		}
-		self.waiting.removeWhere((each) => each.time <= due);
+		if (count > 0) {
+			Vector<MIDIMessage> left = [];
+			for (i64 i = count; i < self.waiting.length; i += 1) {
+				left.push(self.waiting[i]);
+			}
+			self.waiting = left;
+		}
 	}
 
 	/// Sends what is there. What comes while no device is open is lost: nobody wants to hear it later.
