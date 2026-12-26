@@ -166,6 +166,9 @@ methods = { record = "struct spa_interface", table = "cb.funcs", functions = "st
 pw_thread_loop_lock.blocking = "threadWait"
 pw_thread_loop_stop.blocking = "threadWait"
 pw_thread_loop_destroy.blocking = "threadWait"
+# It ends the thread that plays, and the other two wait until that thread has left the node.
+pw_context_destroy.blocking = "threadWait"
+pw_stream_destroy.blocking = "threadWait"
 
 [native.bindings.overrides.pw_data_loop_invoke]
 parameters = { data = "nullable_raw_buffer" }
@@ -198,6 +201,7 @@ status = "negative"
 parameters = { arg4 = "nullable" }
 
 [native.bindings.overrides.pw_stream_set_active]
+blocking = "threadWait"
 status = "negative"
 
 # pipewire/stream.h says "RT safe" of this and of the next three functions.

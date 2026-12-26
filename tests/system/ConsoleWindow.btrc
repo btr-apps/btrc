@@ -11,12 +11,17 @@ void leaveConsole() {
 	FreeConsole();
 }
 
-/// Sends this program Ctrl-C, in a console of its own, so that no other program gets it, and returns the signal that stands for it.
-Signal askOneselfToEnd() {
+/// Gives this program a console of its own, so that no other program gets what `askOneselfToEnd` sends. Windows forgets who takes a
+/// program's console events when it gets another console, so this comes before a listener.
+void takeOwnConsole() {
 	try {
 		FreeConsole();
 	} catch (PlatformError none) {}
 	AllocConsole();
+}
+
+/// Sends all programs of this console Ctrl-C, and returns the signal that stands for it.
+Signal askOneselfToEnd() {
 	GenerateConsoleCtrlEvent(u32(CTRL_C_EVENT()), 0);
 	return Signal.SIGINT;
 }

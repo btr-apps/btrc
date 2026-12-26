@@ -83,6 +83,7 @@ def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, check
     if (cand := ownership.own_method(ct, ifc, fn)) is None or not cand.get("inline"):
         return fn
     ownership.call_directly(node, fn_idx, cand, ct)
+    checker.types.facts.clear()
     return cand
 
 
@@ -177,8 +178,8 @@ def check(checker, declaration: Core) -> None:
     break_envs: list[list[Env] | None] = []
     rounds: list[list[Env]] = []  # for each loop around the code, what is known where a round of it ends
     walked: dict[int, Core] = {}  # the expressions that were checked where they run, by id
-    ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
+    checker.types.facts = {}
 
     def lose(cur: Env, locals: set[Local], fields: set | None) -> None:
         """Forgets what is known of the variables and the fields that some code has changed: of all fields for None."""
@@ -246,6 +247,7 @@ def check(checker, declaration: Core) -> None:
                     cand = matching_fast_path(owner_t, fn, fast_n) if ok else None
                     if cand is not None:
                         node.values[fn_idx] = {**cand, "entry": True} if fn.get("entry") else cand
+                        checker.types.facts.clear()
                         break
         ran(node, cur, checker)
 
@@ -253,9 +255,11 @@ def check(checker, declaration: Core) -> None:
         if isinstance(code, list):
             for item in code:
                 cur = walk_code(item, cur, ret_min)
-                if ends_objects(checker.types, item, ended):  # what the statement ends goes now
+                if ends_objects(checker.types, item):  # what the statement ends goes now
                     forget(cur, None)
-            code[:] = [each for item in code for each in instead.get(id(item), [item])]
+            if not instead.keys().isdisjoint(map(id, code)):
+                code[:] = [each for item in code for each in instead.get(id(item), [item])]
+                checker.types.facts.clear()
             return cur
         if not isinstance(code, Core) or code.values is None:
             return cur
@@ -342,6 +346,7 @@ def check(checker, declaration: Core) -> None:
                     code.values[i] = []
                 elif old is not None and len(old.values or ()) == 1 and isinstance(old.values[0], list):
                     code.values[i] = Core(old.feature, [[]], code.word)
+                checker.types.facts.clear()
             outs = [(i, env if i is None else walk_code(code.values[i], env, ret_min)) for i, env in taken]
             return join([env for i, env in outs if i is None or not ends(code.values[i], "any")] or [outs[0][1]])
         if feat.proven == "loop":
@@ -364,6 +369,7 @@ def check(checker, declaration: Core) -> None:
     for p, v in zip(fn_node.feature.parameters, fn_node.values) if fn_node is not None else ():
         if p.has("body"):
             ownership.elide_box_struct(v, checker)
+            checker.types.facts.clear()
             walk_code(v, env, res_rng[0] if res_rng is not None else None)
         elif p.takes == "code":  # the parent's constructor, which runs first
             walk_expr([each for each in every(v) if each.feature.kind != VALUE and call_parts(each) is not None], env)

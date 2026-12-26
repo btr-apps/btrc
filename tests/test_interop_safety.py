@@ -296,6 +296,18 @@ class LateCallbacks(Interop):
         self.assertIn("'drop' forbids 'blocks', reached 'blocks:io' via drop > ",
                       self.let_go("handle", "@ui", "realtime = true", slow))
 
+    def test_closing_a_handle_waits_as_the_function_that_ends_it_does(self):
+        """The binding builds, and only code that never blocks is refused, where it calls `close`."""
+        manifest = 'symbols = ["box_close", "box_open"]\n[native.bindings.overrides]\n'
+        closes = BOX_RULES.replace('release = "box_close"', 'release = "box_close", closes = "true"')
+        program = "void end(@closes BoxHandle handle) { handle.close(); }\n\nvoid main() {}\n"
+        slow = 'box_close = { blocking = "threadWait" }\n'
+        for effect, rules in (("", slow), ("@ui ", "")):
+            with self.subTest(effect=effect, rules=rules):
+                self.assertEqual([], self.package(manifest + rules, BOX, effect + program, closes).diagnostics)
+        [found] = self.package(manifest + slow, BOX, "@ui " + program, closes).diagnostics
+        self.assertIn("Program.btrc:3:42: error E0136: 'BoxHandle.close' has effect 'blocks:threadWait', forbidden here", found)
+
     def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
         made = "\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n"
         own = ("void main() {{\n\tBox box = Box();\n\tbox.handle = box_open(7);\n" + made

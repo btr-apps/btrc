@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from btrc import bind_gen, bind_pp, bind_scan, build, conventions, jobs, manifest, packages, store
+from btrc import bind_gen, bind_pp, bind_scan, build, conventions, jobs, live, manifest, packages, store
 from manifests import manifest as make_manifest
 
 
@@ -33,6 +33,12 @@ class TestEngineSecurityHardening(unittest.TestCase):
             with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on untrusted state")):
                 res = build.build(pkg, root / "store", jobs=2, only_look=True)
             self.assertIsNone(res)
+            with self.assertRaises(AssertionError), mock.patch.object(build.marshal, "loads", side_effect=AssertionError):
+                build.kept(st_dir / "state.linux")  # the file is whole: only what the store says keeps it out
+            edits = live.Edits(str(pkg), str(root / "store"), str(build.LANGUAGE), "linux")
+            os.replace(st_dir / "state.linux", edits.state)
+            with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on untrusted state")):
+                edits.next(["an error"])
 
     def test_fetched_manifest_forbids_conventions_file(self) -> None:
         loaded = jobs.language({"language": str(build.LANGUAGE), "identity": "sec-test"})

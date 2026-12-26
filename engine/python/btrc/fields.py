@@ -15,6 +15,19 @@ PLAIN = {"value", "code", "Type", "TypeName", "TypeArguments", "Variable", "Func
          "Number", "Character"}
 
 
+def asked(language: Language, pattern: int) -> tuple:
+    """What `uses` asks about a pattern, the same at each of its nodes: the name of its `self`, whether it is a closure
+    or a constructor, whether it runs more than its template, and what each of its children is."""
+    first = language.grammar.patterns[pattern][0]
+    return (next((each.name for each in first.parameters if each.has("self")), ""),
+            "closure" if first.callable in ("expression", "statements") else "",
+            "constructor" if first.annotation("constructor") is not None else "",
+            bool(first.callable or not {each.takes for each in first.parameters} <= PLAIN or not {
+                *first.effects} <= {language.error_effect}),
+            [(each.has("memberOf"), each.takes == "Function" and not each.has("declares"), each.takes == "Variable",
+              each.has("counted"), each.has("lvalue")) for each in (first.parameters[index] for index in first.order)])
+
+
 def uses(language: Language, tree: list, found: dict[str, set]) -> None:
     """Adds to the names that a declaration mentions two kinds about fields, and `Other` if one of its nodes isn't
     known to run only what its template has. `Assigned` has those that it
@@ -26,34 +39,36 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
     assigned, read = found.setdefault("Assigned", set()), found.setdefault("Self", set())
 
     def visit(node: list, me: str, member: bool, place: str | None, inside: str) -> None:
-        first = language.grammar.patterns[node[1]][0]
-        own = next((each.name for each in first.parameters if each.has("self")), "")
-        inside = "closure" if first.callable in ("expression", "statements") else inside or (
-            "constructor" if first.annotation("constructor") is not None else "")
-        children = [(first.parameters[index], each) for index, child in zip(first.order, node[4])
+        if node[1] not in language.field_asks:
+            language.field_asks[node[1]] = asked(language, node[1])
+        own, closure, constructor, other, parameters = language.field_asks[node[1]]
+        inside = closure or inside or constructor
+        children = [(parameter, each) for parameter, child in zip(parameters, node[4])
                     for each in (child[1] if child[0] == MANY else [child])]
-        if first.callable or not {each.takes for each in first.parameters} <= PLAIN or not {
-                *first.effects} <= {language.error_effect}:
+        if other:
             found.setdefault("Other", set()).add("")
-        name = next((each[2] for parameter, each in children if each[0] == LEAF and parameter.has("memberOf")), "")
-        direct = any(each[0] == NODE and len(each[4]) == 1 and each[4][0][::2] == [LEAF, me] for _, each in children)
-        calls = any(each[0] == LEAF and parameter.takes == "Function" and not parameter.has("declares")
-                    and each[2] not in language.types for parameter, each in children)
-        word = next((each[2] for parameter, each in children if name and calls and each[0] == LEAF
-                     and parameter.takes == "Variable"), None)
+        name, direct, calls, word = "", False, False, None
+        for (of_object, function, variable, *_), each in children:
+            if each[0] == LEAF:
+                name = name or (each[2] if of_object else "")
+                calls = calls or (function and each[2] not in language.types)
+                word = each[2] if variable and word is None else word
+            elif each[0] == NODE and len(each[4]) == 1 and each[4][0][::2] == [LEAF, me]:
+                direct = True
+        word = word if name and calls else None
         if word is not None:
             found.setdefault("Static", set()).add(f"{word}.{name}")
         read.update([name if direct else "."] if (name or calls) and word is None else [], [""] if me and own else [])
         if name and place is not None and not (direct and inside == "constructor"):
             assigned.add(name + place)
         place = "[]" if place is not None and len(children) > 1 else place
-        for parameter, each in children:
-            if parameter.has("counted"):  # `self` is more than its fields to it, whose references it asks about
+        for (*_, counted, lvalue), each in children:
+            if counted:  # `self` is more than its fields to it, whose references it asks about
                 found.setdefault("Asked", set()).update(child[2] for child in each[4] if child[0] == LEAF)
                 read.add("")
             if each[0] == NODE:
                 held = bool(name) and inside != "closure"
-                visit(each, me or own, held, "" if parameter.has("lvalue") else place, inside)
+                visit(each, me or own, held, "" if lvalue else place, inside)
             elif me and each[0] == LEAF and each[2] == me and not member:
                 read.add("")
 
