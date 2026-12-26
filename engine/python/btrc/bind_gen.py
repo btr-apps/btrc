@@ -22,7 +22,7 @@ from .conventions import BindingError, RawUnit
 from .scheduler import Again, Job
 from .store import digest, key
 
-READERS = "declaration-readers", "header-reader", "tool-requests"  # the tools that read declarations, and what they use
+READERS = "declaration-readers", "binder", "tool-requests"  # the tools that a binding needs, and what they use
 EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
           "com-sinks", "fields", "tables", "thread")
 
@@ -144,6 +144,8 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
                 wrong.append(f"sdk-jar '{name}' escapes SDKROOT")
             else:
                 files += [(name, True, path) for path in locate(name, f"cannot locate sdk-jar '{name}'", sdk)]
+                files += [(name, True, path) for each in conv.syntax.get("java_versions", ()) for path in locate(
+                    each, f"there's no {each} beside '{name}', and it says what an older system hasn't", real.parent)]
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
@@ -243,6 +245,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
     conv = replace(all_convs[job["conventions"]], store=job["store"])
+    conv = bind_load.for_system(conv, job["target"], [*job["flags"], *(
+        text for row in loaded.targets[job["target"]].target.all("predefined") for text in row.texts())])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
@@ -258,6 +262,11 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
+    if os.environ.get("BTRC_TOOL"):  # no tool can write what the binder itself reads and writes with
+        for own in [Path(real).with_suffix(".binding") for *_, real in job["files"] if real]:
+            if own.is_file():
+                return json.dumps({"diagnostics": [], "link_flags": [], "classes": {}, "source": own.read_text(),
+                                   "files": {}, "absent": []}).encode()
     loaded, read, absent, conv = jobs.language(job), {}, {}, None
     surf = conventions.load_surface(loaded)
     try:
@@ -284,7 +293,7 @@ def run_bind_job(job: dict) -> bytes:
         extra_blocks += structs
         facts.check()
         finalize_flags(classified, aug_conv)
-        bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
+        bind_load.arrange(classified, unit, job.get("load", ()), tables, job["symbols"])
         classes = {}
         if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
             classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))

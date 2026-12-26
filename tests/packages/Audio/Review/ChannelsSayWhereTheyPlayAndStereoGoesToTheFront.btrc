@@ -1,0 +1,68 @@
+//! Moved from test_audio_devices.ReviewTests.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.Resampler;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+class Sides implements IStereoSource {
+	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+		outL.tryFillRange(0.5, 0, frames);
+		outR.tryFillRange(-0.25, 0, frames);
+	}
+}
+
+class Places implements IAudioCallback {
+	private const Atomic<bool> found;
+	public Places(Atomic<bool> found) { self.found = found; }
+	@dsp public void process(AudioBlock block) {
+		Vector<AudioChannelPosition> places = block.outputPositions;
+		bool areRight = places.length == 2;
+		for (i64 i = 0; i < places.length; i += 1) {
+			areRight = areRight && places[i] == (i == 0 ? AudioChannelPosition.FrontRight : AudioChannelPosition.BackLeft);
+		}
+		self.found.set(areRight);
+	}
+}
+
+string heard(VirtualAudioBackend backend) {
+	string samples = "";
+	for (i64 c = 0; c < 4; c += 1) { samples = samples + f" {backend.played("square", c)[4100]}"; }
+	return samples;
+}
+
+@test void channelsSayWhereTheyPlayAndStereoGoesToTheFront() {
+	Test.prints([" 0 0 -0.25 0.5", "true", "3 0 1"]);
+	VirtualAudioBackend backend = VirtualAudioBackend();
+	AudioDeviceChannels square = AudioDeviceChannels(AudioDeviceChannels.numbered(4), [48000.0], 48000.0, 128, isDefault = true, positions = [
+		AudioChannelPosition.BackLeft, AudioChannelPosition.BackRight, AudioChannelPosition.FrontRight, AudioChannelPosition.FrontLeft]);
+	backend.plugIn(AudioDevice("square", "Square", AudioDeviceChannels.none(), square));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stereo = host.open(AudioStreamConfig(AudioEndpoint()), StereoOutput(Sides()));
+	try {
+		stereo.start();
+		backend.run(0.1);
+	} finally {
+		stereo.close();
+	}
+	Console.print(heard(backend));
+	Atomic<bool> areRight = Atomic<bool>(false);
+	AudioStream two = host.open(AudioStreamConfig(AudioEndpoint(channels = [2, 0])), Places(areRight));
+	try {
+		two.start();
+		backend.run(0.1);
+	} finally {
+		two.close();
+	}
+	Console.print(areRight.get());
+	AudioDeviceChannels unknown = AudioDeviceChannels(AudioDeviceChannels.numbered(3), [48000.0], 48000.0, 128);
+	Console.print(f"{unknown.positions.filter((p) => p == AudioChannelPosition.Unknown).length} {unknown.stereoLeft} {unknown.stereoRight}");
+}
