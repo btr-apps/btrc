@@ -251,28 +251,30 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 
 	/// Handles a message of the control of `node` before Windows does. What changes how it looks goes to Windows from here.
 	private i64? answerControl(UISession session, Handle<View> node, Win32Peer peer, HWND control, u32 message, u64 first, i64 second) {
-		bool isDrawn = !isWin32Field(peer.kind);
+		bool isDrawn = isDrawnControl(peer);
 		switch (message) {
 			case WM_SETFOCUS:
 				if (node != self.focusShown) {
 					self.focusShown = node;
 					session.host.setFocus(node);
 				}
-				return self.passOn(control, message, first, second, isDrawn);
+				return self.passOn(node, control, message, first, second, isDrawn);
 			case WM_KILLFOCUS:
 				if (session.host.editedNode == node) {
 					session.host.endTextEditing();
 				}
-				return self.passOn(control, message, first, second, isDrawn);
+				return self.passOn(node, control, message, first, second, isDrawn);
 			case WM_ENABLE, WM_SETTEXT, BM_SETSTATE, BM_SETCHECK, CB_SETCURSEL, WM_UPDATEUISTATE:
-				return self.passOn(control, message, first, second, isDrawn);
+				return self.passOn(node, control, message, first, second, isDrawn);
 			case WM_PAINT:
 				if (!isDrawn) {
 					return null;
 				}
-				self.paintControl(session, node, peer, control);
+				ValidateRect(control);
+				self.markControl(node);
+				self.askForFrame();
 				return 0;
-			case WM_ERASEBKGND:
+			case WM_ERASEBKGND, WM_PRINTCLIENT:
 				return isDrawn ? 1 : null;
 			case WM_CONTEXTMENU:
 				// A field has a menu of Windows for its text, unless the app has given it one.
@@ -317,6 +319,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				self.dragged = Handle();
 				ReleaseCapture();
 				self.markControl(node);
+				self.askForFrame();
 				return 0;
 			case WM_LBUTTONDBLCLK:
 				if (peer.kind == ControlKind.Slider) {
@@ -329,11 +332,16 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 	}
 
-	/// Lets Windows handle a message, and then draws a control again that may look another way now.
-	private i64 passOn(HWND control, u32 message, u64 first, i64 second, bool isDrawn) {
+	/// Lets Windows handle a message, and then has a control drawn again that may look another way now.
+	private i64 passOn(Handle<View> node, HWND control, u32 message, u64 first, i64 second, bool isDrawn) {
 		i64 answer = passToControl(control, message, first, second);
 		if (isDrawn) {
-			InvalidateRect(control, 0);
+			ValidateRect(control);
+			self.markControl(node);
+			if (!self.controls.isTelling) {
+				// Otherwise a picture is made already.
+				self.askForFrame();
+			}
 		}
 		return answer;
 	}
@@ -665,7 +673,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	}
 
 	private void markControl(Handle<View> node) {
-		if (self.peers[node].control != null && !self.stale.contains(node)) {
+		Win32Peer? peer = self.peers[node];
+		if (peer == null || peer.control == null) {
+			return;
+		}
+		if (isDrawnControl(peer)) {
+			peer.around?.mark(peer.rect);
+		} else if (!self.stale.contains(node)) {
 			self.stale.push(node);
 		}
 	}
@@ -790,7 +804,12 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				// Otherwise Windows gives the keys to another program.
 				SetFocus(self.window.handle());
 			}
-			ShowWindow(window, SW_HIDE);
+			if (isDrawnControl(peer)) {
+				peer.around?.mark(peer.rect);
+				SetWindowPos(window, 0, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOREDRAW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+			} else {
+				ShowWindow(window, SW_HIDE);
+			}
 		}
 	}
 
@@ -825,7 +844,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if (peer.isShown && place == peer.place) {
 			return;
 		}
-		around.move(window, place, peer.isShown ? 0 : SWP_SHOWWINDOW);
+		around.move(window, place, (peer.isShown ? 0 : SWP_SHOWWINDOW) | (isDrawnControl(peer) ? SWP_NOREDRAW | SWP_NOCOPYBITS : 0));
 		peer.place = place;
 		peer.isShown = true;
 	}
@@ -883,6 +902,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				Handle<View> node = rect.intersects(area.changed) ? tree.handleAtSlot(slot) : Handle();
 				if (!node.isNone) {
 					self.look.drawNode(painter, tree, node, rect);
+					Win32Peer? peer = self.peers[node];
+					if (peer != null && isDrawnControl(peer)) {
+						self.drawControl(painter, tree, node, peer, area);
+					}
 				}
 			}
 			for area in self.areas {
@@ -907,10 +930,16 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 	}
 
-	private void paintControl(UISession session, Handle<View> node, Win32Peer peer, HWND control) {
+	/// Draws the control of `node` just where its window is.
+	private void drawControl(Win32Painter painter, ViewTree tree, Handle<View> node, Win32Peer peer, Win32Area area) {
+		HWND? control = peer.control;
+		if (control == null || !peer.isShown) {
+			return;
+		}
+		PixelPlace place = peer.place;
+		Rect rect = Rect(area.rect.x + f64(place.left) / self.scale, area.rect.y + f64(place.top) / self.scale, f64(place.width) / self.scale, f64(place.height) / self.scale);
 		bool isPressed = self.dragged == node || peer.kind != ControlKind.Slider && self.controls.isPressed(control, peer.kind);
-		Color ground = self.look.groundOf(session.host.tree, session.host.tree.parentOf(node));
-		self.controls.paint(session.host.tree, node, control, peer.place, self.scale, ground, ControlState(self.hovered == node, isPressed));
+		self.controls.look.draw(painter, tree, node, rect, self.look.groundOf(tree, tree.parentOf(node)), ControlState(self.hovered == node, isPressed));
 	}
 
 	// The nodes.
@@ -1096,6 +1125,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		HWND? control = peer.control;
 		if (control != null) {
 			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.scale);
+			if (isDrawnControl(peer)) {
+				ValidateRect(control);
+			}
 			self.markControl(handle);
 			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {
 				// Windows has given it another height.

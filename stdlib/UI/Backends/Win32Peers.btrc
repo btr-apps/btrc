@@ -56,6 +56,12 @@ class Win32Peer {
 	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 }
 
+/// Whether the window around a control draws it, in the same picture as all else there. So both move together, and the window of the
+/// control only takes keys and the pointer, and tells screen readers what it is. Windows draws a field, with its text and its cursor.
+@realtime bool isDrawnControl(Win32Peer peer) {
+	return peer.control != null && !isWin32Field(peer.kind);
+}
+
 /// Whether the node is a window that this program draws.
 @realtime bool isDrawnArea(ControlKind kind) {
 	return kind == ControlKind.Viewport || kind == ControlKind.Popover || kind == ControlKind.Dialog;

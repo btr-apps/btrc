@@ -902,9 +902,10 @@ os = ["windows"]
 sdk-header = ["windows.h", "dwrite.h"]
 symbols = [
 	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
-	"IDWriteTextFormat_SetTrimming", "IDWriteFactory_CreateEllipsisTrimmingSign", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetWordWrapping",
-	"IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics", "IDWriteTextLayout_GetLineMetrics",
-	"IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
+	"IDWriteTextFormat_SetTrimming", "IDWriteTextFormat_SetLineSpacing", "DWRITE_LINE_METRICS", "IDWriteFactory_CreateEllipsisTrimmingSign",
+	"IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetWordWrapping", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight",
+	"IDWriteTextLayout_GetMetrics", "IDWriteTextLayout_GetLineMetrics", "IDWriteFactory_GetSystemFontCollection",
+	"IDWriteFontCollection_FindFamilyName",
 ]
 
 [native.bindings.overrides]

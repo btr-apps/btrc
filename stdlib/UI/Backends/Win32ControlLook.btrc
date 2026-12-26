@@ -51,7 +51,6 @@ class Win32ControlLook {
 
 	/// Draws the control of `node` in `area`, which begins at 0. `ground` is the color behind it.
 	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state) {
-		painter.clear(ground);
 		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
 		switch (tree.kindOf(node)) {
 			case ControlKind.Button:

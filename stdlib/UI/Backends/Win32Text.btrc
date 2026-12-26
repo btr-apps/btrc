@@ -22,6 +22,7 @@ const i32 DWRITE_STRETCH_NORMAL = 5;
 const i32 DWRITE_WORD_WRAPPING_WRAP = 0;
 const i32 DWRITE_WORD_WRAPPING_NO_WRAP = 1;
 const i32 DWRITE_TRIMMING_GRANULARITY_CHARACTER = 1;
+const i32 DWRITE_LINE_SPACING_METHOD_UNIFORM = 1;
 /// The fonts of Windows 11 and of the versions before it, the best one first. Windows 10 has the second and the fourth.
 const string VARIABLE_FONT = "Segoe UI Variable Text";
 const string OLDER_TEXT_FONT = "Segoe UI";
@@ -60,9 +61,16 @@ class SystemFont {
 		self.size = size;
 		self.weight = weight;
 		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
+		// A label of Windows has lines of whole pixels, each as high as the font, and no room between them. So lines are evenly far
+		// apart, and the leading is 0.
+		IDWriteTextLayout line = layoutOf(factory, "x", format);
+		MemoryRange<DWRITE_LINE_METRICS> about = MemoryRange.allocate<DWRITE_LINE_METRICS>(1);
+		IDWriteTextLayout_GetLineMetrics(line, about, 1);
+		f64 lineHeight = Math.round(f64(about[0].height));
+		IDWriteTextFormat_SetLineSpacing(format, DWRITE_LINE_SPACING_METHOD_UNIFORM, f32(lineHeight), about[0].baseline);
 		self.format = format;
 		self.ellipsis = IDWriteFactory_CreateEllipsisTrimmingSign(factory, format);
-		self.lineHeight = f64(IDWriteTextLayout_GetMetrics(layoutOf(factory, "x", format)).height);
+		self.lineHeight = lineHeight;
 	}
 }
 

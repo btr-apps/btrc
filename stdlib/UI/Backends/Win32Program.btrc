@@ -212,8 +212,8 @@ class Win32Program {
 	}
 
 	/// Makes a control of Windows in `around`, which knows it by `number`.
-	HWND openControl(string kind, u32 style, HWND around, i64 owner, i64 place, i64 number) {
-		HWND made = createControl(0, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(""), style, 0, 0, 0, 0, around, u64(number));
+	HWND openControl(string kind, u32 style, u32 extended, HWND around, i64 owner, i64 place, i64 number) {
+		HWND made = createControl(extended, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(""), style, 0, 0, 0, 0, around, u64(number));
 		self.watch(made, owner, place, true);
 		return made;
 	}
