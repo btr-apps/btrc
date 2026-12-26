@@ -192,6 +192,24 @@ struct Finger {
 		InputConnection_finishComposingText(keyboard);
 	}
 
+	/// Presses `keys` one behind the other, from the end of the field with `words` on. They come as keys do, and not as the text of a keyboard.
+	void pressKeys(string words, Vector<i32> keys) {
+		SeenView field = self.reach(words, BY_TEXT);
+		self.tapView(field);
+		InputConnection keyboard = there(View_onCreateInputConnection(field, EditorInfo_new()), "connection for the keyboard");
+		InputConnection_setSelection(keyboard, i32(words.length), i32(words.length));
+		self.sendKeys(words, keys);
+	}
+
+	/// Presses `keys` one behind the other in the window that has the field with `words`. They go to what has the focus.
+	void sendKeys(string words, Vector<i32> keys) {
+		InputConnection keyboard = there(View_onCreateInputConnection(self.reach(words, BY_TEXT), EditorInfo_new()), "connection for the keyboard");
+		for key in keys {
+			InputConnection_sendKeyEvent(keyboard, KeyEvent_new(DOWN, key));
+			InputConnection_sendKeyEvent(keyboard, KeyEvent_new(UP, key));
+		}
+	}
+
 	void pressReturn(string words) {
 		InputConnection_performEditorAction(there(View_onCreateInputConnection(self.reach(words, BY_TEXT), EditorInfo_new()), "connection for the keyboard"), DONE);
 	}

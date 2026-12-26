@@ -1,6 +1,6 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
 //! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
-//! button that fades and a sheet, and "contract" breaks a contract in its window.
+//! button that fades and a sheet, "keys" has two fields and gets keys that come at once, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
@@ -285,6 +285,36 @@ Window texts() {
 	return UI.window("Texts", 390.0, 800.0).body(UI.scroll(UI.column(labels, 4.0)));
 }
 
+/// Two fields, a slider and a button. A letter, Tab and another letter come before the next picture, and each field has its own then. After
+/// that keys move the slider, press the button, and go from there to the slider with an arrow, as Android does it.
+Window keys(Commands commands) {
+	State<string> first = State("one");
+	State<string> second = State("two");
+	State<f64> share = State(50.0);
+	Command press = commands.action("keys.press", "Press", () => {
+		Console.print(f"> button: pressed at {share.peek()}");
+	});
+	MainThread.keep(Steps([(activity) => {
+		Finger(activity).pressKeys("one", [KEYCODE_A(), KEYCODE_TAB(), KEYCODE_B()]);
+	}, (_activity) => {
+		Console.print(f"> keys: '{first.peek()}' and '{second.peek()}'");
+	}, (activity) => {
+		Finger(activity).sendKeys("twob", [KEYCODE_TAB(), KEYCODE_DPAD_RIGHT(), KEYCODE_PAGE_UP(), KEYCODE_DPAD_RIGHT()]);
+	}, (activity) => {
+		Console.print(f"> slider: {share.peek()}");
+		Finger(activity).sendKeys("twob", [KEYCODE_PAGE_DOWN(), KEYCODE_DPAD_LEFT(), KEYCODE_TAB(), KEYCODE_ENTER()]);
+	}, (activity) => {
+		// Android goes up from the button, and Tab goes back to it.
+		Finger(activity).sendKeys("twob", [KEYCODE_DPAD_UP(), KEYCODE_DPAD_RIGHT(), KEYCODE_TAB(), KEYCODE_ENTER()]);
+	}, (_activity) => {}]));
+	return UI.window("Keys", 390.0, 800.0).body(UI.column([
+		UI.textField(first),
+		UI.textField(second),
+		UI.slider(share, 0.0, 100.0),
+		UI.button(press),
+	], 8.0));
+}
+
 /// Does `work` on the main thread again and again, for some seconds, while Android goes on with its frames.
 class Ticks implements IKeptByProgram {
 	private const MainQueue<bool> times;
@@ -434,6 +464,9 @@ void main() {
 		}
 		if (part == "touches") {
 			return [touches(commands)];
+		}
+		if (part == "keys") {
+			return [keys(commands)];
 		}
 		if (part == "texts") {
 			return [texts()];
