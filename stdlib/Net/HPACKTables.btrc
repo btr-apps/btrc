@@ -18,6 +18,8 @@ const string[15] HPACK_STATIC_VALUES = [
 ];
 /// The number of the first name that isn't a pseudo-header.
 const i64 HPACK_FIRST_FIELD = 15;
+const i64 HPACK_CONTENT_LENGTH = 28;
+const i64 HPACK_DATE = 33;
 
 /// Short codes come first and codes of one length go up with the bytes that they stand for. So the number of codes of each length, from 5 to
 /// 30 bits, and the bytes in the order of their codes are all there is to know. The last code is the end of a text, which nobody may send.

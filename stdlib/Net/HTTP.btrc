@@ -23,6 +23,7 @@ const i32 HTTP_STATUS_OK = 200;
 const i32 HTTP_STATUS_NO_CONTENT = 204;
 const i32 HTTP_STATUS_MULTIPLE = 300;
 const i32 HTTP_STATUS_NOT_MODIFIED = 304;
+const i32 HTTP_STATUS_BAD_REQUEST = 400;
 
 /// Standard RFC 9110 HTTP request methods.
 public enum HTTPMethod : i32 { Get = 0, Head = 1, Post = 2, Put = 3, Delete = 4, Connect = 5, Options = 6, Trace = 7, Patch = 8 }
@@ -486,13 +487,17 @@ public class HTTPRequest {
 		return self.targetBytes || self.targetText.toBytes();
 	}
 
-	/// Makes this the object of the next request, whose target are these bytes. They have to stay as they are until the one after.
-	void startOver(HTTPMethod method, string version, MemoryRange<u8> target) {
+	/// Notes the bytes of the target, which have to stay as they are until the next request.
+	void setTargetBytes(MemoryRange<u8> target) {
+		self.targetBytes = target;
+	}
+
+	/// Makes this the object of the next request.
+	void startOver(HTTPMethod method, string version) {
 		self.method = method;
 		self.version = version;
-		self.targetBytes = target;
 		self.headers.clear();
-		self.body = target.sliceTo(0);
+		self.body = self.body.sliceTo(0);
 		self.user = null;
 		self.partOf = null;
 	}

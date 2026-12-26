@@ -3,6 +3,8 @@
 import Library.Core.Bytes.{ASCII, ByteQueue};
 import Library.Core.Time.Duration;
 import Library.Net.HTTP;
+import Library.Net.HTTP2Frames;
+import Library.Net.HTTP2ServerSession;
 import Library.Net.HTTPAnswer;
 import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPDate;
@@ -18,6 +20,7 @@ import Library.System.Poller;
 
 /// After this long without an event a stream gets an empty line, which shows whether the client is still there.
 const i64 HTTP_EVENTS_NANOS = 15000000000;
+const string HTTP_EVENTS_SIGN = ":\n\n";
 /// The most bytes of an event stream that go into one chunk.
 const i64 HTTP_CHUNK_BYTES = 16384;
 /// Room for the size of a chunk, its two line ends and the last chunk of all.
@@ -39,6 +42,8 @@ class HTTP1Session implements IHTTPSession {
 	/// Whether the connection takes another request after this one.
 	private bool keepsOpen = true;
 	private bool isStopping = false;
+	/// Whether no request has come yet.
+	private bool isFirst = true;
 	/// Whether the request came with HTTP/1.1 rather than 1.0.
 	private bool isNew = true;
 	/// What of the answer's body is still to be sent.
@@ -131,6 +136,16 @@ class HTTP1Session implements IHTTPSession {
 			self.refuse(431, "the headers are too long", wire, now);
 			return true;
 		}
+		if (self.isFirst && length != null && isText(input.waiting(length), H2_FIRST_LINE)) {
+			// The client knows that this server speaks HTTP/2, and begins with it at once (RFC 9113, 3.3).
+			HTTP2ServerSession next = HTTP2ServerSession(self.service, self.place, self.client, now);
+			if (self.isStopping) {
+				next.stop();
+			}
+			self.successor = next;
+			self.step = HTTP1Step.Over;
+			return true;
+		}
 		if (length == null) {
 			if (wire.inputEnded || (self.isStopping && input.isEmpty)) {
 				self.step = HTTP1Step.Over;
@@ -140,6 +155,7 @@ class HTTP1Session implements IHTTPSession {
 			}
 			return false;
 		}
+		self.isFirst = false;
 		try {
 			MemoryRange<u8> head = input.take(length + 4).sliceTo(length);
 			self.readRequestLine(head.sliceTo(HTTPReader.lineLength(head)));
@@ -148,7 +164,7 @@ class HTTP1Session implements IHTTPSession {
 			if (headers.length > self.service.limits.maxHeaders) {
 				throw HTTPError(431, "too many headers");
 			}
-			self.checkHost(headers);
+			self.service.checkHost(headers, self.isNew);
 			self.keepsOpen = !self.isStopping && (self.isNew ? !headers.lists("Connection", "close") : headers.lists("Connection", "keep-alive"));
 			i64? bodyLength = self.bodyLength(headers);
 			self.exchange.begin(bodyLength);
@@ -189,19 +205,6 @@ class HTTP1Session implements IHTTPSession {
 		const MemoryRange<u8> target = line.subrange(first + 1, second - first - 1);
 		checkTarget(target, method);
 		self.exchange.startOver(method, self.isNew ? "HTTP/1.1" : "HTTP/1.0", withoutServer(target), self.client);
-	}
-
-	/// Checks that the request is for this server.
-	private void checkHost(HTTPHeaders headers) {
-		i64 count = headers.count("Host");
-		MemoryRange<u8>? host = headers.bytesOf("Host");
-		// RFC 9112, 3.2: with two hosts the next reader might pick the other one.
-		if (count > 1 || (count == 0 && self.isNew)) {
-			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "a request needs one Host");
-		}
-		if (host != null && !(self.service.answersTo)(host)) {
-			throw HTTPError(421, "this server has another name");
-		}
 	}
 
 	/// How long the body is, or null for a chunked one. What another reader might understand differently is refused.
@@ -432,8 +435,8 @@ class HTTP1Session implements IHTTPSession {
 				self.exchange.fail(HTTPError(504));
 				self.startAnswer(wire, now);
 			case HTTP1Step.Events:
-				self.startChunk(wire.output, 3);
-				pushText(wire.output, ":\n\n");
+				self.startChunk(wire.output, HTTP_EVENTS_SIGN.length);
+				pushText(wire.output, HTTP_EVENTS_SIGN);
 				self.endChunk(wire.output);
 				self.since = now;
 			case HTTP1Step.Sending, HTTP1Step.Over:

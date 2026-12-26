@@ -274,15 +274,41 @@ class HPACKEncoder {
 
 	/// Adds the status of an answer.
 	static void addStatus(ByteQueue block, i32 statusCode) {
-		string text = f"{statusCode}";
-		for (i64 index = 8; index < HPACK_FIRST_FIELD; index += 1) {
-			if (HPACK_STATIC_VALUES[index - 2] == text) {
-				HPACKEncoder.addInteger(block, 0x80, 7, index);
-				return;
-			}
+		switch (statusCode) {
+			case 200:
+				HPACKEncoder.addKnown(block, 8);
+			case 204:
+				HPACKEncoder.addKnown(block, 9);
+			case 206:
+				HPACKEncoder.addKnown(block, 10);
+			case 304:
+				HPACKEncoder.addKnown(block, 11);
+			case 400:
+				HPACKEncoder.addKnown(block, 12);
+			case 404:
+				HPACKEncoder.addKnown(block, 13);
+			case 500:
+				HPACKEncoder.addKnown(block, 14);
+			default:
+				HPACKEncoder.addNumber(block, 8, i64(statusCode));
 		}
-		HPACKEncoder.addInteger(block, 0, 4, 8);
-		HPACKEncoder.addText(block, text);
+	}
+
+	/// Adds `number`, which isn't negative, for the name with the number `index` of the static table.
+	static void addNumber(ByteQueue block, i64 index, i64 number) {
+		i64 count = 1;
+		for (i64 rest = number / 10; rest > 0; rest /= 10) {
+			count += 1;
+		}
+		HPACKEncoder.addInteger(block, 0, 4, index);
+		HPACKEncoder.addInteger(block, 0, 7, count);
+		MemoryRange<u8> room = block.room(count);
+		i64 left = number;
+		for (i64 i = count - 1; i >= 0; i -= 1) {
+			room[i] = '0' + u8(left % 10);
+			left /= 10;
+		}
+		block.keep(count);
 	}
 
 	/// Adds a header whose name and value stand together in the static table, by its number there.

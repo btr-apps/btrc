@@ -16,8 +16,6 @@ import Library.System.Poller;
 const i64 HTTP_LINGER_NANOS = 2000000000;
 /// The same for a server that is about to stop.
 const i64 HTTP_LAST_LINGER_NANOS = 250000000;
-/// A connection gives back the memory that it had for large requests and answers after this long without anything to do.
-const i64 HTTP_REST_NANOS = 1000000000;
 /// How often a connection reads and writes before the others have their turn.
 const i64 HTTP_TURNS = 16;
 

@@ -14,6 +14,8 @@ import Library.Net.WebSocket;
 import Library.System.Poller;
 
 const i64 HTTP_TARGET_ROOM_BYTES = 256;
+/// A body up to this length has room in the exchange, and doesn't count for `maxBodies`.
+const i64 HTTP_SMALL_BODY_BYTES = 16384;
 
 /// How far a request is.
 enum HTTPExchangeStep : i32 {
@@ -42,9 +44,10 @@ class HTTPServerExchange {
 	private HTTPRoute? route = null;
 	private IHTTPUpload? upload = null;
 	private HTTPAnswerSlot? slot = null;
-	/// The memory of a body that didn't come in one piece, and how long the request says that it is.
-	private ByteQueue? body = null;
-	private i64 expected = 0;
+	/// The memory of a body that didn't come in one piece, a small one or one that the server counts, and how long the request says that it is.
+	private ByteQueue? smallBody = null;
+	private ByteQueue? largeBody = null;
+	private i64? expected = null;
 	private i64 received = 0;
 	private i64? maxBytes = null;
 	/// The target of the request, which has to outlive the bytes that it came in.
@@ -60,14 +63,20 @@ class HTTPServerExchange {
 
 	/// Makes this the exchange for a request with no headers yet.
 	void startOver(HTTPMethod method, string version, const MemoryRange<u8> target, SocketAddr? client) {
+		self.request.startOver(method, version);
+		self.setTarget(target);
+		self.request.client = client;
+		self.step = HTTPExchangeStep.Body;
+		self.received = 0;
+	}
+
+	/// Notes what the request is for.
+	void setTarget(const MemoryRange<u8> target) {
 		if (target.length > self.target.length) {
 			self.target = MemoryRange.allocate<u8>(Math.max(target.length, 2 * self.target.length));
 		}
 		self.target.copyFrom(target);
-		self.request.startOver(method, version, self.target.sliceTo(target.length));
-		self.request.client = client;
-		self.step = HTTPExchangeStep.Body;
-		self.received = 0;
+		self.request.setTargetBytes(self.target.sliceTo(target.length));
 	}
 
 	/// Whether the body has to go through `receive`: the app wants it bit by bit, or a part of it went there already.
@@ -76,7 +85,7 @@ class HTTPServerExchange {
 	/// Finds out what is to be done with the request, whose headers are there. Afterwards it either takes a body of `length` bytes, or of any
 	/// length for null, or it has the answer already.
 	void begin(i64? length) {
-		self.expected = length || 0;
+		self.expected = length;
 		try {
 			const MemoryRange<u8> target = self.request.targetRange();
 			HTTPRoute route = (self.service.find)(self.request.method, target);
@@ -135,7 +144,7 @@ class HTTPServerExchange {
 				upload.receive(bytes);
 				return;
 			}
-			ByteQueue body = self.body || self.startBody();
+			ByteQueue body = self.bodyMemory();
 			body.push(bytes);
 			self.request.body = body.waiting();
 		} catch (IError e) {
@@ -143,14 +152,23 @@ class HTTPServerExchange {
 		}
 	}
 
-	/// Memory for a body that doesn't come in one piece. It's given back at the end of the request.
-	private ByteQueue startBody() {
+	/// Memory for a body that doesn't come in one piece. A large one is given back at the end of the request.
+	private ByteQueue bodyMemory() {
+		if (self.expected != null && (self.expected || 0) <= HTTP_SMALL_BODY_BYTES) {
+			ByteQueue small = self.smallBody || ByteQueue(0, limit = HTTP_SMALL_BODY_BYTES);
+			self.smallBody = small;
+			return small;
+		}
+		ByteQueue? begun = self.largeBody;
+		if (begun != null) {
+			return begun;
+		}
 		if (self.service.bodies.add(1) >= self.service.limits.maxBodies) {
 			self.service.bodies.add(-1);
 			throw HTTPError(503, "too many requests with large bodies at once");
 		}
-		ByteQueue body = ByteQueue(Math.min(self.expected, self.service.limits.maxBodyBytes), limit = self.service.limits.maxBodyBytes);
-		self.body = body;
+		ByteQueue body = ByteQueue(Math.min(self.expected || 0, self.service.limits.maxBodyBytes), limit = self.service.limits.maxBodyBytes);
+		self.largeBody = body;
 		return body;
 	}
 
@@ -202,6 +220,10 @@ class HTTPServerExchange {
 					self.step = HTTPExchangeStep.Events;
 				case HTTPRouteWork.Socket(handler, allows):
 					HTTPResponse response = acceptWebSocket(self.request);
+					if (response.statusCode != HTTP_STATUS_SWITCHING) {
+						self.answer(response);
+						return;
+					}
 					self.checkOrigin(allows);
 					HTTPOutbox outbox = HTTPOutbox(self.place);
 					self.outbox = outbox;
@@ -288,9 +310,13 @@ class HTTPServerExchange {
 		self.response = null;
 		self.route = null;
 		self.step = HTTPExchangeStep.Answered;
-		if (self.body != null) {
-			self.body = null;
-			self.request.body = self.target.sliceTo(0);
+		self.request.body = self.target.sliceTo(0);
+		ByteQueue? small = self.smallBody;
+		if (small != null) {
+			small.drop(small.length);
+		}
+		if (self.largeBody != null) {
+			self.largeBody = null;
 			self.service.bodies.add(-1);
 		}
 	}

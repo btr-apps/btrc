@@ -132,13 +132,15 @@ string webSocketAccept(string key) {
 }
 
 /// Checks that `request` opens a web socket (RFC 6455, 4.2.1), and returns the answer that opens it. Throws an `HTTPError` if it doesn't.
+///
+/// The answer to one that asks for something else says what this server has here.
 HTTPResponse acceptWebSocket(HTTPRequest request) {
 	HTTPHeaders headers = request.headers;
 	if (request.method != HTTPMethod.Get || !headers.lists("Upgrade", "websocket") || !headers.lists("Connection", "upgrade")) {
-		throw HTTPError(426, "this address is for web sockets");
+		return webSocketRefusal("this address is for web sockets");
 	}
 	if (headers["Sec-WebSocket-Version"] != "13") {
-		throw HTTPError(426, "this server speaks version 13 of web sockets");
+		return webSocketRefusal("this server speaks version 13 of web sockets");
 	}
 	string key = headers["Sec-WebSocket-Key"] || "";
 	bool isKey = false;
@@ -153,6 +155,14 @@ HTTPResponse acceptWebSocket(HTTPRequest request) {
 	response.headers.add("Connection", "Upgrade");
 	response.headers.add("Sec-WebSocket-Accept", webSocketAccept(key));
 	return response;
+}
+
+HTTPResponse webSocketRefusal(string text) {
+	HTTPResponse refusal = HTTPResponse.withText(426, text);
+	refusal.headers.add("Upgrade", "websocket");
+	refusal.headers.add("Connection", "Upgrade");
+	refusal.headers.add("Sec-WebSocket-Version", "13");
+	return refusal;
 }
 
 /// A web socket over a connection, once both sides have agreed on it. Everything that it sends goes through the outbox, so that no frame gets

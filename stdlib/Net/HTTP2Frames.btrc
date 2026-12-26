@@ -15,6 +15,8 @@ const i64 H2_LARGEST_WINDOW = 2147483647;
 const i64 H2_WINDOW = 1048576;
 /// What a client sends before its first frame.
 const string H2_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+/// Its first line, which looks like a request of HTTP/1.1.
+const string H2_FIRST_LINE = "PRI * HTTP/2.0";
 
 const u8 H2_DATA = 0;
 const u8 H2_HEADERS = 1;

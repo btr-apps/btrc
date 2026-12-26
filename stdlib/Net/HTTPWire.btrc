@@ -8,6 +8,8 @@ const i64 WIRE_IDLE_BYTES = 2048;
 const i64 WIRE_OUTPUT_BYTES = 32768;
 /// The most that the output can have. Only an answer with very long headers gets beyond the number above.
 const i64 WIRE_OUTPUT_LIMIT = 1048576;
+/// A connection gives back the memory that it had for large requests and answers after this long without anything to do.
+const i64 HTTP_REST_NANOS = 1000000000;
 
 /// What a connection has received and what it has to send. The protocol reads one and writes the other, and never waits for the network.
 ///

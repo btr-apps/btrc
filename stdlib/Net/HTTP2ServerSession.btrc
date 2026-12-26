@@ -1,0 +1,470 @@
+//! HTTP2ServerSession: the server's side of HTTP/2 (RFC 9113), over the bytes of one connection.
+
+import Library.Core.Bytes.ByteQueue;
+import Library.Net.HPACK;
+import Library.Net.HPACKTables;
+import Library.Net.HTTP;
+import Library.Net.HTTP1Session;
+import Library.Net.HTTP2Frames;
+import Library.Net.HTTP2Link;
+import Library.Net.HTTP2Request;
+import Library.Net.HTTPAnswer;
+import Library.Net.HTTPDate;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPServerExchange;
+import Library.Net.HTTPService;
+import Library.Net.HTTPWire;
+import Library.Net.SocketAddr;
+import Library.System.Poller;
+
+/// The most bytes of data that go into one frame, so that the streams take turns.
+const i64 H2_SEND_BYTES = 16384;
+/// How many of the last streams the connection remembers after their end, to tell a frame that was late from one that is wrong.
+const i64 H2_REMEMBERED_STREAMS = 32;
+
+/// Takes headers that nobody wants, but that change the table of the headers all the same.
+class HTTP2NoReceiver implements IHeaderReceiver {
+	HTTP2NoReceiver() {}
+
+	public void takeHeader(const MemoryRange<u8> name, const MemoryRange<u8> value) {}
+}
+
+/// Answers the requests of one connection. All of them are under way at once. Their functions run one after the other, in the order of the
+/// requests, so one that takes long belongs into `HTTPRoutes.later`.
+class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
+	private const HTTPService service;
+	private const PollPlace place;
+	private const SocketAddr? client;
+	private const HTTP2Link link;
+	private const HTTPDate date = HTTPDate();
+	private const HTTP2NoReceiver nobody = HTTP2NoReceiver();
+	/// The requests that are under way, and objects for the next ones.
+	private const Vector<HTTP2Request> requests = Vector<HTTP2Request>();
+	private const Vector<HTTP2Request> spare = Vector<HTTP2Request>();
+	/// Which of them has its turn to send.
+	private i64 turn = 0;
+	/// The headers of an answer on their way into frames.
+	private const ByteQueue block = ByteQueue(256);
+	/// The last stream that the client has begun, and the one that got no place.
+	private i64 last = 0;
+	private i64 refused = 0;
+	/// The numbers of the streams that ended last, in a ring, with a minus where this side ended them first.
+	private const Vector<i64> ended = Vector<i64>();
+	private i64 nextEnded = 0;
+	private bool hasBegun = false;
+	private bool isStopping = false;
+	private bool hasSaidEnd = false;
+	/// When the last request ended, or the connection began, and when the headers began that aren't whole yet.
+	private i64 since;
+	private i64? headersSince = null;
+	private i64 now;
+
+	HTTP2ServerSession(HTTPService service, PollPlace place, SocketAddr? client, i64 now) {
+		self.service = service;
+		self.place = place;
+		self.client = client;
+		self.link = HTTP2Link(true, service.limits.maxHeaderBytes);
+		self.since = now;
+		self.now = now;
+	}
+
+	public bool wantsInput() {
+		return !self.link.hasFailed;
+	}
+
+	public bool isIdle() {
+		return self.requests.isEmpty && !self.link.isInHeaders;
+	}
+
+	public bool isOver() {
+		return self.link.hasFailed || (self.hasSaidEnd && self.requests.isEmpty);
+	}
+
+	public IHTTPSession? next() {
+		return null;
+	}
+
+	public i64? deadline() {
+		HTTPServerLimits limits = self.service.limits;
+		i64? next = null;
+		i64? headersSince = self.headersSince;
+		if (headersSince != null) {
+			next = after(headersSince, limits.headerTimeoutMs);
+		} else if (self.requests.isEmpty) {
+			next = after(self.since, self.last == 0 ? limits.headerTimeoutMs : limits.idleTimeoutMs);
+		}
+		for request in self.requests {
+			next = Math.min(next || I64_MAX, request.deadline() || I64_MAX);
+		}
+		return next;
+	}
+
+	public void goOn(HTTPWire wire, i64 now) {
+		self.now = now;
+		ByteQueue output = wire.output;
+		if (!self.hasBegun) {
+			self.hasBegun = true;
+			HTTPServerLimits limits = self.service.limits;
+			HTTP2Frames.addSettings(output, [(H2_SETTING_STREAMS, limits.maxStreams), (H2_SETTING_WINDOW, H2_WINDOW), (H2_SETTING_HEADERS_SIZE, limits.maxHeaderBytes)]);
+			HTTP2Frames.addWindowUpdate(output, 0, H2_WINDOW - H2_FIRST_WINDOW);
+			HPACKEncoder.begin(self.block);
+		}
+		if (self.requests.isEmpty && self.spare.length > 1 && now >= self.since + HTTP_REST_NANOS) {
+			self.spare.truncate(1);
+		}
+		self.link.read(wire, now, self);
+		if (self.link.hasFailed || wire.inputEnded) {
+			// Nobody is there for the answers any more, or somebody who can't be understood.
+			self.endAll();
+			self.link.fail(output, self.last, HTTP2Code.NoError);
+			return;
+		}
+		self.headersSince = self.link.isInHeaders ? self.headersSince || now : null;
+		if (self.isStopping && !self.hasSaidEnd) {
+			self.hasSaidEnd = true;
+			HTTP2Frames.addGoAway(output, self.last, HTTP2Code.NoError);
+		}
+		self.send(wire);
+	}
+
+	/// Lets the requests take turns until there's no room in the output or nothing that can be sent.
+	private void send(HTTPWire wire) {
+		i64 quiet = 0;
+		while (quiet < self.requests.length && wire.outputRoom() > 0) {
+			self.turn = self.turn < self.requests.length ? self.turn : 0;
+			HTTP2Request request = self.requests[self.turn];
+			quiet = self.sendNext(request, wire) ? 0 : quiet + 1;
+			if (request.isDone) {
+				if (!request.clientHasEnded && !request.wasReset) {
+					// The rest of the request counts for nothing (RFC 9113, 8.1).
+					HTTP2Frames.addReset(wire.output, request.stream, HTTP2Code.NoError);
+				}
+				self.remove(self.turn, !request.clientHasEnded);
+			} else {
+				self.turn += 1;
+			}
+		}
+	}
+
+	/// Sends the next frame of an answer. Returns whether there was one.
+	private bool sendNext(HTTP2Request request, HTTPWire wire) {
+		HTTPServerExchange exchange = request.exchange;
+		ByteQueue output = wire.output;
+		if (!request.hasBegun) {
+			exchange.lookForAnswer();
+			if (exchange.step != HTTPExchangeStep.Body && exchange.step != HTTPExchangeStep.Waiting) {
+				self.sendHeaders(request, output);
+				return true;
+			}
+			if (request.wantsGoAhead) {
+				request.wantsGoAhead = false;
+				HPACKEncoder.addStatus(self.block, 100);
+				self.sendBlock(request, output, false);
+			}
+			i64 back = request.clientHasEnded ? 0 : request.window.giveBack();
+			if (back > 0) {
+				HTTP2Frames.addWindowUpdate(output, request.stream, back);
+			}
+			return back > 0;
+		}
+		i64 window = Math.min(self.link.sendWindow, request.sendWindow);
+		i64 most = Math.min(window, Math.min(H2_SEND_BYTES, wire.outputRoom()));
+		HTTPOutboxReader? events = request.events;
+		HTTPFileBody? file = request.file;
+		if (events != null) {
+			return self.sendEvents(request, events, output, most);
+		}
+		if (most <= 0) {
+			if (window <= 0) {
+				request.holdUp(self.now);
+			}
+			return false;
+		}
+		MemoryRange<u8> room = output.room(H2_FRAME_HEADER_BYTES + most);
+		i64 count = 0;
+		if (file != null) {
+			try {
+				count = file.read(room.subrange(H2_FRAME_HEADER_BYTES, most));
+			} catch (IError e) {
+				// The client has a part of the answer. That the rest is missing is all that can still be said.
+				self.service.failure(exchange.request, e);
+				HTTP2Frames.addReset(output, request.stream, HTTP2Code.InternalError);
+				request.wasReset = true;
+				request.end();
+				return true;
+			}
+		} else {
+			count = Math.min(request.left.length, most);
+			room.copyRange(H2_FRAME_HEADER_BYTES, request.left, 0, count);
+			request.left = request.left.sliceFrom(count);
+		}
+		bool ends = file == null ? request.left.isEmpty : file.left == 0;
+		self.keepData(request, output, room, count, ends);
+		return true;
+	}
+
+	/// Writes the header of a frame of data, whose `count` bytes are in `room` already.
+	private void keepData(HTTP2Request request, ByteQueue output, MemoryRange<u8> room, i64 count, bool ends) {
+		HTTP2Frames.writeHeader(room, count, H2_DATA, ends ? H2_END_STREAM : 0, request.stream);
+		output.keep(H2_FRAME_HEADER_BYTES + count);
+		self.noteSent(request, count);
+		if (ends) {
+			request.end();
+		}
+	}
+
+	private void noteSent(HTTP2Request request, i64 count) {
+		self.link.noteData(count);
+		request.noteSent(count, self.link.sendWindow > 0 && request.sendWindow > count);
+	}
+
+	private bool sendEvents(HTTP2Request request, HTTPOutboxReader events, ByteQueue output, i64 most) {
+		if (events.outbox.isFull) {
+			HTTP2Frames.addReset(output, request.stream, HTTP2Code.Cancel);
+			request.wasReset = true;
+			request.end();
+			return true;
+		}
+		// Whether all has gone is asked before the next message is taken: another thread can add one in between.
+		if (events.isOver || (self.isStopping && events.left == 0)) {
+			self.keepData(request, output, output.room(H2_FRAME_HEADER_BYTES), 0, true);
+			return true;
+		}
+		if (most <= 0 || (events.left == 0 && events.begin() == null)) {
+			return false;
+		}
+		i64 count = Math.min(events.left, most);
+		HTTP2Frames.writeHeader(output.room(H2_FRAME_HEADER_BYTES), count, H2_DATA, 0, request.stream);
+		output.keep(H2_FRAME_HEADER_BYTES);
+		events.moveTo(output, count);
+		self.noteSent(request, count);
+		request.since = self.now;
+		return true;
+	}
+
+	/// Writes the headers of an answer.
+	private void sendHeaders(HTTP2Request request, ByteQueue output) {
+		HTTPServerExchange exchange = request.exchange;
+		HTTPResponse response = exchange.response || HTTPResponse(500);
+		HTTPFileBody? file = response.file;
+		HTTPOutbox? outbox = exchange.outbox;
+		bool isEvents = exchange.step == HTTPExchangeStep.Events;
+		bool hasBody = response.statusCode != HTTP_STATUS_NO_CONTENT && response.statusCode != HTTP_STATUS_NOT_MODIFIED;
+		ByteQueue block = self.block;
+		HPACKEncoder.addStatus(block, response.statusCode);
+		HPACKEncoder.addValue(block, HPACK_DATE, self.date.now());
+		HTTPHeaders headers = response.headers;
+		for (i64 i = 0; i < headers.length; i += 1) {
+			MemoryRange<u8> name = headers.nameAt(i);
+			if (!isAboutConnection(name) && !isTextIgnoringCase(name, "content-length")) {
+				HPACKEncoder.add(block, name, headers.valueAt(i));
+			}
+		}
+		i64 length = file == null ? response.body.length : file.left;
+		if (hasBody && !isEvents) {
+			HPACKEncoder.addNumber(block, HPACK_CONTENT_LENGTH, length);
+		}
+		bool sendsBody = hasBody && (isEvents || length > 0) && exchange.request.method != HTTPMethod.Head;
+		self.sendBlock(request, output, !sendsBody);
+		request.beginAnswer(self.now);
+		if (!sendsBody) {
+			request.end();
+		} else if (isEvents && outbox != null) {
+			request.events = HTTPOutboxReader(outbox);
+		} else {
+			request.file = file;
+			request.left = response.body;
+		}
+	}
+
+	/// Sends the headers that were put into `block`.
+	private void sendBlock(HTTP2Request request, ByteQueue output, bool ends) {
+		HTTP2Frames.addHeaders(output, request.stream, self.block.waiting(), ends, self.link.mostInFrame);
+		self.block.drop(self.block.length);
+	}
+
+	/// The place of the request on `stream` among those that are under way, or null.
+	private i64? placeOf(i64 stream) {
+		for (i64 i = 0; i < self.requests.length; i += 1) {
+			if (self.requests[i].stream == stream) {
+				return i;
+			}
+		}
+		return null;
+	}
+
+	/// Lets go of the request at `place`. `isEarly` says that the client doesn't know yet that its stream has ended.
+	private void remove(i64 place, bool isEarly) {
+		HTTP2Request request = self.requests.swapRemove(place);
+		request.end();
+		self.remember(request.stream, isEarly);
+		self.spare.push(request);
+		self.since = self.now;
+	}
+
+	private void remember(i64 stream, bool isEarly) {
+		i64 entry = isEarly ? -stream : stream;
+		if (self.ended.length < H2_REMEMBERED_STREAMS) {
+			self.ended.push(entry);
+		} else {
+			self.ended[self.nextEnded] = entry;
+			self.nextEnded = (self.nextEnded + 1) % H2_REMEMBERED_STREAMS;
+		}
+	}
+
+	private void endAll() {
+		while (!self.requests.isEmpty) {
+			self.remove(self.requests.length - 1, true);
+		}
+	}
+
+	public IHeaderReceiver receiverOf(i64 stream) {
+		i64? place = self.placeOf(stream);
+		if (place != null) {
+			return self.requests[place];
+		}
+		if (stream % 2 == 0) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a client begins only streams with odd numbers");
+		}
+		if (stream <= self.last) {
+			if (!self.ended.contains(-stream)) {
+				throw HTTP2Error(self.ended.contains(stream) ? HTTP2Code.StreamClosed : HTTP2Code.ProtocolError, "the headers are for a stream that has ended");
+			}
+			return self.nobody;
+		}
+		self.last = stream;
+		if (self.requests.length >= self.service.limits.maxStreams || self.hasSaidEnd) {
+			self.refused = stream;
+			return self.nobody;
+		}
+		HTTP2Request request = self.spare.pop() || HTTP2Request(self.service, self.place);
+		request.startOver(stream, self.client, self.link.firstSendWindow, self.now);
+		self.requests.push(request);
+		return request;
+	}
+
+	public void takeHeaders(i64 stream, bool ends) {
+		i64? place = self.placeOf(stream);
+		if (place != null) {
+			self.requests[place].takeHeaders(ends);
+		} else if (stream == self.refused) {
+			self.refused = 0;
+			self.remember(stream, !ends);
+			throw HTTP2Error(HTTP2Code.RefusedStream, "too many requests at once", stream);
+		}
+	}
+
+	/// Throws if `stream` hasn't begun yet, and for those that this side begins, which it never does.
+	private void checkBegun(i64 stream) {
+		if (stream > self.last || stream % 2 == 0) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a frame is for a stream that hasn't begun");
+		}
+	}
+
+	public void takeData(i64 stream, const MemoryRange<u8> bytes, i64 counted, bool ends) {
+		self.checkBegun(stream);
+		i64? place = self.placeOf(stream);
+		if (place != null) {
+			self.requests[place].takeData(bytes, counted, ends);
+		} else if (self.ended.contains(stream)) {
+			throw HTTP2Error(HTTP2Code.StreamClosed, "data came after the end of the request", stream);
+		}
+	}
+
+	public void takeReset(i64 stream, u32 code) {
+		self.checkBegun(stream);
+		i64? place = self.placeOf(stream);
+		if (place != null) {
+			self.remove(place, false);
+		}
+	}
+
+	public void growWindow(i64? stream, i64 count) {
+		if (stream == null) {
+			for request in self.requests {
+				request.sendWindow += count;
+				if (request.sendWindow > H2_LARGEST_WINDOW) {
+					throw HTTP2Error(HTTP2Code.FlowControlError, "the window of a stream is too large");
+				}
+			}
+			return;
+		}
+		self.checkBegun(stream);
+		i64? place = self.placeOf(stream);
+		if (place != null) {
+			HTTP2Request request = self.requests[place];
+			request.sendWindow += count;
+			if (request.sendWindow > H2_LARGEST_WINDOW) {
+				throw HTTP2Error(HTTP2Code.FlowControlError, "the window of a stream is too large", stream);
+			}
+		}
+	}
+
+	public void drop(i64 stream) {
+		i64? place = self.placeOf(stream);
+		if (place != null) {
+			self.remove(place, true);
+		}
+	}
+
+	public i64 lastStream() {
+		return self.last;
+	}
+
+	public void takeGoAway(i64 last, u32 code) {
+		self.isStopping = true;
+	}
+
+	public void takePong() {}
+
+	public void takeMostStreams(i64 count) {}
+
+	public void onLate(HTTPWire wire, i64 now) {
+		self.now = now;
+		HTTPServerLimits limits = self.service.limits;
+		i64? headersSince = self.headersSince;
+		if (headersSince != null && now >= (after(headersSince, limits.headerTimeoutMs) || I64_MAX)) {
+			self.link.fail(wire.output, self.last, HTTP2Code.EnhanceYourCalm);
+			return;
+		}
+		if (self.requests.isEmpty) {
+			self.isStopping = true;
+			return;
+		}
+		for (i64 i = self.requests.length - 1; i >= 0; i -= 1) {
+			HTTP2Request request = self.requests[i];
+			if (now < (request.deadline() || I64_MAX)) {
+				continue;
+			}
+			if (request.events != null) {
+				self.askWhoIsThere(request, wire);
+			} else if (request.hasBegun) {
+				HTTP2Frames.addReset(wire.output, request.stream, HTTP2Code.Cancel);
+				self.remove(i, true);
+			} else {
+				bool isApp = request.exchange.step == HTTPExchangeStep.Waiting;
+				request.exchange.fail(isApp ? HTTPError(504) : HTTPError(408, "the body comes too slowly"));
+			}
+		}
+	}
+
+	/// Sends an empty line in a stream of events that has nothing to say, which shows whether the client is still there.
+	private void askWhoIsThere(HTTP2Request request, HTTPWire wire) {
+		request.since = self.now;
+		HTTPOutboxReader? events = request.events;
+		i64 most = Math.min(self.link.sendWindow, request.sendWindow);
+		if (most >= HTTP_EVENTS_SIGN.length && events != null && events.left == 0) {
+			MemoryRange<u8> room = wire.output.room(H2_FRAME_HEADER_BYTES + HTTP_EVENTS_SIGN.length);
+			HTTP_EVENTS_SIGN.copyIntoRange(room, H2_FRAME_HEADER_BYTES);
+			self.keepData(request, wire.output, room, HTTP_EVENTS_SIGN.length, false);
+		}
+	}
+
+	public void stop() {
+		self.isStopping = true;
+	}
+
+	public void onEnd() {
+		self.endAll();
+	}
+}

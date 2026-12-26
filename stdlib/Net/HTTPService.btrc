@@ -30,6 +30,8 @@ public struct HTTPServerLimits {
 	public i32? answerTimeoutMs = 60000;
 	/// How many bytes a second a client has to send or to read at least, on average and after ten seconds.
 	public i64? minBytesPerSecond = 500;
+	/// How many requests one connection can have under way at once in HTTP/2.
+	public i64 maxStreams = 100;
 	/// The most bytes that a message of a web socket has.
 	public i64 maxMessageBytes = WEB_SOCKET_MAX_MESSAGE_BYTES;
 }
@@ -107,6 +109,19 @@ struct HTTPService {
 	public const @send Function<void(HTTPRequest, IError)>? onError;
 	/// Whether no connection takes a new request any more.
 	public const Atomic<bool> isStopping;
+
+	/// Checks that a request is for this server, whose names its `Host` has to be one of. With `needsHost` it has to have one.
+	void checkHost(HTTPHeaders headers, bool needsHost) {
+		i64 count = headers.count("Host");
+		MemoryRange<u8>? host = headers.bytesOf("Host");
+		// RFC 9112, 3.2: with two hosts the next reader might pick the other one.
+		if (count > 1 || (count == 0 && needsHost)) {
+			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "a request needs one Host");
+		}
+		if (host != null && !(self.answersTo)(host)) {
+			throw HTTPError(421, "this server has another name");
+		}
+	}
 
 	/// The answer after `error`, which a function of the app has thrown.
 	HTTPResponse failure(HTTPRequest request, IError error) {

@@ -12,7 +12,6 @@ import Library.System.{Directory, File, Path};
 
 const i32 HTTP_STATUS_PARTIAL = 206;
 const i32 HTTP_STATUS_MOVED = 301;
-const i32 HTTP_STATUS_BAD_REQUEST = 400;
 const i32 HTTP_STATUS_NOT_FOUND = 404;
 const i32 HTTP_STATUS_BAD_RANGE = 416;
 /// How many random bytes are in the name of a file that isn't whole yet.

@@ -35,6 +35,12 @@ void main(Vector<string> args) {
 	HTTPRoutes routes = HTTPRoutes();
 	routes.always("/health", HTTPResponse.withText(200, "fine"));
 	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
+	@send Function<HTTPResponse(HTTPRequest)> seen = (request) => {
+		HTTPHeaders headers = request.headers;
+		return HTTPResponse.withText(200, f"{headers["Host"] || "-"} {headers["Cache-Control"] || "-"} {headers["Custom-Key"] || "-"} {headers["Cookie"] || "-"}");
+	};
+	routes.get("/", seen);
+	routes.get("/index.html", seen);
 	routes.get("/rest/{path...}", (request) => HTTPResponse.withText(200, request.part("path")));
 	routes.get("/query", (request) => HTTPResponse.withText(200, request.query("q") || "none"));
 	routes.files("/files", folder);
@@ -103,7 +109,7 @@ void main(Vector<string> args) {
 	limits.headerTimeoutMs = 1500;
 	limits.idleTimeoutMs = 2500;
 	limits.answerTimeoutMs = 1500;
-	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes, ["example.org"], limits, (request, error) => {
+	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes, ["example.org", "www.example.com"], limits, (request, error) => {
 		Console.print(f"error at {request.path}: {error.message()}");
 	});
 	Console.print(f"{server.address}");
@@ -183,7 +189,8 @@ def frame(kind: int, data: bytes, *, last: bool = True, masked: bool = True) -> 
     return head + mask + bytes(byte ^ mask[at % 4] for at, byte in enumerate(data))
 
 
-class TestHTTPServer(LimitsTestCase):
+class ServerTestCase(LimitsTestCase):
+    """Has the program above run for each test, with a folder of its own."""
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
@@ -216,6 +223,8 @@ class TestHTTPServer(LimitsTestCase):
         with socket.create_connection(("127.0.0.1", self.port), timeout=KILL_AFTER) as sock:
             yield Wire(sock)
 
+
+class TestHTTPServer(ServerTestCase):
     def ask(self, *wires: bytes) -> list[Answer]:
         with self.wire() as wire:
             wire.sock.sendall(b"".join(wires))
