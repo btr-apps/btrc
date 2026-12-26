@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import random
@@ -81,7 +82,7 @@ GCM_NONCES = [
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, ASN1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NISTCurve, X25519};
+import Library.Crypto.{AESGCM, ASN1, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, Legacy, NISTCurve, SHA256, SHA3, SHA512, X25519};
 import Library.System.Terminal;
 
 MemoryRange<u8> bytes(i64 index) {
@@ -145,6 +146,42 @@ void digest(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> text) {
 	}
 }
 
+IDigest digestNamed(string name) {
+	switch (name) {
+		case "sha1": return SHA1();
+		case "md5": return MD5();
+		case "blake2s": return BLAKE2s();
+		case "sha256": return SHA256();
+		case "sha384": return SHA384();
+		case "sha512": return SHA512();
+		case "blake2b": return BLAKE2b(64);
+		case "sha3_256": return SHA3_256();
+		default: return SHA3_512();
+	}
+}
+
+/// Has a digest remember its state after two blocks, and hashes texts of several lengths behind them.
+void remember(IDigest hash, MemoryRange<u8> text) {
+	i64 block = hash.blockSize;
+	hash.update(text.subrange(0, 2 * block));
+	hash.rememberState();
+	for each in [0, 1, block - 1, block, block + 1, 3 * block] {
+		hash.update(text.subrange(2 * block, each));
+		Console.print(Hex.encode(hash.finish()));
+	}
+	hash.update(text);
+	hash.reset();
+	Console.print(Hex.encode(hash.finish()));
+	hash.update(text.subrange(0, 1));
+	try {
+		hash.rememberState();
+		hash.update(text.subrange(1, 1));
+		Console.print(Hex.encode(hash.finish()));
+	} catch (StateError e) {
+		Console.print("refused");
+	}
+}
+
 /// Uses every operation of one kept curve twice, and says what each gave.
 void useAll(NISTCurve curve, MemoryRange<u8> text) {
 	MemoryRange<u8> hash = hashWith(curve.hashAlgorithm, text);
@@ -204,6 +241,16 @@ void run(string what) {
 	} else if (what == "digest") {
 		HashAlgorithm algo = Runtime.arg(2) == "sha256" ? HashAlgorithm.SHA256 : Runtime.arg(2) == "sha384" ? HashAlgorithm.SHA384 : HashAlgorithm.SHA512;
 		digest(algo, bytes(3), bytes(4));
+	} else if (what == "remember") {
+		remember(digestNamed(Runtime.arg(2)), bytes(3));
+	} else if (what == "mac") {
+		for each in [HashAlgorithm.SHA256, HashAlgorithm.SHA384, HashAlgorithm.SHA512, HashAlgorithm.BLAKE2b256, HashAlgorithm.BLAKE2b512, HashAlgorithm.SHA3_256, HashAlgorithm.SHA3_512] {
+			HMAC mac = HMAC(each, bytes(2));
+			for (i64 round = 0; round < 2; round += 1) {
+				mac.update(bytes(3));
+				Console.print(Hex.encode(mac.finish()));
+			}
+		}
 	} else if (what == "gcm") {
 		MemoryRange<u8> sealed = AESGCM.seal(bytes(2), bytes(3), bytes(4), bytes(5));
 		Console.print(Hex.encode(sealed));
@@ -471,6 +518,25 @@ class TestKnownAnswers(LimitsTestCase):
             for key in (text[:7], text[:64], text[:128], text[:200]):
                 wanted = [f"{hashlib.new(name, text[:n]).hexdigest()} {hmac.new(key, text[:n], name).hexdigest()}" for n in range(len(text) + 1)]
                 self.assertEqual(self.lines("digest", name, key.hex(), text.hex()), wanted, (name, len(key)))
+
+    def test_a_digest_goes_on_from_the_state_that_it_remembers(self) -> None:
+        text = random.Random(2104).randbytes(800)
+        for name in ("sha1", "md5", "blake2s", "sha256", "sha384", "sha512", "blake2b", "sha3_256", "sha3_512"):
+            with self.subTest(name):
+                block = hashlib.new(name).block_size
+                lengths = [2 * block + more for more in (0, 1, block - 1, block, block + 1, 3 * block, 0)]
+                wanted = [hashlib.new(name, text[:length]).hexdigest() for length in lengths]
+                # A sponge can stop at any byte, but the others keep no part of a block.
+                wanted.append(hashlib.new(name, text[:2 * block] + text[:2]).hexdigest() if name.startswith("sha3_") else "refused")
+                self.assertEqual(self.lines("remember", name, text.hex()), wanted)
+
+    def test_macs_with_keys_of_every_kind_of_length(self) -> None:
+        pick, message = random.Random(4231), b"what is signed"
+        digests = ["sha256", "sha384", "sha512", functools.partial(hashlib.blake2b, digest_size=32), hashlib.blake2b, "sha3_256", "sha3_512"]
+        for length in (0, 1, 63, 64, 65, 71, 72, 73, 127, 128, 129, 135, 136, 137, 300):
+            key = pick.randbytes(length)
+            wanted = [hmac.new(key, message, digest).hexdigest() for digest in digests for _ in range(2)]
+            self.assertEqual(self.lines("mac", key.hex(), message.hex()), wanted, length)
 
     def test_gcm_with_nonces_of_other_lengths(self) -> None:
         for key, nonce, sealed in GCM_NONCES:
