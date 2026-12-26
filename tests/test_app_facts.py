@@ -160,7 +160,7 @@ class AppleAppTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             room = Path(folder)
             (package := room / "songs").mkdir()
-            (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"'))
+            (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"').replace('"Songs"\n', '"Songs"\nstdlib = ["Library.Core"]\n', 1))
             (package / "songs.png").write_bytes(square(200))
             (package / "Main.btrc").write_text('void main() {\n\tConsole.print("a song");\n}\n')
             self.assertEqual(cli.main(["bundle", str(package), "--store", str(room / "store"), "--out", str(room / "out")]), 0)

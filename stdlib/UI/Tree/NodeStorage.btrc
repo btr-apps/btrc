@@ -36,6 +36,9 @@ const u32 NODE_FLAG_SMALL_CORNER = 32768;
 const u32 NODE_FLAG_LOOK_CORNER = 7 * NODE_FLAG_SMALL_CORNER;
 /// A view that goes, and is only seen until it has faded: it takes no room and no input.
 const u32 NODE_FLAG_LEAVING = 262144;
+/// A layer that is as large as the whole window, wherever it is in the tree, and takes no room there: the one that dims what is behind a
+/// dialog.
+const u32 NODE_FLAG_OVER_WINDOW = 8388608;
 const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;

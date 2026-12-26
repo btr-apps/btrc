@@ -458,6 +458,10 @@ public class ViewTree {
 	public bool isDestructive(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_DESTRUCTIVE) != 0;
 	}
+	/// Whether the node is a layer as large as the window, also under its bars and beside its safe area, and not in the place of its parent.
+	public bool coversWindow(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_OVER_WINDOW) != 0;
+	}
 	/// Whether a popover is a sheet at the lower edge of the window now. `ViewLook.sheetsBelow` says when.
 	public bool isSheet(Handle<View> handle) {
 		return self.storage.hasSheets && self.kindOf(handle) == ControlKind.Popover;
@@ -651,6 +655,10 @@ public class ViewTree {
 	/// Whether pressing the button destroys something, which many systems show in red.
 	public void setDestructive(Handle<View> handle, bool destructive) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_DESTRUCTIVE, destructive, PROP_BIT_DESTRUCTIVE);
+	}
+	/// Makes the node a layer as large as the window.
+	void setCoversWindow(Handle<View> handle) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_OVER_WINDOW, true, PROP_BIT_LAYOUT);
 	}
 	public void setHorizontal(Handle<View> handle, bool horizontal) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_HORIZONTAL, horizontal, PROP_BIT_LAYOUT);

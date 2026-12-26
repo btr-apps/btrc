@@ -629,7 +629,7 @@ void main() {
 		host.dispatchSlider(right.handle, 0.3, false);
 		tell(session, "one has left", drums, voice, muted);
 		host.dispatchSlider(left.handle, 0.8, false);
-		commands.execute("mute");
+		commands.press("mute");
 		tell(session, "a command", drums, voice, muted);
 		host.commitSlider(right.handle);
 		host.dispatchSlider(left.handle, 0.8, true);

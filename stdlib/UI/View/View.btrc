@@ -6,6 +6,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Text.TextBuffer;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts};
@@ -241,6 +242,14 @@ public class View {
 	public View lines(@range(min = 1) i64 most) {
 		return self.with((host, node) => {
 			host.tree.setMostLines(node, most);
+		});
+	}
+
+	/// The symbol of a button, before its label: `UI.button(play).icon(isPlaying.value ? IconKind.Pause : IconKind.Play)`. Each system
+	/// shows its own symbol for it.
+	public View icon(@lazy @ui Function<IconKind()> icon) {
+		return self.bind<IconKind>(icon, (host, node, now) => {
+			host.tree.setIcon(node, now);
 		});
 	}
 
