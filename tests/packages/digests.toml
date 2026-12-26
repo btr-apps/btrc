@@ -205,10 +205,11 @@
 "test_state_list.StateLists.test_random_changes_agree_with_a_plain_list" = "5218eb3009754b5d"
 
 [Crypto]
+"test_crypto_memory.TestAllocations.test_calls_that_say_so_allocate_nothing_at_any_length" = "dfa8a7426be84e81"
 "test_crypto_vectors.TestPublishedVectors.test_hmac_rfc4231" = "f6ae4cb0f312db3a"
 "test_crypto_vectors.TestPublishedVectors.test_p256_ecdh_rfc5903_and_invalid_points" = "e0b81a972e32d8f9"
-"test_crypto_vectors.TestPublishedVectors.test_rsa_pss_wycheproof" = "1251d4f053b8f3f3"
-"test_crypto_vectors.TestPublishedVectors.test_rsa_signing_with_and_without_crt" = "0af691b3dd6539a4"
+"test_crypto_vectors.TestPublishedVectors.test_rsa_pss_wycheproof" = "2be0f1cd71806b9a"
+"test_crypto_vectors.TestPublishedVectors.test_rsa_signing_with_and_without_crt" = "b5467b973176891a"
 "test_crypto_vectors.TestPublishedVectors.test_secretstream_frames_are_libsodiums" = "7ccdd1bec4a21208"
 "test_crypto_vectors.TestPublishedVectors.test_security_hardening_ed25519_rsa_pss_pbkdf2_and_keys" = "c7d5e20882f6ffc0"
 "test_crypto_vectors.TestPublishedVectors.test_x25519_wycheproof_low_order_and_non_canonical_keys" = "d743c7e6fc918086"
@@ -220,12 +221,11 @@
 "test_crypto_vectors.TestSecureChannel.test_recorded_session_does_not_open_again" = "bbe51d12d0302150"
 "test_crypto_vectors.TestSecureChannel.test_someone_in_the_middle_shows_other_names_and_codes" = "fe87f467ee915fc5"
 "test_crypto_vectors.TestSecureChannel.test_unusable_messages_end_the_handshake" = "6f80047c3adac219"
-"test_stdlib_crypto_scripting.TestStdlibCrypto.test_aead_chacha20_poly1305_aesgcm_and_secretstream" = "c638ca84477a8aab"
-"test_stdlib_crypto_scripting.TestStdlibCrypto.test_authoritative_vectors_and_adversarial_rejections" = "0af2e8a7d330d4fe"
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_aead_chacha20_poly1305_aesgcm_and_secretstream" = "607356fac0bbe47e"
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_authoritative_vectors_and_adversarial_rejections" = "155f73e479f4052b"
 "test_stdlib_crypto_scripting.TestStdlibCrypto.test_digests_fips180_4_rfc7693_legacy_and_reset" = "9ce03f668d6653cb"
 "test_stdlib_crypto_scripting.TestStdlibCrypto.test_hmac_hkdf_pbkdf2_hex_base64_and_constant_time" = "7adfb2ad59c1facc"
 "test_stdlib_crypto_scripting.TestStdlibCrypto.test_x25519_ed25519_p256_rsa_random_keys_and_channel" = "cf5c2c52fe9ee1a5"
-"test_crypto_memory.TestAllocations.test_calls_that_say_so_allocate_nothing_at_any_length" = "d13d7ee92738cb94"
 
 [GPU]
 "test_stdlib_gpu.TestStdlibGpu.test_a_tile_request_needs_a_function_that_makes_it" = "4606e386bafc1992"

@@ -205,6 +205,7 @@
 "test_vectors.Vectors.test_vector_swizzle_arity_and_assignability_errors" = ["CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors1", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors2", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors3", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors4", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors5", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors6", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors7"]
 
 [moved.Crypto]
+"test_crypto_memory.TestAllocations.test_calls_that_say_so_allocate_nothing_at_any_length" = ["Crypto callsThatSaySoAllocateNothingAtAnyLength"]
 "test_crypto_vectors.TestPublishedVectors.test_hmac_rfc4231" = ["Crypto hmacRfc4231"]
 "test_crypto_vectors.TestPublishedVectors.test_p256_ecdh_rfc5903_and_invalid_points" = ["Crypto p256EcdhRfc5903AndInvalidPoints"]
 "test_crypto_vectors.TestPublishedVectors.test_rsa_pss_wycheproof" = ["Crypto rsaPssWycheproof"]
@@ -225,7 +226,6 @@
 "test_stdlib_crypto_scripting.TestStdlibCrypto.test_digests_fips180_4_rfc7693_legacy_and_reset" = ["Crypto digestsFips1804Rfc7693LegacyAndReset"]
 "test_stdlib_crypto_scripting.TestStdlibCrypto.test_hmac_hkdf_pbkdf2_hex_base64_and_constant_time" = ["Crypto hmacHkdfPbkdf2HexBase64AndConstantTime"]
 "test_stdlib_crypto_scripting.TestStdlibCrypto.test_x25519_ed25519_p256_rsa_random_keys_and_channel" = ["Crypto x25519Ed25519P256RsaRandomKeysAndChannel"]
-"test_crypto_memory.TestAllocations.test_calls_that_say_so_allocate_nothing_at_any_length" = ["Crypto callsThatSaySoAllocateNothingAtAnyLength"]
 
 [moved.GPU]
 "test_stdlib_gpu.TestStdlibGpu.test_command_encoder_state_machine_and_software_device" = ["GPU commandEncoderStateMachineAndSoftwareDevice"]
