@@ -23,12 +23,15 @@ public struct ViewLook {
 	/// How high a row is at least that a person presses: what a finger or a pointer hits with ease, or a line of text with its room if that
 	/// is higher, as for large texts. The rows of `ItemLayout.SystemRows` and of the command palette have it.
 	public const f64 rowHeight;
+	/// How wide the button is that opens and closes a row of a tree, as far as it takes a press: 24 points for a mouse, and what a finger
+	/// needs where there is one. It's as high as the row, and the system's arrow is in its middle, no larger than usual.
+	public const f64 openerWidth;
 	/// In a window that is narrower, a popover is a sheet at the lower edge. 0 on a system whose popovers are the same in every window.
 	public const f64 sheetsBelow;
 	/// How dark a dialog makes the window behind it, from 0 for not at all to 1 for black.
 	public const f64 dimming;
 
-	public ViewLook(f64 gap = 8.0, f64 padding = 12.0, Insets toolbarInsets = Insets.uniform(8.0), f64 smallCorner = 4.0, f64 mediumCorner = 8.0, f64 largeCorner = 12.0, Corner surfaceCorner = Corner.Medium, Corner sheetCorner = Corner.Large, f64 rowHeight = 32.0, f64 sheetsBelow = 0.0, f64 dimming = 0.2) {
+	public ViewLook(f64 gap = 8.0, f64 padding = 12.0, Insets toolbarInsets = Insets.uniform(8.0), f64 smallCorner = 4.0, f64 mediumCorner = 8.0, f64 largeCorner = 12.0, Corner surfaceCorner = Corner.Medium, Corner sheetCorner = Corner.Large, f64 rowHeight = 32.0, f64 sheetsBelow = 0.0, f64 dimming = 0.2, f64 openerWidth = 24.0) {
 		self.gap = gap;
 		self.padding = padding;
 		self.toolbarInsets = toolbarInsets;
@@ -40,11 +43,12 @@ public struct ViewLook {
 		self.rowHeight = rowHeight;
 		self.sheetsBelow = sheetsBelow;
 		self.dimming = dimming;
+		self.openerWidth = openerWidth;
 	}
 
 	/// The same look with other corners.
 	ViewLook withCorners(f64 small, f64 medium, f64 large) {
-		return ViewLook(self.gap, self.padding, self.toolbarInsets, small, medium, large, self.surfaceCorner, self.sheetCorner, self.rowHeight, self.sheetsBelow, self.dimming);
+		return ViewLook(self.gap, self.padding, self.toolbarInsets, small, medium, large, self.surfaceCorner, self.sheetCorner, self.rowHeight, self.sheetsBelow, self.dimming, self.openerWidth);
 	}
 
 	/// How round `corner` is.

@@ -67,12 +67,13 @@
 //!   contrast theme of Windows or forced colors in a browser. Then no color of the theme applies, and `colorOf` gives the person's.
 //! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
 //!   A color that the app gives the button goes before that.
-//! - Menus show the keys of a command that `commands.keysOf` gives. The menu "Edit" has Undo and Redo first, as rows like all others
+//! - Menus show the keys of a command that `commands.keysOf` gives, as `KeyChord.shown` writes them where the system doesn't do that. The menu "Edit" has Undo and Redo first, as rows like all others
 //!   with the names `undo` and `redo`. A system that puts two of its own there takes those away.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
 //!   `session.measureAgain()`. It reads `viewLook` and `formLook` again as well.
 //! - Room and corners: `viewLook` has the numbers of the system for views that an app gives none, and the tree has them like any others.
 //!   `rowHeight` is the least height of a row that a person presses: 44 points on iOS and 48 on Android, and more for large texts.
+//!   `openerWidth` is the same for the button of a branch, whose arrow the backend shows in the middle, as large as the system's.
 //! - Dialogs: `ViewLook.dimming` says how dark the window behind one gets. The library draws that, and all of the window but the dialog
 //!   takes no input, except for the commands of the menu bar with `Command.ofApp`.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
