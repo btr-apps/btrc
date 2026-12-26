@@ -119,7 +119,6 @@ status = "none"
 arg2 = "handle:mach_task_basic_info_data_t"
 arg3 = "inout"
 
-<<<<<<< HEAD
 # C calls it when the program ends, on the thread that ends it.
 [[native.bindings]]
 module = "Library.System.RawProgramEnd"
@@ -133,7 +132,7 @@ contextless = true
 c-result = "void"
 params = []
 calls = [{ name = "callAtExit", symbol = "atexit", fn = "arg0" }]
-=======
+
 # What names a process and never a later one with the same number. macOS can send a signal by it since 14.2, so a program looks for that
 # function when it runs. `dlopen` without a path opens nothing: it gives what this program has loaded, in which `dlsym` looks.
 [[native.bindings]]
@@ -157,7 +156,6 @@ mach_port_deallocate.status = "none"
 task_name_for_pid = { status = "none", parameters = { arg2 = "out" } }
 task_info = { status = "none", parameters = { arg2 = "handle:audit_token_t", arg3 = "inout" } }
 proc_signal_with_audittoken = { status = "none", parameters = { audittoken = "handle:audit_token_t" } }
->>>>>>> step3-ui
 
 # What the system does with a signal. C has a struct `sigaction` too, which keeps the name.
 [[native.bindings]]
@@ -528,12 +526,7 @@ symbols = [
 "UNICODE_STRING.Buffer" = "bytes:Length"
 
 [native.bindings.resources]
-<<<<<<< HEAD
-# "Kernel object handles are process specific" (Microsoft Learn, "Kernel Objects"), so any thread of the process can use one.
-WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = true, send = true }
-=======
 WinHandle.module = "Library.System.RawWinHandle"
->>>>>>> step3-ui
 WinEnvBlock = { types = ["LPWCH", "PWCH"], release = "FreeEnvironmentStringsW", closes = true, memory = "readOnly" }
 WinSecurityDescriptor = { types = ["PSECURITY_DESCRIPTOR"], release = "LocalFree" }
 WinSecurityId = { types = ["PSID"], ownership = "borrowed" }
