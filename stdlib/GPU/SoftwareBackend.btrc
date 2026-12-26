@@ -260,7 +260,7 @@ public class SoftwareBackend implements IGPUBackend {
 
 	public Handle<GPUSampler> createSampler(SamplerDesc desc) {
 		self.requireOpen("create sampler");
-		Handle<GPUSampler> id = self.resources.addSampler();
+		Handle<GPUSampler> id = self.resources.addSampler(desc);
 		self.bindings.samplers[id] = desc;
 		return id;
 	}

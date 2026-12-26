@@ -217,7 +217,7 @@ public class VulkanBackend implements IGPUBackend {
 	public Handle<GPUSampler> createSampler(SamplerDesc desc) {
 		self.requireOpen();
 		VkSampler made = buildVkSampler(self.gpu.device, desc, self.gpu.limits.maxAnisotropy);
-		Handle<GPUSampler> id = self.resources.addSampler();
+		Handle<GPUSampler> id = self.resources.addSampler(desc);
 		self.objects.samplers[id] = made;
 		return id;
 	}

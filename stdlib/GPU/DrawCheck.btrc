@@ -4,6 +4,7 @@
 //! pipeline and the bindings stay: what they allow is worked out at the first draw after a change. A change costs a look
 //! at the bindings that changed. What the resource table says about a bound buffer is in flat lists here.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
 import Library.GPU.Device;
 import Library.GPU.Format;
@@ -13,8 +14,10 @@ import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 
 const i64 VERTEX_FETCH_ALIGNMENT = 4;
-// What a buffer passes to a kernel parameter: its address, which has 64 bits on every device.
+// What a buffer passes to a kernel parameter: its address, which has 64 bits on every device, and the number of its bytes if the
+// parameter has room for that.
 const i64 GPU_ADDRESS_BYTES = 8;
+const i64 GPU_SPAN_BYTES = 16;
 const u64 EVERY_SLOT = 0xFFFFFFFFFFFFFFFF;
 // The most slots that a stage has on any device, and those of both stages.
 const i64 MOST_SLOTS = 32;
@@ -72,6 +75,7 @@ class GPUDrawCheck {
 	u64 newBuffers = EVERY_SLOT;
 	u64 movedBuffers = EVERY_SLOT;
 	u64 newTextures = EVERY_SLOT;
+	u64 newSamplers = EVERY_SLOT;
 	bool newVertexBuffers = true;
 	i64 mostVertices = 0;
 	i64 mostInstances = 0;
@@ -112,6 +116,7 @@ class GPUDrawCheck {
 		self.settled = false;
 		self.newBuffers = EVERY_SLOT;
 		self.newTextures = EVERY_SLOT;
+		self.newSamplers = EVERY_SLOT;
 		self.newVertexBuffers = true;
 	}
 
@@ -284,6 +289,8 @@ class GPUDrawCheck {
 		if (pixel) {
 			self.samplers[pixelAt] = id;
 		}
+		self.newSamplers |= u64(1) << u64(slot);
+		self.settled = false;
 	}
 
 	private GPUPipelineFacts requirePipeline(string what, string kind) {
@@ -318,15 +325,50 @@ class GPUDrawCheck {
 					if ((self.newTextures & bit) != 0) {
 						self.checkTexture(need, (self.pipelinesSet << 16) | (i + 1));
 					}
+					if (need.samplers != 0 && ((self.newTextures & bit) != 0 || (self.newSamplers & u64(need.samplers)) != 0)) {
+						self.checkSampling(need);
+					}
 				case SlotKind.Sampler:
-					if (self.samplers[stagePlace(need.stage, need.slot)].isNone) {
-						throw StateError(f"the shader's sampler {need.slot} isn't bound");
+					if ((self.newSamplers & bit) != 0) {
+						self.checkSampler(need);
 					}
 			}
 		}
+		self.newSamplers = 0;
 		self.newBuffers = 0;
 		self.movedBuffers = 0;
 		self.newTextures = 0;
+	}
+
+	/// What the sampler in `slot` does.
+	private GPUSamplerFacts samplerFacts(BindingStage stage, i32 slot) {
+		Handle<GPUSampler> id = self.samplers[stagePlace(stage, slot)];
+		if (id.isNone) {
+			throw StateError(f"the shader's sampler {slot} isn't bound");
+		}
+		return self.table.samplers[id.slot];
+	}
+
+	private void checkSampler(GPUBindingNeed need) {
+		GPUSamplerFacts facts = self.samplerFacts(need.stage, need.slot);
+		if (need.compares != null && need.compares != facts.compares) {
+			throw InvalidArgumentError(facts.compares ? f"the shader's sampler {need.slot} has a compareOp, and the shader reads plain texels with it" : f"the shader compares with sampler {need.slot}, which has no compareOp");
+		}
+	}
+
+	/// Checks that each sampler which the shader reads the texture of `need` with can do that for its format.
+	private void checkSampling(GPUBindingNeed need) {
+		GPUTextureFacts texture = self.table.textures[self.textures[stagePlace(need.stage, need.slot)].slot];
+		for (u32 left = need.samplers; left != 0; left &= left - 1) {
+			i32 slot = i32(Bits.ctz32(left));
+			GPUSamplerFacts sampler = self.samplerFacts(need.stage, slot);
+			if (sampler.compares && !isDepth(texture.format)) {
+				throw InvalidArgumentError(f"the shader compares texture {need.slot} with sampler {slot}, and {webgpuFormatName(texture.format)} isn't a depth format");
+			}
+			if (sampler.filters && !texture.canFilter) {
+				throw InvalidArgumentError(f"this device can't filter {webgpuFormatName(texture.format)}, the format of the shader's texture {need.slot}: give sampler {slot} the filters GPUFilterMode.Nearest");
+			}
+		}
 	}
 
 	/// Checks the buffer in the slot of `need`. If it has only `moved`, the pass knows its use already.
@@ -337,7 +379,7 @@ class GPUDrawCheck {
 			throw StateError(f"the shader's buffer {need.slot} isn't bound");
 		}
 		if (need.parameterBytes != 0) {
-			i64 passed = isPushed ? seen.pushed : GPU_ADDRESS_BYTES;
+			i64 passed = isPushed ? seen.pushed : (need.kind == ShaderBindingKind.StorageBuffer && need.parameterBytes == GPU_SPAN_BYTES ? GPU_SPAN_BYTES : GPU_ADDRESS_BYTES);
 			if (passed != need.parameterBytes) {
 				throw InvalidArgumentError(f"the kernel's parameter {need.slot} has {need.parameterBytes} bytes, and gets {passed}");
 			}

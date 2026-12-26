@@ -199,7 +199,7 @@ public class ShaderCalls {
 		for (u32 n = 0; n < GPUArguments.count(call); n += 1) {
 			i32 slot = i32(n);
 			switch (GPUArguments.at(call, n)) {
-				case GPUArgument.Buffer(handle, offset, read, written):
+				case GPUArgument.Buffer(handle, offset, read, written, elementBytes):
 					encoder.bindBuffer(slot, Handle<GPUBuffer>(handle), i64(offset), stage);
 				case GPUArgument.Texture(handle):
 					encoder.bindTexture(slot, Handle<GPUTexture>(handle), stage);
@@ -243,14 +243,14 @@ Vector<ShaderBindingInfo> slots(GPUCall call) {
 	Vector<ShaderBindingInfo> found = Vector<ShaderBindingInfo>();
 	for (u32 n = 0; n < GPUArguments.count(call); n += 1) {
 		switch (GPUArguments.at(call, n)) {
-			case GPUArgument.Buffer(handle, offset, read, written):
-				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageBuffer, readOnly = !written));
+			case GPUArgument.Buffer(handle, offset, read, written, elementBytes):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageBuffer, readOnly = !written, byteSize = i64(elementBytes)));
 			case GPUArgument.Texture(handle):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.SampledTexture, readOnly = true));
 			case GPUArgument.WriteTexture(handle, format):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageTexture, texture = ShaderTextureShape(GPUTextureDimension.D2, format = storedFormat(format))));
 			case GPUArgument.Sampler(handle):
-				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Sampler, readOnly = true));
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Sampler, readOnly = true, compares = false));
 			case GPUArgument.Value(size):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Buffer, readOnly = true, byteSize = i64(size)));
 			case GPUArgument.None:

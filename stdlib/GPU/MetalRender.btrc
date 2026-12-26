@@ -211,10 +211,10 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MTLObject dev, MetalShaderCach
 		throw StateError("Metal doesn't tell what the functions of the render pipeline read");
 	}
 	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
-	addMetalNeeds(found, MTLRenderPipelineReflection_vertexBindings(reflection), BindingStage.First, true);
-	addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), BindingStage.Pixel);
+	u64 firstBytes = addMetalNeeds(found, MTLRenderPipelineReflection_vertexBindings(reflection), BindingStage.First, true);
+	u64 pixelBytes = addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), BindingStage.Pixel);
 	facts.compiled(found);
-	return MetalRenderPipelineEntry(pso, dss, desc, facts);
+	return MetalRenderPipelineEntry(pso, dss, desc, facts, firstBytes, pixelBytes);
 }
 
 /// The MTLRenderPassDescriptor that every pass fills again, and its attachments. An encoder copies it when it starts.

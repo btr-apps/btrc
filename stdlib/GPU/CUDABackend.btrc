@@ -1,7 +1,8 @@
 //! CUDABackend: compute on NVIDIA GPUs through the CUDA driver, on Linux and Windows.
 //!
 //! Slot `n` of a dispatch is parameter `n` of the kernel: a buffer's address, or the bytes of
-//! `setPushConstants` by value, as many as the parameter has. Kernels are PTX, which the driver compiles, or a cubin.
+//! `setPushConstants` by value, as many as the parameter has. A parameter of 16 bytes for a buffer gets the address and how many
+//! bytes there are from it on, so that the kernel can check an index, as those do that btrc compiles. Kernels are PTX, which the driver compiles, or a cubin.
 //! CUDA has no textures, render passes or swapchains, and asking for one is an error.
 
 import Library.Core.Collections.{Handle, HandleMap};
@@ -28,6 +29,7 @@ const i32 CUDA_ATTRIBUTE_MAX_BLOCK_DIM_Z = 4;
 const i32 CUDA_ATTRIBUTE_MAX_GRID_DIM_X = 5;
 const i32 CUDA_ATTRIBUTE_MAX_GRID_DIM_Y = 6;
 const i32 CUDA_ATTRIBUTE_MAX_GRID_DIM_Z = 7;
+const i32 CUDA_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK = 8;
 // The largest alignment of a type in CUDA C.
 const i64 CUDA_OFFSET_ALIGNMENT = 16;
 const i32 CUDA_MAX_ARGUMENTS = 16;
@@ -35,12 +37,14 @@ const i64 CUDA_VALUE_BYTES = 128;
 
 class CUDABuffer {
 	u64 address;
+	i64 byteLength;
 	// The marks after the last work that uses the buffer, and that may write it.
 	i64 used = 0;
 	i64 written = 0;
 
-	CUDABuffer(u64 address) {
+	CUDABuffer(u64 address, i64 byteLength) {
 		self.address = address;
+		self.byteLength = byteLength;
 	}
 }
 
@@ -73,7 +77,7 @@ CUstream createCUDAStream() {
 }
 
 GPULimits cudaLimits(i32 device) {
-	return GPULimits(maxBufferBytes = cuDeviceTotalMem(device), minUniformBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, minStorageBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, maxBindGroups = CUDA_MAX_ARGUMENTS, maxComputeWorkgroupSizeX = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_X, device), maxComputeWorkgroupSizeY = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_Y, device), maxComputeWorkgroupSizeZ = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_Z, device), maxComputeInvocationsPerWorkgroup = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_THREADS_PER_BLOCK, device), maxComputeWorkgroupsPerDimension = Math.min(cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_GRID_DIM_X, device), Math.min(cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_GRID_DIM_Y, device), cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_GRID_DIM_Z, device))));
+	return GPULimits(maxBufferBytes = cuDeviceTotalMem(device), minUniformBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, minStorageBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, maxBindGroups = CUDA_MAX_ARGUMENTS, maxComputeWorkgroupSizeX = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_X, device), maxComputeWorkgroupSizeY = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_Y, device), maxComputeWorkgroupSizeZ = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_Z, device), maxComputeInvocationsPerWorkgroup = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_THREADS_PER_BLOCK, device), maxComputeWorkgroupsPerDimension = Math.min(cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_GRID_DIM_X, device), Math.min(cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_GRID_DIM_Y, device), cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_GRID_DIM_Z, device))), maxComputeWorkgroupStorageBytes = i64(cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK, device)));
 }
 
 /// What `entry` needs in each slot. A slot can pass at most `CUDA_VALUE_BYTES`.
@@ -233,7 +237,7 @@ public class CUDABackend implements IGPUBackend {
 
 	public Handle<GPUBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.ensureOpen();
-		CUDABuffer made = CUDABuffer(cuMemAlloc(alignedByteLength));
+		CUDABuffer made = CUDABuffer(cuMemAlloc(alignedByteLength), byteLength);
 		Handle<GPUBuffer> id = self.resources.addBuffer(byteLength, usage);
 		self.buffers[id] = made;
 		return id;
@@ -382,6 +386,7 @@ public class CUDABackend implements IGPUBackend {
 			CUDABuffer? buffer = self.slots[i].buffer;
 			if (buffer != null) {
 				self.argumentMemory[i].writeU64At(0, buffer.address + u64(self.slots[i].offset));
+				self.argumentMemory[i].writeU64At(8, u64(buffer.byteLength - self.slots[i].offset));
 				// CUDA doesn't say which arguments a kernel writes.
 				self.use(buffer, true);
 			}

@@ -40,6 +40,9 @@ class MetalEncoder {
 	// What the commands have bound for the vertex function or the kernel, and for the pixel function.
 	GPUStageBinds first = GPUStageBinds();
 	GPUStageBinds pixel = GPUStageBinds();
+	// How many bytes each buffer slot of these functions has from its offset on, as the encoder got it, or 0.
+	MemoryRange<u64> firstBytes = MemoryRange.allocate<u64>(GPU_BIND_SLOTS);
+	MemoryRange<u64> pixelBytes = MemoryRange.allocate<u64>(GPU_BIND_SLOTS);
 	// The encoder has the rest already: the ID and offset of the vertex buffer in each slot, the ID of the pipeline or
 	// 0, and what can also be set apart from it.
 	MemoryRange<u64> vertexIds = MemoryRange.allocate<u64>(MTL_VERTEX_BUFFERS);
@@ -97,6 +100,7 @@ class MetalEncoder {
 			case GPUCommand.BeginComputePass:
 				self.batch.endActiveEncoder();
 				self.first.reset();
+				self.firstBytes.fill(0);
 			case GPUCommand.EndComputePass:
 				self.batch.endActiveEncoder();
 				self.forget();
@@ -218,6 +222,8 @@ class MetalEncoder {
 		// Nothing is bound to a new encoder, and the rest starts with 0.
 		self.first.reset();
 		self.pixel.reset();
+		self.firstBytes.fill(0);
+		self.pixelBytes.fill(0);
 		self.vertexIds.fill(0);
 		self.cullMode = 0;
 		self.winding = 0;
@@ -279,10 +285,10 @@ class MetalEncoder {
 			throw StateError("the draw needs a render pipeline");
 		}
 		if (self.first.needBinding(pipe.firstReads)) {
-			self.send(enc, MetalFunctionKind.Vertex, self.first, pipe.firstReads, cmdBuf);
+			self.send(enc, MetalFunctionKind.Vertex, self.first, self.firstBytes, pipe.firstReads, cmdBuf);
 		}
 		if (self.pixel.needBinding(pipe.pixelReads)) {
-			self.send(enc, MetalFunctionKind.Pixel, self.pixel, pipe.pixelReads, cmdBuf);
+			self.send(enc, MetalFunctionKind.Pixel, self.pixel, self.pixelBytes, pipe.pixelReads, cmdBuf);
 		}
 		return pipe.primitive;
 	}
@@ -294,15 +300,15 @@ class MetalEncoder {
 		}
 		MTLObject enc = self.batch.computeEncoder();
 		if (self.first.needBinding(pipe.reads)) {
-			self.send(enc, MetalFunctionKind.Kernel, self.first, pipe.reads, cmdBuf);
+			self.send(enc, MetalFunctionKind.Kernel, self.first, self.firstBytes, pipe.reads, cmdBuf);
 		}
 		MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup(enc, MTLSize(u64(x), u64(y), u64(z)), pipe.workgroup);
 		self.counts.dispatches += 1;
 	}
 
-	/// Sends `enc` the bindings among `reads` that changed since it got them.
-	private void send(MTLObject enc, MetalFunctionKind kind, GPUStageBinds binds, u64 reads, GPUCommandBuffer cmdBuf) {
-		u64 left = (binds.changed | binds.moved) & reads;
+	/// Sends `enc` the bindings among `reads` that changed since it got them, and the number of `bytes` in each buffer.
+	private void send(MTLObject enc, MetalFunctionKind kind, GPUStageBinds binds, MemoryRange<u64> bytes, u64 reads, GPUCommandBuffer cmdBuf) {
+		u64 left = (binds.changed | binds.moved) & reads & ~METAL_BUFFER_BYTES;
 		u64 changed = binds.changed;
 		binds.bound(left);
 		while (left != 0) {
@@ -314,14 +320,32 @@ class MetalEncoder {
 			} else if (binding >= GPU_BIND_TEXTURES) {
 				MetalEncoder.sendTexture(enc, kind, self.objects.texture(Handle<GPUTexture>(id)).live(), u64(binding - GPU_BIND_TEXTURES));
 			} else if (binds.places[binding].pushMemory >= 0) {
-				self.sendBytes(enc, kind, cmdBuf.pushConstantsAt(i32(binds.places[binding].pushMemory)), u64(binding));
-			} else if ((changed & bindingBit(binding)) == 0) {
-				MetalEncoder.sendOffset(enc, kind, u64(binds.places[binding].offset), u64(binding));
+				MemoryRange<u8> pushed = cmdBuf.pushConstantsAt(i32(binds.places[binding].pushMemory));
+				MetalEncoder.sendBytes(enc, kind, pushed, u64(binding));
+				MetalEncoder.countBytes(binds, bytes, binding, pushed.length);
 			} else {
 				MetalBufferEntry buffer = self.objects.buffer(Handle<GPUBuffer>(id));
-				self.batch.use(buffer);
-				MetalEncoder.sendBuffer(enc, kind, buffer.buffer, u64(binds.places[binding].offset), u64(binding));
+				i64 offset = binds.places[binding].offset;
+				if ((changed & bindingBit(binding)) == 0) {
+					MetalEncoder.sendOffset(enc, kind, u64(offset), u64(binding));
+				} else {
+					self.batch.use(buffer);
+					MetalEncoder.sendBuffer(enc, kind, buffer.buffer, u64(offset), u64(binding));
+				}
+				MetalEncoder.countBytes(binds, bytes, binding, buffer.byteLength - offset);
 			}
+		}
+		if ((binds.changed & reads & METAL_BUFFER_BYTES) != 0) {
+			binds.bound(METAL_BUFFER_BYTES);
+			MetalEncoder.sendBytes(enc, kind, bytes.asBytes(), MTL_BUFFER_BYTES_INDEX);
+		}
+	}
+
+	/// Notes how many bytes a buffer slot has. If that is new, the next functions that ask for it get all numbers again.
+	@inline private static void countBytes(GPUStageBinds binds, MemoryRange<u64> bytes, i64 slot, i64 count) {
+		if (bytes[slot] != u64(count)) {
+			bytes[slot] = u64(count);
+			binds.changed |= METAL_BUFFER_BYTES;
 		}
 	}
 
@@ -347,7 +371,7 @@ class MetalEncoder {
 		}
 	}
 
-	private void sendBytes(MTLObject enc, MetalFunctionKind kind, MemoryRange<u8> bytes, u64 slot) {
+	private static void sendBytes(MTLObject enc, MetalFunctionKind kind, MemoryRange<u8> bytes, u64 slot) {
 		u64 length = u64(bytes.length);
 		switch (kind) {
 			case MetalFunctionKind.Vertex:

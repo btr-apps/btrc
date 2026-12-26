@@ -262,7 +262,7 @@ public class D3D12Backend implements IGPUBackend {
 		D3D12_SAMPLER_DESC described = describeD3D12Sampler(desc);
 		i32 index = d3d.heaps.samplers.take();
 		ID3D12Device_CreateSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
-		Handle<GPUSampler> id = self.resources.addSampler();
+		Handle<GPUSampler> id = self.resources.addSampler(desc);
 		d3d.entries.samplers[id] = index;
 		return id;
 	}

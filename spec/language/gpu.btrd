@@ -385,6 +385,8 @@ u32 gpuCallKind(GPUCall call, u32 index);
 u64 gpuCallId(GPUCall call, u32 index);
 @native @irreducible("@gpuOffset(call, index)")
 u64 gpuCallOffset(GPUCall call, u32 index);
+@native @irreducible("@gpuElement(call, index)")
+u32 gpuCallElement(GPUCall call, u32 index);
 @native @irreducible("@gpuSize(call, index)")
 u32 gpuCallSize(GPUCall call, u32 index);
 @native @irreducible("@gpuByte(call, index, at)")

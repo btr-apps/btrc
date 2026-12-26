@@ -72,6 +72,8 @@ public struct GPULimits {
 	public i64 maxColorAttachmentBytesPerSample = 128;
 	/// The most bytes that a storage buffer can have from its offset to its end when it's bound.
 	public i64 maxStorageBufferBindingBytes = I64_MAX;
+	/// The bytes that the threads of a workgroup can share. The compiler holds a `@gpu` function to 16 KiB, which every device has.
+	public i64 maxComputeWorkgroupStorageBytes = 16384;
 
 	/// These limits, lowered to what `device` can do: the smaller sizes and counts, and the larger alignments.
 	GPULimits within(GPULimits device) {
@@ -96,6 +98,7 @@ public struct GPULimits {
 		can.maxUniformBufferBindingBytes = Math.min(self.maxUniformBufferBindingBytes, device.maxUniformBufferBindingBytes);
 		can.maxColorAttachmentBytesPerSample = Math.min(self.maxColorAttachmentBytesPerSample, device.maxColorAttachmentBytesPerSample);
 		can.maxStorageBufferBindingBytes = Math.min(self.maxStorageBufferBindingBytes, device.maxStorageBufferBindingBytes);
+		can.maxComputeWorkgroupStorageBytes = Math.min(self.maxComputeWorkgroupStorageBytes, device.maxComputeWorkgroupStorageBytes);
 		return can;
 	}
 }

@@ -36,15 +36,15 @@ irreducible writeBufferSet;
 @emit("")
 irreducible gpuPublic;
 @emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
-	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
+	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};\ncall__.slots__[{n}].offset__ |= (uint64_t)sizeof({E}) << 40;",
 	take = "btrc__gpu_buffer__ {name} = run__->slots__[{n}];")
 irreducible gpuReadBufferParam;
 @emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
-	slot = "call__.kinds__[{n}] = 3U;\ncall__.slots__[{n}] = {name};",
+	slot = "call__.kinds__[{n}] = 3U;\ncall__.slots__[{n}] = {name};\ncall__.slots__[{n}].offset__ |= (uint64_t)sizeof({E}) << 40;",
 	take = "btrc__gpu_buffer__ {name} = run__->slots__[{n}];")
 irreducible gpuRwBufferParam;
 @emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
-	slot = "call__.kinds__[{n}] = 2U;\ncall__.slots__[{n}] = {name};",
+	slot = "call__.kinds__[{n}] = 2U;\ncall__.slots__[{n}] = {name};\ncall__.slots__[{n}].offset__ |= (uint64_t)sizeof({E}) << 40;",
 	take = "btrc__gpu_buffer__ {name} = run__->slots__[{n}];")
 irreducible gpuWriteBufferParam;
 @when(T, struct, array) @when(T, 17)
@@ -65,14 +65,14 @@ irreducible gpuVertexOutputParam;
 @when(T, struct) @when(T, 17) @emit("const {T} *{name}", pass = "&{name}", helpers = "{next}")
 irreducible gpuVertexInput;
 @emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
-	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
+	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};\ncall__.slots__[{n}].offset__ |= (uint64_t)sizeof({T}) << 40;",
 	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[0], sizeof({T}), &({T}){{ 0 }});",
 	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
 irreducible gpuVertexInput;
 @when(T, struct) @when(T, 17) @emit("const {T} *{name}", pass = "&{name}", helpers = "{next}")
 irreducible gpuInstanceInput;
 @emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
-	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
+	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};\ncall__.slots__[{n}].offset__ |= (uint64_t)sizeof({T}) << 40;",
 	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[1], sizeof({T}), &({T}){{ 0 }});",
 	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
 irreducible gpuInstanceInput;
@@ -229,7 +229,7 @@ irreducible sampleLevel3D;
 // The call of a `@gpu` function: spec/language/gpu.btrd. A kind is 1 to 3 for a buffer that is read, written or both, 4 to
 // 6 for a texture, 7 for a sampler, 8 for a value, whose slot has its place in `values` and its size, 10 for a texture that
 // is written, whose slot has a number of its format as its offset, and 9 for the
-// output of the vertex function. `size` is that of a group, or the fields between a vertex and a pixel function as bits: those
+// output of the vertex function. The offset of a buffer has 40 bits, and above them is the size of an element. `size` is that of a group, or the fields between a vertex and a pixel function as bits: those
 // of floats, those of integers, and those that aren't interpolated.
 //
 // `stage` in a run has addresses. A vertex function writes its positions at 0, its fields of floats at 1 and those of integers
@@ -366,7 +366,8 @@ helper gpuFind;
 @emit("{call}.size__[{index}]") irreducible gpuCallGroup;
 @emit("(uint32_t){call}.kinds__[{index}]") irreducible gpuCallKind;
 @emit("{call}.slots__[{index}].id__") irreducible gpuCallId;
-@emit("{call}.slots__[{index}].offset__") irreducible gpuCallOffset;
+@emit("({call}.slots__[{index}].offset__ & UINT64_C(0xFFFFFFFFFF))") @include("stdint.h") irreducible gpuCallOffset;
+@emit("(uint32_t)({call}.slots__[{index}].offset__ >> 40)") irreducible gpuCallElement;
 @emit("(uint32_t){call}.slots__[{index}].offset__") irreducible gpuCallSize;
 @emit("{call}.values__[{call}.slots__[{index}].id__ + {at}]") irreducible gpuCallByte;
 // The function that runs groups on the CPU, and a run of it. `run` has the numbers of a `btrc__gpu_run__`.

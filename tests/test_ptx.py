@@ -73,7 +73,7 @@ class PtxText(GpuCase):
         text = self.ptx(HEAD + "b[i] = a[i] * t; }")["text"].splitlines()
         self.assertEqual(text[:4], ["// Shaders_qKernels_qk, written by btrc. Don't edit.", ".version 6.0", ".target sm_50",
                                     ".address_size 64"])
-        self.assertIn(".visible .entry Shaders_qKernels_qk(.param .u64 p0, .param .u64 p1, .param .align 4 .b8 p2[4])", text)
+        self.assertIn(".visible .entry Shaders_qKernels_qk(.param .u64 p0[2], .param .u64 p1[2], .param .align 4 .b8 p2[4])", text)
         self.assertIn(".reqntid 64, 1, 1", text)
 
     def test_a_product_and_a_sum_round_twice_and_fma_once(self):
@@ -109,7 +109,7 @@ class PtxText(GpuCase):
         source = """public struct Inner { public f32x3 at; public u8 kind; public i64 far; }
 @gpu(compute) public void k(ReadWriteBuffer<Inner> b, Inner given) { u32 i = GPU.globalId().x; Inner one = b[i]; one.kind = given.kind; one.far += given.far; b[i] = one; }"""
         made = self.ptx(source)
-        self.assertEqual(made["parameters"], [".param .u64 p0", ".param .align 16 .b8 p1[32]"])
+        self.assertEqual(made["parameters"], [".param .u64 p0[2]", ".param .align 16 .b8 p1[32]"])
         self.assertEqual(made["multiplied"], {32})
         self.assertLessEqual({"ld.param.u8", "st.global.b8", "st.global.b64"}, made["used"])
         self.assertIn("[p1+24]", made["text"])
@@ -121,7 +121,7 @@ class PtxText(GpuCase):
 }
 """
         made = self.ptx(source)
-        self.assertEqual(made["parameters"], [".param .u64 p0", ".param .align 4 .b8 p1[8]"])
+        self.assertEqual(made["parameters"], [".param .u64 p0[2]", ".param .align 4 .b8 p1[8]"])
         self.assertIn("[p1+4]", made["text"])
 
     def test_a_kernel_can_choose_a_buffer_as_it_runs(self):
@@ -134,7 +134,7 @@ class PtxText(GpuCase):
 	u32 i = GPU.globalId().x;
 	b[i] = load(picture, u32x2(i, 0), 0) + sampleLevel(picture, smooth, f32x2(0.5, 0.25), 0.0) + f32(size(picture, 0).x);
 }""")
-        self.assertEqual(made["parameters"], [".param .u64 p0[16]", ".param .u64 p1", ".param .u64 p2"])
+        self.assertEqual(made["parameters"], [".param .u64 p0[16]", ".param .u64 p1", ".param .u64 p2[2]"])
         self.assertIn("[p0+8*0]", made["text"])
         self.assertIn("[p0+8*1]", made["text"])
         self.assertIn("tex.level.2d.v4.f32.f32", made["used"])

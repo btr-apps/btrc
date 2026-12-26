@@ -20,6 +20,18 @@ import Library.GPU.TextureContents;
 /// Which stage's bindings a need is about. A compute shader has the first set for itself.
 enum BindingStage { First, Pixel }
 
+struct GPUSamplerFacts {
+	/// Whether it takes the mean of several texels as they are. One that compares takes it of the results.
+	bool filters;
+	bool compares;
+
+	GPUSamplerFacts(SamplerDesc desc) {
+		bool compares = desc.compareOp != null;
+		self.compares = compares;
+		self.filters = !compares && (desc.minFilter == GPUFilterMode.Linear || desc.magFilter == GPUFilterMode.Linear || desc.mipFilter == GPUFilterMode.Linear);
+	}
+}
+
 struct GPUBufferFacts {
 	i64 byteLength;
 	u32 usage;
@@ -90,6 +102,10 @@ struct GPUBindingNeed {
 	i64 parameterBytes = 0;
 	/// What a texture has to be, or null if nobody knows.
 	ShaderTextureShape? texture = null;
+	/// The slots of the samplers that the shader samples a texture with, one bit for each.
+	u32 samplers = 0;
+	/// Whether the shader compares with a sampler, or null if nobody knows.
+	bool? compares = null;
 }
 
 /// A vertex buffer slot that a pipeline fetches from: `last * stride + reach` bytes for element `last`.
@@ -125,6 +141,8 @@ class GPUPipelineFacts {
 	string? fixedInstanceBase = null;
 	/// The entry name of a shader that the device doesn't have yet.
 	string? missingShader = null;
+	/// The bytes that the threads of a workgroup share, as far as the backend can tell.
+	i64 workgroupBytes = 0;
 
 	GPUPipelineFacts() {}
 
@@ -168,7 +186,7 @@ class GPUPipelineFacts {
 		}
 		for b in shader.bindings {
 			if (self.declared(stage, b.slot, slotKindOf(b.kind)) == null) {
-				self.needs.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize, texture = b.texture));
+				self.needs.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize, texture = b.texture, samplers = b.samplers, compares = b.compares));
 			}
 		}
 	}
@@ -195,6 +213,8 @@ class GPUPipelineFacts {
 				}
 				need.byteSize = Math.max(need.byteSize, have.byteSize);
 				need.texture = mergedShape(need.texture, have.texture);
+				need.samplers |= have.samplers;
+				need.compares = need.compares == null ? have.compares : need.compares;
 				found[i] = need;
 			}
 		}
@@ -238,6 +258,7 @@ public class GPUResourceTable {
 	HandleAllocator<GPUComputePipeline> computeIds = HandleAllocator<GPUComputePipeline>();
 	Vector<GPUBufferFacts> buffers = [];
 	Vector<GPUTextureFacts> textures = [];
+	Vector<GPUSamplerFacts> samplers = [];
 	/// Which parts of the textures have content.
 	GPUTextureContents contents = GPUTextureContents();
 	Vector<GPUPipelineFacts?> renderPipelines = [];
@@ -268,8 +289,10 @@ public class GPUResourceTable {
 		return id;
 	}
 
-	Handle<GPUSampler> addSampler() {
-		return self.samplerIds.allocate();
+	Handle<GPUSampler> addSampler(SamplerDesc desc) {
+		Handle<GPUSampler> id = self.samplerIds.allocate();
+		putAt(self.samplers, id.slot, GPUSamplerFacts(desc));
+		return id;
 	}
 
 	Handle<GPURenderPipeline> addRenderPipeline(GPUPipelineFacts facts) {

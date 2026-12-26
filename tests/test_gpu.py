@@ -329,7 +329,7 @@ class GpuTargets(unittest.TestCase):
         self.assertEqual(r_c.diagnostics, [])
         found = verify_ptx_files(r_c.outputs)
         self.assertEqual(set(found), {"scaleBuf", "wide"})
-        self.assertEqual(found["wide"]["parameters"], [".param .u64 p0", ".param .u64 p1", ".param .u64 p2"])
+        self.assertEqual(found["wide"]["parameters"], [".param .u64 p0[2]", ".param .u64 p1[2]", ".param .u64 p2[2]"])
         self.assertLessEqual({"cvt.f32.f16", "cvt.rn.f16.f32", "add.rn.f64", "st.global.b64"}, found["wide"]["used"])
         self.assertLessEqual({2, 8}, found["wide"]["multiplied"])
 
