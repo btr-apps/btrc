@@ -97,9 +97,10 @@ class KeyOrder<T> {
 		return (keys + BLOCK_ROOM - 1) / BLOCK_ROOM;
 	}
 
-	/// Whether it's less work to move all keys once than to put `count` of them in or take them out one by one.
+	/// Whether it's less work to move all keys once than to put `count` of them in or take them out one by one. If it isn't, `count` is
+	/// at most the number of blocks. So `reserve`, which then has a block for each key, never more than doubles them.
 	private bool areMany(i64 count) {
-		return count * (Math.min(BLOCK_ROOM, self.length) + self.order.length) > self.length + count;
+		return count > 1 && (self.length == 0 || count * (Math.min(BLOCK_ROOM, self.length) + self.order.length) > self.length + count);
 	}
 
 	private i64 takeFree() {
@@ -158,6 +159,10 @@ class KeyOrder<T> {
 			self.addUp(0);
 		}
 		i64 rank = index == self.length ? self.order.length - 1 : self.rankAt(index);
+		if (rank > 0 && index == self.firsts[rank] && self.counts[self.order[rank]] == BLOCK_ROOM && self.counts[self.order[rank - 1]] < BLOCK_ROOM) {
+			// The end of the block before is the same place. Many keys that come there one after the other fill it.
+			rank -= 1;
+		}
 		i64 block = self.order[rank];
 		i64 at = index - self.firsts[rank];
 		if (self.counts[block] == BLOCK_ROOM) {
