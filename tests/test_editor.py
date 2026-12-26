@@ -123,7 +123,7 @@ public bool play(Vector<Meter> others) {
 WINDOWS = "public i64 far(i64 x) {\n\treturn x;\n}\n"
 PLATFORM = '\n[[platform.modules]]\nmodule = "Drums.Far"\nos = ["windows"]\nfile = "FarWindows.btrc"\n'
 TESTS = """import Drums.Track;
-import Library.Testing.Expect;
+import Library.Testing.{Expect, Test};
 
 class Node { public Node? next = null; }
 
@@ -140,6 +140,20 @@ class TrackTest {
 	@test void leavesARing() {
 		Node node = Node();
 		node.next = node;
+	}
+
+	@test void printsMore() {
+		Test.prints(["6"]);
+		Console.print(Track().sum(0));
+		Console.print("and more");
+	}
+
+	@test void isElsewhere() {
+		Test.needs(TestNeed.OTHER);
+	}
+
+	@test(timeoutMs = 100) void hangs() {
+		while (Track().sum(0) == 6) {}
 	}
 }
 """
@@ -161,17 +175,11 @@ public i64 other() {
 """
 RUNNER = """import Drums.Beat;
 import Library.Core.Time.Clock;
-import Library.Testing.TestRunner;
+import Library.Testing.TestProgram;
 
 i32 main(Vector<string> args) {
 	if (args.length > 1) {
-		TestSuite suite = TestSuite("TrackTest.TrackTest");
-		for test in @tests() {
-			suite.add(test.name, test.body, test.at);
-		}
-		TestSummary summary = suite.run(args[1]);
-		Console.print(summary.toHumanSummary());
-		return summary.allPassed ? 0 : 1;
+		return TestProgram.run(@tests(), args);
 	}
 	i64 last = 0;
 	while (count() > 0) {
@@ -453,6 +461,7 @@ class EditorServer(unittest.TestCase):
         def shown() -> list[dict]:
             return [each["params"] for each in editor.requests if each["method"] == "$/progress"]
 
+        editor.send("$/setTrace", {"value": "messages"})
         editor.send("textDocument/rename", rename, id="long")
         while not shown():
             self.assertNotEqual(editor.next()[1].get("id"), "long")
@@ -463,7 +472,6 @@ class EditorServer(unittest.TestCase):
         while (message := editor.next()[1]).get("id") != "long":
             pass
         self.assertEqual(message["error"]["message"], "cancelled")
-        editor.send("$/setTrace", {"value": "messages"})
         self.assertIn("i64 one()", editor.answer("textDocument/hover", self.at("Many", 2, 12))["contents"]["value"])
         self.assertEqual({each["value"]["message"] for each in shown() if each["value"]["kind"] == "end"}, {"stopped"})
         while not any(each["method"] == "$/logTrace" and "Stop" in each["params"]["message"] for each in editor.requests):
@@ -476,14 +484,16 @@ class EditorServer(unittest.TestCase):
 
     def test_tests_and_a_program_that_runs(self):
         """A mark at each test and sample, which runs it, and a program that gets each edit while it runs."""
-        for name, text in (("TrackTest", TESTS), ("Beat", BEAT), ("Main", RUNNER)):
+        elsewhere = "Linux" if sys.platform == "darwin" else "MacOS"
+        tests = TESTS.replace("OTHER", elsewhere)
+        for name, text in (("TrackTest", tests), ("Beat", BEAT), ("Main", RUNNER)):
             (self.package / f"{name}.btrc").write_text(text)
         (self.package / "btrc.toml").write_text(manifest("Drums", "Library.Core", "Library.Testing"))
         editor = self.editor
         editor.answer("initialize", {"capabilities": {"window": {"workDoneProgress": True}, "workspace": {
             "codeLens": {"refreshSupport": True}}}})
         editor.send("initialized", {})
-        self.open("TrackTest", TESTS)
+        self.open("TrackTest", tests)
 
         def marks(name: str) -> dict:
             found = editor.answer("textDocument/codeLens", {"textDocument": {"uri": self.uri(name)}})
@@ -495,33 +505,43 @@ class EditorServer(unittest.TestCase):
             return editor.answer("workspace/executeCommand", {key: command[key] for key in ("command", "arguments")})
 
         found = marks("TrackTest")
-        good, wrong, ring = found
-        self.assertEqual([*found], [(7, "TrackTest.TrackTest.addsAll"), (11, "TrackTest.TrackTest.isWrong"),
-                                    (15, "TrackTest.TrackTest.leavesARing")])
-        self.assertEqual([each["title"] for each in found.values()], ["Run"] * 3)
+        good, wrong, ring, more, other, endless = found
+        self.assertEqual([*found], [(line, f"TrackTest.TrackTest.{name}") for line, name in (
+            (7, "addsAll"), (11, "isWrong"), (15, "leavesARing"), (20, "printsMore"), (26, "isElsewhere"), (30, "hangs"))])
+        self.assertEqual([each["title"] for each in found.values()], ["Run"] * 6)
         ended = run("TrackTest", good)
         self.assertEqual((ended["passed"], ended["line"]), (True, 0), ended)
         said = [each["params"]["value"] for each in editor.requests if each["method"] == "$/progress"]
         self.assertEqual([each["message"] for each in said], ["builds Drum kit", "runs", "passed"])
         self.assertEqual(said[0]["title"], "TrackTest.TrackTest.addsAll")
-        self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "Run", "Run"])
+        self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again"] + ["Run"] * 5)
         ended = run("TrackTest", ring)  # which passes, and what is wrong is only in the program's errors
         self.assertEqual((ended["passed"], ended["line"]), (False, 17), ended)
-        self.assertTrue(ended["output"].startswith("btrc: these objects are never freed"), ended)
+        self.assertIn("btrc: these objects are never freed", ended["output"])
+        ended = run("TrackTest", more)
+        self.assertEqual((ended["passed"], ended["line"]), (False, 0), ended)
+        self.assertIn('it prints 2 lines, not 1: "and more" is too much', ended["output"])
+        ended = run("TrackTest", endless)
+        self.assertEqual((ended["passed"], ended["line"]), (False, 0), ended)
+        self.assertIn("it didn't end in 100ms", ended["output"])
+        ended = run("TrackTest", other)
+        self.assertEqual((ended["passed"], ended["needs"]), (False, elsewhere), ended)
+        self.assertEqual([each["params"]["value"]["message"] for each in editor.requests if each["method"] == "$/progress"][-1],
+                         f"didn't run: it needs {elsewhere}")
         ended = run("TrackTest", wrong)
         self.assertEqual((ended["passed"], ended["line"]), (False, 13), ended)
         self.assertIn("expected 7, got 6", ended["output"])
-        self.assertEqual([each["title"][0] for each in marks("TrackTest").values()], ["\u2713", "\u2717", "\u2717"])
-        errors = editor.shown(self.uri("TrackTest"), lambda errors: len(errors) == 2)[1]
+        self.assertEqual([each["title"][0] for each in marks("TrackTest").values()], ["\u2713", "\u2717", "\u2717", "\u2717", "R", "\u2717"])
+        errors = editor.shown(self.uri("TrackTest"), lambda errors: len(errors) == 4)[1]
         shown = {each["range"]["start"]["line"]: each["message"] for each in errors}
-        self.assertEqual([*sorted(shown)], [12, 16])
+        self.assertEqual([*sorted(shown)], [12, 16, 20, 30])
         self.assertIn("expected 7, got 6", shown[12])
         self.assertIn("never freed", shown[16])
         self.assertIn("workspace/codeLens/refresh", [each["method"] for each in editor.requests])
         self.change("TrackTest", 0, 0, 0, "\n")  # what failed moves with its line, and goes when that changes
-        editor.shown(self.uri("TrackTest"), lambda errors: {each["range"]["start"]["line"] for each in errors} == {13, 17})
-        self.change("TrackTest", 13, 2, 2, " ")
-        self.change("TrackTest", 17, 2, 2, " ")
+        editor.shown(self.uri("TrackTest"), lambda errors: {each["range"]["start"]["line"] for each in errors} == {13, 17, 21, 31})
+        for line in (13, 17, 21, 31):
+            self.change("TrackTest", line, 1, 1, " ")
         editor.shown(self.uri("TrackTest"), lambda errors: errors == [])
         self.assertEqual({each["title"] for each in marks("TrackTest").values()}, {"Run"})
 
@@ -529,7 +549,7 @@ class EditorServer(unittest.TestCase):
         tool(self.store, "btrc-docs")  # a checkout builds it when something first needs it, which can take minutes
         found = marks("Beat")
         self.assertEqual([*found], [(3, ""), (10, "")])
-        self.assertEqual(run("Beat", (3, "")), {"passed": True, "output": "", "line": 0, "millis": unittest.mock.ANY})
+        self.assertEqual(run("Beat", (3, "")), {"passed": True, "output": "", "line": 0, "millis": unittest.mock.ANY, "needs": ""})
         self.assertIn("but it printed\n2", run("Beat", (10, ""))["output"])
 
         def happens(*wanted: str) -> list[str]:

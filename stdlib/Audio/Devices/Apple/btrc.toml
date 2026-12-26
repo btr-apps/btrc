@@ -227,12 +227,17 @@ os = ["ios", "ipados"]
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"Foundation/NSArray.h",
+	"Foundation/NSBundle.h",
 	"Foundation/NSString.h",
 	"AVFAudio/AVAudioSession.h",
 ]
 symbols = [
 	"NSArray.count",
 	"NSArray.objectAtIndex:",
+	"NSArray.containsObject:",
+	"NSBundle.mainBundle",
+	"NSBundle.objectForInfoDictionaryKey:",
+	"NSString.stringWithUTF8String:",
 	"NSString.UTF8String",
 	"AVAudioSession.currentRoute",
 	"AVAudioSession.maximumInputNumberOfChannels",
@@ -273,4 +278,4 @@ symbols = [
 ]
 
 [native.bindings.resources]
-AppleRef = { types = ["NSError", "NSString", "NSArray", "id"], prefixes = ["AVAudio"], retain = "CFRetain", release = "CFRelease" }
+AppleRef = { types = ["NSError", "NSString", "NSArray", "NSBundle", "id"], prefixes = ["AVAudio"], retain = "CFRetain", release = "CFRelease" }

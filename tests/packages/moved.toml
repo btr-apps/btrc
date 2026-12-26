@@ -2,6 +2,7 @@
 # move.py writes this file.
 
 [moved.Audio]
+"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = ["Audio aPlanThatIsPublishedWhileAnotherOneIs"]
 "test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = ["Audio anEditOfABusMixer"]
 "test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = ["Audio anEditOfASignalGraph"]
 "test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = ["Audio anEditOfAnEffectChain"]
@@ -29,6 +30,7 @@
 "test_stdlib_audio.TestLibraryAudio.test_realtime_dsp_effect_enforcement" = ["Audio realtimeDspEffectEnforcement"]
 "test_stdlib_audio.TestLibraryAudio.test_wav_and_flac_codecs" = ["Audio wavAndFlacCodecs"]
 "test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = ["AudioErrors anAudioThreadCannotEditAGraph"]
+"test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = ["AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne3", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne4"]
 "test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = ["AudioErrors twoThreadsCannotHaveOnePlayer1", "AudioErrors twoThreadsCannotHaveOnePlayer2", "AudioErrors twoThreadsCannotHaveOnePlayer3"]
 
 [moved.Concurrency]
@@ -859,8 +861,6 @@
 "test_ui_widgets.Widgets.test_an_error_while_a_widget_is_made_leaves_no_nodes" = ["UI anErrorWhileAWidgetIsMadeLeavesNoNodes"]
 
 [left.Audio]
-"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "the destructor of its plan changes a static field, which no program with threads may do, and other tests of Audio start threads"
-"test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = "an error in the line of main"
 
 [left.Concurrency]
 "test_app_effects.AppEffects.test_a_changed_rule_checks_again_what_uses_it" = "changes another package"

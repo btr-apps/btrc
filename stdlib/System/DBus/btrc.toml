@@ -1,0 +1,4 @@
+# D-Bus: how programs of a Linux desktop call each other. The desktop's media keys, notifications and settings come over it.
+[package]
+name = "Library.System.DBus"
+stdlib = ["Library.Core", "Library.Net", "Library.System"]

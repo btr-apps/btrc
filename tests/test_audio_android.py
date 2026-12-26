@@ -14,12 +14,14 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest import mock
 
 from tests.devices import HOME, ROOT, android, device, run_on, script
 
 APP, NAME = Path(__file__).parent / "audio_android", "btrc.audiotest"
+AWAY, AWAY_NAME = Path(__file__).parent / "audio_android_away", "btrc.audioaway"
 BUILD = """import json, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], 4, target=sys.argv[3], processor=sys.argv[4], profile=sys.argv[5])
@@ -34,7 +36,8 @@ installed = threading.Event()
 def without_grant(self, *words, **more):
     """The runner gives an app every permission when it installs it. An app that a killed run has left has another key."""
     if words[0] == "install":
-        adb(self, "uninstall", NAME, check=False)
+        for name in (NAME, AWAY_NAME):
+            adb(self, "uninstall", name, check=False)
     said = adb(self, *(each for each in words if each != "-g"), **more)
     if words[0] == "install":
         installed.set()
@@ -50,21 +53,22 @@ def built(package, target="", processor="", profile="", **variables) -> str:
     return program
 
 
-def packed(phone, folder: str) -> Path:
-    """The APK of the app."""
+def packed(phone, folder: str, package: Path = APP) -> Path:
+    """The APK of an app."""
     command, headers = phone.compiler()[0], HOME / "android/headers"
-    program = built(APP, "android", phone.processor, "app", BTRC_CC=script(phone.home / "cc", command), SDKROOT=str(headers))
+    program = built(package, "android", phone.processor, "app", BTRC_CC=script(phone.home / phone.cc, command), SDKROOT=str(headers))
     apk = Path(folder, "audio.apk")
-    subprocess.run([built(ROOT / "tools/android-package"), "apk", APP, program, "--out", apk], check=True)
+    subprocess.run([built(ROOT / "tools/android-package"), "apk", package, program, "--out", apk], check=True)
     return apk
 
 
 class Person(threading.Thread):
-    """Does what the app says: presses a button, looks for a text, pulls the headphones, puts the app away and brings it back."""
+    """Does what the app says: presses a button or a media key, looks for a text or at what Android shows of the app, pulls the headphones,
+    puts the app away and brings it back."""
 
-    def __init__(self, phone):
+    def __init__(self, phone, name: str = NAME):
         super().__init__(daemon=True)
-        self.phone, self.isOver, self.seen = phone, False, []
+        self.phone, self.name, self.isOver, self.seen = phone, name, False, []
 
     def shell(self, *words) -> str:
         """What the phone says to a command, or nothing if it's too busy to answer: then the next look asks again."""
@@ -77,17 +81,31 @@ class Person(threading.Thread):
         installed.wait()  # Android 10 can hang when it's asked something while it gets the app
         done, orders = 0, {
             "HEADPHONES": "su 0 am broadcast -a android.media.AUDIO_BECOMING_NOISY", "AWAY": "input keyevent HOME",
-            "DARK": "su 0 cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
+            "DARK": "su 0 cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {self.name} | tail -1)"}
         while not self.isOver:
-            lines = self.shell(f"su 0 cat /data/data/{NAME}/output 2> /dev/null").splitlines()
+            lines = self.shell(f"su 0 cat /data/data/{self.name}/output 2> /dev/null").splitlines()
             for line in lines[done:]:
                 word, _, text = line.partition(" ")
                 if word in ("TAP", "SEE"):
                     self.find(text, word == "TAP")
+                elif word == "KEY":  # Android 10 has the command under its older name only.
+                    self.shell(f"cmd media_session dispatch {text} 2> /dev/null || media dispatch {text}")
+                elif word == "LOOK":
+                    self.seen.append(self.look())
+                    self.shell(f"su 0 touch /data/data/{self.name}/files/looked{text}")
                 elif line in orders:
                     self.shell(orders[line])
             done = max(done, len(lines))
             time.sleep(0.3)
+
+    def look(self) -> tuple[str, str, str]:
+        """Whether a service holds the app, what the system's media controls show, and whether that plays."""
+        services = self.shell(f"dumpsys activity services {self.name}")
+        # The app's session goes from its name to the next one's, which is indented alike.
+        session = re.search(rf"(?ms)^( *)\S*btrc \S*{re.escape(self.name)}\S* .*?(?=^\1\S|\Z)", self.shell("dumpsys media_session"))
+        shown = re.search(r"description=(.*)", session[0]) if session else None
+        state = re.search(r"state=PlaybackState \{state=([^,]+)", session[0]) if session else None
+        return ("held" if "isForeground=true" in services else "free", shown[1].strip() if shown else "", state[1] if state else "")
 
     def find(self, text: str, press: bool):
         end = time.monotonic() + 60
@@ -138,14 +156,50 @@ class AndroidAppTests(unittest.TestCase):
         paused, stopped, runs = (f"AudioStreamState.{state} ''" for state in ("Interrupted", "Stopped", "Running"))
         self.assertEqual((done.exit, [each for each in said if not each.startswith(("output ", "input ", "late: "))]), (0, [
             "0 devices before the app", "packed for many windows: false", "another app asks for the sound: 1", f"{paused}, {paused}",
-            "another app asks for the sound: 1", f"{stopped}, {runs}", "AWAY", f"away: {runs}, {runs}, plays on: true", "BACK",
+            "another app asks for the sound: 1", f"{stopped}, {runs}", "AWAY", f"away: {paused}, {paused}, plays on: false", "BACK",
             f"back: {runs}, {runs}", "HEADPHONES", f"{stopped}, {runs}", "TAP Don.t allow|Deny",
             "MicrophoneAccess.Refused 'this program may not record: the user can allow it in the settings of the system, under "
             "privacy, microphone'", "SEE Records for a moment, to test btrc.", "TAP OK", "DARK", "dark, and the answer so far is ''", "TAP While using the app|Allow",
             "MicrophoneAccess.Allowed ''", "MicrophoneAccess.Allowed ''", f"records: {runs}", "done"]))
 
+    def check_away(self, name: str):
+        phone = device(name)
+        if why := phone.missing():
+            self.skipTest(f"no {name} here: {why}")
+        with tempfile.TemporaryDirectory(prefix="btrc-audio-") as folder, mock.patch.object(android.Emulator, "adb", without_grant):
+            songs = [Path(folder, f"song{number}.wav") for number in range(2)]
+            for song in songs:
+                with wave.open(str(song), "wb") as file:
+                    file.setparams((1, 2, 8000, 0, "NONE", ""))
+                    file.writeframes(bytes(2 * 8000 * 120))
+            apk = packed(phone, folder, AWAY)
+            installed.clear()
+            person = Person(phone, AWAY_NAME)
+            person.start()
+            try:
+                done = run_on(name, apk, timeout=600, files=songs)
+            finally:
+                person.isOver = True
+                installed.set()
+                person.join()
+        print(done.output, person.seen, sep="\n")
+        said = [each for each in done.output.splitlines() if not each.startswith("s_gl")]
+        self.assertEqual((done.exit, said), (0, [
+            "AWAY", "away: true, goes on: true ''", "LOOK 1", "KEY pause", "paused", "LOOK 2", "KEY next", "Blue in Green: true ''", "LOOK 3", "BACK",
+            "back: true", "LOOK 4", "done"]))
+        # Android 16 writes "PLAYING(3)", and Android 10 the number alone.
+        self.assertEqual([(each[0], each[1], re.sub(r"\D", "", each[2])) for each in person.seen], [
+            ("held", "So What, Miles Davis, Kind of Blue", "3"), ("free", "So What, Miles Davis, Kind of Blue", "2"),
+            ("held", "Blue in Green, Miles Davis, Kind of Blue", "3"), ("free", "", "")])
+
     def test_an_app_on_android_16(self):
         self.check("android")
+
+    def test_a_music_app_plays_on_while_it_is_put_away_on_android_16(self):
+        self.check_away("android")
+
+    def test_a_music_app_plays_on_while_it_is_put_away_on_android_10(self):
+        self.check_away("android-10")
 
     def test_an_app_on_android_10(self):
         self.check("android-10")
