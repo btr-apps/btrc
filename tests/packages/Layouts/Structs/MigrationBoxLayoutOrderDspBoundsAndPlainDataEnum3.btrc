@@ -1,0 +1,30 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+import Library.Core.Collections.Array;
+import Library.Core.Concurrency.SPSCRing;
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+enum Mode : u8 { Off = 0, On = 1 }
+
+enum Code : i32 { A = 1, B = 2 }
+
+struct Binding { public Mode mode = Mode.Off; public i32 slot = 0; }
+
+struct Msg { public Code c = Code.A; }
+
+/// Soundness #2: sizedEnum with a 0 variant is `plain` and has an `==`, whereas
+/// dataEnum (1-based tags) and non-zero sizedEnum are NOT `plain` (zero-init is invalid!).
+@test void migrationBoxLayoutOrderDspBoundsAndPlainDataEnum3() {
+	Test.prints(["true,true,7"]);
+	MemoryRange<Binding> mr = MemoryRange.allocate<Binding>(2);
+	mr[0] = Binding(Mode.On, 7);
+	SPSCRing<Binding> ring = SPSCRing<Binding>(4);
+	ring.takeWriter().tryPush(mr[0]);
+	Binding? popped = ring.takeReader().tryPop();
+	Array<Binding> z = Array.zeroed<Binding>(2);
+	bool ok = popped != null && popped.mode == Mode.On && z[0].mode == Mode.Off;
+	bool eq = Msg(Code.A) == Msg(Code.A) && Msg(Code.A) != Msg(Code.B);
+	Console.print(f"{ok},{eq},{popped != null ? popped.slot : -1}");
+}

@@ -1,4 +1,4 @@
-//! Moved from test_optionals.Optionals.
+//! A `T?` is a T or no value. Every other type always has a value.
 
 class Node {
 	public i64 value = 0;

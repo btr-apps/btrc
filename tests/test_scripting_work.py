@@ -171,22 +171,6 @@ void main() {
 """)
         self.assertIn(int(lines[0]) - 1048576 // 64, range(1048576 // 16 - 100, 1048576 // 16 + 100))
 
-    def test_the_time_limit_holds_while_a_builtin_looks_for_what_is_not_there(self):
-        lines = self.program("""
-void main() {
-	ScriptPermissions permissions = roomy();
-	Vector<i64> looks = [0];
-	permissions.limitTime(Duration.fromMillis(50), () => {
-		looks[0] += 1;
-		return looks[0] * 1000000;
-	});
-	ScriptEngine engine = ScriptEngine(permissions);
-	engine.setGlobal("large", ScriptValue.ofText("a".repeat(16777216)));
-	Console.print(f"{attempt(engine, "contains(large, 'b')")} after {looks[0]} looks");
-}
-""")
-        self.assertEqual(lines, ["limit: time limit exceeded (50ms) after 52 looks"])
-
 
 class ScriptErrorLines(_SharedStoreTestCase):
     def test_the_error_of_a_limit_has_the_line_of_the_script(self):

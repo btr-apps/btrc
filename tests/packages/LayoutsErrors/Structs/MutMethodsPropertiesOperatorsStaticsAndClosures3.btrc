@@ -1,0 +1,8 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+struct S { i64 x; void bad() { self.x = 2; } } // 32: error E0108: 'self' is a constant, so it can't be assigned
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures3() {
+	S s = S(1); s.bad();
+}

@@ -1,4 +1,4 @@
-//! Moved from test_vectors.Vectors.
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
 
 @gpu(pixel) i8x4 b() { return i8x4(1); } // 13: error E0103: expected a gpucolor, found i8x4
 

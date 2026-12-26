@@ -1,4 +1,4 @@
-//! Moved from test_alias.Aliases.
+//! `alias Name = Type;`: another name for a type, which is the same type everywhere.
 
 import LanguageTests.Aliases.AnAliasIsTheTypeThatItStandsFor.Kinds;
 import Library.Testing.Test;

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import queries, scheduler, toolchain  # noqa: E402
-from btrc.build import FORM, Result, build, kept, packed, state_key, state_path  # noqa: E402
+from btrc.build import FORM, Result, build, kept, opened, packed, state_key, state_path  # noqa: E402
 from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
@@ -375,6 +375,74 @@ class Scale(unittest.TestCase):
             self.assertEqual(result.diagnostics, [])
             lookups[functions] = result.lookups
         self.assertEqual(lookups[6], lookups[2])
+
+    def test_a_part_of_the_graph_in_which_only_a_reader_or_a_dependency_changes_is_packed_again(self):
+        """The parts are put back before the nodes that nothing reads are deleted, as an editor does between two edits."""
+        reads = {"A": "B", "D": "C", "E": "B", "F": "G"}
+
+        def file(name):
+            yield from ()
+            return reads[name]
+
+        def declaration(_name):
+            yield from ()
+            return 1
+
+        def parse(_name):
+            yield [("declaration", "H")]
+            return 1
+
+        def module(name):
+            [other] = yield [("file", name)]
+            yield [("parse", other), ("declaration", "G")]
+            return 1
+
+        def modules():
+            yield [("module", name) for name in reads]
+            return 1
+
+        def built(saved):
+            engine = queries.Engine(queries.as_rules(file, declaration, parse, module, modules), saved, [],
+                                    mock.Mock(next=lambda wait: None), None)
+            for each in reads:
+                engine.change(("file", each), reads[each])
+            engine.run(("modules",))
+            engine.graph.release(lambda: None)
+            engine.prune({("modules",)})
+            return engine.graph.packed()
+
+        def nodes(saved):
+            return {node: entry for piece in saved.values() for node, entry in opened(piece).items()}
+        first = built({})
+        reads["A"] = reads["F"] = "C"  # each query but the file's has the same value as before
+        second = built({**first})
+        self.assertEqual(nodes(second), nodes(built({})))
+        self.assertNotEqual(nodes(second)["module", "A"], nodes(first)["module", "A"])
+        self.assertEqual({part for part in first if second[part] is first[part]}, {"D", "E"})
+
+    def test_an_edit_packs_only_the_parts_of_the_graph_that_it_changes(self):
+        packed, pack, seal = {}, queries.Graph.packed, queries.sealed
+        for modules in (4, 9):
+            workspace, parts, kept_ones = self.generated(modules, 2), set(), []
+            self.assertEqual(workspace.build().diagnostics, [])
+
+            def note(nodes, parts=parts):
+                parts.add(os.path.basename(queries.Graph.part(next(iter(nodes)))))
+                return seal(nodes)
+
+            def look(graph, kept_ones=kept_ones):
+                loaded = graph.loaded()
+                kept_ones += [opened(piece) == loaded[part] for part, piece in graph.same.items()]
+                return pack(graph)
+            for old, new in (("total + i * 0;", "total + i * 7;"), ("total + i * 7;", "total + i * 0;")):
+                workspace.edit("Module0.btrc", old, new)
+                with mock.patch.object(queries, "sealed", note), mock.patch.object(queries.Graph, "packed", look):
+                    self.assertEqual(workspace.build().diagnostics, [])
+            self.assertGreater(len(kept_ones), 3)
+            self.assertNotIn(False, kept_ones)
+            packed[modules] = parts
+        self.assertEqual(packed[4], packed[9])
+        self.assertLessEqual(packed[4], {"", "Module0.btrc"})
 
     def test_an_edit_unpacks_only_the_parts_of_the_graph_that_it_reaches(self):
         unpacked, load = {}, queries.Graph.load

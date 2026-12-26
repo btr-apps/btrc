@@ -1,4 +1,5 @@
-//! Moved from test_layouts.Meanwhile.
+//! A large field goes to a function by its address, which keeps what it was given whatever changes the field during the call: one test for
+//! each way to change it.
 
 import Library.Core.MemoryRange;
 import Library.Testing.Test;
@@ -29,6 +30,7 @@ i32 through(i32[16] marks, MemoryRange<i32> open) { open[1] = 9; return marks[1]
 
 i32 sum(Scene scene, MemoryRange<i32> open) { i32 all = 0; for each in scene.marks { open[1] = 9; all += each; } return all; }
 
+/// The range is made before the call, so nothing in the call names the field.
 @test void aRangeOverItChangesIt() {
 	Test.prints(["1 1 1 1 16", "99", "1 9", "16 9"]);
 	Scene scene = Scene();

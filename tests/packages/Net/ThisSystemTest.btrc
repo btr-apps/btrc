@@ -1,0 +1,22 @@
+//! What a program needs of the system that it runs on. Written by hand: the builds for other systems in test_stdlib_net_xplat only
+//! compile the same calls.
+
+import Library.Net.{HTTP, HTTPClient, HTTPRoutes, HTTPServer, SocketAddr, TrustStore};
+import Library.Testing.{Expect, Test};
+
+@test void aClientReadsFromAServerOfThisComputer() {
+	Test.needs(TestNeed.Sockets);
+	HTTPRoutes routes = HTTPRoutes();
+	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
+	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+	HTTPResponse response = HTTPClient().get(f"http://{server.address}/hello/Ada");
+	server.stop();
+	Expect.equal(response.statusCode, 200);
+	Expect.equal(response.bodyText(), "Hello, Ada!");
+}
+
+/// iOS and iPadOS don't say which roots they trust: they judge a chain themselves.
+@test void theSystemHasRootsOrJudgesAChainItself() {
+	Test.needs(TestNeed.Sockets);
+	Expect.isTrue(TrustStore.system().length > 0 || TrustStore.platformVerifier() != null);
+}
