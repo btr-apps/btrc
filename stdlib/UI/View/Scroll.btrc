@@ -11,9 +11,6 @@ import Library.UI.View.Axis;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
-/// No limit for a size.
-const f64 ANY_SIZE = 1000000.0;
-
 ViewportMode scrollMode(Axis axis) {
 	switch (axis) {
 		case Axis.Horizontal:
@@ -30,13 +27,11 @@ class ScrolledContent {
 	/// The scrolling node, and the one with the content in it. They are none before the mount.
 	Handle<View> view = Handle();
 	Handle<View> held = Handle();
-	Axis axis;
 	/// What part of the content is shown, when the app decides that too. Then the content has the size `full` at zoom 1.
 	State<PanZoom>? camera;
 	Size full;
 
-	ScrolledContent(Axis axis, State<PanZoom>? camera, Size full) {
-		self.axis = axis;
+	ScrolledContent(State<PanZoom>? camera, Size full) {
 		self.camera = camera;
 		self.full = full;
 	}
@@ -65,15 +60,11 @@ class ScrolledContent {
 		camera.value = now;
 	}
 
-	/// Places the content for the size of the view, its own size and how far it is scrolled.
+	/// Places the content for its own size and how far it is scrolled. The layout makes it at least as large as the view.
 	void place(ControlHost host) {
 		Handle<View> view = self.view;
 		Handle<View> held = self.held;
 		if (!host.tree.isValid(view) || !host.tree.isValid(held)) {
-			return;
-		}
-		Rect? shown = host.layout.frame.rectOf(host.tree, view);
-		if (shown == null) {
 			return;
 		}
 		State<PanZoom>? camera = self.camera;
@@ -87,16 +78,23 @@ class ScrolledContent {
 			host.tree.setLocalPosition(held, -host.tree.viewportScrollXOf(view) * zoom, -host.tree.viewportScrollYOf(view) * zoom);
 			return;
 		}
-		bool sideways = self.axis != Axis.Vertical;
-		bool down = self.axis != Axis.Horizontal;
-		// Where it can't be scrolled, the content is as large as the view. Elsewhere it is at least that large.
-		host.tree.setMinSize(held, shown.width, shown.height);
-		host.tree.setMaxSize(held, sideways ? ANY_SIZE : shown.width, down ? ANY_SIZE : shown.height);
 		Rect? content = host.layout.frame.rectOf(host.tree, held);
 		if (content != null) {
 			host.tree.setViewportContentSize(view, content.width, content.height);
 		}
 		host.tree.setLocalPosition(held, -host.tree.viewportScrollXOf(view), -host.tree.viewportScrollYOf(view));
+	}
+
+	/// Shows the end of the content when the view or the content has another size, and nothing would be seen beyond it.
+	void keepInside(ControlHost host) {
+		Rect? shown = host.layout.frame.rectOf(host.tree, self.view);
+		Rect? content = host.layout.frame.rectOf(host.tree, self.held);
+		if (self.camera != null || shown == null || content == null) {
+			return;
+		}
+		f64 x = host.tree.viewportScrollXOf(self.view);
+		f64 y = host.tree.viewportScrollYOf(self.view);
+		host.tree.setViewportCamera(self.view, Math.min(x, Math.max(0.0, content.width - shown.width)), Math.min(y, Math.max(0.0, content.height - shown.height)));
 	}
 }
 
@@ -105,14 +103,16 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 	if (camera != null && full.isEmpty) {
 		throw InvalidArgumentError("a content that can be zoomed needs a size");
 	}
-	ScrolledContent scrolled = ScrolledContent(axis, camera, full);
+	ScrolledContent scrolled = ScrolledContent(camera, full);
 	@ui Function<void(ControlHost)> place = (host) => {
+		scrolled.keepInside(host);
 		scrolled.place(host);
 	};
-	// The holder's limits are set here, so those of the content stay as the app gave them.
-	View holder = View(ControlKind.Grid, [content.grow()]).with((host, node) => {
+	// With a holder of its own the content keeps the limits that the app gave it.
+	View holder = View(ControlKind.Grid, [content.grow()]).grow().with((host, node) => {
 		scrolled.held = node;
 		host.tree.setAlign(node, LayoutAlign.Stretch);
+		host.tree.setLocalPosition(node, 0.0, 0.0);
 		placeOnResize(host, node, place);
 	});
 	View view = View(ControlKind.Viewport, [holder]).grow().with((host, node) => {
