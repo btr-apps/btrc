@@ -119,6 +119,15 @@ class AudioUnitTests(unittest.TestCase):
                 _run(f"import {module};\nvoid main() {{\n\t{name}? found = null;\n\tConsole.print(found == null);\n}}\n")
             self.assertIn(error, str(refused.exception))
 
+    def test_macos_says_when_a_device_comes_and_goes(self):
+        with tempfile.TemporaryDirectory() as raw:
+            package = Path(raw) / "Devices"
+            shutil.copytree(ROOT / "tests" / "audio_mac_devices", package, ignore=shutil.ignore_patterns("build"))
+            built = build(package, Path(raw) / "store", jobs=2)
+            self.assertEqual(built.diagnostics, [], built.diagnostics)
+            ran = subprocess.run([built.executable], capture_output=True, text=True, timeout=60)
+            self.assertEqual((ran.returncode, ran.stdout), (0, "the devices\nanother device\nit's gone\n"), ran.stderr)
+
     def test_a_slice_fills_the_buffer_of_each_channel(self):
         shown = self.run_inside("""
 void main() {

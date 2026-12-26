@@ -1,0 +1,73 @@
+//! What tests/test_audio_phones.py runs on an iPhone: silent streams, and the notifications that iOS sends for a call, for pulled
+//! headphones and when its audio server starts again.
+
+import AudioSession.RawNotifications;
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls};
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Time.Clock;
+
+class Silent implements IAudioCallback {
+	Silent() {}
+	@dsp public void process(AudioBlock block) {}
+}
+
+/// Waits like a window does, until `isSo`.
+void until(string what, Function<bool()> isSo, Function<string()> state) {
+	i64 end = Clock.monotonicNanos() + 15000000000;
+	while (!isSo()) {
+		if (Clock.monotonicNanos() > end) {
+			throw StateError(f"it never came: {what}: {state()}");
+		}
+		MainThread.waitForValues(4000000);
+	}
+}
+
+/// Sends a notification with numbers.
+void post(string name, Vector<string> keys, Vector<u64> numbers) {
+	AppleRef? center = NSNotificationCenter_defaultCenter();
+	AppleRef? all = NSMutableDictionary_dictionaryWithCapacity(4);
+	AppleRef? text = NSString_stringWithUTF8String(name);
+	for (i64 i = 0; i < keys.length; i += 1) {
+		AppleRef? key = NSString_stringWithUTF8String(keys[i]);
+		AppleRef? number = NSNumber_numberWithUnsignedInteger(numbers[i]);
+		if (all != null && key != null && number != null) {
+			NSMutableDictionary_setObject_forKey(all, number, key);
+		}
+	}
+	if (center != null && text != null) {
+		NSNotificationCenter_postNotificationName_object_userInfo(center, text, null, all);
+	}
+}
+
+void main() {
+	AudioEngine audio = AudioEngine();
+	AudioStreamControls music = audio.open(AudioStreamConfig(AudioEndpoint()), Silent());
+	AudioStreamControls synth = audio.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Instrument, leastDelay = true), Silent());
+	Function<bool()> bothRun = () => music.state == AudioStreamState.Running && synth.state == AudioStreamState.Running;
+	Function<string()> states = () => f"{music.state} {music.isStarted} '{music.failure}', {synth.state} {synth.isStarted} '{synth.failure}'";
+	music.start();
+	synth.start();
+	until("both", bothRun, states);
+	string kind = "AVAudioSessionInterruptionTypeKey";
+	post("AVAudioSessionInterruptionNotification", [kind], [1]);
+	until("a call", () => music.state == AudioStreamState.Interrupted && synth.state == AudioStreamState.Interrupted, states);
+	Console.print(states());
+	post("AVAudioSessionInterruptionNotification", [kind, "AVAudioSessionInterruptionOptionKey"], [0, 1]);
+	until("its end", bothRun, states);
+	post("AVAudioSessionInterruptionNotification", [kind], [1]);
+	post("AVAudioSessionInterruptionNotification", [kind], [0]);
+	until("the end of another call", () => music.state == AudioStreamState.Stopped && synth.state == AudioStreamState.Running, states);
+	Console.print(states());
+	music.start();
+	until("music again", bothRun, states);
+	post("AVAudioSessionRouteChangeNotification", ["AVAudioSessionRouteChangeReasonKey"], [2]);
+	until("pulled headphones", () => music.state == AudioStreamState.Stopped && synth.state == AudioStreamState.Running, states);
+	Console.print(states());
+	music.start();
+	until("music through the speaker", bothRun, states);
+	post("AVAudioSessionMediaServicesWereResetNotification", [], []);
+	Clock.sleepMillis(300); // The streams open again here.
+	until("both again", bothRun, states);
+	Console.print(states());
+	Console.print("main returns while it plays");
+}

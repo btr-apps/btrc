@@ -23,6 +23,16 @@ class PhoneTests(unittest.TestCase):
                 self.assertRegex(done.output, r"(?m)^ended 1 times at 5 s, \d+ gaps, ''$", done.output)
                 self.assertTrue(done.output.endswith("main returns while it plays\n"), done.output)
 
+    def test_a_call_pulled_headphones_and_a_new_audio_server_on_an_iphone(self):
+        if why := device("iphone").missing():
+            self.skipTest(f"no iphone here: {why}")
+        done = run_on("iphone", Path(__file__).parent / "audio_session", timeout=120)
+        running = "AudioStreamState.Running true ''"
+        self.assertEqual((done.exit, done.output.splitlines()), (0, [
+            "AudioStreamState.Interrupted true '', AudioStreamState.Interrupted true ''",
+            f"AudioStreamState.Stopped false '', {running}", f"AudioStreamState.Stopped false '', {running}",
+            f"{running}, {running}", "main returns while it plays"]))
+
 
 if __name__ == "__main__":
     unittest.main()

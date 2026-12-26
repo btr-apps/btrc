@@ -1,0 +1,78 @@
+//! What tests/test_audio_mac.py runs to see that the HAL says when a device comes and goes. The device is one of this program's own,
+//! which no other program sees, and nothing plays.
+
+import AudioMacDevices.RawAggregate;
+import Library.Audio.Devices.{AudioDevice, AudioEngine};
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.StateList;
+import Library.Core.Time.Clock;
+
+const string OWN = "dev.btrc.test.device";
+
+bool lists(AudioEngine audio, string id) {
+	IItems<AudioDevice> devices = audio.outputs;
+	for (i64 i = 0; i < devices.length; i += 1) {
+		if (devices.get(i).id == id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Waits like a window does, until `isSo`, and says how long that took on the error output.
+void until(string what, Function<bool()> isSo) {
+	i64 from = Clock.monotonicNanos();
+	while (!isSo()) {
+		if (Clock.monotonicNanos() - from > 10000000000) {
+			throw StateError(f"it never came: {what}");
+		}
+		MainThread.waitForValues(50000000);
+	}
+	Console.print(what);
+}
+
+AppleRef text(string words) {
+	AppleRef? made = NSString_stringWithUTF8String(words);
+	if (made == null) {
+		throw StateError("macOS made no text");
+	}
+	return made;
+}
+
+/// A dictionary with `uid` and the other keys that are given.
+AppleRef dictionary(string uid) {
+	AppleRef? made = NSMutableDictionary_dictionaryWithCapacity(4);
+	if (made == null) {
+		throw StateError("macOS made no dictionary");
+	}
+	NSMutableDictionary_setObject_forKey(made, text(uid), text("uid"));
+	return made;
+}
+
+/// Makes a device that plays through `part`.
+u32 made(string part) {
+	AppleRef all = dictionary(OWN);
+	NSMutableDictionary_setObject_forKey(all, text("btrc's test"), text("name"));
+	AppleRef? isPrivate = NSNumber_numberWithInt(1);
+	AppleRef? parts = NSArray_arrayWithObject(dictionary(part));
+	if (isPrivate == null || parts == null) {
+		throw StateError("macOS made no list");
+	}
+	NSMutableDictionary_setObject_forKey(all, isPrivate, text("private"));
+	NSMutableDictionary_setObject_forKey(all, parts, text("subdevices"));
+	return AudioHardwareCreateAggregateDevice(all);
+}
+
+void main() {
+	AudioEngine audio = AudioEngine();
+	i64 _none = audio.outputs.length;
+	until("the devices", () => audio.outputs.length > 0);
+	bool hasSpeakers = lists(audio, "BuiltInSpeakerDevice");
+	u32 number = made(hasSpeakers ? "BuiltInSpeakerDevice" : audio.outputs.get(0).id);
+	try {
+		until("another device", () => lists(audio, OWN));
+	} finally {
+		AudioHardwareDestroyAggregateDevice(number);
+	}
+	until("it's gone", () => !lists(audio, OWN));
+}
