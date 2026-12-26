@@ -192,21 +192,23 @@ class WinUIViews {
 	///
 	/// At 125% the paddings of a control aren't whole pixels. WinUI rounds them and the text one by one, and so what is left for the text can
 	/// be less than it needs. Then the last letters aren't seen, or stand in a line of their own. Which texts lack how much depends on their
-	/// widths, and only WinUI can say it. So the control gets the size that it wants, and a pixel more until none of its texts is cut off.
+	/// widths, and only WinUI can say it, once it has laid the control out in a size of its own as it does with a visible one. So the control
+	/// gets the size that it wants, and a pixel more until none of its texts is cut off.
 	(f64, f64) neededSize(Control control, f64 pixel) {
 		var (width, height) = self.wantedSize(control);
-		Vector<TextBlock> texts = [];
-		self.addTexts(control, texts);
-		for text in texts {
-			text.textTrimming = TextTrimming.CharacterEllipsis;
-		}
-		for (i64 more = 0; more < MOST_PIXELS_MORE; more += 1) {
-			control.measure(Size(f32(width), f32(height)));
-			control.arrange(Rect(f32(HIDDEN_PLACE), 0.0, f32(width), f32(height)));
-			if (texts.filter((text) => text.isTextTrimmed).isEmpty) {
-				break;
+		try {
+			for (i64 more = 0; more < MOST_PIXELS_MORE; more += 1) {
+				control.width = width;
+				control.height = height;
+				if (self.cutTexts(control).isEmpty) {
+					break;
+				}
+				width += pixel;
 			}
-			width += pixel;
+		} finally {
+			// Without a size of its own it can say again what it wants.
+			control.width = Math.nan();
+			control.height = Math.nan();
 		}
 		return (width, height);
 	}
@@ -217,7 +219,7 @@ class WinUIViews {
 		return around.Top + around.Bottom;
 	}
 
-	/// The texts in `view` of which a part isn't seen because there is no room, for a test. A text that WinUI puts into a control itself is
+	/// The texts in `view` of which a part isn't seen because there is no room. A text that WinUI puts into a control itself is
 	/// cut off without an ellipsis, and WinUI says so only of one that gets an ellipsis.
 	Vector<string> cutTexts(UIElement view) {
 		Vector<TextBlock> found = [];
