@@ -2,10 +2,13 @@
 //!
 //! The sheets are UIKit's own: UIKit moves them, dims what is behind them, and lets a person pull them down. While the window is narrow, the
 //! view of a popover is in the page of its sheet and not in the window. One that isn't open is in a page that nobody sees.
+//!
+//! The question of the window takes its turn here too, since UIKit moves only one of all these at a time.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitInput, UIKitMenus};
+import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitInput, UIKitMenus, UIKitQuestion};
+import Library.UI.Question;
 import Library.UI.Tree.{ControlHost, FocusScopes, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
@@ -102,7 +105,10 @@ class UIKitSheets {
 	private Vector<UIKitSheet> shown = [];
 	/// Whether UIKit moves a sheet now. It opens and closes only one at a time.
 	private bool isMoving = false;
+	/// Whether what it moves now leaves the display.
+	private bool isLeaving = false;
 	private const UIKitDone moved;
+	private const UIKitQuestion question = UIKitQuestion();
 
 	/// Shows the sheets over `host`, the controller of the window.
 	UIKitSheets(UIKitHost host) {
@@ -170,9 +176,26 @@ class UIKitSheets {
 		return dialog.isNone || FocusScopes.isIn(host.tree, sheet.node, dialog);
 	}
 
+	/// Whether a sheet or a question is over the view `node`, or is just leaving. As it leaves, UIKit gives the keyboard back to what had it
+	/// before, and a field that has got it meanwhile loses it.
+	bool covers(Handle<View> node) {
+		if (self.question.isShown || self.isLeaving) {
+			return true;
+		}
+		ControlHost? host = self.backend.session.host;
+		return !self.shown.isEmpty && host != null && !FocusScopes.isIn(host.tree, node, self.shown[self.shown.length - 1].node);
+	}
+
 	/// Opens and closes what has changed since the last frame, one sheet after the other.
 	void present(UISession session) {
-		if (self.sheets.isEmpty || self.isMoving) {
+		if (self.isMoving) {
+			return;
+		}
+		if (self.question.isShown) {
+			// The sheets under it wait until it's gone.
+			if (self.question.isOver && !self.question.isLeaving) {
+				self.dismissQuestion();
+			}
 			return;
 		}
 		ControlHost host = session.host;
@@ -181,6 +204,10 @@ class UIKitSheets {
 				self.hideFrom(i, self.shown[i].isGone || host.tree.isSheet(self.shown[i].node));
 				return;
 			}
+		}
+		if (self.question.isDue) {
+			self.showQuestion();
+			return;
 		}
 		for (i64 i = self.sheets.length - 1; i >= 0; i -= 1) {
 			UIKitSheet sheet = self.sheets[i];
@@ -198,6 +225,41 @@ class UIKitSheets {
 				self.show(sheet);
 				return;
 			}
+		}
+	}
+
+	/// Shows `question` over the window and its sheets, as soon as UIKit has time for it.
+	void ask(Question question) {
+		self.question.put(question);
+		self.backend?.askForFrame();
+	}
+
+	/// Shows the question that is due over all that UIKit shows now.
+	private void showQuestion() {
+		UIViewController top = self.host;
+		UIViewController? above = UIViewController_presentedViewController(top);
+		while (above != null) {
+			if (UIViewController_isBeingDismissed(above)) {
+				self.backend?.askForFrame();
+				return;
+			}
+			top = above;
+			above = UIViewController_presentedViewController(top);
+		}
+		UIViewController alert = self.question.show((question, place) => {
+			@weak(self)?.rest();
+			question.answer(place);
+		});
+		self.isMoving = true;
+		UIViewController_presentViewController_animated_completion(top, alert, true, self.moved);
+	}
+
+	private void dismissQuestion() {
+		UIViewController? alert = self.question.leave();
+		if (alert != null) {
+			self.isMoving = true;
+			self.isLeaving = true;
+			UIViewController_dismissViewControllerAnimated_completion(alert, true, self.moved);
 		}
 	}
 
@@ -237,12 +299,14 @@ class UIKitSheets {
 			self.shown.pop();
 		}
 		self.isMoving = true;
+		self.isLeaving = true;
 		UIViewController_dismissViewControllerAnimated_completion(below, isAnimated, self.moved);
 	}
 
 	/// Goes on after UIKit has moved a sheet.
 	@noThrow private void rest() {
 		self.isMoving = false;
+		self.isLeaving = false;
 		self.backend?.giveKeys();
 		self.backend?.askForFrame();
 	}
@@ -271,6 +335,7 @@ class UIKitSheets {
 	}
 
 	@closes @noThrow void close() {
+		self.question.forget();
 		for sheet in self.sheets {
 			sheet.end();
 		}

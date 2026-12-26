@@ -88,7 +88,7 @@ modules = [
 	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitColors.btrc", "Backends/UIKitControls.btrc",
 	"Backends/UIKitDrawing.btrc", "Backends/UIKitFields.btrc", "Backends/UIKitFocus.btrc", "Backends/UIKitFonts.btrc", "Backends/UIKitForm.btrc", "Backends/UIKitFrames.btrc",
 	"Backends/UIKitInput.btrc", "Backends/UIKitItems.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
-	"Backends/UIKitPeers.btrc", "Backends/UIKitSheets.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
+	"Backends/UIKitPeers.btrc", "Backends/UIKitQuestion.btrc", "Backends/UIKitSheets.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
 	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc", "Services/UIKitMenuBar.btrc", "Services/UIKitServices.btrc",
 ]
 
@@ -131,6 +131,7 @@ modules = [
 	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc",
 	"Backends/AppKitBackend.btrc",
 	"Backends/AppKitForm.btrc",
+	"Backends/AppKitQuestion.btrc",
 	"Backends/AppKitWake.btrc",
 	"Backends/AppKitWindow.btrc",
 	"Backends/AppKitKeys.btrc",
@@ -169,7 +170,7 @@ sdk-header = [
 	"AppKit/NSImageView.h", "AppKit/NSFont.h", "AppKit/NSFontManager.h", "AppKit/NSFontDescriptor.h", "AppKit/NSColorSpace.h",
 	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h", "AppKit/NSScroller.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
-	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
+	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h", "AppKit/NSAlert.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
 	"AppKit/NSEvent.h", "AppKit/NSTrackingArea.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
 	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
@@ -288,6 +289,8 @@ symbols = [
 	"NSSavePanel.nameFieldStringValue", "NSSavePanel.setAllowedFileTypes:", "NSSavePanel.setDirectoryURL:",
 	"NSSavePanel.setCanCreateDirectories:", "NSSavePanel.beginWithCompletionHandler:",
 	"NSSavePanel.beginSheetModalForWindow:completionHandler:", "NSSavePanel.URL",
+	"NSAlert.new", "NSAlert.setMessageText:", "NSAlert.setInformativeText:", "NSAlert.addButtonWithTitle:", "NSAlert.window",
+	"NSAlert.beginSheetModalForWindow:completionHandler:", "NSButton.setKeyEquivalent:", "NSWindow.endSheet:", "NSWindow.contentView", "NSWindow.frame",
 	"NSStatusBar.systemStatusBar", "NSStatusBar.statusItemWithLength:", "NSStatusBar.removeStatusItem:",
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
 	"NSWindow.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.setPaused:",
@@ -309,6 +312,7 @@ NSView = { types = [
 ] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
+NSAlert = { types = ["NSAlert"] }
 NSString = { types = ["NSString", "CFStringRef"] }
 NSFont = { types = ["NSFont"] }
 NSFontManager = { types = ["NSFontManager"] }
@@ -336,6 +340,7 @@ CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoo
 "NSApplication.sendAction:to:from:" = { parameters = { target = "nullable_handle:UIMenuItemTarget", sender = "nullable_handle:NSMenuItem" } }
 "NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
+"NSAlert.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSAppearance.performAsCurrentDrawingAppearance:" = { parameters = { block = "callback_fn:UIWithAppearance" } }
 "NSValue.valueWithNonretainedObject:" = { parameters = { anObject = "handle:UIAppearanceWatch" } }
 "NSImage.CGImageForProposedRect:context:hints:" = { parameters = { proposedDestRect = "nullable_raw_buffer" } }
@@ -444,7 +449,7 @@ c-result = "void"
 result = "void"
 params = []
 
-# AppKit calls it once on the main thread, when the user has closed a panel.
+# AppKit calls it once on the main thread, when the user has closed a panel or answered an alert.
 [[native.bindings.callbacks]]
 name = "UIPanelAnswer"
 thread = "ui"

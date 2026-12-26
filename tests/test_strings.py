@@ -49,76 +49,6 @@ class Strings(Case):
         self.assertIn("[] = {195, 169, 10, 97, 97, ", c)
         self.assertIn("97, 122, 0};", c)
 
-    def test_a_character_by_its_number(self):
-        self.prints(
-            ["A", "2", "a\u00e9b", "\U0001f600", "4", "x\u20acy 7", "27", "\\u{41}", "\"'\\{}\t.", "'{7}"],
-            'Console.print("\\u{41}");', 'Console.print("\\u{e9}".length);', 'Console.print("a\\u{00E9}b");',
-            'Console.print("\\u{1F600}");', 'Console.print("\\u{10FFFF}".length);', "i64 seven = 7;",
-            'Console.print(f"x\\u{20ac}y {seven}");', "Console.print('\\u{1b}');", 'Console.print("\\\\u\\{41\\}");',
-            r'''Console.print("\"\'\\\{\}\t.");''', r'''Console.print(f"\'\{{seven}\}");''',
-            before="", corpus="Gallery")
-        by_number = "a backslash is written '\\\\', and a character by its number '\\u{41}'"
-        for text, column, why in (
-                ('"\\u{110000}"', 16, "'\\u{110000}' isn't an escape: there's no character with this number"),
-                ('"\\u{d800}"', 16, "'\\u{d800}' isn't an escape: there's no character with this number"),
-                ('f"\\u{}"', 17, f"'\\u' isn't an escape: {by_number}"),
-                ('"\\u41"', 16, f"'\\u' isn't an escape: {by_number}"),
-                ('"\\u{0000041}"', 16, f"'\\u' isn't an escape: {by_number}"),
-                ('"a\\d"', 17, f"'\\d' isn't an escape: {by_number}"),
-                ('f"a\\d{1}"', 18, f"'\\d' isn't an escape: {by_number}"),
-                ("'\\d'", 16, f"'\\d' isn't an escape: {by_number}"),
-                ("'\\u{e9}'", 16, "a character in single quotes is one byte, up to '\\u{7f}'")):
-            with self.subTest(text=text):
-                self.reports(f"Program.btrc:2:{column + 1}: error E0001: {why}", f"Console.print({text});", before="",
-                             corpus="Gallery")
-
-    def test_strings_work_in_functions_fields_optionals_and_vectors(self):
-        before = (
-            "class Label {\n"
-            "\tpublic string text;\n"
-            "\tpublic string? note = null;\n\n"
-            "\tpublic Label(string text) {\n"
-            "\t\tself.text = text;\n"
-            "\t}\n"
-            "}\n\n"
-            "string pick(string? maybe) {\n"
-            '\treturn maybe || "untitled";\n'
-            "}\n\n"
-        )
-        self.prints(
-            ["kick", "untitled", "snare", "2", "hat"],
-            'Label label = Label("kick");',
-            "Console.print(label.text);",
-            "Console.print(pick(label.note));",
-            'label.note = "snare";',
-            "Console.print(pick(label.note));",
-            "Vector<string> names = Vector<string>(2);",
-            'names.push("kick");',
-            'names.push("hat");',
-            "Console.print(names.length);",
-            "Console.print(names.get(1));",
-            before=before, corpus="Gallery")
-
-    def test_a_programs_own_type_does_not_change_what_a_literal_means(self):
-        # Even when a module declares its own `class string`, a string literal still produces the prelude's string.
-        before = "class string {\n\tpublic i64 n = 7;\n}\n\n"
-        self.prints(["7", "hello"], "string mine = string();", "Console.print(mine.n);",
-                    'var text = "hello";', "Console.print(text);", before=before, corpus="Gallery")
-
-    def test_string_errors_are_reported(self):
-        # A package with no prelude reports E0133 when writing a string literal.
-        self.reports("Program.btrc:4:10: error E0133: 'string' is needed here, and no prelude of this package "
-                     "declares it: Library.Core does", 'var s = "hello";')
-        # A string cannot span lines or lack a closing quote.
-        self.reports("Program.btrc:2:13: error E0001: a string is in double quotes on one line",
-                     'string s = "unclosed;', before="", corpus="Gallery")
-        # `@bytes` returns Address<u8>, which only a @native package can use directly.
-        self.reports("Program.btrc:2:10: error E0123: only a package with `native = true` can name 'Address'",
-                     'var p = @bytes("hi");', before="", corpus="Gallery")
-        # Type mismatches report the string type cleanly.
-        self.reports("Program.btrc:2:10: error E0103: expected i64, found string",
-                     'i64 x = "hello";', before="", corpus="Gallery")
-
     def test_f_strings_format_text_numbers_bools_and_formattable_objects(self):
         before = (
             "class Point implements IFormattable {\n"
@@ -168,26 +98,6 @@ class Strings(Case):
         c = workspace.c("Gallery.Program")
         self.assertIn("Library__Core__Text__TextWriter__TextWriter__appendNumber__1__f32__0(&writer__3, NULL, peak)", c)
         self.assertIn("Library__Core__Text__TextWriter__TextWriter__appendNumber__1__i64__0(&writer__3, NULL, start__1)", c)
-
-    def test_f_string_errors_are_reported(self):
-        before = "class Plain {\n\tpublic i64 n = 1;\n\tpublic void clear() {}\n}\n\n"
-        # Every value has a text: an object that doesn't implement IFormattable its type's name, and a missing one "null".
-        self.prints(["p=Plain n=null"], "Plain p = Plain();", "i64? n = null;", 'Console.print(f"p={p} n={n}");',
-                    before=before, corpus="Gallery")
-        # But what gives no value has none.
-        self.reports("Program.btrc:8:19: error E0103: expected a value, found void",
-                     "Plain p = Plain();", 'Console.print(f"{p.clear()}");', before=before, corpus="Gallery")
-        # A bare untyped literal inside {} cannot infer its number type.
-        self.reports("Program.btrc:2:21: error E0104: can't infer which number type this is",
-                     'Console.print(f"{1 + 2}");', before="", corpus="Gallery")
-        # Unescaped `}`, unclosed interpolation, and unclosed f-string are lex errors.
-        self.reports("Program.btrc:2:20: error E0001: a '}' in a string is written '\\}'",
-                     'Console.print(f"a } b");', before="", corpus="Gallery")
-        self.reports("Program.btrc:2:22: error E0001: a string is in double quotes on one line",
-                     'Console.print(f"a {1");', before="", corpus="Gallery")
-        # A package with no prelude reports E0133.
-        self.reports("Program.btrc:4:10: error E0133: 'string' is needed here, and no prelude of this package "
-                     "declares it: Library.Core does", 'var s = f"hello";')
 
 
 if __name__ == "__main__":

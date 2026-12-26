@@ -5,6 +5,7 @@ import Library.Commands.CommandArguments;
 import Library.Commands.Commands;
 import Library.Core.Bytes.ASCII;
 import Library.Core.Data.JSON;
+import Library.Core.Text.SecretText;
 
 /// Thrown for words that aren't a command with its arguments.
 public class CommandLineError extends Error {
@@ -20,6 +21,8 @@ public class CommandCall {
 	public Map<string, JSONValue> arguments = Map<string, JSONValue>();
 	/// The program's own options, which a command line can have at any place before `--`.
 	public Map<string, JSONValue> options = Map<string, JSONValue>();
+	/// The names of the secrets that somebody wants to be asked for, with an option such as `--password`.
+	public Vector<string> asked = Vector<string>();
 	/// Whether `--yes` was given, which confirms a command that needs it.
 	public bool confirmed = false;
 	public bool wantsHelp = false;
@@ -52,6 +55,10 @@ struct LineCommand {
 /// `positional` is given by its place. A flag needs no value: `--hidden`, or `--hidden=no`. A list takes a value each time it's
 /// given. What is behind `--` is no option, even if it looks like one.
 ///
+/// No word of a command line is a secret, since other programs of the machine can read them all. So a parameter of the kind `Secret` takes
+/// no value there: `--password` only says that the program asks for it, with the function `readSecret`, and one that the command needs is
+/// asked for without that.
+///
 /// A command that is registered here may wait: it can read files, start programs and use the network. An app with a window gives
 /// its `Commands`, so that its command line has the same ones, and none of those may wait.
 public class CommandLine {
@@ -66,16 +73,19 @@ public class CommandLine {
 	/// Holds the parameters of the program's own options.
 	private const Command program;
 	private const string standardName;
+	private const Function<SecretText?(string)>? readSecret;
 	private Map<string, LineCommand> own = {};
 
-	/// Without a command's name, the words are arguments of the command `standard`, if there is one.
-	public CommandLine(string name, Commands commands = Commands(), string summary = "", string version = "", Vector<CommandParameter>? options = null, string standard = "") {
+	/// Without a command's name, the words are arguments of the command `standard`, if there is one. `readSecret` gets a text to ask with, and
+	/// returns null if nobody answers: a program gives it `(prompt) => Stdio.readPassword(prompt)`.
+	public CommandLine(string name, Commands commands = Commands(), string summary = "", string version = "", Vector<CommandParameter>? options = null, string standard = "", Function<SecretText?(string)>? readSecret = null) {
 		self.name = name;
 		self.commands = commands;
 		self.summary = summary;
 		self.version = version;
 		self.program = Command(name, parameters = options);
 		self.standardName = standard;
+		self.readSecret = readSecret;
 	}
 
 	/// Adds a command that only this command line has, in place of one with the same name. `handler` may wait, since no window
@@ -110,6 +120,7 @@ public class CommandLine {
 	/// command answers is printed as it is, and any other value as JSON.
 	public i32 run(Vector<string> words) {
 		CommandCall call = CommandCall();
+		Map<string, SecretText> secrets = Map<string, SecretText>();
 		try {
 			call = self.parse(words);
 			if (call.wantsHelp) {
@@ -120,25 +131,23 @@ public class CommandLine {
 				Console.print(f"{self.name} {self.version}");
 				return 0;
 			}
-			CommandArguments given = CommandArguments.check(self.program, call.options);
-			self.options.values.clear();
-			for option in given.values.keys() {
-				self.options.values[option] = given.values[option] || JSONValue.Null;
-			}
+			CommandArguments.check(self.program, call.options, asksLater = true);
 			Command? command = call.command;
 			if (command == null) {
 				throw CommandLineError(f"a command is missing: `{self.name} --help` lists them");
 			}
-			CommandArguments.check(command, call.arguments);
+			CommandArguments.check(command, call.arguments, asksLater = true);
 			if (command.needsConfirmation && !call.confirmed) {
 				throw CommandLineError(f"'{CommandLine.words(command)}' needs --yes");
 			}
+			self.options.become(CommandArguments.check(self.program, call.options, secrets = self.secretsOf(self.program, call)));
+			secrets = self.secretsOf(command, call);
 		} catch (IError error) {
 			Console.printError(f"{self.name}: {error.message()}");
 			return 2;
 		}
 		try {
-			JSONValue result = self.answerOf(call);
+			JSONValue result = self.answerOf(call, secrets);
 			if (!JSON.isNull(result)) {
 				Console.print(JSON.asString(result) || JSON.stringify(result, sortKeys = true));
 			}
@@ -152,17 +161,34 @@ public class CommandLine {
 		}
 	}
 
+	/// Asks for the secrets that `command` needs, and for those that `call` wants to be asked for.
+	private Map<string, SecretText> secretsOf(Command command, CommandCall call) {
+		Map<string, SecretText> found = Map<string, SecretText>();
+		for each in command.parameters {
+			if (each.kind != ParameterKind.Secret || !(each.required || call.asked.contains(each.name))) {
+				continue;
+			}
+			Function<SecretText?(string)>? readSecret = self.readSecret;
+			SecretText? typed = readSecret != null ? readSecret(f"{each.description.isEmpty ? CommandLine.option(each.name) : each.description}: ") : null;
+			if (typed == null) {
+				throw CommandLineError(f"'--{CommandLine.option(each.name)}' was asked for, and nobody gave it");
+			}
+			found[each.name] = typed;
+		}
+		return found;
+	}
+
 	/// Does the command of `call`, and returns its answer when it's done.
-	private JSONValue answerOf(CommandCall call) {
+	private JSONValue answerOf(CommandCall call, Map<string, SecretText> secrets) {
 		Command? command = call.command;
 		if (command == null) {
 			return JSONValue.Null;
 		}
 		LineCommand? own = self.own[command.name];
 		if (own != null) {
-			return own.handler(CommandArguments.check(command, call.arguments));
+			return own.handler(CommandArguments.check(command, call.arguments, secrets = secrets));
 		}
-		CommandRun run = self.commands.start(command.name, call.arguments, call.confirmed);
+		CommandRun run = self.commands.start(command.name, call.arguments, call.confirmed, secrets);
 		self.commands.waitForRuns();
 		if (run.error != "") {
 			throw StateError(run.error);
@@ -205,11 +231,16 @@ public class CommandLine {
 			command = self.standard;
 		}
 		if (command != null) {
-			CommandLine.place(command, call.arguments, places);
+			CommandLine.place(command, call, places);
 		} else if (!places.isEmpty) {
-			throw CommandLineError(f"there is no command '{places[0]}'");
+			throw CommandLineError(f"there is no command {CommandLine.quoted(call, places[0])}");
 		}
 		return call;
+	}
+
+	/// `word` for an error. Behind an option for a secret, somebody can have written the secret all the same.
+	private static string quoted(CommandCall call, string word) {
+		return call.asked.isEmpty ? f"'{word}'" : "(a word that can be secret)";
 	}
 
 	/// Finds the command that the words from `start` name: `layer add` and `layer.add` are both `layer.add`. The longest name
@@ -233,7 +264,7 @@ public class CommandLine {
 			return words.length;
 		}
 		if (self.standard == null) {
-			throw CommandLineError(f"there is no command '{words[start]}'");
+			throw CommandLineError(f"there is no command {CommandLine.quoted(call, words[start])}");
 		}
 		call.command = self.standard;
 		return 0;
@@ -300,7 +331,7 @@ public class CommandLine {
 			self.give(call, parameter, word.sliceFrom(equals + 1));
 			return next;
 		}
-		if (parameter.kind == ParameterKind.Flag) {
+		if (parameter.takesNoValue) {
 			self.give(call, parameter, "yes");
 			return next;
 		}
@@ -322,7 +353,7 @@ public class CommandLine {
 					throw CommandLineError(f"there is no option '-{letter}'");
 				}
 				call.wantsHelp = true;
-			} else if (parameter.kind == ParameterKind.Flag) {
+			} else if (parameter.takesNoValue) {
 				self.give(call, parameter, "yes");
 			} else if (i + 1 < word.length) {
 				self.give(call, parameter, word.sliceFrom(i + 1));
@@ -338,13 +369,21 @@ public class CommandLine {
 	}
 
 	private void give(CommandCall call, CommandParameter parameter, string word) {
+		if (parameter.kind == ParameterKind.Secret) {
+			if (word != "yes") {
+				throw CommandLineError(f"'--{CommandLine.option(parameter.name)}' takes no value, since other programs can read it here: the program asks for it");
+			}
+			call.asked.push(parameter.name);
+			return;
+		}
 		Command? command = call.command || self.standard;
 		bool isCommands = command != null && command.parameter(parameter.name) != null;
 		CommandLine.add(isCommands ? call.arguments : call.options, parameter, word, f"--{CommandLine.option(parameter.name)}");
 	}
 
 	/// Gives each word that is no option to the next positional parameter.
-	private static void place(Command command, Map<string, JSONValue> arguments, Vector<string> places) {
+	private static void place(Command command, CommandCall call, Vector<string> places) {
+		Map<string, JSONValue> arguments = call.arguments;
 		i64 next = 0;
 		for parameter in command.parameters {
 			if (!parameter.positional || arguments.has(parameter.name)) {
@@ -359,7 +398,7 @@ public class CommandLine {
 			}
 		}
 		if (next < places.length) {
-			throw CommandLineError(f"'{places[next]}' is one word too many");
+			throw CommandLineError(f"{CommandLine.quoted(call, places[next])} is one word too many");
 		}
 	}
 
@@ -487,10 +526,10 @@ public class CommandLine {
 
 	private static (string, string) row(CommandParameter each) {
 		string letter = each.letter.isEmpty ? "    " : f"-{each.letter}, ";
-		string value = each.kind == ParameterKind.Flag ? "" : f" <{CommandParameter.schemaType(each.kind)}>";
+		string value = each.takesNoValue ? "" : f" <{CommandParameter.schemaType(each.kind)}>";
 		JSONValue? fallback = each.fallback;
 		string standard = fallback == null ? "" : f" (default: {JSON.asString(fallback) || JSON.stringify(fallback)})";
-		return (f"{letter}--{CommandLine.option(each.name)}{value}", f"{each.description}{each.required ? " (needed)" : standard}");
+		return (f"{letter}--{CommandLine.option(each.name)}{value}", f"{each.description}{each.kind == ParameterKind.Secret ? " (asked for)" : (each.required ? " (needed)" : standard)}");
 	}
 
 	/// Two columns, the second one starting at the same place in each line.
