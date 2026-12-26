@@ -50,7 +50,9 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface, unit: RawUn
             extra_handles.append({**base, "pattern": bhand.pointer_to(conv, alt), "keyword": tag_kw})
     bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, _compile_pat)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
-        pat = it.get("handle-pattern", "(?!)")  # without one it's no type's class, and an override can name it
+        kinds = [re.escape(each) for each in it.get("protocols", ()) if conv.reader == "java"]
+        # In Java it's the class for its interfaces. Else, without a pattern, it's no type's, and an override can name it.
+        pat = it.get("handle-pattern", f"^L(?:{'|'.join(kinds)});$" if kinds else "(?!)")
         _compile_pat(pat, it["name"])
         extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "allocated", "rawType": ptr_t,
                               "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
@@ -117,7 +119,9 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
             params.append({"name": name, "c-type": format_c_abi(ref.raw, ref.c_tag, conv.first_token("const_tok")),
                            **({"role": "handle", "handle": view} if view else {"role": "view", "view": memory})})
         elif conv.reader == "java" and ref.raw not in conv.type_maps:
-            params.append({"name": name, "c-type": pointer, "role": "handle", "handle": pascal_handle(ref.raw, "")})
+            named = next((h["name"] for h in conv.handles if "name" in h and re.match(h["pattern"], ref.raw)), "")
+            params.append({"name": name, "c-type": pointer, "role": "handle",
+                           "handle": named or pascal_handle(ref.raw, "")})
         else:
             c_type, kind = number(ref, f"parameter '{name}' ({p.type.raw})")
             params.append({"name": name, "c-type": c_type, "type": kind})

@@ -79,11 +79,17 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
         used_views.add(surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
     ut = unit.types.get(raw) or unit.types.get(hname)
     closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
+    elem = br.pascal_handle(raw[1:], "") if "holds" in spec and "elem" not in spec else ""
+    said = {"name": hname, "elem": spec.get("elem", elem), "java": raw[2:-1], "kind": raw[1:],
+            "send": surf.part("handle", "sendMark") * spec.get("send", "").startswith("t"),
+            "zero": bshare.zero_literal(surf, spec.get("elem", ""))}
+    parts = ("elements", spec["holds"]) if "holds" in spec else ()
+    holds = tuple(surf.part("handle", each).format(**said) for each in parts)
     return HandleSpec(hname, spec["ownership"], raw_t, spec.get("cType", br.format_c_abi(raw, c_tag, const)),
                       spec.get("retain", ""), spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
                       spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""), mem, sig,
                       "_synthetic" in spec, spec.get("send", "").startswith("t"), raw_t == raw_ptr,
-                      spec.get("module", ""), "_lent" in spec)
+                      spec.get("module", ""), "_lent" in spec, holds, elem)
 
 
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
@@ -140,6 +146,8 @@ def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule,
         br.check_helper_headers([h], conv, unit)
         used_top.add(hname)
         mod.handles[hname] = handle_meta[hname] = h
+        if h.element:
+            materialize_conv_handle(h.element, conv, mod, surf, handle_meta, unit, used_top)
     return handle_meta.get(hname)
 
 

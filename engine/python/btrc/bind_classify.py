@@ -122,6 +122,8 @@ class Classifier:
                 h = bhand.make_handle_spec(hname, spec, raw, c_tag, self.conv, self.unit, self.surf, self.used_views)
                 known = self.handles.setdefault(hname, h)
                 check_bind(known.sig != h.sig, f"handle '{hname}' collides for '{known.sig[0]}' and '{raw}'")
+                if h.element:
+                    self._match_handle(raw[1:])
                 return replace(known, out_retain=h.out_retain)
         return None
 

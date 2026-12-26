@@ -276,7 +276,7 @@ public class ClassFile {
 		string gives = types[types.length - 1];
 		TypeName result = TypeName(makes ? f"L{self.name};" : isReplaced && (gives.startsWith("L") || gives.startsWith("[")) ? "V" : gives);
 		result.nullable = makes ? false : self.nullable(annotations);
-		result.ownership = result.raw.startsWith("L") ? "retained" : "";
+		result.ownership = result.raw.startsWith("L") || result.raw.startsWith("[") ? "retained" : "";
 		Vector<JSONValue> parameters = [];
 		for (i64 i = 0; i < types.length - 1; i += 1) {
 			TypeName each = TypeName(types[i]);
@@ -299,6 +299,11 @@ public class ClassFile {
 		if (found.functions.length > before) {
 			for each in types {
 				string item = each.sliceFrom(each.lastIndexOf("[") + 1);
+				if (item != each && !found.types.has(each)) {
+					found.types[each] = declaration("RawType", {
+						"name": JSONValue.Text(each), "kind": JSONValue.Text("contract"), "closeable": JSONValue.Bool(false), "header": JSONValue.Text(self.origin),
+					});
+				}
 				if (item.startsWith("L")) {
 					mentioned.add(item.slice(1, item.length - 1));
 				}
