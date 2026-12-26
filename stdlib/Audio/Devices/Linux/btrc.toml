@@ -28,6 +28,16 @@ variadic = ["long", "long", "struct sched_param *"]
 status = "none"
 parameters = { arg3 = "nullable_handle:sched_param" }
 
+[[native.bindings]]
+module = "Library.Audio.Devices.Linux.RawInotify"
+os = ["linux"]
+conventions = "posix"
+sdk-header = ["sys/inotify.h"]
+symbols = [
+	"inotify_init1", "inotify_add_watch", "inotify_rm_watch", "IN_CLOEXEC", "IN_CREATE", "IN_DELETE", "IN_ATTRIB", "IN_ONLYDIR",
+	"IN_IGNORED",
+]
+
 [[native.libraries]]
 os = ["linux"]
 modules = ["Library.Audio.Devices.Linux.RawALSA"]
@@ -51,7 +61,7 @@ symbols = [
 	"snd_pcm_hw_params_get_buffer_size", "snd_pcm_hw_params_get_channels_max", "snd_pcm_hw_params_set_buffer_size_near",
 	"snd_pcm_hw_params", "snd_pcm_prepare", "snd_pcm_start", "snd_pcm_drop", "snd_pcm_wait", "snd_pcm_recover", "snd_pcm_state",
 	"SND_PCM_STATE_PREPARED", "SND_PCM_STATE_RUNNING",
-	"snd_pcm_writei", "snd_pcm_readi", "snd_pcm_delay", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
+	"writeWithRoom", "readWithSound", "snd_pcm_delay", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
 	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE",
 	"snd_pcm_info", "snd_pcm_info_get_subdevices_count", "snd_pcm_get_chmap", "snd_pcm_chmap_print",
 ]
@@ -104,10 +114,12 @@ snd_pcm_prepare = { blocking = "io", status = "none" }
 snd_pcm_start = { blocking = "io", status = "none" }
 snd_pcm_drop = { blocking = "threadWait", status = "none" }
 snd_pcm_wait = { blocking = "io", status = "none" }
-snd_pcm_delay = { status = "none", parameters = { arg1 = "out" } }
+# The thread of a stream calls the three with `realtime` once the device has sound or room for it, so they copy and return. ALSA has a lock
+# for each PCM, and no other thread uses this one meanwhile.
+snd_pcm_delay = { status = "none", realtime = true, parameters = { arg1 = "out" } }
 snd_pcm_recover = { blocking = "io", status = "none" }
-snd_pcm_writei = { blocking = "io", status = "none", parameters = { arg1 = "raw_buffer" } }
-snd_pcm_readi = { blocking = "io", status = "none", parameters = { arg1 = "raw_buffer" } }
+writeWithRoom = { of = "snd_pcm_writei", status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
+readWithSound = { of = "snd_pcm_readi", status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
 
 [[native.libraries]]
 os = ["linux"]
@@ -142,9 +154,12 @@ symbols = [
 ]
 
 [native.bindings.resources]
-PwThreadLoop = { types = ["struct pw_thread_loop"], release = "pw_thread_loop_destroy", closes = true }
+# "The lock needs to be held whenever you call any PipeWire function that uses an object associated with this loop", and the loop is
+# stopped "without the lock (see below) held" before it's freed (pipewire/thread-loop.h). It doesn't matter which thread does that.
+# `PipeWireConnection` holds the lock, and lets go of the context and the loop once the loop has stopped.
+PwThreadLoop = { types = ["struct pw_thread_loop"], release = "pw_thread_loop_destroy", closes = false, send = true }
 PwLoop = { types = ["struct pw_loop"], ownership = "borrowed" }
-PwContext = { types = ["struct pw_context"], release = "pw_context_destroy", closes = true }
+PwContext = { types = ["struct pw_context"], release = "pw_context_destroy", closes = false, send = true }
 PwDataLoop = { types = ["struct pw_data_loop"], ownership = "borrowed", nullable = true }
 # PW_STREAM_FLAG_RT_PROCESS: "call process from the realtime thread. You MUST use RT safe functions" (pipewire/stream.h), and
 # that header marks the four functions "RT safe" that `PipeWireCycle` calls there: dequeue_buffer, queue_buffer, get_time_n
@@ -154,10 +169,12 @@ PwStream = { types = ["struct pw_stream"], release = "pw_stream_destroy", send =
 PwProps = { types = ["struct pw_properties"], ownership = "borrowed", nullable = true }
 PwArgv = { types = ["char ***"], ownership = "borrowed", nullable = true }
 
-# An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`.
+# An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`, under the
+# connection's lock.
 [native.bindings.resources.PwProxy]
 types = ["struct pw_core", "struct pw_registry", "struct pw_proxy"]
 ownership = "borrowed"
+send = true
 nullable = true
 # spa/utils/hook.h: "Invoke method named *method* in the *callbacks*. The *method_type* defines the type of the method struct."
 methods = { record = "struct spa_interface", table = "cb.funcs", functions = "struct {type}_methods", first = "cb.data" }

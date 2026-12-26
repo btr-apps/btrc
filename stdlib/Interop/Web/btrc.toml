@@ -30,10 +30,12 @@ symbols = [
 "WebStorage.sessionStorage".blocking = "io"
 
 # What WASI's C library has for files. A page has none of them, but the page of a test gives a program the ones of its folder.
+# `btrc-build bind` writes the declarations from the headers.
 [[native.bindings]]
 module = "Library.Interop.Web.RawFiles"
 os = ["web"]
-conventions = "wasi"
+conventions = "posix"
+declarations = ["wasi_files.toml"]
 sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "sys/stat.h"]
 symbols = [
 	"open", "close", "read", "write", "pread", "pwrite", "lseek", "fsync", "ftruncate", "unlink", "rename", "statPath", "lstat", "fstat",

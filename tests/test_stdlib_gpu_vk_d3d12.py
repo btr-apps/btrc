@@ -819,7 +819,7 @@ def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
             raise RuntimeError("\n".join(map(str, res.diagnostics)))
         libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
         # Use wmain at startup, but read the same MinGW method names as the Windows target did.
-        link = [str(find_zig_bin()), "cc", "-target", "x86_64-windows-gnu", "-municode", "-UUNICODE", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
+        link = [str(find_zig_bin()), "cc", "-target", "x86_64-windows-gnu", "-municode", "-UUNICODE", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *map(str, app.glob("agility.c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
         made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
         if made.returncode:
             raise RuntimeError(made.stderr)

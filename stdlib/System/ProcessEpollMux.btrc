@@ -144,7 +144,7 @@ class ProcessMux {
 			}
 			left = nanos == null ? CHILD_POLL_NANOS : Math.min(nanos, CHILD_POLL_NANOS);
 		}
-		i32 millis = left == null ? -1 : i32(Math.min(Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI, i64(I32_MAX)));
+		i32 millis = left == null ? -1 : i32(Math.min(Duration(left).inMillisRoundedUp(), i64(I32_MAX)));
 		try {
 			if (epoll_wait(self.epFd.raw(), self.event, 1, millis) == 0) {
 				return ProcessEvent.Nothing;

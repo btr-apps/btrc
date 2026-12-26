@@ -374,17 +374,16 @@ Statement externWriteBytesRangeAt(Address<u8> dst, i64 byteOffset, Address<u8> s
 @extern @irreducible("@externCstrLenAt(src, byteOffset, maxBytes)")
 i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 
-/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners, for the object `owner`,
-/// which closes it. A debug build goes this way when it lists the objects that keep each other. The result names
-/// the slot and its turn, and is never an address: C may keep it for good, and once the callback is dropped it names
-/// nothing, also when a later callback has the slot. A thread that calls a `realtime` callback never releases its
-/// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
-/// code does. A program that makes and closes no more callbacks keeps that closure until it ends.
+/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners, for the object `owner`, which closes it.
+/// A debug build goes this way when it lists the objects that keep each other. The result names the slot and its turn, and is never an
+/// address: C may keep it for good, and once the callback is dropped it names nothing, also when a later callback has the slot. A thread
+/// that calls a `realtime` callback never releases its closure: if it is the last to leave a dropped one, the next `@externCbNew` or
+/// `@externCbClose` that isn't in realtime code does. A program that makes and closes no more callbacks keeps that closure until it ends.
 ///
-/// If C can call the closure on a thread of its own while the program runs, the manifest says `thread = "worker"` or
-/// `realtime = true`, and the closure is `@send`: it can't change an object that other code reads. It can set an `Atomic`
-/// or hand its work to the program's own thread. A loop reads a length once and leaves out the checks that it proves, so a
-/// list that gets shorter meanwhile would be read outside its memory.
+/// If C can call the closure on a thread of its own while the program runs, the manifest says `thread = "worker"` or `realtime = true`, and
+/// the closure is `@send`: it can't change an object that other code reads. It can set an `Atomic` or hand its work to the program's own
+/// thread. A loop reads a length once and leaves out the checks that it proves, so a list that gets shorter meanwhile would be read outside
+/// its memory.
 @extern @effect(allocates) @irreducible("@externCbNew(owner, closure, extRefs, realtime)")
 Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
 
@@ -393,6 +392,14 @@ Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
 /// thread that is in the callback, and the callback's class says so where the manifest names such a thread (`surface cbEnd`).
 @extern @irreducible("@externCbClose(slot)")
 bool externCbClose(Address<u8> slot);
+
+/// Counts what ends with a callback's closure for who drops or closes it. The runtime itself lets go of that, in `@externCbClose`.
+@extern @irreducible("@externCbEnds(type);")
+Statement externCbEnds<T : closure>(Type<T> type);
+
+/// The same for the object that has the closures of a sink or a delegate.
+@extern @irreducible("@externCbEnds(type);")
+Statement externCbHolderEnds<T : object>(Type<T> type);
 
 /// Drops the btrc wrapper's own reference to a callback slot. With the last reference and call gone, its turn ends.
 @extern @irreducible("@externCbDrop(slot);")
@@ -435,18 +442,23 @@ ExternCbParam externCbComSelf(@declares Variable<Address<u8>> name);
 Declaration externCbTrampoline<R>(String cResult, String fallback, Function<R> dispatch, Type<R> result,
 	@declares Function<R> name, ExternCbParam parameters);
 
-/// Declares a contextless C11 callback trampoline backed by a per-trampoline atomic slot.
+/// Declares the place in which a contextless trampoline finds its callback. What makes or closes a callback names only this place, since
+/// whatever names the trampoline counts as code that calls the closure.
+@extern @forbids(throws) @irreducible("@externCbStaticPlace result name;")
+Declaration externCbStaticPlace<R>(Type<R> result, @declares Function<R> name);
+
+/// Declares a contextless C11 callback trampoline that calls the callback which is in the place `name_place`.
 @extern @forbids(throws) @irreducible("@externCbStaticTrampoline(cResult, fallback, dispatch) result name(parameters, ...);")
 Declaration externCbStaticTrampoline<R>(String cResult, String fallback, Function<R> dispatch, Type<R> result,
 	@declares Function<R> name, ExternCbParam parameters);
 
-/// Atomically installs `slot` into a contextless trampoline; returns `false` if one is already active.
-@extern @irreducible("@externCbStaticSet(trampoline, slot)")
-bool externCbStaticSet<R>(Function<R> trampoline, Address<u8> slot);
+/// Atomically puts `slot` into the place of a contextless trampoline; returns `false` if one is already there.
+@extern @irreducible("@externCbStaticSet(slotAt, slot)")
+bool externCbStaticSet(Function<void> slotAt, Address<u8> slot);
 
-/// Atomically clears `slot` from a contextless trampoline if currently installed.
-@extern @irreducible("@externCbStaticClear(trampoline, slot);")
-Statement externCbStaticClear<R>(Function<R> trampoline, Address<u8> slot);
+/// Atomically takes `slot` out of the place of a contextless trampoline if it is there.
+@extern @irreducible("@externCbStaticClear(slotAt, slot);")
+Statement externCbStaticClear(Function<void> slotAt, Address<u8> slot);
 
 /// Returns the C11 `ForeignFn` address of an `@externCbTrampoline` declaration.
 @extern @irreducible("@externCbFn(trampoline)")
@@ -663,6 +675,9 @@ surface host;
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",
+	value = "/// The address of something that a system or a library ends. It's only a value: it keeps nothing alive, and nothing\n/// notices when a program keeps it longer than it is valid.\npublic struct {name}{holds} {{\n\tprivate {raw_type} raw;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n{extra}}}",
+	valueGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandle() {{\n\t\treturn {handle};\n\t}}\n",
+	valueRtGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandleRt() {{\n\t\treturn {handle};\n\t}}\n",
 	closeMethod = "\n\t@closes @noThrow {waits}public void close() {{\n\t\t{close_body}\n\t}}\n",
 	sendMark = "@send ",
 	sharedHandle = "self.raw",
@@ -872,6 +887,8 @@ surface thread;
 	realtime = "@blocking(threadWait) ")
 surface cbEnd;
 
+/// The text of a callback's class and of what C calls. For sinks, delegates and blocks, making one counts as a call of the closure, and
+/// nothing after it does.
 @surface("",
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
@@ -906,14 +923,14 @@ surface cbEnd;
 	cbJavaObject = "@cbJavaObject {name}",
 	cbComSelf = "@cbComSelf {name}",
 	trampDecl = "@externCbTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
-	staticTrampDecl = "@externCbStaticTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
+	staticTrampDecl = "@externCbStaticPlace void {name}_place;\n@externCbStaticTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
 	dispFn = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{ret_pfx}{callee}({args});\n}}",
 	castExpr = "{type}({expr})",
 	dispObject = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{type}? given_obj = {callee}({args});\n\t{raw_result} given_raw = @externNull<u8>();\n\tif (given_obj != null) {{\n\t\tgiven_raw = given_obj.rawHandleRt();\n\t}}\n\tif (!@externIsNull(given_raw)) {{\n{keep}\t}}\n\treturn given_raw;\n}}",
 	dispRetPfx = "return ",
-	cbClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t}}\n\n\t{waits}~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
-	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
-	blkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tAddress<u8> b = @externCbBlockNew({tramp}, s);\n\t\tif (@externIsNull(b)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = b;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	cbClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbEnds({fn_type});\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbEnds({fn_type});\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
+	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}_place, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbEnds({fn_type});\n\t\t@externCbStaticClear({tramp}_place, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbEnds({fn_type});\n\t\t@externCbStaticClear({tramp}_place, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
+	blkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tAddress<u8> b = @externCbBlockNew({tramp}, s);\n\t\tif (@externIsNull(b)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = b;\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbEnds({fn_type});\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbEnds({fn_type});\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
 	holdClass = "class {name} {{\n{fields}\n\n\t{name}({params}) {{\n{assigns}\n\t}}\n}}",
 	holdField = "\t{type} {name};",
 	holdAssign = "\t\tself.{name} = {name};",
@@ -927,7 +944,7 @@ surface cbEnd;
 	comIid = "@comIid(\"{bytes}\")",
 	comMethod = "@comMethod({tramp})",
 	comDecl = "@externComVtbl({iids}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
-	sinkClass = "public class {name}{sinkParent} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> instance = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n{sinkFirst}\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.instance = obj;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui {sinkOverride}Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.instance;\n\t}}\n{sinkRealtime}}}",
+	sinkClass = "public class {name}{sinkParent} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> instance = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n{sinkFirst}\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.instance = obj;\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbEnds({holder});\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbEnds({holder});\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui {sinkOverride}Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.instance;\n\t}}\n{sinkRealtime}}}",
 	sinkParent = " extends {parent}",
 	sinkFirst = "\t\tsuper(@externNull<u8>());\n",
 	sinkOverride = "override ",

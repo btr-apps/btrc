@@ -1,0 +1,25 @@
+//! AppIcon: the picture of an app in the sizes that a system wants.
+
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+
+/// How many pixels a picture needs on each side, so that no system has to make it larger. macOS wants the most.
+const i64 LEAST_PIXELS = 1024;
+
+public class AppIcon {
+	private const Image picture;
+
+	/// Reads the picture in the file `source`.
+	public AppIcon(string source) {
+		Image picture = Image.decode(File.readBytes(source));
+		if (picture.width != picture.height || picture.width < LEAST_PIXELS) {
+			throw FormatError(f"the icon {source} is {picture.width} by {picture.height} pixels, and has to be square with at least {LEAST_PIXELS} on each side");
+		}
+		self.picture = picture;
+	}
+
+	/// The picture with so many pixels on each side, as a PNG.
+	public MemoryRange<u8> inSize(i64 pixels) {
+		return PNGCodec.encode(self.picture.width == pixels ? self.picture : self.picture.resized(pixels, pixels));
+	}
+}

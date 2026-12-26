@@ -1,5 +1,6 @@
 //! Files on the web. A page has none. A host that runs a program with WASI's functions can give it folders, as the page of a test does.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Interop.Web.RawFiles;
 import Library.System.File;
 
@@ -28,17 +29,20 @@ FileInfo webInfo(stat info) {
 
 /// An open file, by its descriptor.
 class PlatformFileHandle {
-	private i32 fd;
+	/// It's -1 once the file is closed, which any thread can do.
+	private const Atomic<i32> descriptor;
 	private const string path;
 
 	PlatformFileHandle(i32 fd, string path) {
-		self.fd = fd;
+		self.descriptor = Atomic<i32>(fd);
 		self.path = path;
 	}
 
-	~PlatformFileHandle() {
+	@send ~PlatformFileHandle() {
 		self.close();
 	}
+
+	@inline @realtime private i32 fd { get => self.descriptor.get(); }
 
 	private static PlatformFileHandle opened(string operation, string path, i64 flags, u32 mode) {
 		try {
@@ -142,10 +146,10 @@ class PlatformFileHandle {
 		throw noFiles("File.fileId", self.path);
 	}
 
-	@closes @noThrow void close() {
-		if (self.fd >= 0) {
-			close(self.fd);
-			self.fd = -1;
+	@closes @noThrow @send void close() {
+		i32 last = self.descriptor.get();
+		if (last >= 0 && self.descriptor.trySet(last, -1)) {
+			close(last);
 		}
 	}
 }

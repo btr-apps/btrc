@@ -1,0 +1,152 @@
+//! Timer: a function that is called once a time has passed.
+
+import Library.Core.Concurrency.{Atomic, Mutex, Task, Thread};
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Memory.Memory;
+import Library.Core.Time.Clock;
+import Library.Core.Vector;
+
+/// The time of a timer that isn't set.
+const i64 NEVER = I64_MAX;
+
+/// What the program knows of one timer. Any thread can set it.
+class TimerEntry {
+	private const @realtime @send Function<void()> work;
+	private const Atomic<i64> due = Atomic<i64>(NEVER);
+	private const Atomic<bool> over = Atomic<bool>(false);
+
+	TimerEntry(@realtime @send Function<void()> work) {
+		self.work = work;
+	}
+
+	/// Whether nothing has the timer any more.
+	@noThrow @realtime @send bool isOver { get => self.over.get(); }
+
+	@noThrow @realtime @send void end() {
+		self.over.set(true);
+	}
+
+	@noThrow @realtime @send void set(i64 due) {
+		self.due.set(due, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Calls the function if it is due, and returns when it's due next. One that is set again just now stays set.
+	@realtime @send i64 callIfDue(i64 now) {
+		i64 due = self.due.get(MemoryOrder.SequentiallyConsistent);
+		if (due <= now && self.due.trySet(due, NEVER, MemoryOrder.SequentiallyConsistent)) {
+			self.work();
+		}
+		return self.due.get(MemoryOrder.SequentiallyConsistent);
+	}
+}
+
+/// All timers of the program, and the thread that calls their functions.
+class TimerList {
+	private const Mutex<Vector<TimerEntry>> entries = Mutex<Vector<TimerEntry>>([]);
+	private const Atomic<bool> hasThread = Atomic<bool>(false);
+	/// Counts how often a timer was set. The thread sleeps on it.
+	private AtomicCell<i32> bell = @cell(i32(0));
+
+	TimerList() {}
+
+	@blocking(spawn, threadWait) @send void add(TimerEntry entry) {
+		self.entries.lock().value.push(entry);
+		if (Thread.runBeside() && self.hasThread.trySet(false, true)) {
+			// It sleeps for as long as the program runs, so the program doesn't name it at its end.
+			spawn(() => {
+				self.run();
+			}).detach();
+		}
+	}
+
+	/// Once this has returned, the function of `entry` isn't called any more.
+	@noThrow @blocking(threadWait) @send void remove(TimerEntry entry) {
+		entry.end();
+		try {
+			self.entries.lock().value.removeWhere((each) => each.isOver);
+		} catch (IError neverComes) {}
+	}
+
+	@noThrow @realtime @send void ring() {
+		Memory.atomicFetchAdd(self.bell, 1, i32(MemoryOrder.SequentiallyConsistent));
+		Thread.wake(self.bell, false);
+	}
+
+	/// Calls what is due, and returns how many nanoseconds are left until the next one.
+	@blocking(threadWait) @send i64 callDue() {
+		i64 now = Clock.monotonicNanos();
+		i64 next = NEVER;
+		MutexGuard<Vector<TimerEntry>> guard = self.entries.lock();
+		for entry in guard.value {
+			next = Math.min(next, entry.callIfDue(now));
+		}
+		return next == NEVER ? NEVER : Math.max(next - now, 0);
+	}
+
+	@blocking(threadWait) @send private void run() {
+		while (true) {
+			i32 heard = Memory.atomicLoad(self.bell, i32(MemoryOrder.SequentiallyConsistent));
+			i64 left = self.callDue();
+			if (left > 0) {
+				Thread.wait(self.bell, heard, left);
+			}
+		}
+	}
+}
+
+/// Calls a function once a time has passed, on a thread that all timers of the program share. The function can't wait, so what
+/// takes longer is a job that it gives to a `JobQueue`. That job sets the timer again if there is to be a next time: so a slow
+/// one is never followed by those that it has missed.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{JobQueue, MainQueue, Timer};
+///
+/// void main() {
+/// 	i64 rounds = 0;
+/// 	MainQueue<bool> results = MainQueue<bool>((isDone) => { rounds += 1; });
+/// 	MainSender<bool> sender = results.sender;
+/// 	JobQueue<bool> looks = JobQueue<bool>(JobGroup(1), 1, (bool look, RunningJob job) => { sender.send(true); });
+/// 	Timer timer = Timer(() => { looks.add(true); });
+/// 	timer.setAfter(1000000);
+/// 	while (rounds == 0) { MainThread.waitForValues(1000000000); }
+/// 	Console.print(rounds); // => 1
+/// }
+/// ```
+///
+/// On a system without threads the main thread calls what is due when it looks for values, which a window does in each frame.
+public class Timer {
+	private static TimerList all = TimerList();
+	private const TimerList list;
+	private const TimerEntry entry;
+
+	/// A timer that isn't set. The first one of a program starts the thread, so a handler lets a job make it.
+	@blocking(spawn, threadWait) @send public Timer(@realtime @send Function<void()> work) {
+		TimerList list = Timer.all;
+		TimerEntry entry = TimerEntry(work);
+		list.add(entry);
+		self.list = list;
+		self.entry = entry;
+	}
+
+	/// Once a timer has ended, its function isn't called any more.
+	public ~Timer() {
+		self.list.remove(self.entry);
+	}
+
+	/// Calls the function once `nanos` nanoseconds have passed, and not at the time that was set before.
+	@noThrow @realtime @send public void setAfter(i64 nanos) {
+		self.entry.set(Math.satAdd(Clock.monotonicNanos(), Math.max(nanos, 0)));
+		self.list.ring();
+	}
+
+	/// Doesn't call the function until the timer is set again. It can still run once, if it was due just now.
+	@noThrow @realtime @send public void clear() {
+		self.entry.set(NEVER);
+	}
+
+	/// Calls the functions that are due, where no other thread does it.
+	@blocking(threadWait) static void callDue() {
+		Timer.all.callDue();
+	}
+}

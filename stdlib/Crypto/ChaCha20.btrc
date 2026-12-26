@@ -1,7 +1,7 @@
 //! ChaCha20: RFC 8439 ChaCha20, HChaCha20, ChaCha20-Poly1305, and XChaCha20-Poly1305 AEAD.
 
 import Library.Core.Bytes.{Bits, Bytes};
-import Library.Crypto.ConstantTime;
+import Library.Crypto.AEAD;
 import Library.Crypto.Errors;
 import Library.Crypto.Poly1305;
 
@@ -12,7 +12,6 @@ const u32 CHACHA_C3 = 0x6b206574;
 const i64 CHACHA_KEY_BYTES = 32;
 const i64 CHACHA_KEY_WORDS = 8;
 const i64 CHACHA_NONCE_BYTES = 12;
-const i64 CHACHA_TAG_BYTES = 16;
 const i64 CHACHA_BLOCK_BYTES = 64;
 const i64 CHACHA_STATE_WORDS = 16;
 /// How many blocks are computed at once, and the words they have.
@@ -261,16 +260,17 @@ public class ChaCha20 {
 	}
 }
 
-/// Preallocated scratch workspace for zero-allocation ChaCha20-Poly1305 record AEAD.
-public class ChaCha20Poly1305Scratch {
+/// The cipher and the authenticator of ChaCha20-Poly1305 for one text. `SecretStream` puts them together in its own way.
+class ChaCha20Poly1305Parts {
 	ChaCha20Blocks blocks = ChaCha20Blocks();
 	Poly1305 poly = Poly1305(MemoryRange.allocate<u8>(CHACHA_KEY_BYTES));
 
-	/// Allocates a reusable ChaCha20-Poly1305 scratch workspace.
-	public ChaCha20Poly1305Scratch() {}
+	/// The authenticator has no key until `startTag`, so that nothing makes a tag with a key of zeros.
+	ChaCha20Poly1305Parts() {
+		self.poly.wipe();
+	}
 
-	/// Wipes what the last text left here. The workspace does that by itself when it ends. Any thread can call it, one at a time.
-	@dsp public void wipe() {
+	@dsp void wipe() {
 		self.blocks.wipe();
 		self.poly.wipe();
 	}
@@ -286,174 +286,64 @@ public class ChaCha20Poly1305Scratch {
 		self.poly.updateU64LE(u64(textLength));
 		return self.poly.finishWords();
 	}
+}
 
-	/// The tag of the encrypted `text` and of `aad`, once the cipher has started.
-	private (u64, u64) tag(const MemoryRange<u8> text, const MemoryRange<u8> aad) {
-		self.startTag();
-		self.poly.update(aad);
-		self.poly.updateZeros((0 - aad.length) & (CHACHA_TAG_BYTES - 1));
-		self.poly.update(text);
-		self.poly.updateZeros((0 - text.length) & (CHACHA_TAG_BYTES - 1));
-		return self.finishTag(aad.length, text.length);
-	}
+/// What ChaCha20-Poly1305 does with either length of nonce.
+abstract class ChaCha20AEAD extends AEAD {
+	ChaCha20Poly1305Parts parts = ChaCha20Poly1305Parts();
+	MemoryRange<u8> key;
 
-	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. The cipher has to have started.
-	void seal(MemoryRange<u8> buffer, const MemoryRange<u8> aad) {
-		i64 length = buffer.length - CHACHA_TAG_BYTES;
-		MemoryRange<u8> text = buffer.sliceTo(length);
-		self.blocks.xor(text, 1);
-		var (low, high) = self.tag(text, aad);
-		Bytes.writeU64LE(buffer, length, low);
-		Bytes.writeU64LE(buffer, length + 8, high);
-	}
-
-	/// Checks the tag in the last 16 bytes of `sealed`, and forgets the cipher's state if it is wrong.
-	bool verifyTag(const MemoryRange<u8> sealed, const MemoryRange<u8> aad) {
-		i64 length = sealed.length - CHACHA_TAG_BYTES;
-		var (low, high) = self.tag(sealed.sliceTo(length), aad);
-		u64 difference = (low ^ Bytes.readU64LE(sealed, length)) | (high ^ Bytes.readU64LE(sealed, length + 8));
-		bool ok = ConstantTime.isZeroU64(difference) == 1;
-		if (!ok) {
-			self.wipe();
+	ChaCha20AEAD(string title, i64 nonceBytes, const MemoryRange<u8> key) {
+		super(title, nonceBytes, CHACHA_MAX_PLAINTEXT_BYTES);
+		if (key.length != CHACHA_KEY_BYTES) {
+			throw InvalidKeyError(f"a key for {title} has 32 bytes");
 		}
-		return ok;
+		self.key = key.clone();
+	}
+
+	@send ~ChaCha20AEAD() {
+		self.key.wipe();
+	}
+
+	override void xor(MemoryRange<u8> text) {
+		self.parts.blocks.xor(text, 1);
+	}
+
+	override void startTag(const MemoryRange<u8> aad) {
+		self.parts.startTag();
+		self.parts.poly.update(aad);
+		self.parts.poly.updateZeros((0 - aad.length) & (AEAD_TAG_BYTES - 1));
+	}
+
+	override (u64, u64) finishTag(const MemoryRange<u8> text, i64 aadLength) {
+		self.parts.poly.update(text);
+		self.parts.poly.updateZeros((0 - text.length) & (AEAD_TAG_BYTES - 1));
+		return self.parts.finishTag(aadLength, text.length);
+	}
+
+	@noThrow override void forget() {
+		self.parts.wipe();
 	}
 }
 
-/// RFC 8439 ChaCha20-Poly1305 AEAD (32-byte key, 12-byte nonce, 16-byte tag).
-public class ChaCha20Poly1305 {
-	/// How many bytes of text `sealed` has in front of its tag.
-	private static i64 textLength(const MemoryRange<u8> sealed) {
-		i64 length = sealed.length - CHACHA_TAG_BYTES;
-		if (length < 0) {
-			throw AuthenticationError("ciphertext shorter than 16-byte Poly1305 tag");
-		}
-		if (length > CHACHA_MAX_PLAINTEXT_BYTES) {
-			throw InvalidArgumentError("ChaCha20Poly1305 ciphertext exceeds RFC 8439 counter limit");
-		}
-		return length;
+/// ChaCha20-Poly1305 (RFC 8439) with a key of 32 bytes and nonces of 12.
+public class ChaCha20Poly1305 extends ChaCha20AEAD {
+	@dataIndependentTiming public ChaCha20Poly1305(const MemoryRange<u8> key) {
+		super("ChaCha20-Poly1305", CHACHA_NONCE_BYTES, key);
 	}
 
-	private static void requireRoom(i64 textLength, i64 room) {
-		if (textLength > CHACHA_MAX_PLAINTEXT_BYTES) {
-			throw InvalidArgumentError("ChaCha20Poly1305 plaintext exceeds RFC 8439 counter limit");
-		}
-		if (room - CHACHA_TAG_BYTES < textLength) {
-			throw InvalidArgumentError("ChaCha20Poly1305 output buffer too small");
-		}
-	}
-
-	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. Allocates nothing.
-	@dataIndependentTiming public static void sealInPlace(const MemoryRange<u8> key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, ChaCha20Poly1305Scratch scratch) {
-		ChaCha20Poly1305.requireRoom(Math.max(buffer.length - CHACHA_TAG_BYTES, 0), buffer.length);
-		scratch.blocks.start(key, nonce);
-		scratch.seal(buffer, aad);
-	}
-
-	/// Verifies the tag in the last 16 bytes of `buffer`, and only then decrypts what is before it, in place. Allocates nothing.
-	/// Throws `AuthenticationError` if the tag is wrong, and leaves the buffer as it was.
-	@dataIndependentTiming public static void openInPlace(const MemoryRange<u8> key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, ChaCha20Poly1305Scratch scratch) {
-		i64 length = ChaCha20Poly1305.textLength(buffer);
-		scratch.blocks.start(key, nonce);
-		if (!scratch.verifyTag(buffer, aad)) {
-			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
-		}
-		scratch.blocks.xor(buffer.sliceTo(length), 1);
-	}
-
-	/// Encrypts `plaintext` into `out` once the cipher of `scratch` has started.
-	static void sealStarted(ChaCha20Poly1305Scratch scratch, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, MemoryRange<u8> out) {
-		ChaCha20Poly1305.requireRoom(plaintext.length, out.length);
-		out.copyFrom(plaintext);
-		scratch.seal(out.sliceTo(plaintext.length + CHACHA_TAG_BYTES), aad);
-	}
-
-	/// Verifies `ciphertextAndTag` and decrypts it into `out` once the cipher of `scratch` has started.
-	static void openStarted(ChaCha20Poly1305Scratch scratch, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, MemoryRange<u8> out) {
-		i64 length = ChaCha20Poly1305.textLength(ciphertextAndTag);
-		if (out.length < length) {
-			throw InvalidArgumentError("ChaCha20Poly1305 plaintext buffer too small");
-		}
-		MemoryRange<u8> text = out.sliceTo(length);
-		if (!scratch.verifyTag(ciphertextAndTag, aad)) {
-			text.wipe();
-			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
-		}
-		text.copyFrom(ciphertextAndTag);
-		scratch.blocks.xor(text, 1);
-	}
-
-	/// Zero-allocation ChaCha20-Poly1305 encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
-	@dataIndependentTiming public static void sealIntoWithScratch(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, MemoryRange<u8> out, ChaCha20Poly1305Scratch scratch) {
-		scratch.blocks.start(key, nonce);
-		ChaCha20Poly1305.sealStarted(scratch, plaintext, aad, out);
-	}
-
-	/// Zero-allocation ChaCha20-Poly1305 verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
-	/// A wrong tag throws `AuthenticationError` and leaves zeros in `out`.
-	@dataIndependentTiming public static void openIntoWithScratch(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, MemoryRange<u8> out, ChaCha20Poly1305Scratch scratch) {
-		scratch.blocks.start(key, nonce);
-		ChaCha20Poly1305.openStarted(scratch, ciphertextAndTag, aad, out);
-	}
-
-	/// Encrypts `plaintext` with `aad` into `out` (must be `plaintext.length + 16` bytes: ciphertext || tag).
-	public static void sealInto(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, MemoryRange<u8> out) {
-		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, plaintext, aad, out, ChaCha20Poly1305Scratch());
-	}
-
-	/// Encrypts `plaintext` with `aad`, returning `ciphertext || tag`.
-	public static MemoryRange<u8> seal(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad) {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + CHACHA_TAG_BYTES);
-		ChaCha20Poly1305.sealInto(key, nonce, plaintext, aad, out);
-		return out;
-	}
-
-	/// Verifies the tag in constant time BEFORE decrypting into `out`; throws `AuthenticationError` on failure.
-	public static void openInto(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, MemoryRange<u8> out) {
-		ChaCha20Poly1305.openIntoWithScratch(key, nonce, ciphertextAndTag, aad, out, ChaCha20Poly1305Scratch());
-	}
-
-	/// Verifies and decrypts `ciphertextAndTag` with `aad`, throwing `AuthenticationError` with zero leak on failure.
-	public static MemoryRange<u8> open(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad) {
-		if (ciphertextAndTag.length < CHACHA_TAG_BYTES) {
-			throw AuthenticationError("ciphertext shorter than 16-byte Poly1305 tag");
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - CHACHA_TAG_BYTES);
-		ChaCha20Poly1305.openInto(key, nonce, ciphertextAndTag, aad, out);
-		return out;
+	override void start(const MemoryRange<u8> nonce) {
+		self.parts.blocks.start(self.key, nonce);
 	}
 }
 
-/// XChaCha20-Poly1305 extended-nonce AEAD (32-byte key, 24-byte nonce, 16-byte tag).
-public class XChaCha20Poly1305 {
-	/// Encrypts `plaintext` with `aad` using a 24-byte nonce, writing `ciphertext || tag` into `out`.
-	@dataIndependentTiming public static void sealInto(const MemoryRange<u8> key, const MemoryRange<u8> nonce24, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, MemoryRange<u8> out) {
-		ChaCha20Poly1305Scratch scratch = ChaCha20Poly1305Scratch();
-		scratch.blocks.startExtended(key, nonce24);
-		ChaCha20Poly1305.sealStarted(scratch, plaintext, aad, out);
+/// XChaCha20-Poly1305 with a key of 32 bytes and nonces of 24, enough to take a random one for each text.
+public class XChaCha20Poly1305 extends ChaCha20AEAD {
+	@dataIndependentTiming public XChaCha20Poly1305(const MemoryRange<u8> key) {
+		super("XChaCha20-Poly1305", XCHACHA_NONCE_BYTES, key);
 	}
 
-	/// Encrypts `plaintext` with `aad` using a 24-byte nonce, returning `ciphertext || tag`.
-	public static MemoryRange<u8> seal(const MemoryRange<u8> key, const MemoryRange<u8> nonce24, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad) {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + CHACHA_TAG_BYTES);
-		XChaCha20Poly1305.sealInto(key, nonce24, plaintext, aad, out);
-		return out;
-	}
-
-	/// Verifies and decrypts `ciphertextAndTag` into `out` using a 24-byte nonce.
-	@dataIndependentTiming public static void openInto(const MemoryRange<u8> key, const MemoryRange<u8> nonce24, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, MemoryRange<u8> out) {
-		ChaCha20Poly1305Scratch scratch = ChaCha20Poly1305Scratch();
-		scratch.blocks.startExtended(key, nonce24);
-		ChaCha20Poly1305.openStarted(scratch, ciphertextAndTag, aad, out);
-	}
-
-	/// Verifies and decrypts `ciphertextAndTag` using a 24-byte nonce, throwing `AuthenticationError` on tamper.
-	public static MemoryRange<u8> open(const MemoryRange<u8> key, const MemoryRange<u8> nonce24, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad) {
-		if (ciphertextAndTag.length < CHACHA_TAG_BYTES) {
-			throw AuthenticationError("ciphertext shorter than 16-byte tag");
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - CHACHA_TAG_BYTES);
-		XChaCha20Poly1305.openInto(key, nonce24, ciphertextAndTag, aad, out);
-		return out;
+	override void start(const MemoryRange<u8> nonce) {
+		self.parts.blocks.startExtended(self.key, nonce);
 	}
 }

@@ -90,6 +90,13 @@ public struct Duration implements IFormattable, IHashable {
 		return @divideUnchecked(self.totalNanos, NANOS_PER_MILLI);
 	}
 
+	/// The fewest whole milliseconds that last at least as long. A wait of the system that counts in milliseconds gets this: with
+	/// `inMillis` it would end before its time, or not wait at all for the last one.
+	@inline @realtime public i64 inMillisRoundedUp() {
+		i64 whole = self.inMillis();
+		return self.totalNanos > whole * NANOS_PER_MILLI ? whole + 1 : whole;
+	}
+
 	/// Whole seconds (truncated toward zero).
 	@inline @realtime public i64 inSeconds() {
 		return @divideUnchecked(self.totalNanos, NANOS_PER_SECOND);
