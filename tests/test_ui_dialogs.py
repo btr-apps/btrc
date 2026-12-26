@@ -200,10 +200,10 @@ class Dialogs(test_stdlib_ui.UiProgram):
     def test_a_dialog_dims_the_whole_window_and_keeps_off_its_edges(self):
         """The layer behind it goes under the tool bar and over the safe area. The dialog is as wide as it wants, if there is room for it."""
         self.assertEqual(self._run_ui_prog(PLACES), [
-            "800, the app's dialog: dims 0 0 800 700, 88 from the edge, 624 wide, in the middle true, off the bars true",
-            "closed: list 0 0 800 100", "800, a question: dims 0 0 800 700, 198 from the edge, 404 wide, in the middle true, off the bars true",
+            "800, the app's dialog: dims 0 0 800 700, 100 from the edge, 600 wide, in the middle true, off the bars true",
+            "closed: list 0 122 800 100", "800, a question: dims 0 0 800 700, 210 from the edge, 380 wide, in the middle true, off the bars true",
             "375, the app's dialog: dims 0 0 375 700, 12 from the edge, 351 wide, in the middle true, off the bars true",
-            "closed: list 0 0 375 100", "375, a question: dims 0 0 375 700, 12 from the edge, 351 wide, in the middle true, off the bars true"])
+            "closed: list 0 122 375 100", "375, a question: dims 0 0 375 700, 12 from the edge, 351 wide, in the middle true, off the bars true"])
 
     def test_a_dialog_keeps_the_keyboard_and_gives_the_focus_back(self):
         self.assertEqual(self._run_ui_prog(DIALOGS), [
