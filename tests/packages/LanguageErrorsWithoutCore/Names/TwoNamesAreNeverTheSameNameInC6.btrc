@@ -1,4 +1,4 @@
-//! Moved from test_names.Names.
+//! Names: what a name is, and the names that C can't use as they are.
 
 /// A name in a string or a comment is no name, and each name is reported once.
 void twoNamesAreNeverTheSameNameInC6() {

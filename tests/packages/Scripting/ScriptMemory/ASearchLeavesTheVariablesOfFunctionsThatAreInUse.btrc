@@ -1,4 +1,4 @@
-//! Moved from test_scripting_memory.ScriptMemory.
+//! The memory of script values that refer to each other. Each program runs on a worker thread.
 
 import Library.Core.Time.{Duration, ManualClock, Stopwatch};
 import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
@@ -94,6 +94,10 @@ void test() {
 	}
 }
 
+/// A search has gone through a function that is in use, or started before there was one. Then its variable gets an
+/// object that the search never sees, since it was in a list at the end of the search. Another function has the same
+/// variable, and nothing refers to that one. The variable has to keep its object: for a function in a list (`pairs`), in
+/// a call that is running (`locals`), and in a function that runs and is nowhere else (`runs`).
 @test void aSearchLeavesTheVariablesOfFunctionsThatAreInUse() {
 	Test.prints([
 		"pairs 10: 2", "pairs 25: 2", "locals 1500: 5", "runs 1500: 5", "locals 2000: 5", "runs 2000: 5",

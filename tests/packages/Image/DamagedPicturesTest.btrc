@@ -1,4 +1,4 @@
-//! Moved from test_image_files.DamagedPictures.
+//! A file that was cut off or damaged after its beginning gives the picture as far as it goes, and says so.
 
 import Library.Image.ColorProfile;
 import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};

@@ -1,4 +1,5 @@
-//! Moved from test_stdlib_core.TestStdlibCorePrelude.
+//! Tests for `Library.Core` prelude foundation (`stdlib/Core/`): `string`, `StringBuilder`, `Vector`, `Map` (O(1) hash + `IHashable` +
+//! insertion order), `Set`, `MemoryRange` (`asBytes`/ `reinterpret`), `Error` hierarchy, and pure-btrc IEEE-754 `Math`.
 
 import Library.Core.Bytes.{BitStream, Bytes, ByteWriter, Hex};
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};

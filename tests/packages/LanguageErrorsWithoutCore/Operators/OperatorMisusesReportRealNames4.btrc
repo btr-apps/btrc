@@ -1,4 +1,4 @@
-//! Moved from test_operators.Operators.
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
 
 class A {
 	public i64 operator ==(A other) { // 13: error E0103: 'operator ==' must give bool, found i64

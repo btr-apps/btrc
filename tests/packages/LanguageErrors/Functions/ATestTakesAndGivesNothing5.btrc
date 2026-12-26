@@ -1,4 +1,4 @@
-//! Moved from test_test_functions.TestFunctions.
+//! Tests for `@test` and `@tests()`: which functions can be one, what the list has, and which program has them.
 
 class Store { @test static void shared() {} } // 15: error E0122: '@test' is for a function or a member function that takes nothing and returns nothing
 
