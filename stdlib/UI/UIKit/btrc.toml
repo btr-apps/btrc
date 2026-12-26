@@ -137,7 +137,7 @@ symbols = [
 	"UISegmentedControl.numberOfSegments", "UISegmentedControl.setSelectedSegmentIndex:", "UISegmentedControl.selectedSegmentIndex",
 	"UIProgressView.new", "UIProgressView.setProgress:animated:", "UIProgressView.progress", "UIProgressView.setProgressTintColor:",
 	"UIImageView.new", "UIImageView.setImage:", "UIImageView.image", "UIImage.systemImageNamed:",
-	"UIFont.systemFontOfSize:", "UIFont.lineHeight", "UIFontMetrics.defaultMetrics", "UIFontMetrics.scaledValueForValue:",
+	"UIFont.systemFontOfSize:", "UIFont.lineHeight", "UIFont.leading", "UIFontMetrics.defaultMetrics", "UIFontMetrics.scaledValueForValue:",
 	"UIColor.colorWithRed:green:blue:alpha:", "UIColor.clearColor", "UIColor.systemBackgroundColor", "UIColor.labelColor",
 	"UIColor.systemOrangeColor", "UIColor.secondaryLabelColor", "UIColor.systemGroupedBackgroundColor", "UIColor.systemRedColor",
 	"UIColor.secondarySystemBackgroundColor", "UIColor.tertiarySystemBackgroundColor", "UIColor.secondarySystemGroupedBackgroundColor",

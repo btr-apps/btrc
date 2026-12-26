@@ -179,7 +179,7 @@ class UIKitFormLook {
 			bool stacks = UIContentSizeCategoryIsAccessibilityCategory(UITraitCollection_preferredContentSizeCategory(UIView_traitCollection(self.root)));
 			return FormLook(Insets(width.margin, numbers.top, width.margin, numbers.bottom), numbers.rowHeight, Insets.symmetric(numbers.side, above),
 				mostWidth = width.most, sectionGap = numbers.between, headingFont = numbers.headingFont, headingGap = numbers.headingGap, headingInset = numbers.headingInset,
-				stacksBelow = stacks ? DEFAULT_MAX_EXTENT : 320.0, buttonAlign = LayoutAlign.Stretch);
+				stacks = stacks, buttonAlign = LayoutAlign.Stretch);
 		}
 	}
 
