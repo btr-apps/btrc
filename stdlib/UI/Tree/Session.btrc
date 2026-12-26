@@ -17,7 +17,7 @@ import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.Tree.{ControlHost, Display, FieldParts, FocusScopes, LookParts, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -472,15 +472,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
 	}
 
-	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text.
+	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text, and runs what the field submits.
 	private bool activateFocused() {
 		Handle<View> focused = self.host.focusedHandle;
 		if (focused.isNone) {
 			return false;
 		}
 		ControlKind kind = self.host.tree.kindOf(focused);
-		if (kind == ControlKind.TextField || kind == ControlKind.SearchField) {
-			return self.host.endTextEditing();
+		if (controlIsTyped(kind)) {
+			bool isEnded = self.host.endTextEditing();
+			return submitFrom(self.host, focused) || isEnded;
 		}
 		bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Disclosure || kind == ControlKind.Canvas;
 		return clicks && self.host.dispatchClick(focused);
@@ -492,8 +493,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		if (focused.isNone || !chord.isCharacter) {
 			return false;
 		}
-		ControlKind kind = self.host.tree.kindOf(focused);
-		return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+		return controlIsTyped(self.host.tree.kindOf(focused));
 	}
 
 	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
@@ -625,7 +625,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			case UISyntheticEvent.Resize(width, height):
 				return self.fit(Size(width, height), null, null);
 			case UISyntheticEvent.TextInput(target, text):
-				return self.host.dispatchSetText(target, text);
+				return typeText(self.host, target, text);
 			case UISyntheticEvent.SetSlider(target, value, commit):
 				return self.host.dispatchSlider(target, value, commit);
 			case UISyntheticEvent.ToggleSwitch(target):

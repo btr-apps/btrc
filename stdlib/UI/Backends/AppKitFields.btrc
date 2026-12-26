@@ -1,0 +1,91 @@
+//! AppKitFields: the fields of AppKit, what they are for, and how a password goes in and out of one without a string of btrc.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
+import Library.UI.ControlCatalog;
+import Library.UI.Backends.AppKitControls;
+import Library.UI.Input.TextPurpose;
+import Library.UI.RawAppKit;
+import Library.UI.Tree.{ControlHost, FieldParts};
+import Library.UI.View.View;
+
+/// AppKit's own field for a text of this `kind`.
+NSView? makeAppKitField(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.SearchField:
+			NSView? search = NSSearchField_new();
+			if (search != null) {
+				NSSearchField_setSendsSearchStringImmediately(search, true);
+			}
+			return search;
+		case ControlKind.PasswordField:
+			// It shows dots, keeps what is typed off the clipboard and from screen readers, and other programs can't read the keys meanwhile.
+			return NSSecureTextField_new();
+		default:
+			return NSTextField_textFieldWithString(makeAppKitString(""));
+	}
+}
+
+/// Gives the host the text of the field `handle`, unless it has it. AppKit shows a broken character as another one, and that alone
+/// changes nothing.
+void takeText(ControlHost host, Handle<View> handle, NSView field) {
+	if (host.tree.kindOf(handle) == ControlKind.PasswordField) {
+		MemoryRange<u16> units = unitsIn(field);
+		typeSecretUnits(host, handle, units);
+		units.wipe();
+		return;
+	}
+	string text = appKitText(NSControl_stringValue(field));
+	string known = host.tree.textOf(handle);
+	if (known != text && appKitText(makeAppKitString(known)) != text) {
+		host.dispatchSetText(handle, text);
+	}
+}
+
+/// Shows what the node `handle` says that the field has. What a person has typed is there already, and setting it again would move the
+/// cursor to the end.
+void showText(ControlHost? host, Handle<View> handle, NSView field, string text) {
+	SecretText? secret = host != null ? secretOf(host, handle) : null;
+	if (secret == null) {
+		if (appKitText(NSControl_stringValue(field)) != text) {
+			NSControl_setStringValue(field, makeAppKitString(text));
+		}
+		return;
+	}
+	MemoryRange<u16> shown = unitsIn(field);
+	MemoryRange<u16> wanted = unitsOf(secret);
+	if (shown != wanted) {
+		NSControl_setStringValue(field, NSString_stringWithCharacters_length(wanted));
+	}
+	shown.wipe();
+	wanted.wipe();
+}
+
+/// The text of `field` in UTF-16, for a password. The caller wipes it.
+MemoryRange<u16> unitsIn(NSView field) {
+	NSString? text = NSControl_stringValue(field);
+	i64 length = text != null ? i64(NSString_length(text)) : 0;
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(length);
+	for (i64 i = 0; text != null && i < length; i += 1) {
+		units[i] = NSString_characterAtIndex(text, u64(i));
+	}
+	return units;
+}
+
+/// Tells AppKit what the field is for, so that it can fill in what the system keeps.
+void showPurpose(NSView field, TextPurpose purpose) {
+	switch (purpose) {
+		case TextPurpose.Username:
+			NSTextContent_setContentType(field, NSTextContentTypeUsername());
+			return;
+		case TextPurpose.Password:
+			NSTextContent_setContentType(field, NSTextContentTypePassword());
+			return;
+		case TextPurpose.OneTimeCode:
+			NSTextContent_setContentType(field, NSTextContentTypeOneTimeCode());
+			return;
+		default:
+			// The names of the others are newer than the oldest macOS that an app runs on.
+			NSTextContent_setContentType(field, null);
+	}
+}

@@ -46,7 +46,7 @@ public struct TextExtent {
 			TextExtent text = measure(title.isEmpty ? tree.textOf(control) : title, font);
 			f64 icon = tree.iconOf(control) != IconKind.None ? ICON_ROOM : 0.0;
 			return Size(Math.max(64.0, text.width + icon + 24.0), Math.max(28.0, text.heightOf(text.lines) + 10.0));
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return Size(180.0, 28.0);
 		case ControlKind.Slider:
 			return Size(140.0, 24.0);

@@ -6,18 +6,18 @@ import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
-import Library.Core.Text.TextBuffer;
+import Library.Core.Text.{SecretText, TextBuffer};
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, Keymap};
+import Library.UI.Input.{Drag, Keymap, TextPurpose};
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
 import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, LookParts, RunningApp};
+import Library.UI.Tree.{ControlHost, FieldParts, LookParts, RunningApp};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -310,8 +310,48 @@ public class UI {
 
 	/// A field for one line of text. `value` follows what is typed. For a document's text, all that is typed until Return,
 	/// or until the focus leaves, is one undo step, and Escape takes it back.
-	public static View textField(IValue<string> value, string placeholder = "") {
-		return UI.typed(ControlKind.TextField, value, placeholder);
+	///
+	/// With a `purpose`, a phone shows the keyboard for that, and the system fills in what it knows, such as an email address.
+	public static View textField(IValue<string> value, string placeholder = "", TextPurpose purpose = TextPurpose.Plain) {
+		if (purpose == TextPurpose.Password || purpose == TextPurpose.NewPassword) {
+			throw InvalidArgumentError("a password goes into UI.passwordField, which keeps it out of every string");
+		}
+		return UI.typed(ControlKind.TextField, value, placeholder).with((host, node) => {
+			setPurpose(host.tree, node, purpose);
+		});
+	}
+
+	/// A field for a password, which shows dots. The system fills in one that it keeps, and with `isNew` it suggests one.
+	///
+	/// What is typed is in no string and no step of undo, and is wiped once nobody has it any more. An inspection, a screen reader and the
+	/// clipboard get none of it. A command takes it as a secret.
+	///
+	/// ```btrc
+	/// import Library.Commands.{Command, Commands};
+	/// import Library.Core.Reactive.State;
+	/// import Library.Core.Text.SecretText;
+	/// import Library.UI.Input.TextPurpose;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View signIn(State<string> name, State<SecretText> password, Command enter) {
+	/// 	return UI.form([
+	/// 		UI.textField(name, "Email", TextPurpose.Username),
+	/// 		UI.passwordField(password, "Password").submits(enter),
+	/// 		UI.button(enter),
+	/// 	]);
+	/// }
+	/// ```
+	public static View passwordField(State<SecretText> value, string placeholder = "", bool isNew = false) {
+		return View(ControlKind.PasswordField).with((host, node) => {
+			host.tree.setPlaceholder(node, placeholder);
+			requireHiding(host);
+			setPurpose(host.tree, node, isNew ? TextPurpose.NewPassword : TextPurpose.Password);
+			host.handlersFor(node).typed = (text) => {
+				value.value = text;
+			};
+		}).bind<SecretText>(() => value.value, (host, node, now) => {
+			showSecret(host, node, now);
+		});
 	}
 
 	/// A field for what a person looks for, with the system's sign for a search.

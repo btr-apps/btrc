@@ -1,0 +1,136 @@
+//! FieldParts: what a field is for, what Return does in it, and the text of a password field, which isn't in the tree.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.{SecretText, UTF8};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.TextPurpose;
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// What the tree has for the text of a password field with something in it: the same as `SecretText` as text.
+const string HIDDEN_TEXT = "(secret)";
+
+/// What the field `node` is for.
+public TextPurpose purposeOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.purposes[tree.requireSlot(node)];
+}
+
+/// Says what the field `node` is for.
+void setPurpose(ViewTree tree, Handle<View> node, TextPurpose purpose) {
+	i64 slot = tree.requireSlot(node);
+	if (tree.storage.purposes[slot] != purpose) {
+		tree.storage.purposes[slot] = purpose;
+		tree.markDirtySlot(slot, PROP_BIT_PURPOSE);
+	}
+}
+
+/// Whether Return runs something from the field `node`, so that the key of a phone's keyboard says "Go".
+public bool canSubmit(ControlHost host, Handle<View> node) {
+	return host.tree.isValid(node) && host.handlers[node].submit != null;
+}
+
+/// Refuses a field for a password where the backend can't hide one yet, so that none stands there to be read. A backend that has built what the
+/// contract says of `PasswordField` adds its system here.
+void requireHiding(ControlHost host) {
+	UIBackendKind system = host.backend.backendKind;
+	if (system != UIBackendKind.AppKit && system != UIBackendKind.Drawn) {
+		throw InvalidArgumentError(f"{uiBackendLabel(system)} has no field for a password yet");
+	}
+}
+
+/// Runs what Return is for in the field `node`, and returns whether there is something.
+bool submitFrom(ControlHost host, Handle<View> node) {
+	@ui Function<void()>? submit = host.isInteractable(node) ? host.handlers[node].submit : null;
+	if (submit != null) {
+		submit();
+	}
+	return submit != null;
+}
+
+/// Types `text` into the field `node`, for a driver.
+bool typeText(ControlHost host, Handle<View> node, string text) {
+	bool isHidden = host.tree.isValid(node) && host.tree.kindOf(node) == ControlKind.PasswordField;
+	return isHidden ? typeSecret(host, node, text.toBytes()) : host.dispatchSetText(node, text);
+}
+
+/// The text of the password field `node`, for the backend to show, or null for another node. A backend looks with `PROP_BIT_TEXT`, and writes it
+/// into the control only when that has another one, so that the cursor stays where it is.
+public SecretText? secretOf(ControlHost host, Handle<View> node) {
+	return host.tree.isValid(node) ? host.handlers[node].secret : null;
+}
+
+/// Gives the app what a person has typed into the password field `node`, in UTF-8, and returns whether that is new to it. The backend wipes
+/// its own bytes then.
+public bool typeSecret(ControlHost host, Handle<View> node, const MemoryRange<u8> text) {
+	@ui Function<void(SecretText)>? typed = host.isUsable(node) ? host.handlers[node].typed : null;
+	SecretText now = SecretText(text);
+	if (typed == null || holdsSecret(host, node, now)) {
+		return false;
+	}
+	// The change of another field ends first, and its handler can remove this one.
+	if (host.endTextEditing() && !host.isInteractable(node)) {
+		return false;
+	}
+	showSecret(host, node, now);
+	host.focus.isRevealed = true;
+	typed(now);
+	return true;
+}
+
+/// The same with a text in UTF-16, as most systems have one. Half of a surrogate pair becomes U+FFFD.
+public bool typeSecretUnits(ControlHost host, Handle<View> node, const MemoryRange<u16> units) {
+	// No unit needs more than three bytes.
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(3 * units.length);
+	i64 length = 0;
+	for (i64 i = 0; i < units.length; i += 1) {
+		i32 code = i32(units[i]);
+		if (code >= 0xD800 && code <= 0xDFFF) {
+			bool isPair = code < 0xDC00 && i + 1 < units.length && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF;
+			code = isPair ? 0x10000 + ((code - 0xD800) << 10) + (i32(units[i + 1]) - 0xDC00) : 0xFFFD;
+			i += isPair ? 1 : 0;
+		}
+		MemoryRange<u8> encoded = UTF8.encode(code);
+		bytes.slice(length, encoded.length).copyFrom(encoded);
+		encoded.wipe();
+		length += encoded.length;
+	}
+	bool isNew = typeSecret(host, node, bytes.sliceTo(length));
+	bytes.wipe();
+	return isNew;
+}
+
+/// `text` in UTF-16, for a system that takes it so. The caller wipes it.
+public MemoryRange<u16> unitsOf(SecretText text) {
+	const MemoryRange<u8> bytes = text.bytes;
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(bytes.length);
+	i64 count = 0;
+	i64 at = 0;
+	while (at < bytes.length) {
+		var (found, step) = UTF8.decodeNext(bytes, at);
+		i32 code = found < 0 ? 0xFFFD : found;
+		at += Math.max(1, step);
+		if (code >= 0x10000) {
+			units[count] = u16(0xD800 | ((code - 0x10000) >> 10));
+			count += 1;
+			code = 0xDC00 | ((code - 0x10000) & 0x3FF);
+		}
+		units[count] = u16(code);
+		count += 1;
+	}
+	return units.sliceTo(count);
+}
+
+/// Lets the password field `node` have `text`.
+void showSecret(ControlHost host, Handle<View> node, SecretText text) {
+	if (!holdsSecret(host, node, text)) {
+		host.tree.setText(node, text.isEmpty ? "" : HIDDEN_TEXT);
+		host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_TEXT);
+	}
+	// Also when both are the same text, since the app drops the object that it had.
+	host.handlersFor(node).secret = text;
+}
+
+bool holdsSecret(ControlHost host, Handle<View> node, SecretText text) {
+	SecretText? shown = host.handlers[node].secret;
+	return shown != null ? shown == text : text.isEmpty;
+}
