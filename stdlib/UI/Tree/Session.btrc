@@ -102,7 +102,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.animator.onFirstMotion = () => {
 			@weak(self)?.askForFrame();
 		};
-		Bindings.watchWrites(self);
+		self.host.bindings.watchWrites(self);
 	}
 
 	/// Lets the commands ask their questions and tell their errors in this window. Of the windows of an app, that is the one that
@@ -174,7 +174,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.question = tellFailure(self.host, command, error);
 	}
 
-	/// Hears that a state was written. The window's bindings may show it.
+	/// Hears that a state was written which the window shows.
 	@noThrow public void onStateWritten() {
 		self.askForFrame();
 	}
