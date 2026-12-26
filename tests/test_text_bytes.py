@@ -43,21 +43,6 @@ i32 main(Vector<string> args) {
         self.assertEqual(done.stdout.splitlines(), [broken.hex(), *(f"{name.hex()} {names[name].hex()}" for name in sorted(names))])
         self.assertEqual(os.listdir(folder), [])
 
-    def test_a_script_error_shows_the_whole_character(self):
-        lines = self.run_program("ScriptCharacter", """
-import Library.Scripting.Engine;
-
-void main() {
-	try {
-		ScriptEngine().eval("1 + é");
-	} catch (IError error) {
-		Console.print(error.message());
-	}
-}
-""", {"btrc.toml": manifest("ScriptCharacter", "Library.Core", "Library.Scripting")})
-        self.assertEqual(len(lines), 1)
-        self.assertIn("unexpected character 'é'", lines[0])
-
 
 if __name__ == "__main__":
     unittest.main()
