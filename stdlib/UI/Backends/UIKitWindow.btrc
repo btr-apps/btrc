@@ -35,7 +35,6 @@ class UIKitWindowEvents {
 class UIKitWindow {
 	private const UIView win;
 	private const UIKitHost host;
-	const UIViewController controller;
 	/// The view that holds all others. It's as large as the window.
 	const UIView root;
 	UIKitWindowEvents? events = null;
@@ -69,14 +68,8 @@ class UIKitWindow {
 		});
 		self.host = host;
 		try {
-			// btrc doesn't know that a `UIKitHost` is a controller, so a set gives it back as one.
-			UIViewController? controller = NSOrderedSet_firstObject(NSOrderedSet_orderedSetWithObject(host));
-			if (controller == null) {
-				throw PlatformError("UIViewController.new", -1);
-			}
-			self.controller = controller;
-			UIViewController_setView(controller, root);
-			UIWindow_setRootViewController(self.win, controller);
+			UIViewController_setView(host, root);
+			UIWindow_setRootViewController(self.win, host);
 			if (scene != null) {
 				UIScene_setTitle(scene, makeNSString(title));
 			}
@@ -192,7 +185,7 @@ class UIKitWindow {
 
 	/// Sends the keys to the window itself, and to no field any more.
 	void takeKeys() {
-		UIViewController_becomeFirstResponder(self.controller);
+		UIViewController_becomeFirstResponder(self.host);
 	}
 
 	@closes @noThrow void close() {

@@ -25,7 +25,7 @@ sdk-header = [
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSString.h", "Foundation/NSURL.h", "Foundation/NSArray.h", "Foundation/NSData.h",
-	"Foundation/NSDictionary.h", "Foundation/NSSet.h", "Foundation/NSOrderedSet.h", "Foundation/NSValue.h", "Foundation/NSNull.h",
+	"Foundation/NSDictionary.h", "Foundation/NSSet.h", "Foundation/NSValue.h", "Foundation/NSNull.h",
 	"Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "Foundation/NSRunLoop.h",
 	"CoreText/CTLine.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
 	"QuartzCore/CALayer.h", "QuartzCore/CATransaction.h", "QuartzCore/CADisplayLink.h", "QuartzCore/CAFrameRateRange.h",
@@ -56,8 +56,6 @@ symbols = [
 	"NSMutableArray.insertObject:atIndex:", "NSMutableArray.setObject:atIndexedSubscript:", "NSArray.arrayWithObject:",
 	"NSArray.objectAtIndexedSubscript:", "NSArray.firstObject",
 	"NSSet.anyObject", "NSSet.count", "NSSet.allObjects",
-	"NSOrderedSet.orderedSetWithObject:", "NSOrderedSet.firstObject",
-	"NSMutableOrderedSet.orderedSetWithCapacity:", "NSMutableOrderedSet.addObject:", "NSOrderedSet.lastObject",
 	"NSURL.fileURLWithPath:isDirectory:", "NSURL.path", "NSURL.startAccessingSecurityScopedResource",
 	"NSURL.stopAccessingSecurityScopedResource",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
@@ -152,6 +150,9 @@ symbols = [
 	"UIEvent.modifierFlags", "UIEvent.buttonMask",
 	"UIPress.key", "UIKey.modifierFlags", "UIKey.charactersIgnoringModifiers", "UIKey.keyCode",
 	# Services.
+	"UIContextMenuInteraction.alloc", "UIContextMenuInteraction.initWithDelegate:", "UIView.addInteraction:",
+	"UIContextMenuConfiguration.configurationWithIdentifier:previewProvider:actionProvider:",
+	"UITargetedPreview.alloc", "UITargetedPreview.initWithView:",
 	"UIPasteboard.generalPasteboard", "UIPasteboard.pasteboardWithName:create:", "UIPasteboard.string", "UIPasteboard.setString:",
 	"UIPasteboard.setItems:",
 	"UIMenu.menuWithTitle:children:", "UIMenu.menuWithTitle:image:identifier:options:children:",
@@ -175,6 +176,9 @@ UIGestureRecognizer = { types = ["UIGestureRecognizer", "UIPinchGestureRecognize
 UIEvent = { types = ["UIEvent", "UIPressesEvent"] }
 UIVisualEffect = { types = ["UIVisualEffect", "UIBlurEffect", "UIGlassEffect", "UIGlassContainerEffect"] }
 UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIAction"] }
+UIContextMenuInteraction = { types = ["UIContextMenuInteraction"] }
+UIContextMenuConfiguration = { types = ["UIContextMenuConfiguration"] }
+UITargetedPreview = { types = ["UITargetedPreview"] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSString = { types = ["NSString", "CFStringRef"] }
 NSNumber = { types = ["NSNumber", "NSValue"] }
@@ -185,7 +189,6 @@ NSData = { types = ["NSData", "CFDataRef"] }
 # It never changes, and Apple says that every thread may use it.
 NSURL = { types = ["NSURL"], send = true }
 NSSet = { types = ["NSSet"] }
-NSOrderedSet = { types = ["NSOrderedSet", "NSMutableOrderedSet"] }
 NSNotification = { types = ["NSNotification"] }
 UTType = { types = ["UTType"], retain = "CFRetain", release = "CFRelease" }
 UIFont = { types = ["UIFont"] }
@@ -198,6 +201,26 @@ CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", rel
 NSError = { types = ["NSError"] }
 UIKitDetentContext = { types = ["id"] }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
+
+# UIKit asks it which menu a long press opens, and what it lifts for it. A `CGPoint` is passed like its two numbers.
+[[native.bindings.delegates]]
+name = "UIKitMenuSource"
+objc-name = "BtrcUiKitMenuSource"
+thread = "ui"
+super = "NSObject"
+protocols = ["UIContextMenuInteractionDelegate"]
+methods = [
+	{ name = "onMenu", selector = "contextMenuInteraction:configurationForMenuAtLocation:", c-result = "id", result = "nullable_handle:UIContextMenuConfiguration", encoding = "@@:@dd", params = [
+		{ name = "interaction", c-type = "id", role = "handle", handle = "UIContextMenuInteraction" },
+		{ name = "x", c-type = "double", type = "f64" },
+		{ name = "y", c-type = "double", type = "f64" },
+	] },
+	{ name = "onPreview", selector = "contextMenuInteraction:configuration:highlightPreviewForItemWithIdentifier:", c-result = "id", result = "nullable_handle:UITargetedPreview", encoding = "@@:@@@", params = [
+		{ name = "interaction", c-type = "id", role = "handle", handle = "UIContextMenuInteraction" },
+		{ name = "configuration", c-type = "id", role = "handle", handle = "UIContextMenuConfiguration" },
+		{ name = "identifier", c-type = "id", role = "handle", handle = "NSString" },
+	] },
+]
 
 # What an `id` is.
 [native.bindings.overrides]
@@ -219,6 +242,9 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:UIMenuElement" } }
 "NSMutableArray.insertObject:atIndex:" = { parameters = { anObject = "handle:UTType" } }
 "NSMutableArray.setObject:atIndexedSubscript:" = { parameters = { obj = "handle:UISheetPresentationControllerDetent" } }
+"UIContextMenuConfiguration.configurationWithIdentifier:previewProvider:actionProvider:" = { parameters = { identifier = "nullable_handle:NSString", previewProvider = "callback_fn:UIKitMenuPreview", actionProvider = "callback_fn:UIKitMenuMaker" } }
+"UIContextMenuInteraction.initWithDelegate:" = { parameters = { delegate = "handle:UIKitMenuSource" } }
+"UIView.addInteraction:" = { parameters = { interaction = "handle:UIContextMenuInteraction" } }
 "NSArray.arrayWithObject:" = { parameters = { anObject = "handle:NSURL" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UITouch" }
@@ -229,10 +255,6 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIKitRefreshTarget" } }
 # An object of a delegate below that extends a class of UIKit isn't one of that class for btrc. A set takes it as an `id` and
 # gives it back as what it is.
-"NSOrderedSet.orderedSetWithObject:" = { parameters = { object = "handle:UIKitHost" } }
-"NSOrderedSet.firstObject" = { result = "nullable_handle:UIViewController" }
-"NSMutableOrderedSet.addObject:" = { parameters = { object = "handle:UIKitTouches" } }
-"NSOrderedSet.lastObject" = { result = "nullable_handle:UIGestureRecognizer" }
 "UIViewController.presentViewController:animated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 "UIViewController.dismissViewControllerAnimated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
@@ -276,7 +298,6 @@ name = "UIKitHost"
 objc-name = "BtrcUiKitHost"
 thread = "ui"
 super = "UIViewController"
-handle-c-type = "id"
 methods = [
 	{ name = "onLaidOut", selector = "viewDidLayoutSubviews", c-result = "void", result = "void", params = [] },
 	{ name = "onSafeArea", selector = "viewSafeAreaInsetsDidChange", c-result = "void", result = "void", params = [] },
@@ -296,7 +317,6 @@ name = "UIKitTouches"
 objc-name = "BtrcUiKitTouches"
 thread = "ui"
 super = "UIGestureRecognizer"
-handle-c-type = "id"
 methods = [
 	{ name = "onBegan", selector = "touchesBegan:withEvent:", c-result = "void", result = "void", encoding = "v@:@@", params = [
 		{ name = "touches", c-type = "id", role = "handle", handle = "NSSet" },
@@ -443,6 +463,24 @@ result = "void"
 params = [{ name = "action", c-type = "id", role = "handle", handle = "UIMenuElement" }]
 
 # What a controller calls when it has come up or has gone.
+# The rows of a context menu, when it opens.
+[[native.bindings.callbacks]]
+name = "UIKitMenuMaker"
+thread = "ui"
+mode = "objcBlock"
+c-result = "id"
+result = "nullable_handle:UIMenuElement"
+params = [{ name = "suggested", c-type = "id", role = "handle", handle = "NSArray" }]
+
+# The controller that shows the preview of a context menu. Without one, UIKit lifts the view.
+[[native.bindings.callbacks]]
+name = "UIKitMenuPreview"
+thread = "ui"
+mode = "objcBlock"
+c-result = "id"
+result = "nullable_handle:UIViewController"
+params = []
+
 [[native.bindings.callbacks]]
 name = "UIKitDone"
 thread = "ui"

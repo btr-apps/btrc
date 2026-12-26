@@ -1,0 +1,73 @@
+//! UIKitMenus: the menu that a long press opens, or a right click on an iPad with a mouse.
+//!
+//! One interaction of UIKit is there for the whole window, and it asks which node is under the finger. So a list with many rows has
+//! nothing for their menus until one opens.
+
+import Library.Geometry.Point;
+import Library.UI.Services.Menu;
+import Library.UI.UIKit.RawUIKit;
+
+/// The menu for a place in the window, and the view that UIKit lifts while it's open.
+struct OpenMenu {
+	const UIView view;
+	const Menu menu;
+}
+
+class UIKitMenus {
+	private const UIKitMenuSource source;
+	private const UIKitMenuMaker maker;
+	private const UIKitMenuPreview preview;
+	private OpenMenu? shown = null;
+
+	/// `menuAt` gives the menu for a place in `root`, the view of a whole window, with its rows as they are now, or null.
+	UIKitMenus(UIView root, @ui Function<OpenMenu?(Point)> menuAt) {
+		UIKitMenuPreview preview = UIKitMenuPreview(() => null);
+		self.preview = preview;
+		UIKitMenuMaker maker = UIKitMenuMaker((_suggested) => {
+			try {
+				return @weak(self).shown.menu.peer?.nativeMenu();
+			} catch (IError ignored) {
+				return null;
+			}
+		});
+		self.maker = maker;
+		UIKitMenuSource source = UIKitMenuSource((_interaction, x, y) => {
+			try {
+				OpenMenu? found = menuAt(Point(x, y));
+				@weak(self)?.keep(found);
+				return found == null ? null : UIContextMenuConfiguration_configurationWithIdentifier_previewProvider_actionProvider(null, preview, maker);
+			} catch (IError ignored) {
+				return null;
+			}
+		}, (_interaction, _configuration, _identifier) => {
+			try {
+				UIView? view = @weak(self).shown.view;
+				UITargetedPreview? made = view == null ? null : UITargetedPreview_alloc();
+				return view == null || made == null ? null : UITargetedPreview_initWithView(made, view);
+			} catch (IError ignored) {
+				return null;
+			}
+		});
+		self.source = source;
+		UIContextMenuInteraction? made = UIContextMenuInteraction_alloc();
+		if (made != null) {
+			UIView_addInteraction(root, UIContextMenuInteraction_initWithDelegate(made, source));
+		}
+	}
+
+	@noThrow private void keep(OpenMenu? found) {
+		self.shown = found;
+	}
+
+	/// Lets go of the menu that was open last.
+	@noThrow void forget() {
+		self.shown = null;
+	}
+
+	@closes @noThrow void close() {
+		self.shown = null;
+		self.source.close();
+		self.maker.close();
+		self.preview.close();
+	}
+}

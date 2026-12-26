@@ -6,7 +6,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitControls, UIKitDrawing, UIKitFrames, UIKitInput, UIKitKeys, UIKitPeers, UIKitText, UIKitWindow};
+import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitControls, UIKitDrawing, UIKitFrames, UIKitInput, UIKitKeys, UIKitMenus, UIKitPeers, UIKitText, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -29,6 +29,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	private UIKitInput? input = null;
+	private UIKitMenus? menus = null;
+	/// Where a long press opens a menu, in the window.
+	private Point? menuPoint = null;
 	private UIKitFrames? frames = null;
 	/// Whether the session waits for a frame.
 	private bool isFrameWanted = false;
@@ -60,6 +63,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			@weak(self)?.followTheme();
 		}, (key) => @weak(self)?.pressKey(key) == true);
 		self.input = UIKitInput(self, window.root);
+		self.menus = UIKitMenus(window.root, (at) => @weak(self)?.menuAt(at));
 		self.frames = UIKitFrames((seenAt) => {
 			@weak(self)?.showFrame(seenAt);
 		});
@@ -384,7 +388,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		KeptMenu? made = null;
 		if (shown != null) {
 			@ui Function<Vector<Command>(Point?)> asked = shown;
-			made = KeptMenu(Menu("", [], commands, () => asked(null)));
+			made = KeptMenu(Menu("", [], commands, () => asked(self.menuPoint)));
 		}
 		try {
 			self.peers[handle] = peer.withMenu(made);
@@ -393,6 +397,27 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			throw error;
 		}
 		peer.menu.menu?.close();
+	}
+
+	/// The menu for a long press at `at`, with its rows as they are now: that of the innermost node there that has one.
+	private OpenMenu? menuAt(Point at) {
+		UISession? session = self.live;
+		Handle<View> node = session != null ? session.host.hitTest(at.x, at.y) : Handle();
+		while (!node.isNone) {
+			NodePeer? peer = self.peers[node];
+			Menu? menu = peer.menu.menu;
+			if (peer != null && menu != null) {
+				self.menuPoint = at;
+				@ui Function<void()>? update = menu.peer.onUpdate;
+				if (update != null) {
+					update();
+				}
+				return menu.itemCount > 0 ? OpenMenu(peer.view, menu) : null;
+			}
+			NodePlace? place = self.places[node];
+			node = place != null ? place.parent : Handle();
+		}
+		return null;
 	}
 
 	// Where they are.
@@ -742,6 +767,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.frames = null;
 		self.input?.close();
 		self.input = null;
+		self.menus?.close();
+		self.menus = null;
 		for peer in self.peers.slots {
 			try {
 				peer?.end();

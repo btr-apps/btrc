@@ -52,7 +52,6 @@ class UIKitInput {
 	private const UIKitTouchFilter filter;
 	private const UIKitTouchFilter pinchFilter;
 	private const UIKitActionTarget pinched;
-	private const UIGestureRecognizer gesture;
 	private const UIGestureRecognizer pinch;
 	private FingerPhase phase = FingerPhase.Away;
 	private Point start = Point();
@@ -79,19 +78,14 @@ class UIKitInput {
 		self.pinched = UIKitActionTarget((_sender) => {
 			@weak(self)?.zoom();
 		}, (_sender) => {});
-		// btrc doesn't know that a `UIKitTouches` is a gesture, so a set gives it back as one.
-		NSOrderedSet one = NSMutableOrderedSet_orderedSetWithCapacity(1);
-		NSMutableOrderedSet_addObject(one, touches);
-		UIGestureRecognizer? gesture = NSOrderedSet_lastObject(one);
 		UIGestureRecognizer? pinch = UIPinchGestureRecognizer_new();
-		if (gesture == null || pinch == null) {
+		if (pinch == null) {
 			throw PlatformError("UIGestureRecognizer.new", -1);
 		}
-		self.gesture = gesture;
 		self.pinch = pinch;
-		UIGestureRecognizer_setCancelsTouchesInView(gesture, false);
-		UIGestureRecognizer_setDelegate(gesture, self.filter);
-		UIView_addGestureRecognizer(root, gesture);
+		UIGestureRecognizer_setCancelsTouchesInView(touches, false);
+		UIGestureRecognizer_setDelegate(touches, self.filter);
+		UIView_addGestureRecognizer(root, touches);
 		UIGestureRecognizer_setCancelsTouchesInView(pinch, false);
 		UIGestureRecognizer_setDelegate(pinch, self.pinchFilter);
 		UIGestureRecognizer_addTarget_action(pinch, self.pinched, sel_registerName("onUiAction:"));
@@ -140,7 +134,7 @@ class UIKitInput {
 				for (u64 i = self.phase == FingerPhase.Away ? 1 : 0; i < NSArray_count(others); i += 1) {
 					UITouch? other = NSArray_objectAtIndexedSubscript(others, i);
 					if (other != null) {
-						UIGestureRecognizer_ignoreTouch_forEvent(self.gesture, other, event);
+						UIGestureRecognizer_ignoreTouch_forEvent(self.touches, other, event);
 					}
 				}
 				if (self.phase != FingerPhase.Away) {
@@ -152,7 +146,7 @@ class UIKitInput {
 			bool isDrag = !dragTakerAt(session.host, session.host.hitTest(at.x, at.y)).isNone;
 			if (isDrag && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held))) {
 				self.phase = FingerPhase.Presses;
-				UIGestureRecognizer_setState(self.gesture, GESTURE_BEGAN);
+				UIGestureRecognizer_setState(self.touches, GESTURE_BEGAN);
 			}
 			return;
 		}
@@ -163,7 +157,7 @@ class UIKitInput {
 				self.phase = FingerPhase.Away;
 				session.dispatchEvent(change == GESTURE_ENDED ? UISyntheticEvent.PointerUp(at.x, at.y, time, held) : UISyntheticEvent.PointerCancel(time));
 			}
-			UIGestureRecognizer_setState(self.gesture, change);
+			UIGestureRecognizer_setState(self.touches, change);
 		} else if (self.phase == FingerPhase.Rests) {
 			bool isFar = at.distanceTo(self.start) > TAP_ROOM;
 			if (change == GESTURE_CHANGED && !isFar) {
@@ -176,7 +170,7 @@ class UIKitInput {
 				session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
 				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
 			}
-			UIGestureRecognizer_setState(self.gesture, isTap ? GESTURE_ENDED : GESTURE_FAILED);
+			UIGestureRecognizer_setState(self.touches, isTap ? GESTURE_ENDED : GESTURE_FAILED);
 		}
 	}
 
@@ -218,9 +212,9 @@ class UIKitInput {
 		}
 		self.isClosed = true;
 		try {
-			UIGestureRecognizer_setDelegate(self.gesture, null);
+			UIGestureRecognizer_setDelegate(self.touches, null);
 			UIGestureRecognizer_setDelegate(self.pinch, null);
-			UIGestureRecognizer_setEnabled(self.gesture, false);
+			UIGestureRecognizer_setEnabled(self.touches, false);
 			UIGestureRecognizer_setEnabled(self.pinch, false);
 		} catch (IError ignored) {}
 		self.touches.close();
