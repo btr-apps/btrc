@@ -1,0 +1,67 @@
+//! Moved from test_stdlib_system_net.TestLibraryNet.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
+import Library.Net.UnixSocket;
+import Library.System.File;
+import Library.Testing.Test;
+
+bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
+	Task<bool> t = spawn(() => {
+		cli.sendLine("worker-line");
+		MemoryRange<u8>? fr = cli.recvFrame(1024, null);
+		if (fr != null) {
+			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
+		}
+		return false;
+	});
+	string? got = null;
+	bool workerOk = false;
+	try {
+		got = srv.recvLine(1024, null);
+		srv.sendFrame("reply".toBytes());
+	} catch (IError error) {
+		srv.disconnect();
+		throw error;
+	} finally {
+		workerOk = t.join();
+	}
+	return workerOk && got == "worker-line";
+}
+
+@test void liveUnixLoopback() {
+	Test.needs(TestNeed.POSIX);
+	Test.prints(["true"]);
+	string sockPath = "btrc_net_unix.sock";
+	UnixListener uListener = UnixListener.bind(sockPath);
+	bool unixOk = false;
+	try {
+		UnixStream uClient = UnixStream.connect(sockPath);
+		try {
+			UnixStream? uServer = uListener.accept(2000);
+			if (uServer != null) {
+				try {
+					uClient.sendLine("hello-unix-line");
+					string? gotLine = uServer.recvLine(1024, 2000);
+					uServer.sendFrame("bin-frame-42".toBytes());
+					MemoryRange<u8>? gotFrame = uClient.recvFrame(1024, 2000);
+					// Also verify calls without a limit on read/recvLine/recvFrame and @send ops from worker thread.
+					uClient.sendLine("neg-timeout-line");
+					string? gotNegLine = uServer.recvLine(1024, null);
+					uServer.sendFrame("neg-timeout-frame".toBytes());
+					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, null);
+					bool sendThreadOk = unixSendBlockingRoundTrip(uClient, uServer);
+					bool timedOut = false;
+					try {
+						uServer.recvLine(1024, 20);
+					} catch (PlatformError e) {
+						timedOut = e.kind == ErrorKind.TimedOut;
+					}
+					unixOk = !uListener.isClosed && !uClient.isClosed && gotLine == "hello-unix-line" && gotFrame != null && string.fromBytes(gotFrame) == "bin-frame-42" && gotNegLine == "neg-timeout-line" && gotNegFrame != null && string.fromBytes(gotNegFrame) == "neg-timeout-frame" && sendThreadOk && timedOut;
+				} finally { uServer.close(); }
+			}
+		} finally { uClient.close(); }
+	} finally { uListener.close(); }
+	Console.print(unixOk && !File.exists(sockPath));
+}

@@ -583,7 +583,7 @@ class ScriptedClient extends Peer implements IScript {
 			self.finished = true;
 			self.rawHex("140303000101");
 			if (asked) {
-				self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<const MemoryRange<u8>>()));
+				self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<const MemoryRange<u8>>().memoryRange()));
 			}
 			self.finishedWith(clientSecret);
 			self.stream.changeWriteKey(clientAppSecret);

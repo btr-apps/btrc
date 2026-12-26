@@ -1,0 +1,188 @@
+//! QtWindow: a window of Qt, with the menu bar of the app above its content.
+
+import Library.Geometry.Rect;
+import Library.Interop.Qt.Qt;
+import Library.System.Env;
+import Library.UI.Backends.{QtLook, QtMenus, QtPeers};
+import Library.UI.FrameBuffer;
+import Library.UI.Qt.{Classes, Raw};
+
+/// Whether windows are shown without the keys and behind the others, as in a test.
+bool qtWorksInBackground() {
+	return Env.getBool("BTRC_GUI_BACKGROUND", false);
+}
+
+class QtWindow {
+	private const Qt qt;
+	/// The window itself, which has the menu bar and `root`.
+	const QtBox whole;
+	/// Where the views are.
+	const QtBox root;
+	private QMenuBar? bar = null;
+	/// How high the menu bar is.
+	f64 top { get; private set; } = 0.0;
+	/// The person or the app has closed it, so that only `close` is left to do.
+	bool isLeft { get; private set; } = false;
+	bool isClosed { get; private set; } = false;
+	@ui Function<void()>? onLeft = null;
+
+	/// Makes a window whose content is `width` by `height` points large. `show` puts it on the display.
+	QtWindow(Qt qt, string title, f64 width, f64 height) {
+		QtBox whole = QtBox(qt);
+		QtBox root = QtBox(qt);
+		self.qt = qt;
+		self.whole = whole;
+		self.root = root;
+		whole.setWindowTitle(title.replace("\0", ""));
+		whole.setAttribute(QtWidgetAttribute.WA_ShowWithoutActivating, qtWorksInBackground());
+		root.putInto(whole);
+		// So that the keys have a place to go when no control has them.
+		root.setFocusPolicy(QtFocusPolicy.StrongFocus);
+		root.setAutoFillBackground(true);
+		self.setContentSize(width, height);
+	}
+
+	/// The window as the display knows it. Qt makes it at the first question.
+	QWindow handle {
+		get {
+			QWindow? made = self.whole.windowHandle();
+			if (made == null) {
+				self.whole.winId();
+				made = self.whole.windowHandle();
+			}
+			if (made == null) {
+				throw StateError("Qt made no window");
+			}
+			return made;
+		}
+	}
+
+	f64 scale { get => self.handle.devicePixelRatio(); }
+
+	/// How often the display of the window shows a picture, or null when it's on none.
+	f64? refreshRate {
+		get {
+			f64? rate = self.whole.screen()?.refreshRate();
+			return rate != null && rate > 0.0 ? rate : null;
+		}
+	}
+
+	Size contentSize {
+		get {
+			QRect place = self.root.frameGeometry();
+			return Size(f64(place.x2 - place.x1 + 1), f64(place.y2 - place.y1 + 1));
+		}
+	}
+
+	void setContentSize(f64 width, f64 height) {
+		self.whole.resize(QSize(i32(Math.ceil(width)), i32(Math.ceil(height + self.top))));
+		self.fit();
+	}
+
+	/// Gives the menu bar and the content their places after the window has got another size.
+	void fit() {
+		QRect whole = self.whole.frameGeometry();
+		// `frameGeometry` has the frame of the desktop too, and the window that the display knows hasn't.
+		QRect inside = self.handle.geometry();
+		i64 width = i64(inside.x2 - inside.x1 + 1);
+		i64 height = i64(inside.y2 - inside.y1 + 1);
+		if (!self.whole.isVisibleTo(null)) {
+			width = i64(whole.x2 - whole.x1 + 1);
+			height = i64(whole.y2 - whole.y1 + 1);
+		}
+		QMenuBar? bar = self.bar;
+		i64 top = bar == null ? 0 : i64(bar.heightForWidth(i32(width)));
+		self.top = f64(top);
+		bar?.setGeometry(qRectOf(0, 0, width, top));
+		self.root.setGeometry(qRectOf(0, top, width, Math.max(0, height - top)));
+	}
+
+	void setTitle(string title) {
+		self.whole.setWindowTitle(title.replace("\0", ""));
+	}
+
+	/// Shows the rows of `menu` as a menu bar, or none for null. The content keeps its size.
+	void showBar(QtMenuPeer? menu) {
+		Size content = self.contentSize;
+		QMenuBar? before = self.bar;
+		self.bar = null;
+		before?.putInto(null);
+		if (menu != null) {
+			QMenuBar bar = makeQMenuBar(self.qt, self.whole);
+			// Plasma can show it at the top of the display, and then the window has none.
+			menu.fillBar(bar);
+			bar.setVisible(true);
+			self.bar = bar;
+		}
+		self.fit();
+		if (!self.whole.isVisibleTo(null)) {
+			self.setContentSize(content.width, content.height);
+		}
+	}
+
+	/// Shows the window in front and gives it the keys, as far as the desktop lets it. With `BTRC_GUI_BACKGROUND=1` it's shown behind the
+	/// others.
+	void show() {
+		bool isBehind = qtWorksInBackground();
+		if (isBehind) {
+			self.whole.lower();
+		}
+		self.whole.show();
+		if (!isBehind) {
+			self.whole.raise();
+			self.whole.activateWindow();
+		}
+		self.fit();
+	}
+
+	/// Closes it soon, from the middle of a handler.
+	@noThrow void leave() {
+		if (self.isLeft) {
+			return;
+		}
+		self.isLeft = true;
+		@ui Function<void()>? onLeft = self.onLeft;
+		if (onLeft != null) {
+			try {
+				onLeft();
+			} catch (IError error) {
+				self.qt.fail(error);
+			}
+		}
+	}
+
+	/// Draws the content, and what is in it, into `into`.
+	void capture(FrameBuffer into) {
+		Size content = self.contentSize;
+		QImage image = self.root.grab(qRectOf(0, 0, i64(content.width), i64(content.height))).toImage();
+		image.convertTo(QImageFormat.Format_RGBA8888, 0);
+		i64 width = i64(image.width());
+		i64 height = i64(image.height());
+		i64 row = i64(image.bytesPerLine());
+		into.resize(width, height, self.scale);
+		i64 stride = into.surface.strideBytes;
+		u64 from = image.bits();
+		for (i64 y = 0; y < height; y += 1) {
+			self.qt.memory.at(from + u64(y * row), width * 4).copyBytesAt(0, into.surface.bytes.subrange(y * stride, width * 4));
+		}
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.isLeft = true;
+		try {
+			self.whole.setVisible(false);
+			self.bar = null;
+			self.whole.end();
+		} catch (IError error) {
+			self.qt.fail(error);
+		}
+	}
+
+	~QtWindow() {
+		self.close();
+	}
+}

@@ -49,7 +49,7 @@ import Library.System.Terminal;
 void careless(MemoryRange<u8> key) {
 	key[0] |= 1;
 	BigInt number = BigInt.fromBigEndian(key);
-	number.modPow(BigInt.fromU64(65537), number + BigInt.fromU64(2)).wipe();
+	bool _odd = number.modPow(BigInt.fromU64(65537), number + BigInt.fromU64(2)).isOdd;
 	SHA512.hash(key).wipe();
 }
 

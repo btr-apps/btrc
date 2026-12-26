@@ -95,6 +95,8 @@ modules = [
 	{ module = "Library.System.ChildGuard", os = ["macos", "linux", "android"], file = "ChildGuard.btrc" },
 	{ module = "Library.System.ChildGuard", os = ["ios", "ipados"], file = "ChildGuardMobile.btrc" },
 	{ module = "Library.System.GuardProgram", os = ["macos", "linux", "android"], file = "GuardProgram.btrc" },
+	{ module = "Library.System.QuietThread", os = ["linux", "android"], file = "QuietThread.btrc" },
+	{ module = "Library.System.QuietThread", os = ["macos"], file = "QuietThreadApple.btrc" },
 	{ module = "Library.System.GuardNews", os = ["macos", "linux", "android"], file = "GuardNews.btrc" },
 	{ module = "Library.System.ProcessTree", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTree.btrc" },
 	{ module = "Library.System.PidFd", os = ["linux"], file = "PidFdLinux.btrc" },
@@ -468,11 +470,12 @@ module = "Library.System.RawSignalMask"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["signal.h", "pthread.h"]
-symbols = ["NoTime", "sigemptyset", "sigaddset", "sigismember", "sigpending", "pthread_sigmask", "sigtimedwait", "SIG_BLOCK", "SIG_SETMASK"]
+symbols = ["NoTime", "sigemptyset", "sigfillset", "sigaddset", "sigismember", "sigpending", "pthread_sigmask", "sigtimedwait", "SIG_BLOCK", "SIG_SETMASK"]
 
 [native.bindings.overrides]
 NoTime.of = "timespec"
 sigemptyset.parameters = { arg0 = "handle:sigset_t" }
+sigfillset.parameters = { arg0 = "handle:sigset_t" }
 pthread_sigmask = { status = "nonZero", parameters = { arg2 = "nullable" } }
 sigtimedwait.parameters = { arg1 = "null", arg2 = "nullable_handle:NoTime" }
 

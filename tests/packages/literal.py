@@ -3,6 +3,9 @@
 A test is run with a build that only notes which package it was given, and with a program that only notes how it was
 started. What the test compares their answers with is what it expects. A test whose every program is compared as a whole,
 all its lines or all its errors, and that looks at nothing else is literal: programs and expected lines say all of it.
+
+A test that looks for a part of the errors, such as their codes, doesn't say what they are. With a store for its builds it runs
+again with the compiler's own errors in place of a stand-in, and if it passes, it expects these: the moved test compares all of them.
 """
 
 from __future__ import annotations
@@ -61,14 +64,20 @@ class Literal:
     name: str
     made: list[Made] = field(default_factory=list)
     why: list[str] = field(default_factory=list)
+    refused: bool = False  # whether it does something that a moved test can't, and not only a check that failed
+    recorded: list[str] = field(default_factory=list)  # the compiler's errors that it passes with
 
 
 NOW = Literal("")
 PROGRAMS: dict[str, Made] = {}
+REAL = subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, engine.build
+STORE = ""  # where the compiler keeps what it makes, while a test runs with its errors
+SAME = {("BTRC_REPORT", "fail"), ("MALLOC_PERTURB_", "165"), ("MallocScribble", "1")}  # what the runner sets for every test
 
 
 def refuse(why: str):
     NOW.why.append(why)
+    NOW.refused = True
     raise NotLiteral(why)
 
 
@@ -242,7 +251,22 @@ def note(package, store=None, jobs=1, language=engine.LANGUAGE, keep_days=30, ta
     stdlib, corpus = corpus_packages(package, manifest)
     made = Made(manifest["package"]["name"], files, stdlib, corpus, place())
     NOW.made.append(made)
-    return Answer(made)
+    answer = Answer(made)
+    if STORE and (errors := [str(each) for each in unreplaced(REAL[3], package, STORE, 4, check_only=True).diagnostics]):
+        made.errors = answer.diagnostics = errors
+        answer.executable = None
+        NOW.recorded += errors
+    return answer
+
+
+def unreplaced(does, *arguments, **options):
+    """Calls something with the functions of Python that `every` has replaced."""
+    now = subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone
+    subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone = REAL[:3]
+    try:
+        return does(*arguments, **options)
+    finally:
+        subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone = now
 
 
 def take_data(made: Made) -> None:
@@ -276,7 +300,7 @@ def started(command, *_, **options):
         refuse(f"runs {os.path.basename(words[0])}")
     made = PROGRAMS[words[0]]
     more = {name: value for name, value in (options.get("env") or {}).items()
-            if os.environ.get(name) != value and (name, value) != ("BTRC_REPORT", "fail")}
+            if os.environ.get(name) != value and (name, value) not in SAME}
     if words[1:] or more or options.get("input"):
         refuse("gives its program arguments, variables or input")
     if others := options.keys() - {"capture_output", "text", "timeout", "env", "cwd", "check", "encoding", "errors", "stdout", "stderr", "input"}:
@@ -336,14 +360,16 @@ def read(test: unittest.TestCase) -> Literal:
     return found
 
 
-def every(files: list[str]) -> list[Literal]:
-    """The tests of these files. What they do when they are imported isn't replaced."""
-    real = subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, engine.build
+def every(files: list[str], store: str = "") -> list[Literal]:
+    """The tests of these files. What they do when they are imported isn't replaced. With a store, a test that looks for a part of
+    the errors runs again with those of the compiler."""
+    global STORE, REAL
+    REAL = subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, engine.build
     engine.build = note
     found = []
     for file in files:
         module = __import__(file)
-        subprocess.run, unittest.TestCase.assertIsNone = started, expects_no_program(real[2])
+        subprocess.run, unittest.TestCase.assertIsNone = started, expects_no_program(REAL[2])
         subprocess.Popen = lambda command, *_, **__: refuse("starts a program and goes on")
         try:
             for name, kind in vars(module).items():
@@ -356,13 +382,20 @@ def every(files: list[str]) -> list[Literal]:
                     prepared = f"{type(error).__name__} before its class: {error}"
                 for each in names:
                     test = Literal(f"{file}.{name}.{each}", why=[prepared]) if prepared else read(kind(each))
+                    if store and test.why and not test.refused and test.made:
+                        STORE = store
+                        try:
+                            again = read(kind(each))
+                        finally:
+                            STORE = ""
+                        test = again if again.recorded and not again.why else test
                     found.append(test)
                 if not prepared:
                     kind.tearDownClass()
                 kind.doClassCleanups()
         finally:
-            subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone = real[:3]
-    engine.build = real[3]
+            subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone = REAL[:3]
+    engine.build = REAL[3]
     return found
 
 

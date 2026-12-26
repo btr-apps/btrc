@@ -315,8 +315,8 @@ class Program(Embedded, EffectQueries, Stages):
         """What keeps modules from being checked at all: an error of the parser, and an import of what isn't there."""
         bad = [path for path, ok in zip(paths, read) if not ok]
         out = [d for each in (yield [("diagnostics", path) for path in bad]) for d in each] if bad else []
-        return out + [[self.display(path), line, column, "E0112", f"there's no module '{name}'"]
-                      for path, ok, scope in zip(paths, read, scopes) if ok for line, column, name in scope["unknown"]]
+        return out + [[self.display(path), line, column, "E0112", text] for path, ok, scope in zip(paths, read, scopes)
+                      if ok for line, column, text in scope["unknown"]]
 
     def program(self):
         packages = yield [("package", root) for root in self.roots]
@@ -390,6 +390,6 @@ class OnTarget(Program):
     def __init__(self, build: Program, target: str):
         self.on, self.base, self.emit_lines = ("on", target), {**build.base, "target": target}, False
         self.language, self.target = jobs.language(self.base), jobs.target_of(self.base)
-        self.package, self.roots, self.profile = build.package, build.roots, build.profile
+        self.package, self.roots, self.profile, self.near = build.package, build.roots, build.profile, build.near
         self.store, self.engine, self.identity, self.trees = build.store, build.engine, build.identity, build.trees
         self.loaded, self.digests, self.outputs, self.reads = build.loaded, build.digests, build.outputs, 0

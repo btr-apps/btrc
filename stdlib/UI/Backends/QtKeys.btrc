@@ -1,0 +1,76 @@
+//! QtKeys: how Qt names keys and modifier keys, and how a `KeyChord` does.
+
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Qt.Classes;
+
+/// The first number that Qt has for a key which types no character.
+const i32 FIRST_NAMED_KEY = 0x01000000;
+const i32 FUNCTION_KEYS = 35;
+
+HeldKeys heldKeysIn(i32 modifiers) {
+	return HeldKeys((modifiers & i32(QtKeyboardModifier.ShiftModifier)) != 0, (modifiers & i32(QtKeyboardModifier.ControlModifier)) != 0, (modifiers & i32(QtKeyboardModifier.AltModifier)) != 0, (modifiers & i32(QtKeyboardModifier.MetaModifier)) != 0);
+}
+
+/// The name of the key with the number `key`, or "" for one that types a character or does nothing by itself.
+string qtKeyName(i32 key) {
+	switch (QtKey(key)) {
+		case QtKey.Key_Escape:
+			return "escape";
+		case QtKey.Key_Tab, QtKey.Key_Backtab:
+			return "tab";
+		case QtKey.Key_Backspace:
+			return "backspace";
+		case QtKey.Key_Return:
+			return "return";
+		case QtKey.Key_Enter:
+			return "enter";
+		case QtKey.Key_Delete:
+			return "delete";
+		case QtKey.Key_Home:
+			return "home";
+		case QtKey.Key_End:
+			return "end";
+		case QtKey.Key_Left:
+			return "left";
+		case QtKey.Key_Up:
+			return "up";
+		case QtKey.Key_Right:
+			return "right";
+		case QtKey.Key_Down:
+			return "down";
+		case QtKey.Key_PageUp:
+			return "pageup";
+		case QtKey.Key_PageDown:
+			return "pagedown";
+		case QtKey.Key_Space:
+			return "space";
+		default:
+			i32 function = key - i32(QtKey.Key_F1);
+			return function >= 0 && function < FUNCTION_KEYS ? f"f{function + 1}" : "";
+	}
+}
+
+/// The keys that a person has pressed, or null for one that does nothing by itself, such as Shift.
+KeyChord? qtChordOf(i32 key, i32 modifiers) {
+	HeldKeys held = heldKeysIn(modifiers);
+	string name = qtKeyName(key);
+	if (!name.isEmpty) {
+		return KeyChord(KeyName.of(name), false, held.ctrl, held.alt, held.shift, held.meta);
+	}
+	// Qt's number of any other key is the character that is on it, as a large letter.
+	return key <= 0x20 || key >= FIRST_NAMED_KEY ? null : KeyChord(KeyName.ofCharacter(key), false, held.ctrl, held.alt, held.shift, held.meta);
+}
+
+/// `shortcut` as a menu of Qt writes it, such as `Ctrl+Shift+S`, or "" for one that is none.
+string qtShortcut(string shortcut) {
+	KeyChord? chord = shortcut.isEmpty ? null : KeyChord.parse(shortcut);
+	return chord == null ? "" : chord.format(false);
+}
+
+/// The keys that Plasma and other desktops keep for themselves, besides all with Super.
+const string PLASMA_KEYS = "Alt+Tab Shift+Alt+Tab Alt+F4 Alt+F2 Alt+F3 Alt+Space Ctrl+Alt+Delete";
+
+bool plasmaKeeps(string shortcut) {
+	KeyChord? asked = KeyChord.parse(shortcut);
+	return asked != null && (asked.meta || isOneOfKeys(shortcut, PLASMA_KEYS.split(" "), false));
+}

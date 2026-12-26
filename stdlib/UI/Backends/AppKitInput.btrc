@@ -44,8 +44,10 @@ class AppKitInput {
 		u64 kind = NSEvent_type(event);
 		if (kind == APPKIT_KEY_DOWN) {
 			self.key(backend, session, window, app, event);
+			session.finishInput();
 			return;
 		}
+		bool wasPressed = self.hasPress;
 		if (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED || kind == APPKIT_MOUSE_UP) {
 			self.pointer(backend, session, window, event, kind);
 		} else if (kind == APPKIT_MAGNIFY) {
@@ -53,10 +55,13 @@ class AppKitInput {
 			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0 + NSEvent_magnification(event)));
 		}
 		NSApplication_sendEvent(app, event);
-		if (kind == APPKIT_MOUSE_DOWN && !self.hasPress && !session.isClosed) {
-			// A control of AppKit follows the pointer until it is released, and only then this goes on.
+		bool isTheirs = !wasPressed && !self.hasPress && (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_UP || kind == APPKIT_RIGHT_MOUSE_DOWN);
+		if (isTheirs && !session.isClosed) {
+			// Some controls of AppKit follow the pointer until it is released, and only then this goes on. Others do what they are for with the
+			// event of the release. A menu under the right button has run its command by now.
 			session.host.commitSlider();
 			AppKitInput.followFocus(backend, session.host, window);
+			session.finishInput();
 		}
 	}
 
@@ -143,8 +148,9 @@ class AppKitInput {
 		NSView? field = editor != null ? NSText_delegate(editor) : null;
 		Handle<View> node = field != null ? backend.nodeOf(field) : Handle();
 		if (!node.isNone && node != host.focusedHandle && host.tree.isValid(node)) {
-			backend.focusShown = node;
-			host.setFocus(node);
+			if (host.setFocus(node)) {
+				backend.focusShown = node;
+			}
 		}
 	}
 }
