@@ -1,0 +1,169 @@
+//! Test: what a test says about itself in its first lines, such as what it needs from the computer.
+
+import Library.Core.Data.JSON;
+import Library.System.{Env, TargetOS};
+
+/// What a test can need that not every computer has.
+public enum TestNeed : u8 {
+	/// A graphics processor and its driver.
+	GPU,
+	/// A screen on which windows open.
+	Window,
+	/// Other computers, in the local network or on the internet.
+	Network,
+	/// The computer for itself, because the test measures time.
+	Alone,
+	Linux,
+	MacOS,
+	Windows,
+	IPhone,
+	Android,
+	Browser,
+	/// Programs that it starts, which iOS and browsers refuse.
+	ChildProcesses,
+	/// Folders, and files with links, owners, modes and times, which a page in a browser hasn't got.
+	Folders,
+	/// Files with two names, which Android refuses.
+	HardLinks,
+	/// Sockets, to this computer too, which a page in a browser hasn't got.
+	Sockets,
+	/// The functions of POSIX, which Windows and browsers haven't got.
+	POSIX,
+}
+
+/// The name of `need` alone, such as `GPU`.
+string nameOf(TestNeed need) {
+	string text = f"{need}";
+	return text.sliceFrom(text.indexOf(".") + 1);
+}
+
+/// Ends a test that needs something that isn't here. That is no failure: the runner gives the test to a computer that has it, or
+/// lists it among those that ran nowhere.
+public class TestNeedError extends Error {
+	public const TestNeed need;
+
+	public TestNeedError(TestNeed need) {
+		super(f"this test needs {nameOf(need)}, which isn't here");
+		self.need = need;
+	}
+}
+
+/// Whether this system meets `need`, or null if that isn't a matter of the system.
+@noThrow bool? systemHas(TestNeed need) {
+	TargetOS system = PlatformInfo.current().target;
+	switch (need) {
+		case TestNeed.Linux:
+			return system == TargetOS.Linux;
+		case TestNeed.MacOS:
+			return system == TargetOS.MacOS;
+		case TestNeed.Windows:
+			return system == TargetOS.Windows;
+		case TestNeed.IPhone:
+			return system == TargetOS.IOS || system == TargetOS.IPadOS;
+		case TestNeed.Android:
+			return system == TargetOS.Android;
+		case TestNeed.Browser:
+			return system == TargetOS.Web;
+		case TestNeed.ChildProcesses:
+			return system != TargetOS.Web && system != TargetOS.IOS && system != TargetOS.IPadOS;
+		case TestNeed.Folders, TestNeed.Sockets:
+			return system != TargetOS.Web;
+		case TestNeed.POSIX:
+			return system != TargetOS.Web && system != TargetOS.Windows;
+		case TestNeed.HardLinks:
+			return system != TargetOS.Web && system != TargetOS.Android;
+		case TestNeed.GPU, TestNeed.Window, TestNeed.Network, TestNeed.Alone:
+			return null;
+	}
+}
+
+/// What a test tells its runner, in lines among the test's own output. Such a line starts with a character that no text has.
+class TestRecords {
+	/// The first character of a record: the separator of records in ASCII.
+	static const string MARK = "\u{1e}";
+	private static bool isOn = false;
+	/// The needs that this run can't meet, a bit for each.
+	private static u32 missing = 0;
+
+	/// From now on this program writes records. `missing` are the names of needs.
+	static void start(Vector<string> missing) {
+		TestRecords.isOn = true;
+		for name in missing {
+			TestRecords.missing |= TestRecords.bitOf(TestRecords.needNamed(name));
+		}
+	}
+
+	private static u32 bitOf(TestNeed need) {
+		return u32(1) << u32(u8(need));
+	}
+
+	private static TestNeed needNamed(string name) {
+		i64 number = 0;
+		TestNeed? need = TestNeed.of(number);
+		while (need != null) {
+			if (nameOf(need) == name) {
+				return need;
+			}
+			number += 1;
+			need = TestNeed.of(number);
+		}
+		throw InvalidArgumentError(f"no test can need '{name}'");
+	}
+
+	static void write(Map<string, JSONValue> fields) {
+		if (TestRecords.isOn) {
+			Console.print(f"{TestRecords.MARK}{JSON.stringify(JSONValue.Object(fields))}");
+		}
+	}
+
+	/// Begins a test. If the program runs `several`, its error output says so too, because nothing else tells there which test wrote it.
+	static void begin(string test, bool several) {
+		TestRecords.write({"test": JSONValue.Text(test)});
+		if (several) {
+			Console.printError(f"{TestRecords.MARK}{JSON.stringify(JSONValue.Text(test))}");
+		}
+	}
+
+	static bool lacks(TestNeed need) {
+		return (TestRecords.missing & TestRecords.bitOf(need)) != 0;
+	}
+}
+
+/// What a test says about itself.
+///
+/// ```btrc
+/// import Library.Testing.{Expect, Test};
+///
+/// @test void copiesATexture() {
+/// 	Test.needs(TestNeed.GPU);
+/// 	Expect.isTrue(true);
+/// }
+///
+/// void main() {}
+/// ```
+public class Test {
+	/// Says that the test can only run where `need` is, and ends it elsewhere with a `TestNeedError`. It is the first line of the
+	/// test, and there is one for each need. `btrc-build test` runs a test each time that needs what a system can have or not, such
+	/// as a GPU, since what it tests isn't all in the program.
+	public static void needs(TestNeed need) {
+		bool? system = systemHas(need);
+		if (system != true) {
+			TestRecords.write({"needs": JSONValue.Text(nameOf(need))});
+		}
+		if (system == false || TestRecords.lacks(need)) {
+			throw TestNeedError(need);
+		}
+	}
+
+	/// Says which lines the test prints from start to end. `btrc-build test` compares them after the test has ended, so they can be
+	/// lines of destructors too.
+	public static void prints(Vector<string> lines) {
+		TestRecords.write({"prints": JSONValue.Array(lines.map((line) => JSONValue.Text(line)))});
+	}
+
+	/// Says which lines the test writes to its error output, such as those of a command that fails while its window closes. A test
+	/// that writes any without saying so fails.
+	public static void printsErrors(Vector<string> lines) {
+		TestRecords.write({"printsErrors": JSONValue.Array(lines.map((line) => JSONValue.Text(line)))});
+	}
+}

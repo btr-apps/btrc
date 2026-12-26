@@ -1,0 +1,80 @@
+//! Moved from test_testing_tools.Windows.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.Testing.QASuite;
+import Library.Testing.Test;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+Handle<View> window(UISession session, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(made, width, height);
+	return made;
+}
+
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+string codes(Vector<QAViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	return codes.isEmpty ? "passes" : string.join(codes, " ");
+}
+
+void audit(string what, Function<void(UISession, Handle<View>)> build) {
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		Handle<View> root = window(session, 640.0, 400.0);
+		Handle<View> panel = session.host.createNode(ControlKind.Surface, "panel");
+		session.tree.setBackground(panel, Color.hex(0xFFFFFFFF));
+		session.tree.setPreferredSize(panel, 400.0, 200.0);
+		session.host.appendChild(root, panel);
+		build(session, panel);
+		session.sync();
+		LayoutAuditReport report = LayoutAudit.audit(session);
+		Vector<string> found = Vector<string>();
+		for v in report.violations {
+			found.push(v.code);
+		}
+		Console.print(f"{what}: {found.isEmpty ? "passes" : string.join(found, " ")}");
+	} finally {
+		session.close();
+	}
+}
+
+void label(UISession session, Handle<View> panel, Color color, f64 width, string text) {
+	Handle<View> made = session.host.createNode(ControlKind.Label, "label");
+	session.tree.setText(made, text);
+	session.tree.setForeground(made, color);
+	session.tree.setPreferredSize(made, width, 24.0);
+	session.host.appendChild(panel, made);
+}
+
+@test void theAuditSeesUnreadableTextAndButtonsWithoutAName() {
+	Test.prints([
+		"white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
+		"opens a dialog: passes", "no name: unnamed_control",
+	]);
+	audit("white on white", (UISession s, Handle<View> panel) => { label(s, panel, Color.white, 200.0, "Hello"); });
+	audit("almost clear black", (UISession s, Handle<View> panel) => { label(s, panel, Color(0, 0, 0, 32), 200.0, "Hello"); });
+	audit("black on white", (UISession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Hello"); });
+	audit("waiting", (UISession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Loading..."); });
+	audit("opens a dialog", (UISession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
+	audit("no name", (UISession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
+}

@@ -173,7 +173,7 @@ class Workers(unittest.TestCase):
     def test_several_files_give_the_objects_that_each_gives_alone(self) -> None:
         if (cc := resolve_cc()) is None:
             self.skipTest("there's no C compiler")
-        said = subprocess.run([cc, "--version"], capture_output=True, text=True).stdout
+        said = subprocess.run([*cc, "--version"], capture_output=True, text=True).stdout
         for flags in (["-O1"], ["-g", "-fdebug-prefix-map={directory}=."]):  # a debug build names files and folders
             with self.subTest(flags=flags):
                 found = json.loads(toolchain.probe({"cc": cc, "flags": flags, "link_flags": [], "program": PROBE}))

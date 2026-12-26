@@ -1,0 +1,55 @@
+//! Moved from test_core_containers.WhatADestructorSees.
+
+import Library.Core.Collections.Heap;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	Heap<Item> heap = Heap<Item>((a, b) => a.id - b.id);
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {heap.length}"); };
+	heap.push(Item(3, see));
+	heap.push(Item(1, see));
+	heap.push(Item(2, see));
+	heap.pop();
+	Console.print("popped");
+	heap.clear();
+	Console.print(f"cleared {heap.length}");
+}
+
+@test void heapTest() {
+	Test.prints(["1: 2", "popped", "2: 0", "3: 0", "cleared 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

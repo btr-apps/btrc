@@ -1,0 +1,28 @@
+# A settings window of Win32 that uses itself as a person does. tests/test_ui_windows.py runs it.
+[package]
+name = "WindowsUI"
+stdlib = ["Library.Commands", "Library.Core", "Library.Interop.Windows", "Library.UI"]
+
+[[native.bindings]]
+module = "WindowsUI.Raw"
+os = ["windows"]
+sdk-header = ["windows.h", "winuser.h"]
+symbols = [
+	"FindWindowExW", "PostMessageW", "GetClientRect", "GetGUIThreadInfo", "GetCurrentProcessId", "GetWindowThreadProcessId",
+	"GetWindowTextLengthW", "GetWindowTextW", "GetClassNameW", "RECT", "GUITHREADINFO",
+]
+
+[native.bindings.resources]
+HWND = { ownership = "borrowed", nullable = false, send = true }
+
+[native.bindings.fields]
+cbSize = "size"
+
+[native.bindings.overrides]
+FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
+GetClientRect = { parameters = { arg1 = "out" } }
+GetGUIThreadInfo = { parameters = { arg1 = "handle:GUITHREADINFO" } }
+GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer" } }
+GetWindowTextLengthW = { status = "none" }
+GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
+GetClassNameW = { status = "none", parameters = { arg1 = "buffer:arg2" } }

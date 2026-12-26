@@ -1,0 +1,9 @@
+//! Moved from test_tuples.Tuples.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors2() {
+	var (a, b) = i64(42); // 15: error E0103: expected a tuple, found i64
+}

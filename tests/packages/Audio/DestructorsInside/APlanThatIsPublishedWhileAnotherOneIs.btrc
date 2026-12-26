@@ -1,0 +1,138 @@
+//! Moved from test_audio_destructors.DestructorsInside.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+/// Which change comes, and in which call of the program's code.
+class Place {
+	public i64 left = 0;
+	public i64 changed = 0;
+	public i64 wrong = 0;
+	public Function<void()>? change = null;
+	public Place() {}
+}
+
+class Places {
+	public static Place now = Place();
+	/// What the program's code does each time that an edit calls it.
+	public static void pass() {
+		Place now = Places.now;
+		if (now.left == 0) { return; }
+		now.left -= 1;
+		Function<void()>? change = now.change;
+		if (now.left > 0 || change == null) { return; }
+		now.changed += 1;
+		try {
+			change();
+		} catch (IError error) {}
+	}
+}
+
+/// A processor that leaves the sound as it is.
+class Hook extends AudioProcessorBase {
+	public Hook() { super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]); }
+	~Hook() { Places.pass(); }
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		Places.pass();
+		return HookState();
+	}
+}
+
+class HookState implements IAudioProcessorState {
+	public HookState() {}
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
+}
+
+/// Runs `call` with `change` inside it at each place in turn. `make` returns both and a check for one run.
+i64 atEachPlace(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
+	i64 places = 0;
+	while (places < 500) {
+		var (call, change, isRight) = make();
+		Places.now.changed = 0;
+		Places.now.change = change;
+		Places.now.left = places + 1;
+		string error = "";
+		try {
+			call();
+		} catch (IError thrown) {
+			error = thrown.message();
+		}
+		Places.now.left = 0;
+		Places.now.change = null;
+		if (Places.now.changed == 0) { break; }
+		places += 1;
+		if (!isRight()) {
+			Places.now.wrong += 1;
+			Console.print(f"{name}, call {places} of the program: wrong {error}");
+		}
+	}
+	return places;
+}
+
+void tell(i64 places) { Console.print(f"wrong {Places.now.wrong} inside {places > 0}"); }
+
+/// Samples of one value, a block of them unless it says how many.
+MemoryRange<f32> level(f64 value, i64 count = 64) {
+	MemoryRange<f32> samples = MemoryRange.allocate<f32>(count);
+	samples.fill(f32(value));
+	return samples;
+}
+
+/// What the 20th block of `source` sounds like, when every fade is over. Refills the buses' voices before each block.
+i64 heard(IStereoSource source, Function<void()> refill) {
+	MemoryRange<f32> left = level(0.0);
+	MemoryRange<f32> right = level(0.0);
+	for (i64 block = 0; block < 20; block += 1) {
+		refill();
+		source.processBlock(left, right, 64);
+	}
+	return i64(Math.round(f64(left[63])));
+}
+
+class Plan {
+	public const i64 number;
+	public Plan(i64 number) { self.number = number; }
+	~Plan() { Places.pass(); }
+}
+
+/// The number of the plan that the next block plays, or -1.
+i64 current(PlanReader<Plan> reader) {
+	Plan? plan = reader.take();
+	if (plan == null) { return -1; }
+	i64 number = plan.number;
+	reader.put(plan);
+	return number;
+}
+
+(Function<void()>, Function<void()>, Function<bool()>) run(bool isPlaying) {
+	PlanSwitch<Plan> plans = PlanSwitch<Plan>();
+	PlanReader<Plan> reader = plans.takeReader();
+	plans.publish(Plan(0));
+	// The first plan is either on its way back when the next edit comes, or it was never heard.
+	if (isPlaying) {
+		current(reader);
+		plans.publish(Plan(1));
+		current(reader);
+	}
+	Function<bool()> isRight = () => {
+		i64 now = current(reader);
+		plans.publish(Plan(4));
+		return (now == 2 || now == 3) && current(reader) == 4;
+	};
+	return (() => { plans.publish(Plan(2)); }, () => { plans.publish(Plan(3)); }, isRight);
+}
+
+@test void aPlanThatIsPublishedWhileAnotherOneIs() {
+	Test.prints(["wrong 0 inside true"]);
+	tell(Math.min(atEachPlace("heard", () => run(true)), atEachPlace("unheard", () => run(false))));
+}

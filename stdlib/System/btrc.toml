@@ -52,6 +52,9 @@ modules = [
 	{ module = "Library.System.MetricsBackend", os = ["linux", "android"], file = "MetricsLinux.btrc" },
 	{ module = "Library.System.MetricsBackend", os = ["windows"], file = "MetricsWindows.btrc" },
 	{ module = "Library.System.MetricsBackend", os = ["web"], file = "MetricsWeb.btrc" },
+	{ module = "Library.System.AppFilesBackend", os = ["macos", "ios", "ipados", "linux", "windows"], file = "AppFilesFolder.btrc" },
+	{ module = "Library.System.AppFilesBackend", os = ["android"], file = "AppFilesAndroid.btrc" },
+	{ module = "Library.System.AppFilesBackend", os = ["web"], file = "AppFilesWeb.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["macos", "ios", "ipados"], file = "ExecutablePathApple.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["linux", "android"], file = "ExecutablePathLinux.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["windows"], file = "ExecutablePathWindows.btrc" },
@@ -96,6 +99,10 @@ modules = [
 	{ module = "Library.System.ProcessTable", os = ["macos"], file = "ProcessTableMac.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["ios", "ipados"], file = "ProcessTableAppleMobile.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["linux", "android"], file = "ProcessTableLinux.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["linux", "android"], file = "PollerEpoll.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["macos", "ios", "ipados"], file = "PollerKqueue.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["windows"], file = "PollerWindows.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["web"], file = "PollerUnsupported.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["windows"], file = "ProcessTableWindows.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["web"], file = "ProcessTableWeb.btrc" },
 ]
@@ -254,6 +261,23 @@ KqueueTimespec.of = "timespec"
 
 [native.bindings.fields]
 "kevent.*list" = "count:n*s"
+
+# `kevent64` gives back a number of the program's own with each event, where `kevent` has a pointer.
+[[native.bindings]]
+module = "Library.System.RawApplePoller"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["sys/types.h", "sys/event.h", "sys/time.h"]
+symbols = [
+	"kqueue", "kevent64", "changeQueue", "PollerTimespec", "EVFILT_READ", "EVFILT_WRITE", "EVFILT_USER", "EV_ADD", "EV_DELETE", "EV_CLEAR", "EV_ONESHOT", "EV_EOF",
+	"EV_ERROR", "NOTE_TRIGGER",
+]
+
+[native.bindings.overrides]
+kevent64 = { parameters = { changelist = "buffer:nchanges", eventlist = "buffer:nevents", timeout = "nullable_handle:PollerTimespec" } }
+# The same call without room for events: a change that fails is an error of the call.
+changeQueue = { of = "kevent64", parameters = { changelist = "buffer:nchanges", eventlist = "null", timeout = "null" } }
+PollerTimespec.of = "timespec"
 
 # Each system has its own extra calls for starting a child.
 [[native.bindings]]
@@ -457,6 +481,20 @@ symbols = ["epoll_ctl", "epoll_wait", "EPOLL_CTL_ADD", "EPOLL_CTL_DEL", "EPOLLIN
 arg3 = "nullable"
 
 [[native.bindings]]
+module = "Library.System.RawLinuxPoller"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/epoll.h", "sys/eventfd.h"]
+symbols = [
+	"epoll_ctl", "epoll_wait", "epoll_event", "eventfd", "EPOLL_CTL_ADD", "EPOLL_CTL_MOD", "EPOLL_CTL_DEL", "EPOLLIN", "EPOLLOUT", "EPOLLERR", "EPOLLHUP", "EPOLLRDHUP", "EPOLLET",
+	"EFD_CLOEXEC", "EFD_NONBLOCK",
+]
+
+[native.bindings.overrides]
+epoll_ctl = { parameters = { arg3 = "nullable" } }
+epoll_wait = { parameters = { arg1 = "buffer:arg2" } }
+
+[[native.bindings]]
 module = "Library.System.RawAppleDyld"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
@@ -629,6 +667,41 @@ status = "nullWin"
 arg0 = "inout_buffer:arg1"
 [native.bindings.overrides.GetModuleFileNameW.parameters]
 arg0 = "nullable"
+
+[[native.bindings]]
+module = "Library.System.RawWinPoll"
+os = ["windows"]
+declarations = ["afd.toml"]
+symbols = ["NtDeviceIoControlFile", "GetQueuedCompletionStatusEx", "CancelIoEx"]
+
+[native.bindings.resources]
+WinHandle.module = "Library.System.RawWinHandle"
+
+[native.bindings.overrides.NtDeviceIoControlFile]
+status = "none"
+parameters = { event = "null", routine = "null", request = "raw_buffer", output = "raw_buffer" }
+[native.bindings.overrides.GetQueuedCompletionStatusEx]
+status = "none"
+parameters = { entries = "buffer:count", taken = "out" }
+[native.bindings.overrides.CancelIoEx]
+status = "none"
+parameters = { request = "nullable_raw_buffer" }
+
+[[native.bindings]]
+module = "Library.System.RawWinPort"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = ["CreateIoCompletionPort", "PostQueuedCompletionStatus"]
+
+[native.bindings.resources]
+WinHandle.module = "Library.System.RawWinHandle"
+
+[native.bindings.overrides.CreateIoCompletionPort]
+status = "nullWin"
+parameters = { arg0 = "nullable", arg1 = "nullable" }
+[native.bindings.overrides.PostQueuedCompletionStatus]
+status = "winBool"
+parameters = { arg3 = "null" }
 
 [[native.bindings]]
 module = "Library.System.RawWinProc"

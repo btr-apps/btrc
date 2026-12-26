@@ -121,7 +121,11 @@ params = [
 	{ name = "report", c-type = "uint8_t *", role = "view", view = "ForeignReadView", length = "reportLength" },
 	{ name = "reportLength", c-type = "CFIndex", type = "i64" },
 ]
-calls = [{ name = "registerHIDInputCallback", symbol = "IOHIDManagerRegisterInputReportCallback", fn = "callback", ctx = "context", fn-c-type = "IOHIDReportCallback" }]
+# The run loop calls what the manager keeps, on the thread that runs it.
+calls = [
+	{ name = "registerHIDInputCallback", symbol = "IOHIDManagerRegisterInputReportCallback", fn = "callback", ctx = "context", fn-c-type = "IOHIDReportCallback" },
+	{ symbol = "CFRunLoopRunInMode" },
+]
 
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawIOKitUSB"

@@ -1,0 +1,8 @@
+//! Reads the files that this app brings.
+
+import Library.System.App;
+
+void main() {
+	Console.print(App.file("one.txt").readText());
+	Console.print(App.file("help/two.txt").readText());
+}

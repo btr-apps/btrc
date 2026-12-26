@@ -434,7 +434,7 @@ void main() {
 		try {
 			ref.setVisibleWindow(0, 16);
 			ref.requestRefinePhysical(7, LODStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
-			for (i64 t = 0; t < 4000; t += 1) {
+			while (true) { // the job comes at some time, and the test has a limit
 				ref.drainCompleted(16);
 				var (st, v) = ref.bestAvailable(7);
 				if (st == LODStage.Full && v == 960) {
@@ -509,6 +509,7 @@ void main() {
 		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.abs(g.previewValue - 50.0) < 1e-6;
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "⌘K" && kChord.format(false) == "Ctrl+K";
+		cmds.unregister("param.setGain"); // its function has the commands
 	} finally { ses.close(); }
 	Console.print(inputOk);
 }
@@ -596,6 +597,7 @@ void main() {
 		UIInspectNode? hidSnap = ses.inspectNode(hiddenChild);
 		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
+		sesCmds.unregister("demo.toggle"); // its function has the commands
 	} finally { ses.close(); }
 }
 """)

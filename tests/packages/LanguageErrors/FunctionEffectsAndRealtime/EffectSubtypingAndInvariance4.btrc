@@ -1,0 +1,11 @@
+//! Moved from test_functions.FunctionEffectsAndRealtime.
+
+void take(Vector<Function<i64(i64)>> v) {}
+
+void bad(Vector<@realtime Function<i64(i64)>> v) {
+	take(v); // 7: error E0103: expected Vector<Function<i64(i64)>>, found Vector<@realtime Function<i64(i64)>>
+}
+
+void effectSubtypingAndInvariance4() {
+	Console.print(i64(0));
+}

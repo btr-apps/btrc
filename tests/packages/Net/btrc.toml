@@ -1,0 +1,4 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "NetTests"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Net", "Library.Scripting", "Library.System", "Library.Testing"]

@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+import Hello.Missing; // 8: error E0112: there's no module 'Hello.Missing'
+
+void modules1() {
+	Console.print(true);
+}

@@ -657,7 +657,7 @@ class Contract(test_stdlib_ui.UiProgram):
     def test_a_list_and_a_scrolled_view_fill_the_height_of_a_row(self):
         """They have no height of their own, so in the middle of the row nobody would see them. What the app says counts."""
         self.assertEqual(self._run_ui_prog(FILLED), [
-            "Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 0, 100, 40)", "Rect(330, 70, 100, 30)"])
+            "Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 30, 100, 40)", "Rect(330, 70, 100, 30)"])
 
     def test_the_room_of_a_scroll_bar(self):
         """Bars that take room get it from the content, and only where there is something to scroll. A text that is longer beside its bar

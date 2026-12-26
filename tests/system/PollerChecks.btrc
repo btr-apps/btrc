@@ -1,0 +1,149 @@
+//! The poller without handles: its calls and its times. What it hears of pipes and sockets is in `HandleChecks.btrc`.
+
+import Library.Core.Concurrency.{Atomic, BlockingQueue};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.System.Poller;
+import SystemChecks.Checks;
+
+/// Many threads ask for calls of one place, which counts without a lock, so a call that ran beside another would be seen.
+void checkOneAtATime(Checks check, bool usesPool) {
+	string who = usesPool ? "the pool" : "whoever asks";
+	const i64 CALLS = 2000;
+	Vector<i64> threads = [0, 1, 2, 3, 4, 5, 6, 7];
+	const i64 all = threads.length * CALLS;
+	Atomic<i64> inside = Atomic<i64>(0);
+	Atomic<i64> together = Atomic<i64>(0);
+	Atomic<i64> asked = Atomic<i64>(0);
+	Atomic<i64> seen = Atomic<i64>(0);
+	Atomic<i64> made = Atomic<i64>(0);
+	Poller poller = Poller(1, (place, ready) => {
+		if (inside.add(1) != 0) {
+			together.add(1);
+		}
+		seen.set(asked.get());
+		inside.add(-1);
+		return PollInterest.Nothing;
+	}, usesPool = usesPool);
+	try {
+		parallel for thread in threads {
+			i64 start = Runtime.allocationCount();
+			for (i64 i = 0; i < CALLS; i += 1) {
+				asked.add(1);
+				poller.place(0).call();
+			}
+			made.add(Runtime.allocationCount() - start);
+		}
+		for (i64 i = 0; i < 500 && seen.get() != all; i += 1) {
+			Clock.sleepMillis(10);
+		}
+	} finally {
+		poller.close();
+	}
+	check.that(together.get() == 0, f"{who}: a place is never called twice at once: {together.get()}");
+	check.that(seen.get() == all, f"{who}: the last call sees all that was asked for: {seen.get()} of {all}");
+	check.that(made.get() == 0, f"{who}: asking for a call allocates nothing: {made.get()}");
+}
+
+/// Without the pool a call waits for nobody, even if all of the pool's threads wait for it.
+void checkBusyPool(Checks check) {
+	Atomic<i64> late = Atomic<i64>(0);
+	Atomic<i64> answered = Atomic<i64>(0);
+	Poller poller = Poller(64, (place, ready) => {
+		if (ready.isCalled) {
+			place.callAt(Clock.monotonicNanos() + 50000000);
+		}
+		late.add(ready.isLate ? 1 : 0);
+		return PollInterest.Nothing;
+	}, usesPool = false);
+	Vector<i64> waiting = Vector<i64>();
+	for (i64 i = 0; i < 64; i += 1) {
+		waiting.push(i);
+	}
+	try {
+		for index in waiting {
+			poller.place(index).call();
+		}
+		parallel for index in waiting {
+			i64 end = Clock.monotonicNanos() + 10000000000;
+			while (late.get() < 64 && Clock.monotonicNanos() < end) {
+				Clock.sleepMillis(1);
+			}
+			answered.add(late.get() == 64 ? 1 : 0);
+		}
+	} finally {
+		poller.close();
+	}
+	check.that(answered.get() == 64, f"calls that threads of the pool wait for: {answered.get()} of 64");
+}
+
+void checkTimes(Checks check) {
+	BlockingQueue<i64> late = BlockingQueue<i64>();
+	Poller poller = Poller(3, (place, ready) => {
+		if (ready.isLate) {
+			late.push(place.index);
+		}
+		return PollInterest.Nothing;
+	});
+	try {
+		i64 start = Clock.monotonicNanos();
+		poller.place(0).callAt(start + 300000000);
+		poller.place(1).callAt(start + 100000000);
+		poller.place(2).callAt(start + 50000000);
+		poller.place(2).callAt(null);
+		check.that((late.pop() || -1) == 1, "an earlier time comes first, though it was set later");
+		check.that(Clock.monotonicNanos() - start >= 100000000, "a time is never early");
+		check.that((late.pop() || -1) == 0, "a later time comes too");
+		check.that(late.length == 0, "a time that was taken away doesn't come");
+	} finally {
+		poller.close();
+	}
+}
+
+/// An error in a call ends that call only, and is counted.
+void checkErrors(Checks check) {
+	Atomic<i64> calls = Atomic<i64>(0);
+	Poller poller = Poller(1, (place, ready) => {
+		if (calls.add(1) == 0) {
+			throw StateError("the first call fails");
+		}
+		return PollInterest.Nothing;
+	});
+	try {
+		poller.place(0).call();
+		for (i64 i = 0; i < 1000 && poller.failedCount == 0; i += 1) {
+			Clock.sleepMillis(1);
+		}
+		check.that(poller.failedCount == 1, f"an error in a call is counted: {poller.failedCount}");
+		poller.place(0).call();
+		for (i64 i = 0; i < 1000 && calls.get() < 2; i += 1) {
+			Clock.sleepMillis(1);
+		}
+		check.that(calls.get() == 2 && poller.failedCount == 1, "and the place is called again");
+	} finally {
+		poller.close();
+	}
+}
+
+/// Closing never waits for a listener that sleeps, however close to the last ring it comes.
+void checkClosing(Checks check) {
+	for (i64 i = 0; i < 2000; i += 1) {
+		Poller poller = Poller(1, (place, ready) => PollInterest.Nothing);
+		poller.place(0).callAt(Clock.monotonicNanos());
+		poller.close();
+	}
+	check.that(true, "2000 pollers close right after a ring");
+}
+
+public void checkPoller(Checks check) {
+	check.refuses("a poller without places", () => {
+		Poller poller = Poller(0, (place, ready) => PollInterest.Nothing);
+		poller.close();
+	});
+	checkOneAtATime(check, true);
+	checkOneAtATime(check, false);
+	checkBusyPool(check);
+	checkTimes(check);
+	checkErrors(check);
+	checkClosing(check);
+}

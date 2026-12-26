@@ -1,0 +1,5 @@
+//! Moved from test_enums.Enums.
+
+void aListCanEndWithAComma2() {
+	Vector<i64> list = [1,,]; // 24: error E0001: expected an expression, found ','
+}

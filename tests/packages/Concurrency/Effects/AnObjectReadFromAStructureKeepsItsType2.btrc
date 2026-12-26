@@ -1,0 +1,44 @@
+//! Moved from test_effects.Effects.
+
+import Library.Testing.Test;
+
+class Loud { ~Loud() { Console.print("end"); } }
+
+class Named { public string name = "n"; }
+
+struct Registered { public Named named = Named(); public Function<void()>? handler = null; }
+
+enum Kind { None, One(Registered item) }
+
+class Registry {
+	public Registered? last = Registered();
+	public Map<string, Registered> all = Map<string, Registered>();
+	public Vector<Registered> list = [Registered()];
+	public (Registered, i64) pair = (Registered(), 1);
+	public Kind kind = Kind.One(Registered());
+	public Named? get() { return self.all["a"].named; }
+}
+
+@ui void draw(Registry all) { Named other = Named(); Named? mine = all.get(); }
+
+@test void anObjectReadFromAStructureKeepsItsType2() {
+	Test.prints(["drawn", "end"]);
+	Loud loud = Loud();
+	Function<void()> keep = () => { Loud kept = loud; };
+	draw(Registry());
+	Console.print("drawn");
+}
+
+interface IRun { @realtime i64 go(); }
+
+class Fast implements IRun { @realtime public i64 go() { return 7; } }
+
+@noThrow
+i64 run(IRun r) { return r.go(); }
+
+/// Calling a @realtime interface method from @noThrow succeeds.
+@test void directAndTransitiveEffectViolations3() {
+	Test.prints(["7"]);
+	IRun r = Fast();
+	Console.print(run(r));
+}

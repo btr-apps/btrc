@@ -172,7 +172,7 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             os.environ.pop("SDKROOT", None)
             if sdk is not None:
                 os.environ["SDKROOT"] = str(sdk.root)
-            if strict and target == here():
+            if strict and target in (here(), "android"):  # Android's folder has links to the headers, and only its compiler follows them.
                 os.environ.update(native_sdks.emits_only(self, folder, sdk))
             pkg = _make_consumer_pkg(folder, "XplatAudioHwApp", XPLAT_MAIN)
             res = build.build(pkg, folder / "store", language=LANGUAGE, target=target, processor=processor,
@@ -224,8 +224,9 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             self.assertEqual([line.split()[0] for line in lines], ["output", "input"])
 
     def test_android_builds_and_its_c_is_strict_c11(self):
-        with tempfile.TemporaryDirectory() as td, real_headers.system("android", self, "aarch64") as android:
-            self._builds("android", Path(td).resolve(), android, strict=True)
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td).resolve()
+            self._builds("android", folder, native_sdks.android_app(self, folder / "sdk"), strict=True)
 
     def test_linux_with_glibc_builds_and_its_c_is_strict_c11(self):
         with tempfile.TemporaryDirectory() as td:

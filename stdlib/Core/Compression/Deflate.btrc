@@ -1,8 +1,10 @@
 //! Deflate: compresses and decompresses raw RFC 1951 streams, as ZIP, Gzip, Zlib and PNG have them.
 
-import Library.Core.Compression.DeflateEncoder;
-import Library.Core.Compression.Inflater;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Compression.{DeflateEncoder, Inflater};
+import Library.Core.Concurrency.{Parallel, Progress};
 import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 
 /// Raw Deflate streams (RFC 1951). `Zlib` and `Gzip` add a header and a checksum.
@@ -25,7 +27,69 @@ public class Deflate {
 
 	/// Compresses `input` into a raw RFC 1951 Deflate stream. Each block is stored, or has fixed codes or its own, whichever takes the
 	/// fewest bits.
+	///
+	/// This is for small inputs, and for threads that work on one input each: a megabyte takes up to 15 ms. `compressOnThreads` uses all
+	/// processors, and gives the same bytes.
 	public static MemoryRange<u8> compress(const MemoryRange<u8> input) {
-		return DeflateEncoder(input).encode();
+		i64 count = Deflate.partCount(input.length);
+		if (count == 1) {
+			return Deflate.compressPart(input, 0, true);
+		}
+		ByteWriter out = ByteWriter(input.length / 2 + 64);
+		for (i64 number = 0; number < count; number += 1) {
+			out.writeBytes(Deflate.partOf(input, number));
+		}
+		return out.take();
+	}
+
+	/// The same as `compress`, on all processors. `progress` hears of each megabyte, and can end the work.
+	@blocking(spawn, threadWait) public static MemoryRange<u8> compressOnThreads(const MemoryRange<u8> input, Progress? progress = null) {
+		i64 count = Deflate.partCount(input.length);
+		ByteWriter out = ByteWriter(input.length / 2 + 64);
+		i64 done = 0;
+		Parallel.inOrder<MemoryRange<u8>>(count, (i64 number) => Deflate.partOf(input, number), (MemoryRange<u8> part) => {
+			out.writeBytes(part);
+			done += 1;
+			progress?.report(f64(done) / f64(count));
+		});
+		return out.take();
+	}
+
+	/// Compresses `input` from the byte number `known` on into a part of a stream. The bytes before are the end of what the part before
+	/// this one holds, which copies can come from. More than 32 KiB of them are no use. All parts of a stream in their order are the stream,
+	/// so threads can make them at the same time. It takes parts of about a megabyte to lose nothing by it.
+	///
+	/// ```btrc
+	/// import Library.Core.Bytes.ByteWriter;
+	/// import Library.Core.Compression.Deflate;
+	///
+	/// void main() {
+	/// 	MemoryRange<u8> first = Deflate.compressPart("to be or not ".toBytes(), 0, false);
+	/// 	MemoryRange<u8> second = Deflate.compressPart("to be or not to be".toBytes(), 13, true);
+	/// 	ByteWriter stream = ByteWriter(64);
+	/// 	stream.writeBytes(first);
+	/// 	stream.writeBytes(second);
+	/// 	Console.print(string.fromBytes(Deflate.decompress(stream.take()))); // => to be or not to be
+	/// }
+	/// ```
+	@exclusive @send public static MemoryRange<u8> compressPart(const MemoryRange<u8> input, i64 known, bool isLast) {
+		if (known < 0 || known > input.length) {
+			throw InvalidArgumentError(f"there are {input.length} bytes, so {known} of them can't be known");
+		}
+		i64 first = Math.max(0, known - INFLATE_WINDOW_BYTES);
+		// A copy, which takes a hundredth of the time. So nothing that this thread writes is known to another one, and code that changes the
+		// input meanwhile can't make a stream that nobody can read.
+		return DeflateEncoder(input.sliceFrom(first).clone()).encodeFrom(known - first, isLast);
+	}
+
+	static i64 partCount(i64 length) {
+		return Math.max(1, (length + DEFLATE_PART_BYTES - 1) / DEFLATE_PART_BYTES);
+	}
+
+	/// The part with this number of all of `input`, which has `partCount` of them.
+	@exclusive @send static MemoryRange<u8> partOf(const MemoryRange<u8> input, i64 number) {
+		i64 begin = number * DEFLATE_PART_BYTES;
+		i64 end = Math.min(input.length, begin + DEFLATE_PART_BYTES);
+		return Deflate.compressPart(input.sliceTo(end), begin, end == input.length);
 	}
 }

@@ -1,0 +1,80 @@
+//! Moved from test_storage.Containers.
+
+import Library.Core.Collections.Array;
+import Library.Testing.Test;
+
+        class Node {
+            public Vector<Node> next = [];
+            ~Node() { try { self.next.clear(); } catch (IError e) { } }
+        }
+
+        Node chain(i64 length) {
+            Node root = Node();
+            for (i64 i = 0; i < length; i += 1) { Node next = Node(); next.next.push(root); root = next; }
+            return root;
+        }
+
+@test void aLongChainWhoseDestructorsClearTheirListsEnds() {
+	Test.prints(["made", "done"]);
+	Node? root = chain(100000);
+	Console.print("made");
+	root = null;
+	Console.print("done");
+}
+
+class Count {
+    public static i64 made = 0;
+    public static i64 ended = 0;
+    public static i64 most = 0;
+    public static void show() { Console.print(f"{Count.made} {Count.made - Count.ended}"); Count.made = 0; Count.ended = 0; }
+}
+
+class Leaf {
+    public Leaf() { Count.made += 1; Count.most = Math.max(Count.most, Count.made - Count.ended); }
+    ~Leaf() { Count.ended += 1; }
+}
+
+        class Six implements IIterable<Leaf> {
+            public i64 length { get => 10; }
+            public Leaf get(i64 index) {
+                if (index == 6) { throw IndexError(index, 6); }
+                return Leaf();
+            }
+        }
+
+@test void anArrayMadeFromItemsThatFailKeepsNoneOfThem() {
+	Test.prints(["6 at 6", "0"]);
+	
+        try { Array.fromIterable<Leaf>(Six()); } catch (IndexError error) { Console.print(f"{Count.made} at {error.index}"); }
+        Console.print(Count.made - Count.ended);
+        
+}
+
+        class Register { public Vector<Late> all = []; @weak public Late? last = null; public bool full = false; }
+
+        class Late {
+            public string name = "a" + "b";
+            public i64 n = 5;
+            Leaf leaf = Leaf();
+            public Late(Register register) {
+                if (!register.full) { register.all.push(self); }
+                throw StateError("late");
+            }
+            ~Late() { Console.print("never"); }
+        }
+
+@test void anObjectWhoseConstructorThrowsLastsAsLongAsSomethingHasIt() {
+	Test.prints(["caught", "1", "ab 5", "1 1", "null", "0 -1", "caught", "1 0"]);
+	Register register = Register();
+	try { Late late = Late(register); Console.print(late.n); } catch (StateError e) { Console.print("caught"); }
+	Console.print(register.all.length);
+	Console.print(f"{register.all[0].name} {register.all[0].n}");
+	register.last = register.all[0];
+	Count.show();
+	register.all.clear();
+	Console.print(register.last == null ? "null" : "kept");
+	Count.show();
+	register.full = true;
+	try { Late late = Late(register); Console.print(late.n); } catch (StateError e) { Console.print("caught"); }
+	Count.show();
+}

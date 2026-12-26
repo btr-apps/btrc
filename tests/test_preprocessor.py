@@ -40,7 +40,7 @@ def in_folders(convention, folders) -> conventions.Convention:
 
 def find_header(name: str, convention: conventions.Convention) -> Path:
     """The file that is read for one of the headers in `$SDKROOT`."""
-    convention = dataclasses.replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, "cc")))
+    convention = dataclasses.replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, ["cc"])))
     text = bind_headers.Source(convention, bind_headers.includes(convention, [(name, True, "")])).text.decode()
     return Path(re.search(r'(?m)^# \d+ "(/[^"]*)" 1\b', text)[1]).resolve()
 
@@ -49,7 +49,7 @@ def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type
     """What the binder's reader makes of headers, each with whether it is one of the SDK."""
     convention, files = in_folders(convention, folders), [(name, is_sdk, "") for name, is_sdk in headers]
     if "-nostdinc" in convention.command:  # it's for another system than this one
-        convention = dataclasses.replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, "cc")))
+        convention = dataclasses.replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, ["cc"])))
     source = bind_headers.Source(convention, bind_headers.includes(convention, files))
     # Probe the macro values without asking to link any function that has the same name.
     own = source.text.decode(errors="replace").partition(f'# 1 "{bind_headers.MANIFEST}"')[2]
