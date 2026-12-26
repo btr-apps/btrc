@@ -1,16 +1,20 @@
 //! FallbackServices: portable non-macOS implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
 
+import Library.Core.Reactive.Background;
+import Library.UI.Services.{FilePicker, PickedFile};
+
 const string NO_FILE_DIALOG = "there is no file dialog for this system yet";
+const string NO_CLIPBOARD = "there is no clipboard for this system yet";
 
-string? platformClipboardReadText(string? boardName) {
-	return null;
+/// Gives `answer` the text of the clipboard, or null and why it couldn't be read.
+void platformReadClipboard(string? _name, @ui Function<void(string?, string)> answer) {
+	answer(null, NO_CLIPBOARD);
 }
 
-bool platformClipboardWriteText(string text, string? boardName) {
-	return false;
+/// Puts `text` on the clipboard, or nothing for null, and gives `answer` the error, or "".
+void platformWriteClipboard(string? _text, string? _name, @ui Function<void(string)> answer) {
+	answer(NO_CLIPBOARD);
 }
-
-void platformClipboardClear(string? boardName) {}
 
 /// The items for a portable menu, which are made before the menu shows them.
 class PlatformMenuItems {
@@ -83,19 +87,27 @@ class PlatformMenuPeer {
 	}
 }
 
-void platformAskOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
+/// Asks which files to open, and returns. `answer` gets them later, or none if the person didn't choose any.
+void platformAskOpen(FilePickerOptions _options, @ui Function<void(Vector<PickedFile>)> _answer) {
 	throw PlatformError(NO_FILE_DIALOG, -1);
 }
 
-void platformAskSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
+/// Asks where to save a file, lets `write` write it, before or after the question, and returns. When it's written and has its place,
+/// `answer` gets the file, or null and the error, or null and "" if the person has canceled.
+void platformAskSave(FilePickerOptions _options, @ui Function<Run(PickedFile)> _write, @ui Function<void(PickedFile?, string)> _answer) {
 	throw PlatformError(NO_FILE_DIALOG, -1);
 }
 
-(bool, Vector<string>) platformProbeOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
+/// Gives `answer` the file that `PickedFile.keep` gave this text for, or none if the app can't open it.
+void platformReopen(string _kept, @ui Function<void(Vector<PickedFile>)> _answer) {
+	throw PlatformError(NO_FILE_DIALOG, -1);
+}
+
+(bool, Vector<string>) platformProbeOpen(FilePickerOptions _options) {
 	return (false, Vector<string>());
 }
 
-(bool, string?) platformProbeSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
+(bool, string?) platformProbeSave(FilePickerOptions _options) {
 	return (false, null);
 }
 

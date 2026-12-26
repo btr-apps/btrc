@@ -69,7 +69,7 @@ class AppKitApplication implements IUIApplication {
 			AppKitPlace place = self.places[i];
 			if (place.window.isLeft) {
 				self.places.removeAt(i);
-				place.backend.session?.close();
+				place.backend.session?.closeAtOnce();
 				place.backend.close();
 				place.window.close();
 			}
