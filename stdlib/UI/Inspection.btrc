@@ -3,11 +3,11 @@
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Layout.{TextLines, TextMeasurer};
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
@@ -161,16 +161,23 @@ public enum UISyntheticEvent {
 	DoubleClick(Handle<View> target),
 	/// Synthetic drag across `(startX, startY) -> (endX, endY)` with optional fine modifier and commit flag.
 	Drag(Handle<View> target, f64 startX, f64 startY, f64 endX, f64 endY, bool optionFine, bool commit),
-	/// Pointer button press at logical `(x, y)` with monotonic nanosecond timestamp, and the modifier keys that are held.
-	PointerDown(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
-	/// Pointer move at logical `(x, y)` with monotonic nanosecond timestamp. A slider moves slower while Alt is held.
-	PointerMove(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
-	/// Pointer button release at logical `(x, y)` with monotonic nanosecond timestamp.
-	PointerUp(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
+	/// A button is pressed, or a finger or a pen touches the window. False when no view wants it, so the system can do what it does with such a
+	/// press, such as opening a menu for the secondary button.
+	PointerDown(Pointer pointer),
+	/// It moves while it's pressed. A slider moves slower while Alt is held.
+	PointerMove(Pointer pointer),
+	/// It's released.
+	PointerUp(Pointer pointer),
 	/// The system takes the press away before it has ended, such as for a scroll or a call. Nothing is clicked, and a drag goes back.
-	PointerCancel(i64 timestampNanos),
-	/// Two fingers that move apart or together around `(x, y)`: what is there gets `factor` times as large as it is now.
-	Pinch(f64 x, f64 y, f64 factor),
+	PointerCancel(Pointer pointer = Pointer()),
+	/// A mouse or a pen moves over the window and isn't pressed, or it has left the window, for null.
+	Hover(Pointer? pointer),
+	/// A wheel turns, or two fingers move on a touchpad, for a scroll by `(x, y)` as in `Scroll`. A backend sends it before it scrolls, and for
+	/// true a view has used it for something else, so nothing scrolls.
+	Wheel(Pointer pointer, f64 x, f64 y),
+	/// Two fingers around `(x, y)`: what is there gets `factor` times as large as it is now, turns by `turn` radians to the right, and moves by
+	/// `moved` with the fingers.
+	Pinch(f64 x, f64 y, f64 factor, f64 turn = 0.0, Point moved = Point()),
 	/// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
 	KeyPress(string chord),
 	/// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.
