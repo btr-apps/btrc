@@ -7,7 +7,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitColors, UIKitControls, UIKitDrawing, UIKitFields, UIKitFocus, UIKitFonts, UIKitForm, UIKitFrames, UIKitInput, UIKitItems, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSheets, UIKitSliders, UIKitText, UIKitWindow};
+import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitColors, UIKitControls, UIKitDialogs, UIKitDrawing, UIKitFields, UIKitFocus, UIKitFonts, UIKitForm, UIKitFrames, UIKitInput, UIKitItems, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSheets, UIKitSliders, UIKitText, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -32,6 +32,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	@weak UISession? session = null;
 	private UIKitInput? input = null;
 	private UIKitMenus? menus = null;
+	/// Is there from the first dialog on.
+	private UIKitDialogs? dialogs = null;
 	/// Where a long press opens a menu, in the window.
 	private Point? menuPoint = null;
 	private UIKitFrames? frames = null;
@@ -163,6 +165,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.restSliders(session);
 			session.showFrame(seenAt);
 			self.sheets.present(session);
+			self.dialogs?.follow(session.host);
 		}
 		if (!self.isFrameWanted) {
 			self.frames?.stop();
@@ -300,7 +303,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private bool pressKey(KeyChord pressed) {
 		UISession? session = self.live;
 		// While a menu is open, the keys are for it.
-		return session != null && self.menus.isOpen != true && !self.sheets.hasMenu && self.keys.press(session, pressed, self.fields.isTyping);
+		return session != null && self.menus.isOpen != true && self.dialogs.hasMenu != true && !self.sheets.hasMenu && self.keys.press(session, pressed, self.fields.isTyping);
 	}
 
 	public void setThemeMode(ThemeMode theme) {
@@ -442,6 +445,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.items.forget(handle);
 		self.keys.forget(handle);
 		self.sheets.forget(handle);
+		self.dialogs?.forget(handle);
 		self.window.titleBar.leave(handle);
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
@@ -473,7 +477,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		self.places[child] = NodePlace(parent, self.rectOf(child));
 		above.scroll.children?.push(child);
-		if (!self.sheets.holds(child)) {
+		if (self.dialogs?.holds(child) == true) {
+			self.dialogs?.take(child, view);
+		} else if (!self.sheets.holds(child)) {
 			UIView_addSubview(above.inside, view);
 		}
 	}
@@ -556,6 +562,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			showLeaving(tree.isLeaving(handle), peer.kind, peer.view);
+			if (tree.coversWindow(handle) && self.dialogs?.holds(handle) != true) {
+				UIKitDialogs dialogs = self.dialogs || UIKitDialogs(self, UIViewController_view(self.window.titleBar.controller));
+				self.dialogs = dialogs;
+				dialogs.take(handle, peer.view);
+				self.placeAgain(handle);
+			}
 		}
 		if (peer.kind == ControlKind.Popover && (dirtyMask & (PROP_BIT_VISIBLE | PROP_BIT_OPACITY | PROP_BIT_MATERIAL | PROP_BIT_CORNER_RADIUS | PROP_BIT_LAYOUT)) != 0) {
 			self.sheets.follow(tree, handle, peer.view);
@@ -643,7 +655,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. UIKit isn't told what it knows.
 	private void placeView(Handle<View> handle, NodePeer peer, Handle<View> parent, Rect rect) {
-		Point origin = self.originIn(parent);
+		Point origin = self.dialogs?.holds(handle) == true ? Point() : self.originIn(parent);
 		Handle<View> row = isUsedControl(peer.kind) ? self.around(parent, ControlKind.Row) : Handle();
 		Rect whole = row.isNone ? rect : roomInRow(peer.kind, rect, self.rectOf(row) || rect, self.forms.numbers.side);
 		Point shift = self.places[handle].shift || Point();
@@ -760,9 +772,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		Insets covered = coveredOf(session.host.tree, handle);
 		self.isMovingContent = true;
-		bool isOther = false;
+		bool isMoved = false;
 		try {
-			isOther = scroll.cover(peer.view, covered, self.window.ownRoom);
+			isMoved = scroll.cover(peer.view, covered, self.window.ownRoom);
 		} finally {
 			self.isMovingContent = false;
 		}
@@ -771,7 +783,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		} else {
 			self.window.titleBar.leave(handle);
 		}
-		if (isOther) {
+		if (isMoved) {
 			self.moveContent(handle, peer.view, scroll);
 		}
 	}
@@ -962,6 +974,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.input = null;
 		self.menus?.close();
 		self.menus = null;
+		self.dialogs?.close();
+		self.dialogs = null;
 		self.sheets.close();
 		for peer in self.peers.slots {
 			try {

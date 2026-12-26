@@ -39,11 +39,12 @@ class UIKitTitleBar {
 		UINavigationController_setNavigationBarHidden_animated(self.controller, self.isHidden, false);
 	}
 
-	/// How much lower the bar is now than while nothing is scrolled. It's less than 0 while a person pulls the content down.
-	f64 shrunk {
+	/// How far down the bar reaches while nothing is scrolled, or null when there is none. The safe area of UIKit says how far it reaches now,
+	/// which is less for a title that has shrunk, and it changes a moment before or after the bar does.
+	f64? endAtRest {
 		get {
-			CGSize now = UIView_bounds(self.bar).size;
-			return self.isHidden ? 0.0 : UIView_sizeThatFits(self.bar, now).height - now.height;
+			CGRect now = UIView_frame(self.bar);
+			return self.isHidden ? null : now.origin.y + UIView_sizeThatFits(self.bar, now.size).height;
 		}
 	}
 

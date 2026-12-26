@@ -233,7 +233,7 @@ class UIKitWindow {
 	Insets safeArea {
 		get {
 			UIEdgeInsets area = hasGlass() ? UIView_edgeInsetsForLayoutRegion(self.root, UIViewLayoutRegion_safeAreaLayoutRegionWithCornerAdaptation(BELOW_CORNERS)) : UIView_safeAreaInsets(self.root);
-			return Insets(area.left, self.atRest(area.top), area.right, Math.max(area.bottom, self.covered));
+			return Insets(area.left, self.titleBar.endAtRest || area.top, area.right, Math.max(area.bottom, self.covered));
 		}
 	}
 
@@ -241,14 +241,8 @@ class UIKitWindow {
 	Insets ownRoom {
 		get {
 			UIEdgeInsets area = UIView_safeAreaInsets(self.root);
-			return Insets(area.left, self.atRest(area.top), area.right, area.bottom);
+			return Insets(area.left, self.titleBar.endAtRest || area.top, area.right, area.bottom);
 		}
-	}
-
-	/// How much of the top is covered while nothing is scrolled, when it's `now` with the title as it is. A bar has whole pixels then.
-	private f64 atRest(f64 now) {
-		f64 scale = Math.max(1.0, UITraitCollection_displayScale(UIView_traitCollection(self.root)));
-		return Math.round((now + self.titleBar.shrunk) * scale) / scale;
 	}
 
 	/// How far the keyboard reaches into the window from below. The window of an iPad can be anywhere on the display. A keyboard that floats, or

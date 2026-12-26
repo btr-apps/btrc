@@ -75,19 +75,21 @@ class ScrollPeer {
 		}
 	}
 
-	/// Leaves the room `covered` free in `view`, of which UIKit does the part `own`. Returns whether the content has another place now.
+	/// Leaves the room `covered` free in `view`, of which UIKit does the part `own`. Returns whether the content begins at another place now,
+	/// which it doesn't for a keyboard.
 	bool cover(UIView view, Insets covered, Insets own) {
 		Insets added = Insets(besides(covered.left, own.left), besides(covered.top, own.top), besides(covered.right, own.right), besides(covered.bottom, own.bottom));
 		if (covered == self.covered && added == self.added) {
 			return false;
 		}
+		bool isMoved = covered.top != self.covered.top || covered.left != self.covered.left || added.top != self.added.top || added.left != self.added.left;
 		self.covered = covered;
 		self.added = added;
 		UIEdgeInsets room = UIEdgeInsets(added.top, added.left, added.bottom, added.right);
 		UIScrollView_setContentInsetAdjustmentBehavior(view, covered == Insets() ? INSETS_NEVER : INSETS_ALWAYS);
 		UIScrollView_setContentInset(view, room);
 		UIScrollView_setScrollIndicatorInsets(view, room);
-		return true;
+		return isMoved;
 	}
 
 	/// Whether the bars still cover what `covered` says, when UIKit leaves `own` free now. If not, as while the display turns, UIKit has moved

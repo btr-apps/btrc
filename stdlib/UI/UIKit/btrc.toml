@@ -98,7 +98,7 @@ symbols = [
 	"UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:",
 	# Views.
 	"UIView.new", "UIView.setFrame:", "UIView.frame", "UIView.bounds", "UIView.addSubview:", "UIView.removeFromSuperview",
-	"UIView.inheritedAnimationDuration", "UIView.setHidden:", "UIView.isHidden", "UIView.setAlpha:", "UIView.layer", "UIView.setBackgroundColor:", "UIView.setClipsToBounds:",
+	"UIView.inheritedAnimationDuration", "UIView.setHidden:", "UIView.isHidden", "UIView.bringSubviewToFront:", "UIView.setAlpha:", "UIView.layer", "UIView.setBackgroundColor:", "UIView.setClipsToBounds:",
 	"UIView.setUserInteractionEnabled:", "UIView.safeAreaInsets", "UIView.setOverrideUserInterfaceStyle:",
 	"UIView.overrideUserInterfaceStyle", "UIView.sizeThatFits:", "UIView.layoutIfNeeded", "UIView.setNeedsLayout", "UIView.setContentMode:",
 	"UIView.setAutoresizingMask:", "UIView.addGestureRecognizer:", "UIView.superview", "UIView.convertRect:fromView:", "UIView.window",
