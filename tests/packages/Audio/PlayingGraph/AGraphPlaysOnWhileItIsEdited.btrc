@@ -56,6 +56,44 @@ bool same(MemoryRange<f32> a, MemoryRange<f32> b) {
 	Console.print(half);
 }
 
+DelayProcessor echo() {
+	DelayProcessor delay = DelayProcessor(100.0);
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.5;
+	return delay;
+}
+
+/// The sample at which each echo of an impulse on the first of two buses comes, for the first six blocks.
+string echoes(IAudioProcessor first, IAudioProcessor second) {
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> one = mixer.createBus("One");
+	mixer.addBusProcessor(one, first);
+	mixer.addBusProcessor(mixer.createBus("Two"), second);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	left[0] = 1.0;
+	AudioBusMixerPlayer player = mixer.takePlayer();
+	player.mixVoiceStereo(one, left, left, 64);
+	string found = "";
+	for (i64 block = 0; block < 6; block += 1) {
+		player.processBlock(left, right, 64);
+		for (i64 i = 0; i < 64; i += 1) {
+			if (left[i] != 0.0) {
+				found += f"{block * 64 + i} ";
+			}
+		}
+	}
+	return found;
+}
+
+@test void aProcessorOnTwoBusesHasATailOnEach() {
+	Test.prints(["0 96 192 288 ", "0 96 192 288 "]);
+	Console.print(echoes(echo(), echo()));
+	DelayProcessor shared = echo();
+	Console.print(echoes(shared, shared));
+}
+
 class PrepareProbe extends AudioProcessorBase {
 	public i64 states = 0;
 	public f64 lastRate = 0.0;
