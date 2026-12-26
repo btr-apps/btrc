@@ -10,6 +10,14 @@ import Library.UI.Items.ItemLayout;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
+/// Presses at `at`, `milliseconds` after the first click, and lets go 50 milliseconds later.
+void click(UISession session, Point at, i64 milliseconds, HeldKeys held, PointerKind kind) {
+	i64 time = milliseconds * 1000000;
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, kind)));
+	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, time + 50000000, held, kind)));
+	session.sync();
+}
+
 /// Clicks a photo in a list once, once with a key held, and twice, and says what was opened. A second view counts its double clicks itself.
 void clicksOn(string name, bool opensWithOneClick, PointerKind kind = PointerKind.Mouse) {
 	UISession session = UISession.headless(400, 300, 120.0);
@@ -32,25 +40,16 @@ void clicksOn(string name, bool opensWithOneClick, PointerKind kind = PointerKin
 		});
 		session.sync();
 		Rect rows = session.host.layout.frame.rectOf(session.tree, list.handle) || Rect();
-		i64 time = 0;
 		f64 y = rows.y + 60.0;
-		@ui Function<void(f64, HeldKeys)> click = (at, held) => {
-			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, at), time, held, kind)));
-			time += 50000000;
-			session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(20.0, at), time, held, kind)));
-			session.sync();
-		};
-		click(y, HeldKeys());
+		click(session, Point(20.0, y), 0, HeldKeys(), kind);
 		string once = f"once {opened} {shown}";
-		click(y, HeldKeys());
+		click(session, Point(20.0, y), 100, HeldKeys(), kind);
 		string twice = f"twice {opened}";
-		time += 5000000000;
-		click(y, HeldKeys(ctrl = true));
+		click(session, Point(20.0, y), 5000, HeldKeys(ctrl = true), kind);
 		string held = f"with Control {opened}";
-		time += 5000000000;
-		click(rows.y - 20.0, HeldKeys());
+		click(session, Point(20.0, rows.y - 20.0), 10000, HeldKeys(), kind);
 		string knobOnce = f"the knob once {resets}";
-		click(rows.y - 20.0, HeldKeys());
+		click(session, Point(20.0, rows.y - 20.0), 10100, HeldKeys(), kind);
 		Console.print(f"{name}: {once}, {twice}, {held}, {knobOnce}, twice {resets}");
 	} finally {
 		session.close();
