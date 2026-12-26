@@ -351,8 +351,16 @@ class Emulator(Device):
     def tidy(self) -> None:
         for each in self.adb("shell", f"su 0 sh -c 'ls -d /data/local/tmp/btrc-* {FOLDERS}/btrc-*'", check=False).split():
             if (of := re.fullmatch(r"/\S+/btrc-(\d+)-\w+", each)) and not Path(f"/proc/{of[1]}").exists():
-                self.adb("shell", f"su 0 pkill -KILL -f {each}", check=False)  # which ends its own shell too
+                self.end_all(each)
                 self.adb("shell", f"su 0 rm -rf {each}", check=False)
+
+    def end_all(self, of: str) -> None:
+        """Ends each process of an app, by its whole name, or each that has the folder of a run in its command line."""
+        if not re.fullmatch(r"/\S+/btrc-\d+-\w+|\w+(\.\w+)+", of):
+            raise ValueError(f"{of} is neither an app nor the folder of a run")
+        found = self.adb("shell", f"su 0 pgrep -f '(^| ){of.replace('.', '[.]')}([/: ]|$)'", check=False).split()
+        if found := [each for each in found if each.isdecimal()]:
+            self.adb("shell", f"su 0 kill -KILL {' '.join(found)}", check=False)
 
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
@@ -431,7 +439,8 @@ class Emulator(Device):
                 return shell.wait(timeout)
             except subprocess.TimeoutExpired:
                 threads = self.threads(process)
-                self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null; su 0 pkill -KILL -f {process}", check=False)
+                self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null", check=False)
+                self.end_all(process)
                 shell.kill()
                 raise TimeoutError(f"Its threads were here:\n{threads}\nIt wrote:") from None
 
