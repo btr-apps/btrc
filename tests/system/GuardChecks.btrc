@@ -3,9 +3,22 @@
 import Library.System.{File, OtherProcess, Path, Process, Signal};
 import SystemChecks.Checks;
 
+/// Names a process that ends before this program does.
+void takeOneThatEnds(string own) {
+	ChildProcess child = Process.spawn(own, ["sleep", "600000"], keepsRunning = true);
+	try {
+		OtherProcess.find(child.pid)?.endWithThisProgram();
+		child.kill(Signal.SIGKILL);
+		child.wait();
+	} finally {
+		child.close();
+	}
+}
+
 /// Starts two children, writes their numbers to the file `path`, and waits for the first. The second one keeps running, and the third is
 /// one like it that was told to end with this program.
 i32 parentOfThree(string own, string path) {
+	takeOneThatEnds(own);
 	ChildProcess ends = Process.spawn(own, ["sleep", "600000"]);
 	try {
 		ChildProcess goesOn = Process.spawn(own, ["sleep", "600000"], keepsRunning = true);

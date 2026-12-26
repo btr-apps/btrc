@@ -50,7 +50,7 @@ public class OtherProcess {
 	/// child. A debugger asks for this, whose program is the child of another process. Returns false where nothing sees to that: in a
 	/// library that another program has loaded.
 	///
-	/// On Windows this throws if the process belongs to a job that has nothing to do with this program.
+	/// Throws if the system doesn't let this program see to it, such as on Windows if the process is in a job of another program's.
 	public bool endWithThisProgram() {
 		return platformTakeProcess(self.seen);
 	}

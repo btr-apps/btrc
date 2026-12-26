@@ -3,10 +3,10 @@
 //! The guard is a process of the program's own file that never gets to `main`. It's in a session of its own and holds back every signal, so
 //! that Ctrl-C, the end of the terminal and a signal to the program's whole group don't reach it. Only `SIGKILL` ends it early.
 //!
-//! A process belongs to the program if it's a child that the program has told of or another one that it has named, or if its parent does and both are in the same session.
-//! One that has lost its parent belongs to it if it's still in the program's group and session and holds a pipe that such a child writes
-//! to. These are the ones that a run ends too when its time is up. One that makes a session of its own means to go on, as a daemon does, and is
-//! left alone.
+//! A process belongs to the program if it's a child that the program has told of, or another process that it has named, or if its parent
+//! belongs to it and both are in the same session. One that has lost its parent belongs to it if it's still in the program's group and
+//! session and holds a pipe that such a child writes to. These are the ones that a run ends too when its time is up. One that makes a
+//! session of its own means to go on, as a daemon does, and is left alone.
 
 import Library.Core.Bytes.ByteReader;
 import Library.Core.Time.{Clock, Duration};
