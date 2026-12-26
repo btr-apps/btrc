@@ -427,8 +427,10 @@ class AndroidLook {
 			}
 			Drawable_setState(arrow, intsOf(isOpen ? [state_expanded()] : []));
 			Drawable_jumpToCurrentState(arrow);
-			Drawable_setTint(arrow, argbOf(self.colorOf(Ink.TextSecondary)));
-			StateListDrawable_addState(shown, intsOf(isOpen ? [state_checked()] : []), arrow);
+			// The list hands its own state on, and the arrow doesn't know that one. So it gets the picture that the arrow shows now.
+			Drawable picture = Drawable_mutate(Drawable_getCurrent(arrow));
+			Drawable_setTint(picture, argbOf(self.colorOf(Ink.TextSecondary)));
+			StateListDrawable_addState(shown, intsOf(isOpen ? [state_checked()] : []), picture);
 		}
 		Drawable circle = GradientDrawable_new();
 		GradientDrawable_setColor(circle, argbOf(Color.white));
