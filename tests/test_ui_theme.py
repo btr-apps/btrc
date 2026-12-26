@@ -146,6 +146,44 @@ void main() {
 }
 """
 
+# A system whose person can switch high contrast on for all apps.
+CONTRAST = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()")].replace(
+    "public Told() {}", "public bool isStrong = false;\n\tpublic ThemeMode mode = ThemeMode.Light;\n\tpublic Told() {}").replace(
+    "bool hasHighContrast { get => false; }", "bool hasHighContrast { get => self.isStrong; }").replace(
+    "public void setThemeMode(ThemeMode _mode) {}", "public void setThemeMode(ThemeMode mode) { self.mode = mode; }").replace(
+    "themeColor(ThemeMode.Dark, ink)", "self.theme?.colorOf(ink, self.mode) || themeColor(self.mode, ink)").replace(
+    "public void useTheme(Theme? _theme) {}", "Theme? theme = null;\n\tpublic void useTheme(Theme? theme) { self.theme = theme; }") + WARM + """
+/// Prints the mode of the session, whether the system was told the same, and the color of `link`.
+void tell(UISession session, Told system, View link, string after) {
+	session.sync();
+	Console.print(f"{after}: {session.themeMode}, {system.mode == session.themeMode}, {session.tree.foregroundOf(link.handle) || Color.transparent}");
+}
+
+void main() {
+	for isAtStart in [true, false] {
+		Told system = Told();
+		system.isStrong = isAtStart;
+		UISession session = UISession.withBackend(system, 200.0, 200.0, 60.0, theme = ThemeMode.Light);
+		try {
+			session.useTheme(warm());
+			View link = UI.label("a link").color(Ink.Accent);
+			UI.window("Contrast", 200.0, 200.0).body(link).mount(session.host);
+			tell(session, system, link, isAtStart ? "on at the start" : "off at the start");
+			session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+			tell(session, system, link, "dark is asked for");
+			system.isStrong = !isAtStart;
+			session.readColorsAgain();
+			tell(session, system, link, "switched");
+			session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+			tell(session, system, link, "light is asked for");
+			system.isStrong = isAtStart;
+			session.readColorsAgain();
+			tell(session, system, link, "switched again");
+		} finally { session.close(); }
+	}
+}
+"""
+
 
 def unreadable(ink: str, ground: str, mode: str, text: str, contrast: float, behind: str, better: str) -> str:
     return (f"Ink.{ink} can't be read on Ink.{ground} in the mode ThemeMode.{mode}: {text} has a contrast of {contrast} to {behind}, "
@@ -169,6 +207,15 @@ class Themes(test_stdlib_ui.UiProgram):
             f"still: #78C8FF for Ink.Accent, Ink.TextSecondary, corner 14, {fonts}",
             "without: #4C9AFF for Ink.Accent, Ink.TextSecondary, corner 8, the system's 28 FontWeight.Bold for Font.LargeTitle, "
             "the system's 13 FontWeight.Regular for Font.Body"])
+
+    def test_high_contrast_wins_over_every_mode_and_theme(self):
+        """While the person has it on for all apps, whoever asks for a light or a dark window gets it when that ends, and not before."""
+        strong, light, dark = ("ThemeMode.HighContrast, true, #78C8FF", "ThemeMode.Light, true, #B4430E", "ThemeMode.Dark, true, #FF9D5C")
+        self.assertEqual(self._run_ui_prog(CONTRAST), [
+            f"on at the start: {strong}", f"dark is asked for: {strong}", f"switched: {dark}", f"light is asked for: {light}",
+            f"switched again: {strong}",
+            f"off at the start: {light}", f"dark is asked for: {dark}", f"switched: {strong}", f"light is asked for: {strong}",
+            f"switched again: {light}"])
 
     def test_a_text_has_the_room_that_its_family_needs(self):
         """The layout measures each text in the font that the theme gives it, before and after another theme, also in the rows of a list."""
