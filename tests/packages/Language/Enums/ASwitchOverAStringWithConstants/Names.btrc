@@ -1,0 +1,2 @@
+public const string PNG = "image/png";
+const string CAFE = "caf\u{e9}";
