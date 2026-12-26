@@ -260,11 +260,12 @@ public class ECDHEKeyExchange {
 				kemSec.wipe();
 				xSec.wipe();
 			}
+			return KeyPair(pub, sec);
 		} finally {
+			sec.wipe();
 			kem.wipe();
 			x25519.wipe();
 		}
-		return KeyPair(pub, sec);
 	}
 
 	/// Server-side key agreement for `group` against `clientShare`, returning `(serverShare, sharedSecret)`.
