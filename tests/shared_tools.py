@@ -8,6 +8,7 @@ never write it.
 import atexit
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,10 @@ if "BTRC_TOOL_STORE" not in os.environ:
     STORE = tempfile.TemporaryDirectory(prefix="btrc-tools-", ignore_cleanup_errors=True)
     atexit.register(STORE.cleanup)
     os.environ["BTRC_TOOL_STORE"] = STORE.name
+
+# A sanitizer ends a program that asks for more memory than there is, unless this has it answer as the system does.
+for name in ("ASAN_OPTIONS", "TSAN_OPTIONS"):
+    os.environ[name] = f"allocator_may_return_null=1:{os.environ.get(name, '')}"
 
 
 def own_store(test: unittest.TestCase) -> None:
@@ -30,15 +35,45 @@ def own_store(test: unittest.TestCase) -> None:
 def thread_sanitizer(test: unittest.TestCase, folder: Path):
     """Inside of `with`, builds have ThreadSanitizer. It writes a compiler for that in `folder`, and skips the test if none
     here makes a program that runs with it."""
+    return _sanitizer(test, folder, "thread")
+
+
+def address_sanitizer(test: unittest.TestCase, folder: Path):
+    """The same with AddressSanitizer."""
+    return _sanitizer(test, folder, "address")
+
+
+def _sanitizer(test: unittest.TestCase, folder: Path, kind: str):
     source, probe = folder / "probe.c", folder / "probe"
     source.write_text("int main(void) { return 0; }\n")
-    # Apple's own compiler looks for its SDK in these variables, which the development shell points elsewhere.
-    for number, compiler in enumerate(("cc", "clang", "env -u DEVELOPER_DIR -u SDKROOT /usr/bin/clang")):
-        wrapper = folder / f"tsan-{number}"
-        # With ThreadSanitizer, gcc no longer sees that the end of `JSONTape.toValue` can't be reached.
-        wrapper.write_text(f'#!/bin/sh\nexec {compiler} -fsanitize=thread -g "$@" -Wno-error=return-type\n')
+    # Apple's own compiler looks for its SDK in these variables, which the development shell points elsewhere. It comes first,
+    # since on macOS 27 a program with another one's sanitizer crashes or hangs before its `main`.
+    compilers = ("env -u DEVELOPER_DIR -u SDKROOT /usr/bin/clang",) if sys.platform == "darwin" else ()
+    for number, compiler in enumerate((*compilers, "cc", "clang")):
+        wrapper = folder / f"{kind}-sanitizer-{number}"
+        # With a sanitizer, gcc no longer sees that the end of `JSONTape.toValue` can't be reached.
+        wrapper.write_text(f'#!/bin/sh\nexec {compiler} -fsanitize={kind} -g "$@" -Wno-error=return-type\n')
         wrapper.chmod(0o755)
-        if not subprocess.run([wrapper, source, "-o", probe], capture_output=True).returncode and (
-                not subprocess.run([probe], capture_output=True).returncode):
+        if not subprocess.run([wrapper, source, "-o", probe], capture_output=True).returncode and _runs(probe):
             return mock.patch.dict(os.environ, BTRC_CC=str(wrapper))
-    test.skipTest("no compiler here makes a program that runs with ThreadSanitizer")
+    test.skipTest(f"no compiler here makes a program that runs with -fsanitize={kind}")
+
+
+def _runs(probe: Path) -> bool:
+    try:
+        return not subprocess.run([probe], capture_output=True, timeout=60).returncode
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def without_sanitizer(reason: str) -> None:
+    """Skips a test, or a class in its setUpClass, that fails because of the sanitizer alone, if the compiler that BTRC_CC
+    names adds one for addresses or threads."""
+    compiler = os.environ.get("BTRC_CC")
+    if not compiler:
+        return
+    names = " || ".join(f"defined(__SANITIZE_{name.upper()}__) || __has_feature({name}_sanitizer)" for name in ("address", "thread"))
+    asked = f"#ifndef __has_feature\n#define __has_feature(name) 0\n#endif\n#if {names}\nsanitized\n#endif\n"
+    said = subprocess.run([compiler, "-E", "-x", "c", "-"], input=asked, capture_output=True, text=True).stdout
+    if "sanitized" in said.splitlines():
+        raise unittest.SkipTest(f"a sanitizer is on: {reason}")

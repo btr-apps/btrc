@@ -1,0 +1,153 @@
+//! TextLines: where a text breaks into lines when all columns are equally wide, as those of the bitmap font are.
+//!
+//! The layout measures with these breaks and the painter writes with them, so a text is never higher than its place. Native controls
+//! ask their system instead, which knows the letters of its fonts and has dictionaries for languages such as Thai.
+
+import Library.Core.Text.{Unicode, UTF8};
+
+/// How many columns the three dots take that end a text without room for the rest.
+const i64 ELLIPSIS_COLUMNS = 3;
+const i32 ZERO_WIDTH_SPACE = 0x200B;
+const i32 FIRST_REGIONAL_INDICATOR = 0x1F1E6;
+const i32 LAST_REGIONAL_INDICATOR = 0x1F1FF;
+
+/// A line of a text: its bytes from `start` to before `end`, without the spaces that it ends with.
+public struct TextLine {
+	public const i64 start;
+	public const i64 end;
+	/// Where the next line starts, or -1 after the last one.
+	public const i64 next;
+	public const i64 columns;
+}
+
+/// One letter with all that belongs to it, such as an accent.
+struct TextLetter {
+	/// Its first code point.
+	const i32 code;
+	const i64 columns;
+	const i64 end;
+}
+
+@ui TextLetter letterAt(string text, i64 at) {
+	u8 first = text.byteAt(at);
+	if (first < 0x80 && (at + 1 >= text.length || text.byteAt(at + 1) < 0x80)) {
+		return TextLetter(i32(first), 1, at + 1);
+	}
+	var (code, _size) = UTF8.decodeNextString(text, at);
+	bool isFlag = code >= FIRST_REGIONAL_INDICATOR && code <= LAST_REGIONAL_INDICATOR;
+	i64 columns = code < 0 ? 1 : isFlag ? 2 : Unicode.charWidth(code);
+	return TextLetter(code, columns, Unicode.graphemeEnd(text, at));
+}
+
+/// Whether a line can end after a space such as `code`.
+@inline @ui bool isBreakingSpace(i32 code) {
+	return code == ' ' || code == '\t' || code == '\r' || code == ZERO_WIDTH_SPACE || code == 0x3000 || (code >= 0x2000 && code <= 0x200A && code != 0x2007);
+}
+
+/// Whether `code` is one of the small letters of Japanese that never start a line.
+@ui bool isSmallKana(i32 code) {
+	i32 letter = code >= 0x30A1 && code <= 0x30F6 ? code - 0x60 : code;
+	switch (letter) {
+		case 0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308E, 0x3095, 0x3096:
+			return true;
+		default:
+			return code == 0x30FC || code == 0x3005;
+	}
+}
+
+/// Whether a line can end between two letters without a space between them: beside those of Chinese, Japanese and Korean, but
+/// not before a mark that closes or after one that opens, and after a hyphen or a slash within a word.
+@ui bool breaksBetween(i32 before, TextLetter next, bool isInWord) {
+	if (before < 0x80 && next.code < 0x80) {
+		return isInWord && (before == '-' || before == '/') && Unicode.isLetter(next.code);
+	}
+	if (before < 0 || next.code < 0) {
+		return false;
+	}
+	if (Unicode.charWidth(before) < 2 && next.columns < 2) {
+		return isInWord && before >= 0x2010 && before <= 0x2014 && before != 0x2011;
+	}
+	switch (Unicode.category(next.code)) {
+		case UnicodeCategory.Pe, UnicodeCategory.Pf, UnicodeCategory.Po:
+			return false;
+		default:
+			break;
+	}
+	UnicodeCategory last = Unicode.category(before);
+	return last != UnicodeCategory.Ps && last != UnicodeCategory.Pi && !isSmallKana(next.code) && next.code != 0xA0 && before != 0xA0;
+}
+
+/// The line of `text` that starts at `start` and is at most `columns` wide. It ends after a word, or within one that is longer than
+/// a line. It has at least one letter, also when that's wider. Spaces at its end can go beyond it.
+@ui public TextLine textLineAt(string text, i64 start, i64 columns) {
+	i64 at = start;
+	i64 used = 0;
+	// Up to the last letter, and up to where the line can end.
+	i64 end = start;
+	i64 endColumns = 0;
+	i64 breakEnd = start;
+	i64 breakColumns = 0;
+	i64 breakNext = start;
+	i32 before = ' ';
+	while (at < text.length) {
+		if (text.byteAt(at) == '\n') {
+			return TextLine(start, end, at + 1, endColumns);
+		}
+		TextLetter letter = letterAt(text, at);
+		if (isBreakingSpace(letter.code)) {
+			used += letter.columns;
+			at = letter.end;
+			breakEnd = end;
+			breakColumns = endColumns;
+			breakNext = at;
+			before = ' ';
+			continue;
+		}
+		if (before != ' ' && breaksBetween(before, letter, end - breakNext > 1)) {
+			breakEnd = at;
+			breakColumns = used;
+			breakNext = at;
+		}
+		if (used + letter.columns > columns && at > start) {
+			return breakNext > start ? TextLine(start, breakEnd, breakNext, breakColumns) : TextLine(start, at, at, used);
+		}
+		used += letter.columns;
+		at = letter.end;
+		end = at;
+		endColumns = used;
+		before = letter.code;
+	}
+	return TextLine(start, end, -1, endColumns);
+}
+
+/// The start of the line at `start`, as far as it fits with three dots after it.
+@ui public TextLine cutTextLineAt(string text, i64 start, i64 columns) {
+	i64 at = start;
+	i64 used = 0;
+	i64 end = start;
+	i64 endColumns = 0;
+	while (at < text.length && text.byteAt(at) != '\n') {
+		TextLetter letter = letterAt(text, at);
+		if (used + letter.columns > columns - ELLIPSIS_COLUMNS) {
+			break;
+		}
+		used += letter.columns;
+		at = letter.end;
+		if (!isBreakingSpace(letter.code)) {
+			end = at;
+			endColumns = used;
+		}
+	}
+	return TextLine(start, end, -1, endColumns);
+}
+
+/// How many lines `text` has, when each is at most `columns` wide.
+@ui public i64 countTextLines(string text, i64 columns) {
+	i64 lines = 0;
+	i64 at = 0;
+	while (at >= 0) {
+		at = textLineAt(text, at, columns).next;
+		lines += 1;
+	}
+	return lines;
+}
