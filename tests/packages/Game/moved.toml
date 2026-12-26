@@ -36,5 +36,7 @@
 "test_game_scene.Shapes.test_two_cameras_are_the_same_with_the_same_view_and_limits" = { digest = "eeb26caa8c909fdc", tests = ["Game twoCamerasAreTheSameWithTheSameViewAndLimits"] }
 "test_game_tiles.SweptBoxes.test_a_long_move_ends_at_the_first_wall" = { digest = "7c37513940acccf7", tests = ["Game aLongMoveEndsAtTheFirstWall"] }
 "test_game_tiles.SweptBoxes.test_a_move_ends_where_a_search_of_every_tile_ends_it" = { digest = "b8480f295d8079d9", tests = ["Game aMoveEndsWhereASearchOfEveryTileEndsIt"] }
+"test_game_scene.Components.test_a_value_that_ends_finds_the_store_in_order" = { digest = "s79baa42bda6e8fd", tests = ["Game aValueThatEndsFindsTheStoreInOrder"] }
+"test_game_frames.FailingFrames.test_a_time_that_is_refused_leaves_the_view_free" = { digest = "s9e604811d62f8f8", tests = ["Game aTimeThatIsRefusedLeavesTheViewFree"] }
 
 [left]

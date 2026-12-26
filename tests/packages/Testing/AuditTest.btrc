@@ -1,4 +1,4 @@
-//! Moved from test_testing_checks.Audit.
+//! Input that nobody takes, runs that do nothing, and apps with faults: each check is shown failing on them.
 
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;

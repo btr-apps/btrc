@@ -49,6 +49,7 @@
 "test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = { digest = "s6a839edbf0643e6", tests = ["AudioErrors anAudioThreadCannotEditAGraph"] }
 "test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = { digest = "sacebf21fe253140", tests = ["AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne3", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne4"] }
 "test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = { digest = "s797e5bd5d64a501", tests = ["AudioErrors twoThreadsCannotHaveOnePlayer1", "AudioErrors twoThreadsCannotHaveOnePlayer2", "AudioErrors twoThreadsCannotHaveOnePlayer3"] }
+"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_audio_dsp_slab_parity_and_packed_layouts" = { digest = "s3bfd4cd63de386d", tests = ["Audio filtersAndVoicesInWholeCacheLines", "Audio aReverbByBlocksAndBySamples", "Audio aDelayByBlocksAndBySamples"] }
 
 [left]
 "test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = "anInputOnAnotherClockFollowsTheOutput: it didn't end in 10s"
