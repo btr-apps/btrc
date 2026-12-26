@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import random
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -78,6 +79,53 @@ def x25519(k: int, u: int) -> int:
             x2, z2, x3, z3 = x3, z3, x2, z2
     return x2 * pow(z2, -1, P25519) % P25519
 
+
+# Ed25519's curve `y^2 - x^2 = 1 + d x^2 y^2`, its base point and that point's order
+D25519 = -121665 * pow(121666, -1, P25519) % P25519
+B25519 = 15112221349535400772501151409588531511454012693041857206046113283949847762202, 4 * pow(5, -1, P25519) % P25519
+N25519 = 2**252 + 27742317777372353535851937790883648493
+
+
+def edwards(a: tuple[int, int], b: tuple[int, int]) -> tuple[int, int]:
+    """`a + b` on Ed25519's curve. RFC 8032 section 5.1.4."""
+    k = D25519 * a[0] * b[0] * a[1] * b[1] % P25519
+    return ((a[0] * b[1] + b[0] * a[1]) * pow(1 + k, -1, P25519) % P25519, (a[1] * b[1] + a[0] * b[0]) * pow(1 - k, -1, P25519) % P25519)
+
+
+def edwards_times(k: int, a: tuple[int, int]) -> tuple[int, int]:
+    total = 0, 1
+    for bit in bin(k)[2:]:
+        total = edwards(total, total)
+        if bit == "1":
+            total = edwards(total, a)
+    return total
+
+
+def edwards_bytes(a: tuple[int, int]) -> str:
+    return (a[1] | (a[0] & 1) << 255).to_bytes(32, "little").hex()
+
+
+# This module goes into a copy of the package, since programs reach no points of Ed25519.
+MULTIPLES = """import Library.Core.Bytes.Hex;
+import Library.Crypto.Edwards25519;
+
+/// `a B + b p`, or `a B` alone without a point.
+public string multiple(string a, string b, string p) {
+	if (p == "") {
+		return Hex.encode(EdMultiple(Hex.decode(a)).toBytes());
+	}
+	return Hex.encode(EdMultiple(Hex.decode(a), Hex.decode(b), EdPoint.fromBytes(Hex.decode(p))).toBytes());
+}
+"""
+MULTIPLES_PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Crypto.Multiples;
+
+void main() {
+	for (i64 i = 1; i + 2 < Runtime.args().length; i += 3) {
+		Console.print(multiple(Runtime.arg(i), Runtime.arg(i + 1), Runtime.arg(i + 2)));
+	}
+}
+"""
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
@@ -162,6 +210,39 @@ class TestArithmetic(LimitsTestCase):
             made = re.search(rf"{curve.name.upper()}_R2, (\w+)\)", TABLE.with_name("NISTCurve.btrc").read_text())
             assert made is not None
             self.assertEqual(int(made[1], 0), -pow(p, -1, 2**64) % 2**64, curve.name)
+
+    def test_the_table_of_ed25519(self) -> None:
+        rows = re.findall(r"\[\[(.*?)\], \[(.*?)\], \[(.*?)\]\]", TABLE.with_name("Ed25519Points.btrc").read_text())
+        self.assertEqual(len(rows), 32)
+        for at, row in enumerate(rows):
+            side, choice = divmod(at, 16)
+            x, y = edwards_times(sum(2**(32 * (side + 2 * j)) for j in range(4) if choice >> j & 1), B25519)
+            wanted = [value % P25519 for value in (y - x, y + x, 2 * D25519 * x * y)]
+            self.assertEqual([[int(limb, 16) for limb in each.split(",")] for each in row], [[value >> 51 * i & 2**51 - 1 for i in range(5)] for value in wanted], at)
+
+    def test_multiples_of_ed25519(self) -> None:
+        crypto = self.tmp / "Crypto"
+        shutil.copytree(TABLE.parent, crypto, ignore=shutil.ignore_patterns("build"))
+        (crypto / "Multiples.btrc").write_text(MULTIPLES)
+        program = self.build("Multiples", MULTIPLES_PROGRAM, {"Library.Crypto": crypto}, uses="Core")
+        pick = random.Random(8032)
+        edges = [0, 1, 2, 15, 16, 2**31, 2**32 - 1, 2**32, 2**128, 2**252, 2**255 - 1, 2**256 - 1, N25519 - 1, N25519, N25519 + 1, 8 * N25519]
+        # All teeth of the comb in one step, and all bits of one tooth
+        edges += [sum(2**(32 * tooth + 7) for tooth in range(8)), (2**32 - 1) << 96] + [pick.randrange(2**256) for _ in range(12)]
+        minus_b = P25519 - B25519[0], B25519[1]
+        root = pow(2, (P25519 - 1) // 4, P25519)
+        points = [B25519, minus_b, (0, 1), (0, P25519 - 1), (root, 0), edwards_times(pick.randrange(N25519), B25519)]
+        cases = [(a, 0, None) for a in edges] + [(a, b, points[at % len(points)]) for at, (a, b) in enumerate(zip(edges, edges[::-1], strict=True))]
+        # Both products are the same point, or opposite ones, or one of them is the identity.
+        cases += [(a, a, point) for a in (1, 5, 2**200 + 3) for point in (B25519, minus_b)] + [(0, 5, B25519), (5, 0, B25519), (0, 0, B25519)]
+        arguments, wanted = [], []
+        for a, b, point in cases:
+            arguments += [a.to_bytes(32, "little").hex(), b.to_bytes(32, "little").hex(), edwards_bytes(point) if point else ""]
+            wanted.append(edwards_bytes(edwards(edwards_times(a, B25519), edwards_times(b, point) if point else (0, 1))))
+        done = subprocess.run([program, *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        for case, answer, expected in zip(cases, done.stdout.splitlines(), wanted, strict=True):
+            self.assertEqual(answer, expected, case)
 
     def test_multiples_of_points(self) -> None:
         cases, wanted = [], []
