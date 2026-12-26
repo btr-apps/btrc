@@ -18,11 +18,11 @@ class OpenFiles {
 }
 
 @ui i64 onClick() {
-	return OpenFiles.ofPage.length(); // 9: error E0136: 'onClick' forbids 'blocks', reached 'blocks' via onClick > OpenFiles.ofPage: 'OpenFiles.ofPage' is made when it's first used, and another thread may be making it then: read it before, and give this code the object in a variable or a field
+	return OpenFiles.ofPage.length(); // 18: error E0136: 'onClick' forbids 'blocks', reached 'blocks' via onClick > OpenFiles.ofPage: 'OpenFiles.ofPage' is made when it's first used, and another thread may be making it then: read it before, and give this code the object in a variable or a field
 }
 
 void rename() {
-	OpenFiles.names = ["page"]; // 2: error E0108: 'names' is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it
+	OpenFiles.names = ["page"]; // 11: error E0108: 'names' is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it
 }
 
 /// This is the way out that the first error names.
