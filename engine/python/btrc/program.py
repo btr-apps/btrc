@@ -127,22 +127,26 @@ class Program(Embedded, EffectQueries, Stages):
     def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
         """Resolves a declaration's own markers. `\x00N<tok>\x00` is the number of the line that the token is on.
         After `\x00L<tok>\x00` each line of code gets the target's directive for that line, up to the next
-        such marker, since the target's compiler counts on by itself."""
+        such marker, since the target's compiler counts on by itself. What has no marker, such as a function's head
+        with the target's own first steps, and what comes behind a blank line isn't the program's: it is on the first
+        line of a file `runtime`. So a debugger that enters a function stops at its first statement."""
         if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
         [parsed] = yield [("parse", path)]
         place = self.places(path, parsed)
         rel = re.sub(r"[\r\n]", "", self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"'))
         tpl = self.target.line_template.replace("{file}", rel)
+        runtime = self.emit_lines and self.target.line_template.replace("{file}", "runtime").replace("{line}", "1")
         resolved = []
         for key, each in zip(decls, made):
-            lines, directive = [], ""
+            lines, directive = [], runtime
             for text in each["definition"].split("\n"):
                 if (found := LINE_MARKER.search(text)) and found[1] == "L":
                     directive = tpl.replace("{line}", str(place(*key, int(found[2]))[0]))
                 else:
                     lines += [directive] * bool(directive and text.strip()) + [
                         LINE_MARKER.sub(lambda m: str(place(*key, int(m[2]))[0]), text)]
+                    directive = directive if text.strip() else runtime
             resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 
@@ -297,7 +301,8 @@ class Program(Embedded, EffectQueries, Stages):
             if self.check_only:
                 yield Start(("diagnostics", path) for path in self.shown(table, wanted))
             elif self.compiles:
-                yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
+                kind = "object" if self.links else "text"
+                yield Start(query for path in wanted for query in (("diagnostics", path), (kind, path)))
             else:
                 yield Start(query for path in self.shown(table, wanted)
                             for query in (("diagnostics", path), ("text", path)))
@@ -318,16 +323,17 @@ class Program(Embedded, EffectQueries, Stages):
         table, modules = yield [("table",), ("reachable",)]
         others = {*modules} - {*(own := self.shown(table, modules))}
         others = [path for path in modules if path in others]
-        links = self.compiles and not self.check_only
-        written = own if links else [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
-        kinds = ("object", "instance objects") if links else () if self.compiles else ("text",)
+        writes = self.compiles and not self.check_only
+        written = own if writes else [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
+        kinds = ("object", "instance objects") if self.links else (
+            "text", "instances") if writes else () if self.compiles else ("text",)
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         groups = [("diagnostics", own), *((kind, written) for kind in kinds), ("declarations", own),
                   ("parsed ok", others), ("scope", others)]
-        whole = [("effect diagnostics",), *([("compiled errors",)] if links or self.check_only else [])]
+        whole = [("effect diagnostics",), *([("compiled errors",)] if writes or self.check_only else [])]
         answers = iter((yield [*((kind, path) for kind, paths in groups for path in paths), *whole,
-                               *([("compiler",)] if links else [])]))
+                               *([("compiler",)] if self.links else [])]))
         found = {kind: [next(answers) for _ in paths] for kind, paths in groups}
         files = [file for kind in kinds for file in found[kind] if file]
         told = [each for _ in whole for each in next(answers)]
@@ -335,8 +341,8 @@ class Program(Embedded, EffectQueries, Stages):
         told += yield from self.unread(others, found["parsed ok"], found["scope"])
         entries = [self.display(path) for path, declarations in zip(own, found["declarations"])
                    if any(entry for _, _, entry in declarations)]
-        library = links and self.target.flags_of("name", self.profile)
-        if len(entries) > 1 and (links or self.check_only and self.probe):
+        library = self.links and self.target.flags_of("name", self.profile)
+        if len(entries) > 1 and (writes or self.check_only and self.probe):
             many = f"a program has one {self.entry}, and this one has {len(entries)}: {', '.join(entries)}"
             told = (told if self.check_only else []) + [["", 0, 0, "E0113", many]]
         elif library and entries:
@@ -347,7 +353,7 @@ class Program(Embedded, EffectQueries, Stages):
         result = {"executable": None, "outputs": [], "diagnostics": told}
         if told or wrong or any(package["diagnostics"] for package in [table, *packages]):
             return result
-        if not links:
+        if not self.links:
             return {**result, "outputs": [path for file in files for path in file.get("files", ())]}
         if cross := next((file["cross"] for file in files if "cross" in file), ""):
             return {**result, "outputs": [file["path"] for file in files if file.get("path")], "why": cross}
@@ -364,7 +370,7 @@ class Program(Embedded, EffectQueries, Stages):
     def build(self):
         packages = yield [("package", root) for root in self.roots]
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
-        top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles and not self.check_only else [])]
+        top = [("table",), ("reachable",), *([("toolchain",)] if self.links else [])]
         table, modules, *_ = yield top
         active = self.shown(table, modules)
         answers = yield [*(("diagnostics", path) for path in active), ("program",)]
