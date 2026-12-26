@@ -9,9 +9,25 @@ import unittest
 from pathlib import Path
 
 from tests.devices import device, run_on
+from tests.devices.iphone import xcrun
 
 APP = Path(__file__).parent / "ui_ios"
 ROWS = 100_000
+HEARD = "AccessibilityEnabled", "ApplicationAccessibilityEnabled"
+
+
+def run(phone: str, *words: str):
+    """Runs the app while accessibility is on in the device, as with VoiceOver, and puts that back. Without it, UIKit has no name for a
+    button and asks an app for no elements."""
+    defaults = "simctl", "spawn", device(phone).known, "defaults"
+    before = {each: xcrun(*defaults, "read", "com.apple.Accessibility", each, check=False) for each in HEARD}
+    try:
+        for each in HEARD:
+            xcrun(*defaults, "write", "com.apple.Accessibility", each, "-bool", "true")
+        return run_on(phone, APP, [ROWS, *words])
+    finally:
+        for each, was in before.items():
+            xcrun(*defaults, "write", "com.apple.Accessibility", each, "-bool", "true" if was == "1" else "false")
 
 
 class TestPhone(unittest.TestCase):
@@ -21,7 +37,7 @@ class TestPhone(unittest.TestCase):
     def setUpClass(cls):
         if why := device(cls.phone).missing():
             raise unittest.SkipTest(why)
-        cls.done = run_on(cls.phone, APP, [ROWS])
+        cls.done = run(cls.phone)
         said = [line[2:].partition(": ") for line in cls.done.output.splitlines() if line.startswith("> ")]
         cls.said = {step: words for step, _, words in said}
 
@@ -50,7 +66,7 @@ class TestPhone(unittest.TestCase):
 
     def test_a_screen_reader_finds_each_row_also_after_its_cell_shows_another(self):
         """It keeps the element that it stands on, whose row can go out of the window meanwhile."""
-        done = run_on(self.phone, APP, [ROWS, "reader"])
+        done = run(self.phone, "reader")
         self.assertEqual(done.exit, 0, done.output)
         self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
             "top: Row 1, Row 2",
@@ -63,7 +79,7 @@ class TestPhone(unittest.TestCase):
     def test_texts_have_the_colors_of_the_system_also_when_a_person_asks_for_more_contrast(self):
         """iOS has a second set of its colors for that, and an app that runs gets it at once. A text needs 4.5 to 1 there. As usual the
         system itself stays below that, and then only its own colors count."""
-        done = run_on(self.phone, APP, [ROWS, "contrast"])
+        done = run(self.phone, "contrast")
         self.assertEqual(done.exit, 0, done.output)
         least = {when: float(ratio) for when, ratio in re.findall(r"^> (.*): the system's, at least ([\d.]+) to 1$", done.output, re.MULTILINE)}
         self.assertEqual(list(least), ["as usual", "with more contrast"], done.output)
@@ -72,7 +88,7 @@ class TestPhone(unittest.TestCase):
 
     def test_a_form_has_round_groups_with_room_around_and_in_them(self):
         """UIKit tells a program the shape of a group only while a table is shown in the view of a controller, from iOS 27 on."""
-        done = run_on(self.phone, APP, [ROWS, "form"])
+        done = run(self.phone, "form")
         self.assertEqual(done.exit, 0, done.output)
         found = re.search(r"^> form: margins (\d+) and (\d+), room (\d+) and (\d+), corner (\d+)$", done.output, re.MULTILINE)
         self.assertIsNotNone(found, done.output)
@@ -94,7 +110,7 @@ class TestPad(unittest.TestCase):
 
     def test_the_keyboard_opens_no_window_and_tab_goes_from_control_to_control(self):
         """An iPad connects a scene of its own for the keyboard, which isn't a window that the app should fill."""
-        done = run_on("ipad", APP, [ROWS, "keys"])
+        done = run("ipad", "keys")
         self.assertEqual(done.exit, 0, done.output)
         self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
             "with the keyboard: true, windows added: 0",
@@ -105,7 +121,7 @@ class TestPad(unittest.TestCase):
         ], done.output)
 
     def test_each_window_has_one_scene_with_its_title(self):
-        done = run_on("ipad", APP, [ROWS, "windows"])
+        done = run("ipad", "windows")
         self.assertEqual(done.exit, 0, done.output)
         titles = re.search(r"^> scenes: (.*)$", done.output, re.MULTILINE)
         self.assertIsNotNone(titles, done.output)
