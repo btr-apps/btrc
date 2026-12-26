@@ -153,8 +153,8 @@ class D3D12BufferEntry {
 	return usage == (BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ) ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
 }
 
-/// Makes a buffer. Its bytes are zeros only if `placed.isZero`.
-D3D12BufferEntry createD3D12Buffer(D3D12Memory memory, i32 heap, i64 byteLength, u32 usage, bool alone = false) {
+/// Makes a buffer. What it has at first isn't known until `D3D12SubmitQueue.clear` or a write.
+D3D12BufferEntry createD3D12Buffer(D3D12Memory memory, i32 heap, i64 byteLength, u32 usage) {
 	i64 allocated = Math.alignUp(byteLength, D3D12_CONSTANT_ALIGNMENT);
 	D3D12_RESOURCE_DESC rd = D3D12_RESOURCE_DESC();
 	rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -169,7 +169,7 @@ D3D12BufferEntry createD3D12Buffer(D3D12Memory memory, i32 heap, i64 byteLength,
 	if (heap != D3D12_HEAP_TYPE_DEFAULT) {
 		state = heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
 	}
-	D3D12Placed placed = memory.makeBuffer(rd, heap, allocated, state, alone);
+	D3D12Placed placed = memory.makeBuffer(rd, heap, allocated, state);
 	ID3D12Resource made = requireD3D12Resource(placed);
 	ForeignWriteView? mapped = heap == D3D12_HEAP_TYPE_DEFAULT ? null : ID3D12Resource_Map(made, 0);
 	return D3D12BufferEntry(made, placed, heap, mapped, byteLength, allocated);
