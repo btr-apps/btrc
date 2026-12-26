@@ -734,6 +734,7 @@ void main() {
 	cycle = Computed(() => cycle != null ? cycle.value + 1 : a.value);
 	try { cycle.value; } catch (StateError err) { cycleCaught = true; }
 	Console.print(f"reactive:{diamondOk}:{weakOk}:{cycleCaught}");
+	cycle = null; // its function has the variable that has it
 }
 """)
         self.assertEqual(lines, ["reactive:true:true:true"])
