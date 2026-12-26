@@ -42,6 +42,9 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private const Win32Answers answers;
 	private const Win32Reading reading;
 	private const Win32Question asking;
+	/// Whether the title bar and the menu bar still have the colors of the theme before. They change right after the picture of the content,
+	/// so that a person sees both at once.
+	private bool isFrameOld = false;
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	public ThemeMode themeMode { get => self.colors.theme; }
@@ -340,6 +343,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.lastFrame = now;
 		session.showFrame(now);
 		self.picture.show(session);
+		self.paintFrame();
 		if (self.input.scroll.isMoving) {
 			self.frames.ask();
 		}
@@ -351,6 +355,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 			// The first picture has to get the graphics card, which takes a while. The window would be empty until then.
 			self.picture.show(session);
 		}
+		self.paintFrame();
 		self.window.show();
 	}
 
@@ -543,23 +548,29 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public void setThemeMode(ThemeMode theme) {
 		self.ensureOpen();
 		self.colors.setTheme(theme);
-		self.window.setThemeMode(theme);
 		self.views.dress();
-		self.paintFrame();
-		self.views.markAll();
-		self.frames.ask();
+		self.renewLook();
 	}
 
 	/// Draws all in the colors of the app's theme from now on. The title bar and the menu bar go along with the ground of the window.
 	public void useTheme(Theme? theme) {
 		self.ensureOpen();
 		self.colors.use(theme);
-		self.paintFrame();
+		self.renewLook();
+	}
+
+	private void renewLook() {
+		self.isFrameOld = true;
 		self.views.markAll();
 		self.frames.ask();
 	}
 
 	private void paintFrame() {
+		if (!self.isFrameOld) {
+			return;
+		}
+		self.isFrameOld = false;
+		self.window.setThemeMode(self.colors.theme);
 		Color? ground = self.colors.titleGround;
 		self.window.paintTitle(ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(ground), ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(self.colors.of(Ink.TextPrimary)));
 		self.menus.renewBar();
