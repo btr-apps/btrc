@@ -1,11 +1,14 @@
 //! UIKitColors: the system's colors for what an app says a color is for.
 
 import Library.Image.Color;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.UIKit.RawUIKit;
 
+const i64 STYLE_OF_SYSTEM = 0;
 const i64 STYLE_LIGHT = 1;
 const i64 STYLE_DARK = 2;
+const i64 CONTRAST_HIGH = 1;
 const f64 RGBA_CHANNEL_MAX = 255.0;
 
 UIColor uiColorOf(Color color) {
@@ -55,27 +58,62 @@ u8 channelOf(f64 share) {
 	return u8(Math.round(Math.clamp(share, 0.0, 1.0) * RGBA_CHANNEL_MAX));
 }
 
-/// The colors of the system as they are in one theme, for what isn't a view of UIKit.
+/// The colors of a window as they are in one mode: those of the app's theme, and the system's for what that doesn't say.
 class InkColors {
 	private const UIView root;
-	private ThemeMode theme;
+	private ThemeMode mode;
+	private Theme? theme = null;
 	private Vector<CGColor?> made = [];
 
 	/// The colors in the window whose view is `root`.
-	InkColors(UIView root, ThemeMode theme) {
+	InkColors(UIView root, ThemeMode mode) {
 		self.root = root;
-		self.theme = theme;
+		self.mode = mode;
 	}
 
-	/// Shows the colors of `theme` from now on, or those of the same one again after the person has chosen more contrast.
-	void setTheme(ThemeMode theme) {
+	/// Gives the colors of `mode` from now on, or those of the same one again after the system has got others.
+	void setMode(ThemeMode mode) {
+		self.mode = mode;
+		self.made.clear();
+	}
+
+	/// Takes the theme of the app, or none.
+	void use(Theme? theme) {
 		self.theme = theme;
 		self.made.clear();
 	}
 
+	bool isThemed { get => self.theme != null; }
+
+	/// The color that the app's theme has for `ink`, or null.
+	Color? ownOf(Ink ink) {
+		return self.theme?.colorOf(ink, self.mode);
+	}
+
+	/// What a view gets that shows `ink`: the theme's color as it is now, or the system's, which follows the window by itself.
+	UIColor shown(Ink ink) {
+		return self.shownOr(ink, colorForInk(ink));
+	}
+
+	/// The theme's color for `ink`, or `system`.
+	UIColor shownOr(Ink ink, UIColor system) {
+		Color? own = self.ownOf(ink);
+		return own != null ? uiColorOf(own) : system;
+	}
+
+	/// The font of a text that is for `role`.
+	TextFont fontOf(Font role) {
+		TextFont usual = TextFont.of(role);
+		return self.theme?.fontOf(usual) || usual;
+	}
+
 	Color colorOf(Ink ink) {
+		Color? own = self.ownOf(ink);
+		if (own != null) {
+			return own;
+		}
 		// Only the window knows about the contrast. It learns of another theme later than this.
-		UITraitCollection traits = self.theme == ThemeMode.HighContrast ? UIView_traitCollection(self.root) : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+		UITraitCollection traits = self.mode == ThemeMode.HighContrast ? UIView_traitCollection(self.root) : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.mode == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
 		var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(colorForInk(ink), traits));
 		return Color(channelOf(red), channelOf(green), channelOf(blue), channelOf(alpha));
 	}

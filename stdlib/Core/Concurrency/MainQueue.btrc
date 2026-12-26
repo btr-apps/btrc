@@ -46,12 +46,12 @@ class MainValues<T> {
 		return self.isEnded.get() ? null : self.waiting.takeAtOnce();
 	}
 
-	bool isEmpty { get => self.isEnded.get() || self.waiting.length == 0; }
-
-	/// Waits until no other thread uses the queue.
-	void waitUntilFree() {
-		self.waiting.waitForItem(0);
+	/// The oldest value, or `null` if there is none or the queue has ended. It waits for a thread that uses the queue right now.
+	T? take() {
+		return self.isEnded.get() ? null : self.waiting.tryPop();
 	}
+
+	bool isEmpty { get => self.isEnded.get() || self.waiting.length == 0; }
 
 	@noThrow void end() {
 		self.isEnded.set(true, MemoryOrder.SequentiallyConsistent);
@@ -77,8 +77,11 @@ class MainReceiver<T> implements IMainReceiver {
 		return TakenValue.One;
 	}
 
-	public void waitUntilFree() {
-		self.values.waitUntilFree();
+	public void waitForOne() {
+		T? value = self.values.take();
+		if (value != null) {
+			self.take(value);
+		}
 	}
 }
 
@@ -112,17 +115,12 @@ public class MainThread {
 		i64 taken = 0;
 		IError? failed = null;
 		while (taken < waiting) {
-			bool isTaken = true;
 			try {
-				isTaken = MainThread.takeNext();
+				MainThread.waitForNext();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-			if (isTaken) {
-				taken += 1;
-			} else {
-				MainThread.waitUntilFree();
-			}
+			taken += 1;
 		}
 		if (failed != null) {
 			throw failed;
@@ -153,11 +151,15 @@ public class MainThread {
 		return !MainThread.isBusy;
 	}
 
-	private static void waitUntilFree() {
-		if (MainThread.next != 0) {
-			Pool.receivers().waitUntilFree(MainThread.next);
-		} else {
-			Pool.ofProgram().posts.wait(0);
+	/// Does the same, but waits for the other thread. So it takes as long as that one has the queue, however many threads send.
+	private static void waitForNext() {
+		i64 number = MainThread.next != 0 ? MainThread.next : Pool.ofProgram().posts.take() || 0;
+		MainThread.next = 0;
+		MainThread.isTaking = true;
+		try {
+			Pool.receivers().waitForOne(number);
+		} finally {
+			MainThread.isTaking = false;
 		}
 	}
 

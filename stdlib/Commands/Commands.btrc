@@ -143,9 +143,15 @@ struct IndexRef {
 public class Commands implements IUndoLog {
 	private const State<Map<string, RegisteredCommand>> registered = State(Map<string, RegisteredCommand>());
 	private Vector<IndexRef>? indexes = null;
-	/// Changes with each command that is added or taken away, so that a menu knows when to make its items again. It isn't a state: a
-	/// view reads `all`.
-	public i64 listRevision { get; private set; } = 0;
+	/// Changes with each command that is added or taken away, so that a menu knows when to make its items again. A binding that reads it
+	/// runs again then.
+	public i64 listRevision {
+		get {
+			Map<string, RegisteredCommand> _followed = self.registered.value;
+			return self.listChanges;
+		}
+	}
+	private i64 listChanges = 0;
 	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so. The UI sets it, for `press`.
 	public @ui Function<void(Command, @ui Function<void()>)>? askFirst = null;
 	/// Tells a person why a command failed that `press` has run. The UI sets it. Without it, the error is thrown.
@@ -270,7 +276,7 @@ public class Commands implements IUndoLog {
 	/// A new command goes last. A replacement keeps its place, so it and a removal rebuild the indexes in order.
 	private void showList(Map<string, RegisteredCommand> registered, Command? appended = null) {
 		self.registered.value = registered;
-		self.listRevision += 1;
+		self.listChanges += 1;
 		Vector<IndexRef>? indexes = self.indexes;
 		if (indexes == null) {
 			return;

@@ -28,7 +28,7 @@ file = "Backends/MissingApplication.btrc"
 os = ["ios", "ipados"]
 modules = [
 	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitColors.btrc", "Backends/UIKitControls.btrc",
-	"Backends/UIKitDrawing.btrc", "Backends/UIKitFocus.btrc", "Backends/UIKitFonts.btrc", "Backends/UIKitForm.btrc", "Backends/UIKitFrames.btrc",
+	"Backends/UIKitDrawing.btrc", "Backends/UIKitFields.btrc", "Backends/UIKitFocus.btrc", "Backends/UIKitFonts.btrc", "Backends/UIKitForm.btrc", "Backends/UIKitFrames.btrc",
 	"Backends/UIKitInput.btrc", "Backends/UIKitItems.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
 	"Backends/UIKitPeers.btrc", "Backends/UIKitSheets.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
 	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc", "Services/UIKitMenuBar.btrc", "Services/UIKitServices.btrc",
@@ -79,7 +79,7 @@ sdk-header = [
 	"AppKit/NSSwitch.h", "AppKit/NSPopUpButton.h", "AppKit/NSSegmentedControl.h",
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
 	"AppKit/NSImageRep.h", "AppKit/NSImage.h",
-	"AppKit/NSImageView.h", "AppKit/NSFont.h", "AppKit/NSFontDescriptor.h", "AppKit/NSColorSpace.h",
+	"AppKit/NSImageView.h", "AppKit/NSFont.h", "AppKit/NSFontManager.h", "AppKit/NSFontDescriptor.h", "AppKit/NSColorSpace.h",
 	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
@@ -126,7 +126,7 @@ symbols = [
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
 	"NSApplication.sendAction:to:from:",
 	"NSWindow.windowWithContentViewController:", "NSWindow.setTitle:", "NSWindow.setContentSize:",
-	"NSWindow.makeKeyAndOrderFront:",
+	"NSWindow.makeKeyAndOrderFront:", "NSWindow.setBackgroundColor:",
 	"NSWindow.orderBack:", "NSWindow.orderOut:", "NSWindow.close", "NSWindow.displayIfNeeded", "NSWindow.backingScaleFactor",
 	"NSViewController.setView:", "NSView.addSubview:", "NSView.removeFromSuperview", "NSView.setFrame:", "NSView.frame",
 	"NSView.setHidden:",
@@ -141,18 +141,19 @@ symbols = [
 	"NSButton.setImage:", "NSButton.image", "NSButton.setImagePosition:",
 	"NSTextField.labelWithString:", "NSTextField.textFieldWithString:", "NSTextField.setPlaceholderString:", "NSTextField.setTextColor:",
 	"NSSearchField.new", "NSSearchField.setSendsSearchStringImmediately:",
-	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:",
+	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:", "NSSlider.setTrackFillColor:",
 	"NSSwitch.new", "NSSwitch.state", "NSSwitch.setState:",
 	"NSPopUpButton.new", "NSPopUpButton.addItemWithTitle:", "NSPopUpButton.removeAllItems", "NSPopUpButton.selectItemAtIndex:",
 	"NSPopUpButton.indexOfSelectedItem", "NSPopUpButton.numberOfItems",
 	"NSSegmentedControl.new", "NSSegmentedControl.setSegmentCount:", "NSSegmentedControl.segmentCount", "NSSegmentedControl.setLabel:forSegment:",
-	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment",
+	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment", "NSSegmentedControl.setSelectedSegmentBezelColor:",
 	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
 	"NSImage.alloc", "NSImage.initWithCGImage:size:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
+	"NSFontManager.sharedFontManager", "NSFontManager.fontWithFamily:traits:weight:size:", "NSFontManager.weightOfFont:", "NSFont.pointSize",
 	"NSFont.systemFontOfSize:weight:", "NSFontWeightRegular", "NSFontWeightMedium", "NSFontWeightSemibold", "NSFontWeightBold",
 	"NSFont.preferredFontForTextStyle:options:", "NSFontTextStyleCaption1", "NSFontTextStyleBody", "NSFontTextStyleSubheadline",
 	"NSFontTextStyleHeadline", "NSFontTextStyleTitle1", "NSFontTextStyleLargeTitle",
@@ -223,6 +224,7 @@ NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 NSString = { types = ["NSString", "CFStringRef"] }
 NSFont = { types = ["NSFont"] }
+NSFontManager = { types = ["NSFontManager"] }
 NSCell = { types = ["NSCell"] }
 NSNumber = { types = ["NSNumber"] }
 NSValue = { types = ["NSValue"] }

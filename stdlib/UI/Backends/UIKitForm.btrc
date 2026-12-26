@@ -4,7 +4,8 @@
 //! nobody sees it.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{UIKitControls, UIKitFonts, UIKitWindow};
+import Library.Image.Color;
+import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitFonts, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
 import Library.UI.ThemeCatalog;
@@ -204,19 +205,17 @@ class UIKitFormLook {
 	}
 
 	/// What the view of a part of a form has in it before its rows: the ground of the form, or the line above a row. A section has its
-	/// color and its corners instead.
+	/// color and its corners instead. `paintPart` gives all of them their colors.
 	UIView? decorate(ControlKind kind, UIView view) {
 		switch (kind) {
 			case ControlKind.Form, ControlKind.Row:
 				UIView? made = UIView_new();
 				if (made != null) {
-					UIView_setBackgroundColor(made, kind == ControlKind.Form ? UIColor_systemGroupedBackgroundColor() : UIColor_separatorColor());
 					UIView_setUserInteractionEnabled(made, false);
 					UIView_addSubview(view, made);
 				}
 				return made;
 			case ControlKind.Section:
-				UIView_setBackgroundColor(view, UIColor_secondarySystemGroupedBackgroundColor());
 				CALayer_setCornerRadius(UIView_layer(view), self.numbers.corner);
 				CALayer_setCornerCurve(UIView_layer(view), kCACornerCurveContinuous());
 				UIView_setAccessibilityContainerType(view, UI_ACCESSIBILITY_GROUP);
@@ -252,4 +251,22 @@ Rect roomInRow(ControlKind kind, Rect room, Rect row, f64 side) {
 	}
 	bool fills = kind == ControlKind.Button && room.width + 2.0 * side > row.width - SAME_LENGTH;
 	return fills ? row : Rect(room.x, row.y, room.width, row.height);
+}
+
+/// Gives a part of a form its color, and a switch the accent of the app, which it shows while it's on. The tint of the window is for all other
+/// controls, but iOS makes a switch green. `part` is what `decorate` has made.
+void paintPart(ControlKind kind, UIView view, UIView? part, InkColors inks) {
+	switch (kind) {
+		case ControlKind.Form:
+			UIView_setBackgroundColor(part || view, inks.shownOr(Ink.Canvas, UIColor_systemGroupedBackgroundColor()));
+		case ControlKind.Section:
+			UIView_setBackgroundColor(view, inks.shownOr(Ink.Surface, UIColor_secondarySystemGroupedBackgroundColor()));
+		case ControlKind.Row:
+			UIView_setBackgroundColor(part || view, inks.shown(Ink.Border));
+		case ControlKind.Switch:
+			Color? accent = inks.ownOf(Ink.Accent);
+			UISwitch_setOnTintColor(view, accent != null ? uiColorOf(accent) : null);
+		default:
+			return;
+	}
 }

@@ -49,7 +49,7 @@ symbols = [
 	"NSAttributedString.length", "NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:",
 	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKey:",
 	"NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:", "NSDictionary.objectForKey:",
-	"NSNumber.numberWithBool:", "NSNumber.boolValue", "NSBundle.mainBundle", "NSBundle.objectForInfoDictionaryKey:", "NSBundle.bundleWithIdentifier:", "NSBundle.localizedStringForKey:value:table:", "NSNull.null", "NSValue.CGRectValue",
+	"NSDictionary.dictionaryWithObject:forKey:", "NSNumber.numberWithBool:", "NSNumber.numberWithDouble:", "NSNumber.boolValue", "NSBundle.mainBundle", "NSBundle.objectForInfoDictionaryKey:", "NSBundle.bundleWithIdentifier:", "NSBundle.localizedStringForKey:value:table:", "NSNull.null", "NSValue.CGRectValue",
 	"NSString.stringWithCharacters:length:", "NSString.length", "NSString.characterAtIndex:",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:",
@@ -107,7 +107,8 @@ symbols = [
 	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
 	"UIResponder.pressesBegan:withEvent:",
-	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.activeAppearance", "UITraitCollection.layoutDirection",
+	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.accessibilityContrast", "UITraitCollection.currentTraitCollection",
+	"UITraitCollection.hasDifferentColorAppearanceComparedToTraitCollection:", "UIWindowScene.traitCollection", "UITraitCollection.activeAppearance", "UITraitCollection.layoutDirection",
 	# The numbers and the look of a table, for forms.
 	"UITableView.alloc", "UITableView.initWithFrame:style:", "UITableView.setDataSource:", "UITableView.rectForSection:",
 	"UITableView.rectForHeaderInSection:", "UITableView.cellForRowAtIndexPath:", "UITableView.headerViewForSection:",
@@ -137,7 +138,7 @@ symbols = [
 	"UITextField.setFont:", "UITextField.setTextColor:", "UITextField.setBorderStyle:", "UITextField.setDelegate:",
 	"UITextField.setClearButtonMode:", "UITextInput.markedTextRange", "UITextInputTraits.setReturnKeyType:",
 	"UISlider.new", "UISlider.setMinimumValue:", "UISlider.setMaximumValue:", "UISlider.setValue:animated:", "UISlider.value",
-	"UISwitch.new", "UISwitch.setOn:animated:", "UISwitch.isOn",
+	"UISwitch.new", "UISwitch.setOn:animated:", "UISwitch.isOn", "UISwitch.setOnTintColor:",
 	"UISegmentedControl.new", "UISegmentedControl.removeAllSegments", "UISegmentedControl.insertSegmentWithTitle:atIndex:animated:",
 	"UISegmentedControl.numberOfSegments", "UISegmentedControl.setSelectedSegmentIndex:", "UISegmentedControl.selectedSegmentIndex",
 	"UIProgressView.new", "UIProgressView.setProgress:animated:", "UIProgressView.progress", "UIProgressView.setProgressTintColor:",
@@ -150,6 +151,8 @@ symbols = [
 	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:",
 	"UITraitCollection.traitCollectionWithUserInterfaceStyle:", "UITraitCollection.traitCollectionWithPreferredContentSizeCategory:",
 	"UITraitCollection.preferredContentSizeCategory", "UIContentSizeCategoryIsAccessibilityCategory", "UIContentSizeCategoryLarge",
+	"UIFont.fontNamesForFamilyName:", "UIFont.fontWithDescriptor:size:", "UIFontDescriptor.fontDescriptorWithFontAttributes:",
+	"UIFontDescriptor.fontDescriptorWithFamily:", "UIFontDescriptorTraitsAttribute", "UIFontWeightTrait",
 	"UIFont.systemFontOfSize:weight:", "UIFont.preferredFontForTextStyle:compatibleWithTraitCollection:",
 	"UIFontWeightRegular", "UIFontWeightMedium", "UIFontWeightSemibold", "UIFontWeightBold",
 	"UIControl.setContentHorizontalAlignment:", "UIView.setAccessibilityContainerType:",
@@ -235,6 +238,7 @@ NSSet = { types = ["NSSet"] }
 NSNotification = { types = ["NSNotification"] }
 UTType = { types = ["UTType"], retain = "CFRetain", release = "CFRelease" }
 UIFont = { types = ["UIFont"] }
+UIFontDescriptor = { types = ["UIFontDescriptor"] }
 UITouch = { types = ["UITouch"] }
 UIPress = { types = ["UIPress"] }
 UIWindowScene = { types = ["UIWindowScene", "UIScene"] }
@@ -316,6 +320,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSMutableDictionary.setObject:forKey:" = { parameters = { anObject = "handle:UIFont", aKey = "handle:NSString" } }
 "NSMutableDictionary.setValue:forKey:" = { parameters = { value = "nullable_handle:NSNumber" } }
 "NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:NSNull", key = "handle:NSString" } }
+"NSDictionary.dictionaryWithObject:forKey:" = { parameters = { object = "handle:NSMutableDictionary", key = "handle:NSString" } }
 "NSDictionary.objectForKey:" = { parameters = { aKey = "handle:NSString" }, result = "nullable_handle:NSNumber" }
 "NSBundle.objectForInfoDictionaryKey:" = { result = "nullable_handle:NSMutableDictionary" }
 "NSNotification.object" = { result = "nullable_handle:UIWindowScene" }
@@ -340,6 +345,8 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIKitRefreshTarget" } }
 "UIViewController.presentViewController:animated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 "UIViewController.dismissViewControllerAnimated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
+# Null gives the color of the system again, as its header says with `null_resettable`.
+"UIView.setTintColor:" = { parameters = { tintColor = "nullable_handle:UIColor" } }
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
 "UIView.setAccessibilityElementsBlock:" = { parameters = { accessibilityElementsBlock = "callback_fn:UIKitElementsAsked" } }
 UIAccessibilityPostNotification = { parameters = { argument = "nullable_handle:UIView" } }

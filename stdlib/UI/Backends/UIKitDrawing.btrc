@@ -18,8 +18,8 @@ class CanvasLine {
 	const f64 ascent;
 	const f64 descent;
 
-	CanvasLine(string text, Font font, SystemFonts fonts) {
-		CTLine line = CTLineCreateWithAttributedString(textInFont(text, fonts.of(TextFont.of(font)), true));
+	CanvasLine(string text, Font font, SystemFont shown) {
+		CTLine line = CTLineCreateWithAttributedString(textInFont(text, shown, true));
 		self.text = text;
 		self.font = font;
 		self.line = line;
@@ -185,7 +185,7 @@ class CanvasDrawing {
 				return self.lines.again(number);
 			}
 		}
-		return self.lines.add(CanvasLine(text, font, self.fonts));
+		return self.lines.add(CanvasLine(text, font, self.fonts.of(self.inks.fontOf(font))));
 	}
 
 	private CGImage? imageOf(Image picture) {

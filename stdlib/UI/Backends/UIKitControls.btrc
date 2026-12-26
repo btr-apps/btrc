@@ -277,7 +277,7 @@ UIButtonConfiguration buttonLook(ButtonPlace place) {
 
 /// Shows the title and the icon of a button, or the chosen option of a picker. In a toolbar it's a button of Liquid Glass, and one that
 /// has a color of its own is filled with it. In a row of a form a button is a row with a text in the color of the app, and a picker shows its option at the end.
-void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place) {
+void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, UIKitLook looks, ButtonPlace place) {
 	bool isPicker = kind == ControlKind.Picker;
 	bool isInRow = place == ButtonPlace.InRow;
 	string title = shownTitle(tree, handle, kind);
@@ -290,7 +290,7 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	}
 	TextFont font = tree.fontOf(handle);
 	if (!title.isEmpty) {
-		UIButtonConfiguration_setAttributedTitle(look, textInFont(title, fonts.of(font), false));
+		UIButtonConfiguration_setAttributedTitle(look, textInFont(title, looks.fonts.of(font), false));
 	}
 	f64 inset = isInRow ? insetOf(view) : BUTTON_SIDE;
 	UIButtonConfiguration_setTitleLineBreakMode(look, TRUNCATE_AT_END);
@@ -305,10 +305,10 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	if (own != null) {
 		UIButtonConfiguration_setBaseForegroundColor(look, shownColor(tree.foregroundInkOf(handle), own));
 	} else if (isInRow && isPicker) {
-		UIButtonConfiguration_setBaseForegroundColor(look, UIColor_secondaryLabelColor());
+		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shown(Ink.TextSecondary));
 	} else if (fill == null && tree.isDestructive(handle)) {
 		// The role alone changes nothing outside of a menu.
-		UIButtonConfiguration_setBaseForegroundColor(look, UIColor_systemRedColor());
+		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shown(Ink.Danger));
 	}
 	UIButton_setConfiguration(view, look);
 	UIControl_setContentHorizontalAlignment(view, !isInRow ? ALIGN_CENTER : isPicker ? ALIGN_TRAILING : ALIGN_LEADING);
@@ -379,20 +379,20 @@ void showSegments(ViewTree tree, Handle<View> handle, UIView view, u64 dirty) {
 }
 
 /// Shows how full a level is, in the color that warns when it's high.
-void showLevel(ViewTree tree, Handle<View> handle, UIView view, u64 dirty) {
+void showLevel(ViewTree tree, Handle<View> handle, UIView view, InkColors inks, u64 dirty) {
 	f64 low = tree.minValueOf(handle);
 	f64 span = tree.maxValueOf(handle) - low;
 	f64 now = (dirty & PROP_BIT_VALUE) != 0 ? tree.valueOf(handle) : tree.progressOf(handle);
 	f64 share = span > 0.0 ? Math.clamp((now - low) / span, 0.0, 1.0) : 0.0;
 	UIProgressView_setProgress_animated(view, f32(share), false);
-	UIColor? warning = share >= LEVEL_CRITICAL_RATIO ? UIColor_systemRedColor() : share >= LEVEL_WARNING_RATIO ? UIColor_systemOrangeColor() : null;
+	UIColor? warning = share >= LEVEL_CRITICAL_RATIO ? inks.shown(Ink.Danger) : share >= LEVEL_WARNING_RATIO ? inks.shown(Ink.Warning) : null;
 	UIProgressView_setProgressTintColor(view, warning);
 }
 
-void showText(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, u64 dirty) {
+void showText(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, UIKitLook look, u64 dirty) {
 	bool isLabel = kind == ControlKind.Label;
 	if ((dirty & PROP_BIT_FONT) != 0) {
-		UIFont font = fonts.of(tree.fontOf(handle)).font;
+		UIFont font = look.fonts.of(tree.fontOf(handle)).font;
 		if (isLabel) {
 			UILabel_setFont(view, font);
 		} else {
@@ -414,18 +414,25 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view,
 	if ((dirty & PROP_BIT_MOST_LINES) != 0 && isLabel) {
 		UILabel_setNumberOfLines(view, tree.mostLinesOf(handle));
 	}
-	Color? ink = (dirty & PROP_BIT_FOREGROUND) != 0 ? tree.foregroundOf(handle) : null;
-	if (ink != null) {
+	if ((dirty & PROP_BIT_FOREGROUND) != 0) {
+		Color? own = tree.foregroundOf(handle);
+		UIColor ink = own != null ? shownColor(tree.foregroundInkOf(handle), own) : look.inks.shown(Ink.TextPrimary);
 		if (isLabel) {
-			UILabel_setTextColor(view, shownColor(tree.foregroundInkOf(handle), ink));
+			UILabel_setTextColor(view, ink);
 		} else {
-			UITextField_setTextColor(view, shownColor(tree.foregroundInkOf(handle), ink));
+			UITextField_setTextColor(view, ink);
 		}
 	}
 }
 
+/// The fonts and the colors of a window.
+struct UIKitLook {
+	const SystemFonts fonts;
+	const InkColors inks;
+}
+
 /// Shows what `dirty` names of the node `handle` in its view. A button stands at `place`.
-void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place, UIKitMenuChoice? chosen, u64 dirty) {
+void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, UIKitLook look, ButtonPlace place, UIKitMenuChoice? chosen, u64 dirty) {
 	if ((dirty & PROP_BIT_VISIBLE) != 0) {
 		UIView_setHidden(view, !tree.isVisible(handle));
 	}
@@ -448,10 +455,10 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			if (kind == ControlKind.TextField && place == ButtonPlace.InRow) {
 				UITextField_setBorderStyle(view, FIELD_PLAIN);
 			}
-			showText(tree, handle, kind, view, fonts, dirty);
+			showText(tree, handle, kind, view, look, dirty);
 		case ControlKind.Button:
 			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
-				showButton(tree, handle, kind, view, fonts, place);
+				showButton(tree, handle, kind, view, look, place);
 			}
 		case ControlKind.Disclosure:
 			if ((dirty & (PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
@@ -459,7 +466,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			}
 		case ControlKind.Picker:
 			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND)) != 0) {
-				showButton(tree, handle, kind, view, fonts, place);
+				showButton(tree, handle, kind, view, look, place);
 			}
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0 && chosen != null) {
 				showOptions(tree, handle, view, chosen);
@@ -486,8 +493,8 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 				UIProgressView_setProgress_animated(view, f32(tree.progressOf(handle)), false);
 			}
 		case ControlKind.LevelIndicator:
-			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
-				showLevel(tree, handle, view, dirty);
+			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS | PROP_BIT_FOREGROUND)) != 0) {
+				showLevel(tree, handle, view, look.inks, dirty);
 			}
 		case ControlKind.Image:
 			if ((dirty & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0) {

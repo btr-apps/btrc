@@ -3,6 +3,7 @@
 //! On an iPhone a window is as large as the display. On an iPad a person makes it as large as they like, and UIKit tells its size.
 
 import Library.Geometry.Rect;
+import Library.Image.Color;
 import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitKeys};
 import Library.UI.Input.Keymap;
 import Library.UI.Services.UIKitMenuBar;
@@ -59,6 +60,8 @@ class UIKitWindow {
 	private UIKitSceneRefused? refused = null;
 	/// How far the keyboard reaches into the window from below.
 	private f64 keyboard = 0.0;
+	/// The theme that the app has chosen for the window, or null while the window has that of the system.
+	private ThemeMode? chosen = null;
 	/// Whether the window has asked for its place on the display.
 	private bool isShown = false;
 	private bool isClosed = false;
@@ -221,17 +224,36 @@ class UIKitWindow {
 		}
 	}
 
-	/// Whether the person has chosen the light or the dark appearance.
-	ThemeMode theme {
+	/// What the window shows: what the app has chosen, or else what the person has in the system.
+	ThemeMode theme { get => self.chosen || self.systemTheme; }
+
+	private ThemeMode systemTheme {
 		get {
-			bool isDark = UITraitCollection_userInterfaceStyle(UIView_traitCollection(self.root)) == STYLE_DARK;
-			return isDark && UIAccessibilityDarkerSystemColorsEnabled() ? ThemeMode.HighContrast : isDark ? ThemeMode.Dark : ThemeMode.Light;
+			UIWindowScene? scene = self.scene;
+			UITraitCollection traits = scene != null ? UIWindowScene_traitCollection(scene) : UITraitCollection_currentTraitCollection();
+			if (UITraitCollection_accessibilityContrast(traits) == CONTRAST_HIGH) {
+				return ThemeMode.HighContrast;
+			}
+			return UITraitCollection_userInterfaceStyle(traits) == STYLE_DARK ? ThemeMode.Dark : ThemeMode.Light;
 		}
 	}
 
-	/// Shows the window in `theme`, whatever the system has.
+	/// What decides which colors the system's own colors are now. More contrast is there in the light and in the dark appearance.
+	UITraitCollection traits { get => UIView_traitCollection(self.root); }
+
+	bool isDark { get => UITraitCollection_userInterfaceStyle(self.traits) == STYLE_DARK; }
+
+	/// Shows the window in `theme`, and follows the system from now on if that's what it has.
 	void setTheme(ThemeMode theme) {
-		UIView_setOverrideUserInterfaceStyle(self.win, theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+		self.chosen = theme == self.systemTheme ? null : theme;
+		UIView_setOverrideUserInterfaceStyle(self.win, self.chosen == null ? STYLE_OF_SYSTEM : theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+	}
+
+	/// Paints the ground, and gives the controls in the window the accent of the app, or the system's.
+	void paint(InkColors inks) {
+		Color? accent = inks.ownOf(Ink.Accent);
+		UIView_setBackgroundColor(self.root, inks.shown(Ink.Canvas));
+		UIView_setTintColor(self.win, accent != null ? uiColorOf(accent) : null);
 	}
 
 	/// Asks an iPad to take the window away. An iPhone has one window for an app, and keeps it.

@@ -1,0 +1,143 @@
+//! UIKitFields: the fields of a window that a person types in, and which of them has the keyboard.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Backends.{UIKitControls, UIKitFocus, UIKitPeers, UIKitWindow};
+import Library.UI.Input.Keymap;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+class UIKitFields {
+	/// Who gets what a person types.
+	@weak UISession? session = null;
+	private const UIKitWindow window;
+	private const UIKitKeyFocus keys;
+	/// The field that has the keyboard, or none.
+	private Handle<View> shown = Handle();
+
+	UIKitFields(UIKitWindow window, UIKitKeyFocus keys) {
+		self.window = window;
+		self.keys = keys;
+	}
+
+	private UISession? live {
+		get {
+			UISession? session = self.session;
+			return session == null || session.isClosed ? null : session;
+		}
+	}
+
+	bool isTyping { get => !self.shown.isNone; }
+
+	void forget(Handle<View> handle) {
+		self.shown = self.shown == handle ? Handle() : self.shown;
+	}
+
+	/// Gives the host the text of the field `handle`, unless it has it, or an input method still composes a character.
+	void takeText(ControlHost host, Handle<View> handle, UIView field) {
+		if (UITextInput_markedTextRange(field) != null) {
+			return;
+		}
+		string text = textOf(UITextField_text(field));
+		string known = host.tree.textOf(handle);
+		// UIKit shows a broken character as another one, and that alone changes nothing.
+		if (known != text && textOf(makeNSString(known)) != text) {
+			host.dispatchSetText(handle, text);
+		}
+	}
+
+	/// Goes to the next control if a field is about to get a tab. The keyboard on the screen of an iPad has a key for it, and types it
+	/// without a press of a key. Returns whether it was one.
+	@noThrow bool takesTab(NSString? typed) {
+		UISession? session = self.live;
+		if (session == null || typed == null) {
+			return false;
+		}
+		try {
+			bool isTab = NSString_length(typed) == 1 && i32(NSString_characterAtIndex(typed, 0)) == '\t';
+			if (isTab) {
+				self.keys.use(session, true);
+				session.pressKey(KeyChord(KeyName.of("tab")));
+			}
+			return isTab;
+		} catch (IError error) {
+			session.report(error);
+			return false;
+		}
+	}
+
+	/// Does what Return is for in the field `handle`, and puts the keyboard away if the field still has it.
+	@noThrow void endTyping(Handle<View> handle) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		try {
+			session.pressKey(KeyChord(KeyName.of("return")));
+			if (!session.isClosed && session.host.focusedHandle == handle) {
+				session.host.setFocus(Handle());
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Follows the keyboard of UIKit, which has come to the field `handle` or has left it.
+	@noThrow void followFocus(Handle<View> handle, bool isHere) {
+		UISession? session = self.live;
+		if (session == null || !session.host.tree.isValid(handle)) {
+			return;
+		}
+		try {
+			ControlHost host = session.host;
+			UIView? field = self.keys.viewOf(handle);
+			if (field == null) {
+				return;
+			}
+			if (isHere) {
+				if (self.shown != handle) {
+					self.shown = handle;
+					host.setFocus(handle);
+				}
+				return;
+			}
+			self.takeText(host, handle, field);
+			if (host.editedNode == handle) {
+				host.endTextEditing();
+			}
+			if (self.shown == handle) {
+				self.shown = Handle();
+				host.setFocus(Handle());
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.
+	void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
+		self.keys.show(self.live);
+		if (!isTextControl(peer.kind) || isFocused == (self.shown == handle)) {
+			return;
+		}
+		self.shown = isFocused ? handle : Handle();
+		if (isFocused) {
+			UIResponder_becomeFirstResponder(peer.view);
+		} else {
+			UIResponder_resignFirstResponder(peer.view);
+			self.window.takeKeys();
+		}
+	}
+
+	/// Gives the keyboard to what has the focus, after its view has come into a window or another one has gone.
+	@noThrow void giveKeys() {
+		try {
+			UIView? field = self.keys.viewOf(self.shown);
+			if (field == null) {
+				self.window.takeKeys();
+			} else if (!UIResponder_isFirstResponder(field)) {
+				UIResponder_becomeFirstResponder(field);
+			}
+		} catch (IError ignored) {}
+	}
+}

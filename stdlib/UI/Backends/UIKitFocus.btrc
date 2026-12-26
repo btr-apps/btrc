@@ -93,6 +93,11 @@ class UIKitKeyFocus {
 		}
 	}
 
+	UIView? viewOf(Handle<View> node) {
+		@ui Function<NodePeer?(Handle<View>)>? peerOf = self.peerOf;
+		return peerOf != null ? peerOf(node).view : null;
+	}
+
 	private NodePeer? focused(UISession? session) {
 		@ui Function<NodePeer?(Handle<View>)>? peerOf = self.peerOf;
 		return session != null && peerOf != null ? peerOf(session.host.focusedHandle) : null;

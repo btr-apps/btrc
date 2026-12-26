@@ -42,6 +42,18 @@ f64 textScaleNow() {
 	return UIFont_pointSize(UIFont_preferredFontForTextStyle(body)) / UIFont_pointSize(UIFont_preferredFontForTextStyle_compatibleWithTraitCollection(body, usual));
 }
 
+/// The font of `family` with this `weight` and `size`, or null when there is no such family here.
+UIFont? inFamily(string family, FontWeight weight, f64 size) {
+	NSString name = makeNSString(family);
+	if (NSArray_count(UIFont_fontNamesForFamilyName(name)) == 0) {
+		return null;
+	}
+	NSMutableDictionary traits = NSMutableDictionary_dictionaryWithCapacity(1);
+	NSMutableDictionary_setValue_forKey(traits, NSNumber_numberWithDouble(weightFor(weight)), UIFontWeightTrait());
+	UIFontDescriptor wanted = UIFontDescriptor_fontDescriptorWithFontAttributes(NSDictionary_dictionaryWithObject_forKey(traits, UIFontDescriptorTraitsAttribute()));
+	return UIFont_fontWithDescriptor_size(UIFontDescriptor_fontDescriptorWithFamily(wanted, name), size);
+}
+
 /// A font of the system as the person has it.
 class SystemFont {
 	/// What the app has asked for.
@@ -53,7 +65,11 @@ class SystemFont {
 
 	SystemFont(TextFont asked, f64 textScale) {
 		Font? role = asked.role;
-		UIFont font = role != null ? UIFont_preferredFontForTextStyle(styleFor(role)) : UIFont_systemFontOfSize_weight(asked.size * textScale, weightFor(asked.weight));
+		UIFont system = role != null ? UIFont_preferredFontForTextStyle(styleFor(role)) : UIFont_systemFontOfSize_weight(asked.size * textScale, weightFor(asked.weight));
+		// iOS has only the headline stronger than the usual text.
+		FontWeight weight = role == null ? asked.weight : role == Font.Headline ? FontWeight.Semibold : FontWeight.Regular;
+		string? family = asked.family;
+		UIFont font = family != null ? inFamily(family, weight, UIFont_pointSize(system)) || system : system;
 		self.asked = asked;
 		self.font = font;
 		self.lineHeight = UIFont_lineHeight(font);
@@ -61,7 +77,7 @@ class SystemFont {
 	}
 
 	bool isFor(TextFont asked) {
-		return self.asked.role == asked.role && self.asked.size == asked.size && self.asked.weight == asked.weight;
+		return self.asked.role == asked.role && self.asked.size == asked.size && self.asked.weight == asked.weight && self.asked.family == asked.family;
 	}
 }
 

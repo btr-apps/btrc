@@ -340,14 +340,14 @@ public class MenuBar {
 	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu
 	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
 	public void update() {
-		Vector<Command> all = commandsOfBar(self.commands);
+		i64 revision = self.commands.listRevision;
 		string? undo = self.commands.undoLabel;
 		string? redo = self.commands.redoLabel;
-		if (self.isClosed || self.shownRevision == self.commands.listRevision && self.shownUndo == undo && self.shownRedo == redo) {
+		if (self.isClosed || self.shownRevision == revision && self.shownUndo == undo && self.shownRedo == redo) {
 			return;
 		}
-		self.root.setRows(rowsAt("", all));
-		self.shownRevision = self.commands.listRevision;
+		self.root.setRows(rowsAt("", commandsOfBar(self.commands)));
+		self.shownRevision = revision;
 		self.shownUndo = undo;
 		self.shownRedo = redo;
 	}
