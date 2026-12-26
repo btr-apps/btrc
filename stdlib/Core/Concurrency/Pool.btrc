@@ -472,10 +472,15 @@ class Pool {
 		return Memory.atomicLoad(self.awake, i32(MemoryOrder.SequentiallyConsistent)) == 0;
 	}
 
-	/// What a `PoolRest` does. It looks again each millisecond, as no thread wakes another one for this.
+	/// What a `PoolRest` does. It looks again after a pause, as no thread wakes another one for this. The first pauses are short: a thread
+	/// that has just done the last job needs a few microseconds until it sleeps.
 	@noThrow @blocking(threadWait) @send private bool rest(i64 millis) {
-		for (i64 i = 0; i < millis && !self.isAtRest(); i += 1) {
-			Thread.wait(self.awake, Memory.atomicLoad(self.awake, i32(MemoryOrder.Relaxed)), 1000000);
+		i64 left = millis * 1000000;
+		i64 pause = 10000;
+		while (left > 0 && !self.isAtRest()) {
+			Thread.wait(self.awake, Memory.atomicLoad(self.awake, i32(MemoryOrder.Relaxed)), pause);
+			left -= pause;
+			pause = Math.min(pause * 2, 1000000);
 		}
 		return self.isAtRest();
 	}
