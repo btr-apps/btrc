@@ -298,7 +298,7 @@ class Win32Menus {
 
 	private void sign(Win32Painter painter, i32 character, f64 left, Rect area, Color ink, f64 opacity) {
 		SystemFont font = self.fonts.symbolsOf(MENU_SIGN);
-		painter.text(self.texts.of(characterOf(character), font), Point(left, (area.height - font.lineHeight) * 0.5), ink, opacity);
+		painter.text(self.texts.of(self.fonts.characterOf(character), font), Point(left, (area.height - font.lineHeight) * 0.5), ink, opacity);
 	}
 }
 
