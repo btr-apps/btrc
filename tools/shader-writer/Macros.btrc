@@ -89,7 +89,7 @@ class Macro {
 			}
 			string part = text.slice(at, end);
 			Vector<Form>? found = end > at + 1 ? self.argument(part, given) : null;
-			if (found != null && !found[0].isAtom) {
+			if (found != null && !found[0].isAtom && found[0].text.isEmpty) {
 				throw FormatError(f"'{self.name}': {part} has several parts, and '{text}' takes a word");
 			}
 			made.append(found == null ? part : found[0].text);

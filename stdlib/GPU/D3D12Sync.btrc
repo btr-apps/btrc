@@ -64,8 +64,8 @@ class D3D12Track {
 /// `GPUCommandCheck` has made sure that no command reads and writes a resource in two ways. Between commands, two
 /// reads need nothing and two unordered writes a barrier of their own.
 class D3D12SyncRecorder {
-	Vector<D3D12Track> used;
-	D3D12_RESOURCE_BARRIER barriers;
+	const Vector<D3D12Track> used;
+	const D3D12_RESOURCE_BARRIER barriers;
 	i64 count = 0;
 	i64 command = 1;
 
@@ -82,8 +82,9 @@ class D3D12SyncRecorder {
 	/// Notes that the command list uses a resource. One whose state never changes, a buffer in CPU memory, needs no more.
 	void track(D3D12Track t) {
 		if (!t.recording) {
-			t.save();
+			// In this order: one that is saved and not in the list would never be put back.
 			self.used.push(t);
+			t.save();
 		}
 	}
 

@@ -1,0 +1,158 @@
+//! CUDAKernels: compiles the kernels of a CUDA device, and finds out what each of their parameters takes.
+
+import Library.GPU.CUDAMemory;
+import Library.GPU.PTXSampling;
+import Library.GPU.RawCUDA;
+import Library.GPU.ResourceTable;
+import Library.GPU.ShaderModule;
+
+const i32 CUDA_MAX_ARGUMENTS = 16;
+const i64 CUDA_VALUE_BYTES = 128;
+// A texture is a table with an object for each parameter that a kernel can have, and the bits that its alpha gets behind them.
+// See `ptxInputs` in spec/targets/ptx.btrd.
+const i64 CUDA_ALPHA_PLACE = 128;
+const i64 CUDA_TEXTURE_BYTES = 136;
+const i64 CUDA_SAMPLER_BYTES = 8;
+const i64 CUDA_LOG_BYTES = 8192;
+const i32 CUDA_JIT_ERROR_LOG = 5;
+const i32 CUDA_JIT_ERROR_LOG_BYTES = 6;
+const i32 CUDA_KERNEL_MAX_THREADS = 0;
+const i32 CUDA_KERNEL_SHARED_BYTES = 1;
+
+class CUDAKernel implements ICUDAResource {
+	const CUmodule code;
+	const CUfunction entry;
+	u32 groupX;
+	u32 groupY;
+	u32 groupZ;
+	/// What each parameter takes, in their order.
+	const Vector<GPUBindingNeed> parameters;
+	public i64 used { get; set; } = 0;
+
+	CUDAKernel(CUmodule code, CUfunction entry, Vector<GPUBindingNeed> parameters, ShaderReflection shader) {
+		self.code = code;
+		self.entry = entry;
+		self.parameters = parameters;
+		self.groupX = u32(shader.workgroupX);
+		self.groupY = u32(shader.workgroupY);
+		self.groupZ = u32(shader.workgroupZ);
+	}
+
+	public void release() {
+		cuModuleUnload(self.code);
+	}
+}
+
+/// Compiles PTX with the driver, whose words about a mistake go into the error.
+class CUDACompiler {
+	private const CUDAChunk log = CUDAChunk(CUDA_LOG_BYTES);
+	// Two options, and a value for each: where the log goes, and how many bytes it can have.
+	private MemoryRange<i32> options = MemoryRange.allocate<i32>(2);
+	private const CUDAParamArray values = CUDAParamArray(2);
+
+	CUDACompiler() {
+		self.options[0] = CUDA_JIT_ERROR_LOG;
+		self.options[1] = CUDA_JIT_ERROR_LOG_BYTES;
+		self.values.set(0, self.log.memory);
+	}
+
+	private CUmodule load(const MemoryRange<u8> code, string name) {
+		// PTX is text and has to end in a zero.
+		MemoryRange<u8> image = MemoryRange.allocate<u8>(code.length + 1);
+		image.copyRange(0, code, 0, code.length);
+		self.log.view.writeU64At(0, 0);
+		// The driver puts the length of what it wrote in place of the size.
+		self.values.setNumber(1, u64(CUDA_LOG_BYTES));
+		try {
+			CUmodule? made = cuModuleLoadDataEx(image, 2, self.options, self.values);
+			if (made != null) {
+				return made;
+			}
+		} catch (PlatformError e) {
+			string said = self.said();
+			if (said.isEmpty) {
+				throw e;
+			}
+			throw InvalidArgumentError(f"CUDA can't compile {name}: {said}");
+		}
+		throw StateError("CUDA loaded no module");
+	}
+
+	/// What the driver wrote.
+	private string said() {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(CUDA_LOG_BYTES);
+		self.log.view.copyBytesRangeAt(0, bytes, 0, CUDA_LOG_BYTES);
+		i64 end = 0;
+		while (end < bytes.length && bytes[end] != 0) {
+			end += 1;
+		}
+		return string.fromBytes(bytes.sliceTo(end)).trim();
+	}
+
+	/// Compiles `shader`, and adds to `facts` what the driver and the text tell of it.
+	CUDAKernel compile(ShaderModule shader, GPUPipelineFacts facts) {
+		string name = shader.entryPoint;
+		string? text = shader.sourceText;
+		const MemoryRange<u8>? words = text?.toBytes();
+		const MemoryRange<u8>? code = shader.binaryBytes || words;
+		if (code == null || code.isEmpty) {
+			throw InvalidArgumentError("a CUDA pipeline needs PTX or a cubin");
+		}
+		CUmodule loaded = self.load(code, name);
+		try {
+			CUfunction? entry = cuModuleGetFunction(loaded, name);
+			if (entry == null) {
+				throw StateError(f"CUDA found no kernel '{name}'");
+			}
+			i64 threads = i64(shader.reflection.workgroupX) * i64(shader.reflection.workgroupY) * i64(shader.reflection.workgroupZ);
+			i64 most = i64(cuFuncGetAttribute(CUDA_KERNEL_MAX_THREADS, entry));
+			if (threads > most) {
+				throw InvalidArgumentError(f"{name} has {threads} threads in a workgroup, and this device has registers for {most} of them");
+			}
+			Vector<GPUBindingNeed> parameters = parametersOf(entry, shader.reflection);
+			if (text != null) {
+				PTXSampling(text).addTo(parameters);
+			}
+			facts.addNeeds(shader.reflection, BindingStage.First);
+			facts.compiled(parameters);
+			facts.workgroupBytes = i64(cuFuncGetAttribute(CUDA_KERNEL_SHARED_BYTES, entry));
+			return CUDAKernel(loaded, entry, facts.needs, shader.reflection);
+		} catch (IError e) {
+			cuModuleUnload(loaded);
+			throw e;
+		}
+	}
+}
+
+/// What `entry` needs for each parameter. CUDA tells how many bytes one has, and `shader` whether it's a texture or a sampler.
+Vector<GPUBindingNeed> parametersOf(CUfunction entry, ShaderReflection shader) {
+	i64 count = cuFuncGetParamCount(entry);
+	if (count > i64(CUDA_MAX_ARGUMENTS)) {
+		throw InvalidArgumentError(f"the CUDA kernel '{shader.entryPoint}' has {count} parameters, and there are {CUDA_MAX_ARGUMENTS} slots");
+	}
+	Vector<GPUBindingNeed> needs = [];
+	for (i32 i = 0; i64(i) < count; i += 1) {
+		var (_, size) = cuFuncGetParamInfo(entry, i64(i));
+		string what = f"parameter {i} of the CUDA kernel '{shader.entryPoint}' has {size} bytes";
+		ShaderBindingKind kind = ShaderBindingKind.Buffer;
+		for binding in shader.bindings {
+			if (binding.slot == i && slotKindOf(binding.kind) != SlotKind.Buffer) {
+				kind = binding.kind;
+			}
+		}
+		switch (slotKindOf(kind)) {
+			case SlotKind.Buffer:
+				if (size > CUDA_VALUE_BYTES) {
+					throw InvalidArgumentError(f"{what}, and a slot passes at most {CUDA_VALUE_BYTES}: put the data in a buffer");
+				}
+				needs.push(GPUBindingNeed(BindingStage.First, i, kind, false, parameterBytes = size));
+			case SlotKind.Texture, SlotKind.Sampler:
+				i64 passed = slotKindOf(kind) == SlotKind.Texture ? CUDA_TEXTURE_BYTES : CUDA_SAMPLER_BYTES;
+				if (size != passed) {
+					throw InvalidArgumentError(f"{what}, and gets {passed} for a {passed == CUDA_TEXTURE_BYTES ? "texture" : "sampler"}");
+				}
+				needs.push(GPUBindingNeed(BindingStage.First, i, kind, true));
+		}
+	}
+	return needs;
+}

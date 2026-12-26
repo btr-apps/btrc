@@ -101,6 +101,19 @@ def vulkan_drivers() -> list[str | None]:
     return [None, lavapipe]
 
 
+def vulkan_layer(tmp: Path) -> dict[str, str]:
+    """The settings for Khronos' validation layer, which writes to `layer.txt`, if this computer has it. It also looks for
+    memory that two commands use without a barrier in between.
+    """
+    layers = Path("/run/opengl-driver/share/vulkan/explicit_layer.d")
+    if not (layers / "VkLayer_khronos_validation.json").exists():
+        return {}
+    settings = {"debug_action": "VK_DBG_LAYER_ACTION_LOG_MSG", "log_filename": tmp / "layer.txt", "report_flags": "error", "validate_sync": "true"}
+    file = tmp / "vk_layer_settings.txt"
+    file.write_text("".join(f"khronos_validation.{name} = {value}\n" for name, value in settings.items()))
+    return {"VK_LAYER_PATH": str(layers), "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation", "VK_LAYER_SETTINGS_PATH": str(file)}
+
+
 def vulkan_headers(tmp: Path) -> Path:
     """The headless extension is absent from the shipped declarations. Read the SDK for this test binding.
     When the NDK supplies Vulkan, leave the other system headers to the host compiler.

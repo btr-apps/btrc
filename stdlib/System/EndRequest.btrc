@@ -1,0 +1,113 @@
+//! EndRequest: what this program does when the system or its user asks it to end.
+
+import Library.Core.Concurrency.{Atomic, MainQueue, Mutex, Task};
+import Library.Core.Time.{Clock, Duration};
+import Library.System.Process;
+import Library.System.ProcessFacts;
+import Library.System.ProcessTable;
+import Library.System.Signal;
+import Library.System.SignalListener;
+
+/// A Ctrl-C that comes sooner after the first request belongs to it: some programs pass on to their children what the terminal has sent
+/// to them already.
+const i64 SAME_REQUEST_MILLIS = 500;
+
+/// Waits for the signals that ask for the end, on a thread of its own.
+class EndListener {
+	@closes private const SignalListener signals = SignalListener();
+	private const Atomic<bool> isImpatient = Atomic<bool>(false);
+
+	EndListener() {}
+
+	/// The thread is done. If the user doesn't want to wait, the program ends as if nobody had listened.
+	~EndListener() {
+		self.signals.close();
+		if (self.isImpatient.get()) {
+			try {
+				ProcessFacts? own = readProcessFacts(Process.pid());
+				if (own != null) {
+					signalProcess(own, Signal.SIGINT);
+				}
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Hands on the first request, and returns when the user presses Ctrl-C after that.
+	@send @blocking(threadWait) void listen() {
+		self.signals.next();
+		i64 asked = Clock.monotonicMillis();
+		EndRequest.send();
+		while (self.signals.next() != Signal.SIGINT || Clock.monotonicMillis() - asked < SAME_REQUEST_MILLIS) {}
+		self.isImpatient.set(true);
+	}
+}
+
+/// Keeps the queue of the main thread that the request comes by, once the program has a function for its end.
+class EndQueue {
+	MainQueue<bool>? queue = null;
+
+	EndQueue() {}
+}
+
+/// What this program does when it's asked to end: finish what it has begun, save what it holds, and then return from `main`.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.MainQueue;
+/// import Library.System.{EndRequest, Process};
+///
+/// void main() {
+/// 	Vector<string> notes = [];
+/// 	EndRequest.handle(() => { notes.push("saved"); });
+/// 	Process.run("kill", [f"{Process.pid()}"]);
+/// 	while (notes.isEmpty) {
+/// 		MainThread.waitForValues(1000000000);
+/// 	}
+/// 	Console.print(notes[0]); // => saved
+/// }
+/// ```
+public class EndRequest {
+	private static EndQueue kept = EndQueue();
+	private static Mutex<MainSender<bool>?> sender = Mutex<MainSender<bool>?>(null);
+	private static Atomic<bool> isAsked = Atomic<bool>(false);
+
+	/// From now on `finish` runs when the program is asked to end, and the program goes on until `main` returns. It runs once, on the main
+	/// thread, between two frames or in `MainThread.waitForValues`. So the main thread has to come by there: a program that waits for
+	/// something else for long uses a `SignalListener` on another thread.
+	///
+	/// The system asks with Ctrl-C (`SIGINT`), with `SIGTERM`, and with `SIGHUP` when the terminal is closed. A console on Windows tells of
+	/// the same, and of the end of the session, and Windows then waits five seconds at the most. What a system tells the windows of an app
+	/// comes from the app's window. Another Ctrl-C, half a second after the first request or later, ends the program at once.
+	///
+	/// Call this at the start of `main`, and once. Throws a `StateError` where `SignalListener` does: while one is open, and on Linux and
+	/// Android once the program has a second thread. In a browser nothing asks but `send`.
+	public static void handle(Function<void()> finish) {
+		if (EndRequest.kept.queue != null) {
+			throw StateError("this program has a function for its end already");
+		}
+		try {
+			EndListener listener = EndListener();
+			spawn(() => {
+				listener.listen();
+			}).detach();
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.Unsupported) {
+				throw e;
+			}
+		}
+		MainQueue<bool> queue = MainQueue<bool>((isAsked) => {
+			finish();
+		});
+		EndRequest.kept.queue = queue;
+		EndRequest.sender.lock().value = queue.sender;
+	}
+
+	/// Asks this program to end, as the system does. A window that hears of the end of the session calls this. Only the first request
+	/// counts, from any thread. Returns false if the program has no function for its end.
+	@send public static bool send() {
+		MainSender<bool>? sender = EndRequest.sender.lock().value;
+		if (sender != null && EndRequest.isAsked.trySet(false, true)) {
+			sender.send(true);
+		}
+		return sender != null;
+	}
+}

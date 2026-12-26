@@ -1,17 +1,45 @@
 //! CUDAMemory: which submitted work the GPU has finished, and the memory that data passes through on its
 //! way to the GPU.
 
+import Library.GPU.DeviceLoss;
 import Library.GPU.RawCUDA;
 
 const i32 CUDA_SUCCESS = 0;
 const i32 CUDA_ERROR_NOT_READY = 600;
 const i64 CUDA_MAX_MARKS = 64;
 const i64 CUDA_CHUNK_BYTES = 1048576;
+// After so many submissions without a write in it, a larger chunk is let go.
+const i64 CUDA_IDLE_MARKS = 8;
+
+/// Something that the driver made and that the GPU may still use after the program has closed it.
+interface ICUDAResource {
+	/// The mark after the last work that uses it.
+	i64 used { get; }
+
+	void release();
+}
+
+class CUDABuffer implements ICUDAResource {
+	u64 address;
+	i64 byteLength;
+	public i64 used { get; set; } = 0;
+	/// The mark after the last work that may write it.
+	i64 written = 0;
+
+	CUDABuffer(u64 address, i64 byteLength) {
+		self.address = address;
+		self.byteLength = byteLength;
+	}
+
+	public void release() {
+		cuMemFree(self.address);
+	}
+}
 
 /// Events in the stream, called marks and numbered from 1. The GPU reaches them in order.
-class CUDATimeline {
-	CUstream stream;
-	Vector<CUevent> events;
+class CUDATimeline implements IGPULossReader {
+	const CUstream stream;
+	const Vector<CUevent> events;
 	i64[CUDA_MAX_MARKS] tickets = [0; CUDA_MAX_MARKS];
 	i64 placed = 0;
 	i64 reached = 0;
@@ -19,6 +47,7 @@ class CUDATimeline {
 	i64 submittedTicket = 0;
 	// Whether the stream has work after the last mark.
 	bool unmarked = false;
+	Vector<ICUDAResource> closed = [];
 
 	CUDATimeline(CUstream stream) {
 		Vector<CUevent> made = Vector<CUevent>(CUDA_MAX_MARKS);
@@ -49,6 +78,12 @@ class CUDATimeline {
 		self.unmarked = false;
 	}
 
+	/// After an error that breaks its context, CUDA gives the same one for all that is asked of a stream.
+	public PlatformError? lossBehind(PlatformError failure) {
+		i32 status = cuStreamQuery(self.stream);
+		return status == CUDA_SUCCESS || status == CUDA_ERROR_NOT_READY ? null : PlatformError(failure.operation, status, kind = ErrorKind.Other);
+	}
+
 	void poll() {
 		while (self.reached < self.placed) {
 			i64 slot = self.reached % CUDA_MAX_MARKS;
@@ -57,7 +92,7 @@ class CUDATimeline {
 				return;
 			}
 			if (status != CUDA_SUCCESS) {
-				throw PlatformError("cuEventQuery", status);
+				throw PlatformError("cuEventQuery", status, kind = ErrorKind.Other);
 			}
 			self.completedTicket = self.tickets[slot];
 			self.reached += 1;
@@ -89,11 +124,31 @@ class CUDATimeline {
 	void waitForAll() {
 		self.waitFor(self.unmarked ? self.next : self.placed);
 	}
+
+	/// Releases `resource` now if the GPU has finished with it, or else later.
+	void close(ICUDAResource resource) {
+		if (resource.used <= self.reached) {
+			resource.release();
+		} else {
+			self.closed.push(resource);
+		}
+	}
+
+	/// Releases what was closed and the GPU has finished with.
+	void releaseFinished() {
+		self.closed.removeWhere((old) => {
+			if (old.used > self.reached) {
+				return false;
+			}
+			old.release();
+			return true;
+		});
+	}
 }
 
 /// Memory of the CPU that the GPU copies from and to. Its address is the same for both.
 class CUDAChunk {
-	CUDAHostSlot memory;
+	const CUDAHostSlot memory;
 	ForeignWriteView view;
 	u64 address;
 	i64 length;
@@ -113,8 +168,8 @@ class CUDAChunk {
 /// Chunks that writes go through, so that they don't wait for the GPU. A chunk is used again once the GPU
 /// has read all of it.
 class CUDAStaging {
-	CUDATimeline timeline;
-	Vector<CUDAChunk> chunks;
+	const CUDATimeline timeline;
+	const Vector<CUDAChunk> chunks;
 	i64 current = 0;
 
 	CUDAStaging(CUDATimeline timeline) {
@@ -148,31 +203,15 @@ class CUDAStaging {
 		return made;
 	}
 
-	/// Lets go of idle chunks that one large write needed.
+	/// Lets go of larger chunks that no write has needed for some submissions.
 	void trim() {
 		for (i64 i = self.chunks.length - 1; i > 0; i -= 1) {
 			CUDAChunk chunk = self.chunks[i];
-			if (chunk.length > CUDA_CHUNK_BYTES && chunk.mark <= self.timeline.reached) {
+			if (chunk.length > CUDA_CHUNK_BYTES && chunk.mark + CUDA_IDLE_MARKS <= self.timeline.reached) {
 				cuMemFreeHost(chunk.memory);
 				self.chunks.removeAt(i);
 				self.current = 0;
 			}
-		}
-	}
-}
-
-/// GPU memory or a module that the GPU may still use until it reaches `mark`.
-struct CUDARetired {
-	i64 mark;
-	u64 memory;
-	CUmodule? code;
-
-	void release() {
-		CUmodule? code = self.code;
-		if (code != null) {
-			cuModuleUnload(code);
-		} else {
-			cuMemFree(self.memory);
 		}
 	}
 }

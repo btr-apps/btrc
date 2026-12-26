@@ -62,6 +62,7 @@ public class MetalBackend implements IGPUBackend {
 		self.adapterInfo = adapterInfo;
 		self.limits = limits;
 		GPUResourceTable table = GPUResourceTable();
+		table.loss.reader = encoder.batch.tracker;
 		table.features.vertexStorageWrites = encoder.gpu.writesFromDraws;
 		table.features.pixelStorageWrites = encoder.gpu.writesFromDraws;
 		self.resources = table;
@@ -72,7 +73,7 @@ public class MetalBackend implements IGPUBackend {
 		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
 		MTLSize most = MTLDevice_maxThreadsPerThreadgroup(dev);
 		// Apple states no smaller number for the product than for a side.
-		return GPULimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes);
+		return GPULimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes, maxComputeWorkgroupStorageBytes = i64(MTLDevice_maxThreadgroupMemoryLength(dev)));
 	}
 
 	/// Opens the system's GPU.
@@ -104,6 +105,7 @@ public class MetalBackend implements IGPUBackend {
 	@realtime public GPULimits limits { get; private set; }
 	@realtime public GPUResourceTable resources { get; private set; }
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@realtime public GPUCounts added { get; private set; } = GPUCounts();
 
 	public GPUFormatSupport formatSupport(GPUFormat format) {
 		MetalEncoder open = self.requireOpen("ask for a format");
@@ -154,7 +156,7 @@ public class MetalBackend implements IGPUBackend {
 		}
 	}
 
-	private Handle<GPUComputePipeline> addCompute(MetalEncoder open, MTLObject function, GPUPipelineFacts facts, i32 x, i32 y, i32 z) {
+	private Handle<GPUComputePipeline> addCompute(MetalEncoder open, ShaderModule shader, MTLObject function, GPUPipelineFacts facts, i32 x, i32 y, i32 z) {
 		var (pso, reflection, err) = MTLDevice_newComputePipelineStateWithFunction_options_reflection_error(open.device, function, MTL_PIPELINE_OPTION_BINDING_INFO);
 		if (pso == null) {
 			string reason = describeError(err);
@@ -168,9 +170,11 @@ public class MetalBackend implements IGPUBackend {
 			throw StateError("Metal doesn't tell what the function of the compute pipeline reads");
 		}
 		Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
-		addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), BindingStage.First);
+		u64 bytes = addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), BindingStage.First);
+		self.shaderCache.addSampling(found, shader, BindingStage.First);
 		facts.compiled(found);
-		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, x, y, z);
+		facts.workgroupBytes = i64(MTLComputePipelineState_staticThreadgroupMemoryLength(pso));
+		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, bytes, x, y, z);
 		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
 		self.objects.computePipelines[id] = entry;
 		return id;
@@ -241,7 +245,8 @@ public class MetalBackend implements IGPUBackend {
 		if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 			usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
 		}
-		if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
+		// A new depth texture gets its zeros from a render pass.
+		if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(desc.format)) {
 			usage |= MTL_TEXTURE_USAGE_RENDER_TARGET;
 		}
 		MTLTextureDescriptor_setUsage(out, usage);
@@ -290,6 +295,7 @@ public class MetalBackend implements IGPUBackend {
 		PoolRef? pool = pushPool();
 		try {
 			self.cmdBuffersCount += 1;
+			self.added += GPUCounts(copies = hasStencil(desc.format) ? 2 : 1);
 			if (hasStencil(desc.format)) {
 				return readMetalDepthStencilMipBytes(open.device, open.batch, entry, mipLevel, layer);
 			}
@@ -323,7 +329,7 @@ public class MetalBackend implements IGPUBackend {
 		PoolRef? pool = pushPool();
 		try {
 			MTLObject made = buildMetalSampler(open.device, desc);
-			Handle<GPUSampler> id = self.resources.addSampler();
+			Handle<GPUSampler> id = self.resources.addSampler(desc);
 			self.objects.samplers[id] = made;
 			return id;
 		} finally {
@@ -371,7 +377,7 @@ public class MetalBackend implements IGPUBackend {
 			MTLObject function = self.shaderCache.resolveFunction(open.device, self.libraries, shader, constants);
 			GPUPipelineFacts facts = GPUPipelineFacts();
 			facts.addNeeds(shader.reflection, BindingStage.First);
-			return self.addCompute(open, function, facts, x, y, z);
+			return self.addCompute(open, shader, function, facts, x, y, z);
 		} finally {
 			drainPool(pool);
 		}
@@ -417,12 +423,13 @@ public class MetalBackend implements IGPUBackend {
 	}
 
 	/// The drawable of `frame` is shown by the same Metal command buffer, so `present` has nothing left to submit.
-	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		MetalEncoder open = self.requireOpen("submit");
 		PoolRef? pool = pushPool();
 		try {
 			open.batch.begin();
-			open.encode(cmdBuf);
+			GPUCounts filling = zeros == null ? GPUCounts() : open.encode(zeros);
+			GPUCounts counts = open.encode(cmdBuf);
 			MTLObject? drawable = null;
 			if (frame != null) {
 				MetalSwapchainState? chain = self.objects.swapchains[frame.textureId];
@@ -431,7 +438,8 @@ public class MetalBackend implements IGPUBackend {
 			if (open.batch.commit(fenceTicket, drawable)) {
 				self.cmdBuffersCount += 1;
 			}
-			self.executed += open.counts;
+			self.executed += counts;
+			self.added += filling;
 		} finally {
 			open.batch.abort();
 			drainPool(pool);
