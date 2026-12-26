@@ -21,7 +21,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import reader, scheduler, toolchain
+from . import installed, reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
@@ -59,7 +59,7 @@ class Run:
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
         self.early = self.spare = self.answering = None  # `spare` is the early compiler until a file has it
-        self.others, self.outputs = {}, {}
+        self.others, self.outputs, self.begun = {}, {}, False  # `begun`: with the graph of the standard library
 
     def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value = [], 0, {}
@@ -181,13 +181,16 @@ class Run:
                 self.canon[path] = self.stamps[path][4]
 
     def prepare(self) -> tuple[list, dict]:
-        """Hashes the packages' sources, and loads the last build's graph if the engine and
-        language are the ones that made it."""
-        self.listing = dict(self.inputs.packages)
+        """Hashes the packages' sources, and loads the last build's graph if the engine and language are the ones that
+        made it. Without one a build begins with the graph of the standard library, if there is that."""
+        self.listing, found = dict(self.inputs.packages), self.graph
+        if self.last is None or self.last.get("identity") != self.identity:
+            found = installed.begin(self)
+            self.begun = found is not None
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ([], {})
+        return found or ([], {})
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
@@ -200,7 +203,11 @@ class Run:
             engine.change(("file", path), self.digests.get(path))
         if self.tools:
             engine.change(("compiler",), self.tools[2])
+        elif self.begun:
+            engine.forced.add(("compiler",))
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
+        if self.begun:  # which modules there are depends on the packages that this one uses
+            engine.forced.add(("table",))
         if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.tools[1]:
             engine.force(("toolchain",))
         for path, entry in self.outputs.items():
@@ -210,6 +217,8 @@ class Run:
     def save(self, value: dict, steps: list) -> None:
         """Saves the graph and the record, and deletes the outputs of nodes that are gone or that ran
         without writing them, like the target file of a module that now has errors."""
+        if self.begun:
+            self.engine.keep(("build",))
         self.engine.prune({("build",)})
         graph = self.engine.graph
         for path, entry in list(self.outputs.items()):
@@ -245,6 +254,7 @@ class Run:
 
     def display(self, path: str) -> str:
         """The path a diagnostic shows: from the package's folder, or from this repository for its own files."""
+        path = os.path.join(self.package, path)
         under = any((path + os.sep).startswith(root + os.sep) for root in self.roots)
         return os.path.relpath(path, self.package if under else ROOT)
 
@@ -254,6 +264,7 @@ class Run:
 
     def write(self, path: str, data: bytes, executable: bool = False) -> None:
         """Writes a build output unless the file already has those bytes, and records which node wrote it."""
+        path = os.path.join(self.package, path)
         data_digest = digest(data)
         entry = self.outputs.get(path)
         stamp = entry and entry[:3]
@@ -266,7 +277,7 @@ class Run:
 
     def load(self, path: str) -> str:
         """Reads a file, and returns the hash of what is in it now."""
-        with open(path, "rb") as file:
+        with open(os.path.join(self.package, path), "rb") as file:
             self.loaded[path] = file.read()
         self.reads += 1
         return digest(self.loaded[path])
@@ -279,16 +290,18 @@ class Run:
     def read(self, path: str) -> str:
         """The text of a source or of a file that btrc made. It's the one that has the hash which the build uses."""
         if path not in self.loaded:
-            if self.digests.get(path, self.outputs.get(path, [None] * 4)[3]) not in (None, self.load(path)):
+            made = self.outputs.get(os.path.join(self.package, path), [None] * 4)
+            if self.digests.get(path, made[3]) not in (None, self.load(path)):
                 raise Again(path)
         return self.loaded[path].decode()
 
     # Leaves
 
     def scoped_dir(self, kind: str, root: str) -> str:
-        """Writable target- and package-scoped build subdirectory, such as `bindings`."""
-        base = Path(self.output) / kind / self.target_name
-        return str(base if root == self.package else (base / f"dep-{digest(root.encode())[:12]}"))
+        """The folder in the build folder with what is made for a package and a target, such as its `bindings`. It is
+        named from the package that is built, so that a file of a library has one name whoever uses the library."""
+        base = os.path.join("build", kind, self.target_name)
+        return base if root == self.package else os.path.join(base, f"dep-{digest(root.encode())[:12]}")
 
     def fetched(self, root: str) -> bool:
         """Whether a package came from a repository."""

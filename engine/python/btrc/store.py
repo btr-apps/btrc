@@ -12,6 +12,8 @@
 
 BTRC_SHARED_STORE can name a second store, which a build looks into for what its own doesn't have and never writes.
 So a build whose own store is empty makes only what is new, as each test does with one store that has Core's results.
+An installed btrc has such a store beside it, in built/store. It has what installed.py makes: `graphs/<id>`, the graph
+of a check of the standard library, and the parse of each of its files.
 
 Entries are written under a temporary name and renamed into place, and one key always names the
 same bytes, so builds running at the same time can share a store without a lock. Bytes that
@@ -32,9 +34,10 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .build import Damaged, kept, opened, packed, stamp_of
+from .build import ROOT, Damaged, kept, opened, packed, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
+INSTALLED = [store for store in [os.path.join(ROOT, "built", "store")] if os.path.isdir(store)]
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
 
 
@@ -48,8 +51,8 @@ def key(*parts: object) -> str:
 
 
 def places(store: str | Path, *name: str) -> list[str]:
-    """Where a file of a store can be: in the store itself, and in the shared one if there is one."""
-    return [os.path.join(each, *name) for each in (store, os.environ.get("BTRC_SHARED_STORE")) if each]
+    """Where a file of a store can be: in the store itself, in the shared one, and in the one of an installed btrc."""
+    return [os.path.join(each, *name) for each in (store, os.environ.get("BTRC_SHARED_STORE"), *INSTALLED) if each]
 
 
 def saved(store: str | Path, *name: str) -> object:

@@ -36,16 +36,18 @@ from .store import Store
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
-# What an edit of a file usually leaves as it was, and most of a program reads. A build settles the first group of
-# these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one of its
-# own or a later group, not even through others: if a new one does, `Engine.mark` ends the build that would be wrong,
-# and tests/test_edits.py fails. This is for edits after which the package has the same modules.
-FIRST = ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",)
+# What an edit of a file, or a new one, usually leaves as it was, and most of a program reads. A build settles the first
+# group of these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one
+# of its own or a later group, not even through others: if a new one does, `Engine.mark` ends the build that would be
+# wrong, and tests/test_edits.py fails. This is for changes that begin with one of the queries in BEGIN.
+BEGIN = {"parse", "package", "table", "compiler"}
+FIRST = (("package", "compiler"), ("bind entry",), ("table",), ("home", "module"),
+         ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",))
 
 # The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
 # file's own queries read. The others say what the file is for the rest of the program.
-EACH = {"file", "declarations", "diagnostics", "text", "object", "instances", "instance objects", "harmless", "keeps",
-        "libraries", "bind entry"}
+EACH = {"file", "home", "module", "declarations", "diagnostics", "text", "object", "instances", "instance objects",
+        "harmless", "keeps", "libraries", "bind entry"}
 OWN = {"parse", "declaration", "check", "check uses", "forward", "used", "used instance", "module effects"}
 
 
@@ -184,7 +186,8 @@ class Engine:
 
     def run(self, root: tuple, first: tuple = ()):
         readers = [each for node in self.changed for each in self.graph[node][DEPENDENTS]]
-        first = first if all(each[0] == "parse" for each in readers) else ()
+        readers += [node for node in self.forced if node not in self.maybe]
+        first = first if all(each[0] in BEGIN for each in readers) else ()
         self.changed, self.held = [], {name: [] for names in first for name in names}
         self.mark(readers)
         self.ready.append((self.settled(root, first), None))
@@ -321,6 +324,17 @@ class Engine:
         """Nodes a change may have reached that this build never asked for. They stay maybe stale, so
         a later build that asks for them checks them first."""
         return [node for node in self.maybe if node not in self.done and node in self.graph]
+
+    def keep(self, root: tuple) -> None:
+        """Deletes all nodes that a root doesn't need, after a build that began with a graph for more than its own."""
+        found, pending = {root: None}, [root]
+        while pending:
+            pending += (new := [each for each in self.graph[pending.pop()][DEPENDENCIES] if each not in found])
+            found.update(dict.fromkeys(new))
+        nodes, self.graph = self.graph, Graph({})
+        for node in found:
+            value, dependencies, dependents, *rest = nodes[node]
+            self.graph[node] = [value, dependencies, {each: None for each in dependents if each in found}, *rest]
 
     def prune(self, roots: set) -> list[tuple]:
         """Deletes nodes nothing reads any more, like the functions of a deleted file, and returns them."""

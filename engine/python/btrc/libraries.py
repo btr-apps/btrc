@@ -188,7 +188,7 @@ def c_source(run, root: str, name: str, flags: str):
                        key("c source", run.code("libraries.py", "toolchain.py"), run.target_name, compiler, name,
                            [flag.replace(root, ".") for flag in flags], named), process=True,
                        reads={each: run.stamps.get(each) for each in reads})
-    made = os.path.join(run.scoped_dir("native", root), f"{name}{run.profile and '.'}{run.profile}.o")
+    made = os.path.join(run.package, run.scoped_dir("native", root), f"{name}{run.profile and '.'}{run.profile}.o")
     run.write(made, output)
     return {"path": made, "digest": digest(output)}
 

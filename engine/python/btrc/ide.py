@@ -15,10 +15,10 @@ from pathlib import Path
 from . import bounds, jobs, live, outline, ownership, rules, symbol_table
 from .build import LANGUAGE, Inputs, build
 from .formatter import grammar_of
-from .lexer import Tokens, location
+from .lexer import Tokens, lex, location
 from .lowering import located
 from .program import Program
-from .queries import ACTIONS, Engine
+from .queries import ACTIONS, FIRST, Engine
 from .recovery import (
     collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, tok_span,
 )
@@ -50,28 +50,38 @@ class OverlayProgram(Program):
         super().__init__(package, store, 1, inputs, 30 * 86400, None)
         self.overlays = overlays
         self.tokens_by_path: dict[str, Tokens | None] = {}
-        self.given: dict[tuple, dict | None] = {}  # what a declaration was checked with
         self.identify()
         self.setup()
         self.target_name = self.target.name
         self.base["target"] = self.target_name
         self.flags = self.target.flags_for("") or []
-        self.compiles = False
-        self.listing = dict(self.inputs.packages)
-        self.stamp([p for _, paths in self.inputs.packages for p in paths])
-        self.outputs = {}
+        self.compiles, self.tools = False, None if self.inputs.cc else self.tools
+        stale, graph = self.prepare()
         self.pool = Pool(self.store, 1, "")
-        self.engine = Engine(self.rules(), {}, [], self.pool, self.store)
+        self.engine = Engine(self.rules(), graph, stale, self.pool, self.store)
         self.start()
 
     def read(self, path: str) -> str:
         return self.overlays[path] if path in self.overlays else super().read(path)
 
+    def rules(self) -> dict:
+        return {**super().rules(), "given": self.given}
+
+    def tokens(self, path: str) -> Tokens | None:
+        """The tokens of a file that is parsed. The parse can be from the store, or from before this process began."""
+        if path not in self.tokens_by_path:
+            self.tokens_by_path[path] = lex(self.read(path), self.language.symbols)
+        return self.tokens_by_path[path]
+
     def starts(self, path: str) -> list[int]:
-        tokens = self.tokens_by_path.get(path)
+        tokens = self.tokens(path)
         return tokens.starts if tokens else super().starts(path)
 
     def parse(self, path: str):
+        """A file of the package or one that is open can have mistakes. For the others a build's parse will do."""
+        self.tokens_by_path.pop(path, None)
+        if path not in self.overlays and not path.startswith(self.package + os.sep):
+            return (yield from super().parse(path))
         [file_digest] = yield [("file", path)]
         if file_digest is None:
             return None
@@ -85,16 +95,16 @@ class OverlayProgram(Program):
         [scope] = yield [("scope", path)]
         return not scope["unknown"]
 
-    def check(self, path: str, label: str, n: int, *types: str):
-        """The same, and keeps what a declaration is checked with, until its facts are collected from that."""
-        rule, answer, self.given[path, label, n, *types] = super().check(path, label, n, *types), None, None
+    def given(self, path: str, label: str, n: int):
+        """What a declaration is checked with."""
+        rule, answer, found = self.check(path, label, n), None, None
         while True:
             try:
                 asked = rule.send(answer)
-            except StopIteration as done:
-                return done.value
+            except StopIteration:
+                return found
             if isinstance(asked, Job):
-                self.given[path, label, n, *types] = asked.input
+                found = asked.input
             answer = yield asked
 
 
@@ -193,7 +203,7 @@ class IdeWorkspace:
 
     def query(self, node: tuple):
         self.in_edit = False
-        return self.prog.engine.run(node)
+        return self.prog.engine.run(node, FIRST[:-1])
 
     def diagnostics(self, path: str | Path) -> list[dict]:
         real = self.norm(path)
@@ -205,7 +215,7 @@ class IdeWorkspace:
         if used and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
         if used and parsed["diagnostics"]:
-            tokens = self.prog.tokens_by_path.get(real)
+            tokens = self.prog.tokens(real)
             # What else is wrong on a broken line, or in a declaration that something was left out of comes from that.
             broken, partial = {line for line, *_ in parsed["diagnostics"]}, incomplete(parsed["declarations"], tokens)
             for number, d in enumerate(parsed["declarations"]):
@@ -219,8 +229,7 @@ class IdeWorkspace:
     def symbols(self, path: str | Path) -> list[dict]:
         real = self.norm(path)
         parsed = self.query(("parse", real))
-        tokens = self.prog.tokens_by_path.get(real)
-        if not parsed or tokens is None:
+        if not parsed or (tokens := self.prog.tokens(real)) is None:
             return []
         return outline.symbols(self.prog.language, self.prog.read(real), parsed, tokens)
 
@@ -231,8 +240,7 @@ class IdeWorkspace:
         ck = tuple(self.prog.engine.graph["check", *checked][ACTIONS])
         if ck in self.facts_cache:
             return self.facts_cache[ck]
-        job = self.prog.given.pop(checked, None)
-        if job is None:
+        if (job := self.query(("given", *checked))) is None:
             return {"hovers": [], "defs": [], "locals": [], "table": None}
         tree, facts, tries = json.loads(job["tree"]), None, 9
         while facts is None:
@@ -263,9 +271,8 @@ class IdeWorkspace:
 
     def enclosing_decl(self, real: str, off: int) -> tuple[dict | None, Tokens | None]:
         parsed = self.query(("module", real)) and self.query(("parse", real))  # no module: a file for another system
-        tokens = self.prog.tokens_by_path.get(real)
-        if not parsed or tokens is None:
-            return None, tokens
+        if not parsed or (tokens := self.prog.tokens(real)) is None:
+            return None, None
         lim, best, best_span, fallback = len(tokens.starts) - 1, None, None, None
         for d in parsed["declarations"]:
             if d.get("implicit"):
@@ -318,8 +325,7 @@ class IdeWorkspace:
         if not tpath:
             return None
         tparsed = self.query(("parse", tpath))
-        ttokens = self.prog.tokens_by_path.get(tpath)
-        if not tparsed or ttokens is None:
+        if not tparsed or (ttokens := self.prog.tokens(tpath)) is None:
             return None
         tsrc, lim = self.prog.read(tpath), len(ttokens.starts) - 1
         decls = [d for d in tparsed["declarations"] if not d.get("implicit")]
