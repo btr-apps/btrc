@@ -2,8 +2,10 @@
 //! tests and pictures without a display use it.
 
 import Library.Image.Image;
+import Library.UI.Painter.Behind;
 import Library.UI.Painter.DrawList;
 import Library.UI.Painter.Fill;
+import Library.UI.Painter.Glass;
 import Library.UI.Painter.GlyphTexture;
 import Library.UI.Painter.Instance;
 import Library.UI.Painter.LookRow;
@@ -17,54 +19,165 @@ struct PixelArea {
 	i64 bottom;
 }
 
-/// Draws lists. It keeps nothing of one between two pictures.
+/// Draws lists. Between two pictures it keeps only the memory for what's behind the materials.
 public class SoftwarePainter {
+	private Behind? behind = null;
+
 	public SoftwarePainter() {}
 
 	/// Draws all of `list` into `image`, which begins at the corner of the window. What was in the image is gone.
 	public void draw(DrawList list, Image image) {
 		for (i64 y = 0; y < image.height; y += 1) {
 			for (i64 x = 0; x < image.width; x += 1) {
-				self.write(image, x, y, list.background);
+				image.setPixelAt(x, y, list.background);
 			}
 		}
+		i64 taken = -1;
 		for (i64 place = 0; place < list.orderCount; place += 1) {
 			Instance instance = list.instances[i64(list.order[place])];
-			self.fill(list, image, fillOf(list, instance));
+			Fill fill = fillOf(list, instance);
+			if (!list.hasWays || list.wayOf(place) != WAY_BEHIND) {
+				self.fill(list, image, fill);
+				continue;
+			}
+			Behind behind = self.behindFor(image);
+			if (list.isBehindOld(place, taken)) {
+				behind.take(image);
+				taken = place;
+			}
+			self.fillBehind(list, image, behind, fill, moreOf(list, instance));
 		}
 	}
 
-	/// Stores a color as the GPU does: each number rounded to the next of 255 steps.
-	private void write(Image image, i64 x, i64 y, f32x4 color) {
-		image.setPixelAt(x, y, color);
+	private Behind behindFor(Image image) {
+		Behind? there = self.behind;
+		if (there != null && there.width == image.width && there.height == image.height) {
+			return there;
+		}
+		Behind made = Behind(image.width, image.height);
+		self.behind = made;
+		return made;
 	}
 
 	private void fill(DrawList list, Image image, Fill fill) {
-		u32 blend = blendOf(fill);
-		f32x2 reach = reachOf(fill);
-		if (reach.x <= 0.0) {
+		if ((fill.kinds.x & 255) == FILLS_NOTHING) {
 			return;
 		}
-		PixelArea area = areaOf(fill, reach, image.width, image.height);
-		u32 kind = fill.kinds.x & 255;
-		i64 shape = i64(fill.kinds.x >> 8);
+		u32 blend = blendOf(fill);
+		PixelArea area = areaOf(fill, reachOf(fill), image.width, image.height);
 		for (i64 y = area.top; y < area.bottom; y += 1) {
 			for (i64 x = area.left; x < area.right; x += 1) {
-				f32x2 pixel = f32x2(f32(x) + 0.5, f32(y) + 0.5);
-				f32 shaped = 0.0;
-				f32 casterShaped = 0.0;
-				if (shape > 0) {
-					shaped = shapedAt(list, shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
-					casterShaped = shapedAt(list, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw);
-				}
-				f32 inked = kind == FILLS_GLYPH ? inkAt(list.glyphs, fill, pixel) : f32(0.0);
-				f32x4 color = colorOf(fill, pixel, shaped, casterShaped, inked);
+				f32x4 color = plainColor(list, fill, f32x2(f32(x) + 0.5, f32(y) + 0.5));
 				if (color.w > 0.0 || color.x > 0.0 || color.y > 0.0 || color.z > 0.0) {
-					self.write(image, x, y, blended(blend, color, image.pixelAt(x, y)));
+					image.setPixelAt(x, y, blended(blend, color, image.pixelAt(x, y)));
 				}
 			}
 		}
 	}
+
+	/// The same for what needs the picture behind it, with `more` pixels around the fill.
+	private void fillBehind(DrawList list, Image image, Behind behind, Fill fill, f32 more) {
+		if ((fill.kinds.x & 255) == FILLS_NOTHING) {
+			return;
+		}
+		PixelArea area = areaOf(fill, reachOf(fill) + f32x2(more), image.width, image.height);
+		for (i64 y = area.top; y < area.bottom; y += 1) {
+			for (i64 x = area.left; x < area.right; x += 1) {
+				f32x2 pixel = f32x2(f32(x) + 0.5, f32(y) + 0.5);
+				f32 shown = shownAt(fill, pixel);
+				if (shown <= 0.0) {
+					continue;
+				}
+				if ((fill.kinds.x & 255) == FILLS_MATERIAL) {
+					image.setPixelAt(x, y, blended(BLEND_OVER, materialColor(list, behind, fill, pixel) * shown, image.pixelAt(x, y)));
+				} else {
+					image.setPixelAt(x, y, blended(blendOf(fill), plainColor(list, fill, pixel), behind.sharpAt(pixel)));
+				}
+			}
+		}
+	}
+}
+
+/// The color of a pixel in a fill that needs nothing from behind it.
+f32x4 plainColor(DrawList list, Fill fill, f32x2 pixel) {
+	i64 shape = i64(shapeOf(fill));
+	f32 shaped = 0.0;
+	f32 casterShaped = 0.0;
+	if (shape > 0) {
+		shaped = shapedAt(list, shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
+		casterShaped = shapedAt(list, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw);
+	}
+	return colorOf(fill, pixel, shaped, casterShaped, (fill.kinds.x & 255) == FILLS_GLYPH ? inkAt(list.glyphs, fill, pixel) : f32(0.0));
+}
+
+/// How many pixels a glass reaches beyond its box, with its shadow and with what melts.
+f32 moreOf(DrawList list, Instance instance) {
+	DrawnPart part = list.parts[i64(instance.part)];
+	LookRow look = list.looks[i64(part.look)];
+	if (instance.kind != DRAWS_BOX || look.isMaterial == 0 || look.glass == 0) {
+		return 0.0;
+	}
+	PartPlace place = placeOf(part, list.groups[i64(part.group)], look.opacity, look.size, look.shift, look.larger, list.pixelsPerPoint);
+	return (glassReach(list.glasses[i64(look.glass)], 2.0 * min(place.half.x, place.half.y) / place.scale) + look.melts) * place.scale;
+}
+
+/// What comes through a glass, bent by `strength` times as much as the glass says.
+f32x3 throughAt(Behind behind, GlassRow glass, GlassPlace place, f32 strength, f32 scale, f32 share) {
+	f32x2 at = place.through + place.moved * strength;
+	bool isWide = share > 0.0 && glass.wide.x > 0.0;
+	f32x3 clear = behind.sharpAt(at).xyz;
+	f32x3 soft = place.soft > 0.0 ? behind.softAt(at, glass.soft.x * scale).xyz : clear;
+	f32x3 wide = isWide ? behind.softAt(at, glass.wide.x * scale).xyz : clear;
+	if (place.mirror > 0.0) {
+		f32x3 clearThere = behind.sharpAt(place.mirrored).xyz;
+		clear = mix(clear, clearThere, place.mirror);
+		soft = mix(soft, place.soft > 0.0 ? behind.softAt(place.mirrored, glass.soft.x * scale).xyz : clearThere, place.mirror);
+		wide = mix(wide, isWide ? behind.softAt(place.mirrored, glass.wide.x * scale).xyz : clearThere, place.mirror);
+	}
+	return softenedAs(glass, clear, soft, wide, place.soft, share);
+}
+
+/// The color of a pixel in a box on a material, before the clip and the opacity.
+f32x4 materialColor(DrawList list, Behind behind, Fill fill, f32x2 pixel) {
+	DrawnPart part = list.parts[i64(fill.kinds.x >> 16)];
+	LookRow row = list.looks[i64(part.look)];
+	bool hasOther = part.partner != 0 && row.glass != 0;
+	MaterialLook look = MaterialLook(row.blur, row.saturation, row.bend, row.light, row.noise, hasOther ? row.melts : f32(0.0), list.groups[i64(part.group)].scale * list.pixelsPerPoint * row.size);
+	if (row.glass == 0) {
+		f32x2 at = turnedBack(pixel - fill.box.xy, fill.turn.xy);
+		i64 shape = i64(shapeOf(fill));
+		f32 shaped = shape > 0 ? shapedAt(list, shape, at, fill.box.zw) : f32(0.0);
+		f32x3 seen = plainMaterial(behind.softAt(pixel, look.blur * look.scale).xyz, look.saturation);
+		return onMaterial(fill, pixel, shaped, coveredAt(fill, at, shaped), grained(seen, pixel, look.noise));
+	}
+	PartPlace other = PartPlace(f32x2(0.0), f32x2(0.0), f32x2(1.0, 0.0), 1.0, 0.0);
+	f32x4 otherCorners = f32x4(0.0);
+	if (hasOther) {
+		DrawnPart partner = list.parts[i64(part.partner)];
+		LookRow its = list.looks[i64(partner.look)];
+		other = placeOf(partner, list.groups[i64(partner.group)], its.opacity, its.size, its.shift, its.larger, list.pixelsPerPoint);
+		otherCorners = its.corners;
+	}
+	GlassForm form = glassFormOf(fill, look, other, otherCorners);
+	if (isOthers(form, pixel)) {
+		return f32x4(0.0);
+	}
+	GlassRow glass = list.glasses[i64(row.glass)];
+	GlassPlace place = glassPlaceOf(glass, form, pixel, shorterAt(form, pixel, look.scale), look.scale, look.bend, look.blur);
+	f32x4 around = glassAround(glass, form, place, pixel, behind.sharpAt(place.beside).xyz, behind.sharpAt(pixel).xyz, look.scale, look.light);
+	f32 inside = coverageAt(place.distance);
+	if (inside <= 0.0) {
+		return around;
+	}
+	f32x3 through = throughAt(behind, glass, place, 1.0, look.scale, look.blur);
+	if (glass.more.z > 0.0) {
+		f32 apart = glass.more.z * look.bend;
+		through = f32x3(throughAt(behind, glass, place, 1.0 - apart, look.scale, look.blur).x, through.y, throughAt(behind, glass, place, 1.0 + apart, look.scale, look.blur).z);
+	}
+	f32x3 spill = glass.spill.y * place.large > 0.0 ? behind.softAt(place.spill, place.spillRadius).xyz : through;
+	f32x3 seen = glassInside(glass, form, place, pixel, through, spill, look.scale, look.light, look.saturation);
+	f32x4 color = onMaterial(fill, pixel, 0.0, inside, grained(seen, pixel, look.noise));
+	return color + around * (1.0 - color.w);
 }
 
 /// How far `at` is from the outline in the row `shape` of the table, for a box that reaches `half` to each side.
@@ -139,9 +252,10 @@ Fill fillOf(DrawList list, Instance instance) {
 	f32x2 pointer = turnedBack(list.pointer * pixelsPerPoint - place.middle, place.turn);
 	u32 first = instance.first;
 	if (instance.kind == DRAWS_BOX) {
-		Fill fill = boxFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.ground, look.groundLine, look.groundPaint, look.over, look.overLine, look.overPaint, look.softness);
+		Fill fill = boxFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.ground, look.groundMiddle, look.groundLine, look.groundPaint, look.over, look.overLine, look.overPaint, look.softness);
 		fill = withEdge(fill, place, look.edges[0], look.edgeLines[0], look.edgeForms[0], look.edgePaints[0], pointer);
-		return swungAs(shapedAs(fill, look.shape), place, look.waveHeight, look.waveLength, look.waveSpeed, f32(list.seconds - 3600.0 * Math.floor(list.seconds / 3600.0)));
+		fill = swungAs(shapedAs(fill, look.shape), place, look.waveHeight, look.waveLength, look.waveSpeed, f32(list.seconds - 3600.0 * Math.floor(list.seconds / 3600.0)));
+		return look.isMaterial != 0 ? materialAs(fill, instance.part) : fill;
 	}
 	if (instance.kind == DRAWS_EDGE && first < 4) {
 		return shapedAs(edgeFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.edges[first], look.edgeLines[first], look.edgeForms[first], look.edgePaints[first]), look.shape);

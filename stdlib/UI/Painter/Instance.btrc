@@ -63,7 +63,8 @@ public struct DrawnPart {
 	public f32 opacity = 1.0;
 	/// How far it's turned around its middle, clockwise in radians.
 	public f32 turn = 0.0;
-	/// The row of the part that this one melts into, where their looks say so. Its own row is no other part.
+	/// The row of the part that this one melts with, where their looks say so, or 0. Both name each other, and each draws the pixels that
+	/// are nearer to it. Row 0 is no part.
 	public u32 partner = 0;
 	/// Keep the row at 48 bytes, as every GPU lays it out.
 	public u32 unused1 = 0;

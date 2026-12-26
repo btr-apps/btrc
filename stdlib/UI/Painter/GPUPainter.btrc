@@ -1,12 +1,14 @@
 //! GPUPainter: draws a `DrawList` into a texture, on the GPU.
 //!
 //! The device has a copy of every table. A frame copies the rows that were written since the last one, and draws the instances of the
-//! order, all in one call as long as none of them takes light away. So what a frame costs the CPU depends on what has changed, and
-//! what it costs the GPU on the pixels.
+//! order in one call. So what a frame costs the CPU depends on what has changed, and what it costs the GPU on the pixels.
+//!
+//! Only what takes light away or reads what's behind it needs pieces of its own. For a material the picture so far is copied, and made
+//! smaller and softer, before the material is drawn. Materials beside each other share one copy.
 
 import Library.GPU.{CommandEncoder, Device, PipelineDesc, RenderPassDesc, ShaderCalls, UploadRing};
 import Library.GPU.{Format, Settings, ShaderModule};
-import Library.UI.Painter.{ChangedRows, DrawList, GlyphTexture, Instance, LookRow, PaintStages};
+import Library.UI.Painter.{BehindStages, ChangedRows, DrawList, Glass, GlyphTexture, Instance, LookRow, PaintStages, SceneTextures};
 
 /// How many bytes one frame can copy. A frame that needs more is drawn in the next one.
 const i64 FRAME_BYTES = 8388608;
@@ -23,9 +25,13 @@ public class GPUPainter {
 	private const GPUBuffer groups;
 	private const GPUBuffer looks;
 	private const GPUBuffer shapes;
+	private const GPUBuffer glasses;
 	private const GPUTexture letters;
+	private const GPUSampler smooth;
+	private const SceneTextures scene;
 	private GPURenderPipeline? over = null;
 	private GPURenderPipeline? take = null;
+	private GPURenderPipeline? behind = null;
 	private GPUFormat format = GPUFormat.BGRA8Unorm;
 
 	public GPUPainter(GPUDevice device, DrawList list) {
@@ -39,7 +45,10 @@ public class GPUPainter {
 		self.groups = tableOf(device, list.groups.asBytes(), "groups");
 		self.looks = tableOf(device, list.looks.asBytes(), "looks");
 		self.shapes = tableOf(device, list.shapes.asBytes(), "shapes");
+		self.glasses = tableOf(device, list.glasses.asBytes(), "glasses");
+		self.smooth = device.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest, label = "smooth"));
 		self.letters = device.createTextureWithDesc(GPUTextureDesc(i32(GLYPH_SIDE), i32(GLYPH_SIDE), format = GPUFormat.R8Unorm, usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(list.glyphs.layers), label = "letters"));
+		self.scene = SceneTextures(device, self.shaders, self.smooth);
 	}
 
 	~GPUPainter() {
@@ -50,6 +59,10 @@ public class GPUPainter {
 		self.shaders.clear();
 		self.over = null;
 		self.take = null;
+		self.behind = null;
+		self.scene.close();
+		self.smooth.close();
+		self.glasses.close();
 		self.order.close();
 		self.instances.close();
 		self.parts.close();
@@ -68,43 +81,73 @@ public class GPUPainter {
 			return false;
 		}
 		self.makePipelines(target.format);
-		f32x4 color = self.list.background;
-		encoder.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(f64(color.x), f64(color.y), f64(color.z), f64(color.w))));
-		if (self.list.orderCount > 0) {
-			PaintFrame frame = PaintFrame(f32x2(f32(target.width), f32(target.height)), self.list.pointer, self.list.pixelsPerPoint, f32(self.list.seconds - 3600.0 * Math.floor(self.list.seconds / 3600.0)));
-			self.shaders.bind(encoder, GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), frame));
-			self.shaders.bind(encoder, GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
-			self.drawOrder(encoder);
+		if (!self.list.hasWays) {
+			self.beginPass(encoder, target, GPULoadOp.Clear);
+			self.drawPiece(encoder, WAY_OVER, 0, self.list.orderCount, self.frameOf(target));
+			encoder.endRenderPass();
+			return true;
 		}
+		self.scene.fit(target);
+		PaintFrame frame = self.frameOf(target);
+		self.beginPass(encoder, self.scene.picture, GPULoadOp.Clear);
+		self.drawPieces(encoder, frame);
 		encoder.endRenderPass();
+		self.scene.show(encoder, target);
 		return true;
 	}
 
-	/// Draws the whole order at once, or in pieces if some of it takes light away, which is another pipeline.
-	private void drawOrder(GPUCommandEncoder encoder) {
+	private PaintFrame frameOf(GPUTexture target) {
+		f64 seconds = self.list.seconds;
+		return PaintFrame(f32x2(f32(target.width), f32(target.height)), self.list.pointer, self.list.pixelsPerPoint, f32(seconds - 3600.0 * Math.floor(seconds / 3600.0)), self.scene.room);
+	}
+
+	private void beginPass(GPUCommandEncoder encoder, GPUTexture to, GPULoadOp loads) {
+		f32x4 color = self.list.background;
+		encoder.beginRenderPass(ColorAttachmentDesc(to.id, loads, GPUStoreOp.Store, f64x4(f64(color.x), f64(color.y), f64(color.z), f64(color.w))));
+	}
+
+	/// Draws the order in pieces, each as long as all of it is drawn in the same way. Before something needs a picture behind it that isn't
+	/// there yet, the pass ends and the picture is taken.
+	private void drawPieces(GPUCommandEncoder encoder, PaintFrame frame) {
+		self.scene.useWindow(encoder);
 		i64 count = self.list.orderCount;
-		if (!self.list.takesLight) {
-			self.drawPiece(encoder, self.over, 0, count);
-			return;
-		}
 		i64 from = 0;
-		bool isTaking = false;
-		for (i64 place = 0; place <= count; place += 1) {
-			if (place < count && self.list.isTakingAt(place) == isTaking) {
+		i64 taken = -1;
+		u32 way = WAY_OVER;
+		for (i64 place = 0; place < count; place += 1) {
+			u32 next = self.list.wayOf(place);
+			bool isOld = next == WAY_BEHIND && self.list.isBehindOld(place, taken);
+			if (next == way && !isOld) {
 				continue;
 			}
-			self.drawPiece(encoder, isTaking ? self.take : self.over, from, place);
+			self.drawPiece(encoder, way, from, place, frame);
 			from = place;
-			isTaking = !isTaking;
+			way = next;
+			if (isOld) {
+				encoder.endRenderPass();
+				self.scene.takeBehind(encoder);
+				self.beginPass(encoder, self.scene.picture, GPULoadOp.Load);
+				self.scene.useWindow(encoder);
+				taken = place;
+			}
 		}
+		self.drawPiece(encoder, way, from, count, frame);
 	}
 
 	/// Draws the order from `from` to before `end`.
-	private void drawPiece(GPUCommandEncoder encoder, GPURenderPipeline? pipeline, i64 from, i64 end) {
-		if (pipeline != null && end > from) {
-			encoder.setRenderPipeline(pipeline.id);
-			encoder.draw(4, i32(end - from), 0, i32(from));
+	private void drawPiece(GPUCommandEncoder encoder, u32 way, i64 from, i64 end, PaintFrame frame) {
+		GPURenderPipeline? pipeline = way == WAY_BEHIND ? self.behind : way == WAY_TAKE ? self.take : self.over;
+		if (pipeline == null || end <= from) {
+			return;
 		}
+		encoder.setRenderPipeline(pipeline.id);
+		self.shaders.bind(encoder, GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), frame));
+		if (way == WAY_BEHIND) {
+			self.shaders.bind(encoder, GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.smooth.argument(), frame));
+		} else {
+			self.shaders.bind(encoder, GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
+		}
+		encoder.draw(4, i32(end - from), 0, i32(from));
 	}
 
 	private bool copyChanges(GPUCommandEncoder encoder) {
@@ -115,6 +158,7 @@ public class GPUPainter {
 		isDone = isDone && self.copyRows(encoder, list.changedGroups, list.groups.asBytes(), 64, self.groups);
 		isDone = isDone && self.copyRows(encoder, list.changedLooks, list.looks.asBytes(), LOOK_VECTORS * 16, self.looks);
 		isDone = isDone && self.copyRows(encoder, list.changedShapes, list.shapes.asBytes(), SHAPE_VECTORS * 16, self.shapes);
+		isDone = isDone && self.copyRows(encoder, list.changedGlasses, list.glasses.asBytes(), GLASS_VECTORS * 16, self.glasses);
 		return isDone && self.copyLetters(encoder);
 	}
 
@@ -151,24 +195,22 @@ public class GPUPainter {
 		return true;
 	}
 
-	/// Makes the two pipelines for a target of `format`, if they aren't there yet: one that puts colors over what's there, and one that
-	/// takes light away from it.
+	/// Makes the pipelines for a target of `format`, if they aren't there yet: one that puts colors over what's there, one that takes light
+	/// away from it, and one that reads what's behind.
 	private void makePipelines(GPUFormat format) {
-		if (self.over != null && self.take != null && self.format == format) {
+		if (self.over != null && self.take != null && self.behind != null && self.format == format) {
 			return;
 		}
 		self.format = format;
 		ColorTargetState puts = ColorTargetState(format, true, GPUBlendFactor.One, GPUBlendFactor.OneMinusSrcAlpha);
 		ColorTargetState takes = ColorTargetState(format, true, GPUBlendFactor.One, GPUBlendFactor.One, GPUBlendOp.ReverseSubtract, GPUBlendFactor.Zero, GPUBlendFactor.One);
-		self.over = self.device.createRenderPipeline(self.describe(puts, "painter"));
-		self.take = self.device.createRenderPipeline(self.describe(takes, "painter that takes light"));
-	}
-
-	private RenderPipelineDesc describe(ColorTargetState target, string name) {
-		PaintFrame frame = PaintFrame(f32x2(1.0), f32x2(0.0), 1.0, 0.0);
-		ShaderModule corner = self.shaders.module(GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), frame));
+		PaintFrame frame = PaintFrame(f32x2(1.0), f32x2(0.0), 1.0, 0.0, f32x2(1.0));
+		ShaderModule corner = self.shaders.module(GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), frame));
 		ShaderModule pixel = self.shaders.module(GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
-		return RenderPipelineDesc(corner, pixel, [target], topology = GPUTopology.TriangleStrip, label = name);
+		ShaderModule behind = self.shaders.module(GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.smooth.argument(), frame));
+		self.over = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [puts], topology = GPUTopology.TriangleStrip, label = "painter"));
+		self.take = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [takes], topology = GPUTopology.TriangleStrip, label = "painter that takes light"));
+		self.behind = self.device.createRenderPipeline(RenderPipelineDesc(corner, behind, [puts], topology = GPUTopology.TriangleStrip, label = "painter of materials"));
 	}
 }
 

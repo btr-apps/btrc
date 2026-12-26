@@ -1,0 +1,167 @@
+//! BehindStages: the shaders for what's behind a material: they make the softer pictures, draw the material, and show the finished picture.
+
+import Library.UI.Painter.Behind;
+import Library.UI.Painter.Fill;
+import Library.UI.Painter.Glass;
+import Library.UI.Painter.GlyphTexture;
+import Library.UI.Painter.Instance;
+import Library.UI.Painter.LookRow;
+import Library.UI.Painter.PaintMath;
+import Library.UI.Painter.PaintStages;
+
+struct WholePixel {
+	@position f32x4 position;
+}
+
+/// One triangle that covers the whole target, for a draw of 3 vertices.
+@gpu(vertex) WholePixel coverAll() {
+	u32 vertex = GPU.vertexIndex();
+	return WholePixel(f32x4(vertex == 1 ? f32(3.0) : f32(-1.0), vertex == 2 ? f32(3.0) : f32(-1.0), 0.0, 1.0));
+}
+
+/// What the shader that makes a level needs to know of the one above it.
+struct HalveOrder {
+	/// How many pixels of the texture belong to the picture, and how many there are.
+	f32x2 size;
+	f32x2 room;
+	/// Which mip level of the texture it is.
+	f32 mip;
+	f32 unused1 = 0.0;
+	f32 unused2 = 0.0;
+	f32 unused3 = 0.0;
+}
+
+/// A pixel of a level: the sum of 16 pixels of the one above it, with four reads between them.
+@gpu(pixel) f32x4 halve(WholePixel here, Texture2D<f32> above, Sampler smooth, HalveOrder order) {
+	f32x2 middle = here.position.xy * 2.0;
+	f32x4 sum = readInside(above, smooth, middle + f32x2(-0.75, -0.75), order.size, order.room, order.mip);
+	sum += readInside(above, smooth, middle + f32x2(0.75, -0.75), order.size, order.room, order.mip);
+	sum += readInside(above, smooth, middle + f32x2(-0.75, 0.75), order.size, order.room, order.mip);
+	sum += readInside(above, smooth, middle + f32x2(0.75, 0.75), order.size, order.room, order.mip);
+	return sum * 0.25;
+}
+
+/// The finished picture, pixel for pixel.
+@gpu(pixel) f32x4 showScene(WholePixel here, Texture2D<f32> scene) {
+	return load(scene, u32x2(u32(here.position.x), u32(here.position.y)), 0);
+}
+
+/// The color at `at`, in pixels of a mip level that has `room` pixels, of which the first `size` are the picture. Beyond its edge it goes on
+/// as it is there.
+f32x4 readInside(Texture2D<f32> from, Sampler smooth, f32x2 at, f32x2 size, f32x2 room, f32 mip) {
+	return sampleLevel(from, smooth, clamp(at, f32x2(0.5), size - f32x2(0.5)) / room, mip);
+}
+
+/// The sharp picture at a place of the window.
+f32x4 sharpBehind(Texture2D<f32> sharp, Sampler smooth, f32x2 pixel, PaintFrame frame) {
+	return readInside(sharp, smooth, pixel, frame.size, frame.room, 0.0);
+}
+
+/// Level `level` through the spline. The levels with an odd number are in one texture and the others in another, because no shader may read
+/// the texture that it draws into.
+f32x4 levelBehind(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even, Sampler smooth, i32 level, f32x2 pixel, PaintFrame frame) {
+	if (level < 0) {
+		return sharpBehind(sharp, smooth, pixel, frame);
+	}
+	f32 less = exp2(f32(-level));
+	f32x2 size = max(floor(frame.size * less), f32x2(1.0));
+	f32x2 room = frame.room * less;
+	SplinePlaces places = splineAt(pixel * less);
+	f32x2 right = f32x2(places.high.x, places.low.y);
+	f32x2 down = f32x2(places.low.x, places.high.y);
+	if (level == 0) {
+		return mix(mix(readInside(sharp, smooth, places.low, size, room, 0.0), readInside(sharp, smooth, right, size, room, 0.0), places.share.x), mix(readInside(sharp, smooth, down, size, room, 0.0), readInside(sharp, smooth, places.high, size, room, 0.0), places.share.x), places.share.y);
+	}
+	if ((level & 1) == 1) {
+		f32 mip = f32(level - 1);
+		return mix(mix(readInside(odd, smooth, places.low, size, room, mip), readInside(odd, smooth, right, size, room, mip), places.share.x), mix(readInside(odd, smooth, down, size, room, mip), readInside(odd, smooth, places.high, size, room, mip), places.share.x), places.share.y);
+	}
+	f32 mip = f32(level - 2);
+	return mix(mix(readInside(even, smooth, places.low, size, room, mip), readInside(even, smooth, right, size, room, mip), places.share.x), mix(readInside(even, smooth, down, size, room, mip), readInside(even, smooth, places.high, size, room, mip), places.share.x), places.share.y);
+}
+
+/// The picture with a blur of the standard deviation `sigma`, in pixels.
+f32x3 softBehind(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even, Sampler smooth, f32x2 pixel, f32 sigma, PaintFrame frame) {
+	SoftMix levels = softMixOf(sigma);
+	return mix(levelBehind(sharp, odd, even, smooth, levels.level, pixel, frame), levelBehind(sharp, odd, even, smooth, levels.level + 1, pixel, frame), levels.next).xyz;
+}
+
+/// What comes through a glass, bent by `strength` times as much as the glass says.
+f32x3 throughGlass(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even, Sampler smooth, GlassRow glass, GlassPlace place, f32 strength, f32 scale, f32 share, PaintFrame frame) {
+	f32x2 at = place.through + place.moved * strength;
+	bool isWide = share > 0.0 && glass.wide.x > 0.0;
+	f32x3 clear = sharpBehind(sharp, smooth, at, frame).xyz;
+	f32x3 soft = clear;
+	f32x3 wide = clear;
+	if (place.soft > 0.0) {
+		soft = softBehind(sharp, odd, even, smooth, at, glass.soft.x * scale, frame);
+	}
+	if (isWide) {
+		wide = softBehind(sharp, odd, even, smooth, at, glass.wide.x * scale, frame);
+	}
+	if (place.mirror > 0.0) {
+		f32x3 clearThere = sharpBehind(sharp, smooth, place.mirrored, frame).xyz;
+		clear = mix(clear, clearThere, place.mirror);
+		soft = mix(soft, place.soft > 0.0 ? softBehind(sharp, odd, even, smooth, place.mirrored, glass.soft.x * scale, frame) : clearThere, place.mirror);
+		wide = mix(wide, isWide ? softBehind(sharp, odd, even, smooth, place.mirrored, glass.wide.x * scale, frame) : clearThere, place.mirror);
+	}
+	return softenedAs(glass, clear, soft, wide, place.soft, share);
+}
+
+/// The color of a pixel that needs what's behind it: a box on a material, or anything whose blend asks for the color below. It's multiplied
+/// by its alpha.
+@gpu(pixel) f32x4 paintBehind(Fill fill, ReadBuffer<f32x4> shapes, Texture2DArray<f32> letters, ReadBuffer<DrawnPart> parts, ReadBuffer<DrawnGroup> groups, ReadBuffer<LookRow> looks, ReadBuffer<GlassRow> glasses, Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even, Sampler smooth, PaintFrame frame) {
+	f32x2 pixel = fill.position.xy;
+	f32 shown = shownAt(fill, pixel);
+	if (shown <= 0.0) {
+		return f32x4(0.0);
+	}
+	f32x4 shaped = shapesAt(shapes, fill, pixel);
+	if ((fill.kinds.x & 255) != FILLS_MATERIAL) {
+		f32x4 below = sharpBehind(sharp, smooth, pixel, frame);
+		f32 inked = (fill.kinds.x & 255) == FILLS_GLYPH ? inkOfLetter(letters, fill, pixel) : f32(0.0);
+		return blended(blendOf(fill), colorOf(fill, pixel, shaped.x, shaped.y, inked), below);
+	}
+	DrawnPart part = parts[fill.kinds.x >> 16];
+	u32 row = part.look;
+	u32 glassRow = looks[row].glass;
+	bool hasOther = part.partner != 0 && glassRow != 0;
+	MaterialLook look = MaterialLook(looks[row].blur, looks[row].saturation, looks[row].bend, looks[row].light, looks[row].noise, hasOther ? looks[row].melts : f32(0.0), groups[part.group].scale * frame.pixelsPerPoint * looks[row].size);
+	if (glassRow == 0) {
+		f32x3 seen = plainMaterial(softBehind(sharp, odd, even, smooth, pixel, look.blur * look.scale, frame), look.saturation);
+		return onMaterial(fill, pixel, shaped.x, coveredAt(fill, turnedBack(pixel - fill.box.xy, fill.turn.xy), shaped.x), grained(seen, pixel, look.noise)) * shown;
+	}
+	PartPlace other = PartPlace(f32x2(0.0), f32x2(0.0), f32x2(1.0, 0.0), 1.0, 0.0);
+	f32x4 otherCorners = f32x4(0.0);
+	if (hasOther) {
+		DrawnPart partner = parts[part.partner];
+		u32 its = partner.look;
+		other = placeOf(partner, groups[partner.group], looks[its].opacity, looks[its].size, looks[its].shift, looks[its].larger, frame.pixelsPerPoint);
+		otherCorners = looks[its].corners;
+	}
+	GlassForm form = glassFormOf(fill, look, other, otherCorners);
+	if (isOthers(form, pixel)) {
+		return f32x4(0.0);
+	}
+	GlassRow glass = glasses[glassRow];
+	GlassPlace place = glassPlaceOf(glass, form, pixel, shorterAt(form, pixel, look.scale), look.scale, look.bend, look.blur);
+	f32x3 below = sharpBehind(sharp, smooth, pixel, frame).xyz;
+	f32x3 beside = sharpBehind(sharp, smooth, place.beside, frame).xyz;
+	f32x4 around = glassAround(glass, form, place, pixel, beside, below, look.scale, look.light);
+	f32 inside = coverageAt(place.distance);
+	if (inside <= 0.0) {
+		return around * shown;
+	}
+	f32x3 through = throughGlass(sharp, odd, even, smooth, glass, place, 1.0, look.scale, look.blur, frame);
+	if (glass.more.z > 0.0) {
+		f32 apart = glass.more.z * look.bend;
+		through = f32x3(throughGlass(sharp, odd, even, smooth, glass, place, 1.0 - apart, look.scale, look.blur, frame).x, through.y, throughGlass(sharp, odd, even, smooth, glass, place, 1.0 + apart, look.scale, look.blur, frame).z);
+	}
+	f32x3 spill = through;
+	if (glass.spill.y * place.large > 0.0) {
+		spill = softBehind(sharp, odd, even, smooth, place.spill, place.spillRadius, frame);
+	}
+	f32x3 seen = glassInside(glass, form, place, pixel, through, spill, look.scale, look.light, look.saturation);
+	f32x4 color = onMaterial(fill, pixel, 0.0, inside, grained(seen, pixel, look.noise));
+	return (color + around * (1.0 - color.w)) * shown;
+}

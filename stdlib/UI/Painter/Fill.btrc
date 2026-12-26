@@ -16,6 +16,8 @@ public const u32 FILLS_GLYPH = 4;
 /// A box that swings as a wave. In place of an edge's gradient it has the wave: how far it turns in a pixel, how far it swings, and where
 /// it begins.
 public const u32 FILLS_WAVE = 5;
+/// A box on a material. It needs what's behind it, and the row of its part, which the kind has times 65,536.
+public const u32 FILLS_MATERIAL = 6;
 
 /// All that a pixel needs to know, in pixels of the window. No field is interpolated: a pixel knows where it is.
 public struct Fill {
@@ -27,11 +29,12 @@ public struct Fill {
 	/// What the group shows, in the same way.
 	@flat public f32x4 clip;
 	@flat public f32x4 clipCorners;
-	@flat public f32x4 from;
-	@flat public f32x4 to;
+	/// The two colors, 16 bits for each number, and the third one between them with its place.
+	@flat public u32x4 colors;
+	@flat public u32x4 middle;
 	/// Where the two colors lie. A shadow has the box here that casts it, and `overLine` has that box's corners.
 	@flat public f32x4 line;
-	/// The two colors of what's over the ground, 16 bits for each number.
+	/// The two colors of what's over the ground.
 	@flat public u32x4 over;
 	@flat public f32x4 overLine;
 	@flat public u32x4 edge;
@@ -48,7 +51,7 @@ public struct Fill {
 Fill emptyFill() {
 	f32x4 none = f32x4(0.0);
 	u32x4 zeros = u32x4(0);
-	return Fill(none, none, none, none, none, none, none, none, zeros, none, zeros, none, none, f32x4(1.0, 0.0, 0.0, 1.0), zeros);
+	return Fill(none, none, none, none, none, zeros, zeros, none, zeros, none, zeros, none, none, f32x4(1.0, 0.0, 0.0, 1.0), zeros);
 }
 
 /// Where a part is, in pixels of the window.
@@ -67,6 +70,11 @@ u32x4 packedColors(PaintColors colors) {
 	return u32x4(packUnorm2x16(colors.from.xy), packUnorm2x16(colors.from.zw), packUnorm2x16(colors.to.xy), packUnorm2x16(colors.to.zw));
 }
 
+/// A third color and its place, as a fill has them.
+u32x4 packedMiddle(f32x4 color, f32 at) {
+	return u32x4(packUnorm2x16(color.xy), packUnorm2x16(color.zw), packUnorm2x16(f32x2(at, 0.0)), 0);
+}
+
 f32x4 firstOf(u32x4 packed) {
 	f32x2 start = unpackUnorm2x16(packed.x);
 	f32x2 end = unpackUnorm2x16(packed.y);
@@ -77,6 +85,23 @@ f32x4 secondOf(u32x4 packed) {
 	f32x2 start = unpackUnorm2x16(packed.z);
 	f32x2 end = unpackUnorm2x16(packed.w);
 	return f32x4(start.x, start.y, end.x, end.y);
+}
+
+/// The color of a fill at `place` between its first and its last one.
+f32x4 colorAlong(Fill fill, f32 place) {
+	f32 middleAt = unpackUnorm2x16(fill.middle.z).x;
+	if (middleAt <= 0.0) {
+		return mix(firstOf(fill.colors), secondOf(fill.colors), place);
+	}
+	if (place < middleAt) {
+		return mix(firstOf(fill.colors), firstOf(fill.middle), place / middleAt);
+	}
+	return mix(firstOf(fill.middle), secondOf(fill.colors), (place - middleAt) / max(1.0 - middleAt, 0.0001));
+}
+
+/// The row of a fill's outline in the table of outlines, or 0.
+u32 shapeOf(Fill fill) {
+	return fill.kinds.x >> 8 & 255;
 }
 
 /// `at` seen by something that is turned.
@@ -134,16 +159,16 @@ Fill withEdge(Fill fill, PartPlace place, PaintColors colors, PaintLine line, Ed
 /// A line along the outline that is drawn by itself, over a box without a color. The line's blend becomes that of the whole fill.
 Fill edgeFill(PartPlace place, DrawnGroup group, f32 pixelsPerPoint, f32x2 pointer, f32x4 corners, f32 smooth, PaintColors colors, PaintLine line, EdgeForm form, u32 paint) {
 	u32 blend = paint >> 8 & 255;
-	Fill fill = boxFill(place, group, pixelsPerPoint, pointer, corners, smooth, PaintColors(), PaintLine(), PAINT_FLAT + blend * 256, PaintColors(), PaintLine(), PAINT_FLAT, 0.0);
+	Fill fill = boxFill(place, group, pixelsPerPoint, pointer, corners, smooth, PaintColors(), f32x4(0.0), PaintLine(), PAINT_FLAT + blend * 256, PaintColors(), PaintLine(), PAINT_FLAT, 0.0);
 	return withEdge(fill, place, colors, line, form, paint - blend * 256, pointer);
 }
 
 /// The box of a part, with its ground and what's over it. `withEdge` adds the edge.
-Fill boxFill(PartPlace place, DrawnGroup group, f32 pixelsPerPoint, f32x2 pointer, f32x4 corners, f32 smooth, PaintColors ground, PaintLine groundLine, u32 groundPaint, PaintColors over, PaintLine overLine, u32 overPaint, f32 softness) {
+Fill boxFill(PartPlace place, DrawnGroup group, f32 pixelsPerPoint, f32x2 pointer, f32x4 corners, f32 smooth, PaintColors ground, f32x4 groundMiddle, PaintLine groundLine, u32 groundPaint, PaintColors over, PaintLine overLine, u32 overPaint, f32 softness) {
 	Fill fill = fillAt(place, group, pixelsPerPoint, FILLS_BOX);
 	fill.corners = fittedCorners(corners * place.scale, place.half);
-	fill.from = ground.from;
-	fill.to = ground.to;
+	fill.colors = packedColors(ground);
+	fill.middle = packedMiddle(groundMiddle, groundLine.middleAt);
 	fill.line = paintLineOf(groundLine, groundPaint & 255, place.half, place.scale, pointer);
 	fill.over = packedColors(over);
 	fill.overLine = paintLineOf(overLine, overPaint & 255, place.half, place.scale, pointer);
@@ -183,7 +208,7 @@ Fill shadowFill(PartPlace place, DrawnGroup group, f32 pixelsPerPoint, f32x4 cor
 	f32x2 middle = place.middle + turnedOn(shadow.offset * place.scale, place.turn);
 	fill.box = f32x4(middle.x, middle.y, max(half.x, 0.0), max(half.y, 0.0));
 	fill.corners = fittedCorners(grownCorners(own, spread), fill.box.zw);
-	fill.from = shadow.color;
+	fill.colors = packedColors(PaintColors(shadow.color, shadow.color));
 	f32 rim = isGroundSolid ? f32(1.0) : f32(0.0);
 	fill.line = f32x4(place.middle.x, place.middle.y, place.half.x - rim, place.half.y - rim);
 	fill.overLine = grownCorners(own, -rim);
@@ -194,7 +219,7 @@ Fill shadowFill(PartPlace place, DrawnGroup group, f32 pixelsPerPoint, f32x4 cor
 /// A shadow inside of the box, and inside of its edge, which is `edgeWidth` points wide.
 Fill innerShadowFill(PartPlace place, DrawnGroup group, f32 pixelsPerPoint, f32x4 corners, ShadowRow shadow, f32 edgeWidth) {
 	Fill fill = shadowFill(place, group, pixelsPerPoint, corners, ShadowRow(shadow.color, shadow.offset, shadow.blur, 0.0), false);
-	if (fill.kinds.x == FILLS_NOTHING) {
+	if ((fill.kinds.x & 255) == FILLS_NOTHING) {
 		return fill;
 	}
 	f32 edge = lineWidth(edgeWidth, place.scale);
@@ -205,7 +230,7 @@ Fill innerShadowFill(PartPlace place, DrawnGroup group, f32 pixelsPerPoint, f32x
 	fill.overLine = inner;
 	fill.box = f32x4(fill.box.x, fill.box.y, max(room.x - spread, 0.0), max(room.y - spread, 0.0));
 	fill.corners = fittedCorners(grownCorners(inner, -spread), fill.box.zw);
-	fill.kinds = u32x4(fill.kinds.x + FILLS_INNER_SHADOW - FILLS_SHADOW, 0, 0, 0);
+	fill.kinds = u32x4(FILLS_INNER_SHADOW, 0, 0, 0);
 	return fill;
 }
 
@@ -222,8 +247,7 @@ Fill glyphFill(PartPlace place, DrawnPart part, DrawnGroup group, f32 pixelsPerP
 	}
 	fill.box = f32x4(middle.x, middle.y, half.x, half.y);
 	fill.corners = f32x4(f32(first & 65535), f32(first >> 16), f32(layer & 65535), texels);
-	fill.from = colors.from;
-	fill.to = colors.to;
+	fill.colors = packedColors(colors);
 	fill.line = movedLine(paintLineOf(line, paint & 255, place.half, place.scale, pointer), paint & 255, turnedBack(middle - place.middle, place.turn));
 	fill.turn = f32x4(place.turn.x, place.turn.y, softness * place.scale, place.opacity);
 	fill.kinds = u32x4(fill.kinds.x, paint, 0, 0);
@@ -246,14 +270,14 @@ f32x2 reachOf(Fill fill) {
 		f32x2 away = turnedBack(fill.line.xy - fill.box.xy, fill.turn.xy);
 		return abs(away) + fill.line.zw + f32x2(1.0);
 	}
-	f32 more = kind == FILLS_WAVE ? fill.edgeLine.y : kind == FILLS_BOX && fill.edgeForm.x > 0.0 ? max(fill.edgeForm.y, 0.0) : f32(0.0);
+	f32 more = kind == FILLS_WAVE ? fill.edgeLine.y : (kind == FILLS_BOX || kind == FILLS_MATERIAL) && fill.edgeForm.x > 0.0 ? max(fill.edgeForm.y, 0.0) : f32(0.0);
 	return fill.box.zw + f32x2(more + SHADOW_REACH * fill.turn.z + 1.0);
 }
 
 /// How far `at` is from the outline that runs `by` outside of the fill's box. `shaped` is its distance from an outline of the table,
 /// for a fill that has one.
 f32 distanceTo(Fill fill, f32x2 at, f32 by, f32 shaped) {
-	if (fill.kinds.x > 255) {
+	if (shapeOf(fill) > 0) {
 		return shaped - by;
 	}
 	return by == 0.0 ? boxDistance(at, fill.box.zw, fill.corners, fill.edgeForm.w) : boxDistance(at, fill.box.zw + f32x2(by), cornersBeside(fill.corners, by), fill.edgeForm.w);
@@ -266,25 +290,37 @@ f32 distanceTo(Fill fill, f32x2 at, f32 by, f32 shaped) {
 f32x4 colorInside(Fill fill, f32x2 pixel, f32 shaped, f32 casterShaped, f32 inked) {
 	f32x2 at = turnedBack(pixel - fill.box.xy, fill.turn.xy);
 	u32 kind = fill.kinds.x & 255;
-	bool hasShape = fill.kinds.x > 255;
+	bool hasShape = shapeOf(fill) > 0;
 	if (kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW) {
 		f32 seen = hasShape ? blurredEdge(shaped, fill.turn.z) : blurredBox(at, fill.box.zw, fill.corners, fill.turn.z);
 		f32x2 inCaster = turnedBack(pixel - fill.line.xy, fill.turn.xy);
 		f32 caster = coverageAt(hasShape ? casterShaped : boxDistance(inCaster, fill.line.zw, fill.overLine, 0.0));
-		return fill.from * (kind == FILLS_SHADOW ? seen * (1.0 - caster) : (1.0 - seen) * caster);
+		return firstOf(fill.colors) * (kind == FILLS_SHADOW ? seen * (1.0 - caster) : (1.0 - seen) * caster);
 	}
 	if (kind == FILLS_GLYPH) {
-		return mix(fill.from, fill.to, paintPlace(fill.kinds.y & 255, fill.line, at)) * inked;
+		return colorAlong(fill, paintPlace(fill.kinds.y & 255, fill.line, at)) * inked;
 	}
-	f32x2 half = fill.box.zw;
-	f32 covered = coverageAt(distanceTo(fill, kind == FILLS_WAVE ? straightened(at, fill.edgeLine) : at, 0.0, shaped));
+	return boxColor(fill, at, shaped, coveredAt(fill, at, shaped), groundAt(fill, at));
+}
+
+/// How much of the pixel at `at` lies inside of a box, or of the wave that it is.
+f32 coveredAt(Fill fill, f32x2 at, f32 shaped) {
 	if (fill.turn.z > 0.1) {
-		covered = hasShape ? blurredEdge(shaped, fill.turn.z) : blurredBox(at, half, fill.corners, fill.turn.z);
+		return shapeOf(fill) > 0 ? blurredEdge(shaped, fill.turn.z) : blurredBox(at, fill.box.zw, fill.corners, fill.turn.z);
 	}
-	u32 ground = fill.kinds.y & 255;
-	f32x4 color = mix(fill.from, fill.to, paintPlace(ground, fill.line, at));
+	return coverageAt(distanceTo(fill, (fill.kinds.x & 255) == FILLS_WAVE ? straightened(at, fill.edgeLine) : at, 0.0, shaped));
+}
+
+/// The ground of a box at `at`, before anything lies over it.
+f32x4 groundAt(Fill fill, f32x2 at) {
+	return colorAlong(fill, paintPlace(fill.kinds.y & 255, fill.line, at));
+}
+
+/// A box with the color `ground` at `at`, of which `covered` lies inside of it, and with what's over the ground and the edge.
+f32x4 boxColor(Fill fill, f32x2 at, f32 shaped, f32 covered, f32x4 ground) {
+	f32x2 half = fill.box.zw;
 	u32 over = fill.kinds.z & 255;
-	color = blended(fill.kinds.z >> 8 & 255, mix(firstOf(fill.over), secondOf(fill.over), paintPlace(over, fill.overLine, at)), color);
+	f32x4 color = blended(fill.kinds.z >> 8 & 255, mix(firstOf(fill.over), secondOf(fill.over), paintPlace(over, fill.overLine, at)), ground);
 	f32 width = fill.edgeForm.x;
 	if (width <= 0.0) {
 		return color * covered;
@@ -295,7 +331,7 @@ f32x4 colorInside(Fill fill, f32x2 pixel, f32 shaped, f32 casterShaped, f32 inke
 	f32x4 ink = mix(firstOf(fill.edge), secondOf(fill.edge), paintPlace(edge, fill.edgeLine, at));
 	f32 outer = fill.edgeForm.y;
 	f32 lined = 0.0;
-	if (hasShape || (span == SPAN_ALL && fill.edgeForm.z <= 0.0)) {
+	if (shapeOf(fill) > 0 || (span == SPAN_ALL && fill.edgeForm.z <= 0.0)) {
 		f32 rim = outer > 0.0 ? coverageAt(distanceTo(fill, at, outer, shaped)) : f32(1.0);
 		lined = max(rim - coverageAt(distanceTo(fill, at, outer - width, shaped)), 0.0);
 	} else {
@@ -309,6 +345,13 @@ f32x4 colorInside(Fill fill, f32x2 pixel, f32 shaped, f32 casterShaped, f32 inke
 Fill shapedAs(Fill fill, u32 row) {
 	Fill next = fill;
 	next.kinds = u32x4(fill.kinds.x + row * 256, fill.kinds.y, fill.kinds.z, fill.kinds.w);
+	return next;
+}
+
+/// `fill` as a box on a material, for the part in `row` of the table of parts.
+Fill materialAs(Fill fill, u32 row) {
+	Fill next = fill;
+	next.kinds = u32x4(FILLS_MATERIAL + shapeOf(fill) * 256 + row * 65536, fill.kinds.y, fill.kinds.z, fill.kinds.w);
 	return next;
 }
 
