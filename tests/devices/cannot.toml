@@ -76,13 +76,12 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
-	"tests.test_memory_range.Ranges.test_a_checked_read_or_write_leaves_its_throw_out_of_the_function_that_uses_it",
 	"tests.test_memory_range.Ranges.test_a_proven_index_reads_the_memory_and_nothing_else",
 ]
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10", "windows"]
+on = ["android", "android-10", "windows"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",
 ]
