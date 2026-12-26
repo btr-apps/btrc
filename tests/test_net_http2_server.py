@@ -168,6 +168,13 @@ class Peer:
     def status(self, number: int) -> int:
         return int(self.answer(number).headers[":status"])
 
+    def body_of(self, *numbers: int, count: int) -> bytes:
+        """Reads until so many bytes have come for these streams, and then what else the server sends without being asked."""
+        while sum(len(self.streams.get(number, Stream()).body) for number in numbers) < count:
+            self.read()
+        self.settle()
+        return b"".join(self.streams[number].body for number in numbers)
+
     def settle(self) -> None:
         """Waits until the server has read all that was sent, and has said what it has to say to that."""
         for _ in range(2):
@@ -346,29 +353,27 @@ class TestHTTP2Server(ServerTestCase):
 
     def test_windows(self) -> None:
         with self.peer(PREFACE + settings(window=5), gives=False) as peer:
-            def body(stream: int) -> bytes:
-                peer.settle()
-                return peer.streams[stream].body
+            def body(count: int) -> bytes:
+                return peer.body_of(1, count=count)
             peer.send(get(1, "/files/a.txt"))
-            self.assertEqual(body(1), b"hello")
+            self.assertEqual(body(5), b"hello")
             peer.send(window(1, 2))
-            self.assertEqual(body(1), b"hello f")
+            self.assertEqual(body(7), b"hello f")
             # Seven are out, so three less than nothing are left, and then one.
             peer.send(settings(window=2))
-            self.assertEqual(body(1), b"hello f")
+            self.assertEqual(body(7), b"hello f")
             peer.send(window(1, 3))
-            self.assertEqual(body(1), b"hello f")
+            self.assertEqual(body(7), b"hello f")
             peer.send(settings(window=3))
-            self.assertEqual(body(1), b"hello fi")
+            self.assertEqual(body(8), b"hello fi")
             peer.send(settings(window=100))
             self.assertEqual((peer.answer(1).body, peer.streams[1].reset), (b"hello file\n", None))
         big = os.urandom(200000)
         (self.folder / "big").write_bytes(big)
         with self.peer(PREFACE + settings(window=1 << 20), gives=False) as peer:
             peer.send(get(1, "/files/big"), get(3, "/files/big"))
-            peer.settle()
+            self.assertEqual(len(peer.body_of(1, 3, count=65535)), 65535)
             got = len(peer.streams[1].body), len(peer.streams[3].body)
-            self.assertEqual(sum(got), 65535)
             self.assertGreater(min(got), 16000)
             peer.send(window(0, 1 << 20))
             self.assertEqual([peer.answer(stream).body == big for stream in (1, 3)], [True, True])
