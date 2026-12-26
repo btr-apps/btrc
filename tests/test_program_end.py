@@ -261,9 +261,9 @@ class TestProgramEnd(unittest.TestCase):
         program.kill()
         self.all_end()
 
-    def test_a_program_that_starts_no_child_has_no_guard_in_it(self):
-        childless = self.built("Childless", """import Library.System.{File, Process};
-void main() { Console.print(File.exists(Process.executablePath()) && Process.pid() > 0); }
+    def test_a_program_that_does_not_use_process_has_no_guard_in_it(self):
+        childless = self.built("Childless", """import Library.System.{Directory, Env, File};
+void main() { Console.print(File.exists("/") && Directory.list("/").length > 0 && Env.get("BTRC_GUARD") == "0"); }
 """)
         self.assertIn(b"BTRC_GUARD", self.tool.read_bytes())
         self.assertNotIn(b"BTRC_GUARD", childless.read_bytes())

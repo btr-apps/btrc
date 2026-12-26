@@ -52,7 +52,7 @@ class GuardProgram {
 	GuardProgram() {}
 
 	/// Whether this program's file can be the guard: whether btrc has built its `main`. The code for this also has what starts the guard
-	/// in place of `main`, so a program that starts no child has none of it.
+	/// in place of `main`, and only a program that uses `Process` has it.
 	@noThrow @native static bool isThere();
 
 	void hear(GuardNews news) {

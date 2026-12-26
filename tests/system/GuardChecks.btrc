@@ -44,7 +44,11 @@ void checkGuard(Checks check, string own, string folder) {
 	string path = Path.join(folder, "numbers");
 	ChildProcess parent = Process.spawn(own, ["parentOfThree", path]);
 	try {
-		check.that(soon(() => File.exists(path)), "a program starts three others");
+		if (!soon(() => File.exists(path))) {
+			check.that(false, "a program starts three others");
+			parent.kill(Signal.SIGKILL);
+			return;
+		}
 		Vector<string> numbers = File.readText(path).split(" ");
 		OtherProcess? ends = OtherProcess.find(i32(numbers[0].parseI64() || 0));
 		OtherProcess? goesOn = OtherProcess.find(i32(numbers[1].parseI64() || 0));

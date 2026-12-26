@@ -282,7 +282,7 @@ bool platformTakeProcess(ProcessFacts other) {
 	if (job == null) {
 		return false;
 	}
-	WinOwnedHandle process = openWinProcess(other.pid, u32(PROCESS_TERMINATE() | PROCESS_SET_QUOTA()));
+	WinOwnedHandle process = openWinProcess(other.pid, u32(PROCESS_TERMINATE() | PROCESS_SET_QUOTA() | PROCESS_QUERY_INFORMATION()));
 	try {
 		// A child of a child is in the job already.
 		if (factsOf(process.raw(), other.pid) == other && IsProcessInJob(process.raw(), job) == 0) {
