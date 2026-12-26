@@ -1,5 +1,6 @@
 //! SocketWindows: TCP and UDP sockets through Winsock.
 
+import Library.Net.IPAddr;
 import Library.Net.RawWinNet;
 import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
@@ -9,6 +10,10 @@ const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
 const i32 WIN_FIONBIO = -2147195266;
 /// `SIO_UDP_CONNRESET` of `mswsock.h` (`_WSAIOW(IOC_VENDOR, 12)` = `0x9800000C`).
 const i32 WIN_UDP_CONNRESET = -1744830452;
+/// `SIO_TCP_INITIAL_RTO` of `mstcpip.h` (`_WSAIOW(IOC_VENDOR, 17)` = `0x98000011`).
+const i32 WIN_TCP_INITIAL_RTO = -1744830447;
+/// The `TCP_INITIAL_RTO_PARAMETERS` for a connection that is asked for once, with `TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS` in both fields.
+const u32 WIN_ASK_ONCE = 0x00FE00FE;
 const i32 WIN_CONNECT_CHECK_MS = 250;
 const i32 WIN_SO_ERROR_BYTES = 4;
 /// The most that one `send` gets. A socket with any room at all takes everything that a call gives it, however much that is and
@@ -173,6 +178,7 @@ class PlatformRawSocket {
 		try {
 			PlatformRawSocket sock = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 			try {
+				sock.askOnce(addr);
 				try {
 					connect(sock.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
 				} catch (PlatformError e) {
@@ -187,6 +193,17 @@ class PlatformRawSocket {
 			return sock;
 		} catch (PlatformError e) {
 			throw e.at(addr.toString());
+		}
+	}
+
+	/// Windows asks a port that refuses a connection two more times, which takes two seconds. Nothing gets lost on the way to a port of
+	/// this computer, so one answer is enough there. A Windows from before 2017 doesn't know the option and takes its two seconds.
+	private void askOnce(SocketAddr addr) {
+		IPv6Addr? ipv6 = addr.ipv6;
+		if (ipv6 == null ? addr.addressBytes()[0] == 127 : ipv6 == IPv6Addr.localhost()) {
+			try {
+				var (_, _) = ioctlsocket(self.sock, WIN_TCP_INITIAL_RTO, WIN_ASK_ONCE);
+			} catch (PlatformError ignored) {}
 		}
 	}
 
