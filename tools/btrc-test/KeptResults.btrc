@@ -10,7 +10,7 @@ const i64 KEEP_SECONDS = 2592000;
 
 /// A test of a program, and what came of it the last time.
 public struct KnownTest {
-	const string name;
+	public const string name;
 	/// Its own limit in milliseconds, or 0.
 	const i64 limit;
 	/// How long it took, or 0 if it hasn't run yet.

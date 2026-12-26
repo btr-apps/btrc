@@ -4,54 +4,72 @@ import BtrcTest.KeptResults;
 import Library.System.{Directory, File, Path};
 import Library.Testing.{Expect, Test};
 
+/// Gives `work` a new folder with a store and a file of somebody else beside it, which has to be the same afterwards.
+void besideAFile(Function<void(string)> work) {
+	string folder = File.realPath(Directory.makeTempDir("btrc-kept-"));
+	string other = Path.join(folder, "other");
+	try {
+		Directory.createAll(Path.join(folder, "store"));
+		Directory.createAll(other);
+		File.writeText(Path.join(other, "old"), "of somebody");
+		work(folder);
+		Expect.equal(File.readText(Path.join(other, "old")), "of somebody");
+		Expect.equal(Directory.list(other).length, 1);
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
 /// A test that has passed.
 Vector<KnownTest> passed() {
 	return [KnownTest("Some.adds", 10000, 5, "", true)];
 }
 
 @test void resultsAreKeptByTheHashOfTheProgramAndByThePackage() {
-	Directory.createAll("store");
-	KeptResults kept = KeptResults("store");
-	kept.keep("0a1b", "SomeTests", passed());
-	Expect.equal(Expect.notNull(KeptResults("store").ofProgram("0a1b")).length, 1);
-	Expect.equal(kept.ofPackage("SomeTests")[0].name, "Some.adds");
-	Expect.equal(Directory.list("store/tests/programs").length, 1);
+	besideAFile((folder) => {
+		string store = Path.join(folder, "store");
+		KeptResults(store).keep("0a1b", "SomeTests", passed());
+		Expect.equal(Expect.notNull(KeptResults(store).ofProgram("0a1b")).length, 1);
+		Expect.equal(KeptResults(store).ofPackage("SomeTests")[0].name, "Some.adds");
+		Expect.equal(Directory.list(Path.join(store, "tests/programs")).length, 1);
+	});
 }
 
 @test void aNameThatLeadsOutOfTheStoreIsRefused() {
-	Directory.createAll("store");
-	File.writeText("other", "of somebody");
-	KeptResults kept = KeptResults("store");
-	for name in ["../../../other", "..", "", "a/b", File.realPath("other")] {
-		Expect.throws(() => {
-			kept.keep(name, "SomeTests", passed());
-		}, "nothing was changed");
-		Expect.throws(() => {
-			kept.keep("0a1b", name, passed());
-		}, "nothing was changed");
-	}
-	Expect.equal(File.readText("other"), "of somebody");
+	besideAFile((folder) => {
+		KeptResults kept = KeptResults(Path.join(folder, "store"));
+		for name in ["../../../other/old", "..", ".", "", "a/b", Path.join(folder, "other/old")] {
+			Expect.throws(() => {
+				kept.keep(name, "SomeTests", passed());
+			}, "nothing was changed");
+			Expect.throws(() => {
+				kept.keep("0a1b", name, passed());
+			}, "nothing was changed");
+		}
+	});
 }
 
 @test void aFolderOfTheStoreThatIsALinkIsRefused() {
 	Test.needs(TestNeed.Folders);
-	Directory.createAll("store/tests");
-	Directory.createAll("others");
-	File.writeText("others/old", "of somebody");
-	File.symlink(File.realPath("others"), "store/tests/programs");
-	Expect.throws(() => {
-		KeptResults("store").sweep(4000000000);
-	}, "nothing was changed");
-	Expect.equal(File.readText("others/old"), "of somebody");
+	besideAFile((folder) => {
+		string store = Path.join(folder, "store");
+		Directory.createAll(Path.join(store, "tests"));
+		File.symlink(Path.join(folder, "other"), Path.join(store, "tests/programs"));
+		Expect.throws(() => {
+			KeptResults(store).sweep(4000000000);
+		}, "nothing was changed");
+	});
 }
 
 @test void onlyOldResultsAreDeleted() {
-	Directory.createAll("store");
-	KeptResults kept = KeptResults("store");
-	kept.keep("0a1b", "SomeTests", passed());
-	i64 now = File.info("store/tests/programs/0a1b").modifiedSec;
-	kept.sweep(now + 86400);
-	Expect.isTrue(kept.ofProgram("0a1b") != null);
-	kept.sweep(now + 40 * 86400);
-	Expect.isTrue(kept.ofProgram("0a1b") == null);
+	besideAFile((folder) => {
+		string store = Path.join(folder, "store");
+		KeptResults kept = KeptResults(store);
+		kept.keep("0a1b", "SomeTests", passed());
+		i64 now = File.info(Path.join(store, "tests/programs/0a1b")).modifiedSec;
+		kept.sweep(now + 86400);
+		Expect.isTrue(kept.ofProgram("0a1b") != null);
+		kept.sweep(now + 40 * 86400);
+		Expect.isTrue(kept.ofProgram("0a1b") == null);
+	});
 }
