@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 from .build import packed, stamp_of
@@ -25,6 +26,9 @@ from .store import Store, digest, saved, write
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
 ONE = ["-c", "-o", "0.o"]  # how `cc` compiles the only file
 NAMED = b'#line 1 "0.c"\n'  # in front of each file: a debugger's data has its name, and no object depends on its place
+# A folder for what a tool writes. If a program that the tool left behind still writes there, the folder stays, and the
+# build has what it wanted.
+scratch = partial(tempfile.TemporaryDirectory, prefix="btrc-", ignore_cleanup_errors=True)
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
@@ -78,7 +82,7 @@ def probe(job: dict) -> bytes:
     sfx = f".{ext}" if ext else ""
     found = {"compile": None, "link": None, "ok": False, "why": ""}
     said: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
+    with scratch() as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
         second.mkdir()
@@ -140,7 +144,7 @@ class Early:
     to be parsed and checked in that time. It gets the file through its input, and the object is the same."""
 
     def __init__(self, command: list[str]):
-        self.command, self.folder = command, tempfile.TemporaryDirectory(prefix="btrc-")
+        self.command, self.folder = command, scratch()
         self.object = Path(self.folder.name, "0.o")
         self.process = subprocess.Popen(
             [*fill(command, self.object), "-o", self.object.name, "-"], cwd=self.folder.name, stdin=subprocess.PIPE,
@@ -165,7 +169,7 @@ def c_of(job: dict) -> bytes:
 def compile_c(jobs: list[dict]) -> list[bytes]:
     """The object files of some C files, from one start of the compiler, which takes as long as the C of four modules.
     `cc` itself gets one file at a time."""
-    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
+    with scratch() as directory:
         files = [Path(directory, f"{number}.c") for number in range(len(jobs))]
         for file, job in zip(files, jobs):
             file.write_bytes(NAMED + c_of(job))
@@ -185,7 +189,7 @@ def compile_shared(job: dict) -> str | None:
 
 def link(job: dict) -> bytes:
     """Links the object files at `objects` into an executable or a library and returns its bytes."""
-    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
+    with scratch() as directory:
         output = Path(directory) / job["file"]  # a library has the name inside too, and a program looks for that
         if job["archive"]:
             ar = os.environ.get("BTRC_AR") or start([job["cc"], "-print-prog-name=ar"]).stdout.strip()
