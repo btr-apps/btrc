@@ -1,0 +1,186 @@
+//! FLACReader: the sound of a FLAC file part by part, from any sample on.
+
+import Library.Audio.AudioReader;
+import Library.Audio.FLACFrameDecoder;
+
+/// How many bytes a `FLACReader` has of its file at least, and at most when a frame is longer than it can be.
+const i64 FLAC_WINDOW_BYTES = 65536;
+const i64 FLAC_LONGEST_WINDOW = 67108864;
+
+/// Reads a FLAC file part by part. It has a few frames in memory, and finds a sample by looking for frames in the middle of what is
+/// left: that takes a few milliseconds in a file of any length, with or without a seek table.
+///
+/// It checks the checksums of each frame. The one of the whole file only `FLACCodec.decode` checks.
+public class FLACReader implements IAudioReader {
+	private const IAudioBytes bytes;
+	private const FLACStreamInfo info;
+	/// The first byte of the first frame, and the number of its first sample.
+	private const i64 firstFrame;
+	private i64 firstNumber = 0;
+	private const FLACFrameDecoder frames;
+	/// Bytes of the file, from `windowStart` on.
+	private MemoryRange<u8> window;
+	private i64 windowStart = 0;
+	private i64 windowLength = 0;
+	/// The frame that was decoded last: its first sample, how many it has, and the first byte after it.
+	private i64 blockStart = 0;
+	private i64 blockLength = 0;
+	private i64 nextFrame;
+
+	/// Reads what is in front of the sound, and the first frame. It throws a `FormatError` when that isn't valid.
+	public FLACReader(IAudioBytes bytes) {
+		FLACStart start = FLACStart.read(bytes);
+		FLACStreamInfo info = start.info;
+		self.bytes = bytes;
+		self.info = info;
+		self.firstFrame = start.frames;
+		self.nextFrame = start.frames;
+		// Two frames that no encoder makes longer: the samples as they are, with a bit more for the difference of two channels.
+		i64 longest = 32 + info.channels * (8 + info.maxBlock * (info.bitsPerSample + 1) / 8);
+		MemoryRange<u8> window = MemoryRange.allocate<u8>(Math.max(2 * longest, FLAC_WINDOW_BYTES));
+		self.window = window;
+		self.frames = FLACFrameDecoder(window, 0, info);
+		self.frameCount = info.sampleCount;
+		if (start.frames < bytes.length) {
+			self.decodeAt(start.frames);
+			self.firstNumber = self.blockStart;
+			self.blockStart = 0;
+			if (info.sampleCount == 0) {
+				self.frameCount = self.findEnd();
+				self.seek(0);
+			}
+		}
+	}
+
+	public f64 sampleRate { get => f64(self.info.sampleRate); }
+	public i64 channels { get => self.info.channels; }
+	public u32 speakers { get => usualSpeakers(self.info.channels); }
+	public i64 frameCount { get; private set; }
+	public i64 position { get; private set; } = 0;
+
+	/// Has the window start at `offset`, unless there is a frame's worth of bytes from there on already.
+	private void fill(i64 offset) {
+		i64 left = self.windowStart + self.windowLength - offset;
+		if (offset >= self.windowStart && (left >= self.window.length / 2 || self.windowStart + self.windowLength >= self.bytes.length && left >= 0)) {
+			return;
+		}
+		self.windowStart = offset;
+		self.windowLength = self.bytes.readAt(offset, self.window);
+	}
+
+	/// Decodes the frame that starts at `offset` of the file.
+	private void decodeAt(i64 offset) {
+		while (true) {
+			self.fill(offset);
+			self.frames.moveTo(self.window.sliceTo(self.windowLength), offset - self.windowStart);
+			try {
+				self.blockLength = self.frames.decodeFrame();
+				self.blockStart = self.frames.firstSample - self.firstNumber;
+				self.nextFrame = self.windowStart + self.frames.bytePosition;
+				return;
+			} catch (FormatError broken) {
+				self.blockLength = 0;
+				bool isCut = self.frames.bytePosition + 8 >= self.windowLength && self.windowStart + self.windowLength < self.bytes.length;
+				if (!isCut || self.window.length >= FLAC_LONGEST_WINDOW) {
+					throw broken;
+				}
+				self.window = MemoryRange.allocate<u8>(2 * self.window.length);
+				self.windowLength = 0;
+			}
+		}
+	}
+
+	/// Decodes the first whole frame that starts at `from` or later, but before `end`, and returns where it starts, or -1 if there
+	/// is none. Bytes that only look like the start of a frame don't have its checksums.
+	private i64 findFrame(i64 from, i64 end) {
+		for (i64 at = from; at < end; at += 1) {
+			self.fill(at);
+			i64 place = at - self.windowStart;
+			if (place + 1 >= self.windowLength) {
+				return -1;
+			}
+			if (self.window[place] == u8(0xFF) && (self.window[place + 1] & u8(0xFE)) == u8(0xF8)) {
+				try {
+					self.decodeAt(at);
+					return at;
+				} catch (FormatError notHere) {}
+			}
+		}
+		return -1;
+	}
+
+	/// How many samples there are in a file that doesn't say it: the number of the last frame tells.
+	private i64 findEnd() {
+		i64 before = self.window.length;
+		while (true) {
+			i64 at = self.findFrame(Math.max(self.firstFrame, self.bytes.length - before), self.bytes.length);
+			if (at >= 0 || before >= self.bytes.length) {
+				break;
+			}
+			before *= 2;
+		}
+		i64 end = 0;
+		while (self.blockLength > 0) {
+			end = self.blockStart + self.blockLength;
+			if (self.findFrame(self.nextFrame, self.bytes.length) < 0) {
+				break;
+			}
+		}
+		return end;
+	}
+
+	public void seek(i64 frame) {
+		i64 wanted = Math.clamp(frame, 0, self.frameCount);
+		self.position = wanted;
+		if (wanted >= self.frameCount || self.isDecoded(wanted)) {
+			return;
+		}
+		// The frame begins at `low` or later, and before `high`.
+		i64 low = self.firstFrame;
+		i64 high = self.bytes.length;
+		while (high - low > self.window.length) {
+			i64 middle = low + (high - low) / 2;
+			i64 at = self.findFrame(middle, high);
+			if (at < 0 || self.blockStart > wanted) {
+				high = middle;
+			} else if (self.isDecoded(wanted)) {
+				return;
+			} else {
+				low = at;
+			}
+		}
+		self.decodeAt(low);
+		while (!self.isDecoded(wanted)) {
+			if (self.nextFrame >= self.bytes.length || self.blockStart > wanted) {
+				throw FormatError("FLAC file has no frame with this sample");
+			}
+			self.decodeAt(self.nextFrame);
+		}
+	}
+
+	private bool isDecoded(i64 frame) {
+		return frame >= self.blockStart && frame < self.blockStart + self.blockLength;
+	}
+
+	public i64 read(Vector<MemoryRange<f32>> out, i64 offset, i64 frames) {
+		i64 wanted = Math.clamp(frames, 0, self.frameCount - self.position);
+		i64 done = 0;
+		while (done < wanted) {
+			if (!self.isDecoded(self.position)) {
+				if (self.nextFrame >= self.bytes.length) {
+					throw FormatError("FLAC file ends before its last sample");
+				}
+				self.decodeAt(self.nextFrame);
+				self.blockStart = self.position;
+			}
+			i64 from = self.position - self.blockStart;
+			i64 count = Math.min(wanted - done, self.blockLength - from);
+			for (i64 c = 0; c < self.info.channels; c += 1) {
+				self.frames.copySound(out[c], offset + done, c, from, count);
+			}
+			self.position += count;
+			done += count;
+		}
+		return done;
+	}
+}
