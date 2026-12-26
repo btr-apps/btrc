@@ -99,7 +99,7 @@ public class PathContent implements IPickedContent {
 /// A file or folder that a person has chosen. Not every system gives a path for it: a browser has none, and Android has an address
 /// that only it understands. So an app reads and writes it here, which works everywhere.
 ///
-/// ```btrc
+/// ```btrc compile-only
 /// import Library.UI.Services.FilePicker;
 ///
 /// void main() {

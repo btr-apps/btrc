@@ -1,0 +1,19 @@
+//! A declaration says once who can use it.
+
+class First {
+	public private i32 n = 1; // 9: error E0122: a declaration says once who can use it, and 'private' says it again
+}
+
+class Second {
+	private public i32 n = 1; // 10: error E0122: a declaration says once who can use it, and 'public' says it again
+}
+
+class Third {
+	public public i32 one() { // 9: error E0122: a declaration says once who can use it, and 'public' says it again
+		return 1;
+	}
+}
+
+public public i32 one() { // 8: error E0122: a declaration says once who can use it, and 'public' says it again
+	return 1;
+}

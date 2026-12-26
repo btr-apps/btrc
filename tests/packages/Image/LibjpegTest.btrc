@@ -1,0 +1,81 @@
+//! Small JPEGs of every kind against the pixels that libjpeg-turbo 3.1.4 decodes them to.
+//!
+//! `cjpeg` wrote the files in data/Libjpeg from a drawn picture, and the CRC-32 is that of the RGB bytes of `djpeg -ppm`, with its defaults.
+//! ImageMagick wrote those with four components, and their RGB is `C * K / 255` of the inverted values that libjpeg gives.
+
+import Library.Core.Bytes.CRC32;
+import Library.Image.{Image, JPEGCodec};
+import Library.System.File;
+import Library.Testing.Expect;
+import ImageTests.{MadeBytes, MadeJPEG};
+
+struct LibjpegFile {
+	public string name;
+	public i64 width;
+	public i64 height;
+	/// Of the red, green and blue bytes of all pixels.
+	public u32 sum;
+}
+
+const LibjpegFile[25] FILES = [
+	LibjpegFile("4-4-4", 37, 27, 297474529),
+	LibjpegFile("4-2-2", 37, 27, 1900669121),
+	LibjpegFile("4-4-0", 37, 27, 1606761948),
+	LibjpegFile("4-2-0", 37, 27, 2045332334),
+	LibjpegFile("4-2-0-of-even-size", 48, 32, 1594094029),
+	LibjpegFile("4-2-0-of-4-columns", 4, 5, 3809083088),
+	LibjpegFile("4-2-0-of-5-columns", 5, 1, 1386359984),
+	LibjpegFile("4-2-2-of-1-pixel", 1, 1, 631545421),
+	LibjpegFile("4-1-1", 37, 27, 110846763),
+	LibjpegFile("4-1-0", 37, 27, 87748644),
+	LibjpegFile("chroma-of-a-half-and-a-quarter", 37, 27, 3183474142),
+	LibjpegFile("chroma-of-two-sizes", 37, 27, 3001227804),
+	LibjpegFile("gray", 37, 27, 1895181966),
+	LibjpegFile("RGB", 37, 27, 910431214),
+	LibjpegFile("standard-codes", 37, 27, 922265401),
+	LibjpegFile("restarts-by-block", 37, 27, 1199275485),
+	LibjpegFile("restarts-by-row", 37, 60, 1225847054),
+	LibjpegFile("16-bit-quantization-SOF1", 37, 27, 1802596678),
+	LibjpegFile("a-scan-for-each-component", 37, 27, 1199275485),
+	LibjpegFile("two-scans", 37, 27, 1199275485),
+	LibjpegFile("progressive-4-2-0", 37, 27, 2045332334),
+	LibjpegFile("progressive-4-2-2-with-restarts", 37, 27, 620253681),
+	LibjpegFile("progressive-gray", 37, 27, 1712592850),
+	LibjpegFile("CMYK", 37, 27, 4065300545),
+	LibjpegFile("CMYK-4-2-0-as-YCCK", 37, 27, 155369474),
+];
+
+@test void thePixelsAreThoseOfLibjpeg() {
+	for file in FILES {
+		Image image = JPEGCodec.decode(File.readBytes(f"data/Libjpeg/{file.name}.jpg"));
+		Expect.equal(image.problem || "whole", "whole", file.name);
+		Expect.equal(f"{image.width} x {image.height} {image.format.name}", f"{file.width} x {file.height} RGBA8", file.name);
+		CRC32 sum = CRC32();
+		for (i64 at = 0; at < image.bytes.length; at += 1) {
+			if (at % 4 != 3) {
+				sum.updateByte(image.bytes[at]);
+			} else {
+				Expect.equal(image.bytes[at], 255, f"alpha of {file.name}");
+			}
+		}
+		Expect.equal(sum.finish(), file.sum, file.name);
+	}
+}
+
+@test void damagedFilesSaySo() {
+	MemoryRange<u8> whole = File.readBytes("data/Libjpeg/4-2-0.jpg");
+	i64 frame = placeOf(whole, bytesOf([0xFF, 0xC0]));
+	Vector<MemoryRange<u8>> files = [
+		whole.sliceTo(whole.length - 40), replaced(whole, frame + 4, frame + 5, bytesOf([12])), replaced(whole, frame + 1, frame + 2, bytesOf([0xC9])),
+		replaced(whole, frame + 5, frame + 9, zeros(4)),
+	];
+	for file in files {
+		string said = "";
+		try {
+			said = JPEGCodec.decode(file).problem || "whole";
+		} catch (FormatError error) {
+			said = error.message();
+		}
+		Expect.isTrue(said.startsWith("JPEG: "), said);
+	}
+}

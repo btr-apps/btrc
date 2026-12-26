@@ -1,0 +1,444 @@
+//! JSON, TOML, dates, numbers of 128 bits and bytes, against known values and against the same work done plainly.
+
+import Library.Core.Bytes.{Base64, Bits, BitStream, ByteReader, Bytes, ByteWriter, CRC32, Hash, Hex};
+import Library.Core.Data.{JSON, JSONTape, TOML};
+import Library.Core.Math.{Int128, Random};
+import Library.Core.Memory.BufferPool;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.{Clock, DateTime, Duration, ManualClock, Stopwatch};
+import Library.Testing.Expect;
+
+/// Whether `body` throws a FormatError.
+bool isMisformed(Function<void()> body) {
+	try {
+		body();
+	} catch (FormatError error) {
+		return true;
+	}
+	return false;
+}
+
+/// Whether `body` throws an InvalidArgumentError.
+bool isRefused(Function<void()> body) {
+	try {
+		body();
+	} catch (InvalidArgumentError error) {
+		return true;
+	}
+	return false;
+}
+
+/// What `json.dumps` of Python makes of the same value, with `sort_keys` and `ensure_ascii`.
+const string PLAIN = "{\"a\": {\"empty\": {}, \"floatInt\": 1.0, \"nested\": [], \"zero\": 0}, \"m\": \"plain\", \"z\": [1, 2.5, true, false, null, \"caf\\u00e9 \\ud83d\\ude00\\n\\t\\\"\\\\\"]}";
+
+/// The same with `indent=2` and without `ensure_ascii`.
+Vector<string> indented() {
+	return [
+		"{",
+		"  \"a\": {",
+		"    \"empty\": {},",
+		"    \"floatInt\": 1.0,",
+		"    \"nested\": [],",
+		"    \"zero\": 0",
+		"  },",
+		"  \"m\": \"plain\",",
+		"  \"z\": [",
+		"    1,",
+		"    2.5,",
+		"    true,",
+		"    false,",
+		"    null,",
+		"    \"café 😀\\n\\t\\\"\\\\\"",
+		"  ]",
+		"}",
+	];
+}
+
+/// The same with `indent=2` and `ensure_ascii`.
+Vector<string> indentedInASCII() {
+	return [
+		"{",
+		"  \"a\": {",
+		"    \"empty\": {},",
+		"    \"floatInt\": 1.0,",
+		"    \"nested\": [],",
+		"    \"zero\": 0",
+		"  },",
+		"  \"m\": \"plain\",",
+		"  \"z\": [",
+		"    1,",
+		"    2.5,",
+		"    true,",
+		"    false,",
+		"    null,",
+		"    \"caf\\u00e9 \\ud83d\\ude00\\n\\t\\\"\\\\\"",
+		"  ]",
+		"}",
+	];
+}
+
+@test void jsonIsWrittenAsPythonWritesIt() {
+	JSONValue value = JSONValue.Object({
+		"z": JSONValue.Array([
+			JSONValue.Int(1), JSONValue.Number(2.5), JSONValue.Bool(true), JSONValue.Bool(false), JSONValue.Null, JSONValue.Text("café 😀\n\t\"\\"),
+		]),
+		"a": JSONValue.Object({"nested": JSONValue.Array([]), "empty": JSONValue.Object({}), "zero": JSONValue.Int(0), "floatInt": JSONValue.Number(1.0)}),
+		"m": JSONValue.Text("plain"),
+	});
+	for each in [value, JSON.parse(PLAIN), JSON.parse(string.join(indented(), "\n"))] {
+		Expect.equal(JSON.stringify(each, sortKeys = true, indent = -1, escapeNonASCII = true), PLAIN);
+		Expect.equalItems(JSON.stringify(each, sortKeys = true, indent = 2).split("\n"), indented());
+		Expect.equalItems(JSON.stringify(each, sortKeys = true, indent = 2, escapeNonASCII = true).split("\n"), indentedInASCII());
+	}
+}
+
+/// RFC 8259: no zeros in front, no comma at the end, no half of a pair, no other bytes than UTF-8, and no number that isn't finite.
+@test void jsonThatIsRefused() {
+	string half = "\"" + "é".slice(1, 2) + "\"";
+	for text in ["01", "[1,]", "\"\\uD800\"", "1e500", half] {
+		Expect.isTrue(isMisformed(() => {
+			JSON.parse(text);
+		}), text);
+	}
+	Expect.isTrue(isMisformed(() => {
+		JSON.parse("[[[1]]]", 2);
+	}));
+	Expect.isTrue(isMisformed(() => {
+		JSON.parse("[[[]]]", 2);
+	}));
+	Expect.equal(JSON.stringify(JSON.parse("[[]]", 2)), "[[]]");
+	// Zero stays zero with any exponent.
+	Expect.equal(JSON.stringify(JSON.parse("0e999")), "0.0");
+}
+
+/// The last of two fields with one name counts.
+@test void aTapeIsSearchedByItsFieldsAndItems() {
+	JSONTape tape = JSONTape.parse("{\"server\": {\"port\": 8080, \"port\": 9090}, \"arr\": [10, 20], \"name\": \"ok\"}");
+	i64? port = tape.findPath("server.port");
+	Expect.notNull(port);
+	Expect.equal(tape.intAt(port || 0), 9090);
+	Expect.isTrue(tape.findPath("server.missing") == null);
+	i64? list = tape.findField(0, "arr");
+	Expect.notNull(list);
+	i64? second = tape.elementAt(list || 0, 1);
+	Expect.notNull(second);
+	Expect.equal(tape.intAt(second || 0), 20);
+	Expect.isTrue(tape.elementAt(list || 0, 5) == null);
+	Expect.isTrue(tape.findField(0, "none") == null);
+}
+
+string textOf(TOMLValue? value) {
+	return value == null ? "nothing" : TOML.asString(value) || "no text";
+}
+
+i64 numberOf(TOMLValue? value) {
+	return value == null ? -1 : TOML.asInt(value) || -2;
+}
+
+/// Every form of a value in TOML 1.0, and the same again from the text that this library writes.
+@test void tomlInAllItsForms() {
+	string text = "# header\nname = \"btrc\"\nhex = 0xDEAD_BEEF\noct = 0o755\nbin = 0b1010_0101\npi = 3.14_15\nlit = 'c:\\raw'\nml = \"\"\"\nline1\nline2\"\"\"\ninline = { a = 1, b = true }\n[a.b]\narr = [1, 2, 3,]\n[[gen]]\nmod = \"One\"\n[[gen]]\nmod = \"Two\"\n";
+	Map<string, TOMLValue> read = TOML.parse(text);
+	for all in [read, TOML.parse(TOML.stringify(read, sortKeys = true))] {
+		Expect.equal(all.length, 10);
+		Expect.equal(textOf(all["name"]), "btrc");
+		Expect.equal(numberOf(all["hex"]), 0xDEADBEEF);
+		Expect.equal(numberOf(all["oct"]), 493);
+		Expect.equal(numberOf(all["bin"]), 165);
+		TOMLValue? pi = all["pi"];
+		Expect.equal(pi == null ? 0.0 : TOML.asFloat(pi) || 0.0, 3.1415);
+		Expect.equal(textOf(all["lit"]), "c:\\raw");
+		Expect.equal(textOf(all["ml"]), "line1\nline2");
+		TOMLValue? line = all["inline"];
+		Map<string, TOMLValue> fields = line == null ? {} : TOML.asTable(line) || {};
+		Expect.equal(numberOf(fields["a"]), 1);
+		TOMLValue? flag = fields["b"];
+		Expect.isTrue(flag != null && TOML.asBool(flag) == true);
+		TOMLValue? table = all["a"];
+		Map<string, TOMLValue> outer = table == null ? {} : TOML.asTable(table) || {};
+		TOMLValue? middle = outer["b"];
+		Map<string, TOMLValue> inner = middle == null ? {} : TOML.asTable(middle) || {};
+		TOMLValue? items = inner["arr"];
+		Expect.equalItems((items == null ? [] : TOML.asArray(items) || []).map<i64>((each) => numberOf(each)), [1, 2, 3]);
+		TOMLValue? several = all["gen"];
+		Vector<string> mods = (several == null ? [] : TOML.asArray(several) || []).map<string>((each) => textOf((TOML.asTable(each) || {})["mod"]));
+		Expect.equalItems(mods, ["One", "Two"]);
+	}
+	// A text of several lines can end with one or two quotes of its own.
+	Map<string, TOMLValue> quotes = TOML.parse("a = \"\"\"hello\"\"\"\"\nb = '''world'''''");
+	Expect.equal(textOf(quotes["a"]), "hello\"");
+	Expect.equal(textOf(quotes["b"]), "world''");
+}
+
+@test void tomlThatIsRefused() {
+	string deep = "[".repeat(70) + "1" + "]".repeat(70);
+	string half = "é".slice(1, 2);
+	for text in [
+		"k = 1\nk = 2\n", "[a]\nx = 1\n[a]\ny = 2\n", "a.b = 1\n[a]\nc = 2\n", "a = { x = 1 }\na.y = 2\n", "a = { x = 1 }\n[a]\ny = 2\n",
+		"x = { a = { b = 1 }, a.c = 2 }\n", "[a.b.c]\nx = 1\n[a]\nb.d = 2\n[a.b]\ne = 3\n", "a = [1, 2]\n[[a]]\nx = 1\n", "x = 01\n", "x = 1__2\n",
+		"x = _1\n", "x = 1_\n", "x = 0X10\n", "x = 0O7\n", "x = 0B1\n", "x = 1.\n", "x = .5\n", "a = \"x\u{7}\"", "x = \"\"\"\\ a\"\"\"\n", f"x = {deep}\n",
+		f"k = \"{half}\"",
+	] {
+		Expect.isTrue(isMisformed(() => {
+			TOML.parse(text);
+		}), text);
+	}
+}
+
+/// The seconds, the text and the day of the week are those of Python's `datetime`. Sunday is 0.
+@test void datesBeforeAndAfter1970() {
+	for each in [
+		(i64(-1), "1969-12-31T23:59:59Z", i64(3)), (-86400, "1969-12-31T00:00:00Z", 3), (-310476555, "1960-02-29T12:30:45Z", 1), (-2203891200, "1900-03-01T00:00:00Z", 4),
+		(0, "1970-01-01T00:00:00Z", 4), (951804900, "2000-02-29T06:15:00Z", 2), (1797972526, "2026-12-22T20:48:46Z", 2),
+	] {
+		var (seconds, text, day) = each;
+		DateTime date = DateTime.fromUnixSeconds(seconds);
+		Expect.equal(date.formatISO8601(), text);
+		Expect.equal(DateTime.parseISO8601(text).toUnixSeconds(), seconds);
+		Expect.equal(i64(date.dayOfWeek()), day, text);
+	}
+	for each in [(i64(1900), false), (2000, true), (1600, true), (1960, true), (2023, false)] {
+		var (year, isLeap) = each;
+		Expect.equal(DateTime.isLeapYear(year), isLeap, f"{year}");
+	}
+	Expect.isTrue(isRefused(() => {
+		DateTime(2023, 2, 29);
+	}));
+	DateTime there = DateTime.parseISO8601("2026-12-22T22:48:46.25+02:00");
+	Expect.equal(there.formatISO8601(), "2026-12-22T20:48:46.25Z");
+	Expect.equalItems([i64(there.year), i64(there.month), i64(there.day), i64(there.hour), i64(there.minute), i64(there.second), i64(there.nanosecond)], [2026, 12, 22, 20, 48, 46, 250000000]);
+	DateTime later = there + Duration.fromSeconds(60);
+	Expect.equal(later.formatISO8601(), "2026-12-22T20:49:46.25Z");
+	Expect.isTrue(later - there == Duration.fromSeconds(60));
+}
+
+@test void timeOnAClockThatATestMoves() {
+	ManualClock clock = ManualClock(0);
+	Stopwatch watch = Stopwatch.startNew(clock);
+	BudgetTimer budget = BudgetTimer(Duration.fromMillis(16), clock);
+	Deadline end = Deadline.after(Duration.fromMillis(10), clock);
+	clock.advance(Duration.fromMillis(8));
+	Expect.isTrue(watch.elapsed() == Duration.fromMillis(8));
+	Expect.isFalse(budget.isExpired);
+	Expect.isTrue(budget.remaining() == Duration.fromMillis(8));
+	Expect.isFalse(end.isExpired);
+	clock.advance(Duration.fromMillis(10));
+	Expect.isTrue(budget.isExpired);
+	Expect.isTrue(end.isExpired);
+	// Two deadlines are the same if their times are, whatever their clocks.
+	Deadline same = Deadline(end.nanos, ManualClock(999));
+	Expect.isTrue(end == same);
+	Expect.equal(end.hashCode(), same.hashCode());
+	Map<Deadline, i64> values = {};
+	values[end] = 11;
+	Expect.isTrue(values[same] == 11);
+	values[same] = 22;
+	Expect.isTrue(values[end] == 22);
+	Expect.equal(values.length, 1);
+	Expect.equal(Duration.fromMillis(1500).toString(), "1.5s");
+	Expect.isTrue(Duration(I64_MIN).toString().startsWith("-"));
+	Expect.equalItems([Duration(1).inMillisRoundedUp(), Duration(1000000).inMillisRoundedUp(), Duration(-1).inMillisRoundedUp()], [1, 1, 0]);
+}
+
+@test void numbersOf128Bits() {
+	// (2^100 + 9876543210123456789) / (2^40 + 1234567890123), by Python.
+	UInt128 a = UInt128.one().shl(100) + UInt128.fromU64(9876543210123456789);
+	UInt128 b = UInt128.one().shl(40) + UInt128.fromU64(1234567890123);
+	var (quotient, rest) = a.divRem(b);
+	Expect.equal(quotient.toString(), "543105147239872041");
+	Expect.equal(rest.toString(), "739097500306");
+	Expect.isTrue(quotient * b + rest == a);
+	Expect.equal((-Int128.fromI64(1000000000000) * Int128.fromI64(1000000000000)).toString(), "-1000000000000000000000000");
+	// -(2^127)
+	Expect.equal(Int128(0x8000000000000000, 0).toString(), "-170141183460469231731687303715884105728");
+	bool isError = false;
+	try {
+		Int128.fromI64(1) / Int128.zero();
+	} catch (ArithmeticError error) {
+		isError = true;
+	}
+	Expect.isTrue(isError);
+}
+
+@test void bytesInBothOrders() {
+	Expect.isTrue(isRefused(() => {
+		ByteWriter(-1);
+	}));
+	ByteWriter out = ByteWriter();
+	out.writeU8(0x42);
+	out.writeU16LE(0x1234);
+	out.writeU16BE(0x5678);
+	out.writeU32LE(0xDEADBEEF);
+	out.writeU32BE(0xCAFEBABE);
+	out.writeU64LE(0x0123456789ABCDEF);
+	out.writeU64BE(0xFEDCBA9876543210);
+	out.writeF32LE(f32(-12.25));
+	out.writeF64LE(3.141592653589793);
+	// -12.25 is 0xC1440000 and pi is 0x400921FB54442D18 in IEEE 754.
+	Expect.equal(Hex.encode(out.toMemoryRange()), "4234125678efbeaddecafebabeefcdab8967452301fedcba9876543210000044c1182d4454fb210940");
+	ByteReader from = ByteReader(out.toMemoryRange());
+	Expect.equal(from.readU8(), 0x42);
+	Expect.equal(from.readU16LE(), 0x1234);
+	Expect.equal(from.readU16BE(), 0x5678);
+	Expect.equal(from.readU32LE(), 0xDEADBEEF);
+	Expect.equal(from.readU32BE(), 0xCAFEBABE);
+	Expect.equal(from.readU64LE(), 0x0123456789ABCDEF);
+	Expect.equal(from.readU64BE(), 0xFEDCBA9876543210);
+	Expect.equal(from.readF32LE(), f32(-12.25));
+	Expect.equal(from.readF64LE(), 3.141592653589793);
+	Expect.isTrue(from.isEOF);
+}
+
+@test void bitsOfAWord() {
+	Expect.equalItems([i64(Bits.clz64(0)), i64(Bits.clz64(1)), i64(Bits.clz64(0x8000000000000000))], [64, 63, 0]);
+	Expect.equalItems([i64(Bits.ctz64(0)), i64(Bits.ctz64(1)), i64(Bits.ctz64(0x8000000000000000))], [64, 0, 63]);
+	Expect.equal(i64(Bits.popcount64(0xF0F0F0F0F0F0F0F0)), 32);
+	Expect.isTrue(Bits.isPow2(4096) && !Bits.isPow2(4095));
+	Expect.equal(i64(Bits.nextPow2(1000)), 1024);
+	Expect.equal(Bits.bswap32(0x12345678), 0x78563412);
+	Expect.equal(Bits.rotl32(0x12345678, 8), 0x34567812);
+	Expect.equal(Bits.rotr32(0x12345678, 8), 0x78123456);
+	Expect.equal(i64(Bits.bitReverse8(0xB4)), 0x2D);
+	Expect.equal(i64(Bits.bitReverseLow(1, 0)), 0);
+}
+
+@test void fieldsOfAFewBits() {
+	BitWriter low = BitWriter();
+	low.writeBitsLSB(0x5, 3);
+	low.writeBitsLSB(0x1AB, 9);
+	low.writeBitsLSB(0x3F, 6);
+	MemoryRange<u8> lowFirst = low.finishLSB();
+	// 101, then 110101011, then 111111, each field above the one before.
+	Expect.equal(Hex.encode(lowFirst), "5dfd03");
+	BitReader from = BitReader(lowFirst);
+	Expect.equalItems([i64(from.readBitsLSB(3)), i64(from.readBitsLSB(9)), i64(from.readBitsLSB(6))], [0x5, 0x1AB, 0x3F]);
+	BitWriter high = BitWriter();
+	high.writeBitsMSB(0x5, 3);
+	high.writeBitsMSB(0x1AB, 9);
+	high.writeBitsMSB(0x3F, 6);
+	MemoryRange<u8> highFirst = high.finishMSB();
+	// 10111010 10111111 11 and six zeros.
+	Expect.equal(Hex.encode(highFirst), "babfc0");
+	from = BitReader(highFirst);
+	Expect.equalItems([i64(from.readBitsMSB(3)), i64(from.readBitsMSB(9)), i64(from.readBitsMSB(6))], [0x5, 0x1AB, 0x3F]);
+	// From byte 1: 00000000 01 101 1 01, 71 zeros and a one.
+	MemoryRange<u8> bits = MemoryRange.allocate<u8>(12);
+	bits[0] = 0xFF;
+	bits[2] = 0x6D;
+	bits[11] = 0x01;
+	BitReader late = BitReader(bits, 1, "too short");
+	Expect.equal(late.readZerosMSB(), 9);
+	Expect.equal(i64(late.readSignedBitsMSB(3)), -3);
+	Expect.equal(late.readZerosMSB(), 0);
+	Expect.equal(late.readZerosMSB(), 1);
+	Expect.equal(late.bytePosition, 3);
+	Expect.equal(i64(late.peekBitsLSB(0)), 0);
+	Expect.equal(late.readZerosMSB(), 71);
+	Expect.isTrue(late.isEOF);
+	Expect.equal(Expect.throws(() => {
+		late.readBitsMSB(1);
+	}), "too short");
+}
+
+/// Base64 one bit after the other, as RFC 4648 describes it.
+string plainBase64(const MemoryRange<u8> data, string alphabet, bool hasPadding) {
+	StringBuilder out = StringBuilder();
+	for (i64 bit = 0; bit < data.length * 8; bit += 6) {
+		i64 value = 0;
+		for (i64 at = bit; at < bit + 6; at += 1) {
+			value = value * 2 + (at < data.length * 8 ? i64(data[at / 8]) >> 7 - at % 8 & 1 : 0);
+		}
+		out.append(alphabet.slice(value, value + 1));
+	}
+	while (hasPadding && out.length % 4 != 0) {
+		out.append("=");
+	}
+	return out.toString();
+}
+
+@test void base64AndHexadecimalDigits() {
+	string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+	// The test vectors in section 10 of RFC 4648.
+	for each in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+		var (text, encoded) = each;
+		Expect.equal(Base64.encode(text.toBytes(), false, true), encoded);
+	}
+	for size in [i64(0), 1, 2, 3, 9, 43, 55, 56, 64, 128, 256] {
+		MemoryRange<u8> data = MemoryRange.allocate<u8>(size);
+		for (i64 i = 0; i < size; i += 1) {
+			data[i] = u8(255 - i);
+		}
+		string standard = Base64.encode(data, false, true);
+		string forAddresses = Base64.encode(data, true, false);
+		Expect.equal(standard, plainBase64(data, letters + "+/", true));
+		Expect.equal(forAddresses, plainBase64(data, letters + "-_", false));
+		Expect.isTrue(Base64.decode(standard, false, true) == data);
+		Expect.isTrue(Base64.decode(forAddresses, true, false) == data);
+		Expect.isTrue(Hex.decode(Hex.encode(data)) == data);
+	}
+	// A character of the padding is missing, and bits that belong to no byte aren't zero.
+	for text in ["Zg=", "AB=="] {
+		Expect.isTrue(isMisformed(() => {
+			Base64.decode(text);
+		}), text);
+	}
+	for text in ["abc", "zz"] {
+		Expect.isTrue(isMisformed(() => {
+			Hex.decode(text);
+		}), text);
+	}
+	MemoryRange<u8> four = Hex.decode("DeAdBeEf");
+	Expect.equalItems([i64(four[0]), i64(four[1]), i64(four[2]), i64(four[3])], [0xDE, 0xAD, 0xBE, 0xEF]);
+	Expect.equal(Hex.encode(four), "deadbeef");
+	Expect.equal(Hex.encode(four, upper = true), "DEADBEEF");
+}
+
+/// FNV-1a with 64 bits: 0x85944171F73967E8 is the published hash of "foobar". CRC-32C of "123456789" is in the catalogue of CRCs.
+@test void hashesOfText() {
+	Hash parts = Hash();
+	parts.addText("foo");
+	parts.addText("bar");
+	Expect.equal(parts.value, 0x85944171F73967E8);
+	Expect.equal(Hash.of("foobar"), 0x85944171F73967E8);
+	Expect.equal(CRC32.compute("123456789".toBytes(), castagnoli = true), 0xE3069283);
+	Expect.equal(CRC32.compute("The quick brown fox jumps over the lazy dog".toBytes()), 0x414FA339);
+}
+
+@test void randomNumbersComeFromTheirSeed() {
+	Random one = Random(12345);
+	Random other = Random(12345);
+	Expect.equal(one.nextU64(), other.nextU64());
+	f64 number = one.nextF64();
+	Expect.equal(number, other.nextF64());
+	Expect.isTrue(number >= 0.0 && number < 1.0);
+	Vector<i64> cards = [0, 1, 2, 3, 4, 5, 6, 7];
+	one.shuffle(cards);
+	Vector<i64> sorted = cards.clone();
+	sorted.sort();
+	Expect.equalItems(sorted, [0, 1, 2, 3, 4, 5, 6, 7]);
+	other.shuffle(cards);
+}
+
+@test void textOfOtherWidths() {
+	Expect.isTrue(isMisformed(() => {
+		UTF8.decodeUTF16LE(Hex.decode("00d8"), false);
+	}));
+	Expect.equal(UTF8.codePointCount(UTF8.decodeUTF16LE(Hex.decode("4100ff"), true)), 2);
+	Expect.isFalse(UTF8.isValid(Hex.decode("e282")));
+	Expect.isTrue(UTF8.isValid(Hex.decode("e282ac")));
+}
+
+/// A pool takes back only what it has given, and once.
+@test void aPoolOfBuffersTakesEachBackOnce() {
+	BufferPool pool = BufferPool(1024);
+	MemoryRange<u8> given = pool.acquire(64);
+	pool.release(given);
+	bool isTwice = false;
+	try {
+		pool.release(given);
+	} catch (StateError error) {
+		isTwice = true;
+	}
+	Expect.isTrue(isTwice);
+	Expect.isFalse(pool.release(MemoryRange.allocate<u8>(128).subrange(0, 64)));
+}

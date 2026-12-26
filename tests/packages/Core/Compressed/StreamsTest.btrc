@@ -1,0 +1,271 @@
+//! Streams that other programs have compressed, or that these tests put together bit by bit.
+
+import Library.Core.Bytes.{Base64, CRC32, Hex};
+import Library.Core.Compression.{Brotli, CompressionError, Deflate};
+import Library.Testing.Expect;
+
+/// Puts fields of a few bits one after the other, the lowest bit first.
+class BitFields {
+	private const Vector<u8> bytes = [];
+	private i64 count = 0;
+
+	void add(u64 value, i64 width) {
+		for (i64 bit = 0; bit < width; bit += 1) {
+			if (self.count % 8 == 0) {
+				self.bytes.push(0);
+			}
+			self.bytes[self.bytes.length - 1] |= u8(value >> u64(bit) & 1) << u8(self.count % 8);
+			self.count += 1;
+		}
+	}
+
+	MemoryRange<u8> finish(i64 zeros = 0) {
+		for (i64 i = 0; i < zeros; i += 1) {
+			self.bytes.push(0);
+		}
+		return self.bytes.memoryRange().clone();
+	}
+}
+
+/// A last block of DEFLATE whose codes have these lengths, followed by the bits of `data`.
+MemoryRange<u8> deflateBlock(Map<i64, i64> literals, Vector<i64> distances, Vector<(u64, i64)> data) {
+	BitFields out = BitFields();
+	out.add(1, 1);
+	out.add(2, 2);
+	out.add(0, 5);
+	out.add(u64(distances.length - 1), 5);
+	out.add(15, 4);
+	// Each length from 0 to 15 has a code of 4 bits, which goes in with its first bit lowest. RFC 1951 gives the order of the lengths.
+	for symbol in [i64(16), 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15] {
+		out.add(symbol < 16 ? 4 : 0, 3);
+	}
+	Vector<i64> lengths = [];
+	for (i64 symbol = 0; symbol < 257; symbol += 1) {
+		lengths.push(literals[symbol] || 0);
+	}
+	lengths.extend(distances);
+	for length in lengths {
+		for (i64 bit = 3; bit >= 0; bit -= 1) {
+			out.add(u64(length >> bit & 1), 1);
+		}
+	}
+	for each in data {
+		var (value, width) = each;
+		out.add(value, width);
+	}
+	return out.finish(4);
+}
+
+string inflated(MemoryRange<u8> stream) {
+	try {
+		return f"={string.fromBytes(Deflate.decompress(stream))}";
+	} catch (CompressionError error) {
+		return "error";
+	}
+}
+
+/// RFC 1951 leaves open what a decoder does with codes that aren't complete. zlib takes a single code of one bit, and none at all for distances.
+@test void onlyTheCodesThatZlibTakes() {
+	i64 a = 97;
+	i64 b = 98;
+	i64 end = 256;
+	Expect.equal(inflated(deflateBlock({a: 1, end: 1}, [0], [(0, 1), (1, 1)])), "=a");
+	Expect.equal(inflated(deflateBlock({end: 1}, [0], [(0, 1)])), "=");
+	Expect.equal(inflated(deflateBlock({a: 1, end: 1}, [1], [(0, 1), (1, 1)])), "=a");
+	Expect.equal(inflated(deflateBlock({a: 1, end: 1}, [1, 1], [(0, 1), (1, 1)])), "=a");
+	// Some bits have no meaning, in the literals and in the distances.
+	Expect.equal(inflated(deflateBlock({a: 2, end: 2}, [0], [(0, 2), (2, 2)])), "error");
+	Expect.equal(inflated(deflateBlock({end: 2}, [0], [(0, 2)])), "error");
+	Expect.equal(inflated(deflateBlock({a: 1, end: 1}, [2], [(0, 1), (1, 1)])), "error");
+	Expect.equal(inflated(deflateBlock({a: 1, end: 1}, [1, 2], [(0, 1), (1, 1)])), "error");
+	// There are too many codes, or none for the end.
+	Expect.equal(inflated(deflateBlock({a: 1, b: 1, end: 1}, [0], [(0, 1), (1, 1)])), "error");
+	Expect.equal(inflated(deflateBlock({a: 1, b: 1}, [0], [(0, 1), (0, 32)])), "error");
+}
+
+/// A stream that another encoder wrote, with the length and the CRC-32 of what it holds.
+struct WrittenElsewhere {
+	const string about;
+	const i64 length;
+	const u32 check;
+	const string stream;
+}
+
+Vector<WrittenElsewhere> writtenElsewhere() {
+	return [
+		WrittenElsewhere("A word of the dictionary", 98, 0xFB21D3E6, "4QgDQCZ/7q+vpHd9+8gQMgAPuPiQUp0WusUU8JC1alMuBTzfHio1T7XSKpxSVTTPSqMi1AW2wuOLc/xn0tbX9z89ROuDwq5LBYU4AAiYj6VvPxATrEahqqoQ"),
+		WrittenElsewhere("One of the last four distances", 115, 0xAFA0CB3E, "E3IAAICqqqrq/3RluBvY4XA2O9lBDwagp5OYGSiYgamp2OFKPAAHY0EkJokB7rRpUKliEN4IOk0cLnRSXukkJzmJBzJAMwNq59+kv54a5AaDDaa8c7vw0lSU/1AnlxeCj89lFhU="),
+		WrittenElsewhere("Contexts of UTF-8 text", 365, 0x3EC79B7F, "IZQBQGOkRmqa2zU0CEt0veFxvz6HQ7kuJRG1ucFpoFwW8IADRYNuA+42Bp7pEHE8oXGCTiU6yIG2183jgXY6H8tiSHQXPmpw9i+W3c3N5YIXUDcAFgEMfWeMH2EQgMZIjdQ0t4OJHGlAn1+EChxywH" + "oP2iJKgmADDtwCDCKexAaHnNF3bQEFhW3IpGHiz6PZfZonyP6TowI="),
+		WrittenElsewhere("Contexts of numbers with a sign", 654, 0xF0287AE1, "olEAxDN53HtULefuqfdnn2faNlIhv7vocTAkl5SKAIh/yy7UnxTKA3h5KJ/bdnMPk8mlvFnBUvMgWEi3JA2cH/2UImxb/n8QS4KIpXYcE2ysQcKld6AJvNTQu8BT+Pz+TzdP+duvcMtCLxUlUx96MW" + "aNpmjuRM01F8hKGm4+v2t7PWYttYbCv9K5EmyVKCpCVpYLb10mUowkRErIaDn50FjorTpqUH3yPfc5jPvZ3R38ed0BArS6hcyrD5rFS310rchajQ4L3O5tw4p5h9fl9uA7LgyzNDBOqDfxoQ8QigjB" + "AmCoDNv/T0XjMW2eq9qwNWjwluhdDAIfeJWSjMrAAQ=="),
+		WrittenElsewhere("Block types", 2000, 0xC1B6FFDC, "G88HI5KGzRyIOhPsGMqUAsJngJ5XNsf503qzclrxJ2iwLxR/FBKhVhinGo103bI3cGpAvA0NVRUdPpvjK6p6D1bJH/Q5mFhc36JuCzk/Gw4PbdEwUMbxHFQI4HKPD/hg/Pdz0ti1aU6gBCOJKdYoAk" + "tBvYlvhZSjIzxskWaJ34dBxgpQ++O7jL8eqTwQX/UP2f82KFHI41jTpOCnGGhWbx6/AXfnde8SBC+kTr9BMpO1//SdtW8fMgw/mUH4AF5VH32leB8GIXEt/aF5w+BZ3kr39tvvFxWSV22Fs7qoxPIw" + "/vJQiEimN9J1UveeV8tVmFMixqlIOg3W19KvZ5Wmh9i+oqv1/+AWom2HlACVFq7KdBgeE43iqsJhNrDUH7M3GH/AT/4oOH4+8Tqufrupe9PNQpf36pff8d4LZiHJ74YDXVPOCdwBekAfAAgMAoZAIs" + "AIPM6szIBKABPYFP6ZsFs9lzsZPqXZ4dyVZm70UPcipmpf8BHSGe/20oNFyTjApRK8KN7AVd4JX3Uybwa+W0Z4VNbkNNTJYsqTYoddHdKX+EaPWioNwgJkNQuXHsBMOICYdkOe5kGHZoqPTvIuPURZ" + "5QPAyznqV63ql2k+ZKONMNPYOJzM7hT4wT2VKXz21LyqsTgN1CZM+0koMZOgeMdhO+3pErwUVpi/sqjdRRxKESYd4Fce1SIut/Ikljph70Bxhf2VurrvSRH+oaIxgykrnUlbBXWDrXSmGbuHomEmj7" + "u8qdRmfDJwlEIWcTEXU+tcwT46bCI862RopRlSoI4gO9O5O9pv0nAsNk2ylO6ArxGaIw1S4SVNHU6iOH3Kn6knJpzUuMQvmAqNB1t50pe6jmCSlgOaysPiAlt4IwknLQhBtw8l+wYccrDRnBfJaGql" + "WU3NdtnB7gxrU2ADp5NsuuFGCt2uHFqEJsZcqjbFN+ZJIg0XOuQr5DpAL/Mbbq5dfH3vchWBzgiub66vXmZdl+gT8nLnQ195VWh4xSLm08uzPcqr5FOofpKo6qsUggA="),
+	];
+}
+
+@test void streamsOfAnotherEncoder() {
+	for each in writtenElsewhere() {
+		MemoryRange<u8> found = Brotli.decompress(Base64.decode(each.stream));
+		Expect.equal(found.length, each.length, each.about);
+		Expect.equal(CRC32.compute(found), each.check, each.about);
+	}
+}
+
+@test void damagedStreams() {
+	MemoryRange<u8> whole = Base64.decode(writtenElsewhere()[0].stream);
+	MemoryRange<u8> longer = whole.grown(whole.length + 1);
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress(longer);
+	}), "data after the end of the Brotli stream");
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress(whole.sliceTo(whole.length - 1));
+	}), "unexpected end of bit stream");
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress(Hex.decode("11"));
+	}), "invalid Brotli window size");
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress(MemoryRange.allocate<u8>(0));
+	}), "unexpected end of bit stream");
+}
+
+/// The start of a Brotli stream with one meta-block of `length` bytes, which has one tree for each alphabet.
+BitFields brotliBlock(i64 length) {
+	BitFields out = BitFields();
+	for each in [(i64(0), i64(1)), (1, 1), (0, 1), (0, 2), (length - 1, 16), (0, 1), (0, 1), (0, 1), (0, 2), (0, 4), (0, 2), (0, 1), (0, 1)] {
+		var (value, width) = each;
+		out.add(u64(value), width);
+	}
+	return out;
+}
+
+void addAll(BitFields out, Vector<(i64, i64)> fields) {
+	for each in fields {
+		var (value, width) = each;
+		out.add(u64(value), width);
+	}
+}
+
+/// `value` with its eight bits in the opposite order.
+i64 reversed(i64 value) {
+	i64 turned = 0;
+	for (i64 bit = 0; bit < 8; bit += 1) {
+		turned = turned * 2 + (value >> bit & 1);
+	}
+	return turned;
+}
+
+/// The codes of a Brotli stream come in a simple form, with the symbols themselves, or as lengths that have codes of their own (RFC 7932, 3.4 and 3.5).
+@test void prefixCodesOfBrotli() {
+	BitFields twice = brotliBlock(1);
+	addAll(twice, [(1, 2), (1, 2), (65, 8), (65, 8)]);
+	Expect.throws(() => {
+		Brotli.decompress(twice.finish());
+	}, "duplicate");
+	// Lengths of 2, 1 and 1 need more codes than there are.
+	BitFields tooMany = brotliBlock(1);
+	addAll(tooMany, [(0, 2), (3, 3), (7, 4), (7, 4)]);
+	Expect.throws(() => {
+		Brotli.decompress(tooMany.finish());
+	}, "code-length");
+	// Only the length 8 has a code, so all 256 literals have it, and each literal is its own number.
+	BitFields one = brotliBlock(2);
+	one.add(0, 2);
+	for (i64 i = 0; i < 18; i += 1) {
+		one.add(i == 10 ? 2 : 0, 2);
+	}
+	addAll(one, [(1, 2), (0, 2), (16, 10), (1, 2), (0, 2), (0, 6), (reversed(65), 8), (reversed(90), 8)]);
+	Expect.equal(string.fromBytes(Brotli.decompress(one.finish())), "AZ");
+	// Zeros up to the letter A come in two runs, then four literals of two bits.
+	BitFields several = brotliBlock(4);
+	addAll(several, [
+		(0, 2), (0, 2), (7, 4), (0, 2), (0, 2), (3, 3), (0, 2), (3, 3), (3, 2), (6, 3), (3, 2), (6, 3), (0, 1), (0, 1), (0, 1), (0, 1),
+		(1, 2), (0, 2), (32, 10), (1, 2), (0, 2), (0, 6), (0, 2), (2, 2), (1, 2), (3, 2),
+	]);
+	Expect.equal(string.fromBytes(Brotli.decompress(several.finish())), "ABCD");
+}
+
+/// A word of the dictionary: how many bytes it gives, how many bytes it has itself, and its number.
+struct NamedWord {
+	const i64 size;
+	const i64 length;
+	const i64 number;
+}
+
+/// RFC 7932, appendix A: how many bits the number of a word has, for words of 4 to 24 bytes.
+const i64[25] NUMBER_BITS = [0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5];
+
+/// The last code whose first value isn't above `value`.
+i64 codeFor(i64 value, Vector<i64> firsts) {
+	i64 code = 0;
+	while (code + 1 < firsts.length && firsts[code + 1] <= value) {
+		code += 1;
+	}
+	return code;
+}
+
+/// The checksum and the length of what comes out of streams that only name words of the dictionary.
+(u32, i64) checkWords(Vector<NamedWord> words) {
+	Vector<i64> copies = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22];
+	Vector<i64> copyBits = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3];
+	Vector<i64> distances = [];
+	for (i64 code = 0; code < 48; code += 1) {
+		distances.push((2 + (code & 1) << 1 + (code >> 1)) - 4);
+	}
+	CRC32 sum = CRC32();
+	i64 length = 0;
+	for (i64 start = 0; start < words.length; start += 1000) {
+		BitFields out = BitFields();
+		out.add(1, 1);
+		out.add(7, 3);
+		i64 done = 0;
+		for word in words.slice(start, Math.min(start + 1000, words.length)) {
+			// No copy reaches further back than the start of the output, so a longer distance is a word.
+			i64 distance = done + word.number;
+			i64 copy = codeFor(word.length, copies);
+			i64 code = codeFor(distance, distances);
+			// The header of a meta-block, then codes of one symbol for the literals, the commands and the distances.
+			for each in [
+				(i64(0), i64(3)), (word.size - 1, 16), (0, 14), (1, 4), (0, 8), (1, 4), ((copy < 8 ? 128 : 192) + copy % 8, 10), (1, 4), (16 + code, 6),
+				(word.length - copies[copy], copyBits[copy]), (distance - distances[code], 1 + (code >> 1)),
+			] {
+				var (value, width) = each;
+				out.add(u64(value), width);
+			}
+			done += word.size;
+		}
+		out.add(3, 2);
+		MemoryRange<u8> found = Brotli.decompress(out.finish());
+		sum.update(found);
+		length += found.length;
+	}
+	return (sum.finish(), length);
+}
+
+/// Appendix A of RFC 7932 gives the size and the CRC-32 of the whole dictionary.
+@test(timeoutMs = 60000) void everyWordOfTheDictionary() {
+	Vector<NamedWord> words = [];
+	for (i64 length = 4; length < 25; length += 1) {
+		for (i64 number = 0; number < 1 << NUMBER_BITS[length]; number += 1) {
+			words.push(NamedWord(length, length, number));
+		}
+	}
+	var (check, length) = checkWords(words);
+	Expect.equal(length, 122784);
+	Expect.equal(check, 0x5136CB04);
+}
+
+/// The checksum is that of what brotli 1.2.0 makes of the same streams.
+@test(timeoutMs = 60000) void everyTransformOfAWord() {
+	// How many bytes each transform in appendix B of RFC 7932 adds to a word.
+	Vector<i64> added = [
+		0, 1, 2, -1, 1, 5, 1, 3, 4, 0, 5, -2, -1, 3, 2, 2, 4, 4, 3, 1, 1, 2, 1, -3, 1, 5, -3, -2, 3, 6, 1, 2, 1, 3, -4, 6, 1, 6, 4, -5, -6, 5, -4, 6, 0, 4, 4, 4, -7, 3, 2, 1, 3, 3, -9, -7, -6, 1, 2, -8, 4, 3, 9, -5, -9, 3, 1, 2, 1, 2, 2, 2, 5, 13, 1, 7, 1, 2, 1, 1, 5, 3, 3, 2, 3, 1, 2, 1, 2, 2, 4, 3, 4, 5, 1, 4, 2, 2, 3, 1, 4, 1, 2, 2, 2, 2, 4, 2, 2, 2, 3, 3, 1, 1, 2, 2, 2, 3, 3, 3, 3,
+	];
+	Vector<NamedWord> words = [];
+	for (i64 transform = 0; transform < added.length; transform += 1) {
+		for (i64 length = 10; length < 15; length += 1) {
+			for (i64 number = transform % 32; number < 1 << NUMBER_BITS[length]; number += 32) {
+				words.push(NamedWord(length + added[transform], length, number | transform << NUMBER_BITS[length]));
+			}
+		}
+	}
+	var (check, length) = checkWords(words);
+	Expect.equal(check, 0x4D42E503);
+}

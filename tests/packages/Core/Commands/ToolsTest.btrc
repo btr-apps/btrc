@@ -1,0 +1,153 @@
+//! The commands of a program as tools of the Model Context Protocol.
+
+import Library.Commands.{Command, CommandArguments, Commands, MCPServer, Parameter};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Testing.Expect;
+
+/// What the commands of these tests change.
+class Counter {
+	i64 now = 0;
+}
+
+/// Commands that add to `counter`, which can be undone, that reset it, which can't, and that fail after a change.
+Commands sample(Counter counter) {
+	Commands commands = Commands();
+	commands.register(Command("count.add", "Add", shortcut = "Primary+A", menu = "Count", parameters = [
+		CommandParameter("amount", ParameterKind.Integer, description = "How much", fallback = JSONValue.Int(1)),
+	]), (args) => {
+		i64 before = counter.now;
+		i64 after = before + args.integer("amount");
+		counter.now = after;
+		args.commands.record(() => {
+			counter.now = before;
+		}, () => {
+			counter.now = after;
+		});
+		return JSONValue.Int(after);
+	});
+	commands.register(Command("count.reset", "Reset", destructive = true, needsConfirmation = true), (args) => {
+		counter.now = 0;
+		return JSONValue.Null;
+	});
+	commands.register(Command("count.fail", "Fail"), (args) => {
+		args.commands.execute("count.add", {"amount": JSONValue.Int(100)});
+		throw StateError("no more");
+		return JSONValue.Null;
+	});
+	return commands;
+}
+
+/// What the server answers, or null if it doesn't.
+string? ask(MCPServer server, string message) {
+	Vector<string> replies = [];
+	server.answer(message, (reply) => {
+		replies.push(reply);
+	});
+	return replies.isEmpty ? null : replies[0];
+}
+
+/// What the server answers to a call of the tool `name`, whose number is 7.
+JSONNode call(MCPServer server, string name, string arguments = "{}", string meta = "{}") {
+	string request = f"\{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":\{\"name\":\"{name}\",\"arguments\":{arguments},\"_meta\":{meta}\}\}";
+	return JSON.read(ask(server, request) || "null");
+}
+
+/// The value of `text` with its keys in order, so that two values can be compared.
+string sorted(string text) {
+	return JSON.stringify(JSON.parse(text), sortKeys = true);
+}
+
+string ordered(JSONNode node) {
+	return JSON.stringify(node.value, sortKeys = true);
+}
+
+@test void aServerNamesItselfAndItsTools() {
+	Commands tools = Commands();
+	tools.action("look", "Look", () => {});
+	tools.action("count.add", "Hidden", () => {});
+	MCPServer server = MCPServer([sample(Counter()), tools], "Counter", "1.2");
+	JSONNode started = JSON.read(ask(server, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}") || "")["result"];
+	Expect.equal(started["protocolVersion"].text, "2024-11-05");
+	Expect.equal(ordered(started["serverInfo"]), sorted("{\"name\": \"Counter\", \"version\": \"1.2\"}"));
+	Expect.equal(ask(server, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), null);
+	Expect.equal(sorted(ask(server, "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}") || ""), sorted("{\"jsonrpc\": \"2.0\", \"id\": \"p\", \"result\": {}}"));
+	JSONItems listed = JSON.read(ask(server, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}") || "")["result"]["tools"].items;
+	Vector<string> names = [];
+	for tool in listed {
+		names.push(tool["name"].text);
+	}
+	// The second list also has a `count.add`, and the first one has it already.
+	Expect.equalItems(names, ["count.add", "count.reset", "count.fail", "look", "undo", "redo"]);
+	JSONNode add = listed[0];
+	Expect.equal(ordered(add["inputSchema"]), sorted("{\"type\": \"object\", \"required\": [], \"additionalProperties\": false, \"properties\": {\"amount\": {\"type\": \"integer\", \"description\": \"How much\", \"default\": 1}}}"));
+	Expect.equal(add["title"].text, "Add");
+	Expect.equal(add["_meta"]["shortcut"].text, "Primary+A");
+	Expect.isTrue(listed[1]["annotations"]["destructiveHint"].boolean);
+	Expect.isTrue(listed[1]["inputSchema"]["properties"]["confirmation"].exists);
+}
+
+@test void callsHaveResultsAndRevisions() {
+	Commands tools = Commands();
+	i64 looks = 0;
+	i64 hidden = 0;
+	tools.action("look", "Look", () => {
+		looks += 1;
+	});
+	tools.action("count.add", "Hidden", () => {
+		hidden += 1;
+	});
+	MCPServer server = MCPServer([sample(Counter()), tools], "Counter", "1.2");
+	Expect.equal(ordered(call(server, "count.add", "{\"amount\":4}")["result"]), sorted("{\"content\": [{\"type\": \"text\", \"text\": \"4\"}], \"structuredContent\": {\"result\": 4}, \"isError\": false, \"_meta\": {\"revision\": 1}}"));
+	Expect.equal(call(server, "look")["result"]["content"].items[0]["text"].text, "null");
+	Expect.equal(looks, 1);
+	JSONNode undone = call(server, "undo")["result"];
+	Expect.equal(undone["content"].items[0]["text"].text, "true");
+	Expect.equal(undone["_meta"]["revision"].integer, 2);
+	JSONNode failed = call(server, "count.fail")["result"];
+	Expect.isTrue(failed["isError"].boolean);
+	Expect.equal(failed["content"].items[0]["text"].text, "no more");
+	// A command that needs a confirmation gives a word for it, which counts once.
+	JSONNode asked = call(server, "count.reset")["result"]["structuredContent"];
+	Expect.equal(ordered(asked), sorted("{\"needsConfirmation\": true, \"confirmation\": \"count.reset:2:1\"}"));
+	JSONNode reset = call(server, "count.reset", "{\"confirmation\":\"count.reset:2:1\"}")["result"];
+	Expect.isFalse(reset["isError"].boolean);
+	Expect.equal(reset["_meta"]["revision"].integer, 3);
+	Expect.equal(call(server, "count.reset", "{\"confirmation\":\"count.reset:2:1\"}")["error"]["code"].integer, -32602);
+	Expect.equal(call(server, "count.reset")["result"]["structuredContent"]["confirmation"].text, "count.reset:3:2");
+	// A client can say which revision it knows. A change after the confirmation was given ends it.
+	JSONNode conflict = call(server, "count.add", "{}", "{\"expectRevision\":1}")["error"];
+	Expect.equal(conflict["code"].integer, -32001);
+	Expect.equal(ordered(conflict["data"]), sorted("{\"revision\": 3}"));
+	Expect.equal(call(server, "count.add", "{}", "{\"expectRevision\":3}")["result"]["_meta"]["revision"].integer, 4);
+	Expect.equal(call(server, "count.reset", "{\"confirmation\":\"count.reset:3:2\"}")["error"]["code"].integer, -32602);
+	Expect.equal(hidden, 0);
+}
+
+@test void messagesThatAreWrong() {
+	MCPServer server = MCPServer([sample(Counter())], "Counter", "1.2");
+	for each in [("missing", "{}"), ("count.add", "[]"), ("count.add", "{\"amount\":\"x\"}")] {
+		var (name, arguments) = each;
+		JSONNode answer = call(server, name, arguments);
+		Expect.equal(answer["id"].integer, 7);
+		Expect.equal(answer["error"]["code"].integer, -32602, name);
+	}
+	for each in [
+		("{not json", "null", i64(-32700)), ("[]", "null", -32600), ("{\"jsonrpc\":\"1.0\",\"id\":2,\"method\":\"tools/list\"}", "2", -32600),
+		("{\"id\":3,\"method\":\"tools/none\"}", "3", -32601),
+	] {
+		var (message, id, code) = each;
+		JSONNode answer = JSON.read(ask(server, message) || "");
+		Expect.equal(JSON.stringify(answer["id"].value), id, message);
+		Expect.equal(answer["error"]["code"].integer, code, message);
+	}
+}
+
+@test void aConfirmationIsForTheSameArguments() {
+	Commands commands = Commands();
+	commands.register(Command("wipe", parameters = [CommandParameter("mode")], needsConfirmation = true), (args) => JSONValue.Text(args.text("mode")));
+	MCPServer server = MCPServer([commands], "Wipes");
+	Expect.equal(call(server, "wipe", "{\"mode\":\"all\"}")["result"]["structuredContent"]["confirmation"].text, "wipe:0:1");
+	Expect.equal(call(server, "wipe", "{\"mode\":\"other\",\"confirmation\":\"wipe:0:1\"}")["error"]["code"].integer, -32602);
+	Expect.equal(call(server, "wipe", "{\"mode\":\"all\"}")["result"]["structuredContent"]["confirmation"].text, "wipe:0:2");
+	Expect.equal(call(server, "wipe", "{\"mode\":\"all\",\"confirmation\":\"wipe:0:2\"}")["result"]["content"].items[0]["text"].text, "\"all\"");
+}

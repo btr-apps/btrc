@@ -1,0 +1,60 @@
+//! What a scroll moves, what stays in place, and what it costs.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
+import Library.Testing.Measure;
+import Library.Testing.Test;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// The most that one of `frames` scrolls by `step` allocates.
+i64 most(UISession session, Handle<View> view, f64 step, i64 frames) {
+	UISyntheticEvent on = UISyntheticEvent.Scroll(view, 0.0, step);
+	i64 found = 0;
+	for (i64 i = 0; i < frames; i += 1) {
+		i64 before = Measure.allocations();
+		session.dispatchEvent(on);
+		found = Math.max(found, Measure.allocations() - before);
+	}
+	return found;
+}
+
+/// Showing a new row makes 7 objects for its native text, and nothing else allocates.
+@test void aScrollInARealWindowAllocatesNothingButTheTextOfNewRows() {
+	Test.needs(TestNeed.Window);
+	Test.prints(["0 for no new row, 0 more for one far down"]);
+	AppKitWindow win = AppKitWindow.create("Scroll", ThemeMode.Dark);
+	try {
+		win.setContentSize(320.0, 200.0);
+		win.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(win);
+			UISession session = UISession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
+			try {
+				backend.attachSession(session);
+				Handle<View> root = session.host.createNode(ControlKind.Window, "window");
+				session.tree.setPreferredSize(root, 320.0, 200.0);
+				Vector<string> songs = Vector<string>();
+				for (i64 i = 0; i < 100000; i += 1) { songs.push(f"Song {100000 + i}"); }
+				StateList<string> list = StateList<string>(songs);
+				Handle<View> view = UI.items<string>(list, (song) => UI.label(song.value), ItemLayout.Rows(40.0)).mount(session.host, root);
+				session.sync();
+				most(session, view, 40.0, 10);
+				i64 near = most(session, view, 40.0, 10);
+				most(session, view, 1.0, 1);
+				i64 moved = most(session, view, 1.0, 30);
+				most(session, view, 9.0, 1);
+				most(session, view, 3000000.0, 1);
+				Console.print(f"{moved} for no new row, {most(session, view, 40.0, 10) - near} more for one far down");
+			} finally { session.close(); }
+		} finally { backend.close(); }
+	} finally { win.close(); }
+}
