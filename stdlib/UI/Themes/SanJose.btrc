@@ -1,6 +1,7 @@
 //! SanJose: white cards on a light gray frame, round pills that act, and nearly black where others have a color.
 
 import Library.Core.Math.Curve;
+import Library.Fonts.SourceSans.SourceSansFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
@@ -104,7 +105,7 @@ public class SanJose extends DrawnTheme {
 
 	/// The sister of the maker's own font, which nobody else may ship. The weights and the spaces between letters and words in `text` make its
 	/// lines as long as the original's.
-	private const Typeface sans = Typeface("Source Sans 3", ascent = 0.88, descent = 0.24);
+	private const Typeface sans = Typeface(sourceSans(), ascent = 0.88, descent = 0.24);
 
 	public SanJose() {
 		super();
