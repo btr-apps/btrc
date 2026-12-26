@@ -1,0 +1,46 @@
+//! Calls: the functions of C that take a callback which the manifest declares, and the methods of objects by their names in the headers.
+
+import Binder.{Bound, Matching, Rows};
+import ToolRequests.Requests;
+
+/// An entry of a callback's `calls`: the function that takes it, and in which of its parameters.
+class Call {
+	const string symbol;
+
+	Call(string symbol) {
+		self.symbol = symbol;
+	}
+}
+
+class Calls {
+	private const Matcher matcher;
+
+	Calls(Matcher matcher) {
+		self.matcher = matcher;
+	}
+
+	/// What a function takes the declared callback in: a pointer to a function, a block or a struct.
+	BoundParameter parameter(string name, Parameter given, TypeName type, Call? call, string callback, string key) {
+		throw Refusal([f"callback '{callback}' of '{key}': not written yet"]);
+	}
+
+	/// The class that the manifest names for a `void *` or an `id` of C, or that the type has anyway.
+	HandleClass? named(string role, TypeName type, string key, string of) {
+		throw Refusal([f"{of}{role} of '{key}': not written yet"]);
+	}
+
+	/// Whether an object of the C type `name` is one of `type` too.
+	bool standsFor(string name, TypeName type) {
+		throw Refusal([f"'{name}' as '{type.raw}': not written yet"]);
+	}
+
+	/// Whether C passes a declared callback back its context, which says which callback it calls.
+	bool takesContext(string name) {
+		throw Refusal([f"the context of '{name}': not written yet"]);
+	}
+
+	/// Whether a declared callback has its context in a parameter of this C type.
+	bool hasContext(string name, string cType) {
+		throw Refusal([f"the context of '{name}' as '{cType}': not written yet"]);
+	}
+}
