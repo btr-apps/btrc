@@ -17,6 +17,9 @@ import Library.UI.WinUI.Classes;
 const f64 SWITCH_ROOM = 10.0;
 /// How much wider than its letters a text may be. WinUI rounds its places to the pixels, and would cut off a letter.
 const f64 TEXT_ROOM = 1.0;
+/// How much room a slider leaves at both ends for the mark that it has with the keys. WinUI draws that one 7 points beyond the slider and rounds
+/// it to the pixels. In a row the usual gap is 8 points, so without this room the mark would touch what is beside it.
+const f64 SLIDER_MARK = 8.0;
 /// How many steps a slider has, and how far a key moves it.
 const f64 SLIDER_PARTS = 10000.0;
 const f64 SLIDER_KEY_PARTS = 100.0;
@@ -350,6 +353,9 @@ class WinUIControls {
 		if (kind == ControlKind.Switch) {
 			f64 above = Math.max(0.0, (rect.height - SWITCH_HEIGHT) * 0.5) - SWITCH_ROOM;
 			return Rect(rect.x, rect.y + above, SWITCH_WIDTH, SWITCH_HEIGHT + 2.0 * SWITCH_ROOM);
+		}
+		if (kind == ControlKind.Slider) {
+			return Rect(rect.x + SLIDER_MARK, rect.y, Math.max(0.0, rect.width - 2.0 * SLIDER_MARK), rect.height);
 		}
 		return kind == ControlKind.Label ? Rect(rect.x, rect.y, rect.width + TEXT_ROOM, rect.height) : rect;
 	}
