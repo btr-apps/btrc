@@ -1,0 +1,135 @@
+//! WebAudioPage: what the browser says about the sound of a page: whether it may be heard, and what a promise has brought.
+//!
+//! A program with a page has one thread, so everything here runs on it, one after the other.
+
+import Library.Audio.Devices.AudioSystemEvents;
+import Library.Audio.Devices.Web.RawWebAudio;
+
+/// A promise of the browser, for whoever keeps this. It keeps nothing itself, so what comes after it has ended is lost.
+class WebAnswer {
+	private const OnPageResult failed;
+	private const OnPageResult done;
+	private string error = "";
+	/// Whether the promise has brought something.
+	bool isOver { get; private set; } = false;
+
+	/// Gives `take` the result, or null and the name of the error, such as "NotAllowedError".
+	WebAnswer(Promised promised, Function<void(Result?, string)> take) {
+		self.failed = OnPageResult((reason) => {
+			try {
+				string? name = reason == null ? null : Result_name(reason);
+				@weak(self)?.fail(name || "Error");
+			} catch (IError ignored) {}
+		});
+		// This one is called in any case, since the first gives nothing on.
+		self.done = OnPageResult((value) => {
+			try {
+				WebAnswer? live = @weak(self);
+				if (live != null) {
+					live.isOver = true;
+					take(live.error == "" ? value : null, live.error);
+				}
+			} catch (IError ignored) {}
+		});
+		hearResult(self.done, hearError(self.failed, promised));
+	}
+
+	private void fail(string name) {
+		self.error = name;
+	}
+
+	~WebAnswer() {
+		self.failed.close();
+		self.done.close();
+	}
+}
+
+/// All sound of a page that should run.
+interface IWebSound {
+	/// Asks the browser for it again.
+	void resume();
+}
+
+/// Whether the page may be heard. A browser lets a page play only after a person has clicked or pressed a key in it. Until then, and
+/// while an iPhone has a call, all sound waits.
+class WebPermit {
+	private const AudioSystemNews news;
+	@weak private IWebSound? sound = null;
+	private OnPageEvent? pressed = null;
+	bool isWaiting { get; private set; } = false;
+
+	WebPermit(AudioSystemNews news) {
+		self.news = news;
+	}
+
+	/// Asks for `sound` again after a press, as long as somebody else has it.
+	void askFor(IWebSound sound) {
+		self.sound = sound;
+	}
+
+	/// Whether the browser would refuse a sound now, because nobody has touched the page. One that doesn't say so plays.
+	static bool isUntouched() {
+		UserActivation? touched = PageNavigator_userActivation(Page_navigator());
+		return touched != null && !UserActivation_hasBeenActive(touched);
+	}
+
+	/// Has the engine wait. The next press of a person asks the browser again.
+	void wait() {
+		if (self.isWaiting) {
+			return;
+		}
+		self.isWaiting = true;
+		if (self.pressed == null) {
+			OnPageEvent pressed = OnPageEvent((_event) => {
+				try {
+					@weak(self)?.askAgain();
+				} catch (IError ignored) {}
+			});
+			self.pressed = pressed;
+			for type in ["pointerup", "touchend", "keydown"] {
+				hearPage(pressed, Page_globalThis(), type, true);
+			}
+		}
+		self.news.tell(AudioSystemEvent.Interrupted);
+	}
+
+	/// The sound of a context runs now.
+	void allow() {
+		if (self.isWaiting) {
+			self.isWaiting = false;
+			self.news.tell(AudioSystemEvent.Resumed(true));
+		}
+	}
+
+	private void askAgain() {
+		if (self.isWaiting) {
+			self.sound?.resume();
+		}
+	}
+}
+
+/// The sound of a microphone. The browser shows it as on until nobody has this any more.
+class WebMicrophone {
+	const Result stream;
+
+	WebMicrophone(Result stream) {
+		self.stream = stream;
+	}
+
+	~WebMicrophone() {
+		try {
+			endTracks(self.stream);
+		} catch (IError gone) {}
+	}
+}
+
+void endTracks(Result stream) {
+	Result tracks = Result_getTracks(stream);
+	for (i32 at = 0; true; at += 1) {
+		PageItem? track = Result_at(tracks, at);
+		if (track == null) {
+			return;
+		}
+		PageItem_stop(track);
+	}
+}

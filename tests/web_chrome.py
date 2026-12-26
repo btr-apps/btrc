@@ -282,6 +282,8 @@ class Chrome(Browser):
         answer = self.send("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
         if told := answer.get("exceptionDetails"):
             raise BrowserError(told.get("exception", {}).get("description", told["text"]))
+        if answer["result"].get("subtype") == "node":
+            raise BrowserError(f"an element can't come out of the page, only something about it: {expression}")
         return answer["result"].get("value")
 
     def resize(self, width: int, height: int, scale: float = 1.0) -> None:
