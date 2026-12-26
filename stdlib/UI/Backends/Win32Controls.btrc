@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Look, Win32Peers, Win32Program, Win32Text};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.{RawCommonControls, RawWin32};
@@ -39,19 +39,19 @@ class Win32Controls {
 	private const Win32ControlCanvas canvas;
 	private const ControlFonts fonts;
 	private const Vector<ColoredBrush> brushes = [];
-	private ThemeMode theme;
+	private const Win32Palette colors;
 	/// Whether a control hears from here what it is now, which it then tells as if a person had done it.
 	bool isTelling { get; private set; } = false;
 	/// Windows tells once that the pointer has left a window, if it was asked.
 	private u64 asked = 0;
 
-	Win32Controls(Win32Program program, Win32TextMeasurer texts, ThemeMode theme) {
+	Win32Controls(Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
 		self.program = program;
 		self.texts = texts;
-		self.theme = theme;
-		self.look = Win32ControlLook(texts, program.fonts);
+		self.colors = colors;
+		self.look = Win32ControlLook(texts, program.fonts, colors);
 		self.canvas = Win32ControlCanvas(program.drawing);
-		self.fonts = ControlFonts(program.fonts.family);
+		self.fonts = ControlFonts();
 	}
 
 	/// Makes the control for `kind` in `window`, which isn't shown yet. Null for a kind that Windows has none for.
@@ -74,17 +74,13 @@ class Win32Controls {
 	/// Colors what Windows draws itself: the bars of an open list.
 	void dress(HWND control, ControlKind kind) {
 		if (kind == ControlKind.Picker) {
-			SetWindowTheme(control, self.theme == ThemeMode.Light ? null : utf8ToWideNullTerminated("DarkMode_CFD"), null);
+			SetWindowTheme(control, !self.colors.isDark ? null : utf8ToWideNullTerminated("DarkMode_CFD"), null);
 		}
-	}
-
-	void setTheme(ThemeMode theme) {
-		self.theme = theme;
 	}
 
 	void setFont(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, f64 scale) {
 		if (isWin32Field(kind) || kind == ControlKind.Picker) {
-			SendMessageW(control, WM_SETFONT, self.fonts.of(tree.fontSizeOf(node), scale).rawAddress(), 1);
+			SendMessageW(control, WM_SETFONT, self.fonts.of(self.program.fonts.of(tree.fontOf(node)), scale).rawAddress(), 1);
 		}
 		if (isWin32Field(kind)) {
 			SendMessageW(control, EM_SETMARGINS, 3, 0);
@@ -105,7 +101,7 @@ class Win32Controls {
 		if ((changed & PROP_BIT_ENABLED) != 0) {
 			EnableWindow(control, tree.isEnabled(node) ? 1 : 0);
 		}
-		if ((changed & PROP_BIT_FONT_SIZE) != 0 || SendMessageW(control, WM_GETFONT, 0, 0) == 0) {
+		if ((changed & PROP_BIT_FONT) != 0 || SendMessageW(control, WM_GETFONT, 0, 0) == 0) {
 			self.setFont(tree, node, kind, control, scale);
 		}
 		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && !isWin32Field(kind)) {
@@ -167,9 +163,9 @@ class Win32Controls {
 	}
 
 	/// Where the text of a field is in the field, which is drawn around it.
-	Rect fieldRect(ControlKind kind, f64 fontSize, Rect rect) {
+	Rect fieldRect(ControlKind kind, TextFont font, Rect rect) {
 		f64 before = kind == ControlKind.SearchField ? SEARCH_ROOM : FIELD_INSET;
-		f64 high = Math.min(rect.height, Math.ceil(self.program.fonts.of(fontSize).lineHeight) + 1.0);
+		f64 high = Math.min(rect.height, Math.ceil(self.program.fonts.of(font).lineHeight) + 1.0);
 		return Rect(rect.x + before, rect.y + Math.floor((rect.height - high) * 0.5), Math.max(0.0, rect.width - before - FIELD_INSET), high);
 	}
 
@@ -182,7 +178,8 @@ class Win32Controls {
 			SendMessageW(control, CB_SETITEMHEIGHT, CLOSED_LIST, i64(Math.max(1, 2 * place.height - made)));
 			SendMessageW(control, CB_SETITEMHEIGHT, 0, i64(place.height));
 		} else if (kind == ControlKind.SegmentedControl && count > 0) {
-			SendMessageW(control, TCM_SETITEMSIZE, 0, i64(place.width) / count | i64(place.height) << 16);
+			// Windows leaves two pixels free on both sides, and would show arrows if a tab had no room.
+			SendMessageW(control, TCM_SETITEMSIZE, 0, Math.max(1, i64(place.width) / count - 2) | i64(place.height) << 16);
 		}
 	}
 
@@ -208,13 +205,13 @@ class Win32Controls {
 	}
 
 	/// Draws `control` into the device context that Windows has for it.
-	void paint(ViewTree tree, Handle<View> node, HWND control, PixelPlace place, f64 scale, Color ground, ThemeMode theme, ControlState state) {
+	void paint(ViewTree tree, Handle<View> node, HWND control, PixelPlace place, f64 scale, Color ground, ControlState state) {
 		PAINTSTRUCT about = PAINTSTRUCT();
 		HDC context = BeginPaint(control, about);
 		try {
 			Win32Painter painter = self.canvas.begin(context.rawAddress(), place.width, place.height, scale);
 			try {
-				self.look.draw(painter, tree, node, Rect(0.0, 0.0, f64(place.width) / scale, f64(place.height) / scale), ground, theme, state);
+				self.look.draw(painter, tree, node, Rect(0.0, 0.0, f64(place.width) / scale, f64(place.height) / scale), ground, state);
 			} finally {
 				self.canvas.end();
 			}
@@ -225,9 +222,9 @@ class Win32Controls {
 
 	/// Sets the colors with which Windows draws a text into `context`, and returns the brush for its ground as a message wants it.
 	i64 colorWith(u64 context, Color ink, Color ground) {
-		colorText(context, numberOf(ink));
-		colorGround(context, numberOf(ground));
-		u32 color = numberOf(ground);
+		colorText(context, gdiColor(ink));
+		colorGround(context, gdiColor(ground));
+		u32 color = gdiColor(ground);
 		for known in self.brushes {
 			if (known.color == color) {
 				return i64(known.brush.rawAddress());
@@ -250,6 +247,6 @@ class Win32Controls {
 }
 
 /// A color as GDI has it.
-@realtime u32 numberOf(Color color) {
+@realtime u32 gdiColor(Color color) {
 	return u32(color.r) | u32(color.g) << 8 | u32(color.b) << 16;
 }

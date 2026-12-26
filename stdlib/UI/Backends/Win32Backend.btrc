@@ -8,11 +8,11 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{UIBackend, Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Look, Win32Peers, Win32Program, Win32Text, Win32Window};
+import Library.UI.Backends.{UIBackend, Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text, Win32Window};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
-import Library.UI.Layout.{LayoutEngine, TextMeasurer};
+import Library.UI.Layout.{FormLook, LayoutAlign, LayoutEngine, TextMeasurer};
 import Library.UI.RawWin32;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, NodeStorage, Session, ViewTree};
@@ -44,7 +44,8 @@ public class Win32Backend implements IUIBackend {
 	private const Vector<Handle<View>> stale = [];
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
-	public ThemeMode themeMode { get; private set; }
+	private const Win32Palette colors;
+	public ThemeMode themeMode { get => self.colors.theme; }
 	private f64 scale;
 	private bool isResizing = false;
 	private bool isMoved = true;
@@ -68,11 +69,12 @@ public class Win32Backend implements IUIBackend {
 		self.window = window;
 		HWND known = window.handle();
 		Win32TextMeasurer texts = Win32TextMeasurer(program.fonts);
-		self.themeMode = theme;
+		Win32Palette colors = Win32Palette(theme, program.choices);
+		self.colors = colors;
 		self.scale = scaleOf(known);
 		self.labelTexts = texts;
-		self.look = Win32Look(texts, program.fonts);
-		self.controls = Win32Controls(program, texts, theme);
+		self.look = Win32Look(texts, program.fonts, colors);
+		self.controls = Win32Controls(program, texts, colors);
 		self.frames = Win32Frames(bell, number, refreshRateOf(known) || RATE_WITHOUT_DISPLAY);
 		Win32Area whole = Win32Area(Handle(), known, false, program.drawing);
 		whole.isShown = true;
@@ -182,7 +184,7 @@ public class Win32Backend implements IUIBackend {
 			case WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC:
 				return self.colorField(session.host.tree, self.nodeOf(second), first);
 			case WM_CTLCOLORLISTBOX:
-				return self.controls.colorWith(first, themeColor(self.themeMode, Ink.TextPrimary), themeColor(self.themeMode, Ink.Elevated));
+				return self.controls.colorWith(first, self.colors.of(Ink.TextPrimary), self.colors.of(Ink.Elevated));
 			case WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSELEAVE, WM_LBUTTONUP, WM_CAPTURECHANGED:
 				if (message == WM_MOUSEMOVE) {
 					self.hover(session, Handle());
@@ -369,8 +371,8 @@ public class Win32Backend implements IUIBackend {
 		if (node.isNone || !tree.isValid(node)) {
 			return null;
 		}
-		Color ink = tree.foregroundOf(node) || themeColor(self.themeMode, tree.isEnabled(node) ? Ink.TextPrimary : Ink.TextSecondary);
-		return self.controls.colorWith(context, ink, tree.backgroundOf(node) || themeColor(self.themeMode, Ink.Elevated));
+		Color ink = tree.foregroundOf(node) || self.colors.of(tree.isEnabled(node) ? Ink.TextPrimary : Ink.TextSecondary);
+		return self.controls.colorWith(context, ink, tree.backgroundOf(node) || self.colors.of(Ink.Elevated));
 	}
 
 	/// Follows the pointer to another control, or to none.
@@ -441,12 +443,24 @@ public class Win32Backend implements IUIBackend {
 		return true;
 	}
 
-	/// The person has chosen another theme for apps.
-	void takeTheme(ThemeMode theme) {
+	/// The person has chosen something else for all apps than `before`.
+	void takeChoices(Win32Choices before) {
 		UISession? session = self.live;
-		if (session != null && theme != self.themeMode) {
-			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		if (session == null) {
+			return;
 		}
+		Win32Choices now = self.program.choices;
+		self.colors.setChoices(now);
+		if (now.theme != before.theme) {
+			session.dispatchEvent(UISyntheticEvent.SetTheme(now.theme));
+		}
+		if (now.textScale != before.textScale) {
+			session.measureAgain();
+		} else {
+			session.readColorsAgain();
+		}
+		self.markAll();
+		self.askForFrame();
 	}
 
 	// The window and its display.
@@ -533,6 +547,13 @@ public class Win32Backend implements IUIBackend {
 
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Win32; }
 	public ITextMeasurer texts { get => self.labelTexts; }
+
+	public Color colorOf(Ink ink) {
+		return self.colors.of(ink);
+	}
+
+	/// As in the settings of Windows 11, where each row is a card.
+	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(16.0, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.End); }
 
 	// Its picture.
 
@@ -692,7 +713,7 @@ public class Win32Backend implements IUIBackend {
 		if (control == null) {
 			return;
 		}
-		Rect inner = isWin32Field(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontSizeOf(node), rect) : rect;
+		Rect inner = isWin32Field(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontOf(node), rect) : rect;
 		PixelPlace place = PixelPlace.of(inner, around.rect.origin, self.scale);
 		if (place.width <= 0 || place.height <= 0) {
 			return;
@@ -721,7 +742,7 @@ public class Win32Backend implements IUIBackend {
 		bool isAny = false;
 		for area in self.areas {
 			if (area.isDirty && area.isShown) {
-				area.begin(self.scale, self.look.groundOf(tree, area.node.isNone ? root : area.node, self.themeMode));
+				area.begin(self.scale, self.look.groundOf(tree, area.node.isNone ? root : area.node));
 				isAny = true;
 			}
 		}
@@ -734,13 +755,13 @@ public class Win32Backend implements IUIBackend {
 				Win32Painter? painter = slot < self.areaAt.length ? self.areas[self.areaAt[slot]].painter : null;
 				Handle<View> node = painter == null ? Handle() : tree.handleAtSlot(slot);
 				if (painter != null && !node.isNone) {
-					self.look.drawNode(painter, tree, node, frame.rectAtSlot(slot), self.themeMode);
+					self.look.drawNode(painter, tree, node, frame.rectAtSlot(slot));
 				}
 			}
 			for area in self.areas {
 				Win32Painter? painter = area.painter;
 				if (painter != null && !area.node.isNone && tree.kindOf(area.node) == ControlKind.Viewport) {
-					self.input.scroll.draw(painter, tree, area.node, area.rect, self.themeMode);
+					self.input.scroll.draw(painter, tree, area.node, area.rect, self.colors.of(Ink.TextSecondary));
 				}
 			}
 		} finally {
@@ -758,8 +779,8 @@ public class Win32Backend implements IUIBackend {
 	private void paintControl(UISession session, Handle<View> node, Win32Peer peer, HWND control) {
 		bool isPressed = self.dragged == node || peer.kind != ControlKind.Slider && self.controls.isPressed(control, peer.kind);
 		bool isFocused = session.host.focusedHandle == node;
-		Color ground = self.look.groundOf(session.host.tree, session.host.tree.parentOf(node), self.themeMode);
-		self.controls.paint(session.host.tree, node, control, peer.place, self.scale, ground, self.themeMode, ControlState(self.hovered == node, isPressed, isFocused));
+		Color ground = self.look.groundOf(session.host.tree, session.host.tree.parentOf(node));
+		self.controls.paint(session.host.tree, node, control, peer.place, self.scale, ground, ControlState(self.hovered == node, isPressed, isFocused));
 	}
 
 	// The nodes.
@@ -861,6 +882,11 @@ public class Win32Backend implements IUIBackend {
 		if (control != null) {
 			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.scale);
 			self.markControl(handle);
+			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {
+				// Windows has given it another height.
+				peer.place = PixelPlace(0, 0, -1, -1);
+				self.isMoved = true;
+			}
 		}
 		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 			self.isMoved = true;
@@ -898,14 +924,13 @@ public class Win32Backend implements IUIBackend {
 
 	public void setThemeMode(ThemeMode theme) {
 		self.ensureOpen();
-		self.themeMode = theme;
+		self.colors.setTheme(theme);
 		self.window.setThemeMode(theme);
 		for area in self.areas {
 			if (area.isPopup) {
 				setWindowNumber(area.window, DWMWA_USE_IMMERSIVE_DARK_MODE, theme == ThemeMode.Light ? 0 : 1);
 			}
 		}
-		self.controls.setTheme(theme);
 		for node in self.windows {
 			Win32Peer? peer = self.peers[node];
 			HWND? control = peer.control;
@@ -943,6 +968,7 @@ public class Win32Backend implements IUIBackend {
 				HWND? control = peer.control;
 				if (peer != null && control != null) {
 					self.controls.setFont(session.host.tree, node, peer.kind, control, scale);
+					peer.place = PixelPlace(0, 0, -1, -1);
 				}
 			}
 		}

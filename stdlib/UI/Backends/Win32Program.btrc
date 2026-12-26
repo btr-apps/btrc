@@ -4,7 +4,7 @@
 
 import Library.Interop.Windows.WideString;
 import Library.System.{Directory, File, Path};
-import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Text};
+import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Palette, Win32Text};
 import Library.UI.{RawCommonControls, RawDirect2D, RawWin32};
 
 /// The class of all windows that this program draws itself.
@@ -70,12 +70,15 @@ class Win32Program {
 	private Win32Messages? messages = null;
 	private const Vector<WindowHandler?> handlers = [];
 	const MessageRoom room = MessageRoom();
-	const TextFonts fonts = TextFonts();
+	const SystemFonts fonts = SystemFonts();
 	const ID2D1Factory drawing = openDirect2D();
+	/// What the person has chosen for all apps when it was asked last.
+	Win32Choices choices { get; private set; }
 	/// The first error of a handler. Windows can't take one, so the event loop throws it.
-	IError? failed = null;
+	private IError? failed = null;
 
 	Win32Program() {
+		self.choices = Win32Choices.read();
 		Win32Program.askForControls();
 		// This opens the library, which has to be after the question for its version.
 		if (!RawCommonControlsLibrary.isLoaded()) {
@@ -115,6 +118,15 @@ class Win32Program {
 		}
 	}
 
+	/// Asks Windows again what the person has chosen, and returns whether something is another one.
+	bool readChoices() {
+		Win32Choices now = Win32Choices.read();
+		bool isNew = now != self.choices;
+		self.choices = now;
+		self.fonts.setTextScale(now.textScale);
+		return isNew;
+	}
+
 	/// Handles one message. Windows can't take an error.
 	@noThrow private i64 take(HWND window, u32 message, u64 first, i64 second, bool isControl, u64 own) {
 		try {
@@ -125,12 +137,12 @@ class Win32Program {
 				return answer;
 			}
 		} catch (IError error) {
-			self.failed = self.failed || error;
+			self.keep(error);
 		}
 		try {
 			return isControl || message == WM_NCDESTROY ? DefSubclassProc(window, message, first, second) : DefWindowProcW(window, message, first, second);
 		} catch (IError error) {
-			self.failed = self.failed || error;
+			self.keep(error);
 			return 0;
 		}
 	}
@@ -184,6 +196,11 @@ class Win32Program {
 	/// Adds a tab with a name to a tab control.
 	i64 sendTab(HWND window, i64 index, string text) {
 		return SendMessageW(window, TCM_INSERTITEMW, u64(index), self.room.holdTab(text));
+	}
+
+	/// Keeps an error that no code of Windows can take, for `rethrow`. The first one counts.
+	@noThrow void keep(IError error) {
+		self.failed = self.failed || error;
 	}
 
 	/// Throws what a handler threw since the last time.

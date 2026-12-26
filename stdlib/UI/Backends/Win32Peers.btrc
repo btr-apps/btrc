@@ -40,7 +40,7 @@ class Win32Peer {
 		case ControlKind.Slider:
 			return ("msctls_trackbar32", WS_TABSTOP | TBS_NOTICKS);
 		case ControlKind.SegmentedControl:
-			return ("SysTabControl32", WS_TABSTOP | TCS_BUTTONS | TCS_FIXEDWIDTH);
+			return ("SysTabControl32", WS_TABSTOP | TCS_FIXEDWIDTH);
 		default:
 			return ("", 0);
 	}

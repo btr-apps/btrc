@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
-import Library.UI.Backends.{Win32Constants, Win32Text};
+import Library.UI.Backends.{Win32Constants, Win32Palette, Win32Text};
 import Library.UI.RawDirect2D;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
@@ -91,23 +91,24 @@ class CanvasContent {
 	private Vector<DrawnPicture> pictures = [];
 	private i64 nextText = 0;
 	private i64 nextPicture = 0;
-	private const TextFonts fonts;
+	private const SystemFonts fonts;
 
-	CanvasContent(TextFonts fonts) {
+	CanvasContent(SystemFonts fonts) {
 		self.fonts = fonts;
 	}
 
 	SetText textOf(string text, Font font) {
-		f64 size = typeScaleSize(font);
+		TextFont wanted = TextFont.of(font);
+		SystemFont shown = self.fonts.of(wanted);
 		for (i64 i = self.nextText; i < Math.min(self.lastTexts.length, self.nextText + MOST_SKIPPED); i += 1) {
 			SetText known = self.lastTexts[i];
-			if (known.font.size == size && known.text == text) {
+			if (known.font === shown && known.text == text) {
 				self.nextText = i + 1;
 				self.texts.push(known);
 				return known;
 			}
 		}
-		SetText made = SetText(self.fonts.factory, text, self.fonts.of(size));
+		SetText made = SetText(self.fonts.factory, text, shown);
 		self.texts.push(made);
 		return made;
 	}
@@ -268,7 +269,7 @@ class Win32Painter {
 	}
 
 	/// Draws the shapes of `canvas` in `area`, which cuts them off.
-	void shapes(Canvas canvas, CanvasContent content, Rect area, ThemeMode theme, f64 opacity) {
+	void shapes(Canvas canvas, CanvasContent content, Rect area, Win32Palette colors, f64 opacity) {
 		self.clip(area);
 		try {
 			for shape in canvas.shapes {
@@ -276,7 +277,7 @@ class Win32Painter {
 				if (!Math.isFinite(place.x + place.y + place.width + place.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 					continue;
 				}
-				Color ink = themeColor(theme, shape.ink);
+				Color ink = colors.of(shape.ink);
 				switch (shape.kind) {
 					case ShapeKind.Box:
 						self.fill(place, shape.radius, ink, opacity);

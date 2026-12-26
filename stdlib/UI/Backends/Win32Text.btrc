@@ -5,46 +5,61 @@
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.Win32Constants;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.{RawDirectWrite, RawWin32};
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 const GUID IID_IDWriteFactory = GUID(0xb859ee5a, 0xd838, 0x4b5b, [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]);
 const i32 DWRITE_FACTORY_TYPE_SHARED = 0;
-const i32 DWRITE_WEIGHT_NORMAL = 400;
-const i32 DWRITE_WEIGHT_SEMIBOLD = 600;
 const i32 DWRITE_STYLE_NORMAL = 0;
 const i32 DWRITE_STRETCH_NORMAL = 5;
 const i32 DWRITE_WORD_WRAPPING_WRAP = 0;
 const i32 DWRITE_WORD_WRAPPING_NO_WRAP = 1;
 const i32 DWRITE_TRIMMING_GRANULARITY_CHARACTER = 1;
 /// The fonts of Windows 11 and of the versions before it, the best one first. Windows 10 has the second and the fourth.
-const string TEXT_FONT = "Segoe UI Variable Text";
+const string VARIABLE_FONT = "Segoe UI Variable Text";
 const string OLDER_TEXT_FONT = "Segoe UI";
 const string SYMBOL_FONT = "Segoe Fluent Icons";
 const string OLDER_SYMBOL_FONT = "Segoe MDL2 Assets";
+/// From which size on the font of Windows 11 has its shape for usual texts, and the one for titles.
+const f64 SMALL_UNTIL = 13.0;
+const f64 TEXT_UNTIL = 20.0;
+/// How high the controls of Windows 11 are, and how wide a button is at least.
+const f64 CONTROL_HEIGHT = 32.0;
+const f64 LEAST_BUTTON = 80.0;
+const f64 SWITCH_WIDTH = 40.0;
+const f64 SWITCH_HEIGHT = 20.0;
+const f64 ICON_GAP = 8.0;
+/// How large the arrow of a picker is.
+const f64 CHEVRON = 12.0;
 /// Wider and higher than any text.
 const f32 ENDLESS = 1.0e6;
 /// The changes after which a label has another text to break.
-const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE;
+const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 
-/// A font of DirectWrite in one size.
-class TextFont {
+/// The font of Windows for one kind of text.
+class SystemFont {
+	const string family;
+	/// In points, as large as the person wants it.
 	const f64 size;
-	const bool isBold;
+	const i32 weight;
 	const IDWriteTextFormat format;
 	/// What stands at the end of a text that is cut off.
 	const IDWriteInlineObject ellipsis;
 	/// How high one line of it is.
 	const f64 lineHeight;
 
-	TextFont(IDWriteFactory factory, string family, f64 size, bool isBold) {
+	SystemFont(IDWriteFactory factory, string family, f64 size, i32 weight) {
+		self.family = family;
 		self.size = size;
-		self.isBold = isBold;
-		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), isBold ? DWRITE_WEIGHT_SEMIBOLD : DWRITE_WEIGHT_NORMAL, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
+		self.weight = weight;
+		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
 		self.format = format;
 		self.ellipsis = IDWriteFactory_CreateEllipsisTrimmingSign(factory, format);
 		self.lineHeight = f64(IDWriteTextLayout_GetMetrics(layoutOf(factory, "x", format)).height);
@@ -57,21 +72,61 @@ IDWriteTextLayout layoutOf(IDWriteFactory factory, string text, IDWriteTextForma
 	return IDWriteFactory_CreateTextLayout(factory, units.sliceTo(units.length - 1), format, ENDLESS, ENDLESS);
 }
 
-/// The fonts of the program. A window's texts have a few sizes, so a font is found by looking at all of them.
-class TextFonts {
-	const IDWriteFactory factory;
-	/// The font of Windows for texts, and the one for symbols.
-	const string family;
-	const string symbols;
-	private const Vector<TextFont> fonts = [];
-	private const Vector<TextFont> symbolFonts = [];
+struct KnownFont {
+	const TextFont wanted;
+	const SystemFont font;
+}
 
-	TextFonts() {
+/// How large and how heavy the texts of Windows 11 are, by what they are for.
+(f64, i32) windowsFontOf(TextFont wanted) {
+	Font? role = wanted.role;
+	if (role == null) {
+		return (wanted.size, weightOf(wanted.weight));
+	}
+	switch (role) {
+		case Font.Caption:
+			return (12.0, 400);
+		case Font.Body, Font.Subheadline:
+			return (14.0, 400);
+		case Font.Headline:
+			return (14.0, 600);
+		case Font.Title:
+			return (20.0, 600);
+		case Font.LargeTitle:
+			return (28.0, 600);
+	}
+}
+
+i32 weightOf(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return 400;
+		case FontWeight.Medium:
+			return 500;
+		case FontWeight.Semibold:
+			return 600;
+		case FontWeight.Bold:
+			return 700;
+	}
+}
+
+/// The fonts of the program. Its texts have a few kinds, so a font is found by looking at all of them.
+class SystemFonts {
+	const IDWriteFactory factory;
+	/// Whether Windows has the font of Windows 11, which has another shape for small and for large texts.
+	private const bool isVariable;
+	private const string symbols;
+	private const Vector<KnownFont> fonts = [];
+	private const Vector<SystemFont> symbolFonts = [];
+	/// How much larger the person wants the texts than usual.
+	f64 textScale { get; private set; } = 1.0;
+
+	SystemFonts() {
 		IDWriteFactory factory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, IID_IDWriteFactory);
 		IDWriteFontCollection known = IDWriteFactory_GetSystemFontCollection(factory, 0);
 		self.factory = factory;
-		self.family = TextFonts.has(known, TEXT_FONT) ? TEXT_FONT : OLDER_TEXT_FONT;
-		self.symbols = TextFonts.has(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
+		self.isVariable = SystemFonts.has(known, VARIABLE_FONT);
+		self.symbols = SystemFonts.has(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
 	}
 
 	private static bool has(IDWriteFontCollection known, string family) {
@@ -79,24 +134,35 @@ class TextFonts {
 		return exists != 0;
 	}
 
-	TextFont of(f64 size, bool isBold = false) {
-		for font in self.fonts {
-			if (font.size == size && font.isBold == isBold) {
-				return font;
+	/// The person wants the texts `scale` times as large as usual. What was set before keeps its font.
+	void setTextScale(f64 scale) {
+		if (scale != self.textScale) {
+			self.textScale = scale;
+			self.fonts.clear();
+		}
+	}
+
+	SystemFont of(TextFont wanted) {
+		for known in self.fonts {
+			if (known.wanted == wanted) {
+				return known.font;
 			}
 		}
-		TextFont made = TextFont(self.factory, self.family, size, isBold);
-		self.fonts.push(made);
+		var (usual, weight) = windowsFontOf(wanted);
+		f64 size = usual * self.textScale;
+		string family = !self.isVariable ? OLDER_TEXT_FONT : size < SMALL_UNTIL ? "Segoe UI Variable Small" : size < TEXT_UNTIL ? VARIABLE_FONT : "Segoe UI Variable Display";
+		SystemFont made = SystemFont(self.factory, family, size, weight);
+		self.fonts.push(KnownFont(wanted, made));
 		return made;
 	}
 
-	TextFont symbolsOf(f64 size) {
+	SystemFont symbolsOf(f64 size) {
 		for font in self.symbolFonts {
 			if (font.size == size) {
 				return font;
 			}
 		}
-		TextFont made = TextFont(self.factory, self.symbols, size, false);
+		SystemFont made = SystemFont(self.factory, self.symbols, size, 400);
 		self.symbolFonts.push(made);
 		return made;
 	}
@@ -105,7 +171,7 @@ class TextFonts {
 /// A text that is set. It keeps the last width, so asking again for the same one costs nothing.
 class SetText {
 	const string text;
-	const TextFont font;
+	const SystemFont font;
 	const IDWriteTextLayout layout;
 	private f64 width = f64(ENDLESS);
 	private f64 height = f64(ENDLESS);
@@ -114,7 +180,7 @@ class SetText {
 	const f64 naturalWidth;
 	private bool isTrimmed = false;
 
-	SetText(IDWriteFactory factory, string text, TextFont font) {
+	SetText(IDWriteFactory factory, string text, SystemFont font) {
 		self.text = text;
 		self.font = font;
 		IDWriteTextLayout layout = layoutOf(factory, text, font.format);
@@ -157,32 +223,66 @@ class SetText {
 /// Measures the texts of labels as this backend draws them, and keeps what it has set for the drawing.
 class Win32TextMeasurer implements ITextMeasurer {
 	private const HandleMap<View, SetText> texts = HandleMap<View, SetText>();
-	private const TextFonts fonts;
+	private const SystemFonts fonts;
 
-	Win32TextMeasurer(TextFonts fonts) {
+	Win32TextMeasurer(SystemFonts fonts) {
 		self.fonts = fonts;
 	}
 
-	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 _fontSize) {
-		return win32ControlExtent(kind);
+	@ui public f64 textScale { get => self.fonts.textScale; }
+
+	/// The controls are drawn by `Win32ControlLook`, so Windows can't say how large they are.
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		SystemFont font = self.fonts.of(tree.fontOf(control));
+		f64 high = Math.max(CONTROL_HEIGHT, Math.ceil(font.lineHeight) + 13.0);
+		switch (tree.kindOf(control)) {
+			case ControlKind.Button:
+				string title = tree.titleOf(control);
+				f64 text = title.isEmpty ? 0.0 : self.setText(control, title, tree.fontOf(control)).naturalWidth;
+				f64 icon = tree.iconOf(control) == IconKind.None ? 0.0 : font.size + 2.0 + (title.isEmpty ? 0.0 : ICON_GAP);
+				return Size(title.isEmpty ? high : Math.max(LEAST_BUTTON, text + icon + 24.0), high);
+			case ControlKind.TextField, ControlKind.SearchField:
+				return Size(180.0, high);
+			case ControlKind.Slider:
+				return Size(140.0, CONTROL_HEIGHT);
+			case ControlKind.Switch:
+				return Size(SWITCH_WIDTH, SWITCH_HEIGHT);
+			case ControlKind.Picker:
+				return Size(Math.max(LEAST_BUTTON, self.widestOption(tree, control, font) + 2.0 * ICON_GAP + CHEVRON + 14.0), high);
+			case ControlKind.SegmentedControl:
+				return Size(f64(Math.max(1, tree.optionsOf(control).length)) * (self.widestOption(tree, control, font) + 24.0), high);
+			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+				return Size(140.0, 4.0);
+			default:
+				return Size(80.0, high);
+		}
 	}
 
-	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
-		SetText set = self.setText(label, text, fontSize);
+	private f64 widestOption(ViewTree tree, Handle<View> control, SystemFont font) {
+		f64 widest = 0.0;
+		for option in tree.optionsOf(control) {
+			widest = Math.max(widest, SetText(self.fonts.factory, option, font).naturalWidth);
+		}
+		return widest;
+	}
+
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		SetText set = self.setText(label, text, font);
 		return TextExtent(set.naturalWidth, set.linesIn(f64(ENDLESS)), set.font.lineHeight);
 	}
 
-	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
-		return self.setText(label, text, fontSize).linesIn(width);
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
+		return self.setText(label, text, font).linesIn(width);
 	}
 
-	/// The text of `label` as it is set, which is new only when the text or its size is.
-	SetText setText(Handle<View> label, string text, f64 fontSize) {
+	/// The text of `label` as it is set, which is new only when the text or its font is.
+	SetText setText(Handle<View> label, string text, TextFont wanted) {
+		SystemFont font = self.fonts.of(wanted);
 		SetText? known = self.texts[label];
-		if (known != null && known.font.size == fontSize && known.text == text) {
+		if (known != null && known.font === font && known.text == text) {
 			return known;
 		}
-		SetText made = SetText(self.fonts.factory, text, self.fonts.of(fontSize));
+		SetText made = SetText(self.fonts.factory, text, font);
 		self.texts[label] = made;
 		return made;
 	}
@@ -193,55 +293,30 @@ class Win32TextMeasurer implements ITextMeasurer {
 	}
 }
 
-/// How large the controls of Windows 11 are.
-@ui ControlExtent win32ControlExtent(ControlKind kind) {
-	switch (kind) {
-		case ControlKind.Button:
-			return ControlExtent(80.0, 32.0, 24.0, 12.0);
-		case ControlKind.TextField, ControlKind.SearchField:
-			return ControlExtent(180.0, 32.0);
-		case ControlKind.Slider:
-			return ControlExtent(140.0, 32.0);
-		case ControlKind.Switch:
-			return ControlExtent(40.0, 20.0);
-		case ControlKind.Picker, ControlKind.SegmentedControl:
-			return ControlExtent(140.0, 32.0);
-		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-			return ControlExtent(140.0, 4.0);
-		default:
-			return ControlExtent(80.0, 32.0);
-	}
-}
-
 struct SizedFont {
-	const f64 size;
+	/// In pixels.
+	const i32 height;
+	const i32 weight;
 	const Win32Font font;
 }
 
-/// The fonts of the controls, which GDI draws. They belong to one scale of a display.
+/// The fonts of the controls whose text Windows draws itself, with GDI.
 class ControlFonts {
-	private f64 scale = 0.0;
 	private const Vector<SizedFont> made = [];
-	private const string family;
 
-	ControlFonts(string family) {
-		self.family = family;
-	}
+	ControlFonts() {}
 
-	/// The font for a text of `size` points on a display with `scale` pixels for a point.
-	Win32Font of(f64 size, f64 scale) {
-		if (scale != self.scale) {
-			self.clear();
-			self.scale = scale;
-		}
+	/// `font` on a display with `scale` pixels for a point.
+	Win32Font of(SystemFont font, f64 scale) {
+		i32 height = i32(Math.round(font.size * scale));
 		for known in self.made {
-			if (known.size == size) {
+			if (known.height == height && known.weight == font.weight) {
 				return known.font;
 			}
 		}
-		Win32Font font = CreateFontW(-i32(Math.round(size * scale)), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, utf8ToWideNullTerminated(self.family));
-		self.made.push(SizedFont(size, font));
-		return font;
+		Win32Font made = CreateFontW(-height, 0, 0, 0, font.weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, utf8ToWideNullTerminated(font.family));
+		self.made.push(SizedFont(height, font.weight, made));
+		return made;
 	}
 
 	/// Lets go of the fonts. No control may still have one.

@@ -2,9 +2,9 @@
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
-import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Program, Win32Window};
-import Library.UI.{RawCommonControls, RawRegistry, RawWin32};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Palette, Win32Program, Win32Window};
+import Library.UI.{RawCommonControls, RawWin32};
+import Library.UI.Services.{FallbackServices, UIServices};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 
@@ -20,34 +20,34 @@ struct Win32Place {
 
 class Win32Application implements IUIApplication {
 	private const Vector<Win32Place> places = [];
-	private const Win32Program program;
+	/// What the windows need of Windows, once the app runs.
+	private Win32Program? program = null;
 	/// A window that is never seen, while the app runs. Other threads post to it, which reaches this one also while Windows has a loop of
 	/// its own.
 	private HWND? bell = null;
 	private u64 made = 0;
-	/// What the person had chosen for apps when it was looked at last.
-	private ThemeMode theme = systemTheme();
 
-	Win32Application() {
-		self.program = Win32Program();
-	}
+	Win32Application() {}
 
 	public bool isApple { get => false; }
+	public IUIServices services { get; private set; } = FallbackServices();
 
 	public void run(Function<void()> open, Function<void()> end) {
 		Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
 			return window == null ? 0 : @weak(self)?.takeCall(window, message, first, second) || 0;
 		});
 		try {
-			self.runWith(calls, open, end);
+			Win32Program program = Win32Program();
+			self.program = program;
+			self.runWith(program, calls, open, end);
 		} finally {
 			calls.close();
 		}
 	}
 
-	private void runWith(Win32Calls calls, Function<void()> open, Function<void()> end) {
+	private void runWith(Win32Program program, Win32Calls calls, Function<void()> open, Function<void()> end) {
 		try {
-			HWND bell = self.program.openHidden();
+			HWND bell = program.openHidden();
 			followCalls(calls, bell, 0, 0);
 			self.bell = bell;
 			MainThread.wakeWith(() => {
@@ -55,7 +55,7 @@ class Win32Application implements IUIApplication {
 			});
 			open();
 			while (!self.places.isEmpty) {
-				self.handleNext();
+				self.handleNext(program);
 				self.closeLeft();
 			}
 		} finally {
@@ -82,14 +82,14 @@ class Win32Application implements IUIApplication {
 				case WM_APP_WAKE:
 					self.takeValues(window);
 					return 0;
-				case WM_SETTINGCHANGE:
-					self.takeTheme();
+				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
+					self.takeChoices();
 					return DefSubclassProc(window, message, first, second);
 				default:
 					return DefSubclassProc(window, message, first, second);
 			}
 		} catch (IError error) {
-			self.program.failed = self.program.failed || error;
+			self.program?.keep(error);
 			return 0;
 		}
 	}
@@ -103,13 +103,16 @@ class Win32Application implements IUIApplication {
 		}
 	}
 
-	/// Windows says that some setting has changed, but not to a program in words that it could read. So this looks at the one it knows.
-	private void takeTheme() {
-		ThemeMode theme = systemTheme();
-		if (theme != self.theme) {
-			self.theme = theme;
+	/// Windows says that some setting has changed. So this looks at those that an app follows.
+	private void takeChoices() {
+		Win32Program? program = self.program;
+		if (program == null) {
+			return;
+		}
+		Win32Choices before = program.choices;
+		if (program.readChoices()) {
 			for place in self.places {
-				place.backend.takeTheme(theme);
+				place.backend.takeChoices(before);
 			}
 		}
 	}
@@ -127,7 +130,7 @@ class Win32Application implements IUIApplication {
 	}
 
 	/// Sleeps until messages come, and handles all that are there.
-	private void handleNext() {
+	private void handleNext(Win32Program program) {
 		MsgWaitForMultipleObjectsEx(0, WITHOUT_END, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		MSG next = MSG();
 		while (PeekMessageW(next, 0, 0, PM_REMOVE) != 0) {
@@ -135,7 +138,7 @@ class Win32Application implements IUIApplication {
 				TranslateMessage(next);
 				DispatchMessageW(next);
 			}
-			self.program.rethrow();
+			program.rethrow();
 		}
 	}
 
@@ -176,39 +179,19 @@ class Win32Application implements IUIApplication {
 	}
 
 	public OpenedWindow openWindow(string title, f64 width, f64 height) {
-		ThemeMode theme = self.theme;
+		Win32Program? program = self.program;
 		HWND? bell = self.bell;
-		if (bell == null) {
+		if (program == null || bell == null) {
 			throw StateError("a window opens while the app runs");
 		}
+		ThemeMode theme = program.choices.theme;
 		self.made += 1;
-		Win32Place place = Win32Place(self.made, Win32Backend(self.program, title, width, height, theme, bell, self.made));
+		Win32Place place = Win32Place(self.made, Win32Backend(program, title, width, height, theme, bell, self.made));
 		self.places.push(place);
 		Win32Window window = place.backend.window;
 		var (rate, scale) = window.display;
 		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale, theme);
 	}
-}
-
-/// Asks for a whole number.
-const u32 RRF_RT_REG_DWORD = 0x10;
-const string THEME_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-const u32 HCF_HIGHCONTRASTON = 1;
-/// How long a `HIGHCONTRASTW` is.
-const u32 CONTRAST_LENGTH = 16;
-
-/// Whether the person has chosen light or dark apps, or a high contrast. Windows before 10 has no such choice, and its apps are light.
-ThemeMode systemTheme() {
-	MemoryRange<u32> contrast = MemoryRange.allocate<u32>(i64(CONTRAST_LENGTH / 4));
-	contrast[0] = CONTRAST_LENGTH;
-	if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, CONTRAST_LENGTH, contrast.asBytes(), 0) != 0 && (contrast[1] & HCF_HIGHCONTRASTON) != 0) {
-		return ThemeMode.HighContrast;
-	}
-	MemoryRange<u32> isLight = MemoryRange.allocate<u32>(1);
-	MemoryRange<u32> length = MemoryRange.allocate<u32>(1);
-	length[0] = 4;
-	i32 failed = RegGetValueW(utf8ToWideNullTerminated(THEME_KEY), utf8ToWideNullTerminated("AppsUseLightTheme"), RRF_RT_REG_DWORD, isLight.asBytes(), length);
-	return failed == 0 && isLight[0] == 0 ? ThemeMode.Dark : ThemeMode.Light;
 }
 
 IUIApplication platformApplication() {

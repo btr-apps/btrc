@@ -2,10 +2,10 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.UI.Backends.Win32Drawing;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -175,15 +175,15 @@ class Win32Scroll {
 	}
 
 	/// Draws the bars of the scroll view `node`.
-	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Rect view, ThemeMode theme) {
-		self.drawBar(painter, barOf(tree, node, view, false), node, theme);
-		self.drawBar(painter, barOf(tree, node, view, true), node, theme);
+	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Rect view, Color ink) {
+		self.drawBar(painter, barOf(tree, node, view, false), node, ink);
+		self.drawBar(painter, barOf(tree, node, view, true), node, ink);
 	}
 
-	private void drawBar(Win32Painter painter, ScrollBar? bar, Handle<View> node, ThemeMode theme) {
+	private void drawBar(Win32Painter painter, ScrollBar? bar, Handle<View> node, Color ink) {
 		if (bar != null) {
 			f64 width = node == self.hovered && bar.isAcross == self.isAcross ? BAR_WIDE : BAR_WIDTH;
-			painter.fill(bar.thumbRect(width), width * 0.5, themeColor(theme, Ink.TextSecondary), 0.7);
+			painter.fill(bar.thumbRect(width), width * 0.5, ink, 0.7);
 		}
 	}
 }

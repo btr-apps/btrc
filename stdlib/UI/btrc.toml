@@ -410,6 +410,7 @@ modules = [
 	"Backends/Win32Input.btrc",
 	"Backends/Win32Keys.btrc",
 	"Backends/Win32Look.btrc",
+	"Backends/Win32Palette.btrc",
 	"Backends/Win32Peers.btrc",
 	"Backends/Win32Program.btrc",
 	"Backends/Win32Scroll.btrc",

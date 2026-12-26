@@ -4,7 +4,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Bytes.ASCII;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
-import Library.UI.Backends.{Win32Drawing, Win32Peers, Win32Text};
+import Library.UI.Backends.{Win32Drawing, Win32Palette, Win32Peers, Win32Text};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
@@ -19,12 +19,14 @@ const f64 DISABLED_OPACITY = 0.4;
 /// Draws nodes, and keeps their pictures and the content of their canvases for the next drawing.
 class Win32Look {
 	private const Win32TextMeasurer texts;
-	private const TextFonts fonts;
+	private const SystemFonts fonts;
+	private const Win32Palette colors;
 	private const HandleMap<View, DrawnPicture> pictures = HandleMap<View, DrawnPicture>();
 	private const HandleMap<View, CanvasContent> canvases = HandleMap<View, CanvasContent>();
 	private const HandleMap<View, SetText> icons = HandleMap<View, SetText>();
 
-	Win32Look(Win32TextMeasurer texts, TextFonts fonts) {
+	Win32Look(Win32TextMeasurer texts, SystemFonts fonts, Win32Palette colors) {
+		self.colors = colors;
 		self.fonts = fonts;
 		self.texts = texts;
 	}
@@ -36,7 +38,7 @@ class Win32Look {
 	}
 
 	/// Draws the view of `node`, and what is around the control of one.
-	void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme) {
+	void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area) {
 		ControlKind kind = tree.kindOf(node);
 		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
 		if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
@@ -44,79 +46,86 @@ class Win32Look {
 			return;
 		}
 		if (isWin32Field(kind)) {
-			self.drawField(painter, tree, node, kind, area, theme, opacity);
+			self.drawField(painter, tree, node, kind, area, opacity);
 			return;
 		}
 		if (kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator) {
-			self.drawLevel(painter, tree, node, kind, area, theme, opacity);
+			self.drawLevel(painter, tree, node, kind, area, opacity);
 			return;
 		}
-		self.drawBox(painter, tree, node, kind, area, theme, opacity);
+		self.drawBox(painter, tree, node, kind, area, opacity);
 		if (kind == ControlKind.Label) {
-			self.drawLabel(painter, tree, node, area, theme, opacity);
+			self.drawLabel(painter, tree, node, area, opacity);
 		} else if (kind == ControlKind.Image) {
-			self.drawImage(painter, tree, node, area, theme, opacity);
+			self.drawImage(painter, tree, node, area, opacity);
 		} else if (kind == ControlKind.Canvas) {
 			Canvas? drawing = tree.drawingOf(node);
 			if (drawing != null) {
 				CanvasContent content = self.canvases[node] || CanvasContent(self.fonts);
 				self.canvases[node] = content;
-				painter.shapes(drawing, content, area, theme, opacity);
+				painter.shapes(drawing, content, area, self.colors, opacity);
 			}
 		}
 	}
 
 	/// The color of a view's own box, or null if it has none.
-	private static Color? fillOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme) {
+	private Color? fillOf(ViewTree tree, Handle<View> node, ControlKind kind) {
 		Color? own = tree.backgroundOf(node);
 		MaterialKind material = tree.materialOf(node);
 		if (own != null) {
 			return own;
 		}
 		if (material != MaterialKind.None) {
-			return materialTint(theme, material);
+			return materialTint(self.colors.theme, material);
 		}
 		switch (kind) {
 			case ControlKind.Window:
-				return themeColor(theme, Ink.Canvas);
+				return self.colors.of(Ink.Canvas);
 			case ControlKind.Surface:
-				return themeColor(theme, Ink.Surface);
+				return self.colors.of(Ink.Surface);
+			case ControlKind.Row:
+				// Each row of a form is a card, as in the settings of Windows.
+				return self.colors.of(Ink.Elevated);
 			case ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
-				return themeColor(theme, Ink.Elevated);
+				return self.colors.of(Ink.Elevated);
 			default:
 				return null;
 		}
 	}
 
 	/// The color that is seen behind what `node` holds, from its own box and those around it.
-	Color groundOf(ViewTree tree, Handle<View> node, ThemeMode theme) {
+	Color groundOf(ViewTree tree, Handle<View> node) {
 		if (node.isNone || !tree.isValid(node)) {
-			return themeColor(theme, Ink.Canvas);
+			return self.colors.of(Ink.Canvas);
 		}
 		ControlKind kind = tree.kindOf(node);
-		Color? fill = Win32Look.fillOf(tree, node, kind, theme);
+		Color? fill = self.fillOf(tree, node, kind);
 		if (fill != null && fill.a == 255) {
 			return fill;
 		}
-		Color below = self.groundOf(tree, tree.parentOf(node), theme);
+		Color below = self.groundOf(tree, tree.parentOf(node));
 		return fill == null ? below : fill.over(below);
 	}
 
 	/// The box behind a view, if it has a color, a material or a border.
-	private void drawBox(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, ThemeMode theme, f64 opacity) {
-		Color? fill = Win32Look.fillOf(tree, node, kind, theme);
+	private void drawBox(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, f64 opacity) {
+		Color? fill = self.fillOf(tree, node, kind);
 		Color? border = tree.borderColorOf(node);
 		f64 width = tree.borderWidthOf(node);
 		MaterialKind material = tree.materialOf(node);
 		if (material != MaterialKind.None) {
-			border = border || materialBorder(theme, material);
+			border = border || materialBorder(self.colors.theme, material);
+			width = Math.max(1.0, width);
+		}
+		if (kind == ControlKind.Row) {
+			border = border || self.colors.of(Ink.Border);
 			width = Math.max(1.0, width);
 		}
 		if (tree.isFocused(node)) {
-			border = themeColor(theme, Ink.Accent);
+			border = self.colors.of(Ink.Accent);
 			width = Math.max(2.0, width);
 		}
-		f64 radius = tree.cornerRadiusOf(node);
+		f64 radius = kind == ControlKind.Row ? CARD_RADIUS : tree.cornerRadiusOf(node);
 		if (fill != null) {
 			painter.fill(area, radius, fill, opacity);
 		}
@@ -126,18 +135,18 @@ class Win32Look {
 	}
 
 	/// The frame around a field, whose text Windows shows. The line below it says whether a person types there.
-	private void drawField(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, ThemeMode theme, f64 opacity) {
+	private void drawField(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, f64 opacity) {
 		bool isFocused = tree.isFocused(node);
-		painter.fill(area, FIELD_RADIUS, tree.backgroundOf(node) || themeColor(theme, Ink.Elevated), opacity);
-		painter.outline(area, FIELD_RADIUS, 1.0, themeColor(theme, Ink.Border), opacity);
+		painter.fill(area, FIELD_RADIUS, tree.backgroundOf(node) || self.colors.of(Ink.Elevated), opacity);
+		painter.outline(area, FIELD_RADIUS, 1.0, self.colors.of(Ink.Border), opacity);
 		f64 line = isFocused ? 2.0 : 1.0;
-		painter.fill(Rect(area.x + 2.0, area.bottom - line, area.width - 4.0, line), 0.0, themeColor(theme, isFocused ? Ink.Accent : Ink.TextSecondary), opacity);
+		painter.fill(Rect(area.x + 2.0, area.bottom - line, area.width - 4.0, line), 0.0, self.colors.of(isFocused ? Ink.Accent : Ink.TextSecondary), opacity);
 		if (kind == ControlKind.SearchField) {
-			self.drawIcon(painter, node, IconKind.Search, Rect(area.x + 8.0, area.y + (area.height - SEARCH_SIGN) * 0.5, SEARCH_SIGN, SEARCH_SIGN), themeColor(theme, Ink.TextSecondary), opacity);
+			self.drawIcon(painter, node, IconKind.Search, Rect(area.x + 8.0, area.y + (area.height - SEARCH_SIGN) * 0.5, SEARCH_SIGN, SEARCH_SIGN), self.colors.of(Ink.TextSecondary), opacity);
 		}
 	}
 
-	private void drawLevel(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, ThemeMode theme, f64 opacity) {
+	private void drawLevel(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, f64 opacity) {
 		f64 part = Math.clamp(tree.progressOf(node), 0.0, 1.0);
 		Ink ink = Ink.Accent;
 		if (kind == ControlKind.LevelIndicator) {
@@ -151,23 +160,23 @@ class Win32Look {
 		}
 		f64 high = Math.min(area.height, LEVEL_HEIGHT);
 		Rect track = Rect(area.x, area.y + (area.height - high) * 0.5, area.width, high);
-		painter.fill(track, high * 0.5, themeColor(theme, Ink.Border), opacity);
-		painter.fill(Rect(track.x, track.y, track.width * part, high), high * 0.5, themeColor(theme, ink), opacity);
+		painter.fill(track, high * 0.5, self.colors.of(Ink.Border), opacity);
+		painter.fill(Rect(track.x, track.y, track.width * part, high), high * 0.5, self.colors.of(ink), opacity);
 	}
 
-	private void drawLabel(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme, f64 opacity) {
+	private void drawLabel(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity) {
 		string text = tree.textOf(node);
 		text = text.isEmpty ? tree.titleOf(node) : text;
 		if (text.isEmpty) {
 			return;
 		}
 		f64 inset = textInsetOf(ControlKind.Label);
-		SetText set = self.texts.setText(node, text, tree.fontSizeOf(node));
+		SetText set = self.texts.setText(node, text, tree.fontOf(node));
 		set.fit(area.width - 2.0 * inset, area.height, tree.mostLinesOf(node));
-		painter.text(set, Point(area.x + inset, area.y), tree.foregroundOf(node) || themeColor(theme, Ink.TextPrimary), opacity);
+		painter.text(set, Point(area.x + inset, area.y), tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary), opacity);
 	}
 
-	private void drawImage(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme, f64 opacity) {
+	private void drawImage(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity) {
 		Image? image = tree.imageOf(node);
 		if (image != null) {
 			DrawnPicture? known = self.pictures[node];
@@ -181,13 +190,13 @@ class Win32Look {
 		}
 		IconKind icon = tree.iconOf(node);
 		if (icon != IconKind.None) {
-			self.drawIcon(painter, node, icon, area, tree.foregroundOf(node) || themeColor(theme, Ink.TextPrimary), opacity);
+			self.drawIcon(painter, node, icon, area, tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary), opacity);
 		}
 	}
 
 	/// Draws a symbol of Windows' own font in the middle of `area`.
 	private void drawIcon(Win32Painter painter, Handle<View> node, IconKind icon, Rect area, Color color, f64 opacity) {
-		TextFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
+		SystemFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
 		string sign = symbolOf(icon);
 		SetText? known = self.icons[node];
 		SetText set = known != null && known.font === font && known.text == sign ? known : SetText(self.fonts.factory, sign, font);
@@ -201,6 +210,8 @@ const f64 FIELD_INSET = 10.0;
 const f64 SEARCH_ROOM = 30.0;
 const f64 SEARCH_SIGN = 14.0;
 const f64 FIELD_RADIUS = 4.0;
+/// How round the cards of a form are.
+const f64 CARD_RADIUS = 4.0;
 const f64 LEVEL_HEIGHT = 4.0;
 /// From which part of its range on a level is high, and too high.
 const f64 LEVEL_WARNING = 0.75;
