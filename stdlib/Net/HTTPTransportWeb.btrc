@@ -19,11 +19,6 @@ class PlatformHTTPTransport {
 	/// Whether the program's settings for certificates are those that every client has at first.
 	private const bool leavesCertificates;
 
-<<<<<<< HEAD
-	HTTPResponse exchange(URL url, u16 _port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool _showsIdentity, i64? deadlineNs) {
-		string address = url.toString();
-		if (!config.verifyCertificates || config.certificateVerifier != null || config.pinnedRootsDER != null || config.verificationTimeUnix != null || config.identity != null) {
-=======
 	PlatformHTTPTransport(HTTPClientConfig config, HTTPClientRules rules) {
 		self.rules = rules;
 		self.leavesCertificates = config.verifyCertificates && config.certificateVerifier == null && config.pinnedRootsDER == null && config.verificationTimeUnix == null && config.identity == null;
@@ -31,51 +26,23 @@ class PlatformHTTPTransport {
 
 	@exclusive @send HTTPCall run(@exclusive HTTPCall call) {
 		string address = call.url.toString();
-		if (!Runtime.hasThreads()) {
-			throw notInPage(address, "a page without threads can't wait for an answer");
-		}
 		if (!self.leavesCertificates) {
->>>>>>> main
 			throw notInPage(address, "a browser checks certificates itself, and shows none of a page");
 		}
 		if (!self.rules.followRedirects) {
 			throw notInPage(address, "a browser follows redirects itself");
 		}
-<<<<<<< HEAD
-		// 0 would be no limit.
-		u32 timeoutMs = deadlineNs == null ? 0 : u32(Math.max(1, SocketDeadline.pollMs(deadlineNs)));
-		WebAnswer? answer = waitForAnswer("HTTPClient.send", address, httpMethodName(method), address, headers.entries(), body, timeoutMs);
-		if (answer == null) {
-			throw SocketDeadline.isOver(deadlineNs) ? SocketDeadline.timeOut("HTTPClient.send", address) : PlatformError("HTTPClient.send", path = address, detail = "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page");
-		}
-		if (answer.body.length > config.maxBodyBytes) {
-			throw FormatError(f"HTTP body exceeds the limit of {config.maxBodyBytes} bytes");
-		}
-		return HTTPResponse(answer.status, answer.statusText, headersIn(answer.headers), answer.body);
-=======
 		HTTPRequest asked = call.request;
-		XMLHttpRequest request = XMLHttpRequest_constructor();
-		XMLHttpRequest_open(request, httpMethodName(asked.method), address, false);
-		XMLHttpRequest_setResponseType(request, "arraybuffer");
-		if (call.deadlineNs != null) {
-			// 0 would be no limit.
-			XMLHttpRequest_setTimeout(request, u32(Math.max(1, SocketDeadline.pollMs(call.deadlineNs))));
-		}
-		for entry in asked.headers.entries() {
-			var (name, value) = entry;
-			XMLHttpRequest_setRequestHeader(request, name, value);
-		}
-		XMLHttpRequest_send(request, asked.body);
-		i32 status = i32(XMLHttpRequest_status(request));
-		if (status == 0) {
+		// 0 would be no limit.
+		u32 timeoutMs = call.deadlineNs == null ? 0 : u32(Math.max(1, SocketDeadline.pollMs(call.deadlineNs)));
+		WebAnswer? answer = waitForAnswer("HTTPClient.send", address, httpMethodName(asked.method), address, asked.headers.entries(), asked.body, timeoutMs);
+		if (answer == null) {
 			throw SocketDeadline.isOver(call.deadlineNs) ? SocketDeadline.timeOut("HTTPClient.send", address) : PlatformError("HTTPClient.send", path = address, detail = "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page");
 		}
-		MemoryRange<u8> answer = XMLHttpRequest_response(request).toBytes();
-		if (answer.length > self.rules.limits.maxBodyBytes) {
+		if (answer.body.length > self.rules.limits.maxBodyBytes) {
 			throw FormatError(f"HTTP body exceeds the limit of {self.rules.limits.maxBodyBytes} bytes");
 		}
-		return call.after(HTTPResponse(status, XMLHttpRequest_statusText(request), headersIn(XMLHttpRequest_getAllResponseHeaders(request)), answer));
->>>>>>> main
+		return call.after(HTTPResponse(answer.status, answer.statusText, headersIn(answer.headers), answer.body));
 	}
 
 	@exclusive @send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
