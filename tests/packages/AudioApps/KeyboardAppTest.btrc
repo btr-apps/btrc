@@ -1,0 +1,77 @@
+//! A keyboard that plays over a song, which the system shows, as an app would write it.
+
+import AudioAppsTests.{AppWindows, SynthAppTest};
+import Library.Audio.{MIDIMessage, SampleFormat, WAVCodec};
+import Library.Audio.Devices.{AudioBlock, AudioEngine, AudioPlayer, AudioPurpose, AudioStream, AudioStreamControls, VirtualAudioBackend};
+import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine, MIDIInput, MIDIReader, VirtualMIDIBackend};
+import Library.Audio.NowPlaying.{NowPlaying, NowPlayingSystem, Track};
+import Library.Commands.Commands;
+import Library.Core.Concurrency.Atomic;
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.{UI, View};
+
+/// Plays the key that was pressed last.
+class Keys implements IAudioCallback {
+	const MIDIReader keys;
+	const Atomic<f64> pitch;
+	const Tone tone;
+
+	Keys(@exclusive MIDIReader keys) {
+		Atomic<f64> pitch = Atomic<f64>(440.0);
+		self.keys = keys;
+		self.pitch = pitch;
+		self.tone = Tone(pitch);
+	}
+
+	@dsp public void process(AudioBlock block) {
+		for message in self.keys.read(block) {
+			if (message.kind == MIDIKind.NoteOn) {
+				self.pitch.set(440.0 * Math.pow(2.0, (f64(message.note) - 69.0) / 12.0));
+			}
+		}
+		self.tone.process(block);
+	}
+}
+
+/// A window that plays what a keyboard sends over a song, which the system shows.
+View keyboardView(Commands commands, AudioEngine audio, MIDIEngine midi, AudioPlayer song, INowPlayingSystem? system = null) {
+	MIDIInput keys = midi.openInput();
+	AudioStreamControls sound = audio.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Instrument), Keys(keys.takeReader()));
+	NowPlaying shown = NowPlaying(commands, () => Track(song, "Song"), system = system);
+	return UI.column([
+		UI.button(commands.action("sound", "Sound", () => sound.toggle())),
+		UI.button(commands.action("song", "Song", () => song.toggle())),
+		UI.items<MIDIDevice>(midi.inputs, (device) => UI.label(device.value.name), ItemLayout.Rows(28.0)),
+		UI.label(f"{keys.deviceName} {keys.failure} {shown.failure}"),
+	]);
+}
+
+@test(timeoutMs = 120000) void aKeyboardPlaysOverASongThatTheSystemShows() {
+	inFolder((folder) => {
+		string path = f"{folder}/song.wav";
+		File.writeBytes(path, WAVCodec.encode(WAVAudio(48000, SampleFormat.I16, [MemoryRange.allocate<f32>(480000)])));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+		VirtualMIDIBackend keyboards = VirtualMIDIBackend();
+		keyboards.plugIn(MIDIDevice("piano", "Stage Piano", true));
+		VirtualNowPlaying system = VirtualNowPlaying();
+		AudioEngine audio = AudioEngine(connect = () => devices);
+		MIDIEngine midi = MIDIEngine(connect = () => keyboards);
+		AudioPlayer song = audio.openFile(path);
+		inWindow((commands) => keyboardView(commands, audio, midi, song, system), (session) => {
+			frames(session, devices, "the keyboard's name in the list", () => texts(session).contains("Stage Piano"));
+			frames(session, devices, "the open keyboard", () => keyboards.openCount("piano", true) == 1);
+			session.commands.press("sound");
+			frames(session, devices, "440 Hz", () => Math.abs(pitchOf(devices, "virtual") - 440) <= 8);
+			keyboards.play("piano", MIDIMessage.noteOn(81));
+			frames(session, devices, "880 Hz", () => Math.abs(pitchOf(devices, "virtual") - 880) <= 8);
+			Expect.isNull(system.track); // The song hasn't played yet.
+			session.commands.press("song");
+			frames(session, devices, "the song in the system", () => system.track?.isPlaying == true);
+			Expect.equal(system.track?.title, "Song");
+			system.press(PlayingWish.Pause);
+			frames(session, devices, "the pause", () => !song.isPlaying && system.track?.isPlaying == false);
+		});
+	});
+}

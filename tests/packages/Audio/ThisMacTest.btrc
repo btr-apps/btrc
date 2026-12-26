@@ -1,6 +1,7 @@
 //! The output of the Mac that the test runs on. It plays silence there.
 
 import AudioTests.DeviceStreamTest;
+import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
@@ -74,10 +75,11 @@ Vector<i64> lateBlocks(AudioDeviceHost host) {
 	if (host.defaultOutput() == null) {
 		return;
 	}
+	Vector<i64> wanted = [0, 4, 4];
 	Vector<i64> found = [];
 	// A busy machine can be late by itself once, not three times in a row.
-	for (i64 i = 0; i < 3 && found != [0, 4, 4]; i += 1) {
+	for (i64 i = 0; i < 3 && found != wanted; i += 1) {
 		found = lateBlocks(host);
 	}
-	Expect.equalItems(found, [0, 4, 4]);
+	Expect.equalItems(found, wanted);
 }

@@ -1,8 +1,7 @@
 //! A PipeWire daemon of a test's own with virtual devices, so that nothing plays and the user's session is never touched.
 
 import Library.Core.Time.Clock;
-import Library.System.{Directory, Env, File};
-import Library.System.Process;
+import Library.System.{Directory, Env, File, Process, Signal};
 
 const string MODULES = "protocol-native metadata spa-node-factory client-node adapter link-factory access";
 /// The session manager leaves the real sound cards, Bluetooth and cameras alone.
@@ -50,7 +49,7 @@ string programOf(string name, string package) {
 		return found;
 	}
 	string best = "";
-	if (Directory.exists("/nix/store")) {
+	if (File.exists("/nix/store")) {
 		for entry in Directory.list("/nix/store") {
 			// <hash>-pipewire-1.6.11
 			string rest = entry.name.length > 33 ? entry.name.slice(33, entry.name.length) : "";

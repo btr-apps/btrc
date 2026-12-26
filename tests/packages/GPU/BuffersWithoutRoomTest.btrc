@@ -1,0 +1,59 @@
+//! A buffer without room for an element of what the shader reads is refused by the call, on each device.
+
+import Library.Core.GPU.GPUArguments;
+import Library.GPU.{CommandEncoder, Device, Queue, Settings, ShaderCalls};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+@gpu(compute) void twiceInside(ReadBuffer<f32x4> from, WriteBuffer<f32x4> to) {
+	u32 me = GPU.globalId().x;
+	to[me & 1] = from[me & 1] * 2.0;
+}
+
+void copyWith(GPUDevice dev, ShaderCalls shaders, GPUBuffer from, i64 offset, GPUBuffer to) {
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginComputePass();
+	shaders.dispatch(enc, GPU.call(twiceInside, from.argument(offset), to.argument()), 64);
+	enc.endComputePass();
+	dev.queue.submit(enc.finish());
+}
+
+/// Each device refuses with an error of its own kind and words where only it knows the reason.
+void isRefused(string what, Function<void()> run) {
+	try {
+		run();
+	} catch (InvalidArgumentError e) {
+		return;
+	} catch (IndexError e) {
+		return;
+	}
+	Expect.fail(f"{what} was taken");
+}
+
+void refusesBuffersWithoutRoom(GPUDevice device) {
+	ShaderCalls shaders = ShaderCalls(device);
+	GPUBuffer from = device.createBuffer(256 + 8, BUFFER_USAGE_STORAGE);
+	try {
+		GPUBuffer to = device.createBuffer(32, BUFFER_USAGE_STORAGE);
+		try {
+			isRefused("a buffer of no bytes", () => device.createBuffer(0, BUFFER_USAGE_STORAGE).close());
+			copyWith(device, shaders, from, 0, to); // Both elements are there.
+			Expect.throws(() => copyWith(device, shaders, from, 256, to), InvalidArgumentError, "the shader declares 16 bytes for buffer 0, and it has 8");
+			isRefused("the end of a buffer", () => copyWith(device, shaders, to, 32, from));
+		} finally {
+			to.close();
+		}
+	} finally {
+		from.close();
+		shaders.clear();
+	}
+}
+
+@test(timeoutMs = 60000) void theSoftwareDeviceRefusesABufferWithoutRoomForAnElement() {
+	onSoftware((device) => refusesBuffersWithoutRoom(device));
+}
+
+@test(timeoutMs = 60000) void aGPURefusesABufferWithoutRoomForAnElement() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => refusesBuffersWithoutRoom(device));
+}

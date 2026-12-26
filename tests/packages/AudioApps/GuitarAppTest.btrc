@@ -2,7 +2,7 @@
 
 import AudioAppsTests.AppWindows;
 import Library.Audio.AudioReader;
-import Library.Audio.Devices.{AudioBlock, AudioEngine, AudioFileBytes, AudioPurpose, AudioRecorder, AudioStream, AudioStreamControls, AudioStreamStatus, AudioValue, SoundTape, VirtualAudioBackend};
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioFileBytes, AudioPurpose, AudioRecorder, AudioStream, AudioStreamControls, AudioStreamStatus, AudioValue, SoundTape, VirtualAudioBackend};
 import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Math.ParameterRange;

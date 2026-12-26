@@ -5,21 +5,21 @@ import Library.System.Process;
 import Library.Testing.{Expect, Test, TestRunner};
 import ImageTests.{MadeBytes, MadeJPEG};
 
-/// 16 x 8 pixels with divisors of 16 bits, a comment, a byte of 255 between two segments, and a restart marker after the first of two units.
-/// The only code of each table is the bit 0: no change of the first coefficient, and nothing after it. A unit has 4 blocks, so it is a byte of 0.
+/// 32 x 8 pixels with divisors of 16 bits, a comment, a byte of 255 between two segments, and a restart marker after the first of two units.
+/// The only code of each table is the bit 0: no change of the first coefficient, and nothing after it. A unit has 16 x 8 pixels in 4 blocks, so it is a byte of 0.
 @test void aJpegWithDivisorsOf16BitsAndFillBytesIsGray() {
 	Vector<i64> divisors = [];
 	divisors.resize(64, 16);
 	Function<MemoryRange<u8>(i64)> codes = (kind) => segment(0xC4, joined([bytesOf([kind, 1]), zeros(16)]));
 	Image image = JPEGCodec.decode(joined([
 		bytesOf([0xFF, 0xD8]), segment(0xFE, "btrc".toBytes()), bytesOf([0xFF]), segment(0xDB, joined([bytesOf([0x10]), be16(divisors)])),
-		segment(0xC0, joined([bytesOf([8]), be16([8, 16]), bytesOf([3, 1, 0x21, 0, 2, 0x11, 0, 3, 0x11, 0])])), codes(0), codes(0x10),
+		segment(0xC0, joined([bytesOf([8]), be16([8, 32]), bytesOf([3, 1, 0x21, 0, 2, 0x11, 0, 3, 0x11, 0])])), codes(0), codes(0x10),
 		segment(0xDD, be16([1])), segment(0xDA, bytesOf([3, 1, 0, 2, 0, 3, 0, 0, 63, 0])), bytesOf([0, 0xFF, 0xD0, 0, 0xFF, 0xD9]),
 	]));
 	Expect.equal(image.problem || "whole", "whole");
-	Expect.equal(f"{image.width} x {image.height}", "16 x 8");
-	for (i64 i = 0; i < 128; i += 1) {
-		Color color = image.colorAt(i % 16, i / 16);
+	Expect.equal(f"{image.width} x {image.height}", "32 x 8");
+	for (i64 i = 0; i < 256; i += 1) {
+		Color color = image.colorAt(i % 32, i / 32);
 		Expect.equalItems([color.r, color.g, color.b, color.a], [128, 128, 128, 255], f"pixel {i}");
 	}
 }

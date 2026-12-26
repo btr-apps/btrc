@@ -1,4 +1,4 @@
 # Tests of small apps with sound, in a window without a screen.
 [package]
 name = "AudioAppsTests"
-stdlib = ["Library.Audio", "Library.Audio.Devices", "Library.Commands", "Library.Core", "Library.System", "Library.Testing", "Library.UI"]
+stdlib = ["Library.Audio", "Library.Audio.Devices", "Library.Audio.MIDIDevices", "Library.Audio.NowPlaying", "Library.Commands", "Library.Core", "Library.System", "Library.Testing", "Library.UI"]

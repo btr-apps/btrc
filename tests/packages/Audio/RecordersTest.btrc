@@ -2,7 +2,7 @@
 
 import AudioTests.{Recordings, VirtualSound};
 import Library.Audio.{AudioReader, SampleFormat};
-import Library.Audio.Devices.{AudioEngine, AudioFileBytes, AudioRecorder, AudioStream, AudioStreamControls, SoundTape, VirtualAudioBackend};
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioFileBytes, AudioRecorder, AudioStream, AudioStreamControls, SoundTape, VirtualAudioBackend};
 import Library.Core.Concurrency.{Atomic, JobQueue, Thread};
 import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;

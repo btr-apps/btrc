@@ -7,7 +7,7 @@ import Library.Audio.Devices.{AudioEngine, AudioFileBytes, AudioPlayer, AudioRec
 import Library.Core.Concurrency.Task;
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
-import Library.System.{Env, File, Process, ProgramEnd};
+import Library.System.{Env, File, Process, ProgramEnd, Signal};
 import Library.Testing.{Expect, Test};
 
 /// The variable with the file that the second program uses.
@@ -86,7 +86,7 @@ void recordTwoSeconds(string path) {
 			i64 said = 0;
 			try {
 				MemoryRange<u8> line = MemoryRange.allocate<u8>(64);
-				said = string.fromBytes(line, first.output.read(line)).trim().parseI64();
+				said = Expect.notNull(string.fromBytes(line, first.output.read(line)).trim().parseI64(), name);
 				first.kill(Signal.SIGKILL);
 				first.wait();
 			} finally {
@@ -113,7 +113,7 @@ void recordTwoSeconds(string path) {
 			ProcessOutput end = Process.run(Process.executablePath(), ["theEndOfTheProgramWritesTheLastSample"], {FILE: file}, timeoutMs = 100000);
 			Expect.equal(end.exitCode, i32(0), end.stderr);
 			Expect.equal(end.stderr, "");
-			i64 said = end.stdout.split("\n")[0].parseI64();
+			i64 said = Expect.notNull(end.stdout.split("\n")[0].parseI64(), end.stdout);
 			Expect.greaterThan(said, 96000, name);
 			Expect.greaterOrEqual(framesOf(file), said, name);
 			Expect.equal(contentOf(file), "48000 2 0 silent 0 wrong", name);

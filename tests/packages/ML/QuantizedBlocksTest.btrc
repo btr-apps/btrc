@@ -24,7 +24,8 @@ u16 half(f64 value) {
 	if (rest > 0.5 || rest == 0.5 && whole % 2 == 1) {
 		whole += 1;
 	}
-	return u16((exponent << 10) + whole + (value < 0.0 ? 32768 : 0));
+	// -0 has the sign too: the scale of a block of zeros is 0 / -8.
+	return u16((exponent << 10) + whole + (value < 0.0 || value == 0.0 && 1.0 / value < 0.0 ? 32768 : 0));
 }
 
 /// By ggml's `quantize_row_q4_0_ref`: the number that is farthest from 0 becomes -8, whatever its sign, and the others are rounded by adding

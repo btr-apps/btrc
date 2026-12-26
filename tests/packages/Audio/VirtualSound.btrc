@@ -3,7 +3,7 @@
 import Library.Audio.Devices.{AudioBlock, AudioStream, VirtualAudioBackend};
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;
-import Library.Testing.Test;
+import Library.Testing.TestRunner;
 
 /// Plays the same sample all the time, and adds what the input hears.
 class Steady implements IAudioCallback {

@@ -49,6 +49,10 @@
 
 # Python tests that stay. Each reason begins with what a test in btrc hasn't got.
 [stays]
+"test_audio_android.AndroidAppTests.test_an_app_on_android_16" = "another tool: it presses the buttons of Android's emulator from outside, with adb"
+"test_audio_android.AndroidAppTests.test_a_music_app_plays_on_while_it_is_put_away_on_android_16" = "another tool: it presses the buttons of Android's emulator from outside, with adb"
+"test_audio_android.AndroidAppTests.test_a_music_app_plays_on_while_it_is_put_away_on_android_10" = "another tool: it presses the buttons of Android's emulator from outside, with adb"
+"test_audio_android.AndroidAppTests.test_an_app_on_android_10" = "another tool: it presses the buttons of Android's emulator from outside, with adb"
 "test_audio_formats.FormatTests.test_ffmpeg_reads_the_same_samples_and_the_other_way_round" = "another tool: ffmpeg is the other side"
 "test_audio_graph.PlayingGraphTests.test_edits_and_parameters_do_not_race_with_the_audio_thread" = "sanitizer: ThreadSanitizer looks for races"
 "test_audio_devices.GapTests.test_blocks_that_a_late_one_delays_belong_to_its_gap" = "changed package: the class that finds gaps belongs to Library.Audio.Devices alone, so the test is a copy of it with a main"
