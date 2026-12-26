@@ -82,6 +82,7 @@ class BoundFunc:
     length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
     method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
     table: str = ""  # the class that has this function as a method and calls it through a pointer
+    newer: str = ""  # the system that it needs, if a program can run on an older one
 
     @property
     def raw_name(self) -> str:
@@ -280,6 +281,7 @@ class Convention:
     foreign: str = ""
     command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
     store: str = ""  # the one that has the tools that read declarations
+    system: dict[str, str] = field(default_factory=dict)  # the target's row of `system`, with its oldest version
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:

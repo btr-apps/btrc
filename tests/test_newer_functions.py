@@ -1,0 +1,105 @@
+"""What a header says is newer than the oldest system that a program runs on.
+
+    python3 -m unittest tests.test_newer_functions
+"""
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+import shared_tools  # noqa: E402, F401
+from native_macos import live_macos  # noqa: E402
+
+from btrc import build  # noqa: E402
+
+SINCE = "__attribute__((availability(macos,introduced={}))) __attribute__((availability(ios,introduced={})))"
+HEADER = f"""#include <stdint.h>
+int32_t late(int32_t x) {SINCE.format("99.1", "98.2")};
+#ifdef __OBJC__
+{{root}}
+@interface NSProcessInfo (Newer)
+- (int32_t)always {SINCE.format("10.15", "13.0")};
+- (int32_t)exact {SINCE.format("14.0", "17")};
+- (int32_t)later {SINCE.format("99.1", "98.2")};
+@end
+#endif
+"""
+OWN_ROOT = "@interface NSObject\n@end\n@interface NSProcessInfo : NSObject\n+ (NSProcessInfo *)processInfo;\n@end"
+MANIFEST = """[package]
+name = "Newer"
+stdlib = ["Library.Core"]
+
+[[native.bindings]]
+module = "Newer.Raw"
+os = ["macos", "ios"]
+conventions = "apple"
+header = ["native/newer.h"]
+symbols = [{symbols}]
+{more}"""
+PROGRAM = """import Newer.Raw;
+
+void main() {
+	NSProcessInfo? info = NSProcessInfo_processInfo();
+	if (info != null) {
+		try {
+			Console.print(NSProcessInfo_later(info));
+		} catch (PlatformError error) {
+			Console.print(error.message());
+		}
+	}
+}
+"""
+
+
+class NewerFunctions(unittest.TestCase):
+    def package(self, symbols: list[str], more: str = "", root: str = OWN_ROOT) -> Path:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        package = Path(folder.name).resolve() / "Newer"
+        (package / "native").mkdir(parents=True)
+        (package / "native" / "newer.h").write_text(HEADER.replace("{root}", root))
+        (package / "btrc.toml").write_text(MANIFEST.format(symbols=", ".join(f'"{each}"' for each in symbols), more=more))
+        (package / "Program.btrc").write_text(PROGRAM)
+        return package
+
+    def said(self, package: Path, target: str) -> list[str]:
+        made = build.build(package, package.parent / "store", target=target, check_only=True)
+        return [each for each in made.diagnostics if "E0144" in each]
+
+    def test_the_error_names_the_function_and_the_version(self):
+        symbols = [f"NSProcessInfo.{name}" for name in ("processInfo", "always", "exact")]
+        for target, version, least in (("macos", "macOS 99.1", "14.0"), ("ios", "iOS 98.2", "17.0")):
+            with self.subTest(target=target):
+                self.assertEqual([], self.said(self.package(symbols), target))
+                [said] = self.said(self.package([*symbols, "NSProcessInfo.later"]), target)
+                self.assertIn(f"'NSProcessInfo.later' needs {version}, and a program can run on a system from {least} on", said)
+
+    def test_a_function_of_c_has_to_be_looked_for_in_its_library(self):
+        override = '\n[native.bindings.overrides.late]\nnewer = true\n'
+        [said] = self.said(self.package(["late"], override), "macos")
+        self.assertIn("'late' needs macOS 99.1, so its library has to be one with `load`", said)
+        loads = '\n[[native.libraries]]\nmodules = ["Newer.Raw"]\nload = ["liblate.dylib"]\n'
+        package = self.package(["late"], override + loads)
+        self.assertEqual([], self.said(package, "macos"))
+        [made] = package.glob("build/bindings/macos/Newer.Raw.btrc")
+        self.assertIn("this computer's system is too old for it, it needs macOS 99.1", made.read_text())
+
+    @live_macos
+    def test_a_method_that_this_system_lacks_throws(self):
+        package = self.package(["NSProcessInfo.processInfo", "NSProcessInfo.later"],
+                               '\n[native.bindings.overrides."NSProcessInfo.later"]\nnewer = true\n'
+                               '\n[[native.libraries]]\nmodules = ["Newer.Raw"]\nframework = "Foundation"\n',
+                               "#import <Foundation/NSProcessInfo.h>")
+        made = build.build(package, package.parent / "store")
+        self.assertEqual([], made.diagnostics)
+        ran = subprocess.run([made.executable], capture_output=True, text=True, timeout=30)
+        self.assertIn("this computer's system is too old for it, it needs macOS 99.1", ran.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

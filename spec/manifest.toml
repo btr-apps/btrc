@@ -151,6 +151,7 @@ thread = "|ui|worker"
 blocking = "|{blockingKinds}"
 length = "{text}"
 realtime = false
+newer = false
 variadic = ["{c-type}"]
 
 [native.bindings.overrides."*".parameters]

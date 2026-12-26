@@ -58,6 +58,10 @@ rule j_bytes_out;
 @map(pattern = "^L([A-Za-z0-9_/$]+);$", ownership = "unique", release = "jniRelease", rawType = "Address<u8>")
 handle jni_object;
 
+// The API level that `@RequiresApi` names, and the macro of the target that has the oldest one that a program can run on.
+@map(kind = "system", target = "android", name = "Android API level", since = "^api ([0-9]+)", least = "__ANDROID_MIN_SDK_VERSION__=")
+rule android_system;
+
 // Java exception status propagation -> PlatformError.
 @map(kind = "status", types = "*", check = "jniException")
 rule android_exception;

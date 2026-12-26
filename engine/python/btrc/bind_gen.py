@@ -235,7 +235,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
     check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
-    conv = replace(conv, store=job["store"])
+    conv = bind_load.for_system(replace(conv, store=job["store"]), job["target"], [*job["flags"], *(
+        text for row in loaded.targets[job["target"]].target.all("predefined") for text in row.texts())])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         return conv, read_foreign(conv, job["symbols"], paths) if paths else RawUnit()

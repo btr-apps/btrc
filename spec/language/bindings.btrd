@@ -554,6 +554,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	methodBridge = "@externMethodFn(\"{object}\", \"{table}\", \"{functions}\", \"{entry}\", \"{first}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	respondsBridge = "@externObjcMsg(\"respondsToSelector:\", \"BOOL\") bool hlp_objc_responds(@abi(\"id\") Address<u8> recv_obj, @abi(\"SEL\") Address<u8> cmd_sel, @abi(\"SEL\") Address<u8> wanted);",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	jniCtorBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"ctor\") {raw_result} {raw_name}({raw_params});",
 	jniClsBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"static\") {raw_result} {raw_name}({raw_params});",
@@ -604,6 +605,7 @@ surface module;
 	check = "\tif ({absent}) {{\n\t\tthrow PlatformError(\"{op}\", detail = \"{why}\");\n\t}}",
 	noLibrary = "this computer has no library with this function",
 	noFunction = "the library has no such function for this object",
+	tooOld = "this computer's system is too old for it, it needs {system}",
 	checkRealtime = "\tif ({absent}) {{\n\t\t{ret_zero}\n\t}}",
 	at = "self.{name}_at",
 	atParam = "@abi(\"void *\") Address<u8> at",
@@ -770,6 +772,7 @@ surface handle;
 	rtGuard = "\tif ({missing}) {{\n\t\t{ret_zero}\n\t}}",
 	mustHave = "\tif ({missing}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	nullArg = "@externIsNull({name}_raw)",
+	noSelector = "!hlp_objc_responds({of}, @externObjcSel(\"respondsToSelector:\"), {selector})",
 	noMethod = "!@externMethodFound(\"{object}\", \"{table}\", \"{functions}\", \"{entry}\", {of})",
 	retVoid = "return;",
 	viewArg = "{name}.rawHandleRt()",
@@ -913,5 +916,5 @@ surface link_flagsFields;
 @surface("", check = "(errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno)?",
 	ok = "-?(0|[1-9][0-9]*)", fail = "-?(0|[1-9][0-9]*)")
 surface statusFields;
-@surface("blocking buffer_pair buffer_unnamed const_macro infallible jni_bytes mode out_array out_name ownership_name sdk_of str_array text thread wide_text")
+@surface("blocking buffer_pair buffer_unnamed const_macro infallible jni_bytes mode out_array out_name ownership_name sdk_of str_array system text thread wide_text")
 surface ruleKinds;

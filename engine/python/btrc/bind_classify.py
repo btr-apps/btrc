@@ -8,7 +8,7 @@ import re
 from dataclasses import replace
 
 from . import (bind_com as bcom, bind_handles as bhand, bind_memory as bmem, bind_shared as bshare, bind_rules as br,
-               bind_values as bv, bind_waits)
+               bind_load, bind_values as bv, bind_waits)
 from .bind_const import classify_const
 from .bind_headers import types_of
 from .bind_shared import check_bind, whole
@@ -156,6 +156,10 @@ class Classifier:
         check_bind(fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"),
                    f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
                    else f"variadic override on incompatible function '{sym_key}'")
+        needs = bind_load.newer(self.conv, fn.availability)
+        check_bind(needs and not ov.get("newer"),
+                   f"'{sym_key}' needs {needs}, and a program can run on a system from {self.conv.system.get('least')} "
+                   "on. With `newer = true` in its override it throws there")
         p_ov = {**ov.get("parameters", {}), **(given or {})}
         if self.facts is not None:
             p_ov |= self.facts.of_params(fn, p_ov, self)
@@ -328,7 +332,8 @@ class Classifier:
         return BoundFunc(fn.name, sym_key, fn.kind, fn.owner, fn.is_static, fn.jni_sig, raw_res, c_res, ret_role,
                          ret_type, ret_null, ret_own, ret_h, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking, fn.header, sname,
-                         bshare.together(self.surf, [kind for _, kind, _ in back], raw_void), is_rt, length, fn.method)
+                         bshare.together(self.surf, [kind for _, kind, _ in back], raw_void), is_rt, length, fn.method,
+                         newer=bind_load.newer(self.conv, fn.availability))
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
