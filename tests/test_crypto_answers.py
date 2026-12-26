@@ -610,7 +610,7 @@ void main() {
 class TestBrokenRandomSource(LimitsTestCase):
     def test_a_source_that_gives_no_random_numbers_is_refused(self) -> None:
         crypto = Path(shutil.copytree(ROOT / "stdlib" / "Crypto", self.tmp / "Listed" / "Crypto", ignore=shutil.ignore_patterns("build")))
-        for system in ("Apple", "Linux"):
+        for system in ("Apple", "Linux", "Web", "Windows"):
             (crypto / f"Random{system}.btrc").write_text(LISTED_SOURCE)
         program = self.build("DrawsTwice", DRAWS_TWICE, {"Library.Crypto": crypto}, uses="Core")
         # A process looks at its source once, and again only after it was refused.
@@ -623,7 +623,7 @@ class TestBrokenRandomSource(LimitsTestCase):
         copies = {}
         for name in ("Crypto", "Net"):
             copies[f"Library.{name}"] = Path(shutil.copytree(ROOT / "stdlib" / name, self.tmp / name, ignore=shutil.ignore_patterns("build")))
-        for system in ("Apple", "Linux"):
+        for system in ("Apple", "Linux", "Web", "Windows"):
             (self.tmp / f"Crypto/Random{system}.btrc").write_text(NO_SOURCE)
         text = (self.tmp / "Net/btrc.toml").read_text()
         self.assertEqual(text.count('"Library.Crypto", '), 1)

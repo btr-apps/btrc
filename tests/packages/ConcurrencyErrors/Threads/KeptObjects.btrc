@@ -1,0 +1,291 @@
+//! What a thread can't go on using after the function that started it: an object of which other code can change what its `@send` code reads.
+//! `touch` isn't `@send`: a type without such a method is asked about where its object is made, and not in a function that gets it.
+
+import Library.Core.Concurrency.Task;
+
+/// Wipes bytes that whoever made it can have as well, also in another object like it.
+class WipesGivenBytes {
+	private MemoryRange<u8> bytes;
+
+	WipesGivenBytes(MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+
+	@send ~WipesGivenBytes() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> readsGivenBytes(WipesGivenBytes it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Clears a list that whoever made it can have as well.
+class ClearsGivenList {
+	private const Vector<i64> lines;
+
+	ClearsGivenList(Vector<i64> lines) {
+		self.lines = lines;
+	}
+
+	~ClearsGivenList() {
+		try {
+			self.lines.clear();
+		} catch (IError ignored) {}
+	}
+
+	@send i64 count() {
+		return self.lines.length;
+	}
+
+	void touch() {}
+}
+
+Task<i64> countsGivenList(ClearsGivenList it) {
+	return spawn(() => it.count()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Has the list itself, and not a copy.
+class KeepsList {
+	private const Vector<i64> numbers;
+
+	KeepsList(Vector<i64> numbers) {
+		self.numbers = numbers;
+	}
+
+	@send i64 number(i64 at) {
+		return self.numbers[at];
+	}
+
+	void touch() {}
+}
+
+Task<i64> readsKeptList(KeepsList it) {
+	return spawn(() => it.number(0)); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+Vector<i64> same(Vector<i64> numbers) {
+	return numbers;
+}
+
+/// Has what a function gives, which doesn't say that it's new.
+class KeepsWhatAFunctionGives {
+	private const Vector<i64> numbers;
+
+	KeepsWhatAFunctionGives(Vector<i64> numbers) {
+		self.numbers = same(numbers);
+	}
+
+	@send i64 number(i64 at) {
+		return self.numbers[at];
+	}
+
+	void touch() {}
+}
+
+Task<i64> readsWhatAFunctionGave(KeepsWhatAFunctionGives it) {
+	return spawn(() => it.number(0)); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+class Item {
+	i64 n = 1;
+
+	Item() {}
+}
+
+/// Its list is a copy, but the objects in it are the same.
+class CopiesListOfObjects {
+	private const Vector<Item> items;
+
+	CopiesListOfObjects(Vector<Item> items) {
+		self.items = items.clone();
+	}
+
+	@send i64 first() {
+		return self.items[0].n;
+	}
+
+	void touch() {}
+}
+
+Task<i64> readsSharedObjects(CopiesListOfObjects it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Hands out an object of its list, which whoever gets it can change.
+class HandsOutObjects {
+	private const Vector<Item> items = [Item()];
+
+	HandsOutObjects() {}
+
+	@send Item at(i64 place) {
+		return self.items[place];
+	}
+
+	void touch() {}
+}
+
+Task<i64> readsObjectThatWentOut(HandsOutObjects it) {
+	return spawn(() => it.at(0).n); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Hands out its list, or another one.
+class HandsOutOneOfTwo {
+	private const Vector<i64> list = [1];
+
+	HandsOutOneOfTwo() {}
+
+	@send i64 first() {
+		return self.list[0];
+	}
+
+	Vector<i64> shown(bool isOwn) {
+		return isOwn ? self.list : [];
+	}
+}
+
+Task<i64> readsHandsOutOneOfTwo(HandsOutOneOfTwo it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+/// Hands out its list in a struct.
+class HandsOutAStruct {
+	private const Vector<i64> list = [1];
+
+	HandsOutAStruct() {}
+
+	@send i64 first() {
+		return self.list[0];
+	}
+
+	NamedList named() {
+		return NamedList(self.list, 1);
+	}
+}
+
+struct NamedList {
+	Vector<i64> list;
+	i64 name;
+}
+
+Task<i64> readsHandsOutAStruct(HandsOutAStruct it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+/// Hands out a closure that changes its list.
+class HandsOutAClosure {
+	private const Vector<i64> list = [1];
+
+	HandsOutAClosure() {}
+
+	@send i64 first() {
+		return self.list[0];
+	}
+
+	Function<void()> adder() {
+		Vector<i64> list = self.list;
+		return () => {
+			list.push(2);
+		};
+	}
+}
+
+Task<i64> readsHandsOutAClosure(HandsOutAClosure it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+/// Only its destructor reads the list that such a closure changes.
+class ReadsAtItsEnd {
+	private const Vector<i64> list = [1];
+
+	ReadsAtItsEnd() {}
+
+	~ReadsAtItsEnd() {
+		Console.print(self.list.length);
+	}
+
+	@send i64 first() {
+		return 1;
+	}
+
+	Function<void()> adder() {
+		Vector<i64> list = self.list;
+		return () => {
+			list.push(2);
+		};
+	}
+}
+
+Task<i64> readsReadsAtItsEnd(ReadsAtItsEnd it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+/// Copies a list, but the ranges in it still have the bytes of the caller.
+class CopiesListOfRanges {
+	private const Vector<MemoryRange<u8>> all;
+
+	CopiesListOfRanges(Vector<MemoryRange<u8>> all) {
+		self.all = all.clone();
+	}
+
+	@send i64 first() {
+		return i64(self.all[0][0]);
+	}
+
+	void touch() {
+		self.all[0][0] = 1;
+	}
+}
+
+Task<i64> readsCopiesListOfRanges(CopiesListOfRanges it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+class NumberHolder {
+	Vector<i64> numbers = [];
+
+	NumberHolder() {}
+}
+
+/// Gives its copy to something else too.
+class SharesItsCopy {
+	private const Vector<i64> list;
+
+	SharesItsCopy(Vector<i64> list, NumberHolder others) {
+		self.list = list.clone();
+		others.numbers = self.list;
+	}
+
+	@send i64 first() {
+		return self.list[0];
+	}
+
+	void touch() {}
+}
+
+Task<i64> readsSharesItsCopy(SharesItsCopy it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+/// Says that only the caller has what it gives, but that has the caller's list.
+@exclusive KeepsList wrapped(Vector<i64> numbers) {
+	return KeepsList(numbers); // 2: error E0148: '@exclusive' says that only the caller has the result, and 'numbers' leads to it too
+}
+
+/// Makes one of each, since a constructor that nobody calls is nobody's.
+void keptObjects(MemoryRange<u8> bytes, Vector<i64> numbers, Vector<Item> items, Vector<MemoryRange<u8>> all) {
+	readsGivenBytes(WipesGivenBytes(bytes)).join();
+	countsGivenList(ClearsGivenList(numbers)).join();
+	readsKeptList(KeepsList(numbers)).join();
+	readsWhatAFunctionGave(KeepsWhatAFunctionGives(numbers)).join();
+	readsSharedObjects(CopiesListOfObjects(items)).join();
+	readsObjectThatWentOut(HandsOutObjects()).join();
+	readsHandsOutOneOfTwo(HandsOutOneOfTwo()).join();
+	readsHandsOutAStruct(HandsOutAStruct()).join();
+	readsHandsOutAClosure(HandsOutAClosure()).join();
+	readsReadsAtItsEnd(ReadsAtItsEnd()).join();
+	readsCopiesListOfRanges(CopiesListOfRanges(all)).join();
+	readsSharesItsCopy(SharesItsCopy(numbers, NumberHolder())).join();
+	wrapped(numbers).touch();
+}
