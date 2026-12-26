@@ -86,15 +86,15 @@ class PlatformChildProcess {
 		return self.waitOnce(0);
 	}
 
+	/// Windows counts a wait in ticks of its timer, up to 16 ms long, and can end it a tick too early. Then it waits again for the rest.
 	i32? waitFor(i64 millis) {
-		// Windows counts the time of a wait in ticks of up to 16 ms, and one that begins late in a tick is over that much too early.
 		i64 left = Math.satMul(Math.max(0, millis), NANOS_PER_MILLI);
-		i64 end = Math.satAdd(Clock.monotonicNanos(), left);
-		i32? code = null;
-		do {
-			code = self.waitOnce(u32(Math.min(WIN_LONGEST_WAIT, Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI)));
-			left = end - Clock.monotonicNanos();
-		} while (code == null && left > 0);
+		i64 deadline = Math.satAdd(Clock.monotonicNanos(), left);
+		i32? code = self.tryWait();
+		while (code == null && left > 0) {
+			code = self.waitOnce(u32(Math.min(WIN_LONGEST_WAIT, Duration(left).inMillisRoundedUp())));
+			left = deadline - Clock.monotonicNanos();
+		}
 		return code;
 	}
 
@@ -576,7 +576,7 @@ class WinRun {
 				count += 1;
 			}
 		}
-		u32 millis = left == null ? u32(INFINITE()) : u32(Math.min(WIN_LONGEST_WAIT, Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI));
+		u32 millis = left == null ? u32(INFINITE()) : u32(Math.min(WIN_LONGEST_WAIT, Duration(left).inMillisRoundedUp()));
 		u32 first = WaitForMultipleObjects(u32(count), handles, 0, millis);
 		if (first == u32(WAIT_FAILED())) {
 			throw PlatformError("WaitForMultipleObjects", i32(GetLastError()), self.run.program);
