@@ -1,0 +1,28 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+[written]
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_a_watcher_hears_of_the_next_write_whatever_was_written_before" = ["Core aWatcherHearsOfTheNextWriteWhateverWasWrittenBefore"]
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released" = "it binds a C header of its own"
+"test_filter_steps.FilterSteps.test_views_get_the_right_rows_after_every_step" = "it runs with a changed copy of Library.Core"
+"test_profiles.ProfilesAndLines.test_a_release_build_leaves_out_what_nothing_uses" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_cli_profile_flag_runs_program" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_debug_profile_generic_instances_have_line_directives" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_debug_release_live_profiles_coexist_and_run" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_declarative_custom_profile_lines_template_and_bundled_lines" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_every_line_of_code_has_the_line_of_its_statement" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_moving_function_in_debug_profile_reuses_check_cache" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_release_and_live_profiles_on_gallery_with_classes_and_core" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_run_gives_the_program_its_arguments" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_select_btrd_files_handles_reducible_body_and_comment_split_target" = "it tests the profiles of the build"
+"test_profiles.ProfilesAndLines.test_unknown_profile_reports_e0004" = "it tests the profiles of the build"
+"test_strings.Strings.test_a_text_that_is_too_long_for_quotes_in_c" = "it looks at the emitted C; Core aTextThatIsTooLongForAStringOfC has the output"
+"test_strings.Strings.test_f_strings_format_text_numbers_bools_and_formattable_objects" = "it looks at the emitted C; Core valuesBetweenTheText has the output"
+"test_strings.Strings.test_string_literals_print_escape_and_measure_utf8_bytes" = "it looks at the emitted C; Core escapesAndBytes has the output"
+"test_test_functions.TestFunctions.test_a_package_without_tests_has_an_empty_list" = "it needs a package without tests, which a package of tests isn't"
+"test_test_functions.TestFunctions.test_a_program_that_lists_no_tests_has_none" = "it looks at the emitted C"
+"test_texts_for_c.TextsForC.test_a_short_text_for_windows_becomes_utf_16_on_the_stack" = "it binds a C header of its own"
+"test_texts_for_c.TextsForC.test_a_text_for_objective_c_is_an_object_of_the_system_and_none_of_btrc" = "it binds a C header of its own"
+"test_texts_for_c.TextsForC.test_a_text_goes_to_c_where_it_is" = "it binds a C header of its own"

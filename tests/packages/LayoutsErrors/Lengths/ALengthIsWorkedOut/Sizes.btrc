@@ -1,0 +1,2 @@
+public const i32 HALF = 20;
+public const i64 FULL = HALF * 2;

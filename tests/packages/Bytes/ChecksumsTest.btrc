@@ -1,0 +1,106 @@
+//! CRC-32 and CRC-32C against their definition, which takes one bit after the other.
+
+import Library.Core.Bytes.CRC32;
+import Library.Core.Math.Random;
+import Library.Core.Memory.Runtime;
+import Library.Testing.Expect;
+
+/// The remainder of the bits by the polynomial, whose highest power is its lowest bit here: 0xEDB88320 for the checksum of zip files, and
+/// 0x82F63B78 for Castagnoli's in RFC 3720.
+u32 bitByBit(const MemoryRange<u8> data, bool isCastagnoli) {
+	u32 polynomial = isCastagnoli ? 0x82F63B78 : 0xEDB88320;
+	u32 state = 0xFFFFFFFF;
+	for each in data {
+		state ^= u32(each);
+		for (i64 bit = 0; bit < 8; bit += 1) {
+			state = (state & 1) != 0 ? (state >> 1) ^ polynomial : state >> 1;
+		}
+	}
+	return ~state;
+}
+
+MemoryRange<u8> someBytes(i64 count) {
+	Random random = Random(11);
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(count);
+	for (i64 i = 0; i < count; i += 1) {
+		data[i] = u8(random.nextU32() & 0xFF);
+	}
+	return data;
+}
+
+void checkWhole(const MemoryRange<u8> data, string about) {
+	for isCastagnoli in [false, true] {
+		Expect.equal(CRC32.compute(data, castagnoli = isCastagnoli), bitByBit(data, isCastagnoli), about);
+	}
+}
+
+/// The catalogue of CRCs gives these two for the nine digits.
+@test void thePublishedChecksums() {
+	MemoryRange<u8> digits = "123456789".toBytes();
+	Expect.equal(CRC32.compute(digits), 0xCBF43926);
+	Expect.equal(CRC32.compute(digits, castagnoli = true), 0xE3069283);
+}
+
+@test(timeoutMs = 60000) void everyShortLengthFromEveryStartInAWord() {
+	MemoryRange<u8> data = someBytes(100);
+	for (i64 start = 0; start < 17; start += 1) {
+		for (i64 length = 0; length < 70; length += 1) {
+			checkWhole(data.subrange(start, length), f"{length} bytes from {start}");
+		}
+	}
+	checkWhole("naïve ".repeat(11).toBytes(), "a text");
+}
+
+/// Enough bytes that every entry of every table is used.
+@test(timeoutMs = 60000) void manyBytes() {
+	checkWhole(someBytes(300000), "all");
+}
+
+@test(timeoutMs = 60000) void aChecksumInPiecesIsTheOneOfTheWhole() {
+	Random random = Random(12);
+	MemoryRange<u8> data = someBytes(5000);
+	for (i64 length = 0; length < 700; length += 1) {
+		MemoryRange<u8> part = data.subrange(random.nextRange(0, 4000), length);
+		for isCastagnoli in [false, true] {
+			CRC32 whole = CRC32(isCastagnoli);
+			CRC32 single = CRC32(isCastagnoli);
+			CRC32 pieces = CRC32(isCastagnoli);
+			whole.update(part);
+			for each in part {
+				single.updateByte(each);
+			}
+			i64 at = 0;
+			while (at < length) {
+				i64 step = Math.min(length - at, random.nextRange(0, 200));
+				pieces.update(part.subrange(at, step));
+				at += step;
+			}
+			u32 expected = bitByBit(part, isCastagnoli);
+			Expect.equalItems([whole.finish(), single.finish(), pieces.finish()], [expected, expected, expected], f"{length} bytes");
+		}
+	}
+	// Some bytes at once, five that are added one by one, and then a thousand.
+	for (i64 cut = 0; cut < 40; cut += 1) {
+		for isCastagnoli in [false, true] {
+			CRC32 sum = CRC32(isCastagnoli);
+			sum.update(data.subrange(0, cut));
+			for (i64 index = cut; index < cut + 5; index += 1) {
+				sum.updateByte(data[index]);
+			}
+			sum.update(data.subrange(cut + 5, 1000));
+			Expect.equal(sum.finish(), bitByBit(data.subrange(0, cut + 1005), isCastagnoli), f"cut at {cut}");
+		}
+	}
+}
+
+@test void aChecksumOfTextAllocatesNothing() {
+	string text = "some text of more than sixteen bytes";
+	CRC32 sum = CRC32();
+	i64 before = Runtime.allocationCount();
+	for (i64 index = 0; index < 100; index += 1) {
+		sum.updateString(text);
+	}
+	i64 count = Runtime.allocationCount() - before;
+	Expect.equal(sum.finish(), bitByBit(text.repeat(100).toBytes(), false));
+	Expect.equal(count, 0);
+}

@@ -34,7 +34,7 @@ def _gpu_pkg(tmp: Path, name: str, src: str) -> tuple[Path, Path]:
     pkg.mkdir()
     (pkg / "btrc.toml").write_text(manifest(name))
     (pkg / "Kernels.btrc").write_text(src)
-    return pkg, tmp / f"store_{name}"
+    return pkg, tmp / "store"
 
 
 class StructsRound1(unittest.TestCase):

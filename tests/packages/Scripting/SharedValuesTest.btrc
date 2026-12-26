@@ -1,0 +1,98 @@
+//! Values that the host and a script share: who keeps them, and what frees them.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Memory.WeakRef;
+import Library.Scripting.{Engine, Error, Permissions, Value};
+import Library.Testing.Expect;
+import ScriptingTests.Limited;
+
+ScriptEngine engineOf(i64 items) {
+	ScriptPermissions permissions = granting(["keep", "drop"]);
+	permissions.maxInstructions = 100000000;
+	permissions.maxMemoryItems = items;
+	return ScriptEngine(permissions);
+}
+
+/// ScriptingErrors has the same programs with the change before the thread is over.
+@test void aValueCanChangeOnceItsReaderHasJoined() {
+	ScriptEngine engine = ScriptEngine();
+	ScriptValue value = engine.eval("[1, 2]");
+	Task<bool> isList = spawn(() => value.isList);
+	Expect.isTrue(isList.join());
+	value.asList().clear();
+	Vector<ScriptValue> list = engine.eval("[1, 2]").asList();
+	Task<i64> items = spawn(() => list.length);
+	Expect.equal(items.join(), 2);
+	list.clear();
+	Map<string, ScriptValue> map = engine.eval("let m = {a: 1}; m").asMap();
+	Task<i64> keys = spawn(() => map.length);
+	Expect.equal(keys.join(), 1);
+	map.clear();
+	Expect.equal(map.length, 0);
+}
+
+/// While the script reads the same list, and gets more memory.
+@test void theHostLetsGoOfAListThatTheScriptReads() {
+	ScriptEngine engine = engineOf(3000);
+	Vector<Vector<ScriptValue>> held = [];
+	engine.registerHostFunction("keep", (args) => {
+		held.push(args[0].asList());
+		held[held.length - 1].push(ScriptValue.ofInt(9));
+		return ScriptValue.ofNull();
+	});
+	engine.registerHostFunction("drop", (args) => {
+		held.clear();
+		return ScriptValue.ofInt(args.length);
+	});
+	string result = engine.eval("let xs = range(40); let sum = 0; for (let i = 0; i < 2000; i += 1) { if (i % 7 == 0) { keep(xs); } sum += xs[i % len(xs)]; if (i % 7 == 3) { drop(); } let more = [xs, [i]]; } str([len(xs), sum])").toString();
+	// 286 of the 2,000 numbers are a multiple of 7, and each gives the list an item.
+	Expect.isTrue(result.startsWith("[326, "), result);
+	Expect.equal(held.length, 0);
+	Expect.lessThan(engine.memoryItemsUsed, 3000);
+}
+
+/// Puts a list of `engine` into one of the host, which only a list of the script has then, and that one only itself.
+WeakRef<Vector<ScriptValue>> lose(ScriptEngine engine) {
+	Vector<ScriptValue> outer = [];
+	Vector<ScriptValue> inner = engine.eval("range(30)").asList();
+	outer.push(ScriptValue.ofList(inner));
+	engine.setGlobal("outer", ScriptValue.ofList(outer));
+	return WeakRef<Vector<ScriptValue>>(inner);
+}
+
+@test void aSearchFreesAListInAListOfTheHost() {
+	ScriptEngine engine = engineOf(3000);
+	WeakRef<Vector<ScriptValue>> seen = lose(engine);
+	Expect.isTrue(seen.value != null);
+	engine.eval("let ring = [outer]; push(ring, ring); outer = null; ring = null;");
+	engine.eval("for (let i = 0; i < 3000; i += 1) { let r = [i]; r[0] = r; }");
+	Expect.isTrue(seen.value == null);
+}
+
+/// A list that holds itself, from an engine that is gone when this returns.
+Vector<ScriptValue> fromAShortEngine() {
+	ScriptEngine short = engineOf(3000);
+	return short.eval("let a = range(20); push(a, a); a").asList();
+}
+
+/// The list of an engine that is gone, once the host has let go of it too.
+WeakRef<Vector<ScriptValue>> useAndLeave() {
+	Vector<ScriptValue> late = fromAShortEngine();
+	late.push(ScriptValue.ofInt(1));
+	Expect.equal(late.length, 22);
+	Expect.isTrue(late[20].asList() === late);
+	return WeakRef<Vector<ScriptValue>>(late);
+}
+
+@test void aListLastsLongerThanItsEngine() {
+	ScriptEngine engine = engineOf(3000);
+	Vector<ScriptValue> late = engine.eval("range(50)").asList();
+	engine.close();
+	late.push(ScriptValue.ofText("more"));
+	Expect.equal(late.length, 51);
+	Expect.equal(late[50].toString(), "more");
+	late = [];
+	engine.close();
+	Expect.equal(engine.memoryItemsUsed, 0);
+	Expect.isTrue(useAndLeave().value == null);
+}

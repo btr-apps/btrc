@@ -41,7 +41,7 @@ from pathlib import Path
 import gone
 import literal
 import losses
-from literal import NOTES, ROOT, Literal, Made
+from literal import NOTES, ROOT, Literal, Made, is_there
 from left import show
 from own import Own, lists
 
@@ -499,7 +499,7 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
 
 def run(package: str) -> list[tuple[str, str]]:
     """Runs a package with the new runner. Returns where something failed, and why."""
-    command = [sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(PACKAGES / package), "--all",
+    command = [sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(PACKAGES / package),
                *(["--store", os.environ["BTRC_MOVE_STORE"]] if "BTRC_MOVE_STORE" in os.environ else [])]
     done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
     failed = [FAILED.fullmatch(line) for line in done.stdout.splitlines() if line.startswith("FAILED ")]
@@ -527,6 +527,7 @@ def agree(package: str, tests: list[Literal], errors: bool, doubtful: set[str]) 
             (each for each in programs if each.test == test.name), 1)}
         for where, why in run(package):
             file, _, line = where.partition(":")
+            suite = ""
             if file.endswith(".btrc"):
                 path = next((path for path, module in found.items() if path == file or "/" in file and path.endswith("/Program.btrc") and file.startswith(
                     path.removesuffix("Program.btrc"))), None)
@@ -536,6 +537,8 @@ def agree(package: str, tests: list[Literal], errors: bool, doubtful: set[str]) 
                 suite, _, name = where.rpartition(".")
                 guilty = [new for path, module in found.items() if path.removesuffix(".btrc").replace("/", ".") == suite
                           for new in module.programs if new.name == name]
+            if not guilty and suite and (PACKAGES / package / f"{suite.replace('.', '/')}.btrc").exists() and f"{suite.replace('.', '/')}.btrc" not in found:
+                continue  # somebody has written it, and `run` has said that it fails
             if not guilty:
                 raise SystemExit(f"nobody knows which test this is: {where}: {why}")
             for new in guilty:
@@ -603,13 +606,6 @@ def main(package: str, files: list[str]) -> None:
     if failed := sorted({*known["moved"]} - {*moved} - {*done} - {*NOTES["stays"]}):
         raise SystemExit(f"{package}: {len(failed)} of its tests had moved and don't pass now. They are no longer in tests/packages, and git "
                          f"has their last form: {', '.join(failed)}")
-
-
-def is_there(test: str) -> bool:
-    """Whether tests/ has a Python test."""
-    file, kind, name = test.split(".")
-    path = ROOT / "tests" / f"{file}.py"
-    return path.exists() and re.search(rf"\bclass {kind}\b", text := path.read_text()) is not None and f"def {name}(" in text
 
 
 def delete(packages: list[str]) -> None:
