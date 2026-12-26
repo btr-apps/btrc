@@ -7,6 +7,29 @@ why = "iOS lets no app start another program"
 on = ["iphone"]
 tests = [
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
+	"tests.test_system_process.TestSystemProcess.test_a_child_can_open_its_input_by_name",
+	"tests.test_system_process.TestSystemProcess.test_a_child_does_not_wait_for_a_neighbour",
+	"tests.test_system_process.TestSystemProcess.test_a_child_gets_every_byte_of_a_variable",
+	"tests.test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal",
+	"tests.test_system_process.TestSystemProcess.test_a_child_reads_nothing_unless_it_is_given_something",
+	"tests.test_system_process.TestSystemProcess.test_a_child_that_ends_just_when_its_time_is_up",
+	"tests.test_system_process.TestSystemProcess.test_a_child_that_has_ended_keeps_its_number_until_the_deadline",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_process_that_has_lost_its_parent",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_only_its_own_run",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_what_the_child_started",
+	"tests.test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended",
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
+	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+	"tests.test_system_process.TestSystemProcess.test_more_output_than_the_limit_is_an_error",
+	"tests.test_system_process.TestSystemProcess.test_programs_are_found_without_the_variable_path",
+]
+
+[[cannot]]
+why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
+on = ["iphone"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
 
 [[cannot]]
