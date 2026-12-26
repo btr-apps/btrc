@@ -59,7 +59,7 @@ struct SetLine {
 /// view that reads it is laid out again. `prepare` and `DrawnBackend.isReady` see to it that nobody sees a window without its letters.
 public class TextSetter {
 	/// How many fonts have come so far.
-	public const State<i64> changed = State<i64>(0);
+	public const State<i64> changed;
 	private const Vector<LoadedFont> fonts = [];
 	private const Vector<LoadedFace> faces = [];
 	/// What the fonts lack, for texts of the weights 100 to 900.
@@ -68,10 +68,14 @@ public class TextSetter {
 	private const SystemLetters bold;
 
 	public TextSetter() {
-		self.regular = SystemLetters(false, self.changed);
-		self.bold = SystemLetters(true, self.changed);
+		State<i64> changed = State<i64>(0);
+		SystemLetters regular = SystemLetters(false, changed);
+		SystemLetters bold = SystemLetters(true, changed);
+		self.changed = changed;
+		self.regular = regular;
+		self.bold = bold;
 		for (i64 step = 1; step <= KEY_WEIGHTS; step += 1) {
-			self.others.push(OtherLetters(KeySigns(KEY_PEN + f64(step) * KEY_PEN_GROWS), f64(step) * 100.0 >= BOLD ? self.bold : self.regular));
+			self.others.push(OtherLetters(KeySigns(KEY_PEN + f64(step) * KEY_PEN_GROWS), f64(step) * 100.0 >= BOLD ? bold : regular));
 		}
 	}
 

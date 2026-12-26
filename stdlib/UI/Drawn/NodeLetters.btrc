@@ -71,7 +71,7 @@ class NodeLetters {
 	/// Whether the label shows letters in `style`, so that they can cross over to others.
 	bool isSetIn(TextStyle style) {
 		TextStyle? last = self.style;
-		return self.count == 1 && self.texts[0].face != null && last != null && last == style;
+		return self.count == 1 && self.texts[0].face != null && last != null && last.isSameAs(style);
 	}
 
 	/// Whether they can cross over to those of `now`, after `seconds` on the clock of the window: it's another text in the same style, and the
