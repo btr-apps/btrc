@@ -225,6 +225,9 @@ class Browser:
 
 class Chrome(Browser):
     name = "Chrome"
+    # What it starts with so that a page has a microphone which isn't there and beeps once a second, or may not have one.
+    MICROPHONE = {"allowed": ("--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"),
+                  "refused": ("--use-fake-device-for-media-stream", "--deny-permission-prompts")}
 
     def __init__(self, width: int = 1000, height: int = 700, scale: float = 1.0, seconds: float = 60.0, *flags: str):
         program = find_chrome()
@@ -289,6 +292,10 @@ class Chrome(Browser):
         if "error" in answer:
             raise BrowserError(f"{method}: {answer['error']['message']}")
         return answer["result"]
+
+    def before(self, script: str) -> None:
+        """Runs this JavaScript in each page from now on, before any of its own."""
+        self.send("Page.addScriptToEvaluateOnNewDocument", source=script)
 
     def open(self, url: str) -> None:
         self.send("Page.navigate", url=url)
