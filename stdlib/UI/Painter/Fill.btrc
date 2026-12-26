@@ -41,7 +41,7 @@ public struct Fill {
 	@flat public f32x4 overLine;
 	@flat public u32x4 edge;
 	@flat public f32x4 edgeLine;
-	/// The edge's width, how far its outer side stands out, its inset or its share of a circle, and how continuous the corners are.
+	/// The edge's width, how far its outer side stands out, its inset, its share of a circle or its number of spokes, and how continuous the corners are.
 	@flat public f32x4 edgeForm;
 	/// The cosine and the sine of the turn, the standard deviation of the blur, and the opacity.
 	@flat public f32x4 turn;
@@ -155,8 +155,8 @@ Fill withEdge(Fill fill, PartPlace place, PaintColors colors, PaintLine line, Ed
 	bool isSeen = width > 0.0 && (colors.from.w > 0.0 || colors.to.w > 0.0 || (paint >> 8 & 255) == BLEND_ADD);
 	next.edge = packedColors(colors);
 	next.edgeLine = paintLineOf(line, paint & 255, place.half + f32x2(outer), place.scale, pointer);
-	// The share of a circle has no length.
-	next.edgeForm = f32x4(isSeen ? width : f32(0.0), outer, paint >> 16 == SPAN_ARC ? form.inset : form.inset * place.scale, fill.edgeForm.w);
+	// The share of a circle and the number of spokes are no lengths.
+	next.edgeForm = f32x4(isSeen ? width : f32(0.0), outer, paint >> 16 >= SPAN_ARC ? form.inset : form.inset * place.scale, fill.edgeForm.w);
 	next.kinds = u32x4(fill.kinds.x, fill.kinds.y, fill.kinds.z, paint);
 	return next;
 }
@@ -355,11 +355,13 @@ f32x4 boxColor(Fill fill, f32x2 at, f32 shaped, f32 covered, f32x4 ground) {
 	u32 edge = fill.kinds.w & 255;
 	u32 blend = fill.kinds.w >> 8 & 255;
 	u32 span = fill.kinds.w >> 16;
-	f32x4 ink = mix(firstOf(fill.edge), secondOf(fill.edge), paintPlace(edge, fill.edgeLine, at));
+	f32x4 ink = mix(firstOf(fill.edge), secondOf(fill.edge), span == SPAN_SPOKES ? spokeAt(at, fill.edgeForm.z) / max(fill.edgeForm.z - 1.0, 1.0) : paintPlace(edge, fill.edgeLine, at));
 	f32 outer = fill.edgeForm.y;
 	f32 lined = 0.0;
 	if (span == SPAN_ARC) {
 		lined = arcCoverage(at, min(half.x, half.y) + outer - 0.5 * width, width, fill.edgeForm.z);
+	} else if (span == SPAN_SPOKES) {
+		lined = spokesCoverage(at, min(half.x, half.y) + outer, width, fill.edgeForm.z);
 	} else if (shapeOf(fill) > 0 || (span == SPAN_ALL && fill.edgeForm.z <= 0.0)) {
 		f32 rim = outer > 0.0 ? coverageAt(distanceTo(fill, at, outer, shaped)) : f32(1.0);
 		lined = max(rim - coverageAt(distanceTo(fill, at, outer - width, shaped)), 0.0);
@@ -367,7 +369,7 @@ f32x4 boxColor(Fill fill, f32x2 at, f32 shaped, f32 covered, f32x4 ground) {
 		lined = sidesCoverage(at, half, fill.corners, fill.edgeForm.w, span, width, outer, fill.edgeForm.z);
 	}
 	// A line outside of the box lies beside it, and one inside is cut off with it. A circle in the box touches its sides and needs no cut.
-	return outer > 0.0 || span == SPAN_ARC ? blended(blend, ink * lined, color * covered) : blended(blend, ink * lined, color) * covered;
+	return outer > 0.0 || span >= SPAN_ARC ? blended(blend, ink * lined, color * covered) : blended(blend, ink * lined, color) * covered;
 }
 
 /// `fill` with the outline in `row` of the table, in place of a box with round corners. Row 0 is no outline.

@@ -25,6 +25,9 @@ const Tone OFF_CHOSEN_MARK = Tone(0x00000013, 0xFFFFFF13, 0xFFFFFF33);
 const Tone CHOSEN_FILL = Tone(0x0000001C, 0xFFFFFF1C, 0xFFFFFF40);
 const Tone PROGRESS_FILL = Tone(0x0000000F, 0xFFFFFF14, 0xFFFFFF33);
 const Tone PROGRESS_LINE = Tone(0x00000012, 0xFFFFFF0A, 0xFFFFFFFF);
+/// The first and the last of the eight spokes that stand for work without a known end.
+const Tone FIRST_SPOKE = Tone(0x0000008C, 0xFFFFFF8C);
+const Tone LAST_SPOKE = Tone(0x0000000F, 0xFFFFFF0F);
 const Tone SEGMENT_LINE = Tone(0x0000003C, 0xFFFFFF3C, 0xFFFFFFFF);
 const Tone SCROLLER = Tone(0x00000080, 0xFFFFFF80, 0xFFFFFFCC);
 const Tone FIELD = Tone(0xFFFFFFFA, 0x171717FA, 0x000000FF);
@@ -70,6 +73,8 @@ const Tone BEHIND_DIALOG = Tone(0xAAAAAA99, 0x14141499, 0x000000CC);
 
 /// In how many steps a glass follows the person's setting between clear and tinted.
 const i64 TINT_STEPS = 5;
+
+const i64 SPOKES = 8;
 
 /// How much a piece of glass grows under a finger.
 const f64 PRESSED = 1.045;
@@ -128,6 +133,7 @@ public class Cupertino extends DrawnTheme {
 		super();
 		self.symbols = LucideSymbols();
 		self.menuPlace = MenuPlace.OverChosen;
+		self.progressBeat = 0.1;
 		// The texts and signs of an app's own views have to reach WCAG's 4.5, so they are the published forms with more contrast where the
 		// usual ones don't.
 		self.color(Ink.Canvas, Color.hex(0xF6F6F6FF), Color.hex(0x282828FF));
@@ -172,6 +178,10 @@ public class Cupertino extends DrawnTheme {
 			case Piece.SliderThumb:
 				return part.isTouched ? Room(24.0, 0.0, width = 37.0) : part.scale == Scale.Small ? Room(14.0, 0.0, width = 18.0) : Room(16.0, 0.0, width = 20.0);
 			case Piece.ProgressTrack, Piece.ProgressFill:
+				if (part.isBusy) {
+					f64 across = part.isTouched ? 20.0 : part.scale == Scale.Small ? 16.0 : 32.0;
+					return Room(across, 0.0, width = across);
+				}
 				return Room(8.0, 0.0);
 			case Piece.SegmentTrack:
 				return Room(self.controlHeight(part), 0.0, gap = 0.0);
@@ -364,11 +374,21 @@ public class Cupertino extends DrawnTheme {
 	}
 
 	public override Look progressTrack(Part part) {
+		if (part.isBusy) {
+			return Look.bare(self.letters(part, LABEL));
+		}
 		return Look.on(self.ink(part, PROGRESS_FILL), self.letters(part, LABEL), part.height / 2.0).bordered(Edge(self.ink(part, PROGRESS_LINE), 0.5));
 	}
 
 	public override Look progressFill(Part part) {
 		return Look.on(self.ink(part, BLUE_BAR), self.letters(part, LABEL), part.height / 2.0);
+	}
+
+	/// Work without a known end isn't a bar here. With each beat the strongest spoke is the next one.
+	public override Look busyProgress(Part part) {
+		Look look = Look.bare(self.letters(part, LABEL)).bordered(Edge.spokes(Paint(part.color(FIRST_SPOKE), part.color(LAST_SPOKE)), part.height * 5.0 / 16.0, SPOKES));
+		look.turn = f64(part.beat) * 360.0 / f64(SPOKES);
+		return look;
 	}
 
 	public override Look segmentTrack(Part part) {
