@@ -53,7 +53,7 @@ class Stages(Annotations, Constants, Run):
 
     def setup(self) -> str:
         """Loads the language here, and returns the Python a worker runs first to load it there."""
-        self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
+        self.trees, self.near, self.language, self.target = {}, {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
         self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
         self.foreign = self.target.foreign or own != ""  # then `cc` may not make its programs
@@ -369,6 +369,7 @@ class Stages(Annotations, Constants, Run):
                        and not interface.get("constructor") else {f[0] for f in interface["fields"] if "." not in f[0]}
                        if interface.get("kind") == "TypeName" else set())
         shapes, seen = {}, set()
+        near = lambda each: self.near.get(each["_d"]) or self.near.setdefault(each["_d"], members(each))
         used = [*type_names.values(), *types, *(each["type"] for each in variables.values())]
         [tests] = (yield [("tests", table["owner"][path])]) if "Tests" in mentions else [[]]
         for other, name in dict.fromkeys((other, type or name) for other, type, name, *_ in tests):  # needs no import
@@ -383,12 +384,12 @@ class Stages(Annotations, Constants, Run):
                 other := table["owner"][table["names"][each.rpartition(".")[0]]]) in preludes and (
                 shape["access"] == "public" or other == owner_index)}
             seen = {*shapes}
-            wanted = wanted.union(*map(members, shapes.values())) - seen
+            wanted = wanted.union(*map(near, shapes.values())) - seen
         while wanted:
             seen |= wanted
             found = yield from self.shapes_of(table, sorted(wanted), own_type, named_arg)
             shapes |= found
-            wanted = set().union(*map(members, found.values())) - seen
+            wanted = set().union(*map(near, found.values())) - seen
         ancestors, cur = [own_type], shapes.get(own_type)
         while cur and (ext := cur.get("extends")) and (parent := split(ext)[0]) in shapes and parent not in ancestors:
             ancestors.append(parent)
@@ -447,7 +448,8 @@ class Stages(Annotations, Constants, Run):
 
     # Results
 
-    def diagnostics(self, path: str):
+    def diagnostics(self, path: str, alone: bool = False):
+        """The errors of a file, or what it has `alone`, without those in its declarations."""
         parsed, module = yield [("parse", path), ("module", path)]
         if parsed is None:
             return (yield from self.bound(path)).get("diagnostics", [])
@@ -458,7 +460,7 @@ class Stages(Annotations, Constants, Run):
         [scope] = yield [("scope", path)]
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
-        here = [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
+        here = [] if alone else [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
         errors, entries = [], 0  # each error with its declaration and its token there

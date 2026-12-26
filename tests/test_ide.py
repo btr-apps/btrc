@@ -359,7 +359,7 @@ class IdeTests(unittest.TestCase):
         # What stands in the way: an error, another meaning, a word of the language, no name, a file of somebody else.
         for place, name, why in (
                 (at("Yard", "Dog dog", "dog"), "radio", "Yard.btrc:10:"), (at("Yard", "noise(dog)", "noise"), "yard", "yard"),
-                (at("Animal", "public i64 sound", "sound"), "weight", "Animal.btrc:7: 'Dog' needs code for 'weight' of 'Loud'"),
+                (at("Animal", "public i64 sound", "sound"), "weight", "Animal.btrc:14: 'Dog.weight' is already declared in Hello.Animal"),
                 (at("Radio", "i64 sound", "sound"), "bark", "Radio.btrc:2: 'Radio.bark' is already declared"),
                 (at("Animal", "class Dog", "Dog"), "Radio", "Yard.btrc:9: expected Hello.Radio.Radio"),
                 (at("Yard", "i64 yard", "yard"), "hum", "Yard.btrc:16: 'hum' would mean Hello.Yard.hum and not Hello.Radio.hum"),
