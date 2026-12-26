@@ -172,6 +172,24 @@ public class Win32Window {
 		setWindowNumber(window, DWMWA_SYSTEMBACKDROP_TYPE, theme == ThemeMode.HighContrast ? DWMSBT_NONE : DWMSBT_MAINWINDOW);
 	}
 
+	/// Fills the row of pixels right above the content, which belongs to the frame, with a color as GDI has it.
+	void fillAboveContent(u32 color) {
+		HWND window = self.handle();
+		RECT whole = GetWindowRect(window);
+		RECT content = GetClientRect(window);
+		MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+		ClientToScreen(window, corner);
+		i32 left = corner[0].x - whole.left;
+		i32 top = corner[0].y - whole.top;
+		MemoryRange<RECT> line = MemoryRange.allocate<RECT>(1);
+		line[0] = RECT(left, top - 1, left + content.right, top);
+		Win32Context context = GetWindowDC(window);
+		Win32Brush brush = CreateSolidBrush(color);
+		FillRect(context, line, brush);
+		deleteBrush(brush);
+		ReleaseDC(window, context);
+	}
+
 	/// Makes the content `width` by `height` points large, and leaves the top left corner of the window where it is.
 	public void setContentSize(f64 width, f64 height) {
 		HWND window = self.handle();

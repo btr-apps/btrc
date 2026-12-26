@@ -231,7 +231,7 @@ const f64 LEVEL_DANGER = 0.9;
 
 /// Whether the row `node` of a form has only a button: no text, and an empty view before it.
 bool isLoneButton(ViewTree tree, Handle<View> node) {
-	return tree.titleOf(node).isEmpty && tree.childCountOf(node) == 2 && tree.kindOf(tree.firstChildOf(node)) == ControlKind.Grid;
+	return !node.isNone && tree.kindOf(node) == ControlKind.Row && tree.titleOf(node).isEmpty && tree.childCountOf(node) == 2 && tree.kindOf(tree.firstChildOf(node)) == ControlKind.Grid;
 }
 
 string characterOf(i32 code) {

@@ -522,16 +522,17 @@ symbols = [
 	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
 	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
 	"InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus",
-	"GetForegroundWindow", "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "putBack", "DeleteObject",
-	"deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush", "FillRect", "fillWith", "colorText", "colorGround",
-	"CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme",
-	"MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture",
-	"ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar",
-	"GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW", "DeleteMenu",
-	"GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect", "GetCurrentProcess",
-	"SetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "programIcon",
-	"RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO",
-	"DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
+	"GetForegroundWindow", "GetDC", "GetWindowDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "putBack",
+	"DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush", "FillRect", "fillWith", "colorText",
+	"colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo",
+	"SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW",
+	"SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo",
+	"ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
+	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
+	"GetCurrentProcess", "SetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetSystemMetricsForDpi", "CreateIconIndirect",
+	"DestroyIcon", "programIcon", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO",
+	"MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO",
+	"ICONINFO",
 ]
 
 [native.bindings.resources]
@@ -601,6 +602,7 @@ EnableWindow = { status = "none" }
 SetFocus = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable" } }
 GetFocus = { status = "none", result = "nullable_handle:HWND" }
 GetForegroundWindow = { status = "none", result = "nullable_handle:HWND" }
+GetWindowDC = { status = "nullWin" }
 GetDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
 ReleaseDC = { status = "none", parameters = { arg0 = "nullable" } }
 CreateCompatibleDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
