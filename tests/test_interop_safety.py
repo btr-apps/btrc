@@ -431,7 +431,7 @@ class CallbacksInStructs(Interop):
                 ("size = 8", "names = 8", "'names' of 'struct object_events' is no number"),
                 ('removed = "null", count = "null"', 'removed = 8', "'values' has to say removed = \"null\", count = \"null\""),
                 ('values = { added = "null", count = "null" }', "", "nothing sets the other functions of 'struct object_events'"),
-                ('values = { added = "null", count = "null" }', "values = 8", "'values' are for the other fields"),
+                ('values = { added = "null", count = "null" }', "values = 8", "callbacks.calls.values' has to be a table"),
                 ('fn = "events.removed"', 'fn = "events"', "'values' are for the other fields"),
                 (', c-type = "uint32_t"', "", "'' isn't the name of a C type"),
                 ('"struct object_events"', '"struct object_event"', "in no structure 'struct object_event' that the headers show"),

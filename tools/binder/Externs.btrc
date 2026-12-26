@@ -137,6 +137,8 @@ class ExternWriter {
 				return "abiInoutArrayParam";
 			case "c_constant":
 				return "abiConstantParam";
+			case "inside":
+				return "abiInsideParam";
 			default:
 				return each.role == "inout_scalar" || each.role == "out_scalar" ? "abiInoutParam" : "abiParam";
 		}

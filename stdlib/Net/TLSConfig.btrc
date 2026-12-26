@@ -1,10 +1,16 @@
 //! TLSConfig: what a TLS 1.3 client and a TLS 1.3 server ask of a connection.
 
+import Library.Core.Bytes.ByteQueue;
 import Library.Crypto.X509Identity;
 import Library.Net.TLSKeySchedule;
 import Library.Net.TLSWireTable;
 import Library.Net.Transport;
 import Library.Net.TrustStore;
+import Library.System.File;
+
+/// How much memory the text of a private key gets at first, and the most that it may have.
+const i64 KEY_FILE_BYTES = 8192;
+const i64 KEY_MAX_FILE_BYTES = 1048576;
 
 /// Configuration for a TLS 1.3 client connection.
 public struct TLSConfig {
@@ -26,7 +32,7 @@ public struct TLSConfig {
 	public i64? verificationTimeUnix = null;
 	/// Whether to request OCSP stapling (`status_request` extension) during the handshake.
 	public bool requestOCSPStapling = false;
-	/// The certificate and key this client shows a server that asks for one (mutual TLS).
+	/// The certificate and key this client shows a server that asks for one (mutual TLS). `readIdentity` reads them from files.
 	public X509Identity? identity = null;
 	/// How long connecting may take, in milliseconds (null for as long as the system tries).
 	public i32? connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
@@ -55,6 +61,26 @@ public struct TLSConfig {
 		return cfg;
 	}
 
+	/// Reads a certificate chain, own certificate first, and its private key from two PEM files. Of the key's text nothing stays in memory.
+	public static X509Identity readIdentity(string chainPath, string privateKeyPath) {
+		string chain = File.readText(chainPath);
+		ByteQueue text = ByteQueue(KEY_FILE_BYTES, limit = KEY_MAX_FILE_BYTES);
+		File file = File.openRead(privateKeyPath);
+		try {
+			i64 got = file.read(text.room(1));
+			while (got > 0) {
+				text.keep(got);
+				if (text.length == KEY_MAX_FILE_BYTES) {
+					throw PlatformError("read", path = privateKeyPath, kind = ErrorKind.Other, detail = f"the file of a private key has less than {KEY_MAX_FILE_BYTES} bytes");
+				}
+				got = file.read(text.room(1));
+			}
+			return X509Identity.fromPEM(chain, text.waiting());
+		} finally {
+			text.wipe();
+			file.close();
+		}
+	}
 }
 
 /// Configuration for a TLS 1.3 server (`TLSServer`).
@@ -93,8 +119,8 @@ public struct TLSServerConfig {
 		self.alpnProtocols = Vector<string>();
 	}
 
-	/// Creates a `TLSServerConfig` from PEM-encoded certificate chain and private key strings.
-	public static TLSServerConfig fromPEM(string certChainPEM, string privateKeyPEM) {
-		return TLSServerConfig(X509Identity.fromPEM(certChainPEM, privateKeyPEM));
+	/// Creates a server configuration that shows the certificate chain and uses the private key in two PEM files, as `TLSConfig.readIdentity` does.
+	public static TLSServerConfig fromPEMFiles(string chainPath, string privateKeyPath) {
+		return TLSServerConfig(TLSConfig.readIdentity(chainPath, privateKeyPath));
 	}
 }

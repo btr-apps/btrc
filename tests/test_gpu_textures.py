@@ -227,6 +227,10 @@ void formats(Rig own, Rig right) {
 void filters(Rig own, Rig right) {
 	for mode in [GPUAddressMode.ClampToEdge, GPUAddressMode.Repeat, GPUAddressMode.MirrorRepeat, GPUAddressMode.ClampToBorder] {
 		for filter in [GPUFilterMode.Nearest, GPUFilterMode.Linear] {
+			if (mode == GPUAddressMode.ClampToBorder && !own.dev.features.borderColors) {
+				Console.print(f"address {i32(mode)}, filter {i32(filter)}: this device doesn't have it");
+				continue;
+			}
 			SamplerDesc how = SamplerDesc(filter, filter, filter, mode, mode, mode, borderColor = GPUBorderColor.OpaqueWhite);
 			compare(f"address {i32(mode)}, filter {i32(filter)}", own, right, CLOSE, (rig) => {
 				GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE)); try {
@@ -445,7 +449,8 @@ class Textures(GpuCase):
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal(self):
         with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "createForBackend(GPUBackendKind.Metal)")), "r32float", "rg32float", "rgba32float")
+            self.check(self.run_here(self.built_here(Path(folder), "createForBackend(GPUBackendKind.Metal)")), "r32float", "rg32float", "rgba32float",
+                       "address 3, filter 0", "address 3, filter 1")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan(self):
