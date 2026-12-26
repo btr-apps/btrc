@@ -1,0 +1,132 @@
+//! Classes: the types of a module. The class of a handle, the views of memory of C, enums, and the functions that read constants.
+
+import Binder.{Bound, Externs, Templates, Wrappers};
+import ToolRequests.Requests;
+
+/// The safe class of a handle, with the methods that read and write its memory if it has any. One that the program neither counts nor
+/// ends is a value: a struct, which no call allocates. `waits` is the kind of work that the function which ends it waits for, and
+/// `gives` whether a call can take the reference over.
+string handleClass(Templates texts, HandleClass handle, string waits, bool gives) {
+	bool isAddress = handle.rawType == texts.pointer;
+	bool isValue = handle.ownership == "borrowed" && handle.release.isEmpty;
+	bool hasCloser = !handle.closer.isEmpty;
+	Map<string, string> given = {
+		"send": handle.isShared ? texts.part("handle", "sendMark") : "", "raw_type": handle.rawType, "name": handle.name,
+		"zero": texts.zero(handle.rawType), "handle": texts.part("handle", handle.isShared ? "sharedHandle" : "localHandle"),
+		"release_fn": helperName(handle.release), "close_fn": helperName(handle.closer),
+	};
+	string body = handle.release.isEmpty ? "" : texts.fill("handle", hasCloser ? "closerRelease" : isAddress ? "rcRelease" : "scalarRelease", given);
+	Vector<string> extra = [
+		texts.fill("handle", isValue ? "valueGetter" : "rawGetter", given), texts.fill("handle", isValue ? "valueRtGetter" : "rawRtGetter", given),
+	];
+	if (isAddress) {
+		extra.push(texts.fill("handle", "rawAddrMethod", given));
+	}
+	if (handle.memory == "readOnly" || handle.memory == "readWrite") {
+		extra.extend([texts.part("handle", "memoryRead"), texts.part("handle", "asReadView")]);
+	}
+	if (handle.memory == "readWrite") {
+		extra.extend([texts.part("handle", "memoryWrite"), texts.part("handle", "asWriteView")]);
+	}
+	if (handle.holds.length > 1) {
+		extra.extend(handle.holds.sliceFrom(1));
+	}
+	if (handle.ownership == "unique" && gives) {
+		extra.push(texts.fill("handle", handle.closes ? "consumeClosesMethod" : "consumeMethod", given));
+	}
+	if (handle.closes || hasCloser) {
+		if (hasCloser) {
+			extra.push(texts.part("handle", "lentState"));
+		}
+		string wait = waitMark(texts, waits);
+		string end = body.isEmpty ? texts.part("handle", "noopRelease") : body;
+		extra.push(texts.fill("handle", "closeMethod", {
+			"mark": handle.closes ? texts.part("handle", "closesMark") : "", "waits": wait.isEmpty ? texts.part("wrapper", "attrUi") : wait,
+			"close_body": hasCloser ? texts.part("handle", "closerFirst") + end : end,
+		}));
+	}
+	given["dtor_body"] = body;
+	given["extra"] = string.join(extra, "");
+	given["holds"] = handle.holds.isEmpty ? "" : handle.holds[0];
+	given["count"] = "";
+	given["bytes"] = "";
+	if (hasCloser || !handle.memory.isEmpty) {
+		given["count"] = texts.part("handle", hasCloser ? "lentCount" : "memoryCount");
+		given["bytes"] = texts.part("handle", hasCloser ? "lentField" : "memoryBytes");
+	}
+	return isValue ? texts.fill("handle", "value", given) : texts.whole("handle", given);
+}
+
+string viewStruct(Templates texts, string name, string methods) {
+	return texts.fill("cb", "viewStruct", {
+		"name": name, "memory": methods, "count": texts.part("handle", "memoryCount"), "bytes": texts.part("handle", "memoryBytes"),
+	});
+}
+
+/// The structs that show memory of C, if the module uses them: one only reads it.
+Vector<string> foreignViews(Templates texts, Set<string> used) {
+	string reading = texts.part("cb", "readViewName");
+	string writing = texts.part("cb", "writeViewName");
+	Vector<string> made = [];
+	if (used.has(reading) || used.has(writing)) {
+		made.push(viewStruct(texts, reading, texts.part("handle", "memoryRead")));
+	}
+	if (used.has(writing)) {
+		string both = texts.part("handle", "memoryRead") + texts.part("handle", "memoryWrite");
+		made.push(viewStruct(texts, writing, both + texts.part("cb", "viewReadOnly")));
+	}
+	return made;
+}
+
+/// Whether a text is a literal of C, whose signs all mean the same in btrc.
+bool isPlainLiteral(string text) {
+	if (text.length < 2 || !text.startsWith("\"") || !text.endsWith("\"")) {
+		return false;
+	}
+	i64 at = 1;
+	while (at < text.length - 1) {
+		u8 letter = text.byteAt(at);
+		if (letter == '\\') {
+			at += 1;
+			if (at == text.length - 1 || !"\\\"nrt0".contains(string.fromByte(text.byteAt(at)))) {
+				return false;
+			}
+		} else if (letter == '"' || letter < ' ') {
+			return false;
+		}
+		at += 1;
+	}
+	return true;
+}
+
+/// The function that reads a constant. The C compiler knows the value if `isC`, and else it's in the module.
+string constantReader(Templates texts, bool isC, BoundConstant constant, Map<string, HandleClass> handles) {
+	Map<string, string> given = {"type": constant.type, "name": constant.name, "value": constant.value};
+	if (!isC || constant.symbol.isEmpty) {
+		bool isText = constant.kind == "cstr";
+		if (isText && !isPlainLiteral(constant.value)) {
+			throw Refusal([f"non-C constant '{constant.symbol}' has unsafe text literal"]);
+		}
+		if (!isText && constant.kind != "scalar") {
+			throw Refusal([f"non-C constant '{constant.symbol}' of kind '{constant.kind}' is not supported"]);
+		}
+		return texts.fill("value_const", isText ? "litStr" : "lit", given);
+	}
+	given["symbol"] = texts.checkedName(constant.symbol);
+	if (constant.kind == "cstr") {
+		return texts.fill("value_const", constant.isNullable ? "optCstr" : "cstr", given);
+	}
+	if (constant.kind == "str_array") {
+		given["copy"] = texts.fill("wrapper", "str_arrayResultPre", {"list": "raw_res"});
+		return texts.fill("value_const", "strArray", given);
+	}
+	HandleClass? handle = handles[constant.handle];
+	if (constant.kind != "handle" || handle == null) {
+		return texts.whole("value_const", given);
+	}
+	given["type"] = handle.name;
+	given["raw_type"] = handle.rawType;
+	given["null_cond"] = texts.part("value_const", handle.rawType == texts.pointer ? "nullPtr" : "nullScalar");
+	given["retain"] = handle.isCounted ? texts.fill("value_const", "constRetain", {"retain_fn": helperName(handle.retain)}) : "";
+	return texts.fill("value_const", constant.isNullable ? "optHandle" : "handle", given);
+}
