@@ -1,0 +1,163 @@
+//! What a surface is painted with, what's at its edge, and what lies below it.
+
+import Library.Image.Color;
+
+/// `color` with `amount` of its strength, from 0 to 1.
+public Color faded(Color color, f64 amount) {
+	return color.withAlpha(u8(i64(f64(color.a) * Math.clamp(amount, 0.0, 1.0) + 0.5)));
+}
+
+/// How a paint mixes with what's under it. `Add` gives light to what's behind and `Take` takes it away, which is how text stays readable on
+/// glass. `Luminosity` and `Hue` replace only that of what's behind.
+public enum Blend : u8 { Over = 0, Add = 1, Take = 2, Luminosity = 3, Hue = 4 }
+
+/// How a surface treats what's behind it. Its numbers may depend on the size of the part, so a theme makes one for each `Part`.
+public struct Material {
+	/// The radius of the blur, in points.
+	public const f64 blur;
+	/// Lies over what's behind.
+	public const Color tint;
+	/// Stands in for the whole material when the person wants no transparency, and where nothing can be read from behind.
+	public const Color solid;
+	/// How strong the colors behind are: 1 keeps them, and 0 is gray.
+	public const f64 saturation;
+	/// How strong the grain is, from 0 to 1.
+	public const f64 noise;
+	/// How far the edge bends what's behind, in points.
+	public const f64 bend;
+	/// How bright the light on the edge is. 0 is none.
+	public const f64 light;
+
+	public Material(f64 blur, Color tint, Color solid, f64 saturation = 1.0, f64 noise = 0.0, f64 bend = 0.0, f64 light = 0.0) {
+		self.blur = blur;
+		self.tint = tint;
+		self.solid = solid;
+		self.saturation = saturation;
+		self.noise = noise;
+		self.bend = bend;
+		self.light = light;
+	}
+}
+
+/// One layer of paint: a color, a gradient, a light at the pointer, or a material.
+public struct Paint {
+	public const Color from;
+	public const Color to;
+	/// Where the gradient goes, in degrees: 0 is to the end of the line, and 90 is down.
+	public const f64 angle;
+	/// How long the gradient is, in points, from the side where it begins. Null is as long as the surface.
+	public const f64? length;
+	/// The radius of the light around the pointer, in points, or 0 for a paint that doesn't follow it.
+	public const f64 spot;
+	public const Material? material;
+	public const Blend blend;
+
+	private Paint(Color from, Color to, f64 angle, f64? length, f64 spot, Material? material, Blend blend) {
+		self.from = from;
+		self.to = to;
+		self.angle = angle;
+		self.length = length;
+		self.spot = spot;
+		self.material = material;
+		self.blend = blend;
+	}
+
+	public static Paint flat(Color color) {
+		return Paint(color, color, 0.0, null, 0.0, null, Blend.Over);
+	}
+
+	public static Paint gradient(Color from, Color to, f64 angle = 90.0, f64? length = null) {
+		return Paint(from, to, angle, length, 0.0, null, Blend.Over);
+	}
+
+	/// `light` at the pointer, which gets weaker until nothing is left at `radius`.
+	public static Paint atPointer(Color light, f64 radius) {
+		return Paint(light, light.withAlpha(0), 0.0, null, radius, null, Blend.Over);
+	}
+
+	/// `amount` of white that changes what's behind as `blend` says, from 0 to 1.
+	public static Paint light(f64 amount, Blend blend) {
+		return Paint(faded(Color.white, amount), faded(Color.white, amount), 0.0, null, 0.0, null, blend);
+	}
+
+	public static Paint through(Material material) {
+		return Paint(material.tint, material.tint, 0.0, null, 0.0, material, Blend.Over);
+	}
+
+	/// The same paint with `amount` of its strength.
+	public Paint faded(f64 amount) {
+		return Paint(faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.spot, self.material, self.blend);
+	}
+}
+
+/// On which side of the outline a line lies. One that is outside takes no room in the layout.
+public enum EdgeSide : u8 { Inside = 0, Outside = 1 }
+
+/// Which part of the outline a line follows. `Start` is where a person begins to read.
+public enum EdgeSpan : u8 { All = 0, Top = 1, Bottom = 2, Start = 3, End = 4 }
+
+/// A line along the outline. It's at least one pixel of the display wide, however small `width` is, so a hairline of 0.5 points is sharp on
+/// every display.
+public struct Edge {
+	public const Paint paint;
+	public const f64 width;
+	public const EdgeSide side;
+	/// The room between the line and the surface, as a focus ring has it.
+	public const f64 gap;
+	public const EdgeSpan span;
+	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge.
+	public const f64 inset;
+
+	public Edge(Paint paint, f64 width, EdgeSide side = EdgeSide.Inside, f64 gap = 0.0, EdgeSpan span = EdgeSpan.All, f64 inset = 0.0) {
+		self.paint = paint;
+		self.width = width;
+		self.side = side;
+		self.gap = gap;
+		self.span = span;
+		self.inset = inset;
+	}
+}
+
+/// A shadow outside the surface, or inside it.
+public struct Shadow {
+	public const f64 x;
+	public const f64 y;
+	/// Twice the standard deviation of the blur, in points, as CSS and Figma count it.
+	public const f64 blur;
+	/// How much larger the shadow is than the surface on each side.
+	public const f64 spread;
+	public const Color color;
+	public const bool isInside;
+
+	public Shadow(f64 y, f64 blur, Color color, f64 x = 0.0, f64 spread = 0.0, bool isInside = false) {
+		self.x = x;
+		self.y = y;
+		self.blur = blur;
+		self.spread = spread;
+		self.color = color;
+		self.isInside = isInside;
+	}
+}
+
+/// How round the four corners are, in points. More than half of the shorter side counts as half of it.
+public struct Corners {
+	public const f64 topStart;
+	public const f64 topEnd;
+	public const f64 bottomEnd;
+	public const f64 bottomStart;
+	/// How smoothly the straight sides go over into the corners: 0 is a part of a circle, and 1 is Apple's continuous corner.
+	public const f64 smooth;
+
+	public Corners(f64 topStart, f64 topEnd, f64 bottomEnd, f64 bottomStart, f64 smooth = 0.0) {
+		self.topStart = topStart;
+		self.topEnd = topEnd;
+		self.bottomEnd = bottomEnd;
+		self.bottomStart = bottomStart;
+		self.smooth = smooth;
+	}
+
+	/// Four equal corners.
+	public static Corners all(f64 radius, f64 smooth = 0.0) {
+		return Corners(radius, radius, radius, radius, smooth);
+	}
+}
