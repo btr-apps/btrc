@@ -604,13 +604,13 @@ symbols = [
 	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
 	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
 	"SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos",
-	"arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent",
-	"GetComboBoxInfo", "SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu",
-	"InsertMenuItemW", "DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
+	"SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo",
+	"SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
+	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
 	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
-	"FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "programIcon", "RECT", "POINT", "MSG",
-	"PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO",
-	"POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
+	"FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "RECT", "POINT", "MSG", "PAINTSTRUCT",
+	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
+	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
 ]
 
 [native.bindings.resources]
@@ -618,7 +618,6 @@ symbols = [
 HWND = { ownership = "borrowed", nullable = false, send = true }
 Win32DPIContext = { types = ["DPI_AWARENESS_CONTEXT"], ownership = "borrowed" }
 Win32Menu = { types = ["HMENU"], ownership = "borrowed" }
-Win32Cursor = { types = ["HCURSOR"], ownership = "borrowed" }
 Win32Icon = { types = ["HICON"], ownership = "borrowed" }
 Win32Brush = { types = ["HBRUSH"], ownership = "borrowed" }
 Win32Bitmap = { types = ["HBITMAP"], ownership = "borrowed" }
@@ -724,8 +723,6 @@ SetCapture = { status = "none", result = "nullable_handle:HWND" }
 ReleaseCapture = { status = "none" }
 GetCapture = { status = "none", result = "nullable_handle:HWND" }
 GetCursorPos = { status = "none", parameters = { arg0 = "raw_buffer" } }
-arrowCursor = { of = "LoadCursorW", status = "nullWin", parameters = { arg0 = "null", arg1 = "constant:IDC_ARROW" } }
-SetCursor = { status = "none", result = "nullable_handle:Win32Cursor" }
 SetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
 GetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
 ShowScrollBar = { status = "none" }
@@ -753,7 +750,6 @@ GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer"
 GetSystemMetricsForDpi = { status = "none" }
 CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
 DestroyIcon = { status = "none" }
-programIcon = { of = "LoadIconW", status = "nullWin", parameters = { arg0 = "null", arg1 = "constant:IDI_APPLICATION" } }
 GetPointerType = { status = "none", parameters = { arg1 = "out" } }
 GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
 
@@ -843,7 +839,7 @@ module = "Library.UI.RawShell"
 os = ["windows"]
 sdk-header = ["windows.h", "combaseapi.h", "shellapi.h", "shobjidl.h", "propsys.h", "oleacc.h"]
 symbols = [
-	"CoInitializeEx", "makeNames", "IAccPropServices_SetHwndPropStr", "makeFileDialog", "freeShellText", "SHCreateItemFromParsingName", "Shell_NotifyIconW", "NOTIFYICONDATAW", "COMDLG_FILTERSPEC",
+	"CoInitializeEx", "makeNames", "IAccPropServices_SetHwndPropStr", "makeFileDialog", "freeShellText", "SHCreateItemFromParsingName", "Shell_NotifyIconW", "iconIn", "NOTIFYICONDATAW", "COMDLG_FILTERSPEC",
 	"IFileDialog_SetOptions", "IFileDialog_SetTitle", "IFileDialog_SetFileName", "IFileDialog_SetFileTypes", "IFileDialog_SetDefaultExtension",
 	"IFileDialog_SetFolder", "IFileDialog_Show", "IFileDialog_GetResult", "IFileOpenDialog_GetResults",
 	"IShellItemArray_GetCount", "IShellItemArray_GetItemAt", "IShellItem_GetDisplayName",
@@ -876,6 +872,8 @@ IAccPropServices_SetHwndPropStr = { parameters = { arg5 = "wide_text" } }
 makeFileDialog = { of = "CoCreateInstance", blocking = "", parameters = { arg1 = "null", arg4 = "out_handle:FileDialog" } }
 freeShellText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView" } }
 SHCreateItemFromParsingName = { blocking = "", parameters = { arg0 = "wide_text", arg1 = "null", arg3 = "out_handle:IShellItem" } }
+# None if the file has no icon. Both files that it is asked for are in memory already: the program and the library of the shell.
+iconIn = { of = "ExtractIconW", blocking = "", status = "none", result = "nullable_handle:Win32Icon", parameters = { arg0 = "null", arg1 = "wide_text" } }
 Shell_NotifyIconW = { status = "none", parameters = { arg1 = "handle:NOTIFYICONDATAW" } }
 IFileDialog_SetTitle = { parameters = { arg1 = "wide_text" } }
 IFileDialog_SetFileName = { parameters = { arg1 = "wide_text" } }

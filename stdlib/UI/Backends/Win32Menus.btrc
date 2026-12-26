@@ -144,6 +144,7 @@ struct Win32MenuRow {
 /// Shows menus at a place of the screen and as the bars of windows, and draws their rows.
 class Win32Menus {
 	private const SystemFonts fonts;
+	private const TextRing texts;
 	private const Win32ControlCanvas canvas;
 	private const Vector<Win32OpenMenu> opened = [];
 	private MemoryRange<u32> words = MemoryRange.allocate<u32>(DRAW_WORDS);
@@ -151,6 +152,7 @@ class Win32Menus {
 
 	Win32Menus(SystemFonts fonts, Win32ControlCanvas canvas) {
 		self.fonts = fonts;
+		self.texts = TextRing(fonts);
 		self.canvas = canvas;
 	}
 
@@ -246,7 +248,7 @@ class Win32Menus {
 	private SystemFont font { get => self.fonts.of(TextFont.of(Font.Body)); }
 
 	private SetText set(string text) {
-		return SetText(self.fonts, text, self.font);
+		return self.texts.of(text, self.font);
 	}
 
 	private Size sizeOf(Win32MenuRow row) {
@@ -258,7 +260,7 @@ class Win32Menus {
 		if (row.isInBar) {
 			return Size(wide + 2.0 * BAR_INSET, high);
 		}
-		string keys = keysOf(row.entry);
+		string keys = KeyChord.shown(row.entry.shortcut, false);
 		wide += keys.isEmpty ? 0.0 : MENU_KEYS_GAP + self.set(keys).naturalWidth;
 		return Size(wide + (row.hasMarks ? MENU_MARK_ROOM : 0.0) + (row.entry.submenu != null ? MENU_ARROW_ROOM : 0.0) + 2.0 * MENU_INSET, high);
 	}
@@ -287,7 +289,7 @@ class Win32Menus {
 		if (row.entry.submenu != null) {
 			self.sign(painter, RIGHT_ARROW, area.width - MENU_INSET - MENU_SIGN, area, ink, opacity);
 		}
-		string keys = keysOf(row.entry);
+		string keys = KeyChord.shown(row.entry.shortcut, false);
 		if (!keys.isEmpty) {
 			SetText set = self.set(keys);
 			painter.text(set, Point(area.width - MENU_INSET - set.naturalWidth, top), colors.of(Ink.TextSecondary), opacity);
@@ -296,7 +298,7 @@ class Win32Menus {
 
 	private void sign(Win32Painter painter, i32 character, f64 left, Rect area, Color ink, f64 opacity) {
 		SystemFont font = self.fonts.symbolsOf(MENU_SIGN);
-		painter.text(SetText(self.fonts, characterOf(character), font), Point(left, (area.height - font.lineHeight) * 0.5), ink, opacity);
+		painter.text(self.texts.of(characterOf(character), font), Point(left, (area.height - font.lineHeight) * 0.5), ink, opacity);
 	}
 }
 
@@ -312,12 +314,6 @@ bool readQuestion(i64 address, MemoryRange<u32> into) {
 
 Color groundOfMenu(Win32Palette colors, bool isInBar) {
 	return colors.of(isInBar ? Ink.Canvas : Ink.Elevated);
-}
-
-/// The keys of a command as Windows writes them.
-string keysOf(MenuEntry entry) {
-	KeyChord? keys = entry.shortcut.isEmpty ? null : KeyChord.parse(entry.shortcut);
-	return keys == null ? "" : keys.format(false);
 }
 
 /// A menu that Windows has now, with the ones in it.

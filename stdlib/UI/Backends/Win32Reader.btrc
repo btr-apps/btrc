@@ -87,9 +87,9 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 		return item.level == null ? UIA_LIST_ITEM : UIA_TREE_ITEM;
 	}
 	ControlKind kind = host.tree.kindOf(node);
-	Handle<View> cell = kind == ControlKind.Viewport ? host.tree.firstChildOf(node) : Handle();
-	ShownItem? first = cell.isNone ? null : shownItemOf(host, cell);
-	if (first != null) {
+	if (isListOf(host, node)) {
+		Handle<View> cell = host.tree.firstChildOf(node);
+		ShownItem? first = cell.isNone ? null : shownItemOf(host, cell);
 		return first.level == null ? UIA_LIST : UIA_TREE;
 	}
 	switch (kind) {
@@ -191,14 +191,14 @@ class Win32Reader {
 			self.elementOf(node).give(self, result);
 			return;
 		}
-		self.givePlaced(node, result);
+		self.placedOf(node).give(self, result);
 	}
 
-	/// Writes where the window of `node` is among the other elements.
-	void givePlaced(Handle<View> node, ForeignWriteView result) {
+	/// Where the window of `node` is among the other elements.
+	Win32Placed placedOf(Handle<View> node) {
 		Win32Placed placed = self.placed[node] || Win32Placed(self, node);
 		self.placed[node] = placed;
-		placed.give(self, result);
+		return placed;
 	}
 
 	/// Writes what is around or beside `node`, or nothing at an end.
@@ -239,10 +239,24 @@ class Win32Reader {
 				// The control in it has the name of the row.
 				return !tree.titleOf(node).isEmpty && !self.isNamedInside(tree, node, tree.titleOf(node));
 			case ControlKind.Grid, ControlKind.Surface, ControlKind.Image, ControlKind.Canvas, ControlKind.Section, ControlKind.Form:
-				return !readerNameOf(tree, node).isEmpty;
+				// What a control in it is called too, a reader says with the control.
+				return !readerNameOf(tree, node).isEmpty && !self.isNamedInside(tree, node, readerNameOf(tree, node));
 			default:
 				return true;
 		}
+	}
+
+	/// Whether `node` is a text that only shows the name or the value of the element before or after it, such as the label in a row of a form
+	/// and the heading of a group. A reader says that with the element, so it would come twice.
+	bool isSaidBeside(ControlHost host, Handle<View> node) {
+		ViewTree tree = host.tree;
+		if (tree.kindOf(node) != ControlKind.Label) {
+			return false;
+		}
+		string text = tree.textOf(node);
+		Vector<Handle<View>> beside = self.childrenOf(host, self.parentOf(host, node));
+		i64 at = beside.indexOf(node);
+		return at > 0 && isSaid(tree, beside[at - 1], text) || at >= 0 && at + 1 < beside.length && isSaid(tree, beside[at + 1], text);
 	}
 
 	private bool isNamedInside(ViewTree tree, Handle<View> node, string name) {
@@ -294,10 +308,11 @@ class Win32Reader {
 	/// The element that `node` is in, or none for the window.
 	Handle<View> parentOf(ControlHost host, Handle<View> node) {
 		Handle<View> parent = host.tree.parentOf(node);
-		while (!parent.isNone && !self.isRead(host, parent)) {
+		while (!parent.isNone && parent != host.root && !self.isRead(host, parent)) {
 			parent = host.tree.parentOf(parent);
 		}
-		return parent;
+		// The root is the window, which has its element already.
+		return parent == host.root ? Handle() : parent;
 	}
 
 	/// Writes a value as Windows wants it: 24 bytes, with its kind first.
@@ -414,7 +429,17 @@ string readerValueOf(ViewTree tree, Handle<View> node) {
 	if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
 		return tree.chosenOptionOf(node);
 	}
+	if (kind == ControlKind.Slider && tree.textOf(node).isEmpty) {
+		f64 least = tree.minValueOf(node);
+		f64 whole = tree.maxValueOf(node) - least;
+		return whole <= 0.0 ? "" : f"{i64(Math.round(100.0 * (tree.valueOf(node) - least) / whole))}%";
+	}
 	return isWin32Field(kind) || kind == ControlKind.Slider ? tree.textOf(node) : "";
+}
+
+/// Whether a reader says `text` with `node`, as its name or its value. Two texts are two elements, also when they are the same.
+bool isSaid(ViewTree tree, Handle<View> node, string text) {
+	return tree.kindOf(node) != ControlKind.Label && (readerNameOf(tree, node) == text || readerValueOf(tree, node) == text);
 }
 
 i64 comparePlaces(Rect one, Rect other) {

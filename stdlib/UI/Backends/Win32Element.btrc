@@ -187,7 +187,7 @@ class Win32Element {
 			writeLong(result, 0);
 			Handle<View> node = reader.shown?.readNodeOf(window) || Handle();
 			if (!node.isNone) {
-				reader.givePlaced(node, result);
+				reader.placedOf(node).giveAsWindow(reader, result);
 			}
 		});
 	}
@@ -219,6 +219,10 @@ class Win32Element {
 					reader.write(result, IS_BOOL, reader.shown?.readIsSeen(self.node) == true ? 0 : TRUE_IN_COM);
 				case UIA_CAN_FOCUS:
 					reader.write(result, IS_BOOL, controlIsFocusable(kind) && tree.isEnabled(self.node) ? TRUE_IN_COM : 0);
+				case UIA_IS_CONTROL, UIA_IS_CONTENT:
+					if (reader.isSaidBeside(host, self.node)) {
+						reader.write(result, IS_BOOL, 0);
+					}
 				case UIA_PLACE_IN_SET, UIA_SIZE_OF_SET, UIA_LEVEL:
 					// Only the cells that are seen exist, so Windows can't count them itself.
 					ShownItem? item = shownItemOf(host, self.node);
@@ -308,20 +312,11 @@ class Win32Element {
 	@noThrow private i32 giveAt(f64 x, f64 y, ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			IRead? shown = reader.shown;
-			Handle<View> found = self.node;
-			bool goesOn = shown != null;
-			while (goesOn && shown != null) {
-				goesOn = false;
-				for child in reader.childrenOf(host, found) {
-					Rect place = shown.readPlaceOf(child);
-					if (x >= place.x && y >= place.y && x < place.x + place.width && y < place.y + place.height) {
-						found = child;
-						goesOn = true;
-					}
-				}
+			Handle<View> found = reader.shown?.readNodeAt(x, y) || Handle();
+			if (!found.isNone && !reader.isRead(host, found)) {
+				found = reader.parentOf(host, found);
 			}
-			if (found == self.node) {
+			if (found.isNone || found == host.root || found == self.node) {
 				self.give(reader, result);
 			} else {
 				reader.give(found, result);
@@ -363,14 +358,14 @@ class Win32Element {
 				ValueSink value = self.value || ValueSink(
 					(text) => @weak(self)?.takeText(text) || IS_GONE,
 					(text) => @weak(self)?.giveText(text) || IS_GONE,
-					(isFixed) => @weak(self)?.giveFixed(isFixed) || IS_GONE);
+					(isFixed) => @weak(self)?.giveFixed(isFixed, true) || IS_GONE);
 				self.value = value;
 				valuePart(value, any, into);
 			} else if (id == UIA_RANGE && (kind == ControlKind.Slider || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator)) {
 				RangeSink range = self.range || RangeSink(
 					(to) => @weak(self)?.takeNumber(to) || IS_GONE,
 					(now) => @weak(self)?.giveRange(0, now) || IS_GONE,
-					(isFixed) => @weak(self)?.giveFixed(isFixed) || IS_GONE,
+					(isFixed) => @weak(self)?.giveFixed(isFixed, false) || IS_GONE,
 					(most) => @weak(self)?.giveRange(1, most) || IS_GONE,
 					(least) => @weak(self)?.giveRange(2, least) || IS_GONE,
 					(large) => @weak(self)?.giveRange(3, large) || IS_GONE,
@@ -480,11 +475,12 @@ class Win32Element {
 		});
 	}
 
-	@noThrow private i32 giveFixed(ForeignWriteView result) {
+	/// Whether a reader can't change it. A slider takes a number, and its text only says it.
+	@noThrow private i32 giveFixed(ForeignWriteView result, bool isText) {
 		return self.with((reader, host) => {
 			ControlKind kind = host.tree.kindOf(self.node);
 			bool shows = kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator;
-			writeWord(result, shows || !host.tree.isEnabled(self.node) ? 1 : 0);
+			writeWord(result, shows || isText && kind == ControlKind.Slider || !host.tree.isEnabled(self.node) ? 1 : 0);
 		});
 	}
 
