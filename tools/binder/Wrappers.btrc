@@ -1,0 +1,325 @@
+//! Wrappers: the functions of a module that a program calls. Each one checks what it gets, calls the foreign function, and makes safe
+//! what that gives.
+
+import Binder.{Bound, Externs, Libraries, Results, Templates};
+
+/// What `waits` says of work that its caller waits for, if there is any.
+string waitMark(Templates texts, string waits) {
+	return waits.isEmpty ? "" : texts.fill("wrapper", "attrBlocking", {"kind": waits});
+}
+
+/// Writes the wrapper of one function.
+class WrapperWriter {
+	private const Templates texts;
+	private const BoundFunction function;
+	private const Map<string, HandleClass> handles;
+	private const Set<string> structs;
+	/// What looks for the function while the program runs, or null if the linker finds it.
+	private const Library? library;
+	private const Vector<BoundParameter> results;
+	/// The parameters whose object the function ends, so that the wrapper has to end it on every path.
+	private const Vector<BoundParameter> closed;
+	/// What the wrapper declares, what it checks and prepares, what it does right before the call, and what it frees at the end.
+	private const Vector<string> declared = [];
+	private const Vector<string> checks = [];
+	private const Vector<string> commits = [];
+	private const Vector<string> freed = [];
+	/// What makes a realtime function return zero.
+	private const Vector<string> missing = [];
+	private const Vector<string> parameters = [];
+	private const Map<i64, string> arguments = Map<i64, string>();
+	private string receiver = "";
+
+	WrapperWriter(Templates texts, BoundFunction function, Map<string, HandleClass> handles, Set<string> structs, Library? library) {
+		self.texts = texts;
+		self.function = function;
+		self.handles = handles;
+		self.structs = structs;
+		self.library = library;
+		self.results = function.parameters.filter((BoundParameter each) => each.isResult);
+		self.closed = function.parameters.filter((BoundParameter each) => {
+			if (each.role != "handle" || each.ownership != "consumed") {
+				return false;
+			}
+			HandleClass handle = handleOf(handles, each.handle);
+			return handle.closes && handle.ownership == "unique";
+		});
+	}
+
+	private string fill(string name, Map<string, string> given) {
+		return self.texts.fill("wrapper", name, given);
+	}
+
+	/// Which templates a parameter takes.
+	private string shapeOf(BoundParameter each) {
+		switch (each.role) {
+			case "objc_self":
+				return "handle";
+			case "out_scalar", "out_handle", "out_view":
+				return "out";
+			default:
+				return each.role;
+		}
+	}
+
+	private void take(BoundParameter each) {
+		BoundFunction function = self.function;
+		string shape = self.shapeOf(each);
+		bool isNamedCallback = each.role == "callback_fn" && !each.element.isEmpty;
+		if (!["left_out", "out", "out_array"].contains(shape) && !isNamedCallback) {
+			bool isClosed = false;
+			for one in self.closed {
+				isClosed = isClosed || one === each;
+			}
+			self.parameters.push(self.fill(isClosed ? "paramCloses" : "param", {"type": each.type, "name": each.name}));
+			if (each.check == "nonNegative") {
+				self.checks.push(self.fill("nonNegCheck", {"name": each.name, "op": function.name}));
+			} else if (each.check.startsWith("choice_elem:")) {
+				string element = self.texts.checkedType(each.check.sliceFrom("choice_elem:".length));
+				self.checks.push(self.fill("choiceElemCheck", {"c_elem": element, "elem": each.element}));
+			}
+		}
+		string argument = self.addPieces(each, shape);
+		if (each.role == "callback_fn") {
+			argument = each.check;
+			if (argument.isEmpty) {
+				string name = each.element.isEmpty ? each.name : each.element;
+				argument = self.texts.fill("cb", each.rawType == self.texts.pointer ? "tokRawArg" : "tokFnArg", {"name": name});
+			}
+		}
+		if (each.role == "objc_self") {
+			self.receiver = argument;
+		} else {
+			self.arguments[each.place] = argument.isEmpty ? each.name : argument;
+		}
+		if (function.isRealtime && !each.isNullable && each.rawType == self.texts.pointer && (shape == "handle" || shape == "callback_ctx")) {
+			self.missing.push(self.fill("nullArg", {"name": each.name}));
+		}
+		if (each.ownership == "consumed") {
+			HandleClass handle = handleOf(self.handles, each.handle);
+			string kind = each.isNullable ? "optHandle" : "handle";
+			if (handle.isCounted) {
+				self.commits.push(self.fill(f"{kind}Retain", {"name": each.name, "retain_fn": helperName(handle.retain)}));
+			} else if (each.role != "objc_self") {
+				self.commits.push(self.fill(f"{kind}Take", {"name": each.name}));
+			}
+		}
+	}
+
+	/// Adds what the templates have for a parameter, and returns the argument that C gets.
+	private string addPieces(BoundParameter each, string shape) {
+		BoundFunction function = self.function;
+		string most = self.texts.highestOf(each.lengthType);
+		i64? highest = most.parseI64();
+		bool isCast = each.lengthType != self.texts.part("module", "rawI64") && (each.role == "inout_buffer" || !each.lengthType.isEmpty && function.isMessage);
+		string zero = each.check == "out_struct" ? self.texts.fill("cb", "valueZero", {"type": each.element}) : self.texts.zero(each.element.isEmpty ? each.rawType : each.element);
+		Map<string, string> given = {
+			"name": each.name, "op": function.name, "elem": each.element, "count": f"{each.count}", "raw_type": each.rawType,
+			"max_val": most, "len_type": each.lengthType, "zero": zero,
+			"own": self.texts.part("wrapper", each.check == "own text" ? "trueBool" : "zeroBool"),
+			"length": self.fill(isCast ? "rangeLenCast" : "rangeLen", {"len_type": each.lengthType, "name": each.name}),
+		};
+		Vector<string> flags = [];
+		if (!self.closed.isEmpty || each.isNullable) {
+			flags.push("Kept");
+		}
+		if (highest != null && highest < I64_MAX) {
+			flags.push("Most");
+		}
+		if (each.isNullable) {
+			flags.push("Opt");
+		}
+		if (function.isRealtime) {
+			flags.push("Rt");
+		}
+		if (function.kind == "jvm_fn") {
+			flags.push("Jvm");
+		}
+		self.add(self.declared, self.texts.piece(shape, flags, "Decl", given));
+		self.add(self.checks, self.texts.piece(shape, flags, "Prep", given));
+		self.add(self.freed, self.texts.piece(shape, flags, "Free", given));
+		string paired = self.texts.piece(shape, flags, "Paired", given);
+		if (!paired.isEmpty && each.lengthPlace >= 0) {
+			self.arguments[each.lengthPlace] = paired;
+		}
+		return self.texts.piece(shape, flags, "Arg", given);
+	}
+
+	private void add(Vector<string> lines, string line) {
+		if (!line.isEmpty) {
+			lines.push(line);
+		}
+	}
+
+	/// Two parameters of one class can't be the same object if the function ends one of them.
+	private void checkPairs() {
+		Vector<BoundParameter> owned = self.function.parameters.filter(
+			(BoundParameter each) => each.role == "handle" && handleOf(self.handles, each.handle).ownership == "unique",
+		);
+		for (i64 i = 0; i < owned.length; i += 1) {
+			for (i64 j = i + 1; j < owned.length; j += 1) {
+				BoundParameter one = owned[i];
+				BoundParameter other = owned[j];
+				if (one.handle != other.handle || one.ownership != "consumed" && other.ownership != "consumed") {
+					continue;
+				}
+				string same = "";
+				if (handleOf(self.handles, one.handle).rawType == self.texts.pointer) {
+					same = self.fill("aliasPtrCond", {"a": one.name, "b": other.name});
+				} else {
+					for each in [one, other] {
+						same += each.isNullable ? self.fill("aliasOpt", {"opt": each.name}) : "";
+					}
+					same += self.fill("aliasEqCond", {"a": one.name, "b": other.name});
+				}
+				self.checks.push(self.fill("aliasCheck", {"cond": same, "op": self.function.name}));
+			}
+		}
+	}
+
+	/// The arguments in the order of C, behind the object that gets a message.
+	private Vector<string> ordered() {
+		BoundFunction function = self.function;
+		Vector<string> made = [];
+		if (function.isMessage) {
+			made.push(self.receiver.isEmpty ? self.fill("objcClassRecv", {"owner": quotable(function.owner, "owner")}) : self.receiver);
+			made.push(self.fill("objcSel", {"selector": quotable(function.name, "symbol")}));
+		}
+		if (!function.table.isEmpty) {
+			made.push(self.texts.fill("library", "at", {"name": function.safeName}));
+		}
+		Vector<i64> places = self.arguments.keys();
+		places.sort();
+		for place in places {
+			made.push(self.arguments[place] || "");
+		}
+		return made;
+	}
+
+	/// Checks that the object has the method, where not every one has it.
+	private void checkMethod(Vector<string> arguments) {
+		BoundFunction function = self.function;
+		if (function.isMethod) {
+			Map<string, string> given = placeOf(self.texts, function);
+			given["of"] = arguments[0];
+			string absent = self.fill("noMethod", given);
+			if (function.isRealtime) {
+				self.missing.push(absent);
+			} else {
+				self.checks.push(self.fill("mustHave", {"missing": absent, "op": function.name}));
+			}
+		} else if (!function.newer.isEmpty && function.isMessage) {
+			string absent = self.fill("noSelector", {"of": arguments[0], "selector": arguments[1]});
+			if (function.isRealtime) {
+				self.missing.push(absent);
+			} else {
+				string why = self.texts.fill("library", "tooOld", {"system": function.newer});
+				self.checks.push(self.texts.fill("library", "check", {"absent": absent, "op": function.name, "why": why}));
+			}
+		}
+	}
+
+	/// Lines that end the objects in `names` if one of them throws.
+	private string guarded(Vector<string> lines, Vector<string> closes) {
+		return self.fill("guardBlock", {"body": indented(lines), "closes": string.join(closes, "\n")});
+	}
+
+	/// Makes objects of the results that somebody has to end, before a check of the status can throw. Returns what ends them.
+	private Vector<string> wrapResults(Vector<string> body, Set<string> wrapped) {
+		Vector<string> closes = [];
+		for each in self.results {
+			if (each.role != "out_handle") {
+				continue;
+			}
+			HandleClass handle = handleOf(self.handles, each.handle);
+			if (handle.rawType == self.texts.pointer && !handle.release.isEmpty && each.ownership != "borrowed") {
+				string length = handle.memory.isEmpty ? "" : self.function.length;
+				string name = f"{each.name}_wrap";
+				body.push(wrapOptional(self.texts, handle.name, true, "", f"{each.name}_out", name, length));
+				wrapped.add(each.name);
+				if (handle.closes) {
+					closes.push(self.fill("closeOptParam", {"name": name}));
+				}
+			}
+		}
+		return closes;
+	}
+
+	/// The check of how the function says that it failed, or "".
+	private string statusCheck() {
+		BoundFunction function = self.function;
+		string check = function.check;
+		if (check.isEmpty || !self.texts.part("wrapper", "statusKinds").split(",").contains(check)) {
+			return "";
+		}
+		string fail = function.status["fail"] || "-1";
+		string failed = function.rawResult == self.texts.pointer ? self.texts.part("wrapper", "nullRes") : self.fill("failRes", {"fail_val": fail});
+		string own = f"status_{check}Own";
+		return self.fill(function.status.has("own") && self.texts.has("wrapper", own) ? own : f"status_{check}", {
+			"fail_val": fail, "ok_val": function.status["ok"] || "0", "op": function.name, "failed": failed, "text": function.status["text"] || "",
+		});
+	}
+
+	string text() {
+		BoundFunction function = self.function;
+		for each in function.parameters {
+			self.take(each);
+		}
+		Library? library = self.library;
+		if (library != null && (!function.table.isEmpty || function.isNamed)) {
+			self.checks.insert(0, library.check(function, self.results, self.structs));
+		}
+		self.checkPairs();
+		Vector<string> arguments = self.ordered();
+		self.checkMethod(arguments);
+		Vector<string> body = [];
+		if (!self.closed.isEmpty && !self.checks.isEmpty) {
+			body.push(self.guarded(self.checks, self.closed.map(
+				(BoundParameter each) => self.fill(each.isNullable ? "closeOptParam" : "closeParam", {"name": each.name}),
+			)));
+		} else {
+			body.extend(self.checks);
+		}
+		if (!self.missing.isEmpty) {
+			string zero = returnedZero(self.texts, function, self.results, self.structs);
+			for each in self.missing {
+				body.push(self.fill("rtGuard", {"missing": each, "ret_zero": zero}));
+			}
+		}
+		body.extend(self.commits);
+		for each in function.runs {
+			body.push(self.texts.fill("cb", "runs", {"name": each}));
+		}
+		if (function.check == "endErrno") {
+			body.push(self.texts.part("wrapper", "clearErrno"));
+		}
+		string given = string.join(arguments, ", ");
+		body.push(function.rawResult == self.texts.part("module", "rawVoid") ? self.fill("callVoid", {"raw_name": function.rawName, "args": given}) : self.fill("callAssign", {"raw_result": function.rawResult, "raw_name": function.rawName, "args": given}));
+		Set<string> wrapped = Set<string>();
+		Vector<string> closes = self.wrapResults(body, wrapped);
+		string status = self.statusCheck();
+		if (!status.isEmpty) {
+			body.push(closes.isEmpty ? status : self.guarded([status], closes));
+		}
+		if (!self.closed.isEmpty) {
+			for each in self.results {
+				if (each.role == "out_array") {
+					body.push(self.fill("outArrGuard", {"name": each.name, "op": function.name}));
+				}
+			}
+		}
+		body.extend(ResultWriter(self.texts, function, self.results, self.handles, wrapped).lines());
+		Vector<string> lines = self.declared;
+		if (self.freed.isEmpty) {
+			lines.extend(body);
+		} else {
+			lines.push(self.fill("finallyBlock", {"body": indented(body), "cleanups": string.join(self.freed, "\n")}));
+		}
+		string marks = function.isRealtime ? self.texts.part("wrapper", "attrRealtime") : "";
+		marks += function.thread == "ui" ? self.texts.part("wrapper", "attrUi") : "";
+		return self.texts.whole("wrapper", {
+			"attrs": marks + waitMark(self.texts, function.waits), "ret_type": function.wholeResult, "name": function.safeName,
+			"params": string.join(self.parameters, ", "), "body": lines.isEmpty ? "" : string.join(lines, "\n") + "\n",
+		});
+	}
+}

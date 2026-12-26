@@ -1,0 +1,40 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_stdlib_game.TestStdlibGame.test_a_view_shows_and_picks_what_lies_where_the_app_put_it" = { digest = "fed24d7dd47a706c", tests = ["Game aViewShowsAndPicksWhatLiesWhereTheAppPutIt"] }
+"test_stdlib_game.TestStdlibGame.test_camera2d_and_camera3d_projection_and_frustum" = { digest = "57848b422fb6618a", tests = ["Game camera2dAndCamera3dProjectionAndFrustum"] }
+"test_stdlib_game.TestStdlibGame.test_fixed_timestep_clock" = { digest = "50234b5e6c5aecc4", tests = ["Game fixedTimestepClock"] }
+"test_stdlib_game.TestStdlibGame.test_game_tables_and_completeness" = { digest = "a21ff2e563ab74f7", tests = ["Game gameTablesAndCompleteness"] }
+"test_stdlib_game.TestStdlibGame.test_input_map_user_actions_chords_and_buffers" = { digest = "5c38ea6876c2309f", tests = ["Game inputMapUserActionsChordsAndBuffers"] }
+"test_stdlib_game.TestStdlibGame.test_math3d_quaternions_transforms_collisions_and_spatial_hash" = { digest = "19e15e0ba328f8e0", tests = ["Game math3dQuaternionsTransformsCollisionsAndSpatialHash"] }
+"test_stdlib_game.TestStdlibGame.test_scene_ecs_generational_safety_user_masks_and_component_store" = { digest = "93610b000bba3dc9", tests = ["Game sceneEcsGenerationalSafetyUserMasksAndComponentStore"] }
+"test_stdlib_game.TestStdlibGame.test_scene_renderer_gpu_integration_batching_and_cache" = { digest = "12ac5257d5b40e83", tests = ["Game sceneRendererGpuIntegrationBatchingAndCache"] }
+"test_stdlib_game.TestStdlibGame.test_tilemap_chunks_user_masks_and_frustum_culling" = { digest = "04285de2b74ffcb7", tests = ["Game tilemapChunksUserMasksAndFrustumCulling"] }
+"test_game_pixels.CameraPixels.test_a_camera2d_draws_where_world_to_screen_says" = { digest = "5224d078a606d591", tests = ["Game aCamera2dDrawsWhereWorldToScreenSays"] }
+"test_game_pixels.CameraPixels.test_a_camera3d_draws_exactly_the_depths_it_calls_visible" = { digest = "61cc27e80a61ba6a", tests = ["Game aCamera3dDrawsExactlyTheDepthsItCallsVisible"] }
+"test_game_pixels.CameraPixels.test_a_turned_camera2d_stays_inside_its_world_bounds" = { digest = "337d27047b6fd5c1", tests = ["Game aTurnedCamera2dStaysInsideItsWorldBounds"] }
+"test_game_pixels.ScenePixels.test_a_command_buffer_submitted_twice_waits_for_the_gpu_to_finish_it_twice" = { digest = "950d469a547ac047", tests = ["Game aCommandBufferSubmittedTwiceWaitsForTheGpuToFinishItTwice"] }
+"test_game_pixels.ScenePixels.test_a_frame_allocates_nothing_while_the_camera_and_the_entities_move" = { digest = "a6100d28eea853af", tests = ["Game aFrameAllocatesNothingWhileTheCameraAndTheEntitiesMove"] }
+"test_game_pixels.ScenePixels.test_a_moving_camera_writes_no_transforms_and_buffers_wait_for_the_gpu" = { digest = "1765c912ab3c3398", tests = ["Game aMovingCameraWritesNoTransformsAndBuffersWaitForTheGpu"] }
+"test_game_pixels.ScenePixels.test_a_view_for_one_device_waits_while_another_device_builds" = { digest = "ffd3e401d313b935", tests = ["Game aViewForOneDeviceWaitsWhileAnotherDeviceBuilds"] }
+"test_game_pixels.ScenePixels.test_a_view_waits_for_its_own_submission_not_for_any" = { digest = "6dde908329e0fc4a", tests = ["Game aViewWaitsForItsOwnSubmissionNotForAny"] }
+"test_game_pixels.ScenePixels.test_any_number_of_views_can_wait_up_to_a_limit_that_says_so" = { digest = "899b32726119e892", tests = ["Game anyNumberOfViewsCanWaitUpToALimitThatSaysSo"] }
+"test_game_pixels.ScenePixels.test_each_entity_is_drawn_at_its_own_transform_through_the_camera" = { digest = "046194f13f669fe2", tests = ["Game eachEntityIsDrawnAtItsOwnTransformThroughTheCamera"] }
+"test_game_pixels.ScenePixels.test_frames_that_find_no_slot_hold_no_buffers" = { digest = "2c1c1dcf8f43f795", tests = ["Game framesThatFindNoSlotHoldNoBuffers"] }
+"test_game_pixels.ScenePixels.test_scale_rotation_parents_and_a_second_mesh_reach_the_pixels" = { digest = "5fea064c804e5745", tests = ["Game scaleRotationParentsAndASecondMeshReachThePixels"] }
+"test_game_pixels.ScenePixels.test_views_built_together_keep_their_own_entities_until_they_are_submitted" = { digest = "43ca14ed77cc936e", tests = ["Game viewsBuiltTogetherKeepTheirOwnEntitiesUntilTheyAreSubmitted"] }
+"test_game_frames.FailingFrames.test_a_submission_that_fails_leaves_the_slot_and_the_view_free" = { digest = "211cbfa08f07684e", tests = ["Game aSubmissionThatFailsLeavesTheSlotAndTheViewFree"] }
+"test_game_frames.ShownFrames.test_commands_that_are_recorded_again_have_not_been_submitted" = { digest = "d808c8b56c6c533b", tests = ["Game commandsThatAreRecordedAgainHaveNotBeenSubmitted"] }
+"test_game_frames.ShownFrames.test_views_shown_through_a_swapchain_are_used_again" = { digest = "5f5d1802ed2b976d", tests = ["Game viewsShownThroughASwapchainAreUsedAgain"] }
+"test_game_frames.ChangedScenes.test_changes_that_a_picture_shows_allocate_nothing" = { digest = "8c23b4436a91e11a", tests = ["Game changesThatAPictureShowsAllocateNothing"] }
+"test_game_frames.ChangedScenes.test_changes_that_no_picture_shows_build_nothing" = { digest = "17b0d5e05e33220a", tests = ["Game changesThatNoPictureShowsBuildNothing"] }
+"test_game_frames.ChangedScenes.test_draws_are_in_the_order_of_their_keys_and_then_of_the_entities" = { digest = "cc2f8b2dce7e35b4", tests = ["Game drawsAreInTheOrderOfTheirKeysAndThenOfTheEntities"] }
+"test_game_scene.Tree.test_a_group_counts_with_its_longest_branch" = { digest = "103e1d7ec1321c96", tests = ["Game aGroupCountsWithItsLongestBranch"] }
+"test_game_scene.Tree.test_any_order_of_new_parents_and_ends_leaves_the_right_tree" = { digest = "178b80c88250852f", tests = ["Game anyOrderOfNewParentsAndEndsLeavesTheRightTree"] }
+"test_game_scene.Shapes.test_boxes_move_and_grow" = { digest = "13089630e42849bf", tests = ["Game boxesMoveAndGrow"] }
+"test_game_scene.Shapes.test_two_cameras_are_the_same_with_the_same_view_and_limits" = { digest = "eeb26caa8c909fdc", tests = ["Game twoCamerasAreTheSameWithTheSameViewAndLimits"] }
+"test_game_tiles.SweptBoxes.test_a_long_move_ends_at_the_first_wall" = { digest = "7c37513940acccf7", tests = ["Game aLongMoveEndsAtTheFirstWall"] }
+"test_game_tiles.SweptBoxes.test_a_move_ends_where_a_search_of_every_tile_ends_it" = { digest = "b8480f295d8079d9", tests = ["Game aMoveEndsWhereASearchOfEveryTileEndsIt"] }
+
+[left]

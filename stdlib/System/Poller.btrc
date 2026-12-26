@@ -98,9 +98,32 @@ public struct PollPlace {
 	}
 }
 
+/// Which places have a thread that is telling the system something about their handle. Only one does at a time, so what the system knows of a
+/// place is always about the handle that it has now: a request for the handle before could otherwise come late, when that is closed and
+/// another one has its number, and take away what that one waits for. That one can even be the handle of another place.
+struct PlaceLocks {
+	private const AtomicArray<i32> isTaken;
+
+	PlaceLocks(i64 capacity) {
+		self.isTaken = AtomicArray<i32>(capacity, 0);
+	}
+
+	/// Takes a place. Whoever has it makes one or two calls of the system that never wait, so this tries again and doesn't sleep: `PollPlace.call`
+	/// can get here from any thread, also from one that may not wait. It doesn't give the processor away either, because `sched_yield` on macOS
+	/// puts a thread off for 10 ms. An owner that ends its watch during a call of the place finds the place free.
+	@send void lock(i64 place) {
+		while (!self.isTaken.trySet(place, 0, 1, MemoryOrder.SequentiallyConsistent)) {}
+	}
+
+	@send void unlock(i64 place) {
+		self.isTaken.set(place, 0, MemoryOrder.SequentiallyConsistent);
+	}
+}
+
 /// What the poller's own thread and those of the pool share.
 class PollCore {
 	@closes private const PlatformPoller system;
+	private const PlaceLocks locks;
 	/// For each place, the handle that it watches, or -1, what it has heard and which use of the place this is, and its time. The use is in one
 	/// number with what was heard, so that an event of an earlier use never gets there, however late it comes.
 	private const AtomicArray<i64> handles;
@@ -123,7 +146,9 @@ class PollCore {
 
 	PollCore(i64 capacity, @send Function<PollInterest(PollPlace, Readiness)> work, JobPriority priority, i64 jobLimit, bool usesPool) {
 		AtomicArray<i64> handles = AtomicArray<i64>(capacity, -1);
+		PlaceLocks locks = PlaceLocks(capacity);
 		self.handles = handles;
+		self.locks = locks;
 		self.heard = AtomicArray<i64>(capacity, 0);
 		self.times = AtomicArray<i64>(capacity, I64_MAX);
 		self.work = work;
@@ -132,7 +157,7 @@ class PollCore {
 		self.jobs = usesPool ? JobQueue<PollPlace>(JobGroup(jobLimit), capacity, (PollPlace place, RunningJob running) => {
 			place.core.call(place);
 		}) : null;
-		self.system = PlatformPoller(handles);
+		self.system = PlatformPoller(handles, locks);
 	}
 
 	~PollCore() {
@@ -161,14 +186,19 @@ class PollCore {
 		while (!self.heard.trySet(place, had, (had | POLL_WANTS_READ) & ~POLL_MISSED_READ)) {
 			had = self.heard.get(place, MemoryOrder.Relaxed);
 		}
-		self.handles.set(place, handle, MemoryOrder.SequentiallyConsistent);
+		u32 use = PollCore.useOf(had);
+		i64 heard = 0;
+		self.locks.lock(place);
 		try {
-			u32 use = PollCore.useOf(had);
-			self.tellOf(place, use, self.system.add(handle, u32(place), use));
+			self.handles.set(place, handle, MemoryOrder.SequentiallyConsistent);
+			heard = self.system.add(handle, u32(place), use);
 		} catch (IError e) {
+			self.locks.unlock(place);
 			self.unwatch(place);
 			throw e;
 		}
+		self.locks.unlock(place);
+		self.tellOf(place, use, heard);
 	}
 
 	@noThrow @send void unwatch(i64 place) {
@@ -176,6 +206,7 @@ class PollCore {
 			return;
 		}
 		try {
+			self.locks.lock(place);
 			i64 handle = self.handles.get(place);
 			if (handle >= 0) {
 				self.handles.set(place, -1, MemoryOrder.SequentiallyConsistent);
@@ -185,7 +216,8 @@ class PollCore {
 				}
 				self.system.remove(handle, u32(place));
 			}
-		} catch (IError ignored) {}
+			self.locks.unlock(place);
+		} catch (IError noSuchPlace) {}
 	}
 
 	@inline private static u32 useOf(i64 had) {
@@ -200,20 +232,23 @@ class PollCore {
 
 	/// Has the place called when what its owner waits for comes. A handle that can't be asked for that is as good as at its end.
 	@send private void awaitNext(i64 place, PollInterest next) {
-		i64 handle = self.handles.get(place);
-		if (handle < 0) {
-			return;
-		}
-		u32 use = PollCore.useOf(self.heard.get(place, MemoryOrder.Acquire));
 		bool wantsRead = next == PollInterest.Read || next == PollInterest.ReadAndRoom;
 		bool wantsRoom = next == PollInterest.Room || next == PollInterest.ReadAndRoom;
+		i64 heard = 0;
+		self.locks.lock(place);
+		u32 use = PollCore.useOf(self.heard.get(place, MemoryOrder.Acquire));
 		try {
-			// After a read that was missed the place is called again, and says then what it waits for.
-			wantsRead = wantsRead && !self.tellMissedRead(place);
-			self.tellOf(place, use, self.system.awaitNext(handle, u32(place), use, wantsRead, wantsRoom));
-		} catch (PlatformError lost) {
-			self.tellOf(place, use, POLL_END);
+			i64 handle = self.handles.get(place);
+			if (handle >= 0) {
+				// After a read that was missed the place is called again, and says then what it waits for.
+				wantsRead = wantsRead && !self.tellMissedRead(place);
+				heard = self.system.awaitNext(handle, u32(place), use, wantsRead, wantsRoom);
+			}
+		} catch (IError lost) {
+			heard = POLL_END;
 		}
+		self.locks.unlock(place);
+		self.tellOf(place, use, heard);
 	}
 
 	/// Notes that the owner of a place wants to hear when there is something to read. If there was something while it didn't, this tells it now
@@ -246,12 +281,17 @@ class PollCore {
 		}
 	}
 
-	/// Tells a place what it hears of its handle in the use `use`. If that is over, nothing happens.
-	@send private void tellOf(i64 place, u32 use, i64 heard) {
+	/// Tells a place what it hears of its handle in the use `use`. If that is over, nothing happens. Returns false if it was only noted, so that
+	/// no call will say what the place waits for from now on.
+	@send private bool tellOf(i64 place, u32 use, i64 heard) {
 		i64 had = self.heard.get(place, MemoryOrder.Relaxed);
-		while (heard != 0 && PollCore.useOf(had) == use && !self.note(place, had, heard)) {
+		while (heard != 0 && PollCore.useOf(had) == use) {
+			if (self.note(place, had, heard)) {
+				return (PollCore.told(had, heard) & POLL_BUSY) != 0;
+			}
 			had = self.heard.get(place, MemoryOrder.Relaxed);
 		}
+		return true;
 	}
 
 	/// Adds `heard` to what a place `had` heard, and has it called unless that is about to happen. Returns false if it has something else by now.
@@ -363,8 +403,9 @@ class PollCore {
 			for (i64 i = 0; i < count; i += 1) {
 				PollEvent event = events[i];
 				i64 place = i64(event.place);
-				if (place < self.heard.length) {
-					self.tellOf(place, event.use, event.heard);
+				if (place < self.heard.length && !self.tellOf(place, event.use, event.heard)) {
+					// Windows tells of nothing more until it's asked again, and the place still wants to hear of the end.
+					self.awaitNext(place, PollInterest.Nothing);
 				}
 			}
 			// What comes while these are called has its turn after the next events.
