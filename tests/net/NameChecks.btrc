@@ -1,15 +1,27 @@
-import Library.Net.{DNS, SocketAddr, TCP};
+import Library.Net.{DNS, IPAddr, SocketAddr, TCP};
 import Library.System.Env;
 import Library.Testing.Expect;
 import NetChecks.Report;
 
+/// The addresses of `host` as texts.
+Vector<string> found(string host) {
+	return DNS.resolveAddrs(host, LIMIT_MS).map((addr) => {
+		switch (addr) {
+			case IPAddr.V4(v4):
+				return v4.toString();
+			case IPAddr.V6(v6):
+				return v6.toString();
+		}
+	});
+}
+
 void localhost() {
-	Vector<string> found = DNS.resolve("localhost", LIMIT_MS);
-	Expect.isFalse(found.isEmpty);
-	for each in found {
+	Vector<string> all = found("localhost");
+	Expect.isFalse(all.isEmpty);
+	for each in all {
 		Expect.isTrue(each == "127.0.0.1" || each == "::1", each);
 	}
-	TCPListener listener = TCPListener.bind(ownAddress(found[0] == "::1"));
+	TCPListener listener = TCPListener.bind(ownAddress(all[0] == "::1"));
 	try {
 		TCPStream client = TCPStream.connectHost("localhost", listener.localAddr().port, LIMIT_MS);
 		try {
@@ -24,8 +36,8 @@ void localhost() {
 }
 
 void addresses() {
-	Expect.equal(string.join(DNS.resolve("127.0.0.1"), " "), "127.0.0.1");
-	Expect.equal(string.join(DNS.resolve("::1"), " "), "::1");
+	Expect.equal(string.join(found("127.0.0.1"), " "), "127.0.0.1");
+	Expect.equal(string.join(found("::1"), " "), "::1");
 	Expect.equal(DNS.resolveEndpoints("[::1]", 80)[0].toString(), "[::1]:80");
 	// The system knows this one, which isn't an address by itself.
 	Expect.equal(DNS.resolveEndpoints("fe80::1%1", 80)[0].toString(), "[fe80::1%1]:80");
@@ -34,11 +46,11 @@ void addresses() {
 public void checkNames(Report report) {
 	report.check("names: localhost, and a connection to it", localhost);
 	report.check("names: the machine's own name", () => {
-		Expect.isFalse(DNS.resolve(Env.hostName(), LIMIT_MS).isEmpty);
+		Expect.isFalse(found(Env.hostName()).isEmpty);
 	});
 	report.check("names: a name that doesn't exist", () => {
 		Expect.equal(failureOf(() => {
-			DNS.resolve("no-such-name.invalid", LIMIT_MS);
+			found("no-such-name.invalid");
 		}), "not found");
 	});
 	report.check("names: addresses", addresses);

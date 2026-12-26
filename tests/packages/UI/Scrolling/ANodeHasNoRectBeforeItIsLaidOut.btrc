@@ -1,0 +1,164 @@
+//! Moved from test_ui_scrolling.Scrolling.
+
+import Library.Core.Collections.Handle;
+import Library.Testing.QASuite;
+import Library.Testing.Test;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+Handle<View> window(UISession session, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(made, width, height);
+	return made;
+}
+
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+string codes(Vector<QAViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	return codes.isEmpty ? "passes" : string.join(codes, " ");
+}
+
+@test void aNodeHasNoRectBeforeItIsLaidOut() {
+	Test.prints(["true", "false", "false", "true"]);
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		Handle<View> root = window(session, 320.0, 200.0);
+		Handle<View> gone = button(session, root, "gone");
+		session.sync();
+		Console.print(session.host.layout.frame.rectOf(session.tree, gone) != null);
+		session.host.destroySubtree(gone);
+		Handle<View> fresh = button(session, root, "fresh");
+		Console.print(session.host.layout.frame.rectOf(session.tree, gone) != null);
+		Console.print(session.host.layout.frame.rectOf(session.tree, fresh) != null);
+		session.sync();
+		Console.print(session.host.layout.frame.rectOf(session.tree, fresh) != null);
+	} finally {
+		session.close();
+	}
+}
+
+@test void aResizeErrorBelongsToTheFrameThatRanTheHandler() {
+	Test.prints(["nested frame finished", "window resized"]);
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		ControlHost host = session.host;
+		Handle<View> root = window(session, 320.0, 200.0);
+		Handle<View> child = button(session, root, "child");
+		host.onResized(root, (_node, _size) => { throw StateError("window resized"); });
+		host.onResized(child, (_node, _size) => {
+			@weak(host)?.syncFrame(320.0, 200.0);
+			Console.print("nested frame finished");
+		});
+		try { session.sync(); } catch (StateError error) { Console.print(error.message()); }
+		session.sync();
+	} finally {
+		session.close();
+	}
+}
+
+Handle<View> inside(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, width, height);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+Handle<View> scroller(UISession session, Handle<View> parent, string tag, ViewportMode mode, f64 content) {
+	Handle<View> made = inside(session, parent, ControlKind.Viewport, tag, 200.0, 100.0);
+	bool sideways = mode == ViewportMode.ScrollX;
+	session.tree.setMaxSize(made, 200.0, 100.0);
+	session.tree.setViewportMode(made, mode);
+	session.tree.setViewportContentSize(made, sideways ? content : 200.0, sideways ? 100.0 : content);
+	session.host.onScroll(made, (Handle<View> _node, f64 x, f64 y) => { Console.print(f"{tag} moved {i64(x)} {i64(y)}"); });
+	return made;
+}
+
+void scroll(UISession session, string name, Handle<View> node, f64 x, f64 y) {
+	Console.print(f"{name}: {session.dispatchEvent(UISyntheticEvent.Scroll(node, x, y))}");
+}
+
+@test void aScrollGoesOnToTheNearestContainerThatCanMove() {
+	Test.prints([
+		"list moved 0 30", "down on a label: true", "list moved 0 20", "as far as the list goes: true",
+		"page moved 0 30", "past its end: true", "strip moved 20 0", "page moved 0 5", "sideways and down: true",
+		"list moved 0 -10", "back: true", "strip moved 40 0", "to the end of the strip: true",
+		"with nowhere to go: false", "in a popover: false", "outside: false", "plot 1 2",
+		"on a canvas that takes it: true",
+	]);
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		Handle<View> root = window(session, 640.0, 400.0);
+		Handle<View> page = scroller(session, root, "page", ViewportMode.ScrollY, 1000.0);
+		Handle<View> list = scroller(session, page, "list", ViewportMode.ScrollY, 150.0);
+		Handle<View> strip = scroller(session, list, "strip", ViewportMode.ScrollX, 260.0);
+		Handle<View> title = inside(session, strip, ControlKind.Label, "title", 60.0, 20.0);
+		Handle<View> play = inside(session, strip, ControlKind.Button, "play", 60.0, 20.0);
+		Handle<View> plot = inside(session, list, ControlKind.Canvas, "plot", 60.0, 20.0);
+		Handle<View> menu = inside(session, page, ControlKind.Popover, "menu", 80.0, 40.0);
+		Handle<View> choice = inside(session, menu, ControlKind.Label, "choice", 60.0, 20.0);
+		Handle<View> alone = inside(session, root, ControlKind.Label, "alone", 60.0, 20.0);
+		session.sync();
+		scroll(session, "down on a label", title, 0.0, 30.0);
+		scroll(session, "as far as the list goes", play, 0.0, 30.0);
+		scroll(session, "past its end", title, 0.0, 30.0);
+		scroll(session, "sideways and down", title, 20.0, 5.0);
+		scroll(session, "back", title, 0.0, -10.0);
+		scroll(session, "to the end of the strip", title, 60.0, 0.0);
+		scroll(session, "with nowhere to go", title, 10.0, 0.0);
+		scroll(session, "in a popover", choice, 0.0, 10.0);
+		scroll(session, "outside", alone, 0.0, 10.0);
+		session.host.onScroll(plot, (Handle<View> _node, f64 x, f64 y) => { Console.print(f"plot {i64(x)} {i64(y)}"); });
+		scroll(session, "on a canvas that takes it", plot, 1.0, 2.0);
+	} finally {
+		session.close();
+	}
+}
+
+@test void aScrollMovesTheContentAsFarAsTheFingerAtEveryZoom() {
+	Test.prints([
+		"moved 0 10", "zoom 1, by 10: true, at 10", "moved 0 90", "zoom 1, by 1000: true, at 100", "moved 0 10",
+		"zoom 2, by 10: true, at 5", "moved 0 290", "zoom 2, by 1000: true, at 150", "zoom 0.5, by 10: false, at 0",
+		"zoom 0.5, by 1000: false, at 0",
+	]);
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		Handle<View> view = session.host.createNode(ControlKind.Viewport, "view");
+		session.tree.setPreferredSize(view, 200.0, 100.0);
+		session.tree.setMaxSize(view, 200.0, 100.0);
+		session.host.appendChild(window(session, 640.0, 400.0), view);
+		session.tree.setViewportMode(view, ViewportMode.PanZoom2D);
+		session.tree.setViewportContentSize(view, 400.0, 200.0);
+		session.host.onScroll(view, (_node, x, y) => { Console.print(f"moved {x} {y}"); });
+		session.sync();
+		Vector<f64> zooms = [1.0, 2.0, 0.5];
+		Vector<f64> ways = [10.0, 1000.0];
+		for zoom in zooms {
+			session.tree.setViewportCamera(view, 0.0, 0.0, zoom);
+			for y in ways {
+				bool taken = session.dispatchEvent(UISyntheticEvent.Scroll(view, 0.0, y));
+				Console.print(f"zoom {zoom}, by {y}: {taken}, at {session.tree.viewportScrollYOf(view)}");
+			}
+		}
+	} finally {
+		session.close();
+	}
+}

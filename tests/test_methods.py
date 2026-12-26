@@ -112,7 +112,8 @@ class Methods(Interop):
         built = self.package(
             'symbols = ["Shape_middle"]\n',
             "#include <stdint.h>\ntypedef struct { int32_t x; int32_t y; } Point;\ntypedef struct Shape Shape;\n"
-            "struct Shape { const struct { Point *(*middle)(Shape *This, Point *__ret, int32_t of); } *lpVtbl; };\n",
+            "struct Shape { const struct { Point *(*middle)(Shape *This, Point *__ret, int32_t of); } *lpVtbl; };\n"
+            "static inline void lamp_free(Shape *shape) { (void)shape; }\n",
             "void main() {}\n", RULES.replace("@extends(c)", "@extends(windows)").replace("^Lamp", "^Shape").replace('"Lamp"', '"Shape"'),
             check_only=True)
         self.assertEqual([], built.diagnostics)

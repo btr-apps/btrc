@@ -50,7 +50,7 @@ def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str
         (p.orig_idx, p, p.c_type, "", False) for p in fn.params if p.role != "objc_self"
     ]
     for p in fn.params:
-        if p.role in ("buffer", "text", "inout_buffer", "handle") and p.paired_idx >= 0:
+        if p.role in ("buffer", "text", "utf16", "inout_buffer", "handle") and p.paired_idx >= 0:
             lc = p.len_c_type or (orig.params[p.paired_idx].type.raw
                                   if orig and p.paired_idx < len(orig.params) else "")
             if lc:
@@ -118,6 +118,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
         cast = p.len_type != raw_i64 and (p.role == "inout_buffer" or bool(p.len_type) and fn.kind == "objc_msg")
         given = {"name": p.name, "op": fn.name, "elem": p.elem_type, "count": p.count, "raw_type": p.raw_type,
                  "max_val": most, "len_type": p.len_type,
+                 "own": wp("trueBool" if p.check == "own text" else "zeroBool"),
                  "length": wp("rangeLenCast" if cast else "rangeLen").format(len_type=p.len_type, name=p.name),
                  "zero": surf.part("cb", "valueZero").format(type=p.elem_type) if p.check == "out_struct"
                  else bshare.zero_literal(surf, p.elem_type or p.raw_type)}
@@ -175,7 +176,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
     if rt_guards:
         zr = bshare.rt_zero_return(surf, fn, outs, struct_types)
         body_lines.extend(wp("rtGuard").format(missing=each, ret_zero=zr) for each in rt_guards)
-    body_lines.extend(commits)
+    body_lines.extend([*commits, *(surf.part("cb", "runs").format(name=each) for each in fn.runs)])
     if fn.status.get("check") == "endErrno":
         body_lines.append(wp("clearErrno"))
     if fn.raw_result == surf.part("module", "rawVoid"):

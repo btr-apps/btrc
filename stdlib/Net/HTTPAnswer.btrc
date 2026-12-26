@@ -1,0 +1,255 @@
+//! HTTPAnswer: what a server says after its handler has returned: an answer that comes later, and streams of events.
+
+import Library.Core.Bytes.ByteQueue;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue};
+import Library.Net.HTTP;
+import Library.System.Poller;
+
+/// How many bytes may wait for one client. One that reads so slowly that more pile up is let go, or it would take the memory of the others.
+const i64 HTTP_OUTBOX_BYTES = 1048576;
+
+/// Something that takes one message after the other from any thread, such as an `HTTPEvents` or a `WebSocketSender`.
+public interface IMessageSender {
+	/// Sends `text`, and returns false once nobody is there any more.
+	@send bool send(string text);
+}
+
+/// Something that the app has said to a client: a text or bytes. `kind` tells the protocol what it is.
+struct HTTPMessage {
+	const u8 kind;
+	const string? text;
+	MemoryRange<u8>? bytes;
+
+	i64 length() {
+		MemoryRange<u8>? bytes = self.bytes;
+		return bytes == null ? (self.text || "").length : bytes.length;
+	}
+}
+
+/// What threads of the program have for one client, until its connection takes it.
+class HTTPOutbox {
+	private const BlockingQueue<HTTPMessage> messages = BlockingQueue<HTTPMessage>();
+	/// How many bytes wait.
+	private const Atomic<i64> waiting = Atomic<i64>(0);
+	/// Whether nothing more is taken, because the client is gone or the app has ended it, and whether so much has piled up that the client
+	/// was given up.
+	private const Atomic<bool> closed = Atomic<bool>(false);
+	private const Atomic<bool> full = Atomic<bool>(false);
+	private const PollPlace place;
+
+	HTTPOutbox(PollPlace place) {
+		self.place = place;
+	}
+
+	@noThrow @realtime @send bool isClosed { get => self.closed.get(); }
+
+	@noThrow @realtime @send bool isFull { get => self.full.get(); }
+
+	/// How many bytes wait at most.
+	@noThrow @realtime @send i64 length { get => self.waiting.get(); }
+
+	/// Adds a message. Returns false if it isn't sent.
+	@send bool put(@exclusive HTTPMessage message) {
+		if (self.closed.get()) {
+			return false;
+		}
+		i64 length = message.length();
+		bool fits = self.waiting.add(length) <= HTTP_OUTBOX_BYTES - length;
+		if (fits) {
+			self.messages.push(message);
+		} else {
+			self.full.set(true);
+			self.closed.set(true);
+		}
+		self.place.call();
+		return fits;
+	}
+
+	/// The next message, or null if none waits. Only the connection calls this.
+	@send @exclusive HTTPMessage? take() {
+		HTTPMessage? message = self.messages.tryPop();
+		if (message != null) {
+			self.waiting.add(-message.length());
+		}
+		return message;
+	}
+
+	/// Takes nothing more. What waits still goes out.
+	@send void close() {
+		if (self.closed.trySet(false, true)) {
+			self.place.call();
+		}
+	}
+}
+
+/// Puts the messages of an outbox into the output of a connection, a long one bit by bit.
+class HTTPOutboxReader {
+	const HTTPOutbox outbox;
+	private string? text = null;
+	private i64 length = 0;
+	/// The bytes of the message, unless it's a text that hasn't begun yet.
+	private MemoryRange<u8>? bytes = null;
+	/// What is left of the message.
+	i64 left { get; private set; } = 0;
+
+	HTTPOutboxReader(HTTPOutbox outbox) {
+		self.outbox = outbox;
+	}
+
+	/// The message that begins now, or null if there is none.
+	HTTPMessage? begin() {
+		HTTPMessage? message = self.outbox.take();
+		self.bytes = message == null ? null : message.bytes;
+		self.length = message == null ? 0 : message.length();
+		self.text = message == null ? null : message.text;
+		self.left = self.length;
+		return message;
+	}
+
+	/// How many bytes of the message have gone out.
+	i64 begun { get => self.length - self.left; }
+
+	/// Puts the next bytes of the message at the end of `output`, up to `most`, and returns where they are there.
+	MemoryRange<u8> moveTo(ByteQueue output, i64 most) {
+		i64 count = Math.min(most, self.left);
+		MemoryRange<u8> room = output.room(count).sliceTo(count);
+		string? text = self.text;
+		if (text != null && count == text.length) {
+			text.copyIntoRange(room);
+		} else {
+			MemoryRange<u8> bytes = self.bytes || (text || "").toBytes();
+			self.bytes = bytes;
+			room.copyFrom(bytes.subrange(bytes.length - self.left, count));
+		}
+		output.keep(count);
+		self.left -= count;
+		return room;
+	}
+
+	/// Whether everything has gone out and nothing more will come.
+	bool isOver { get => self.left == 0 && self.outbox.isClosed && self.outbox.length == 0; }
+}
+
+/// What an `HTTPAnswer` and the connection share.
+class HTTPAnswerSlot {
+	const AtomicSlot<HTTPResponse> response = AtomicSlot<HTTPResponse>();
+	/// Whether an answer was given, or nobody waits for one any more.
+	const Atomic<bool> isOver = Atomic<bool>(false);
+	/// Whether the app has let go of its side without an answer.
+	const Atomic<bool> isAbandoned = Atomic<bool>(false);
+	private const PollPlace place;
+
+	HTTPAnswerSlot(PollPlace place) {
+		self.place = place;
+	}
+
+	@send bool give(@exclusive HTTPResponse response) {
+		if (!self.isOver.trySet(false, true)) {
+			return false;
+		}
+		self.response.tryPut(response);
+		self.place.call();
+		return true;
+	}
+
+	@send void abandon() {
+		if (self.isOver.trySet(false, true)) {
+			self.isAbandoned.set(true);
+			self.place.call();
+		}
+	}
+}
+
+/// The answer to one request of a route of `HTTPRoutes.later`, for whichever thread has it in the end:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.Task;
+/// import Library.Net.{HTTP, HTTPRoutes};
+///
+/// void main() {
+/// 	HTTPRoutes routes = HTTPRoutes();
+/// 	routes.later(HTTPMethod.Get, "/sum", (request, answer) => {
+/// 		spawn(() => {
+/// 			answer.send(HTTPResponse.withText(200, "42"));
+/// 		});
+/// 	});
+/// }
+/// ```
+///
+/// If the program lets go of it without an answer, the client gets one with status 500, and after the server's time limit one with 504.
+public class HTTPAnswer {
+	private const HTTPAnswerSlot slot;
+
+	HTTPAnswer(HTTPAnswerSlot slot) {
+		self.slot = slot;
+	}
+
+	~HTTPAnswer() {
+		try {
+			self.slot.abandon();
+		} catch (IError ignored) {}
+	}
+
+	/// Sends `response`. Returns false if there was an answer already, or if the client is gone.
+	@send public bool send(@exclusive HTTPResponse response) {
+		return self.slot.give(response);
+	}
+
+	/// Whether somebody still waits for the answer.
+	@send public bool isOpen { get => !self.slot.isOver.get(); }
+}
+
+/// A stream of events to one client (`text/event-stream`, which a browser reads with `EventSource`). It goes on until the client leaves, the
+/// app calls `close` or lets go of this object.
+public class HTTPEvents implements IMessageSender {
+	private const HTTPOutbox outbox;
+
+	HTTPEvents(HTTPOutbox outbox) {
+		self.outbox = outbox;
+	}
+
+	~HTTPEvents() {
+		try {
+			self.outbox.close();
+		} catch (IError ignored) {}
+	}
+
+	/// Sends an event with the data `text`, from any thread and without waiting. Returns false once the client is gone. A client that reads so
+	/// slowly that a mebibyte waits for it counts as gone.
+	@send public bool send(string text) {
+		return self.sendEvent(text);
+	}
+
+	/// The same for an event with a name, or with an id that the browser tells the server after it has lost the connection, in the header
+	/// `Last-Event-ID`.
+	@send public bool sendEvent(string text, string name = "", string id = "") {
+		Vector<string> lines = Vector<string>();
+		if (!name.isEmpty) {
+			lines.push(f"event: {HTTPEvents.oneLine(name)}\n");
+		}
+		if (!id.isEmpty) {
+			lines.push(f"id: {HTTPEvents.oneLine(id)}\n");
+		}
+		// All three line ends count in this format, so no text can end its event early.
+		for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+			lines.push(f"data: {line}\n");
+		}
+		lines.push("\n");
+		return self.outbox.put(HTTPMessage(0, string.join(lines, ""), null));
+	}
+
+	@send private static string oneLine(string text) {
+		if (text.indexOf("\n") >= 0 || text.indexOf("\r") >= 0) {
+			throw InvalidArgumentError("the name and the id of an event have one line");
+		}
+		return text;
+	}
+
+	/// Whether the client is still there, as far as anybody knows.
+	@send public bool isOpen { get => !self.outbox.isClosed; }
+
+	/// Ends the stream after what was sent. A browser connects again after this, unless it was told not to.
+	@send public void close() {
+		self.outbox.close();
+	}
+}

@@ -1,0 +1,174 @@
+//! Moved from test_testing_tools.Measurements.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.System.ProcessMetrics;
+import Library.Testing.Measure;
+import Library.Testing.QASuite;
+import Library.Testing.Test;
+import Library.Testing.UIWatchdog;
+
+void show(Vector<QAViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	Console.print(codes.isEmpty ? "passes" : string.join(codes, " "));
+}
+
+@test void aBudgetFailsWhenWhatItAsksForWasNotMeasured() {
+	Test.prints(["frame_time_not_measured frame_allocs_not_measured rss_not_measured", "passes", "frame_allocs", "passes"]);
+	QABudget budget = QABudget(120.0);
+	show(budget.evaluate(null, null, null, 0));
+	show(QABudget(120.0, maxFrameAllocs = null, maxRSSBytes = 0).evaluate(1000000, null, null, 0));
+	show(budget.evaluate(1000000, 3, 1000, 0));
+	show(budget.evaluate(1000000, 0, 1000, 0));
+}
+
+void beatFromFour(WatchdogSender shown) {
+	Vector<i64> threads = [1, 2, 3, 4];
+	parallel for _thread in threads {
+		for (i64 i = 0; i < 200000; i += 1) {
+			shown.beat(i);
+		}
+	}
+}
+
+/// Four threads beat at the same time, while the watchdog's own looks.
+void manyThreads() {
+	UIWatchdog busy = UIWatchdog(200, 1);
+	try {
+		for (i64 round = 0; round < 2; round += 1) {
+			beatFromFour(busy.sender);
+			Console.print(f"{busy.stallCount}");
+			Clock.sleepMillis(400);
+			Console.print(f"{busy.stallCount}");
+		}
+		busy.beat(1);
+		Console.print(f"{busy.stallCount} {busy.stallEvents()[1].stallDurationNanos >= 400000000} {busy.droppedEventCount}");
+	} finally {
+		busy.close();
+	}
+}
+
+@test void aHeartbeatNeverWaits() {
+	Test.prints([
+		"300 44 256 0 255 100000000", "301 300 212", "true false 1 30000000", "1 90000000 7 90000000", "0", "1", "1",
+		"2", "2 true 0",
+	]);
+	// Only heartbeats, and nobody looks: more stalls end than fit.
+	UIWatchdog dog = UIWatchdog(10, 100000);
+	try {
+		for (i64 i = 0; i < 301; i += 1) {
+			dog.beatAt(1 + i * 100000000, i);
+		}
+		Vector<StallEvent> found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {dog.droppedEventCount} {found.length} {found[0].frameIndex} {found[255].frameIndex} {found[255].stallDurationNanos}");
+		// Now there is room again.
+		dog.beatAt(1 + 301 * 100000000, 301);
+		found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {found[found.length - 1].frameIndex} {found.length}");
+	} finally {
+		dog.close();
+	}
+	// A look finds the stall, and the heartbeat that ends it gives it its length.
+	UIWatchdog looked = UIWatchdog(10, 100000);
+	try {
+		looked.beatAt(1000, 7);
+		Console.print(f"{looked.pollOnce(20001000)} {looked.pollOnce(30001000)} {looked.stallCount} {looked.maxStallNanos}");
+		looked.beatAt(90001000, 8);
+		Console.print(f"{looked.stallCount} {looked.stallEvents()[0].stallDurationNanos} {looked.stallEvents()[0].frameIndex} {looked.maxStallNanos}");
+	} finally {
+		looked.close();
+	}
+	manyThreads();
+}
+
+string counted(ProcessSnapshot sample) {
+	return JSON.stringify((JSON.asObject(sample.toJSONValue()) || Map<string, JSONValue>())["heap_allocs"] || JSONValue.Text("nothing"));
+}
+
+@test void aProcessSaysWhenNobodyCountedItsAllocations() {
+	Test.prints(["null 10 0", "true false", "true false false"]);
+	ProcessSnapshot alone = ProcessMetrics.sample();
+	ProcessSnapshot before = ProcessMetrics.sample(10);
+	ProcessSnapshot after = ProcessMetrics.sample(25);
+	Console.print(f"{counted(alone)} {counted(before)} {counted(ProcessMetrics.sample(0))}");
+	Console.print(f"{ProcessMetrics.diff(before, after).allocDelta == 15} {ProcessMetrics.diff(before, alone).allocDelta == -10}");
+	ProcessSnapshot none = ProcessSnapshot(1, 2, 3);
+	Console.print(f"{none == ProcessSnapshot(1, 2, 3)} {none == ProcessSnapshot(1, 2, 3, 0)} {ProcessDelta(1, 2, 3, 0) == ProcessDelta(1, 2, 3, null)}");
+}
+
+@test void aStallIsAsLongAsTheAppWasStuck() {
+	Test.prints(["0", "1 2 300000000 300000000", "1", "1 7 true true"]);
+	UIWatchdog given = UIWatchdog(25, 1000);
+	try {
+		given.beatAt(1000000000, 1);
+		given.beatAt(1010000000, 2);
+		Console.print(given.stallCount);
+		given.beatAt(1310000000, 3);
+		given.beatAt(1320000000, 4);
+		StallEvent only = given.stallEvents()[0];
+		Console.print(f"{given.stallCount} {only.frameIndex} {only.stallDurationNanos} {given.maxStallNanos}");
+		given.pause();
+		given.beatAt(9000000000, 5);
+		Console.print(given.stallCount);
+	} finally {
+		given.close();
+	}
+	UIWatchdog live = UIWatchdog(25, 5);
+	try {
+		live.beat(7);
+		Clock.sleepMillis(150);
+		live.beat(8);
+		StallEvent stuck = live.stallEvents()[0];
+		Console.print(f"{live.stallCount} {stuck.frameIndex} {stuck.stallDurationNanos >= 150000000} {live.isMeasuring}");
+	} finally {
+		live.close();
+	}
+}
+
+(WatchdogSender, @send Function<Vector<StallEvent>()>) work() {
+	UIWatchdog dog = UIWatchdog(10, 100000);
+	try {
+		WatchdogSender sender = dog.sender;
+		Vector<i64> frames = [1, 2];
+		parallel for frame in frames { sender.beatAt(1000000, frame); }
+		Console.print(dog.pollOnce(21000000));
+		return (sender, dog.reader());
+	} finally {
+		dog.close();
+	}
+}
+
+@test void aWorkerCanRecordAHeartbeat() {
+	Test.prints(["true", "1 20000000"]);
+	var (sender, read) = work();
+	sender.beatAt(91000000, 3);
+	Vector<StallEvent> stalls = read();
+	Console.print(f"{stalls.length} {stalls[0].stallDurationNanos}");
+}
+
+class Node {
+	public i64 id;
+	public Node(i64 id) { self.id = id; }
+}
+
+i64 make(i64 count) {
+	i64 before = Measure.allocations();
+	for (i64 i = 0; i < count; i += 1) {
+		Node(i);
+	}
+	return Measure.allocations() - before;
+}
+
+@test void allocationsAreCountedForEachThread() {
+	Test.prints(["0 100", "1000", "true"]);
+	Console.print(f"{make(0)} {make(100)}");
+	i64 before = Runtime.allocationCount();
+	Task<i64> other = spawn(() => make(1000));
+	Console.print(other.join());
+	Console.print(Runtime.allocationCount() - before < 1000);
+}

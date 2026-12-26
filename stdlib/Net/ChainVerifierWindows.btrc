@@ -101,17 +101,12 @@ X509VerifyStatus windowsPolicyStatus(u32 error) {
 /// Windows uses only what it has or has fetched before, since going to the network could take longer than a handshake may. So it doesn't find a
 /// root that is newer than its own list (most are in `crypt32.dll`) until it has updated that.
 class WindowsChainVerifier implements ICertificateVerifier {
-	/// Whose roots count: the system's own if it is null.
-	private const CertChainEngine? engine;
-
-	/// Another `engine` than the system's is for tests, which can't add a root to the machine.
-	WindowsChainVerifier(CertChainEngine? engine = null) {
-		self.engine = engine;
-	}
+	WindowsChainVerifier() {}
 
 	/// Has the system build a chain from the peer's certificates to a root that it trusts for `usages`, or the best that it finds. Null if it
-	/// finds none. The caller has to free it.
-	CERT_CHAIN_CONTEXTView? chainOf(CertStore store, Vector<const MemoryRange<u8>> certChainDER, i64 nowUnixSeconds, Vector<string> usages) {
+	/// finds none. The caller has to free it. The roots are those of `engine`, or the system's own if that is null. Another one is for tests,
+	/// which can't add a root to the machine.
+	static CERT_CHAIN_CONTEXTView? chainOf(CertChainEngine? engine, CertStore store, Vector<const MemoryRange<u8>> certChainDER, i64 nowUnixSeconds, Vector<string> usages) {
 		for (i64 i = 1; i < certChainDER.length; i += 1) {
 			CertAddEncodedCertificateToStore(store, u32(X509_ASN_ENCODING()), certChainDER[i], u32(CERT_STORE_ADD_ALWAYS()));
 		}
@@ -124,7 +119,7 @@ class WindowsChainVerifier implements ICertificateVerifier {
 		wanted.RequestedUsage.Usage.rgpszUsageIdentifier = usages;
 		CERT_CONTEXTView leaf = CertCreateCertificateContext(u32(X509_ASN_ENCODING()), certChainDER[0]);
 		try {
-			return CertGetCertificateChain(self.engine, leaf, now, store, wanted, u32(CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL()));
+			return CertGetCertificateChain(engine, leaf, now, store, wanted, u32(CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL()));
 		} finally {
 			CertFreeCertificateContext(leaf);
 		}
@@ -146,7 +141,7 @@ class WindowsChainVerifier implements ICertificateVerifier {
 		return said.dwError;
 	}
 
-	private void requireTrusted(CertStore store, Vector<const MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
+	private static void requireTrusted(CertChainEngine? engine, CertStore store, Vector<const MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
 		Vector<string> usages = [];
 		if (requireServerAuth) {
 			usages.push(OID_EKU_SERVER_AUTH);
@@ -154,7 +149,7 @@ class WindowsChainVerifier implements ICertificateVerifier {
 		if (requireClientAuth) {
 			usages.push(OID_EKU_CLIENT_AUTH);
 		}
-		CERT_CHAIN_CONTEXTView? chain = self.chainOf(store, certChainDER, nowUnixSeconds, usages);
+		CERT_CHAIN_CONTEXTView? chain = WindowsChainVerifier.chainOf(engine, store, certChainDER, nowUnixSeconds, usages);
 		try {
 			u32 errors = chain == null ? u32(CERT_TRUST_IS_PARTIAL_CHAIN()) : chain.TrustStatus.dwErrorStatus;
 			if (chain == null || errors != 0) {
@@ -174,13 +169,16 @@ class WindowsChainVerifier implements ICertificateVerifier {
 		}
 	}
 
-	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+	/// What `verifyPeerChain` does, with the roots of `engine`, as for `chainOf`.
+	@exclusive static X509Certificate verifyWith(CertChainEngine? engine, @exclusive const MemoryRange<u8> chain, string serverName, i64? nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
 		i64 now = nowUnixSeconds || Clock.unixSeconds();
-		X509Certificate leaf = checkedPeerLeaf(certChainDER, serverName, now, requireServerAuth, requireClientAuth);
+		// The certificate that the caller gets has nothing in common with what the system is asked about.
+		X509Certificate leaf = checkedPeerLeaf(splitPeerChain(chain), serverName, now, requireServerAuth, requireClientAuth);
+		Vector<const MemoryRange<u8>> certChainDER = splitPeerChain(chain.clone());
 		try {
 			WinCertStoreGuard others = WinCertStoreGuard(CertOpenStore("Memory", 0, 0, 0, null));
 			try {
-				self.requireTrusted(others.handle(), certChainDER, serverName, now, requireServerAuth, requireClientAuth);
+				WindowsChainVerifier.requireTrusted(engine, others.handle(), certChainDER, serverName, now, requireServerAuth, requireClientAuth);
 			} finally {
 				others.close();
 			}
@@ -188,5 +186,9 @@ class WindowsChainVerifier implements ICertificateVerifier {
 			throw TLSCertificateError(f"can't check the peer's certificate chain: {e.message()}", X509VerifyStatus.UntrustedRoot, TLSAlertDescription.InternalError);
 		}
 		return leaf;
+	}
+
+	@exclusive @send public X509Certificate verifyPeerChain(@exclusive const MemoryRange<u8> chain, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		return WindowsChainVerifier.verifyWith(null, chain, serverName, nowUnixSeconds, requireServerAuth, requireClientAuth);
 	}
 }

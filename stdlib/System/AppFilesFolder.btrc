@@ -1,0 +1,71 @@
+//! The files that an app brings, on the systems that keep them in a folder.
+
+import Library.Core.Bytes.ByteStream;
+import Library.System.{CurrentTarget, Directory, ExecutablePathBackend, File, Path, TargetOS};
+
+/// The folder beside a program with the files that it brings.
+const string BESIDE = "Files";
+
+/// The folder with the app's files. A packed app for macOS or Linux has it where the system keeps such files. In every other app, and
+/// for a program as `btrc-build` leaves it, it's beside the program.
+string appFolder() {
+	string program = currentExecutablePath();
+	string folder = Path.parent(program);
+	string packed = "";
+	if (currentTargetOS() == TargetOS.MacOS) {
+		packed = Path.joinAll([Path.parent(folder), "Resources", BESIDE]);
+	} else if (currentTargetOS() == TargetOS.Linux) {
+		packed = Path.joinAll([Path.parent(folder), "share", Path.fileName(program)]);
+	}
+	return !packed.isEmpty && File.exists(packed) ? packed : Path.join(folder, BESIDE);
+}
+
+string placeOf(string name) {
+	return Path.join(appFolder(), name);
+}
+
+bool isFileAt(string path) {
+	return File.exists(path) && File.info(path).isFile;
+}
+
+bool hasAppFile(string name) {
+	return Path.isSafeRelative(name) && isFileAt(placeOf(name));
+}
+
+/// The names of all files that the app brings, in the order of the alphabet.
+Vector<string> appFileNames() {
+	string folder = appFolder();
+	Vector<string> names = [];
+	if (File.exists(folder)) {
+		names = namesIn(folder, "");
+		names.sort();
+	}
+	return names;
+}
+
+/// The files in `folder`, with `prefix` before each name. `btrc-build` makes a link for each file and folder that btrc.toml names, and
+/// those are followed. A link to a folder within one of these isn't, as when the app is packed.
+Vector<string> namesIn(string folder, string prefix, bool followsFolders = true) {
+	Vector<string> names = [];
+	for entry in Directory.walk(folder) {
+		string name = prefix + Path.relativeTo(entry.path, folder).replace("\\", "/");
+		if (isFileAt(entry.path)) {
+			names.push(name);
+		} else if (entry.isSymlink && followsFolders && File.exists(entry.path)) {
+			names.extend(namesIn(File.realPath(entry.path), f"{name}/", false));
+		}
+	}
+	return names;
+}
+
+string? appFilePath(string name) {
+	return placeOf(name);
+}
+
+IByteStream openAppFile(string name) {
+	return File.openRead(placeOf(name));
+}
+
+MemoryRange<u8> readAppFile(string name) {
+	return File.readBytes(placeOf(name));
+}

@@ -1,0 +1,70 @@
+//! HTTPUpload: takes the body of a request piece by piece as it comes, so that it never has to fit into memory.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPFiles;
+
+/// What a route of `HTTPRoutes.upload` makes for each request. A server calls it for one piece after the other, never on two threads at once.
+public interface IHTTPUpload {
+	/// Takes the next bytes of the body. They are gone after this call, so whatever is needed later is copied.
+	void receive(const MemoryRange<u8> bytes);
+
+	/// The answer, once all bytes have come.
+	HTTPResponse finish();
+
+	/// Hears that the rest of the body won't come: the client is gone, or there was an error. `finish` isn't called then.
+	void cancel();
+}
+
+/// An upload made of functions, or one that goes into a file.
+///
+/// ```btrc
+/// import Library.Core.Bytes.Hex;
+/// import Library.Crypto.SHA256;
+/// import Library.Net.{HTTP, HTTPRoutes, HTTPUpload};
+///
+/// void main() {
+/// 	HTTPRoutes routes = HTTPRoutes();
+/// 	routes.upload(HTTPMethod.Post, "/digest", (request) => {
+/// 		SHA256 digest = SHA256();
+/// 		return HTTPUpload((bytes) => {
+/// 			digest.update(bytes);
+/// 		}, () => HTTPResponse.withText(200, Hex.encode(digest.finish())));
+/// 	});
+/// }
+/// ```
+public class HTTPUpload implements IHTTPUpload {
+	private const Function<void(const MemoryRange<u8>)> receiving;
+	private const Function<HTTPResponse()> finishing;
+	private const Function<void()>? cancelling;
+
+	/// Calls `receive` with each piece, and `finish` for the answer, or else `cancel`.
+	public HTTPUpload(Function<void(const MemoryRange<u8>)> receive, Function<HTTPResponse()> finish, Function<void()>? cancel = null) {
+		self.receiving = receive;
+		self.finishing = finish;
+		self.cancelling = cancel;
+	}
+
+	/// Writes the body into the file `name` in `folder`, and answers with what `finish` returns. The file appears, or takes the place of the
+	/// old one, only once all of it is there.
+	///
+	/// `name` may come from the request: a name that leads out of `folder`, by itself or through a link, is refused with status 400. How many
+	/// bytes the file may have is a matter of the route.
+	public static IHTTPUpload toFile(string folder, string name, Function<HTTPResponse()> finish) {
+		return HTTPFileUpload(folder, name, finish);
+	}
+
+	public void receive(const MemoryRange<u8> bytes) {
+		self.receiving(bytes);
+	}
+
+	public HTTPResponse finish() {
+		return self.finishing();
+	}
+
+	public void cancel() {
+		Function<void()>? cancelling = self.cancelling;
+		if (cancelling != null) {
+			cancelling();
+		}
+	}
+}

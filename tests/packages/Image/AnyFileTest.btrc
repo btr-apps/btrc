@@ -1,0 +1,27 @@
+//! Moved from test_image_drawing.AnyFile.
+
+import Library.Image.{Color, Image, JPEGCodec, PNGCodec, QOICodec, TIFFCodec};
+import Library.Testing.Test;
+
+@test void aFileIsOpenedByWhatItBeginsWith() {
+	Test.prints([
+		"16 x 8, true, limited", "16 x 8, true, limited", "16 x 8, true, limited", "16 x 8, true, limited",
+		"this is no picture that can be read: PNG, JPEG, QOI and TIFF files can",
+		"this is no picture that can be read: PNG, JPEG, QOI and TIFF files can",
+		"this is no picture that can be read: PNG, JPEG, QOI and TIFF files can",
+	]);
+	Image image = Image.allocate(16, 8);
+	image.fill(Color(200, 40, 90, 255));
+	Vector<MemoryRange<u8>> files = [PNGCodec.encode(image), JPEGCodec.encode(image), QOICodec.encode(image), TIFFCodec.encode(image)];
+	for file in files {
+		Image again = Image.decode(file);
+		Color color = again.colorAt(9, 5);
+		bool near = Math.abs(i64(color.r) - 200) <= 3 && Math.abs(i64(color.g) - 40) <= 3 && Math.abs(i64(color.b) - 90) <= 3;
+		string limit = "no limit";
+		try { Image.decode(file, 100); } catch (OutOfMemory e) { limit = "limited"; }
+		Console.print(f"{again.width} x {again.height}, {near}, {limit}");
+	}
+	for bytes in [MemoryRange.allocate<u8>(0), "G".toBytes(), "GIF89a....".toBytes()] {
+		try { Image.decode(bytes); Console.print("accepted"); } catch (FormatError e) { Console.print(e.message()); }
+	}
+}

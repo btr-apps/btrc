@@ -1,0 +1,12 @@
+//! Moved from test_functions.FunctionEffectsAndRealtime.
+
+i64 plain(i64 x) { return x; }
+
+void bad() {
+	@realtime Function<i64(i64)> f = plain; // 35: error E0103: expected @realtime Function<i64(i64)>, found Function<i64(i64)>
+}
+
+/// Reversing effect subtyping or breaking Vector invariance is rejected with E0103.
+void effectSubtypingAndInvariance2() {
+	Console.print(i64(0));
+}

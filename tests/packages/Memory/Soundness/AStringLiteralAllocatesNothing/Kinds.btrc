@@ -1,0 +1,3 @@
+
+        public class Kinds { @inline public static string of(i64 n) { return n == 0 ? "none" : "some text"; } }
+        

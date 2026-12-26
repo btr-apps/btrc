@@ -19,7 +19,7 @@ import Library.Geometry.Rect;
 import Library.Testing.Measure;
 import Library.UI.Input.HeldKeys;
 import Library.UI.Inspection;
-import Library.UI.Items.{ItemLayout, ScrollPosition};
+import Library.UI.Items.{ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
@@ -35,6 +35,9 @@ string selected(StateList<string> list, Selection selection) {
 	}
 	return f"{selection.length}:{all}";
 }
+
+/// The text in a row.
+string textIn(UISession session, Handle<View> row) { return string.join(textsIn(session.tree, row, []), " "); }
 
 StateList<string> named(i64 count) {
 	StateList<string> list = StateList<string>();
@@ -205,7 +208,7 @@ string look(UISession session, View list, Vector<f64> heights) {
 	f64 end = rows.isEmpty ? 0.0 : rows[0].frame.y;
 	string first = "";
 	for row in rows {
-		Vector<string> lines = row.text.split("\\n");
+		Vector<string> lines = textIn(session, row.handle).split("\\n");
 		f64 height = heights[lines.length - 1];
 		isRight = isRight && Math.abs(row.frame.y - end) < 0.001 && Math.abs(row.frame.height - height) <= 1.0;
 		end += row.frame.height;
@@ -283,10 +286,11 @@ string seen(UISession session, View list, string end) {
 	bool isRight = true;
 	for node in session.inspectTree() {
 		if (node.parentHandle == list.handle && node.visible && node.frame.y > -20.0 && node.frame.y < 200.0) {
-			isRight = isRight && node.text.endsWith(end);
+			string text = textIn(session, node.handle);
+			isRight = isRight && text.endsWith(end);
 			if (node.frame.y < top) {
 				top = node.frame.y;
-				first = node.text;
+				first = text;
 			}
 		}
 	}
@@ -354,7 +358,14 @@ void main() {
 				isRight = isRight && some.length == 20000;
 			}
 			Console.print(f"from place to place: all right {isRight}");
-			// The item that is asked for comes with the filter, which hasn't found it yet.
+			// The item that is asked for comes with the filter, which hasn't found it yet. How far the scrolls above have come depends on the
+			// threads, and one that is far away comes to the middle, so the view goes to the end first.
+			while (some.isRunning) {
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 4000000.0));
+			session.sync();
 			end.value = "5";
 			position.scrollTo(list.keyAt(195));
 			session.sync();

@@ -257,7 +257,7 @@ struct TextWriter {
 			if (self.room == 0 || self.room - count > Math.max(MAX_SPARE_ROOM, count / 4)) {
 				self.move(count);
 			}
-			self.text.bytes = count;
+			self.text.endAt(count);
 		}
 		return self.text;
 	}

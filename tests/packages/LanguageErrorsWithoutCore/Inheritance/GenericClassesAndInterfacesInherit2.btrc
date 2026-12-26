@@ -1,0 +1,61 @@
+//! Moved from test_inheritance.Inheritance.
+
+interface IStore<T> {
+	T load();
+	void save(T value);
+}
+
+class Box<T> implements IStore<T> {
+	public T value;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public T load() {
+		return self.value;
+	}
+
+	public void save(T value) {
+		self.value = value;
+	}
+
+	public T get() {
+		return self.value;
+	}
+}
+
+class Counted<T> extends Box<T> {
+	public i64 loads = 0;
+
+	public Counted(T value) {
+		super(value);
+	}
+
+	public override T load() {
+		self.loads = self.loads + 1;
+		return super.load();
+	}
+}
+
+class Whole extends Counted<i64> {
+	public Whole() {
+		super(40);
+	}
+
+	public override i64 get() {
+		return self.value + 2;
+	}
+}
+
+i64 read(IStore<i64> store) {
+	return store.load();
+}
+
+T first<T>(Box<T> box) {
+	return box.get();
+}
+
+void genericClassesAndInterfacesInherit2() {
+	IStore<f64> wrong = Counted<i64>(1); // 22: error E0103: expected IStore<f64>, found Counted<i64>
+}
