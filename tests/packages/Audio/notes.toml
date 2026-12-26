@@ -43,6 +43,7 @@
 "test_audio_recording.RecorderTests.test_a_recording_that_cant_be_or_ends_with_something_else_says_so" = ["Audio aRecordingThatCantBeOrEndsWithSomethingElseSaysSo"]
 "test_audio_recording.LastWriteTests.test_a_file_is_whole_up_to_the_last_part_after_a_crash" = ["Audio aFileIsWholeUpToTheLastPartAfterACrash"]
 "test_audio_recording.LastWriteTests.test_the_end_of_the_program_writes_the_last_sample" = ["Audio theEndOfTheProgramWritesTheLastSample"]
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_a_stream_that_nobody_closes_is_refused" = ["AudioErrors aStreamThatNobodyClosesIsRefused"]
 "test_audio_apps.AppTests.test_a_play_button_for_a_file" = ["AudioApps aPlayButtonForAFile"]
 "test_audio_apps.AppTests.test_a_synth_with_a_knob_and_a_list_of_devices" = ["AudioApps aSynthWithAKnobAndAListOfDevices"]
 "test_audio_apps.AppTests.test_a_guitar_amplifier_asks_for_the_microphone_and_plays_with_the_least_delay" = ["AudioApps aGuitarAmplifierAsksForTheMicrophoneAndPlaysWithTheLeastDelay"]
@@ -60,6 +61,7 @@
 "test_audio_linux.PipeWireTests.test_a_program_that_did_not_look_for_long_makes_a_new_picture_and_its_stream_plays_on" = "changed package: the picture of the devices belongs to Library.Audio.Devices alone, so the test adds a module to a copy of it"
 "test_audio_linux.PipeWireHeaderTests.test_a_format_has_the_bytes_of_pipewires_own_code" = "header: it compares the bytes with those of PipeWire's own C code"
 "test_audio_linux.PipeWireHeaderTests.test_the_declarations_in_the_package_are_those_of_the_header" = "header: it compares the declarations with those of the system's own C headers"
+"test_audio_mac.AudioUnitTests.test_an_app_cannot_name_the_audio_unit" = "one system only: one of the two modules is there only on a Mac, and a package of wrong programs is checked on every system"
 "test_audio_mac.AudioUnitTests.test_a_refused_microphone_is_an_error_of_its_own_type" = "changed package: the module that asks for the microphone belongs to Library.Audio.Devices alone, so the test is a part of a copy of it"
 "test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference" = "header: it counts the calls of the runtime's own C functions, with a C header and a compiler that the test puts in front"
 "test_audio_mac.AudioUnitTests.test_a_slice_fills_the_buffer_of_each_channel" = "changed package: it calls the callback of the system inside a copy of Library.Audio.Devices"
