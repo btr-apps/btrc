@@ -53,8 +53,8 @@ class TestSystemChecks(unittest.TestCase):
                 # musl on a glibc host and the right sysroot for each Android ABI.
                 cc = native_sdks._script(self.dir / f"cc-{processor}", sdk.compiler)
                 with mock.patch.dict(os.environ, {"BTRC_CC": cc}):
-                    result = self.build(target, processor if target != "android" else "")
-                folder = self.dir / "SystemChecks" / "build" / (target if target == "android" else f"{target}-{processor}")
+                    result = self.build(target, processor)
+                folder = self.dir / "SystemChecks" / "build" / f"{target}-{processor}"
                 sources = result.outputs or sorted(map(str, folder.rglob("*.c")))
                 programs[processor] = sdk.link(sources, self.dir, name)
         return programs
