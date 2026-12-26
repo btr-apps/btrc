@@ -2,17 +2,29 @@
 
 import Library.Core.Bytes.{ASCII, ByteWriter, Hex};
 import Library.Core.Text.UTF8;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPRoutes;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPStatus;
+import Library.Net.HTTPClientCertificate;
+import Library.Net.SocketAddr;
+import Library.Net.URL;
 
 const i64 HTTP_MAX_CHUNK_SIZE = 1073741824;
 const i64 DEFAULT_CHUNK_SIZE = 4096;
+/// The bytes that the headers of one message may have in memory, and those that the first header gets.
+const i64 HTTP_MAX_HEADERS_BYTES = 1073741824;
+const i64 HTTP_HEADERS_FIRST_BYTES = 256;
+/// The two numbers of the 32-bit FNV-1a hash.
+const u32 HTTP_HASH_START = 0x811C9DC5;
+const u32 HTTP_HASH_FACTOR = 0x01000193;
 const u8 ASCII_DEL = 0x7F;
 const i32 HTTP_STATUS_SWITCHING = 101;
 const i32 HTTP_STATUS_OK = 200;
 const i32 HTTP_STATUS_NO_CONTENT = 204;
 const i32 HTTP_STATUS_MULTIPLE = 300;
 const i32 HTTP_STATUS_NOT_MODIFIED = 304;
+const i32 HTTP_STATUS_BAD_REQUEST = 400;
 
 /// Standard RFC 9110 HTTP request methods.
 public enum HTTPMethod : i32 { Get = 0, Head = 1, Post = 2, Put = 3, Delete = 4, Connect = 5, Options = 6, Trace = 7, Patch = 8 }
@@ -67,6 +79,60 @@ public HTTPMethod parseHTTPMethod(string token) {
 	}
 }
 
+/// The method that the bytes name, or null if there's none of that name. It allocates nothing.
+HTTPMethod? httpMethodOf(const MemoryRange<u8> token) {
+	for (i32 i = 0; i <= i32(HTTPMethod.Patch); i += 1) {
+		HTTPMethod method = HTTPMethod(i);
+		if (isText(token, httpMethodName(method))) {
+			return method;
+		}
+	}
+	return null;
+}
+
+/// Whether the bytes are exactly those of `text`.
+bool isText(const MemoryRange<u8> bytes, string text) {
+	if (bytes.length != text.length) {
+		return false;
+	}
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		if (bytes[i] != text.byteAt(i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether the bytes are those of `text`, where a small and a capital letter of ASCII are the same.
+bool isTextIgnoringCase(const MemoryRange<u8> bytes, string text) {
+	if (bytes.length != text.length) {
+		return false;
+	}
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		if (ASCII.toLowerByte(bytes[i]) != ASCII.toLowerByte(text.byteAt(i))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// The bytes without the blanks that RFC 9110, 5.6.3 allows around a value: spaces and tabs, and no other control character.
+MemoryRange<u8> withoutBlanks(MemoryRange<u8> bytes) {
+	i64 start = 0;
+	i64 end = bytes.length;
+	while (start < end && isBlank(bytes[start])) {
+		start += 1;
+	}
+	while (end > start && isBlank(bytes[end - 1])) {
+		end -= 1;
+	}
+	return bytes.subrange(start, end - start);
+}
+
+@inline bool isBlank(u8 ch) {
+	return ch == ' ' || ch == '\t';
+}
+
 /// Whether the name of a header may contain `ch` (`tchar` in RFC 9110, 5.6.2).
 bool isHTTPTokenChar(u8 ch) {
 	switch (ch) {
@@ -77,21 +143,33 @@ bool isHTTPTokenChar(u8 ch) {
 	}
 }
 
-void validateHeaderName(string name) {
+void validateHeaderName(const MemoryRange<u8> name) {
 	if (name.isEmpty) {
 		throw FormatError("empty HTTP header name");
 	}
 	for (i64 i = 0; i < name.length; i += 1) {
-		if (!isHTTPTokenChar(name.byteAt(i))) {
-			throw FormatError(f"invalid character in HTTP header name '{name}'");
+		if (!isHTTPTokenChar(name[i])) {
+			throw FormatError(f"invalid character in HTTP header name '{UTF8.decodeLossy(name)}'");
+		}
+	}
+}
+
+/// Whether the value of a header or a reason may contain `ch`: not a control character, which could end the line.
+@inline bool isHeaderValueChar(u8 ch) {
+	return (ch >= ' ' || ch == '\t') && ch != ASCII_DEL;
+}
+
+void validateHeaderBytes(const MemoryRange<u8> value) {
+	for (i64 i = 0; i < value.length; i += 1) {
+		if (!isHeaderValueChar(value[i])) {
+			throw FormatError("HTTP header value contains forbidden control byte");
 		}
 	}
 }
 
 void validateHeaderValue(string value) {
 	for (i64 i = 0; i < value.length; i += 1) {
-		u8 ch = value.byteAt(i);
-		if ((ch < ' ' && ch != '\t') || ch == ASCII_DEL) {
+		if (!isHeaderValueChar(value.byteAt(i))) {
 			throw FormatError("HTTP header value contains forbidden control byte");
 		}
 	}
@@ -111,8 +189,8 @@ void validateHTTPVersion(string version) {
 
 /// Throws unless `Transfer-Encoding` is exactly `chunked`, the only coding that this program reads and writes.
 void validateChunked(HTTPHeaders headers) {
-	Vector<string> codings = headers.getAll("Transfer-Encoding");
-	if (codings.length != 1 || codings[0].toLowerASCII() != "chunked") {
+	MemoryRange<u8>? coding = headers.bytesOf("Transfer-Encoding");
+	if (coding == null || headers.count("Transfer-Encoding") != 1 || !isTextIgnoringCase(coding, "chunked")) {
 		throw FormatError("unsupported or malformed HTTP Transfer-Encoding");
 	}
 }
@@ -129,28 +207,46 @@ void validateRequestToken(string s, string fieldName) {
 	}
 }
 
-struct HTTPHeader {
-	public string name;
-	public string lowerName;
-	public string value;
+/// Where one header is among the bytes of all: its name, and its value right behind.
+struct HTTPHeaderPlace {
+	public const i32 start;
+	public const i32 nameLength;
+	public const i32 valueLength;
+	/// The same for names that differ only in capital letters. It tells most others apart without a look at their bytes.
+	public const u32 nameHash;
 }
 
-/// Case-insensitive HTTP header collection preserving insertion order and validating RFC 9110 syntax.
+/// The headers of a message, in their order. A name is the same with small and capital letters, and what RFC 9110 doesn't allow in a name
+/// or a value is refused.
+///
+/// All of them stand in one piece of memory, and a `string` is made only for what somebody asks for. `clear` keeps the memory, so one such
+/// object can take the headers of one message after the other.
 public class HTTPHeaders {
-	Vector<HTTPHeader> items;
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(0);
+	private i64 used = 0;
+	private const Vector<HTTPHeaderPlace> places = Vector<HTTPHeaderPlace>();
 
-	public HTTPHeaders() {
-		self.items = Vector<HTTPHeader>();
+	public HTTPHeaders() {}
+
+	/// The same headers in an object of their own, which changes for itself.
+	@exclusive @send public HTTPHeaders clone() {
+		HTTPHeaders copy = HTTPHeaders();
+		copy.bytes = self.bytes.sliceTo(self.used).clone();
+		copy.used = self.used;
+		for place in self.places {
+			copy.places.push(place);
+		}
+		return copy;
 	}
 
 	/// Number of header entries stored.
-	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
+	@inline @realtime @send @range(min = 0) public i64 length { get => self.places.length; }
 
 	/// Whether zero headers are stored.
-	@inline @realtime public bool isEmpty { get => self.items.isEmpty; }
+	@inline @realtime @send public bool isEmpty { get => self.places.isEmpty; }
 
 	/// Reads the first value matching `name` (case-insensitively), or `null` if absent.
-	public string? operator [](string name) {
+	@send public string? operator [](string name) {
 		return self.get(name);
 	}
 
@@ -161,103 +257,342 @@ public class HTTPHeaders {
 
 	/// Replaces all existing entries matching `name` (case-insensitively) with a single `(name, value)`.
 	public void set(string name, string value) {
-		validateHeaderName(name);
-		validateHeaderValue(value);
+		self.add(name, value);
+		HTTPHeaderPlace? last = self.places.pop();
 		self.remove(name);
-		self.items.push(HTTPHeader(name, name.toLowerASCII(), value));
+		if (last != null) {
+			self.places.push(last);
+		}
 	}
 
 	/// Appends a `(name, value)` header without removing existing values for `name`.
 	public void add(string name, string value) {
-		validateHeaderName(name);
-		validateHeaderValue(value);
-		self.items.push(HTTPHeader(name, name.toLowerASCII(), value));
+		MemoryRange<u8> room = self.room(name.length, value.length);
+		name.copyIntoRange(room);
+		value.copyIntoRange(room, name.length);
+		self.take(room, name.length);
 	}
 
-	/// Returns the first value matching `name` (case-insensitively), or `null` if absent.
-	public string? get(string name) {
-		string key = name.toLowerASCII();
-		for h in self.items {
-			if (h.lowerName == key) {
-				return h.value;
+	/// The same for a name and a value as they stand in a message.
+	void addBytes(const MemoryRange<u8> name, const MemoryRange<u8> value) {
+		MemoryRange<u8> room = self.room(name.length, value.length);
+		room.copyRange(0, name, 0, name.length);
+		room.copyRange(name.length, value, 0, value.length);
+		self.take(room, name.length);
+	}
+
+	/// The same for a value as it stands in a message, and a name that this program chooses.
+	void addValue(string name, const MemoryRange<u8> value) {
+		MemoryRange<u8> room = self.room(name.length, value.length);
+		name.copyIntoRange(room);
+		room.copyRange(name.length, value, 0, value.length);
+		self.take(room, name.length);
+	}
+
+	/// Memory for the bytes of one more header.
+	private MemoryRange<u8> room(i64 nameLength, i64 valueLength) {
+		i64 count = nameLength + valueLength;
+		if (count > HTTP_MAX_HEADERS_BYTES - self.used) {
+			throw FormatError(f"HTTP headers exceed {HTTP_MAX_HEADERS_BYTES} bytes");
+		}
+		if (count > self.bytes.length - self.used) {
+			MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.max(self.bytes.length * 2, Math.max(self.used + count, HTTP_HEADERS_FIRST_BYTES)));
+			larger.copyRange(0, self.bytes, 0, self.used);
+			self.bytes = larger;
+		}
+		return self.bytes.subrange(self.used, count);
+	}
+
+	/// Takes in the header whose bytes are in `room`, unless something is wrong with it.
+	private void take(MemoryRange<u8> room, i64 nameLength) {
+		MemoryRange<u8> name = room.sliceTo(nameLength);
+		validateHeaderName(name);
+		validateHeaderBytes(room.sliceFrom(nameLength));
+		u32 hash = HTTP_HASH_START;
+		for (i64 i = 0; i < name.length; i += 1) {
+			hash = HTTPHeaders.hashed(hash, name[i]);
+		}
+		self.places.push(HTTPHeaderPlace(i32(self.used), i32(nameLength), i32(room.length - nameLength), hash));
+		self.used += room.length;
+	}
+
+	/// Adds a space and `more` to the value of the last header, which a line that starts with a blank goes on with (RFC 9112, 5.2).
+	void goOn(const MemoryRange<u8> more) {
+		HTTPHeaderPlace last = self.places[self.places.length - 1];
+		validateHeaderBytes(more);
+		MemoryRange<u8> room = self.room(1, more.length);
+		room[0] = ' ';
+		room.copyRange(1, more, 0, more.length);
+		self.used += room.length;
+		self.places[self.places.length - 1] = HTTPHeaderPlace(last.start, last.nameLength, last.valueLength + i32(room.length), last.nameHash);
+	}
+
+	@inline @send private static u32 hashed(u32 hash, u8 ch) {
+		return (hash ^ u32(ASCII.toLowerByte(ch))) * HTTP_HASH_FACTOR;
+	}
+
+	/// The place of the first header called `name` from the one at `from` on, or null.
+	@send private i64? find(string name, i64 from = 0) {
+		u32 hash = HTTP_HASH_START;
+		for (i64 i = 0; i < name.length; i += 1) {
+			hash = HTTPHeaders.hashed(hash, name.byteAt(i));
+		}
+		for (i64 i = from; i < self.places.length; i += 1) {
+			if (self.places[i].nameHash == hash && isTextIgnoringCase(self.nameAt(i), name)) {
+				return i;
 			}
 		}
 		return null;
 	}
 
+	/// The bytes of a header's name, which hold until the next change of the headers.
+	@send MemoryRange<u8> nameAt(i64 index) {
+		HTTPHeaderPlace place = self.places[index];
+		return self.bytes.subrange(i64(place.start), i64(place.nameLength));
+	}
+
+	/// The bytes of a header's value, which hold until the next change of the headers.
+	@send MemoryRange<u8> valueAt(i64 index) {
+		HTTPHeaderPlace place = self.places[index];
+		return self.bytes.subrange(i64(place.start) + i64(place.nameLength), i64(place.valueLength));
+	}
+
+	/// The bytes of the first value of `name`, or null if absent. They hold until the next change of the headers.
+	@send MemoryRange<u8>? bytesOf(string name) {
+		i64? at = self.find(name);
+		return at == null ? null : self.valueAt(at);
+	}
+
+	/// How many headers are called `name`.
+	@send public i64 count(string name) {
+		i64 found = 0;
+		i64? at = self.find(name);
+		while (at != null) {
+			found += 1;
+			at = self.find(name, at + 1);
+		}
+		return found;
+	}
+
+	/// Returns the first value matching `name` (case-insensitively), or `null` if absent. What isn't UTF-8 in it becomes U+FFFD.
+	@send public string? get(string name) {
+		MemoryRange<u8>? value = self.bytesOf(name);
+		return value == null ? null : UTF8.decodeLossy(value);
+	}
+
 	/// Returns all values matching `name` (case-insensitively) in order.
-	public Vector<string> getAll(string name) {
-		string key = name.toLowerASCII();
+	@send public Vector<string> getAll(string name) {
 		Vector<string> out = Vector<string>();
-		for h in self.items {
-			if (h.lowerName == key) {
-				out.push(h.value);
-			}
+		i64? at = self.find(name);
+		while (at != null) {
+			out.push(UTF8.decodeLossy(self.valueAt(at)));
+			at = self.find(name, at + 1);
 		}
 		return out;
 	}
 
 	/// Whether at least one header matches `name` (case-insensitively).
-	public bool has(string name) {
-		return self.get(name) != null;
+	@send public bool has(string name) {
+		return self.find(name) != null;
+	}
+
+	/// Whether `word` is one of the words, with commas between them, that all headers called `name` have together, as `close` in
+	/// `Connection: Upgrade, close`. Small and capital letters are the same.
+	@send public bool lists(string name, string word) {
+		i64? at = self.find(name);
+		while (at != null) {
+			MemoryRange<u8> left = self.valueAt(at);
+			while (!left.isEmpty) {
+				i64 end = 0;
+				while (end < left.length && left[end] != ',') {
+					end += 1;
+				}
+				if (isTextIgnoringCase(withoutBlanks(left.sliceTo(end)), word)) {
+					return true;
+				}
+				left = left.sliceFrom(Math.min(end + 1, left.length));
+			}
+			at = self.find(name, at + 1);
+		}
+		return false;
 	}
 
 	/// Removes all entries matching `name` (case-insensitively).
 	public void remove(string name) {
-		string key = name.toLowerASCII();
-		Vector<HTTPHeader> kept = Vector<HTTPHeader>();
-		for h in self.items {
-			if (h.lowerName != key) {
-				kept.push(h);
+		i64 kept = 0;
+		i64? next = self.find(name);
+		for (i64 i = 0; i < self.places.length; i += 1) {
+			if (next != null && next == i) {
+				next = self.find(name, i + 1);
+			} else {
+				self.places[kept] = self.places[i];
+				kept += 1;
 			}
 		}
-		self.items = kept;
+		while (self.places.length > kept) {
+			self.places.pop();
+		}
+	}
+
+	/// Removes all headers, and keeps the memory for the next ones.
+	public void clear() {
+		self.places.clear();
+		self.used = 0;
 	}
 
 	/// Returns `(name, value)` pairs in insertion order.
-	public Vector<(string, string)> entries() {
-		Vector<(string, string)> out = Vector<(string, string)>(self.items.length);
-		for h in self.items {
-			out.push((h.name, h.value));
+	@send public Vector<(string, string)> entries() {
+		Vector<(string, string)> out = Vector<(string, string)>(self.places.length);
+		for (i64 i = 0; i < self.places.length; i += 1) {
+			out.push((UTF8.decodeLossy(self.nameAt(i)), UTF8.decodeLossy(self.valueAt(i))));
 		}
 		return out;
 	}
 }
 
-/// Parsed or outbound HTTP/1.1 request message.
+/// An error with the status that a server answers with, such as 404. The client gets the text, so it says nothing that only the app may know.
+public class HTTPError extends Error {
+	public const i32 statusCode;
+
+	public HTTPError(i32 statusCode, string text = "") {
+		super(text.isEmpty ? HTTPStatus.reasonPhrase(statusCode) : text);
+		self.statusCode = statusCode;
+	}
+}
+
+/// A request, which is the same for HTTP/1.1 and HTTP/2: for a client to send, or as a server got it.
+///
+/// A server uses the object again for the next request, so its texts are made only when they are asked for.
 public class HTTPRequest {
 	public HTTPMethod method;
-	public string target;
 	public string version;
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
+	/// Who is asking, as something that runs before a route has found out.
+	public string? user { get; private set; } = null;
+	/// The address that the request came from, or null for one that didn't come over the network.
+	public SocketAddr? client = null;
+	/// The checked certificate of the client, or null if it hasn't shown one, which `TLSServerConfig.requireClientCert` doesn't allow.
+	public HTTPClientCertificate? certificate { get; private set; } = null;
+	private string targetText;
+	private MemoryRange<u8>? targetBytes = null;
+	/// Where the part of a target with a name is, for a request that has a route.
+	private @send Function<HTTPPart?(string)>? partOf = null;
 
 	public HTTPRequest(HTTPMethod method, string target, HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.method = method;
-		self.target = target;
+		self.targetText = target;
 		self.version = version;
 		self.headers = headers || HTTPHeaders();
 		self.body = body || MemoryRange.allocate<u8>(0);
 	}
 
 	/// A request whose body is `bodyText` in UTF-8.
-	public static HTTPRequest withText(HTTPMethod method, string target, string bodyText, HTTPHeaders? headers = null) {
+	@send public static HTTPRequest withText(HTTPMethod method, string target, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPRequest(method, target, headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
+	/// What the request asks for, as it stands in the message: a path and what follows `?`, still with its percent signs.
+	@send public string target {
+		get {
+			MemoryRange<u8>? bytes = self.targetBytes;
+			return bytes == null ? self.targetText : UTF8.decodeLossy(bytes);
+		}
+		set {
+			self.targetText = value;
+			self.targetBytes = null;
+		}
+	}
+
+	/// The bytes of `target`.
+	@send MemoryRange<u8> targetRange() {
+		return self.targetBytes || self.targetText.toBytes();
+	}
+
+	/// Notes the bytes of the target, which have to stay as they are until the next request.
+	void setTargetBytes(MemoryRange<u8> target) {
+		self.targetBytes = target;
+	}
+
+	/// Makes this the object of the next request, which `client` sends with `certificate`.
+	void startOver(HTTPMethod method, string version, SocketAddr? client, HTTPClientCertificate? certificate) {
+		self.client = client;
+		self.certificate = certificate;
+		self.method = method;
+		self.version = version;
+		self.headers.clear();
+		self.body = self.body.sliceTo(0);
+		self.user = null;
+		self.partOf = null;
+	}
+
+	/// The target up to `?`, still with its percent signs.
+	@send public string path {
+		get {
+			string target = self.target;
+			i64 mark = target.indexOf("?");
+			return mark < 0 ? target : target.slice(0, mark);
+		}
+	}
+
+	/// The value of `name` behind the `?` of the target, or null if it isn't there. If it's there more than once, the first counts.
+	///
+	/// Throws an `HTTPError` with status 400 if what stands there makes no sense.
+	@send public string? query(string name) {
+		string target = self.target;
+		i64 mark = target.indexOf("?");
+		if (mark < 0) {
+			return null;
+		}
+		try {
+			for pair in URL.parseQuery(target.sliceFrom(mark + 1)) {
+				var (key, value) = pair;
+				if (key == name) {
+					return value;
+				}
+			}
+		} catch (IError e) {
+			throw HTTPError(400, "the query of the address makes no sense");
+		}
+		return null;
+	}
+
+	/// The part of the path that the route calls `name`, without percent signs: `part("name")` for `/hello/{name}`. A route that says `{name}`
+	/// is only taken for a path that has it, so this throws only for a name that the route doesn't have.
+	@send public string part(string name) {
+		@send Function<HTTPPart?(string)>? partOf = self.partOf;
+		HTTPPart? place = partOf == null ? null : partOf(name);
+		if (place != null) {
+			return URL.percentDecode(UTF8.decodeLossy(place.of(self.targetRange())));
+		}
+		throw InvalidArgumentError(f"the route of this request has no part '{name}'");
+	}
+
+	/// Notes who is asking.
+	void setUser(string? user) {
+		self.user = user;
+	}
+
+	/// Notes the route, which says where the parts of the path are that it has names for.
+	void setRoute(HTTPRoute route) {
+		self.partOf = route.partOf;
+	}
+
 	/// The body as text. What isn't UTF-8 becomes U+FFFD.
-	public string bodyText() {
+	@send public string bodyText() {
 		return UTF8.decodeLossy(self.body);
 	}
 }
 
-/// Parsed or outbound HTTP/1.1 response message.
+/// An answer, which is the same for HTTP/1.1 and HTTP/2: for a server to send, or as a client got it.
 public class HTTPResponse {
 	public string version;
 	public i32 statusCode;
 	public string reasonPhrase;
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
+	/// The file that the body is read from while it's sent, in place of `body`.
+	HTTPFileBody? file = null;
 
 	public HTTPResponse(i32 statusCode, string reasonPhrase = "", HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.version = version;
@@ -268,12 +603,20 @@ public class HTTPResponse {
 	}
 
 	/// A response whose body is `bodyText` in UTF-8.
-	public static HTTPResponse withText(i32 statusCode, string bodyText, HTTPHeaders? headers = null) {
+	@send public static HTTPResponse withText(i32 statusCode, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPResponse(statusCode, "", headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
+	/// A response with status 200 whose body is the whole file at `path`, which a server reads while it sends it. `type` is its media type, or
+	/// null for the one that goes with the end of its name.
+	///
+	/// `path` is taken as it is. For a path that comes from the request, `HTTPRoutes.files` checks what it leads to.
+	@send public static HTTPResponse withFile(string path, string? type = null) {
+		return HTTPFileBody.answer(path, type);
+	}
+
 	/// The body as text. What isn't UTF-8 becomes U+FFFD.
-	public string bodyText() {
+	@send public string bodyText() {
 		return UTF8.decodeLossy(self.body);
 	}
 }
@@ -283,22 +626,11 @@ public class HTTPResponse {
 public class HTTPCodec {
 	/// The number that `text` writes in decimal digits and nothing else. A `FormatError` names `fieldName`.
 	static i64 parseDecimalLength(string text, string fieldName) {
-		if (text.isEmpty) {
-			throw FormatError(f"empty {fieldName}");
+		u64? number = text.parseU64();
+		if (number == null || number > u64(I64_MAX)) {
+			throw FormatError(f"{fieldName} '{text}' isn't a number, or too large");
 		}
-		i64 acc = 0;
-		for (i64 i = 0; i < text.length; i += 1) {
-			u8 ch = text.byteAt(i);
-			if (!ASCII.isDigit(ch)) {
-				throw FormatError(f"invalid {fieldName} '{text}'");
-			}
-			i64 d = i64(ch - '0');
-			if (acc > (I64_MAX - d) / 10) {
-				throw FormatError(f"{fieldName} overflow '{text}'");
-			}
-			acc = acc * 10 + d;
-		}
-		return acc;
+		return i64(number);
 	}
 
 	/// The number that `text` writes in hexadecimal digits and nothing else, up to `maxChunk`, or `HTTP_MAX_CHUNK_SIZE` if that isn't positive.
@@ -342,7 +674,9 @@ public class HTTPCodec {
 	/// Decodes an RFC 9112 chunked transfer-encoded payload into contiguous body bytes. Nothing may follow it.
 	public static MemoryRange<u8> decodeChunked(MemoryRange<u8> raw) {
 		HTTPReader reader = HTTPReader.over(raw);
-		MemoryRange<u8> body = reader.readChunked(raw.length, raw.length);
+		HTTPHeaders chunked = HTTPHeaders();
+		chunked.add("Transfer-Encoding", "chunked");
+		MemoryRange<u8> body = reader.readBody(chunked, "HTTP/1.1", false, raw.length, raw.length);
 		reader.expectEnd();
 		return body;
 	}
@@ -350,6 +684,16 @@ public class HTTPCodec {
 	/// Writes a whole message. The body decides how it is framed: a `Transfer-Encoding` or `Content-Length` of the caller has to agree with it.
 	/// With `sendsBody` off, as for the answer to HEAD, the headers may speak of a body that isn't there.
 	private static MemoryRange<u8> encodeMessage(string startLine, HTTPHeaders headers, const MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
+		ByteWriter out = ByteWriter(startLine.length + (sendsBody ? body.length : 0) + 128);
+		HTTPCodec.writeHead(out, startLine, headers, body.length, chunked, sendsBody, needsLength);
+		if (sendsBody) {
+			out.writeBytes(chunked ? HTTPCodec.encodeChunked(body) : body);
+		}
+		return out.toMemoryRange();
+	}
+
+	/// Writes everything of a message that comes before its body, which has `bodyLength` bytes.
+	private static void writeHead(ByteWriter out, string startLine, HTTPHeaders headers, i64 bodyLength, bool chunked, bool sendsBody, bool needsLength) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		bool hasCoding = headers.has("Transfer-Encoding");
 		if (hasCoding) {
@@ -359,52 +703,65 @@ public class HTTPCodec {
 			}
 		}
 		if (!chunked && lengths.length > 0) {
-			bool agrees = lengths.length == 1 && (HTTPCodec.parseDecimalLength(lengths[0], "Content-Length") == body.length || !sendsBody);
+			bool agrees = lengths.length == 1 && (HTTPCodec.parseDecimalLength(lengths[0], "Content-Length") == bodyLength || !sendsBody);
 			if (!agrees) {
-				throw FormatError(f"the caller's Content-Length isn't the {body.length} bytes of the HTTP body");
+				throw FormatError(f"the caller's Content-Length isn't the {bodyLength} bytes of the HTTP body");
 			}
 		}
-		ByteWriter out = ByteWriter(startLine.length + body.length + 128);
 		out.writeString(startLine);
 		out.writeString("\r\n");
-		for entry in headers.entries() {
-			var (name, value) = entry;
-			if (chunked && name.toLowerASCII() == "content-length") {
+		for (i64 i = 0; i < headers.length; i += 1) {
+			if (chunked && isTextIgnoringCase(headers.nameAt(i), "content-length")) {
 				continue;
 			}
-			out.writeString(f"{name}: {value}\r\n");
+			out.writeBytes(headers.nameAt(i));
+			out.writeString(": ");
+			out.writeBytes(headers.valueAt(i));
+			out.writeString("\r\n");
 		}
 		if (chunked && !hasCoding) {
 			out.writeString("Transfer-Encoding: chunked\r\n");
-		} else if (!chunked && lengths.isEmpty && (needsLength || body.length > 0)) {
-			out.writeString(f"Content-Length: {body.length}\r\n");
+		} else if (!chunked && lengths.isEmpty && (needsLength || bodyLength > 0)) {
+			out.writeString(f"Content-Length: {bodyLength}\r\n");
 		}
 		out.writeString("\r\n");
-		if (sendsBody) {
-			out.writeBytes(chunked ? HTTPCodec.encodeChunked(body) : body);
-		}
-		return out.toMemoryRange();
 	}
 
-	/// Serializes an `HTTPRequest` to HTTP/1.1 wire bytes (Content-Length or chunked).
-	public static MemoryRange<u8> encodeRequest(HTTPRequest req, bool chunked = false) {
+	/// The start line of a request, which is checked.
+	private static string requestLine(HTTPRequest req) {
 		validateRequestToken(req.target, "request target");
 		validateHTTPVersion(req.version);
 		if (req.method == HTTPMethod.Trace && req.body.length > 0) {
 			throw FormatError("an HTTP TRACE request has no body");
 		}
-		string startLine = f"{httpMethodName(req.method)} {req.target} {req.version}";
-		bool needsLength = req.method == HTTPMethod.Post || req.method == HTTPMethod.Put || req.method == HTTPMethod.Patch;
-		return HTTPCodec.encodeMessage(startLine, req.headers, req.body, chunked, true, needsLength);
+		return f"{httpMethodName(req.method)} {req.target} {req.version}";
+	}
+
+	/// Whether a request of this kind says how long its body is even if it has none.
+	static bool needsLength(HTTPMethod method) {
+		return method == HTTPMethod.Post || method == HTTPMethod.Put || method == HTTPMethod.Patch;
+	}
+
+	/// Serializes an `HTTPRequest` to HTTP/1.1 wire bytes (Content-Length or chunked).
+	public static MemoryRange<u8> encodeRequest(HTTPRequest req, bool chunked = false) {
+		return HTTPCodec.encodeMessage(HTTPCodec.requestLine(req), req.headers, req.body, chunked, true, HTTPCodec.needsLength(req.method));
+	}
+
+	/// The part of `encodeRequest` before the body.
+	static MemoryRange<u8> encodeRequestHead(HTTPRequest req) {
+		ByteWriter out = ByteWriter();
+		HTTPCodec.writeHead(out, HTTPCodec.requestLine(req), req.headers, req.body.length, false, true, HTTPCodec.needsLength(req.method));
+		return out.toMemoryRange();
 	}
 
 	/// Parses HTTP/1.1 wire bytes, which hold one whole request and nothing after it, into an `HTTPRequest`.
 	public static HTTPRequest decodeRequest(MemoryRange<u8> raw) {
 		HTTPReader reader = HTTPReader.over(raw);
-		Vector<string> head = reader.readHead(raw.length);
-		Vector<string> parts = head[0].split(" ");
+		MemoryRange<u8> head = reader.readHead(raw.length);
+		string line = HTTPReader.startLine(head);
+		Vector<string> parts = line.split(" ");
 		if (parts.length != 3) {
-			throw FormatError(f"malformed HTTP request line '{head[0]}'");
+			throw FormatError(f"malformed HTTP request line '{line}'");
 		}
 		HTTPMethod method = parseHTTPMethod(parts[0]);
 		string target = parts[1];
@@ -415,7 +772,7 @@ public class HTTPCodec {
 		MemoryRange<u8> body = reader.readBody(headers, version, false, raw.length, raw.length);
 		reader.expectEnd();
 		// RFC 9112, 3.2: with two hosts the next reader might pick the other one.
-		i64 hosts = headers.getAll("Host").length;
+		i64 hosts = headers.count("Host");
 		if (hosts > 1 || (hosts == 0 && version != "HTTP/1.0")) {
 			throw FormatError(f"HTTP request has {hosts} Host headers instead of one");
 		}
@@ -471,8 +828,8 @@ public class HTTPCodec {
 	/// The answer to HEAD has no body, although its headers may speak of one, and neither has one with status 1xx, 204 or 304.
 	public static HTTPResponse decodeResponse(MemoryRange<u8> raw, HTTPMethod requestMethod = HTTPMethod.Get) {
 		HTTPReader reader = HTTPReader.over(raw);
-		Vector<string> head = reader.readHead(raw.length);
-		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(head[0]);
+		MemoryRange<u8> head = reader.readHead(raw.length);
+		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(HTTPReader.startLine(head));
 		HTTPHeaders headers = HTTPReader.headersOf(head, true);
 		bool hasBody = HTTPCodec.mayHaveBody(statusCode, requestMethod);
 		MemoryRange<u8> body = hasBody ? reader.readBody(headers, version, true, raw.length, raw.length) : MemoryRange.allocate<u8>(0);

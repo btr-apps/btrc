@@ -1,0 +1,379 @@
+//! HTTPConnection: one connection of an `HTTPServer` or an `HTTPClient`, whose bytes a poller moves.
+
+import Library.Core.Bytes.ByteQueue;
+import Library.Core.Time.{Clock, Duration};
+import Library.Net.HTTPSocket;
+import Library.Net.HTTPWire;
+import Library.Net.IPAddr;
+import Library.Net.SocketAddr;
+import Library.Net.TCP;
+import Library.Net.TLS;
+import Library.Net.Transport;
+import Library.System.Poller;
+
+/// How long a connection that is over goes on reading what the other side still sends. If it were closed before that, the system would answer
+/// with a reset, and the other side could lose what it hasn't read yet.
+const i64 HTTP_LINGER_NANOS = 2000000000;
+/// The same for a server or a client that is about to stop.
+const i64 HTTP_LAST_LINGER_NANOS = 250000000;
+/// How often a connection reads and writes before the others have their turn.
+const i64 HTTP_TURNS = 16;
+
+/// What stands in front of an IPv4 address where it's part of an IPv6 one.
+const u64 HTTP_IPV4_KEY = 0xFFFF00000000;
+
+/// What a client has agreed on with a server already: the protocol, and the bytes that have come for it.
+struct HTTPBeginning {
+	const IHTTPSession session;
+	const MemoryRange<u8> unread;
+}
+
+/// A connection that somebody has accepted or made, and that its place hasn't taken yet.
+class HTTPArrival {
+	const HTTPSocket socket;
+	/// The other side, if that is known.
+	const SocketAddr? peer;
+	/// How it goes on at a client.
+	const HTTPBeginning? beginning;
+
+	private HTTPArrival(HTTPSocket socket, SocketAddr? peer, HTTPBeginning? beginning) {
+		self.socket = socket;
+		self.peer = peer;
+		self.beginning = beginning;
+	}
+
+	/// The one that a server has accepted as `tcp`.
+	@exclusive static HTTPArrival accepted(@exclusive @closes TCPStream tcp) {
+		SocketAddr? peer = null;
+		i64 handle = -1;
+		try {
+			handle = tcp.handle;
+			tcp.setNoDelay(true);
+			peer = tcp.peerAddr();
+		} catch (IError gone) {
+			// The first read tells that.
+		}
+		return HTTPArrival(HTTPSocket(tcp, null, handle), peer, null);
+	}
+
+	/// The one that a client has made, where `session` goes on after `unread`, the bytes that have come already.
+	@exclusive static HTTPArrival made(@exclusive HTTPSocket socket, @exclusive IHTTPSession session, @exclusive MemoryRange<u8> unread) {
+		return HTTPArrival(socket, null, HTTPBeginning(session, unread));
+	}
+
+	/// Ends it, if nobody takes it.
+	@noThrow void drop() {
+		HTTPBeginning? beginning = self.beginning;
+		if (beginning != null) {
+			try {
+				beginning.session.onEnd();
+			} catch (IError ignored) {}
+		}
+		self.socket.close(false);
+	}
+
+	/// The same number for all addresses that one client has: its IPv4 address, also inside an IPv6 one, or the first 64 bits of an IPv6
+	/// address.
+	u64 clientKey() {
+		SocketAddr? client = self.peer;
+		if (client == null) {
+			return 0;
+		}
+		IPv6Addr? long = client.ipv6;
+		if (long == null) {
+			return HTTP_IPV4_KEY | u64((client.ipv4 || IPv4Addr.any()).toU32());
+		}
+		u64 key = 0;
+		for (i64 i = 0; i < 4; i += 1) {
+			key = (key << 16) | u64(long[i]);
+		}
+		bool isShort = key == 0 && long[4] == 0 && long[5] == 0xFFFF;
+		return isShort ? HTTP_IPV4_KEY | (u64(long[6]) << 16) | u64(long[7]) : key;
+	}
+}
+
+/// Where a connection is.
+enum HTTPConnectionStep : i32 { Free = 0, Handshake = 1, Open = 2, Ending = 3, Lingering = 4 }
+
+/// Moves bytes between a socket and the protocol that runs over it, and keeps to the time limits. There is one for each place of a poller,
+/// which has one connection after the other. Whoever calls it has it alone.
+abstract class HTTPConnection {
+	const PollPlace place;
+	const HTTPWire wire;
+	private const i64? minBytesPerSecond;
+	private HTTPConnectionStep step = HTTPConnectionStep.Free;
+	private HTTPSocket? socket = null;
+	/// The socket's number and what it reads and writes with, over TLS or not.
+	private i64 handle = -1;
+	private ITransport? stream = null;
+	private TLSStream? tls = null;
+	/// What the connections of one client are counted by.
+	u64 clientKey { get; private set; } = 0;
+	private IHTTPSession? session = null;
+	private bool isStopping = false;
+	/// Whether the system has said that the other side has ended, or that the connection is broken.
+	private bool hasHangUp = false;
+	/// When the handshake or the reading after the end has to be over.
+	private i64? until = null;
+	/// How fast the other side takes what is sent, since there last was nothing to send.
+	private HTTPPace pace = HTTPPace();
+	private bool isSending = false;
+	/// Whether the last read has found nothing more.
+	private bool hasReadAll = false;
+	/// When something came or went last.
+	private i64 workedAt = 0;
+	/// The time that the poller has for this place.
+	private i64 alarm = I64_MAX;
+
+	/// `inputBytes` is the most that waits for the protocol. A peer that takes fewer than `minBytesPerSecond` is let go.
+	HTTPConnection(PollPlace place, i64 inputBytes, i64? minBytesPerSecond) {
+		self.place = place;
+		self.wire = HTTPWire(inputBytes);
+		self.minBytesPerSecond = minBytesPerSecond;
+	}
+
+	/// Begins with a connection that has just come.
+	abstract void open(HTTPArrival arrival, i64 now);
+
+	/// The protocol, once the handshake is over.
+	abstract IHTTPSession begin(TLSStream? tls, i64 now);
+
+	/// Whether whoever has the connection is about to stop.
+	abstract bool mustStop();
+
+	bool isFree { get => self.step == HTTPConnectionStep.Free; }
+
+	/// Takes a socket over. A handshake that isn't over has until `handshakeUntil`.
+	void take(HTTPSocket socket, u64 clientKey, bool shakesHands, i64? handshakeUntil, i64 now) {
+		self.socket = socket;
+		self.stream = socket.stream;
+		self.tls = socket.tls;
+		self.handle = socket.handle;
+		self.clientKey = clientKey;
+		self.isStopping = false;
+		self.hasHangUp = false;
+		self.isSending = false;
+		self.alarm = I64_MAX;
+		self.workedAt = now;
+		self.until = handshakeUntil;
+		self.step = HTTPConnectionStep.Handshake;
+		if (!shakesHands) {
+			self.startSession(now);
+		}
+		self.place.watch(self.handle);
+	}
+
+	private void startSession(i64 now) {
+		self.until = null;
+		IHTTPSession session = self.begin(self.tls, now);
+		if (self.isStopping) {
+			session.stop();
+		}
+		self.session = session;
+		self.step = HTTPConnectionStep.Open;
+	}
+
+	/// Does whatever there is to do, and returns what the connection waits for then. An error of the connection ends it, and nobody else has to
+	/// hear of that.
+	PollInterest goOn(Readiness ready, i64 now) {
+		if (self.step == HTTPConnectionStep.Free) {
+			return PollInterest.Nothing;
+		}
+		self.hasReadAll = false;
+		if (ready.hasEnded) {
+			self.hasHangUp = true;
+		}
+		if (ready.isLate) {
+			self.alarm = I64_MAX;
+		}
+		try {
+			self.work(now);
+		} catch (IError lost) {
+			self.close();
+		}
+		if (self.isIdle() && now >= self.workedAt + HTTP_REST_NANOS) {
+			self.wire.shrink();
+			self.tls?.rest();
+		}
+		self.setAlarm(now);
+		bool waitsForRoom = self.isSending && self.step != HTTPConnectionStep.Free;
+		if (self.hasReadAll && self.step != HTTPConnectionStep.Free) {
+			return waitsForRoom ? PollInterest.ReadAndRoom : PollInterest.Read;
+		}
+		return waitsForRoom ? PollInterest.Room : PollInterest.Nothing;
+	}
+
+	/// Whether nothing is under way, so that nobody uses the memory of the wire.
+	private bool isIdle() {
+		return self.wire.input.isEmpty && self.wire.output.isEmpty && self.session?.isIdle() != false;
+	}
+
+	private void work(i64 now) {
+		if (!self.isStopping && self.mustStop()) {
+			self.isStopping = true;
+			self.session?.stop();
+		}
+		if (self.isTooLate(now)) {
+			return;
+		}
+		if (self.step == HTTPConnectionStep.Handshake) {
+			if (self.tls?.shakeHands(false) != true) {
+				if (self.hasHangUp) {
+					self.close();
+				}
+				self.hasReadAll = true;
+				return;
+			}
+			self.startSession(now);
+		}
+		for (i64 turn = 0; self.step == HTTPConnectionStep.Open; turn += 1) {
+			if (turn == HTTP_TURNS) {
+				self.place.call();
+				return;
+			}
+			bool hasRead = self.read();
+			IHTTPSession? session = self.session;
+			if (session == null) {
+				return;
+			}
+			session.goOn(self.wire, now);
+			bool hasWritten = self.write(now);
+			if (hasRead || hasWritten) {
+				self.workedAt = now;
+			}
+			if (session.isOver()) {
+				IHTTPSession? next = session.next();
+				if (next != null) {
+					self.session = next;
+					continue;
+				}
+				self.step = HTTPConnectionStep.Ending;
+			} else if (!hasRead && !hasWritten) {
+				return;
+			}
+		}
+		if (self.step == HTTPConnectionStep.Ending) {
+			self.write(now);
+			if (!self.wire.output.isEmpty) {
+				return;
+			}
+			self.socket?.sayEnd();
+			self.until = now + (self.isStopping ? HTTP_LAST_LINGER_NANOS : HTTP_LINGER_NANOS);
+			self.step = HTTPConnectionStep.Lingering;
+		}
+		if (self.step == HTTPConnectionStep.Lingering) {
+			self.wire.input.drop(self.wire.input.length);
+			while (self.read()) {
+				self.wire.input.drop(self.wire.input.length);
+			}
+			if (self.wire.inputEnded) {
+				self.close();
+			}
+		}
+	}
+
+	/// Ends what has taken too long, and returns whether there's nothing left to do then.
+	private bool isTooLate(i64 now) {
+		i64? until = self.until;
+		if (until != null && now >= until) {
+			self.close();
+			return true;
+		}
+		if (self.isSending) {
+			i64? sent = self.pace.deadline(self.minBytesPerSecond);
+			if (sent != null && now >= sent) {
+				self.close();
+				return true;
+			}
+		}
+		i64? wanted = self.step == HTTPConnectionStep.Open ? self.session?.deadline() : null;
+		if (wanted != null && now >= wanted) {
+			self.session?.onLate(self.wire, now);
+		}
+		return false;
+	}
+
+	/// Has the poller call this place when the next time limit comes. A time that only moves away is looked at when the old one comes, so that
+	/// a request costs nothing here.
+	private void setAlarm(i64 now) {
+		if (self.step == HTTPConnectionStep.Free) {
+			return;
+		}
+		i64 next = self.until || I64_MAX;
+		if (self.isSending) {
+			next = Math.min(next, self.pace.deadline(self.minBytesPerSecond) || I64_MAX);
+		}
+		if (self.step == HTTPConnectionStep.Open) {
+			next = Math.min(next, self.session?.deadline() || I64_MAX);
+		}
+		if ((self.wire.isLarge || self.tls?.isLarge() == true) && self.isIdle()) {
+			next = Math.min(next, self.workedAt + HTTP_REST_NANOS);
+		}
+		if (next < self.alarm) {
+			self.alarm = next;
+			self.place.callAt(next);
+		}
+	}
+
+	/// Reads what has come, if the protocol can use it and there is room. Returns whether anything came, or the end.
+	private bool read() {
+		ITransport? stream = self.stream;
+		bool wants = self.step != HTTPConnectionStep.Open || self.session?.wantsInput() == true;
+		if (stream == null || self.wire.inputEnded || !wants || !self.wire.hasInputRoom) {
+			return false;
+		}
+		MemoryRange<u8> room = self.wire.inputRoom();
+		i64? count = stream.readNow(room);
+		if (count == null && self.hasHangUp) {
+			// After a read that was short the socket doesn't ask the system. The end comes behind the last bytes, and nothing tells of it again.
+			count = stream.readNow(room);
+		}
+		if (count == null) {
+			self.hasReadAll = true;
+			return false;
+		}
+		self.wire.keepInput(room, count);
+		self.wire.inputEnded = count == 0;
+		return true;
+	}
+
+	/// Sends what there is room for, and returns whether anything went.
+	private bool write(i64 now) {
+		ITransport? stream = self.stream;
+		ByteQueue output = self.wire.output;
+		if (stream == null || (output.isEmpty && !self.isSending)) {
+			return false;
+		}
+		if (!self.isSending) {
+			self.isSending = true;
+			self.pace.start(now);
+		}
+		var (count, isOut) = stream.writeNow(output.waiting());
+		output.drop(count);
+		self.pace.add(count);
+		self.isSending = !isOut;
+		return count > 0;
+	}
+
+	/// Ends the connection at once, and leaves the place free for the next one.
+	@noThrow void close() {
+		if (self.step == HTTPConnectionStep.Free) {
+			return;
+		}
+		self.step = HTTPConnectionStep.Free;
+		try {
+			self.session?.onEnd();
+		} catch (IError ignored) {}
+		self.session = null;
+		self.place.unwatch();
+		self.socket?.close(false);
+		self.stream = null;
+		self.tls = null;
+		self.socket = null;
+		self.handle = -1;
+		try {
+			self.place.callAt(null);
+			self.wire.startOver();
+		} catch (IError ignored) {}
+	}
+}
