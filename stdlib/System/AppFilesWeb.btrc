@@ -18,28 +18,40 @@ const i32 NOT_FOUND = 404;
 
 /// The files that the server has for the app, and how long each is. A program asks for the list once.
 class BroughtFiles {
-	private Map<string, i64>? lengths = null;
+	private Map<string, i64> lengths = {};
+	private bool isRead = false;
 
 	private static Mutex<BroughtFiles> all = Mutex<BroughtFiles>(BroughtFiles());
 
 	BroughtFiles() {}
 
-	/// Each file by its name in the package. `operation` and `name` are for an error.
-	static Map<string, i64> read(string operation, string name) {
+	/// How long the file `name` is, or null if the app doesn't bring it. `operation` is for an error.
+	static i64? lengthOf(string operation, string name) {
 		MutexGuard<BroughtFiles> files = BroughtFiles.all.lock();
-		Map<string, i64>? known = files.value.lengths;
-		if (known != null) {
-			return known;
+		files.value.read(operation, name);
+		return files.value.lengths[name];
+	}
+
+	/// The names of all files, in the order of the alphabet.
+	static Vector<string> names() {
+		MutexGuard<BroughtFiles> files = BroughtFiles.all.lock();
+		files.value.read("App.file", "");
+		Vector<string> names = files.value.lengths.keys();
+		names.sort();
+		return names;
+	}
+
+	private void read(string operation, string name) {
+		if (self.isRead) {
+			return;
 		}
-		Map<string, i64> found = {};
 		for each in JSON.read(string.fromBytes(ask(operation, name, LIST).body))["outputs"].items {
 			string place = each["name"].text;
 			if (place.startsWith(BESIDE)) {
-				found[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
+				self.lengths[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
 			}
 		}
-		files.value.lengths = found;
-		return found;
+		self.isRead = true;
 	}
 }
 
@@ -65,17 +77,11 @@ WebAnswer ask(string operation, string name, string place, string range = "") {
 }
 
 bool hasAppFile(string name) {
-	return BroughtFiles.read("App.file", name)[name] != null;
+	return BroughtFiles.lengthOf("App.file", name) != null;
 }
 
-/// The names of all files that the app brings, in the order of the alphabet.
 Vector<string> appFileNames() {
-	Vector<string> names = [];
-	for name, _ in BroughtFiles.read("App.file", "") {
-		names.push(name);
-	}
-	names.sort();
-	return names;
+	return BroughtFiles.names();
 }
 
 string? appFilePath(string name) {
@@ -83,7 +89,7 @@ string? appFilePath(string name) {
 }
 
 IByteStream openAppFile(string name) {
-	return AppFileStream(name, BroughtFiles.read("AppFile.openRead", name)[name] || 0);
+	return AppFileStream(name, BroughtFiles.lengthOf("AppFile.openRead", name) || 0);
 }
 
 MemoryRange<u8> readAppFile(string name) {
@@ -138,9 +144,9 @@ class AppFileStream extends ByteStream {
 		throw PlatformError("AppFile.openRead", path = self.name, kind = ErrorKind.Unsupported, detail = "a file that the app brings can only be read");
 	}
 
-	@realtime public override bool isClosed { get => self.isOver; }
+	@realtime public bool isClosed { get => self.isOver; }
 
-	@closes @noThrow public override void close() {
+	@closes @noThrow public void close() {
 		self.isOver = true;
 	}
 }

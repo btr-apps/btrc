@@ -9,7 +9,7 @@ public class WebAnswer {
 	public const string statusText;
 	/// The headers that a page may read, in lines that end with "\r\n".
 	public const string headers;
-	public const MemoryRange<u8> body;
+	public MemoryRange<u8> body;
 
 	WebAnswer(i32 status, string statusText, string headers, MemoryRange<u8> body) {
 		self.status = status;
@@ -23,7 +23,7 @@ public class WebAnswer {
 /// no answer that the page may read. A browser doesn't say why.
 ///
 /// A page without threads has only its own thread, which may not wait. There it throws `ErrorKind.Unsupported` for `operation` and `path`.
-public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, const MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
+public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
 	if (!Runtime.hasThreads()) {
 		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = "a page without threads can't wait for an answer");
 	}
