@@ -50,6 +50,8 @@ public class ViewTree {
 	const NodeStorage storage;
 	public i64 nodeCount { get; private set; } = 0;
 	public i64 dirtyNodeCount { get; private set; } = 0;
+	/// Runs when a node has changed and none had before, so that the window asks for a frame.
+	@noThrow @ui Function<void()>? onFirstChange = null;
 	/// Counts what can move or resize a node, so that a layout is solved again only after such a change.
 	i64 layoutChanges = 0;
 	bool reconciling = false;
@@ -127,7 +129,14 @@ public class ViewTree {
 		}
 	}
 
-	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
+	@noThrow private void tellOfChange() {
+		@noThrow @ui Function<void()>? tell = self.onFirstChange;
+		if (tell != null) {
+			tell();
+		}
+	}
+
+	@inline @ui void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
 		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
 		if ((mask & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE)) != 0) {
@@ -137,6 +146,9 @@ public class ViewTree {
 			self.storage.inDirty[slot] = 1;
 			self.storage.dirtyQueue[self.dirtyNodeCount] = slot;
 			self.dirtyNodeCount += 1;
+			if (self.dirtyNodeCount == 1) {
+				self.tellOfChange();
+			}
 		}
 	}
 

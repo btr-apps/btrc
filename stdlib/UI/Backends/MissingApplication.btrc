@@ -1,0 +1,8 @@
+//! MissingApplication: what `UI.run` gets on a system whose windows btrc doesn't have yet.
+
+import Library.Core.Error;
+import Library.UI.Backends.UIBackend;
+
+IUIApplication platformApplication() {
+	throw PlatformError("UI.run", kind = ErrorKind.Unsupported, detail = "there are no windows for this system yet");
+}

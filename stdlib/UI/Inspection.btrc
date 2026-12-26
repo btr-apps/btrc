@@ -163,6 +163,8 @@ public enum UISyntheticEvent {
 	PointerMove(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
 	/// Pointer button release at logical `(x, y)` with monotonic nanosecond timestamp.
 	PointerUp(f64 x, f64 y, i64 timestampNanos, HeldKeys held = HeldKeys()),
+	/// The system takes the press away before it has ended, such as for a scroll or a call. Nothing is clicked, and a drag goes back.
+	PointerCancel(i64 timestampNanos),
 	/// Two fingers that move apart or together around `(x, y)`: what is there gets `factor` times as large as it is now.
 	Pinch(f64 x, f64 y, f64 factor),
 	/// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
