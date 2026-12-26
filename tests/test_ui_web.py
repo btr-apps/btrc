@@ -436,6 +436,7 @@ class UIWebTest(ChromeTest):
         chrome = self.window("Read", READ, "Library.Image")
         chrome.resize(1000, 700, 2.0)
         self.press(chrome, "Choose")
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('#n0 .segments span')].filter((each) => each.scrollWidth > each.clientWidth).map((each) => each.innerText)"), [])
         hard = []
         for look in range(3):
             self.says(chrome, f"Look {look}")
