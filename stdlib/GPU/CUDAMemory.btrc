@@ -8,6 +8,8 @@ const i32 CUDA_SUCCESS = 0;
 const i32 CUDA_ERROR_NOT_READY = 600;
 const i64 CUDA_MAX_MARKS = 64;
 const i64 CUDA_CHUNK_BYTES = 1048576;
+// After so many submissions without a write in it, a larger chunk is let go.
+const i64 CUDA_IDLE_MARKS = 8;
 
 /// Something that the driver made and that the GPU may still use after the program has closed it.
 interface ICUDAResource {
@@ -201,11 +203,11 @@ class CUDAStaging {
 		return made;
 	}
 
-	/// Lets go of idle chunks that one large write needed.
+	/// Lets go of larger chunks that no write has needed for some submissions.
 	void trim() {
 		for (i64 i = self.chunks.length - 1; i > 0; i -= 1) {
 			CUDAChunk chunk = self.chunks[i];
-			if (chunk.length > CUDA_CHUNK_BYTES && chunk.mark <= self.timeline.reached) {
+			if (chunk.length > CUDA_CHUNK_BYTES && chunk.mark + CUDA_IDLE_MARKS <= self.timeline.reached) {
 				cuMemFreeHost(chunk.memory);
 				self.chunks.removeAt(i);
 				self.current = 0;

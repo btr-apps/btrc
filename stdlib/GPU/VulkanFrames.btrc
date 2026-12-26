@@ -43,7 +43,6 @@ class VkUploadArena {
 	// What its buffers are for: `BUFFER_USAGE_*` bits.
 	const u32 usage;
 	const Vector<VkBufferEntry> chunks;
-	bool hasLarge = false;
 	i64 chunk = 0;
 	i64 used = 0;
 
@@ -54,17 +53,14 @@ class VkUploadArena {
 		self.chunks = Vector<VkBufferEntry>();
 	}
 
-	/// Starts over, once the GPU has read everything. Chunks that one large write needed are let go.
+	/// Starts over, once the GPU has read everything. A larger chunk that wasn't needed this time is let go.
 	void reset(VkMemory memory) {
-		if (self.hasLarge) {
-			self.chunks.removeWhere((each) => {
-				if (each.byteLength <= self.chunkBytes) {
-					return false;
-				}
-				VkRetired.ofBuffer(0, each).destroy(memory);
-				return true;
-			});
-			self.hasLarge = false;
+		i64 needed = self.used > 0 ? self.chunk + 1 : 0;
+		for (i64 at = self.chunks.length - 1; at >= needed; at -= 1) {
+			if (self.chunks[at].byteLength > self.chunkBytes) {
+				VkRetired.ofBuffer(0, self.chunks[at]).destroy(memory);
+				self.chunks.removeAt(at);
+			}
 		}
 		self.chunk = 0;
 		self.used = 0;
@@ -79,7 +75,6 @@ class VkUploadArena {
 		}
 		if (self.chunk == self.chunks.length) {
 			i64 size = Math.max(length, self.chunkBytes);
-			self.hasLarge = self.hasLarge || size > self.chunkBytes;
 			self.chunks.push(createVkBuffer(memory, size, size, self.usage));
 			at = 0;
 		}

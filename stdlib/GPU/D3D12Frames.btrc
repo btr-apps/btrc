@@ -44,9 +44,14 @@ class D3D12UploadArena {
 		self.chunks = Vector<D3D12BufferEntry>();
 	}
 
-	/// Starts over. Chunks that one large write needed are let go.
+	/// Starts over. A larger chunk that wasn't needed this time is let go.
 	void reset() {
-		self.chunks.removeWhere((chunk) => chunk.allocated > D3D12_UPLOAD_CHUNK_BYTES);
+		i64 needed = self.used > 0 ? self.chunk + 1 : 0;
+		for (i64 at = self.chunks.length - 1; at >= needed; at -= 1) {
+			if (self.chunks[at].allocated > D3D12_UPLOAD_CHUNK_BYTES) {
+				self.chunks.removeAt(at);
+			}
+		}
 		self.chunk = 0;
 		self.used = 0;
 	}
