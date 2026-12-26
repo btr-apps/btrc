@@ -132,11 +132,11 @@ void use(GtkWindow window, GtkBackend backend) {
 			session.useTheme(null);
 			wait(backend, 0.5);
 			Console.print(f"the system's again, places: {places(backend, session)}");
-			FrameBuffer before = pictureOf(session);
+			FrameBuffer former = pictureOf(session);
 			volume.value = 0.9;
 			FrameBuffer atOnce = pictureOf(session);
 			wait(backend, 0.5);
-			Console.print(f"a picture has the change at once: {atOnce.surface.bytes != before.surface.bytes}, and all of it: {atOnce.surface.bytes == pictureOf(session).surface.bytes}");
+			Console.print(f"a picture has the change at once: {atOnce.surface.bytes != former.surface.bytes}, and all of it: {atOnce.surface.bytes == pictureOf(session).surface.bytes}");
 			backend.closeWindow();
 			wait(backend, 0.1);
 			Console.print(f"left {window.isLeft}");
