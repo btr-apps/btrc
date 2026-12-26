@@ -9,6 +9,7 @@ import Library.GPU.D3D12Render;
 import Library.GPU.D3D12Resources;
 import Library.GPU.D3D12Sync;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
 import Library.GPU.FrameRing;
@@ -441,11 +442,21 @@ class D3D12Swapchain implements IGPUSwapchain {
 	@inline @realtime public FrameStream frameStream { get => self.state.ring.stream; }
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
-		return self.state.acquireNextDrawable(completedFence, nowNs);
+		GPUDeviceLoss loss = self.state.ring.resources.loss;
+		loss.requireDevice();
+		try {
+			return self.state.acquireNextDrawable(completedFence, nowNs);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 	}
 
 	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
-		self.state.present(frame, submittedFence, nowNs);
+		try {
+			self.state.present(frame, submittedFence, nowNs);
+		} catch (PlatformError failure) {
+			throw self.state.ring.resources.loss.named(failure);
+		}
 	}
 
 	public void requireAcquired(SwapchainFrame frame) {
@@ -457,7 +468,13 @@ class D3D12Swapchain implements IGPUSwapchain {
 	}
 
 	public void resize(i32 width, i32 height) {
-		self.state.resize(width, height);
+		GPUDeviceLoss loss = self.state.ring.resources.loss;
+		loss.requireDevice();
+		try {
+			self.state.resize(width, height);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 	}
 
 	@closes @noThrow public void close() {

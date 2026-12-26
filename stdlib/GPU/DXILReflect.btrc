@@ -6,6 +6,7 @@
 //! btrc's own: `b0` there has the first vertex and the first instance of a draw.
 
 import Library.Core.Bytes.Bytes;
+import Library.GPU.BindingSets;
 import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 
@@ -20,6 +21,13 @@ const u32 DXBC_PART_OSGN = 0x4E47534F;
 const u32 DXBC_PART_OSG1 = 0x3147534F;
 const u32 DXBC_PART_ISGN = 0x4E475349;
 const u32 DXBC_PART_ISG1 = 0x31475349;
+// What only the program reads. In the shaders that btrc compiles it begins with `btrc`, and has a word for each slot of a
+// texture: one bit for each sampler that the shader reads the texture with, 16 bits above them the type of its numbers, and
+// 24 bits above them its shape.
+const u32 DXBC_PART_PRIV = 0x56495250;
+const u32 DXIL_TEXTURE_FACTS = 0x63727462;
+const u32 TEXTURE_OF_INT = 4;
+const u32 TEXTURE_OF_UINT = 5;
 const u32 INPUT_VERTEX_ID = 6;
 const u32 INPUT_INSTANCE_ID = 8;
 // Component types of an input or output.
@@ -77,6 +85,10 @@ struct DXILBinding {
 	i64 byteSize = 0;
 	// Whether the shader computes where in a constant buffer it reads.
 	bool indexed = true;
+	// The samplers that the shader reads a texture with, one bit for each slot.
+	u32 samplers = 0;
+	// Whether a sampler compares depths, or null if the container doesn't say.
+	bool? compares = null;
 
 	/// Whether everything that the shader reads through this binding lies in the bytes that it declares.
 	@inline @realtime bool hasFixedReads { get => self.byteSize > 0 && !self.indexed; }
@@ -134,6 +146,26 @@ class DXILShader {
 		self.bindings = found;
 	}
 
+	/// Adds what the part `PRIV` at `at` says of the textures, if btrc wrote it. No function of btrc's compares depths yet.
+	void readTextureFacts(DXILCode code, i64 at) {
+		if (code.word(at) != 4 + 4 * u32(GPU_BIND_SLOTS) || code.word(at + 4) != DXIL_TEXTURE_FACTS) {
+			return;
+		}
+		for (i64 i = 0; i < self.bindings.length; i += 1) {
+			DXILBinding b = self.bindings[i];
+			if (b.kind == ShaderBindingKind.Sampler) {
+				b.compares = false;
+			} else if (b.kind == ShaderBindingKind.SampledTexture) {
+				u32 facts = code.word(at + 8 + i64(b.slot) * 4);
+				u32 type = (facts >> 16) & 0xFF;
+				ShaderNumberKind numbers = type == TEXTURE_OF_INT ? ShaderNumberKind.Int : (type == TEXTURE_OF_UINT ? ShaderNumberKind.Uint : ShaderNumberKind.Float);
+				b.samplers = facts & 0xFFFF;
+				b.texture = containerShape(code, facts >> 24, numbers);
+			}
+			self.bindings[i] = b;
+		}
+	}
+
 	/// Reads the inputs or the outputs in the part at `at`. Before an element's words, DXIL has one for its stream. The
 	/// system value is the third of them.
 	void readSignature(DXILCode code, i64 at, bool isInput, bool hasStream) {
@@ -181,6 +213,7 @@ DXILShader reflectDXIL(const MemoryRange<u8> bytes, string entryPoint) {
 	}
 	DXILShader shader = DXILShader();
 	bool found = false;
+	i64? facts = null;
 	for (i64 i = 0; i < i64(header.partCount); i += 1) {
 		i64 at = i64(code.word(headerBytes + i * 4));
 		u32 part = code.word(at);
@@ -192,6 +225,8 @@ DXILShader reflectDXIL(const MemoryRange<u8> bytes, string entryPoint) {
 			case DXBC_PART_SHDR, DXBC_PART_SHEX:
 				shader.bindings = readDeclarations(code, at + 8);
 				found = true;
+			case DXBC_PART_PRIV:
+				facts = at + 4;
 			case DXBC_PART_ISGN, DXBC_PART_ISG1:
 				shader.readSignature(code, at + 8, isInput = true, hasStream = part == DXBC_PART_ISG1);
 			case DXBC_PART_OSGN, DXBC_PART_OSG1:
@@ -202,6 +237,9 @@ DXILShader reflectDXIL(const MemoryRange<u8> bytes, string entryPoint) {
 	}
 	if (!found) {
 		throw code.error("doesn't say which registers it uses: it has neither a PSV0 part nor shader model 5 code");
+	}
+	if (facts != null) {
+		shader.readTextureFacts(code, facts);
 	}
 	shader.takeStart(code);
 	return shader;
@@ -228,6 +266,11 @@ ShaderTextureShape dxilShape(DXILCode code, u32 kind, Vector<u32> kinds, ShaderN
 		}
 	}
 	throw code.error("uses a kind of texture that btrc doesn't have");
+}
+
+/// The same from the number that the parts of a DXIL container have for it.
+ShaderTextureShape containerShape(DXILCode code, u32 kind, ShaderNumberKind? numbers) {
+	return dxilShape(code, kind, [1, 2, 3, 4, 5, 7, 8], numbers);
 }
 
 /// Reads the pipeline state validation part, which DXIL has.
@@ -260,7 +303,7 @@ Vector<DXILBinding> readPipelineState(DXILCode code, i64 at) {
 					throw code.unboundBuffer();
 				}
 				bool sampled = type == PSV_TYPE_RESOURCE;
-				addDXILBinding(found, code, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, sampled, space, first, many, size >= 20 ? dxilShape(code, resourceKind, [1, 2, 3, 4, 5, 7, 8], null) : null);
+				addDXILBinding(found, code, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, sampled, space, first, many, size >= 20 ? containerShape(code, resourceKind, null) : null);
 			case PSV_TYPE_RESOURCE_RAW, PSV_TYPE_UAV_RAW:
 				addDXILBinding(found, code, ShaderBindingKind.StorageBuffer, type == PSV_TYPE_RESOURCE_RAW, space, first, many);
 			default:

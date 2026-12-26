@@ -19,11 +19,11 @@ bool? belongsToAnotherRun(i32 pid) {
 	return true;
 }
 
-string pipeName(i32 reader) {
-	return "";
+i64 pipeNumber(i32 reader) {
+	return 0;
 }
 
-bool? holdsPipe(i32 pid, Vector<string> names) {
+bool? holdsPipe(i32 pid, Vector<i64> numbers) {
 	return false;
 }
 

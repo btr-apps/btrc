@@ -20,12 +20,17 @@ public struct GPUAdapterInfo {
 	public const bool isSoftware;
 	/// Whether it shares its memory with the CPU.
 	public const bool unifiedMemory;
+	/// How many bits the place of a corner has below a pixel. The device moves each corner to such a place before it looks which pixels a
+	/// shape covers: 1/256 pixel from one to the next with 8 bits, as Direct3D 12 has it and Apple's GPUs were seen to. A Vulkan device says
+	/// it itself and may have as few as 4, and CUDA, which draws nothing, has 0.
+	public const i32 subPixelBits = 8;
 }
 
 /// How many commands of each kind a device has run.
 public struct GPUCounts {
 	public i64 draws = 0;
 	public i64 dispatches = 0;
+	/// Copies, fills with one value, and textures whose mip levels were made.
 	public i64 copies = 0;
 
 	@inline @noThrow @realtime public GPUCounts operator +(GPUCounts more) {
@@ -82,8 +87,11 @@ public interface IGPUBackend {
 	/// Whether this backend has been closed.
 	@realtime bool isClosed { get; }
 
-	/// The commands that it has run since it was opened.
+	/// The commands of the program that it has run since it was opened.
 	@realtime GPUCounts executed { get; }
+
+	/// What it has run beside them, as `GPUDevice.added` says.
+	@realtime GPUCounts added { get; }
 
 	/// What the device can do. `GPUDevice` may promise a program less, but never more.
 	GPULimits limits { get; }
@@ -156,8 +164,9 @@ public interface IGPUBackend {
 	/// Records and submits `cmdBuf`, which `GPUCommandCheck` has let through. The device has finished it when it
 	/// reaches `fenceTicket`. If it throws, nothing was submitted, and the ticket is free for the next one.
 	///
-	/// `frame` is the swapchain frame that is presented next, if there is one.
-	void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame);
+	/// `frame` is the swapchain frame that is presented next, if there is one. `zeros` run first, in the same submission, and
+	/// count as `added`. They fill the textures that `cmdBuf` reads before anything was written to them.
+	void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros);
 
 	/// Non-blocking poll returning the highest timeline fence ticket completed by the device.
 	i64 pollCompletedFence();

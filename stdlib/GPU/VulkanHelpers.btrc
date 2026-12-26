@@ -138,7 +138,11 @@ const u32 VK_STAGE_TRANSFER_BIT = 4096;
 const u32 VK_STAGE_BOTTOM_OF_PIPE_BIT = 8192;
 const u32 VK_STAGE_HOST_BIT = 16384;
 const u32 VK_STAGE_ALL_COMMANDS_BIT = 65536;
-// Stages a render pass and a compute pass read shader resources in.
+
+/// The error for a call whose number the backend looks at itself.
+PlatformError vulkanFailure(string call, i32 code) {
+	return PlatformError(call, code, kind = ErrorKind.Other);
+}
 
 /// One way a command uses a resource: the image layout it needs, its access and stages, and whether it writes.
 struct VkUse {
