@@ -93,6 +93,24 @@ class OnAndroid:
             "branch: opened, 1 open", "branch: closed, 0 open",
         ], done.output)
 
+    def test_a_question_is_answered_in_the_dialog_of_the_system(self):
+        self.addCleanup(self.phone.adb, "shell", "cmd uimode night no", check=False)
+        press, asked = "input keyevent ", ("Clear Songs", True)
+        person = Person(self.phone, NAME, [
+            # Neither Return nor what leaves the question destroys the songs. After a touch Android only marks a button with the first key.
+            asked, ("All songs go.", press + "ENTER ENTER"), ("nothing yet", False),
+            asked, ("All songs go.", press + "ESCAPE"), ("nothing yet", False),
+            asked, ("All songs go.", press + "BACK"), ("nothing yet", False),
+            asked, ("(?i)cancel", True), ("nothing yet", False),
+            # Android makes the activity anew for the dark theme, and the question is still there.
+            asked, ("All songs go.", "cmd uimode night yes; sleep 3"), ("All songs go.", False), ("(?i)clear songs", True), ("cleared", False),
+            ("Send Songs", True), (r"Send Songs\?", press + "ENTER ENTER"), ("sent", False),
+            ("Save Songs", True), ("the disk is full", False), ("OK", True), ("sent", False)])
+        person.start()
+        done = run_on(self.name, self.apk, ["questions"], timeout=300)
+        self.assertEqual((person.missed, done.exit), ("", 0), done.output)
+        self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), ["cleared", "sent"], done.output)
+
     def test_keys_that_come_at_once_find_their_fields(self):
         done = run_on(self.name, self.apk, ["keys"], timeout=120)
         self.assertEqual(re.findall(r"> keys: (.*)", done.output), ["'onea' and 'twob'"], done.output)

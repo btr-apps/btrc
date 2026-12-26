@@ -1,10 +1,12 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
 //! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
-//! button that fades and a sheet, "keys" has two fields and gets keys that come at once, and "contract" breaks a contract in its window.
+//! button that fades and a sheet, "keys" has two fields and gets keys that come at once, "questions" has commands
+//! that ask before they run, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
+import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
@@ -430,6 +432,29 @@ Window files(Commands commands) {
 	return UI.window("Files", 390.0, 800.0).body(UI.column([UI.button(save), UI.button(open), UI.label(said.value)], 12.0));
 }
 
+/// Three commands. The first asks and destroys something, the second only asks, and the third fails.
+Window questions(Commands commands) {
+	State<string> said = State("nothing yet");
+	@ui Function<void(string)> say = (line) => {
+		said.value = line;
+		Console.print(f"> {line}");
+	};
+	Command clear = Command("songs.clear", "Clear Songs", "All songs go.", destructive = true, needsConfirmation = true);
+	commands.register(clear, (_args) => {
+		say("cleared");
+		return JSONValue.Null;
+	});
+	Command send = Command("songs.send", "Send Songs", needsConfirmation = true);
+	commands.register(send, (_args) => {
+		say("sent");
+		return JSONValue.Null;
+	});
+	Command save = commands.action("songs.save", "Save Songs", () => {
+		throw StateError("the disk is full");
+	});
+	return UI.window("Songs", 390.0, 800.0).body(UI.column([UI.button(clear), UI.button(send), UI.button(save), UI.label(said.value)], 12.0));
+}
+
 @requires(volume >= 0.0) f64 halfOf(f64 volume) {
 	return volume / 2.0;
 }
@@ -449,6 +474,9 @@ void main() {
 		}
 		if (part == "touches") {
 			return [touches(commands)];
+		}
+		if (part == "questions") {
+			return [questions(commands)];
 		}
 		if (part == "keys") {
 			return [keys()];

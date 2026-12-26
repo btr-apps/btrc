@@ -132,6 +132,8 @@ class AndroidWindow {
 	}
 
 	Context context { get => contextOf(self.window); }
+	/// Whether the activity is the window's own, and not only borrowed until that comes.
+	bool hasActivity { get => self.start == null; }
 	bool hasHighContrast { get => self.contrast.isHigh; }
 
 	/// The display that the window is on.

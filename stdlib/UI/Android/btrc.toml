@@ -96,6 +96,15 @@ symbols = [
 	"android/view/accessibility/AccessibilityNodeInfo.setCollectionInfo", "android/view/accessibility/AccessibilityNodeInfo$CollectionInfo.obtain(IIZ)Landroid/view/accessibility/AccessibilityNodeInfo$CollectionInfo;", "android/view/accessibility/AccessibilityNodeInfo.setCollectionItemInfo", "android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo.obtain(IIIIZZ)Landroid/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo;", "android/view/accessibility/AccessibilityNodeInfo.setExpandedState", "android/view/accessibility/AccessibilityNodeInfo.setUniqueId",
 	"android/view/View.isAccessibilityFocused", "android/view/View.performAccessibilityAction",
 	"android/view/View.setImportantForAccessibility", "android/view/View.setScreenReaderFocusable", "android/view/View.sendAccessibilityEvent",
+	# The question of a window.
+	"android/app/AlertDialog$Builder.new(Landroid/content/Context;)V", "android/app/AlertDialog$Builder.setTitle(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setMessage(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setPositiveButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setNegativeButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setNeutralButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setCancelable", "android/app/AlertDialog$Builder.setOnCancelListener", "android/app/AlertDialog$Builder.create",
+	"android/app/AlertDialog.getButton(I)Landroid/widget/Button;", "android/app/Dialog.show", "android/app/Dialog.dismiss", "android/app/Dialog.getWindow",
+	"android/view/View.setFocusedByDefault", "android/view/View.getLocationOnScreen", "android/graphics/Canvas.drawColor(I)V",
 	# The clipboard and files.
 	"android/content/ClipboardManager.getPrimaryClip", "android/content/ClipboardManager.setPrimaryClip", "android/content/ClipboardManager.clearPrimaryClip", "android/content/ClipData.newPlainText", "android/content/ClipData.getItemCount", "android/content/ClipData.getItemAt", "android/content/ClipData$Item.coerceToText", "android/content/ClipData$Item.getUri",
 	"java/lang/CharSequence.toString", "android/content/Intent.new(Ljava/lang/String;)V", "android/content/Intent.new()V", "android/content/Intent.setComponent", "android/content/Intent.addCategory", "android/content/Intent.setType", "android/content/Intent.putExtra(Ljava/lang/String;Z)Landroid/content/Intent;", "android/content/Intent.putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", "android/content/Intent.putExtra(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;", "android/content/Intent.putExtra(Ljava/lang/String;I)Landroid/content/Intent;", "android/content/Intent.getIntExtra",
@@ -135,6 +144,8 @@ AndroidCanvas = { types = ["Landroid/graphics/Canvas;"] }
 SystemWindow = { types = ["Landroid/view/Window;"] }
 ArrayAdapter = { types = ["Landroid/widget/ArrayAdapter;", "Landroid/widget/SpinnerAdapter;"] }
 AndroidMenu = { types = ["Landroid/view/Menu;", "Landroid/view/SubMenu;", "Landroid/view/ContextMenu;"] }
+AndroidDialog = { types = ["Landroid/app/Dialog;", "Landroid/app/AlertDialog;"] }
+AlertBuilder = { types = ["Landroid/app/AlertDialog$Builder;"] }
 Handler = { types = ["Landroid/os/Handler;"], send = true }
 # Jobs read and write the files that a person has chosen.
 ContentResolver = { types = ["Landroid/content/ContentResolver;"], send = true }
@@ -375,6 +386,22 @@ protocols = ["android/widget/AdapterView$OnItemSelectedListener"]
 methods = [
 	{ name = "chosen", selector = "onItemSelected" },
 	{ name = "emptied", selector = "onNothingSelected" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidAnswers"
+thread = "ui"
+protocols = ["android/content/DialogInterface$OnClickListener"]
+methods = [
+	{ name = "chosen", selector = "onClick" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidLeaving"
+thread = "ui"
+protocols = ["android/content/DialogInterface$OnCancelListener"]
+methods = [
+	{ name = "left", selector = "onCancel" },
 ]
 
 [[native.bindings.delegates]]

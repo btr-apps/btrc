@@ -9,13 +9,14 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidAccessibility, AndroidCapture, AndroidControls, AndroidEvents, AndroidFades, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidSheets, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
+import Library.UI.Backends.{AndroidAccessibility, AndroidCapture, AndroidControls, AndroidEvents, AndroidFades, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidQuestion, AndroidSheets, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Question;
 import Library.UI.{Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
@@ -25,7 +26,7 @@ import Library.UI.Virtual.ViewportMode;
 const f64 SAME_PLACE = 0.01;
 const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 
-public class AndroidBackend implements IUIBackend, IFrameCapture {
+public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private const ViewFrames viewFrames = ViewFrames();
 	private const JavaLetters units = JavaLetters();
@@ -44,6 +45,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private AndroidFrames? frames = null;
 	private AndroidInput? input = null;
 	private AndroidMenus? menus = null;
+	private const AndroidQuestion asked = AndroidQuestion();
 	/// The dialogs and popovers, open or not, which a person leaves by going back.
 	private const Vector<Handle<View>> layers = [];
 	/// Who gets what a person does in the window.
@@ -85,7 +87,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}, () => {
 			@weak(self)?.goBack();
 		}, () => {
-			@weak(self)?.followContrast();
+			UISession? session = @weak(self).live;
+			session?.readColorsAgain();
 		});
 		AndroidEvents? events = self.events;
 		if (events != null) {
@@ -158,7 +161,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// Says whether the window has got the focus or lost it. A person who has asked for less motion meanwhile comes back with that.
 	void setActive(bool isActive) {
 		UISession? session = self.live;
-		if (session == null) {
+		// A question has the focus of Android then, and the window is still the one that a person works in.
+		if (session == null || !isActive && self.asked.isShown) {
 			return;
 		}
 		session.setActive(isActive);
@@ -209,7 +213,15 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
-		captureView(self.window.root, self.look.density, into);
+		captureView(self.window.root, self.asked.view, self.look, into);
+	}
+
+	public bool showQuestion(Question question) {
+		return !self.isClosed && self.window.hasActivity && self.asked.ask(question, self.look);
+	}
+
+	@noThrow public void closeQuestion() {
+		self.asked.close();
 	}
 
 	/// Tells the session how large the window is and what covers it, and what its display can do. It hears nothing before Android has said all
@@ -238,16 +250,12 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.followWindow();
 	}
 
-	/// Follows a person who wants another contrast now.
-	private void followContrast() {
-		self.live?.readColorsAgain();
-	}
-
 	private void takeLook(ThemeMode theme) {
 		AndroidLook look = AndroidLook(self.window.context, theme, self.own);
 		self.look = look;
 		self.measurer.setLook(look);
 		self.window.setLook(look);
+		self.asked.follow(look);
 		// A view of Android keeps the theme and the colors that it was made with.
 		self.isRenewalWanted = !self.peers.isEmpty;
 	}
@@ -293,6 +301,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		session.renewViews();
 		self.followWindow();
 		window.show();
+		self.asked.show(self.look);
 	}
 
 	/// The system says how large a window is.
@@ -366,6 +375,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// Lets go of all views, whose activity is gone.
 	private void leaveViews() {
+		self.asked.hide();
 		for peer in self.peers.slots {
 			if (peer != null) {
 				endPeer(peer);
