@@ -150,12 +150,21 @@ const i64 ROOM = 40;
 /// Shows rows as UI.items does.
 class View {
 	public Vector<Handle<i64>> keys = [];
-	public ViewPlace place = ViewPlace(0, ROOM);
+	public const ViewPlace place;
 	private State<i64> scrolls = State(0);
-	private bool hasScrolled = false;
+	private bool hasScrolled;
+	/// Whether it's the first one of a new filter and starts at another row than the first.
+	private bool isNew;
 	/// Whether the view was at the first of all rows, and whether it could know that.
-	private bool isAtStart = true;
+	private bool isAtStart;
 	private bool isSure = true;
+
+	public View(i64 first) {
+		self.place = ViewPlace(first, ROOM);
+		self.hasScrolled = first > 0;
+		self.isNew = first > 0;
+		self.isAtStart = first == 0;
+	}
 
 	public void scrollTo(i64 first) {
 		self.place.first = first;
@@ -189,7 +198,10 @@ class View {
 			if (!isRight) { wrong = f"the first row was at {top}, the next one is at {next}, and the view got {got}"; }
 		} else if (!self.hasScrolled && self.isAtStart && self.isSure && first != 0) {
 			wrong = "the view doesn't stay at the start";
+		} else if (self.isNew && first != Math.clamp(length - 1, 0, asked)) {
+			wrong = "the first view of a filter has another row";
 		}
+		self.isNew = false;
 		self.place.first = Math.clamp(first, 0, Math.max(0, length - ROOM));
 		self.keys.clear();
 		for (i64 i = self.place.first; i < Math.min(length, self.place.first + ROOM); i += 1) { self.keys.push(items.keyAt(i)); }
@@ -252,7 +264,7 @@ void main() {
 	Vector<i64> filters = [2, 3, 1, 500, 7, 100, 1, 999983, 3, 2000, 1000001, 2, 1];
 	i64 partial = 0;
 	for shown in [plain, threads] {
-		Vector<View> views = [View(), View(), View()];
+		Vector<View> views = [View(steps.next(ROWS)), View(0), View(0)];
 		Vector<Bindings> bindings = [];
 		for each in views {
 			const View view = each;
