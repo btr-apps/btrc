@@ -48,8 +48,7 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise", "derived",
                                           "test")},
         "access": iface["access"], "accessor": iface.get("accessor", ""), "result": iface.get("result"),
-        "exclusive": iface.get("exclusive", ""),
-        "result_range": iface.get("result_range"),
-        **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
+        "exclusive": iface.get("exclusive", ""), "result_range": iface.get("result_range"),
+        "contracts": declaration["contracts"],
         **({"exported": iface["exported"]} if "exported" in iface else {}),
     }

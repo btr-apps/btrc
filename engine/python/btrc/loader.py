@@ -350,10 +350,10 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         if target.name in language.setters:
             raise LanguageError(f"{feature.where}: '{feature.name}': '{target.name}' already has an @assignTarget")
         language.setters[target.name] = feature
-    method_calls = [feature for feature in language.features if feature.body is None and not feature.error
-                    and [p.takes for p in feature.parameters] == ["value", "Function", "TypeArguments", "Arguments"]
-                    and feature.parameters[1].has("memberOf") and not feature.parameters[1].has("super")]
-    language.method_call = method_calls[0] if method_calls else None
+    language.method_call = next((
+        f for f in language.features if f.body is None and not f.error
+        and [p.takes for p in f.parameters] == ["value", "Function", "TypeArguments", "Arguments"]
+        and f.parameters[1].has("memberOf") and not f.parameters[1].has("super")), None)
     language.tables = once([feature for feature in language.features if feature.table],
                            lambda feature: feature.parameters[0].takes,
                            "a language has one @synthesized(virtualTable) feature of each form")
@@ -381,20 +381,17 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.reads = reads[0] if reads else None
     language.member = next((each for each in language.features if each.annotation("lvalue") is not None
                             and [parameter.takes for parameter in each.parameters] == ["value", "Field"]), None)
-    language.sequence = only_one([f for f in language.features if f.generated == "sequence"], "@synthesized(sequence)")
-    language.named_argument = only_one([f for f in language.features if f.named_argument], "@namedArgument")
-    def_args = [f for f in language.features if f.default_argument]
-    language.default_argument = only_one(def_args, "@synthesized(defaultArgument)")
-    language.unreachable = only_one([f for f in language.features if f.generated == "unreachable"],
-                                    "@synthesized(unreachable)")
-    language.handler = only_one([f for f in language.features if f.handles is not None], "@handles")
+    every = language.features
+    language.sequence = only_one(every, "@synthesized(sequence)", lambda f: f.generated == "sequence")
+    language.named_argument = only_one(every, "@namedArgument", lambda f: f.named_argument)
+    language.default_argument = only_one(every, "@synthesized(defaultArgument)", lambda f: f.default_argument)
+    language.unreachable = only_one(every, "@synthesized(unreachable)", lambda f: f.generated == "unreachable")
+    language.handler = only_one(every, "@handles", lambda f: f.handles is not None)
     language.error_effect = language.handler.handles[0] if language.handler is not None else ""
-    language.cell = only_one([f for f in language.features if f.generated == "cell"], "@synthesized(cell)")
-    language.mutating_feat = next((f for f in language.features if f.mutating_wrap), None)
-    language.block_lambda = only_one([f for f in language.features if f.callable == "statements"],
-                                     "@callable(statements)")
-    language.weak_declare = only_one([f for f in language.features if f.weak and "Variable" in f.declares],
-                                     "@weak variable declaration")
+    language.cell = only_one(every, "@synthesized(cell)", lambda f: f.generated == "cell")
+    language.mutating_feat = next((f for f in every if f.mutating_wrap), None)
+    language.block_lambda = only_one(every, "@callable(statements)", lambda f: f.callable == "statements")
+    language.weak_declare = only_one(every, "@weak variable declaration", lambda f: f.weak and "Variable" in f.declares)
     language.weak_effects = tuple(dict.fromkeys(e for f in language.features if f.weak for e in f.effects))
     language.box_effects = frozenset(str(v) for p in (language.cell.parameters if language.cell else ())
                                      if (ea := p.annotation("effect")) is not None for v in ea.values)
@@ -412,10 +409,9 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     in_type = {p.kind for f in language.features if f.kind == TYPE for p in f.parameters if p.takes == "code"}
     in_other = {p.kind for f in language.features if f.kind != TYPE for p in f.parameters if p.takes == "code"}
     language.type_kinds = frozenset(in_type - in_other)
-    results = [f for f in language.features if f.body is None
-               and any(p.has("result") and p.takes == "value" for p in f.parameters)]
-    language.statement_kind = results[0].kind if results else None
-    language.return_stmt = results[0] if results else None
+    language.return_stmt = next((f for f in every if f.body is None and any(
+        p.has("result") and p.takes == "value" for p in f.parameters)), None)
+    language.statement_kind = language.return_stmt and language.return_stmt.kind
     language.expr_stmt = next((f for f in language.features if f.body is None and f.kind == language.statement_kind
                                and [p.takes for p in f.parameters] == ["value"] and f.parameters[0].kind in f.generics
                                and not f.exits), None)

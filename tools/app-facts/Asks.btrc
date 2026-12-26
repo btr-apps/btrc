@@ -1,0 +1,25 @@
+//! Asks: what Apple's systems call the words that an app can ask a person for, which are the keys of `[app.asks]` in spec/manifest.toml.
+//! Android's names are in `Library.Interop.Android.AndroidPermissions`, since a program that runs needs them too. A browser asks when a
+//! page first uses the thing, so it needs nothing before.
+
+/// The key of Info.plist that has the reason for `word`, or null if Apple's systems ask without one.
+public string? applePurposeKey(string word) {
+	switch (word) {
+		case "microphone":
+			return "NSMicrophoneUsageDescription";
+		case "camera":
+			return "NSCameraUsageDescription";
+		case "photos":
+			return "NSPhotoLibraryUsageDescription";
+		case "location":
+			return "NSLocationWhenInUseUsageDescription";
+		case "bluetooth":
+			return "NSBluetoothAlwaysUsageDescription";
+		case "local-network":
+			return "NSLocalNetworkUsageDescription";
+		case "notifications":
+			return null;
+		default:
+			throw FormatError(f"an app can't ask for '{word}'");
+	}
+}

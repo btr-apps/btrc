@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_emit, bind_eval, conventions, jobs  # noqa: E402
+from btrc import bind_classify, bind_emit, conventions, jobs  # noqa: E402
 from foreign_files import found  # noqa: E402
 from header_text import HeaderReader, compiles, eval_int  # noqa: E402
 from native_macos import live_macos  # noqa: E402
@@ -211,37 +211,35 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(bc.params[1].type.sal_count, "cbBuffer")
         self.assertEqual(win_r.unit.functions["CreateFileW"].result.base, "HANDLE")
         # 3. ISO C11 §6.4.4.1 unsuffixed hex/octal/binary typing in eval_int.
-        self.assertEqual(eval_int("~0xFFFFFFFF", {}), 0)
-        self.assertEqual(eval_int("~0x80000000", {}), 0x7FFFFFFF)
-        self.assertEqual(eval_int("0xFFFFFFFF + 1", {}), 0)
-        self.assertEqual(eval_int("~0xFFFFFFFFFFFFFFFF", {}), 0)
-        self.assertEqual(eval_int("~020000000000", {}), 0x7FFFFFFF)
-        self.assertEqual(eval_int("~0b10000000000000000000000000000000", {}), 0x7FFFFFFF)
-        self.assertIsNone(eval_int("0x10000000000000000", {}))
-        self.assertIsNone(eval_int("~0x80000000L", {}))
-        self.assertEqual(eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+        self.assertEqual(eval_int(self.convs["c"], "~0xFFFFFFFF"), 0)
+        self.assertEqual(eval_int(self.convs["c"], "~0x80000000"), 0x7FFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1"), 0)
+        self.assertEqual(eval_int(self.convs["c"], "~0xFFFFFFFFFFFFFFFF"), 0)
+        self.assertEqual(eval_int(self.convs["c"], "~020000000000"), 0x7FFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "~0b10000000000000000000000000000000"), 0x7FFFFFFF)
+        self.assertIsNone(eval_int(self.convs["c"], "0x10000000000000000"))
+        self.assertEqual(eval_int(self.convs["c"], "~0x80000000L", long_bits=64),
                          -2147483649)
-        self.assertEqual(eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0x7FFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "~0x80000000L", long_bits=32), 0x7FFFFFFF)
         # 4. ISO C11 §6.3.1.8 usual arithmetic conversions (s64 + u32 -> s64) and macro type preservation.
-        self.assertEqual(eval_int("0x100000000 | 0x80000000", {}), 0x180000000)
-        self.assertEqual(eval_int("(1LL << 32) | 0x80000000", {}), 0x180000000)
-        self.assertEqual(eval_int("(1LL << 32) | 0xFFFFFFFFU", {}), 0x1FFFFFFFF)
-        self.assertEqual(eval_int("0xFFFFFFFF + 1LL", {}), 0x100000000)
-        self.assertEqual(eval_int("0xFFFFFFFFU + 1LL", {}), 0x100000000)
-        self.assertEqual(eval_int("0x100000000 + 1U", {}), 0x100000001)
-        self.assertEqual(eval_int("-2LL + 1U", {}), -1)
-        self.assertEqual(eval_int("0xFFFFFFFF - 0x100000000", {}), -1)
-        self.assertEqual(eval_int("1LL - 2U", {}), -1)
-        self.assertIsNone(eval_int("0xFFFFFFFF + 1L", {}))
-        self.assertEqual(eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+        self.assertEqual(eval_int(self.convs["c"], "0x100000000 | 0x80000000"), 0x180000000)
+        self.assertEqual(eval_int(self.convs["c"], "(1LL << 32) | 0x80000000"), 0x180000000)
+        self.assertEqual(eval_int(self.convs["c"], "(1LL << 32) | 0xFFFFFFFFU"), 0x1FFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1LL"), 0x100000000)
+        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFFU + 1LL"), 0x100000000)
+        self.assertEqual(eval_int(self.convs["c"], "0x100000000 + 1U"), 0x100000001)
+        self.assertEqual(eval_int(self.convs["c"], "-2LL + 1U"), -1)
+        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF - 0x100000000"), -1)
+        self.assertEqual(eval_int(self.convs["c"], "1LL - 2U"), -1)
+        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1L", long_bits=64),
                          0x100000000)
-        self.assertEqual(eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0)
-        self.assertIsNone(eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}))
-        self.assertEqual(eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1L", long_bits=32), 0)
+        self.assertIsNone(eval_int(self.convs["c"], "1L << 32", long_bits=32))
+        self.assertEqual(eval_int(self.convs["c"], "1L << 32", long_bits=64),
                          0x100000000)
-        cw, cr, dq = bind_eval.cast_spec(self.convs["c"], {"i64": (-(1 << 63), (1 << 63) - 1),
-                                                           "u64": (0, (1 << 64) - 1), "u32": (0, (1 << 32) - 1)})
-        self.assertEqual(eval_int("(int64_t)0x100000000 | 0x80000000U", {}, cw, cr, dq), 0x180000000)
+        wide = {"i64": (-(1 << 63), (1 << 63) - 1),
+                                                           "u64": (0, (1 << 64) - 1), "u32": (0, (1 << 32) - 1)}
+        self.assertEqual(eval_int(self.convs["c"], "(int64_t)0x100000000 | 0x80000000U", wide), 0x180000000)
         mr = HeaderReader(self.convs["apple"])
         mr.read_text(
             "#define MASK32 0xFFFFFFFFU\n#define INV32 (~MASK32)\n#define WRAP32 (MASK32 + 1)\n"
@@ -257,15 +255,15 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(mr.unit.consts["INVBIT31"].value, str(0x7FFFFFFF))
         self.assertEqual(mr.unit.consts["OptBoth"].value, str(0x180000000))
         # 5. Round-12: signed overflow, UB left shifts, size_t unsigned cast, static const conversion, enum promo.
-        self.assertIsNone(eval_int("1 << 31", {}))
-        self.assertIsNone(eval_int("(-1) << 1", {}))
-        self.assertIsNone(eval_int("0x7FFFFFFF + 1", {}))
-        self.assertIsNone(eval_int("1000000 * 1000000", {}))
-        self.assertIsNone(eval_int("1LL << 63", {}))
-        self.assertIsNone(eval_int("0x7FFFFFFFFFFFFFFFLL + 1", {}))
-        self.assertEqual(eval_int("(size_t)-1", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int("~(size_t)0", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int("((size_t)-1) >> 1", {}, cw, cr, dq), 0x7FFFFFFFFFFFFFFF)
+        self.assertIsNone(eval_int(self.convs["c"], "1 << 31"))
+        self.assertIsNone(eval_int(self.convs["c"], "(-1) << 1"))
+        self.assertIsNone(eval_int(self.convs["c"], "0x7FFFFFFF + 1"))
+        self.assertIsNone(eval_int(self.convs["c"], "1000000 * 1000000"))
+        self.assertIsNone(eval_int(self.convs["c"], "1LL << 63"))
+        self.assertIsNone(eval_int(self.convs["c"], "0x7FFFFFFFFFFFFFFFLL + 1"))
+        self.assertEqual(eval_int(self.convs["c"], "(size_t)-1", wide), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "~(size_t)0", wide), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "((size_t)-1) >> 1", wide), 0x7FFFFFFFFFFFFFFF)
         tr_all = {"i8": (-128, 127), "u8": (0, 255), "i32": (-(1 << 31), (1 << 31) - 1), "u32": (0, (1 << 32) - 1),
                   "i64": (-(1 << 63), (1 << 63) - 1), "u64": (0, (1 << 64) - 1)}
         mr2 = HeaderReader(self.convs["apple"], type_ranges=tr_all)
@@ -287,9 +285,9 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(mr2.unit.consts["OptComb"].value, str(0x100000001))
         self.assertEqual(mr2.unit.consts["E2_INV"].value, str(0xFFFFFFFEFFFFFFFF))
         # 6. Round-13: huge decimal literals, bool/float static consts, enum underlying kind & overflow, C11 declarators.
-        self.assertIsNone(eval_int("9223372036854775808", {}))
-        self.assertIsNone(eval_int("99999999999999999999 - 99999999999999999999", {}))
-        self.assertEqual(eval_int("-9223372036854775808", {}), -9223372036854775808)
+        self.assertIsNone(eval_int(self.convs["c"], "9223372036854775808"))
+        self.assertIsNone(eval_int(self.convs["c"], "99999999999999999999 - 99999999999999999999"))
+        self.assertEqual(eval_int(self.convs["c"], "-9223372036854775808"), -9223372036854775808)
         surf = conventions.load_surface(self.loaded)
         mr3 = HeaderReader(self.convs["apple"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr3.read_text(
@@ -517,12 +515,12 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 classifier("Mod.R17W", "windows", mr7w.unit).classify_all([fn_nm], [("r17w.h", False)])
         # 11. Round-18: _Nullable handle alias, _Atomic/unmapped/dropped typedefs, volatile, char lits, enum : T, tag params.
-        self.assertIsNone(eval_int("'\\xff'", {}))
-        self.assertIsNone(eval_int("'\\200'", {}))
-        self.assertEqual(eval_int("'\\x0001'", {}), 1)
-        self.assertIsNone(eval_int("'\\x100'", {}))
-        self.assertEqual(eval_int("'\\x80\\x00\\x00\\x00' | 0", {}), -2147483648)
-        self.assertIsNone(eval_int("'€'", {}))
+        self.assertEqual(eval_int(self.convs["c"], "'\\xff'"), -1)  # no macro says that a character has no sign
+        self.assertEqual(eval_int(self.convs["c"], "'\\200'"), -128)
+        self.assertEqual(eval_int(self.convs["c"], "'\\x0001'"), 1)
+        self.assertIsNone(eval_int(self.convs["c"], "'\\x100'"))
+        self.assertEqual(eval_int(self.convs["c"], "'\\x80\\x00\\x00\\x00' | 0"), -2147483648)
+        self.assertIsNone(eval_int(self.convs["c"], "'€'"))
         mr8a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr8a.read_text(
             "enum MyWide : uint64_t { MW_A = 1, MW_B = (~MW_A) >> 1 };\n"
@@ -806,8 +804,6 @@ class BindingReaderTests(unittest.TestCase):
             self.assertTrue(mr2wp.unit.tags[tn].eval_failed, tn)
         for cn in ("K_PTR", "E_P", "E_U", "EA"):
             self.assertNotIn(cn, mr2wp.unit.consts, cn)
-            self.assertNotIn(cn, mr2wp.enum_vals, cn)
-        self.assertNotIn("K_BAD", mr2wp.enum_vals)
         for expr, exp in (
             ("FOO == 1 ? 1 : 0 && __OBJC__", False), ("FOO == 1 ? 0 : 1 || __LP64__", True),
             ("__OBJC__ && __has_attribute(ns_returns_retained)", False),

@@ -86,7 +86,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
             stars = ct.count("*")
             bad_ptr = (ct != hm.c_type and stars != (hm.c_type.count("*") or 1)) if hm.is_ptr else stars != 0
             retain = hm.retain if hm.ownership == "rc" else ""
-            check_bind(bad_ptr or not (retain or hm.ownership == "borrowed" and not hm.release), problem)
+            check_bind(bad_ptr or not (retain or conv.reader == "java"  # which gives the callback a reference
+                                       or hm.ownership == "borrowed" and not hm.release), problem)
             param.update(type=hn, raw_type=hm.raw_type, is_ptr=hm.is_ptr, retain=retain, memory=hm.memory)
         elif role in ("text", "texts"):
             stars = 1 + (role == "texts")

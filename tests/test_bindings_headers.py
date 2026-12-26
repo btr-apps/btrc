@@ -24,7 +24,7 @@ class Headers(Bindings):
         unit = self.read("apple", nonnull + (
             "char *one(char *a, char *b) __nonnull((1, 2));\nchar *two(char *a) __nonnull;\n"
             "typedef char *_Nonnull (^Make)(void);\n"))
-        self.assertEqual(unit.functions["one"].never_null, {0, 1})
+        self.assertEqual({*unit.functions["one"].never_null}, {0, 1})
         self.assertEqual([unit.functions[f].result.nullable for f in ("one", "two")], [None, False])
         self.assertIs(unit.types["Make"].target.fn_ptr.result.nullable, False)
 

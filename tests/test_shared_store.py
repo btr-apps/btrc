@@ -281,6 +281,15 @@ class SharedStore(unittest.TestCase):
         with mock.patch.dict(os.environ, self.finds(front)):
             self.assertEqual(self.compiled(), [])
 
+    # zig gives each file that it would write another name each time, also behind an option.
+    def test_a_compiler_that_makes_up_names_is_the_same_one(self):
+        folder = self.root / "tools"
+        with mock.patch.dict(os.environ, self.compiler(
+                folder, str(folder), asked="echo \" -object-file-name=/no/such/folder/$$.obj /no/such/folder/$$.obj\" >&2")):
+            self.assertIn("Hello.Program", self.compiled())
+            shutil.rmtree(self.package / "build")
+            self.assertEqual(self.compiled(), [])
+
     # A C compiler looks for headers in folders that these variables name.
     def test_the_environment_says_where_a_header_is(self):
         self.header("#include <depth.h>\n\nstatic inline int which(void) {\n\treturn DEPTH;\n}\n")

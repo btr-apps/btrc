@@ -22,13 +22,14 @@ from itertools import batched, product
 from pathlib import Path
 from typing import NamedTuple
 
+from gpu_expected import needs_gpu, no_gpu
 from gpu_software_scenes import (
     BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HALVES, HUGE, LARGEST, LEVEL_TEXELS, LINES,
     MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEW_PAIRS, VIEWS, VOLUME, VOLUME_PLACES,
     VOLUME_TEXELS, WILD, bits, f32, packed, program,
 )  # fmt: skip
 from gpu_software_shaders import HLSL
-from test_stdlib_gpu_faults import find_lavapipe
+from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_rules import find_glslang
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
 
@@ -941,7 +942,7 @@ class DeviceTests(unittest.TestCase):
     def test_vulkan_draws_the_scenes_as_the_rules_allow(self):
         loader, glslang = find_vulkan_loader(), find_glslang()
         if loader is None or glslang is None:
-            self.skipTest("found no Vulkan loader or no glslang")
+            no_gpu("vulkan", "found no Vulkan loader or no glslang")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             shifts = [part for kind, first in (("texture", "16"), ("image", "16"), ("sampler", "32")) for part in (f"--shift-{kind}-binding", first)]
@@ -952,12 +953,11 @@ class DeviceTests(unittest.TestCase):
             with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
-            for driver in (None, *filter(None, [find_lavapipe()])):
+            for driver in vulkan_drivers():
                 with self.subTest(driver=driver or "this computer's"):
                     env = {**os.environ, "SCENES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})}
                     proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=600, env=env)
-                    if "Vulkan found no GPU" in proc.stderr:
-                        self.skipTest(proc.stderr.strip())
+                    needs_gpu(proc)
                     self.assertEqual((proc.stderr, proc.returncode), ("", 0))
                     self.check_device(proc.stdout.splitlines(), LAVAPIPE if driver else STRICT)
 
