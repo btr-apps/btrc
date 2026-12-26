@@ -42,7 +42,8 @@
 //! - The active window: `session.setActive(true)` when the system gives the window the keys, and `false` when it takes them away.
 //!   With several windows, a command of the menu bar asks and tells in the one that was active last. A press on a control or a view
 //!   says that by itself.
-//! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`.
+//! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`. `gestures.opensWithOneClick` is true where one
+//!   click opens a row, on a system that always has it so or in the settings of the person. The session reads it with each click.
 //!
 //! **Frames.** The display drives them. The session finds out by itself that something has changed, and then calls `askForFrame`.
 //! With the display's next refresh the backend calls `session.showFrame(time)`, once however often it was asked. While nobody asks,

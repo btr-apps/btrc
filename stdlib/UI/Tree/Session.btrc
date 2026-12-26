@@ -588,9 +588,18 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
 			return false;
 		}
-		bool clicked = host.dispatchClick(pressed);
-		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
-		return clicked || twice;
+		return self.click(pressed, ended == GestureActionKind.DoubleClick, self.gestures.opensWithOneClick);
+	}
+
+	/// Clicks `target`, and does what a double click is for if `isSecond`. Where `isOneEnough`, the first click opens already what has `View.opens`,
+	/// and the second one opens nothing again. With a key held a click only selects.
+	private bool click(Handle<View> target, bool isSecond, bool isOneEnough) {
+		ControlHost host = self.host;
+		bool opens = isOneEnough && host.opensAt(target) ? !isSecond && host.held == HeldKeys() : isSecond;
+		// The press may have closed what this would open again.
+		bool isDue = opens && host.focus.closer.isNone;
+		bool isTaken = host.dispatchClick(target);
+		return isDue && host.dispatchDoubleClick(target) || isTaken;
 	}
 
 	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text.
@@ -716,7 +725,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		switch (ev) {
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
-				return self.host.dispatchClick(target);
+				self.closeBeside(target);
+				return self.click(target, false, self.gestures.opensWithOneClick);
 			case UISyntheticEvent.DoubleClick(target):
 				if (!self.host.tree.isValid(target)) {
 					return false;

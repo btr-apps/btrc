@@ -695,6 +695,13 @@ public class QStyleHints extends QObject {
 		return answer;
 	}
 
+	/// `singleClickActivation()`.
+	@inline public bool singleClickActivation() {
+		bool answer = QStyleHints_singleClickActivation(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
 	/// `colorScheme()`.
 	@inline public QtColorScheme colorScheme() {
 		i32 answer = QStyleHints_colorScheme(self.address);

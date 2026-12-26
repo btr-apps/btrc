@@ -21,7 +21,7 @@ symbols = [
 	"QCoreApplication.installTranslator", "QCoreApplication.translate", "QTranslator.QTranslator", "QTranslator.load(QLocale, QString, QString, QString, QString)",
 	"QLocale.system", "QLibraryInfo.path",
 	"QGuiApplication.clipboard", "QGuiApplication.font", "QGuiApplication.palette", "QGuiApplication.setQuitOnLastWindowClosed",
-	"QGuiApplication.styleHints", "QStyleHints.mouseDoubleClickInterval", "QStyleHints.colorScheme", "QStyleHints.setColorScheme",
+	"QGuiApplication.styleHints", "QStyleHints.mouseDoubleClickInterval", "QStyleHints.singleClickActivation", "QStyleHints.colorScheme", "QStyleHints.setColorScheme",
 	"QStyleHints.accessibility", "QAccessibilityHints.contrastPreference", "QAccessibilityHints.motionPreference",
 	"QAccessibilityHints.contrastPreferenceChanged", "QAccessibilityHints.motionPreferenceChanged",
 	"QStyle.styleHint", "QStyle.pixelMetric",

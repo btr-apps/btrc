@@ -135,6 +135,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.session = session;
 		self.items.session = session;
 		self.fields.session = session;
+		if (session != null) {
+			session.gestures.opensWithOneClick = true;
+		}
 		self.followWindow();
 	}
 

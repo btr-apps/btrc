@@ -124,6 +124,7 @@ class QtInput {
 			}
 			return false;
 		}
+		session.gestures.opensWithOneClick = QGuiApplication.styleHints(self.qt)?.singleClickActivation() == true;
 		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, timeOf(event), held));
 		return self.hasPress;
 	}

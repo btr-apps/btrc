@@ -139,6 +139,9 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 		self.session = session;
 		self.isCalm = self.reducesMotion;
+		if (session != null) {
+			session.gestures.opensWithOneClick = true;
+		}
 		self.followWindow();
 	}
 

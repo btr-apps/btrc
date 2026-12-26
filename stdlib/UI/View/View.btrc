@@ -283,7 +283,8 @@ public class View {
 		});
 	}
 
-	/// Runs `command` when a person double clicks the view, unless it's disabled.
+	/// Runs `command` when a person opens the view, unless it's disabled: with a double click, with one tap of a finger, or with one click where the
+	/// system or the person has it so, as on a phone or in KDE's settings.
 	///
 	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has
 	/// selected the item already, so the command acts on the selection.
@@ -292,6 +293,7 @@ public class View {
 			host.onDoubleClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
 			});
+			host.handlersFor(node).opens = true;
 		});
 	}
 

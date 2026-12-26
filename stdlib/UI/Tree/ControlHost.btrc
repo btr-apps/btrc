@@ -681,6 +681,11 @@ public class ControlHost {
 		return Handle();
 	}
 
+	/// Whether a double click on `target` opens something, as `View.opens` says.
+	bool opensAt(Handle<View> target) {
+		return self.handlers[self.handledBy(target, true)].opens == true;
+	}
+
 	/// Whether a control of this `kind` does something with a click by itself: a field takes the focus, a switch turns. A
 	/// button and a canvas only do what a handler does.
 	@inline static bool actsAlone(ControlKind kind) {
