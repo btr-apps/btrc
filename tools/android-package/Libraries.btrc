@@ -1,0 +1,68 @@
+//! Libraries: the shared libraries that a program brings into its APK. Its package names them with `file`, and the build copies them beside
+//! the program.
+
+import AndroidPackage.JavaClass;
+import Library.Core.Bytes.ByteReader;
+import Library.System.{File, Path};
+
+/// What the program is called in the APK. Its first class loads it by this name.
+const string PROGRAM_FILE = "libmain.so";
+/// The entries of the section `.dynamic` have two numbers each. The first says what it is: `DT_NEEDED` names a library, and `DT_NULL` is the
+/// last one.
+const u64 NEEDED = 1;
+const u64 LAST = 0;
+
+/// A library in an APK, which is the program or comes with it.
+class BroughtLibrary {
+	const string name;
+	const string path;
+	const MemoryRange<u8> data;
+
+	BroughtLibrary(string name, string path, const MemoryRange<u8> data) {
+		self.name = name;
+		self.path = path;
+		self.data = data;
+	}
+}
+
+/// The names of the libraries that the system loads for `library`.
+Vector<string> neededBy(const MemoryRange<u8> library, string path) {
+	const MemoryRange<u8> names = sectionOf(library, ".dynstr", path);
+	ByteReader entries = ByteReader(sectionOf(library, ".dynamic", path), f"{path}: the list of what it needs ends too early");
+	Vector<string> needed = [];
+	while (!entries.isEOF) {
+		u64 kind = entries.readU64LE();
+		i64 value = i64(entries.readU64LE());
+		if (kind == LAST) {
+			return needed;
+		}
+		if (kind == NEEDED) {
+			needed.push(textAt(names, value));
+		}
+	}
+	return needed;
+}
+
+/// The libraries that the program at `path` needs and has beside it, and those that they need. The system has the others.
+Vector<BroughtLibrary> broughtBy(const MemoryRange<u8> program, string path) {
+	string folder = Path.parent(path);
+	Vector<BroughtLibrary> brought = [];
+	Vector<string> names = neededBy(program, path);
+	// A library adds what it needs itself to the end.
+	for (i64 i = 0; i < names.length; i += 1) {
+		string name = names[i];
+		string there = Path.join(folder, name);
+		if (names.indexOf(name) < i || !File.exists(there)) {
+			continue;
+		}
+		if (!name.startsWith("lib") || !name.endsWith(".so") || name == PROGRAM_FILE) {
+			throw StateError(f"{path} needs {name}, and Android only takes a library from an app that is called lib….so, other than {PROGRAM_FILE}");
+		}
+		const MemoryRange<u8> data = File.readBytes(there);
+		brought.push(BroughtLibrary(name, there, data));
+		for more in neededBy(data, there) {
+			names.push(more);
+		}
+	}
+	return brought;
+}
