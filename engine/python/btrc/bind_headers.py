@@ -97,7 +97,7 @@ def words(conv: Convention) -> str:
     shown = {**{name: name for name in sorted(kept)},
              **{each: rule["word"] for rule in conv.rules_of("spelling") for each in rule["words"].split(",")}}
     only_here = conv.syntax["only_here"] if "-nostdinc" in conv.command else ()  # the compiler is for another system
-    first = [*(f"#undef {name}\n" for name in only_here),
+    first = [*conv.syntax["before_headers"], *(f"#undef {name}\n" for name in only_here),
              *(conv.syntax["include_if_there"][0].format(name=name) for name in header)]
     return "".join([*first, *(f"#undef {name}\n#define {name} {word}\n" for name, word in shown.items())])
 
