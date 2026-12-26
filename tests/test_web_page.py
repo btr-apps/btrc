@@ -190,6 +190,7 @@ void main() {
         (package / "btrc.toml").write_text(manifest("Requests", "Library.Core", "Library.Net"))
         (package / "Main.btrc").write_text(REQUESTS)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        server.handle_error = lambda *_: None  # a page that has waited long enough closes its connection
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
