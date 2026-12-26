@@ -422,7 +422,7 @@ class UIWebTest(ChromeTest):
         self.assertEqual(chrome.errors, [])
 
     def test_every_text_can_be_read(self):
-        """In light, in dark and in the colors that a person has forced, with the page's own look and with two of an app."""
+        """In light, in dark, with more contrast and in the colors that a person has forced, with the page's own look and with two of an app."""
         chrome = self.window("Read", READ, "Library.Image")
         chrome.resize(1000, 700, 2.0)
         self.press(chrome, "Choose")
@@ -430,6 +430,7 @@ class UIWebTest(ChromeTest):
         for look in range(3):
             self.shows(chrome, "document.title", f"Read {look}")
             for least, features in ((4.5, {"prefers_color_scheme": "light"}), (4.5, {"prefers_color_scheme": "dark"}),
+                                    (7.0, {"prefers_color_scheme": "light", "prefers_contrast": "more"}), (7.0, {"prefers_color_scheme": "dark", "prefers_contrast": "more"}),
                                     (7.0, {"prefers_color_scheme": "light", "forced_colors": "active"}), (7.0, {"prefers_color_scheme": "dark", "forced_colors": "active"})):
                 chrome.prefer(**features)
                 for asks in (False, True):
@@ -444,7 +445,7 @@ class UIWebTest(ChromeTest):
                 self.press(chrome, "Yes")
                 self.shows(chrome, "document.querySelector('dialog').open", False)
             self.press(chrome, "Next Look")
-        self.assertEqual(hard, [])
+        self.assertEqual(hard, [], "\n".join(hard))
         self.assertEqual(chrome.errors, [])
 
     def test_a_view_that_moves_and_one_that_fades(self):
@@ -504,7 +505,7 @@ class UIWebTest(ChromeTest):
                 const list = document.querySelector('.scroll'), count = [...document.querySelectorAll('button')].find((one) => one.innerText == 'Count');
                 const seen = []; let frame = 0;
                 const next = () => {
-                    if (frame == 60 || frame == 61 || frame == 162) { count.click(); seen.push(measured); }
+                    if (frame == 50 || frame == 60 || frame == 61 || frame == 162) { count.click(); seen.push(measured); }
                     if (frame++ == 170) { done(seen); return; }
                     list.scrollTop += step;
                     requestAnimationFrame(next);
@@ -516,14 +517,15 @@ class UIWebTest(ChromeTest):
             before = len(chrome.lines)
             asked = chrome.ask(f"scrollAlong({step})")
             for _ in range(200):
-                if len(chrome.lines) >= before + 3:
+                if len(chrome.lines) >= before + 4:
                     break
                 chrome.wait(0.05)
             made = [int(line) for line in chrome.lines[before:]]
-            self.assertEqual(len(made), 3, chrome.told())
-            answers = (asked[2] - asked[1]) - (asked[1] - asked[0])
+            self.assertEqual(len(made), 4, chrome.told())
+            # The last two stretches have the same but for a hundred frames.
+            answers = (asked[3] - asked[2]) - (asked[2] - asked[1])
             self.assertGreaterEqual(answers, 2 * rows - 80, step)
-            self.assertEqual((made[2] - made[1]) - (made[1] - made[0]), answers, step)
+            self.assertEqual((made[3] - made[2]) - (made[2] - made[1]), answers, step)
         self.assertEqual(chrome.errors, [])
 
     def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):

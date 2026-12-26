@@ -27,12 +27,18 @@ string cssInk(Ink ink) {
 }
 
 /// What a browser has no name for is made of its colors for a window and for text. Danger, warning and success have none at all.
+///
+/// A person's accent color can be any color, and a text in it wouldn't always be read: on Linux, Chrome's own has a contrast of 4.2 with white.
+/// So on a light page it's never lighter than `--deep`, and on a dark page never darker than `--high`, which leaves a contrast of at least 4.5
+/// with the page and with the white or black text on it, and of 7 for a person who wants more contrast.
 string inkRules() {
 	return string.join([
 		":root{--ink0:Canvas;--ink1:light-dark(Canvas,color-mix(in srgb,CanvasText 9%,Canvas));--ink2:Canvas;--form:color-mix(in srgb,CanvasText 4%,Canvas);--ink3:CanvasText;--ink4:color-mix(in srgb,CanvasText 66%,Canvas);--ink7:color-mix(in srgb,CanvasText 16%,transparent);--ink11:color-mix(in srgb,var(--ink5) 25%,transparent);",
 		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}\}",
 		"@supports (color:AccentColor){:root{--ink5:AccentColor;--ink6:AccentColorText}}",
-		":root[data-contrast]{--ink4:CanvasText;--ink7:CanvasText}",
+		":root{--deep:.54;--high:.7}",
+		"@supports (color:oklch(from AccentColor min(l,.5) c h)){:root{--ink5:light-dark(color-mix(in srgb,oklch(from AccentColor min(l,var(--deep)) c h) 100%,Canvas),color-mix(in srgb,oklch(from AccentColor max(l,var(--high)) c h) 100%,Canvas));--ink6:light-dark(#fff,#000)}}",
+		":root[data-contrast]{--ink4:CanvasText;--ink7:CanvasText;--deep:.42;--high:.82}",
 		":root{--mark:Highlight;--markText:HighlightText;--chosen:Canvas;--chosenText:CanvasText}",
 		"@media (forced-colors:active){:root{--ink5:Highlight;--ink6:HighlightText;--ink8:CanvasText;--ink9:CanvasText;--ink10:CanvasText;--ink11:color-mix(in srgb,Highlight 40%,Canvas)}}",
 	], "");

@@ -115,7 +115,7 @@ class Chrome:
                 ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
                  "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
                  "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
-                 "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
+                 f"--window-size={width},{height}", *flags, "about:blank"],
                 pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         os.close(to_read)
         os.close(to_write)
@@ -242,7 +242,7 @@ class Chrome:
                 if (!text.data.trim() || !over.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || over.closest(':disabled, script, style, option')) continue;
                 range.selectNodeContents(text);
                 const { x, y, width, height } = range.getBoundingClientRect(), top = document.elementFromPoint(x + width / 2, y + height / 2);
-                if (width < 1 || !top || !top.contains(over) && !over.contains(top)) continue;
+                if (width < 1 || !top || !top.contains(over) && !over.parentElement.contains(top)) continue;
                 const { data } = context.getImageData(x * scale, y * scale, Math.ceil(width * scale), Math.ceil(height * scale)), counts = new Map();
                 for (let i = 0; i < data.length; i += 4) {
                     const color = data[i] << 16 | data[i + 1] << 8 | data[i + 2];
