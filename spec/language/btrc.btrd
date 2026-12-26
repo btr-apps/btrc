@@ -402,6 +402,10 @@ Member genericMethod<O : composite, R>(@self O self, Type<R> result, @declares F
 /// 	Console.print(clip.seconds()); // => 1.5
 /// }
 /// ```
+///
+/// Where code can't wait, throw or allocate, as with `@ui`, a call counts the overrides that it can run: those of the
+/// class that the code has the object as, and of the classes that extend it. A closure in a method counts every override
+/// of what it calls on `self`.
 @irreducible("override result name(parameters, ...) { body ... }") @overrides
 Member overrideMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
 	@body Statement body);

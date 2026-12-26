@@ -94,6 +94,11 @@ class Control(TypeWriter):
         self.asks.add(text := replaced.asking(names, calls))
         return f"\1{text}\1"
 
+    def final(self, function: dict) -> str:
+        """The text that is 1 if no class overrides a method. A new version of a program that runs can do so."""
+        return "0" if self.reached is None else self.asked((), [(
+            function["module"], function.get("declared_in", function["name"]) + "#", function["n"])])
+
     def hold_temp(self, type_name: str, text: str, retain: bool, stays: str = "") -> str:
         """Keeps an object expression alive in a statement temporary until the statement ends, unless its place does."""
         self.temporaries += 1

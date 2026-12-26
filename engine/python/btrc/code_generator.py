@@ -296,8 +296,8 @@ class Writer(Control):
                 [local] = flow_analysis.declared(core)
                 return (closure_emit.lent(self, self.enclosing, self.item_number) if slot.name == "lent"
                         else str(int(local in self.only_called))), 0, ""
-            if slot.name in ("owner", "inside"):
-                return ownership.owner_slot(self, core, slot), 0, ""
+            if slot.name in ("owner", "inside", "final"):
+                return self.final(self.own) if slot.name == "final" else ownership.owner_slot(self, core, slot), 0, ""
             if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.places[id(core)] if slot.name == "place"
