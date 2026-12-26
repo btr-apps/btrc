@@ -20,6 +20,13 @@ const i32 COLLAPSE = 0x80000;
 /// `EditorInfo.IME_ACTION_DONE`: the key of a keyboard that ends the typing.
 const i32 DONE = 6;
 
+/// A view is cut off, so nobody would touch it now.
+class HiddenError extends Error {
+	HiddenError(string message) {
+		super(message);
+	}
+}
+
 T there<T>(T? given, string what) {
 	if (given == null) {
 		throw StateError(f"Android gives no {what}");
@@ -70,12 +77,14 @@ struct Finger {
 		return (place[0], place[1]);
 	}
 
-	/// The control that TalkBack calls `name`, if all of it is in the window.
+	/// The control that TalkBack calls `name`, if a person sees its middle, which is where they touch it.
 	private SeenView reach(string name, i32 by = BY_NAME) {
 		for view in self.views(name, by) {
+			// Everything around the view can cut it off too: a form gets shorter as long as the keyboard is there.
+			AndroidRect seen = Rect_new();
 			var (left, top) = self.placeOf(view);
-			if (left < 0 || top < 0 || left + View_getWidth(view) > View_getWidth(self.window) || top + View_getHeight(view) > View_getHeight(self.window)) {
-				throw StateError(f"'{name}' is cut off");
+			if (!View_getGlobalVisibleRect(view, seen) || !Rect_contains(seen, left + View_getWidth(view) / 2, top + View_getHeight(view) / 2)) {
+				throw HiddenError(f"'{name}' is cut off");
 			}
 			return view;
 		}
@@ -162,6 +171,8 @@ struct Finger {
 	/// Types a word behind the `length` letters of the field that shows `words`, as a keyboard's app does: until the word is finished, each letter replaces all of it.
 	void type(string words, i32 length, string word) {
 		InputConnection keyboard = there(View_onCreateInputConnection(self.reach(words, BY_TEXT), EditorInfo_new()), "connection for the keyboard");
+		// The phone's own keyboard may have begun with the word that was tapped, and typing would replace that.
+		InputConnection_finishComposingText(keyboard);
 		InputConnection_setSelection(keyboard, length, length);
 		string typed = "";
 		for letter in word.split("") {
@@ -182,6 +193,31 @@ struct Finger {
 	/// What TalkBack says is meant to be in the field that shows `words`.
 	string spokenHintOf(string words) {
 		return textOf(AccessibilityNodeInfo_getHintText(there(View_createAccessibilityNodeInfo(self.reach(words, BY_TEXT)), "description")));
+	}
+
+	/// Adds what TalkBack says of `view` and of what is in it, in Android's own order. What a label and its control both say is in it once.
+	private void read(SeenView view, Vector<string> into) {
+		AccessibilityNodeInfo info = there(View_createAccessibilityNodeInfo(view), "description");
+		string name = textOf(AccessibilityNodeInfo_getContentDescription(info));
+		string words = name.isEmpty ? textOf(AccessibilityNodeInfo_getText(info)) : name;
+		if (!words.isEmpty && (into.isEmpty || into[into.length - 1] != words)) {
+			into.push(words);
+		}
+		ArrayList inside = ArrayList_new();
+		View_addChildrenForAccessibility(view, inside);
+		for (i32 i = 0; i < ArrayList_size(inside); i += 1) {
+			SeenView? each = ArrayList_get(inside, i);
+			if (each != null) {
+				self.read(each, into);
+			}
+		}
+	}
+
+	/// What TalkBack says in this window, one after the other.
+	Vector<string> spoken() {
+		Vector<string> found = [];
+		self.read(self.window, found);
+		return found;
 	}
 
 	/// The view around `view` that Android scrolls.
