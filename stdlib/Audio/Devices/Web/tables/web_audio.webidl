@@ -1,9 +1,10 @@
 // What `Library.Audio.Devices` calls in a browser: a part of Web Audio, Media Capture and Streams, Permissions and HTML, in their own
-// names. `Page` has what every script sees without naming an object. The jobs of a program with a page run on the page's thread too, so
-// nothing here says that it belongs to the window's functions.
+// names. `Page` has what every script sees without naming an object. A program with one thread does its jobs on the page's thread
+// too, and one with threads calls all of this there, through `PageThread`. So nothing here says that it belongs to the window's functions.
 
 callback PageListener = undefined (PageNews event);
 callback PromiseCallback = undefined (Result value);
+callback BlockCallback = long (Float32Array samples, long frames, double seconds);
 
 namespace Page {
   readonly attribute PageScope globalThis;
@@ -19,8 +20,15 @@ interface PageScope {
 // Whether an object has something, and how one is made whose class a binding can't name.
 namespace Reflect {
   boolean has(PageScope target, DOMString name);
+  boolean set(PageOptions target, DOMString name, ProgramScope value);
   PageClass get(PageScope target, DOMString name);
   SoundMessage construct(PageClass made, SoundParts parts);
+};
+
+// How the browser's audio thread runs the program: see `ScopePlace` of `Library.Interop.Web`. The page has this only with threads.
+interface ProgramScope {
+  constructor(BlockCallback block, double place, PageOptions more);
+  undefined hear(MessagePort port);
 };
 
 interface PageClass {

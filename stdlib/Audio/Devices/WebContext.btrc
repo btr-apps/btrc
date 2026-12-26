@@ -1,8 +1,10 @@
 //! WebContext: a browser's `AudioContext`, which has a rate, an output and an audio thread, and the queues of the streams that use it.
 
-import Library.Audio.Devices.{WebAudioPage, WebSoundQueue};
+import Library.Audio.Devices.{WebAudioPage, WebSoundBlock, WebSoundQueue};
 import Library.Audio.Devices.Web.RawWebAudio;
 import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
+import Library.Interop.Web.ScopePlace;
 
 /// The states of a context that matter here. The second is Safari's, while an iPhone has a call.
 const string CONTEXT_RUNS = "running";
@@ -14,23 +16,58 @@ abstract class WebContextUser {
 
 	/// The script on the audio thread is there, or it has failed.
 	abstract void onScript(bool isThere);
+
+	/// The stream runs from now on.
+	abstract void begin();
+
+	/// The stream has stopped.
+	void rest() {}
+
+	/// Makes `frames` frames now, where the page's thread makes them.
+	void run(i64 frames) {}
+
+	/// What passes the context's clock at 0 is heard at `zero` on the system's clock. The two clocks run apart, so this comes again and
+	/// again while something plays.
+	void onClock(i64 zero) {}
+}
+
+/// Keeps the memory that the browser's audio thread uses until the browser has closed its context.
+class WebContextEnd {
+	private const ScopePlace place;
+	private WebAnswer? closing = null;
+
+	WebContextEnd(ScopePlace place) {
+		self.place = place;
+	}
+
+	void wait(Promised closed) {
+		WebContextEnd own = self;
+		self.closing = WebAnswer(closed, (_nothing, _error) => {
+			own.closing = null;
+		});
+	}
 }
 
 /// A context, which ends once nobody has it any more.
 class WebContext {
 	const AudioContext context;
+	/// Where the program runs on the browser's audio thread, if it does.
+	const ScopePlace? place;
 	private const WebPermit permit;
 	private WebAnswer? script = null;
 	/// Why the browser doesn't run the script, or "".
 	string failure { get; private set; } = "";
 	private WebAnswer? resuming = null;
 	private const OnPageEvent changed;
+	/// Comes each second while a program that runs on the audio thread plays.
+	private OnPageEvent? ticks = null;
+	private i32 ticking = 0;
 	/// The queues that wait for the script.
 	private Vector<WebContextUser> waiting = [];
 	/// The queues that play or still have something to play. They stay for as long, also if nobody else has them.
 	private Vector<WebContextUser> playing = [];
-	/// Whether a queue would have played, had the browser let it.
-	private bool isWanted = false;
+	/// The streams that would have played, had the browser let them.
+	private Vector<WebContextUser> refused = [];
 
 	/// Makes a context. `rate` is 0 for the device's own, and `sink` is "" for the default device.
 	WebContext(f64 rate, string sink, bool isPatient, WebPermit permit) {
@@ -43,6 +80,7 @@ class WebContext {
 		}
 		AudioContext context = AudioContext_constructor(optionsOf(options));
 		self.context = context;
+		self.place = Runtime.hasThreads() ? ScopePlace(MOST_BLOCK_BYTES) : null;
 		self.permit = permit;
 		self.changed = OnPageEvent((_event) => {
 			try {
@@ -90,25 +128,28 @@ class WebContext {
 	/// again when it may.
 	bool enter(WebContextUser queue) {
 		if (AudioContext_state(self.context) != CONTEXT_RUNS && WebPermit.isUntouched()) {
-			self.isWanted = true;
+			self.refused.push(queue);
 			self.permit.wait();
 			return false;
 		}
 		self.playing.push(queue);
 		self.resume();
+		self.watchClock();
 		return true;
 	}
 
 	/// A queue has nothing left to play. When none has, the browser's audio thread rests.
 	void leave(WebContextUser queue) {
+		self.refused.removeWhere((each) => each === queue);
 		self.playing.removeWhere((each) => each === queue);
+		self.watchClock();
 		if (self.playing.isEmpty && !self.permit.isWaiting) {
 			self.resuming = WebAnswer(AudioContext_suspend(self.context), (_nothing, _error) => {});
 		}
 	}
 
 	void resume() {
-		if (self.isWanted || !self.playing.isEmpty) {
+		if (!self.refused.isEmpty || !self.playing.isEmpty) {
 			self.resuming = WebAnswer(AudioContext_resume(self.context), (_nothing, _error) => {});
 		}
 	}
@@ -116,10 +157,48 @@ class WebContext {
 	private void noteState() {
 		string state = AudioContext_state(self.context);
 		if (state == CONTEXT_RUNS) {
-			self.isWanted = false;
+			Vector<WebContextUser> refused = self.refused;
+			self.refused = [];
+			for each in refused {
+				each.begin();
+			}
 			self.permit.allow();
 		} else if (state == CONTEXT_IS_INTERRUPTED && !self.playing.isEmpty) {
 			self.permit.wait();
+		}
+	}
+
+	/// Tells those that play how the context's clock runs, now and each second. A queue knows it from its questions.
+	private void watchClock() {
+		if (self.place == null) {
+			return;
+		}
+		if (self.playing.isEmpty) {
+			if (self.ticking != 0) {
+				Page_clearInterval(self.ticking);
+				self.ticking = 0;
+			}
+			return;
+		}
+		self.tellClock();
+		if (self.ticking != 0) {
+			return;
+		}
+		OnPageEvent ticks = self.ticks || OnPageEvent((_event) => {
+			try {
+				@weak(self)?.tellClock();
+			} catch (IError ignored) {}
+		});
+		self.ticks = ticks;
+		self.ticking = hearTicks(ticks, 1000);
+	}
+
+	private void tellClock() {
+		i64 zero = self.heardAt(0.0);
+		if (zero != 0) {
+			for each in self.playing {
+				each.onClock(zero);
+			}
 		}
 	}
 
@@ -132,8 +211,16 @@ class WebContext {
 
 	~WebContext() {
 		self.changed.close();
+		self.ticks?.close();
 		try {
-			AudioContext_close(self.context);
+			if (self.ticking != 0) {
+				Page_clearInterval(self.ticking);
+			}
+			Promised closed = AudioContext_close(self.context);
+			ScopePlace? place = self.place;
+			if (place != null) {
+				WebContextEnd(place).wait(closed);
+			}
 		} catch (IError gone) {}
 	}
 }
@@ -149,6 +236,7 @@ bool hasContext(string name) {
 
 /// Where the browser finds the script.
 string scriptAddress() {
-	PageOptions parts = JSON_parse(JSON.stringify(JSONValue.Array([JSONValue.Text(soundQueueScript())])));
+	string script = Runtime.hasThreads() ? soundBlockScript() : soundQueueScript();
+	PageOptions parts = JSON_parse(JSON.stringify(JSONValue.Array([JSONValue.Text(script)])));
 	return URL_createObjectURL(Blob_constructor(parts, optionsOf({"type": JSONValue.Text("text/javascript")})));
 }

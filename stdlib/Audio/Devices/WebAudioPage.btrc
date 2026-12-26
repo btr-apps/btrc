@@ -1,6 +1,6 @@
 //! WebAudioPage: what the browser says about the sound of a page: whether it may be heard, and what a promise has brought.
 //!
-//! A program with a page has one thread, so everything here runs on it, one after the other.
+//! Everything here runs on the page's thread, one after the other. A program with threads keeps it there with a `ThreadBound`.
 
 import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.Web.RawWebAudio;

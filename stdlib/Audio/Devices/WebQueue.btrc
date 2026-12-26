@@ -1,0 +1,221 @@
+//! WebQueue: how a page without threads plays a stream. The app's callback runs on the page's thread, as everything of such a program does,
+//! and a queue on the browser's audio thread has the next blocks.
+//!
+//! So sound has no gap as long as nothing keeps the page's thread longer than the queue lasts. After a gap the queue is longer.
+
+import Library.Audio.Devices.{DeviceBackend, WebAudioPage, WebAudioStream, WebContext, WebSoundQueue};
+import Library.Audio.Devices.Web.RawWebAudio;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Data.JSON;
+import Library.Core.Time.Clock;
+
+/// How much sound waits at first, in seconds: for what somebody listens to, and for what answers a person. The second is a frame of a
+/// slow display.
+const f64 PATIENT_QUEUE_SECONDS = 0.1;
+const f64 QUICK_QUEUE_SECONDS = 0.02;
+
+/// The longest that a queue gets. A page that is busy for longer has gaps.
+const f64 LONGEST_QUEUE_SECONDS = 0.5;
+
+/// How much longer than at first the queues of this page have to be. Each gap doubles it.
+class WebPatience {
+	f64 factor { get; private set; } = 1.0;
+
+	WebPatience() {}
+
+	/// Frames that should wait in a queue now.
+	i64 queueFrames(DeviceFormat format, bool isPatient) {
+		f64 seconds = Math.min((isPatient ? PATIENT_QUEUE_SECONDS : QUICK_QUEUE_SECONDS) * self.factor, LONGEST_QUEUE_SECONDS);
+		return Math.max(i64(seconds * format.sampleRate), 2 * format.bufferFrames);
+	}
+
+	void grow() {
+		self.factor = Math.min(self.factor * 2.0, LONGEST_QUEUE_SECONDS / QUICK_QUEUE_SECONDS);
+	}
+}
+
+/// The queue of one stream in the browser, which plays to its end also after the stream has ended.
+class WebQueue extends WebContextUser {
+	private const WebContext context;
+	private const DeviceFormat format;
+	private const WebPatience patience;
+	private const bool isPatient;
+	private const WebMicrophone? microphone;
+	private const PageClass samples;
+	/// What the queue gets: a number and then the samples of one or more blocks.
+	private MemoryRange<f32> message;
+	private const OnPageEvent asked;
+	private AudioWorkletNode? node = null;
+	private MessagePort? port = null;
+	private MediaStreamAudioSourceNode? source = null;
+	/// Whether the context counts this queue.
+	private bool isInside = false;
+	/// Who makes the sound. The queue plays what it has when nobody does, and then rests.
+	private const WebLink link;
+
+	WebQueue(WebContext context, DeviceFormat format, WebLink link, bool isPatient, WebPatience patience, WebMicrophone? microphone) {
+		self.context = context;
+		self.format = format;
+		self.link = link;
+		self.isPatient = isPatient;
+		self.patience = patience;
+		self.microphone = microphone;
+		self.samples = Reflect_get(Page_globalThis(), "Float32Array");
+		i64 longest = i64(LONGEST_QUEUE_SECONDS * format.sampleRate) + format.maxFrames;
+		self.message = MemoryRange.allocate<f32>(1 + longest * Math.max(format.outputChannels, 1));
+		self.asked = OnPageEvent((event) => {
+			try {
+				if (event != null) {
+					@weak(self)?.answer(PageNews_data(event).toBytes());
+				}
+			} catch (IError ignored) {}
+		});
+		context.whenReady(self);
+	}
+
+	/// Frames that should wait in the queue now.
+	private i64 wanted { get => self.patience.queueFrames(self.format, self.isPatient); }
+
+	override void onScript(bool isThere) {
+		if (!isThere) {
+			self.link.isBroken.set(true);
+			return;
+		}
+		i64 outputs = self.format.outputChannels;
+		JSONValue numbers = JSONValue.Object({
+			"inputs": JSONValue.Int(self.format.inputChannels), "outputs": JSONValue.Int(outputs), "block": JSONValue.Int(self.format.bufferFrames),
+			"longest": JSONValue.Int(i64(LONGEST_QUEUE_SECONDS * self.format.sampleRate)),
+		});
+		AudioWorkletNode node = AudioWorkletNode_constructor(self.context.context, SOUND_QUEUE, optionsOf({
+			"numberOfInputs": JSONValue.Int(self.format.inputChannels > 0 ? 1 : 0), "numberOfOutputs": JSONValue.Int(1),
+			"outputChannelCount": JSONValue.Array([JSONValue.Int(Math.max(outputs, 1))]), "processorOptions": numbers,
+		}));
+		MessagePort port = AudioWorkletNode_port(node);
+		self.node = node;
+		self.port = port;
+		hearPort(self.asked, port, "message", false);
+		MessagePort_start(port);
+		// A browser calls only what leads to a speaker. The output of a stream that only records is silent.
+		AudioWorkletNode_connect(node, AudioContext_destination(self.context.context));
+		WebMicrophone? microphone = self.microphone;
+		if (microphone != null) {
+			MediaStreamAudioSourceNode source = AudioContext_createMediaStreamSource(self.context.context, microphone.stream);
+			MediaStreamAudioSourceNode_connect(source, node);
+			self.source = source;
+		}
+		self.begin();
+	}
+
+	/// Fills the queue, so that the sound begins without a question.
+	override void begin() {
+		if (self.port == null || self.link.callback.isEmpty) {
+			return;
+		}
+		if (!self.isInside) {
+			self.isInside = self.context.enter(self);
+		}
+		if (self.isInside) {
+			self.fill(self.format.outputChannels > 0 ? self.wanted : 0, 0.0, null);
+		}
+	}
+
+	override void run(i64 frames) {
+		if (self.isInside) {
+			self.fill(frames, 0.0, null);
+		}
+	}
+
+	/// The queue has a question: how many frames, when they pass the context's clock, and how many gaps there were.
+	private void answer(MemoryRange<u8> question) {
+		if (question.length < QUEUE_NUMBERS * 8) {
+			return;
+		}
+		i64 frames = i64(Bytes.readF64LE(question, 0));
+		if (frames == 0) {
+			self.leave();
+			return;
+		}
+		i64 gaps = i64(Bytes.readF64LE(question, 16));
+		if (gaps > 0) {
+			self.patience.grow();
+		}
+		self.fill(frames, Bytes.readF64LE(question, 8), question.subrange(QUEUE_NUMBERS * 8, question.length - QUEUE_NUMBERS * 8), gaps);
+	}
+
+	/// Nothing is left to play, and nothing comes.
+	private void leave() {
+		if (self.isInside && self.link.callback.isEmpty) {
+			self.isInside = false;
+			self.context.leave(self);
+		}
+	}
+
+	/// Calls the callback for `frames` frames, and sends the queue what it gave. `seconds` is when the first of them passes the context's
+	/// clock, or 0. `heard` has what the microphone heard for them, or null for silence.
+	private void fill(i64 frames, f64 seconds, MemoryRange<u8>? heard, i64 gaps = 0) {
+		DeviceCallback? callback = self.link.callback.tryTake();
+		if (callback == null) {
+			self.send(0.0, 0);
+			return;
+		}
+		if (gaps > 0) {
+			callback.miss(gaps);
+		}
+		i64 inputs = self.format.inputChannels;
+		i64 outputs = self.format.outputChannels;
+		f64 rate = self.format.sampleRate;
+		i64 now = Clock.monotonicNanos();
+		i64 first = seconds == 0.0 ? 0 : self.context.heardAt(seconds);
+		i64 count = outputs == 0 ? frames : Math.min(frames, (self.message.length - 1) / outputs);
+		i64 done = 0;
+		while (done < count) {
+			i64 part = Math.min(count - done, self.format.maxFrames);
+			for (i64 i = 0; i < part * inputs; i += 1) {
+				i64 at = (done * inputs + i) * 4;
+				callback.input[i] = heard != null && at + 4 <= heard.length ? Bytes.readF32LE(heard, at) : 0.0;
+			}
+			i64 passed = i64(f64(done) / rate * 1000000000.0);
+			i64 recorded = inputs == 0 ? 0 : now - i64(f64(count) / rate * 1000000000.0) + passed;
+			callback.process(part, now, recorded, outputs == 0 || first == 0 ? 0 : first + passed);
+			for (i64 i = 0; i < part * outputs; i += 1) {
+				self.message[1 + done * outputs + i] = callback.output[i];
+			}
+			done += part;
+		}
+		self.link.callback.tryPut(callback);
+		self.send(f64(outputs > 0 ? self.wanted : self.format.bufferFrames), count * outputs);
+	}
+
+	/// Tells the queue how many frames should wait in it, and gives it the samples of the message.
+	private void send(f64 wanted, i64 samples) {
+		MessagePort? port = self.port;
+		if (port != null) {
+			self.message[0] = f32(wanted);
+			self.post(port, self.message.subrange(0, 1 + samples));
+		}
+	}
+
+	private void post(MessagePort port, MemoryRange<f32> message) {
+		MessagePort_postMessage(port, Reflect_construct(self.samples, Array_of(message)));
+	}
+
+	@send ~WebQueue() {
+		self.asked.close();
+		try {
+			MessagePort? port = self.port;
+			if (port != null) {
+				MemoryRange<f32> end = MemoryRange.allocate<f32>(1);
+				end[0] = -1.0;
+				self.post(port, end);
+			}
+			MediaStreamAudioSourceNode? source = self.source;
+			if (source != null) {
+				MediaStreamAudioSourceNode_disconnect(source);
+			}
+			AudioWorkletNode? node = self.node;
+			if (node != null) {
+				AudioWorkletNode_disconnect(node);
+			}
+		} catch (IError gone) {}
+	}
+}
