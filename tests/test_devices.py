@@ -94,6 +94,13 @@ class TestDevices(unittest.TestCase):
             self.assertEqual(own.wait(60), -signal.SIGKILL)
         os.kill(int(other), signal.SIGKILL)
 
+    def test_only_what_an_app_asks_for_can_be_refused(self):
+        for name, package, word, has in (("android", "ui_ios", "camera", "nothing, and the device can refuse microphone, camera, photos"),
+                                         ("iphone", "audio_session", "camera", "microphone, and the device can refuse microphone, photos, location$"),
+                                         ("linux-arm64", "audio_session", "microphone", "microphone, and the device can refuse nothing")):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, rf"no to '{word}' on {name}: \[app.asks\] has {has}"):
+                run_on(name, Path(__file__).parent / package, refuses=[word])
+
     def test_a_device_that_nobody_knows(self):
         with self.assertRaisesRegex(ValueError, "there's no device 'toaster'"):
             run_on("toaster", PROGRAM)

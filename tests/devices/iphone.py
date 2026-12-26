@@ -21,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import ROOT, Device, Streams, alone, made, through, wait
+from . import ROOT, Device, Streams, alone, app_of, made, through, wait
 
 PHONE, KIND = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType"
 MODELS = {  # `iphone` has iOS 26 and `iphone27` has iOS 27, which draws some controls in another way
@@ -88,7 +88,7 @@ def packed(package: Path, program: Path, app: Path) -> Path:
 
 
 class Simulator(Device):
-    target, shares_files = "ios", True
+    target, shares_files, says_no_to = "ios", True, ("microphone", "photos", "location")
     lacks = {"ChildProcesses": "iOS lets no app start another program"}
 
     def __init__(self, name: str):
@@ -124,9 +124,9 @@ class Simulator(Device):
     def stop(self) -> None:
         raise RuntimeError(f"{self.known} stays on, because everyone uses it")
 
-    def built(self, package: Path) -> Path:
-        """A program with windows becomes an app, by what `[app]` in its btrc.toml says."""
-        if package.suffix == ".app" or not has_windows(program := super().built(package)):
+    def built(self, package: Path, profile: str = "") -> Path:
+        """A program with windows becomes an app, by what `[app]` in its btrc.toml says, and so does one that has this table."""
+        if package.suffix == ".app" or not has_windows(program := super().built(package, profile)) and not app_of(package):
             return package if package.suffix == ".app" else program
         app = self.home / "apps" / hashlib.sha256(f"{package} {program}".encode()).hexdigest()[:16] / f"{program.name}.app"
         with alone(self.home / "packing"):
@@ -157,6 +157,8 @@ class Simulator(Device):
         name = plistlib.loads((program / "Info.plist").read_bytes())["CFBundleIdentifier"]
         xcrun("simctl", "install", self.known, program)
         try:
+            for word in filter(self.asks.__contains__, self.says_no_to):  # simctl has the same names for these
+                xcrun("simctl", "privacy", self.known, "revoke" if word in self.refuses else "grant", word, name)
             output.touch()
             pid = int(xcrun("simctl", "launch", "--terminate-running-process", self.known, name, *arguments, **variables,
                             SIMCTL_CHILD_BTRC_OUTPUT=str(output), SIMCTL_CHILD_BTRC_GO=str(go)).rpartition(" ")[2])

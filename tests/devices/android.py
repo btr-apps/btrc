@@ -12,6 +12,7 @@ arguments as the texts `argument0`, `argument1` and so on: `am` would leave a ba
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import HOME, ROOT, Device, Streams, alone, made, through
+from . import HOME, ROOT, Device, Streams, alone, app_of, made, through
 
 STORE = Path("/nix/store")
 SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
@@ -37,6 +38,9 @@ SERVER = 5641 if PORT == 5600 else PORT + 101  # the port of the adb server, whi
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
 FOLDERS = "/data/data/btrc.run"  # where each plain program has a folder: short, since the name of a Unix socket has at most 107 bytes
+# What Android's names for the words of `[app.asks]` have in them.
+RIGHTS = {"microphone": "RECORD_AUDIO", "camera": "CAMERA", "photos": "READ_(MEDIA|EXTERNAL)_", "location": "ACCESS_(FINE|COARSE)_LOCATION",
+           "notifications": "POST_NOTIFICATIONS", "bluetooth": "BLUETOOTH_(SCAN|CONNECT)"}
 BUSY = 600  # seconds that a phone may take for an answer, while this computer gives its time to others
 # Puts a picture of the screen in place of each .png file that is empty at two looks.
 LOOK = """look() {{
@@ -132,7 +136,7 @@ def newest(pattern: str) -> Path | None:
 
 
 class Emulator(Device):
-    target, processor = "android", "x86_64"
+    target, processor, says_no_to = "android", "x86_64", RIGHTS
 
     def __init__(self, name: str):
         super().__init__(name)
@@ -271,8 +275,16 @@ class Emulator(Device):
         if self.booting(process):
             os.kill(int(process.read_text()), signal.SIGTERM)
 
-    def built(self, package: Path) -> Path:
-        return package if package.suffix == ".apk" else super().built(package)
+    def built(self, package: Path, profile: str = "") -> Path:
+        """A package whose btrc.toml has the table `[app]` becomes an app, and that needs a window on Android."""
+        if package.suffix == ".apk" or not app_of(package):
+            return package if package.suffix == ".apk" else super().built(package, profile)
+        program = super().built(package, "app")
+        apk = self.home / "apps" / hashlib.sha256(f"{package} {program}".encode()).hexdigest()[:16] / f"{package.name}.apk"
+        with alone(self.home / "packing"):
+            apk.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([made(ROOT / "tools/android-package"), "apk", package, program, "--out", apk, "--key", self.home / "run.key"], check=True)
+        return apk
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str],
             place: str = ".", there: str = "") -> int:
@@ -337,8 +349,11 @@ class Emulator(Device):
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
         name = subprocess.run([self.parts["build-tools"] / "aapt2", "dump", "packagename", apk], check=True, capture_output=True, text=True).stdout.strip()
-        self.adb("install", "-r", "-t", "-g", apk)
+        self.adb("install", "-r", "-t", "-g", apk)  # with -g it has every right that its manifest names
         try:
+            for right in re.findall(r"(android\.permission\.\w+): granted=", self.adb("shell", "dumpsys", "package", name) if self.refuses else ""):
+                if any(re.search(RIGHTS[word], right) for word in self.refuses):  # and it may not ask again
+                    self.adb("shell", f"pm revoke {name} {right} && pm set-permission-flags {name} {right} user-fixed")
             activity = self.adb("shell", f"cmd package resolve-activity --brief {name}").splitlines()[-1]
             extras = shlex.join(word for at, each in enumerate(arguments) for word in ("--es", f"argument{at}", each))
             status = self.shell(f"su 0 sh -c {shlex.quote(APP.format(name, activity, extras, there))}", timeout, name, streams)
