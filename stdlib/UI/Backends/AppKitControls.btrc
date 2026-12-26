@@ -274,6 +274,17 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 	}
 }
 
+/// Gives a control the accent of the app's theme, or the system's for null. AppKit has a call for that for these two. The others, such as
+/// a switch, have the accent that the person has chosen in the settings of macOS.
+void tintControl(ControlKind kind, NSView view, Color? accent) {
+	NSColor? color = accent != null ? nsColorOf(accent) : null;
+	if (kind == ControlKind.Slider) {
+		NSSlider_setTrackFillColor(view, color);
+	} else if (kind == ControlKind.SegmentedControl) {
+		NSSegmentedControl_setSelectedSegmentBezelColor(view, color);
+	}
+}
+
 /// Shows the ring of macOS inside the edges of a view that scrolls or draws, or takes it away. AppKit gives one only to its own controls.
 void showFocusRing(NSView view, bool isShown) {
 	NSView_setWantsLayer(view, true);
@@ -289,7 +300,7 @@ void showFocusRing(NSView view, bool isShown) {
 const f64 FOCUS_RING_WIDTH = 3.0;
 
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask) {
+void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		NSView_setHidden(v, !tree.isVisible(handle));
 	}
@@ -408,12 +419,12 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		NSTextField_setMaximumNumberOfLines(v, tree.mostLinesOf(handle));
 	}
 	if ((dirtyMask & PROP_BIT_FOREGROUND) != 0 && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
+		Color? own = tree.foregroundOf(handle);
+		Ink? ink = own == null ? Ink.TextPrimary : tree.foregroundInkOf(handle);
 		// A color of macOS follows the appearance by itself.
-		Color? fg = tree.foregroundOf(handle);
-		Ink? ink = tree.foregroundInkOf(handle);
-		NSColor? color = ink != null ? systemColorOf(ink) : null;
-		if (color == null && fg != null) {
-			color = nsColorOf(fg);
+		NSColor? color = ink != null && colors.ownOf(ink) == null ? systemColorOf(ink) : null;
+		if (color == null) {
+			color = nsColorOf(own || colors.colorOf(ink || Ink.TextPrimary));
 		}
 		if (color != null) {
 			NSTextField_setTextColor(v, color);

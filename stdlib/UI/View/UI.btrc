@@ -14,6 +14,7 @@ import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Services.UIServices;
@@ -106,8 +107,15 @@ public class UI {
 	/// runs `main` up to here, asks the running app for the window, and ends without a call of `open`. So nothing that only one running
 	/// app may do stands before `UI.run`, such as taking a lock, opening a port or writing a file, and an app that reads its own
 	/// arguments lets `--new-window` pass. If no app is running, it opens as usual.
-	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null) {
-		startApp(applicationOfProgram(), open, atEnd, newWindow);
+	///
+	/// An app with a look of its own gives `theme`, and `Theme` says what can be in one. It holds for all windows. Like any value of a
+	/// view, it's asked again when a state that it has read changes, so a person can choose one while the app runs:
+	///
+	/// ```btrc ignore
+	/// UI.run(open, theme = isWarm.value ? warm : cool);
+	/// ```
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null) {
+		startApp(applicationOfProgram(), open, atEnd, newWindow, theme);
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
@@ -165,9 +173,17 @@ public class UI {
 		return UI.tracks(columns, children, (children.length + columns.length - 1) / columns.length, gap);
 	}
 
-	/// Places `children` in lines of equal columns, as many as the width allows:
-	/// `UI.columns([GridBreakpoint(0, 1), GridBreakpoint(640, 2)], cards)` has one column, and two from 640 points on. `gap` is
-	/// the room between the lines.
+	/// Places `children` in lines of equal columns, as many as the width allows. `gap` is the room between the lines.
+	///
+	/// ```btrc
+	/// import Library.UI.Layout.GridTrack;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// /// One column, and two from 640 points on.
+	/// View board(Vector<View> cards) {
+	/// 	return UI.columns([GridBreakpoint(0.0, 1), GridBreakpoint(640.0, 2)], cards);
+	/// }
+	/// ```
 	public static View columns(Vector<GridBreakpoint> widths, Vector<View> children, f64? gap = null) {
 		return View(ControlKind.Grid, children).with((host, node) => {
 			leaveGap(host, node, gap);
@@ -370,9 +386,20 @@ public class UI {
 		return scrollView(content, axis);
 	}
 
-	/// Shows a list of any length: `UI.items(library.photos, photoCell, ItemLayout.Grid(160))`. `cell` builds the view of an
-	/// item. It runs once for each slot that can be seen, and not for each item. A click selects an item in `selection`.
-	/// With Shift it selects all from the last selected one, and with Command, or Control on other systems than Apple's, that one
+	/// Shows a list of any length.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.{Selection, StateList};
+	/// import Library.UI.Items.ItemLayout;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View songs(StateList<string> titles, Selection chosen) {
+	/// 	return UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.Rows(28.0), selection = chosen);
+	/// }
+	/// ```
+	///
+	/// `cell` builds the view of an item. It runs once for each slot that can be seen, and not for each item. A click selects an item in
+	/// `selection`. With Shift it selects all from the last selected one, and with Command, or Control on other systems than Apple's, that one
 	/// too. The arrow keys, the page keys, Home and End select the item that they go to, or with Shift all up to it, and
 	/// Command+A selects all. Return does what a double click on the selected item does.
 	///
@@ -414,8 +441,16 @@ public class UI {
 		}).visible(isOpen.value);
 	}
 
-	/// Shows `content` in a dialog while `isOpen` is true, in the middle of the layers that it is one of:
-	/// `UI.layers([photos, UI.dialog(exportForm, isExporting)])`.
+	/// Shows `content` in a dialog while `isOpen` is true, in the middle of the layers that it is one of.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.State;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View page(View photos, View exportForm, State<bool> isExporting) {
+	/// 	return UI.layers([photos, UI.dialog(exportForm, isExporting)]);
+	/// }
+	/// ```
 	///
 	/// Meanwhile the rest of the window takes no input, and the keys and the menu bar run no command. The buttons in the dialog
 	/// do. It has the focus, Tab stays in it, and Escape closes it. Then the focus is where it was before.
@@ -459,7 +494,16 @@ public class UI {
 	}
 
 	/// A row of a tree in `UI.items`: `content`, moved in by how deep the node is, after a button that opens and closes it.
-	/// `UI.items(tree, (folder) => UI.branch(tree, folder, UI.label(folder.value.name)), ItemLayout.Rows(24))`.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.Outline;
+	/// import Library.UI.Items.ItemLayout;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View folders(Outline<string> tree) {
+	/// 	return UI.items<string>(tree, (folder) => UI.branch<string>(tree, folder, UI.label(folder.value)), ItemLayout.Rows(24.0));
+	/// }
+	/// ```
 	public static View branch<T>(Outline<T> tree, Item<T> node, View content) {
 		View opener = View(ControlKind.Disclosure).with((host, button) => {
 			host.bind(button, (live) => {
