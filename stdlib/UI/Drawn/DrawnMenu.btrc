@@ -136,10 +136,10 @@ class DrawnMenu {
 			DrawnMenuRow row = self.rows[i];
 			if (row.isAfterLine) {
 				Handle<View> around = host.createChild(list, ControlKind.Grid);
-				tree.setPadding(around, 0.0, line.gap, 0.0, line.gap);
+				tree.setPadding(around, line.padding, line.gap, line.across, line.gap);
 				tree.setAlign(around, LayoutAlign.Stretch);
 				Handle<View> drawn = host.createChild(around, ControlKind.Grid);
-				tree.setPreferredSize(drawn, size.width, line.height);
+				tree.setPreferredSize(drawn, Math.max(0.0, size.width - line.padding - line.across), line.height);
 				self.lines.push(drawn);
 			}
 			i64 at = i;

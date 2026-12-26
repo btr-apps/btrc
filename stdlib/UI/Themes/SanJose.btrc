@@ -10,60 +10,51 @@ import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, T
 /// The steps of its gray. A state takes the next step and lies over nothing. In the dark the content is darker than the frame around it, and
 /// what floats is lighter than both.
 ///
-/// With more contrast the window is black, words and lines are white, and one light blue is for all that is on or under the pointer. The maker
-/// has no such colors of its own and leaves them to the system.
-const Tone CONTENT = Tone(0xFFFFFFFF, 0x111111FF, 0x000000FF);
-const Tone FRAME = Tone(0xF8F8F8FF, 0x1B1B1BFF, 0x000000FF);
-const Tone RAISED = Tone(0xFFFFFFFF, 0x222222FF, 0x000000FF);
-const Tone HEADING = Tone(0xF3F3F3FF, 0x222222FF, 0x000000FF);
-const Tone FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF, 0x000000FF);
-const Tone ACTIVE_FILL = Tone(0xE1E1E1FF, 0x323232FF, 0x78C8FFFF);
-/// The ground of an outlined button under the pointer, one step lighter than that of a tool. Held down it has the same.
-const Tone OUTLINED_FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF, 0x78C8FFFF);
-const Tone LINE = Tone(0xDADADAFF, 0x393939FF, 0xFFFFFFFF);
-const Tone ACTIVE_LINE = Tone(0xC6C6C6FF, 0x444444FF, 0x78C8FFFF);
-const Tone DIVIDER = Tone(0xE1E1E1FF, 0x323232FF, 0xFFFFFFFF);
+/// The maker has no colors of its own for more contrast and leaves them to the system, so these have none either.
+const Tone CONTENT = Tone(0xFFFFFFFF, 0x111111FF);
+const Tone FRAME = Tone(0xF8F8F8FF, 0x1B1B1BFF);
+const Tone RAISED = Tone(0xFFFFFFFF, 0x222222FF);
+const Tone HEADING = Tone(0xF3F3F3FF, 0x222222FF);
+const Tone FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF);
+const Tone ACTIVE_FILL = Tone(0xE1E1E1FF, 0x323232FF);
+const Tone LINE = Tone(0xDADADAFF, 0x393939FF);
+const Tone ACTIVE_LINE = Tone(0xC6C6C6FF, 0x444444FF);
+const Tone DIVIDER = Tone(0xE1E1E1FF, 0x323232FF);
 /// The line around what floats. Light windows have none, since the shadow is enough there.
-const Tone RAISED_LINE = Tone(0xFFFFFF00, 0x323232FF, 0xFFFFFFFF);
-/// The line that a surface has only for more contrast.
-const Tone CONTRAST_LINE = Tone(0xFFFFFF00, 0xFFFFFF00, 0xFFFFFFFF);
+const Tone RAISED_LINE = Tone(0xFFFFFF00, 0x323232FF);
 
 /// A placeholder, and the keys of a command.
-const Tone QUIET = Tone(0x717171FF, 0x8A8A8AFF, 0xFFFFFFFF);
-const Tone SECONDARY = Tone(0x505050FF, 0xAFAFAFFF, 0xFFFFFFFF);
-const Tone TEXT = Tone(0x292929FF, 0xDBDBDBFF, 0xFFFFFFFF);
-/// Headings, and words under the pointer.
-const Tone STRONG = Tone(0x131313FF, 0xF2F2F2FF, 0xFFFFFFFF);
-/// Words on a ground that's light blue with more contrast.
-const Tone ON_ACTIVE = Tone(0x131313FF, 0xF2F2F2FF, 0x000000FF);
-
-const Tone ON_ACTIVE_QUIET = Tone(0x717171FF, 0x8A8A8AFF, 0x000000FF);
+const Tone QUIET = Tone(0x717171FF, 0x8A8A8AFF);
+const Tone SECONDARY = Tone(0x505050FF, 0xAFAFAFFF);
+const Tone TEXT = Tone(0x292929FF, 0xDBDBDBFF);
+/// Headings, words under the pointer, and the lines of what is touched.
+const Tone STRONG = Tone(0x131313FF, 0xF2F2F2FF);
 
 /// What is chosen, on or filled.
-const Tone CHOSEN = Tone(0x292929FF, 0xDBDBDBFF, 0x78C8FFFF);
-const Tone ACTIVE_CHOSEN = Tone(0x131313FF, 0xF2F2F2FF, 0x78C8FFFF);
-const Tone ON_CHOSEN = Tone(0xFFFFFFFF, 0x111111FF, 0x000000FF);
-const Tone SLIDER_FILL = Tone(0x505050FF, 0xAFAFAFFF, 0x78C8FFFF);
+const Tone CHOSEN = Tone(0x292929FF, 0xDBDBDBFF);
+const Tone ACTIVE_CHOSEN = Tone(0x131313FF, 0xF2F2F2FF);
+const Tone ON_CHOSEN = Tone(0xFFFFFFFF, 0x111111FF);
+const Tone SLIDER_FILL = Tone(0x505050FF, 0xAFAFAFFF);
 
 /// The blue of an area, and the one of lines and tints, which is lighter in the dark.
-const Tone ACCENT_FILL = Tone(0x3B63FBFF, 0x345BF8FF, 0x78C8FFFF);
-const Tone ACTIVE_ACCENT_FILL = Tone(0x274DEAFF, 0x2549E5FF, 0xFFFFFFFF);
-const Tone ACCENT = Tone(0x3B63FBFF, 0x5681FFFF, 0x78C8FFFF);
-const Tone FOCUS = Tone(0x4B75FFFF, 0x4069FDFF, 0x78C8FFFF);
-const Tone NEGATIVE_FILL = Tone(0xD73220FF, 0xCD2E1DFF, 0xFF9494FF);
-const Tone ACTIVE_NEGATIVE_FILL = Tone(0xB72818FF, 0xB12617FF, 0xFFFFFFFF);
-const Tone NEGATIVE = Tone(0xD73220FF, 0xFC432EFF, 0xFF9494FF);
-const Tone POSITIVE_FILL = Tone(0x05834EFF, 0x068850FF, 0x76F5A2FF);
-const Tone NOTICE_FILL = Tone(0xFC7D00FF, 0xE06400FF, 0xFFE05CFF);
-const Tone NEUTRAL_FILL = Tone(0x505050FF, 0x6D6D6DFF, 0xFFFFFFFF);
+const Tone ACCENT_FILL = Tone(0x3B63FBFF, 0x345BF8FF);
+const Tone ACTIVE_ACCENT_FILL = Tone(0x274DEAFF, 0x2549E5FF);
+const Tone ACCENT = Tone(0x3B63FBFF, 0x5681FFFF);
+const Tone FOCUS = Tone(0x4B75FFFF, 0x4069FDFF);
+const Tone NEGATIVE_FILL = Tone(0xD73220FF, 0xCD2E1DFF);
+const Tone ACTIVE_NEGATIVE_FILL = Tone(0xB72818FF, 0xB12617FF);
+const Tone NEGATIVE = Tone(0xD73220FF, 0xFC432EFF);
+const Tone POSITIVE_FILL = Tone(0x05834EFF, 0x068850FF);
+const Tone NOTICE_FILL = Tone(0xFC7D00FF, 0xE06400FF);
+const Tone NEUTRAL_FILL = Tone(0x505050FF, 0x6D6D6DFF);
 /// Words on blue, red, green and gray. Orange is the one color with black on it.
-const Tone ON_COLOR = Tone(0xFFFFFFFF, 0xFFFFFFFF, 0x000000FF);
-const Tone ON_NOTICE = Tone(0x000000FF, 0x000000FF, 0x000000FF);
+const Tone ON_COLOR = Tone(0xFFFFFFFF, 0xFFFFFFFF);
+const Tone ON_NOTICE = Tone(0x000000FF, 0x000000FF);
 
 /// What can't be used has grays of its own and never less opacity.
-const Tone DISABLED_FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF, 0x000000FF);
-const Tone DISABLED_LINE = Tone(0xDADADAFF, 0x393939FF, 0xA6A6A6FF);
-const Tone DISABLED_TEXT = Tone(0xC6C6C6FF, 0x444444FF, 0xA6A6A6FF);
+const Tone DISABLED_FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF);
+const Tone DISABLED_LINE = Tone(0xDADADAFF, 0x393939FF);
+const Tone DISABLED_TEXT = Tone(0xC6C6C6FF, 0x444444FF);
 
 /// Fields, outlined buttons, switches, boxes and thumbs all have the same firm line inside their size.
 const f64 FIRM = 2.0;
@@ -111,6 +102,9 @@ public class SanJose extends DrawnTheme {
 	public SanJose() {
 		super();
 		self.symbols = SpectrumSymbols();
+		// The answers of a question are 32 points below its text.
+		self.answersAtEnd = true;
+		self.answersRoom = 24.0;
 		self.color(Ink.Canvas, Color.hex(FRAME.light), Color.hex(FRAME.dark));
 		self.color(Ink.Surface, Color.hex(CONTENT.light), Color.hex(CONTENT.dark));
 		self.color(Ink.Elevated, Color.hex(RAISED.light), Color.hex(RAISED.dark));
@@ -130,6 +124,9 @@ public class SanJose extends DrawnTheme {
 
 	public override Room room(Piece piece, Part part) {
 		f64 height = heightOf(part);
+		f64 step = f64(i64(part.scale));
+		// Boxes and switches are a quarter larger for a finger, as what has words in it.
+		f64 finger = part.isTouched ? 1.25 : 1.0;
 		switch (piece) {
 			case Piece.Button:
 				if (part.role == Role.Quiet) {
@@ -142,16 +139,18 @@ public class SanJose extends DrawnTheme {
 			case Piece.SearchField:
 				return Room(height, height / 2.0 - FIRM, gap = 6.0);
 			case Piece.Checkbox, Piece.Radio:
-				return Room(16.0, 0.0, gap = 10.0, width = 16.0);
+				f64 side = (14.0 + 2.0 * step) * finger;
+				return Room(side, 0.0, gap = 10.0, width = side);
 			case Piece.SwitchTrack:
 				// What is left beside the thumb, which is larger when it's on.
-				return Room(16.0, part.isOn ? 3.0 : 4.0, gap = 10.0, width = 26.0);
+				return Room((14.0 + 2.0 * step) * finger, (part.isOn ? 3.0 : 4.0) * finger, gap = 10.0, width = (22.0 + 4.0 * step) * finger);
 			case Piece.SwitchThumb:
-				return part.isOn ? Room(10.0, 0.0, width = 10.0) : Room(8.0, 0.0, width = 8.0);
+				f64 thumb = ((part.isOn ? 8.0 : 6.0) + 2.0 * step) * finger;
+				return Room(thumb, 0.0, width = thumb);
 			case Piece.SliderThumb:
-				return Room(20.0, 0.0, width = 20.0);
+				return Room(18.0 + 2.0 * step, 0.0, width = 18.0 + 2.0 * step);
 			case Piece.ProgressTrack, Piece.ProgressFill:
-				return Room(6.0, 0.0);
+				return Room(4.0 + 2.0 * step, 0.0);
 			case Piece.SegmentTrack:
 				return Room(height, 0.0, gap = 4.0);
 			case Piece.Segment:
@@ -160,7 +159,8 @@ public class SanJose extends DrawnTheme {
 				// Half of what lies between two tabs is on each side of the words.
 				return part.scale == Scale.Small ? Room(32.0, 12.0, gap = 6.0) : Room(48.0, 16.0, gap = 6.0);
 			case Piece.Menu:
-				return Room(0.0, 8.0, gap = 0.0, across = 8.0);
+				// The maker's own open 6 points below a picker and 8 below a button. Here nobody says which of them it is.
+				return Room(0.0, 8.0, gap = 6.0, across = 8.0);
 			case Piece.MenuItem:
 				return Room(height, height * 0.375, gap = 6.0);
 			case Piece.Row:
@@ -174,7 +174,7 @@ public class SanJose extends DrawnTheme {
 			case Piece.Header:
 				return Room(32.0, part.place == Place.Popover ? 12.0 : part.place == Place.Sidebar ? 8.0 : 16.0);
 			case Piece.Divider:
-				return part.place == Place.List || part.place == Place.Card ? Room(1.0, 0.0) : part.place == Place.Popover ? Room(2.0, 12.0, across = 5.0) : Room(2.0, 0.0);
+				return part.place == Place.List || part.place == Place.Card ? Room(1.0, 0.0) : part.place == Place.Popover ? Room(2.0, 12.0, gap = 5.0, across = 12.0) : Room(2.0, 0.0);
 			case Piece.Bar:
 				return Room(56.0, isFloating(part) ? 8.0 : 12.0);
 			case Piece.Sidebar:
@@ -203,7 +203,7 @@ public class SanJose extends DrawnTheme {
 		f64 round = part.height / 2.0;
 		if (!part.isEnabled) {
 			Look look = plate(part, DISABLED_FILL, DISABLED_TEXT, round);
-			return part.role == Role.Plain ? Look.bare(ink(part, DISABLED_TEXT)).round(Corners.all(round)).bordered(firm(part, DISABLED_LINE)) : look.bordered(contrastLine(part));
+			return part.role == Role.Plain ? Look.bare(ink(part, DISABLED_TEXT)).round(Corners.all(round)).bordered(firm(part, DISABLED_LINE)) : look;
 		}
 		bool isActive = isActive(part);
 		switch (part.role) {
@@ -211,7 +211,7 @@ public class SanJose extends DrawnTheme {
 				return touched(plate(part, isActive ? ACTIVE_NEGATIVE_FILL : NEGATIVE_FILL, ON_COLOR, round), part);
 			case Role.Plain:
 				Look bare = Look.bare(ink(part, TEXT)).round(Corners.all(round));
-				Look look = isActive ? plate(part, OUTLINED_FILL, ON_ACTIVE, round) : bare;
+				Look look = isActive ? plate(part, FILL, STRONG, round) : bare;
 				return touched(look.bordered(firm(part, isActive ? ACTIVE_LINE : LINE)), part);
 			default:
 				// Only one thing in a window has the blue. The main button of a card or a bar is nearly black.
@@ -233,10 +233,10 @@ public class SanJose extends DrawnTheme {
 	public override Look picker(Part part) {
 		f64 corner = cornerOf(part);
 		if (!part.isEnabled) {
-			return plate(part, DISABLED_FILL, DISABLED_TEXT, corner).bordered(contrastLine(part));
+			return plate(part, DISABLED_FILL, DISABLED_TEXT, corner);
 		}
-		Look look = isActive(part) ? plate(part, ACTIVE_FILL, ON_ACTIVE, corner) : plate(part, FILL, TEXT, corner);
-		return touched(part.isWrong ? look.bordered(firm(part, NEGATIVE)) : look.bordered(contrastLine(part)), part);
+		Look look = isActive(part) ? plate(part, ACTIVE_FILL, STRONG, corner) : plate(part, FILL, TEXT, corner);
+		return touched(part.isWrong ? look.bordered(firm(part, NEGATIVE)) : look, part);
 	}
 
 	public override Look checkbox(Part part) {
@@ -282,7 +282,7 @@ public class SanJose extends DrawnTheme {
 	}
 
 	public override Look segmentTrack(Part part) {
-		return plate(part, FILL, TEXT, 8.0).bordered(contrastLine(part));
+		return plate(part, FILL, TEXT, 8.0);
 	}
 
 	public override Look segment(Part part) {
@@ -307,8 +307,14 @@ public class SanJose extends DrawnTheme {
 		if (!part.isEnabled) {
 			return Look.bare(ink(part, DISABLED_TEXT)).round(Corners.all(corner));
 		}
-		Look look = isActive(part) ? plate(part, ACTIVE_FILL, ON_ACTIVE, corner) : Look.bare(ink(part, TEXT)).round(Corners.all(corner));
-		return touched(look.withQuiet(ink(part, isActive(part) ? ON_ACTIVE_QUIET : QUIET)), part);
+		Look look = isActive(part) ? plate(part, ACTIVE_FILL, STRONG, corner) : Look.bare(ink(part, TEXT)).round(Corners.all(corner));
+		// The keys get darker under the pointer like the label, since the ground does too.
+		look.quiet = ink(part, isActive(part) ? SECONDARY : QUIET);
+		if (part.isOn) {
+			// The mark of the chosen one is blue.
+			look.icon = ink(part, ACCENT);
+		}
+		return touched(look, part);
 	}
 
 	public override Look row(Part part) {
@@ -346,10 +352,10 @@ public class SanJose extends DrawnTheme {
 	/// A large one holds the content of a window. It runs out of it at the bottom, so only its upper corners are round.
 	public override Look card(Part part) {
 		if (part.scale == Scale.Large) {
-			return plate(part, CONTENT, TEXT, 0.0).round(Corners(16.0, 16.0, 0.0, 0.0)).bordered(contrastLine(part)).shadowed(self.depth(part, false));
+			return plate(part, CONTENT, TEXT, 0.0).round(Corners(16.0, 16.0, 0.0, 0.0)).shadowed(self.depth(part, false));
 		}
 		Look look = plate(part, RAISED, TEXT, 10.0).shadowed(self.depth(part, isActive(part)));
-		return touched(look.bordered(part.isOn ? firm(part, ACTIVE_CHOSEN) : contrastLine(part)), part);
+		return touched(part.isOn ? look.bordered(firm(part, ACTIVE_CHOSEN)) : look, part);
 	}
 
 	public override Look popover(Part part) {
@@ -358,7 +364,7 @@ public class SanJose extends DrawnTheme {
 
 	/// It has no line and no shadow, since the window behind it gets dark.
 	public override Look dialog(Part part) {
-		return plate(part, RAISED, TEXT, 16.0).bordered(contrastLine(part));
+		return plate(part, RAISED, TEXT, 16.0);
 	}
 
 	public override Look shade(Part part) {
@@ -377,14 +383,14 @@ public class SanJose extends DrawnTheme {
 		return meant(part, 7.0);
 	}
 
-	/// A menu comes from four points nearer to what opened it, a dialog rises, and a message and a floating bar come from below the edge.
+	/// A menu or a tooltip comes from four points nearer to what it belongs to, a dialog rises, and a message and a floating bar come from below the edge.
 	public override Look arriving(Piece piece, Part part) {
 		Look look = self.look(piece, part);
 		switch (piece) {
 			case Piece.Menu, Piece.Popover:
-				return look.faded(0.0).moved(y = -MENU_SHIFT);
+				return look.faded(0.0).moved(y = part.originY > 0.5 ? MENU_SHIFT : -MENU_SHIFT);
 			case Piece.Tooltip:
-				return look.faded(0.0).moved(y = MENU_SHIFT);
+				return look.faded(0.0).moved(y = part.originY < 0.5 ? -MENU_SHIFT : MENU_SHIFT);
 			case Piece.Dialog:
 				return look.faded(0.0).moved(y = DIALOG_SHIFT);
 			case Piece.Message:
@@ -458,7 +464,7 @@ public class SanJose extends DrawnTheme {
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		// Arrows and check marks have a small drawing of their own.
 		f64 step = 2.0 * f64(i64(part.scale));
-		if (piece == Piece.Picker || piece == Piece.Checkbox) {
+		if (piece == Piece.Picker || piece == Piece.Checkbox || piece == Piece.MenuItem && icon == IconKind.Check) {
 			return Glyph(icon, 11.0 + step, GlyphForm.Outline, 1.5);
 		}
 		f64 size = 16.0 + step;
@@ -479,15 +485,15 @@ public class SanJose extends DrawnTheme {
 		bool isHeld = part.place == Place.Bar || part.place == Place.Popover || part.place == Place.Dialog || part.place == Place.List;
 		if (!part.isEnabled) {
 			Look bare = Look.bare(ink(part, DISABLED_TEXT)).round(Corners.all(corner));
-			return isHeld ? bare : plate(part, DISABLED_FILL, DISABLED_TEXT, corner).bordered(contrastLine(part));
+			return isHeld ? bare : plate(part, DISABLED_FILL, DISABLED_TEXT, corner);
 		}
 		if (part.isOn) {
 			return touched(plate(part, isActive(part) ? ACTIVE_CHOSEN : CHOSEN, ON_CHOSEN, corner), part);
 		}
 		if (isActive(part)) {
-			return touched(plate(part, ACTIVE_FILL, ON_ACTIVE, corner), part);
+			return touched(plate(part, ACTIVE_FILL, STRONG, corner), part);
 		}
-		return isHeld ? Look.bare(ink(part, TEXT)).round(Corners.all(corner)) : plate(part, FILL, TEXT, corner).bordered(contrastLine(part));
+		return isHeld ? Look.bare(ink(part, TEXT)).round(Corners.all(corner)) : plate(part, FILL, TEXT, corner);
 	}
 
 	/// The box of a field. One that has the keys gets a dark line, and a ring too if the person came to it with the keyboard.
@@ -607,10 +613,6 @@ Look meant(Part part, f64 corner) {
 
 Edge firm(Part part, Tone tone) {
 	return Edge(ink(part, tone), FIRM);
-}
-
-Edge contrastLine(Part part) {
-	return Edge(ink(part, CONTRAST_LINE), 1.0);
 }
 
 /// `look` two points further from the eye while the part is held down.
