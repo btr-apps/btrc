@@ -913,6 +913,22 @@ class Threads(Interop):
                 self.refuses(f"{table} 'Other' {message}",
                              f'symbols = []\n[[native.bindings.{table}s]]\nname = "Other"\n{more}', LATE)
 
+    def test_a_module_says_it_for_each_that_says_nothing_else(self):
+        entry = (
+            'thread = "%s"\nsymbols = ["fire", "area", "rest"]\n[native.bindings.overrides]\n'
+            'area = { thread = "" }\nrest = { blocking = "io" }\n' + TICK + self.CALL
+            + TICK.replace("Tick", "Fast") + "realtime = true\n" + TICK.replace("Tick", "Late") + 'thread = "worker"\n')
+        header = LATE + "static inline int area(int n) { return n * n; }\nstatic inline int rest(void) { return 0; }\n"
+        for thread, said, promised in (("ui", "@ui ", "@noThrow @ui "), ("caller", "", "@noThrow ")):
+            with self.subTest(thread=thread):
+                self.assertEqual([], self.package(entry % thread, header, "void main() {}\n", check_only=True).diagnostics)
+                made = next(self.folder.rglob("App.Raw.btrc")).read_text()
+                for text in (f"{said}public i32 fire(", f"Tick({promised}Function<",
+                             "Fast(@realtime @send Function<", "Late(@noThrow @send Function<"):
+                    self.assertIn(text, made)
+                for name in ("i32 area(", "i32 rest("):
+                    self.assertNotIn(f"@ui public {name}", made)
+
     def test_a_callback_during_a_call_can_change_what_the_caller_has(self):
         self.prints(["2"], self.FIRE + TICK + 'thread = "caller"\n' + self.CALL, LATE, (
             "class Counter {\n\tpublic i32 count = 0;\n}\n\nvoid main() {\n\tCounter counter = Counter();\n"
