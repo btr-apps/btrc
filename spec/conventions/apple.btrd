@@ -147,6 +147,11 @@ handle apple_io_object;
 rule apple_buffer_pair;
 @map(kind = "out_name", names = "error")
 rule apple_out_error;
+// Where the manifest says `text` for such an object, the program gives a string: the call makes the object and lets go of it.
+@map(kind = "object_text", foreign = "NSString *")
+rule apple_text;
+@map(kind = "object_text", foreign = "CFStringRef")
+rule apple_core_text;
 @map(kind = "ownership_name", target = "c_fn", match = "word", owned = "Create,Copy,Retain,New", borrowed = "Get")
 rule apple_cf_ownership;
 @map(kind = "ownership_name", target = "objc_msg", match = "prefix", owned = "alloc,new,copy,mutableCopy,init", borrowed = "get", consumesSelf = "init")

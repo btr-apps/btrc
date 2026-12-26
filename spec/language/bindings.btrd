@@ -175,6 +175,15 @@ Declaration externObjcRuntime();
 @extern @irreducible("@externComRuntime;")
 Declaration externComRuntime();
 
+/// The system's own object for a text of `count` bytes, which it copies: an `NSString`, that is a `CFString`. What is no UTF-8
+/// becomes U+FFFD there.
+@extern @irreducible("@externTextObject(bytes, count)")
+Address<u8> externTextObject(Address<u8> bytes, i64 count);
+
+/// Lets go of what `externTextObject` made.
+@extern @irreducible("@externTextObjectEnd(object);")
+Statement externTextObjectEnd(Address<u8> object);
+
 /// Registers an Objective-C selector (`sel_registerName`) as an opaque address.
 @extern @irreducible("@externObjcSel(name)")
 Address<u8> externObjcSel(String name);
@@ -848,6 +857,11 @@ surface handle;
 	callback_ctxOptRtPrep = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.slotRawRt();\n\t}}",
 	in_arrayPrep = "\tif ({name}.length != {count}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	inout_scalarDecl = "\t{elem} {name}_out = {name};",
+	object_textDecl = "\tAddress<u8> {name}_object = @externNull<u8>();",
+	object_textPrep = "\t{name}_object = @externTextObject(@externRangeStart({name}.viewBytes()), {name}.length);",
+	object_textOptPrep = "\tif ({name} != null) {{\n\t\t{name}_object = @externTextObject(@externRangeStart({name}.viewBytes()), {name}.length);\n\t}}",
+	object_textArg = "{name}_object",
+	object_textFree = "\t\t@externTextObjectEnd({name}_object);",
 	textJvmDecl = "\tAddress<u8> {name}_jref = @externNull<u8>();",
 	textJvmPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);",
 	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);\n\t}}",
