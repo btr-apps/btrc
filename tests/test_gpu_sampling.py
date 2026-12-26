@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gpu_expected import needs_gpu
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 
@@ -153,8 +154,7 @@ class Sampling(GpuCase):
         if (loader := find_vulkan_loader()) is not None:
             env["LD_LIBRARY_PATH"] = str(loader)
         ran = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=300, env=env)
-        if "found no GPU" in ran.stderr:
-            self.skipTest(ran.stderr.strip())
+        needs_gpu(ran)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
         device, *lines = (re.sub(r" \(command \d+, \w+\)$", "", line) for line in ran.stdout.splitlines())
         print(device, file=sys.stderr)

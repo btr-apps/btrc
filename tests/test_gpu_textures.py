@@ -19,8 +19,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gpu_expected import needs_gpu, no_gpu
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_faults import find_lavapipe
+from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 from test_stdlib_gpu_xplat import build as program_builder
@@ -401,8 +402,7 @@ class Textures(GpuCase):
         return str(made.executable)
 
     def lines(self, ran: subprocess.CompletedProcess) -> list[str]:
-        if "found no GPU" in ran.stderr:
-            self.skipTest(ran.stderr.strip())
+        needs_gpu(ran)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
         device, *found = ran.stdout.splitlines()
         print(device, file=sys.stderr)
@@ -425,17 +425,17 @@ class Textures(GpuCase):
     def test_vulkan(self):
         loader = find_vulkan_loader()
         if loader is None:
-            self.skipTest("found no Vulkan loader")
+            no_gpu("vulkan", "found no Vulkan loader")
         with tempfile.TemporaryDirectory() as folder:
             executable = self.built_here(Path(folder), "createForBackend(GPUBackendKind.Vulkan)")
-            for driver in (None, *filter(None, [find_lavapipe()])):
+            for driver in vulkan_drivers():
                 with self.subTest(driver=driver or "this computer's"):
                     self.check(self.run_here(executable, LD_LIBRARY_PATH=str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})))
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12(self):
         if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
-            self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
+            no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             self.check(run_windows_program(build_d3d12_program(tmp, "Textures", PROGRAM.replace("OPENED", "createForBackend(GPUBackendKind.D3D12)")), tmp))
@@ -444,7 +444,7 @@ class Textures(GpuCase):
     def test_cuda(self):
         driver = find_cuda_driver()
         if driver is None:
-            self.skipTest("found no NVIDIA driver with CUDA")
+            no_gpu("cuda", "found no NVIDIA driver with CUDA")
         with tempfile.TemporaryDirectory() as folder:
             source = PROGRAM.replace("Library.GPU.{", "Library.GPU.CUDABackend;\nimport Library.GPU.{", 1)
             self.check(self.run_here(self.built_here(Path(folder), "GPUDevice.create(CUDABackend.open())", source), LD_LIBRARY_PATH=str(driver)))
@@ -453,7 +453,7 @@ class Textures(GpuCase):
     def test_cuda_says_what_is_wrong(self):
         driver = find_cuda_driver()
         if driver is None:
-            self.skipTest("found no NVIDIA driver with CUDA")
+            no_gpu("cuda", "found no NVIDIA driver with CUDA")
         with tempfile.TemporaryDirectory() as folder:
             found = self.lines(self.run_here(self.built_here(Path(folder), "", CUDA.replace("WRONG", json.dumps(WRONG))), LD_LIBRARY_PATH=str(driver)))
         wrong = next(line for line in found if line.startswith("PTX that is wrong"))

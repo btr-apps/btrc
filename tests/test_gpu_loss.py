@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gpu_expected import no_gpu
 from real_headers import REAL_WINDOWS
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
@@ -148,7 +149,7 @@ class LostDevice(unittest.TestCase):
     def test_every_call_says_that_the_device_is_lost(self) -> None:
         driver = find_cuda_driver()
         if driver is None or find_vulkan_loader() is None:
-            self.skipTest("found no CUDA driver, or no Vulkan loader")
+            no_gpu("cuda", "found no CUDA driver, or no Vulkan loader")
         source = program(CUDA_LOSE.replace("KERNEL.", f"{json.dumps(KERNEL)}."), "GPUDevice.create(CUDABackend.open())", "Backend, CUDABackend, ",
                          'told("Vulkan", () => again(createForBackend(GPUBackendKind.Vulkan)));')
         with tempfile.TemporaryDirectory() as folder:
@@ -160,7 +161,7 @@ class LostDevice(unittest.TestCase):
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
         first, *lines = ran.stdout.splitlines()
         if first.startswith("no device"):
-            self.skipTest(first)
+            no_gpu("cuda", first)
         print(first, file=sys.stderr)
         self.assertTrue(first.startswith("7 through "), first)
         self.assertIn(lines[0], ("its own submission: no error", "its own submission: lost, 700"))

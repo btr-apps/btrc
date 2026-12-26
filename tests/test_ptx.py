@@ -10,6 +10,7 @@ import unittest
 
 import gpu_devices
 import test_gpu_math
+from gpu_expected import no_gpu
 from ptx_text import Text, verify_ptx_files
 from test_gpu import build
 from test_gpu_math import COUNT, GpuCase
@@ -183,7 +184,7 @@ public void table(WriteBuffer<u32> output) {{
         size = len(CASES) * COUNT
         made = gpu_devices.run("ptx", path, "Shaders_qKernels_qtable", [bytes(4 * size)], size)
         if made is None:
-            self.skipTest("no NVIDIA driver here")
+            no_gpu("cuda", "no NVIDIA driver here")
         host = self.package("Host", {"Cases.btrc": source, "Main.btrc": f"""import Host.Cases;
 
 void main() {{

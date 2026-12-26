@@ -18,6 +18,7 @@ from pathlib import Path
 
 import gpu_devices
 from gpu_devices import Longer
+from gpu_expected import no_gpu
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 
@@ -143,7 +144,7 @@ class Outside(GpuCase):
         given = [Longer.by(each, AROUND) for each in inside]
         made = gpu_devices.run(target, path, "Shaders_qKernels_qoutside", [*given, bytes(16 * THREADS)], THREADS)
         if made is None:
-            self.skipTest("this machine has no such GPU")
+            no_gpu(gpu_devices.KINDS[target], "this machine has no such GPU")
         for name, before, after in zip(("from", "to", "both", "counts"), inside, made):
             self.assertEqual(after[len(before):], AROUND, f"memory after `{name}`")
         return [*(after[:len(before)] for before, after in zip(inside, made)), made[-1]]

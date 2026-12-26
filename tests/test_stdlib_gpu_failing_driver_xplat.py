@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
+from gpu_expected import needs_gpu, no_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, not_told_of_the_loss, rebuild, run_tool, runs_of
 from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
@@ -99,7 +100,7 @@ class VulkanFailureTests(unittest.TestCase):
     def setUpClass(cls):
         loader, driver, glslang = find_vulkan_loader(), find_lavapipe(), find_glslang()
         if loader is None or driver is None or glslang is None:
-            raise unittest.SkipTest("found no Vulkan loader, no lavapipe or no glslang")
+            no_gpu("lavapipe", "found no Vulkan loader, no lavapipe or no glslang")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             include = vulkan_headers(tmp)
@@ -182,8 +183,7 @@ def run_failing(program: Path, tmp: Path, kind: dict[str, str]) -> str:
     """What the program writes with the setting `kind`. All runs together can take longer than one program may."""
     with mock.patch.dict(os.environ, kind):
         done = run_windows_program(program, tmp)
-    if "Direct3D 12 found no GPU" in done.stderr:
-        raise unittest.SkipTest(done.stderr.strip())
+    needs_gpu(done)
     if done.returncode:
         raise AssertionError(f"ended with {done.returncode}:\n{done.stdout[-6000:]}{done.stderr[-6000:]}")
     return done.stdout
@@ -195,8 +195,8 @@ class D3d12FailureTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if find_wine() is None and sys.platform != "win32":
-            raise unittest.SkipTest("found no Wine to run the Windows program")
+        if real_headers.zig() is None or (find_wine() is None and sys.platform != "win32"):
+            no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import gpu_devices
 from btrc.ide import IdeWorkspace
+from gpu_expected import no_gpu
 from test_gpu import ROOT, build
 from test_gpu_math import GpuCase
 
@@ -145,7 +146,7 @@ void main() {}
                 self.validate(target, path)
                 made = gpu_devices.run(target, path, "Host_qKernels_qbrighten", given, 32)
                 if made is None:
-                    self.skipTest(f"no device for {target} here")
+                    no_gpu(gpu_devices.KINDS[target], f"no device for {target} here")
                 self.assertEqual(list(struct.unpack("<128f", made[1])), wanted)
 
     def test_textures_and_samplers_are_named_too(self):
@@ -222,7 +223,7 @@ void tell(GPUCall call, string target) {
                 self.validate(mine, str(path))
                 made = gpu_devices.run(mine, str(path), "Host_qKernels_qclear", [b"x" * 64], 4)
                 if made is None:
-                    self.skipTest(f"no device for {mine} here")
+                    no_gpu(gpu_devices.KINDS[mine], f"no device for {mine} here")
                 self.assertEqual(made[0], bytes(64))
 
     def test_windows_and_the_web_have_the_shader_of_their_own_target(self):
