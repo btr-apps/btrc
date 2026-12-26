@@ -207,11 +207,10 @@ tests = [
 ]
 
 [[cannot]]
-why = "a browser lets a page read the answers only of servers that allow it, which the servers of these tests don't"
+why = "a browser follows redirects, checks certificates and ends uploads itself, which these tests decide or look at. test_web_page has what a page can do"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_net_http.TestHttp.test_a_redirect_out_of_https_is_refused",
-	"tests.test_net_http.TestHttp.test_one_limit_holds_for_the_whole_request",
 	"tests.test_net_http.TestHttp.test_redirects_to_another_server",
 	"tests.test_net_http.TestHttp.test_redirects_to_the_same_server",
 	"tests.test_net_uploads.TestUploads.test_a_refusal_ends_the_upload",
