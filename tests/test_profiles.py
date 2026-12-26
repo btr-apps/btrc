@@ -123,10 +123,10 @@ class ProfilesAndLines(unittest.TestCase):
         self.assertEqual(ws.output(result), ["a 3a 3 3"])
         code = (ws.package / "build" / f"{here()}-debug" / "Gallery.Track.c").read_text().splitlines()
         first = next(at for at, text in enumerate(code) if text.startswith("#line "))
-        places, line = {}, None  # which lines of the program each piece of its code is on
+        places, line = {}, None  # which lines of the program each piece of its code is on; 0 is for what isn't the program's
         for text in code[first:]:
-            if found := re.fullmatch(r'#line (\d+) "Track.btrc"', text):
-                line = int(found[1])
+            if found := re.fullmatch(r'#line (\d+) "(Track.btrc|runtime)"', text):
+                line = int(found[1]) if found[2] != "runtime" else 0
             elif text.strip():
                 self.assertIsNotNone(line, f"no line for {text!r}")
                 places.setdefault(line, []).append(text)
@@ -134,6 +134,8 @@ class ProfilesAndLines(unittest.TestCase):
         self.assertLessEqual(max(places), 14)
         self.assertTrue({4, 7, 8, 9, 10, 12} <= places.keys(), sorted(places))
         self.assertGreater(len(places[7]), 5)  # one statement of the program is many of the target's
+        # A debugger that enters a function stops at its first statement, so its head is on no line of the program.
+        self.assertTrue([text for text in places[0] if "Track__title" in text and text.endswith("{")], places[0])
 
     def test_unknown_profile_reports_e0004(self):
         ws = Workspace(self)

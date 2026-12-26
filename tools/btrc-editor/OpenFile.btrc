@@ -6,27 +6,48 @@ import Library.Core.Data.{JSON, JSONNode};
 /// How long nobody has to type before an error on the line of the cursor shows, and before other files are checked.
 const i64 PAUSE_MS = 400;
 
-/// An error in a text, on a line from 0, as the editor wants it.
+/// An error in a text, at a line and a column as the engine has them.
 struct ShownError {
-	const i64 line;
-	const JSONValue content;
+	private i64 atLine;
+	const i64 column;
+	const string code;
+	const string message;
+	/// Whether it's one that only a look at the whole program finds.
+	const bool isOfProgram;
 
-	ShownError(i64 line, JSONValue content) {
-		self.line = line;
-		self.content = content;
+	i64 line { get => self.atLine; }
+
+	/// Without a column it's about the whole line.
+	ShownError(i64 line, string message, i64 column = 0, string code = "", bool isOfProgram = false) {
+		self.atLine = line;
+		self.column = column;
+		self.code = code;
+		self.message = message;
+		self.isOfProgram = isOfProgram;
 	}
 
-	/// The errors that the engine found in `document`.
-	static Vector<ShownError> of(JSONNode found, Document document) {
+	/// The same error after a change that put in `count` lines in front of it.
+	ShownError movedBy(i64 count) {
+		ShownError moved = self;
+		moved.atLine += count;
+		return moved;
+	}
+
+	/// The errors that the engine found.
+	static Vector<ShownError> of(JSONNode found) {
 		Vector<ShownError> made = [];
 		for each in found.items {
-			i64 line = each["line"].integer;
-			made.push(ShownError(line - 1, JSONValue.Object({
-				"range": document.rangeOfWord(document.offsetOf(line, each["column"].integer)), "severity": JSONValue.Int(1),
-				"code": JSONValue.Text(each["code"].textOr("")), "source": JSONValue.Text("btrc"), "message": JSONValue.Text(each["message"].text),
-			})));
+			made.push(ShownError(each["line"].integer, each["message"].text, each["column"].integer, each["code"].textOr(""), each["whole"].booleanOr(false)));
 		}
 		return made;
+	}
+
+	/// The error as the editor wants it.
+	JSONValue shape(Document document) {
+		return JSONValue.Object({
+			"range": self.column == 0 ? document.rangeOfLine(self.line) : document.rangeOfWord(document.offsetOf(self.line, self.column)), "severity": JSONValue.Int(1),
+			"code": JSONValue.Text(self.code), "source": JSONValue.Text("btrc"), "message": JSONValue.Text(self.message),
+		});
 	}
 }
 
@@ -39,35 +60,75 @@ class OpenFile {
 	/// The version of the text that the engine has, and the one that it was last asked to check.
 	i64 sent = -1;
 	i64 checked = -1;
-	/// When and on which line the last change was.
-	i64 changedAt = 0;
-	private i64 changedLine = -1;
+	/// When and on which line, from 1, the last change was.
+	i64 changedAt;
+	private i64 changedLine = 0;
 	private Vector<ShownError> errors = [];
+	/// What the last runs of the file's tests have found, by the tests' names, and which of the tests have passed.
+	private Map<string, ShownError> failures = Map<string, ShownError>();
+	Set<string> passed = Set<string>();
 	private Vector<i64> shownLines = [];
 	/// Whether the line of the last change showed an error before it.
 	private bool lineHadError = false;
 	/// Whether an error waits for a pause in typing.
 	bool holdsBack = false;
 
-	OpenFile(Document document, string package, string target) {
+	OpenFile(Document document, string package, string target, i64 now) {
 		self.document = document;
 		self.package = package;
 		self.target = target;
+		self.changedAt = now;
 	}
 
-	/// Takes in the changes that the editor made, at a time in milliseconds.
+	/// Takes in the changes that the editor made, at a time in milliseconds. The file's own errors are found again before any is shown.
+	/// Those that only a look at the whole program finds come later, so they stay where they are in the text until then, except on lines
+	/// that changed: nobody knows whether they are still true there.
 	void change(JSONNode changes, i64 now) {
 		for each in changes.items {
-			self.changedLine = self.document.change(each);
+			i64 before = self.document.lineCount;
+			i64 line = self.document.change(each) + 1;
+			i64 added = self.document.lineCount - before;
+			i64 last = each["range"].exists ? each["range"]["end"]["line"].integer + 1 : I64_MAX;
+			self.changedLine = line;
+			self.errors = self.errors.filter((error) => error.isOfProgram && (error.line < line || error.line > last)).map((error) => error.line < line ? error : error.movedBy(added));
+			Map<string, ShownError> kept = Map<string, ShownError>();
+			for name, failure in self.failures {
+				if (failure.line < line || failure.line > last) {
+					kept[name] = failure.line < line ? failure : failure.movedBy(added);
+				}
+			}
+			self.failures = kept;
 		}
+		self.passed.clear(); // they were of another text
+		self.holdsBack = false;
 		self.document.version += 1;
 		self.changedAt = now;
 		self.lineHadError = self.shownLines.contains(self.changedLine);
 	}
 
-	/// Takes in what the engine found.
-	void found(JSONNode errors) {
-		self.errors = ShownError.of(errors, self.document);
+	/// Takes in what the engine found. Unless it looked at the whole program, the errors that only this finds stay as they were.
+	void found(JSONNode errors, bool isAll) {
+		Vector<ShownError> found = ShownError.of(errors);
+		if (!isAll) {
+			found.extend(self.errors.filter((each) => each.isOfProgram));
+		}
+		self.errors = found;
+	}
+
+	/// Notes how a test has ended, with the line and the text of its failure if there is one.
+	void ended(string test, ShownError? failure) {
+		self.passed.remove(test);
+		self.failures.remove(test);
+		if (failure == null) {
+			self.passed.add(test);
+		} else {
+			self.failures[test] = failure;
+		}
+	}
+
+	/// Whether the last run of a test has failed, as far as that still holds.
+	bool hasFailed(string test) {
+		return self.failures.has(test);
 	}
 
 	/// The errors to show now. One that is new on the line being typed waits for a pause.
@@ -80,9 +141,12 @@ class OpenFile {
 			if (waits && each.line == self.changedLine) {
 				self.holdsBack = true;
 			} else {
-				made.push(each.content);
+				made.push(each.shape(self.document));
 				self.shownLines.push(each.line);
 			}
+		}
+		for failure in self.failures.values() {
+			made.push(failure.shape(self.document));
 		}
 		return made;
 	}
