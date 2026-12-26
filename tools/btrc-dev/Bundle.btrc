@@ -1,6 +1,6 @@
 //! Bundle: what a build has made, in a folder of its own that can be given to others.
 
-import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Data.{JSON, JSONNode, TOML};
 import Library.Crypto.SHA256;
 import Library.System.{Directory, File, Path};
 
@@ -9,6 +9,11 @@ const string PAGE_PROGRAM = "program.wasm";
 /// The section of a program for the web that has its page, and what a WebAssembly file begins with.
 const string PAGE_SECTION = "btrc.page";
 const i64 WASM_HEADER = 8;
+/// Where a package says how much memory a page may give its program: `memory-megabytes = 512` under `[web]` in the manifest.
+/// Only a program with threads needs it, because the memory that they share gets its largest size at the start.
+const string WEB_TABLE = "web";
+const string MEMORY_KEY = "memory-megabytes";
+const i64 MEGABYTE = 1048576;
 
 /// Reads a WebAssembly file from its start to its end.
 class WasmReader {
@@ -64,6 +69,22 @@ string pageOf(MemoryRange<u8> program) {
 	return page.toString();
 }
 
+/// The page with what the manifest in the folder `package` says for it.
+string pageFor(string package, string page) {
+	Map<string, TOMLValue> none = {};
+	Map<string, TOMLValue> manifest = TOML.parse(File.readText(Path.join(package, "btrc.toml")));
+	TOMLValue? table = manifest[WEB_TABLE];
+	TOMLValue? memory = table == null ? null : (TOML.asTable(table) || none)[MEMORY_KEY];
+	if (memory == null) {
+		return page;
+	}
+	i64 megabytes = TOML.asInt(memory) || 0;
+	if (megabytes <= 0) {
+		throw StateError(f"{MEMORY_KEY} under [{WEB_TABLE}] in btrc.toml has to be a whole number above 0");
+	}
+	return page.replace("<title>", f"<meta name='btrc-memory' content='{megabytes * MEGABYTE}'><title>");
+}
+
 JSONValue describe(string name, const MemoryRange<u8> data) {
 	return JSONValue.Object({"name": JSONValue.Text(name), "sha256": JSONValue.Text(SHA256.hashHex(data)), "bytes": JSONValue.Int(data.length)});
 }
@@ -87,6 +108,7 @@ public void writeBundle(JSONNode built, string package, string profile, string o
 		File.copy(source, Path.join(out, name));
 		files.push(describe(name, data));
 		if (!page.isEmpty) {
+			page = pageFor(package, page);
 			File.writeText(Path.join(out, "index.html"), page);
 			files.push(describe("index.html", page.toBytes()));
 		}
