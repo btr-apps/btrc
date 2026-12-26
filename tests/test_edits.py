@@ -19,7 +19,7 @@ from pathlib import Path
 from manifests import here, manifest, tables
 
 from btrc import build as builds
-from btrc.queries import DEPENDENCIES, DEPENDENTS, VALUE
+from btrc.queries import DEPENDENCIES, DEPENDENTS, FIRST, VALUE
 
 SEEDS = [int(seed) for seed in os.environ.get("BTRC_EDIT_SEEDS", "1").split()]
 
@@ -171,6 +171,7 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
                 self.row(Path(folder).resolve(), random.Random(seed))
 
     def row(self, folder: Path, chance: random.Random) -> None:
+        self.reads: dict[str, set[str]] = {}  # which queries each query has read
         edits, package = Edits(folder, chance), folder / "Edits"
         edits.save()
         self.same(package, folder, "the first build")
@@ -182,6 +183,12 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
             self.same(package, folder, f"edit {number}, {kind}, after {kinds[max(0, number - 3):number]}")
             if chance.random() < 0.6:  # otherwise the next edit is made while this one is wrong
                 edits.repair()
+        for place, group in enumerate(FIRST):
+            read, more = set(), {*group}
+            while more:
+                more = set().union(*(self.reads.get(name, ()) for name in more)) - read
+                read |= more
+            self.assertEqual(read & {name for each in FIRST[place:] for name in each}, set(), group)
 
     def same(self, package: Path, folder: Path, what: str) -> None:
         found = self.made(package, folder / "store")
@@ -205,6 +212,8 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
             _, (_, parts) = builds.kept(builds.state_path(str(package), here()), whole=True)
             for part in parts.values():
                 graph |= builds.opened(part)
+            for node, entry in graph.items():
+                self.reads.setdefault(node[0], set()).update(each[0] for each in entry[DEPENDENCIES])
         return {
             "diagnostics": sorted(result.diagnostics),
             "C": {str(file.relative_to(folder)): file.read_text() for file in sorted(folder.rglob("*.[ch]"))} if right else {},
