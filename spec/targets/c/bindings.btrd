@@ -756,7 +756,7 @@ irreducible externComIid;
 @emit("(void (*)(void)){trampoline}__tramp__")
 irreducible externComMethod;
 
-@emit("static void (* const {name}__vtbl__[])(void) = {{\n\t(void (*)(void))btrc__com_qi__,\n\t(void (*)(void))btrc__com_addref__,\n\t(void (*)(void))btrc__com_release__{methods+:, }\n}};\nstatic const uint8_t {name}__iids__[][16] = {{ {{ 0 }}{iids+:, } }};\nuint8_t *{name}({slot}) {{\n\t(void)sizeof({helper.comSink});\n\treturn btrc__com_new__({name}__vtbl__, {name}__iids__ + 1, (size_t){iidCount}, {slot.name});\n}}",
+@emit("static void (* const {name}__vtbl__[])(void) = {{\n\t(void (*)(void))btrc__com_qi__,\n\t(void (*)(void))btrc__com_addref__,\n\t(void (*)(void))btrc__com_release__{methods+:, },\n\tNULL\n}};\nstatic const uint8_t {name}__iids__[][16] = {{ {{ 0 }}{iids+:, } }};\nuint8_t *{name}({slot}) {{\n\t(void)sizeof({helper.comSink});\n\treturn btrc__com_new__({name}__vtbl__, {name}__iids__ + 1, (size_t){iidCount}, {slot.name});\n}}",
 	declarations = "uint8_t *{name}({slot});")
 @include("stddef.h", "stdint.h")
 irreducible externComVtbl;

@@ -1,0 +1,177 @@
+//! Win32Tray: an icon beside the clock of Windows.
+
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.Interop.Windows.WideString;
+import Library.System.Process;
+import Library.UI.Backends.{Win32Capture, Win32Constants, Win32Drawing, Win32Look, Win32Palette, Win32Program, Win32Text, Win32Window};
+import Library.UI.IconCatalog;
+import Library.UI.Win32.{RawShell, RawWin32};
+import Library.UI.Services.UIServices;
+
+const u32 NIM_ADD = 0;
+const u32 NIM_MODIFY = 1;
+const u32 NIM_DELETE = 2;
+const u32 NIF_MESSAGE = 0x01;
+const u32 NIF_ICON = 0x02;
+const u32 NIF_TIP = 0x04;
+const i32 SM_CXSMICON = 49;
+/// Where the library of the shell has the picture of a program.
+const u32 PROGRAM_PICTURE = 2;
+const i64 TIP_UNITS = 127;
+
+/// An icon beside the clock. Windows gets it when the app runs, and again when the taskbar was started anew.
+class Win32Tray implements ITrayPeer {
+	const u32 number;
+	private const @ui Function<void()> onChange;
+	private string shownTitle;
+	private string shownTooltip;
+	private string symbol;
+	IMenuPeer? menu { get; private set; } = null;
+	private bool isAdded = false;
+	private bool isDrawn = false;
+	bool isClosed { get; private set; } = false;
+	private Win32Icon? icon = null;
+
+	/// `onChange` has the application call `tell` soon.
+	Win32Tray(u32 number, string title, string tooltip, string symbol, @ui Function<void()> onChange) {
+		self.number = number;
+		self.shownTitle = title;
+		self.shownTooltip = tooltip;
+		self.symbol = symbol;
+		self.onChange = onChange;
+		onChange();
+	}
+
+	public string title { get => self.isClosed ? "" : self.shownTitle; }
+	public string tooltip { get => self.isClosed ? "" : self.shownTooltip; }
+	/// Whether Windows has a picture for it. One is made for each, with or without a symbol, when Windows is told of it.
+	public bool hasIcon { get => !self.isClosed && (!self.isDrawn || self.icon != null); }
+	public bool hasMenu { get => !self.isClosed && self.menu != null; }
+
+	private void change() {
+		if (self.isClosed) {
+			throw StateError("TrayItem is closed");
+		}
+		@ui Function<void()> onChange = self.onChange;
+		onChange();
+	}
+
+	/// Windows shows no text beside the icon, so the title is a part of what it says under the pointer.
+	public void setTitle(string title) {
+		self.shownTitle = title;
+		self.change();
+	}
+
+	public void setTooltip(string tooltip) {
+		self.shownTooltip = tooltip;
+		self.change();
+	}
+
+	public void setSymbol(string name) {
+		self.symbol = name;
+		self.isDrawn = false;
+		self.change();
+	}
+
+	public void setMenu(IMenuPeer? menu) {
+		self.menu = menu;
+		self.change();
+	}
+
+	/// The taskbar was started anew and knows no icons, or its color is another one.
+	void forget(bool isGone) {
+		self.isAdded = self.isAdded && !isGone;
+		self.isDrawn = false;
+	}
+
+	/// Tells Windows how the icon is now. Clicks on it come to `bell`.
+	void tell(Win32Program program, HWND bell) {
+		NOTIFYICONDATAW about = NOTIFYICONDATAW();
+		about.hWnd = bell;
+		about.uID = self.number;
+		if (self.isClosed) {
+			if (self.isAdded) {
+				Shell_NotifyIconW(NIM_DELETE, about);
+				self.isAdded = false;
+			}
+			self.dropIcon();
+			return;
+		}
+		if (!self.isDrawn) {
+			self.isDrawn = true;
+			self.dropIcon();
+			self.icon = trayIconOf(program, self.symbol, scaleOf(bell));
+		}
+		about.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+		about.uCallbackMessage = WM_APP_TRAY;
+		about.hIcon = self.icon;
+		string words = self.shownTitle.isEmpty || self.shownTooltip.isEmpty ? self.shownTitle + self.shownTooltip : f"{self.shownTitle}\n{self.shownTooltip}";
+		MemoryRange<u16> units = utf8ToWideNullTerminated(words.replace("\0", ""));
+		u16[128] tip = about.szTip;
+		for (i64 i = 0; i < Math.min(units.length, TIP_UNITS); i += 1) {
+			tip[i] = units[i];
+		}
+		about.szTip = tip;
+		self.isAdded = Shell_NotifyIconW(self.isAdded ? NIM_MODIFY : NIM_ADD, about) != 0;
+	}
+
+	private void dropIcon() {
+		Win32Icon? icon = self.icon;
+		self.icon = null;
+		if (icon != null) {
+			DestroyIcon(icon);
+		}
+	}
+
+	@noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.menu = null;
+		try {
+			@ui Function<void()> onChange = self.onChange;
+			onChange();
+		} catch (IError ignored) {}
+	}
+}
+
+/// The icon of Windows' own font that means the same as Apple's symbol `name`. Without one it's the app's own, or else the picture that
+/// Windows has for a program.
+Win32Icon? trayIconOf(Win32Program program, string name, f64 scale) {
+	IconKind kind = kindOfSymbol(name);
+	if (kind == IconKind.None) {
+		return iconIn(utf8ToWideNullTerminated(Process.executablePath()), 0) || iconIn(utf8ToWideNullTerminated("shell32.dll"), PROGRAM_PICTURE);
+	}
+	i32 side = GetSystemMetricsForDpi(SM_CXSMICON, u32(PIXELS_AN_INCH * scale));
+	// Drawn white on black, so how light a pixel is says how much of the sign covers it.
+	Win32Sheet sheet = Win32Sheet(i64(side), i64(side));
+	Win32Sheet mask = Win32Sheet(i64(side), i64(side));
+	try {
+		Win32ControlCanvas canvas = Win32ControlCanvas(program.drawing);
+		Win32Painter painter = canvas.begin(sheet.context.rawAddress(), side, side, 1.0);
+		painter.clear(Color(0, 0, 0, 255));
+		painter.text(SetText(program.fonts, symbolOf(kind), program.fonts.symbolsOf(f64(side))), Point(0.0, 0.0), Color(255, 255, 255, 255));
+		canvas.end();
+		sheet.coverWith(program.choices.isTaskbarLight ? Color(0, 0, 0, 255) : Color(255, 255, 255, 255));
+		ICONINFO parts = ICONINFO();
+		parts.fIcon = 1;
+		parts.hbmColor = sheet.bitmap;
+		parts.hbmMask = mask.bitmap;
+		return CreateIconIndirect(parts);
+	} finally {
+		sheet.end();
+		mask.end();
+	}
+}
+
+IconKind kindOfSymbol(string name) {
+	for (i64 i = 1; i <= i64(IconKind.Inspector); i += 1) {
+		IconKind kind = IconKind(u8(i));
+		if (iconNames(kind).sfSymbol == name) {
+			return kind;
+		}
+	}
+	return IconKind.None;
+}

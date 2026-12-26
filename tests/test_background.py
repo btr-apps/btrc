@@ -147,6 +147,120 @@ void main() {
 }
 """
 
+PROGRESS = """
+import Library.Core.Concurrency.{Atomic, AtomicSlot, MainQueue, Progress};
+import Library.Core.Error;
+import Library.Core.Reactive.{Background, State};
+import Library.Core.Time.Clock;
+
+/// Adds up the numbers in four parts, and waits for the main thread after each.
+@send i64 sumOf(Vector<i64> numbers, Progress progress, Atomic<i64> seen) {
+	i64 sum = 0;
+	for (i64 part = 0; part < 4; part += 1) {
+		for (i64 i = 0; i < 25; i += 1) { sum += numbers[part * 25 + i]; }
+		progress.report(f64(part + 1) / 4.0);
+		while (seen.get() <= part && !progress.isCanceled) { Clock.sleepMillis(1); }
+	}
+	return sum;
+}
+
+void main() {
+	Vector<i64> numbers = [];
+	for (i64 i = 0; i < 100; i += 1) { numbers.push(i); }
+	Background<i64> sum = Background(0);
+	for (i64 round = 0; round < 3; round += 1) {
+		AtomicSlot<Vector<i64>> copy = AtomicSlot<Vector<i64>>(numbers.clone());
+		Atomic<i64> seen = Atomic<i64>(0);
+		Run run = sum.runWithProgress((progress) => sumOf(copy.take(), progress, seen));
+		numbers[0] += 1000;
+		Vector<f64> shares = [sum.progress];
+		while (!run.isDone) {
+			MainThread.waitForValues(1000000000);
+			if (sum.progress > shares[shares.length - 1]) {
+				shares.push(sum.progress);
+				if (round == 1 && shares.length == 3) { sum.cancel(); }
+				if (round == 2 && shares.length == 3) { break; }
+				seen.add(1);
+			}
+		}
+		if (round == 2) { run = sum.run(() => 7); }
+		while (!run.isDone) { MainThread.waitForValues(1000000000); }
+		Console.print(f"{sum.value} {shares.length} {shares[shares.length - 1]} {run.isCanceled} '{run.error}'");
+	}
+	// Two files are saved one after the other. Nothing replaces either, and canceling the second leaves the first alone.
+	Atomic<i64> seen = Atomic<i64>(0);
+	AtomicSlot<Vector<i64>> first = AtomicSlot<Vector<i64>>(numbers.clone());
+	AtomicSlot<Vector<i64>> second = AtomicSlot<Vector<i64>>(numbers.clone());
+	Vector<i64> saved = [];
+	Run one = Run.startWithProgress<i64>((progress) => sumOf(first.take(), progress, seen), (made) => { saved.push(made); });
+	Run two = Run.startWithProgress<i64>((progress) => sumOf(second.take(), progress, seen), (made) => { saved.push(made); });
+	Computed<string> bar = Computed(() => f"{one.progress} {one.isDone} {two.isCanceled}");
+	Console.print(bar.value);
+	while (one.progress == 0.0) { MainThread.waitForValues(1000000000); }
+	two.cancel();
+	Console.print(bar.value);
+	seen.add(4);
+	while (!one.isDone) { MainThread.waitForValues(1000000000); }
+	two.cancel();
+	Console.print(f"{bar.value} {saved.length} '{one.error}' '{two.error}'");
+	AtomicSlot<Vector<i64>> empty = AtomicSlot<Vector<i64>>();
+	try { empty.take(); } catch (StateError error) { Console.print(error.message()); }
+}
+"""
+
+IN_ORDER = """
+import Library.Core.Concurrency.{Atomic, Parallel, Task};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+
+@send MemoryRange<u8> bytesOf(i64 number) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1000);
+	bytes.fill(u8(number & 255));
+	return bytes;
+}
+
+void main() {
+	StringBuilder text = StringBuilder();
+	Parallel.inOrder(4, (i64 number) => f"part {number}, ", (string part) => { text.append(part); });
+	Console.print(text.toString());
+	Atomic<i64> now = Atomic<i64>(0);
+	Atomic<i64> most = Atomic<i64>(0);
+	i64 sum = 0;
+	i64 next = 0;
+	Parallel.inOrder(1000, (i64 number) => {
+		i64 made = now.add(1) + 1;
+		i64 seen = most.get();
+		while (made > seen && !most.trySet(seen, made)) { seen = most.get(); }
+		if (number % 97 == 0) { Clock.sleepMillis(3); }
+		return bytesOf(number);
+	}, (MemoryRange<u8> bytes) => {
+		sum += bytes[0] == u8(next & 255) ? 1 : 0;
+		next += 1;
+		now.sub(1);
+	});
+	Console.print(f"{sum} right, {most.get() <= Runtime.cpuCount() * 2 + 1}");
+	for (i64 which = 0; which < 3; which += 1) {
+		const i64 bad = which;
+		i64 taken = 0;
+		try {
+			Parallel.inOrder(200, (i64 number) => { if (number == 77 && bad == 0) { throw StateError("make"); } return number; }, (i64 number) => {
+				if (number == 50 && bad == 1) { throw StateError("take"); }
+				taken += 1;
+			});
+			Console.print(f"{taken} taken");
+		} catch (StateError error) { Console.print(f"{error.message()} after {taken}"); }
+	}
+	// Loops in all threads at once, each with a loop inside.
+	Atomic<i64> all = Atomic<i64>(0);
+	Parallel.forRange(0, 200, (i64 outer) => {
+		i64 last = outer - 1;
+		Parallel.inOrder(20, (i64 number) => number + outer, (i64 number) => { if (number != last + 1) { throw StateError("order"); } last = number; });
+		all.add(last - outer);
+	});
+	Console.print(all.get());
+}
+"""
+
 
 class BackgroundWork(test_stdlib_ui.UiProgram):
     def test_results_come_back_in_order_and_newer_work_replaces_older(self):
@@ -162,6 +276,15 @@ class BackgroundWork(test_stdlib_ui.UiProgram):
             "shows 'fast' false ''",
             "true 'nobody needs the result any more'",
         ])
+
+    def test_work_says_how_much_is_done_until_it_is_canceled(self):
+        self.assertEqual(self._run_ui_prog(PROGRESS), [
+            "4950 5 1 false ''", "4950 3 0.5 true 'canceled'", "7 3 0.5 false ''",
+            "0 false false", "0.25 false true", "1 true true 1 '' 'canceled'", "the slot is empty"])
+
+    def test_a_loop_gives_its_values_out_in_order(self):
+        self.assertEqual(self._run_ui_prog(IN_ORDER), [
+            "part 0, part 1, part 2, part 3, ", "1000 right, true", "make after 77", "take after 50", "200 taken", "3800"])
 
     def test_a_program_says_that_its_work_never_ran(self):
         """The threads start when the main thread looks for values. Without that the work waits for ever."""
