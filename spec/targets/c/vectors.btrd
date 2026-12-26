@@ -883,7 +883,8 @@ helper processor;
 // result of the body can be in the outer part's own frame meanwhile, and stays there: it's the caller's, like the arguments.
 // How far down that goes: the body of each function with the annotation says where its frame ends, and `btrc__steady__` is the lowest of
 // them, or 0 outside of such a function. Below that is room for what the last one called. No C compiler tells how much that needs, so
-// it's a number here, and tests/test_crypto_stack.py fails if three quarters of it are too little for anything in Crypto and TLS.
+// it's a number here, and tests/test_crypto_stack.py fails if three quarters of it are too little for anything in Crypto and TLS. It's 2 KiB
+// with optimization and 12 KiB without, where the hashes need the most: on ARM 6 KiB are too little and 9 KiB enough (clang, December 2026).
 //
 // A function that throws returns like any other, so that clears too. Code of the caller's that runs meanwhile, such as a closure or the
 // destructor of an object, has the timing bit set as well. It loses nothing: when the outermost function clears, that code has returned,
