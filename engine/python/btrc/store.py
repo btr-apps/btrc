@@ -33,7 +33,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from .build import Damaged, checked, kept, opened, packed, stamp_of
+from .build import Damaged, checked, kept, opened, packed, stamp_of, state_key
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
@@ -215,6 +215,14 @@ class Store:
             write(os.path.join(self.root, "blobs", blob[:2], blob), data, again)
         wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
         write(os.path.join(self.root, "actions", action[:2], action), wire, again)
+
+    def save(self, state: str, data: bytes, pieces: dict[str, tuple]) -> None:
+        """Writes the state of a package, and says that this store wrote it. Then nothing needs the file any more that
+        the pieces of its graph were in before."""
+        write(state, data)
+        write(state_key(self.root, data), b"")
+        with suppress(OSError):
+            os.unlink(other_place(state, pieces))
 
     def sweep(self, keep_seconds: float, own: str = "") -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
