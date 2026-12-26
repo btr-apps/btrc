@@ -147,6 +147,11 @@ handle apple_io_object;
 rule apple_buffer_pair;
 @map(kind = "out_name", names = "error")
 rule apple_out_error;
+// Where the manifest says `text` for such an object, the program gives a string: the call makes the object and lets go of it.
+@map(kind = "object_text", foreign = "NSString *")
+rule apple_text;
+@map(kind = "object_text", foreign = "CFStringRef")
+rule apple_core_text;
 @map(kind = "ownership_name", target = "c_fn", match = "word", owned = "Create,Copy,Retain,New", borrowed = "Get")
 rule apple_cf_ownership;
 @map(kind = "ownership_name", target = "objc_msg", match = "prefix", owned = "alloc,new,copy,mutableCopy,init", borrowed = "get", consumesSelf = "init")
@@ -193,6 +198,8 @@ rule apple_fw_at;
 rule apple_fw_sec;
 @map(kind = "link_flags", prefix = "CoreText/", flags = "-framework,CoreText")
 rule apple_fw_ct;
+@map(kind = "link_flags", prefix = "MediaPlayer/", flags = "-framework,MediaPlayer")
+rule apple_fw_mp;
 @map(kind = "link_flags", prefix = "QuartzCore/", flags = "-framework,QuartzCore")
 rule apple_fw_qc;
 @map(kind = "link_flags", prefix = "AVFAudio/", flags = "-framework,AVFAudio,-framework,Foundation,-lobjc")
@@ -203,7 +210,7 @@ rule apple_fw_avfaudio;
 // more, which `lends` takes away again when the caller had its time to keep the object. If the name of the method says
 // that its caller owns the result, as `copyWithZone:` does, that one stays. `own` is the class's name where the manifest
 // has none.
-@map(kind = "delegate", family = "objc", lends = "objc_autorelease", type = "[A-Za-z_]\\w*", selector = "[A-Za-z_][\\w:]*", encoding = "[vBcCsSiIqQfd@:#^*?\\[\\]0-9]+", own = "Btrc{name}")
+@map(kind = "delegate", family = "objc", lends = "objc_autorelease", type = "[A-Za-z_]\\w*", selector = "[A-Za-z_][\\w:]*", encoding = "[\\w@:#^*?\\[\\]{}=]+", own = "Btrc{name}")
 rule objc_delegate;
 
 // The functions that can wait, as c.btrd describes them. A method also stands for the ones that replace it in a subclass.

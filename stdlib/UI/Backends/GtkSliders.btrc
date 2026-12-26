@@ -1,0 +1,72 @@
+//! GtkSliders: the sliders of a window whose drag goes on. On a touch screen each finger can have one.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Backends.GtkPeers;
+import Library.UI.Gtk.RawGtk;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+
+/// The style that GTK gives a slider while a person holds its knob.
+const string HELD_STYLE = "dragging";
+
+/// More fingers than two hands have.
+const i64 MOST_FINGERS = 12;
+
+struct GtkSlide {
+	const Handle<View> node;
+	const NodePeer peer;
+	/// Whether it has moved since the last frame.
+	const bool isMoving;
+}
+
+class GtkSliders {
+	private Vector<GtkSlide> slides = Vector<GtkSlide>(MOST_FINGERS);
+
+	GtkSliders() {}
+
+	/// Notes that GTK has moved the knob of the slider `node`.
+	void move(Handle<View> node, NodePeer peer) {
+		i64 place = self.slides.length;
+		for (i64 i = 0; i < self.slides.length; i += 1) {
+			if (self.slides[i].node == node) {
+				place = i;
+			}
+		}
+		GtkSlide slide = GtkSlide(node, peer, true);
+		if (place < self.slides.length) {
+			self.slides[place] = slide;
+		} else {
+			self.slides.push(slide);
+		}
+	}
+
+	/// Ends the drags of the sliders that haven't moved since the last frame and that nobody holds. Each is one step of undo. True
+	/// if one needs the next frame too. One that is held at rest needs none until the person lets go.
+	bool endAtRest(ControlHost host) {
+		bool isMoving = false;
+		i64 place = 0;
+		while (place < self.slides.length) {
+			GtkSlide slide = self.slides[place];
+			if (slide.isMoving || gtk_widget_has_css_class(slide.peer.widget, HELD_STYLE) != 0) {
+				isMoving = isMoving || slide.isMoving;
+				self.slides[place] = GtkSlide(slide.node, slide.peer, false);
+				place += 1;
+			} else {
+				self.slides.removeAt(place);
+				host.commitSlider(slide.node);
+			}
+		}
+		return isMoving;
+	}
+
+	bool isEmpty { get => self.slides.isEmpty; }
+
+	/// Forgets a slider whose widget goes away.
+	void forget(Handle<View> node) {
+		for (i64 i = self.slides.length - 1; i >= 0; i -= 1) {
+			if (self.slides[i].node == node) {
+				self.slides.removeAt(i);
+			}
+		}
+	}
+}
