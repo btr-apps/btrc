@@ -1,46 +1,61 @@
 //! ItemLayout: how an items view places its items.
 
 import Library.Geometry.Rect;
+import Library.UI.Virtual.VirtualIndex;
 
 /// How many lines beyond each edge of the view have their items already, so a scroll shows no gap.
 const i64 SPARE_LINES = 2;
 
-/// How the items of a view are placed. All are equally large.
+/// How the items of a view are placed.
 public enum ItemLayout {
+	/// Each on a line of its own, as high as the system makes a row that a person presses: more for a finger than for a mouse.
+	SystemRows,
 	/// Each on a line of its own, so many points high.
 	Rows(f64 height),
+	/// Each on a line of its own, as high as its cell needs, as for a log with errors of several lines. A label is as high as
+	/// the lines of its text, but it doesn't wrap them. An item that wasn't seen yet counts as `expected` points high, so the
+	/// scroll bar gets more exact while a person scrolls. What is seen stays in its place then.
+	FittedRows(f64 expected),
 	/// Square ones in as many columns as fit, each at least so many points wide. They get wider until the line is full.
 	Grid(f64 least),
 	/// Beside each other, so many points wide and as high as the view. The view scrolls sideways.
 	Strip(f64 width),
 }
 
-/// Where each item is. It takes the same time for any number of items, and nothing is kept for one.
+/// Where each item is. It takes the same time for any number of items.
 struct ItemPlaces {
 	const i64 count;
 	const bool isSideways;
 	/// How many items are on a line, which goes across the direction of the scroll.
 	const i64 columns;
+	/// How large an item is. In fitted rows it's the expected size.
 	const Size cell;
 	const f64 gap;
 	/// How much of the lines the view shows.
 	const f64 shown;
+	/// The heights of fitted rows, each with the gap behind it. Other layouts keep nothing for an item.
+	const VirtualIndex? heights;
 
-	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view) {
+	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view, VirtualIndex? heights = null) {
 		self.count = count;
 		self.isSideways = isSideways;
 		self.columns = columns;
 		self.cell = cell;
 		self.gap = gap;
 		self.shown = isSideways ? view.width : view.height;
+		self.heights = heights;
 	}
 
-	/// Places `count` items in a view of size `view`.
-	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap) {
+	/// Places `count` items in a view of size `view`. Fitted rows have `heights`, and those of the system are `rowHeight` high.
+	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap, VirtualIndex? heights, f64 rowHeight) {
 		i64 placed = view.isEmpty ? 0 : count;
 		switch (layout) {
+			case ItemLayout.SystemRows:
+				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, gap, heights, rowHeight);
 			case ItemLayout.Rows(height):
 				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(height)), gap, view);
+			case ItemLayout.FittedRows(expected):
+				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(expected)), gap, view, heights);
 			case ItemLayout.Grid(least):
 				i64 columns = Math.max(1, i64((view.width + gap) / (ItemPlaces.checked(least) + gap)));
 				f64 side = Math.max(1.0, (view.width - gap * f64(columns - 1)) / f64(columns));
@@ -50,47 +65,115 @@ struct ItemPlaces {
 		}
 	}
 
-	private static f64 checked(f64 points) {
+	static f64 checked(f64 points) {
 		if (!Math.isFinite(points) || points <= 0.0) {
 			throw InvalidArgumentError(f"the items of a view can't be {points} points large");
 		}
 		return points;
 	}
 
-	/// From the start of one line to the start of the next one.
-	f64 step { get => (self.isSideways ? self.cell.width : self.cell.height) + self.gap; }
+	/// From the start of one line to the start of the next one, as far as all lines are alike.
+	private f64 step { get => (self.isSideways ? self.cell.width : self.cell.height) + self.gap; }
+
+	/// From the start of the line of the item at `index` to the start of the next line.
+	f64 stepOf(i64 index) {
+		VirtualIndex? heights = self.heights;
+		return heights != null ? heights.heightOf(index) : self.step;
+	}
 
 	private i64 lines { get => (self.count + self.columns - 1) / self.columns; }
 
 	/// How long all lines are together.
-	f64 length { get => Math.max(0.0, f64(self.lines) * self.step - self.gap); }
+	f64 length {
+		get {
+			VirtualIndex? heights = self.heights;
+			f64 all = heights != null ? heights.totalHeight : f64(self.lines) * self.step;
+			return Math.max(0.0, all - self.gap);
+		}
+	}
+
+	/// Where the item after the last one would start.
+	f64 behind {
+		get {
+			VirtualIndex? heights = self.heights;
+			return heights != null ? heights.totalHeight : f64(self.lines) * self.step;
+		}
+	}
 
 	/// How far it can be scrolled.
 	f64 end { get => Math.max(0.0, self.length - self.shown); }
 
 	/// Where the line of the item at `index` starts.
 	f64 startOf(i64 index) {
-		return f64(index / self.columns) * self.step;
+		VirtualIndex? heights = self.heights;
+		return heights != null ? heights.offsetOf(index) : f64(index / self.columns) * self.step;
 	}
 
 	/// Where the item at `index` is in the content.
 	Rect at(i64 index) {
 		f64 along = self.startOf(index);
-		f64 across = f64(index % self.columns) * (self.cell.width + self.gap);
-		return Rect(self.isSideways ? along : across, self.isSideways ? 0.0 : along, self.cell.width, self.cell.height);
+		if (self.isSideways) {
+			return Rect(along, 0.0, self.cell.width, self.cell.height);
+		}
+		return Rect(f64(index % self.columns) * (self.cell.width + self.gap), along, self.cell.width, self.stepOf(index) - self.gap);
 	}
 
 	/// The items that are seen when the view is scrolled to `from`, with those on the spare lines: the first one, and the one
 	/// after the last.
 	(i64, i64) seen(f64 from) {
+		VirtualIndex? heights = self.heights;
+		if (heights != null) {
+			return heights.visibleRange(from, self.shown, SPARE_LINES);
+		}
 		i64 first = i64(from / self.step) - SPARE_LINES;
 		i64 end = i64(Math.ceil((from + self.shown) / self.step)) + SPARE_LINES;
 		return (Math.clamp(first * self.columns, 0, self.count), Math.clamp(end * self.columns, 0, self.count));
 	}
 
-	/// How many items `seen` can return in a list that is long enough, wherever the view is scrolled to.
+	/// The first item in view when it's scrolled to `from`. `seen` begins some lines above it.
+	i64 firstInView(f64 from) {
+		if (from >= self.behind) {
+			return self.count;
+		}
+		VirtualIndex? heights = self.heights;
+		i64 first = heights != null ? heights.itemAtOffset(Math.max(0.0, from)) : i64(from / self.step) * self.columns;
+		return Math.clamp(first, 0, self.count);
+	}
+
+	/// How many items `seen` can return in a list that is long enough, wherever the view is scrolled to. For fitted rows it's how many
+	/// are expected.
 	i64 room { get => (i64(Math.ceil(self.shown / self.step)) + 1 + 2 * SPARE_LINES) * self.columns; }
 
 	/// How many it can return in this one.
 	i64 mostSeen { get => Math.min(self.count, self.room); }
+
+	/// How far a view that is scrolled to `from` has to be scrolled so that the item at `index` is seen. A near one comes in at
+	/// the edge, and one that is more than a view away in the middle.
+	f64 revealing(i64 index, f64 from) {
+		f64 start = self.startOf(index);
+		f64 size = self.stepOf(index) - self.gap;
+		f64 end = start + size;
+		if (start < from - self.shown || end > from + 2.0 * self.shown) {
+			return start - (self.shown - size) / 2.0;
+		}
+		// Of an item that is larger than the view, the start is seen.
+		return start < from || size > self.shown ? start : Math.max(from, end - self.shown);
+	}
+
+	/// The item that a page up or down goes to from the one at `index`: as many whole lines away as the view shows, but at least
+	/// one.
+	i64 pageFrom(i64 index, bool isDown) {
+		VirtualIndex? heights = self.heights;
+		if (heights != null) {
+			if (index >= heights.itemCount) {
+				// The item came after the last frame, so nobody has seen it yet.
+				return index;
+			}
+			f64 start = heights.offsetOf(index);
+			f64 room = Math.max(0.0, self.shown - heights.heightOf(index));
+			return isDown ? Math.max(index + 1, heights.itemAtOffset(start + room)) : Math.min(index - 1, heights.itemAtOffset(Math.max(0.0, start - room)));
+		}
+		i64 lines = Math.max(1, i64((self.shown + self.gap) / self.step) - 1);
+		return isDown ? index + lines * self.columns : index - lines * self.columns;
+	}
 }

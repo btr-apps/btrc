@@ -1,133 +1,118 @@
-//! FallbackServices: portable non-macOS implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
+//! FallbackServices: what an app gets where the system has no windows, or none that btrc knows yet. A menu works there as well, for a
+//! test and for MCP, but nobody sees it.
+
+import Library.Core.Reactive.Background;
+import Library.UI.Services.{FilePicker, PickedFile, UIServices};
 
 const string NO_FILE_DIALOG = "there is no file dialog for this system yet";
+const string NO_CLIPBOARD = "there is no clipboard for this system yet";
 
-string? platformClipboardReadText(string? boardName) {
-	return null;
-}
+/// A menu that only the program can use.
+class HiddenMenu implements IMenuPeer {
+	private const string name;
+	private const @ui Function<void(string)> onInvoke;
+	private Vector<MenuEntry> shown = [];
+	private bool isClosed = false;
 
-bool platformClipboardWriteText(string text, string? boardName) {
-	return false;
-}
-
-void platformClipboardClear(string? boardName) {}
-
-/// The items for a portable menu, which are made before the menu shows them.
-class PlatformMenuItems {
-	Vector<string> ids;
-	Vector<bool> isSep;
-
-	PlatformMenuItems() {
-		self.ids = Vector<string>();
-		self.isSep = Vector<bool>();
+	HiddenMenu(string title, @ui Function<void(string)> onInvoke) {
+		self.name = title;
+		self.onInvoke = onInvoke;
 	}
 
-	void addSeparator() {
-		self.ids.push("");
-		self.isSep.push(true);
+	public string title { get => self.name; }
+	public i64 rowCount { get => self.shown.length; }
+
+	public bool isLineAt(i64 index) {
+		return index >= 0 && index < self.shown.length && self.shown[index].isLine;
 	}
 
-	void addItem(string id, string label, string shortcut, PlatformMenuPeer? submenu) {
-		self.ids.push(id);
-		self.isSep.push(false);
-	}
-}
+	public void beforeOpening(@ui Function<void()> _update) {}
 
-/// Portable non-macOS menu peer tracking separators and action callbacks.
-class PlatformMenuPeer {
-	string title;
-	@ui Function<void(string)>? invokeCb;
-	/// What runs before the menu opens, which only a system's menu does.
-	@ui Function<void()>? onUpdate = null;
-	PlatformMenuItems shown;
-	bool closedFlag = false;
-
-	PlatformMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> _stateOf) {
-		self.title = title;
-		self.invokeCb = onInvoke;
-		self.shown = PlatformMenuItems();
-	}
-	i64 nativeItemCount { get => self.shown.ids.length; }
-
-	/// Items for this menu, with none in them yet.
-	PlatformMenuItems newItems() {
-		return PlatformMenuItems();
+	public void show(Vector<MenuEntry> entries) {
+		self.shown = entries;
 	}
 
-	/// Shows `items` in place of the ones that are in the menu.
-	void show(PlatformMenuItems items) {
-		self.shown = items;
-	}
-
-	bool isSeparatorAt(i64 index) {
-		return index >= 0 && index < self.shown.isSep.length && self.shown.isSep[index];
-	}
-
-	bool triggerNativeItem(string id) {
-		if (self.closedFlag || id.isEmpty || !self.shown.ids.contains(id)) {
+	public bool choose(string name) {
+		if (self.isClosed || name.isEmpty) {
 			return false;
 		}
-		@ui Function<void(string)>? cb = self.invokeCb;
-		if (cb != null) {
-			cb(id);
+		for row in self.shown {
+			if (row.name == name) {
+				self.onInvoke(name);
+				return true;
+			}
 		}
-		return true;
+		return false;
 	}
 
-	void installAsMainMenu() {}
+	public void installAsMenuBar() {}
 
-	@closes @noThrow void close() {
-		self.closedFlag = true;
-		self.invokeCb = null;
-		self.onUpdate = null;
+	@noThrow public void close() {
+		self.isClosed = true;
 	}
 }
 
-void platformAskOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
-	throw PlatformError(NO_FILE_DIALOG, -1);
+/// An icon that nobody sees.
+class HiddenTray implements ITrayPeer {
+	public string title { get; private set; }
+	public string tooltip { get; private set; }
+	public bool hasIcon { get; private set; }
+	public bool hasMenu { get; private set; } = false;
+
+	HiddenTray(string title, string tooltip, string symbol) {
+		self.title = title;
+		self.tooltip = tooltip;
+		self.hasIcon = !symbol.isEmpty;
+	}
+
+	public void setTitle(string title) {
+		self.title = title;
+	}
+
+	public void setTooltip(string tooltip) {
+		self.tooltip = tooltip;
+	}
+
+	public void setSymbol(string name) {
+		self.hasIcon = !name.isEmpty;
+	}
+
+	public void setMenu(IMenuPeer? menu) {
+		self.hasMenu = menu != null;
+	}
+
+	@noThrow public void close() {}
 }
 
-void platformAskSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
-	throw PlatformError(NO_FILE_DIALOG, -1);
-}
+/// The services of a system that has none, for a program without windows and for an `IUIApplication` of a test. Each says what is missing.
+public class FallbackServices implements IUIServices {
+	public FallbackServices() {}
 
-(bool, Vector<string>) platformProbeOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
-	return (false, Vector<string>());
-}
-
-(bool, string?) platformProbeSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
-	return (false, null);
-}
-
-/// Portable non-macOS tray peer preserving title, tooltip, symbol icon, and menu attachment state.
-class PlatformTrayPeer {
-	string nativeTitle;
-	string nativeTooltip;
-	string curIcon;
-	bool hasNativeMenu = false;
-
-	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
-		self.nativeTitle = title;
-		self.nativeTooltip = tooltip;
-		self.curIcon = symbolIcon;
-	}
-	bool hasNativeIcon { get => !self.curIcon.isEmpty; }
-
-	void setTitle(string title) {
-		self.nativeTitle = title;
+	public void readClipboard(string? _name, @ui Function<void(string?, string)> answer) {
+		answer(null, NO_CLIPBOARD);
 	}
 
-	void setTooltip(string tooltip) {
-		self.nativeTooltip = tooltip;
+	public void writeClipboard(string? _text, string? _name, @ui Function<void(string)> answer) {
+		answer(NO_CLIPBOARD);
 	}
 
-	void setSymbolIcon(string sfSymbol) {
-		self.curIcon = sfSymbol;
+	public void askOpen(FilePickerOptions _options, @ui Function<void(Vector<PickedFile>)> _answer) {
+		throw PlatformError(NO_FILE_DIALOG, -1);
 	}
 
-	void setMenu(PlatformMenuPeer? menu) {
-		self.hasNativeMenu = menu != null;
+	public void askSave(FilePickerOptions _options, @ui Function<Run(PickedFile)> _write, @ui Function<void(PickedFile?, string)> _answer) {
+		throw PlatformError(NO_FILE_DIALOG, -1);
 	}
 
-	@closes @noThrow void close() {}
+	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> _answer) {
+		throw PlatformError(NO_FILE_DIALOG, -1);
+	}
+
+	public IMenuPeer? newMenu(string _title, @ui Function<void(string)> _onInvoke, @ui Function<(bool, bool)(string)> _stateOf) {
+		return null;
+	}
+
+	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
+		return null;
+	}
 }

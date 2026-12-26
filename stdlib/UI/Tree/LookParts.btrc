@@ -1,0 +1,111 @@
+//! LookParts: the room and the corners that a view has from the system, so that it gets others when the system's look is another one.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.ViewLook;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// Leaves `gap` between the views in `node`, or for null what the system leaves.
+void leaveGap(ControlHost host, Handle<View> node, f64? gap) {
+	if (gap != null) {
+		host.tree.setGap(node, gap);
+	} else {
+		take(host, node, NODE_FLAG_LOOK_GAP);
+	}
+}
+
+/// Leaves `points` of room inside the edges of `node`, or for null what the system leaves.
+void leaveRoom(ControlHost host, Handle<View> node, f64? points) {
+	if (points != null) {
+		host.tree.setPaddingUniform(node, points);
+	} else {
+		take(host, node, NODE_FLAG_LOOK_PADDING);
+	}
+}
+
+/// Gives `node` the corners that the system has for `corner`, or for null those that it has for a node of this kind.
+void takeCorner(ControlHost host, Handle<View> node, Corner? corner) {
+	take(host, node, cornerFlag(corner));
+}
+
+/// Gives all nodes the values that the look has now, for those parts that they have from it.
+void takeAgain(ControlHost host) {
+	for (i64 slot = 0; slot < host.tree.slotCapacity; slot += 1) {
+		Handle<View> node = host.tree.storage.slotHandles[slot];
+		u32 parts = node.isNone ? 0 : host.tree.storage.flags[slot] & NODE_FLAG_LOOK;
+		if (parts != 0) {
+			take(host, node, parts);
+		}
+	}
+	showSheets(host, host.viewportWidth);
+}
+
+/// Shows the popovers of a window that is `width` wide as sheets or not, as the system does.
+void showSheets(ControlHost host, f64 width) {
+	bool isNarrow = width < host.look.viewNow.sheetsBelow;
+	if (isNarrow == host.tree.storage.hasSheets) {
+		return;
+	}
+	host.tree.storage.hasSheets = isNarrow;
+	for (i64 slot = 0; slot < host.tree.slotCapacity; slot += 1) {
+		if (!host.tree.storage.slotHandles[slot].isNone && host.tree.storage.kinds[slot] == ControlKind.Popover) {
+			host.tree.markDirtySlot(slot, PROP_BIT_MATERIAL | PROP_BIT_LAYOUT);
+		}
+	}
+}
+
+/// Gives `node` the parts of the look that `parts` names, and remembers them.
+void take(ControlHost host, Handle<View> node, u32 parts) {
+	ViewLook look = host.look.viewNow;
+	i64? slot = host.tree.slotOf(node);
+	if (slot == null) {
+		return;
+	}
+	ControlKind kind = host.tree.storage.kinds[slot];
+	if ((parts & NODE_FLAG_LOOK_GAP) != 0) {
+		host.tree.setGap(node, look.gap);
+	}
+	if ((parts & NODE_FLAG_LOOK_PADDING) != 0) {
+		Insets room = kind == ControlKind.Toolbar ? look.toolbarInsets : Insets.uniform(look.padding);
+		host.tree.setPadding(node, room.left, room.top, room.right, room.bottom);
+	}
+	u32 corner = parts & NODE_FLAG_LOOK_CORNER;
+	if (corner != 0) {
+		host.tree.setCornerRadius(node, look.radiusOf(cornerOf(corner, kind, look)));
+	}
+	host.tree.storage.flags[slot] = host.tree.storage.flags[slot] | parts;
+}
+
+u32 cornerFlag(Corner? corner) {
+	if (corner == null) {
+		return NODE_FLAG_LOOK_CORNER;
+	}
+	switch (corner) {
+		case Corner.Small:
+			return NODE_FLAG_SMALL_CORNER;
+		case Corner.Medium:
+			return NODE_FLAG_SMALL_CORNER * 2;
+		case Corner.Large:
+			return NODE_FLAG_SMALL_CORNER * 3;
+		case Corner.Full:
+			return NODE_FLAG_SMALL_CORNER * 4;
+	}
+}
+
+Corner cornerOf(u32 flag, ControlKind kind, ViewLook look) {
+	switch (flag / NODE_FLAG_SMALL_CORNER) {
+		case 1:
+			return Corner.Small;
+		case 2:
+			return Corner.Medium;
+		case 3:
+			return Corner.Large;
+		case 4:
+			return Corner.Full;
+		default:
+			return kind == ControlKind.Popover || kind == ControlKind.Dialog ? look.sheetCorner : look.surfaceCorner;
+	}
+}

@@ -322,6 +322,30 @@ public class File implements IByteStream {
 		}
 	}
 
+	/// Puts what `next` gives until null in place of the content of `path`, one part after the other. A new file gets the usual
+	/// permissions. If it fails, a file at `path` still has its old content, as with `copy`, and also with the same exception: where
+	/// this program may not create files in that folder, and for a device, the parts go straight into the file.
+	public static void replace(string path, Function<const MemoryRange<u8>?()> next) {
+		bool isDevice = false;
+		if (File.exists(path)) {
+			FileInfo there = File.info(path);
+			isDevice = !there.isFile && !there.isDirectory;
+		}
+		if (!isDevice && platformReplaceFile(path, NEW_FILE_MODE, null, true, next)) {
+			return;
+		}
+		File target = File.openWrite(path);
+		try {
+			Optional<const MemoryRange<u8>> part = next();
+			while (part != null) {
+				target.writeAll(part);
+				part = next();
+			}
+		} finally {
+			target.close();
+		}
+	}
+
 	/// Sets the permission bits of `path`. On Windows a mode without a right to write marks it read-only, and a mode without a right
 	/// for others gives it an access list for the owner, the administrators and the system. Any other mode leaves the list as it
 	/// is, and what is already in a folder keeps its own.

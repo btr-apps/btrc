@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from patience import next_message  # noqa: E402
 
 XCODE = "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap"
 BUSY = """//! Main: counts in two threads for some seconds.
@@ -37,13 +38,13 @@ void main() {
 	Console.print(f"{count(7)} {other.join()}");
 }
 """
-SLEEPY = """//! Main: sleeps for two minutes, in many parts, and has a child that sleeps too if it gets an argument.
+SLEEPY = """//! Main: sleeps for two minutes. Its child sleeps for args[1] seconds, on its own if there is an args[2].
 
 import Library.Core.Time.Clock;
 import Library.System.Process;
 
 void main(Vector<string> args) {
-	ChildProcess? child = args.length > 1 ? Process.spawn("sleep", [args[1]]) : null;
+	ChildProcess? child = args.length > 1 ? Process.spawn("sleep", [args[1]], keepsRunning = args.length > 2) : null;
 	try {
 		for (i64 at = 0; at < 12000; at += 1) {
 			Clock.sleepMillis(10);
@@ -87,6 +88,7 @@ class Session:
     """The editor's side of a debugging session."""
 
     def __init__(self, server: str, environment: dict[str, str]):
+        self.environment = environment
         self.process = subprocess.Popen([server, "dap"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
         self.messages: queue.Queue = queue.Queue()
         self.events: list[dict] = []
@@ -106,7 +108,7 @@ class Session:
             self.started |= below(self.process.pid)
 
     def take(self) -> None:
-        message = self.messages.get(timeout=180)
+        message = next_message(self.messages, self.environment)
         if message["type"] == "event":
             self.events.append(message)
         else:
@@ -158,7 +160,7 @@ class Debugger(unittest.TestCase):
     def build(self) -> None:
         """Builds the package as `btrc-build build` does, which puts the program into the store."""
         subprocess.run([*json.loads(self.environment["BTRC_ENGINE"]), "build", str(self.package), "--profile", "debug"],
-                       env=self.environment, check=True, capture_output=True, timeout=300)
+                       env=self.environment, check=True, capture_output=True)
 
     def start(self, package: Path, *args: str) -> int:
         """Starts a session, and returns the number of the request that starts the program."""
@@ -395,22 +397,25 @@ class Debugger(unittest.TestCase):
                 with self.subTest(state=state, way=[getattr(each, "__name__", each) for each in way]):
                     end(state, *way)
 
-        # A child of the program goes on, whether LLDB ends the program or the guard does.
-        for name in ("", "lldb-dap"):
-            with self.subTest(children=name):
-                self.run_freely(package, "100")
+        # A child ends with the program, as it does without a debugger, unless the program started it to go on.
+        for words, name in ((("100",), ""), (("100",), "lldb-dap"), (("100", "alone"), "")):
+            with self.subTest(arguments=words, killed=name):
+                self.run_freely(package, *words)
                 child, until = None, time.monotonic() + 60
                 while child is None and time.monotonic() < until:
                     self.session.look()
                     child = next((key for key, each in self.session.started.items() if "sleep" in each), None)
-                del self.session.started[child]
-                self.addCleanup(os.kill, child[0], signal.SIGKILL)  # which fails if it has gone
+                self.assertIsNotNone(child)
+                if len(words) > 1:
+                    del self.session.started[child]
+                    self.addCleanup(os.kill, child[0], signal.SIGKILL)  # which fails if it has gone
                 if name:
                     without_debugger(self.session, name)
                 else:
                     self.session.ask("disconnect")
                 self.assert_gone(self.session.started)
-                self.assertIn(child, processes())
+                if len(words) > 1:
+                    self.assertIn(child, processes())
 
     def test_errors_of_the_compiler(self):
         launch = self.start(self.package_of(

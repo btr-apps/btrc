@@ -1,0 +1,70 @@
+//! SliderDrags: the sliders that a person drags now. On a touch screen each finger can have one.
+
+import Library.Core.Collections.Handle;
+import Library.UI.View.View;
+
+/// More fingers than two hands have.
+const i64 MOST_FINGERS = 12;
+
+/// A slider that is dragged: its value before that, and the one that it has now.
+struct SliderDrag {
+	const Handle<View> node;
+	const f64 before;
+	const f64 now;
+}
+
+class SliderDrags {
+	private Vector<SliderDrag> drags = Vector<SliderDrag>(MOST_FINGERS);
+
+	SliderDrags() {}
+
+	/// The one that has begun last, or null.
+	SliderDrag? last { get => self.drags.isEmpty ? null : self.drags[self.drags.length - 1]; }
+
+	private i64 placeOf(Handle<View> node) {
+		for (i64 i = 0; i < self.drags.length; i += 1) {
+			if (self.drags[i].node == node) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	SliderDrag? of(Handle<View> node) {
+		i64 place = self.placeOf(node);
+		return place < 0 ? null : self.drags[place];
+	}
+
+	/// Begins a drag of `node`, which has `value`, in place of one that goes on.
+	void begin(Handle<View> node, f64 value) {
+		self.end(node);
+		self.drags.push(SliderDrag(node, value, value));
+	}
+
+	void move(Handle<View> node, f64 value) {
+		i64 place = self.placeOf(node);
+		if (place >= 0) {
+			self.drags[place] = SliderDrag(node, self.drags[place].before, value);
+		}
+	}
+
+	void end(Handle<View> node) {
+		i64 place = self.placeOf(node);
+		if (place >= 0) {
+			self.drags.removeAt(place);
+		}
+	}
+
+	/// Forgets those that `isUsable` says no to.
+	void keepOnly(@ui Function<bool(Handle<View>)> isUsable) {
+		for (i64 i = self.drags.length - 1; i >= 0; i -= 1) {
+			if (!isUsable(self.drags[i].node)) {
+				self.drags.removeAt(i);
+			}
+		}
+	}
+
+	void clear() {
+		self.drags.clear();
+	}
+}

@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import shared_tools  # noqa: F401
+from patience import Patience
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = os.environ["BTRC_TOOL_STORE"]
@@ -53,6 +54,7 @@ class LiveRun:
     def __init__(self, test: unittest.TestCase, package: Path, language: str | Path, target: str = ""):
         folder = Path(tempfile.mkdtemp(prefix="btrc-live-"))
         self.log, self.output, self.errors = (folder / name for name in ("log", "output", "errors"))
+        self.build = package / "build"
         words = [sys.executable, "-B", "-m", "btrc.cli", "live", str(package), "--store", STORE, "--language", str(language), "--jobs", "4",
                  *(["--target", target] if target else []), "--interval", "20", "--log", str(self.log)]
         with self.output.open("w") as output, self.errors.open("w") as errors:
@@ -79,12 +81,12 @@ class LiveRun:
         return [each["event"] for each in self.events()]
 
     def until(self, found: Callable[[], bool], seconds: int = 300) -> None:
-        end = time.monotonic() + seconds
+        patience = Patience(STORE, self.build, seconds)
         while not found():
             if self.process.poll() is not None and not found():
                 raise AssertionError(f"ended with {self.process.returncode}: {self.names()} {self.output.read_text()!r} {self.errors.read_text()}")
-            if time.monotonic() > end:
-                raise AssertionError(f"nothing after {seconds} seconds: {self.names()} {self.output.read_text()!r} {self.errors.read_text()}")
+            if patience.is_over():
+                raise AssertionError(f"nothing for {seconds} seconds: {self.names()} {self.output.read_text()!r} {self.errors.read_text()}")
             time.sleep(0.01)
 
     def until_events(self, *names: str) -> list[dict]:
@@ -96,4 +98,5 @@ class LiveRun:
 
     def ended(self) -> tuple[int, str, str]:
         """The exit code of a program that ends by itself, what it printed, and the errors."""
-        return self.process.wait(timeout=300), self.output.read_text(), self.errors.read_text()
+        self.until(lambda: self.process.poll() is not None)
+        return self.process.returncode, self.output.read_text(), self.errors.read_text()

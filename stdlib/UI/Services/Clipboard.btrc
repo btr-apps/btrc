@@ -1,45 +1,75 @@
-//! Clipboard: cross-platform system clipboard text transfer backed on macOS by real `NSPasteboard`.
+//! Clipboard: the text that a person copies in one app and pastes in another.
 
-import Library.UI.Services.PlatformServices;
+import Library.Core.Reactive.Background;
+import Library.UI.Services.UIServices;
 
-/// System clipboard text service (`NSPasteboard.generalPasteboard` on macOS, portable fallback elsewhere).
+/// The clipboard of the system.
+///
+/// Nothing here answers at once: an iPhone and a browser may ask the person first, and Wayland asks the app that has the text. So
+/// each call returns a `Run`, which ends when it's done. A command can return that `Run` as its own, and then what a paste changes
+/// is a part of the command, also for its undo.
+///
+/// The functions with a name use a clipboard of that name, which other apps don't see. Only macOS has these.
+///
+/// ```btrc
+/// import Library.Core.Reactive.State;
+/// import Library.UI.Services.Clipboard;
+///
+/// void main() {
+/// 	State<string> title = State("");
+/// 	Clipboard.readText((text) => { title.value = text || title.value; });
+/// }
+/// ```
 public class Clipboard {
-	/// Reads plain UTF-8 text from the system clipboard, or `null` if empty/non-text.
-	public static string? readText() {
-		return platformClipboardReadText(null);
+	/// Gives the text of the clipboard to `take`, or null if it has none. On some systems that is before this returns.
+	public static Run readText(@ui Function<void(string?)> take) {
+		return read(null, take);
 	}
 
-	/// Replaces the system clipboard contents with plain UTF-8 `text`.
-	public static bool writeText(string text) {
-		return platformClipboardWriteText(text, null);
+	/// Puts `text` in place of what is on the clipboard. A browser only lets an app do that while it handles a click or a key.
+	public static Run writeText(string text) {
+		return write(text, null);
 	}
 
-	/// Clears all contents from the system clipboard.
-	public static void clear() {
-		platformClipboardClear(null);
+	/// Leaves nothing on the clipboard.
+	public static Run clear() {
+		return write(null, null);
 	}
 
-	/// Reads plain UTF-8 text from an isolated named pasteboard (`NSPasteboard.pasteboardWithName:` on macOS).
-	public static string? readTextNamed(string pasteboardName) {
-		if (pasteboardName.isEmpty) {
-			throw InvalidArgumentError("Clipboard pasteboardName must not be empty");
-		}
-		return platformClipboardReadText(pasteboardName);
+	public static Run readTextNamed(string name, @ui Function<void(string?)> take) {
+		return read(checkedName(name), take);
 	}
 
-	/// Writes plain UTF-8 `text` to an isolated named pasteboard without modifying the user's general clipboard.
-	public static bool writeTextNamed(string pasteboardName, string text) {
-		if (pasteboardName.isEmpty) {
-			throw InvalidArgumentError("Clipboard pasteboardName must not be empty");
-		}
-		return platformClipboardWriteText(text, pasteboardName);
+	public static Run writeTextNamed(string name, string text) {
+		return write(text, checkedName(name));
 	}
 
-	/// Clears an isolated named pasteboard.
-	public static void clearNamed(string pasteboardName) {
-		if (pasteboardName.isEmpty) {
-			throw InvalidArgumentError("Clipboard pasteboardName must not be empty");
-		}
-		platformClipboardClear(pasteboardName);
+	public static Run clearNamed(string name) {
+		return write(null, checkedName(name));
 	}
+}
+
+string checkedName(string name) {
+	if (name.isEmpty) {
+		throw InvalidArgumentError("a clipboard's name can't be empty");
+	}
+	return name;
+}
+
+Run read(string? name, @ui Function<void(string?)> take) {
+	Run run = Run();
+	servicesOfProgram().readClipboard(name, (text, error) => {
+		run.end(error != "" ? error : run.use(() => {
+			take(text);
+		}));
+	});
+	return run;
+}
+
+Run write(string? text, string? name) {
+	Run run = Run();
+	servicesOfProgram().writeClipboard(text, name, (error) => {
+		run.end(error);
+	});
+	return run;
 }
