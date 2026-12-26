@@ -1,0 +1,77 @@
+//! The press, the runs of rows and the contrast of SanJose.
+
+import Library.Core.Math.Curve;
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{Look, Move, Paint, Part, SanJose};
+
+@test void aPressPushesASmallControlFurther() {
+	SanJose theme = SanJose();
+	// How large a control is while it's held down, by its height, as measured at the maker's own.
+	Vector<(Scale, f64)> sizes = [(Scale.Small, 24.0 / 26.0), (Scale.Regular, 32.0 / 34.0), (Scale.Large, 40.0 / 42.0), (Scale.Huge, 48.0 / 50.0)];
+	for pair in sizes {
+		var (scale, size) = pair;
+		Part part = Part();
+		part.scale = scale;
+		part.height = theme.room(Piece.Button, part).height;
+		part.width = 60.0;
+		part.isPressed = true;
+		Look look = theme.button(part);
+		Expect.near((part.height + look.higher) / part.height, size, 1.0e-6);
+		Expect.near((part.width + look.wider) / part.width, size, 1.0e-6);
+	}
+	// A wide one has its eye further away.
+	Part wide = theme.part(Piece.Button, 300.0);
+	wide.isPressed = true;
+	Expect.near((300.0 + theme.button(wide).wider) / 300.0, 100.0 / 102.0, 1.0e-6);
+	// A row of a table stays.
+	Part row = theme.part(Piece.Row, 300.0);
+	row.place = Place.List;
+	row.isPressed = true;
+	Expect.equal(theme.row(row).wider, 0.0);
+}
+
+/// Depth and distance are eased together: the size at any time is 1 / (1 + 2 / eye * e * e), where e is the usual curve.
+@test void aPressAndItsWayBackFollowTheSquareOfTheCurve() {
+	SanJose theme = SanJose();
+	Curve ease = Curve.bezier(0.45, 0.0, 0.4, 1.0);
+	Part part = theme.part(Piece.Button, 80.0);
+	for isPressed in [true, false] {
+		part.isPressed = isPressed;
+		Move move = theme.move(Change.Form, Piece.Button, part, 0.0);
+		Curve? curve = move.curve;
+		Expect.isTrue(curve != null);
+		if (curve != null) {
+			for (i64 i = 0; i <= 10; i += 1) {
+				f64 x = f64(i) / 10.0;
+				f64 near = isPressed ? ease.at(x) : 1.0 - ease.at(x);
+				f64 wanted = 1.0 / (1.0 + 2.0 / 32.0 * near * near);
+				f64 least = 32.0 / 34.0;
+				f64 made = isPressed ? 1.0 - (1.0 - least) * curve.at(x) : least + (1.0 - least) * curve.at(x);
+				Expect.near(made, wanted, 0.0005, f"{isPressed} at {x}");
+			}
+		}
+	}
+}
+
+EdgeSpan? spanOf(Look look) {
+	Edge? edge = look.edge;
+	return edge == null ? null : edge.span;
+}
+
+@test void selectedRowsBesideEachOtherAreOneShape() {
+	SanJose theme = SanJose();
+	Part part = theme.part(Piece.Row, 400.0);
+	part.place = Place.List;
+	part.isOn = true;
+	Expect.equal(theme.row(part).corner.topStart, 5.0);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.All);
+	part.isOnBefore = true;
+	Expect.equal(theme.row(part).corner.topStart, 0.0);
+	Expect.equal(theme.row(part).corner.bottomStart, 5.0);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.NoTop);
+	part.isOnAfter = true;
+	Expect.equal(theme.row(part).corner.bottomStart, 0.0);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.Sides);
+}
