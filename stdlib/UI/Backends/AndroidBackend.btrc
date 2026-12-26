@@ -188,7 +188,9 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				session.renewViews();
 			}
 			self.fades.comeBack();
-			self.restSliders(session.host);
+			if (self.sliders.showFrame(session.host, self.peers)) {
+				self.askForFrame();
+			}
 		} catch (IError error) {
 			session.report(error);
 		}
@@ -851,21 +853,6 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				self.askForFrame();
 			}
 		});
-	}
-
-	/// Ends the drags of the sliders that rest. One whose value was changed meanwhile, such as by an undo, shows that now.
-	private void restSliders(ControlHost host) {
-		bool isMoving = !self.sliders.isEmpty && self.sliders.showFrame(host, (handle) => {
-			NodePeer? peer = self.peers[handle];
-			if (peer != null) {
-				self.showWithout(() => {
-					showSlider(host.tree, handle, peer.view);
-				});
-			}
-		});
-		if (isMoving) {
-			self.askForFrame();
-		}
 	}
 
 	/// Does `work`, which changes views, without telling the session of it as if a person had done it.
