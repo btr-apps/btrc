@@ -105,7 +105,7 @@ void main() {
 	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true"])
+        self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_what_has_to_be_closed_is_not_left_open(self):
         """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
@@ -513,7 +513,7 @@ void main() {
 	Console.print(inputOk);
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true"])
+        self.assertEqual(lines, ["true"])
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
         """Tests DrawnUIBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UIInspectNode.parentHandle."""
