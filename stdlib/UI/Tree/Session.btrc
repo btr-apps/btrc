@@ -83,7 +83,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.animator = Animator();
 		self.viewportW = width;
 		self.viewportH = height;
-		self.display = Display(displayRefreshHz, backingScale);
+		self.display = Display(displayRefreshHz, host.pixels);
 		self.themeMode = theme;
 		self.isAppleShortcuts = isApple;
 		host.commands = self.commands;
@@ -539,14 +539,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 			case UISyntheticEvent.Scroll(target, deltaX, deltaY):
 				return Math.isFinite(deltaX) && Math.isFinite(deltaY) && self.host.isInteractable(target) && self.scrollFrom(target, deltaX, deltaY);
 			case UISyntheticEvent.Resize(width, height):
-				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
-					return false;
-				}
-				self.backend.resizeSurface(width, height);
-				self.viewportW = width;
-				self.viewportH = height;
-				self.host.syncFrame(width, height);
-				return true;
+				return self.fit(Size(width, height), null, null);
 			case UISyntheticEvent.TextInput(target, text):
 				return self.host.dispatchSetText(target, text);
 			case UISyntheticEvent.SetSlider(target, value, commit):
@@ -563,21 +556,46 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 				self.host.themeMode = themeMode;
 				return true;
 			case UISyntheticEvent.SetScale(backingScale):
-				if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
-					return false;
-				}
-				self.backend.setBackingScale(backingScale);
-				self.display.pixels.value = backingScale;
-				self.host.backingScale = backingScale;
-				self.host.syncFrame(self.viewportW, self.viewportH);
-				return true;
+				return self.fit(null, null, backingScale);
 			case UISyntheticEvent.SetRefreshRate(hertz):
-				if (!Math.isFinite(hertz) || hertz <= 0.0) {
-					return false;
-				}
-				self.display.rate.value = hertz;
-				return true;
+				return self.fit(null, hertz, null);
 		}
+	}
+
+	/// Shows the content for a window whose content is `size` large, on a display that shows `refreshHz` pictures a second and has
+	/// `scale` pixels for a point. A backend calls it whenever the system says that one of the three may be another one, and it's all in
+	/// one frame. A window can be on no display for a moment, after its display was unplugged. Then these are null, and the last ones
+	/// stay until it's on the next one.
+	public void followWindow(Size size, f64? refreshHz, f64? scale) {
+		self.ensureOpen();
+		bool isResized = size.width != self.viewportW || size.height != self.viewportH;
+		self.fit(isResized ? size : null, refreshHz == self.display.rate.peek() ? null : refreshHz, scale == self.display.pixels.peek() ? null : scale);
+	}
+
+	/// Takes the values that aren't null, unless one of them is impossible, and arranges the window for them. False if it took none.
+	private bool fit(Size? size, f64? refreshHz, f64? scale) {
+		if (refreshHz != null && (!Math.isFinite(refreshHz) || refreshHz <= 0.0) || scale != null && (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE)) {
+			return false;
+		}
+		if (size != null && (!Math.isFinite(size.width) || !Math.isFinite(size.height) || size.width < 1.0 || size.height < 1.0 || size.width > UI_MAX_SURFACE_DIM || size.height > UI_MAX_SURFACE_DIM)) {
+			return false;
+		}
+		if (refreshHz != null) {
+			self.display.rate.value = refreshHz;
+		}
+		if (scale != null) {
+			self.backend.setBackingScale(scale);
+			self.display.pixels.value = scale;
+		}
+		if (size != null) {
+			self.backend.resizeSurface(size.width, size.height);
+			self.viewportW = size.width;
+			self.viewportH = size.height;
+		}
+		if (size != null || scale != null) {
+			self.host.syncFrame(self.viewportW, self.viewportH);
+		}
+		return size != null || scale != null || refreshHz != null;
 	}
 
 	public void captureFrame(FrameBuffer into) {

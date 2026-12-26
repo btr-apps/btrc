@@ -10,9 +10,9 @@ public class Display {
 	const State<f64> rate;
 	const State<f64> pixels;
 
-	Display(f64 refreshHz, f64 scale) {
+	Display(f64 refreshHz, State<f64> pixels) {
 		self.rate = State(refreshHz);
-		self.pixels = State(scale);
+		self.pixels = pixels;
 	}
 
 	/// How many pictures it shows a second.

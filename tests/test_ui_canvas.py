@@ -92,7 +92,7 @@ void main() {
 
 # The same window on AppKit and in the software painter, at two pixels for a point. Each blends the edges in its own way, so a
 # pixel is compared if those around it have its color, and a text by where it has ink. macOS smooths every picture in a capture,
-# also one with ImageFit.Pixels, which has hard edges on the screen.
+# also one with ImageFit.Pixels, so of that one only the place is checked here, and not that it has hard edges on the screen.
 APPKIT = HEAD + """import Library.Testing.Measure;
 import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 
@@ -234,7 +234,7 @@ void main() {
 
 	State<f64> at = State(0.0);
 	View moving = UI.canvas((canvas) => {
-		canvas.fill(Rect(at.value, 0.0, 1.0, 64.0), Ink.Accent);
+		for (f64 y = 0.0; y < 64.0; y += 0.25) { canvas.fill(Rect(at.value, y, 1.0, 1.0), Ink.Accent); }
 		canvas.text("Volume", Rect(4.0, 4.0, 50.0, 20.0));
 		canvas.text("Pan", Rect(4.0, 24.0, 50.0, 20.0));
 		canvas.picture(picture, Rect(60.0, 4.0, 20.0, 20.0));
@@ -303,7 +303,7 @@ class Painting(test_stdlib_ui.UiProgram):
     def test_appkit_shows_the_same(self):
         self.maxDiff = None
         self.assertEqual(self._run_ui_prog(APPKIT), [
-            # A drawing makes one object, that of the binding for the context which Core Animation gives.
+            # A drawing makes one object, however many shapes it has: that of the binding for the context which Core Animation gives.
             f"{name}: 0 wrong, most compared true" for name in (
                 "shapes", "ImageFit.Fit", "ImageFit.Fill", "ImageFit.Stretch", "ImageFit.Pixels", "another picture, and a wider view",
                 "a picture and a line on another display")

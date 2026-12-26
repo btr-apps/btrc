@@ -105,12 +105,14 @@ public class AppKitWindow {
 		}
 	}
 
-	/// How many pictures a second the display shows that the window is on, or null while it's on none.
-	public f64? refreshRateHz {
+	/// The refresh rate and the scale of the display that most of the window is on, or null for both while it's on none.
+	public (f64?, f64?) display {
 		get {
 			NSView? w = self.win;
 			NSScreen? screen = w != null ? NSWindow_screen(w) : null;
-			return screen != null ? refreshRateOf(screen) : null;
+			f64? rate = screen != null ? refreshRateOf(screen) : null;
+			f64? scale = w != null && screen != null ? NSWindow_backingScaleFactor(w) : null;
+			return (rate, scale);
 		}
 	}
 

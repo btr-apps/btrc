@@ -82,9 +82,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (window != null && !window.isClosed) {
 			window.setThemeMode(self.themeMode);
 			window.follow(() => {
-				@weak(self)?.followWindow();
+				@weak(self)?.followWindow(true);
 			});
-			self.followDisplay();
+			self.followWindow(false);
 		}
 	}
 
@@ -96,38 +96,20 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (session != null) {
 			session.gestures.doubleClickNanos = i64(NSEvent_doubleClickInterval() * NANOS_IN_A_SECOND);
 		}
-		self.followDisplay();
+		self.followWindow(false);
 	}
 
-	/// Shows the window's content in its size and for its display now. AppKit calls this also while a person pulls at the edge of the
-	/// window, when no other frame is drawn.
-	private void followWindow() {
-		self.followDisplay();
+	/// Shows the window's content for its display now, and in its size if AppKit `isAsking`: before that, the session says how large the
+	/// window is. AppKit asks also while a person pulls at the edge of the window, when no other frame is drawn. A scale that somebody
+	/// has set stays.
+	private void followWindow(bool isAsking) {
 		AppKitWindow? window = self.hostWindow;
 		UISession? session = self.session;
-		if (session == null || session.isClosed || window == null || window.isClosed || self.isResizing) {
+		if (self.isClosed || session == null || session.isClosed || window == null || window.isClosed || self.isResizing) {
 			return;
 		}
-		Size size = window.contentSize;
-		if (size.width != session.viewportW || size.height != session.viewportH) {
-			session.dispatchEvent(UISyntheticEvent.Resize(size.width, size.height));
-		}
-	}
-
-	/// Gives the session the refresh rate and the scale of the display that the window is on. A scale that somebody has set stays.
-	private void followDisplay() {
-		AppKitWindow? window = self.hostWindow;
-		UISession? session = self.session;
-		if (self.isClosed || session == null || session.isClosed || window == null || window.isClosed) {
-			return;
-		}
-		f64? rate = window.refreshRateHz;
-		if (rate != null && rate != session.displayRefreshHz) {
-			session.dispatchEvent(UISyntheticEvent.SetRefreshRate(rate));
-		}
-		if (self.scaleOverride == null && self.backingScale != session.backingScale) {
-			session.dispatchEvent(UISyntheticEvent.SetScale(self.backingScale));
-		}
+		var (rate, scale) = window.display;
+		session.followWindow(isAsking ? window.contentSize : Size(session.viewportW, session.viewportH), rate, self.scaleOverride == null ? scale : null);
 	}
 
 	private ControlHost? eventHost {
@@ -297,11 +279,13 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 		AppKitWindow? hw = self.hostWindow;
 		if (hw != null && !hw.isClosed) {
-			self.isResizing = true;
-			try {
-				hw.setContentSize(width, height);
-			} finally {
-				self.isResizing = false;
+			if (hw.contentSize != Size(width, height)) {
+				self.isResizing = true;
+				try {
+					hw.setContentSize(width, height);
+				} finally {
+					self.isResizing = false;
+				}
 			}
 			NSView? hwRoot = hw.rootView;
 			if (hwRoot != null) {

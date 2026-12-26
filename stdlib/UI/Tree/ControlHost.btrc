@@ -35,7 +35,8 @@ public class ControlHost {
 	Handle<View> rootNode = Handle();
 	public f64 viewportWidth { get; private set; } = 0.0;
 	public f64 viewportHeight { get; private set; } = 0.0;
-	f64 scaleFactor = 1.0;
+	/// How many pixels a point has. What snaps to pixels in a binding reads it, and runs again on another display.
+	State<f64> pixels;
 	State<ThemeMode> activeTheme;
 	/// How many calls of `withQuiet` are running. While there is one, no input handler of the app is called.
 	public i64 quietDepth { get; private set; } = 0;
@@ -84,7 +85,7 @@ public class ControlHost {
 		self.layout = LayoutEngine(initialCapacity);
 		self.backend = backend;
 		self.sink = HostReconcileSink(backend);
-		self.scaleFactor = backingScale;
+		self.pixels = State(backingScale);
 		self.activeTheme = State(theme);
 	}
 
@@ -99,12 +100,12 @@ public class ControlHost {
 	}
 
 	public f64 backingScale {
-		get => self.scaleFactor;
+		get => self.pixels.value;
 		set {
 			if (!Math.isFinite(value) || value <= 0.0) {
 				throw InvalidArgumentError("backingScale must be finite and positive");
 			}
-			self.scaleFactor = value;
+			self.pixels.value = value;
 		}
 	}
 
@@ -517,7 +518,7 @@ public class ControlHost {
 				fr.invalidateSlot(fr.dirtySlotAt(i));
 			}
 			self.toArrange = 0;
-			changed = self.layout.solve(self.tree, self.rootNode, viewportW, viewportH, self.scaleFactor);
+			changed = self.layout.solve(self.tree, self.rootNode, viewportW, viewportH, self.pixels.peek());
 			self.frames += 1;
 			i64 frame = self.frames;
 			self.arranged = 0;
