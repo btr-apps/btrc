@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import benchmark_gpu
-from gpu_failing_driver import NO_BYTES_C, Changed, failing_source, kernels_source, library_for_tests, rebuild, run_tool, runs_of
+from gpu_failing_driver import NO_BYTES_C, Changed, closed_late, failing_source, kernels_source, library_for_tests, rebuild, run_tool, runs_of
 from gpu_rule_scenes import RULES_SRC
 from manifests import here
 from test_stdlib_gpu_rules import METAL_MAIN
@@ -176,6 +176,9 @@ class MetalFailureTests(unittest.TestCase):
 
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertIn("unasked: ok\n", self.output)
+
+    def test_a_closed_texture_is_gone_after_the_next_frame(self):
+        self.assertEqual(closed_late(self.output), [])
 
     def test_everything_ends_with_the_device(self):
         self.assertIn("\nleft\t0\n", self.output)
@@ -736,9 +739,9 @@ class MetalCommandTests(unittest.TestCase):
         self.assertEqual(self.sent("dispatch"), {"MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup": 1})
 
     def test_an_equal_frame_only_makes_what_holds_metals_objects(self):
-        """One object each for the autorelease pool, the command buffer and the encoder, which Metal makes anew."""
+        """At most one object each for the command buffer and the encoder, which Metal makes anew."""
         for loop, (_, *equal) in self.frames.items():
-            self.assertEqual([frame["allocations"] for frame in equal], [3, 3], loop)
+            self.assertLessEqual(max(frame["allocations"] for frame in equal), 2, loop)
 
 
 if __name__ == "__main__":

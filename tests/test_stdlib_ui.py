@@ -393,7 +393,7 @@ void main() {
 		session.sync();
 		Function<Rect?(string)> placeOf = (name) => {
 			Handle<View> cell = host.tree.firstChildOf(list.handle);
-			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(host.tree.firstChildOf(cell)) != name)) {
+			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(cell) != name)) {
 				cell = host.tree.nextSiblingOf(cell);
 			}
 			return cell.isNone ? null : host.layout.frame.rectOf(host.tree, cell);
@@ -402,10 +402,10 @@ void main() {
 		Rect? top = placeOf("#999500");
 		// The row that a person types in is kept when it's scrolled away, above the others, and never over them.
 		Handle<View> cell = host.tree.firstChildOf(list.handle);
-		while (host.tree.ariaLabelOf(host.tree.firstChildOf(cell)) != "#999500") {
+		while (host.tree.ariaLabelOf(cell) != "#999500") {
 			cell = host.tree.nextSiblingOf(cell);
 		}
-		host.setFocus(host.tree.firstChildOf(cell));
+		host.setFocus(cell);
 		scrollTo(session, list, 999520, 32.0);
 		Rect? kept = placeOf("#999500");
 		millionOk = built <= 25 && top != null && Math.abs(top.y) < 1.0 && top.height == 32.0 && kept != null && kept.y < -100.0;
