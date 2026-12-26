@@ -717,7 +717,7 @@ public class ControlHost {
 
 	/// Whether a person can use `target` now, who does something there. So the window is the one that the commands ask in. What the
 	/// program itself sets in a control says nothing about a person.
-	private bool isUsable(Handle<View> target) {
+	bool isUsable(Handle<View> target) {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
@@ -805,7 +805,7 @@ public class ControlHost {
 			return false;
 		}
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && self.handlers[target].text == null) {
+		if (kind == ControlKind.PasswordField || !controlIsTyped(kind) && self.handlers[target].text == null) {
 			return false;
 		}
 		if (self.quietDepth > 0) {

@@ -1,0 +1,113 @@
+//! What somebody types while the console shows nothing of it, on Windows.
+
+import Library.Interop.Windows.WideString;
+import Library.System.HiddenInput;
+import Library.System.RawWinHandle;
+import Library.System.RawWinPseudo;
+import Library.System.RawWinSignals;
+import Library.System.TerminalBackend;
+
+const u16 WIDE_LINE_FEED = 0x0A;
+const u16 WIDE_CARRIAGE_RETURN = 0x0D;
+
+/// The console that standard input is, or an error.
+WinHandle inputConsole() {
+	WinHandle? input = winStdHandleForFd(WIN_STDIN_FD);
+	if (input == null) {
+		throw PlatformError("Stdio.readPassword", kind = ErrorKind.Other, detail = "standard stream handle is unavailable");
+	}
+	return input;
+}
+
+/// How the console is, and how it is while it shows nothing.
+class TerminalMode {
+	private const WinHandle input;
+	private const u32 before;
+
+	TerminalMode() {
+		WinHandle input = inputConsole();
+		self.input = input;
+		self.before = GetConsoleMode(input);
+	}
+
+	/// The console still lets the user correct the line, and Ctrl-C is still what it was.
+	void hide() {
+		SetConsoleMode(self.input, (self.before & ~u32(ENABLE_ECHO_INPUT())) | u32(ENABLE_LINE_INPUT() | ENABLE_PROCESSED_INPUT()));
+	}
+
+	@send void show() {
+		SetConsoleMode(self.input, self.before);
+	}
+}
+
+/// Reads a line into `units` and returns its length with the line end, 0 if Ctrl-C or Ctrl-Break has ended it, or null if it doesn't fit.
+i64? readWideLine(MemoryRange<u16> units) {
+	WinHandle input = inputConsole();
+	bool fits = true;
+	i64 count = 0;
+	while (count == 0 || units[count - 1] != WIDE_LINE_FEED) {
+		if (count == units.length) {
+			fits = false;
+			count = 0;
+		}
+		i64 got = i64(ReadConsoleW(input, units.sliceFrom(count).asBytes(), u32(units.length - count), null));
+		if (got == 0) {
+			return 0;
+		}
+		count += got;
+	}
+	return fits ? count : null;
+}
+
+/// Puts what was typed into `into`, and returns its length, or null at the end of the input.
+i64? readTyped(MemoryRange<u8> into) {
+	// A unit is one byte or more in UTF-8, and the line has two more for its end.
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(into.length + 2);
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(0);
+	try {
+		i64? count = readWideLine(units);
+		requireRoom(count == null ? units.length : 0, into.length);
+		if (count == null || count == 0 || units[0] == CTRL_Z) {
+			return null;
+		}
+		i64 length = count - 1;
+		if (length > 0 && units[length - 1] == WIDE_CARRIAGE_RETURN) {
+			length -= 1;
+		}
+		text = wideToBytes(units.sliceTo(length));
+		requireRoom(text.length, into.length);
+		into.copyFrom(text);
+		return text.length;
+	} finally {
+		units.wipe();
+		text.wipe();
+	}
+}
+
+/// Reads a line into `into` while the console shows nothing of it. Returns its length, or null if the input is at its end or a listener has
+/// taken Ctrl-C.
+i64? readHiddenLine(string prompt, MemoryRange<u8> into) {
+	// Windows calls the last handler first, on a thread of its own. This one makes the console what it was, and leaves the event to the
+	// others: the one of a `SignalListener`, or the one of Windows, which ends the program.
+	HiddenConsoleHandler handler = HiddenConsoleHandler((event) => {
+		HiddenTerminal.show();
+		return 0;
+	});
+	try {
+		watchHiddenConsole(handler, 1);
+		try {
+			HiddenTerminal.hide(TerminalMode());
+			try {
+				platformStdioWriteStderr(prompt);
+				return readTyped(into);
+			} finally {
+				HiddenTerminal.show();
+				platformStdioWriteStderr("\n");
+			}
+		} finally {
+			watchHiddenConsole(handler, 0);
+		}
+	} finally {
+		handler.close();
+	}
+}

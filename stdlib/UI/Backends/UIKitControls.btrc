@@ -225,6 +225,8 @@ UIView? makeControl(ControlKind kind, SystemFont first) {
 			return makeField(false, first);
 		case ControlKind.SearchField:
 			return makeField(true, first);
+		case ControlKind.PasswordField:
+			throw InvalidArgumentError("this backend has no field for a password yet");
 		case ControlKind.Slider:
 			return UISlider_new();
 		case ControlKind.Switch:
@@ -512,7 +514,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			if ((dirty & PROP_BIT_MATERIAL) != 0) {
 				UIVisualEffectView_setEffect(view, effectOf(tree.materialOf(handle)));
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField:
 			break;
 	}
 	// A button has the shape that UIKit gives it, and its color is in its configuration.

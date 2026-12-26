@@ -239,7 +239,7 @@ public class UIMonkey {
 				}
 				if (nd.visible && nd.enabled && controlIsInteractive(nd.kind)) {
 					interactive.push(nd);
-					if (nd.kind == ControlKind.TextField || nd.kind == ControlKind.SearchField) {
+					if (controlIsTyped(nd.kind)) {
 						textFields.push(nd);
 					}
 				}
