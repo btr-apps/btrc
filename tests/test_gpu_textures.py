@@ -302,6 +302,16 @@ void copies(Rig own, Rig right) {
 	});
 }
 
+/// What every device refuses with the same words.
+void mistakes(Rig rig) {
+	GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, GPUFormat.RGBA32Uint, USAGE)); try {
+		rig.run(GPU.call(texels, from.argument(), rig.to(), 0));
+		Console.print("whole numbers read as floats: fine");
+	} catch (IError e) {
+		Console.print(f"whole numbers read as floats: {e.message()}");
+	} finally { from.close(); }
+}
+
 void main() {
 	GPUDevice dev = OPENED; try {
 	GPUDevice software = GPUDevice.createSoftware(); try {
@@ -312,6 +322,7 @@ void main() {
 		filters(own, right);
 		shapes(own, right);
 		copies(own, right);
+		mistakes(own);
 	} finally { right.close(); } } finally { own.close(); } } finally { software.close(); } } finally { dev.close(); }
 }
 """
@@ -320,7 +331,8 @@ FORMATS = ("r8unorm", "rg8unorm", "rgba8unorm", "rgba8unorm-srgb", "r16float", "
 EXPECTED = [*(f"{name}: 0 of 1024 are wrong" for name in (
     *FORMATS, "r16uint", "r32uint", "rg32uint", "rgba32uint", *(f"address {mode}, filter {n}" for mode in range(4) for n in range(2)), "levels, filter 0",
     "levels, filter 1", "layers", "slices", "two textures and two samplers", "a part of a copy in a new texture")),
-    f"bytes that are read back: 0 of {256 * 5 + 9 * 26} are wrong"]
+    f"bytes that are read back: 0 of {256 * 5 + 9 * 26} are wrong",
+    "whole numbers read as floats: the shader's texture 0 is rgba32uint, and the shader reads another kind of number"]
 
 CUDA = HEAD + """import Library.GPU.CUDABackend;
 
@@ -423,7 +435,7 @@ class Textures(GpuCase):
         return found
 
     def check(self, ran: subprocess.CompletedProcess, *may_lack: str) -> None:
-        found = self.lines(ran)
+        found = [re.sub(r" \(command \d+, \w+\)$", "", line) for line in self.lines(ran)]
         lacks = {f"{name}: this device doesn't have it" for name in may_lack}
         self.assertEqual([line for line in found if line not in lacks], [each for each in EXPECTED if f"{each.split(':')[0]}: this device doesn't have it" not in found])
 
