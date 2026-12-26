@@ -2,11 +2,11 @@
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
 
-The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is never
-forgotten. A build for this computer becomes one for the device, and the test gets a script in place of the program, with
-the same arguments, input, output and exit status. A test that builds for another system, or that looks into the files of
-the build, checks nothing about the device: it's "here" if it passes and has started no program on the device. One line
-says how each test ended.
+The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is
+never forgotten, but no class again that started nothing on the device, until its file changes. A build for this
+computer becomes one for the device, and the test gets a script in place of the program, with the same arguments, input,
+output and exit status. A test that builds for another system, or that looks into the files of the build, checks nothing
+about the device: it's "here" if it passes and has started no program on the device. One line says how each test ended.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
@@ -17,6 +17,7 @@ import contextlib
 import faulthandler
 import fcntl
 import functools
+import hashlib
 import importlib
 import itertools
 import json
@@ -54,6 +55,7 @@ SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
 WAITING = 600  # seconds that a class of tests may do nothing while no program of it runs
+SILENT = 1200  # and as many while its programs do nothing either
 LOOK = 20  # seconds between two looks at that
 WAITED = 76  # the exit status of a class that did so
 LEFT_OUT = "cannot.toml leaves it out"
@@ -80,18 +82,35 @@ def end_with_runner() -> None:
         threading.Thread(target=lambda: (os.read(int(held), 1), end(0, signal.SIGKILL)), daemon=True).start()
 
 
+def programs() -> tuple[set[int], float]:
+    """The programs that this process has started and those have, and the seconds of a processor that they have used."""
+    with subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat=,time="], stdout=subprocess.PIPE, text=True) as listing:
+        rows = [line.split() for line in listing.stdout]
+    of, used = {}, {}
+    for own, parent, state, spent in rows:
+        if int(own) != listing.pid and state[0] != "Z":
+            of.setdefault(int(parent), []).append(int(own))
+            used[int(own)] = sum(float(part) * scale for part, scale in zip(reversed(re.split("[-:]", spent)), (1, 60, 3600, 86400)))
+    found, left = set(), [os.getpid()]
+    while left:
+        more = of.get(left.pop(), [])
+        found.update(more)
+        left += more
+    return found, sum(used[each] for each in found)
+
+
 def end_when_waiting() -> None:
-    """Ends this process when it has done nothing for a while and no program of it runs: then a test waits for something that never comes."""
-    since, before = time.monotonic(), time.process_time()
-    while time.monotonic() - since < WAITING:
+    """Ends this process when a test waits for something that never comes: it has computed nothing for `WAITING` seconds while no program of it
+    ran, or for `SILENT` seconds while its programs computed nothing either. One on a device may, but then it has a limit of its own."""
+    since, before, (known, used) = time.monotonic(), time.process_time(), programs()
+    while time.monotonic() - since < (SILENT if known else WAITING):
         time.sleep(LOOK)
-        with subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True) as listing:
-            rows = [line.split() for line in listing.stdout]
-        runs = any(int(parent) == os.getpid() and int(own) != listing.pid and state[0] != "Z" for own, parent, state in rows)
-        if runs or time.process_time() - before > 0.2:
+        now, spent = programs()
+        waits_for_a_place = any(Lines.started.parent.glob(f"{Lines.started.name}.busy-*"))
+        if now - known or spent - used > 1 or time.process_time() - before > 0.2 or waits_for_a_place:
             since = time.monotonic()
-        before = time.process_time()
-    print(f"\nNothing has run or been computed for {WAITING} s. Every thread is here:", file=sys.stderr, flush=True)
+        known, used, before = now, spent, time.process_time()
+    print(f"\nNothing has been computed for {time.monotonic() - since:.0f} s. Every thread is here:", file=sys.stderr, flush=True)
     faulthandler.dump_traceback(sys.stderr)
     os._exit(WAITED)
 
@@ -521,6 +540,12 @@ def classes(names: list[str]) -> list[str]:
     return list(found)
 
 
+def digest(name: str) -> str:
+    """What the file of a class of tests is."""
+    file = ROOT / "tests" / f"{name.split('.')[1]}.py"
+    return hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else ""
+
+
 def main(words: list[str]) -> int:
     if words[0] in ("store", "tests"):
         end_with_runner()
@@ -548,7 +573,7 @@ def main(words: list[str]) -> int:
         threading.Thread(target=end_when_waiting, daemon=True).start()
         unittest.TestCase.maxDiff = None  # the log is all that stays of a failure
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
-    name, jobs, names = words[0], int(words[1]), words[2:] or [f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))]
+    name, jobs, names = words[0], int(words[1]), words[2:]
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
@@ -556,6 +581,14 @@ def main(words: list[str]) -> int:
     threading.Thread(target=kept, args=[here], daemon=True).start()
     logs = HOME / "logs" / name
     logs.mkdir(parents=True, exist_ok=True)
+    kept_here = logs / "here.json"  # the classes that had nothing for this device, and what their file was
+    had_nothing = json.loads(kept_here.read_text()) if kept_here.exists() else {}
+    if names:
+        chosen = classes(names)
+    else:
+        every = classes([f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))])
+        chosen = [each for each in every if had_nothing.get(each) != digest(each)]
+        print(f"# {len(chosen)} classes of {len(every)}. The others started nothing on {name} and are as they were", file=sys.stderr, flush=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
     using = (HOME / "store.lock").open("w")  # every runner on this computer has the store while it holds this
@@ -625,10 +658,15 @@ def main(words: list[str]) -> int:
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if status == WAITED:
-            lines.append(["FAILED", each, f"a test waited {WAITING} s for something while no program of it ran. {each}.txt says where"])
+            lines.append(["FAILED", each, f"a test waited for something that never came. {each}.txt says where"])
         elif ended or not lines:
             lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
         lines = [judged(name, *line) for line in lines]
+        with gate:
+            had_nothing.pop(each, None)
+            if all(how in ("here", "skipped") for how, _, _ in lines):
+                had_nothing[each] = digest(each)
+            kept_here.write_text(json.dumps(had_nothing, indent=1, sort_keys=True))
         for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
             print(f"{how}\t{test}\t{first[:300]}", flush=True)
@@ -636,7 +674,7 @@ def main(words: list[str]) -> int:
         return lines
 
     with scratch() as folder, ThreadPoolExecutor(jobs) as pool:
-        every = [line for lines in pool.map(run, classes(names)) for line in lines]
+        every = [line for lines in pool.map(run, chosen) for line in lines]
     counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped", "unsettled")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
     return 1 if counts["FAILED"] or counts["unsettled"] else 0
