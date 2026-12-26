@@ -29,12 +29,8 @@ public class Thread {
 	/// Whether the system runs threads beside this one. A page in a browser has none, unless the program was built for a processor
 	/// with threads: a task runs where it is started.
 	@inline @noThrow @realtime @send static bool runBeside() {
-		return Thread.hasOthers();
+		return Memory.read(Memory.own<i64>(OWN_THREADS), 0) != 0;
 	}
-
-	/// Only `runBeside` calls this. It's in between because the compiler takes a call of a @native function without parameters from
-	/// another module wrong: E0900, "runs other code, and it was found to run none".
-	@noThrow @realtime @native static bool hasOthers();
 
 	/// The error of `what`, which would have to wait in a page without threads. There nobody could end the wait, and the page
 	/// would stand still meanwhile.
