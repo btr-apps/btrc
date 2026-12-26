@@ -1,0 +1,340 @@
+//! HTTPFiles: files as the bodies of answers and of uploads, and the folders that a server hands out.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Time.DateTime;
+import Library.Crypto.SystemRandom;
+import Library.Net.HTTP;
+import Library.Net.HTTPDate;
+import Library.Net.HTTPUpload;
+import Library.Net.MIMEType;
+import Library.Net.URL;
+import Library.System.{Directory, File, Path};
+
+const i32 HTTP_STATUS_PARTIAL = 206;
+const i32 HTTP_STATUS_MOVED = 301;
+const i32 HTTP_STATUS_BAD_REQUEST = 400;
+const i32 HTTP_STATUS_NOT_FOUND = 404;
+const i32 HTTP_STATUS_BAD_RANGE = 416;
+/// How many random bytes are in the name of a file that isn't whole yet.
+const i64 HTTP_PART_NAME_BYTES = 12;
+
+/// The part of a file that is the body of an answer. It reads the file bit by bit while the answer goes out.
+class HTTPFileBody {
+	@closes private const File file;
+	private i64 offset;
+	/// How many bytes are still to come.
+	i64 left;
+
+	HTTPFileBody(@closes File file, i64 offset, i64 length) {
+		self.file = file;
+		self.offset = offset;
+		self.left = length;
+	}
+
+	~HTTPFileBody() {
+		self.file.close();
+	}
+
+	/// Reads the next bytes, as many as `into` has room for, and returns how many.
+	i64 read(MemoryRange<u8> into) {
+		i64 count = self.file.readAt(self.offset, into.sliceTo(Math.min(self.left, into.length)));
+		if (count <= 0) {
+			throw StateError("the file has become shorter while it was sent");
+		}
+		self.offset += count;
+		self.left -= count;
+		return count;
+	}
+
+	/// The answer with all of the file at `path`.
+	static HTTPResponse answer(string path, string? type) {
+		string sent = type || MIMEType.fromExtension(Path.extension(path));
+		File file = File.openRead(path);
+		i64 size = 0;
+		try {
+			FileInfo info = file.fileInfo();
+			if (!info.isFile) {
+				throw PlatformError("open", path = path, kind = ErrorKind.Other, detail = "not a file");
+			}
+			size = info.size;
+		} catch (IError e) {
+			file.close();
+			throw e;
+		}
+		return HTTPFileBody.over(file, 0, size, HTTP_STATUS_OK, sent);
+	}
+
+	static HTTPResponse over(@closes File file, i64 offset, i64 length, i32 statusCode, string type) {
+		HTTPFileBody body = HTTPFileBody(file, offset, length);
+		HTTPResponse response = HTTPResponse(statusCode);
+		response.headers.add("Content-Type", type);
+		response.file = body;
+		return response;
+	}
+}
+
+/// Whether what `path` leads to, through all links, is in `folder`.
+bool isInside(string folder, string path) {
+	string root = File.realPath(folder);
+	string real = File.realPath(path);
+	string slash = hostPathStyle() == PathStyle.Windows ? "\\" : "/";
+	return real == root || real.startsWith(Path.hasTrailingSeparator(root) ? root : f"{root}{slash}");
+}
+
+/// What a client gets of a file, and with which status.
+struct HTTPFilePart {
+	public const i32 statusCode;
+	public const i64 start;
+	public const i64 length;
+
+	/// What a request with the headers `asked` gets of a file with `size` bytes that `tag` stands for.
+	@send static HTTPFilePart of(HTTPHeaders asked, string tag, i64 size) {
+		if (asked.lists("If-None-Match", tag) || asked.lists("If-None-Match", "*") || asked.lists("If-None-Match", f"W/{tag}")) {
+			return HTTPFilePart(HTTP_STATUS_NOT_MODIFIED, 0, 0);
+		}
+		string? condition = asked["If-Range"];
+		string? range = condition == null || condition == tag ? asked["Range"] : null;
+		return (range == null ? null : HTTPFilePart.within(range, size)) || HTTPFilePart(HTTP_STATUS_OK, 0, size);
+	}
+
+	/// The one part that `range` asks for. Null for a header that asks for several parts or that makes no sense: then the whole file is the
+	/// answer (RFC 9110, 14.2).
+	@send private static HTTPFilePart? within(string range, i64 size) {
+		if (!range.startsWith("bytes=")) {
+			return null;
+		}
+		string text = range.sliceFrom(6);
+		i64 dash = text.indexOf("-");
+		if (dash < 0) {
+			return null;
+		}
+		string from = text.slice(0, dash);
+		string to = text.sliceFrom(dash + 1);
+		i64? last = to.isEmpty ? null : HTTPFilePart.number(to);
+		if (last == null && !to.isEmpty) {
+			return null;
+		}
+		if (from.isEmpty) {
+			// `-500` is for the last 500 bytes.
+			i64 count = Math.min(last || 0, size);
+			return to.isEmpty ? null : HTTPFilePart(count == 0 ? HTTP_STATUS_BAD_RANGE : HTTP_STATUS_PARTIAL, size - count, count);
+		}
+		i64? first = HTTPFilePart.number(from);
+		if (first == null || first > (last || I64_MAX)) {
+			return null;
+		}
+		return first >= size ? HTTPFilePart(HTTP_STATUS_BAD_RANGE, 0, 0) : HTTPFilePart(HTTP_STATUS_PARTIAL, first, Math.min(last || I64_MAX, size - 1) - first + 1);
+	}
+
+	@send private static i64? number(string digits) {
+		try {
+			return HTTPCodec.parseDecimalLength(digits, "Range");
+		} catch (FormatError e) {
+			return null;
+		}
+	}
+}
+
+/// A folder whose files a server hands out. The requests name the files, so nothing outside the folder is ever opened for them.
+class HTTPFolder {
+	private const string folder;
+	private const bool lists;
+
+	/// With `lists` a folder without an `index.html` shows what is in it.
+	HTTPFolder(string folder, bool lists) {
+		if (!File.info(folder).isDirectory) {
+			throw InvalidArgumentError(f"'{folder}' isn't a folder");
+		}
+		self.folder = folder;
+		self.lists = lists;
+	}
+
+	/// Whether a name in the folder is one to hand out. Those that begin with a dot are where programs keep passwords and histories.
+	static bool isPublic(string name) {
+		for part in name.split("/") {
+			if (part.startsWith(".") && part != ".well-known") {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Sends a client that asked for the folder `name` to the same address with a slash at the end, from which the links of its page count.
+	/// It begins with a dot, so that nobody reads it as the name of another server.
+	@send static HTTPResponse moved(string name) {
+		HTTPResponse moved = HTTPResponse(HTTP_STATUS_MOVED);
+		moved.headers.add("Location", f"./{URL.percentEncode(name)}/");
+		return moved;
+	}
+
+	/// The answer to a request whose route calls the rest of the path `path`.
+	@send HTTPResponse answer(HTTPRequest request) {
+		string name = request.part("path");
+		bool asksForFolder = name.isEmpty || name.endsWith("/");
+		string plain = asksForFolder && !name.isEmpty ? name.slice(0, name.length - 1) : name;
+		if (!plain.isEmpty && (!Path.isSafeRelative(plain) || !HTTPFolder.isPublic(plain))) {
+			throw HTTPError(HTTP_STATUS_NOT_FOUND);
+		}
+		string path = plain.isEmpty ? self.folder : Path.join(self.folder, plain);
+		try {
+			FileInfo info = File.info(path);
+			if (info.isDirectory) {
+				if (!asksForFolder) {
+					return HTTPFolder.moved(Path.fileName(plain, PathStyle.Posix));
+				}
+				string index = Path.join(path, "index.html");
+				if (!File.exists(index)) {
+					if (!self.lists || !isInside(self.folder, path)) {
+						throw HTTPError(HTTP_STATUS_NOT_FOUND);
+					}
+					return HTTPFolder.list(path, plain.isEmpty);
+				}
+				path = index;
+			} else if (asksForFolder || !info.isFile) {
+				throw HTTPError(HTTP_STATUS_NOT_FOUND);
+			}
+			return self.answerWith(File.openRead(path), path, request);
+		} catch (PlatformError e) {
+			if (e.kind == ErrorKind.NotFound || e.kind == ErrorKind.PermissionDenied) {
+				throw HTTPError(HTTP_STATUS_NOT_FOUND);
+			}
+			throw e;
+		}
+	}
+
+	/// The answer with `file`, which was opened at `path`: all of it, a part of it, or that the client has it already.
+	@send private HTTPResponse answerWith(@closes File file, string path, HTTPRequest request) {
+		string type = "";
+		string tag = "";
+		i64 modified = 0;
+		i64 size = 0;
+		i32 statusCode = HTTP_STATUS_OK;
+		i64 start = 0;
+		i64 length = 0;
+		try {
+			// The links are looked at after the file is open, and it has to be the same file: a link that changes in between leads nowhere.
+			if (!isInside(self.folder, path) || File.id(File.realPath(path)) != file.fileId()) {
+				throw HTTPError(HTTP_STATUS_NOT_FOUND);
+			}
+			FileInfo info = file.fileInfo();
+			type = MIMEType.fromExtension(Path.extension(path));
+			tag = f"\"{Hex.encodeNumber(u64(info.size))}-{Hex.encodeNumber(u64(info.modifiedSec))}-{Hex.encodeNumber(u64(info.modifiedNsec))}\"";
+			modified = info.modifiedSec;
+			size = info.size;
+			HTTPFilePart part = HTTPFilePart.of(request.headers, tag, size);
+			statusCode = part.statusCode;
+			start = part.start;
+			length = part.length;
+		} catch (IError e) {
+			file.close();
+			throw e;
+		}
+		if (statusCode == HTTP_STATUS_NOT_MODIFIED || statusCode == HTTP_STATUS_BAD_RANGE) {
+			file.close();
+			HTTPResponse none = HTTPResponse(statusCode);
+			if (statusCode == HTTP_STATUS_BAD_RANGE) {
+				none.headers.add("Content-Range", f"bytes */{size}");
+			} else {
+				none.headers.add("ETag", tag);
+			}
+			return none;
+		}
+		HTTPFileBody body = HTTPFileBody(file, start, length);
+		HTTPResponse response = HTTPResponse(statusCode);
+		response.headers.add("Content-Type", type);
+		if (statusCode == HTTP_STATUS_PARTIAL) {
+			response.headers.add("Content-Range", f"bytes {start}-{start + length - 1}/{size}");
+		}
+		response.headers.add("ETag", tag);
+		response.headers.add("Last-Modified", HTTPDate.text(modified));
+		response.headers.add("Accept-Ranges", "bytes");
+		response.headers.add("X-Content-Type-Options", "nosniff");
+		response.file = body;
+		return response;
+	}
+
+	/// A page with the names of what is in the folder at `path`.
+	private static HTTPResponse list(string path, bool isTop) {
+		Vector<string> lines = Vector<string>();
+		if (!isTop) {
+			lines.push("<li><a href=\"../\">../</a></li>");
+		}
+		for entry in Directory.list(path) {
+			if (HTTPFolder.isPublic(entry.name)) {
+				string name = entry.isDirectory ? f"{entry.name}/" : entry.name;
+				string end = entry.isDirectory ? "/" : "";
+				lines.push(f"<li><a href=\"./{URL.percentEncode(entry.name)}{end}\">{HTTPFolder.escaped(name)}</a></li>");
+			}
+		}
+		lines.sort();
+		HTTPResponse page = HTTPResponse.withText(HTTP_STATUS_OK, f"<!DOCTYPE html>\n<meta charset=\"utf-8\">\n<title>Files</title>\n<ul>\n{string.join(lines, "\n")}\n</ul>\n");
+		page.headers.add("Content-Type", "text/html; charset=utf-8");
+		return page;
+	}
+
+	private static string escaped(string text) {
+		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+	}
+}
+
+/// An upload that goes into a file. It writes a file with a name of its own, which takes the right name at the end.
+class HTTPFileUpload implements IHTTPUpload {
+	private File? file;
+	private const string partPath;
+	private const string path;
+	private const Function<HTTPResponse()> finishing;
+
+	HTTPFileUpload(string folder, string name, Function<HTTPResponse()> finish) {
+		if (!Path.isSafeRelative(name) || name.endsWith("/") || !HTTPFolder.isPublic(name)) {
+			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
+		}
+		string path = Path.join(folder, name);
+		string parent = Path.parent(path);
+		if (!isInside(folder, parent)) {
+			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
+		}
+		self.path = path;
+		string partPath = Path.join(parent, f".{Hex.encode(SystemRandom.bytes(HTTP_PART_NAME_BYTES))}.part");
+		self.partPath = partPath;
+		self.finishing = finish;
+		self.file = File.createNew(partPath);
+	}
+
+	@send ~HTTPFileUpload() {
+		File? file = self.file;
+		if (file != null) {
+			file.close();
+			try {
+				File.remove(self.partPath);
+			} catch (IError ignored) {}
+		}
+	}
+
+	public void receive(const MemoryRange<u8> bytes) {
+		self.file?.writeAll(bytes);
+	}
+
+	public HTTPResponse finish() {
+		File? file = self.file;
+		self.file = null;
+		file?.close();
+		try {
+			File.rename(self.partPath, self.path);
+		} catch (IError e) {
+			File.remove(self.partPath);
+			throw e;
+		}
+		return self.finishing();
+	}
+
+	@noThrow public void cancel() {
+		File? file = self.file;
+		self.file = null;
+		if (file != null) {
+			file.close();
+			try {
+				File.remove(self.partPath);
+			} catch (IError ignored) {}
+		}
+	}
+}

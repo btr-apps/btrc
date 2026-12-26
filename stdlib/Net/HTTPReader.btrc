@@ -94,7 +94,7 @@ class HTTPReader {
 	}
 
 	/// How long the first line of `bytes` is.
-	private static i64 lineLength(const MemoryRange<u8> bytes) {
+	static i64 lineLength(const MemoryRange<u8> bytes) {
 		i64 at = 0;
 		while (at < bytes.length && !(bytes[at] == '\r' && at + 1 < bytes.length && bytes[at + 1] == '\n')) {
 			at += 1;
@@ -203,7 +203,7 @@ class HTTPReader {
 		return HTTPReader.trimEnd(text.sliceFrom(start));
 	}
 
-	private static void addHeaderLine(MemoryRange<u8> line, HTTPHeaders headers) {
+	static void addHeaderLine(MemoryRange<u8> line, HTTPHeaders headers) {
 		i64 colon = 0;
 		while (colon < line.length && line[colon] != ':') {
 			colon += 1;

@@ -1,0 +1,104 @@
+//! HTTPWire: the bytes between a connection and the protocol that runs over it.
+
+import Library.Core.Bytes.ByteQueue;
+
+/// The memory for each direction of a connection that waits, which is enough for the headers of most requests and for short answers.
+const i64 WIRE_IDLE_BYTES = 2048;
+/// How many bytes a protocol puts into the output before it waits until some are sent.
+const i64 WIRE_OUTPUT_BYTES = 32768;
+/// The most that the output can have. Only an answer with very long headers gets beyond the number above.
+const i64 WIRE_OUTPUT_LIMIT = 1048576;
+
+/// What a connection has received and what it has to send. The protocol reads one and writes the other, and never waits for the network.
+///
+/// It begins with little memory, gets more while much goes through it, and gives that back once it's idle, so that many connections can wait.
+class HTTPWire {
+	private const i64 inputLimit;
+	ByteQueue input { get; private set; }
+	ByteQueue output { get; private set; } = ByteQueue(WIRE_IDLE_BYTES, limit = WIRE_OUTPUT_LIMIT);
+	/// Whether the other side has ended and everything that came before is in `input`.
+	bool inputEnded = false;
+	/// Whether the last read has filled all the room there was, so that more is likely to wait.
+	private bool filledRoom = false;
+
+	/// The input never has more than `inputLimit` bytes.
+	HTTPWire(i64 inputLimit) {
+		self.inputLimit = inputLimit;
+		self.input = ByteQueue(WIRE_IDLE_BYTES, limit = inputLimit);
+	}
+
+	/// Whether the input takes more bytes.
+	bool hasInputRoom { get => self.input.length < self.inputLimit; }
+
+	/// Where the next bytes go. There is twice as much room as before if the last ones filled it.
+	MemoryRange<u8> inputRoom() {
+		i64 unused = self.input.capacity - self.input.length;
+		return self.input.room(Math.clamp(self.filledRoom ? unused + 1 : 1, 1, self.inputLimit - self.input.length));
+	}
+
+	/// Notes that the first `count` bytes of `room` have come.
+	void keepInput(const MemoryRange<u8> room, i64 count) {
+		self.input.keep(count);
+		self.filledRoom = count == room.length;
+	}
+
+	/// How many bytes a protocol can still put into the output now.
+	i64 outputRoom() {
+		return Math.max(WIRE_OUTPUT_BYTES - self.output.length, 0);
+	}
+
+	/// Whether it has more memory than a connection that waits needs.
+	bool isLarge { get => self.input.capacity > WIRE_IDLE_BYTES || self.output.capacity > WIRE_IDLE_BYTES; }
+
+	/// Gives back the memory that a connection that waits doesn't need. Nobody may use bytes of the input any more.
+	void shrink() {
+		if (self.input.isEmpty && self.input.capacity > WIRE_IDLE_BYTES) {
+			self.input.wipe();
+			self.input = ByteQueue(WIRE_IDLE_BYTES, limit = self.inputLimit);
+		}
+		if (self.output.isEmpty && self.output.capacity > WIRE_IDLE_BYTES) {
+			self.output.wipe();
+			self.output = ByteQueue(WIRE_IDLE_BYTES, limit = WIRE_OUTPUT_LIMIT);
+		}
+	}
+
+	/// Makes this ready for the next connection, and leaves nothing of the last one in memory.
+	void startOver() {
+		self.input.wipe();
+		self.output.wipe();
+		self.shrink();
+		self.inputEnded = false;
+		self.filledRoom = false;
+	}
+}
+
+/// A protocol that runs over a connection of a server or a client.
+interface IHTTPSession {
+	/// Does whatever can be done now: takes what it can use from the input, and puts what is to be sent into the output as long as there is
+	/// room.
+	void goOn(HTTPWire wire, i64 now);
+
+	/// Whether it can use more input now.
+	bool wantsInput();
+
+	/// Whether it waits for something new, and uses nothing any more of what it has taken from the input.
+	bool isIdle();
+
+	/// Whether nothing comes any more after what is in the output.
+	bool isOver();
+
+	/// The protocol that has the connection from now on, once this one is over, or null.
+	IHTTPSession? next();
+
+	/// When `onLate` has to be called, as a time of the monotonic clock, or null.
+	i64? deadline();
+
+	/// Hears that the time of `deadline` has come.
+	void onLate(HTTPWire wire, i64 now);
+
+	/// Ends what it does at the next good moment.
+	void stop();
+
+	/// Hears that the connection is gone.
+	void onEnd();
+}

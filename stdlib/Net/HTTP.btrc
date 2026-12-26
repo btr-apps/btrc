@@ -2,6 +2,8 @@
 
 import Library.Core.Bytes.{ASCII, ByteWriter, Hex};
 import Library.Core.Text.UTF8;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPRoutes;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPStatus;
 import Library.Net.SocketAddr;
@@ -225,13 +227,13 @@ public class HTTPHeaders {
 	public HTTPHeaders() {}
 
 	/// Number of header entries stored.
-	@inline @realtime @range(min = 0) public i64 length { get => self.places.length; }
+	@inline @realtime @send @range(min = 0) public i64 length { get => self.places.length; }
 
 	/// Whether zero headers are stored.
-	@inline @realtime public bool isEmpty { get => self.places.isEmpty; }
+	@inline @realtime @send public bool isEmpty { get => self.places.isEmpty; }
 
 	/// Reads the first value matching `name` (case-insensitively), or `null` if absent.
-	public string? operator [](string name) {
+	@send public string? operator [](string name) {
 		return self.get(name);
 	}
 
@@ -304,12 +306,12 @@ public class HTTPHeaders {
 		self.places[self.places.length - 1] = HTTPHeaderPlace(last.start, last.nameLength, last.valueLength + i32(room.length), last.nameHash);
 	}
 
-	@inline private static u32 hashed(u32 hash, u8 ch) {
+	@inline @send private static u32 hashed(u32 hash, u8 ch) {
 		return (hash ^ u32(ASCII.toLowerByte(ch))) * HTTP_HASH_FACTOR;
 	}
 
 	/// The place of the first header called `name` from the one at `from` on, or null.
-	private i64? find(string name, i64 from = 0) {
+	@send private i64? find(string name, i64 from = 0) {
 		u32 hash = HTTP_HASH_START;
 		for (i64 i = 0; i < name.length; i += 1) {
 			hash = HTTPHeaders.hashed(hash, name.byteAt(i));
@@ -323,25 +325,25 @@ public class HTTPHeaders {
 	}
 
 	/// The bytes of a header's name, which hold until the next change of the headers.
-	MemoryRange<u8> nameAt(i64 index) {
+	@send MemoryRange<u8> nameAt(i64 index) {
 		HTTPHeaderPlace place = self.places[index];
 		return self.bytes.subrange(i64(place.start), i64(place.nameLength));
 	}
 
 	/// The bytes of a header's value, which hold until the next change of the headers.
-	MemoryRange<u8> valueAt(i64 index) {
+	@send MemoryRange<u8> valueAt(i64 index) {
 		HTTPHeaderPlace place = self.places[index];
 		return self.bytes.subrange(i64(place.start) + i64(place.nameLength), i64(place.valueLength));
 	}
 
 	/// The bytes of the first value of `name`, or null if absent. They hold until the next change of the headers.
-	MemoryRange<u8>? bytesOf(string name) {
+	@send MemoryRange<u8>? bytesOf(string name) {
 		i64? at = self.find(name);
 		return at == null ? null : self.valueAt(at);
 	}
 
 	/// How many headers are called `name`.
-	public i64 count(string name) {
+	@send public i64 count(string name) {
 		i64 found = 0;
 		i64? at = self.find(name);
 		while (at != null) {
@@ -352,13 +354,13 @@ public class HTTPHeaders {
 	}
 
 	/// Returns the first value matching `name` (case-insensitively), or `null` if absent. What isn't UTF-8 in it becomes U+FFFD.
-	public string? get(string name) {
+	@send public string? get(string name) {
 		MemoryRange<u8>? value = self.bytesOf(name);
 		return value == null ? null : UTF8.decodeLossy(value);
 	}
 
 	/// Returns all values matching `name` (case-insensitively) in order.
-	public Vector<string> getAll(string name) {
+	@send public Vector<string> getAll(string name) {
 		Vector<string> out = Vector<string>();
 		i64? at = self.find(name);
 		while (at != null) {
@@ -369,13 +371,13 @@ public class HTTPHeaders {
 	}
 
 	/// Whether at least one header matches `name` (case-insensitively).
-	public bool has(string name) {
+	@send public bool has(string name) {
 		return self.find(name) != null;
 	}
 
 	/// Whether `word` is one of the words, with commas between them, that all headers called `name` have together, as `close` in
 	/// `Connection: Upgrade, close`. Small and capital letters are the same.
-	public bool lists(string name, string word) {
+	@send public bool lists(string name, string word) {
 		i64? at = self.find(name);
 		while (at != null) {
 			MemoryRange<u8> left = self.valueAt(at);
@@ -418,7 +420,7 @@ public class HTTPHeaders {
 	}
 
 	/// Returns `(name, value)` pairs in insertion order.
-	public Vector<(string, string)> entries() {
+	@send public Vector<(string, string)> entries() {
 		Vector<(string, string)> out = Vector<(string, string)>(self.places.length);
 		for (i64 i = 0; i < self.places.length; i += 1) {
 			out.push((UTF8.decodeLossy(self.nameAt(i)), UTF8.decodeLossy(self.valueAt(i))));
@@ -437,13 +439,6 @@ public class HTTPError extends Error {
 	}
 }
 
-/// Where the part of a path is that a route has a name for.
-struct HTTPPart {
-	public const string name;
-	public const i64 start;
-	public const i64 length;
-}
-
 /// A request, which is the same for HTTP/1.1 and HTTP/2: for a client to send, or as a server got it.
 ///
 /// A server uses the object again for the next request, so its texts are made only when they are asked for.
@@ -453,12 +448,13 @@ public class HTTPRequest {
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
 	/// Who is asking, as something that runs before a route has found out.
-	public string? user = null;
+	public string? user { get; private set; } = null;
 	/// The address that the request came from, or null for one that didn't come over the network.
 	public SocketAddr? client = null;
-	private string? targetText;
+	private string targetText;
 	private MemoryRange<u8>? targetBytes = null;
-	private const Vector<HTTPPart> parts = Vector<HTTPPart>();
+	/// Where the part of a target with a name is, for a request that has a route.
+	private @send Function<HTTPPart?(string)>? partOf = null;
 
 	public HTTPRequest(HTTPMethod method, string target, HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.method = method;
@@ -469,20 +465,15 @@ public class HTTPRequest {
 	}
 
 	/// A request whose body is `bodyText` in UTF-8.
-	public static HTTPRequest withText(HTTPMethod method, string target, string bodyText, HTTPHeaders? headers = null) {
+	@send public static HTTPRequest withText(HTTPMethod method, string target, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPRequest(method, target, headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
 	/// What the request asks for, as it stands in the message: a path and what follows `?`, still with its percent signs.
-	public string target {
+	@send public string target {
 		get {
-			string? text = self.targetText;
-			if (text != null) {
-				return text;
-			}
-			string made = UTF8.decodeLossy(self.targetRange());
-			self.targetText = made;
-			return made;
+			MemoryRange<u8>? bytes = self.targetBytes;
+			return bytes == null ? self.targetText : UTF8.decodeLossy(bytes);
 		}
 		set {
 			self.targetText = value;
@@ -491,30 +482,23 @@ public class HTTPRequest {
 	}
 
 	/// The bytes of `target`.
-	MemoryRange<u8> targetRange() {
-		MemoryRange<u8>? bytes = self.targetBytes;
-		if (bytes != null) {
-			return bytes;
-		}
-		MemoryRange<u8> made = (self.targetText || "").toBytes();
-		self.targetBytes = made;
-		return made;
+	@send MemoryRange<u8> targetRange() {
+		return self.targetBytes || self.targetText.toBytes();
 	}
 
 	/// Makes this the object of the next request, whose target are these bytes. They have to stay as they are until the one after.
 	void startOver(HTTPMethod method, string version, MemoryRange<u8> target) {
 		self.method = method;
 		self.version = version;
-		self.targetText = null;
 		self.targetBytes = target;
 		self.headers.clear();
 		self.body = target.sliceTo(0);
 		self.user = null;
-		self.parts.clear();
+		self.partOf = null;
 	}
 
 	/// The target up to `?`, still with its percent signs.
-	public string path {
+	@send public string path {
 		get {
 			string target = self.target;
 			i64 mark = target.indexOf("?");
@@ -525,7 +509,7 @@ public class HTTPRequest {
 	/// The value of `name` behind the `?` of the target, or null if it isn't there. If it's there more than once, the first counts.
 	///
 	/// Throws an `HTTPError` with status 400 if what stands there makes no sense.
-	public string? query(string name) {
+	@send public string? query(string name) {
 		string target = self.target;
 		i64 mark = target.indexOf("?");
 		if (mark < 0) {
@@ -546,27 +530,27 @@ public class HTTPRequest {
 
 	/// The part of the path that the route calls `name`, without percent signs: `part("name")` for `/hello/{name}`. A route that says `{name}`
 	/// is only taken for a path that has it, so this throws only for a name that the route doesn't have.
-	public string part(string name) {
-		for each in self.parts {
-			if (each.name == name) {
-				return URL.percentDecode(UTF8.decodeLossy(self.targetRange().subrange(each.start, each.length)));
-			}
+	@send public string part(string name) {
+		@send Function<HTTPPart?(string)>? partOf = self.partOf;
+		HTTPPart? place = partOf == null ? null : partOf(name);
+		if (place != null) {
+			return URL.percentDecode(UTF8.decodeLossy(place.of(self.targetRange())));
 		}
 		throw InvalidArgumentError(f"the route of this request has no part '{name}'");
 	}
 
-	/// Forgets the parts of a route that turned out to be the wrong one.
-	void clearParts() {
-		self.parts.clear();
+	/// Notes who is asking.
+	void setUser(string? user) {
+		self.user = user;
 	}
 
-	/// Notes where the part of the target is that the route calls `name`.
-	void addPart(string name, i64 start, i64 length) {
-		self.parts.push(HTTPPart(name, start, length));
+	/// Notes the route, which says where the parts of the path are that it has names for.
+	void setRoute(HTTPRoute route) {
+		self.partOf = route.partOf;
 	}
 
 	/// The body as text. What isn't UTF-8 becomes U+FFFD.
-	public string bodyText() {
+	@send public string bodyText() {
 		return UTF8.decodeLossy(self.body);
 	}
 }
@@ -578,6 +562,8 @@ public class HTTPResponse {
 	public string reasonPhrase;
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
+	/// The file that the body is read from while it's sent, in place of `body`.
+	HTTPFileBody? file = null;
 
 	public HTTPResponse(i32 statusCode, string reasonPhrase = "", HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.version = version;
@@ -588,12 +574,20 @@ public class HTTPResponse {
 	}
 
 	/// A response whose body is `bodyText` in UTF-8.
-	public static HTTPResponse withText(i32 statusCode, string bodyText, HTTPHeaders? headers = null) {
+	@send public static HTTPResponse withText(i32 statusCode, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPResponse(statusCode, "", headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
+	/// A response with status 200 whose body is the whole file at `path`, which a server reads while it sends it. `type` is its media type, or
+	/// null for the one that goes with the end of its name.
+	///
+	/// `path` is taken as it is. For a path that comes from the request, `HTTPRoutes.files` checks what it leads to.
+	@send public static HTTPResponse withFile(string path, string? type = null) {
+		return HTTPFileBody.answer(path, type);
+	}
+
 	/// The body as text. What isn't UTF-8 becomes U+FFFD.
-	public string bodyText() {
+	@send public string bodyText() {
 		return UTF8.decodeLossy(self.body);
 	}
 }
