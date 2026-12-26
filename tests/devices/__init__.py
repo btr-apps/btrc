@@ -35,7 +35,9 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
-DEVICES = {"iphone": "iphone", "android": "android", "android-10": "android"}  # the module of each device
+DEVICES = {  # the module of each device
+    "iphone": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
+    "chrome-swiftshader": "chrome"}
 BUILD = """import json, os, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, target=sys.argv[3], processor=sys.argv[4])
