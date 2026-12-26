@@ -22,7 +22,7 @@ from tests import native_sdks  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 PROGRAM = """import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioStream, AudioStreamControls, AudioStreamStatus, VirtualAudioBackend};
-import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue, Task};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{State, StateList};
 import Library.Core.Time.Clock;
@@ -73,8 +73,9 @@ unittest.addModuleCleanup(STORE.cleanup)
 
 
 class EngineProgram(unittest.TestCase):
-    def run_lines(self, body: str) -> list[str]:
-        """Builds and runs a program, and returns the lines it prints. A leak or an error on its standard error fails."""
+    def run_lines(self, body: str, open_files: int = 256) -> list[str]:
+        """Builds and runs a program, and returns the lines it prints. A leak or an error on its standard error fails.
+        It can have `open_files` files open at once."""
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(
                 os.environ, {**native_sdks.host_audio(self, Path(raw)), "BTRC_REPORT": "fail"}):
             package = Path(raw) / "App"
@@ -84,7 +85,8 @@ class EngineProgram(unittest.TestCase):
             (package / "Main.btrc").write_text(PROGRAM + body)
             built = build(package, Path(STORE.name), jobs=2)
             self.assertEqual(built.diagnostics, [], built.diagnostics)
-            done = subprocess.run([built.executable], capture_output=True, text=True, timeout=120,
+            limited = ["sh", "-c", f'ulimit -n {open_files} && exec "$0"', built.executable]
+            done = subprocess.run(limited, capture_output=True, text=True, timeout=120,
                                   env={**os.environ, "TMPDIR": raw})
             self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
             return done.stdout.splitlines()

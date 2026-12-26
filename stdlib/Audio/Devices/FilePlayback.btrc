@@ -59,7 +59,7 @@ class PlaybackSignals {
 		self.reading.set(false);
 	}
 
-	/// How often there was no sound because the disk was too slow.
+	/// How often the sound was interrupted because the disk was too slow.
 	@noThrow @realtime @send i64 lateCount { get => self.late.get(); }
 
 	@noThrow @realtime @send void noteLate() {
@@ -176,6 +176,8 @@ class FileCallback implements IAudioCallback {
 	private const Slot<FileSound> before = Slot<FileSound>();
 	private i64 fadeLeft = 0;
 	private const i64 fadeFrames;
+	/// Whether the last block had less sound than it has room for.
+	private bool isLate = false;
 	/// When the last sample passes the speaker, or 0, and the jump whose end was told.
 	private i64 endTime = 0;
 	private i64 endTold = -1;
@@ -187,15 +189,27 @@ class FileCallback implements IAudioCallback {
 		self.fadeFrames = Math.max(i64(JUMP_SECONDS * sampleRate), 1);
 	}
 
-	/// Goes on with the sound of the last jump, if there is a new one. The one before it fades out.
+	/// Goes on with the sound of the last jump, if there is a new one. The one before it fades out, unless the stream has stopped
+	/// since it was heard.
 	@dsp private void takeNext() {
+		FileSound? playing = self.sounds.takeKept();
+		bool cuts = playing != null && playing.jump < self.signals.firstHeard;
+		if (cuts) {
+			FileSound? ending = self.before.take();
+			if (ending != null) {
+				self.sounds.leave(ending);
+			}
+			self.fadeLeft = 0;
+		}
 		FileSound? next = self.fadeLeft == 0 ? self.sounds.tryTakeNext() : null;
 		if (next == null) {
+			if (playing != null) {
+				self.sounds.put(playing);
+			}
 			return;
 		}
-		FileSound? playing = self.sounds.takeKept();
 		if (playing != null) {
-			if (playing.jump < self.signals.firstHeard) {
+			if (cuts) {
 				self.sounds.leave(playing);
 			} else {
 				self.before.put(playing);
@@ -238,9 +252,11 @@ class FileCallback implements IAudioCallback {
 				outLeft.tryCopyRange(done, playing.left, 0, count);
 				outRight.tryCopyRange(done, playing.right, 0, count);
 			}
-			if (isLate) {
+			if (isLate && !self.isLate) {
 				self.signals.noteLate();
+				self.calls.tellPlace();
 			}
+			self.isLate = isLate;
 			if (ending != null) {
 				if (self.fadeLeft == 0) {
 					self.sounds.leave(ending);

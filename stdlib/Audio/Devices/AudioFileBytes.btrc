@@ -12,10 +12,6 @@ public class AudioFileBytes implements IAudioBytes {
 		self.file = File.openRead(path);
 	}
 
-	@send ~AudioFileBytes() {
-		self.file.close();
-	}
-
 	public i64 length { get => self.file.fileInfo().size; }
 
 	public i64 readAt(i64 offset, MemoryRange<u8> buffer) {

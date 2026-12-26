@@ -28,10 +28,6 @@ class PlatformFileHandle {
 		self.filePath = path;
 	}
 
-	~PlatformFileHandle() {
-		self.fd.close();
-	}
-
 	private static PlatformFileHandle openChecked(string path, i32 flags, u32 mode) {
 		try {
 			return PlatformFileHandle(FileDescriptor(open(path, flags | i32(O_CLOEXEC()), mode)), path);

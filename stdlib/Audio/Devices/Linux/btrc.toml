@@ -143,7 +143,7 @@ symbols = [
 
 [native.bindings.resources]
 # "The lock needs to be held whenever you call any PipeWire function that uses an object associated with this loop", and the loop is
-# stopped "without the lock held" before it's freed (pipewire/thread-loop.h). It doesn't matter which thread does that.
+# stopped "without the lock (see below) held" before it's freed (pipewire/thread-loop.h). It doesn't matter which thread does that.
 # `PipeWireConnection` holds the lock, and lets go of the context and the loop once the loop has stopped.
 PwThreadLoop = { types = ["struct pw_thread_loop"], release = "pw_thread_loop_destroy", closes = false, send = true }
 PwLoop = { types = ["struct pw_loop"], ownership = "borrowed" }

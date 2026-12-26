@@ -47,8 +47,8 @@ symbols = [
 ]
 
 [native.bindings.resources]
-# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"). An event closes when neither
-# the app's thread nor the stream's has it any more.
+# "Kernel object handles are process specific" (Microsoft Learn, "Kernel Objects"), so any thread of the process can use one. An
+# event closes when neither the app's thread nor the stream's has it any more.
 WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = false, send = true }
 # Keeps the multithreaded apartment there without a thread in it. "You can call CoIncrementMTAUsage from one thread and
 # CoDecrementMTAUsage from another" (Microsoft Learn, "CoDecrementMTAUsage function").

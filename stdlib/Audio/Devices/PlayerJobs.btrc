@@ -46,6 +46,8 @@ class PlayerJobs {
 	private const IAudioReader reader;
 	private const PlaybackSignals signals;
 	private const MainSender<PlayerReport> reports;
+	/// The queue lives as long as this does, also when the main thread has dropped it: its last job closes the file.
+	private const UnstartedJobQueue<PlayerRequest> requests;
 	/// The audio thread's end is in the callback.
 	private const PlanSwitch<FileSound> sounds;
 	/// The end of the ring that sound goes in, for the last jump.
@@ -60,12 +62,13 @@ class PlayerJobs {
 	private const Vector<MemoryRange<f32>> sides;
 	private const Vector<(f32, f32)> gains;
 
-	PlayerJobs(@exclusive IAudioReader reader, @exclusive PlanSwitch<FileSound> sounds, PlaybackSignals signals, MainSender<PlayerReport> reports) {
+	PlayerJobs(@exclusive IAudioReader reader, @exclusive PlanSwitch<FileSound> sounds, PlaybackSignals signals, MainSender<PlayerReport> reports, UnstartedJobQueue<PlayerRequest> requests) {
 		Vector<MemoryRange<f32>> part = [];
 		self.reader = reader;
 		self.sounds = sounds;
 		self.signals = signals;
 		self.reports = reports;
+		self.requests = requests;
 		i64 partFrames = Math.max(i64(READ_AHEAD_SECONDS * reader.sampleRate) / READ_AHEAD_PARTS, 1);
 		self.partFrames = partFrames;
 		for (i64 c = 0; c < reader.channels; c += 1) {
@@ -194,7 +197,7 @@ class PlayerOpening {
 			PlaybackCalls calls = PlaybackCalls(() => !queue.add(PlayerRequest.ReadOn, JobPriority.Critical).isNone, () => !news.add(PlayerReport.Place).isNone, (i64 jump) => !news.add(PlayerReport.Ended(jump)).isNone);
 			FileCallback callback = FileCallback(sounds.takeReader(), self.playback, sampleRate, calls);
 			self.reports.send(PlayerReport.Opened(f64(reader.frameCount) / sampleRate, sampleRate));
-			PlayerJobs player = PlayerJobs(reader, sounds, self.playback, self.reports);
+			PlayerJobs player = PlayerJobs(reader, sounds, self.playback, self.reports, queue);
 			self.engine.open(AudioStreamConfig(output = AudioEndpoint(), sampleRate = sampleRate), callback);
 			return player;
 		} catch (IError broken) {

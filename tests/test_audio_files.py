@@ -217,6 +217,31 @@ f32 last(VirtualAudioBackend devices, i64 channel) {
 
 
 class PlayerTests(EngineProgram):
+    def test_a_player_that_ends_closes_its_file(self):
+        lines = self.run_lines(PLAYING + """
+import Library.Audio.Devices.AudioFileBytes;
+
+i64 lengthOf(string path) { return AudioFileBytes(path).length; }
+
+void main() {
+	string path = f"{Directory.makeTempDir()}/count.wav";
+	File.writeBytes(path, WAVCodec.encode(WAVAudio(8000, SampleFormat.I16, [MemoryRange.allocate<f32>(8000)])));
+	i64 sum = 0;
+	for (i64 i = 0; i < 1000; i += 1) { sum += lengthOf(path); }
+	Console.print(sum);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = engineOf(devices);
+	for (i64 i = 0; i < 100; i += 1) {
+		AudioPlayer player = audio.openFile(path);
+		until(devices, "an open file", () => player.duration > 0.0 || player.failure != "");
+		if (player.failure != "") { Console.print(player.failure); }
+		player.close();
+	}
+	Console.print("closed");
+}
+""", open_files=64)
+        self.assertEqual(lines, [str(1000 * 16044), "closed"])
+
     def test_a_file_plays_to_its_end_and_says_so_once(self):
         lines = self.run_lines(PLAYING + """
 void main() {
@@ -294,6 +319,75 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["0 true", "25", "0 true", "10 false", "0 0"])
+
+    def test_a_disk_that_is_too_slow_gives_silence_which_is_counted_and_then_the_next_sample(self):
+        lines = self.run_lines(PLAYING + """
+void main() {
+	string path = f"{Directory.makeTempDir()}/count.flac";
+	File.writeBytes(path, FLACCodec.encode(FLACAudio(8000, 24, [count(800000, 1)]), 4096));
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = engineOf(devices);
+	AudioPlayer player = audio.openFile(path);
+	player.play();
+	until(devices, "sound", () => frameOf(last(devices, 0)) > 1000);
+	// Every thread of the pool gets a job that takes until `free` is set, as if each waited for a disk.
+	Atomic<bool> free = Atomic<bool>(false);
+	JobQueue<i64> others = JobQueue<i64>(JobGroup(), 256, (i64 number, RunningJob job) => {
+		while (!free.get()) { Clock.sleepNanos(1000000); }
+	});
+	for (i64 i = 0; i < 256; i += 1) { others.add(i, JobPriority.Critical); }
+	devices.run(10.0);
+	Console.print(last(devices, 0));
+	i64 heard = 0;
+	for sample in devices.played("virtual", 0) { heard = Math.max(heard, frameOf(sample)); }
+	free.set(true);
+	until(devices, "sound again", () => frameOf(last(devices, 0)) > heard + 1000);
+	until(devices, "the count", () => player.gaps > 0);
+	i64 expected = -1;
+	i64 wrong = 0;
+	for sample in devices.played("virtual", 0) {
+		i64 frame = frameOf(sample);
+		if (frame < 1000) { continue; }
+		wrong += expected < 0 || frame == expected ? 0 : 1;
+		expected = frame + 1;
+	}
+	Console.print(f"{wrong} {player.gaps} '{player.failure}'");
+}
+""")
+        self.assertEqual(lines, ["0", "0 1 ''"])
+
+    def test_a_jump_is_heard_after_the_device_went_away_in_the_middle_of_the_last_one(self):
+        lines = self.run_lines(PLAYING + """
+void main() {
+	string path = f"{Directory.makeTempDir()}/count.flac";
+	File.writeBytes(path, FLACCodec.encode(FLACAudio(8000, 24, [count(800000, 1)]), 4096));
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 16);
+	AudioEngine audio = engineOf(devices);
+	AudioPlayer player = audio.openFile(path);
+	player.play();
+	for (i64 i = 0; i < 10; i += 1) {
+		i64 place = 1 + i % 2 * 50;
+		until(devices, f"sound {i}", () => player.sound.state == AudioStreamState.Running && last(devices, 0) != 0.0);
+		player.seconds.value = f64(place);
+		// Stops within the fade: the last sample is between two places then.
+		i64 end = Clock.monotonicNanos() + 2000000000;
+		bool isMixed = false;
+		while (!isMixed && Clock.monotonicNanos() < end) {
+			devices.run(0.0003);
+			f64 frame = f64(last(devices, 0)) * 8388608.0;
+			isMixed = frame > 20000.0 && frame < 230000.0 || frame > 265000.0 && frame < 395000.0;
+		}
+		if (!isMixed) { Console.print("missed the fade"); }
+		devices.unplug("virtual");
+		until(devices, f"a lost device {i}", () => player.sound.state != AudioStreamState.Running);
+		player.seconds.value = 30.0;
+		devices.plugIn(VirtualAudioBackend.device("virtual", 48000.0, 16, 0, 2, true));
+		until(devices, f"the next place {i}", () => frameOf(last(devices, 0)) > 240000 && frameOf(last(devices, 0)) < 260000);
+	}
+	Console.print("each place came");
+}
+""")
+        self.assertEqual(lines, ["each place came"])
 
     def test_a_file_that_is_missing_or_broken_says_why(self):
         lines = self.run_lines(PLAYING + """
