@@ -19,3 +19,8 @@ import Library.Testing.{Expect, Test};
 	Test.needs(TestNeed.Android);
 	Expect.isTrue(PlatformInfo.current().target == TargetOS.Android);
 }
+
+@test void runsOnWindows() {
+	Test.needs(TestNeed.Windows);
+	Expect.isTrue(PlatformInfo.current().target == TargetOS.Windows);
+}

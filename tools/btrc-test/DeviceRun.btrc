@@ -28,6 +28,8 @@ const i64 USUAL_MILLISECONDS = 2000;
 			return "android";
 		case "Browser":
 			return "chrome";
+		case "Windows":
+			return "windows";
 		default:
 			return null;
 	}

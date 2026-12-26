@@ -23,7 +23,8 @@ from tests.devices import HOME, Streams, device, started  # noqa: E402
 
 # What a target has on none of its devices, by the name of a TestNeed.
 LACKS = {"web": {"Sockets": "a page has no sockets", "Folders": "a page has no folders, and its files have no links, owners, modes or times",
-                 "POSIX": "a page has no processes, no environment and no POSIX", "ChildProcesses": "a page has no processes, no environment and no POSIX"}}
+                 "POSIX": "a page has no processes, no environment and no POSIX", "ChildProcesses": "a page has no processes, no environment and no POSIX"},
+         "windows": {"POSIX": "Windows has no functions of POSIX"}}
 ERROR = re.compile(r"(?m)^(\S+\.btrc):\d+(?::\d+)?: error .*$")
 
 
