@@ -28,7 +28,7 @@ class PlatformPoller {
 	/// What is added to it.
 	private const MemoryRange<u8> one;
 
-	PlatformPoller(AtomicArray<i64> handles, PlaceLocks locks) {
+	PlatformPoller(AtomicArray<i64> handles) {
 		MemoryRange<u8> one = MemoryRange.allocate<u8>(8);
 		Bytes.writeU64LE(one, 0, 1);
 		self.one = one;
@@ -68,6 +68,15 @@ class PlatformPoller {
 			control(self.epoll, EPOLL_CTL_MOD(), handle, (u64(use) << 32) | u64(place), EPOLLIN() | EPOLLRDHUP() | EPOLLOUT());
 		}
 		return 0;
+	}
+
+	/// Only Windows has answers to read.
+	@send i64 answered(i64 place, bool wantsRead) {
+		return 0;
+	}
+
+	@send bool endQuestion(i64 place) {
+		return false;
 	}
 
 	@noThrow @send void remove(i64 handle, u32 place) {

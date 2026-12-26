@@ -2,13 +2,13 @@
 
 import Library.Core.Concurrency.{Atomic, BlockingQueue};
 import Library.Core.Memory.Runtime;
-import Library.Core.Time.Clock;
+import Library.Core.Time.{Clock, Duration};
 import Library.System.Poller;
 import SystemChecks.Checks;
 
 /// Many threads ask for calls of one place, which counts without a lock, so a call that ran beside another would be seen.
 void checkOneAtATime(Checks check, bool usesPool) {
-	string who = usesPool ? "the pool" : "whoever asks";
+	string who = usesPool ? "the pool" : "the poller's own thread and whoever calls";
 	const i64 CALLS = 2000;
 	Vector<i64> threads = [0, 1, 2, 3, 4, 5, 6, 7];
 	const i64 all = threads.length * CALLS;
@@ -30,7 +30,11 @@ void checkOneAtATime(Checks check, bool usesPool) {
 			i64 start = Runtime.allocationCount();
 			for (i64 i = 0; i < CALLS; i += 1) {
 				asked.add(1);
-				poller.place(0).call();
+				if (i % 2 == 0) {
+					poller.place(0).call();
+				} else {
+					poller.place(0).callHere();
+				}
 			}
 			made.add(Runtime.allocationCount() - start);
 		}
@@ -43,6 +47,31 @@ void checkOneAtATime(Checks check, bool usesPool) {
 	check.that(together.get() == 0, f"{who}: a place is never called twice at once: {together.get()}");
 	check.that(seen.get() == all, f"{who}: the last call sees all that was asked for: {seen.get()} of {all}");
 	check.that(made.get() == 0, f"{who}: asking for a call allocates nothing: {made.get()}");
+}
+
+/// `call` never runs the owner's function on the thread that asks, so that thread waits for nothing in it. `callHere` does, and has done it
+/// when it returns.
+void checkWhoCalls(Checks check, bool usesPool) {
+	BlockingQueue<bool> goesOn = BlockingQueue<bool>();
+	BlockingQueue<bool> ended = BlockingQueue<bool>();
+	Atomic<i64> done = Atomic<i64>(0);
+	Poller poller = Poller(2, (place, ready) => {
+		if (place.index == 0) {
+			ended.push(goesOn.popWithin(SOON_MILLIS * NANOS_PER_MILLI) == true);
+		} else {
+			done.add(1);
+		}
+		return PollInterest.Nothing;
+	}, usesPool = usesPool);
+	try {
+		poller.place(1).callHere();
+		check.that(done.get() == 1, "callHere has called the place when it returns");
+		poller.place(0).call();
+		goesOn.push(true);
+		check.that(ended.pop() == true, "call goes on before the owner's function has ended");
+	} finally {
+		poller.close();
+	}
 }
 
 /// Without the pool a call waits for nobody, even if all of the pool's threads wait for it.
@@ -142,6 +171,8 @@ public void checkPoller(Checks check) {
 	});
 	checkOneAtATime(check, true);
 	checkOneAtATime(check, false);
+	checkWhoCalls(check, true);
+	checkWhoCalls(check, false);
 	checkBusyPool(check);
 	checkTimes(check);
 	checkErrors(check);
