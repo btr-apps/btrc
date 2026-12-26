@@ -66,7 +66,8 @@ Font roleOf(UIView label) {
 }
 
 /// Asks a table with two groups for its numbers, in a window of its own in `scene`. It has to be shown for that, in the view of a
-/// controller, since iOS 27 gives the rows their margins and round corners only then. It's hidden again before the display shows anything.
+/// controller, since iOS 27 gives the rows their margins and round corners only then: without the controller, which does nothing else here,
+/// they have neither. The window is hidden again before the display shows anything.
 GroupNumbers measureGroups(UIWindowScene? scene) {
 	UIView? made = UITableView_alloc();
 	UIView? pane = scene != null ? UIWindow_alloc() : UIWindow_new();

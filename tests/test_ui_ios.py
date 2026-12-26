@@ -1,5 +1,5 @@
-"""One app on an iPhone in the simulator: what its controls, its undo and its list do when a person uses them. And its two windows on
-an iPad.
+"""One app on iPhones with iOS 26 and iOS 27 in the simulator: what its controls, its undo and its list do when a person uses them, and
+how its form looks. And its two windows on an iPad.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_ui_ios
 """
@@ -15,11 +15,13 @@ ROWS = 100_000
 
 
 class TestPhone(unittest.TestCase):
+    phone = "iphone"
+
     @classmethod
     def setUpClass(cls):
-        if why := device("iphone").missing():
+        if why := device(cls.phone).missing():
             raise unittest.SkipTest(why)
-        cls.done = run_on("iphone", APP, [ROWS])
+        cls.done = run_on(cls.phone, APP, [ROWS])
         said = [line[2:].partition(": ") for line in cls.done.output.splitlines() if line.startswith("> ")]
         cls.said = {step: words for step, _, words in said}
 
@@ -48,7 +50,7 @@ class TestPhone(unittest.TestCase):
 
     def test_a_screen_reader_finds_each_row_also_after_its_cell_shows_another(self):
         """It keeps the element that it stands on, whose row can go out of the window meanwhile."""
-        done = run_on("iphone", APP, [ROWS, "reader"])
+        done = run_on(self.phone, APP, [ROWS, "reader"])
         self.assertEqual(done.exit, 0, done.output)
         self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
             "top: Row 1, Row 2",
@@ -57,6 +59,22 @@ class TestPhone(unittest.TestCase):
             "forty places: all rows true, the one left behind says nothing",
             "top again: Row 2",
         ], done.output)
+
+
+    def test_a_form_has_round_groups_with_room_around_and_in_them(self):
+        """UIKit tells a program the shape of a group only while a table is shown in the view of a controller, from iOS 27 on."""
+        done = run_on(self.phone, APP, [ROWS, "form"])
+        self.assertEqual(done.exit, 0, done.output)
+        found = re.search(r"^> form: margins (\d+) and (\d+), room (\d+) and (\d+), corner (\d+)$", done.output, re.MULTILINE)
+        self.assertIsNotNone(found, done.output)
+        left, right, before, after, corner = map(int, found.groups())
+        self.assertEqual(left, right, found[0])
+        self.assertGreaterEqual(min(left, before, after), 12, found[0])
+        self.assertGreaterEqual(corner, 6, found[0])
+
+
+class TestPhone27(TestPhone):
+    phone = "iphone27"
 
 
 class TestPad(unittest.TestCase):

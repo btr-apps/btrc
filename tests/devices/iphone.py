@@ -1,5 +1,5 @@
-"""An iPhone and an iPad in Apple's simulator, on a Mac with Xcode. Each takes a gigabyte or more, so everyone who needs one
-shares these two.
+"""Two iPhones and an iPad in Apple's simulator, on a Mac with Xcode. Each takes a gigabyte or more, so everyone who needs one
+shares these three.
 
 Its programs are processes of this Mac, so their folder is an ordinary one. A program that uses UIKit is installed and
 launched as an app, one at a time, because only one is on the screen. `tools/apple-app` makes the app, and one that it has made runs as it is.
@@ -24,7 +24,9 @@ from pathlib import Path
 from . import ROOT, Device, Streams, alone, made, through, wait
 
 PHONE, KIND = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType"
-MODELS = {"iphone": (PHONE, f"{KIND}.iPhone-17e"), "ipad": ("btrc-step3-ipad", f"{KIND}.iPad-Pro-11-inch-M5-12GB")}
+MODELS = {  # `iphone` has iOS 26 and `iphone27` has iOS 27, which draws some controls in another way
+    "iphone": (PHONE, f"{KIND}.iPhone-17e"), "iphone27": ("btrc-step3-iphone27", f"{KIND}.iPhone-18-Pro"),
+    "ipad": ("btrc-step3-ipad", f"{KIND}.iPad-Pro-11-inch-M5-12GB")}
 OLDEST = "17.0"  # the version of iOS that spec/targets/ios.btrd is for
 NOTE_EXITSTATUS = 0x04000000  # of sys/event.h: a program that this one didn't start tells its exit status too
 # Runs in the program before its `main`. It goes to the program's folder, and for an app it also takes the file for the

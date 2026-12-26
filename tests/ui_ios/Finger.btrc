@@ -262,6 +262,19 @@ struct Finger {
 		return UIView_convertRect_toView(view, UIView_bounds(view), self.window).origin.y;
 	}
 
+	/// How far below the top of the window the middle of the label `text` is.
+	f64 middleOf(string text) {
+		for view in self.views {
+			if (class_getName(object_getClass(view)) == "UILabel" && textFromUIKit(UILabel_text(view)) == text) {
+				return self.topOf(view) + UIView_bounds(view).size.height / 2.0;
+			}
+		}
+		throw StateError(f"there's no label '{text}'");
+	}
+
+	/// How wide the window is.
+	f64 width { get => UIView_bounds(self.window).size.width; }
+
 	/// The texts of all labels that begin with `start`, from the top to the bottom. The ones outside of the window aren't there.
 	Vector<string> textsWith(string start) {
 		f64 bottom = UIView_bounds(self.window).size.height;
