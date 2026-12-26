@@ -29,7 +29,7 @@ from pathlib import Path
 
 from tests import real_headers
 
-from . import ROOT, Device, Streams, Unsettled, preparing
+from . import ROOT, Device, Streams, Unsettled, alone, preparing
 
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
@@ -48,7 +48,8 @@ def words(*more: str) -> list:
 
 def ssh(command: str, *before: str, input: Path = Path(os.devnull)) -> str:
     """Runs a command of PowerShell in the guest, or with `before` what ssh itself does with these options."""
-    shared = ("-oControlMaster=auto", f"-oControlPath={GUEST / 'way'}", "-oControlPersist=60")
+    # The ways to ports last as long as this connection, also while the only program that uses one waits or does nothing for a long time.
+    shared = ("-oControlMaster=auto", f"-oControlPath={GUEST / 'ways'}", "-oControlPersist=14400", "-oServerAliveInterval=30")
     with input.open("rb") as source:
         done = subprocess.run([*words(*shared, *before), *[command][:len(command)]], stdin=source, capture_output=True, timeout=BUSY)
     if done.returncode:
@@ -136,17 +137,29 @@ class Guest(Device):
     @contextlib.contextmanager
     def reaching(self, ports: set[tuple[str, int]]):
         """Inside of `with`, these TCP ports of 127.0.0.1 in the guest lead to the same ones of this computer."""
-        ways = [f"127.0.0.1:{port}:127.0.0.1:{port}" for kind, port in sorted(ports) if kind == "tcp"]
-        if ways:
-            ssh("exit 0")  # the connection that they become a part of
-        for way in ways:
-            ssh("", "-O", "forward", "-R", way)
-        try:
+        with contextlib.ExitStack() as opened:
+            for kind, port in sorted(ports):
+                if kind == "tcp":
+                    opened.enter_context(self.way(port))
             yield
-        finally:
-            for way in ways:
-                with contextlib.suppress(RuntimeError):
-                    ssh("", "-O", "cancel", "-R", way)
+
+    @contextlib.contextmanager
+    def way(self, port: int):
+        """Of the programs that use the same port at the same time, as a server and its client do, the first opens the way and the last closes it."""
+        way, changing = f"127.0.0.1:{port}:127.0.0.1:{port}", self.home / "ways" / f"{port}-changes"
+        changing.parent.mkdir(parents=True, exist_ok=True)
+        with changing.with_name(f"{port}-users").open("w") as users:
+            with alone(changing):
+                if taken(users):
+                    ssh("exit 0")  # the connection that it becomes a part of
+                    ssh("", "-O", "forward", "-R", way)
+                fcntl.flock(users, fcntl.LOCK_SH)
+            try:
+                yield
+            finally:
+                with alone(changing), contextlib.suppress(RuntimeError):
+                    if taken(users):
+                        ssh("", "-O", "cancel", "-R", way)
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str],
             place: str = ".", there: str = "") -> int:
