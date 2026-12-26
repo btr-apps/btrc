@@ -12,6 +12,8 @@ const f32 CORNER_END = 1.52866;
 const f32 CORNER_ROOM = 0.52866;
 /// How many standard deviations of a shadow are looked at. The rest is a third of one step of a color.
 const f32 SHADOW_REACH = 3.0;
+/// How far apart the places are that a blurred letter is a sum of, in standard deviations.
+const f32 BLUR_STEP = 0.55;
 const f32 HALF_ROOT = 0.70710678;
 const f32 GAUSS_SCALE = 0.39894228;
 
