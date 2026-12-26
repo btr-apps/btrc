@@ -1,6 +1,7 @@
 """Chrome without a window: `chrome` draws with this computer's GPU, and `chrome-swiftshader` with SwiftShader, which is a
 GPU in software. A program has threads there. In `chrome-one-thread` it has none, as in a page that the browser doesn't
-isolate. Each run has a browser and a profile of its own, never the person's.
+isolate. Each run has a browser and a profile of its own, never the person's. A page that asks for the microphone or the
+camera gets made-up ones, which beep and show a clock.
 """
 
 from __future__ import annotations
@@ -18,6 +19,9 @@ from .page import Page
 VULKAN = "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE", "--use-angle=vulkan"
 GPUS = {"chrome": VULKAN, "chrome-one-thread": VULKAN,
         "chrome-swiftshader": ("--use-webgpu-adapter=swiftshader", "--enable-unsafe-swiftshader", "--use-angle=swiftshader")}
+
+# What Chrome calls the words of `[app.asks]`. It has none for photos, which a page gets only from a person who chooses them.
+PERMISSIONS = {"microphone": "microphone", "camera": "camera", "location": "geolocation", "notifications": "notifications"}
 
 
 class Web(Device):
@@ -51,14 +55,20 @@ class Web(Device):
 
 
 class Browser(Web):
+    says_no_to = PERMISSIONS
+
     def missing(self) -> str:
         return "there is no Chrome" if web_chrome.find_chrome() is None else "" if real_headers.zig() else "a program for the web needs zig"
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         os.environ.setdefault("BTRC_CHROME_HOME", str(HOME))
+        made_up = ["--use-fake-device-for-media-stream"] if {"microphone", "camera"} & self.asks.keys() else []
         gpu = () if GPUS[self.name] is VULKAN and sys.platform == "darwin" else GPUS[self.name]  # Metal needs no words
         with (Page(program, arguments, room, memory=4 << 30) as page,
-              web_chrome.Chrome(1000, 700, 1.0, timeout + 60, "--enable-unsafe-webgpu", *gpu) as chrome):
+              web_chrome.Chrome(1000, 700, 1.0, timeout + 60, "--enable-unsafe-webgpu", *gpu, *made_up) as chrome):
+            for word in self.asks.keys() & PERMISSIONS.keys():
+                chrome.send("Browser.setPermission", permission={"name": PERMISSIONS[word]}, origin="/".join(page.url.split("/")[:3]),
+                            setting="denied" if word in self.refuses else "granted")
             chrome.open(page.url)
             return page.result(timeout, streams, chrome.told)
 

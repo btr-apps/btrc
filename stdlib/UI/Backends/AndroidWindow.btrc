@@ -5,7 +5,7 @@
 import Library.Geometry.Rect;
 import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.AndroidLook;
+import Library.UI.Backends.{AndroidContrast, AndroidLook};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Values;
 
@@ -25,6 +25,8 @@ struct AndroidWindowEvents {
 	const Function<void()> laidOut;
 	/// A person goes back while something is open that it closes.
 	const @ui Function<void()> wentBack;
+	/// The person wants another contrast.
+	const Function<void()> recolored;
 }
 
 class AndroidWindow {
@@ -36,6 +38,7 @@ class AndroidWindow {
 	const AndroidView root;
 	private const AndroidLayouts layouts;
 	private const AndroidInsets insets;
+	private const AndroidContrast contrast;
 	AndroidWindowEvents? events = null;
 	/// In pixels, or 0 before the first layout.
 	private i64 width = 0;
@@ -76,6 +79,10 @@ class AndroidWindow {
 			@weak(self)?.takeCovers(now);
 		});
 		self.insets = insets;
+		AndroidContrast contrast = AndroidContrast(contextOf(window), () => {
+			@weak(self)?.takeContrast();
+		});
+		self.contrast = contrast;
 		View_addOnLayoutChangeListener(root, layouts);
 		View_setOnApplyWindowInsetsListener(root, insets);
 	}
@@ -90,6 +97,13 @@ class AndroidWindow {
 			if (isNew) {
 				quietly(events.resized);
 			}
+		}
+	}
+
+	@noThrow private void takeContrast() {
+		AndroidWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.recolored);
 		}
 	}
 
@@ -114,10 +128,11 @@ class AndroidWindow {
 	/// Shows the ground of the window and the symbols of the system in the colors of `look`.
 	void setLook(AndroidLook look) {
 		View_setBackgroundColor(self.root, argbOf(look.colorOf(Ink.Canvas)));
-		View_setSystemUiVisibility(self.root, look.mode == ThemeMode.Light ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
+		View_setSystemUiVisibility(self.root, look.isLight ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
 	}
 
 	Context context { get => contextOf(self.window); }
+	bool hasHighContrast { get => self.contrast.isHigh; }
 
 	/// The display that the window is on.
 	private Display? display {
@@ -227,6 +242,7 @@ class AndroidWindow {
 		} catch (IError ignored) {}
 		self.layouts.close();
 		self.insets.close();
+		self.contrast.close();
 	}
 }
 
