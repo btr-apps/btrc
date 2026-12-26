@@ -689,43 +689,18 @@ void main() {
 """, deps=("Library.Core", "Library.System", "Library.Net"))
         self.assertEqual(lines, ["true"] * 28)
 
-    def test_live_tcp_udp_unix_loopback_and_dns(self):
-        lines = _run_prog("""import Library.Core.Concurrency.Task;
-import Library.Net.DNS;
+    def test_live_tcp_udp_loopback_and_dns(self):
+        lines = _run_prog("""import Library.Net.DNS;
 import Library.Net.HTTP;
 import Library.Net.IPAddr;
 import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.UDP;
-import Library.Net.UnixSocket;
 import Library.System.Directory;
 import Library.Core.Errors.ErrorCodes;
 import Library.Core.Errors.HostErrors;
 import Library.System.File;
 import Library.System.Path;
-
-bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
-	Task<bool> t = spawn(() => {
-		cli.sendLine("worker-line");
-		MemoryRange<u8>? fr = cli.recvFrame(1024, null);
-		if (fr != null) {
-			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
-		}
-		return false;
-	});
-	string? got = null;
-	bool workerOk = false;
-	try {
-		got = srv.recvLine(1024, null);
-		srv.sendFrame("reply".toBytes());
-	} catch (IError error) {
-		srv.disconnect();
-		throw error;
-	} finally {
-		workerOk = t.join();
-	}
-	return workerOk && got == "worker-line";
-}
 
 void main() {
 	// 1. Unified parse / tryParse on IPv4Addr, IPv6Addr, IPAddr, SocketAddr
@@ -848,8 +823,41 @@ void main() {
 			Console.print(d2.bodyText() == "reply:hello-udp-123" && d2.sender == srvAddr);
 		} finally { uCli.close(); }
 	} finally { uSRV.close(); }
+}
+""", deps=("Library.Core", "Library.System", "Library.Net"), run_in_tempdir=True)
+        self.assertEqual(lines, ["true"] * 17)
 
-	// 4. Relocated Library.Net.UnixSocket live AF_UNIX line + binary frame round-trip + auto-unlink
+    def test_live_unix_loopback(self):
+        lines = _run_prog("""import Library.Core.Concurrency.Task;
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
+import Library.Net.UnixSocket;
+import Library.System.File;
+
+bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
+	Task<bool> t = spawn(() => {
+		cli.sendLine("worker-line");
+		MemoryRange<u8>? fr = cli.recvFrame(1024, null);
+		if (fr != null) {
+			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
+		}
+		return false;
+	});
+	string? got = null;
+	bool workerOk = false;
+	try {
+		got = srv.recvLine(1024, null);
+		srv.sendFrame("reply".toBytes());
+	} catch (IError error) {
+		srv.disconnect();
+		throw error;
+	} finally {
+		workerOk = t.join();
+	}
+	return workerOk && got == "worker-line";
+}
+
+void main() {
 	string sockPath = "btrc_net_unix.sock";
 	UnixListener uListener = UnixListener.bind(sockPath);
 	bool unixOk = false;
@@ -863,7 +871,7 @@ void main() {
 					string? gotLine = uServer.recvLine(1024, 2000);
 					uServer.sendFrame("bin-frame-42".toBytes());
 					MemoryRange<u8>? gotFrame = uClient.recvFrame(1024, 2000);
-					// Also verify -1 blocking delegation on read/recvLine/recvFrame and @send ops from worker thread.
+					// Also verify calls without a limit on read/recvLine/recvFrame and @send ops from worker thread.
 					uClient.sendLine("neg-timeout-line");
 					string? gotNegLine = uServer.recvLine(1024, null);
 					uServer.sendFrame("neg-timeout-frame".toBytes());
@@ -883,7 +891,7 @@ void main() {
 	Console.print(unixOk && !File.exists(sockPath));
 }
 """, deps=("Library.Core", "Library.System", "Library.Net"), run_in_tempdir=True)
-        self.assertEqual(lines, ["true"] * 18)
+        self.assertEqual(lines, ["true"])
 
     def test_http_round1_smuggling_and_ctl_hardening(self):
         lines = _run_prog("""import Library.Net.HTTP;

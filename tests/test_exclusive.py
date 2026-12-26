@@ -554,8 +554,8 @@ class Exclusive(Programs):
             Console.print("end");""", before=ENDING)
 
     def test_a_variable_gets_what_was_made_of_its_own_object(self):
-        self.prints(["ended", "b", "ended", "round 0", "ended", "round 1", "ended", "branch", "ended", "ended", "c", "failed", "8", "end",
-                     "ended", "ended"], """
+        self.prints(["ended", "b", "ended", "round 0", "ended", "round 1", "ended", "branch", "ended", "ended", "c", "failed", "8",
+                     "ended", "refused", "end", "ended", "ended"], """
             Item item = Item("a");
             item = renamed(item, "b");
             Console.print(item.name);
@@ -573,8 +573,11 @@ class Exclusive(Programs):
             sealed = same(sealed);
             both += sealed.length();
             Console.print(both);
+            Item other = Item("other");
+            try { other = refused(other); } catch (IError error) { Console.print(error.message()); }
             Console.print("end");""", before=ENDING + """
 @exclusive Item renamed(@exclusive Item old, string name) { return Item(name); }
+@exclusive Item refused(@exclusive Item old) { throw InvalidArgumentError("refused"); }
 @exclusive Sealed same(@exclusive Sealed sealed) { return sealed; }
 """)
 

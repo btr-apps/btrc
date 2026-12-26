@@ -4,10 +4,9 @@ import re
 from dataclasses import replace
 
 from . import bind_params as bparams, bind_shared as bshare, bind_rules as br
-from .bind_c_decl import parse_variadic_types
 from .bind_const import c_number
-from .bind_eval import parse_const_int
-from .bind_shared import check_bind
+from .bind_headers import types_of
+from .bind_shared import check_bind, whole
 from .bind_resources import STRUCT_KINDS
 from .conventions import BoundFunc, BoundParam, RawFunc, RawParam, RawTypeRef
 
@@ -38,9 +37,7 @@ def c_name(cls, ref: RawTypeRef) -> str:
 def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
     """The C type of each field of a struct that the headers show, and as `in.x` those of a struct inside it."""
     found = {}
-    for each in br.fields_of(_in_c(cls, record), cls.unit):
-        if each.bits is not None:
-            continue
+    for each in (field for field in br.fields_of(_in_c(cls, record), cls.unit) if field.bits is None):
         ref = found[each.name] = cls._resolve_alias(each.type)
         if not ref.pointers and ref.array_len is None:
             found |= {f"{each.name}.{name}": inner for name, inner in _fields_of(cls, ref).items()}
@@ -71,7 +68,7 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
         if rule:
             check_bind(not all(map(bparams.C_FIELD_RE.match, (rule["table"], rule["first"]))),
                        f"the methods of '{of}' have an invalid 'table' or 'first'")
-            table = parse_variadic_types([rule["functions"]], cls.conv)[0].type
+            table = types_of([rule["functions"]], cls.conv)[0]
             where = f"{rule['record']} *", f"{field}{rule['table']}", f"{field}{rule['first']}"
         elif stated:
             continue
@@ -85,7 +82,7 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
         found = _fields_of(cls, table).get(method)
         if found is not None and (fn := br.function_of(found, cls.unit)) and fn.params:
             _, *params = fn.params
-            if params and params[0].name in cls.conv.syntax_set("result_address"):
+            if params and params[0].name in cls.conv.syntax_union("result_address"):
                 fn, params = replace(fn, result=replace(fn.result, raw=fn.result.base, pointers=0)), params[1:]
             return replace(fn, name=name, params=[replace(fn.params[0], type=own), *params], method=dict(zip(
                 ("object", "table", "first", "functions", "entry"),
@@ -111,7 +108,7 @@ def stands_for(cls, name: str, ref: RawTypeRef) -> bool:
     """Whether an object of the C type `name` is one of the type of `ref` too: its functions begin with the other's.
     The class `name` of a struct is, if C code can have the address of the struct for `ref`."""
     known = next((spec["cType"] for spec in cls.conv.handles if spec.get("name") == name and "cType" in spec), "")
-    if known and starts_with(cls, replace(parse_variadic_types([known], cls.conv)[0].type, pointers=0), ref):
+    if known and starts_with(cls, replace(types_of([known], cls.conv)[0], pointers=0), ref):
         return True
     base, own = (list(_fields_of(cls, next(iter(_fields_of(cls, each).values()), RawTypeRef("", ""))))
                  for each in (ref, RawTypeRef(f"{name} *", name, 1)))
@@ -122,8 +119,8 @@ def _check_types(cls, what: str, fn: RawFunc, cb: dict) -> None:
     """Refuses the callback `cb` for `what`, the function `fn` of a header, unless both have the same C types."""
     check_bind(fn.variadic, f"{what} takes any number of arguments, which no callback does")
     named = br.function_named(cb.get("sig-type", ""), cls.unit)
-    own = [named.result, *(p.type for p in named.params)] if named else [p.type for p in parse_variadic_types(
-        [cb.get("c-result", "") or cls._mp("rawVoid"), *(p.get("c-type", "") for p in cb.get("params", ()))], cls.conv)]
+    own = [named.result, *(p.type for p in named.params)] if named else types_of(
+        [cb.get("c-result", "") or cls._mp("rawVoid"), *(p.get("c-type", "") for p in cb.get("params", ()))], cls.conv)
     names = [[c_name(cls, each) for each in refs] for refs in ([fn.result, *(p.type for p in fn.params)], own)]
     (gives, *takes), (result, *params) = names
     check_bind(gives != result, f"{what} gives {gives}, not {result}")
@@ -138,13 +135,13 @@ def _struct_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
     own = call.get("ctx", "").partition(".")[2]
     ref, unit, empty = points, cls.unit, cls.surf.part("host", "leftOut")
     if "fn-c-type" in call:
-        ref = cls._resolve_alias(parse_variadic_types([call["fn-c-type"]], cls.conv)[0].type)
+        ref = cls._resolve_alias(types_of([call["fn-c-type"]], cls.conv)[0])
     record, values, fields = br.format_c_abi(ref.base, ref.c_tag, ""), call.get("values", {}), _fields_of(cls, ref)
     check_bind(not fields, f"'{call['fn']}' of '{call['symbol']}' is in no structure '{record}' that the headers show")
     check_bind(points.pointers != 1 or not points.is_const, f"C can write to '{param}' of '{call['symbol']}'")
     for each in filter(None, (field, own, *values)):
         check_bind(each not in fields, f"'{record}' has no field '{each}'")
-    room = parse_variadic_types([cls.surf.part("cb", "cVoidPtr")], cls.conv)[0].type
+    room = types_of([cls.surf.part("cb", "cVoidPtr")], cls.conv)[0]
     check_bind(own in values or bool(own) and c_name(cls, fields[own]) != c_name(cls, room),
                f"'{own}' of '{record}' has no room for the callback's own value")
     given = fields[field]
@@ -164,7 +161,7 @@ def _struct_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
         limits = cls.surf.ranges.get(cls.conv.type_maps.get(fields[name].raw, {}).get("to"))
         check_bind(limits is None, f"'{name}' of '{record}' is no number")
         known = unit.consts.get(str(value))
-        number = value if type(value) is int else parse_const_int(known.value if known else "")
+        number = value if type(value) is int else whole(known.value if known else "")
         check_bind(number is None, f"'{value}' is no whole number that the headers define")
         check_bind(not limits[0] <= number <= limits[1], f"{value} doesn't fit in '{name}' of '{record}'")
         rest += f", .{name} = {c_number(cls.surf, number)}"

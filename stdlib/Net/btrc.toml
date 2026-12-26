@@ -5,6 +5,17 @@ stdlib = ["Library.Core", "Library.Crypto", "Library.System", "Library.Interop.P
 
 # The files of each system and the bindings to its headers, for Library.Net.
 
+[[native.bindings]]
+module = "Library.Net.RawHTTPWeb"
+os = ["web"]
+conventions = "web"
+idl = ["tables/web_http.webidl"]
+symbols = [
+	"XMLHttpRequest.constructor", "XMLHttpRequest.open", "XMLHttpRequest.setRequestHeader", "XMLHttpRequest.setTimeout",
+	"XMLHttpRequest.setResponseType", "XMLHttpRequest.send", "XMLHttpRequest.status", "XMLHttpRequest.statusText", "XMLHttpRequest.response",
+	"XMLHttpRequest.getAllResponseHeaders",
+]
+
 [[platform.modules]]
 module = "Library.Net.NetSocketBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]

@@ -6,13 +6,15 @@ From the repository root:
 
 from __future__ import annotations
 
+import hashlib
+import marshal
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from btrc import bind_gen, bind_pp, bind_scan, build, conventions, jobs, live, manifest, packages, store
+from btrc import bind_gen, bind_headers, build, conventions, jobs, live, manifest, packages, store
 from manifests import manifest as make_manifest
 
 
@@ -43,13 +45,17 @@ class TestEngineSecurityHardening(unittest.TestCase):
     def test_each_part_of_a_state_is_checked_before_it_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root, file = Path(folder), Path(folder, "state")
-            one, other = (build.packed({"build": n}, ["graph", n]) for n in (1, 2))
+            pieces = [{name: (data := marshal.dumps([name, n]), hashlib.sha256(data).digest()) for name in "ab"} for n in (1, 2)]
+            one, other = (build.packed({"build": n}, ["stale", n], each) for n, each in enumerate(pieces, 1))
             for n, state in enumerate((one, other), 1):
                 store.write(build.state_key(root, state), b"")
                 file.write_bytes(state)
-                self.assertEqual(build.kept(file, True, root), ({"build": n}, ["graph", n]))
-            front = build.HEAD + int.from_bytes(one[len(build.FORM):len(build.FORM) + 8])
-            wrong = {f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(len(one))}
+                front, (rest, found) = build.kept(file, True, root)
+                self.assertEqual((front, rest), ({"build": n}, ["stale", n]))
+                self.assertEqual([build.opened(each) for each in found.values()], [["a", n], ["b", n]])
+            front, end = build.HEAD + int.from_bytes(one[len(build.FORM):len(build.FORM) + 8]), len(one) - sum(
+                len(data) for data, _ in pieces[0].values())
+            wrong = {f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(end)}
             wrong |= {"the rest of another": one[:front] + other[front:], "the front of another": other[:front] + one[front:],
                       "a part missing": one[:-1], "something behind it": one + b"X"}
             with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on a wrong state")):
@@ -59,6 +65,17 @@ class TestEngineSecurityHardening(unittest.TestCase):
                         self.assertEqual(build.kept(file, True, root), (None, None))
                         if state[:front] != one[:front] and state[:front] != other[:front] or len(state) != len(one):
                             self.assertEqual(build.kept(file, False, root), (None, None))
+            # The index, which the front's hash covers, has the hash of each piece.
+            for what, state in {**{f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(end, len(one))},
+                                "the pieces of another": one[:end] + other[end:]}.items():
+                file.write_bytes(state)
+                _, (_, found) = build.kept(file, True, root)
+                wrong_ones = [name for name, piece in found.items() if bytes(piece[0]) != pieces[0][name][0]]
+                self.assertTrue(wrong_ones, what)
+                with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on a wrong piece")):
+                    for name in wrong_ones:
+                        with self.subTest(what), self.assertRaises(build.Damaged):
+                            build.opened(found[name])
             # A build with nothing to do reads only the front, which is still the one that the store knows.
             file.write_bytes(wrong["the rest of another"])
             self.assertEqual(build.kept(file, False, root), ({"build": 1}, None))
@@ -81,7 +98,7 @@ class TestEngineSecurityHardening(unittest.TestCase):
             root = Path(folder)
             ok = root / "ok.toml"
             ok.write_text('A = "#define A 1"\nB = "int foo(int x);"\n')
-            self.assertEqual(len(bind_pp.rows(str(ok))), 2)
+            self.assertEqual(len(bind_headers.rows(str(ok))), 2)
             for bad_text in (
                 'X = "#include \\"/etc/passwd\\""\n',
                 'X = "int a;\\n  #  include <stdio.h>"\n',
@@ -91,7 +108,7 @@ class TestEngineSecurityHardening(unittest.TestCase):
                 bad = root / "bad.toml"
                 bad.write_text(bad_text)
                 with self.assertRaises(conventions.BindingError):
-                    bind_pp.rows(str(bad))
+                    bind_headers.rows(str(bad))
 
     def test_stays_inside_checks_top_level_includes(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -111,7 +128,7 @@ class TestEngineSecurityHardening(unittest.TestCase):
             sdk.mkdir()
             conv = type("C", (), {"syntax": {"sdk_folders": ["..", "../.."]}})()
             with mock.patch.dict(os.environ, {"SDKROOT": str(sdk)}):
-                self.assertEqual(bind_scan.sdk_folders(conv, "sdk_folders"), [])
+                self.assertEqual(bind_headers.sdk_folders(conv, "sdk_folders"), [])
 
     def test_store_find_rejects_blob_path_traversal_and_keep_rejects_dotdot(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

@@ -30,6 +30,15 @@ class AnotherCompiler(Interop):
             self.prints(["1"], 'symbols = ["one"]\n', "static inline int one(void) { return 1; }\n",
                         "void main() {\n\tConsole.print(one());\n}\n")
 
+    def test_another_compiler_at_the_same_path_reads_the_headers_again(self):
+        """An update replaces a compiler where it is, and it can have other macros. The headers are still as they were."""
+        cc, header = self.folder / "cc", "static inline WIDTH one(void) { return 1; }\n"
+        for width in ("int", "short"):
+            cc.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -DWIDTH={width} -I{self.folder} "$@"\n')
+            cc.chmod(0o755)
+            with self.subTest(width=width), mock.patch.dict(os.environ, BTRC_CC=str(cc)):
+                self.assertEqual([], self.package('symbols = ["one"]\n', header, "void main() {\n\tConsole.print(one());\n}\n").diagnostics)
+
 
 class Constants(Interop):
     SHOW = 'void main() {\n\tConsole.print(f"{CALL()} {PLAIN()} {CALL() == expected()}");\n}\n'

@@ -16,7 +16,6 @@ import os
 import platform
 import random
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -24,6 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import real_headers
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3
 
@@ -142,6 +142,26 @@ class Asked {
 	return parts[(index + 1) & 3] == 0 ? 2 : 1;
 }
 
+/// Copies the secret, which leaves it in registers, and then calls a function of the C library that nothing has called before. A loader that
+/// looks for the function only now puts these registers on the stack first, deeper than what is cleared.
+class FirstCall {
+	private u64[4] secret = [0; 4];
+	private u64[4] copy = [0; 4];
+	private u64[2000] one = [0; 2000];
+	private u64[2000] two = [0; 2000];
+	@dataIndependentTiming FirstCall(MemoryRange<u8> key) {
+		for (i64 i = 0; i < 4; i += 1) {
+			self.secret[i] = Bytes.readU64LE(key, i * 8);
+		}
+	}
+	@dataIndependentTiming void run() {
+		self.copy = self.secret;
+		self.one = self.two;
+		@wipe(self.copy);
+		@wipe(self.secret);
+	}
+}
+
 /// Runs code in each place that can have the annotation, `levels` calls down, where nothing that runs later writes.
 i64 place(i64 levels, string what, MemoryRange<u8> key, MemoryRange<u64> out) {
 	if (levels > 0) {
@@ -255,6 +275,8 @@ MemoryRange<u8> run(string what, MemoryRange<u8> secret) {
 		careless(key);
 	} else if (words[0] == "copy") {
 		text.copyRange(0, secret, 0, 96);
+	} else if (words[0] == "firstCall") {
+		FirstCall(key).run();
 	} else if (words[0] == "aes") {
 		aes(words[1] == "128" ? key.subrange(0, 16) : key, text);
 	} else if (words[0] == "chacha") {
@@ -332,9 +354,10 @@ void main() {
 }
 """.replace("SECONDS", str(SECONDS))
 OPERATIONS = (
-    "nothing", "place constructor", "place destructor", "place method", "place getter", "place function", "place two", "place four", "aes 128", "aes 256",
-    "chacha", "refused aes", "refused chacha", "xchacha", "poly1305", "equals", "hmac 256", "hmac 384", "hkdf", "pbkdf2", "blake2b", "blake2s", "shake",
-    "stream", "record aes", "record chacha", "x25519 publicKey", "x25519 sharedSecret", "ed25519 publicKey", "ed25519 sign", "p256 publicKey",
+    "nothing", "place constructor", "place destructor", "place method", "place getter", "place function", "place two", "place four",
+    "firstCall", "aes 128", "aes 256", "chacha", "refused aes", "refused chacha", "xchacha", "poly1305", "equals", "hmac 256", "hmac 384", "hkdf",
+    "pbkdf2", "blake2b", "blake2s", "shake", "stream", "record aes", "record chacha", "x25519 publicKey", "x25519 sharedSecret",
+    "ed25519 publicKey", "ed25519 sign", "p256 publicKey",
     "p256 sharedSecret", "p256 sign", "p384 publicKey", "p384 sharedSecret", "p384 sign", "mlkem keyGen", "mlkem encapsulate", "mlkem decapsulate",
     "ec parse", "rsa parse", "rsa sign")
 ADDR_NO_RANDOMIZE, FUTEX = 0x0040000, 202
@@ -354,10 +377,13 @@ def fixed_addresses() -> None:
 
 
 def words(data: bytes, guard: bytes) -> list[bytes]:
-    """The words of `data`, with nothing for the C library's own random number, and for a time of the clock, in seconds or in nanoseconds."""
+    """The words of `data`, with nothing for the C library's own random number, and for a time of the clock, in seconds, in nanoseconds, or in
+    seconds with the nanoseconds in the next word."""
     now, found = time.monotonic(), [data[at:at + WORD] for at in range(0, len(data) - WORD + 1, WORD)]
-    return [b"" if each == guard or any(abs(int.from_bytes(each, "little") / unit - now) < KILL_AFTER + SECONDS for unit in (1, 1e9)) else each
-            for each in found]
+    number = [int.from_bytes(each, "little") for each in found]
+    seconds, nanoseconds = ([abs(each / unit - now) < KILL_AFTER + SECONDS for each in number] for unit in (1, 1e9))
+    rest = [before and each < 10 ** 9 for before, each in zip([False, *seconds], number)]
+    return [b"" if each == guard or any(time) else each for each, *time in zip(found, seconds, nanoseconds, rest, strict=True)]
 
 
 def registers(pid: int) -> bytes:
@@ -475,12 +501,14 @@ class TestNothingIsLeftBehind(LimitsTestCase):
     def differing(self, program: Path, operation: str, secrets: list[bytes]) -> tuple[dict, dict]:
         """The words that differ between runs with these secrets and aren't public: on the stack, counted from the stack pointer, and in the kernel's
         list of registers.
-        The C library starts a program with random numbers, which are in the frames that are still in use if nothing is done, too."""
+        The C library starts a program with random numbers, which are in the frames that are still in use if nothing is done, too. One of their words
+        has a single random byte, so that two runs can have the same by chance: a word counts as random if any two of the runs differ in it."""
         runs, key = [left(program, operation, secret) for secret in secrets], (program, secrets[0])
         idle = self.idle[key] = self.idle.get(key) or [left(program, "nothing", secret) for secret in secrets]
         [sp], [size] = {run[0] for run in runs + idle}, {len(run[1]) for run in runs + idle}
         top = size * WORD + sp
-        used, known = {at for at in changing(idle, 1) if at >= top}, pieces(self.public(program, operation, secrets[-1]))
+        used = {at * WORD for at, each in enumerate(zip(*(run[1] for run in idle), strict=True)) if len(set(each)) > 1 and at * WORD >= top}
+        known = pieces(self.public(program, operation, secrets[-1]))
         stack, held = ({at: each for at, each in changing(runs, part).items() if bytes.fromhex(each[-1]) not in known} for part in (1, 2))
         return {at - top: each for at, each in stack.items() if at not in used}, held
 
@@ -513,11 +541,12 @@ class TestNothingIsLeftBehind(LimitsTestCase):
         # another version of a compiler, or another processor, needs a little more. If this fails, a function between that one and those with the
         # words that are left computes with a secret and needs the annotation. An argument that is a number belongs to the caller, and without
         # optimization the C compiler has it in the caller's variables, so -O0 leaves those two functions out.
-        for name, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3")):
+        for name, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3"), ("clang", "-O0")):
             with self.subTest(compiler=name, options=options):
-                if shutil.which(name) is None:
-                    self.skipTest(f"needs {name}")
-                program = self.program(name, f"{options} -DBTRC_BELOW={6144 if options == '-O0' else 1536}")
+                found = real_headers.c_compiler(name)
+                if found is None:
+                    raise real_headers.missing(self.id(), name)
+                program = self.program(found, f"{options} -DBTRC_BELOW={6144 if options == '-O0' else 1536}")
                 self.assertGreater(len(self.differing(program, "careless", secrets[""])[0]), 8, "the search finds nothing")
                 self.assertTrue(self.differing(program, "copy", secrets[""])[1] or not has_high, "the search finds nothing in registers")
                 operations = [each for each in OPERATIONS if options != "-O0" or each not in ("place two", "place four")]

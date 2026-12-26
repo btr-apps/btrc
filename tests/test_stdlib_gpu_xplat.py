@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from gpu_expected import no_gpu  # noqa: E402
 from manifests import manifest  # noqa: E402
 from tests import native_sdks, real_headers  # noqa: E402
 
@@ -81,7 +82,7 @@ def cross_target_sdkroot(target: str, tmp_dir: Path):
     inc.mkdir(parents=True, exist_ok=True)
     if target == "windows":
         if mingw is None:
-            raise unittest.SkipTest("MinGW-w64 d3d12.h / dxgi1_4.h headers required for target=windows")
+            no_gpu("d3d12", "MinGW-w64 d3d12.h / dxgi1_4.h headers required for target=windows")
         for item in mingw.iterdir():
             dst = inc / item.name
             if not dst.exists() and not dst.is_symlink():

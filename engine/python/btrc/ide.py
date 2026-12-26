@@ -297,11 +297,10 @@ class IdeWorkspace:
         if (found := self.spot(path, line, column, "hovers")) is None:
             return None
         real, source, _, _, (s, e, ty, sym, detail) = found
-        sl, sc = location(source, s)
-        el, ec = location(source, e)
         df = self.definition(real, line, column)
         doc = extract_doc(self.prog.read(self.norm(df["path"])), df["line"]) if df is not None else ""
-        return {"type": ty, "symbol": sym, "detail": detail or ty, "doc": doc, "range": [sl, sc, el, ec]}
+        return {"type": ty, "symbol": sym, "detail": detail or ty, "doc": doc,
+                "range": [*location(source, s), *location(source, e)]}
 
     def place(self, path: str, source: str, offset: int, symbol: str) -> dict:
         line, column = location(source, offset)
@@ -329,9 +328,9 @@ class IdeWorkspace:
             iface = d["declares"]
             if d["label"] != want_label:
                 continue
-            if sym and owner != sym and iface.get("kind") == "TypeName":
-                if any(fname == sym for fname, *_ in iface.get("fields", ())):
-                    return self.place(tpath, tsrc, ttokens.starts[min(d["first"], lim)], sym)
+            if sym and owner != sym and iface.get("kind") == "TypeName" and any(
+                    fname == sym for fname, *_ in iface.get("fields", ())):
+                return self.place(tpath, tsrc, ttokens.starts[min(d["first"], lim)], sym)
             tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
             return self.place(tpath, tsrc, ttokens.starts[min(tok, lim)], sym or owner)
         return None

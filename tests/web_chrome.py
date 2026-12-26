@@ -2,6 +2,8 @@
 and types in it as a person does, and takes pictures. Chrome gets a profile of its own, which goes away with it."""
 
 import base64
+import contextlib
+import fcntl
 import http.server
 import json
 import os
@@ -75,6 +77,14 @@ class Server:
         self.http.server_close()
 
 
+def remove_left(folder: Path) -> None:
+    """Removes the profiles of runs that something ended from outside: nobody holds the lock of their `owner` any more."""
+    for each in folder.glob("btrc-chrome-*/owner"):
+        with contextlib.suppress(OSError), open(each, "rb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            shutil.rmtree(each.parent, ignore_errors=True)
+
+
 class ChromeError(Exception):
     pass
 
@@ -87,18 +97,22 @@ class Chrome:
         if program is None:
             raise ChromeError("there is no Chrome")
         self.home = tempfile.mkdtemp(prefix="btrc-chrome-", dir=os.environ.get("BTRC_CHROME_HOME"))
+        remove_left(Path(self.home).parent)
+        self.owner = open(Path(self.home) / "new", "wb")  # noqa: SIM115 - it stays locked for as long as this process runs
+        fcntl.flock(self.owner, fcntl.LOCK_EX)
+        os.rename(self.owner.name, Path(self.home) / "owner")  # only now, so that nobody finds it without its lock
         self.ends = time.monotonic() + seconds
         self.lines, self.errors, self.events, self.answers, self.last, self.rest = [], [], [], {}, 0, b""
         to_read, self.to = os.pipe()
         self.of, to_write = os.pipe()
         # Chrome reads the protocol from its file 3 and writes it to its file 4.
-        self.process = subprocess.Popen(
-            ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
-             "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
-             "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
-             "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
-            pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=open(Path(self.home) / "stderr", "wb"))
+        with open(Path(self.home) / "stderr", "wb") as errors:
+            self.process = subprocess.Popen(
+                ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
+                 "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
+                 "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
+                 "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
+                pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         os.close(to_read)
         os.close(to_write)
         self.session = ""
@@ -119,6 +133,7 @@ class Chrome:
         self.process.wait()
         os.close(self.to)
         os.close(self.of)
+        self.owner.close()
         shutil.rmtree(self.home, ignore_errors=True)
 
     def _take(self, until: float) -> bool:
@@ -171,6 +186,11 @@ class Chrome:
         until = time.monotonic() + seconds
         while time.monotonic() < until:
             self._take(until)
+
+    def wait_lines(self, count: int) -> None:
+        """Waits until the page has printed this many lines, or has told an error."""
+        while len(self.lines) < count and not self.errors:
+            self._take(self.ends)
 
     def wait_for(self, expression: str, seconds: float = 20.0):
         """Waits until JavaScript in the page gives something true, and returns it."""

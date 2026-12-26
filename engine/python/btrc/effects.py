@@ -230,10 +230,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 if why := danger(item):
                     raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
             for forbid in enforced:
-                if node is declaration and forbid in entry:  # the program itself makes every closure it can call
-                    continue
-                if not covers(forbids, (forbid,)) and not (is_caught and forbid == err_eff) and not (
-                        alone and forbid in box_effs):
+                if not (covers(forbids, (forbid,)) or is_caught and forbid == err_eff or alone and forbid in box_effs
+                        or node is declaration and forbid in entry):  # the program itself makes what it can call
                     raise CheckError(item.word, "E0136",
                                      f"call to '{called}' can't guarantee avoiding '{plain(forbid)}'")
 

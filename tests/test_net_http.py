@@ -384,6 +384,10 @@ ENCODED = {
 }
 
 
+# A browser asks a server first whether a page of another one may send a request and read the answer. Nobody else needs these lines.
+ALLOWS = "Access-Control-Allow-Origin: *|Access-Control-Allow-Headers: *, Authorization|"
+
+
 class Server:
     """Answers `/name` from `answers` and remembers what came."""
 
@@ -416,10 +420,13 @@ class Server:
             name, value = header.split(": ", 1)
             headers[name.lower()] = value
         body = stream.read(int(headers.get("content-length", 0)))
+        if line.startswith("OPTIONS"):
+            connection.sendall(f"HTTP/1.1 204 No Content|{ALLOWS}|".replace("|", "\r\n").encode())
+            return
         self.got.append((line.strip(), headers, body))
         answer = self.answers[line.split()[1]]
         if answer == "drips":
-            connection.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+            connection.sendall(f"HTTP/1.1 200 OK|{ALLOWS}|".replace("|", "\r\n").encode())
             for _ in range(60):
                 connection.sendall(b".")
                 time.sleep(0.1)

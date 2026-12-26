@@ -95,7 +95,8 @@ void main(Vector<string> args) {
 				socket.sendBytes(message.bytes);
 			}
 		}, (code, reason) => {
-			Console.print(f"left {code} {reason}");
+			// What `Console` prints into a pipe waits there for more.
+			Stdio.writeStdout(f"left {code} {reason}\\n");
 		});
 	});
 	HTTPRoutes inner = routes.group("/inner");

@@ -99,7 +99,7 @@ class RSASigning {
 		}
 	}
 
-	~RSASigning() {
+	@send ~RSASigning() {
 		self.rest.wipe();
 		self.hidden.wipe();
 	}
@@ -148,7 +148,7 @@ class RSAPower {
 		self.modulo.powInto(self.power, exponent, prime.length * LIMB_BITS, self.power);
 	}
 
-	~RSAPower() {
+	@send ~RSAPower() {
 		self.power.wipe();
 		self.other.wipe();
 	}

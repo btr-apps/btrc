@@ -1,0 +1,215 @@
+//! Names: a number for each text that a token has, so that the reader compares numbers.
+
+import Library.Core.Bytes.{ASCII, Hash};
+import Library.Core.Text.UTF8;
+
+/// The numbers of the tokens that C's grammar has everywhere. `END` is the one after the last token.
+const i64 END = 0;
+const i64 OPEN = 1;
+const i64 CLOSE = 2;
+const i64 OPEN_SQUARE = 3;
+const i64 CLOSE_SQUARE = 4;
+const i64 OPEN_BRACE = 5;
+const i64 CLOSE_BRACE = 6;
+const i64 SEMICOLON = 7;
+const i64 COMMA = 8;
+const i64 STAR = 9;
+const i64 COLON = 10;
+const i64 EQUALS = 11;
+const i64 LESS = 12;
+const i64 MORE = 13;
+const i64 SHIFT_RIGHT = 14;
+const i64 MINUS = 15;
+const i64 PLUS = 16;
+const i64 QUESTION = 17;
+const i64 NOT = 18;
+const i64 INVERT = 19;
+const i64 EITHER = 20;
+const i64 BOTH = 21;
+const i64 BIT_OR = 22;
+const i64 BIT_XOR = 23;
+const i64 BIT_AND = 24;
+const i64 SAME = 25;
+const i64 OTHER = 26;
+const i64 AT_MOST = 27;
+const i64 AT_LEAST = 28;
+const i64 SHIFT_LEFT = 29;
+const i64 DIVIDE = 30;
+const i64 REMAINDER = 31;
+
+const i64 FIRST_SLOTS = 4096;
+
+@inline bool isNameStart(u8 letter) {
+	return ASCII.isAlpha(letter) || letter == '_' || letter >= 0x80;
+}
+
+@inline bool isNamePart(u8 letter) {
+	return ASCII.isAlphaNum(letter) || letter == '_' || letter >= 0x80;
+}
+
+/// Gives each text one number.
+class Names {
+	private const Vector<string> texts = [];
+	private const Vector<u64> hashes = [];
+	/// One more than the number of a text, at the hash of the text, or 0. Its length is a power of 2.
+	private Vector<i64> slots = [];
+
+	Names() {
+		self.slots.resize(FIRST_SLOTS, 0);
+		for text in ["", "(", ")", "[", "]", "{", "}", ";", ",", "*", ":", "=", "<", ">", ">>", "-", "+", "?", "!", "~", "||", "&&", "|", "^", "&", "==", "!=", "<=", ">=", "<<", "/", "%"] {
+			self.of(text);
+		}
+	}
+
+	/// How many texts have a number.
+	i64 count { get => self.texts.length; }
+
+	@inline string operator [](i64 number) {
+		return self.texts[number];
+	}
+
+	i64 of(string text) {
+		MemoryRange<u8> bytes = text.toBytes();
+		return self.ofBytes(bytes, 0, bytes.length);
+	}
+
+	/// The number of the text between two places. No string is made for a text that has a number.
+	i64 ofBytes(const MemoryRange<u8> bytes, i64 start, i64 end) {
+		u64 hash = 0;
+		for (i64 at = start; at < end; at += 1) {
+			hash = (hash ^ u64(bytes[at])) * 0x100000001B3;
+		}
+		hash = Hash.mix(hash);
+		i64 mask = self.slots.length - 1;
+		i64 slot = i64(hash & u64(mask));
+		while (self.slots[slot] != 0) {
+			i64 number = self.slots[slot] - 1;
+			if (self.hashes[number] == hash && isTextAt(bytes, start, end, self.texts[number])) {
+				return number;
+			}
+			slot = (slot + 1) & mask;
+		}
+		i64 number = self.texts.length;
+		self.texts.push(UTF8.decodeLossy(bytes.subrange(start, end - start)));
+		self.hashes.push(hash);
+		self.slots[slot] = number + 1;
+		if (number * 2 > mask) {
+			self.grow();
+		}
+		return number;
+	}
+
+	private void grow() {
+		i64 size = self.slots.length * 2;
+		Vector<i64> slots = [];
+		slots.resize(size, 0);
+		for (i64 number = 0; number < self.hashes.length; number += 1) {
+			i64 slot = i64(self.hashes[number] & u64(size - 1));
+			while (slots[slot] != 0) {
+				slot = (slot + 1) & (size - 1);
+			}
+			slots[slot] = number + 1;
+		}
+		self.slots = slots;
+	}
+
+	/// Whether it is a word that can name something.
+	bool isName(i64 number) {
+		string text = self.texts[number];
+		return text.length > 0 && isNameStart(text.byteAt(0));
+	}
+
+	/// Whether it has nothing but digits.
+	bool isDecimal(i64 number) {
+		return isDecimalText(self.texts[number]);
+	}
+
+	/// The texts of some tokens, with `between` them.
+	string joined(Vector<i64> tokens, string between, i64 start = 0, i64 end = -1) {
+		StringBuilder all = StringBuilder();
+		i64 last = end < 0 ? tokens.length : end;
+		for (i64 at = start; at < last; at += 1) {
+			if (at > start) {
+				all.append(between);
+			}
+			all.append(self.texts[tokens[at]]);
+		}
+		return all.toString();
+	}
+}
+
+bool isDecimalText(string text) {
+	for (i64 at = 0; at < text.length; at += 1) {
+		if (!ASCII.isDigit(text.byteAt(at))) {
+			return false;
+		}
+	}
+	return text.length > 0;
+}
+
+bool isTextAt(const MemoryRange<u8> bytes, i64 start, i64 end, string text) {
+	if (text.length != end - start) {
+		return false;
+	}
+	for (i64 at = 0; at < text.length; at += 1) {
+		if (text.byteAt(at) != bytes[start + at]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// For each token up to the last one of a list, whether it's in the list.
+struct TokenSet {
+	private const Vector<bool> isIn;
+
+	TokenSet(Vector<bool> isIn) {
+		self.isIn = isIn;
+	}
+
+	@inline bool has(i64 token) {
+		return token < self.isIn.length && self.isIn[token];
+	}
+
+	/// Whether one of some tokens is in it.
+	bool hasOne(Vector<i64> tokens) {
+		for token in tokens {
+			if (self.has(token)) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+/// The token that closes a bracket, or `END` for a token that opens none.
+@inline i64 closing(i64 token) {
+	return token == OPEN ? CLOSE : token == OPEN_SQUARE ? CLOSE_SQUARE : token == OPEN_BRACE ? CLOSE_BRACE : END;
+}
+
+@inline bool isClosing(i64 token) {
+	return token == CLOSE || token == CLOSE_SQUARE || token == CLOSE_BRACE;
+}
+
+/// The place after the bracket that closes the one at `start`, or -1 if the brackets between them don't fit.
+i64 matchedClose(Vector<i64> tokens, i64 start) {
+	if (start >= tokens.length || closing(tokens[start]) == END) {
+		return -1;
+	}
+	Vector<i64> open = [closing(tokens[start])];
+	for (i64 at = start + 1; at < tokens.length; at += 1) {
+		i64 token = tokens[at];
+		i64 closes = closing(token);
+		if (closes != END) {
+			open.push(closes);
+		} else if (isClosing(token)) {
+			if (open.pop() != token) {
+				return -1;
+			}
+			if (open.isEmpty) {
+				return at + 1;
+			}
+		}
+	}
+	return -1;
+}

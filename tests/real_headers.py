@@ -43,6 +43,20 @@ def not_tested(what: str) -> None:
     NOT_TESTED[what] = None
 
 
+def missing(test: str, tool: str) -> Exception:
+    """What a test raises that lacks a tool: a failure on a machine that is meant to have them all, which BTRC_EXPECT_GPUS says, and
+    otherwise a skip that the last lines of the output name."""
+    if os.environ.get("BTRC_EXPECT_GPUS"):
+        return AssertionError(f"{test} needs {tool}, which this machine should have")
+    not_tested(f"{test}: there is no {tool} here")
+    return unittest.SkipTest(f"needs {tool}")
+
+
+def c_compiler(name: str) -> str | None:
+    """`gcc`, or LLVM's `clang`, which the dev shell for Linux has in BTRC_CLANG because its `cc` is gcc."""
+    return (os.environ.get("BTRC_CLANG") if name == "clang" else None) or shutil.which(name)
+
+
 @functools.cache
 def zig() -> tuple[Path, Path] | None:
     """The `zig` program and the folder of its headers."""
@@ -117,12 +131,17 @@ def wasi_runner() -> str | None:
 
 
 def run_wasi(program: Path, *, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    """Runs a linked WASI program. Only execution needs a runtime."""
-    runner = wasi_runner()
-    if runner is None:
-        not_tested(f"{program.name}: running the web program needs wasmtime or wasmer")
-        raise unittest.SkipTest("web execution needs wasmtime or wasmer")
-    return subprocess.run([runner, "run", program], capture_output=True, text=True, timeout=timeout)
+    """Runs a linked program for the web: in a runtime of its own if there is one, and otherwise in Chrome."""
+    if runner := wasi_runner():
+        return subprocess.run([runner, "run", program], capture_output=True, text=True, timeout=timeout)
+    from tests.devices import Streams, device
+    if why := device("chrome").missing():
+        not_tested(f"{program.name}: running the web program needs wasmtime, wasmer or Chrome")
+        raise unittest.SkipTest(f"running the web program needs wasmtime or wasmer, and {why}")
+    with tempfile.TemporaryDirectory(prefix="btrc-web-") as raw, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        status = device("chrome").run(program, [], timeout, Path(raw), Streams(subprocess.DEVNULL, output, errors), {})
+        texts = [(file.seek(0), file.read().decode())[1] for file in (output, errors)]
+    return subprocess.CompletedProcess([str(program)], status, *texts)
 
 
 class System:

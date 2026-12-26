@@ -9,11 +9,11 @@ import base64
 import os
 import random
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
+import real_headers
 from btrc.build import build
 from rsa_oracle import rsa_key
 from test_crypto_vectors import ECDH_GR, P384_G, X25519_NON_CANONICAL
@@ -173,12 +173,14 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        clang = shutil.which("clang")
+        clang = real_headers.c_compiler("clang")
         version = clang and re.search(r"clang version ([0-9.]+)", subprocess.run([clang, "--version"], capture_output=True, text=True, check=True).stdout)
-        tools = sorted(Path("/nix/store").glob(f"*-llvm-{version[1]}/bin/llvm-profdata")) if version else []
+        # Another version's can't read what the program counted.
+        given = os.environ.get("BTRC_LLVM_PROFDATA")
+        tools = [given] if given else sorted(Path("/nix/store").glob(f"*-llvm-{version[1]}/bin/llvm-profdata")) if version else []
         if not clang or not tools:
             cls.tearDownClass()
-            raise unittest.SkipTest("needs clang and the llvm-profdata of the same version")
+            raise real_headers.missing(cls.__name__, "clang with the llvm-profdata of its version")
         cls._profdata, folder = str(tools[0]), Path(cls._tmp.name) / "SecretOperations"
         folder.mkdir()
         (folder / "btrc.toml").write_text(manifest("SecretOperations", "Library.Core", "Library.Crypto"))
@@ -187,8 +189,10 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
         if made.diagnostics:
             raise AssertionError("\n".join(made.diagnostics))
         cls._counted = str(folder / "counted")
-        subprocess.run([clang, "-std=c11", "-O1", "-w", "-fprofile-instr-generate", *map(str, (folder / "build" / here()).rglob("*.c")),
-                        "-o", cls._counted, "-lm"], check=True, capture_output=True)
+        compiled = subprocess.run([clang, "-std=c11", "-D_GNU_SOURCE", "-O1", "-w", "-fprofile-instr-generate", "-o", cls._counted,
+                                   *map(str, (folder / "build" / here()).rglob("*.c")), "-lm"], capture_output=True, text=True, check=False)
+        if compiled.returncode:
+            raise AssertionError(compiled.stderr)
 
     def counts(self, operation: str, secrets: tuple[str, ...]) -> tuple[str, dict[str, str]]:
         """What the operation printed, and each function's counters."""
