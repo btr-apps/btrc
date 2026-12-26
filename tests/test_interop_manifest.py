@@ -202,6 +202,20 @@ class LeftOut(Interop):
             "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
             "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
 
+    def test_a_list_of_arguments_ends_with_the_constant_itself(self):
+        """GCC refuses null in a variable there, and a target can pass a variable of another width."""
+        header = (
+            "#include <stdarg.h>\n#include <stddef.h>\n#pragma GCC diagnostic error \"-Wformat\"\n"
+            "__attribute__((sentinel)) static inline int count_all(const char *first, ...) {\n"
+            "    int count = 0;\n    va_list list;\n    va_start(list, first);\n"
+            "    for (const char *each = first; each; each = va_arg(list, const char *)) count++;\n"
+            "    va_end(list);\n    return count;\n}\n")
+        self.prints(["3"], (
+            'symbols = ["count_all"]\n[native.bindings.overrides.count_all]\n'
+            'variadic = ["const char *", "const char *", "void *"]\n'
+            'parameters = { first = "text", varg0 = "text", varg1 = "text", varg2 = "null" }\n'), header,
+            'void main() {\n\tConsole.print(count_all("a", "b", "c"));\n}\n')
+
     def test_a_parameter_that_is_never_null_is_refused(self):
         marked = self.HEADER + "int marked(int *_Nonnull a, int *b);\n"
         for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):

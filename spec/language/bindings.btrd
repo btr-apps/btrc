@@ -107,7 +107,7 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 @extern @irreducible("@abiUnion(cType) type name")
 ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
-/// One parameter that gets a constant of the header, such as `SQLITE_TRANSIENT`, and not what btrc passes.
+/// One parameter that gets a constant, `NULL` or one of the header such as `SQLITE_TRANSIENT`, and not what btrc passes.
 @extern @irreducible("@abiConstant(value) type name")
 ExternParam externConstantParam<T>(String value, Type<T> type, @declares Variable<T> name);
 
@@ -880,6 +880,7 @@ surface cbEnd;
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
 	cVoidPtr = "void *",
+	cNull = "NULL",
 	readViewName = "ForeignReadView",
 	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
