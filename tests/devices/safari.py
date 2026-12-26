@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests import real_headers
+
 from . import HOME, Streams, alone
-from .chrome import Web, zig
+from .chrome import Web
 from .iphone import NAME, Simulator, xcrun
 from .page import Page
 
@@ -16,7 +18,7 @@ class Safari(Web):
         self.phone = Simulator("iphone")
 
     def missing(self) -> str:
-        return self.phone.missing() or ("" if zig() else "a program for the web needs zig")
+        return self.phone.missing() or ("" if real_headers.zig() else "a program for the web needs zig")
 
     def running(self) -> bool:
         return self.phone.running()
