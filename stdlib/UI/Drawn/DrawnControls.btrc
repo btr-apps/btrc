@@ -58,6 +58,8 @@ class DrawnControls {
 	/// Whether nothing of the window has been seen in this theme. Then everything is there at once.
 	private bool isAllNew = true;
 	private const MovingWords words = MovingWords();
+	/// The slots of the bars, which can have another look when the content below them has scrolled.
+	private const Vector<i64> bars = [];
 	/// The progress bars of work of which nobody knows how long it takes.
 	private const Beats endless = Beats();
 	private Touch touch = Touch();
@@ -123,6 +125,13 @@ class DrawnControls {
 		self.words.end(slot);
 		self.endless.end(slot);
 		DrawnNode drawn = self.nodes[slot];
+		i64 bar = self.bars.indexOf(slot);
+		if (bar >= 0) {
+			self.bars.swapRemove(bar);
+		}
+		if (drawn.scrolled > 0.0) {
+			self.listBars();
+		}
 		self.thumbs.forget(slot);
 		if (drawn.surface >= 0) {
 			// What it's on may go in this frame and then fades with all that it had.
@@ -275,6 +284,12 @@ class DrawnControls {
 		}
 	}
 
+	private void listBars() {
+		for slot in self.bars {
+			self.list(slot);
+		}
+	}
+
 	/// Hears where the layout has put `node`.
 	void place(Handle<View> node, Rect place) {
 		DrawnNode drawn = self.nodes[node.slot];
@@ -369,7 +384,8 @@ class DrawnControls {
 		}
 		self.isAllNew = false;
 		bool isLookNext = self.parts.looks.endFrame();
-		return self.parts.places.endFrame() || isLookNext || self.thumbs.isWaiting;
+		// A bar can have heard only now that the content below it has scrolled.
+		return self.parts.places.endFrame() || isLookNext || self.thumbs.isWaiting || !self.changed.isEmpty;
 	}
 
 	/// Asks the theme for all parts of `node`, and writes their instances again.
@@ -386,6 +402,8 @@ class DrawnControls {
 		i64 pieces = isTile ? (tree.kindOf(node) == ControlKind.Row ? 1 : 0) : isSegmented ? choicePieceCount(tree, node, self.appearance) : pieceCountOf(tree, node, given);
 		if (tree.kindOf(node) == ControlKind.Section) {
 			self.listRowsOf(tree, node);
+		} else if (tree.kindOf(node) == ControlKind.Toolbar && self.bars.indexOf(slot) < 0) {
+			self.bars.push(slot);
 		}
 		i64 frame = pieces > 0 && hasFocusFrame(tree, node, self.appearance, given) ? pieces : -1;
 		pieces += frame < 0 ? 0 : 1;
@@ -509,6 +527,9 @@ class DrawnControls {
 		}
 		if (view.at != drawn.scrolled) {
 			self.thumbs.keep(node.slot, self.appearance.theme.thumbStays);
+		}
+		if ((view.at > 0.0) != (drawn.scrolled > 0.0)) {
+			self.listBars();
 		}
 		drawn.scrolled = view.at;
 		drawn.content = view.content;
