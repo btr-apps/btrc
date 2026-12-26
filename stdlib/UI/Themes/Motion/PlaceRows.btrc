@@ -56,6 +56,12 @@ public class PlaceRows {
 		self.rows.put(row);
 	}
 
+	/// Whether `row` is at `place`, or on its way there.
+	public bool isBoundFor(i64 row, Rect place) {
+		self.rows.next[0] = vectorOf(place);
+		return !self.rows.isOther(row, 0);
+	}
+
 	/// Lets `row` go to `place`. `appearance` says how, for the distance between the middles of the two places.
 	public void go(i64 row, Rect place, Appearance appearance, Piece piece, Part part) {
 		self.rows.next[0] = vectorOf(place);

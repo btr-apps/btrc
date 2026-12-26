@@ -65,7 +65,7 @@ public class Appearance {
 		}
 		f64 height = Math.max(0.0, room.height + self.text(piece, Font.Body, TextUse.Control, part).line * (self.person.textSize - 1.0));
 		// What is as wide as it's high, such as a button with only an icon, stays so.
-		return Room(height, room.padding, room.gap, room.across, room.width == room.height ? height : room.width, room.between);
+		return Room(height, room.padding, room.gap, room.across, room.width == room.height ? height : room.width, room.between, room.pressedWider);
 	}
 
 	public Look look(Piece piece, Part part) {
