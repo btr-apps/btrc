@@ -464,7 +464,7 @@ struct SoftwareComputeRunner {
 		}
 		Function<void(SoftwareComputeContext)>? fn = pipe.kernel;
 		if (fn == null) {
-			throw StateError(f"no software shader is registered as '{pipe.shader.entryPoint}'");
+			throw StateError(f"no software shader is registered as '{pipe.shader.name}'");
 		}
 		for (i32 gz = 0; gz < groupsZ; gz += 1) {
 			for (i32 gy = 0; gy < groupsY; gy += 1) {

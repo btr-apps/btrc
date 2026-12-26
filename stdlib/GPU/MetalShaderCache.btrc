@@ -114,12 +114,12 @@ class MetalShaderCache {
 
 	/// A function that has constants is good for a pipeline only if it was looked up with their values, even without any:
 	/// so all of them are.
-	private MTLObject lookupInLibrary(MTLObject lib, string entryPoint, Vector<ShaderSpecConstant> specs) {
+	private MTLObject lookupInLibrary(MTLObject lib, ShaderModule shader, Vector<ShaderSpecConstant> specs) {
 		MTLObject fcv = self.buildFunctionConstants(specs);
-		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, makeNSString(entryPoint), fcv);
+		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, makeNSString(shader.entryPoint), fcv);
 		if (fn == null) {
 			string reason = describeError(err);
-			throw InvalidArgumentError(f"Metal shader function '{entryPoint}' not found in library: {reason}");
+			throw InvalidArgumentError(f"Metal shader function '{shader.name}' not found in library: {reason}");
 		}
 		return fn;
 	}
@@ -153,20 +153,19 @@ class MetalShaderCache {
 		if (shader.format != ShaderFormat.MSL) {
 			throw InvalidArgumentError("MetalBackend requires ShaderFormat.MSL shaders");
 		}
-		string entryPoint = shader.entryPoint;
 		Vector<ShaderSpecConstant> constants = mergeSpecConstants(shader.reflection.specConstants, specConstants);
 		string? src = shader.sourceText;
 		if (src != null) {
-			return self.lookupInLibrary(self.compileSourceLibrary(dev, src), entryPoint, constants);
+			return self.lookupInLibrary(self.compileSourceLibrary(dev, src), shader, constants);
 		}
 		const MemoryRange<u8>? bin = shader.binaryBytes;
 		if (bin != null) {
-			return self.lookupInLibrary(self.loadBinaryLibrary(dev, bin), entryPoint, constants);
+			return self.lookupInLibrary(self.loadBinaryLibrary(dev, bin), shader, constants);
 		}
 		if (libraries.isEmpty) {
-			throw StateError(f"cannot create Metal pipeline '{entryPoint}': no Metal shader library loaded");
+			throw StateError(f"cannot create Metal pipeline '{shader.name}': no Metal shader library loaded");
 		}
-		NSString fnName = makeNSString(entryPoint);
+		NSString fnName = makeNSString(shader.entryPoint);
 		MTLObject fcv = self.buildFunctionConstants(constants);
 		for (i64 i = libraries.length - 1; i >= 0; i -= 1) {
 			var (fn, _) = MTLLibrary_newFunctionWithName_constantValues_error(libraries[i], fnName, fcv);
@@ -174,6 +173,6 @@ class MetalShaderCache {
 				return fn;
 			}
 		}
-		throw StateError(f"Metal shader function '{entryPoint}' not found in any loaded library");
+		throw StateError(f"Metal shader function '{shader.name}' not found in any loaded library");
 	}
 }

@@ -11,6 +11,7 @@ from .flow_analysis import declared, every, in_order, marked, variable, within
 from .inference import Core
 from .loader import VALUE, split
 from .read_only import stored, writable
+from .restrictions import STATIC
 from .symbol_table import Local, TypeParameter, UserType
 
 READ, CHANGED, OUT = "", "=", ">"  # code for any thread has the field, other code changes it, or hands its object out
@@ -72,7 +73,7 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
     if name in seen or name in checker.language.texts or name not in types or not types[name].reference_counted:
         return False
     seen = (*seen, name)
-    given = [] if exclusive.hands_over(types[name]) else list(releases.arguments(types[name]))
+    given = [] if exclusive.hands_over(exclusive.functions(types[name])) else list(releases.arguments(types[name]))
     if isinstance(types[name], TypeParameter):
         return True
     for each in releases.objects(types, name):
@@ -102,6 +103,50 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
                 else:
                     return True
     return inside and any(shares(checker, each, seen) for each in given)
+
+
+def risk_of(checker, item: Core, given: Iterable[str]) -> str:
+    """Why a closure could change what other threads use: the type of the first such thing that it takes. What gives
+    it a range lets it write to that."""
+    types = checker.types
+    taken = [*releases.taken(item), *(each for each in given if not writable(types, each))]
+    if shared := next((each for each in taken if shares(checker, each)), None):
+        return f": the closure has a '{checker.language.spell(shared)}', which another thread can change"
+    errors = any(types[each].reference_counted for each in taken) and any(each.feature.handles for each in every(item))
+    return ": another thread can get the same error" * errors
+
+
+def gives_closure(checker, node: Core) -> bool:
+    """Whether a node gives C a closure that can change what other threads use, or declares a function with which C
+    calls such a closure."""
+    types, language = checker.types, checker.language
+    names = [name for each in node.values for name in (each.get("parameters", ()) if isinstance(each, dict) else [
+        each.type] if isinstance(each, Core) and variable(each) is not checker.object else ())]
+    return node.feature.annotation("extern") is not None and any(
+        language.closure_category in types[each].categories and not language.box_effects <= types[each].forbids
+        for name in names if name and name in types for each in releases.kept(types, name))
+
+
+def changing(checker, call: Core, ends: dict, conditions: Callable) -> list[tuple]:
+    """How a closure that a call gets can change something, as what has to be so for that: nothing for one that is
+    written elsewhere. `ends` has the nodes that end objects, and `conditions` says what a call can be."""
+    types, language = checker.types, checker.language
+    known = [each for each in (releases.itself(language, one) for one in releases.gets(call))
+             if any(language.closure_category in types[one].categories for one in releases.objects(types, each.type))]
+    if not known or any(each.feature.callable != "statements" for each in known):
+        return [()]
+    nodes = [one for each in known for one in every(marked(each, "body"))]
+    if any(releases.writes(types, one, None) or filled(types, one) or ends.get(one)
+           or one.feature.callable == "apply" for one in nodes):
+        return [()]
+    return [[[*way, *fact]] for one in nodes if releases.called(one).get("module") for way in conditions(one)
+            for fact in ((), (STATIC,))]
+
+
+def variables(code: list[Core | Local]) -> set[Local]:
+    """The variables that some code has in it."""
+    return {local.source or local for each in (code, *(node.values for node in every(code))) for local in each
+            if isinstance(local, Local)}
 
 
 def uncovers(node: Core, shares: Callable[[str], bool]) -> bool:

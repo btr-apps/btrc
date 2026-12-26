@@ -10,8 +10,6 @@ from .bind_shared import check_bind, whole
 from .bind_resources import STRUCT_KINDS
 from .conventions import BoundFunc, BoundParam, RawFunc, RawParam, RawTypeRef
 
-CALL_KEYS = frozenset({"name", "symbol", "fn", "ctx", "fn-c-type", "values", "nullable"})
-
 
 def _in_c(cls, ref: RawTypeRef) -> RawTypeRef:
     """The C type that `ref` names once all its typedefs are followed: a structure or a union by its tag, if any."""
@@ -199,41 +197,34 @@ def classify_calls(cls, made: list[BoundFunc]) -> None:
     """Adds the C functions that take a declared callback. An entry of only a `symbol` names a function that the module
     has already: C calls there what an earlier function kept of the callback, as a run loop does."""
     rows = [(cb, call) for cb in cls.callbacks for call in cb.get("calls", ())]
-    for cb, call in rows:
-        check_bind(not isinstance(call, dict) or bool(set(call) - CALL_KEYS),
-                   f"callback '{cb['name']}' call entry is invalid")
-        if [*call] != ["symbol"]:
-            made.append(classify_call(cls, cb, call))
-    for cb, call in rows:
-        if [*call] == ["symbol"]:
-            of = [each for each in made if call["symbol"] in (each.sym_key, each.safe_name)]
-            check_bind(not of, f"callback '{cb['name']}' call '{call['symbol']}' names no 'fn', so it has to be one of "
-                       "the module's 'symbols': a function that calls what C has kept")
-            for each in of:
-                each.runs.append(cb["name"])
+    made += [classify_call(cls, cb, call) for cb, call in rows if [*call] != ["symbol"]]
+    for cb, call in [(cb, call["symbol"]) for cb, call in rows if [*call] == ["symbol"]]:
+        of = [each for each in made if call in (each.sym_key, each.safe_name)]
+        check_bind(not of, f"callback '{cb['name']}' call '{call}' names no 'fn', so it has to be one of the module's "
+                           f"'symbols': a function that calls what C has kept")
+        for each in of:
+            each.runs.append(cb["name"])
 
 
 def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
     """The C function of an entry in a callback's `calls`: its `fn` and `ctx` take that callback, which comes first."""
     name, fn_only = cb["name"], not bshare.takes_context(cb)
-    sym, nulls, ctx = call.get("symbol", ""), call.get("nullable", ()), call.get("ctx", "")
-    check_bind(not isinstance(nulls, (list, tuple)) or not all(isinstance(x, str) for x in nulls),
-               f"callback '{name}' call 'nullable' must be string list")
+    sym, nulls, ctx = call["symbol"], call.get("nullable", ()), call.get("ctx", "")
     check_bind(fn_only and bool(ctx), f"callback '{name}' has no context, so its call cannot specify 'ctx'")
-    param, _, field = str(call.get("fn", "")).partition(".")
-    owner, _, own = str(ctx).partition(".")
+    param, _, field = call.get("fn", "").partition(".")
+    owner, _, own = ctx.partition(".")
     check_bind(bool(own) and (owner != param or not field),
                f"callback '{name}' call '{sym}': 'ctx' is no field of the structure that has 'fn'")
     check_bind(not param or not (ctx or fn_only), f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
-    check_bind(not isinstance(call.get("values", {}), dict) or not field and "values" in call,
+    check_bind(not field and "values" in call,
                f"callback '{name}' call '{sym}': 'values' are for the other fields of a structure that 'fn' names")
     bparams.check_c_helper(sym, f"callback '{name}' call", cls.unit)
     out = call.get("name", sym)
     check_bind(not bparams.is_id(out) or out in cls.reserved or out in cls.used_fns,
                f"invalid or colliding callback call name '{out}'")
-    fn = cls.classify_func(cls.unit.functions[sym], sym, out, {
-        **{x: "nullable" for x in nulls}, param: f"callback_fn:{name}",
-        **({ctx: f"callback_ctx:{name}"} if ctx and not own else {})}, call)
+    takes = {**dict.fromkeys(nulls, "nullable"), param: f"callback_fn:{name}"}
+    takes |= {ctx: f"callback_ctx:{name}"} if ctx and not own else {}
+    fn = cls.classify_func(cls.unit.functions[sym], sym, out, takes, call)
     fn.params.sort(key=lambda p: ("callback_ctx", "callback_fn", p.role).index(p.role))
     if ctx and not own:
         fn.params[1].elem_type = fn.params[0].name

@@ -162,6 +162,7 @@ void main() {
 	try {
 		ShaderCalls shaders = ShaderCalls(device);
 		Console.print(f"{device.adapterInfo.name}: {computes(device, shaders)} {draws(device, shaders)} {showsPicture(device, shaders)}");
+		Console.print(f"messages call it {shaders.module(GPU.call(shade, f32x4(0.0), 1.0)).name}");
 		shaders.clear();
 	} finally { device.close(); }
 }
@@ -185,7 +186,7 @@ class ShaderCalls(unittest.TestCase):
     def right(self, ran: subprocess.CompletedProcess) -> None:
         needs_gpu(ran)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
-        self.assertRegex(ran.stdout, r"^.+: true true true\n$")
+        self.assertRegex(ran.stdout, r"^.+: true true true\nmessages call it shade\n$")
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal_gets_what_the_calls_pass(self):
