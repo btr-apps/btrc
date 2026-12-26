@@ -111,7 +111,9 @@ class DomBackend implements IUIBackend {
 			for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
 				DomPeer? peer = self.peers.valueAt(slot);
 				if (peer != null) {
+					// The first views were made before anyone could ask the session about them.
 					self.showTouch(session.host, self.peers.handleAt(slot), peer);
+					self.showPlace(session.host, self.peers.handleAt(slot), peer);
 				}
 			}
 			self.followWindow(true);
@@ -257,7 +259,7 @@ class DomBackend implements IUIBackend {
 		syncDomControl(tree, handle, peer, dirtyMask);
 		UISession? session = (dirtyMask & PROP_BIT_ITEM) != 0 ? self.session : null;
 		if (session != null) {
-			showItem(session.host, handle, peer, self.peers[tree.parentOf(handle)]);
+			self.showPlace(session.host, handle, peer);
 		}
 		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
 			peer.lineHeight = lineHeightOf(self.look.sizeOf(tree.fontOf(handle)));
@@ -295,6 +297,11 @@ class DomBackend implements IUIBackend {
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
+	}
+
+	/// Tells a screen reader which item of a list `cell` shows, if it shows one.
+	private void showPlace(ControlHost host, Handle<View> cell, DomPeer peer) {
+		showItem(host, cell, peer, self.peers[host.tree.parentOf(cell)]);
 	}
 
 	/// Draws the line above a row of a form, unless it's the first one that is seen in its section.
