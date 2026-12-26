@@ -12,6 +12,8 @@ const string ONE_AT_A_TIME = "iphone";
 enum DeviceAnswer {
 	/// A test has ended.
 	Ran(string device, TestOutcome outcome),
+	/// A module of a package doesn't compile for the device, so its tests aren't in the program.
+	Left(string device, i64 package, string module, string why),
 	/// All tests of a package have ended. If none could run, `why` says why, and `isMissing` whether the device isn't here.
 	Done(string device, i64 package, string why, bool isMissing),
 }
@@ -21,7 +23,12 @@ void answerAll(BlockingQueue<DeviceRun> runs, BlockingQueue<DeviceAnswer> answer
 	DeviceRun? next = runs.pop();
 	while (next != null) {
 		try {
-			for outcome in next.chosen().run() {
+			Map<string, string> left = {};
+			DeviceRun chosen = next.chosen(left);
+			for module, why in left {
+				answers.push(DeviceAnswer.Left(next.device, next.package, module, why));
+			}
+			for outcome in chosen.run() {
 				answers.push(DeviceAnswer.Ran(next.device, outcome));
 			}
 			answers.push(DeviceAnswer.Done(next.device, next.package, "", false));
@@ -107,6 +114,9 @@ class DeviceSuite {
 			switch (answer) {
 				case DeviceAnswer.Ran(device, outcome):
 					self.takeOutcome(device, outcome);
+				case DeviceAnswer.Left(device, package, module, why):
+					self.report.note("FAILED", device, f"{self.packages[package].folder} {module}", 0, why);
+					self.report.fail(f"{module} doesn't compile for {device}: {why}", [f"--on={device}", self.packages[package].folder]);
 				case DeviceAnswer.Done(device, package, why, isMissing):
 					self.takeEnd(device, self.packages[package].folder, why, isMissing);
 					left -= 1;

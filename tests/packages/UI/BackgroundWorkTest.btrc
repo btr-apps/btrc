@@ -1,5 +1,6 @@
 //! Moved from test_background.BackgroundWork.
 
+import Library.Commands.{Command, Commands};
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Concurrency.{JobQueue, MainQueue};
 import Library.Core.Concurrency.{JobQueue, Task};
@@ -9,6 +10,7 @@ import Library.Core.Time.Clock;
 import Library.System.File;
 import Library.Testing.Test;
 import Library.UI.Tree.Session;
+import Library.UI.View.UI;
 import Library.UI.View.{UI, Window};
 import Library.UI.Virtual.LODRefinery;
 
@@ -33,6 +35,36 @@ import Library.UI.Virtual.LODRefinery;
 		session.sync();
 		for each in session.inspectTree() { Console.print(f"{each.text} {each.visible}"); }
 	} finally { session.close(); }
+}
+
+/// Closes a window whose command still works for `millis`, and waits for it for `patience` milliseconds.
+void closeWhile(i64 millis, string error, i64 patience) {
+	string saved = "nothing";
+	Background<i64> file = Background(0);
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		UI.window("Note", 320, 200).body(UI.label("Note")).mount(session.host);
+		session.closingNanos = patience * 1000000;
+		session.commands.registerBackground(Command("file.save", "Save"), (_args) => file.run(() => {
+			Clock.sleepMillis(millis);
+			if (error != "") {
+				throw StateError(error);
+			}
+			return 1;
+		}, (_made) => { saved = "the file"; }));
+		session.commands.press("file.save");
+		session.frame(0.008, () => {});
+	} finally {
+		session.close();
+	}
+	Console.print(f"saved {saved}");
+}
+
+@test void aWindowThatClosesSaysWhichCommandsFailedOrWereNotDone() {
+	Test.prints(["saved the file", "saved nothing", "saved nothing"]);
+	closeWhile(50, "", 30000);
+	closeWhile(50, "the disk is full", 30000);
+	closeWhile(2000, "", 50);
 }
 
 class Model {

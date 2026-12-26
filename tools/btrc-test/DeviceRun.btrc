@@ -85,11 +85,15 @@ struct DeviceRun {
 		return answer;
 	}
 
-	/// This run with the tests that the package's program has on the device, if their names have a part of `names`.
-	DeviceRun chosen() {
+	/// This run with the tests that the package's program has on the device, if their names have a part of `names`. Each module that
+	/// doesn't compile for the device goes into `left`, with its error.
+	DeviceRun chosen(Map<string, string> left) {
 		JSONNode answer = self.start("", ["--list"], START_MILLISECONDS);
 		if (answer["exit"].integerOr(1) != 0) {
 			throw StateError(f"on {self.device}: the program can't list its tests: {answer["output"].text}{answer["errors"].textOr("")}");
+		}
+		for each in answer["left"].fields {
+			left[each.key] = each.value.text;
 		}
 		Vector<string> lacks = [];
 		for each in answer["lacks"].fields {
