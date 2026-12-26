@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer};
+START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Background, State};
 import Library.Core.Time.Clock;
@@ -227,16 +227,37 @@ void main() {
 	commands.dropPreview("count.add");
 	commands.keepPreview("count.add");
 	Console.print(f"{counter.now} {commands.undoCount} {commands.revision}");
-	// A command drops the preview that is open before it runs.
+	// A command keeps each preview that is open as a step before its own, and says so. So does undo.
+	i64 kept = 0;
+	commands.previewsKept = () => { kept += 1; };
 	drag(50);
 	commands.execute("count.add");
-	Console.print(f"{counter.now} {commands.undoCount}");
+	Console.print(f"{counter.now} {commands.undoCount} {kept}");
+	commands.undo();
+	i64 first = counter.now;
+	commands.undo();
+	Console.print(f"{first} {counter.now}");
+	drag(20);
+	Console.print(f"{commands.undo()} {counter.now} {commands.redo()} {counter.now} {kept}");
+	// Two can be open, as for two fingers, and each ends by itself.
+	Parameter size = commands.number("size", "Size", 0.5);
+	size.preview(0.6);
+	drag(30);
+	size.preview(0.75);
+	commands.keepPreview("count.add");
+	Console.print(f"{commands.undoCount} {size.isPreviewed} {kept}");
+	drag(40);
+	commands.execute("count.add");
+	Console.print(f"{commands.undoCount} {counter.now} {commands.journal[commands.journal.length - 3].arguments} {kept}");
+	while (commands.undoCount > 1) { commands.undo(); }
+	Console.print(f"{size.value} {counter.now}");
 	drag(60);
 	Console.print(f"{failure(() => { commands.preview("count.add", () => { throw StateError("lost"); }); })} {counter.now} {commands.undoCount}");
 	Console.print(failure(() => { commands.preview("count.reset", () => {}); }));
 	Console.print(failure(() => { commands.preview("count.add", () => { commands.preview("count.add", () => {}); }); }));
 }
-"""), ["7 1 false 0 0", "7 1 1 {\"amount\": 7} true 0", "5", "0 0 2", "1 1", "lost 1 1",
+"""), ["7 1 false 0 0", "7 1 1 {\"amount\": 7} true 0", "5", "0 0 2", "51 2 1", "50 0", "true 0 true 20 2",
+       "2 true 2", "5 41 {\"value\": 0.75} 3", "0.5 20", "lost 20 1",
        "'count.reset' can't be undone, so it has no preview", "a preview can't run while a command runs"])
 
     def test_steps_that_fail(self):

@@ -31,9 +31,15 @@ class AppKitApplication implements IUIApplication {
 
 	public void run(Function<void()> open, Function<void()> end) {
 		NSApplication app = ensureAppKitApplication();
-		MainThread.wakeWith(() => {
-			wakeAppKit();
-		});
+		AppKitWake wake = AppKitWake();
+		try {
+			self.runUntilClosed(app, open, end);
+		} finally {
+			wake.close();
+		}
+	}
+
+	private void runUntilClosed(NSApplication app, Function<void()> open, Function<void()> end) {
 		try {
 			open();
 			while (!self.places.isEmpty) {

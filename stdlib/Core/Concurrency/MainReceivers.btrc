@@ -4,11 +4,17 @@ import Library.Core.Map;
 import Library.Core.Math;
 import Library.Core.Vector;
 
+/// What came of taking the oldest value of a queue: its function got one, there was none, or another thread uses the queue right now,
+/// so that it has to be tried again.
+enum TakenValue { One, Nothing, Busy }
+
 /// The end of a queue where the main thread is.
 interface IMainReceiver {
-	/// Gives the oldest value to the queue's function, or nothing if there is none. Returns false if there is one, but another
-	/// thread uses the queue right now.
-	bool takeOne();
+	/// Gives the oldest value to the queue's function.
+	TakenValue takeOne();
+
+	/// Waits until no other thread uses the queue.
+	void waitUntilFree();
 }
 
 /// A queue, as long as it hasn't ended.
@@ -107,8 +113,13 @@ class MainReceivers {
 		return self.made;
 	}
 
-	/// Gives the oldest value of a queue to its function, unless the queue has ended. False if it has to be tried again.
-	bool takeOne(i64 number) {
-		return self.living(number)?.takeOne() != false;
+	/// Gives the oldest value of a queue to its function, unless the queue has ended.
+	TakenValue takeOne(i64 number) {
+		return self.living(number)?.takeOne() || TakenValue.Nothing;
+	}
+
+	/// Waits until no other thread uses that queue.
+	void waitUntilFree(i64 number) {
+		self.living(number)?.waitUntilFree();
 	}
 }
