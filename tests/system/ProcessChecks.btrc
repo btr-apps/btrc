@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics};
+import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics, Signal};
 import SystemChecks.Checks;
 
 const i64 ORDERED_LINES = 20000;
@@ -152,6 +152,45 @@ void checkBytesAndKinds(Checks check, string own, string top) {
 	check.that(Process.runStatus(own, ["flood", "100000"]) == 0, "the status of a child that writes 100 MB");
 }
 
+/// Whether this system can start a child in another folder. iOS can't, and Android can only from version 14.
+bool canStartIn(string own, string folder) {
+	try {
+		Process.runStatus(own, ["code", "0"], cwd = folder);
+		return true;
+	} catch (PlatformError e) {
+		if (e.kind != ErrorKind.Unsupported) {
+			throw e;
+		}
+		Console.print(f"NOT TESTED: a child in another folder: {e.message()}");
+		return false;
+	}
+}
+
+/// Children that start in another folder than this program.
+void checkOtherFolders(Checks check, string own, string top, string inner) {
+	ChildProcess elsewhere = Process.spawn(own, ["mark", "marked", "0"], cwd = inner);
+	try {
+		check.that(elsewhere.wait() == 0 && File.exists(Path.join(inner, "marked")), "spawn starts in the folder that it's given");
+	} finally {
+		elsewhere.close();
+	}
+	check.kind(ErrorKind.NotFound, "spawn in a folder that isn't there", () => {
+		Process.spawn(own, ["folder"], cwd = Path.join(top, "none")).close();
+	});
+	string ours = Directory.current();
+	ProcessOutput folder = Process.run(own, ["folder"], cwd = inner);
+	string named = folder.stdout.trim();
+	check.that(folder.isSuccess && Path.fileName(named) == "a folder" && File.realPath(named) == File.realPath(inner), f"folder: {named}");
+	check.that(Directory.current() == ours, "a child in another folder leaves this program in its own");
+	check.kind(ErrorKind.NotFound, "missing folder", () => {
+		Process.run(own, ["folder"], cwd = Path.join(top, "none"));
+	});
+	check.kind(ErrorKind.NotDirectory, "a file as folder", () => {
+		Process.run(own, ["folder"], cwd = own);
+	});
+	checkRefusedFolder(check, own, top);
+}
+
 /// A folder that is there and that no child can start in is named in the error, not the program.
 void checkRefusedFolder(Checks check, string own, string top) {
 	string folder = Path.join(top, "no way in");
@@ -193,6 +232,39 @@ string readFrom(ChildPipe pipe, i64 count) {
 		have += got;
 	}
 	return string.fromBytes(bytes, have);
+}
+
+/// Waiting for a child with a limit, and ending one that doesn't end by itself.
+void checkStop(Checks check, string own) {
+	for (i64 round = 0; round < 3; round += 1) {
+		ChildProcess waiting = Process.spawn(own, ["cat"], pipes = true);
+		try {
+			i64 began = Clock.monotonicMillis();
+			i32? none = waiting.waitFor(30);
+			i64 waited = Clock.monotonicMillis() - began;
+			check.that(none == null && waited >= 29 && waiting.waitFor(0) == null && waiting.waitFor(-1) == null, f"a child that runs has no exit code after {waited} ms");
+			if (round == 0) {
+				waiting.input.close();
+				check.that(waiting.waitFor(60000) == 0 && waiting.waitFor(0) == 0, "waiting ends with the child");
+				check.that(waiting.stop() == 0, "stopping a child that has ended gives its exit code");
+			} else {
+				check.that(waiting.stop() != 0 && Clock.monotonicMillis() - began < 60000, "a child that is asked to end");
+				check.that(waiting.wait() != 0, "its exit code stays");
+			}
+		} finally {
+			waiting.close();
+		}
+	}
+	if (hostPathStyle() == PathStyle.Posix) {
+		ChildProcess stubborn = Process.spawn(own, ["stubborn"], pipes = true);
+		try {
+			check.that(readFrom(stubborn.output, 5) == "ready", "it listens");
+			stubborn.stop(50);
+			check.that(stubborn.terminationSignal == Process.signalNumber(Signal.SIGKILL), "a child that doesn't end when it's asked to is ended");
+		} finally {
+			stubborn.close();
+		}
+	}
 }
 
 /// A child that this program talks to while it runs.
@@ -350,6 +422,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	});
 
 	checkPipes(check, own);
+	checkStop(check, own);
 	checkStream(check, own);
 
 	i64 began = Clock.monotonicNanos();
@@ -395,27 +468,10 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	string inner = Path.join(top, "a folder");
 	Directory.createAll(inner);
-	ChildProcess elsewhere = Process.spawn(own, ["mark", "marked", "0"], cwd = inner);
-	try {
-		check.that(elsewhere.wait() == 0 && File.exists(Path.join(inner, "marked")), "spawn starts in the folder that it's given");
-	} finally {
-		elsewhere.close();
+	bool startsElsewhere = canStartIn(own, inner);
+	if (startsElsewhere) {
+		checkOtherFolders(check, own, top, inner);
 	}
-	check.kind(ErrorKind.NotFound, "spawn in a folder that isn't there", () => {
-		Process.spawn(own, ["folder"], cwd = Path.join(top, "none")).close();
-	});
-	string ours = Directory.current();
-	ProcessOutput folder = Process.run(own, ["folder"], cwd = inner);
-	string named = folder.stdout.trim();
-	check.that(folder.isSuccess && Path.fileName(named) == "a folder" && File.realPath(named) == File.realPath(inner), f"folder: {named}");
-	check.that(Directory.current() == ours, "a child in another folder leaves this program in its own");
-	check.kind(ErrorKind.NotFound, "missing folder", () => {
-		Process.run(own, ["folder"], cwd = Path.join(top, "none"));
-	});
-	check.kind(ErrorKind.NotDirectory, "a file as folder", () => {
-		Process.run(own, ["folder"], cwd = own);
-	});
-	checkRefusedFolder(check, own, top);
 	check.kind(ErrorKind.NotFound, "missing program", () => {
 		Process.run("btrc no such program");
 	});
@@ -426,7 +482,7 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	string planted = Path.join(inner, windows ? "btrcplanted.exe" : "btrcplanted");
 	File.copy(own, planted);
-	string found = Process.run(own, ["find", "btrcplanted"], cwd = inner).stdout.replace("\r\n", "\n").trim();
+	string found = startsElsewhere ? Process.run(own, ["find", "btrcplanted"], cwd = inner).stdout.replace("\r\n", "\n").trim() : "none\nNotFound";
 	check.that(found == "none\nNotFound", f"a program in the current folder: {found}");
 	string searched = f"{inner}{windows ? ";" : ":"}{Env.getOr("PATH", "")}";
 	found = Process.run(own, ["find", "btrcplanted"], {"PATH": searched}).stdout.replace("\r\n", "\n").trim();
@@ -479,7 +535,9 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	checkBytesAndKinds(check, own, inner);
 	checkLeftBehind(check, own, inner);
-	checkRelativePrograms(check, own, Path.join(top, "relative"));
+	if (startsElsewhere) {
+		checkRelativePrograms(check, own, Path.join(top, "relative"));
+	}
 	ChildProcess slow = Process.spawn(own, ["sleep", "60000"]);
 	try {
 		check.that(slow.tryWait() == null, "still runs");

@@ -45,7 +45,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 
 /// Sanitizes an audio sample: rejects NaN/Inf and flushes subnormal magnitudes (`|x| <= 1e-24`) to `0.0` (`@inline @dsp`).
 @inline @dsp public f32 sanitizeSample(f32 x) {
-	if (!Math.isFinite(f64(x))) {
+	if (!Math.isFinite(x)) {
 		return 0.0;
 	}
 	return (x > AUDIO_DENORMAL_FLOOR || x < -AUDIO_DENORMAL_FLOOR) ? x : 0.0;
@@ -59,7 +59,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 /// Converts decibels to linear amplitude using the consistent `-180 dB` silence floor (`@inline @dsp`).
 /// Non-finite values and inputs `<= -180.0 dB` map cleanly to `0.0`.
 @inline @dsp public f32 dbToLinear(f32 db) {
-	if (!Math.isFinite(f64(db)) || db <= AUDIO_MIN_DB) {
+	if (!Math.isFinite(db) || db <= AUDIO_MIN_DB) {
 		return 0.0;
 	}
 	f64 clamped = Math.clamp(f64(db), f64(AUDIO_MIN_DB), f64(AUDIO_MAX_DB));
@@ -69,7 +69,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 /// Converts linear amplitude to decibels using the consistent `-180 dB` silence floor (`@inline @dsp`).
 /// Non-finite values and magnitudes `<= 1e-9` map cleanly to `-180.0 dB`.
 @inline @dsp public f32 linearToDb(f32 linear) {
-	if (!Math.isFinite(f64(linear))) {
+	if (!Math.isFinite(linear)) {
 		return AUDIO_MIN_DB;
 	}
 	f64 v = Math.abs(f64(linear));
@@ -83,7 +83,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 /// Computes constant-power (`-3 dB` center law: `gL^2 + gR^2 == attenuation^2`) stereo gains `(leftGain, rightGain)`
 /// for `pan` in `[-1.0, 1.0]` scaled by non-negative finite `attenuation` (`@inline @dsp`).
 @inline @dsp public (f32, f32) equalPowerStereoGains(f32 pan, f32 attenuation = 1.0) {
-	if (!Math.isFinite(f64(pan)) || !Math.isFinite(f64(attenuation)) || attenuation <= 0.0) {
+	if (!Math.isFinite(pan) || !Math.isFinite(attenuation) || attenuation <= 0.0) {
 		return (0.0, 0.0);
 	}
 	f64 p = Math.clamp(f64(pan), -1.0, 1.0);
@@ -100,7 +100,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 
 /// Computes a one-pole exponential smoothing coefficient `exp(-1 / (timeMs * 0.001 * sampleRate))` (`@inline @dsp`).
 @inline @dsp f32 timeConstantCoeff(f32 timeMs, f64 sampleRate) {
-	if (!Math.isFinite(f64(timeMs)) || !Math.isFinite(sampleRate) || timeMs <= 0.0 || sampleRate <= 0.0) {
+	if (!Math.isFinite(timeMs) || !Math.isFinite(sampleRate) || timeMs <= 0.0 || sampleRate <= 0.0) {
 		return 0.0;
 	}
 	f64 samples = (f64(timeMs) * 0.001) * sampleRate;
@@ -112,7 +112,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 
 /// Bounded Pade tanh soft clipper mapping `(-inf, +inf) -> [-1.0, 1.0]` (`NaN/Inf -> 0.0`, `@inline @dsp`).
 @inline @dsp public f32 softClip(f32 x) {
-	if (!Math.isFinite(f64(x))) {
+	if (!Math.isFinite(x)) {
 		return 0.0;
 	}
 	if (x > 3.0) {
@@ -126,7 +126,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 
 /// Hard clipper clamping `x` into `[-1.0, 1.0]` (`NaN/Inf -> 0.0`, `@inline @dsp`).
 @inline @dsp public f32 hardClip(f32 x) {
-	if (!Math.isFinite(f64(x))) {
+	if (!Math.isFinite(x)) {
 		return 0.0;
 	}
 	if (x > 1.0) {
@@ -174,23 +174,15 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 	return f32(Math.clamp(out, 0.0, 1.0));
 }
 
-@inline @dsp bool isFiniteVec2Audio(f32x2 v) {
-	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y));
-}
-
-@inline @dsp bool isFiniteVec3Audio(f32x3 v) {
-	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z));
-}
-
 /// Computes 2D spatialized equal-power stereo gains `(leftGain, rightGain)` (`@dsp`, overflow-safe `f64`).
 @dsp public (f32, f32) spatialStereoGains2D(f32x2 listenerPos, f32x2 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
-	if (!isFiniteVec2Audio(listenerPos) || !isFiniteVec2Audio(sourcePos)) {
+	if (!Math.isFiniteVec2(listenerPos) || !Math.isFiniteVec2(sourcePos)) {
 		return (0.0, 0.0);
 	}
 	f64 dx = f64(sourcePos.x) - f64(listenerPos.x);
 	f64 dy = f64(sourcePos.y) - f64(listenerPos.y);
 	f64 dist = Math.hypot(dx, dy);
-	if (!Math.isFinite(dist) || !Math.isFinite(f64(f32(dist)))) {
+	if (!Math.isFinite(dist) || !Math.isFinite(f32(dist))) {
 		return (0.0, 0.0);
 	}
 	f32 att = distanceAttenuation(f32(dist), refDistance, maxDistance, rolloff, model);
@@ -200,14 +192,14 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 
 /// Computes 3D spatialized equal-power stereo gains `(leftGain, rightGain)` relative to `listenerRight` (`@dsp`, overflow-safe `f64`).
 @dsp public (f32, f32) spatialStereoGains3D(f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
-	if (!isFiniteVec3Audio(listenerPos) || !isFiniteVec3Audio(listenerRight) || !isFiniteVec3Audio(sourcePos)) {
+	if (!Math.isFiniteVec3(listenerPos) || !Math.isFiniteVec3(listenerRight) || !Math.isFiniteVec3(sourcePos)) {
 		return (0.0, 0.0);
 	}
 	f64 dx = f64(sourcePos.x) - f64(listenerPos.x);
 	f64 dy = f64(sourcePos.y) - f64(listenerPos.y);
 	f64 dz = f64(sourcePos.z) - f64(listenerPos.z);
 	f64 dist = Math.hypot(Math.hypot(dx, dy), dz);
-	if (!Math.isFinite(dist) || !Math.isFinite(f64(f32(dist)))) {
+	if (!Math.isFinite(dist) || !Math.isFinite(f32(dist))) {
 		return (0.0, 0.0);
 	}
 	f32 att = distanceAttenuation(f32(dist), refDistance, maxDistance, rolloff, model);

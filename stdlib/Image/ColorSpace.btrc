@@ -103,7 +103,7 @@ public struct ColorSpace implements IFormattable {
 		f32x3 seen = BRADFORD * from;
 		f32x3 wanted = BRADFORD * to;
 		f32x3 gain = wanted / seen;
-		if (!(Math.isFinite(f64(gain.x)) && Math.isFinite(f64(gain.y)) && Math.isFinite(f64(gain.z)))) {
+		if (!(Math.isFinite(gain.x) && Math.isFinite(gain.y) && Math.isFinite(gain.z))) {
 			throw InvalidArgumentError("a white point needs three finite XYZ values, and light for each of the eye's cones");
 		}
 		return BRADFORD_BACK * (f32x3x3(f32x3(gain.x, 0.0, 0.0), f32x3(0.0, gain.y, 0.0), f32x3(0.0, 0.0, gain.z)) * BRADFORD);

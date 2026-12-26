@@ -4,10 +4,9 @@
 //! `WinTransfer` keeps the memory together with the pipe, and closing it takes back what is unfinished and waits until Windows has let
 //! go of both.
 
-import Library.Core.Bytes.Hex;
+import Library.Core.Bytes.{ByteQueue, Hex};
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Raw;
-import Library.System.InputBuffer;
 import Library.System.ProcessRun;
 import Library.System.RawWinProc;
 
@@ -249,7 +248,7 @@ WinOwnedHandle openWinFile(string name, u32 access) {
 /// Reads one output stream of a child.
 class WinOutputReader {
 	@closes private const WinTransfer transfer = WinTransfer(isInput = false);
-	private InputBuffer kept = InputBuffer(WIN_PIPE_BYTES);
+	private const ByteQueue kept = ByteQueue(WIN_PIPE_BYTES);
 	/// True once every copy of the child's end is closed, in other programs too.
 	bool isAtEnd = false;
 
@@ -290,7 +289,7 @@ class WinOutputReader {
 	}
 
 	MemoryRange<u8> bytes() {
-		return self.kept.bytes();
+		return self.kept.takeAll();
 	}
 
 	@closes @noThrow void close() {

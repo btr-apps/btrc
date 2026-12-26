@@ -120,7 +120,7 @@ class D3D12CopyEncoder {
 			i64 start = rows.offset + i64(y) * rows.rowPitch;
 			i64 placed = start - start % D3D12_PLACEMENT_ALIGNMENT;
 			i32 skipped = i32((start - placed) / texel);
-			i64 pitch = aligned ? rows.rowPitch : d3d12AlignUp(i64(skipped + at.width) * texel, D3D12_ROW_PITCH_ALIGNMENT);
+			i64 pitch = aligned ? rows.rowPitch : Math.alignUp(i64(skipped + at.width) * texel, D3D12_ROW_PITCH_ALIGNMENT);
 			inBuffer.PlacedFootprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT(u64(placed), D3D12_SUBRESOURCE_FOOTPRINT(format, u32(skipped + at.width), u32(rowsAtOnce), 1, u32(pitch)));
 			if (toTexture) {
 				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), inBuffer, whole ? null : self.boxOf(skipped, 0, 0, at.width, rowsAtOnce));
@@ -158,7 +158,7 @@ class D3D12CopyEncoder {
 		for (i64 at = 0; at < self.texels.length; at += texelBytes) {
 			writeIntegerPixel(self.texels, at, tex.format, texel);
 		}
-		i64 pitch = d3d12AlignUp(i64(whole.width) * texelBytes, D3D12_ROW_PITCH_ALIGNMENT);
+		i64 pitch = Math.alignUp(i64(whole.width) * texelBytes, D3D12_ROW_PITCH_ALIGNMENT);
 		i32 rowsAtOnce = i32(Math.clamp(D3D12_FILL_BYTES / pitch, 1, i64(whole.height)));
 		i64 size = pitch * i64(rowsAtOnce);
 		D3D12Place place = arena.take(self.submits.gpu.memory, size, D3D12_ROW_PITCH_ALIGNMENT);
@@ -205,7 +205,7 @@ class D3D12CopyEncoder {
 	void textureToTexture(ID3D12GraphicsCommandList cl, D3D12TextureEntry src, TextureRegion from, D3D12TextureEntry dst, TextureRegion to) {
 		if (src === dst && src.subresource(from.mipLevel, from.layer) == dst.subresource(to.mipLevel, to.layer)) {
 			// Two slices of a 3D texture share a subresource, which can't be the source and the target of a copy.
-			i64 pitch = d3d12AlignUp(i64(from.width) * bytesPerPixel(src.format), D3D12_ROW_PITCH_ALIGNMENT);
+			i64 pitch = Math.alignUp(i64(from.width) * bytesPerPixel(src.format), D3D12_ROW_PITCH_ALIGNMENT);
 			D3D12BufferEntry room = self.roomFor(pitch * i64(from.height));
 			self.copyRows(cl, false, room, ownRows(pitch), src, 0, from);
 			self.sync.nextCommand();
@@ -245,7 +245,7 @@ BufferRows ownRows(i64 rowPitch, i64 offset = 0) {
 
 /// The bytes from one row of depth to the next, in a buffer that has a whole mip level.
 @inline @realtime i64 depthLevelPitch(D3D12TextureEntry tex, i32 mipLevel) {
-	return d3d12AlignUp(i64(textureMipExtent(tex.width, mipLevel)) * 4, D3D12_ROW_PITCH_ALIGNMENT);
+	return Math.alignUp(i64(textureMipExtent(tex.width, mipLevel)) * 4, D3D12_ROW_PITCH_ALIGNMENT);
 }
 
 bool coversMip(D3D12TextureEntry tex, TextureRegion at) {

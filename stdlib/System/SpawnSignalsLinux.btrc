@@ -1,0 +1,22 @@
+//! The signals of a child on Linux and Android.
+
+import Library.Core.Bytes.Bits;
+import Library.System.RawSpawn;
+import Library.System.Signal;
+
+/// Gives a child its signals back: it would hold those back that this thread holds back for its listener. Returns the flag for
+/// `attributes`.
+i16 childSignals(posix_spawnattr_t attributes) {
+	u32 taken = ListenedSignals.bits();
+	if (taken == 0) {
+		return 0;
+	}
+	sigset_t held = sigset_t();
+	pthread_sigmask(i32(SIG_BLOCK()), held);
+	while (taken != 0) {
+		sigdelset(held, i32(Bits.ctz32(taken)));
+		taken &= taken - 1;
+	}
+	posix_spawnattr_setsigmask(attributes, held);
+	return i16(POSIX_SPAWN_SETSIGMASK());
+}

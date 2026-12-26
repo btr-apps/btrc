@@ -17,48 +17,23 @@ class TextList {
 	void add(string text) {
 		i64 start = self.startOf(self.ends.length);
 		i64 end = start + text.length;
-		if (end > self.bytes.length) {
-			MemoryRange<u8> grown = MemoryRange.allocate<u8>(Math.max(end, self.bytes.length * 2));
-			grown.subrange(0, start).copyFrom(self.bytes.subrange(0, start));
-			self.bytes = grown;
-		}
+		self.bytes = self.bytes.grown(end);
 		text.copyIntoRange(self.bytes, start);
 		self.ends.push(end);
 	}
 
+	const MemoryRange<u8> bytesOf(i64 index) {
+		i64 start = self.startOf(index);
+		return self.bytes.subrange(start, self.ends[index] - start);
+	}
+
 	string operator [](i64 index) {
-		i64 start = self.startOf(index);
-		return string.fromBytes(self.bytes.subrange(start, self.ends[index] - start));
+		return string.fromBytes(self.bytesOf(index));
 	}
 
-	/// Less than 0 if text `index` comes before `text` in the order of their bytes, 0 if they are the same.
-	i64 compare(i64 index, string text) {
-		i64 start = self.startOf(index);
-		i64 length = self.ends[index] - start;
-		i64 common = Math.min(length, text.length);
-		for (i64 i = 0; i < common; i += 1) {
-			i64 difference = i64(self.bytes[start + i]) - i64(text.byteAt(i));
-			if (difference != 0) {
-				return difference;
-			}
-		}
-		return length - text.length;
-	}
-
-	/// The same for texts `a` and `b`.
-	i64 compareAt(i64 a, i64 b) {
-		i64 startA = self.startOf(a);
-		i64 startB = self.startOf(b);
-		i64 lengthA = self.ends[a] - startA;
-		i64 lengthB = self.ends[b] - startB;
-		i64 common = Math.min(lengthA, lengthB);
-		for (i64 i = 0; i < common; i += 1) {
-			i64 difference = i64(self.bytes[startA + i]) - i64(self.bytes[startB + i]);
-			if (difference != 0) {
-				return difference;
-			}
-		}
-		return lengthA - lengthB;
+	/// Less than 0 if text `a` comes before text `b` in the order of their bytes, 0 if they are the same.
+	i64 compare(i64 a, i64 b) {
+		return self.bytesOf(a).compare(self.bytesOf(b));
 	}
 }
 
@@ -85,18 +60,18 @@ class NameList {
 		Vector<i64> order = Vector<i64>(self.length);
 		bool isSorted = true;
 		for (i64 i = 0; i < self.length; i += 1) {
-			isSorted = isSorted && (i == 0 || self.names.compareAt(i - 1, i) <= 0);
+			isSorted = isSorted && (i == 0 || self.names.compare(i - 1, i) <= 0);
 			order.push(i);
 		}
 		if (!isSorted) {
 			TextList names = self.names;
-			order.sortBy((a, b) => names.compareAt(a, b));
+			order.sortBy((a, b) => names.compare(a, b));
 		}
 		self.order = order;
 		i64 repeated = self.length;
 		for (i64 i = 1; i < order.length; i += 1) {
 			// Names that are the same are in the order of their numbers.
-			if (order[i] < repeated && self.names.compareAt(order[i - 1], order[i]) == 0) {
+			if (order[i] < repeated && self.names.compare(order[i - 1], order[i]) == 0) {
 				repeated = order[i];
 			}
 		}
@@ -105,21 +80,9 @@ class NameList {
 
 	/// The number of `name`, or `null` if it isn't in the list.
 	i64? find(string name) {
-		i64 low = 0;
-		i64 high = self.order.length;
-		while (low < high) {
-			i64 middle = (low + high) / 2;
-			i64 difference = self.names.compare(self.order[middle], name);
-			if (difference == 0) {
-				return self.order[middle];
-			}
-			if (difference < 0) {
-				low = middle + 1;
-			} else {
-				high = middle;
-			}
-		}
-		return null;
+		const MemoryRange<u8> wanted = name.toBytes();
+		i64 at = self.order.lowerBoundBy((number) => self.names.bytesOf(number).compare(wanted) < 0);
+		return at < self.order.length && self.names.bytesOf(self.order[at]) == wanted ? self.order[at] : null;
 	}
 }
 
