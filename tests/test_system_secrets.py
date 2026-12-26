@@ -208,8 +208,16 @@ class TestSecrets(LimitsTestCase):
     def test_on_windows(self) -> None:
         """In Wine, or in the session of the person who has signed in to a Windows guest. If that session keeps entries only until its end, the
         program says that there is no store, and a copy of it that wants no more than that has to pass everything."""
+        if not real_headers.REAL_WINDOWS:
+            # Wine keeps an entry as a key of its registry, whose name has at most 255 characters with the app's name and the part's number.
+            program = Path(shutil.copytree(PROGRAM, self.tmp / "for-wine", ignore=shutil.ignore_patterns("build")))
+            source = (program / "Main.btrc").read_text()
+            self.assertEqual(source.count('"n".repeat(255)'), 1)
+            (program / "Main.btrc").write_text(source.replace('"n".repeat(255)', '"n".repeat(200)'))
+            self.assertIn(self.windows("wine", program), ([f"{CHECKS} passed"], []))
+            return
         said = self.windows("windows", PROGRAM)
-        if real_headers.REAL_WINDOWS and said and said != [f"{CHECKS} passed"]:
+        if said and said != [f"{CHECKS} passed"]:
             self.assertEqual(said, ["FAILED Secrets.write: this session of Windows keeps no secrets after its end (code 1312)"])
             real_headers.not_tested(f"{self.id()}: secrets on Windows 11 after the person has signed out, which this guest keeps none for")
             package = Path(shutil.copytree(PACKAGE, self.tmp / "ForSession", ignore=shutil.ignore_patterns("build")))
