@@ -219,11 +219,15 @@ class MarkRun {
 			child.input.close();
 			ChildPipe output = child.output;
 			BlockingQueue<string> said = BlockingQueue<string>();
-			spawn(() => { said.push(lastOutput((room) => output.read(room))); }).detach();
+			spawn(() => {
+				said.push(lastOutput((room) => output.read(room)));
+			}).detach();
 			BlockingQueue<string> wrong = BlockingQueue<string>();
 			if (isTest) {
 				ChildPipe errors = child.errors;
-				spawn(() => { wrong.push(lastOutput((room) => errors.read(room))); }).detach();
+				spawn(() => {
+					wrong.push(lastOutput((room) => errors.read(room)));
+				}).detach();
 			}
 			i64 start = Clock.monotonicMillis();
 			bool isLate = false;
