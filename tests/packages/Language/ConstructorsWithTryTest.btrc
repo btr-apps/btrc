@@ -32,8 +32,8 @@ class Caught {
 }
 
 @test void theCatchSetsWhatTheTryDidNot() {
-	Expect.equal(Caught("p").list, ["text of a", "text of p"]);
-	Expect.equal(Caught("").list, ["none: no path"]);
+	Expect.equal(Caught("p").list.join(", "), "text of a, text of p");
+	Expect.equal(Caught("").list.join(", "), "none: no path");
 }
 
 class ThrownOn {

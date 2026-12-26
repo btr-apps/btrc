@@ -1,4 +1,4 @@
 //! A list of annotations ends with a parenthesis.
 
-@(range(min = 0) void f() { // 18: error E0001: expected ',' or ')', found 'void'
-}
+@(range(min = 0) void f() {} // 18: error E0001: expected ',' or ')', found 'void'
+// error E0001: expected ')' to end the list that '@(' starts

@@ -2,6 +2,6 @@
 
 class Ends {
 	~Ends() {
-		throw StateError("end"); // error E0136: 'throw' has effect 'throws', forbidden here (throws)
+		throw StateError("end"); // 3: error E0136: '@raise' has effect 'throws', forbidden here (throws)
 	}
 }
