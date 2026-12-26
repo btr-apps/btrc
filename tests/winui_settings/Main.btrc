@@ -11,6 +11,7 @@ import Library.Core.Time.{Clock, Duration};
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Image, PNGCodec};
 import Library.System.{File, Process, Signal};
+import Library.Testing.Measure;
 import Library.UI.Backends.{UIBackend, WinUI, WinUIApplication, WinUIBackend};
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -57,6 +58,9 @@ const i64 OWN_STEPS = 6;
 const i64 DRIVEN_STEPS = 12;
 /// How many it does in the window with the list, in drive-list.ps1.
 const i64 LIST_STEPS = 4;
+/// How often the list is scrolled by two rows to count what a new row costs, and how often before that.
+const i64 COUNTED = 200;
+const i64 UNCOUNTED = 50;
 /// How many the window with controls of several sizes does: one for its first pictures, and one for each option.
 const i64 SIZE_STEPS = 4;
 /// How many pictures of the window are taken from the first on that shows something, one in each turn of the loop, and how many are empty
@@ -312,6 +316,7 @@ class Lists {
 	const Commands commands;
 	const Window window;
 	const Selection chosen;
+	const View list;
 	UISession? session = null;
 	Steps? steps = null;
 
@@ -329,6 +334,7 @@ class Lists {
 			fields.push(UI.textField(commands.text(f"field{i}", f"Field {i}", ""), f"Field {i}"));
 		}
 		View list = UI.items<string>(songs, (song) => UI.label(song.value), ItemLayout.Rows(24.0), selection = chosen).describe((_text) => "Songs").width(220.0).height(360.0);
+		self.list = list;
 		self.window = UI.window("Songs", 480.0, 400.0).body(UI.row([list, UI.scroll(UI.column(fields)).width(220.0).height(360.0)]));
 	}
 
@@ -341,10 +347,30 @@ class Lists {
 		place.backend.attachSession(session);
 		place.backend.showWindow();
 		self.steps = Steps(40, (step) => {
-			if (step == 39) {
+			if (step == 38) {
+				self.count(session);
+			} else if (step == 39) {
 				session.backend.closeWindow();
 			}
 		});
+	}
+
+	/// Prints what a new row costs: nothing is made for one, whatever the list has. The wheel, the fingers and the bar take the same way,
+	/// after WinUI has said where they have scrolled to.
+	private void count(UISession session) {
+		i64 before = 0;
+		i64 started = 0;
+		for (i64 i = 0; i < UNCOUNTED + COUNTED; i += 1) {
+			if (i == UNCOUNTED) {
+				before = Measure.allocations();
+				started = Clock.monotonicNanos();
+			}
+			session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, -48.0));
+			session.sync();
+		}
+		i64 made = Measure.allocations() - before;
+		f64 each = f64(Clock.monotonicNanos() - started) / 1000.0 / f64(COUNTED);
+		Console.print(f"by the program: {made} objects for {COUNTED * 2} new rows, {Math.round(each)} microseconds for two rows");
 	}
 }
 

@@ -10,7 +10,8 @@ module = "Library.UI.Qt"
 os = ["linux"]
 conventions = "qt"
 sdk-header = [
-	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect", "QLabel", "QLibraryInfo", "QLineEdit", "QLocale", "QMenu",
+	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect",
+	"QLabel", "QLibraryInfo", "QLineEdit", "QLocale", "QMenu",
 	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
 	"QStyle", "QStyleHints", "QToolButton", "QTranslator", "QWindow",
 ]
