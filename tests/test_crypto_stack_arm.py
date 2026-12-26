@@ -66,7 +66,6 @@ class Debugger:
 
 class TestNothingIsLeftBehindOnARM(test_crypto_stack.TestNothingIsLeftBehind):
     idle, compilers, names = {}, (("zig", "-O2"), ("zig", "-O3"), ("zig", "-O0")), itertools.count()
-    test_the_address_sanitizer_finds_nothing = None
 
     @classmethod
     def setUpClass(cls) -> None:

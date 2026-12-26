@@ -481,11 +481,8 @@ def kept(runs: list[tuple], public: bytes) -> dict[int, str]:
     return found
 
 
-@unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "reads another process's registers with ptrace")
-class TestNothingIsLeftBehind(LimitsTestCase):
-    maxDiff, idle = None, {}
-    compilers = (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3"), ("clang", "-O0"))
-    left = staticmethod(left)
+class Operations(LimitsTestCase):
+    """The program, and secrets for it."""
 
     def secrets(self) -> dict[str, list[bytes]]:
         """Two secrets of each kind. Their lengths are the same, and one is there twice, so that random numbers show as well."""
@@ -498,6 +495,32 @@ class TestNothingIsLeftBehind(LimitsTestCase):
                 by_size.setdefault(len(key), []).append(key)
             [made[kind]] = pairs
         return {kind: [one, one, other] for kind, (one, other) in made.items()}
+
+    def command(self, program: Path) -> list[Path]:
+        return [program]
+
+    def program(self, name: str, options: str) -> Path:
+        found = real_headers.c_compiler(name)
+        if found is None:
+            raise real_headers.missing(self.id(), name)
+        with mock.patch.dict(os.environ, compiler(self.tmp, found, options)):
+            return self.build(re.sub(r"\W", "", f"Left{name}{options}"), PROGRAM, profile="release")
+
+
+class TestTheAddressSanitizer(Operations):
+    def test_it_finds_nothing(self) -> None:
+        secrets, program = self.secrets(), self.program("cc", "-O1 -fsanitize=address")
+        for operation in OPERATIONS:
+            secret = secrets.get(operation.split()[0], secrets[""])[0]
+            ran = subprocess.run([program, operation, str(len(secret)), "show"], input=secret.hex().encode(), capture_output=True, timeout=KILL_AFTER, env={"ASAN_OPTIONS": "detect_leaks=0"})
+            self.assertEqual((ran.stderr.decode(), ran.returncode), ("", 0), operation)
+
+
+@unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "reads another process's registers with ptrace")
+class TestNothingIsLeftBehind(Operations):
+    maxDiff, idle = None, {}
+    compilers = (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3"), ("clang", "-O0"))
+    left = staticmethod(left)
 
     def differing(self, program: Path, operation: str, secrets: list[bytes]) -> tuple[dict, dict]:
         """The words that differ between runs with these secrets and aren't public: on the stack, counted from the stack pointer, and in the kernel's
@@ -535,16 +558,6 @@ class TestNothingIsLeftBehind(LimitsTestCase):
         with open("/proc/cpuinfo") as processor:
             return " avx512vl " in processor.read()
 
-    def command(self, program: Path) -> list[Path]:
-        return [program]
-
-    def program(self, name: str, options: str) -> Path:
-        found = real_headers.c_compiler(name)
-        if found is None:
-            raise real_headers.missing(self.id(), name)
-        with mock.patch.dict(os.environ, compiler(self.tmp, found, options)):
-            return self.build(re.sub(r"\W", "", f"Left{name}{options}"), PROGRAM, profile="release")
-
     def test_no_secret_stays_on_the_stack_or_in_a_register(self) -> None:
         secrets = self.secrets()
         # What is cleared below the last annotated function is a number in spec/targets/c/vectors.btrd, and three quarters of it have to be enough:
@@ -570,13 +583,6 @@ class TestNothingIsLeftBehind(LimitsTestCase):
                 self.assertGreater(len(kept(runs, b"")), 8, "the search finds nothing")
             found[operation] = kept(runs, self.public(program, operation, own[-1]))
         self.assertEqual({operation: each for operation, each in found.items() if each}, {})
-
-    def test_the_address_sanitizer_finds_nothing(self) -> None:
-        secrets, program = self.secrets(), self.program("cc", "-O1 -fsanitize=address")
-        for operation in OPERATIONS:
-            secret = secrets.get(operation.split()[0], secrets[""])[0]
-            ran = subprocess.run([program, operation, str(len(secret)), "show"], input=secret.hex().encode(), capture_output=True, timeout=KILL_AFTER, env={"ASAN_OPTIONS": "detect_leaks=0"})
-            self.assertEqual((ran.stderr.decode(), ran.returncode), ("", 0), operation)
 
 
 if __name__ == "__main__":
