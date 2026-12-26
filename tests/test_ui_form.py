@@ -375,6 +375,50 @@ void main() {
 """
 
 
+ENDS = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Testing.UI.ValueEnds;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, TextParts};
+import Library.UI.View.{UI, View};
+
+string alignOf(UISession session, View field) {
+	TextAlign? align = textAlignOf(session.tree, field.handle);
+	return align == null ? "the system's" : align == TextAlign.End ? "end" : align == TextAlign.Start ? "start" : "center";
+}
+
+void main() {
+	UISession session = UISession.headless(480, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		View device = UI.picker(commands.choice("device", "Output Device", ["Speakers", "Headphones"]));
+		View name = UI.textField(commands.text("name", "Name", "Studio"));
+		View city = UI.textField(commands.text("city", "City", "Berlin")).textAlign(TextAlign.Start);
+		View muted = UI.toggle(commands.flag("muted", "Start Muted", true));
+		View loose = UI.textField(commands.text("search", "Search", ""));
+		UI.window("Settings", 480, 400).body(UI.column([loose, UI.form([UI.section("Sound", [device, name, muted, city])])])).mount(session.host);
+		Vector<f64> widths = [480.0, 130.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 400.0));
+			session.sync();
+			Console.print(f"{width}: name {alignOf(session, name)}, city {alignOf(session, city)}, without a form {alignOf(session, loose)}");
+		}
+		f64 least = Math.inf();
+		f64 most = 0.0;
+		Vector<string> labels = [];
+		for end in valueEndsOf(session) {
+			labels.push(end.label);
+			if (end.label != "City") {
+				least = Math.min(least, end.room);
+				most = Math.max(most, end.room);
+			}
+		}
+		Console.print(f"{string.join(labels, ", ")}: {most - least < 2.0 ? "one edge" : f"from {least} to {most}"}");
+	} finally { session.close(); }
+}
+"""
+
+
 class Form(test_stdlib_ui.UiProgram):
     packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing", "Library.Testing.UI")
 
@@ -424,6 +468,13 @@ class Form(test_stdlib_ui.UiProgram):
             "at the end: 150 high, content 294, scrolled 144, switch at 30",
             "a section less: 150 high, content 224, scrolled 74, switch at 100",
             "high again: 400 high, content 400, scrolled 0, switch at 174"])
+
+    def test_the_values_of_a_form_end_at_one_edge(self):
+        """The text of a field ends there too, as long as it's beside its label and the app hasn't said otherwise. The room is measured in a
+        picture, so it's what a person sees."""
+        self.assertEqual(self._run_ui_prog(ENDS), [
+            "480: name end, city start, without a form the system's", "130: name start, city start, without a form the system's",
+            "480: name end, city start, without a form the system's", "Output Device, Name, Start Muted, City: one edge"])
 
     @live_macos
     def test_a_form_looks_as_in_the_settings_of_macos(self):

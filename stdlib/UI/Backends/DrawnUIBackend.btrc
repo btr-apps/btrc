@@ -3,6 +3,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Text.UTF8;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.Backends.SoftwarePainter;
@@ -18,8 +19,9 @@ import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
-import Library.UI.Tree.Session;
 import Library.UI.Tree.HitTest;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.TextParts;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -266,13 +268,15 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			if (shown.isEmpty) {
 				shown = tree.chosenOptionOf(handle);
 			}
-			painter.text(shown, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, fgColor, op);
+			f64 free = Math.max(0.0, w - 2.0 * inset - f64(UTF8.codePointCount(shown) * BITMAP_FONT_ADVANCE));
+			f64 before = inset + SoftwarePainter.shareBefore(textAlignOf(tree, handle) || TextAlign.Start) * free;
+			painter.text(shown, x + before, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - inset - before, fgColor, op);
 		} else if (kind == ControlKind.Label) {
 			string txt = tree.textOf(handle);
 			if (txt.isEmpty) {
 				txt = tree.titleOf(handle);
 			}
-			painter.paragraph(txt, tree.fontOf(handle).size, tree.mostLinesOf(handle), Rect(x + inset, y, w - 2.0 * inset, h), fgColor, op);
+			painter.paragraph(txt, tree.fontOf(handle).size, tree.mostLinesOf(handle), Rect(x + inset, y, w - 2.0 * inset, h), fgColor, op, textAlignOf(tree, handle) || TextAlign.Start);
 		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
 			Canvas? drawing = kind == ControlKind.Canvas ? tree.drawingOf(handle) : null;
 			Image? attachedImg = tree.imageOf(handle);

@@ -57,7 +57,7 @@ struct FormPart {
 		} else if (kind == ControlKind.TextField) {
 			NSTextField_setBezeled(view, false);
 			NSTextField_setDrawsBackground(view, false);
-			NSControl_setAlignment(view, NSTextAlignmentRight());
+			NSControl_setAlignment(view, appKitAlignment(view, TextAlign.End));
 			NSView_setFocusRingType(view, NSFocusRingTypeNone());
 		} else if (kind == ControlKind.Picker) {
 			PickerArrows arrows = PickerArrows(view);
@@ -105,7 +105,7 @@ class PickerArrows {
 	PickerArrows(NSView picker) {
 		NSButton_setShowsBorderOnlyWhileMouseInside(picker, true);
 		// It's as wide as its widest option, and another one stands beside the arrows too.
-		NSControl_setAlignment(picker, NSTextAlignmentRight());
+		NSControl_setAlignment(picker, appKitAlignment(picker, TextAlign.End));
 		CALayer button = makeStillLayer();
 		CALayer_setCornerRadius(button, PICKER_BUTTON / 2.0);
 		CALayer arrows = makeStillLayer();
