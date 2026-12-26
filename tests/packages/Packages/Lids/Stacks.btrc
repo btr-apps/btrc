@@ -1,0 +1,8 @@
+//! Another module of the package, which uses what Lids.Lids declares without `public`.
+
+import Lids.Lids;
+
+public i64 stack() {
+	Lid lid = Lid(3);
+	return lid.weight + lid.heavy() + DEPTH;
+}
