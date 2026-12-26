@@ -1,7 +1,7 @@
 //! DomWindow: the page of a browser as the window of an app.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{DomControls, DomLook, DomStyle};
+import Library.UI.Backends.{DomControls, DomLook, DomStyle, DomTitle};
 import Library.UI.ControlCatalog;
 import Library.UI.RawDom;
 import Library.UI.ThemeCatalog;
@@ -14,6 +14,7 @@ const string WINDOW_EVENTS = "resize focus blur visibilitychange";
 /// The page, and what the browser says about it: its size, its scale, its theme, and what covers its edges.
 class DomWindow {
 	const Element root;
+	const DomTitle title = DomTitle();
 	private const Element edges;
 	private OnEvent? changed = null;
 	private Vector<MediaQueryList> themes = [];
@@ -24,7 +25,7 @@ class DomWindow {
 	DomWindow() {
 		Element page = Window_document();
 		Element sheet = makeElement("style");
-		Node_setTextContent(sheet, domSheet());
+		Node_setTextContent(sheet, f"{domSheet()}{TITLE_RULES}");
 		Node_appendChild(Document_head(page), sheet);
 		self.root = makeControl(ControlKind.Window);
 		self.edges = makeElement("div");
@@ -77,7 +78,7 @@ class DomWindow {
 	/// Whether the page gets the keys.
 	bool isActive { get => Document_hasFocus(Window_document()) && !Document_hidden(Window_document()); }
 
-	/// How much of each edge the device or its keyboard covers.
+	/// How much of each edge the device or its keyboard covers, without the bar with the title.
 	Insets safeArea {
 		get {
 			CSSStyleDeclaration style = Window_getComputedStyle(self.edges);
@@ -133,6 +134,7 @@ class DomWindow {
 				unlistenMedia(changed, scale, "change", false);
 			}
 			Element_remove(self.root);
+			self.title.close();
 			Element_remove(self.edges);
 		} catch (IError ignored) {}
 		changed.close();

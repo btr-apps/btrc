@@ -102,7 +102,7 @@ os = ["web"]
 modules = [
 	"Backends/DomBackend.btrc", "Backends/DomControls.btrc", "Backends/DomDrawing.btrc", "Backends/DomFrames.btrc",
 	"Backends/DomInput.btrc", "Backends/DomItems.btrc", "Backends/DomJobs.btrc", "Backends/DomKeys.btrc", "Backends/DomLook.btrc",
-	"Backends/DomPeers.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc", "Backends/DomWindow.btrc",
+	"Backends/DomPeers.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc", "Backends/DomTitle.btrc", "Backends/DomWindow.btrc",
 	"Services/WebFiles.btrc", "Services/WebMenu.btrc", "Services/WebPromise.btrc", "Services/WebServices.btrc",
 ]
 

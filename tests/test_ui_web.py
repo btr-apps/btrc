@@ -206,6 +206,22 @@ void main() {
 }
 """
 
+SONGS = """import Library.Core.Reactive.State;
+import Library.UI.View.{UI, View};
+
+void main() {
+	Vector<View> songs = [];
+	for i in 0..60 {
+		songs.push(UI.label(f"Song {i}"));
+	}
+	State<string> title = State("All Songs");
+	UI.run((commands) => {
+		songs.push(UI.button(commands.action("rename", "Rename", () => { title.value = ""; })));
+		return [UI.window(title.value, 400, 600).body(UI.scroll(UI.column(songs)))];
+	});
+}
+"""
+
 READ = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
@@ -429,6 +445,32 @@ class UIWebTest(WindowTest):
         self.shows(browser, f"{opener}.ariaExpanded", "true")
         self.says(browser, "Folder 11")
         self.assertEqual(browser.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
+        self.assertEqual(browser.errors, [])
+
+    def test_a_phone_shows_the_title_in_a_bar_that_gets_lower(self):
+        browser = self.window("All Songs", SONGS)
+        bar = "Math.round(document.querySelector('header.title').getBoundingClientRect().height)"
+        self.assertEqual(browser.ask(bar), 0)
+        browser.be_phone(390, 700, 2)
+        browser.wait_for(f"{bar} > 0")
+        tall = browser.ask(bar)
+        self.assertIn(("heading", "All Songs"), self.read_out(browser))
+        first = "document.querySelector('#n0 .label').getBoundingClientRect().top"
+        self.shows(browser, f"{first} >= {tall} && {first} < {tall + 40}", True)
+        browser.touch(*((200, 500 - step * 20) for step in range(16)))
+        # The content goes on under the bar, up to the edge of the window.
+        browser.wait_for(f"{first} < 0")
+        self.shows(browser, bar, 44)
+        self.shows(browser, "document.querySelector('.scroll').getBoundingClientRect().top", 0)
+        browser.ask("document.querySelector('.scroll').scrollTop = 0")
+        self.shows(browser, bar, tall)
+        # A window without a title has no bar.
+        browser.ask("document.querySelector('.scroll').scrollTop = 100000")
+        browser.wait(0.5)
+        self.press(browser, "Rename", "touch")
+        self.shows(browser, bar, 0)
+        browser.ask("document.querySelector('.scroll').scrollTop = 0")
+        self.shows(browser, f"{first} < 40", True)
         self.assertEqual(browser.errors, [])
 
     def test_digits_that_are_equally_wide_headings_and_where_a_text_lies(self):
