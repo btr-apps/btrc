@@ -30,6 +30,18 @@ symbols = [
 "WebStorage.sessionStorage".blocking = "io"
 
 [[native.bindings]]
+module = "Library.Interop.Web.RawCanvas"
+os = ["web"]
+conventions = "web"
+idl = ["tables/web_system.webidl"]
+symbols = [
+	"OffscreenCanvas.constructor", "OffscreenCanvas.getContext", "OffscreenCanvasRenderingContext2D.setFont",
+	"OffscreenCanvasRenderingContext2D.fillText", "OffscreenCanvasRenderingContext2D.measureText",
+	"OffscreenCanvasRenderingContext2D.getImageData", "TextMetrics.width", "TextMetrics.actualBoundingBoxLeft",
+	"TextMetrics.actualBoundingBoxRight", "TextMetrics.actualBoundingBoxAscent", "TextMetrics.actualBoundingBoxDescent", "ImageData.data",
+]
+
+[[native.bindings]]
 module = "Library.Interop.Web.RawRequest"
 os = ["web"]
 conventions = "web"
@@ -76,4 +88,4 @@ fstat = { parameters = { arg1 = "out" } }
 
 [[platform.modules]]
 os = ["web"]
-modules = ["WebRequest.btrc", "WebSystem.btrc"]
+modules = ["WebRequest.btrc", "WebSystem.btrc", "WebText.btrc"]

@@ -8,9 +8,9 @@ import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Image, PNGCodec};
 import Library.System.File;
-import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
+import Library.UI.{ControlCatalog, FrameBuffer, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
-import Library.UI.Layout.LayoutFrame;
+import Library.UI.Layout.{LayoutAlign, LayoutFrame};
 import Library.UI.Themes.{DrawnTheme, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
@@ -22,12 +22,22 @@ const f64 FRAMES_PER_SECOND = 60.0;
 /// The dot that stands for the pointer, in points.
 const f64 POINTER_RADIUS = 6.0;
 
-/// What the person does at a time, in seconds. The pointer goes to the middle of the control `target`, or `share` of its width further.
+/// What the person does at a time, in seconds. The pointer goes to the middle of the control `target`, or `share` of its width further. With
+/// `typed` or `keys` it stays where it is, and the person types that text or presses those keys, such as `Shift+Left`.
 struct Step {
 	const f64 at;
 	const string target;
 	const f64 share = 0.5;
 	const bool isDown = false;
+	const string typed = "";
+	const string keys = "";
+}
+
+/// What a film shows: its window, how long it lasts in seconds, and what the person does.
+struct Scene {
+	const Window window;
+	const f64 length;
+	const Vector<Step> steps;
 }
 
 const f64 LENGTH = 12.4;
@@ -58,6 +68,43 @@ Window filmed(Commands commands) {
 		UI.row([UI.slider(volume).labeled("Volume").grow(), UI.picker(order).labeled("Order")], gap = 24.0),
 		UI.progress(volume.value),
 	], gap = 24.0).pad(32.0));
+}
+
+/// A time that counts, a text that says what is going on, and a field that a person types into.
+Scene words(Commands commands) {
+	State<string> name = State("Late Night");
+	State<string> search = State("");
+	State<i64> second = State(0);
+	State<bool> isWorking = State(false);
+	Command find = commands.action("find", "Find", () => { isWorking.value = !isWorking.value; });
+	Command next = commands.action("next", "Next second", () => { second.value = second.value + 1; });
+	Vector<Step> steps = [
+		Step(0.3, "Next second"), Step(0.9, "Next second", isDown = true), Step(1.0, "Next second"), Step(1.7, "Next second", isDown = true), Step(1.8, "Next second"),
+		Step(2.3, "Find"), Step(2.7, "Find", isDown = true), Step(2.8, "Find"), Step(7.4, "Find", isDown = true), Step(7.5, "Find"),
+		Step(8.0, "Name", 0.3), Step(8.4, "Name", 0.3, true), Step(8.45, "Name", 0.3), Step(8.55, "Name", 0.3, true), Step(8.6, "Name", 0.3), Step(9.6, "", typed = "M"),
+		Step(9.7, "", typed = "o"), Step(9.85, "", typed = "r"), Step(9.95, "", typed = "n"), Step(10.1, "", typed = "i"), Step(10.2, "", typed = "n"), Step(10.35, "", typed = "g"),
+		Step(12.4, "", keys = "Shift+Left"), Step(12.6, "", keys = "Shift+Left"), Step(12.8, "", keys = "Shift+Left"), Step(13.4, "", keys = "Backspace"),
+	];
+	return Scene(UI.window("Words", WIDTH, HEIGHT).body(UI.column([
+		UI.row([UI.button(next), UI.button(find), UI.spacer(), UI.label(f"3:{40 + second.value}").equalDigits()], gap = 12.0),
+		UI.label(isWorking.value ? "Looking for songs like this one" : "Twelve songs, 48 minutes").busy(() => isWorking.value),
+		UI.textField(name, "Name").labeled("Name"), UI.searchField(search, "Search songs"),
+	], gap = 24.0).pad(32.0)), 14.4, steps);
+}
+
+/// The parts of a window with an icon at each, and others with only words. The person goes to the next one, past one, and back while the mark is
+/// still on its way.
+Scene tabs(Commands commands) {
+	Choice part = Choice(commands, "part", "Part", ["Library", "Playlists", "Albums"]);
+	Choice time = Choice(commands, "time", "Time", ["Today", "This week", "All year"]);
+	Vector<Step> steps = [
+		Step(0.3, "Part", 0.5), Step(0.8, "Part", 0.5, true), Step(0.9, "Part", 0.5), Step(1.6, "Part", 0.9, true), Step(1.7, "Part", 0.9), Step(2.4, "Part", 0.1, true),
+		Step(2.5, "Part", 0.1), Step(3.2, "Time", 0.9), Step(3.6, "Time", 0.9, true), Step(3.65, "Time", 0.9), Step(3.7, "Time", 0.5, true), Step(3.75, "Time", 0.5),
+	];
+	return Scene(UI.window("Tabs", WIDTH, HEIGHT).body(UI.column([
+		UI.picker(part, PickerStyle.Tabs, [IconKind.Library, IconKind.Playlist, IconKind.Album]).align(LayoutAlign.Start), UI.picker(time, PickerStyle.Tabs).align(LayoutAlign.Start),
+		UI.label(part.text),
+	], gap = 24.0).pad(32.0)), 5.0, steps);
 }
 
 /// Where the control with the name `name` is in the window, the one on top if several have it.
@@ -109,18 +156,20 @@ void waitForLetters(UISession session, DrawnBackend backend, TextSetter letters)
 	}
 }
 
-/// Writes the pictures of the film into `folder`, as `name`-10000.png and so on.
-void film(string folder, string name, DrawnTheme theme, ThemeMode mode) {
+/// Writes the pictures of the film into `folder`, as `name`-10000.png and so on: of the words for `words`, of the parts of a window for `tabs`,
+/// and else of the controls.
+void film(string folder, string name, DrawnTheme theme, ThemeMode mode, string way = "film") {
 	Commands commands = Commands();
 	TextSetter letters = TextSetter();
 	DrawnBackend backend = DrawnBackend(theme, WIDTH, HEIGHT, SCALE, mode, letters = letters);
 	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, FRAMES_PER_SECOND, backend, mode, SCALE, commands = commands);
 	try {
 		backend.attachSession(session);
-		filmed(commands).mount(session.host);
+		Scene scene = way == "words" ? words(commands) : way == "tabs" ? tabs(commands) : Scene(filmed(commands), LENGTH, steps());
+		scene.window.mount(session.host);
 		session.sync();
 		waitForLetters(session, backend, letters);
-		Vector<Step> plan = steps();
+		Vector<Step> plan = scene.steps;
 		FrameBuffer frame = FrameBuffer();
 		Point pointer = Point(WIDTH - 20.0, HEIGHT - 12.0);
 		Point from = pointer;
@@ -128,7 +177,7 @@ void film(string folder, string name, DrawnTheme theme, ThemeMode mode) {
 		f64 left = 0.0;
 		bool isDown = false;
 		i64 next = 0;
-		i64 count = i64(LENGTH * FRAMES_PER_SECOND);
+		i64 count = i64(scene.length * FRAMES_PER_SECOND);
 		for (i64 i = 0; i < count; i += 1) {
 			f64 now = f64(i) / FRAMES_PER_SECOND;
 			i64 nanos = i64(now * 1.0e9);
@@ -138,7 +187,13 @@ void film(string folder, string name, DrawnTheme theme, ThemeMode mode) {
 			pointer = Point(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share);
 			if (next < plan.length && now >= plan[next].at) {
 				Step step = plan[next];
-				Rect place = placeOf(session, step.target);
+				next += 1;
+				if (step.typed != "") {
+					backend.typed(step.typed);
+				} else if (step.keys != "") {
+					backend.keyDown(step.keys, nanos);
+				}
+				Rect place = step.target == "" ? Rect(to.x, to.y, 0.0, 0.0) : placeOf(session, step.target);
 				from = pointer;
 				to = Point(place.x + place.width * step.share, place.y + place.height / 2.0);
 				left = now;
@@ -151,7 +206,6 @@ void film(string folder, string name, DrawnTheme theme, ThemeMode mode) {
 						backend.pointerUp(pointer, nanos);
 					}
 				}
-				next += 1;
 			}
 			backend.pointerMove(pointer, nanos);
 			session.frame(1.0 / FRAMES_PER_SECOND, () => { backend.advance(1.0 / FRAMES_PER_SECOND); });

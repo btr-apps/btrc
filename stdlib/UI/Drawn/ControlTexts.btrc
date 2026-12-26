@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlPieces, DrawnTexts};
-import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextStyle};
+import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextSetter, TextStyle};
 import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 
@@ -62,7 +62,8 @@ Rect besideSign(Rect inside, ViewTree tree, Handle<View> node, Appearance appear
 	return Rect(glyph.isAtEnd ? inside.x : inside.x + taken, inside.y, inside.width - taken, inside.height);
 }
 
-/// The texts of `node`, which is `size` large and in the state `part`. `piece` is what a label stands on.
+/// The texts of `node`, which is `size` large and in the state `part`. `piece` is what a label stands on. Those of a segmented control are in
+/// `DrawnChoices`.
 Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appearance, Piece piece, Part part, Size size) {
 	TextFont font = tree.fontOf(node);
 	f64 scale = appearance.person.textSize;
@@ -101,16 +102,17 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			Rect inside = fromStart(Rect(box.padding, 0.0, Math.max(0.0, size.width - box.padding - after), size.height), size.width, part);
 			Vector<string> options = tree.optionsOf(node);
 			return chosen < 0 || chosen >= options.length ? [] : [ControlText(options[chosen], inside, styleOf(appearance, Piece.Picker, font, part, scale))];
-		case ControlKind.SegmentedControl:
-			Vector<ControlText> choices = [];
-			Vector<string> options = tree.optionsOf(node);
-			for (i64 at = 0; at < options.length; at += 1) {
-				choices.push(ControlText(options[at], placeOfPiece(tree, node, at + 1, size, appearance, part), styleOf(appearance, Piece.Segment, font, part, scale), TextAlign.Center, at + 1));
-			}
-			return choices;
 		default:
 			return [];
 	}
+}
+
+/// Where the letters of the label `text` lie, which has at most `most` lines, or any number of them if that is 0.
+@ui Rect placeOfWords(ControlText text, TextSetter setter, i64 most, Part state) {
+	Rect area = text.area;
+	f64 width = Math.min(area.width, setter.measure(text.style, text.text, area.width, most).width);
+	f64 free = area.width - width;
+	return Rect(text.align == TextAlign.Center ? free * 0.5 : (text.align == TextAlign.End) != state.isRightToLeft ? free : 0.0, 0.0, width, area.height);
 }
 
 /// The icon of `node`, or null for a control without one. `words` is how wide its text is, which decides where the icon of a button stands.

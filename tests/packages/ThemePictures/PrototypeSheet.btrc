@@ -113,6 +113,8 @@ Part partOf(JSONNode node, ThemeMode mode, Map<string, Palette> palettes) {
 				part.scale = named<Scale>(value.text);
 			case "place":
 				part.place = named<Place>(value.text);
+			case "around":
+				part.around = named<Piece>(value.text);
 			case "meaning":
 				part.meaning = named<Meaning>(value.text);
 			case "palette":

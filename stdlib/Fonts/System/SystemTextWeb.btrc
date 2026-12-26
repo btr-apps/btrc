@@ -1,0 +1,13 @@
+//! SystemText in a browser, which draws the text on a canvas in memory.
+
+import Library.Fonts.System.DrawnText;
+import Library.Interop.Web.WebText;
+
+/// `text` in one line of the system's font, which is `pixels` high, or null if it can't be drawn. It can be called on every thread.
+public DrawnText? drawSystemText(string text, f64 pixels, bool isBold) {
+	WebText? drawn = drawWebText(text, f"{isBold ? 600 : 400} {pixels}px system-ui, sans-serif", MOST_TEXT_PIXELS);
+	if (drawn == null) {
+		return null;
+	}
+	return DrawnText(drawn.width, drawn.height, drawn.left, drawn.top, drawn.advance, multiplied(drawn.pixels));
+}

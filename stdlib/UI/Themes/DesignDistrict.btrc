@@ -136,6 +136,7 @@ public class DesignDistrict extends DrawnTheme {
 
 	public DesignDistrict() {
 		super();
+		self.hasTabs = true;
 		self.color(Ink.Canvas, Color.hex(SURFACE.light), Color.hex(SURFACE.dark));
 		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
 		self.color(Ink.Elevated, Color.hex(RAISED.light), Color.hex(RAISED.dark));

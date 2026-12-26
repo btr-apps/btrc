@@ -6,6 +6,14 @@ public struct FontSource {
 	public const string file;
 	/// Its weight, or 0 if it has an axis for that.
 	public const f64 weight = 0.0;
+	/// The first and the last size that it has drawings of their own for, or 0 if its letters are the same in all sizes.
+	public const f64 leastCut = 0.0;
+	public const f64 mostCut = 0.0;
+
+	/// Where its axes are for a text of `weight` that is drawn for the size `cut`. Texts with the same answer share a face.
+	public (f64, f64) axesFor(f64 weight, f64 cut) {
+		return (self.weight > 0.0 ? self.weight : weight, Math.clamp(cut, self.leastCut, self.mostCut));
+	}
 }
 
 /// A font that an app brings with it. Each is a package in a folder here, such as `Library.Fonts.Figtree`, whose module has a function that names
@@ -20,6 +28,16 @@ public class FontFamily {
 		}
 		self.name = name;
 		self.sources = sources;
+	}
+
+	/// Whether `source` is one of its files.
+	public bool has(FontSource source) {
+		for each in self.sources {
+			if (each.file == source.file) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/// The file for `weight`: the one that has it as an axis, or whose own is nearest to it.

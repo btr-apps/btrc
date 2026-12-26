@@ -113,6 +113,7 @@ public class Redmond extends DrawnTheme {
 	public Redmond() {
 		super();
 		self.symbols = FluentSymbols();
+		self.hasTabs = true;
 		self.menuPlace = MenuPlace.OverChosen;
 		self.caretBeat = 0.53;
 		// 24 points end the text, and 24 more begin the part with the buttons.

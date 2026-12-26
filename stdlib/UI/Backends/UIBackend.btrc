@@ -105,6 +105,8 @@
 //!   edges of its parent, which must not cut it off. The dialog in it keeps off the safe area and `ViewLook.padding` more.
 //! - Symbols: `iconOf` says which one a button has before its title, or alone without a title. `IconCatalog` has the name of each in the
 //!   system's own set. `PROP_BIT_ICON` says that it's another one.
+//! - Options: `optionIconOf(tree, node, index)` has the icon of an option of a segmented control, which stands before the word where the control
+//!   can show both, and else the word stays. With `isTabs(tree, node)` a screen reader says tab where the system has that role.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
 //!   that has changed. The layout puts it at the lower edge of the window, as wide as the window and as high as its content, outside of
 //!   its parent. The backend presents it as the system's own sheet, with the size of the node. The system's sheet moves it, dims what is

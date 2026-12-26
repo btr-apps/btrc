@@ -2,4 +2,4 @@
 # lengths of lines from HarfBuzz 13.2.1, in the units of each font.
 [package]
 name = "FontsTests"
-stdlib = ["Library.Core", "Library.Fonts", "Library.System", "Library.Testing"]
+stdlib = ["Library.Core", "Library.Fonts", "Library.Fonts.System", "Library.System", "Library.Testing"]
