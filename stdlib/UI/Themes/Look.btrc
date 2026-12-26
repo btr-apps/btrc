@@ -22,8 +22,10 @@ public struct Room {
 	public const f64 between;
 	/// The share of its width by which a button gets wider while it's pressed, if there are others beside it. They give that room.
 	public const f64 pressedWider;
+	/// Whether the track of a switch says "On" or "Off" beside the thumb. It's as wide then as the longer word needs, with `gap` on both sides.
+	public const bool hasWords;
 
-	public Room(f64 height, f64 padding, f64 gap = 8.0, f64 across = 0.0, f64 width = 0.0, f64 between = 0.0, f64 pressedWider = 0.0) {
+	public Room(f64 height, f64 padding, f64 gap = 8.0, f64 across = 0.0, f64 width = 0.0, f64 between = 0.0, f64 pressedWider = 0.0, bool hasWords = false) {
 		self.height = height;
 		self.padding = padding;
 		self.gap = gap;
@@ -31,6 +33,7 @@ public struct Room {
 		self.width = width;
 		self.between = between;
 		self.pressedWider = pressedWider;
+		self.hasWords = hasWords;
 	}
 }
 
@@ -183,9 +186,10 @@ public struct Look {
 		return next;
 	}
 
-	/// The surface as `factor` of its size. The content moves with it, or stays as it is.
+	/// The surface as `factor` of its size, and its corners too. The content moves with it, or stays as it is.
 	public Look scaled(f64 factor, Part part, bool content = true) {
 		Look next = self.grown(part.width * (factor - 1.0), part.height * (factor - 1.0));
+		next.corner = self.corner.scaled(factor);
 		next.movesContent = content;
 		return next;
 	}

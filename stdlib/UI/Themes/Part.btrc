@@ -5,12 +5,12 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Themes.{DrawnTheme, Palette};
 
 /// What is asked about: a control, or a part that a control draws by itself. A track is the line or the box in which something moves, a fill
-/// what is done or chosen of it, and a thumb what moves. `Segment` is one choice of a segmented control, `Shade` lies between a dialog and the
+/// what is done or chosen of it, and a thumb what moves. `TrackEnd` is a dot at the end of a track, which only some makers have. `Segment` is one choice of a segmented control, `Shade` lies between a dialog and the
 /// window, and `Header` is the heading of a section. A text on a `Row` that stands in a `Place.Card` is the label of a row in a form.
 public enum Piece : u8 {
 	Window = 0, Button = 1, Field = 2, SearchField = 3, Picker = 4, Checkbox = 5, Radio = 6, SwitchTrack = 7, SwitchThumb = 8, SliderTrack = 9, SliderFill = 10,
 	SliderThumb = 11, ProgressTrack = 12, ProgressFill = 13, SegmentTrack = 14, Segment = 15, Tab = 16, ScrollThumb = 17, Menu = 18, MenuItem = 19, Row = 20,
-	Header = 21, Divider = 22, Bar = 23, Sidebar = 24, Card = 25, Popover = 26, Dialog = 27, Shade = 28, Tooltip = 29, Message = 30, Badge = 31
+	Header = 21, Divider = 22, Bar = 23, Sidebar = 24, Card = 25, Popover = 26, Dialog = 27, Shade = 28, Tooltip = 29, Message = 30, Badge = 31, TrackEnd = 35
 }
 
 /// What a button is for. `Send` hands something over, as in a field for messages, which some makers give a color of its own.
@@ -59,6 +59,8 @@ public struct Part {
 	public bool isBusy = false;
 	/// How many beats have passed since `isBusy` began. The theme is asked for another look at each, `DrawnTheme.beat` seconds apart.
 	public i64 beat = 0;
+	/// It's a progress bar or the dot at the end of one, and no slider.
+	public bool isProgress = false;
 	/// Its value is only shown, such as the level of a sound, and nothing works towards its end.
 	public bool isMeter = false;
 	/// What it holds can't be used as it is.

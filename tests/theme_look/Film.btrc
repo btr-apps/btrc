@@ -3,6 +3,7 @@
 import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.MainQueue;
+import Library.Core.Data.JSON;
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Image, PNGCodec};
@@ -15,7 +16,7 @@ import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 
 const f64 WIDTH = 440.0;
-const f64 HEIGHT = 268.0;
+const f64 HEIGHT = 300.0;
 const f64 SCALE = 2.0;
 const f64 FRAMES_PER_SECOND = 60.0;
 /// The dot that stands for the pointer, in points.
@@ -29,43 +30,51 @@ struct Step {
 	const bool isDown = false;
 }
 
-const f64 LENGTH = 7.6;
+const f64 LENGTH = 12.4;
 
 Vector<Step> steps() {
 	return [
-		Step(0.3, "Cancel"), Step(0.9, "Cancel", isDown = true), Step(1.15, "Cancel"), Step(1.6, "Save"), Step(2.0, "Save", isDown = true), Step(2.25, "Save"),
+		Step(0.3, "Duplicate"), Step(0.9, "Duplicate", isDown = true), Step(1.15, "Duplicate"), Step(1.6, "Save"), Step(2.0, "Save", isDown = true), Step(2.25, "Save"),
 		Step(2.7, "Crossfade"), Step(3.0, "Crossfade", isDown = true), Step(3.1, "Crossfade"), Step(3.7, "Crossfade", isDown = true), Step(3.8, "Crossfade"),
 		Step(4.3, "View", 0.5), Step(4.5, "View", 0.5, true), Step(4.6, "View", 0.5), Step(5.1, "View", 0.85, true), Step(5.2, "View", 0.85),
 		Step(5.7, "Volume", 0.5), Step(6.0, "Volume", 0.5, true), Step(6.8, "Volume", 0.8, true), Step(7.0, "Volume", 0.8),
+		Step(7.4, "Order"), Step(7.8, "Order", isDown = true), Step(7.9, "Order"), Step(8.5, "Artist"), Step(9.0, "Artist", isDown = true), Step(9.1, "Artist"),
+		Step(9.6, "Delete"), Step(10.0, "Delete", isDown = true), Step(10.1, "Delete"), Step(10.9, "Cancel"), Step(11.5, "Cancel", isDown = true), Step(11.6, "Cancel"),
 	];
 }
 
 Window filmed(Commands commands) {
 	Command save = commands.action("save", "Save", () => {});
-	Command cancel = commands.action("cancel", "Cancel", () => {});
-	Command remove = commands.action("remove", "Delete", () => {}, destructive = true);
+	Command copy = commands.action("copy", "Duplicate", () => {});
+	Command remove = Command("remove", "Delete", "The song is gone from all playlists too.", destructive = true, needsConfirmation = true);
+	commands.register(remove, (_arguments) => JSONValue.Null);
 	State<bool> isOn = State(true);
 	State<f64> volume = State(0.5);
+	Choice order = Choice(commands, "order", "Order", ["Title", "Artist", "Year"]);
 	Choice view = Choice(commands, "view", "View", ["Songs", "Albums", "Artists"]);
 	return UI.window("Film", WIDTH, HEIGHT).body(UI.column([
-		UI.row([UI.button(save).background(Ink.Accent), UI.button(cancel), UI.button(remove), UI.spacer(), UI.toggle(isOn).labeled("Crossfade")], gap = 12.0),
+		UI.row([UI.button(save).background(Ink.Accent), UI.button(copy), UI.button(remove), UI.spacer(), UI.toggle(isOn).labeled("Crossfade")], gap = 12.0),
 		UI.picker(view, PickerStyle.Segments).labeled("View"),
-		UI.slider(volume).labeled("Volume"),
+		UI.row([UI.slider(volume).labeled("Volume").grow(), UI.picker(order).labeled("Order")], gap = 24.0),
 		UI.progress(volume.value),
 	], gap = 24.0).pad(32.0));
 }
 
-/// Where the control with the name `name` is in the window.
+/// Where the control with the name `name` is in the window, the one on top if several have it.
 Rect placeOf(UISession session, string name) {
 	LayoutFrame frame = session.host.layout.frame;
+	Rect? place = null;
 	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
 		i64 slot = frame.topoSlotAt(i);
 		Handle<View> node = session.tree.handleAtSlot(slot);
 		if (!node.isNone && (session.tree.titleOf(node) == name || session.tree.ariaLabelOf(node) == name)) {
-			return frame.rectAtSlot(slot);
+			place = frame.rectAtSlot(slot);
 		}
 	}
-	throw InvalidArgumentError(f"the window of the film has no control '{name}'");
+	if (place == null) {
+		throw InvalidArgumentError(f"the window of the film has no control '{name}'");
+	}
+	return place;
 }
 
 /// Darkens a round dot at `at` in `image`.

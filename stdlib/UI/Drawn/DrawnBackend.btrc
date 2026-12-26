@@ -126,7 +126,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			Room bar = self.appearance.room(Piece.Bar, part);
 			Room dialog = self.appearance.room(Piece.Dialog, part);
 			// The shade behind a dialog is a part of the theme, so the window needs no darkness of its own.
-			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0);
+			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0, answersAtEnd = self.theme.answersAtEnd, answersRoom = self.theme.answersRoom);
 		}
 	}
 
@@ -427,7 +427,8 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (menu != null) {
 			hovered = menu.activeNode;
 		}
-		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, self.isFinger));
+		i64 hoveredChoice = at == null ? -1 : self.choiceUnder(session, hovered, at);
+		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, self.isFinger));
 		return self.controls.refresh(host, seconds);
 	}
 

@@ -83,6 +83,9 @@ public class MountainView extends DrawnTheme {
 	public MountainView(Color? seed = null) {
 		super();
 		self.symbols = MaterialSymbols();
+		// 24 points above the answers of a question, with the 8 that are always there.
+		self.answersAtEnd = true;
+		self.answersRoom = 16.0;
 		self.scheme = Scheme(seed);
 		for (i64 i = 0; i <= i64(Ink.Selection); i += 1) {
 			Ink ink = Ink(u8(i));
@@ -132,6 +135,8 @@ public class MountainView extends DrawnTheme {
 				return Room(bySize(part.scale, 22.0, 44.0, 52.0, 68.0), 0.0, width = 4.0);
 			case Piece.ProgressTrack, Piece.ProgressFill:
 				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
+			case Piece.TrackEnd:
+				return Room(part.isBusy || part.isMeter || !part.isProgress && part.scale == Scale.Small ? 0.0 : 4.0, 0.0);
 			case Piece.SegmentTrack:
 				return Room(40.0, 0.0, gap = 2.0);
 			case Piece.Segment:
@@ -274,6 +279,11 @@ public class MountainView extends DrawnTheme {
 		f64 outer = bySize(part.scale, 2.0, SMALL, MEDIUM, LARGE);
 		ColorRole ground = part.scale == Scale.Small ? ColorRole.OutlineVariant : ColorRole.SecondaryContainer;
 		return self.usable(self.on(part, ground, ColorRole.OnSecondaryContainer, 0.0).round(Corners(2.0, outer, outer, 2.0)), part);
+	}
+
+	/// The dot says where the way ends. The thin line of a player and a level have none.
+	public override Look trackEnd(Part part) {
+		return self.usable(self.on(part, part.isProgress ? ColorRole.Primary : ColorRole.OnSecondaryContainer, ColorRole.OnPrimary, ROUND), part);
 	}
 
 	/// While something is playing, a small slider is on, and what is past swings as a wave. It gets flat under the finger.
