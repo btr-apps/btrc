@@ -78,14 +78,14 @@ public class Ed25519 {
 	}
 
 	/// Package-internal signing fast path for validated 64-byte `seed || publicKey` buffers derived by `keyPairFromSeed`.
-	@dataIndependentTiming static MemoryRange<u8> signVerified(const MemoryRange<u8> secretKey64, const MemoryRange<u8> message) {
+	@exclusive @dataIndependentTiming static MemoryRange<u8> signVerified(const MemoryRange<u8> secretKey64, const MemoryRange<u8> message) {
 		if (secretKey64.length != 64) {
 			throw InvalidKeyError("Ed25519 verified signing key must be 64 bytes");
 		}
 		return Ed25519.signChecked(secretKey64, message, true);
 	}
 
-	@dataIndependentTiming private static MemoryRange<u8> signChecked(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message, bool trustPublicHalf) {
+	@exclusive @dataIndependentTiming private static MemoryRange<u8> signChecked(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message, bool trustPublicHalf) {
 		const MemoryRange<u8> seed = seedOrSecretKey.subrange(0, 32);
 		MemoryRange<u8> h = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> aBytes = MemoryRange.allocate<u8>(0);

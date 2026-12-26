@@ -47,7 +47,7 @@ class KeccakSponge {
 		self.domain = domain;
 	}
 
-	~KeccakSponge() {
+	@send ~KeccakSponge() {
 		@wipe(self.state);
 	}
 

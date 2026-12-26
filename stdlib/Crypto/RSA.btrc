@@ -59,8 +59,10 @@ public struct RSAPublicKey {
 /// One signature. Others may have chosen the message, and what raising it to a secret exponent takes could tell them the key (Kocher), so
 /// it's hidden: with a new random `r` for each signature, `(message r^e)^(d-1)` times `message r^(e-1)` is `message^d`. Only a random number
 /// meets a secret then, and nothing has to be inverted.
+///
+/// Its working memory is its own, so a key only has to be read, and any number of threads can sign with the same one.
 class RSASigning {
-	private BigInt message;
+	private const MemoryRange<u64> message;
 	private BigInt e;
 	private MontgomeryContext modulo;
 	/// `message r^(e-1) mod n` in Montgomery form.
@@ -68,9 +70,11 @@ class RSASigning {
 	/// `message r^e mod n`, to be raised to `d - 1`.
 	MemoryRange<u64> hidden { get; private set; }
 
-	@dataIndependentTiming RSASigning(BigInt message, BigInt n, BigInt e) {
-		MontgomeryContext modulo = MontgomeryContext(n);
-		MemoryRange<u64> rest = modulo.toMont(message);
+	/// `message` has as many limbs as `modulus`. That and `exponent` are the public key.
+	@dataIndependentTiming RSASigning(const MemoryRange<u64> message, const MemoryRange<u64> modulus, const MemoryRange<u64> exponent) {
+		MontgomeryContext modulo = MontgomeryContext(BigInt.fromLimbs(modulus));
+		BigInt e = BigInt.fromLimbs(exponent);
+		MemoryRange<u64> rest = MemoryRange.allocate<u64>(modulo.n);
 		MemoryRange<u64> hidden = MemoryRange.allocate<u64>(modulo.n);
 		self.message = message;
 		self.e = e;
@@ -82,6 +86,7 @@ class RSASigning {
 		MemoryRange<u64> wide = Limbs.fromLittleEndian(random, modulo.n * 2);
 		MemoryRange<u64> r = MemoryRange.allocate<u64>(modulo.n);
 		try {
+			modulo.reduceInto(message, rest);
 			modulo.reduceInto(wide, r);
 			modulo.powPublicInto(r, e - BigInt.one(), hidden);
 			modulo.mulInto(rest, hidden, rest);
@@ -94,7 +99,7 @@ class RSASigning {
 		}
 	}
 
-	~RSASigning() {
+	@send ~RSASigning() {
 		self.rest.wipe();
 		self.hidden.wipe();
 	}
@@ -108,9 +113,9 @@ class RSASigning {
 		return made;
 	}
 
-	/// The signature for `raised`, which is `hidden^(d-1) mod n` and is wiped, or null if raising the signature to `e` doesn't give the
+	/// The signature for `raised`, which is `hidden^(d-1) mod n`, or null if raising the signature to `e` doesn't give the
 	/// message back: one that is wrong modulo one prime alone gives away both (Boneh, DeMillo, Lipton).
-	@dataIndependentTiming BigInt? finish(MemoryRange<u64> raised) {
+	@dataIndependentTiming BigInt? finish(const MemoryRange<u64> raised) {
 		MemoryRange<u64> made = MemoryRange.allocate<u64>(self.modulo.n);
 		MemoryRange<u64> check = MemoryRange.allocate<u64>(self.modulo.n);
 		try {
@@ -118,27 +123,63 @@ class RSASigning {
 			self.modulo.mulInto(made, self.rest, made);
 			self.modulo.powPublicInto(made, self.e, check);
 			self.modulo.leaveInto(check, check);
-			return Limbs.isEqual(check, self.message.toLimbs(self.modulo.n)) == 1 ? self.modulo.fromMont(made) : null;
+			return Limbs.isEqual(check, self.message) == 1 ? self.modulo.fromMont(made) : null;
 		} finally {
-			raised.wipe();
 			made.wipe();
 			check.wipe();
 		}
 	}
 }
 
+/// `base^exponent` modulo one prime of a key, and what is worked out from it, in memory of its own that it wipes when it ends.
+class RSAPower {
+	private MontgomeryContext modulo;
+	private MemoryRange<u64> power;
+	private MemoryRange<u64> other;
+
+	/// `exponent` has as many limbs as `prime`, and `base` at most twice as many.
+	@dataIndependentTiming RSAPower(const MemoryRange<u64> base, const MemoryRange<u64> exponent, const MemoryRange<u64> prime) {
+		BigInt plainPrime = BigInt.fromLimbs(prime);
+		self.modulo = MontgomeryContext(plainPrime);
+		self.power = MemoryRange.allocate<u64>(prime.length);
+		self.other = MemoryRange.allocate<u64>(prime.length);
+		plainPrime.wipe();
+		self.modulo.reduceInto(base, self.power);
+		self.modulo.powInto(self.power, exponent, prime.length * LIMB_BITS, self.power);
+	}
+
+	@send ~RSAPower() {
+		self.power.wipe();
+		self.other.wipe();
+	}
+
+	/// The power as a plain number, valid as long as this object.
+	@dataIndependentTiming const MemoryRange<u64> plain() {
+		self.modulo.leaveInto(self.power, self.other);
+		return self.other;
+	}
+
+	/// `(power - subtracted) factor` modulo the prime as a plain number, valid as long as this object. Both others are plain numbers.
+	@dataIndependentTiming const MemoryRange<u64> differenceTimes(const MemoryRange<u64> subtracted, const MemoryRange<u64> factor) {
+		self.modulo.reduceInto(subtracted, self.other);
+		self.modulo.subInto(self.power, self.other, self.other);
+		self.modulo.mulInto(self.other, factor, self.other);
+		return self.other;
+	}
+}
+
 /// The PKCS#1 CRT parameters of an RSA key: signing modulo each prime takes about a quarter of the work.
 class RSAPrimes {
-	private BigInt p;
-	private BigInt q;
+	private MemoryRange<u64> p;
+	private MemoryRange<u64> q;
 	/// `dP - 1` and `dQ - 1`, as `RSASigning` needs them.
 	private MemoryRange<u64> dP;
 	private MemoryRange<u64> dQ;
 	private MemoryRange<u64> qInverse;
 
 	private RSAPrimes(BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
-		self.p = p + BigInt.zero();
-		self.q = q + BigInt.zero();
+		self.p = p.toLimbs(p.wideCount);
+		self.q = q.toLimbs(p.wideCount);
 		self.dP = dP.toLimbs(p.wideCount);
 		self.dQ = dQ.toLimbs(p.wideCount);
 		self.qInverse = qInv.toLimbs(p.wideCount);
@@ -146,7 +187,7 @@ class RSAPrimes {
 		self.dQ[0] &= ~u64(1);
 	}
 
-	~RSAPrimes() {
+	@send ~RSAPrimes() {
 		self.p.wipe();
 		self.q.wipe();
 		self.dP.wipe();
@@ -165,59 +206,50 @@ class RSAPrimes {
 		}
 		RSAPrimes made = RSAPrimes(p, q, dP, dQ, qInv);
 		MontgomeryContext moduloP = MontgomeryContext(p);
-		MemoryRange<u64> plainP = p.toLimbs(width);
-		MemoryRange<u64> plainQ = q.toLimbs(width);
 		MemoryRange<u64> check = MemoryRange.allocate<u64>(width);
 		MemoryRange<u64> product = MemoryRange.allocate<u64>(2 * width);
 		try {
-			Limbs.mulAddInto(plainP, plainQ, check, product);
-			moduloP.reduceInto(plainQ, check);
+			Limbs.mulAddInto(made.p, made.q, check, product);
+			moduloP.reduceInto(made.q, check);
 			moduloP.mulInto(check, made.qInverse, check);
 			u64 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
 			return fits == 1 ? made : null;
 		} finally {
-			plainP.wipe();
-			plainQ.wipe();
 			check.wipe();
 			product.wipe();
 		}
 	}
 
-	/// `hidden^(d-1) mod n`.
-	@dataIndependentTiming MemoryRange<u64> raise(const MemoryRange<u64> hidden) {
-		i64 width = self.p.wideCount;
-		i64 bits = width * LIMB_BITS;
-		MontgomeryContext moduloP = MontgomeryContext(self.p);
-		MontgomeryContext moduloQ = MontgomeryContext(self.q);
-		MemoryRange<u64> work = MemoryRange.allocate<u64>(3 * width);
-		MemoryRange<u64> byP = work.subrange(0, width);
-		MemoryRange<u64> byQ = work.subrange(width, width);
-		MemoryRange<u64> other = work.subrange(2 * width, width);
-		MemoryRange<u64> made = MemoryRange.allocate<u64>(2 * width);
-		try {
-			moduloP.reduceInto(hidden, byP);
-			moduloP.powInto(byP, self.dP, bits, byP);
-			moduloQ.reduceInto(hidden, byQ);
-			moduloQ.powInto(byQ, self.dQ, bits, byQ);
-			moduloQ.leaveInto(byQ, byQ);
-			// byP = (byP - byQ) qInv mod p, then made = byP q + byQ
-			moduloP.reduceInto(byQ, other);
-			moduloP.subInto(byP, other, byP);
-			moduloP.mulInto(byP, self.qInverse, byP);
-			Limbs.mulAddInto(byP, moduloQ.modulus, byQ, made);
-			return made;
-		} finally {
-			work.wipe();
-			moduloP.wipeScratch();
-			moduloQ.wipeScratch();
-		}
+	/// The signature of a padded message, or null if it's a wrong one.
+	@send BigInt? sign(const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e) {
+		return RSAPrimes.signed(message, n, e, self.p, self.q, self.dP, self.dQ, self.qInverse);
+	}
+
+	private static BigInt? signed(const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e, const MemoryRange<u64> p, const MemoryRange<u64> q, const MemoryRange<u64> dP, const MemoryRange<u64> dQ, const MemoryRange<u64> qInverse) {
+		RSASigning signing = RSASigning(message, n, e);
+		MemoryRange<u64> raised = RSAPrimes.raised(signing.hidden, p, q, dP, dQ, qInverse);
+		BigInt? made = signing.finish(raised);
+		raised.wipe();
+		return made;
+	}
+
+	/// `hidden^(d-1) mod n`, worked out modulo each prime. `dP` and `dQ` are those of the key less 1.
+	@dataIndependentTiming static MemoryRange<u64> raised(const MemoryRange<u64> hidden, const MemoryRange<u64> p, const MemoryRange<u64> q, const MemoryRange<u64> dP, const MemoryRange<u64> dQ, const MemoryRange<u64> qInverse) {
+		RSAPower byP = RSAPower(hidden, dP, p);
+		RSAPower byQ = RSAPower(hidden, dQ, q);
+		MemoryRange<u64> made = MemoryRange.allocate<u64>(2 * p.length);
+		const MemoryRange<u64> rest = byQ.plain();
+		// ((byP - byQ) qInv mod p) q + byQ
+		Limbs.mulAddInto(byP.differenceTimes(rest, qInverse), q, rest, made);
+		return made;
 	}
 }
 
 /// RSA private key `(n, e, d)`, with the PKCS#1 CRT parameters `(p, q, dP, dQ, qInv)` when it has them.
 ///
-/// Signing runs in time that only the sizes of `n`, `p` and `q` decide, and changes nothing in the key, which wipes itself. The message is hidden
-/// with a new random number each time, and no signature leaves that the public key wouldn't take.
+/// Signing runs in time that only the sizes of `n`, `p` and `q` decide, and changes nothing in the key, so that threads can share one. The key
+/// wipes itself when nothing has it any more. The message is hidden with a new random number each time, and no signature leaves that the
+/// public key wouldn't take.
 public class RSAPrivateKey {
 	/// RSA modulus `n`.
 	public const BigInt n;
@@ -248,7 +280,7 @@ public class RSAPrivateKey {
 		return key;
 	}
 
-	~RSAPrivateKey() {
+	@send ~RSAPrivateKey() {
 		self.d.wipe();
 	}
 
@@ -262,15 +294,26 @@ public class RSAPrivateKey {
 		return RSAPublicKey(self.n, self.e);
 	}
 
-	/// `message^d mod n` for a padded message, which its signature gives to anyone.
-	BigInt rawSign(BigInt message) {
-		RSASigning signing = RSASigning(message, self.n, self.e);
+	/// `padded^d mod n` in `modulusBytes` bytes, for a padded message, which its signature gives to anyone.
+	@exclusive @send MemoryRange<u8> rawSign(const MemoryRange<u8> padded) {
+		i64 width = self.d.length;
+		const MemoryRange<u64> message = Limbs.fromBigEndian(padded, width);
+		const MemoryRange<u64> n = self.n.toLimbs(width);
+		const MemoryRange<u64> e = self.e.toLimbs(width);
 		RSAPrimes? primes = self.primes;
-		BigInt? quick = primes == null ? null : signing.finish(primes.raise(signing.hidden));
-		BigInt? made = quick || signing.finish(signing.raise(self.d));
+		BigInt? quick = primes == null ? null : primes.sign(message, n, e);
+		BigInt? made = quick || RSAPrivateKey.signedBy(self.d, message, n, e);
 		if (made == null) {
 			throw InvalidKeyError("RSA private exponent doesn't belong to the public key");
 		}
+		return made.toBigEndian(self.modulusBytes);
+	}
+
+	@dataIndependentTiming private static BigInt? signedBy(const MemoryRange<u64> d, const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e) {
+		RSASigning signing = RSASigning(message, n, e);
+		MemoryRange<u64> raised = signing.raise(d);
+		BigInt? made = signing.finish(raised);
+		raised.wipe();
 		return made;
 	}
 }
@@ -335,10 +378,9 @@ public class RSA {
 	}
 
 	/// Signs `message` with RSASSA-PKCS1-v1_5 using `algo` (`SHA256`, `SHA384`, or `SHA512`).
-	@dataIndependentTiming public static MemoryRange<u8> signPKCS1v15WithHash(RSAPrivateKey key, HashAlgorithm algo, const MemoryRange<u8> message) {
+	@exclusive @dataIndependentTiming public static MemoryRange<u8> signPKCS1v15WithHash(RSAPrivateKey key, HashAlgorithm algo, const MemoryRange<u8> message) {
 		const MemoryRange<u8> em = RSA.emsaPKCS1v15(algo, message, key.modulusBytes);
-		BigInt s = key.rawSign(BigInt.fromBigEndian(em));
-		return s.toBigEndian(key.modulusBytes);
+		return key.rawSign(em);
 	}
 
 	/// Signs `message` with RSASSA-PKCS1-v1_5 (SHA-256).
@@ -372,7 +414,7 @@ public class RSA {
 	}
 
 	/// Signs `message` with RSASSA-PSS using `algo` and explicit `salt`.
-	@dataIndependentTiming public static MemoryRange<u8> signPSSWithHashAndSalt(RSAPrivateKey key, HashAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> salt) {
+	@exclusive @dataIndependentTiming public static MemoryRange<u8> signPSSWithHashAndSalt(RSAPrivateKey key, HashAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> salt) {
 		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
 		i64 hLen = hashDigestSize(algo);
@@ -402,8 +444,7 @@ public class RSA {
 		em.copyRange(dbLen, h, 0, hLen);
 		em[emLen - 1] = u8(RSA_PSS_TRAILER_BYTE);
 
-		BigInt s = key.rawSign(BigInt.fromBigEndian(em));
-		return s.toBigEndian(key.modulusBytes);
+		return key.rawSign(em);
 	}
 
 	/// Signs `message` with RSASSA-PSS (SHA-256, MGF1-SHA256) using explicit `salt`.
@@ -412,7 +453,7 @@ public class RSA {
 	}
 
 	/// Signs `message` with RSASSA-PSS using `algo` and a fresh `hashDigestSize(algo)`-byte OS random salt.
-	public static MemoryRange<u8> signPSSWithHash(RSAPrivateKey key, HashAlgorithm algo, const MemoryRange<u8> message) {
+	@exclusive public static MemoryRange<u8> signPSSWithHash(RSAPrivateKey key, HashAlgorithm algo, const MemoryRange<u8> message) {
 		MemoryRange<u8> salt = SystemRandom.bytes(hashDigestSize(algo));
 		try {
 			return RSA.signPSSWithHashAndSalt(key, algo, message, salt);
