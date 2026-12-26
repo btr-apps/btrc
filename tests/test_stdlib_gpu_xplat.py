@@ -238,7 +238,8 @@ void main() {
 """
 
 # A frame whose shader keeps the GPU busy far longer than a refresh period, though the CPU is done at once.
-METAL_LATE_FRAME_SRC = """import Library.GPU.CommandEncoder;
+METAL_LATE_FRAME_SRC = """import Library.Core.Time.Clock;
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameStream;
 import Library.GPU.NativeDevice;
@@ -253,6 +254,7 @@ void main() {
 \tGPUBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 \tIGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
 \t\tchain.frameStream.displayRateHz = 120.0;
+\t\ti64 waited = 0;
 \t\tfor (i32 i = 0; i < 2; i += 1) {
 \t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.completedFence);
 \t\t\tif (frame == null) {
@@ -266,10 +268,14 @@ void main() {
 \t\t\t\tenc.dispatch(4);
 \t\t\t\tenc.endComputePass();
 \t\t\t}
-\t\t\tdev.queue.waitFor(dev.queue.submitAndPresent(enc.finish(), chain, frame));
+\t\t\ti64 submitted = dev.queue.submitAndPresent(enc.finish(), chain, frame);
+\t\t\ti64 before = Clock.monotonicNanos();
+\t\t\tdev.queue.waitFor(submitted);
+\t\t\tif (i == 0) { waited = Clock.monotonicNanos() - before; }
 \t\t}
 \t\tFrameTiming slow = chain.frameStream[0];
-\t\tConsole.print(f"late: {slow.overBudget}, longer than a period: {slow.frameDurationNs > 8333333}");
+\t\tbool isRight = slow.overBudget && slow.frameDurationNs > 8333333;
+\t\tConsole.print(isRight ? "late" : f"late: {slow.overBudget}, took {slow.frameDurationNs} ns, finished at {slow.finishedNs || 0}; this thread waited {waited} ns, until {Clock.monotonicNanos()}");
 \t} finally { chain.close(); } } finally { a.close(); } } finally { pipe.close(); } } finally { dev.close(); }
 }
 """
@@ -511,7 +517,7 @@ class GpuXplatTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
     def test_a_frame_that_the_gpu_finishes_late_is_late(self):
-        self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late: true, longer than a period: true"])
+        self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late"])
 
     def test_uploads_tiles_and_readbacks_go_through_gpu_memory(self):
         native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
