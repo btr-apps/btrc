@@ -387,8 +387,8 @@ class UIWebTest(ChromeTest):
         chrome.wait(0.5)  # Chrome takes a tap right after a fast swipe for the end of the swipe
         self.press(chrome, "Open", "touch")
         self.shows(chrome, place, [0, 390, 700])
-        # What is behind the sheet doesn't get the press that closes it.
-        at = chrome.center("#n0 button")
+        # What is behind the sheet doesn't get the press that closes it, so this touches the button though the sheet's ground lies over it.
+        at = chrome.ask("(() => { const at = document.querySelector('#n0 button').getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; })()")
         self.touch(chrome, at)
         self.says(chrome, "no sheet is open")
         chrome.wait(0.5)
