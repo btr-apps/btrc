@@ -165,13 +165,20 @@ void run(string mode) {
 		commands.action("window.mixer", "Mixer", () => {}, "Primary+M", "Window");
 		commands.action("help.keys", "Keys", () => {}, "", "Help");
 		Window window = UI.window("Songs", 300, 200).body(UI.label("Songs"));
-		Question question = Question("Save?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (_place) => {});
+		@ui Function<Question(string)> about = (title) => Question(title, "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (_place) => {});
+		Question first = about("Save the first song?");
+		Question second = about("Save the second song?");
 		@ui Function<void()> fail = () => { Console.print("still there"); exit(1); };
 		steps = stepsOf(mode == "menus" ? [() => { showBar(); }, () => { press("q", 12, 0x100000); }, fail] : [
-			() => { window.ask(question); },
+			() => { window.ask(first); },
 			() => { askToQuit(false); },
-			() => { Console.print(f"asks {question.isOpen}"); question.withdraw(); },
-			() => { askToQuit(mode == "logout"); },
+			() => { Console.print(f"asks {first.isOpen}"); first.answer(0); },
+			() => {
+				Console.print("goes on after Cancel");
+				if (mode == "logout") { askToQuit(true); } else { window.ask(second); }
+			},
+			() => { askToQuit(false); },
+			() => { Console.print(f"asks {second.isOpen}"); second.answer(1); },
 			fail,
 		]);
 		return [window];
@@ -274,12 +281,13 @@ class AppKitMenuBar(unittest.TestCase):
 
     @live_session
     def test_quit_waits_for_an_open_question(self):
-        self.assertEqual(self.lines("quit"), ["asks true", "ends", "after it"])
+        """It goes on by itself after the answer, unless that is Cancel."""
+        self.assertEqual(self.lines("quit"), ["asks true", "goes on after Cancel", "asks true", "ends", "after it"])
 
     @live_session
     def test_an_app_ends_properly_when_the_person_logs_out(self):
         """AppKit ends the program itself then, so nothing after UI.run runs."""
-        self.assertEqual(self.lines("logout"), ["asks true", "ends"])
+        self.assertEqual(self.lines("logout"), ["asks true", "goes on after Cancel", "ends"])
 
     @live_session
     def test_undo_takes_back_what_was_typed_before_the_steps_of_the_app(self):

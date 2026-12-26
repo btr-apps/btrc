@@ -96,6 +96,10 @@ public class LookWindow {
 	public Vector<ControlKind>? weakLines = null;
 	/// How much room the bars of the system take at the edges of the window, which the program of each system says as well.
 	public Insets bars = Insets();
+	/// The theme that the window has, or null for the look of the system.
+	private Theme? theme = null;
+	/// The inks whose colors come from the system on this platform. The program for the platform names them, and none is let off otherwise.
+	public Vector<Ink> systems = [];
 	private MainQueue<i64>? numbers = null;
 	/// How many steps are over, and how many milliseconds the longest one took.
 	private const Atomic<i64> ended = Atomic<i64>(0);
@@ -264,12 +268,12 @@ public class LookWindow {
 				Checks seen = self.shoot(session, "tree-open");
 				self.looks(session, seen, false);
 				self.isShown(session, seen, "Albums");
-				session.useTheme(warm());
+				self.wear(session, warm());
 				self.tell(seen);
 			case 2:
 				Checks seen = self.shoot(session, "warm");
 				self.looks(session, seen, false, Color.hex(0xFBF3E6FF), Color.hex(0x8A3A0BFF));
-				session.useTheme(cool());
+				self.wear(session, cool());
 				self.tell(seen);
 			case 3:
 				Checks seen = self.shoot(session, "cool");
@@ -289,7 +293,7 @@ public class LookWindow {
 				seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
 				seen.expect(!isNear(seen.ground, Color.hex(0x0E1F1CFF), 9) && !isNear(seen.ground, Color.hex(0xE9F5F3FF), 9), "the theme's ground is there in high contrast");
 				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
-				session.useTheme(null);
+				self.wear(session, null);
 				self.tell(seen);
 			case 6:
 				Checks seen = self.shoot(session, "dark");
@@ -336,7 +340,7 @@ public class LookWindow {
 				self.tell(seen);
 			case 11:
 				Checks seen = self.shoot(session, "moved");
-				seen.texts();
+				seen.texts(systems = self.systems, theme = self.theme);
 				self.places(seen);
 				self.hasMoved(session, seen);
 				self.commands.press("app.louder");
@@ -392,11 +396,16 @@ public class LookWindow {
 		if (self.hasCards) {
 			seen.card(isDark);
 		}
-		seen.texts();
+		seen.texts(systems = self.systems, theme = self.theme);
 		self.places(seen);
 		if (accent != null) {
 			seen.accent(self.slider, accent);
 		}
+	}
+
+	private void wear(UISession session, Theme? theme) {
+		self.theme = theme;
+		session.useTheme(theme);
 	}
 
 	/// Ends a step, with an error if its picture shows something else.

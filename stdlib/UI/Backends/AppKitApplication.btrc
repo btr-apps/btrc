@@ -4,6 +4,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.Input.Keymap;
+import Library.UI.Question;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, UIServices};
 import Library.UI.ThemeCatalog;
@@ -33,6 +34,8 @@ class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
+	/// The question that a person has to answer before the app can quit, which they have chosen already.
+	private Question? quitsAfter = null;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
 	public IUIServices services { get; private set; } = AppKitServices();
@@ -70,15 +73,12 @@ class AppKitApplication implements IUIApplication {
 		}
 	}
 
-	/// Ends the app as closing its last window does, once the loop goes on. A window with an open question comes to the front, and the app goes
-	/// on. At the end of the person's session AppKit ends the program itself, so the app has to be done here.
+	/// Ends the app as closing its last window does, once the loop goes on. At the end of the person's session AppKit ends the program itself, so
+	/// the app has to be done here. With a question open, that session goes on, and only the app quits after the answer.
 	@noThrow private u64 quit() {
 		try {
-			for place in self.places {
-				if (place.backend.session?.question != null) {
-					place.window.show();
-					return TERMINATE_NEVER;
-				}
+			if (self.asksFirst()) {
+				return TERMINATE_NEVER;
 			}
 			NSAppleEventManager? events = NSAppleEventManager_sharedAppleEventManager();
 			NSAppleEventDescriptor? asked = events != null ? NSAppleEventManager_currentAppleEvent(events) : null;
@@ -87,13 +87,42 @@ class AppKitApplication implements IUIApplication {
 				end();
 				return TERMINATE_NOW;
 			}
-			for place in self.places {
-				place.window.leave();
-			}
+			self.leaveAll();
 		} catch (IError error) {
 			tellOfError(error);
 		}
 		return TERMINATE_NEVER;
+	}
+
+	/// Whether a window has a question open. It comes to the front, and the app quits after the answer.
+	private bool asksFirst() {
+		for place in self.places {
+			Question? question = place.backend.session?.question;
+			if (question != null) {
+				self.quitsAfter = question;
+				place.window.show();
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void leaveAll() {
+		for place in self.places {
+			place.window.leave();
+		}
+	}
+
+	/// Goes on with quitting once a person has answered the question that held it up, unless they have chosen Cancel.
+	private void goOnQuitting() {
+		Question? question = self.quitsAfter;
+		if (question == null || question.isOpen) {
+			return;
+		}
+		self.quitsAfter = null;
+		if (question.given != AnswerRole.Cancel && !self.asksFirst()) {
+			self.leaveAll();
+		}
 	}
 
 	/// The session of the window that has the keys, while a list in it has the focus.
@@ -129,6 +158,7 @@ class AppKitApplication implements IUIApplication {
 			while (!self.places.isEmpty) {
 				self.handleNext(app);
 				self.openWanted();
+				self.goOnQuitting();
 				self.closeLeft();
 			}
 		} finally {

@@ -151,6 +151,15 @@ class TestPad(unittest.TestCase):
             "the question has gone: answers [], windows 1",
         ], done.output)
 
+    def test_a_window_behind_closes_too(self):
+        """iPadOS leaves it open and says nothing until it's in front, so it comes there first."""
+        done = run("ipad", "closing", "behind")
+        self.assertEqual(done.exit, 0, done.output)
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "asked: behind, windows 2",
+            "the question has gone: answers [], windows 1",
+        ], done.output)
+
     def test_each_window_has_one_scene_with_its_title(self):
         done = run("ipad", "windows")
         self.assertEqual(done.exit, 0, done.output)

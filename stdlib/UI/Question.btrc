@@ -42,6 +42,8 @@ public class Question {
 	/// The one that a person most likely wants is the last.
 	public const Vector<Answer> answers;
 	private @ui Function<void(i64)>? chosen;
+	/// What the answer was for that it got, or null while it waits for one and when it was withdrawn.
+	public AnswerRole? given { get; private set; } = null;
 	/// Takes the question off the window, before `chosen` runs.
 	@ui Function<void()>? ended = null;
 
@@ -85,6 +87,7 @@ public class Question {
 		if (chosen == null || place < 0 || place >= self.answers.length) {
 			return false;
 		}
+		self.given = self.answers[place].role;
 		self.withdraw();
 		chosen(place);
 		return true;

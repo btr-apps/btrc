@@ -38,6 +38,8 @@ class AppKitQuestion {
 		}
 		NSView sheet = NSAlert_window(alert);
 		NSAppearanceCustomization_setAppearance(sheet, appearance);
+		// Quit asks the app also now, which waits for the answer.
+		NSWindow_setPreventsApplicationTerminationWhenModal(sheet, false);
 		self.sheet = sheet;
 		self.window = window;
 		UIPanelAnswer block = UIPanelAnswer((i64 response) => {
