@@ -536,7 +536,7 @@ public class MontgomeryContext {
 		}
 	}
 
-	~MontgomeryContext() {
+	@send ~MontgomeryContext() {
 		self.modulus.wipe();
 		self.inverse.wipe();
 		self.one.wipe();
@@ -546,7 +546,7 @@ public class MontgomeryContext {
 	}
 
 	/// Wipes the working memory.
-	@noThrow public void wipeScratch() {
+	@dsp public void wipeScratch() {
 		self.scratch.wipe();
 		self.part.wipe();
 		self.sumA.wipe();
