@@ -163,13 +163,11 @@ def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str]) -> lis
     check_bind(not ct or ct == raw_void or (not hm.is_ptr and "*" in ct),
                f"handle-array '{name}' has incompatible c-type '{ct}' for '{hname}'")
     zero = bshare.zero_literal(surf, hm.raw_type)
+    at_body = cp("harrAtPin")
     if hm.ownership == "borrowed" or (hm.ownership == "rc" and hm.retain):
         nc = cp("nullPointerCheck" if hm.is_ptr else "nullNumberCheck")
-        ret = cp("handleArrayRetain").format(retain_fn=bshare.hlp_name(hm.retain)) if (
-            hm.ownership == "rc" and hm.retain) else ""
+        ret = cp("handleArrayRetain").format(retain_fn=bshare.hlp_name(hm.retain)) if hm.ownership == "rc" else ""
         at_body = cp("harrAtRaw").format(raw_type=hm.raw_type, c_type=ct, null_cond=nc, retain=ret, handle=hname)
-    else:
-        at_body = cp("harrAtPin")
     numbers = {key: cp(key).format(c_type=ct) if ct == cp("cVoidPtr") else ""
                for key in ("harrNumber", "harrNumberAt", "harrNumberSet")}
     return [cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type, zero=zero,
