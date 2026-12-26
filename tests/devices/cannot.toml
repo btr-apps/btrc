@@ -236,3 +236,17 @@ on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises",
 ]
+
+[[cannot]]
+why = "looks at this computer: at its Vulkan drivers"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_draws_the_scenes_as_the_rules_allow",
+]
+
+[[cannot]]
+why = "btrc has no WebGPU backend yet, so a page has only the software device"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
+]
