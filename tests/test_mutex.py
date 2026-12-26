@@ -1,16 +1,15 @@
 """Values that threads share through `Mutex`, `MutexGuard` and `CondVar`, and waits that have a limit."""
 
-import os
 import subprocess
 import sys
 import unittest
-from unittest import mock
 
 from test_build import ROOT
 from test_soundness import Programs
 
 import real_headers
 from manifests import manifest
+from shared_tools import thread_sanitizer
 
 STATE = """
 struct Point { public i64 x = 0; public i64 y = 0; }
@@ -308,14 +307,7 @@ class Waits(Programs):
 
     def test_the_thread_sanitizer_finds_nothing(self):
         workspace = self.workspace("Gallery")
-        checked, trial = workspace.root / "checked-cc", workspace.root / "trial"
-        checked.write_text('#!/bin/sh\nexec cc -fsanitize=thread "$@"\n')
-        checked.chmod(0o755)
-        tried = subprocess.run([str(checked), "-x", "c", "-", "-o", str(trial)], text=True, capture_output=True,
-                               input="int main(void) { return 0; }\n")
-        if tried.returncode or subprocess.run([str(trial)], capture_output=True).returncode:
-            self.skipTest("a program with ThreadSanitizer does not build or run here")
-        with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
+        with thread_sanitizer(self, workspace.root):
             workspace.store = workspace.root / "store"
             workspace.main(*STRESS, """
                 for (i64 i = 0; i < 50; i += 1) {  // a guard on a thread that it doesn't belong to

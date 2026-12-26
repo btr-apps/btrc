@@ -149,6 +149,10 @@ public class TCPStream extends ByteStream implements ITransport {
 	@inline @realtime public bool isClosed { get => self.sock.isClosed; }
 
 	/// Closes the TCP connection. Safe to call more than once.
+	///
+	/// If the peer has sent something that wasn't read here, the system resets the connection, and the peer can lose what was written last.
+	/// So a server that answers before it has read everything calls `shutdown(ShutdownMode.Write)` first, reads for a short time or until
+	/// `read` returns 0, and then closes.
 	@closes @noThrow public void close() {
 		self.sock.close();
 	}
