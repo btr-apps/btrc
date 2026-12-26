@@ -198,11 +198,14 @@ public class Redmond extends DrawnTheme {
 		if (part.role == Role.Main || part.role == Role.Send || part.isOn) {
 			return self.ringed(self.accented(part), part, 0.0);
 		}
-		if (part.role == Role.Quiet) {
-			return self.ringed(self.flat(part, part.isPressed ? SECONDARY : TEXT, CONTROL), part, 0.0);
-		}
 		Tone text = part.role == Role.Danger ? FAILED : part.isPressed ? SECONDARY : TEXT;
-		return self.ringed(self.standing(part, text), part, 1.0);
+		Look look = part.role == Role.Quiet ? self.flat(part, text, CONTROL) : self.standing(part, text);
+		if (part.place == Place.Picture) {
+			// On a picture it gets the ground of what opens over a window, since nobody knows what's behind it.
+			look.over = look.ground;
+			look.ground = self.paint(part, OPENED);
+		}
+		return self.ringed(look, part, part.role == Role.Quiet ? 0.0 : 1.0);
 	}
 
 	public override Look picker(Part part) {
