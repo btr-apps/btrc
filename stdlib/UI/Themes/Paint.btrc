@@ -67,6 +67,8 @@ public struct Paint {
 	public const f64 spot = 0.0;
 	public const Material? material = null;
 	public const Blend blend = Blend.Over;
+	/// Whether the gradient goes once around the middle of the surface, in the direction of a clock, and begins where `angle` points.
+	public const bool isAround = false;
 
 	public static Paint flat(Color color) {
 		return Paint(color, color);
@@ -79,6 +81,11 @@ public struct Paint {
 	/// `light` in the middle of a band that is `length` points long and begins at `start`, and `color` on both sides of it.
 	public static Paint band(Color color, Color light, f64 length, f64 start = 0.0, f64 angle = 0.0) {
 		return Paint(color, light, angle, length, start, isBand = true);
+	}
+
+	/// `from` at the top, and from there once around the middle of the surface to `to`, as in a ring that fades.
+	public static Paint around(Color from, Color to) {
+		return Paint(from, to, -90.0, isAround = true);
 	}
 
 	/// `light` at the pointer, which gets weaker until nothing is left at `radius`.
@@ -100,7 +107,7 @@ public struct Paint {
 		Color? middle = self.middle;
 		return Paint(
 			faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.start, middle == null ? null : faded(middle, amount), self.middleAt, self.isBand, self.spot,
-			self.material, self.blend,
+			self.material, self.blend, self.isAround,
 		);
 	}
 }

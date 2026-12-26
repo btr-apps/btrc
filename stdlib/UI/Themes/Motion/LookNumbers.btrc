@@ -143,7 +143,7 @@ struct LookNumbers {
 		row[at + 1] = self.mixable(paint.to);
 		f64? length = paint.spot > 0.0 ? paint.spot : paint.length;
 		row[at + 2] = fourOf(0.0, paint.start, length == null ? 1.0 : 0.0, length != null ? paint.start + length : 0.0);
-		u32 lies = paint.spot > 0.0 ? PAINT_POINTER : paint.from == paint.to && paint.middle == null ? PAINT_FLAT : paint.isBand ? PAINT_BAND : PAINT_LINE;
+		u32 lies = paint.spot > 0.0 ? PAINT_POINTER : paint.from == paint.to && paint.middle == null ? PAINT_FLAT : paint.isBand ? PAINT_BAND : paint.isAround ? PAINT_AROUND : PAINT_LINE;
 		row[at + 3] = fourOf(self.isRightToLeft ? 180.0 - paint.angle : paint.angle, f64(lies + 256 * u32(paint.blend)), 0.0, 0.0);
 	}
 
