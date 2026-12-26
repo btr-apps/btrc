@@ -29,7 +29,7 @@ void main() {
 			muted.reset();
 		}, shortcut = "Primary+R");
 		return [UI.window("Sound", 420, 300).body(UI.form([
-			UI.section("Output", [UI.picker(device), sliderWithValue(volume)]), UI.toggle(muted), UI.button(reset),
+			UI.section("Output", [UI.picker(device), sliderWithValue(volume)]), UI.toggle(muted), UI.section("", [UI.button(reset)]),
 		]))];
 	});
 }
@@ -305,6 +305,8 @@ class UIWebTest(ChromeTest):
                           "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
                           ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
         self.assertEqual(len(set(ends)), 1, ends)
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
+                         ["solid", "solid", "none"])  # a button that is alone has no card
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
         # Every control is as large as the browser makes it, and lies in the box of its section.
         self.assertEqual(chrome.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
