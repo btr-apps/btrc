@@ -68,6 +68,11 @@ public class LookRows {
 		return self.rows.isMoving(row);
 	}
 
+	/// Whether the numbers of `row` aren't at their ends yet.
+	public bool isGoing(i64 row) {
+		return self.rows.isGoing(row);
+	}
+
 	/// Makes room for `rows` rows. Those that are there stay as they are.
 	public void fit(i64 rows) {
 		i64 old = self.length;

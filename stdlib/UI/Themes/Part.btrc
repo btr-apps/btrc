@@ -77,6 +77,11 @@ public struct Part {
 	public bool isOnAfter = false;
 	public bool isPressedBefore = false;
 	public bool isPressedAfter = false;
+	/// The point that a dialog, a popover or a menu opens from, as shares of its width and height: the middle for a dialog, and for a menu the
+	/// corner at the control it belongs to. A menu that had no room below its control is above it, and `originY` is 1. What scales on its way in
+	/// or out does so around this point.
+	public f64 originX = 0.5;
+	public f64 originY = 0.5;
 	/// What the person and the system say.
 	public ThemeMode mode = ThemeMode.Light;
 	public bool isTouched = false;

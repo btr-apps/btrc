@@ -1,0 +1,309 @@
+//! DrawnMenu: one menu that is open in a window that we draw.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
+import Library.UI.Drawn.{ControlPieces, ControlTexts, DrawnTexts};
+import Library.UI.Input.Keymap;
+import Library.UI.Layout.{LayoutAlign, TextLines};
+import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Part, TextSetter, TextStyle};
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// Above all that an app places over each other, and below the library's own questions.
+const i64 MENU_LEVEL = 900;
+/// The least room between a menu and the edge of the window.
+const f64 MENU_MARGIN = 8.0;
+/// A letter this long after the last one, in nanoseconds, begins another word to look for.
+const i64 WORD_PAUSE = 1000000000;
+
+/// A row of a menu.
+struct DrawnMenuRow {
+	const string label;
+	/// The keys that do the same, as a person reads them, or "".
+	const string keys = "";
+	const bool isOn = false;
+	const bool isEnabled = true;
+	const bool isDestructive = false;
+	/// Whether a line is between it and the row above.
+	const bool isAfterLine = false;
+}
+
+/// The rows for `shown`, with a line where another section begins.
+Vector<DrawnMenuRow> menuRowsOf(Vector<Command> shown, Commands commands, bool isApple) {
+	Vector<DrawnMenuRow> rows = [];
+	string section = "";
+	for command in shown {
+		bool isAfterLine = !rows.isEmpty && command.section != section;
+		section = command.section;
+		rows.push(DrawnMenuRow(command.label, KeyChord.shown(commands.keysOf(command), isApple), commands.isOn(command.name) == true, commands.isEnabled(command.name), command.destructive, isAfterLine));
+	}
+	return rows;
+}
+
+/// A menu whose rows are nodes of the window like any other view. So a press, the focus and a screen reader find them, and the theme gives them
+/// their looks. A layer as large as the window lies below it and keeps the presses beside the menu from the views there. When it closes, its
+/// nodes are gone at once, and `DrawnSurfaces` lets its picture fade.
+class DrawnMenu {
+	/// The control that it belongs to, which looks open meanwhile, or none.
+	const Handle<View> owner;
+	const Vector<DrawnMenuRow> rows;
+	private const @ui Function<void(i64)> choose;
+	private Handle<View> layer = Handle();
+	Handle<View> panel = Handle();
+	private const Vector<Handle<View>> nodes = [];
+	private const Vector<Handle<View>> lines = [];
+	/// The row that the pointer or the keys are on, or -1.
+	i64 active = -1;
+	/// The point of it that it opens from, as shares of its size.
+	Point origin { get; private set; } = Point(0.0, 0.0);
+	private string typed = "";
+	private i64 typedAt = 0;
+
+	DrawnMenu(Handle<View> owner, Vector<DrawnMenuRow> rows, @ui Function<void(i64)> choose) {
+		self.owner = owner;
+		self.rows = rows;
+		self.choose = choose;
+	}
+
+	/// Makes its nodes. It opens at `around`, the control or the point in the window that it belongs to, as `at` says, and is at least `least`
+	/// wide. `chosen` is the row that lies over a picker, or -1.
+	void open(ControlHost host, Appearance appearance, TextSetter setter, Part part, Rect around, f64 least, MenuPlace at, i64 chosen) {
+		Room box = appearance.room(Piece.Menu, part);
+		Room each = appearance.room(Piece.MenuItem, part);
+		Room line = appearance.room(Piece.Divider, part);
+		f64 widest = 0.0;
+		f64 inside = 0.0;
+		// From the upper edge of the menu to the middle of the chosen row.
+		f64 chosenAt = 0.0;
+		for (i64 i = 0; i < self.rows.length; i += 1) {
+			widest = Math.max(widest, self.widthOf(self.rows[i], appearance, setter, part));
+			inside += self.rows[i].isAfterLine ? line.height + 2.0 * line.gap : 0.0;
+			chosenAt = i == chosen ? box.across + inside + each.height / 2.0 : chosenAt;
+			inside += each.height;
+		}
+		f64 mostWide = Math.max(0.0, host.viewportWidth - 2.0 * MENU_MARGIN);
+		f64 mostHigh = Math.max(0.0, host.viewportHeight - 2.0 * MENU_MARGIN);
+		f64 width = Math.min(mostWide, Math.ceil(Math.max(Math.max(box.width, least), widest + 2.0 * box.padding)));
+		f64 height = Math.min(mostHigh, inside + 2.0 * box.across);
+		f64 gap = around.height > 0.0 ? box.gap : 0.0;
+		f64 below = around.y + around.height + gap;
+		f64 above = around.y - gap - height;
+		bool isAbove = below + height > host.viewportHeight - MENU_MARGIN && above >= MENU_MARGIN;
+		bool isAtRight = part.isRightToLeft != (at == MenuPlace.BelowEnd);
+		f64 x = isAtRight ? around.x + around.width - width : around.x;
+		f64 y = isAbove ? above : below;
+		if (at == MenuPlace.OverChosen && chosen >= 0) {
+			// The text of the chosen row lies on the text of the picker.
+			f64 before = box.padding + each.padding + self.markOf(appearance, part) - appearance.room(Piece.Picker, part).padding;
+			x = part.isRightToLeft ? around.x + around.width - width + before : around.x - before;
+			y = around.y + around.height / 2.0 - chosenAt;
+		}
+		x = Math.max(MENU_MARGIN, Math.min(x, host.viewportWidth - MENU_MARGIN - width));
+		y = Math.max(MENU_MARGIN, Math.min(y, host.viewportHeight - MENU_MARGIN - height));
+		self.origin = at == MenuPlace.OverChosen && chosen >= 0 ? Point(0.5, height > 0.0 ? Math.clamp01((around.y + around.height / 2.0 - y) / height) : 0.5) : Point(isAtRight ? 1.0 : 0.0, isAbove ? 1.0 : 0.0);
+		bool isTooHigh = inside + 2.0 * box.across > height;
+		ViewTree tree = host.tree;
+		self.layer = host.createChild(host.root, ControlKind.Grid, "", (layer) => {
+			tree.setLocalPosition(layer, 0.0, 0.0);
+			tree.setPreferredSize(layer, host.viewportWidth, host.viewportHeight);
+			tree.setZIndex(layer, MENU_LEVEL);
+			self.panel = host.createChild(layer, ControlKind.Popover, "", (panel) => {
+				tree.setLocalPosition(panel, x, y);
+				tree.setPreferredSize(panel, width, height);
+				tree.setPadding(panel, box.padding, box.across, box.padding, box.across);
+				tree.setGap(panel, 0.0);
+				tree.setAlign(panel, LayoutAlign.Stretch);
+				Handle<View> list = panel;
+				if (isTooHigh) {
+					Handle<View> window = host.createChild(panel, ControlKind.Viewport);
+					tree.setViewportMode(window, ViewportMode.ScrollY);
+					tree.setFlexGrow(window, 1.0);
+					list = host.createChild(window, ControlKind.Grid);
+					tree.setGap(list, 0.0);
+					tree.setAlign(list, LayoutAlign.Stretch);
+				}
+				self.fill(host, list, Size(Math.max(0.0, width - 2.0 * box.padding), each.height), line);
+			});
+		});
+	}
+
+	private void fill(ControlHost host, Handle<View> list, Size size, Room line) {
+		ViewTree tree = host.tree;
+		for (i64 i = 0; i < self.rows.length; i += 1) {
+			DrawnMenuRow row = self.rows[i];
+			if (row.isAfterLine) {
+				Handle<View> around = host.createChild(list, ControlKind.Grid);
+				tree.setPadding(around, 0.0, line.gap, 0.0, line.gap);
+				tree.setAlign(around, LayoutAlign.Stretch);
+				Handle<View> drawn = host.createChild(around, ControlKind.Grid);
+				tree.setPreferredSize(drawn, size.width, line.height);
+				self.lines.push(drawn);
+			}
+			i64 at = i;
+			Handle<View> node = host.createChild(list, ControlKind.Button);
+			tree.setTitle(node, row.label);
+			tree.setChecked(node, row.isOn);
+			tree.setDestructive(node, row.isDestructive);
+			tree.setEnabled(node, row.isEnabled);
+			tree.setPreferredSize(node, size.width, size.height);
+			host.onClick(node, (_node) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					@weak(self)?.take(live, at);
+				}
+			});
+			self.nodes.push(node);
+		}
+	}
+
+	/// The part of a menu that `node` is, or null for any other view.
+	Piece? pieceOf(Handle<View> node) {
+		return node == self.panel ? Piece.Menu : self.rowOf(node) >= 0 ? Piece.MenuItem : self.lines.contains(node) ? Piece.Divider : null;
+	}
+
+	/// The row that `node` shows, or -1.
+	i64 rowOf(Handle<View> node) {
+		for (i64 i = 0; i < self.nodes.length; i += 1) {
+			if (self.nodes[i] == node) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// The node of the row that the pointer or the keys are on, or none.
+	Handle<View> activeNode { get => self.active < 0 ? Handle() : self.nodes[self.active]; }
+
+	/// How much room the mark of a row takes, with the gap to its words. All rows leave it free if one has a mark.
+	private f64 markOf(Appearance appearance, Part part) {
+		for row in self.rows {
+			if (row.isOn) {
+				return appearance.glyph(Piece.MenuItem, IconKind.Check, part).size + appearance.room(Piece.MenuItem, part).gap;
+			}
+		}
+		return 0.0;
+	}
+
+	private f64 widthOf(DrawnMenuRow row, Appearance appearance, TextSetter setter, Part part) {
+		Room room = appearance.room(Piece.MenuItem, part);
+		f64 scale = appearance.person.textSize;
+		f64 words = setter.measure(styleOf(appearance, Piece.MenuItem, TextFont.of(Font.Body), part, scale), row.label).width;
+		// The keys stand well apart from the longest label.
+		f64 keys = row.keys.isEmpty ? 0.0 : 3.0 * room.gap + setter.measure(self.keysStyle(appearance, part, scale), row.keys).width;
+		return 2.0 * room.padding + self.markOf(appearance, part) + words + keys;
+	}
+
+	private TextStyle keysStyle(Appearance appearance, Part part, f64 scale) {
+		return styleOf(appearance, Piece.MenuItem, TextFont.of(Font.Caption), part, scale);
+	}
+
+	/// The label of the row `at`, and its keys at the other end.
+	Vector<ControlText> textsOf(i64 at, Appearance appearance, Part part, Size size) {
+		DrawnMenuRow row = self.rows[at];
+		Room room = appearance.room(Piece.MenuItem, part);
+		f64 mark = self.markOf(appearance, part);
+		f64 begins = room.padding + (appearance.glyph(Piece.MenuItem, IconKind.Check, part).isAtEnd ? 0.0 : mark);
+		Rect inside = fromStart(Rect(begins, 0.0, Math.max(0.0, size.width - 2.0 * room.padding - mark), size.height), size.width, part);
+		f64 scale = appearance.person.textSize;
+		Vector<ControlText> texts = [ControlText(row.label, inside, styleOf(appearance, Piece.MenuItem, TextFont.of(Font.Body), part, scale))];
+		if (!row.keys.isEmpty) {
+			texts.push(ControlText(row.keys, inside, self.keysStyle(appearance, part, scale), TextAlign.End, 0, true));
+		}
+		return texts;
+	}
+
+	/// The mark of the row `at`, or null.
+	ControlSign? signOf(i64 at, Appearance appearance, Part part, Size size) {
+		if (!self.rows[at].isOn) {
+			return null;
+		}
+		Glyph glyph = appearance.glyph(Piece.MenuItem, IconKind.Check, part);
+		f64 padding = appearance.room(Piece.MenuItem, part).padding;
+		return ControlSign(glyph, fromStart(Rect(glyph.isAtEnd ? size.width - padding - glyph.size : padding, 0.0, glyph.size, size.height), size.width, part));
+	}
+
+	/// Goes to the row `at`, or to none for -1 and for a row that can't be chosen. The focus goes along, so a screen reader reads it.
+	void goTo(ControlHost host, i64 at) {
+		i64 next = at >= 0 && self.rows[at].isEnabled ? at : -1;
+		if (next != self.active) {
+			self.active = next;
+			if (next >= 0) {
+				host.setFocus(self.nodes[next]);
+			}
+		}
+	}
+
+	/// Goes `step` rows on to the next one that can be chosen, and around at the ends.
+	private void goOn(ControlHost host, i64 from, i64 step) {
+		i64 count = self.rows.length;
+		i64 at = from;
+		for (i64 tries = 0; tries < count; tries += 1) {
+			at = (at + step + count) % count;
+			if (self.rows[at].isEnabled) {
+				self.goTo(host, at);
+				return;
+			}
+		}
+	}
+
+	/// Does what the key `pressed` means at the time `nanos`. While a menu is open, no key means anything else.
+	void press(ControlHost host, KeyChord pressed, i64 nanos) {
+		switch (pressed.move) {
+			case MoveKey.Down:
+				self.goOn(host, self.active, 1);
+			case MoveKey.Up:
+				self.goOn(host, self.active < 0 ? 0 : self.active, -1);
+			case MoveKey.Home, MoveKey.PageUp:
+				self.goOn(host, -1, 1);
+			case MoveKey.End, MoveKey.PageDown:
+				self.goOn(host, 0, -1);
+			default:
+				if (pressed.key == "escape" || pressed.key == "tab") {
+					self.close(host);
+				} else if (pressed.key == "return" || pressed.key == "enter" || pressed.key == "space" && self.typed.isEmpty) {
+					if (self.active >= 0) {
+						self.take(host, self.active);
+					}
+				} else if (pressed.isCharacter) {
+					self.look(host, pressed.key == "space" ? " " : pressed.key, nanos);
+				}
+		}
+	}
+
+	/// Goes to the next row whose label begins with what the person types.
+	private void look(ControlHost host, string letter, i64 nanos) {
+		self.typed = nanos - self.typedAt > WORD_PAUSE ? letter : self.typed + letter;
+		self.typedAt = nanos;
+		// The same letter again goes on to the next row that begins with it.
+		bool isNext = self.typed.length == letter.length;
+		for (i64 i = 0; i < self.rows.length; i += 1) {
+			i64 at = (Math.max(0, self.active) + i + (isNext && self.active >= 0 ? 1 : 0)) % self.rows.length;
+			if (self.rows[at].isEnabled && self.rows[at].label.toLowerASCII().startsWith(self.typed)) {
+				self.goTo(host, at);
+				return;
+			}
+		}
+	}
+
+	/// Chooses the row `at`, and closes the menu before that.
+	void take(ControlHost host, i64 at) {
+		if (self.isOpen(host) && self.rows[at].isEnabled) {
+			self.close(host);
+			self.choose(at);
+		}
+	}
+
+	bool isOpen(ControlHost host) {
+		return host.tree.isValid(self.layer);
+	}
+
+	/// Takes its nodes away. The focus goes back to where it was before, as when a popover closes.
+	void close(ControlHost host) {
+		if (self.isOpen(host)) {
+			host.destroySubtree(self.layer);
+		}
+	}
+}
