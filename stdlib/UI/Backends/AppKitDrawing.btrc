@@ -369,6 +369,7 @@ class PictureLayer {
 		self.fit = fit;
 		CALayer layer = self.layer || self.addLayer();
 		CALayer_setContents(layer, made);
+		// The screen goes by this. A capture smooths the picture all the same.
 		CALayer_setMagnificationFilter(layer, fit == ImageFit.Pixels ? kCAFilterNearest() : kCAFilterLinear());
 	}
 
