@@ -125,9 +125,9 @@ public class MountainView extends DrawnTheme {
 			case Piece.SwitchThumb:
 				return Room(24.0, 0.0, width = 24.0);
 			case Piece.SliderTrack, Piece.SliderFill:
-				return Room(16.0, 0.0, between = 6.0);
+				return Room(bySize(part.scale, 4.0, 16.0, 40.0, 56.0), 0.0, between = 6.0);
 			case Piece.SliderThumb:
-				return Room(44.0, 0.0, width = 4.0);
+				return Room(bySize(part.scale, 22.0, 44.0, 52.0, 68.0), 0.0, width = 4.0);
 			case Piece.ProgressTrack, Piece.ProgressFill:
 				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
 			case Piece.SegmentTrack:
@@ -200,12 +200,20 @@ public class MountainView extends DrawnTheme {
 			case Role.Danger:
 				look = self.on(part, ColorRole.Error, ColorRole.OnError, 0.0);
 			case Role.Plain:
+				if (MountainView.isFloating(part)) {
+					return self.withTouch(self.on(part, ColorRole.PrimaryContainer, ColorRole.OnPrimaryContainer, LARGE), part);
+				}
 				look = part.isOn ? self.on(part, ColorRole.Secondary, ColorRole.OnSecondary, 0.0) : self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0);
 			case Role.Quiet:
 				bool isTool = part.place == Place.Bar || part.place == Place.Field || part.place == Place.List;
 				look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
 		}
 		return self.withTouch(look.round(Corners.all(self.buttonCorner(part))), part);
+	}
+
+	/// Whether a button is the one for what a person does most in a sidebar, such as something new. That one is a square with round corners.
+	private static bool isFloating(Part part) {
+		return part.place == Place.Sidebar && part.scale == Scale.Large && part.role == Role.Plain;
 	}
 
 	/// Round at rest, tight under the finger, and between the two when it's on.
@@ -266,19 +274,32 @@ public class MountainView extends DrawnTheme {
 		return self.usable(self.halo(look, part, part.isOn ? ColorRole.Primary : ColorRole.OnSurface, (40.0 - size) / 2.0), part);
 	}
 
-	/// The rest of the way. The thumb has a gap on both sides, where the ends are nearly square.
+	/// The rest of the way. The thumb has a gap on both sides, where the ends are nearly square. A small slider is a thin line, for the time of
+	/// what is playing.
 	public override Look sliderTrack(Part part) {
-		return self.usable(self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0).round(Corners(2.0, SMALL, SMALL, 2.0)), part);
+		f64 outer = bySize(part.scale, 2.0, SMALL, MEDIUM, LARGE);
+		ColorRole ground = part.scale == Scale.Small ? ColorRole.OutlineVariant : ColorRole.SecondaryContainer;
+		return self.usable(self.on(part, ground, ColorRole.OnSecondaryContainer, 0.0).round(Corners(2.0, outer, outer, 2.0)), part);
 	}
 
+	/// While something is playing, a small slider is on, and what is past swings as a wave. It gets flat under the finger.
 	public override Look sliderFill(Part part) {
-		return self.usable(self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0).round(Corners(SMALL, 2.0, 2.0, SMALL)), part);
+		f64 outer = bySize(part.scale, 2.0, SMALL, MEDIUM, LARGE);
+		Look look = self.on(part, MountainView.sliderRole(part), ColorRole.OnPrimary, 0.0).round(Corners(outer, 2.0, 2.0, outer));
+		if (part.scale == Scale.Small) {
+			look.wave = Wave(40.0, part.isOn && !part.isPressed ? 3.0 : 0.0, 1.0);
+		}
+		return self.usable(look, part);
 	}
 
-	/// An upright handle, which gets thinner under the finger.
+	private static ColorRole sliderRole(Part part) {
+		return part.scale == Scale.Small ? ColorRole.OnSurfaceVariant : ColorRole.Primary;
+	}
+
+	/// An upright handle, which gets thinner under the finger. That of a thin line gets higher too.
 	public override Look sliderThumb(Part part) {
-		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
-		return self.usable(part.isPressed || part.isFocused ? look.grown(-2.0, 0.0) : look, part);
+		Look look = self.on(part, MountainView.sliderRole(part), ColorRole.OnPrimary, ROUND);
+		return self.usable(part.isPressed || part.isFocused ? look.grown(-2.0, part.isPressed && part.scale == Scale.Small ? 10.0 : 0.0) : look, part);
 	}
 
 	public override Look progressTrack(Part part) {
@@ -363,7 +384,11 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.OutlineVariant, ColorRole.OnSurface, 0.0);
 	}
 
+	/// At the edge of a window it's a part of that window. On a card or a picture it floats.
 	public override Look bar(Part part) {
+		if (part.place == Place.Card || part.place == Place.Picture) {
+			return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, self.half(part)).shadowed(self.level3);
+		}
 		return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, 0.0);
 	}
 
@@ -371,8 +396,9 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, 0.0);
 	}
 
+	/// A large card is one that a page is made of, such as a player.
 	public override Look card(Part part) {
-		return self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, MEDIUM);
+		return self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, part.scale == Scale.Large ? EXTRA_LARGE : MEDIUM);
 	}
 
 	public override Look dialog(Part part) {
@@ -436,31 +462,34 @@ public class MountainView extends DrawnTheme {
 	/// below 18, which is why the small ones are so close to each other.
 	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		if (use == TextUse.Code) {
-			return TextStyle(self.code, 14.0, 20.0, 400.0, hasEqualDigits = true);
+			return TextStyle(self.mono, 14.0, 20.0, 400.0, hasEqualDigits = true);
 		}
 		if (piece == Piece.Badge) {
-			return TextStyle(self.face, 11.0, 16.0, 500.0, 0.0045, cut = 18.0);
+			return TextStyle(self.flex, 11.0, 16.0, 500.0, 0.0091, cut = 18.0);
+		}
+		if (piece == Piece.Tooltip) {
+			return TextStyle(self.flex, 12.0, 16.0, 400.0, 0.0058, cut = 18.0);
 		}
 		if (part.scale == Scale.Huge && MountainView.isControl(piece)) {
-			return TextStyle(self.face, 24.0, 32.0, 500.0);
+			return TextStyle(self.flex, 24.0, 32.0, 500.0);
 		}
 		if (role == Font.Body && MountainView.isControl(piece)) {
-			return part.scale == Scale.Large ? TextStyle(self.face, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
+			return part.scale == Scale.Large ? TextStyle(self.flex, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.flex, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
 		}
 		switch (role) {
 			case Font.Caption:
-				return TextStyle(self.face, 12.0, 16.0, 500.0, 0.0083, cut = 18.0);
+				return TextStyle(self.flex, 12.0, 16.0, 500.0, 0.0083, cut = 18.0);
 			case Font.Body:
 				bool isLarge = use == TextUse.Reading || piece == Piece.Field || piece == Piece.SearchField || piece == Piece.Row && part.place != Place.Sidebar;
-				return isLarge ? TextStyle(self.face, 16.0, 24.0, 400.0, 0.005, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 400.0, 0.005, cut = 18.0);
+				return isLarge ? TextStyle(self.flex, 16.0, 24.0, 400.0, 0.005, cut = 18.0) : TextStyle(self.flex, 14.0, 20.0, 400.0, 0.005, cut = 18.0);
 			case Font.Subheadline:
-				return TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
+				return TextStyle(self.flex, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
 			case Font.Headline:
-				return TextStyle(self.face, 16.0, 24.0, 500.0, 0.0044, cut = 18.0);
+				return TextStyle(self.flex, 16.0, 24.0, 500.0, 0.0044, cut = 18.0);
 			case Font.Title:
-				return TextStyle(self.face, 24.0, 32.0, 400.0);
+				return TextStyle(self.flex, 24.0, 32.0, 400.0);
 			case Font.LargeTitle:
-				return TextStyle(self.face, 32.0, 40.0, 500.0);
+				return TextStyle(self.flex, 32.0, 40.0, 500.0);
 		}
 	}
 
