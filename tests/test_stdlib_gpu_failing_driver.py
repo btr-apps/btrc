@@ -146,7 +146,7 @@ class MetalFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             with library_for_tests(tmp):
-                app = make_gpu_app(tmp, "FailingMetal", failing_source(METAL_MAIN, "OffscreenStage(GPUBackendKind.Metal)", "FAIL_ONE, FAIL_SILENTLY, FAIL_ALL"))
+                app = make_gpu_app(tmp, "FailingMetal", failing_source(METAL_MAIN, "OffscreenStage(createForBackend(GPUBackendKind.Metal))", "FAIL_ONE, FAIL_SILENTLY, FAIL_ALL"))
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))

@@ -438,6 +438,7 @@ class SoftwareRasterizer {
 		self.colorLayers.fill(0);
 		self.activeColorCount = 0;
 		self.depthTex = null;
+		self.draw.clearTargets();
 		self.depthMip = 0;
 		self.depthLayer = 0;
 	}

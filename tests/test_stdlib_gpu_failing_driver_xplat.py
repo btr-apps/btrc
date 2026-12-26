@@ -19,6 +19,7 @@ from unittest import mock
 import real_headers
 from gpu_expected import needs_gpu, no_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, closed_late, failing_source, library_for_tests, not_told_of_the_loss, rebuild, run_tool, runs_of
+from gpu_rule_scenes import SOFTWARE_MAIN
 from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers, vulkan_layer
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
@@ -146,6 +147,35 @@ class VulkanFailureTests(unittest.TestCase):
         self.assertEqual(self.said, "")
 
 
+SOFTWARE_STAGE = """
+/// A stage of the software device, with the shaders of the rules.
+class SoftwareStage extends OffscreenStage {
+	SoftwareStage() {
+		super(openSoftware());
+	}
+}
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "links the program again as Linux does")
+class SoftwareMemoryTests(unittest.TestCase):
+    def test_a_closed_texture_is_gone_after_the_next_frame(self):
+        """No driver call can fail here, so the test counts the textures that the device itself has."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            with library_for_tests(tmp, headless=False):
+                app = make_gpu_app(tmp, "ClosedSoftware", failing_source(SOFTWARE_MAIN, "SoftwareStage()", "", SOFTWARE_STAGE))
+            built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            self.assertEqual([*map(str, built.diagnostics)], [])
+            lines = {"SoftwareTextureData__start__": "gpu_test_live(1);", "SoftwareTextureData__drop__": "gpu_test_live(-1);"}
+            textures = Changed("Library.GPU.SoftwareTexOps", lines)
+            own = Changed("ClosedSoftware.Main", {"driver": "return gpu_test_driver(what, number);"})
+            program = rebuild(app, NO_BYTES_C, [textures, own], [build.executable_on_path("cc") or "cc", "-D_GNU_SOURCE"], ["-lm", "-lpthread"])
+            output, _ = run_tool([str(program)], timeout=600)
+        self.assertEqual(closed_late(output), [])
+        self.assertIn("\nleft\t0\n", output)
+
+
 # Direct3D 12, whose functions are the methods of its objects. Closing a command list fails after it has closed.
 D3D12_FAILURES = [
     "CreateDXGIFactory2", "D3D12CreateDevice", "D3D12SerializeRootSignature", "ID3D12Device_CreateCommandQueue", "ID3D12Device_CreateCommandAllocator",
@@ -195,7 +225,7 @@ class D3d12FailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
-            source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)",
+            source = failing_source(D3D12_MAIN, "OffscreenStage(createForBackend(GPUBackendKind.D3D12))",
                                     "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)

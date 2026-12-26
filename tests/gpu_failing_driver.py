@@ -16,7 +16,7 @@ from unittest import mock
 import test_stdlib_gpu_xplat as gpu_apps
 from gpu_rule_scenes import RULES_SRC
 from manifests import here
-from test_stdlib_gpu_faults import library_with_headless_surfaces
+from test_stdlib_gpu_faults import copy_gpu, library_with_headless_surfaces
 
 OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open, for tests.
 
@@ -66,8 +66,8 @@ interface IStage {
 class OffscreenStage implements IStage {
 	GPUDevice dev;
 
-	OffscreenStage(GPUBackendKind kind) {
-		self.dev = createForBackend(kind);
+	OffscreenStage(GPUDevice dev) {
+		self.dev = dev;
 	}
 
 	public GPUDevice device() {
@@ -499,6 +499,7 @@ void closeLarge(Rig rig) {
 	TextureRegion small = TextureRegion(rig.mips.id, 0, 0, N, N);
 	Vector<LargeUse> uses = [
 		LargeUse("a pass", (enc, large, smooth) => { enc.beginRenderPass(ColorAttachmentDesc(large.id)); enc.endRenderPass(); }),
+		LargeUse("a draw", (enc, large, smooth) => { enc.beginRenderPass(ColorAttachmentDesc(large.id)); drawColumns(enc, rig); }),
 		LargeUse("a resolve", (enc, large, smooth) => { enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(smooth.id, resolveTargetId = large.id)])); enc.endRenderPass(); }),
 		LargeUse("a copy from a buffer", (enc, large, smooth) => enc.copyBufferToTexture(BufferRows(rig.words.id, 0, 256), TextureRegion(large.id, 0, 0, N, N))),
 		LargeUse("a copy to a buffer", (enc, large, smooth) => enc.copyTextureToBuffer(TextureRegion(large.id, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256))),
@@ -697,7 +698,8 @@ def not_told_of_the_loss(runs: list[Run]) -> list[Run]:
 def kernels_source(rules_main: str) -> str:
     """The function `kernels`, which gives the same shaders as `rules_main` uses."""
     shaders, _, rest = rules_main.partition("void main()")
-    kernels = re.search(r"Kernels k = (Kernels\(.*?\n\t*\));", rest, re.DOTALL)[1]
+    found = re.search(r"Kernels k = (Kernels\(.*?\n\t*\));", rest, re.DOTALL)
+    kernels = found[1] if found else "softwareKernels()"
     return f"{shaders}\nKernels kernels() {{\n\treturn {kernels};\n}}\n"
 
 
@@ -709,8 +711,8 @@ def failing_source(rules_main: str, stage: str, kinds: str, stage_src: str = "")
     return imports + RULES_SRC + FAILING_SRC + stage_src + kernels_source(rules_main) + main
 
 
-def library_for_tests(tmp: Path):
+def library_for_tests(tmp: Path, headless: bool = True):
     """Makes the programs of this block use a copy of `Library.GPU` that also tells how many resources are open."""
-    gpu = library_with_headless_surfaces(tmp)
+    gpu = library_with_headless_surfaces(tmp) if headless else copy_gpu(tmp)
     (gpu / "OpenResources.btrc").write_text(OPEN_RESOURCES_SRC)
     return mock.patch.object(gpu_apps, "STDLIB_GPU", gpu)
