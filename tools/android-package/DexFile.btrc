@@ -87,9 +87,13 @@ class DexClass {
 
 	/// The class that loads the program's library.
 	static DexClass program(DexNames names) {
-		DexClass made = DexClass(PROGRAM, "java/lang/Object");
+		DexClass made = DexClass(PROGRAM, "java/lang/Object", ["java/lang/Runnable"]);
 		made.direct.push(DexMethod(names.method(PROGRAM, "<clinit>", "V", []), IS_STATIC | IS_CONSTRUCTOR, DexCode.loader(names)));
-		made.direct.push(DexMethod(names.method(PROGRAM, START, "V", [typeOf(ACTIVITY)]), IS_PUBLIC | IS_STATIC | IS_NATIVE, null));
+		made.direct.push(DexMethod(names.method(PROGRAM, "<init>", "V", []), IS_PUBLIC | IS_CONSTRUCTOR, DexCode.constructor(names, "java/lang/Object")));
+		for each in [START, STOP] {
+			made.direct.push(DexMethod(names.method(PROGRAM, each, "V", [typeOf(ACTIVITY)]), IS_PUBLIC | IS_STATIC | IS_NATIVE, null));
+		}
+		made.virtual.push(DexMethod(names.method(PROGRAM, RUN, "V", []), IS_PUBLIC | IS_NATIVE, null));
 		return made;
 	}
 
