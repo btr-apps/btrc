@@ -386,6 +386,109 @@ void showCorners() {
 }
 """
 
+# A backend whose scroll bars take room, until its person chooses ones that lie over the content.
+BARS = RENEWED[:RENEWED.index("void main()")].replace("ViewLook viewLook { get => ViewLook(); }", """ViewLook viewLook { get; private set; } = ViewLook(barRoom = 15.0);
+	public void lieOver() { self.viewLook = ViewLook(); }""").replace("import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{").replace("View.{UI, View, Window};", "View.{Axis, UI, View, Window};") + """
+string barsOf(UISession session, View view) {
+	var (isDown, isAcross) = session.tree.barsOf(view.handle);
+	return (isDown ? "|" : "") + (isAcross ? "_" : "") + (isDown || isAcross ? "" : "none");
+}
+
+f64 widthOf(UISession session, View view) {
+	Rect? place = session.host.layout.frame.rectOf(session.tree, view.handle);
+	return place == null ? -1.0 : place.width;
+}
+
+/// The bars of a scroll view with this content in a window that is 200 points wide and high, and how wide the content is.
+void show(string name, View content, Axis axis = Axis.Vertical) {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		View view = UI.scroll(content, axis);
+		UI.window("Bars", 200.0, 200.0).body(view).mount(session.host);
+		session.sync();
+		string before = f"{barsOf(session, view)} {widthOf(session, content)}";
+		backend.lieOver();
+		session.measureAgain();
+		session.sync();
+		Console.print(f"{name}: {before}, over it {barsOf(session, view)} {widthOf(session, content)}");
+	} finally { session.close(); }
+}
+
+View listOf(i64 count, ItemLayout layout) {
+	StateList<string> songs = StateList<string>();
+	for (i64 i = 0; i < count; i += 1) {
+		songs.add(f"Song {i}");
+	}
+	return UI.items<string>(songs, (song) => UI.label(song.value), layout);
+}
+
+void showList(string name, View list) {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		UI.window("Bars", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		Rect? first = session.host.layout.frame.rectOf(session.tree, session.tree.firstChildOf(list.handle));
+		string cell = first == null ? "none" : f"{first.width} by {first.height}";
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 100000.0, 100000.0));
+		session.sync();
+		Console.print(f"{name}: {barsOf(session, list)}, a cell {cell}, scrolled to {session.tree.viewportScrollXOf(list.handle)} {session.tree.viewportScrollYOf(list.handle)}");
+	} finally { session.close(); }
+}
+
+/// In windows of each height, first higher and higher and then lower again, how often the bar comes and goes.
+void resize() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 40.0, 60.0);
+	try {
+		View text = UI.label("a text that is so long that it has to be broken into some more lines than it has in a view that is wider");
+		View view = UI.scroll(text);
+		UI.window("Bars", 200.0, 40.0).body(view).mount(session.host);
+		session.sync();
+		Vector<string> bars = [];
+		i64 changes = 0;
+		i64 cutOff = 0;
+		i64 others = 0;
+		for (i64 step = 0; step <= 320; step += 1) {
+			f64 height = step <= 160 ? 40.0 + f64(step) : 40.0 + f64(320 - step);
+			session.dispatchEvent(UISyntheticEvent.Resize(200.0, height));
+			session.sync();
+			string now = barsOf(session, view);
+			Rect place = session.host.layout.frame.rectOf(session.tree, text.handle) || Rect();
+			cutOff += now == "none" && place.height > height + 0.5 ? 1 : 0;
+			if (step > 0 && now != bars[bars.length - 1]) {
+				changes += 1;
+			}
+			if (step > 160 && now != bars[320 - step]) {
+				others += 1;
+			}
+			bars.push(now);
+		}
+		Console.print(f"higher and lower: {changes} changes, {others} heights with another bar than before, {cutOff} cut off, {bars[0]} and {bars[160]}");
+	} finally { session.close(); }
+}
+
+void main() {
+	Vector<View> many = [];
+	for (i64 i = 0; i < 40; i += 1) {
+		many.push(UI.label(f"line {i}").height(20.0));
+	}
+	show("a long content", UI.column(many));
+	show("a short content", UI.column([UI.label("one").height(20.0)]));
+	show("a wide content", UI.label("wide").size(500.0, 20.0), Axis.Horizontal);
+	show("as large as the view", UI.label("whole").size(200.0, 200.0), Axis.Both);
+	show("a bit higher", UI.label("higher").size(200.0, 210.0), Axis.Both);
+	show("narrower and higher", UI.label("higher").size(150.0, 210.0), Axis.Both);
+	showList("many rows", listOf(1000, ItemLayout.Rows(20.0)));
+	showList("few rows", listOf(10, ItemLayout.Rows(20.0)));
+	showList("one more", listOf(11, ItemLayout.Rows(20.0)));
+	showList("beside each other", listOf(30, ItemLayout.Strip(50.0)));
+	showList("a grid", listOf(30, ItemLayout.Grid(37.0)));
+	resize();
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 
@@ -436,6 +539,18 @@ class Contract(test_stdlib_ui.UiProgram):
             "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
             "window 0, dimming 0, dialog 30, list 0, row 4, column 0, button 6",
             "a button with IconKind.Play, then IconKind.Pause, Play"])
+
+    def test_the_room_of_a_scroll_bar(self):
+        """Bars that take room get it from the content, and only where there is something to scroll. A text that is longer beside its bar
+        keeps the bar, so the same size of the view always has the same one."""
+        self.assertEqual(self._run_ui_prog(BARS), [
+            "a long content: | 185, over it none 200", "a short content: none 200, over it none 200",
+            "a wide content: _ 500, over it none 500", "as large as the view: none 200, over it none 200",
+            "a bit higher: |_ 200, over it none 200", "narrower and higher: | 185, over it none 200",
+            "many rows: |, a cell 185 by 20, scrolled to 0 19800", "few rows: none, a cell 200 by 20, scrolled to 0 0",
+            "one more: |, a cell 185 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
+            "a grid: |, a cell 37 by 37, scrolled to 0 22",
+            "higher and lower: 2 changes, 0 heights with another bar than before, 0 cut off, | and none"])
 
 
 if __name__ == "__main__":

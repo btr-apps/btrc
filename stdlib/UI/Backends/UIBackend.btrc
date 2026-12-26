@@ -26,6 +26,9 @@
 //! - Scrolling: the system scrolls its own view, with its own momentum. The backend then gives the tree the new place with
 //!   `setViewportCamera` and calls `host.dispatchScroll`, at once and not after the gesture, or the rows stay empty. It never
 //!   answers a place that came from the system. `ScrollAxis` lets a system scroll a content that is longer than it can.
+//!   Where the system's bars take room beside the content, `viewLook.barRoom` says how much, and `tree.barsOf` which bars a view has.
+//!   The backend shows exactly these, since the layout has left the room for them. When a person chooses bars that lie over the content,
+//!   or connects a mouse on a Mac, the number is another one, and the backend calls `session.measureAgain()`.
 //! - Keys: first the input method and the field that is edited, then the shortcuts of the system's menu, then `session.pressKey`,
 //!   and at last the system. What `pressKey` takes, the system doesn't get.
 //! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
