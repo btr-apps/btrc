@@ -150,7 +150,6 @@ symbols = [
 	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.alloc", "NSImage.initWithCGImage:size:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
 	"NSFontManager.sharedFontManager", "NSFontManager.fontWithFamily:traits:weight:size:", "NSFontManager.weightOfFont:", "NSFont.pointSize",
@@ -344,7 +343,7 @@ mode = "objcBlock"
 c-result = "void"
 result = "void"
 params = [
-	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "handle", handle = "CFRunLoopObserver" },
+	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "view", view = "ForeignReadView" },
 	{ name = "activity", c-type = "CFRunLoopActivity", type = "u64" },
 ]
 

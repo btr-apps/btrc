@@ -74,7 +74,7 @@ class PtxText(GpuCase):
         text = self.ptx(HEAD + "b[i] = a[i] * t; }")["text"].splitlines()
         self.assertEqual(text[:4], ["// Shaders_qKernels_qk, written by btrc. Don't edit.", ".version 6.0", ".target sm_50",
                                     ".address_size 64"])
-        self.assertIn(".visible .entry Shaders_qKernels_qk(.param .u64 p0, .param .u64 p1, .param .align 4 .b8 p2[4])", text)
+        self.assertIn(".visible .entry Shaders_qKernels_qk(.param .u64 p0[2], .param .u64 p1[2], .param .align 4 .b8 p2[4])", text)
         self.assertIn(".reqntid 64, 1, 1", text)
 
     def test_a_product_and_a_sum_round_twice_and_fma_once(self):
@@ -110,7 +110,7 @@ class PtxText(GpuCase):
         source = """public struct Inner { public f32x3 at; public u8 kind; public i64 far; }
 @gpu(compute) public void k(ReadWriteBuffer<Inner> b, Inner given) { u32 i = GPU.globalId().x; Inner one = b[i]; one.kind = given.kind; one.far += given.far; b[i] = one; }"""
         made = self.ptx(source)
-        self.assertEqual(made["parameters"], [".param .u64 p0", ".param .align 16 .b8 p1[32]"])
+        self.assertEqual(made["parameters"], [".param .u64 p0[2]", ".param .align 16 .b8 p1[32]"])
         self.assertEqual(made["multiplied"], {32})
         self.assertLessEqual({"ld.param.u8", "st.global.b8", "st.global.b64"}, made["used"])
         self.assertIn("[p1+24]", made["text"])
@@ -122,22 +122,24 @@ class PtxText(GpuCase):
 }
 """
         made = self.ptx(source)
-        self.assertEqual(made["parameters"], [".param .u64 p0", ".param .align 4 .b8 p1[8]"])
+        self.assertEqual(made["parameters"], [".param .u64 p0[2]", ".param .align 4 .b8 p1[8]"])
         self.assertIn("[p1+4]", made["text"])
 
     def test_a_kernel_can_choose_a_buffer_as_it_runs(self):
         made = self.ptx("@gpu(compute) public void k(ReadBuffer<f32> a, ReadBuffer<f32> c, WriteBuffer<f32> b) { u32 i = GPU.globalId().x; var from = (i & 1) == 0 ? a : c; b[i] = from[i]; }")
         self.assertRegex(made["text"], r"(selp|mov)\.b64 %\w+, ")
 
-    def test_a_texture_is_sixteen_objects(self):
-        """The one with the texture's own number gives texels as they are, and the one with a sampler's number filters."""
+    def test_a_texture_is_sixteen_objects_and_an_alpha(self):
+        """The one with the texture's own number gives texels as they are, and the one with a sampler's number filters.
+        The number behind them is the alpha of a format without one."""
         made = self.ptx("""@gpu(compute) public void k(Texture2D<f32> picture, Sampler smooth, WriteBuffer<f32x4> b) {
 	u32 i = GPU.globalId().x;
 	b[i] = load(picture, u32x2(i, 0), 0) + sampleLevel(picture, smooth, f32x2(0.5, 0.25), 0.0) + f32(size(picture, 0).x);
 }""")
-        self.assertEqual(made["parameters"], [".param .u64 p0[16]", ".param .u64 p1", ".param .u64 p2"])
+        self.assertEqual(made["parameters"], [".param .u64 p0[17]", ".param .u64 p1", ".param .u64 p2[2]"])
         self.assertIn("[p0+8*0]", made["text"])
         self.assertIn("[p0+8*1]", made["text"])
+        self.assertIn("[p0+128]", made["text"])
         self.assertIn("tex.level.2d.v4.f32.f32", made["used"])
 
     def test_a_layer_count_uses_a_query_the_cuda_driver_supports(self):
@@ -157,7 +159,7 @@ class PtxText(GpuCase):
         text = self.ptx(HEAD + "b[i] = i > 3 ? a[i] * 2.0 : t; }")["text"]
         first = re.search(r"\.reg \.b32 (%_r\d+);", text)
         for old, new, says in ((first[0], "", "isn't declared"), ("mul.rn.f32", "mul.rn.f64", "bits"), ("0f40000000", "2", "as its bits"),
-                               ("%_start:", "", ""), (first[0], first[0] * 2, "declared twice"), ("ret;\n}", "ret;\n", "no end")):
+                               ("%_start:", "", ""), (first[0], first[0] * 2, "declared twice"), ("[%a]", "[%a+%a]", "one register"), ("ret;\n}", "ret;\n", "no end")):
             broken = text.replace(old, new, 1)
             self.assertNotEqual(broken, text, old)
             if says:

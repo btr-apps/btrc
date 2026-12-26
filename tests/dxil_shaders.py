@@ -126,7 +126,7 @@ def whole(kind: str, seed: int = 0) -> tuple[str, str]:
 NARROW = ("i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64")
 KERNELS = {
     # Constants, loops, and 32-bit buffers.
-    "store": Kernel("u32", "return a * 3 + 1;", (whole("u32"),)),
+    "linear": Kernel("u32", "return a * 3 + 1;", (whole("u32"),)),
     "spin": Kernel("u32", "u32 x = a; for (u32 j = 0; j < 40; j += 1) { x = (x ^ (x << 5)) + j; "
                           "if ((x & 63) == 0) { break; } } return x;", (whole("u32"),)),
     "signs": Kernel("i32", "i32 x = a; u32 n = 0; while (n < 8 && x != b) { x = x > b ? x - (b >> 2) : (x << 1) + b; "
@@ -318,6 +318,14 @@ f32x4 texel(Texture2D<f32> from, u32x2 at, u32 level) { return load(from, at, le
 	output[i * 8 + 5] = sampleLevel(pages, smooth, middle, i % 3, 0.0);
 	output[i * 8 + 6] = sampleLevel(solid, smooth, f32x3(middle.x, middle.y, 0.25), 0.0);
 	output[i * 8 + 7] = sampleLevel(flat, smooth, middle, 0.5);
+}
+
+@gpu(compute) public void stored(WriteTexture2D<rgba8unorm> bytes, WriteBuffer<u32> seen, WriteTexture2D<rgba32float> floats) {
+	u32 i = GPU.globalId().x;
+	u32x2 all = size(floats);
+	store(bytes, u32x2(i, 0), f32x4(0.25));
+	store(floats, u32x2(i % 8, i / 8), f32x4(f32(i)));
+	seen[i] = all.y;
 }
 
 @gpu(compute) public void sizes(Texture2D<u32> flat, Texture2DArray<i32> pages, Texture3D<f32> solid, WriteBuffer<u32x4> output) {

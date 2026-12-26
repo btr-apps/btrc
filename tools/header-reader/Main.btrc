@@ -14,7 +14,7 @@ import ToolRequests.Requests;
 
 /// One text of the headers, and what was read in it.
 Reader readText(Names names, JSONNode said, Source source) {
-	Convention convention = Convention(names, said, source.macros.has("__CHAR_UNSIGNED__"));
+	Convention convention = Convention(names, said, source.macros);
 	Reader reader = Reader(convention, source, said["stated"].boolean);
 	reader.read(said["header"].text);
 	return reader;
@@ -134,7 +134,7 @@ Vector<MemoryRange<u8>> declarations(JSONNode said, Vector<MemoryRange<u8>> text
 	Source source = sources[0];
 	answer.set("included", JSONValue.Array(sources.map((Source each) => includedIn(each))));
 	if (said["divided"].boolean) {
-		Vector<i64> lines = source.linesWith(Convention(names, said, false).tokens(["objc_interface", "objc_protocol", "objc_class_fwd"]));
+		Vector<i64> lines = source.linesWith(Convention(names, said, source.macros).tokens(["objc_interface", "objc_protocol", "objc_class_fwd"]));
 		if (!lines.isEmpty) {
 			answer.set("lines", JSONValue.Array(lines.map((i64 line) => JSONValue.Int(line))));
 			return [answer.toBytes()];
@@ -145,6 +145,7 @@ Vector<MemoryRange<u8>> declarations(JSONNode said, Vector<MemoryRange<u8>> text
 		merge(plain, readText(names, said, sources[1]), answer);
 	}
 	answer.texts("macros", source.macros.keys());
+	answer.texts("held", plain.convention.held.toVector());
 	Declarations found = plain.found;
 	RowWriter functions = RowWriter();
 	for name, each in found.functions {
@@ -186,7 +187,7 @@ Vector<MemoryRange<u8>> declarations(JSONNode said, Vector<MemoryRange<u8>> text
 
 /// The types that a manifest gives for the arguments in place of `...`, each in a line, which is empty for a text that is no type.
 MemoryRange<u8> namedTypes(JSONNode said) {
-	Grammar grammar = Grammar(Convention(Names(), said, false));
+	Grammar grammar = Grammar(Convention(Names(), said, Map<string, Macro>()));
 	RowWriter rows = RowWriter();
 	for text in said["names"].items {
 		TypeName? type = grammar.typeIn(text.text);

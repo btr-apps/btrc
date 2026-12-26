@@ -219,7 +219,8 @@ void main() {
 		// The first cell shows other items after a scroll, and each has the key of its item. The first item has its own again later.
 		Handle<View> cell = session.tree.firstChildOf(list.handle);
 		u64 first = shownItemOf(session.host, cell).key || 0;
-		for down in [5000.0, -5000.0] {
+		Vector<f64> ways = [5000.0, -5000.0];
+		for down in ways {
 			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, down));
 			session.sync();
 			i64 right = 0;
