@@ -39,11 +39,6 @@ def whole(text: str) -> int | None:
     return None if found is None else int(text, 8 if found[1] else 0)
 
 
-def waits(surf: Surface, kind: str | None) -> str:
-    """What a declaration says of work that its caller waits for, if there is any."""
-    return surf.part("wrapper", "attrBlocking").format(kind=kind) if kind else ""
-
-
 def hlp_name(sym: str) -> str:
     return "hlp_" + (re.sub(r"[^A-Za-z0-9]+", "_", sym).strip("_") or "fn")
 
@@ -132,28 +127,6 @@ def c_ptr_info(ct: str, const_tok: str) -> tuple[int, bool, bool, bool]:
 def c_base_type(ct: str, const_tok: str) -> str:
     """Extracts the unqualified base C type before the first `*`."""
     return " ".join(t for t in C_IDENT_RE.findall(ct.split("*", 1)[0]) if t != const_tok)
-
-
-def piece(surf: Surface, shape: str, flags: list[str], name: str) -> str:
-    """The template for a piece of a parameter or a result, by the most that is known about it: `textOptJvmPrep` goes
-    before `textJvmPrep`, that before `textOptPrep`, and `textPrep` is last. It's empty if there is none to add."""
-    names = (shape + "".join(flag for at, flag in enumerate(flags) if some >> at & 1) + name
-             for some in range((1 << len(flags)) - 1, -1, -1))
-    return next((surf.part("wrapper", each) for each in names if surf.has_part("wrapper", each)), "")
-
-
-def rt_zero_return(surf: Surface, fn, outs: list, struct_types: frozenset[str]) -> str:
-    """What a `@realtime` function returns where it can't make the call: zero for each value that it gives back."""
-    def zero(role: str, kind: str) -> str:
-        if kind.endswith(surf.part("module", "optType").format(inner="")):
-            return surf.part("host", "leftOut")
-        if role.endswith("view"):
-            return surf.part("wrapper", "wrapHandle").format(type=kind, expr=surf.part("wrapper", "zeroPtr"))
-        return surf.part("cb", "valueZero").format(type=kind) if kind in struct_types else zero_literal(surf, kind)
-
-    given = given_back(fn.ret_role, fn.ret_type, fn.ret_handle, fn.status, outs)
-    expr = together(surf, [zero(role, kind) for role, kind, _ in given])
-    return surf.part("wrapper", "retStmt").format(expr=expr).lstrip() if expr else surf.part("wrapper", "retVoid")
 
 
 def dedup_link_flags(flag_lists) -> list[str]:

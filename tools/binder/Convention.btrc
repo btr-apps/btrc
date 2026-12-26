@@ -1,6 +1,6 @@
 //! Convention: what the binder's convention says of C, and what each word says that can stand in a declaration.
 
-import HeaderReader.{Names, Source};
+import Binder.{Names, Source};
 import Library.Core.Data.{JSON, JSONNode};
 
 /// What a word is that can stand in the type of a declaration.
