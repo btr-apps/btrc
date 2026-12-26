@@ -77,7 +77,10 @@ AudioFileKind fileKindOf(string path) {
 	if (name.endsWith(".flac")) {
 		return AudioFileKind.FLAC;
 	}
-	throw InvalidArgumentError(f"the name of a recording ends in .wav or .flac, and this one is '{path}'");
+	if (name.endsWith(".mp3")) {
+		return AudioFileKind.MP3;
+	}
+	throw InvalidArgumentError(f"the name of a recording ends in .wav, .flac or .mp3, and this one is '{path}'");
 }
 
 /// The file of a recorder, and the end of its tape.

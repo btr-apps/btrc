@@ -1,0 +1,193 @@
+//! MP3Masking: how much noise each band of a granule can have before somebody hears it.
+//!
+//! A loud band hides softer sounds in it and in the bands around it, more towards higher frequencies than towards lower ones, and a noise
+//! hides more than a tone. This follows the second model of ISO/IEC 11172-3, annex D, with two changes: the energies come from the file's
+//! own frequencies, and the bands are the file's bands.
+
+import Library.Audio.{MP3FrameDecoder, MP3Header, MP3Tables, MP3Transform};
+
+/// How far the noise has to be below what hides it: for a noise, and further for a tone, in dB.
+const f64 MP3_NOISE_DISTANCE = 6.0;
+const f64 MP3_TONE_DISTANCE = 29.0;
+
+/// How much less a sound hides for each Bark above it and below it, in dB.
+const f64 MP3_FALL_ABOVE = 12.0;
+const f64 MP3_FALL_BELOW = 27.0;
+
+/// How loud the loudest sine of a file is taken to be played, in dB. The threshold of hearing follows from that.
+const f64 MP3_LOUDEST = 96.0;
+
+/// A block's noise can be so many times louder than that of the block before. A sudden sound would be heard before it starts otherwise.
+const f32 MP3_NOISE_GROWTH = 2.0;
+
+/// The place of a frequency on the scale of the ear, in Bark.
+f64 barkOf(f64 hertz) {
+	f64 far = hertz / 7500.0;
+	return 13.0 * Math.atan(0.00076 * hertz) + 3.5 * Math.atan(far * far);
+}
+
+/// The softest sine that can be heard, in dB (Terhardt).
+f64 quietest(f64 hertz) {
+	f64 k = Math.max(hertz, 20.0) / 1000.0;
+	return 3.64 * Math.pow(k, -0.8) - 6.5 * Math.exp(-0.6 * (k - 3.3) * (k - 3.3)) + 0.001 * k * k * k * k;
+}
+
+f64 powerOf(f64 decibels) {
+	return Math.pow(10.0, decibels / 10.0);
+}
+
+/// What the model knows of a kind of block at a rate.
+class MP3Hearing {
+	const i64 count;
+	/// The width of each band, for one of three short blocks.
+	const MemoryRange<i32> widths;
+	/// How much of the energy of each band counts in each other: a row for each band that is hidden.
+	const MemoryRange<f32> spread;
+	/// The energy in each band that nobody hears in silence.
+	const MemoryRange<f32> quiet;
+
+	MP3Hearing(MP3Bands bands, f64 sampleRate) {
+		bool isShort = bands.longCount == 0;
+		i64 count = isShort ? bands.widths.length / 3 : bands.widths.length;
+		f64 line = sampleRate / 2.0 / (isShort ? 192.0 : 576.0);
+		MemoryRange<i32> widths = MemoryRange.allocate<i32>(count);
+		MemoryRange<f32> quiet = MemoryRange.allocate<f32>(count);
+		Vector<f64> centers = [];
+		i64 start = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 width = i64(bands.widths[isShort ? 3 * i : i]);
+			f64 low = f64(start) * line;
+			f64 high = f64(start + width) * line;
+			f64 least = quietest(low);
+			for (i64 each = 1; each <= width; each += 1) {
+				least = Math.min(least, quietest(low + f64(each) * line));
+			}
+			widths[i] = i32(width);
+			centers.push(barkOf((low + high) / 2.0));
+			quiet[i] = f32(powerOf(least - MP3_LOUDEST) * Math.max(barkOf(high) - barkOf(low), 0.1));
+			start += width;
+		}
+		MemoryRange<f32> spread = MemoryRange.allocate<f32>(count * count);
+		for (i64 to = 0; to < count; to += 1) {
+			f64 sum = 0.0;
+			for (i64 from = 0; from < count; from += 1) {
+				f64 above = centers[to] - centers[from];
+				f64 part = powerOf(above >= 0.0 ? -above * MP3_FALL_ABOVE : above * MP3_FALL_BELOW);
+				spread[to * count + from] = f32(part);
+				sum += part;
+			}
+			for (i64 from = 0; from < count; from += 1) {
+				spread[to * count + from] = f32(f64(spread[to * count + from]) / sum);
+			}
+		}
+		self.count = count;
+		self.widths = widths;
+		self.quiet = quiet;
+		self.spread = spread;
+	}
+}
+
+/// The model for one channel.
+class MP3Masking {
+	private const MP3Hearing long;
+	private const MP3Hearing short;
+	/// How strong each frequency was in the last two long granules, which tells tones from noise.
+	private MemoryRange<f32> before = MemoryRange.allocate<f32>(MP3_GRANULE);
+	private MemoryRange<f32> earlier = MemoryRange.allocate<f32>(MP3_GRANULE);
+	private MemoryRange<f32> lastNoise = MemoryRange.allocate<f32>(MP3_LONG_COUNT);
+	private bool wasLong = false;
+	/// The energy of each band of this granule, how much noise it hides, and how much it should have, which is less where a sound may start:
+	/// the noise would be heard before that. Those of short blocks come three times each.
+	MemoryRange<f32> energy = MemoryRange.allocate<f32>(MP3_MOST_BANDS);
+	MemoryRange<f32> hidden = MemoryRange.allocate<f32>(MP3_MOST_BANDS);
+	MemoryRange<f32> noise = MemoryRange.allocate<f32>(MP3_MOST_BANDS);
+
+	MP3Masking(MP3Hearing long, MP3Hearing short) {
+		self.long = long;
+		self.short = short;
+	}
+
+	/// Looks at a granule. `frequencies` are in the order of the file.
+	void look(const MemoryRange<f32> frequencies, bool isShort) {
+		if (isShort) {
+			for (i64 block = 0; block < 3; block += 1) {
+				self.lookAtShort(frequencies, block);
+			}
+			self.wasLong = false;
+		} else {
+			self.lookAtLong(frequencies);
+			self.wasLong = true;
+		}
+	}
+
+	/// The energy that a frequency has on average: a single number of a cosine transform depends on where in the wave the block starts, and
+	/// its neighbours have the rest.
+	@inline private static f32 energyAt(f32 below, f32 here, f32 above) {
+		f32 across = above - below;
+		return (here * here + across * across) * 0.5;
+	}
+
+	private void lookAtLong(const MemoryRange<f32> frequencies) {
+		f32[22] hiding = [0.0; 22];
+		i64 at = 0;
+		for (i64 band = 0; band < self.long.count; band += 1) {
+			f32 energy = 0.0;
+			f32 surprise = 0.0;
+			i64 end = at + i64(self.long.widths[band]);
+			for (; at < end; at += 1) {
+				f32 part = MP3Masking.energyAt(at > 0 ? frequencies[at - 1] : 0.0, frequencies[at], at + 1 < MP3_GRANULE ? frequencies[at + 1] : 0.0);
+				f32 strength = f32(Math.sqrt(f64(part)));
+				// A tone goes on as it was, and what goes on is no surprise.
+				f32 expected = 2.0 * self.before[at] - self.earlier[at];
+				f32 difference = Math.abs(strength - expected);
+				energy += part;
+				surprise += part * (difference / (strength + Math.abs(expected) + 0.000000001));
+				self.earlier[at] = self.before[at];
+				self.before[at] = strength;
+			}
+			f64 tone = energy > 0.0 ? Math.clamp(-0.299 - 0.43 * Math.log(Math.max(f64(surprise / energy), 0.0001)), 0.0, 1.0) : 0.0;
+			f64 distance = MP3_NOISE_DISTANCE + tone * (MP3_TONE_DISTANCE - MP3_NOISE_DISTANCE);
+			hiding[band] = energy * f32(powerOf(-distance));
+			self.energy[band] = energy;
+		}
+		for (i64 band = 0; band < self.long.count; band += 1) {
+			f32 noise = 0.0;
+			for (i64 from = 0; from < self.long.count; from += 1) {
+				noise += hiding[from] * self.long.spread[band * self.long.count + from];
+			}
+			f32 most = self.wasLong ? self.lastNoise[band] * MP3_NOISE_GROWTH : noise;
+			self.lastNoise[band] = noise;
+			self.hidden[band] = Math.max(noise, self.long.quiet[band]);
+			self.noise[band] = Math.max(Math.min(noise, most), self.long.quiet[band]);
+		}
+	}
+
+	private void lookAtShort(const MemoryRange<f32> frequencies, i64 block) {
+		f32[13] hiding = [0.0; 13];
+		f32 below = 0.0;
+		i64 start = 0;
+		f32 factor = f32(powerOf(-MP3_NOISE_DISTANCE - 2.0));
+		for (i64 band = 0; band < self.short.count; band += 1) {
+			i64 width = i64(self.short.widths[band]);
+			i64 first = start + block * width;
+			f32 energy = 0.0;
+			for (i64 i = first; i < first + width; i += 1) {
+				// The next frequency of this block is behind the other two blocks at the end of a band.
+				i64 next = i + 1 < first + width ? i + 1 : start + 3 * width + (band + 1 < self.short.count ? block * i64(self.short.widths[band + 1]) : 0);
+				energy += MP3Masking.energyAt(below, frequencies[i], next < MP3_GRANULE ? frequencies[next] : 0.0);
+				below = frequencies[i];
+			}
+			hiding[band] = energy * factor;
+			self.energy[3 * band + block] = energy;
+			start += 3 * width;
+		}
+		for (i64 band = 0; band < self.short.count; band += 1) {
+			f32 noise = 0.0;
+			for (i64 from = 0; from < self.short.count; from += 1) {
+				noise += hiding[from] * self.short.spread[band * self.short.count + from];
+			}
+			self.hidden[3 * band + block] = Math.max(noise, self.short.quiet[band]);
+			self.noise[3 * band + block] = self.hidden[3 * band + block];
+		}
+	}
+}

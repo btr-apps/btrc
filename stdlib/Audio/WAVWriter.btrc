@@ -59,7 +59,7 @@ class WAVWriter implements IAudioWriter {
 	private bool isFinished = false;
 
 	WAVWriter(IAudioStore store, f64 sampleRate, i64 channels, SampleFormat format, u32 speakers) {
-		i64 rate = checkedRate(sampleRate, channels, AUDIO_MAX_SAMPLE_RATE, 64, "WAV");
+		i64 rate = checkedRate(sampleRate, channels, AUDIO_MAX_SAMPLE_RATE, 64, "a WAV");
 		i64 frameBytes = channels * sampleFormatBytes(format);
 		if (rate * frameBytes > i64(U32_MAX)) {
 			throw InvalidArgumentError("a WAV file has no room for so many samples a second in all channels");

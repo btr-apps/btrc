@@ -1,0 +1,602 @@
+//! MP3Quantizer: gives each band of a granule the largest steps whose noise it can have, and finds the shortest code for the numbers.
+
+import Library.Audio.{MP3FrameDecoder, MP3Header, MP3Tables, MP3Transform};
+import Library.Core.Bytes.BitStream;
+
+/// The largest number that a file can have: 15, and 13 bits more.
+const i64 MP3_LARGEST_VALUE = 8206;
+
+/// A number is rounded up from this on. It's less than half, as the numbers stand for powers of 4/3.
+const f32 MP3_ROUNDER = 0.4054;
+
+/// The most bits that the description of a channel's granule can say.
+const i64 MP3_MOST_BITS = 4095;
+
+/// No band needs smaller steps than these, or has larger ones.
+const i64 MP3_SMALLEST_GAIN = -200;
+const i64 MP3_LARGEST_GAIN = 45;
+
+/// The gain of a band whose numbers can all be 0.
+const i64 MP3_SILENT_GAIN = 1000;
+
+/// The tables of code words that can be chosen, with the largest value of each. The last two have more bits behind a 15.
+const i64[15] MP3_CHOICES = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 24];
+const i64[15] MP3_CHOICE_LIMITS = [1, 2, 2, 3, 3, 5, 5, 5, 7, 7, 7, 15, 15, 15, 15];
+const i64 MP3_CHOICE_COUNT = 15;
+const i64 MP3_OPEN_CHOICES = 13;
+
+/// The words of all tables by their two values, 16 times 16 for each, and the powers that the quantizer needs.
+class MP3Words {
+	/// As in `MP3Tables`: the word, and its length in the lowest 8 bits.
+	const MemoryRange<u32> words;
+	/// `i` to the power of 4/3.
+	const MemoryRange<f32> powers;
+	/// Two to the power of a quarter of `i + MP3_SMALLEST_GAIN`, and that to the power of -3/4.
+	const MemoryRange<f32> steps;
+	const MemoryRange<f32> divisors;
+
+	MP3Words() {
+		MemoryRange<u32> words = MemoryRange.allocate<u32>(MP3_CHOICE_COUNT * 256);
+		spreadWords(words, 0, 2, MP3_PAIRS_1);
+		spreadWords(words, 1, 3, MP3_PAIRS_2);
+		spreadWords(words, 2, 3, MP3_PAIRS_3);
+		spreadWords(words, 3, 4, MP3_PAIRS_5);
+		spreadWords(words, 4, 4, MP3_PAIRS_6);
+		spreadWords(words, 5, 6, MP3_PAIRS_7);
+		spreadWords(words, 6, 6, MP3_PAIRS_8);
+		spreadWords(words, 7, 6, MP3_PAIRS_9);
+		spreadWords(words, 8, 8, MP3_PAIRS_10);
+		spreadWords(words, 9, 8, MP3_PAIRS_11);
+		spreadWords(words, 10, 8, MP3_PAIRS_12);
+		spreadWords(words, 11, 16, MP3_PAIRS_13);
+		spreadWords(words, 12, 16, MP3_PAIRS_15);
+		spreadWords(words, 13, 16, MP3_PAIRS_16);
+		spreadWords(words, 14, 16, MP3_PAIRS_24);
+		self.words = words;
+		MemoryRange<f32> powers = MemoryRange.allocate<f32>(MP3_LARGEST_VALUE + 2);
+		for (i64 i = 0; i < powers.length; i += 1) {
+			powers[i] = f32(Math.pow(f64(i), 4.0 / 3.0));
+		}
+		self.powers = powers;
+		i64 count = MP3_LARGEST_GAIN - MP3_SMALLEST_GAIN + 1;
+		MemoryRange<f32> steps = MemoryRange.allocate<f32>(count);
+		MemoryRange<f32> divisors = MemoryRange.allocate<f32>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			steps[i] = f32(Math.pow(2.0, f64(MP3_SMALLEST_GAIN + i) / 4.0));
+			divisors[i] = f32(Math.pow(2.0, f64(MP3_SMALLEST_GAIN + i) * -3.0 / 16.0));
+		}
+		self.steps = steps;
+		self.divisors = divisors;
+	}
+}
+
+void spreadWords<N : Number>(MemoryRange<u32> out, i64 table, i64 size, u32[N] words) {
+	for (i64 i = 0; i < size * size; i += 1) {
+		out[table * 256 + i / size * 16 + i % size] = words[i];
+	}
+}
+
+/// A channel of a granule: its frequencies, how much noise its bands can have, and the numbers that come of them.
+class MP3Coded {
+	const MP3Part part = MP3Part();
+	MemoryRange<f32> frequencies = MemoryRange.allocate<f32>(MP3_GRANULE);
+	MemoryRange<f32> energy = MemoryRange.allocate<f32>(MP3_MOST_BANDS);
+	MemoryRange<f32> hidden = MemoryRange.allocate<f32>(MP3_MOST_BANDS);
+	MemoryRange<f32> noise = MemoryRange.allocate<f32>(MP3_MOST_BANDS);
+	MemoryRange<i32> scales = MemoryRange.allocate<i32>(MP3_MOST_BANDS);
+	MemoryRange<i32> numbers = MemoryRange.allocate<i32>(MP3_GRANULE);
+	/// How many bits the loudness of the first and the second half of the bands has.
+	i64 lowBits = 0;
+	i64 highBits = 0;
+	/// How many bands the first and the second region of a long block have.
+	i64 firstBands = 1;
+	i64 secondBands = 1;
+	/// Where the values that are more than 1 end, and where the others do.
+	i64 pairsEnd = 0;
+	i64 quadsEnd = 0;
+
+	MP3Coded() {}
+}
+
+/// The largest number that says how much smaller the steps of a band are. The last band has none.
+i64 longScaleLimit(i64 band) {
+	return band < 11 ? 15 : band < MP3_LONG_COUNT - 1 ? 7 : 0;
+}
+
+/// The same for the bands of short blocks, which are three times as many as each block has.
+i64 shortScaleLimit(i64 band, i64 count) {
+	return band < 18 ? 15 : band < count - 3 ? 7 : 0;
+}
+
+/// Turns frequencies into numbers and finds their code.
+class MP3Quantizer {
+	private const MP3Words words;
+	private const MP3Bands longBands;
+	private const MP3Bands shortBands;
+	private const bool isFull;
+	private const bool isSlowest;
+	/// Each frequency to the power of 3/4.
+	private MemoryRange<f32> roots = MemoryRange.allocate<f32>(MP3_GRANULE);
+	/// The largest steps that each band can have, as quarters of a power of two.
+	private MemoryRange<i32> gains = MemoryRange.allocate<i32>(MP3_MOST_BANDS);
+	/// The smallest that they can have, since the file has no room for larger numbers.
+	private MemoryRange<i32> leastGains = MemoryRange.allocate<i32>(MP3_MOST_BANDS);
+	/// Bits of all bands up to each one with each table, how many values up to it need more bits behind their word, and the largest value of
+	/// each band.
+	private MemoryRange<i32> sums = MemoryRange.allocate<i32>(MP3_CHOICE_COUNT * (MP3_LONG_COUNT + 1));
+	private MemoryRange<i32> opens = MemoryRange.allocate<i32>(MP3_LONG_COUNT + 1);
+	private MemoryRange<i32> largest = MemoryRange.allocate<i32>(MP3_LONG_COUNT + 1);
+
+	MP3Quantizer(MP3Words words, MP3Header header, MP3Bands longBands, MP3Bands shortBands) {
+		self.words = words;
+		self.longBands = longBands;
+		self.shortBands = shortBands;
+		self.isFull = header.isFull;
+		self.isSlowest = header.rateIndex == 8;
+	}
+
+	/// Finds the numbers and the code of `coded` for `slack` times the noise that it should have, and sets the number of bits. If that is more
+	/// than once, bands that should have less than they hide lose that first.
+	void quantize(MP3Coded coded, f32 slack) {
+		MP3Part part = coded.part;
+		bool isShort = part.block == MP3Block.Short;
+		const MemoryRange<i32> widths = isShort ? self.shortBands.widths : self.longBands.widths;
+		for (i64 i = 0; i < MP3_GRANULE; i += 1) {
+			f32 value = Math.abs(coded.frequencies[i]);
+			self.roots[i] = f32(Math.sqrt(f64(value) * Math.sqrt(f64(value))));
+		}
+		i64 start = 0;
+		for (i64 band = 0; band < widths.length; band += 1) {
+			i64 width = i64(widths[band]);
+			f32 allowed = slack <= 1.0 ? coded.noise[band] * slack : Math.min(coded.noise[band] * slack * slack, coded.hidden[band] * slack);
+			self.findGain(coded.frequencies, band, start, width, allowed);
+			start += width;
+		}
+		if (isShort) {
+			self.scaleShort(coded);
+		} else {
+			self.scaleLong(coded);
+		}
+		self.round(coded, widths);
+		self.chooseCode(coded, widths);
+	}
+
+	/// Finds the largest gain of a band with no more noise than `allowed` in its `width` frequencies from `start` on.
+	private void findGain(const MemoryRange<f32> frequencies, i64 band, i64 start, i64 width, f32 allowed) {
+		f32 most = 0.0;
+		f32 energy = 0.0;
+		for (i64 i = start; i < start + width; i += 1) {
+			f32 value = Math.abs(frequencies[i]);
+			most = Math.max(most, value);
+			energy += value * value;
+		}
+		if (energy <= allowed || most <= 0.0) {
+			self.gains[band] = i32(MP3_SILENT_GAIN);
+			self.leastGains[band] = i32(MP3_SMALLEST_GAIN);
+			return;
+		}
+		// With the first of these the largest number just has room, and with the other one all numbers are 0.
+		f64 top = 4.0 * Math.log2(f64(most));
+		i64 low = Math.clamp(i64(Math.ceil(top - 4.0 * Math.log2(f64(self.words.powers[MP3_LARGEST_VALUE])))), MP3_SMALLEST_GAIN, MP3_LARGEST_GAIN);
+		i64 high = Math.clamp(i64(Math.ceil(top)) + 4, low, MP3_LARGEST_GAIN + 1);
+		self.leastGains[band] = i32(low);
+		while (high - low > 1) {
+			i64 middle = (low + high) / 2;
+			if (self.noiseAt(frequencies, start, width, middle) <= allowed) {
+				low = middle;
+			} else {
+				high = middle;
+			}
+		}
+		self.gains[band] = i32(low);
+	}
+
+	/// The noise that a band has with a gain.
+	private f32 noiseAt(const MemoryRange<f32> frequencies, i64 start, i64 width, i64 gain) {
+		const MemoryRange<f32> powers = self.words.powers;
+		const MemoryRange<f32> roots = self.roots;
+		f32 divisor = self.words.divisors[gain - MP3_SMALLEST_GAIN];
+		f32 step = self.words.steps[gain - MP3_SMALLEST_GAIN];
+		f32 noise = 0.0;
+		for (i64 i = start; i < start + width; i += 1) {
+			i64 number = Math.min(i64(roots[i] * divisor + MP3_ROUNDER), MP3_LARGEST_VALUE);
+			f32 left = Math.abs(frequencies[i]) - powers[number] * step;
+			noise += left * left;
+		}
+		return noise;
+	}
+
+	/// Shares the gains of long bands between the gain of all and a number for each, which makes its steps smaller.
+	private void scaleLong(MP3Coded coded) {
+		MP3Part part = coded.part;
+		i64 most = MP3_SMALLEST_GAIN;
+		i64 least = MP3_SMALLEST_GAIN;
+		for (i64 band = 0; band < MP3_LONG_COUNT; band += 1) {
+			i64 gain = i64(self.gains[band]);
+			most = gain == MP3_SILENT_GAIN ? most : Math.max(most, gain);
+			least = Math.max(least, i64(self.leastGains[band]));
+		}
+		i64 best = MP3_SMALLEST_GAIN - 1;
+		for (i64 step = 2; step <= 4; step += 2) {
+			i64 gain = most;
+			for (i64 band = 0; band < MP3_LONG_COUNT; band += 1) {
+				gain = Math.min(gain, i64(self.gains[band]) + step * longScaleLimit(band));
+			}
+			if (gain > best) {
+				best = gain;
+				part.scaleStep = step;
+			}
+		}
+		// A soft band that wants finer steps than it can have next to a loud one gets the finest that the loud one leaves it.
+		best = Math.max(best, least);
+		part.gain = best;
+		// The high bands have a part of their numbers for nothing if they all need it.
+		part.isRaised = self.isFull;
+		for (i64 band = 0; band < MP3_LONG_COUNT; band += 1) {
+			i64 gain = i64(self.gains[band]);
+			i64 scale = gain == MP3_SILENT_GAIN ? 0 : self.scaleOf(band, best - gain, best, part.scaleStep, longScaleLimit(band));
+			coded.scales[band] = i32(scale);
+			part.isRaised = part.isRaised && scale >= MP3_RAISES[band];
+		}
+		for (i64 band = 0; band < MP3_LONG_COUNT && part.isRaised; band += 1) {
+			coded.scales[band] -= i32(MP3_RAISES[band]);
+		}
+		self.chooseScaleBits(coded, 11, MP3_LONG_COUNT - 1);
+	}
+
+	/// The same for short blocks, each of which has a gain too.
+	private void scaleShort(MP3Coded coded) {
+		MP3Part part = coded.part;
+		i64[3] tops = [MP3_SMALLEST_GAIN; 3];
+		i64[3] leasts = [MP3_SMALLEST_GAIN; 3];
+		i64 count = self.shortBands.widths.length;
+		for (i64 band = 0; band < count; band += 1) {
+			i64 gain = i64(self.gains[band]);
+			tops[band % 3] = gain == MP3_SILENT_GAIN ? tops[band % 3] : Math.max(tops[band % 3], gain);
+			leasts[band % 3] = Math.max(leasts[band % 3], i64(self.leastGains[band]));
+		}
+		i64 least = Math.max(leasts[0], Math.max(leasts[1], leasts[2]));
+		i64 most = Math.max(tops[0], Math.max(tops[1], tops[2]));
+		i64 best = MP3_SMALLEST_GAIN - 1;
+		i64[3] blocks = [0, 0, 0];
+		for (i64 step = 2; step <= 4; step += 2) {
+			i64 gain = most;
+			for (i64 band = 0; band < count; band += 1) {
+				gain = Math.min(gain, i64(self.gains[band]) + step * shortScaleLimit(band, count) + 8 * 7);
+			}
+			gain = Math.max(gain, least);
+			// Each block takes as much as all of its bands need.
+			for (i64 block = 0; block < 3; block += 1) {
+				blocks[block] = Math.clamp((gain - tops[block]) / 8, 0, 7);
+			}
+			for (i64 band = 0; band < count; band += 1) {
+				i64 block = band % 3;
+				i64 room = step * shortScaleLimit(band, count);
+				while (blocks[block] < 7 && i64(self.gains[band]) + room + 8 * blocks[block] < gain && gain - 8 * (blocks[block] + 1) >= leasts[block]) {
+					blocks[block] += 1;
+				}
+			}
+			if (gain > best) {
+				best = gain;
+				part.scaleStep = step;
+				part.blockGains = blocks;
+			}
+		}
+		part.gain = best;
+		part.isRaised = false;
+		for (i64 band = 0; band < count; band += 1) {
+			i64 gain = i64(self.gains[band]);
+			i64 own = best - 8 * part.blockGains[band % 3];
+			coded.scales[band] = i32(gain == MP3_SILENT_GAIN ? 0 : self.scaleOf(band, own - gain, own, part.scaleStep, shortScaleLimit(band, count)));
+		}
+		self.chooseScaleBits(coded, 18, count - 3);
+	}
+
+	/// How often a band makes its steps smaller by `step` to get `missing` below `gain`, as far as its numbers stay small enough.
+	private i64 scaleOf(i64 band, i64 missing, i64 gain, i64 step, i64 limit) {
+		i64 most = Math.min(limit, (gain - i64(self.leastGains[band])) / step);
+		return Math.clamp((Math.max(missing, 0) + step - 1) / step, 0, Math.max(most, 0));
+	}
+
+	/// Finds how many bits the numbers of the bands up to `middle` and of the others need.
+	private void chooseScaleBits(MP3Coded coded, i64 middle, i64 end) {
+		i32 low = 0;
+		i32 high = 0;
+		for (i64 band = 0; band < end; band += 1) {
+			if (band < middle) {
+				low = Math.max(low, coded.scales[band]);
+			} else {
+				high = Math.max(high, coded.scales[band]);
+			}
+		}
+		i64 lowBits = bitsOf(i64(low));
+		i64 highBits = bitsOf(i64(high));
+		if (!self.isFull) {
+			// The lower rates have a kind for all numbers of bits, for four groups of bands. The first two and the last two are alike here.
+			coded.lowBits = lowBits;
+			coded.highBits = highBits;
+			coded.part.scaleKind = (lowBits * 5 + lowBits) * 16 + highBits * 4 + highBits;
+			return;
+		}
+		i64 best = -1;
+		for (i64 kind = 0; kind < 16; kind += 1) {
+			i64 size = MP3_LOW_SCALE_BITS[kind] * middle + MP3_HIGH_SCALE_BITS[kind] * (end - middle);
+			i64 least = best < 0 ? 0 : MP3_LOW_SCALE_BITS[best] * middle + MP3_HIGH_SCALE_BITS[best] * (end - middle);
+			if (MP3_LOW_SCALE_BITS[kind] >= lowBits && MP3_HIGH_SCALE_BITS[kind] >= highBits && (best < 0 || size < least)) {
+				best = kind;
+			}
+		}
+		coded.part.scaleKind = best;
+		coded.lowBits = MP3_LOW_SCALE_BITS[best];
+		coded.highBits = MP3_HIGH_SCALE_BITS[best];
+	}
+
+	/// Works out the numbers.
+	private void round(MP3Coded coded, const MemoryRange<i32> widths) {
+		MP3Part part = coded.part;
+		bool isShort = part.block == MP3Block.Short;
+		i64 start = 0;
+		for (i64 band = 0; band < widths.length; band += 1) {
+			i64 end = start + i64(widths[band]);
+			i64 scale = i64(coded.scales[band]) + (part.isRaised ? MP3_RAISES[band] : 0);
+			i64 gain = part.gain - part.scaleStep * scale - (isShort ? 8 * part.blockGains[band % 3] : 0);
+			bool isSilent = i64(self.gains[band]) == MP3_SILENT_GAIN;
+			f32 divisor = isSilent ? 0.0 : self.words.divisors[Math.clamp(gain, MP3_SMALLEST_GAIN, MP3_LARGEST_GAIN) - MP3_SMALLEST_GAIN];
+			f32 rounder = isSilent ? 0.0 : MP3_ROUNDER;
+			for (i64 i = start; i < end; i += 1) {
+				i32 number = i32(Math.min(i64(self.roots[i] * divisor + rounder), MP3_LARGEST_VALUE));
+				coded.numbers[i] = coded.frequencies[i] < 0.0 ? -number : number;
+			}
+			start = end;
+		}
+	}
+
+	/// Chooses the tables and where each begins, and counts the bits.
+	private void chooseCode(MP3Coded coded, const MemoryRange<i32> widths) {
+		MP3Part part = coded.part;
+		const MemoryRange<i32> numbers = coded.numbers;
+		i64 end = MP3_GRANULE;
+		while (end > 0 && numbers[end - 1] == 0 && numbers[end - 2] == 0) {
+			end -= 2;
+		}
+		i64 pairs = end;
+		while (pairs >= 4 && isSmall(numbers, pairs - 4)) {
+			pairs -= 4;
+		}
+		coded.pairsEnd = pairs;
+		coded.quadsEnd = end;
+		part.pairedValues = pairs;
+		i64 signs = 0;
+		i64 quadBits = 0;
+		for (i64 i = pairs; i < end; i += 4) {
+			i64 which = 0;
+			for (i64 each = 0; each < 4; each += 1) {
+				which = which << 1 | (numbers[i + each] == 0 ? 0 : 1);
+				signs += numbers[i + each] == 0 ? 0 : 1;
+			}
+			quadBits += i64(MP3_QUADS[which] & 0xFF);
+		}
+		part.hasPlainQuads = end - pairs < quadBits;
+		i64 bits = signs + Math.min(end - pairs, quadBits);
+		bits += part.block == MP3Block.Long ? self.chooseRegions(coded, widths) : self.chooseTwo(coded);
+		i64 scales = part.block == MP3Block.Short ? coded.lowBits * 18 + coded.highBits * 18 : coded.lowBits * 11 + coded.highBits * 10;
+		part.bits = bits + scales;
+	}
+
+	/// The bits of the pairs from `from` to `to` with each table, added to `into` from `row` on. Returns the largest value.
+	private i32 countPairs(const MemoryRange<i32> numbers, i64 from, i64 to, MemoryRange<i32> into, i64 row) {
+		const MemoryRange<u32> words = self.words.words;
+		i32 largest = 0;
+		for (i64 i = from; i < to; i += 1) {
+			largest = Math.max(largest, Math.abs(numbers[i]));
+		}
+		for (i64 choice = 0; choice < MP3_CHOICE_COUNT; choice += 1) {
+			if (i64(largest) > MP3_CHOICE_LIMITS[choice] && choice < MP3_OPEN_CHOICES) {
+				continue;
+			}
+			i32 bits = 0;
+			for (i64 i = from; i < to; i += 2) {
+				i64 first = i64(Math.min(Math.abs(numbers[i]), 15));
+				i64 second = i64(Math.min(Math.abs(numbers[i + 1]), 15));
+				bits += i32(words[choice * 256 + first * 16 + second] & 0xFF) + (first == 0 ? 0 : 1) + (second == 0 ? 0 : 1);
+			}
+			into[row + choice] += bits;
+		}
+		return largest;
+	}
+
+	/// The table with the fewest bits for values up to `largest`, and how many bits. `sums` from `row` on has the bits with each one, less
+	/// those from `less` on, or nothing less if that is negative. `open` values need more bits behind their word.
+	private (i64, i64) bestTable(i64 row, i64 less, i64 largest, i64 open) {
+		if (largest == 0) {
+			return (0, 0);
+		}
+		i64 best = 0;
+		i64 least = -1;
+		for (i64 choice = 0; choice < MP3_CHOICE_COUNT; choice += 1) {
+			i64 table = MP3_CHOICES[choice];
+			i64 bits = i64(self.sums[row + choice]) - (less < 0 ? 0 : i64(self.sums[less + choice]));
+			if (choice < MP3_OPEN_CHOICES) {
+				if (largest > MP3_CHOICE_LIMITS[choice]) {
+					continue;
+				}
+			} else {
+				i64 kind = 0;
+				while (kind < 7 && largest - 15 >= 1 << (choice == MP3_OPEN_CHOICES ? MP3_LOW_EXTRAS[kind] : MP3_HIGH_EXTRAS[kind])) {
+					kind += 1;
+				}
+				table += kind;
+				bits += open * (choice == MP3_OPEN_CHOICES ? MP3_LOW_EXTRAS[kind] : MP3_HIGH_EXTRAS[kind]);
+			}
+			if (least < 0 || bits < least) {
+				least = bits;
+				best = table;
+			}
+		}
+		return (best, least);
+	}
+
+	/// Tries all three regions that a long block can have: the first of 1 to 16 bands, and the second of 1 to 8.
+	private i64 chooseRegions(MP3Coded coded, const MemoryRange<i32> widths) {
+		MP3Part part = coded.part;
+		const MemoryRange<i32> numbers = coded.numbers;
+		self.sums.fill(0);
+		self.opens.fill(0);
+		self.largest.fill(0);
+		i64 at = 0;
+		i64 count = 0;
+		while (at < coded.pairsEnd) {
+			i64 end = Math.min(at + i64(widths[count]), coded.pairsEnd);
+			i64 row = (count + 1) * MP3_CHOICE_COUNT;
+			self.sums.copyRange(row, self.sums, row - MP3_CHOICE_COUNT, MP3_CHOICE_COUNT);
+			self.largest[count + 1] = self.countPairs(numbers, at, end, self.sums, row);
+			self.opens[count + 1] = self.opens[count] + countOpen(numbers, at, end);
+			at = end;
+			count += 1;
+		}
+		i64 least = -1;
+		for (i64 first = 1; first <= 16; first += 1) {
+			i64 firstEnd = Math.min(first, count);
+			var (firstTable, firstBits) = self.tableFor(0, firstEnd);
+			for (i64 second = 1; second <= 8 && first + second <= MP3_LONG_COUNT; second += 1) {
+				i64 secondEnd = Math.min(first + second, count);
+				var (secondTable, secondBits) = self.tableFor(firstEnd, secondEnd);
+				var (lastTable, lastBits) = self.tableFor(secondEnd, count);
+				i64 bits = firstBits + secondBits + lastBits;
+				if (least < 0 || bits < least) {
+					least = bits;
+					coded.firstBands = first;
+					coded.secondBands = second;
+					part.tables = [firstTable, secondTable, lastTable];
+				}
+				if (first + second >= count) {
+					break;
+				}
+			}
+			if (first >= count) {
+				break;
+			}
+		}
+		return Math.max(least, 0);
+	}
+
+	/// The best table for the bands from `from` to `to`, by the sums of all bands.
+	private (i64, i64) tableFor(i64 from, i64 to) {
+		i32 largest = 0;
+		for (i64 band = from; band < to; band += 1) {
+			largest = Math.max(largest, self.largest[band + 1]);
+		}
+		return self.bestTable(to * MP3_CHOICE_COUNT, from * MP3_CHOICE_COUNT, i64(largest), i64(self.opens[to] - self.opens[from]));
+	}
+
+	/// A block that isn't long has two regions, and the file's rate says where the second one begins.
+	private i64 chooseTwo(MP3Coded coded) {
+		MP3Part part = coded.part;
+		i64 edge = Math.min(regionEdge(part.block, self.isFull, self.isSlowest), coded.pairsEnd);
+		self.sums.fill(0);
+		i32 low = self.countPairs(coded.numbers, 0, edge, self.sums, 0);
+		i32 high = self.countPairs(coded.numbers, edge, coded.pairsEnd, self.sums, MP3_CHOICE_COUNT);
+		var (firstTable, firstBits) = self.bestTable(0, -1, i64(low), i64(countOpen(coded.numbers, 0, edge)));
+		var (secondTable, secondBits) = self.bestTable(MP3_CHOICE_COUNT, -1, i64(high), i64(countOpen(coded.numbers, edge, coded.pairsEnd)));
+		part.tables = [firstTable, secondTable, 0];
+		return firstBits + secondBits;
+	}
+
+	/// Writes the loudness of the bands and the numbers.
+	void write(MP3Coded coded, BitWriter out) {
+		MP3Part part = coded.part;
+		bool isShort = part.block == MP3Block.Short;
+		i64 middle = isShort ? 18 : 11;
+		i64 end = isShort ? 36 : 21;
+		for (i64 band = 0; band < end; band += 1) {
+			out.writeBitsMSB(u64(coded.scales[band]), band < middle ? coded.lowBits : coded.highBits);
+		}
+		const MemoryRange<i32> numbers = coded.numbers;
+		i64 firstEnd = 0;
+		i64 secondEnd = 0;
+		if (part.block == MP3Block.Long) {
+			for (i64 band = 0; band < coded.firstBands + coded.secondBands; band += 1) {
+				i64 width = i64(self.longBands.widths[band]);
+				firstEnd += band < coded.firstBands ? width : 0;
+				secondEnd += width;
+			}
+		} else {
+			firstEnd = regionEdge(part.block, self.isFull, self.isSlowest);
+			secondEnd = MP3_GRANULE;
+		}
+		for (i64 i = 0; i < coded.pairsEnd; i += 2) {
+			i64 table = part.tables[i < firstEnd ? 0 : i < secondEnd ? 1 : 2];
+			if (table > 0) {
+				self.writePair(i64(numbers[i]), i64(numbers[i + 1]), table, out);
+			}
+		}
+		for (i64 i = coded.pairsEnd; i < coded.quadsEnd; i += 4) {
+			i64 which = 0;
+			u64 signs = 0;
+			i64 count = 0;
+			for (i64 each = 0; each < 4; each += 1) {
+				i32 number = numbers[i + each];
+				which = which << 1 | (number == 0 ? 0 : 1);
+				if (number != 0) {
+					signs = signs << 1 | (number < 0 ? 1 : 0);
+					count += 1;
+				}
+			}
+			u32 word = part.hasPlainQuads ? u32(15 - which) << 8 | 4 : MP3_QUADS[which];
+			out.writeBitsMSB(u64(word >> 8), i64(word & 0xFF));
+			out.writeBitsMSB(signs, count);
+		}
+	}
+
+	private void writePair(i64 first, i64 second, i64 table, BitWriter out) {
+		i64 choice = table >= 24 ? 14 : table >= 16 ? 13 : 0;
+		while (choice < MP3_OPEN_CHOICES && MP3_CHOICES[choice] != table) {
+			choice += 1;
+		}
+		i64 extras = table >= 24 ? MP3_HIGH_EXTRAS[table - 24] : table >= 16 ? MP3_LOW_EXTRAS[table - 16] : 0;
+		i64 x = Math.abs(first);
+		i64 y = Math.abs(second);
+		u32 word = self.words.words[choice * 256 + Math.min(x, 15) * 16 + Math.min(y, 15)];
+		out.writeBitsMSB(u64(word >> 8), i64(word & 0xFF));
+		if (x >= 15 && extras > 0) {
+			out.writeBitsMSB(u64(x - 15), extras);
+		}
+		if (x != 0) {
+			out.writeBitsMSB(first < 0 ? 1 : 0, 1);
+		}
+		if (y >= 15 && extras > 0) {
+			out.writeBitsMSB(u64(y - 15), extras);
+		}
+		if (y != 0) {
+			out.writeBitsMSB(second < 0 ? 1 : 0, 1);
+		}
+	}
+}
+
+/// How many bits a number up to `value` needs.
+i64 bitsOf(i64 value) {
+	i64 bits = 0;
+	while (value >> bits > 0) {
+		bits += 1;
+	}
+	return bits;
+}
+
+/// Whether none of the four values from `at` on is more than 1.
+bool isSmall(const MemoryRange<i32> numbers, i64 at) {
+	for (i64 i = at; i < at + 4; i += 1) {
+		if (Math.abs(numbers[i]) > 1) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// How many values from `from` to `to` are 15 or more.
+i32 countOpen(const MemoryRange<i32> numbers, i64 from, i64 to) {
+	i32 count = 0;
+	for (i64 i = from; i < to; i += 1) {
+		count += Math.abs(numbers[i]) >= 15 ? 1 : 0;
+	}
+	return count;
+}
