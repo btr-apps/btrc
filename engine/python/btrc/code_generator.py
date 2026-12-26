@@ -276,8 +276,8 @@ class Writer(Control):
                 self.scopes = [*self.scopes, []]
             gave, text = len(self.gave), template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
             given = exclusive.let_go(self, core, gave)
-            if throws or given:
-                return self.hoist_call(core, text, self.item_number if flags else "", throws)
+            if throws or given is not None:
+                return self.hoist_call(core, text, self.item_number if flags else "", throws, given or [])
             return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
 
     def slot(self, core: Core, slot: Slot) -> tuple[str, int, str]:
