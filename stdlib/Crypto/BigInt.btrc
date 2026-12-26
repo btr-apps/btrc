@@ -139,8 +139,9 @@ public struct BigInt implements IHashable {
 		return out;
 	}
 
-	/// Zeroes all limbs of this integer and of its copies, which share them.
-	@realtime public void wipe() {
+	/// Zeroes all limbs of this integer and of its copies, which share them. Only for a secret that this package has just read: a public one
+	/// would let anybody change the `n` of a key.
+	@realtime void wipe() {
 		self.limbs.wipe();
 	}
 

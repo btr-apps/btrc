@@ -2,7 +2,7 @@
 //! the window to the view that is at its place, and typed text comes as from the app of a keyboard.
 
 import AndroidUI.RawFinger;
-import Library.Interop.Android.RawAndroidApp;
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
 
 /// `View.FIND_VIEWS_WITH_TEXT` and `FIND_VIEWS_WITH_CONTENT_DESCRIPTION`.
 const i32 BY_TEXT = 1;
@@ -19,6 +19,9 @@ const i32 EXPAND = 0x40000;
 const i32 COLLAPSE = 0x80000;
 /// `EditorInfo.IME_ACTION_DONE`: the key of a keyboard that ends the typing.
 const i32 DONE = 6;
+
+/// The first version of Android in which a view says its value in words.
+const i32 HAS_STATE_TEXTS = 30;
 
 /// A view is cut off, so nobody would touch it now.
 class HiddenError extends Error {
@@ -161,6 +164,13 @@ struct Finger {
 	i64 knobOf(string slider) {
 		SeenView view = self.reach(slider);
 		return i64(Math.round(f64(ProgressBar_getProgress(view)) / f64(ProgressBar_getMax(view)) * 100.0));
+	}
+
+	/// What TalkBack says of a slider: its name, and its value if Android has words for that.
+	string spokenValueOf(string slider) {
+		AccessibilityNodeInfo info = there(View_createAccessibilityNodeInfo(self.reach(slider)), "description");
+		string name = textOf(AccessibilityNodeInfo_getContentDescription(info));
+		return android_get_device_api_level() >= HAS_STATE_TEXTS ? f"{name}: {textOf(AccessibilityNodeInfo_getStateDescription(info))}" : name;
 	}
 
 	/// Chooses the entry `index` of a picker, as its list does, which is a window of its own.

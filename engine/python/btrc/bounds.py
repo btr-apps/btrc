@@ -11,10 +11,8 @@ from .changes import assigned_fields, call_parts, changes, ends_objects, field, 
 from .flow_analysis import ends, every, given, in_order, loop_test, marked, steps, variable
 from .inequalities import Env, join, only
 from .inference import Core
-from .intervals import (
-    against, among, assigned_locals, const_range, eval_iv, expr_key, forget, form, getter_key, guards, not_eq,
-    refine, rooted, settled, type_iv, unwrap_expr,
-)
+from .intervals import (against, among, assigned_locals, const_range, eval_iv, expr_key, forget, form, getter_key,
+                        guards, not_eq, refine, rooted, settled, type_iv, unwrap_expr)
 from .loader import VALUE
 from .loop_ends import MOST
 from .releases import called, runs_functions
@@ -238,12 +236,10 @@ def check(checker, declaration: Core) -> None:
             if orig_proven and not fn.get("virtual"):
                 owner_t = owner(checker.types, fn)
                 for kind, bound_n, fast_n in orig_proven:
-                    ok = (((base := expr_key(recv, checker)) is not None and bool(args) and (place := against(
-                               args[0], only(getter_key(checker.types, fn, base, bound_n)), view, checker))[0] >= 0
-                           and place[3] < 0)
-                          if kind == "index"
-                          else (len(args) >= 2 and not_eq(args[1], 0, view, checker)
-                                and (kind != "safeDiv" or not_eq(args[1], -1, view, checker))))
+                    ok = (base := expr_key(recv, checker)) is not None and bool(args) and (place := against(
+                        args[0], only(getter_key(checker.types, fn, base, bound_n)), view, checker))[0] >= 0 and (
+                        place[3] < 0) if kind == "index" else len(args) >= 2 and not_eq(
+                        args[1], 0, view, checker) and (kind != "safeDiv" or not_eq(args[1], -1, view, checker))
                     cand = matching_fast_path(owner_t, fn, fast_n) if ok else None
                     if cand is not None:
                         node.values[fn_idx] = {**cand, "entry": True} if fn.get("entry") else cand

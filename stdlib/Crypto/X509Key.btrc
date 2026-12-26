@@ -579,19 +579,9 @@ public class X509PrivateKey {
 		}
 	}
 
-	/// Parses a PEM-encoded private key (`PRIVATE KEY`, `EC PRIVATE KEY`, or `RSA PRIVATE KEY`). `pemText` itself stays in memory until that is
-	/// used for something else, since a string can't be wiped: read a key from a file as bytes and use `parsePEMBytes`.
-	public static X509PrivateKey parsePEM(string pemText) {
-		MemoryRange<u8> copy = pemText.toBytes();
-		try {
-			return X509PrivateKey.parsePEMBytes(copy);
-		} finally {
-			copy.wipe();
-		}
-	}
-
-	/// Like `parsePEM`, for the bytes of the PEM text. They are the caller's to wipe; no other copy of them stays behind.
-	@dataIndependentTiming public static X509PrivateKey parsePEMBytes(const MemoryRange<u8> pem) {
+	/// Parses a PEM-encoded private key (`PRIVATE KEY`, `EC PRIVATE KEY`, or `RSA PRIVATE KEY`). It takes bytes and no string, since a string
+	/// can't be wiped. The bytes are the caller's to wipe; no other copy of them stays behind.
+	@dataIndependentTiming public static X509PrivateKey parsePEM(const MemoryRange<u8> pem) {
 		Vector<PEMBlock> blocks = ASN1.decodePEM(pem);
 		try {
 			for blk in blocks {
