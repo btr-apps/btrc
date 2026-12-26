@@ -1,4 +1,4 @@
-//! Moved from test_core_maps.KeysInOrder.
+//! `Map` and `Set`, which share one table.
 
 import Library.Testing.Test;
 

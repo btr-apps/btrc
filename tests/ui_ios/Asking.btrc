@@ -1,0 +1,212 @@
+//! Asking: the questions of a window, which UIKit shows as its own alert, and what a person does with them.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Testing.UI.QuestionCheck;
+import Library.UI.Question;
+import Library.UI.View.Window;
+import PhoneApp.{Finger, RawFinger};
+
+/// The numbers of two keys on a USB keyboard.
+const i64 RETURN = 0x28;
+const i64 ESCAPE = 0x29;
+
+/// What the window shows over all that is in it, or null.
+UIView? topOf(UIView window) {
+	UIView? at = UIWindow_rootViewController(window);
+	UIView? above = at != null ? UIViewController_presentedViewController(at) : null;
+	UIView? found = null;
+	while (above != null) {
+		found = above;
+		above = UIViewController_presentedViewController(above);
+	}
+	return found;
+}
+
+/// What the alert says, with a mark for the answer that destroys or cancels and for the one that Return gives, or "no alert".
+string alertText() {
+	UIView? alert = topOf(Finger().window);
+	if (alert == null || class_getName(object_getClass(alert)) != "UIAlertController") {
+		return "no alert";
+	}
+	Vector<string> parts = [textFromUIKit(UIAlertController_title(alert)), textFromUIKit(UIAlertController_message(alert))];
+	NSArray actions = UIAlertController_actions(alert);
+	UIMenuElement? preferred = UIAlertController_preferredAction(alert);
+	for (u64 i = 0; i < NSArray_count(actions); i += 1) {
+		UIMenuElement? action = NSArray_objectAtIndexedSubscript(actions, i);
+		if (action != null) {
+			string title = textFromUIKit(UIAlertAction_title(action));
+			bool isPreferred = preferred != null && textFromUIKit(UIAlertAction_title(preferred)) == title;
+			parts.push(f"{title}{["", " cancels", " destroys"][UIAlertAction_style(action)]}{isPreferred ? ", Return" : ""}");
+		}
+	}
+	return string.join(parts, " | ");
+}
+
+/// Chooses the answer `label` of the alert. No program can make a touch, and from iOS 26 to 27 the buttons do another thing for VoiceOver. So
+/// UIKit gets the key for the answer that it's told to prefer, and does with it what it does after a tap.
+void pressAnswer(string label) {
+	Finger finger = Finger();
+	UIView? alert = topOf(finger.window);
+	NSArray? actions = alert != null ? UIAlertController_actions(alert) : null;
+	for (u64 i = 0; alert != null && actions != null && i < NSArray_count(actions); i += 1) {
+		UIMenuElement? action = NSArray_objectAtIndexedSubscript(actions, i);
+		if (action != null && textFromUIKit(UIAlertAction_title(action)) == label) {
+			UIAlertController_setPreferredAction(alert, action);
+			finger.useKey(alert, "\r", 0);
+			return;
+		}
+	}
+	throw StateError(f"the alert has no '{label}'");
+}
+
+/// How often something has been answered or done.
+class Counts {
+	Vector<i64> answers = [];
+	i64 cleared = 0;
+}
+
+/// Asks in the window that `window` gives, with answers in German, because no key may go by the English words.
+Question askIn(Window window, Counts counts) {
+	Question question = Question("Alle Titel löschen?", "Sie sind dann weg.", [Answer("Abbrechen", AnswerRole.Cancel), Answer("Löschen", AnswerRole.Destroys)], (place) => {
+		counts.answers.push(place);
+	});
+	window.ask(question);
+	return question;
+}
+
+/// The steps of a person and of a driver with the questions of the first of the windows, with room after each for what UIKit moves.
+Vector<@ui Function<void()>> questionSteps(Commands commands, State<bool> isMoreOpen, @ui Function<Window()> window) {
+	Counts counts = Counts();
+	commands.register(Command("songs.clear", "Delete All Songs", "This can't be undone.", destructive = true, needsConfirmation = true), (_args) => {
+		counts.cleared += 1;
+		return JSONValue.Null;
+	});
+	commands.register(Command("songs.restart", "Restart", needsConfirmation = true), (_args) => {
+		throw StateError("the server is gone");
+		return JSONValue.Null;
+	});
+	@ui Function<void(string)> say = (done) => {
+		Console.print(f"> {done}: {alertText()}, answers {counts.answers}, cleared {counts.cleared}, types in {Finger().typing}");
+	};
+	QuestionCheck check = QuestionCheck((question) => {
+		window().ask(question);
+	}, pressAnswer);
+	Question? kept = null;
+	Vector<@ui Function<void()>> steps = [
+		() => {
+			Finger().focus("Name");
+		},
+		() => {
+			commands.press("songs.clear");
+		},
+		() => {
+			say("asked");
+			pressAnswer("Delete All Songs");
+		},
+		() => {
+			say("a tap");
+			askIn(window(), counts);
+		},
+		() => {
+			say("in German");
+			Finger().pressKey(RETURN);
+		},
+		() => {
+			say("Return");
+			Finger().pressKey(ESCAPE);
+		},
+		() => {
+			say("Escape");
+			askIn(window(), counts).answer(1);
+		},
+		() => {
+			say("a driver before it shows");
+			kept = askIn(window(), counts);
+		},
+		() => {
+			pressAnswer("Abbrechen");
+			kept?.answer(1);
+		},
+		() => {
+			say("a tap and a driver");
+			kept = askIn(window(), counts);
+		},
+		() => {
+			kept?.withdraw();
+		},
+		() => {
+			say("nobody needs it");
+			commands.press("songs.restart");
+		},
+		() => {
+			say("another");
+			Finger().pressKey(RETURN);
+		},
+		() => {
+			say("what failed");
+			Finger().pressKey(ESCAPE);
+		},
+		() => {
+			say("read");
+			isMoreOpen.value = true;
+		},
+		() => {
+			Console.print(f"> a sheet over the field: types in {Finger().typing}");
+			isMoreOpen.value = false;
+		},
+		() => {
+			Console.print(f"> the sheet has gone: types in {Finger().typing}");
+		},
+	];
+	for (i64 i = 0; i < 6; i += 1) {
+		steps.push(() => {
+			check.step();
+		});
+	}
+	steps.push(() => {
+		Console.print(f"> each answer: {check.said}");
+	});
+	return withRoom(steps);
+}
+
+/// The steps with room after each for what UIKit moves.
+Vector<@ui Function<void()>> withRoom(Vector<@ui Function<void()>> steps) {
+	Vector<@ui Function<void()>> all = [];
+	for step in steps {
+		all.extend([step, () => {}, () => {}]);
+	}
+	return all;
+}
+
+/// Belongs to the function that a question calls with its answer. It says what was answered when the question lets go of that, and ends the
+/// app.
+class LastWord {
+	Vector<i64> answers = [];
+
+	~LastWord() {
+		try {
+			Console.print(f"> the question has gone: answers {self.answers}, windows {titlesOfScenes().split(", ").length}");
+			exit(0);
+		} catch (IError ignored) {}
+	}
+}
+
+/// The steps of a program that closes the window in front while that asks something. iPadOS shows no window of the app then, so there are no
+/// more frames and steps, and it soon ends the app.
+Vector<@ui Function<void()>> closingSteps(@ui Function<Vector<Window>()> windows) {
+	return withRoom([
+		() => {},
+		() => {
+			LastWord last = LastWord();
+			windows()[windows()[0].isActive ? 0 : 1].ask(Question("Save the changes?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (place) => {
+				last.answers.push(place);
+			}));
+		},
+		() => {
+			Console.print(f"> asked: {alertText()}, windows {titlesOfScenes().split(", ").length}");
+			windows()[windows()[0].isActive ? 0 : 1].close();
+		},
+	]);
+}

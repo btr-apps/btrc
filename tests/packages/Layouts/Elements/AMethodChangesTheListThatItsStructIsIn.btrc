@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Elements.
+//! A change to a part of an element: a field of it, or a call of its @mut method.
 
 import Library.Testing.Test;
 
@@ -53,6 +53,7 @@ class Slots { public Slot[2] slots = [Slot(1); 2]; public SlotPair[2] pairs = [S
 
 void tell(string what, IndexError error) { Console.print(f"{what} {error.index}"); }
 
+/// Its `self` is an element then, so a store into the list ends what was known about its fields.
 @test void aMethodChangesTheListThatItsStructIsIn() {
 	Test.prints(["run 100", "whole 100", "slot 100", "pair 100"]);
 	Vector<Voice> all = [Voice(1, 2), Voice(2, 3)];

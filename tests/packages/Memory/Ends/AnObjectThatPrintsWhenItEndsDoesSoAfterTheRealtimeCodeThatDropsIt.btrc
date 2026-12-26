@@ -1,4 +1,5 @@
-//! Moved from test_cycles.Ends.
+//! Objects that keep each other: a debug build lists them when the program ends, with what ends each ring. And what ends by itself: an
+//! object without references, also one that realtime code lets go of.
 
 import Library.Testing.Test;
 

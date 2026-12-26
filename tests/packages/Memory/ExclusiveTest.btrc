@@ -1,4 +1,4 @@
-//! Moved from test_exclusive.Exclusive.
+//! Objects that one part of a program has alone (`@exclusive`): what `Mutex`, `BlockingQueue` and `Task.take` give and take.
 
 import Library.Core.Concurrency.Mutex;
 import Library.Core.Concurrency.{AtomicSlot, Slot, Task};

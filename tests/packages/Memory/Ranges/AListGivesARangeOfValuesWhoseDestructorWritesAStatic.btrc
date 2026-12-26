@@ -1,4 +1,5 @@
-//! Moved from test_memory_range.Ranges.
+//! `MemoryRange`, which is a value: how long the memory that it looks at lives, when a list can't change its length, what making one
+//! allocates, which index needs no check, and what a task may do with one.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Collections.Array;
