@@ -965,9 +965,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// Does what a person asks TalkBack for in `view`, or returns false for what Android does itself.
 	@noThrow bool act(AndroidView? view, i32 action) {
 		bool isDone = false;
-		self.tell((session) => {
-			isDone = openBy(session.host, self.nodeOf(view), action);
-		});
+		self.tell((session) => { isDone = openBy(session.host, self.nodeOf(view), action); });
 		return isDone;
 	}
 
