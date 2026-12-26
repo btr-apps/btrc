@@ -1,0 +1,99 @@
+//! Archive: a zip file whose entries aren't compressed, so that the system maps them from the APK into memory. A library begins at a
+//! multiple of 16 KB, which is the largest page that Android has.
+
+import Library.Core.Bytes.{ByteWriter, CRC32};
+
+const i64 LIBRARY_STEP = 16384;
+const i64 OTHER_STEP = 4;
+/// The number of the extra field that has the zeros before an aligned entry.
+const u16 ALIGNMENT = 0xD935;
+/// 1 January 1981, so that the same program makes the same file.
+const u16 DATE = 0x0221;
+
+class Entry {
+	public const string name;
+	public const MemoryRange<u8> data;
+	public const i64 at;
+
+	Entry(string name, const MemoryRange<u8> data, i64 at) {
+		self.name = name;
+		self.data = data;
+		self.at = at;
+	}
+}
+
+public class Archive {
+	/// The entries, each with its own head.
+	const ByteWriter body = ByteWriter();
+	Vector<Entry> entries = [];
+
+	public Archive() {}
+
+	public void add(string name, const MemoryRange<u8> data) {
+		i64 at = self.body.length;
+		i64 step = name.endsWith(".so") ? LIBRARY_STEP : OTHER_STEP;
+		i64 start = at + 30 + name.length + 6;
+		i64 zeros = (step - start % step) % step;
+		self.body.writeU32LE(0x04034B50);
+		self.body.writeU16LE(10);
+		self.writeFacts(name, data);
+		self.body.writeU16LE(u16(6 + zeros));
+		self.body.writeString(name);
+		self.body.writeU16LE(ALIGNMENT);
+		self.body.writeU16LE(u16(2 + zeros));
+		self.body.writeU16LE(u16(step));
+		self.body.writeBytes(MemoryRange.allocate<u8>(zeros));
+		self.body.writeBytes(data);
+		self.entries.push(Entry(name, data, at));
+	}
+
+	/// What both heads of an entry have: how it's stored, when it was made, its sum, its sizes and how long its name is.
+	void writeFacts(string name, const MemoryRange<u8> data) {
+		writeFactsInto(self.body, name, data);
+	}
+
+	public MemoryRange<u8> contents { get => self.body.toMemoryRange(); }
+
+	/// The list of the entries, which stands behind them and behind the signature.
+	public MemoryRange<u8> directory() {
+		ByteWriter out = ByteWriter();
+		for each in self.entries {
+			out.writeU32LE(0x02014B50);
+			out.writeU16LE(10);
+			out.writeU16LE(10);
+			writeFactsInto(out, each.name, each.data);
+			out.writeU16LE(0);
+			out.writeU16LE(0);
+			out.writeU16LE(0);
+			out.writeU16LE(0);
+			out.writeU32LE(0);
+			out.writeU32LE(u32(each.at));
+			out.writeString(each.name);
+		}
+		return out.toMemoryRange();
+	}
+
+	/// The end of the file, which says where the directory is.
+	public MemoryRange<u8> end(i64 directoryAt, i64 directoryBytes) {
+		ByteWriter out = ByteWriter();
+		out.writeU32LE(0x06054B50);
+		out.writeU32LE(0);
+		out.writeU16LE(u16(self.entries.length));
+		out.writeU16LE(u16(self.entries.length));
+		out.writeU32LE(u32(directoryBytes));
+		out.writeU32LE(u32(directoryAt));
+		out.writeU16LE(0);
+		return out.toMemoryRange();
+	}
+}
+
+void writeFactsInto(ByteWriter out, string name, const MemoryRange<u8> data) {
+	out.writeU16LE(0x0800); // the name is UTF-8
+	out.writeU16LE(0);
+	out.writeU16LE(0);
+	out.writeU16LE(DATE);
+	out.writeU32LE(CRC32.compute(data));
+	out.writeU32LE(u32(data.length));
+	out.writeU32LE(u32(data.length));
+	out.writeU16LE(u16(name.length));
+}

@@ -1,0 +1,88 @@
+//! Manifest: AndroidManifest.xml from what the package says about its app.
+
+import AndroidPackage.{BinaryXML, JavaClass};
+import Library.Core.Data.TOML;
+import Library.System.{File, Path};
+
+/// The oldest Android that these apps run on, and the one whose behaviour they are written for.
+const i64 OLDEST = 29;
+const i64 NEWEST = 36;
+/// `@android:style/Theme.DeviceDefault.DayNight`: the look of the phone's maker, light and dark.
+const u32 THEME = 0x010302E3;
+/// What an activity keeps its window for: all but the switch between light and dark, the language and the fonts, whose values the views
+/// have in them. For those the system makes the activity again.
+const u32 CHANGES = 0x40003FFB & ~0x0200;
+/// The keyboard makes the content shorter.
+const u32 RESIZE = 0x10;
+
+/// The table `[app]` of a package's btrc.toml. Without one, the name of the package has to do.
+public class AppFacts {
+	/// What stands under the icon.
+	public const string name;
+	/// `com.example.counter`, by which the system knows the app.
+	public const string identifier;
+	/// What a person sees as the version, and the number that grows with each one.
+	public const string version;
+	public const i64 build;
+	public const Vector<string> permissions;
+
+	public AppFacts(string package) {
+		Map<string, TOMLValue> all = TOML.parse(File.readText(Path.join(package, "btrc.toml")));
+		Map<string, TOMLValue> about = tableIn(all, "package");
+		Map<string, TOMLValue> app = tableIn(all, "app");
+		string named = textIn(about, "name") || "App";
+		self.name = textIn(app, "name") || named;
+		self.identifier = textIn(app, "identifier") || f"btrc.{named.toLowerASCII()}";
+		self.version = textIn(app, "version") || "1.0";
+		TOMLValue? build = app["build"];
+		self.build = build != null ? TOML.asInt(build) || 1 : 1;
+		Vector<string> permissions = [];
+		TOMLValue? asked = tableIn(app, "android")["permissions"];
+		for each in asked != null ? TOML.asArray(asked) || [] : [] {
+			permissions.push(TOML.asString(each) || "");
+		}
+		self.permissions = permissions;
+	}
+}
+
+Map<string, TOMLValue> tableIn(Map<string, TOMLValue> all, string name) {
+	TOMLValue? found = all[name];
+	return found != null ? TOML.asTable(found) || {} : {};
+}
+
+string? textIn(Map<string, TOMLValue> all, string name) {
+	TOMLValue? found = all[name];
+	return found != null ? TOML.asString(found) : null;
+}
+
+/// The manifest of an app that begins with `activity`.
+public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool isDebuggable) {
+	Vector<Element> parts = [
+		Element("uses-sdk", [
+			Attribute.ofNumber("minSdkVersion", 0x0101020C, OLDEST), Attribute.ofNumber("targetSdkVersion", 0x01010270, NEWEST),
+		]),
+	];
+	for each in app.permissions {
+		parts.push(Element("uses-permission", [nameOf(each)]));
+	}
+	parts.push(Element("application", [
+		Attribute.ofResource("theme", 0x01010000, THEME), Attribute.ofText("label", 0x01010001, app.name), Attribute.ofTruth("debuggable", 0x0101000F, isDebuggable),
+		Attribute.ofTruth("supportsRtl", 0x010103AF, true), Attribute.ofTruth("extractNativeLibs", 0x010104EA, false), Attribute.ofTruth("enableOnBackInvokedCallback", 0x0101066C, true),
+	], [
+		Element("activity", [
+			nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true), Attribute.ofNumber("launchMode", 0x0101001D, 2),
+			Attribute.ofFlags("configChanges", 0x0101001F, CHANGES), Attribute.ofFlags("windowSoftInputMode", 0x0101022B, RESIZE), Attribute.ofTruth("resizeableActivity", 0x010104F6, true),
+		], [
+			Element("intent-filter", [], [
+				Element("action", [nameOf("android.intent.action.MAIN")]), Element("category", [nameOf("android.intent.category.LAUNCHER")]),
+			]),
+		]),
+	]));
+	return BinaryXML.bytesOf(Element("manifest", [
+		Attribute.ofText("package", 0, app.identifier), Attribute.ofNumber("versionCode", 0x0101021B, app.build), Attribute.ofText("versionName", 0x0101021C, app.version),
+	], parts));
+}
+
+Attribute nameOf(string name) {
+	return Attribute.ofText("name", 0x01010003, name);
+}
