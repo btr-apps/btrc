@@ -122,6 +122,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public bool reducesMotion { get => NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()); }
+	public bool hasHighContrast { get => systemTheme() == ThemeMode.HighContrast; }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.colorOf(ink);
