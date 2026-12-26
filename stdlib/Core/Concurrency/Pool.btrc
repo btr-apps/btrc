@@ -210,6 +210,11 @@ class Pool {
 		return Memory.read(Pool.ofProgram().forReceivers.start, 0);
 	}
 
+	/// The queues of the main thread, for a caller that knows that there is a pool.
+	static MainReceivers readyReceivers() {
+		return Memory.read(Pool.ready().forReceivers.start, 0);
+	}
+
 	/// The pool of the program, which stays as long as the program runs. The first thread that asks makes it. One that asks in
 	/// the few microseconds that this takes looks again until it's there, and doesn't sleep: so a handler can ask too.
 	@allocates static Pool ofProgram() {

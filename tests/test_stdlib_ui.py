@@ -837,21 +837,21 @@ void main() {
 		host.appendChild(vp, vpChild);
 		host.syncFrame(400.0, 320.0);
 
-		Rect? mf = be.nativeFrameOf(mat);
+		Rect? mf = be.shown.frameOf(mat);
 		bool coordsOk = mf != null && Math.abs(mf.x - 15.0) < 0.01 && Math.abs(mf.y - 25.0) < 0.01 && Math.abs(mf.width - 100.0) < 0.01 && Math.abs(mf.height - 40.0) < 0.01;
-		bool swOn = be.nativeSwitchStateOf(sw) == true;
+		bool swOn = be.shown.switchStateOf(sw) == true;
 		tree.setChecked(sw, false);
 		host.syncFrame(400.0, 320.0);
-		bool swOff = be.nativeSwitchStateOf(sw) == false;
-		bool darkApp = (be.nativeAppearanceNameOf(mat) || "") == "NSAppearanceNameDarkAqua";
+		bool swOff = be.shown.switchStateOf(sw) == false;
+		bool darkApp = (be.shown.appearanceOf(mat) || "") == "NSAppearanceNameDarkAqua";
 		be.setThemeMode(ThemeMode.Light);
-		bool lightApp = (be.nativeAppearanceNameOf(mat) || "") == "NSAppearanceNameAqua";
+		bool lightApp = (be.shown.appearanceOf(mat) || "") == "NSAppearanceNameAqua";
 		// BtrcUiFlippedView + BtrcUiFlippedVisualEffectView + NSScrollView camera sync & child offset.
-		bool flipped = be.isNativeFlipped(box) && be.isNativeFlipped(vp) && be.isNativeFlipped(mat);
+		bool flipped = be.shown.isFlipped(box) && be.shown.isFlipped(vp) && be.shown.isFlipped(mat);
 		tree.setViewportCamera(vp, 32.0, 64.0, 1.0);
 		host.syncFrame(400.0, 320.0);
-		Rect? vis = be.scrollVisibleRectOf(vp);
-		Rect? vcf = be.nativeFrameOf(vpChild);
+		Rect? vis = be.shown.visibleRectOf(vp);
+		Rect? vcf = be.shown.frameOf(vpChild);
 		bool scrollOk = vis != null && vcf != null && Math.abs(vis.x - 32.0) < 1.0 && Math.abs(vis.y - 64.0) < 1.0 && Math.abs(vcf.x - 42.0) < 1.0 && Math.abs(vcf.y - 84.0) < 1.0;
 		// Direct CATransaction setFrame: writes with zero dangling transactions.
 		host.destroySubtree(box);

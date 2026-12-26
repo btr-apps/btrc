@@ -125,8 +125,10 @@ class Counted implements ITextMeasurer {
 	public i64 counted = 0;
 	const DrawnTextMeasurer drawn = DrawnTextMeasurer();
 	public Counted() {}
-	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) { self.measured += 1; return self.drawn.measure(label, text, fontSize); }
-	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) { self.counted += 1; return self.drawn.countLines(label, text, fontSize, width); }
+	@ui public f64 textScale { get => 1.0; }
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return self.drawn.sizeOfControl(tree, control); }
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) { self.measured += 1; return self.drawn.measure(label, text, font); }
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) { self.counted += 1; return self.drawn.countLines(label, text, font, width); }
 }
 
 void asked() {
@@ -143,7 +145,7 @@ void asked() {
 	}
 	Vector<(string, @ui Function<f64()>)> steps = [
 		("first", () => 200.0), ("the same", () => 200.0), ("narrower", () => 150.0), ("wide enough", () => 600.0), ("wider", () => 700.0), ("as before", () => 150.0),
-		("another text", () => { tree.setText(labels[1], "Short"); return 150.0; }), ("another font", () => { tree.setFontSize(labels[0], 20.0); return 150.0; }),
+		("another text", () => { tree.setText(labels[1], "Short"); return 150.0; }), ("another font", () => { tree.setFont(labels[0], TextFont(20.0)); return 150.0; }),
 		("a limit", () => { tree.setMostLines(labels[0], 1); return 150.0; }), ("another color", () => { tree.setOpacity(labels[0], 0.5); return 150.0; })
 	];
 	string told = "";

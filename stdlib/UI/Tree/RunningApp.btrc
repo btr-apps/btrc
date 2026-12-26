@@ -4,15 +4,18 @@ import Library.Commands.Commands;
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Text.ConsoleOutput;
 import Library.UI.Backends.UIBackend;
-import Library.UI.Services.Menu;
+import Library.UI.Services.{Menu, UIServices};
 import Library.UI.Tree.Session;
 import Library.UI.View.Window;
 
+/// A session, and what the app has said about its window.
 struct OpenSession {
 	const UISession session;
+	const Window window;
 
-	@noThrow OpenSession(@closes UISession session) {
+	@noThrow OpenSession(@closes UISession session, Window window) {
 		self.session = session;
+		self.window = window;
 	}
 }
 
@@ -20,15 +23,15 @@ struct OpenSession {
 class RunningApp implements IKeptByProgram {
 	private const IUIApplication system;
 	private const Commands commands = Commands();
-	private const @ui Function<Vector<Window>(Commands)> make;
-	private const @ui Function<void()>? atEnd;
+	private const Function<Vector<Window>(Commands)> make;
+	private const Function<void()>? atEnd;
 	private Vector<OpenSession> windows = [];
 	/// The window that a person used last.
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
 
-	RunningApp(IUIApplication system, @ui Function<Vector<Window>(Commands)> make, @ui Function<void()>? atEnd) {
+	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd) {
 		self.system = system;
 		self.make = make;
 		self.atEnd = atEnd;
@@ -50,10 +53,11 @@ class RunningApp implements IKeptByProgram {
 
 	private void openWindow(Window window) {
 		OpenedWindow place = self.system.openWindow(window.title, window.width, window.height);
-		OpenSession made = OpenSession(UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, null, place.theme, place.scale, isApple = self.system.isApple, commands = self.commands));
+		OpenSession made = OpenSession(UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = self.system.isApple, commands = self.commands), window);
 		UISession session = made.session;
 		self.windows.push(made);
 		session.app = self;
+		window.session = session;
 		window.mount(session.host);
 		session.sync();
 		place.backend.attachSession(session);
@@ -89,7 +93,7 @@ class RunningApp implements IKeptByProgram {
 		}
 		self.hasEnded = true;
 		try {
-			@ui Function<void()>? atEnd = self.atEnd;
+			Function<void()>? atEnd = self.atEnd;
 			if (atEnd != null) {
 				atEnd();
 			}
@@ -107,14 +111,20 @@ class RunningApp implements IKeptByProgram {
 }
 
 /// Starts an app on `system`, as `UI.run` says.
-void startApp(IUIApplication system, @ui Function<Vector<Window>(Commands)> make, @ui Function<void()>? atEnd) {
+void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd) {
+	useApplication(system);
 	RunningApp app = RunningApp(system, make, atEnd);
 	MainThread.keep(app);
 	MainThread.startThreads();
 	ConsoleOutput.useThread();
-	system.run(() => {
-		@weak(app)?.open();
-	}, () => {
-		@weak(app)?.end();
-	});
+	try {
+		system.run(() => {
+			@weak(app)?.open();
+		}, () => {
+			@weak(app)?.end();
+		});
+	} catch (IError error) {
+		MainThread.letGo(app);
+		throw error;
+	}
 }

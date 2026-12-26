@@ -220,7 +220,7 @@ void main() {
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
         self.none_wrong("Commands Geometry UI", """Commands.Command Commands.Commands Core.Collections.Handle Geometry.Rect
-                        UI.Backends.UIBackend UI.ControlCatalog UI.Layout.TextMeasurer UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.Session UI.Tree.ViewTree UI.View.View Geometry.Point""", """
+                        UI.Backends.UIBackend UI.ControlCatalog UI.Layout.FormLook UI.Layout.TextMeasurer UI.ThemeCatalog Image.Color UI.Tree.ControlHost UI.Tree.Session UI.Tree.ViewTree UI.View.View Geometry.Point""", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
 class Recorder implements IUIBackend {
 	public Map<Handle<View>, Rect> places = Map<Handle<View>, Rect>();
@@ -242,6 +242,7 @@ class Recorder implements IUIBackend {
 	public void attachSession(UISession? _session) {}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.count();
 		self.nodes.add(handle);
@@ -268,6 +269,8 @@ class Recorder implements IUIBackend {
 	}
 	public void endBatchArrange() {}
 	public void setThemeMode(ThemeMode mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
 	public void resizeSurface(f64 width, f64 height) {}
 	public void setBackingScale(f64 scale) {}
 }

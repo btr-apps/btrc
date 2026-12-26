@@ -1,0 +1,57 @@
+//! FormLook: how a system lays out a form: its margins, where the labels stand, and how far apart its parts are.
+
+import Library.Geometry.Rect;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+
+/// How a system lays out a form. The app only says which sections and rows there are, and what is in them.
+///
+/// A form is a node of the kind `Form`. Its sections are nodes of the kind `Section`, with their title, and a section has nodes of the
+/// kind `Row`. A row has a label and a control, or one view that takes the whole row. The heading is a label above its section. The
+/// backend draws what the system has around them: the background of the form, a rounded group behind a section, a card behind each
+/// row, and the lines between the rows. By its place among the children of its section it knows whether a row is the first or the last.
+public struct FormLook {
+	/// The room around all sections.
+	public const Insets margin;
+	/// How wide the sections get at most. In a wider form they stand in the middle.
+	public const f64 mostWidth;
+	/// The room between a section and what follows it.
+	public const f64 sectionGap;
+	public const Font headingFont;
+	public const Ink headingInk;
+	/// The room between a heading and its section, and how far the heading is moved in.
+	public const f64 headingGap;
+	public const f64 headingInset;
+	/// How high a row is at least, the room around what is in it, and the room between two rows.
+	public const f64 rowHeight;
+	public const Insets rowInsets;
+	public const f64 rowGap;
+	/// The share of a row that a control gets which likes to be as long as it can, such as a field or a slider. So these begin at the
+	/// same place in all rows. Any other control is as large as it likes, at the end of the row.
+	public const f64 controlShare;
+	/// In a form that is narrower than this, the label of such a long control stands above it. 0 for a system that never does that.
+	public const f64 stacksBelow;
+	/// How a button lies that has a row for itself: `Stretch` fills the row.
+	public const LayoutAlign buttonAlign;
+
+	public FormLook(Insets margin, f64 rowHeight, Insets rowInsets, f64 mostWidth = 600.0, f64 sectionGap = 20.0, Font headingFont = Font.Headline, Ink headingInk = Ink.TextPrimary, f64 headingGap = 8.0, f64 headingInset = 0.0, f64 rowGap = 0.0, f64 controlShare = 0.55, f64 stacksBelow = 320.0, LayoutAlign buttonAlign = LayoutAlign.Stretch) {
+		self.margin = margin;
+		self.mostWidth = mostWidth;
+		self.sectionGap = sectionGap;
+		self.headingFont = headingFont;
+		self.headingInk = headingInk;
+		self.headingGap = headingGap;
+		self.headingInset = headingInset;
+		self.rowHeight = rowHeight;
+		self.rowInsets = rowInsets;
+		self.rowGap = rowGap;
+		self.controlShare = controlShare;
+		self.stacksBelow = stacksBelow;
+		self.buttonAlign = buttonAlign;
+	}
+}
+
+/// How a form looks on a Mac and in a window that we draw: groups, as in the settings of macOS.
+public FormLook desktopFormLook() {
+	return FormLook(Insets.uniform(20.0), 36.0, Insets.symmetric(10.0, 4.0), headingInset = 10.0, buttonAlign = LayoutAlign.End);
+}

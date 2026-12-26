@@ -7,22 +7,7 @@
 name = "Library.UI"
 stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.UI.UIKit"]
 
-# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["macos"]
-file = "Services/AppKitServices.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados"]
-file = "Services/UIKitServices.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["linux", "windows", "android", "web"]
-file = "Services/FallbackServices.btrc"
+# The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
@@ -45,7 +30,7 @@ modules = [
 	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitControls.btrc", "Backends/UIKitDrawing.btrc",
 	"Backends/UIKitFrames.btrc", "Backends/UIKitInput.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
 	"Backends/UIKitPeers.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
-	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc",
+	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc", "Services/UIKitServices.btrc",
 ]
 
 [[platform.modules]]
@@ -61,6 +46,7 @@ modules = [
 	"Backends/AppKitWindow.btrc",
 	"Backends/AppKitKeys.btrc",
 	"Backends/AppKitInput.btrc",
+	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
