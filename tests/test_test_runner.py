@@ -81,6 +81,11 @@ i64 deeper(i64 level) {
 
 @test void warns() { Console.printError("this isn't right"); }
 
+@test void warnsAsItSays() {
+	Test.printsErrors(["this isn't right"]);
+	Console.printError("this isn't right");
+}
+
 i64 sumTo(i64 count) {
 	i64 sum = 0;
 	for (i64 i = 0; i < count; i += 1) { sum ^= i * i; }
@@ -173,7 +178,7 @@ class TestRunner(unittest.TestCase):
 
     def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
         self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)
-        self.assertRegex(self.lines[-1], r"^9 passed, 7 failed, 1 ran nowhere, in ")
+        self.assertRegex(self.lines[-1], r"^10 passed, 7 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "needsTwoSystems")
         self.assertEqual((code, lines[-1].split(", in ")[0]), (3, "0 passed, 0 failed, 1 ran nowhere"))
         code, lines = self.run_tests("Right", "needsAScreen", "--without", "Window")
@@ -182,9 +187,9 @@ class TestRunner(unittest.TestCase):
     def test_an_unchanged_program_runs_again_only_where_it_failed_or_needs_something(self):
         code, lines = self.run_tests("Right")
         self.assertEqual(code, 1)
-        self.assertRegex(lines[-1], r"^8 passed \(6 of them before, with the same program\), 5 failed, 1 ran nowhere, in ")
+        self.assertRegex(lines[-1], r"^9 passed \(7 of them before, with the same program\), 5 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "--all")
-        self.assertRegex(lines[-1], r"^8 passed, 5 failed, 1 ran nowhere, in ")
+        self.assertRegex(lines[-1], r"^9 passed, 5 failed, 1 ran nowhere, in ")
         (self.folder / "Right" / "data" / "word.txt").write_text("other")
         self.addCleanup((self.folder / "Right" / "data" / "word.txt").write_text, "hello")
         code, lines = self.run_tests("Right")

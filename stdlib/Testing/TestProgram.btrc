@@ -38,8 +38,8 @@ public class TestProgram {
 	}
 
 	/// Runs one test for a runner that reads the records.
-	private static void runForRunner(TestCase test) {
-		TestRecords.write({"test": JSONValue.Text(test.fullName)});
+	private static void runForRunner(TestCase test, bool several) {
+		TestRecords.begin(test.fullName, several);
 		i64? start = Measure.nanos();
 		TestEnd end = TestProgram.endOf(test);
 		Map<string, JSONValue> record = {"nanos": Measure.json(Measure.between(start, Measure.nanos()))};
@@ -107,7 +107,7 @@ public class TestProgram {
 			TestRecords.start(missing);
 			Vector<TestCase> named = tests.filter((test) => names.contains(test.fullName));
 			for test in named {
-				TestProgram.runForRunner(test);
+				TestProgram.runForRunner(test, names.length > 1);
 			}
 			return named.length == names.length ? 0 : 1;
 		}

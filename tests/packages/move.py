@@ -222,8 +222,10 @@ def program(test: Literal, made: Made, name: str) -> Program:
         new.function = f"{new.function[:found.start()]}{found[1]} {name}(){new.function[found.end():]}".strip("\n")
     if not made.errors:
         head, _, body = new.function.partition("{")
-        list_ = wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in made.printed])
-        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in NEEDS.get(test.name, ())) + f"\tTest.prints([{list_}]);\n"
+        list_, warned = (wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in lines])
+                         for lines in (made.printed, made.warned))
+        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in ["Files"] * bool(made.data) + NEEDS.get(test.name, [])) + f"\tTest.prints([{list_}]);\n"
+        first += f"\tTest.printsErrors([{warned}]);\n" if made.warned else ""
         new.function = f"@test {head.lstrip()}{{\n{first}{body.lstrip(chr(10))}"
         if not body.startswith("\n"):  # `void main() { ... }` on one line
             new.function = f"@test {head.lstrip()}{{\n{first}\t{body.strip().removesuffix('}').strip()}\n}}"
@@ -483,7 +485,7 @@ def main(package: str, files: list[str]) -> None:
 def digest(test: Literal) -> str:
     """What a test builds and expects, and what the moved one needs."""
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
-             each.errors, each.printed, each.code, each.data) for each in test.made]
+             each.errors, each.printed, each.warned, each.code, each.data) for each in test.made]
     return hashlib.sha256(repr((made, NEEDS.get(test.name))).encode()).hexdigest()[:16]
 
 

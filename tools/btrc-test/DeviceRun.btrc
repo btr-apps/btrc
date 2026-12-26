@@ -163,7 +163,15 @@ struct DeviceRun {
 
 	/// The tests that a program ran, from what it printed and what the bridge said about its end.
 	private Vector<TestOutcome> read(string output, JSONNode answer, string? late) {
-		string errors = answer["errors"].textOr("");
+		Map<string, string> errors = {};
+		string lastErrors = answer["errors"].textOr("");
+		for part in lastErrors.split(MARK).sliceFrom(1) {
+			i64 line = part.indexOf("\n");
+			if (line >= 0) {
+				lastErrors = part.sliceFrom(line + 1);
+				errors[JSON.read(part.slice(0, line)).text] = lastErrors;
+			}
+		}
 		i32 exitCode = i32(answer["exit"].integerOr(0));
 		Vector<TestOutcome> outcomes = [];
 		Vector<string> parts = output.split(MARK);
@@ -180,7 +188,8 @@ struct DeviceRun {
 			}
 			bool isLast = at == parts.length;
 			string text = f"{MARK}{string.join(parts.slice(first, at), MARK)}";
-			TestOutcome outcome = TestOutcome.read(self.package, name, ProcessText(text, isLast ? errors : "", isLast ? exitCode : 0, 0), 0);
+			string? own = isLast ? lastErrors : errors[name];
+			TestOutcome outcome = TestOutcome.read(self.package, name, ProcessText(text, own != null ? own : "", isLast ? exitCode : 0, 0), 0);
 			switch (outcome.result) {
 				case TestResult.Failed(why):
 					outcomes.push(self.failed(name, isLast && late != null ? late : why, outcome.output));

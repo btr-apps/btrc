@@ -46,6 +46,7 @@ class Made:
     line: int
     errors: list[str] | None = None
     printed: list[str] | None = None
+    warned: list[str] = field(default_factory=list)  # the lines on its error output
     code: int = 0
     comment: list[str] = field(default_factory=list)
     data: dict[str, bytes] = field(default_factory=dict)  # the files that Python made for the program, by path below `room`
@@ -99,9 +100,10 @@ class Errors(list):
 
 class Lines(list):
     made: Made
+    isError = False
 
     def __eq__(self, other):
-        self.made.printed = [str(each) for each in other]
+        setattr(self.made, "warned" if self.isError else "printed", [str(each) for each in other])
         return True
 
     __hash__ = None
@@ -116,7 +118,7 @@ class Output(str):
 
     def lines(self):
         lines = Lines()
-        lines.made = Made("", {}, [], [], 0, printed=[]) if self.isError else self.made
+        lines.made, lines.isError = self.made, self.isError
         return lines
 
     def splitlines(self, *_):
@@ -134,10 +136,7 @@ class Output(str):
         return self
 
     def __eq__(self, other):
-        if self.isError:
-            return not other or refuse("wants a text on the error stream")
-        self.made.printed = (other.decode() if isinstance(other, bytes) else str(other)).splitlines()
-        return True
+        return self.lines() == (other.decode() if isinstance(other, bytes) else str(other)).splitlines()
 
     __hash__ = None
     __ne__ = lambda self, other: refuse("wants another output than some")

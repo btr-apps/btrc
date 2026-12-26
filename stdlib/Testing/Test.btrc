@@ -110,6 +110,14 @@ class TestRecords {
 		}
 	}
 
+	/// Begins a test. If the program runs `several`, its error output says so too, because nothing else tells there which test wrote it.
+	static void begin(string test, bool several) {
+		TestRecords.write({"test": JSONValue.Text(test)});
+		if (several) {
+			Console.printError(f"{TestRecords.MARK}{JSON.stringify(JSONValue.Text(test))}");
+		}
+	}
+
 	static bool lacks(TestNeed need) {
 		return (TestRecords.missing & TestRecords.bitOf(need)) != 0;
 	}
@@ -129,11 +137,13 @@ class TestRecords {
 /// ```
 public class Test {
 	/// Says that the test can only run where `need` is, and ends it elsewhere with a `TestNeedError`. It is the first line of the
-	/// test, and there is one for each need. `btrc-build test` runs such a test each time, since what it tests isn't all in the
-	/// program.
+	/// test, and there is one for each need. `btrc-build test` runs a test each time that needs what a system can have or not, such
+	/// as a GPU, since what it tests isn't all in the program.
 	public static void needs(TestNeed need) {
-		TestRecords.write({"needs": JSONValue.Text(nameOf(need))});
 		bool? system = systemHas(need);
+		if (system != true) {
+			TestRecords.write({"needs": JSONValue.Text(nameOf(need))});
+		}
 		if (system == false || TestRecords.lacks(need)) {
 			throw TestNeedError(need);
 		}
@@ -143,5 +153,11 @@ public class Test {
 	/// lines of destructors too.
 	public static void prints(Vector<string> lines) {
 		TestRecords.write({"prints": JSONValue.Array(lines.map((line) => JSONValue.Text(line)))});
+	}
+
+	/// Says which lines the test writes to its error output, such as those of a command that fails while its window closes. A test
+	/// that writes any without saying so fails.
+	public static void printsErrors(Vector<string> lines) {
+		TestRecords.write({"printsErrors": JSONValue.Array(lines.map((line) => JSONValue.Text(line)))});
 	}
 }

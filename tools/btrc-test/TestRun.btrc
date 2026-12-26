@@ -70,6 +70,7 @@ struct TestOutcome {
 	static TestOutcome read(i64 package, string name, ProcessText ended, i64 nanos) {
 		StringBuilder own = StringBuilder();
 		Vector<string>? expected = null;
+		Vector<string> expectedErrors = [];
 		Vector<string> needs = [];
 		string end = "";
 		string why = "";
@@ -88,11 +89,9 @@ struct TestOutcome {
 					case "needs":
 						needs.push(field.value.text);
 					case "prints":
-						Vector<string> lines = [];
-						for each in field.value.items {
-							lines.push(each.text);
-						}
-						expected = lines;
+						expected = textsOf(field.value);
+					case "printsErrors":
+						expectedErrors = textsOf(field.value);
 					case "ended":
 						end = field.value.text;
 					case "why":
@@ -114,14 +113,26 @@ struct TestOutcome {
 		} else if (ended.exitCode != 0 || ended.signal != 0 || end.isEmpty) {
 			string how = ended.signal != 0 ? f"signal {ended.signal} ended it" : f"it ended with exit code {ended.exitCode}";
 			result = TestResult.Failed(errors.trim().isEmpty ? how : f"{how}: {errors.trim()}");
-		} else if (!errors.trim().isEmpty) {
-			result = TestResult.Failed(f"it writes to its error output: {errors.trim()}");
-		} else if (expected != null) {
-			string? other = difference(linesOf(printed), expected);
-			result = other == null ? TestResult.Passed : TestResult.Failed(other);
+		} else {
+			string? other = expected == null ? null : difference(linesOf(printed), expected);
+			string? otherError = difference(linesOf(errors), expectedErrors);
+			if (other != null) {
+				result = TestResult.Failed(other);
+			} else if (otherError != null) {
+				result = TestResult.Failed(expectedErrors.isEmpty ? f"it writes to its error output: {errors.trim()}" : f"on its error output, {otherError}");
+			}
 		}
 		return TestOutcome(package, name, result, took, errors.isEmpty ? printed : f"{printed}{errors}", string.join(needs, ","));
 	}
+}
+
+/// The texts of a list in a record.
+Vector<string> textsOf(JSONNode list) {
+	Vector<string> texts = [];
+	for each in list.items {
+		texts.push(each.text);
+	}
+	return texts;
 }
 
 /// The lines of a text. A line end at its end starts no other one.
