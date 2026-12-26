@@ -13,14 +13,16 @@ const i64 DEFLATE_FULL_BLOCK = 16384;
 /// several, and the result doesn't depend on whether they do.
 const i64 DEFLATE_PART_BYTES = 1048576;
 /// At how many earlier places to look for a copy, and for a better one that begins a byte later.
-const i64 DEFLATE_ATTEMPTS = 12;
+const i64 DEFLATE_ATTEMPTS = 16;
 const i64 DEFLATE_LATER_ATTEMPTS = 4;
+/// A copy of this many bytes is taken without a look for a better one that begins later.
+const i64 DEFLATE_FAIR_COPY = 8;
 /// About how many bits a copy takes, to know from how many bytes on one pays off.
 const i64 DEFLATE_COPY_BITS = 10;
 /// Where nothing is found, a copy is still looked for at every eighth byte.
 const i64 DEFLATE_MAX_STEP = 8;
-/// After each look at this many bytes the encoder decides whether copies are worth it. If they saved less than one bit in 12, as in a photo,
-/// the next bytes are taken as they are: as many at first, and twice as many each time, up to `DEFLATE_MOST_SKIPPED`.
+/// After each look at this many bytes the encoder decides whether copies are worth it. If they saved less than one bit in 12, as in many
+/// photos, the next bytes are taken as they are: as many at first, and twice as many each time, up to `DEFLATE_MOST_SKIPPED`.
 const i64 DEFLATE_LOOK_BYTES = 2048;
 const i64 DEFLATE_LEAST_SAVING = 12;
 const i64 DEFLATE_MOST_SKIPPED = 30720;
@@ -51,29 +53,15 @@ class DeflateEncoder {
 	private const PrefixEncoder lengthCode = PrefixEncoder(DEFLATE_CODE_LENGTHS);
 
 	/// For `input`, whose first bytes can be ones that the reader has already.
-	DeflateEncoder(const MemoryRange<u8> input, BitWriter out) {
+	DeflateEncoder(const MemoryRange<u8> input) {
 		self.input = input;
-		self.out = out;
+		self.out = BitWriter(input.length / 2 + 64);
 		self.finder = CopyFinder(input);
 		self.symbols = MemoryRange.allocate<u32>(Math.min(input.length, DEFLATE_MOST_SYMBOLS));
 	}
 
-	/// Compresses all of `input` into `out`, one part after the other.
-	static void encode(const MemoryRange<u8> input, BitWriter out) {
-		i64 at = 0;
-		while (true) {
-			i64 end = Math.min(input.length, at + DEFLATE_PART_BYTES);
-			i64 known = Math.min(at, INFLATE_WINDOW_BYTES);
-			DeflateEncoder(input.subrange(at - known, known + end - at), out).encodeFrom(known, end == input.length);
-			if (end == input.length) {
-				return;
-			}
-			at = end;
-		}
-	}
-
-	/// Compresses the input from `begin` on. If more parts follow, this one ends with a whole byte, so that the next one can begin.
-	void encodeFrom(i64 begin, bool isLast) {
+	/// The input from `begin` on, compressed. If more parts follow, this one ends with a whole byte, so that the next one can begin.
+	@exclusive MemoryRange<u8> encodeFrom(i64 begin, bool isLast) {
 		self.finder.remember(0, begin);
 		i64 at = begin;
 		bool isFirst = true;
@@ -95,6 +83,7 @@ class DeflateEncoder {
 		if (!isLast) {
 			self.writeStored(MemoryRange.allocate<u8>(0), false);
 		}
+		return self.out.finishLSB();
 	}
 
 	/// Works out how many bits each symbol will take about, before the bytes from `begin` to `end` are looked at.
@@ -185,7 +174,7 @@ class DeflateEncoder {
 				copy = finder.find(at, DEFLATE_MIN_COPY - 1, DEFLATE_ATTEMPTS);
 				i64 tried = at + 1;
 				// A copy from the next byte on may save more.
-				while (copy != 0 && i64(copy & DEFLATE_LENGTH_MASK) < DEFLATE_GOOD_COPY && tried < end) {
+				while (copy != 0 && i64(copy & DEFLATE_LENGTH_MASK) < DEFLATE_FAIR_COPY && tried < end) {
 					u32 later = finder.find(tried, i64(copy & DEFLATE_LENGTH_MASK), DEFLATE_LATER_ATTEMPTS);
 					tried += 1;
 					if (later == 0) {

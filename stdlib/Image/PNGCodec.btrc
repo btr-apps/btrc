@@ -1,8 +1,8 @@
 //! PNGCodec: pure-btrc PNG encoder and decoder with all 5 scanline filters, CRC-32/Adler-32 checks, and zip-bomb bounds.
 
-import Library.Core.Bytes.{Bytes, ByteWriter};
-import Library.Core.Compression.Zlib;
-import Library.Image.{ColorSpace, Image, ImageHeaders, PixelFormat, PNGChunks, PNGDecoder, PNGFilters};
+import Library.Core.Bytes.{Bytes, ByteStream};
+import Library.Core.Concurrency.Progress;
+import Library.Image.{Image, ImageHeaders, PNGChunks, PNGDecoder, PNGWriter};
 
 /// Public PNG encoder scanline filter selection strategy.
 public enum PNGFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
@@ -12,52 +12,53 @@ public class PNGCodec {
 	/// Encodes an image of 8 or 16 bits into a PNG byte stream that says what its colors are: with an
 	/// `sRGB` or `cICP` chunk or a profile. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
 	/// An image that is stored sideways is turned.
-	public static MemoryRange<u8> encode(Image image, PNGFilterMode filterMode = PNGFilterMode.Adaptive) {
-		Image img = image.upright().forFile();
-		PixelFormat format = img.format;
-		if (format.isFloat || format.isBlueFirst) {
-			throw InvalidArgumentError(f"a PNG has whole numbers of 8 or 16 bits with red first, not {format.name}: convert the image with toFormat");
-		}
-		PNGColorType colorType = format.channels == 1 ? PNGColorType.Gray : (format.channels == 2 ? PNGColorType.GrayAlpha : (format.channels == 3 ? PNGColorType.RGB : PNGColorType.RGBA));
-		bool isDeep = format.bitDepth == 16;
-		i64 bpp = format.bytesPerPixel;
-		i64 w = img.width;
-		i64 h = img.height;
-		i64 rowBytes = w * bpp;
-		i64 scanlineLen = rowBytes + 1;
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(scanlineLen * h);
-		Vector<MemoryRange<u8>> swapped = [MemoryRange.allocate<u8>(isDeep ? rowBytes : 0), MemoryRange.allocate<u8>(isDeep ? rowBytes : 0)];
-		PNGFilters filters = PNGFilters(rowBytes, bpp);
+	///
+	/// This is for small images, such as icons: it works on one thread, and the caller waits for it. An app saves a photo in the background,
+	/// where `encodeOnThreads` makes the same file. `Background.progress` is for the window's progress bar and `Background.cancel` for its
+	/// Cancel button:
+	///
+	/// ```btrc
+	/// import Library.Core.Concurrency.{AtomicSlot, MainQueue};
+	/// import Library.Core.Reactive.Background;
+	/// import Library.Image.{Image, PNGCodec};
+	///
+	/// void main() {
+	/// 	Image photo = Image.allocate(640, 480);
+	/// 	Background<MemoryRange<u8>?> saving = Background<MemoryRange<u8>?>(null);
+	/// 	AtomicSlot<Image> copy = AtomicSlot<Image>(photo.clone());
+	/// 	Run run = saving.runWithProgress((progress) => PNGCodec.encodeOnThreads(copy.take(), progress = progress), (file) => {
+	/// 		if (file != null) { Console.print(PNGCodec.decode(file).width); } // => 640
+	/// 	});
+	/// 	while (!run.isDone) { MainThread.waitForValues(1000000000); }
+	/// }
+	/// ```
+	///
+	/// The copy lets the app go on changing the photo. An app that doesn't need the photo any more gives it to the slot without one.
+	@exclusive public static MemoryRange<u8> encode(Image image, PNGFilterMode filterMode = PNGFilterMode.Adaptive) {
+		PNGWriter writer = PNGCodec.writerFor(image, filterMode);
+		writer.addAll();
+		return writer.out.take();
+	}
+
+	/// The same file as `encode` gives, made on all processors. `progress` hears of each megabyte of pixels, and can end the work.
+	@exclusive @blocking(spawn, threadWait) public static MemoryRange<u8> encodeOnThreads(Image image, PNGFilterMode filterMode = PNGFilterMode.Adaptive, Progress? progress = null) {
+		PNGWriter writer = PNGCodec.writerFor(image, filterMode);
+		writer.addAllOnThreads(progress, () => {});
+		return writer.out.take();
+	}
+
+	/// Writes that file to a stream while the rest is still being made. So it takes a few megabytes for each processor, however large the
+	/// image is.
+	@blocking(io, spawn, threadWait) public static void writeOnThreads(Image image, IByteStream stream, PNGFilterMode filterMode = PNGFilterMode.Adaptive, Progress? progress = null) {
+		PNGWriter writer = PNGCodec.writerFor(image, filterMode);
+		writer.addAllOnThreads(progress, () => {
+			stream.writeAll(writer.out.take());
+		});
+	}
+
+	private static PNGWriter writerFor(Image image, PNGFilterMode filterMode) {
 		// `Adaptive` is none of the format's filters.
-		PNGWireFilter? fixedFilter = PNGWireFilter.of(u8(filterMode));
-		MemoryRange<u8> nothing = MemoryRange.allocate<u8>(rowBytes);
-
-		for (i64 y = 0; y < h; y += 1) {
-			MemoryRange<u8> cur = img.bytes.subrange(y * rowBytes, rowBytes);
-			MemoryRange<u8> above = y > 0 ? img.bytes.subrange((y - 1) * rowBytes, rowBytes) : nothing;
-			if (isDeep) {
-				// A file has the high byte of 16 bits first.
-				above = swapped[(y + 1) % 2];
-				cur = swapped[y % 2];
-				for (i64 i = 0; i + 1 < rowBytes; i += 2) {
-					cur[i] = img.bytes[y * rowBytes + i + 1];
-					cur[i + 1] = img.bytes[y * rowBytes + i];
-				}
-			}
-			i64 start = y * scanlineLen;
-			raw[start] = u8(filters.write(cur, above, fixedFilter, raw.subrange(start + 1, rowBytes)));
-		}
-
-		MemoryRange<u8> idat = Zlib.compress(raw);
-		ByteWriter out = ByteWriter(idat.length + 64);
-		out.write(PNGSignature());
-		MemoryRange<u8> header = MemoryRange.allocate<u8>(Bytes.sizeOf<PNGHeader>());
-		header.write(0, PNGHeader(u32(w), u32(h), isDeep ? 16 : 8, u8(colorType)));
-		writePNGChunk(out, PNGChunkType.IHDR, header);
-		PNGColor.write(out, img);
-		writePNGChunk(out, PNGChunkType.IDAT, idat);
-		writePNGChunk(out, PNGChunkType.IEND, MemoryRange.allocate<u8>(0));
-		return out.toMemoryRange();
+		return PNGWriter(image.upright().forFile(), PNGWireFilter.of(u8(filterMode)));
 	}
 
 	/// Whether `bytes` start like a PNG. The rest of its signature shows whether the file was changed on the way, as text is, and

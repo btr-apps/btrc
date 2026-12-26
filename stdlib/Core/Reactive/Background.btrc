@@ -21,7 +21,7 @@
 //! and doesn't know who shows its result.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{JobQueue, MainQueue, Pool};
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue, Pool, Progress};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Reactive.State;
@@ -122,11 +122,32 @@ public class Run {
 	}
 }
 
-struct BackgroundWork<T> {
-	@send Function<T()> make;
+/// How much of a piece of work is done. The work writes it as often as it likes, and at most one message is on its way.
+class BackgroundShare {
+	Atomic<f64> done = Atomic<f64>(0.0);
+	Atomic<bool> isSent = Atomic<bool>(false);
+
+	BackgroundShare() {}
+
+	/// Returns whether a message has to go to the main thread. Without one, the last is still on its way and brings this share too: all
+	/// threads see these steps and those of `take` in one order.
+	@send bool put(f64 share) {
+		self.done.set(share, MemoryOrder.SequentiallyConsistent);
+		return self.isSent.trySet(false, true, MemoryOrder.SequentiallyConsistent);
+	}
+
+	f64 take() {
+		self.isSent.set(false, MemoryOrder.SequentiallyConsistent);
+		return self.done.get(MemoryOrder.SequentiallyConsistent);
+	}
 }
 
-/// What came of the work: a value, or an error.
+struct BackgroundWork<T> {
+	@send Function<T(Progress)> make;
+	Progress progress;
+}
+
+/// What came of the work: a value, or an error. Neither if there's only a new share that is done.
 struct BackgroundResult<T> {
 	i64 generation;
 	Kept<T>? made;
@@ -142,6 +163,9 @@ public class Background<T> {
 	private State<T> result;
 	private State<bool> running = State(false);
 	private State<string> problem = State("");
+	private State<f64> share = State(0.0);
+	private BackgroundShare news = BackgroundShare();
+	private Progress? working = null;
 	private JobPriority priority;
 	private JobGroup group;
 	/// Not a `JobQueue`, whose constructor starts threads: a handler can make a `Background` too.
@@ -165,7 +189,7 @@ public class Background<T> {
 			Kept<T>? made = null;
 			string error = "";
 			try {
-				made = Kept<T>(work.make());
+				made = Kept<T>(work.make(work.progress));
 			} catch (IError failed) {
 				error = failed.message();
 				error = error == "" ? "the work failed" : error;
@@ -191,6 +215,9 @@ public class Background<T> {
 	/// Why the newest work failed, or "".
 	public string error { get => self.problem.value; }
 
+	/// How much of the newest work is done, from 0 to 1, as the work of `runWithProgress` says.
+	public f64 progress { get => self.share.value; }
+
 	/// The value, without following it.
 	public T peek() {
 		return self.result.peek();
@@ -204,6 +231,35 @@ public class Background<T> {
 	/// one has to call `MainThread.waitForValues`, also for work whose value it doesn't need. `main` doesn't wait for work when
 	/// it returns. If nothing has ever looked, the program says on the standard error how much of its work never ran.
 	public Run run(@send Function<T()> work, @ui Function<void(T)>? done = null) {
+		return self.runWithProgress((_progress) => work(), done);
+	}
+
+	/// The same for work that says how much of it is done, for `progress`. It ends at its next `report` when it's canceled, or when newer
+	/// work replaces it. An object that the app goes on changing is copied for the work, which takes the copy out of a slot:
+	///
+	/// ```btrc
+	/// import Library.Core.Concurrency.{AtomicSlot, MainQueue};
+	/// import Library.Core.Reactive.Background;
+	///
+	/// void main() {
+	/// 	Background<i64> sum = Background(0);
+	/// 	Vector<i64> numbers = [1, 2, 3, 4];
+	/// 	AtomicSlot<Vector<i64>> copy = AtomicSlot<Vector<i64>>(numbers.clone());
+	/// 	Run adding = sum.runWithProgress((progress) => {
+	/// 		i64 made = 0;
+	/// 		Vector<i64> own = copy.take();
+	/// 		for (i64 i = 0; i < own.length; i += 1) {
+	/// 			made += own[i];
+	/// 			progress.report(f64(i + 1) / f64(own.length));
+	/// 		}
+	/// 		return made;
+	/// 	});
+	/// 	numbers.push(5);
+	/// 	while (!adding.isDone) { MainThread.waitForValues(1000000000); }
+	/// 	Console.print(f"{sum.value} {sum.progress}"); // => 10 1
+	/// }
+	/// ```
+	public Run runWithProgress(@send Function<T(Progress)> work, @ui Function<void(T)>? done = null) {
 		Run? before = self.current;
 		Run run = Run();
 		self.takeBack();
@@ -212,7 +268,17 @@ public class Background<T> {
 		self.done = done;
 		self.running.value = true;
 		self.problem.value = "";
-		self.job = self.jobs.add(BackgroundWork<T>(work), scoreOf(self.priority, 0), 0, generation);
+		self.share.value = 0.0;
+		BackgroundShare news = BackgroundShare();
+		MainSender<BackgroundResult<T>> sender = self.results.sender;
+		Progress progress = Progress((share) => {
+			if (news.put(share)) {
+				sender.send(BackgroundResult<T>(generation, null, ""));
+			}
+		});
+		self.news = news;
+		self.working = progress;
+		self.job = self.jobs.add(BackgroundWork<T>(work, progress), scoreOf(self.priority, 0), 0, generation);
 		if (self.job.isNone) {
 			self.take(BackgroundResult<T>(generation, null, "there is no room for more work in the background"));
 		} else {
@@ -223,6 +289,8 @@ public class Background<T> {
 	}
 
 	private void takeBack() {
+		self.working?.cancel();
+		self.working = null;
 		if (self.jobs.cancel(self.job)) {
 			Pool.ready().countUnstarted(-1);
 		}
@@ -247,8 +315,13 @@ public class Background<T> {
 		if (run == null || result.generation != self.group.generation(0)) {
 			return;
 		}
+		if (result.made == null && result.error == "") {
+			self.share.value = self.news.take();
+			return;
+		}
 		@ui Function<void(T)>? done = self.done;
 		self.current = null;
+		self.working = null;
 		self.done = null;
 		self.running.value = false;
 		string error = result.error;
@@ -266,6 +339,7 @@ public class Background<T> {
 	}
 
 	public ~Background() {
+		self.working?.cancel();
 		self.jobs.close();
 		try {
 			self.current?.end(ENDED, isCanceled = true);

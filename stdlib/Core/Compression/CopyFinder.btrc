@@ -3,6 +3,7 @@
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Compression.{CodeRange, Inflater};
 import Library.Core.Math;
+import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
 
 /// The format has copies of 3 bytes too, but these seldom take fewer bits than the bytes themselves.
@@ -13,8 +14,6 @@ const i64 DEFLATE_GOOD_COPY = 32;
 /// `skip` keeps every so many places, and looks for a repetition after so many bytes.
 const i64 DEFLATE_KEPT_STEP = 16;
 const i64 DEFLATE_SKIPPED_BYTES = 256;
-/// The bits of the first so many bytes of a copy are added up one by one.
-const i64 DEFLATE_COUNTED_BYTES = 8;
 /// About how many bits the codes for the length and the distance of a copy take, as long as nothing better is known.
 const i64 DEFLATE_LENGTH_BITS = 6;
 const i64 DEFLATE_DISTANCE_BITS = 4;
@@ -29,6 +28,8 @@ const u64 DEFLATE_NEAR_SHIFT = 32;
 /// The places of an input by the bytes that begin there, up to 32 KiB back.
 class CopyFinder {
 	private const MemoryRange<u8> input;
+	// All tables have a power of two of places, so an index of which only the bits below that are left is always inside.
+
 	/// The last place whose first bytes have each hash, and for each place in the window the one before it with the same hash. A place keeps
 	/// its low 16 bits. One that is too old or was never written does no harm: `find` compares the bytes there.
 	private MemoryRange<u16> last;
@@ -105,31 +106,33 @@ class CopyFinder {
 	}
 
 	/// Keeps the places from `begin` to `end` for `find`.
-	void remember(i64 begin, i64 end) {
+	@noThrow void remember(i64 begin, i64 end) {
 		const MemoryRange<u8> input = self.input;
+		Address<u8> bytes = input.address;
 		MemoryRange<u16> last = self.last;
 		MemoryRange<u16> earlier = self.earlier;
 		MemoryRange<u16> near = self.near;
 		i64 count = last.length;
-		if (count < 1 || earlier.length != count || near.length != count) {
+		if (begin < 0 || count < 1 || earlier.length != count || near.length != count) {
 			return;
 		}
 		u64 shift = self.hashShift;
+		// All places before `stop` have a whole word after them, so nothing checks where it reads.
 		i64 stop = Math.min(end, input.length - INFLATE_WORD_BYTES + 1);
 		if (!self.hasNear) {
 			for (i64 at = begin; at < stop; at += 1) {
-				i64 hash = CopyFinder.hashOf(Bytes.readU64LE(input, at), shift) & (count - 1);
-				earlier[at & (count - 1)] = last[hash];
-				last[hash] = u16(at & 65535);
+				i64 hash = CopyFinder.hashOf(Bytes.load<u64>(bytes, at), shift) & (count - 1);
+				earlier.setUnchecked(at & (count - 1), last.getUnchecked(hash));
+				last.setUnchecked(hash, u16(at & 65535));
 			}
 			return;
 		}
 		for (i64 at = begin; at < stop; at += 1) {
-			u64 word = Bytes.readU64LE(input, at);
+			u64 word = Bytes.load<u64>(bytes, at);
 			i64 hash = CopyFinder.hashOf(word, shift) & (count - 1);
-			earlier[at & (count - 1)] = last[hash];
-			last[hash] = u16(at & 65535);
-			near[CopyFinder.hashOf(word, DEFLATE_NEAR_SHIFT) & (count - 1)] = u16(at & 65535);
+			earlier.setUnchecked(at & (count - 1), last.getUnchecked(hash));
+			last.setUnchecked(hash, u16(at & 65535));
+			near.setUnchecked(CopyFinder.hashOf(word, DEFLATE_NEAR_SHIFT) & (count - 1), u16(at & 65535));
 		}
 	}
 
@@ -148,7 +151,7 @@ class CopyFinder {
 				i64 distance = (place - before) & 65535;
 				if (distance > 0 && distance <= Math.min(place, INFLATE_WINDOW_BYTES) && Bytes.readU64LE(input, place - distance) == word) {
 					i64 most = Math.min(input.length - place, DEFLATE_GOOD_COPY);
-					if (CopyFinder.sameBytes(input, place - distance, place, most) == DEFLATE_GOOD_COPY) {
+					if (CopyFinder.sameBytes(input.address, place - distance, place, most) == DEFLATE_GOOD_COPY) {
 						return place;
 					}
 				}
@@ -163,24 +166,28 @@ class CopyFinder {
 
 	/// The copy for the bytes from `at` on that saves the most bits, as a symbol, or 0 if none has more than `least` bytes and saves more than
 	/// `saved`. It looks at the last `attempts` places with the same hash, and keeps `at` for the next ones.
-	u32 find(i64 at, i64 least, i64 attempts) {
+	@noThrow u32 find(i64 at, i64 least, i64 attempts) {
 		const MemoryRange<u8> input = self.input;
 		MemoryRange<u16> last = self.last;
 		MemoryRange<u16> earlier = self.earlier;
+		MemoryRange<u16> near = self.near;
 		i64 count = last.length;
-		if (count < 1 || earlier.length != count || at > input.length - INFLATE_WORD_BYTES) {
+		if (count < 1 || earlier.length != count || near.length != count || at < 0 || at > input.length - INFLATE_WORD_BYTES || least < DEFLATE_MIN_COPY - 1) {
 			return 0;
 		}
-		u64 word = Bytes.readU64LE(input, at);
+		// From here on nothing checks where it reads: a copy begins at most `at` bytes before `at`, and has at most `longest` bytes, which end
+		// in the input. The word at `at` does so too.
+		Address<u8> bytes = input.address;
+		u64 word = Bytes.load<u64>(bytes, at);
 		i64 hash = CopyFinder.hashOf(word, self.hashShift) & (count - 1);
-		u16 place = last[hash];
-		earlier[at & (count - 1)] = place;
-		last[hash] = u16(at & 65535);
+		u16 place = last.getUnchecked(hash);
+		earlier.setUnchecked(at & (count - 1), place);
+		last.setUnchecked(hash, u16(at & 65535));
 		i64 nearest = 0;
 		if (self.hasNear) {
 			hash = CopyFinder.hashOf(word, DEFLATE_NEAR_SHIFT) & (count - 1);
-			nearest = (at - i64(self.near[hash])) & 65535;
-			self.near[hash] = u16(at & 65535);
+			nearest = (at - i64(near.getUnchecked(hash))) & 65535;
+			near.setUnchecked(hash, u16(at & 65535));
 		}
 		i64 longest = Math.min(input.length - at, DEFLATE_MAX_COPY);
 		i64 best = least;
@@ -188,7 +195,9 @@ class CopyFinder {
 			return 0;
 		}
 		// A longer copy ends in these four bytes.
-		u32 ending = Bytes.readU32LE(input, at + best - 3);
+		u32 ending = Bytes.load<u32>(bytes, at + best - 3);
+		// About how many bits the first eight bytes take by themselves, or -1 as long as nobody has asked.
+		i64 plain = -1;
 		i64 farthest = Math.min(at, INFLATE_WINDOW_BYTES);
 		i64 distance = 0;
 		u32 found = 0;
@@ -198,18 +207,19 @@ class CopyFinder {
 				break;
 			}
 			distance = next;
-			if (Bytes.readU32LE(input, at - distance + best - 3) == ending) {
-				i64 length = CopyFinder.sameBytes(input, at - distance, at, longest);
-				if (length > best && self.isBetter(at, length, distance)) {
+			if (Bytes.load<u32>(bytes, at - distance + best - 3) == ending) {
+				i64 length = CopyFinder.sameBytes(bytes, at - distance, at, longest);
+				plain = plain < 0 ? self.plainBits(word) : plain;
+				if (length > best && self.isBetter(word, plain, length, distance)) {
 					best = length;
 					found = (u32(distance) << DEFLATE_DISTANCE_SHIFT) | u32(length);
 					if (length >= DEFLATE_GOOD_COPY || length == longest) {
 						return found;
 					}
-					ending = Bytes.readU32LE(input, at + best - 3);
+					ending = Bytes.load<u32>(bytes, at + best - 3);
 				}
 			}
-			place = earlier[i64(place) & (count - 1)];
+			place = earlier.getUnchecked(i64(place) & (count - 1));
 		}
 		if (found != 0) {
 			return found;
@@ -217,9 +227,10 @@ class CopyFinder {
 		// A copy often goes on at the distance of the last one, and some short ones are near.
 		for (i64 other = 0; other < 2; other += 1) {
 			distance = other == 0 ? self.repeated : nearest;
-			if (distance > 0 && distance <= farthest && Bytes.readU32LE(input, at - distance + best - 3) == ending) {
-				i64 length = CopyFinder.sameBytes(input, at - distance, at, longest);
-				if (length > best && self.isBetter(at, length, distance)) {
+			if (distance > 0 && distance <= farthest && Bytes.load<u32>(bytes, at - distance + best - 3) == ending) {
+				i64 length = CopyFinder.sameBytes(bytes, at - distance, at, longest);
+				plain = plain < 0 ? self.plainBits(word) : plain;
+				if (length > best && self.isBetter(word, plain, length, distance)) {
 					return (u32(distance) << DEFLATE_DISTANCE_SHIFT) | u32(length);
 				}
 			}
@@ -227,18 +238,23 @@ class CopyFinder {
 		return 0;
 	}
 
-	/// Whether a copy for the bytes at `at` saves more bits than `saved`, which it sets then.
-	@inline private bool isBetter(i64 at, i64 length, i64 distance) {
-		const MemoryRange<u8> input = self.input;
-		// The first bytes make the difference between short copies. For the rest the average will do.
-		i64 counted = Math.min(length, DEFLATE_COUNTED_BYTES);
-		i64 plain = ((length - counted) * self.averageBits) >> 4;
-		u64 word = Bytes.readU64LE(input, at);
-		for (i64 i = 0; i < counted; i += 1) {
-			plain += i64(self.byteBits[i64(word & 255)]);
-			word >>= 8;
+	/// About how many bits the bytes of a word take by themselves.
+	@inline @noThrow private i64 plainBits(u64 word) {
+		i64 bits = 0;
+		for (i64 i = 0; i < INFLATE_WORD_BYTES; i += 1) {
+			bits += i64(self.byteBits[i64((word >> u64(8 * i)) & 255)]);
 		}
-		i64 saved = plain - i64(self.lengthBits[self.lengthCode(length) & 31]) - i64(self.distanceBits[self.distanceCode(distance) & 31]);
+		return bits;
+	}
+
+	/// Whether a copy saves more bits than `saved`, which it sets then. `word` has the first bytes, which take `plain` bits by themselves.
+	@inline @noThrow private bool isBetter(u64 word, i64 plain, i64 length, i64 distance) {
+		// The first bytes make the difference between short copies. For the rest the average will do.
+		i64 bits = plain + (((Math.max(length, INFLATE_WORD_BYTES) - INFLATE_WORD_BYTES) * self.averageBits) >> 4);
+		for (i64 i = length; i < INFLATE_WORD_BYTES; i += 1) {
+			bits -= i64(self.byteBits[i64((word >> u64((8 * i) & 63)) & 255)]);
+		}
+		i64 saved = bits - i64(self.lengthBits[self.lengthCode(length) & 31]) - i64(self.distanceBits[self.distanceCode(distance) & 31]);
 		if (saved <= self.saved) {
 			return false;
 		}
@@ -246,17 +262,17 @@ class CopyFinder {
 		return true;
 	}
 
-	/// How many bytes are the same from `one` on as from `other` on, up to `most`.
-	@inline private static i64 sameBytes(const MemoryRange<u8> input, i64 one, i64 other, i64 most) {
+	/// How many bytes are the same from `one` on as from `other` on, up to `most`, which the caller has checked.
+	@inline @noThrow private static i64 sameBytes(Address<u8> bytes, i64 one, i64 other, i64 most) {
 		i64 same = 0;
 		while (same <= most - INFLATE_WORD_BYTES) {
-			u64 differ = Bytes.readU64LE(input, one + same) ^ Bytes.readU64LE(input, other + same);
+			u64 differ = Bytes.load<u64>(bytes, one + same) ^ Bytes.load<u64>(bytes, other + same);
 			if (differ != 0) {
 				return same + (Bits.ctz64(differ) >> 3);
 			}
 			same += INFLATE_WORD_BYTES;
 		}
-		while (same < most && input[one + same] == input[other + same]) {
+		while (same < most && Memory.read(bytes, one + same) == Memory.read(bytes, other + same)) {
 			same += 1;
 		}
 		return same;
