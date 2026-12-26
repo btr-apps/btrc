@@ -6,6 +6,8 @@
 
 import Library.Core.Concurrency.Task;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
+import Library.Audio.Devices.CardWatch;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxChannels;
 import Library.Audio.Devices.LinuxPriorities;
@@ -373,14 +375,48 @@ class ALSAStream extends DeviceStream {
 
 /// Native Linux ALSA backend. A stream on a card keeps other programs off it, because nothing mixes them, unless the card
 /// mixes several streams itself. Then an exclusive stream is an error.
-public class ALSABackend implements IAudioDeviceBackend {
+public class ALSABackend implements IAudioDeviceBackend, IAudioSystemEvents {
 	public const AudioBackendKind kind = AudioBackendKind.ALSA;
+	private const string cardFolder;
+	private const AudioSystemNews news = AudioSystemNews();
+	private CardWatch? watch = null;
+	private bool isWatched = false;
 	/// What the devices offered when they could last be asked: a device that plays can't be.
 	Vector<AudioDevice> known = [];
 
-	public ALSABackend() {}
+	/// `cardFolder` is where the kernel shows the devices of its sound cards. A test has one of its own.
+	public ALSABackend(string cardFolder = "/dev/snd") {
+		self.cardFolder = cardFolder;
+	}
 
 	public string name { get => "ALSA"; }
+
+	/// The kernel says when a card comes or goes.
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+		self.isWatched = true;
+		self.watchCards();
+	}
+
+	public bool isListening {
+		get {
+			CardWatch? watch = self.watch;
+			return watch != null && watch.isRunning;
+		}
+	}
+
+	/// Looks at the folder of the cards from now on, if there is one now.
+	private void watchCards() {
+		if (!self.isWatched || self.isListening) {
+			return;
+		}
+		AudioSystemNews news = self.news;
+		try {
+			self.watch = CardWatch(self.cardFolder, () => {
+				news.tell(AudioSystemEvent.Devices);
+			});
+		} catch (IError noCards) {} // The host asks for the version again and again then, which comes back here.
+	}
 
 	/// Where the channels of a device are, or nothing where its driver doesn't say. ALSA tells once the device is set up.
 	private static Vector<AudioChannelPosition> positions(ALSADevice pcm, ALSAHwParams hw, i64 count) {
@@ -501,7 +537,9 @@ public class ALSABackend implements IAudioDeviceBackend {
 	}
 
 	public i64 deviceVersion() {
+		self.watchCards();
 		Hash cards = Hash();
+		cards.add(u64(self.news.changeCount));
 		for card in ALSABackend.cards() {
 			cards.add(u64(card));
 		}

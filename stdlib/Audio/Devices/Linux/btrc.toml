@@ -28,6 +28,16 @@ variadic = ["long", "long", "struct sched_param *"]
 status = "none"
 parameters = { arg3 = "nullable_handle:sched_param" }
 
+[[native.bindings]]
+module = "Library.Audio.Devices.Linux.RawInotify"
+os = ["linux"]
+conventions = "posix"
+sdk-header = ["sys/inotify.h"]
+symbols = [
+	"inotify_init1", "inotify_add_watch", "inotify_rm_watch", "IN_CLOEXEC", "IN_CREATE", "IN_DELETE", "IN_ATTRIB", "IN_ONLYDIR",
+	"IN_IGNORED",
+]
+
 [[native.libraries]]
 os = ["linux"]
 modules = ["Library.Audio.Devices.Linux.RawALSA"]

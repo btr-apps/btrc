@@ -575,5 +575,46 @@ void main() {
         self.assertEqual([-v for v in played[start + 960:start + 80000]], list(recorded[960:80000]))
 
 
+    def test_the_kernel_says_when_a_card_comes_or_goes(self):
+        # A folder in place of /dev/snd, which only the kernel may change.
+        self.assertEqual(self.run_lines("""import Library.Audio.Devices.ALSABackend;
+import Library.Core.Concurrency.Atomic;
+import Library.System.{Directory, File};
+
+/// Waits until something was told, and the number of times that this program saw it doesn't matter.
+bool isTold(Atomic<i64> events) {
+	i64 end = Clock.monotonicNanos() + 10000000000;
+	while (events.get() == 0 && Clock.monotonicNanos() < end) { Clock.sleepMillis(1); }
+	Clock.sleepMillis(20);
+	bool isTold = events.get() > 0;
+	events.set(0);
+	return isTold;
+}
+
+void main() {
+	string folder = f"{Directory.makeTempDir()}/snd";
+	Atomic<i64> events = Atomic<i64>(0);
+	ALSABackend alsa = ALSABackend(folder);
+	alsa.listen((event) => { events.add(1); });
+	Console.print(f"{alsa.isListening}"); // There is no folder yet, so somebody has to look.
+	Directory.create(folder);
+	i64 version = alsa.deviceVersion();
+	Console.print(f"{alsa.isListening} {version == alsa.deviceVersion()}");
+	File.writeText(f"{folder}/pcmC1D0p", "");
+	Console.print(f"{isTold(events)} {version == alsa.deviceVersion()}");
+	version = alsa.deviceVersion();
+	File.setPermissions(f"{folder}/pcmC1D0p", 0o600);
+	Console.print(f"{isTold(events)} {version == alsa.deviceVersion()}");
+	File.remove(f"{folder}/pcmC1D0p");
+	Console.print(f"{isTold(events)} {alsa.isListening}");
+	Directory.remove(folder);
+	Console.print(f"{isTold(events)} {alsa.isListening}");
+	Directory.create(folder);
+	version = alsa.deviceVersion();
+	Console.print(f"{alsa.isListening}");
+}
+"""), ["false", "true true", "true false", "true false", "true true", "true false", "true"])
+
+
 if __name__ == "__main__":
     unittest.main()

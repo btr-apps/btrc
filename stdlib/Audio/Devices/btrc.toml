@@ -1,10 +1,10 @@
 # Audio devices of macOS, iOS, iPadOS, Windows, Linux and Android: what there is, and streams that play and record.
 #
-# Streams have run on macOS, on Windows and on Linux through PipeWire and ALSA. For iOS, iPadOS and Android the code is
-# compiled only: it hasn't run on a device.
+# Streams have run on macOS, on Windows, on Linux through PipeWire and ALSA, in the iPhone simulator, and in the emulators of
+# Android 10 and 16. They haven't run on a real phone or tablet.
 [package]
 name = "Library.Audio.Devices"
-stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices.Android", "Library.Audio.Devices.Apple", "Library.Audio.Devices.Linux", "Library.Audio.Devices.Windows", "Library.System"]
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices.Android", "Library.Audio.Devices.Apple", "Library.Audio.Devices.Linux", "Library.Audio.Devices.Windows", "Library.Interop.Posix", "Library.System"]
 
 # Which modules each system has, for Library.Audio.Devices.
 
@@ -53,7 +53,7 @@ modules = ["CoreAudioHAL.btrc", "CoreAudioHALUse.btrc", "CoreAudioText.btrc"]
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["ALSABackend.btrc", "LinuxChannels.btrc", "LinuxPriorities.btrc", "PipeWireBackend.btrc", "PipeWireGraph.btrc", "PipeWirePod.btrc", "PipeWireStream.btrc"]
+modules = ["ALSABackend.btrc", "CardWatch.btrc", "LinuxChannels.btrc", "LinuxPriorities.btrc", "PipeWireBackend.btrc", "PipeWireGraph.btrc", "PipeWirePod.btrc", "PipeWireStream.btrc"]
 
 [[platform.modules]]
 os = ["windows"]
