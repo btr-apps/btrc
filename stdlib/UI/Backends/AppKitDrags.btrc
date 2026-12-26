@@ -59,11 +59,11 @@ class AppKitDrags {
 	}
 
 	/// Follows a drag, and returns what AppKit's pointer shows. AppKit asks many times a second, also while the pointer rests.
-	@noThrow u64 over(NSDraggingInfo drag) {
+	@noThrow u64 over(NSDraggingInfo? drag) {
 		try {
 			UISession? session = self.open;
 			AppKitWindow? window = self.backend.hostWindow;
-			if (session == null || window == null) {
+			if (drag == null || session == null || window == null) {
 				return 0;
 			}
 			i64 number = NSDraggingInfo_draggingSequenceNumber(drag);
@@ -94,8 +94,8 @@ class AppKitDrags {
 	}
 
 	/// Gives what was dropped to the view below the pointer, and returns whether one takes it.
-	@noThrow bool drop(NSDraggingInfo drag) {
-		if (self.over(drag) == 0) {
+	@noThrow bool drop(NSDraggingInfo? drag) {
+		if (drag == null || self.over(drag) == 0) {
 			self.leave();
 			return false;
 		}
@@ -136,10 +136,12 @@ class AppKitDrags {
 	bool begin(UISession session, AppKitWindow window, NSEvent event, Point pressed) {
 		NSView? root = window.rootView;
 		Content? what = root != null ? session.drops.begin(pressed) : null;
-		if (root == null || what == null) {
+		NSPasteboardItem? empty = NSPasteboardItem_alloc();
+		NSPasteboardItem? data = empty != null ? NSPasteboardItem_init(empty) : null;
+		NSDraggingItem? fresh = NSDraggingItem_alloc();
+		if (root == null || what == null || data == null || fresh == null) {
 			return false;
 		}
-		NSPasteboardItem? data = NSPasteboardItem_init(NSPasteboardItem_alloc());
 		NSPasteboardItem_setString_forType(data, makeAppKitString(""), makeAppKitString(DRAGGED_ITEMS));
 		string text = what.text;
 		if (!text.isEmpty) {
@@ -147,7 +149,7 @@ class AppKitDrags {
 		}
 		Rect place = session.host.layout.frame.rectOf(session.tree, session.drops.draggedView) || Rect();
 		CGRect frame = CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height));
-		NSDraggingItem? item = NSDraggingItem_initWithPasteboardWriter(NSDraggingItem_alloc(), data);
+		NSDraggingItem? item = NSDraggingItem_initWithPasteboardWriter(fresh, data);
 		NSDraggingItem_setDraggingFrame_contents(item, frame, pictureOf(root, frame));
 		self.source?.close();
 		bool isForOthers = what.isForOthers;
@@ -204,7 +206,8 @@ ContentOffer offerOn(NSPasteboard? board) {
 /// What `view` shows in `frame`, for the pointer to carry.
 NSImage? pictureOf(NSView view, CGRect frame) {
 	NSImageRep? pixels = NSView_bitmapImageRepForCachingDisplayInRect(view, frame);
-	NSImage? picture = pixels != null ? NSImage_initWithSize(NSImage_alloc(), frame.size) : null;
+	NSImage? empty = NSImage_alloc();
+	NSImage? picture = empty != null ? NSImage_initWithSize(empty, frame.size) : null;
 	if (pixels != null && picture != null) {
 		NSView_cacheDisplayInRect_toBitmapImageRep(view, frame, pixels);
 		NSImage_addRepresentation(picture, pixels);

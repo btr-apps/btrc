@@ -335,7 +335,7 @@ class DriverTools {
 		Handle<View> source = args.has("from") ? Handle<View>(u64(Math.max(0, args.integer("from")))) : Handle();
 		for each in self.target.inspectTree() {
 			if (each.handle == node) {
-				Point at = Point(args.has("x") ? args.number("x") : 0.5 * each.width, args.has("y") ? args.number("y") : 0.5 * each.height);
+				Point at = Point(args.has("x") ? args.number("x") : 0.5 * each.frame.width, args.has("y") ? args.number("y") : 0.5 * each.frame.height);
 				return self.sendTo(node, UISyntheticEvent.DropOn(node, at, paths, text, source, DriverTools.keysIn(args)));
 			}
 		}
