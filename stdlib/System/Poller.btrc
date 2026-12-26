@@ -425,35 +425,58 @@ class PollCore {
 		MPSCReader<i64> due = self.due.takeReader();
 		i64 lastLook = 0;
 		bool wasWoken = false;
-		while (!self.isOver.get(MemoryOrder.SequentiallyConsistent)) {
-			i64 now = Clock.monotonicNanos();
-			i64 next = Math.max(wasWoken ? now : self.nextLook.get(), lastLook + POLL_STEP_NANOS);
-			if (next <= now) {
-				self.lookAtTimes(now);
-				lastLook = now;
-				wasWoken = false;
-				next = Math.max(self.nextLook.get(), lastLook + POLL_STEP_NANOS);
-			}
-			bool hasTime = wasWoken || self.nextLook.get() != I64_MAX;
-			var (count, woken) = self.system.wait(raw, events, hasTime ? Math.max(next - now, 0) : null);
-			wasWoken = wasWoken || woken;
-			for (i64 i = 0; i < count; i += 1) {
-				PollEvent event = events[i];
-				i64 place = i64(event.place);
-				bool isAnswer = event.heard == POLL_ANSWERED;
-				// An event about an earlier use of the place, whose handle is closed by now, means nothing.
-				if (isAnswer ? self.leave(place, PLACE_IS_ANSWERED) : place < self.heard.length && self.note(place, event.heard, event.use)) {
-					self.startHere(place);
+		try {
+			while (!self.isOver.get(MemoryOrder.SequentiallyConsistent)) {
+				i64 now = Clock.monotonicNanos();
+				i64 next = Math.max(wasWoken ? now : self.nextLook.get(), lastLook + POLL_STEP_NANOS);
+				if (next <= now) {
+					self.lookAtTimes(now);
+					lastLook = now;
+					wasWoken = false;
+					next = Math.max(self.nextLook.get(), lastLook + POLL_STEP_NANOS);
+				}
+				bool hasTime = wasWoken || self.nextLook.get() != I64_MAX;
+				var (count, woken) = self.system.wait(raw, events, hasTime ? Math.max(next - now, 0) : null);
+				wasWoken = wasWoken || woken;
+				for (i64 i = 0; i < count; i += 1) {
+					PollEvent event = events[i];
+					i64 place = i64(event.place);
+					bool isAnswer = event.heard == POLL_ANSWERED;
+					// An event about an earlier use of the place, whose handle is closed by now, means nothing.
+					if (isAnswer ? self.leave(place, PLACE_IS_ANSWERED) : place < self.heard.length && self.note(place, event.heard, event.use)) {
+						self.startHere(place);
+					}
+				}
+				// What comes while these are called has its turn after the next events.
+				for (i64 left = due.availableRead; left > 0; left -= 1) {
+					i64? place = due.tryPop();
+					if (place != null) {
+						self.run(PollPlace(self, place));
+					}
 				}
 			}
-			// What comes while these are called has its turn after the next events.
-			for (i64 left = due.availableRead; left > 0; left -= 1) {
-				i64? place = due.tryPop();
-				if (place != null) {
-					self.run(PollPlace(self, place));
+		} finally {
+			// The system writes its answers into memory of this. So they come before the last user of it goes, which may be one that can't wait.
+			while (self.endQuestions()) {
+				var (count, _woken) = self.system.wait(raw, events, POLL_STEP_NANOS);
+				for (i64 i = 0; i < count; i += 1) {
+					if (events[i].heard == POLL_ANSWERED) {
+						self.leave(i64(events[i].place), PLACE_IS_ANSWERED);
+					}
 				}
 			}
 		}
+	}
+
+	/// Takes back what the places have asked the system, and has none of them ask again. Returns whether an answer is still to come.
+	@send private bool endQuestions() {
+		bool isLeft = false;
+		for (i64 i = 0; i < self.handles.length; i += 1) {
+			self.turns.take(i);
+			isLeft = self.system.endQuestion(i) || isLeft;
+			self.endTurn(i);
+		}
+		return isLeft;
 	}
 
 	/// Ends `listen`. This writes `isOver` and then looks whether the bell rings already, in `wake`; the listener writes that the bell is

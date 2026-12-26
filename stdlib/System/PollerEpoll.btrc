@@ -75,6 +75,10 @@ class PlatformPoller {
 		return 0;
 	}
 
+	@send bool endQuestion(i64 place) {
+		return false;
+	}
+
 	@noThrow @send void remove(i64 handle, u32 place) {
 		try {
 			epoll_ctl(self.epoll.raw(), i32(EPOLL_CTL_DEL()), i32(handle), null);

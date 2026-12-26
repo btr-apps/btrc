@@ -22,6 +22,10 @@ class PlatformPoller {
 		return 0;
 	}
 
+	@send bool endQuestion(i64 place) {
+		return false;
+	}
+
 	@noThrow @send void remove(i64 handle, u32 place) {}
 
 	@send void wake() {}

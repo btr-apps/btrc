@@ -75,6 +75,10 @@ class PlatformPoller {
 		return 0;
 	}
 
+	@send bool endQuestion(i64 place) {
+		return false;
+	}
+
 	/// Most handles aren't watched for room at the moment, so the second of these often finds nothing.
 	@noThrow @send void remove(i64 handle, u32 place) {
 		self.drop(handle, EVFILT_READ());

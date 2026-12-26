@@ -57,8 +57,6 @@ const i32 STATUS_CANCELLED = -1073741536;
 const i32 STATUS_OBJECT_TYPE_MISMATCH = -1073741788;
 const i32 WIN_WAIT_TIMEOUT = 258;
 const u32 WIN_NO_LIMIT = 0xFFFFFFFF;
-/// How long the end of a poller waits for one more answer before it looks again.
-const u32 AFD_LAST_WAIT_MS = 100;
 
 /// The system's side of a `Poller`.
 class PlatformPoller {
@@ -66,6 +64,8 @@ class PlatformPoller {
 	/// The driver's handles, one for each `AFD_PLACES` places.
 	private const Vector<WinHandle> drivers;
 	private const Atomic<bool> isRung = Atomic<bool>(false);
+	/// Whether the poller ends, so that nothing is asked any more.
+	private const Atomic<bool> isEnding = Atomic<bool>(false);
 	/// For each place, the socket that it watches, or -1. The core of the poller sets that before it asks here for anything.
 	private const AtomicArray<i64> handles;
 	/// For each place, how its question stands, and the memory that the system writes to until it has answered.
@@ -169,6 +169,10 @@ class PlatformPoller {
 	/// Gives a place the question for all that it wants now, where `had` is how the last one stands. The answer comes through the port, also if
 	/// it's there at once. Returns a status less than 0 if the driver doesn't take it. Then the place has no question.
 	@send private i32 start(i64 place, i64 had) {
+		if (self.isEnding.get()) {
+			self.asked.set(place, PlatformPoller.unasked(had));
+			return 0;
+		}
 		i64 asked = PlatformPoller.renewed(had);
 		self.asked.set(place, asked);
 		const MemoryRange<u8> own = self.memoryOf(place);
@@ -274,39 +278,23 @@ class PlatformPoller {
 		return self.start(place, next) < 0 ? POLL_END : heard;
 	}
 
-	/// Takes all questions back and waits for their answers, because the system writes to the memory of this until then.
+	/// Takes back the question of a place, for the thread that has the turn there, and has no place ask again. Returns whether the answer is
+	/// still to come.
+	@send bool endQuestion(i64 place) {
+		self.isEnding.set(true);
+		if ((self.asked.get(place) & ASK_IS_ASKED) == 0) {
+			return false;
+		}
+		self.takeBack(place);
+		return true;
+	}
+
+	/// All questions have their answers by now, because the system writes those to the memory of this.
 	@closes @noThrow @send void close() {
 		if (!self.port.isClosed) {
-			try {
-				self.endQuestions();
-			} catch (IError ignored) {}
 			closeDrivers(self.drivers);
 		}
 		self.port.close();
-	}
-
-	@send private void endQuestions() {
-		MemoryRange<PORT_ENTRY> raw = PlatformPoller.room(POLL_EVENTS);
-		while (self.hasQuestions()) {
-			for driver in self.drivers {
-				CancelIoEx(driver, null);
-			}
-			i64 count = self.take(raw, AFD_LAST_WAIT_MS);
-			for (i64 i = 0; i < count; i += 1) {
-				if (raw[i].Context != 0) {
-					self.asked.set(i64(raw[i].Context) - 1, 0);
-				}
-			}
-		}
-	}
-
-	@send private bool hasQuestions() {
-		for (i64 i = 0; i < self.asked.length; i += 1) {
-			if ((self.asked.get(i) & ASK_IS_ASKED) != 0) {
-				return true;
-			}
-		}
-		return false;
 	}
 }
 
