@@ -219,14 +219,9 @@ def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]
 
 def template(command: list[str] | None, paths: dict[str, str]) -> list[str] | None:
     """`command` with each path in `paths` replaced by its placeholder, if each appears exactly once."""
-    if command is None:
-        return None
-    replaced = [paths.get(argument, argument) for argument in command]
-    if any(replaced.count(placeholder) != 1 for placeholder in paths.values()):
-        return None
-    if any(path in argument for argument in replaced for path in paths):
-        return None
-    return replaced
+    replaced = [paths.get(argument, argument) for argument in command or ()]
+    return replaced if all(replaced.count(placeholder) == 1 for placeholder in paths.values()) and not any(
+        path in argument for argument in replaced for path in paths) else None
 
 
 def driver(command: list[str], directory: Path) -> list[str] | None:

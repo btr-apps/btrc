@@ -212,11 +212,9 @@ class Structs:
     def lend(self, declared: RawTypeRef, stars: int = 1) -> None:
         """Notes the struct behind a pointer that C gives, and the structs that it leads to in turn."""
         ref = self._leaf(declared)
-        if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)):
-            return
-        if self.cls.has_handle(declared) or any(
-                self.cls.has_handle(RawTypeRef(f"{each.base} *", each.base, 1, c_tag=each.c_tag))
-                for each in (ref, declared)):
+        if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)) or any(
+                self.cls.has_handle(each) for each in (declared, *(
+                    RawTypeRef(f"{one.base} *", one.base, 1, c_tag=one.c_tag) for one in (ref, declared)))):
             return
         known = c_type in self.lent
         self.lent[c_type] = self.lent.get(c_type, True) and not ref.is_const

@@ -164,11 +164,11 @@ class Store:
         live = set(self.used)
         for path in (self.root / "live").glob("*"):
             entry, _ = kept(path)
-            if entry is None or path.name != own and (stamp_of(path) or (0, 0))[1] < cutoff:
-                continue
-            with suppress(Damaged):
-                live.update(a for part in (kept(entry["graph"], True, self.root)[1] or [{}])[-1].values()
-                            for n, v in opened(part).items() for a in (*v[3], *([n[1]] if n[0] == "package" else ())))
+            if entry is not None and (path.name == own or (stamp_of(path) or (0, 0))[1] >= cutoff):
+                with suppress(Damaged):
+                    live.update(a for part in (kept(entry["graph"], True, self.root)[1] or [{}])[-1].values()
+                                for n, v in opened(part).items() for a in (
+                                    *v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
                                        "states/*") for path in self.root.glob(kind)):

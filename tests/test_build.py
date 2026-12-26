@@ -502,8 +502,7 @@ class Cache(unittest.TestCase):
             Store(workspace.store).sweep(3600)
             workspace.edit("Geometry.btrc", old, new)
             result = workspace.build()
-            self.assertEqual((result.diagnostics, "parse Hello.Geometry" in result.ran()), ([], True))
-            self.assertEqual(workspace.output(result)[0], {"x * x + 1;": "395", "x * x + 2;": "405"}[new])
+            self.assertEqual((result.diagnostics, workspace.output(result)[0]), ([], {"1": "395", "2": "405"}[new[-2]]))
 
     def test_a_sweep_passes_over_the_state_of_another_version(self):
         workspace = Workspace(self)

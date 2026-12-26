@@ -90,8 +90,8 @@ class Run:
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
             saved, self.graph = kept(self.state, True, self.store.root)
-            here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
-            self.last = saved if here else None
+            place = [self.package, str(self.store.root)]
+            self.last = saved if saved and [saved["roots"][-1], saved["store"]] == place else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
                 self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
@@ -116,31 +116,28 @@ class Run:
             finally:
                 pool.stop()
                 in_workers = pool.in_workers
-            diagnostics, executable = value["diagnostics"], value["executable"]
         except (Again, Damaged) as changed:
             if isinstance(changed, Damaged):
                 os.unlink(self.state)
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
-            diagnostics, value = [f"error E0900: {changed} changed each time the build read it"], {}
-            executable = None
+            value = {"diagnostics": [f"error E0900: {changed} changed each time the build read it"]}
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
-            diagnostics, executable, value = [f"error {code}: {error}"], None, {}
+            value = {"diagnostics": [f"error {code}: {error}"]}
             if not self.check_only and code == "E0900":  # a compiler can be faster than the check of the whole program
                 inputs = Inputs(self.package, self.inputs.language, self.target_name, self.profile, True,
                                 self.inputs.processor)
                 check = type(self)(self.package, str(self.store.root), self.jobs, inputs, self.keep_seconds, None)
-                diagnostics = check.run(started).diagnostics or diagnostics
+                value["diagnostics"] = check.run(started).diagnostics or value["diagnostics"]
         finally:
             if self.early:
                 self.early.end()
             if self.asked:
                 self.asked.communicate()  # what stopped this build came before the question
-        return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
-                      time.perf_counter() - started, in_workers, value.get("outputs", ()),
-                      value.get("why", ""))
+        return Result(steps, value["diagnostics"], value.get("executable"), self.reads, self.store.lookups,
+                      time.perf_counter() - started, in_workers, value.get("outputs", ()), value.get("why", ""))
 
     @staticmethod
     def no_compiler() -> str:
@@ -345,12 +342,9 @@ class Run:
             modules[path], names[name], owner[path] = name, path, index
 
         for index, package in enumerate(packages):
-            if package["name"] is None:
-                continue
-            for path, name in package["modules"]:
-                if not (name := bound[index]["names"].get(path, name)):
-                    continue  # a file for another system
-                add(path, name, index)
+            for path, name in package["modules"] if package["name"] is not None else ():
+                if name := bound[index]["names"].get(path, name):  # a file for another system has none
+                    add(path, name, index)
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, (gname, *_) in binfo["entries"].items():

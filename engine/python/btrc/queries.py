@@ -36,15 +36,15 @@ from .store import Store
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
-# What an edit of a file usually leaves as it was, and most of a program reads: a build settles the first group of these,
-# then the next, and only then marks what reads one of them that has changed. No query of a group reads one of a later
-# group, not even through others. It holds while the package has the same modules.
+# What an edit of a file usually leaves as it was, and most of a program reads. A build settles the first group of
+# these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one of its own or a
+# later group, not even through others. This is for edits after which the package has the same modules.
 FIRST = ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",)
 
 # The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
 # file's own queries read. The others say what the file is for the rest of the program.
-EACH = {"file", "declarations", "diagnostics", "text", "object", "instances", "instance objects", "libraries", "bind entry",
-        "harmless", "keeps"}
+EACH = {"file", "declarations", "diagnostics", "text", "object", "instances", "instance objects", "harmless", "keeps",
+        "libraries", "bind entry"}
 OWN = {"parse", "declaration", "check", "check uses", "forward", "used", "used instance", "module effects"}
 
 
@@ -88,7 +88,8 @@ class Graph(dict):
         parts = {}
         for node, entry in self.items():
             parts.setdefault(self.part(node), {})[node] = entry
-        return self.saved | {part: (data := marshal.dumps(nodes), sha256(data).digest()) for part, nodes in parts.items()}
+        return self.saved | {part: (data := marshal.dumps(nodes), sha256(data).digest())
+                             for part, nodes in parts.items()}
 
 
 class Untracked(list):
@@ -162,7 +163,8 @@ class Engine:
             node = pending.pop()
             if node not in self.maybe:
                 self.maybe.add(node)
-                (self.held[node[0]].append(node) if node[0] in self.held else pending.extend(self.graph[node][DEPENDENTS]))
+                held = self.held.get(node[0])
+                pending.extend(self.graph[node][DEPENDENTS]) if held is None else held.append(node)
 
     # The build
 
