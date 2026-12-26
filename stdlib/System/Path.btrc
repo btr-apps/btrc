@@ -349,7 +349,10 @@ public class Path {
 		}
 		Vector<string> out = Vector<string>();
 		out.resize(bParts.length - common, "..");
-		out.extend(pParts.sliceFrom(common));
+		// Not with `extend`, which takes any IIterable<string>: see `namesIn` in AppFilesFolder.
+		for (i64 i = common; i < pParts.length; i += 1) {
+			out.push(pParts[i]);
+		}
 		if (out.isEmpty) {
 			return ".";
 		}
