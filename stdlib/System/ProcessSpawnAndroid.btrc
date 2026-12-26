@@ -8,8 +8,8 @@ import Library.Core.Bytes.ByteReader;
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.System.ChildPipeBackend;
+import Library.System.ChildSignals;
 import Library.System.ChildStreams;
-import Library.System.HeldSignals;
 import Library.System.OpenDescriptors;
 import Library.System.ProcFile;
 import Library.System.ProcessBackend;
@@ -69,9 +69,8 @@ class ForkedChild {
 	/// The signals that this program has a function for. The child has none of its functions soon, and none may run in it before.
 	private const MemoryRange<i32> handled;
 	private const sigaction standard = sigaction();
-	/// The signals that the thread holds back which starts the child, and those that the child holds back too, as after `posix_spawn`.
+	/// The signals that the child holds back.
 	private const sigset_t held = sigset_t();
-	private const sigset_t passedOn = heldForChildren();
 	/// Where the child sends its error, and what it couldn't do, each in a byte of its own.
 	private const i32 news;
 	private const MemoryRange<u8> streamsFailed = byteOf(STREAMS_FAILED);
@@ -87,6 +86,7 @@ class ForkedChild {
 		self.others = inheritedDescriptors().memoryRange();
 		self.handled = handledSignals().memoryRange();
 		self.news = news;
+		readChildMask(self.held);
 	}
 
 	/// Starts the child and returns its process id.
@@ -94,7 +94,8 @@ class ForkedChild {
 		// No signal may call a function of this program in the child.
 		sigset_t all = sigset_t();
 		sigfillset(all);
-		holdSignals(i32(SIG_SETMASK()), all, self.held);
+		sigset_t before = sigset_t();
+		holdSignals(i32(SIG_SETMASK()), all, before);
 		try {
 			i32 pid = fork();
 			if (pid == 0) {
@@ -102,7 +103,7 @@ class ForkedChild {
 			}
 			return pid;
 		} finally {
-			setMask(i32(SIG_SETMASK()), self.held);
+			setMask(i32(SIG_SETMASK()), before);
 		}
 	}
 
@@ -121,7 +122,7 @@ class ForkedChild {
 		if (folder != null && enterFolder(i64(SYS_chdir()), folder) < 0) {
 			self.fail(self.folderFailed);
 		}
-		setMask(i32(SIG_SETMASK()), self.passedOn);
+		setMask(i32(SIG_SETMASK()), self.held);
 		runProgram(i64(SYS_execve()), self.program, self.args.addresses, self.variables.addresses);
 		self.fail(self.programFailed);
 	}
