@@ -245,7 +245,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
                      for method in each.get("methods", ())]
         return conv, read_foreign(conv, [*job["symbols"], *overrides], paths) if paths else RawUnit()
     conv, unit = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
-    unit.declared = [row for name, _, real in job["files"] if real for row in bind_headers.rows(real)]
+    unit.declared = [row for *_, real in job["files"] if real for name, row in bind_headers.rows(real).items()
+                     if name not in conv.syntax["c_library"]]
     return conv, unit
 
 
