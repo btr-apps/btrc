@@ -546,7 +546,7 @@ def main(package: str, files: list[str]) -> None:
         for new in programs:
             moved.setdefault(new.test, []).append(f"{name} {new.name}")
     all_moved[package] = {test: names for test, names in moved.items() if test not in out}
-    for test, names in NOTES["written"].items():
+    for test, names in others().items():
         if test in {each.name for each in tests}:
             if missing := [name for name in names if not written(*name.split(" "))]:
                 raise SystemExit(f"{test}: notes.toml names a test that isn't there: {', '.join(missing)}")
@@ -563,6 +563,14 @@ def main(package: str, files: list[str]) -> None:
         print(f"  not moved: {test}: {why}")
     for test in sorted({*before} - {each.name for each in tests}):
         print(f"  no longer in Python, and so not here either: {test}")
+
+
+def others() -> dict[str, list[str]]:
+    """The tests that notes.toml names for one in Python: what somebody has written, or what runs on the systems for which it only compiles."""
+    systems = {path.stem for path in (ROOT / "tests" / "devices").glob("*.py")}
+    if unknown := [each for note in NOTES["compiled"].values() for each in note["on"] if each.partition("-")[0] not in systems | {"ipad", "macos"}]:
+        raise SystemExit(f"notes.toml names devices that tests/devices doesn't have: {', '.join(unknown)}")
+    return NOTES["written"] | {test: note["runs"] for test, note in NOTES["compiled"].items()}
 
 
 def written(package: str, name: str) -> bool:
@@ -590,10 +598,10 @@ def digest(test: Literal) -> str:
     Whoever changes this list changes every digest. `--changed` then names every test, and either all groups are moved again, or
     the old form is computed once more over today's tests to show which of them are the same.
 
-    A test that looks for a part of the errors, or into the lines, has another one: the hash of its text and of all in its file that is no other test.
+    A test that looks for a part of the errors, or into the lines, or that only compiles for other systems, has another one: the hash of its text and of all in its file that is no other test.
     It starts with an s.
     """
-    if test.recorded or test.outputs:
+    if test.recorded or test.outputs or test.name in NOTES["compiled"]:
         return text_digest(test.name)
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
              each.errors, each.printed, each.warned, each.code, dict(sorted(each.data.items()))) for each in test.made]
@@ -613,7 +621,7 @@ def digests_of(file: str) -> dict[str, str]:
     """The digests of the tests of one Python file as it is now. One that can't be moved any more has none."""
     if not (ROOT / "tests" / f"{file}.py").exists():
         return {}
-    return {each.name: digest(each) if not each.why or each.name in NOTES["written"] else "" if each.refused else text_digest(each.name)
+    return {each.name: digest(each) if not each.why or each.name in others() else "" if each.refused else text_digest(each.name)
             for each in literal.every([file])}
 
 
