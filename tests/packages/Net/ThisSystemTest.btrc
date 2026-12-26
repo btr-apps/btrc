@@ -1,39 +1,18 @@
 //! What a program needs of the system that it runs on. Written by hand: the builds for other systems in test_stdlib_net_xplat only
 //! compile the same calls.
 
-import Library.Core.Concurrency.Task;
-import Library.Net.{HTTPClient, HTTP, IPAddr, SocketAddr, TCP, TrustStore};
+import Library.Net.{HTTP, HTTPClient, HTTPRoutes, HTTPServer, SocketAddr, TrustStore};
 import Library.Testing.{Expect, Test};
-
-/// Answers one request.
-void answerOne(TCPListener listener) {
-	TCPStream? client = listener.accept();
-	if (client == null) {
-		throw StateError("nobody has connected");
-	}
-	try {
-		MemoryRange<u8> request = MemoryRange.allocate<u8>(4096);
-		client.read(request);
-		client.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhere".toBytes());
-		client.shutdown(ShutdownMode.Write);
-	} finally {
-		client.close();
-	}
-}
 
 @test void aClientReadsFromAServerOfThisComputer() {
 	Test.needs(TestNeed.Sockets);
-	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
-	try {
-		u16 port = listener.localAddr().port;
-		VoidTask answered = spawn(() => { answerOne(listener); });
-		HTTPResponse response = HTTPClient().get(f"http://127.0.0.1:{port}/");
-		answered.join();
-		Expect.equal(response.statusCode, 200);
-		Expect.equal(response.bodyText(), "here");
-	} finally {
-		listener.close();
-	}
+	HTTPRoutes routes = HTTPRoutes();
+	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
+	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+	HTTPResponse response = HTTPClient().get(f"http://{server.address}/hello/Ada");
+	server.stop();
+	Expect.equal(response.statusCode, 200);
+	Expect.equal(response.bodyText(), "Hello, Ada!");
 }
 
 /// iOS and iPadOS don't say which roots they trust: they judge a chain themselves.
