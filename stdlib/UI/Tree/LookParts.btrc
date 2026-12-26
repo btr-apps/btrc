@@ -26,6 +26,17 @@ void leaveRoom(ControlHost host, Handle<View> node, f64? points) {
 	}
 }
 
+/// Leaves `room` inside of both sides of `row`, a row of a list. What the row leaves itself with its padding comes on top of that.
+void setSides(ViewTree tree, Handle<View> row, f64 room) {
+	i64? slot = tree.slotOf(row);
+	if (slot != null && tree.storage.sides[slot] != room) {
+		tree.storage.padL[slot] += room - tree.storage.sides[slot];
+		tree.storage.padR[slot] += room - tree.storage.sides[slot];
+		tree.storage.sides[slot] = room;
+		tree.markDirtySlot(slot, PROP_BIT_LAYOUT);
+	}
+}
+
 /// Gives `node` the corners that the system has for `corner`, or for null those that it has for a node of this kind.
 void takeCorner(ControlHost host, Handle<View> node, Corner? corner) {
 	take(host, node, cornerFlag(corner));

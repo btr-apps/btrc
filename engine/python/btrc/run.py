@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
-                    stdlib_files, tagged)
+                    stdlib_files)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key, write
@@ -54,6 +54,7 @@ def leaf(value):
 class Run:
     failures: tuple = (BuildError,)  # the errors that stop a whole build and have a code of their own
     flags: list[str] = []  # the arguments the C compiler gets
+    links = False  # whether it compiles and links what it writes in the target: for a patch it only writes that
     probe = ""  # a small program in the target, which the toolchain probe compiles and links
 
     def __init__(self, package: str, store: str, jobs: int, inputs: Inputs, keep_seconds: float, last: dict | None):
@@ -80,7 +81,8 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            self.flags = self.target.flags_for(self.profile)
+            # What a patch is for has read the headers already.
+            self.flags = self.target.flags_for("live" if self.profile == "patch" else self.profile)
             if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
@@ -88,20 +90,19 @@ class Run:
             self.link_flags = self.target.flags_of("link", self.profile, self.inputs.processor)
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
-            self.state = state_path(self.package, self.target_name, self.profile)
-            saved, self.graph = kept(self.state, True, self.store.root)
-            place = [self.package, str(self.store.root)]
-            self.last = saved if saved and [saved["roots"][-1], saved["store"]] == place else None
+            saved, self.graph = self.saved_state(self.target_name, self.profile)
+            self.last = saved if saved and self.is_here(saved) else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
                 self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
             self.compiles = bool(self.probe)
+            self.links = self.compiles and not self.check_only and self.profile != "patch"
             if self.compiles and (self.inputs.cc or not self.check_only):
                 if self.inputs.cc is None:
                     raise BuildError("E0900", self.no_compiler())
                 same = self.last and self.last["environment"] == self.inputs.environment and not turn
                 stamps = self.last["tools"][0] if same else {}
-                self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
+                self.unsure = self.inputs.cc[0] in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
             stale, graph = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
@@ -138,6 +139,14 @@ class Run:
                 self.asked.communicate()  # what stopped this build came before the question
         return Result(steps, value["diagnostics"], value.get("executable"), self.reads, self.store.lookups,
                       time.perf_counter() - started, in_workers, value.get("outputs", ()), value.get("why", ""))
+
+    def saved_state(self, target: str, profile: str) -> tuple:
+        self.state = state_path(self.package, target, profile)
+        return kept(self.state, True, self.store.root)
+
+    def is_here(self, saved: dict) -> bool:
+        """Whether a record is of a build in this folder and with this store."""
+        return [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
 
     @staticmethod
     def no_compiler() -> str:
@@ -237,16 +246,15 @@ class Run:
             "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools,
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
-            "diagnostics": value["diagnostics"], "executable": value["executable"],
+            "diagnostics": value["diagnostics"], "executable": value["executable"], "owed": value.get("owed", ()),
             "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
         data = packed(record, self.engine.stale(), graph.packed())
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
-        name = ":".join(filter(None, (self.package, tagged(self.target_name, self.profile))))
-        write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))
-        self.store.sweep(self.keep_seconds, key(name))
+        write(self.store.root / "live" / key(self.state), packed({"graph": self.state}))
+        self.store.sweep(self.keep_seconds, key(self.state))
 
     # Helpers for rules
 
@@ -409,7 +417,7 @@ class Run:
         key with their paths, for commands that name them, and one without, for what the commands make."""
         (process, self.asked), cc = (self.asked, None), self.inputs.cc
         names, paths = toolchain.Background(lambda: toolchain.ask(cc, self.store, process)).result() or (
-            [digest(Path(cc).read_bytes())], [cc])
+            [digest(Path(cc[0]).read_bytes()), *cc[1:]], cc[:1])
         compiler = key("cc", self.inputs.environment, names)
         return [{path: stamp_of(path) for path in paths}, key("cc", paths, compiler), compiler]
 
@@ -419,7 +427,7 @@ class Run:
         if self.unsure or self.tools is None:
             last, self.tools = self.tools, self.answering and self.answering.result() or self.answer()
             if last not in (None, self.tools):
-                raise Again(self.inputs.cc)
+                raise Again(self.inputs.cc[0])
         self.unsure = False
 
     def compiler_leaf(self):
@@ -435,7 +443,8 @@ class Run:
         job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
                "program": self.probe, "ext": self.target.probe_ext}
         known = key("toolchain", self.code("toolchain.py"), said, job)
-        return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": said}
+        made = json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True)))
+        return {**made, "why": made["why"] and f"{made['why']}. {self.advice}", "said": said}
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
@@ -470,7 +479,8 @@ class Run:
         return {"digest": digest(output), "path": out}
 
     def link(self, name: str, objects: list[dict], compiler: str):
-        """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it."""
+        """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it. What is
+        linked for a debugger can say where its objects are, as on macOS, so another folder's isn't the same."""
         flags, more = yield [("link flags",), ("linked",)]
         archive = self.target.flags_of("archive", self.profile)
         objects = [*objects, *more["objects"]]
@@ -486,7 +496,7 @@ class Run:
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.code("toolchain.py"), self.target_name, compiler,
                                [f["digest"] for f in objects], self.link_flags, flags, more["flags"], more["digests"],
-                               archive, file), process=True, reads=reads)
+                               archive, file, self.emit_lines and self.output), process=True, reads=reads)
         kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
         location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)

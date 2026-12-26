@@ -20,6 +20,10 @@ public class AudioPermissionError extends StateError {
 	}
 }
 
+/// Whether the user lets this program record. While the system asks, it is `Asking`. Linux doesn't ask, and there it is always
+/// `Allowed`. Windows doesn't either: there it is `Refused` once the system has kept an input from this program.
+public enum MicrophoneAccess : u8 { Undecided = 0, Asking = 1, Allowed = 2, Refused = 3 }
+
 /// Where the speaker of a channel stands, or what its microphone listens to. From `FrontLeft` on, the first 18 are in the
 /// order of the speakers in a WAV file.
 public enum AudioChannelPosition : u8 { Unknown = 0, Mono = 1, FrontLeft = 2, FrontRight = 3, FrontCenter = 4, LowFrequency = 5, BackLeft = 6, BackRight = 7, FrontLeftOfCenter = 8, FrontRightOfCenter = 9, BackCenter = 10, SideLeft = 11, SideRight = 12, TopCenter = 13, TopFrontLeft = 14, TopFrontCenter = 15, TopFrontRight = 16, TopBackLeft = 17, TopBackCenter = 18, TopBackRight = 19, TopSideLeft = 20, TopSideRight = 21, FrontLeftWide = 22, FrontRightWide = 23, LowFrequency2 = 24, BottomFrontLeft = 25, BottomFrontCenter = 26, BottomFrontRight = 27 }
@@ -133,6 +137,14 @@ public struct AudioDeviceChannels {
 		return rates;
 	}
 
+	/// The same channels with lists of their own, for another thread.
+	@exclusive AudioDeviceChannels copy() {
+		AudioDeviceChannels copied = AudioDeviceChannels(self.names.clone(), self.sampleRates.clone(), self.sampleRate, self.bufferFrames, self.minBufferFrames, self.maxBufferFrames, self.isDefault, self.positions.clone());
+		copied.stereoLeft = self.stereoLeft;
+		copied.stereoRight = self.stereoRight;
+		return copied;
+	}
+
 	public i64 count { get => self.names.length; }
 
 	/// The sample rates in one line, for a message.
@@ -164,5 +176,10 @@ public struct AudioDevice {
 
 	AudioDeviceChannels channels(bool isInput) {
 		return isInput ? self.inputs : self.outputs;
+	}
+
+	/// The same device with lists of its own, for another thread.
+	@exclusive AudioDevice copy() {
+		return AudioDevice(self.id, self.name, self.inputs.copy(), self.outputs.copy());
 	}
 }

@@ -57,6 +57,7 @@ class Stages(Annotations, Constants, Run):
         self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
         self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
         self.foreign = self.target.foreign or own != ""  # then `cc` may not make its programs
+        self.advice = self.target.compiler.format(processor=own or "".join(self.target.processors[:1]))
         self.stdlib = manifest.stdlib_packages()
         self.folders = {}  # each folder of a package as another one names it -> which one that is
         self.uses = packages.Graph(self).uses  # and package -> the folders of the packages that it uses
@@ -88,6 +89,11 @@ class Stages(Annotations, Constants, Run):
         self.trees[path] = {(each["label"], each["n"]): each.pop("tree") for each in parsed.get("declarations", [])}
         parsed["key"] = parse_key
         return parsed
+
+    def trees_of(self, path: str, known: str) -> dict[tuple, str]:
+        """The trees of a file's declarations, by the key of its parse."""
+        raw = self.find(known) or jobs.parse({**self.base, "source": self.read(path)})
+        return {(each["label"], each["n"]): each["tree"] for each in json.loads(raw).get("declarations", [])}
 
     def package_rule(self, root: str):
         files, folders = yield [("files", root), ("uses", root)]
@@ -228,7 +234,7 @@ class Stages(Annotations, Constants, Run):
         words = [word for word, each in sig["variables"].items() if each["whole"]]
         values = yield [("const value", path, word) for word in words]
         lengths = {word: {"access": sig["variables"][word]["access"], "length": value}
-                   for word, value in zip(words, values) if value is not None}
+                   for word, value in zip(words, values) if isinstance(value, int)}
         return {**lengths, **sig["aliases"], **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
 
     def module_variables(self, path: str):
@@ -396,8 +402,7 @@ class Stages(Annotations, Constants, Run):
         tree = self.trees.get(path, {}).get((label, n))
         if tree is None:
             [parsed] = yield Untracked([("parse", path)])
-            raw = self.find(parsed["key"]) or jobs.parse({**self.base, "source": self.read(path)})
-            self.trees[path] = {(e["label"], e["n"]): e["tree"] for e in json.loads(raw).get("declarations", [])}
+            self.trees[path] = self.trees_of(path, parsed["key"])
             tree = self.trees[path][(label, n)]
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
         read, retry, rules = {}, False, []

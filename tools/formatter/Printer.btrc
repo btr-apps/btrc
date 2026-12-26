@@ -133,7 +133,6 @@ class Printer {
 			isFirst = false;
 			at = stop + 1;
 		}
-		return isBlank;
 	}
 
 	/// Writes the comments before the first token, which is at `end`. A text without tokens has only comments: `isAll`.

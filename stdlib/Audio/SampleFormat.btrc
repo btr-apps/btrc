@@ -28,3 +28,9 @@ public enum SampleFormat : u8 { F32 = 0, F64 = 1, I16 = 2, I24 = 3, I32 = 4, U8 
 @inline @realtime public bool sampleFormatIsFloat(SampleFormat fmt) {
 	return fmt == SampleFormat.F32 || fmt == SampleFormat.F64;
 }
+
+/// The whole number in `[-scale, scale - 1]` nearest to `sample`; what isn't a number becomes silence.
+@inline @realtime i64 wholeSample(f32 sample, f64 scale) {
+	f64 x = Math.isFinite(sample) ? f64(sample) : 0.0;
+	return i64(Math.round(Math.clamp(x * scale, -scale, scale - 1.0)));
+}

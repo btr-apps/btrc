@@ -12,8 +12,7 @@ import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.TextParts;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ControlHost, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i64 APPKIT_POLICY_REGULAR = 0;
@@ -80,6 +79,15 @@ NSString makeAppKitString(string text) {
 		throw PlatformError("NSString.stringWithCharacters:length:", -1);
 	}
 	return ns;
+}
+
+/// Tells VoiceOver the value of a slider as the app writes it. While a pointer drags the slider, that waits for the end, so a drag makes no
+/// texts.
+void tellSliderValue(ControlHost? host, Handle<View> handle, NSView view) {
+	if (host != null && host.tree.isValid(handle) && host.sliders.of(handle) == null) {
+		string text = valueTextOf(host, handle);
+		NSAccessibility_setAccessibilityValueDescription(view, text.isEmpty ? null : makeAppKitString(text));
+	}
 }
 
 /// All of an `NSString`, with any NUL in it.

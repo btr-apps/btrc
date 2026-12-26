@@ -247,7 +247,7 @@ void rows() {
 	for (i64 i = 0; i < 1000; i += 1) { notes.add(i % 2 == 0 ? f"Note {i}" : f"Note {i}: {WORDS}"); }
 	UISession session = UISession.headless(500, 200, 60.0);
 	try {
-		UI.window("Notes", 500, 200).body(UI.items<string>(notes, (note) => UI.label(note.value), ItemLayout.FittedRows(20.0))).mount(session.host);
+		UI.window("Notes", 500, 200).body(UI.items<string>(notes, (note) => UI.label(note.value), ItemLayout.FittedRows(20.0), margin = 0.0)).mount(session.host);
 		Vector<f64> widths = [500.0, 200.0, 120.0, 500.0];
 		for width in widths {
 			session.dispatchEvent(UISyntheticEvent.Resize(width, 200.0));

@@ -237,6 +237,9 @@ public class Process {
 	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open. What
 	/// `Console` has printed comes before what the child writes.
 	///
+	/// An app on Android can't start a program that the app itself has written, such as a download: that throws
+	/// `ErrorKind.PermissionDenied`.
+	///
 	/// With `pipes`, this program writes what the child reads and reads what it writes, while it runs. The child's errors go where those of
 	/// this program go, unless `errors` asks for a pipe of their own, or for the same pipe as the output.
 	///

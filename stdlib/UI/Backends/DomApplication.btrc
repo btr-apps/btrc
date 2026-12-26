@@ -1,0 +1,64 @@
+//! DomApplication: an app in a page of a browser. The browser has the loop, so `run` returns at once.
+
+import Library.UI.Backends.{DomBackend, DomControls, DomJobs, DomLook, UIBackend};
+import Library.UI.Input.Keymap;
+import Library.UI.RawDom;
+import Library.UI.Services.{UIServices, WebServices};
+import Library.UI.Tree.Values;
+
+/// What a session starts with as the rate of the display, until the browser has shown two refreshes and `followWindow` tells the
+/// real one. Nothing moves before that.
+const f64 RATE_BEFORE_MEASURING = 1.0;
+
+class DomApplication implements IUIApplication {
+	private DomBackend? opened = null;
+	private const DomJobs jobs = DomJobs();
+
+	DomApplication() {}
+
+	public IUIServices services { get; private set; } = WebServices();
+	public bool isApple { get => isAppleSystem(); }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What a browser never gives to a page, which are the keys for its windows and tabs, and those that the system around it keeps.
+	public bool keepsKeys(string shortcut) {
+		bool isApple = self.isApple;
+		Vector<string> ofSystem = isApple ? ["Cmd+Q", "Shift+Cmd+Q", "Cmd+H", "Alt+Cmd+H", "Cmd+M", "Cmd+Tab", "Shift+Cmd+Tab", "Cmd+`", "Cmd+Space"] : ["Alt+F4", "Alt+Tab"];
+		return isOneOfKeys(shortcut, ["Primary+N", "Primary+Shift+N", "Primary+T", "Primary+Shift+T", "Primary+W", "Primary+Shift+W", "Ctrl+Tab", "Ctrl+Shift+Tab"], isApple) || isOneOfKeys(shortcut, ofSystem, isApple);
+	}
+
+	/// Nobody calls `end`: a browser ends a page without saying so.
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> _end) {
+		self.jobs.start();
+		open();
+	}
+
+	/// Opens the page once more in a new tab, as a click on a link to it does.
+	@noThrow public void askForWindow() {
+		try {
+			Element link = makeElement("a");
+			HTMLAnchorElement_setHref(link, "");
+			Element_setAttribute(link, "target", "_blank");
+			Element_setAttribute(link, "rel", "noopener");
+			HTMLElement_click(link);
+		} catch (IError error) {
+			tellOfError(error);
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 _width, f64 _height) {
+		if (self.opened != null) {
+			throw PlatformError("UI.run", kind = ErrorKind.Unsupported, detail = "a page has room for one window");
+		}
+		DomBackend backend = DomBackend(self.jobs);
+		self.opened = backend;
+		backend.window.setTitle(title);
+		// A page can't take a picture of itself.
+		return OpenedWindow(backend, backend.window.size, RATE_BEFORE_MEASURING, backend.window.scale, backend.themeMode);
+	}
+}
+
+IUIApplication platformApplication() {
+	return DomApplication();
+}

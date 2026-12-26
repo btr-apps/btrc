@@ -46,33 +46,33 @@ void checkNanoseconds(Checks check, string top) {
 	check.that(some, "times have parts of a second");
 }
 
+/// More than the memory and the swap of any computer that runs these checks. Wine keeps a byte for each page that it grants, so that a test
+/// with 8 TB took 2 GB.
+const i64 BEYOND_MEMORY = 512 << 30;
+
 /// A system that grants more memory than it has would end the program while it reads, so that one isn't asked.
 void checkSizeBeyondMemory(Checks check, string path) {
-	i64 size = 0;
+	bool hasRoom = true;
 	File file = File.create(path);
 	try {
-		// A file system has a largest size of its own.
-		for (i32 exponent = 43; exponent >= 40 && size == 0; exponent -= 1) {
-			try {
-				file.truncate(i64(1) << exponent);
-				size = i64(1) << exponent;
-			} catch (PlatformError e) {}
-		}
+		file.truncate(BEYOND_MEMORY);
+	} catch (PlatformError e) {
+		hasRoom = false;
 	} finally {
 		file.close();
 	}
-	if (size == 0) {
-		Console.print("NOT TESTED: a file larger than the memory: this file system has none of 1 TB");
+	if (!hasRoom) {
+		Console.print("NOT TESTED: a file larger than the memory: this file system has none of 512 GB");
 		return;
 	}
 	bool grants = true;
 	try {
-		MemoryRange<u8> all = MemoryRange.allocate<u8>(size);
+		MemoryRange<u8> all = MemoryRange.allocate<u8>(BEYOND_MEMORY);
 	} catch (OutOfMemory e) {
 		grants = false;
 	}
 	if (grants) {
-		Console.print(f"NOT TESTED: a file larger than the memory: this system grants {size >> 40} TB to a program");
+		Console.print(f"NOT TESTED: a file larger than the memory: this system grants 512 GB to a program");
 	} else {
 		try {
 			File.readBytes(path);
