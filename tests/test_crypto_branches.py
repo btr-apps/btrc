@@ -170,7 +170,7 @@ MemoryRange<u8> run(string operation) {
 		return message;
 	}
 	if (operation == "pem") {
-		return X509PrivateKey.parsePEMBytes(secret(2)).sign(X509SignatureAlgorithm.Ed25519, message);
+		return X509PrivateKey.parsePEM(secret(2)).sign(X509SignatureAlgorithm.Ed25519, message);
 	}
 	if (operation == "rsa-d") {
 		return RSA.signPKCS1v15(RSAPrivateKey(number(2), number(3), number(4)), message);

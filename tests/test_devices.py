@@ -18,8 +18,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from btrc.build import packed
+from btrc.store import Store, write
 from patience import connection_of
-from tests.devices import DEVICES, Missing, available, device, run_on, suite
+from tests.devices import DEVICES, Missing, available, device, run_on, suite, windows
 from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
@@ -121,6 +123,44 @@ class TestDevices(unittest.TestCase):
             self.assertEqual((waits.returncode, waits.stdout), (suite.WAITED, "its program has ended\n"))
             self.assertIn("in <module>", waits.stderr)
 
+    def test_a_tool_in_the_store_is_there_whole_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store, tools, there = Store(Path(folder)), Path(folder, "tools"), []
+            for name in ("ours", "used", "old"):
+                for part in ("Tool/Main.btrc", "Tool/build/Tool"):
+                    (file := tools / name / part).parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(name)
+                    os.utime(file, (0, 0))
+                os.utime(tools / name, None if name == "used" else (0, 0))  # as `tool` does when something needs it
+            ours = {file for file in (tools / "ours").rglob("*") if file.is_file()}
+            write(store.root / "swept", packed(1))
+            delete = Path.unlink
+
+            def look(file, *words, **options):
+                there.append({each.name for each in tools.glob("[!.]*")})
+                delete(file, *words, **options)
+            with mock.patch.object(Path, "unlink", look):
+                suite.clear(store, ours)
+                self.assertEqual(there, [], "there was room for all")
+                with mock.patch.object(suite, "ROOM", 0):
+                    suite.clear(store, ours)
+            self.assertEqual(there, [{"ours", "used"}] * 2)
+            self.assertEqual({name: sum(file.is_file() for file in (tools / name).rglob("*")) for name in os.listdir(tools)}, {"ours": 2, "used": 2})
+
+    def test_the_last_program_that_uses_a_port_closes_its_way(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(windows, "ssh") as ssh:
+            asked = lambda: [each.args[2] for each in ssh.call_args_list if "-R" in each.args]  # noqa: E731
+            here = windows.DEVICE("windows")
+            here.home = Path(folder)
+            server, client = (here.reaching({("tcp", 7), ("udp", 8)}) for _ in range(2))
+            with client:
+                with server:
+                    self.assertEqual(asked(), ["forward"])
+                self.assertEqual(asked(), ["forward"], "the client still needs it")
+            self.assertEqual(asked(), ["forward", "cancel"])
+            with here.reaching({("tcp", 7)}):
+                self.assertEqual(asked(), ["forward", "cancel", "forward"])
+
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
             with self.subTest(name), subprocess.Popen(
@@ -186,7 +226,7 @@ class TestDevices(unittest.TestCase):
                     self.skipTest(f"no {name} here: {why}")
                 if device(name).target == "android" or name == "chrome-one-thread":
                     self.skipTest("App.file doesn't open files there yet")
-                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder"])
+                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder", "loaded: one file"])
 
     def test_a_device_that_is_missing_is_an_error(self):
         for name in DEVICES:
