@@ -74,10 +74,9 @@ class Members(Inference):
             if known and exp_t != arg.type and self.conversion(arg.type, exp_t, arg.word) is None:
                 raise self.mismatch(arg.word, exp_t, arg.type)
 
-    def member(self, core: Core, parameter: Parameter, word: Word):
-        """Member lookup: what a name refers to in the type that @memberOf names, which is the type
-        of another parameter or a type parameter: a field's type, a property accessor, or a
-        function. An object is read as the type that declares the member, and no overload fits worse for that."""
+    def owner_of(self, core: Core, parameter: Parameter, word: Word) -> tuple:
+        """The type that @memberOf names, which is the type of another parameter or a type parameter: that type, its
+        name, the other values of the annotation, that parameter, and its type parameter."""
         named, *known = map(str, parameter.annotation("memberOf").values)
         other = next((each for each in core.feature.parameters if each.name == named), None)
         generic = named if other is None else other.kind if other.takes == "value" else other.of
@@ -85,7 +84,12 @@ class Members(Inference):
         if bound is None:
             raise CheckError(word, "E0104", "can't infer the type that this is a member of")
         # A generic class by its name has the functions that every instance of it has.
-        type = self.types.get(bound) or self.types.generic.get(split(bound)[0])
+        return self.types.get(bound) or self.types.generic.get(split(bound)[0]), bound, known, other, generic
+
+    def member(self, core: Core, parameter: Parameter, word: Word):
+        """Member lookup: what a name refers to in the type that @memberOf names: a field's type, a property accessor,
+        or a function. An object is read as the type that declares the member, and no overload fits worse for that."""
+        type, bound, known, other, generic = self.owner_of(core, parameter, word)
         field, accessor = parameter.takes == "Field", core.feature.accessor
         if word.text in known and not any(word.text in (*each.static_fields, *each.functions)
                                           for each in self.types.chain(bound)):  # one of its own comes first

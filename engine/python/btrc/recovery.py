@@ -15,12 +15,14 @@ from .flow_analysis import every, operands
 from .interface import renumber
 from .lexer import END, NAME, SYMBOL, Tokens, location
 from .loader import TYPE, VALUE
-from .parser import MANY, NODE, WORD, Grammar, ParseError, Parser, State
+from .parser import LEAF, MANY, NODE, WORD, Grammar, ParseError, Parser, State
 from .reader import ONE, split
 from .types import Checker
 
 MISSING = "<missing>"  # the name that is put in where a name is missing, which no program can write
 TRIES, REPAIRS = 80, 20  # how many ways to repair one place are tried, and how many places of a declaration
+PART = 9  # the kind of the node that stands for a part, beside those of parser.py
+ALIKE = 3  # the words by which it finds what the last text had
 
 
 class Repaired(Tokens):
@@ -47,32 +49,29 @@ class Repaired(Tokens):
 
 @dataclass(slots=True)
 class Part:
-    """An item of one of a declaration's outermost lists, such as a member or a statement. A tree has `[MANY, [], n]`
-    for its part with the number `n`."""
-    wanted: tuple  # what the grammar wanted there
-    nodes: bytes  # its trees, with the tokens numbered as when it was parsed, when it started at token `numbered`
-    numbered: int
-    first: int = 0  # its first token in the declaration, how many it has, and where they start and end in the text
-    size: int = 0
-    kinds: bytes = b""
-    start: int = 0
-    end: int = 0
-    after: int = 0  # where the token behind it ends
-    stays: bool = True  # no token was put in or taken out
-    alone: dict | None = None  # what the declaration declares without its other parts
+    """An item of one of a declaration's outermost lists, such as a member or a statement. A tree has `[PART, 0, first]`
+    in place of it."""
+    wanted: object  # what the grammar wanted there
+    kinds: bytes  # its tokens, with the one behind it, which the parser has looked at too
+    words: list[str]
+    nodes: bytes  # its trees, with the tokens numbered from its first one
+    first: int  # that token in the declaration
+    alone: dict | None  # what the declaration declares without its other members
+
+    @property
+    def size(self) -> int:
+        return len(self.words) - 1
+
+    def has(self, token: int) -> bool:
+        return self.first <= token < self.first + self.size
 
     def trees(self) -> list[list]:
-        found, by = marshal.loads(self.nodes), self.first - self.numbered
-        return [renumber(each, lambda token: token + by) for each in found] if by else found
+        return [renumber(each, lambda token: token + self.first) for each in marshal.loads(self.nodes)]
 
 
 def as_bytes(tree: list) -> bytes:
     """Equal trees give equal bytes. Newer formats of marshal also have which objects are the same one."""
     return marshal.dumps(tree, 2)
-
-
-def is_part(node: list) -> bool:
-    return node[0] == MANY and len(node) == 3
 
 
 class RepairingParser(Parser):
@@ -83,10 +82,8 @@ class RepairingParser(Parser):
         self.errors: list[list] = []
         self.known: dict[tuple, tuple] = {}  # the items of lists that were parsed, and the token after each
         self.place, self.fitting = -1, set()  # the furthest place that wanted a token, and those that fit there
-        # What the text before had too, by where it starts now: whole declarations, and parts of others.
-        self.kept: dict[int, object] = {}
-        self.last: dict[tuple, Part] = {}
-        self.parts: list[Part] = []  # those of this declaration
+        self.last: dict[tuple, list[Part]] = {}  # what the text before had, by what was wanted and the first words
+        self.parts: dict[int, Part] = {}  # those of this declaration, by their first tokens
 
     def note(self, words) -> None:
         if self.position > self.place:
@@ -109,42 +106,34 @@ class RepairingParser(Parser):
         if len(steps) > 1 or steps[0][0] != ONE or self.taken:
             return super().item(steps, separator, after, groups)
         here = steps[0][1], self.position, len(self.stops)
-        if here not in self.known and not self.take_over(*here):
+        if here not in self.known:
             item: list[list] = [[]]
-            super().item(steps, separator, after, item)
-            if self.taken:
-                return groups[0].extend(item[0])
-            found = [] if self.lacks_name(here[1], item[0][0]) else item[0]
-            if here[2] == 1 and found:
-                found = self.noted(Part(here[0], as_bytes(found), here[1] - self.base), here[1], self.position)
+            if here[2] != 1 or (part := self.again(*here[:2])) is None:
+                super().item(steps, separator, after, item)
+                if self.taken:
+                    return groups[0].extend(item[0])
+                found = [] if self.lacks_name(here[1], item[0][0]) else item[0]
+                part = self.part_of(here[0], found, here[1]) if here[2] == 1 and found else None
+            if part is not None:
+                self.position = here[1] + part.size
+                self.parts[here[1] - self.base] = replace(part, first=here[1] - self.base)
+                found = [[PART, 0, here[1] - self.base]]
             self.known[here] = found, self.position
         node, self.position = self.known[here]
         groups[0].extend(node)
 
-    def fits(self, known, place: int) -> bool:
-        """Whether the tokens here are those of a declaration or a part whose text is here. An open bracket before
-        them can make others of it."""
-        starts, ends, end = self.tokens.starts, self.tokens.ends, place + known.size
-        return (end < len(ends) and ends[end - 1] - starts[place] == known.end - known.start
-                and bytes(self.tokens.kinds[place:end]) == known.kinds)
+    def part_of(self, wanted, found: list[list], start: int) -> Part:
+        """The part that starts at a token and ends in front of the current one, from a copy of its trees."""
+        by, end = self.base - start, self.position + 1
+        return Part(wanted, bytes(self.tokens.kinds[start:end]), self.tokens.words[start:end], as_bytes(
+            [renumber(each, lambda token: token + by) for each in marshal.loads(as_bytes(found))]), -by, None)
 
-    def take_over(self, wanted: tuple, place: int, depth: int) -> bool:
-        """Whether a part of the last text is here too."""
-        part = self.last.get((wanted, self.tokens.starts[place])) if depth == 1 else None
-        if part is None or not self.fits(part, place):
-            return False
-        self.known[wanted, place, depth] = self.noted(replace(part), place, place + part.size), place + part.size
-        return True
-
-    def noted(self, part: Part, place: int, end: int) -> list[list]:
-        """Notes a part with these tokens, and gives what stands for it in the tree."""
-        starts, ends = self.tokens.starts, self.tokens.ends
-        part.first, part.size, part.start = place - self.base, end - place, starts[place]
-        part.end, part.after, part.kinds = ends[end - 1], ends[end], bytes(self.tokens.kinds[place:end])
-        part.stays = not isinstance(self.tokens, Repaired) or all(
-            starts[at] < ends[at] for at in range(place, end + (self.tokens.kinds[end] != END)))
-        self.parts.append(part)
-        return [[MANY, [], len(self.parts) - 1]]
+    def again(self, wanted, place: int) -> Part | None:
+        """What the last text had with the tokens that are here."""
+        kinds, words = self.tokens.kinds, self.tokens.words
+        return next((each for each in self.last.get((wanted, *words[place:place + ALIKE]), ()) if (
+            words[place:place + len(each.words)] == each.words
+            and bytes(kinds[place:place + len(each.words)]) == each.kinds)), None)
 
     def lacks_name(self, start: int, node: list) -> bool:
         """Whether a node that ends at the current token has a name that was put in, except in what was left out."""
@@ -163,11 +152,11 @@ class RepairingParser(Parser):
     def declarations(self, kind: str) -> list[tuple]:
         found, base, kinds = [], 0, self.tokens.kinds
         while kinds[base] != END:
-            if (item := self.kept.get(self.tokens.starts[base])) is not None and self.fits(item, base):
-                found.append((base, item, base + item.size, []))
+            if (item := self.again(kind, base)) is not None:
+                found.append((base, item, base + item.size, {}))
                 base += item.size
                 continue
-            self.known, self.parts, repairs = {}, [], 0
+            self.known, self.parts, repairs = {}, {}, 0
             while (node := self.attempt(kind, base)) is None and kinds[base] != END and repairs < REPAIRS:
                 self.repair(kind, base)
                 kinds, repairs = self.tokens.kinds, repairs + 1
@@ -243,18 +232,23 @@ def incomplete(declarations: list[dict], tokens: Tokens | None) -> set[int]:
     return {min(each)[1] for each in around if each}
 
 
-def left_out(language, node: list, token: int) -> list | None:
+def around(node: list, token: int) -> list[list]:
+    """The nodes of a tree that have a token, the smallest first."""
+    for each in node[-1] if node[0] in (NODE, MANY) else ():
+        if found := around(each, token):
+            return [*found, node]
+    return [node] if node[0] == NODE and token in node[2:4] or node[0] == LEAF and node[1] == token else []
+
+
+def left_out(language, tree: list, token: int) -> list | None:
     """Takes the smallest item of a list that has a token out of a tree, unless that is an expression or a type, and
     returns it."""
-    if node[0] not in (NODE, MANY):
-        return None
-    for index, each in enumerate(node[-1]):
-        if token in jobs.numbers(each, set()):
-            if found := left_out(language, each, token):
-                return found
-            if (node[0] == MANY and each[0] == NODE
-                    and language.grammar.patterns[each[1]][0].kind not in (VALUE, TYPE)):
-                return node[-1].pop(index)
+    found = around(tree, token)
+    for each, items in zip(found, found[1:]):
+        if items[0] == MANY and each[0] == NODE and (
+                language.grammar.patterns[each[1]][0].kind not in (VALUE, TYPE)):
+            items[1].remove(each)
+            return each
     return None
 
 
@@ -280,13 +274,14 @@ def fmt_sig(language, name: str, params: list[str], res: str | None, labels: Ite
 
 
 def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], Iterable[str]]) -> dict:
-    """Extracts declaration-relative hover, definition, and local facts from a checked `Core` tree."""
-    hovers, defs, local_decls, taken = [], [], [], []
+    """What a checked declaration says about its tokens: the type of each, how it's declared, the place of that and its
+    kind. A place is `global` with a module and a label, or `local` with a token of this declaration and a name. And
+    the names that each function value in it takes along."""
+    names, taken = [], []
 
-    def add(token: int, type: str, name: str = "", detail: str = "", place: tuple = (), kind: str = "") -> None:
+    def add(token: int, type: str, detail: str = "", place: tuple = (), kind: str = "") -> None:
         if token >= 0:
-            hovers.append((token, type, name, detail))
-            defs.extend([(token, place, kind)] if place else ())
+            names.append((token, type, detail or type, place, kind))
 
     for node in every(checked):
         use = effects.origin(node.word)
@@ -296,17 +291,14 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
             add(use, loaded.spell(node.type))
         for param, val in zip(node.feature.parameters, node.values):
             if isinstance(val, symbol_table.Local):
-                token = val.token if param.has("declares") and val.token >= 0 else use
                 type = loaded.spell(val.type)
-                add(token, type, val.text, f"{type} {val.text}", ("global", val.module, val.text, "")
-                    if val.module is not None else ("local", val.token, val.text) if val.token >= 0 else (),
+                add(val.token if param.has("declares") and val.token >= 0 else use, type, f"{type} {val.text}",
+                    ("global", val.module, val.text) if val.module is not None else
+                    ("local", val.token, val.text) if val.token >= 0 else (),
                     "Argument" if val.borrowed else "Variable")
-                if token >= 0 and param.has("declares"):
-                    local_decls.append((token, val.text, type, val.borrowed))
             elif param.takes == "Function" and isinstance(val, dict):
                 sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"], labels(val))
-                add(effects.origin(node.named), sig, val["name"], sig, (
-                    "global", val["module"], val.get("declared_in", val["name"]), val["name"]),
+                add(effects.origin(node.named), sig, sig, ("global", val["module"], val["name"]),
                     "Property" if val.get("accessor") else "Function")
             elif param.takes == "Field" and isinstance(val, symbol_table.Word):
                 recv = None if param.has("declares") else next(
@@ -314,20 +306,19 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
                 owner = checker.types.get(recv.type if recv is not None else checker.table.owner or checker.owner
                                           or f"{checker.table.module}.{checker.table.own['name']}")
                 if isinstance(owner, symbol_table.UserType) and val.text in owner.fields:
-                    type = loaded.spell(owner.fields[val.text][0])
-                    add(effects.origin(val), type, val.text, f"{type} {owner.word}.{val.text}",
-                        ("global", owner.module, owner.word, val.text), "Field")
+                    type, field = loaded.spell(owner.fields[val.text][0]), f"{owner.word}.{val.text}"
+                    add(effects.origin(val), type, f"{type} {field}", ("global", owner.module, field), "Field")
             elif param.takes == "Annotation" and (known := checker.table.annotations.get(f":{val.text}")):
                 module, _, word = known[0].rpartition(".")
                 sig = f"@{word}" + (f" forbids {', '.join(map(restrictions.plain, known[1]))}" if known[1] else "")
-                add(effects.origin(val), sig, f"@{word}", sig, ("global", module, f"@{word}", ""), "Annotation")
+                add(effects.origin(val), sig, sig, ("global", module, f"@{word}"), "Annotation")
             elif param.takes in ("Type", "TypeName") and isinstance(val, symbol_table.Word):
                 name = node.types.get(param.of, val.text) if param.of else val.text
                 named = checker.types.get(split(name)[0]) or checker.types.get(name)
                 if isinstance(named, symbol_table.UserType):
-                    add(effects.origin(val), loaded.spell(named.name), named.word, loaded.spell(named.name),
-                        ("global", named.module, named.word, ""), "TypeName")
-    return {"hovers": hovers, "defs": defs, "locals": local_decls, "captures": taken}
+                    add(effects.origin(val), loaded.spell(named.name), "", ("global", named.module, named.word),
+                        "TypeName")
+    return {"names": names, "captures": taken}
 
 
 def tok_span(decl: dict, tokens: Tokens, tok: int) -> tuple[int, int] | None:

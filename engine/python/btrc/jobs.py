@@ -128,8 +128,7 @@ class Declarations:
             each["tree"] = written(each["tree"])
             each["hash"] = digest(each["tree"].encode())
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
-                "has_forbids": any(d["declares"].get("forbids") or d["declares"].get("overrides") or
-                                   {"Forbids", "Annotation"} & {*d["mentions"]} for d in self.declarations)}
+                "has_forbids": has_forbids(self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
         """Adds one declaration and returns it: its tree, the declaration of the type it is a member
@@ -200,6 +199,12 @@ class Declarations:
 
     def again(self, name: str, inside: str, token: int) -> None:
         self.report(token, "E0111", f"'{name}' is already declared in '{inside}'")
+
+
+def has_forbids(declared: list[dict]) -> bool:
+    """Whether some declarations have a rule about what other code does."""
+    return any(each["declares"].get("forbids") or each["declares"].get("overrides") or
+               {"Forbids", "Annotation"} & {*each["mentions"]} for each in declared)
 
 
 def numbers(node: list, found: set[int]) -> set[int]:

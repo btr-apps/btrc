@@ -1,64 +1,63 @@
 """What an editor shows at a place in a text: the type of what is there and where it is declared, what else can stand
 there, and the parameters of the call around it.
 
-All of it comes from the check of the one declaration that the place is in. `facts` keeps what a check says about each
-token under the check's key, so it stays right when the declaration moves. For what can stand at the cursor, the name
+All of it comes from the check of the one declaration that the place is in. What a check says about each token is kept
+under the check's key, so it stays right when the declaration moves. For what can stand at the cursor, the name
 there is replaced by one that nothing has. The checker looks that up like any other, and ends when it does: it then
 knows the variables around it, or the type that it's looked for in.
 """
 
 import json
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 from . import bounds, ownership, rules
-from .lexer import NAME, location
-from .loader import Type, split
+from .lexer import location
+from .loader import Type
 from .lowering import located
 from .reading import Reading
 from .recovery import collect_facts, extract_doc, fmt_sig, left_out, offset_of, tok_span
-from .symbol_table import CheckError, Local, SymbolTable, UserType, Word
+from .symbol_table import CheckError, Local, SymbolTable, UserType, Word, usable
 from .types import Checker
 
-KEPT = 64  # the declarations of which it keeps the facts
+KEPT = 64  # the declarations of which it keeps what their checks say
 SOUGHT = "sought__"  # the name at the cursor
 TRIES = 9  # how many statements of a declaration are left out because of an error
 
 
 class Reached(Exception):
-    """The checker has come to the name at the cursor: the variables that it could be, or the type that it's a member
-    of, with whether the type itself is named there or a value of it."""
-
-    def __init__(self, variables: dict[str, Local], type: Type | None = None, itself: bool = False):
-        super().__init__()
-        self.variables, self.type, self.itself = variables, type, itself
+    """The checker has come to the name at the cursor. It has the variables that there are, or for a member the table of
+    the check, the type that has the member, and whether that type itself is named there and not a value of it."""
 
 
 class Seeking(SymbolTable):
-    itself = False
-
     def local(self, word: Word) -> Local | None:
         if word.text == SOUGHT:
-            raise Reached({text: each for scope in self.scopes for (text, number), each in scope.items()
-                           if number == word.expansion.number})
+            raise Reached([each for scope in reversed(self.scopes) for (_, number), each in scope.items()
+                           if number == word.expansion.number])
         return super().local(word)
-
-    def member(self, type: Type, word: Word, *rest, **named) -> tuple:
-        if word.text == SOUGHT:
-            raise Reached({}, type, self.itself)
-        return super().member(type, word, *rest, **named)
-
-    def component(self, core, type: Type, word: Word) -> str:
-        if word.text == SOUGHT:
-            raise Reached({}, type)
-        return super().component(core, type, word)
 
 
 class Seeker(Checker):
     def member(self, core, parameter, word: Word):
         if word.text == SOUGHT:
-            of = str(parameter.annotation("memberOf").values[0])
-            self.table.itself = any(each.name == of and each.takes == "TypeName" for each in core.feature.parameters)
+            type, _, _, other, _ = self.owner_of(core, parameter, word)
+            raise Reached(self.table, type, other is not None and other.takes == "TypeName")
         return super().member(core, parameter, word)
+
+
+class Name(NamedTuple):
+    """A part of a text that a check says something about: see collect_facts. `written` is whether it's the name of what
+    it means, and not a symbol that calls that, and `declares` whether that is declared there."""
+    start: int
+    end: int
+    type: str
+    detail: str
+    place: tuple
+    kind: str
+    written: bool
+    declares: bool
 
 
 class Places:
@@ -87,10 +86,9 @@ class Places:
         return errors, None
 
     def decl_facts(self, real: str, declared: dict) -> dict:
-        """What the check of a declaration says about each of its tokens, and the errors in its statements."""
-        nothing = {"hovers": [], "defs": [], "locals": [], "captures": [], "errors": []}
+        """What the check of a declaration says about its tokens, and the errors in its statements."""
         if (job := self.prog.check_of(real, declared)) is None:
-            return nothing
+            return {"names": [], "captures": [], "errors": []}
         if (known := self.facts_cache.pop(job.key, None)) is None:
             def start(tree: list) -> dict:
                 checker = Checker(self.prog.language, SymbolTable(self.prog.language, job.input), self.prog.target)
@@ -101,25 +99,44 @@ class Places:
                 return collect_facts(self.prog.language, checker, checked, self.labels)
 
             errors, found = self.checked(json.loads(job.input["tree"]), start)
-            known = {**(found or nothing), "errors": [*map(located, errors)]}
+            known = {**(found or {"names": [], "captures": []}), "errors": [*map(located, errors)]}
             if len(self.facts_cache) >= KEPT:
                 del self.facts_cache[next(iter(self.facts_cache))]
         self.facts_cache[job.key] = known  # as the last one
         return known
 
+    def names(self, path: str, declared: dict) -> Iterator[Name]:
+        """What is known about a declaration's tokens. Its own name comes first, without a check."""
+        made, tokens, label = declared["declares"], self.prog.tokens(path), declared["label"]
+        if made.get("derived") or declared.get("implicit"):
+            return
+        at = made.get("token") if made["name"] else None
+        own = [(at, "", "", ("global", self.query(("module", path)), label), made["kind"])] if at is not None else []
+        for facts in (lambda: own, lambda: self.decl_facts(path, declared)["names"]):
+            for token, type, detail, place, kind in facts():
+                if (span := tok_span(declared, tokens, token)) is None:
+                    continue
+                scope, of, name = place or ("", None, "")
+                first = tok_span(declared, tokens, of) if scope == "local" else span  # a loop's own variable has none
+                written = first and tokens.source[slice(*span)] == tokens.source[slice(*first)] == last_of(name)
+                yield Name(*span, type, detail, place, kind, bool(written), token in (of, at) or (
+                    made.get("kind") == "TypeName" and name.rpartition(".")[0] == label))
+
+    def declaration(self, module: str | None, label: str, n: int = 0) -> tuple[str, dict] | None:
+        """A file and its declaration with a label, or that of the type with a member of this name."""
+        path = self.query(("table",))["names"].get(module)
+        found = path and self.query(("parse", path))
+        known = {(each["label"], each["n"]): each for each in found["declarations"]} if found else {}
+        each = known.get((label, n)) or known.get((label.rpartition(".")[0], 0))
+        return each and (path, each)
+
     def labels(self, function: dict) -> Iterable[str]:
         """The names of a function's parameters. A checked declaration knows them only where it uses them."""
-        found = self.declared(function)
-        return found.get("labels", ()) if found else function.get("labels", ())
-
-    def declared(self, function: dict) -> dict | None:
-        """The signature of a function as its module has it."""
-        path = self.query(("table",))["names"].get(function.get("module"))
-        found = self.query(("signatures", path)) if path else None
-        named = [one["functions"].get(function["name"].rpartition(".")[2], ())
-                 for one in (found, *found["types"].values())] if found else []
-        return next((each for row in named for each in row if all(
-            each.get(part) == function.get(part) for part in ("name", "n"))), None)
+        if (found := self.declaration(function.get("module"), function["name"], function.get("n", 0))) is None:
+            return function.get("labels", ())
+        made = found[1]["declares"]
+        return next((each["labels"] for each in made.get("variant_functions", ())
+                     if each["name"] == last_of(function["name"])), made["labels"])
 
     @staticmethod
     def around(reading: Reading, offset: int) -> dict | None:
@@ -131,78 +148,64 @@ class Places:
                 found.append((end < offset, end - start if end >= offset else -number, number))
         return reading.declarations[min(found)[2]] if found else None
 
-    def declared_at(self, path: str, line: int, column: int) -> tuple[str, Reading, int, dict] | None:
-        """The file, its reading, the offset and the declaration at a place."""
+    def here(self, path: str, line: int, column: int) -> tuple[str, Reading, dict, list[Name]] | None:
+        """The file, its reading and the declaration at a place, and what is known there, the smallest first."""
         real = self.norm(path)
         if not (self.query(("module", real)) and self.query(("parse", real))):  # no module: a file for another system
             return None
         reading = self.prog.reading(real)
         offset = offset_of(reading.source, line, column)
         declared = self.around(reading, offset)
-        return declared and (real, reading, offset, declared)
-
-    def spot(self, path: str, line: int, column: int, facts: str) -> tuple | None:
-        """The smallest of a declaration's `facts` at a place in a file: the file's path, its reading, the declaration,
-        and where the fact starts and ends with the rest of it."""
-        if (found := self.declared_at(path, line, column)) is None:
-            return None
-        real, reading, offset, declared = found
-        hits = [(*span, *rest) for token, *rest in self.decl_facts(real, declared)[facts]
-                if (span := tok_span(declared, reading.tokens, token)) and span[0] <= offset <= span[1]]
-        hits.sort(key=lambda hit: (not hit[0] <= offset < hit[1], hit[1] - hit[0], not any(hit[3:4])))
-        return (real, reading, declared, hits[0]) if hits else None
+        return declared and (real, reading, declared, sorted(
+            (each for each in self.names(real, declared) if each.start <= offset <= each.end),
+            key=lambda each: (offset == each.end, each.end - each.start, not each.place)))
 
     def hover(self, path: str, line: int, column: int) -> dict | None:
-        if (found := self.spot(path, line, column, "hovers")) is None:
+        real, reading, _, names = self.here(path, line, column) or (None, None, None, ())
+        if (name := next((each for each in names if each.detail), None)) is None:
             return None
-        _, reading, _, (start, end, type, symbol, detail) = found
         place = self.definition(path, line, column)
-        return {"type": type, "symbol": symbol, "detail": detail or type,
+        return {"type": name.type, "symbol": last_of(name.place[2]) if name.place else "", "detail": name.detail,
                 "doc": extract_doc(self.prog.read(self.norm(place["path"])), place["line"]) if place else "",
-                "range": [*location(reading.source, start), *location(reading.source, end)]}
+                "range": [*location(reading.source, name.start), *location(reading.source, name.end)]}
 
-    def place(self, path: str, source: str, offset: int, symbol: str) -> dict:
-        line, column = location(source, offset)
+    def place(self, path: str, offset: int, symbol: str) -> dict:
+        line, column = location(self.prog.read(path), offset)
         return {"path": self.prog.display(path), "line": line, "column": column, "symbol": symbol}
 
     def definition(self, path: str, line: int, column: int) -> dict | None:
-        if (found := self.spot(path, line, column, "defs")) is None:
+        real, reading, declared, names = self.here(path, line, column) or (None, None, None, ())
+        if (name := next((each for each in names if each.place), None)) is None:
             return None
-        real, reading, declared, (_, _, (scope, *named), _) = found
+        scope, of, label = name.place
         if scope == "local":
-            span = tok_span(declared, reading.tokens, named[0])
-            return span and self.place(real, reading.source, span[0], named[1])
-        return self.declaration_of(*named)
-
-    def declaration_of(self, module: str, owner: str, name: str) -> dict | None:
-        """Where a module declares something: `owner` is the label of its declaration, or that of the type with a field
-        `name`."""
-        path = self.query(("table",))["names"].get(module)
-        if not path or not (parsed := self.query(("parse", path))):
+            span = tok_span(declared, reading.tokens, of)
+            return span and self.place(real, span[0], label)
+        if (found := self.declaration(of, label)) is None:
             return None
-        source, starts = self.prog.read(path), self.prog.starts(path)
-        for each in parsed["declarations"]:
-            made = each["declares"]
-            if each["label"] != (name if owner == name else owner) or made.get("derived") or "memberwise" in made:
-                continue
-            field = name and owner != name and made.get("kind") == "TypeName" and any(
-                known == name for known, *_ in made["fields"])
-            token = 0 if field else each["tokens"][made["token"]] if each["tokens"] else made["token"]
-            return self.place(path, source, starts[min(each["first"] + token, len(starts) - 1)], name or owner)
-        return None
+        start = next((each.start for each in self.names(*found) if each.declares and each.place == name.place),
+                     self.prog.starts(found[0])[found[1]["first"]])
+        return self.place(found[0], start, last_of(label))
+
+    def doc(self, module: str, name: str, n: int = 0) -> str:
+        """The doc comment of a declaration."""
+        if (found := self.declaration(module, name, n)) is None:
+            return ""
+        source = self.prog.read(found[0])
+        return extract_doc(source, location(source, self.prog.starts(found[0])[found[1]["first"]])[0])
 
     # What a debugger shows
 
     def variables(self, path: str, line: int) -> dict | None:
         """The variables that the function around a line declares, each with its type and line and whether the caller
         gives it, and the names of those that each function value in it takes along."""
-        if (found := self.declared_at(path, line + 1, 0)) is None:
+        if (found := self.here(path, line + 1, 0)) is None:
             return None
-        real, reading, _, declared = found
-        facts = self.decl_facts(real, declared)
-        return {"captures": facts["captures"], "variables": [
-            {"name": name, "type": type, "given": given, "line": location(reading.source, span[0])[0]}
-            for token, name, type, given in facts["locals"] if (span := tok_span(declared, reading.tokens, token))]}
+        real, reading, declared, _ = found
+        return {"captures": self.decl_facts(real, declared)["captures"], "variables": [
+            {"name": each.place[2], "type": each.type, "given": each.kind == "Argument",
+             "line": location(reading.source, each.start)[0]}
+            for each in self.names(real, declared) if each.declares and each.place[0] == "local"]}
 
     def cases(self, module: str, name: str) -> list[dict]:
         """The values of an enum, each with its number and the names of what it carries."""
@@ -214,195 +217,138 @@ class Places:
 
     # What can stand at the cursor
 
-    def sought(self, real: str, start: int, end: int) -> (
-            tuple[Reading, Reached | CheckError | None, SymbolTable] | None):
+    def sought(self, real: str, start: int, end: int) -> tuple[Reading, Reached | CheckError | None] | None:
         """What the checker knows where a text has a name, which can be empty: it ends there, or with an error about
         that name, or doesn't come to it. In a comment or a string there is nothing."""
-        last = self.prog.reading(real)
+        last, language = self.prog.reading(real), self.prog.language
         before, after = last.source[:start], last.source[end:]
         # A word alone on its line starts a statement. With the next line it could be the type of a variable.
         alone = not after.partition("\n")[0].strip() and before.rstrip(" \t").endswith("\n") and (
             before.rstrip().endswith((";", "{", "}")))
-        reading = Reading(self.prog.language, before + SOUGHT + ";" * alone + after, last)
-        token = reading.token_at(start)
-        if reading.tokens.text(token) != SOUGHT:
+        reading = Reading(language, before + SOUGHT + ";" * alone + after, last)
+        if reading.tokens.text(reading.token_at(start)) != SOUGHT:
             return None
         declared = self.around(reading, start)
-        job = declared and self.prog.check_of(real, declared)
-        if not job:
-            return reading, None, None
-        table = None
-
-        def begin(tree: list):
-            nonlocal table
-            table = Seeking(self.prog.language, job.input)
-            Seeker(self.prog.language, table, self.prog.target).declaration(tree)
-
+        if not (job := declared and self.prog.check_of(real, declared)):
+            return reading, None
         try:
-            errors, _ = self.checked(json.loads(declared["tree"]), begin)
+            errors, _ = self.checked(json.loads(declared["tree"]), lambda tree: Seeker(
+                language, Seeking(language, job.input), self.prog.target).declaration(tree))
         except Reached as found:
-            return reading, found, table
-        return reading, next((each for each in errors if each.word.text == SOUGHT), None), table
+            return reading, found
+        return reading, next((each for each in errors if each.word.text == SOUGHT), None)
 
     def completions(self, path: str, line: int, column: int) -> list[dict]:
-        real = self.norm(path)
+        real, items = self.norm(path), {}
         if self.query(("module", real)) is None:
             return []
-        source, items = self.prog.read(real), {}
-        end = start = offset_of(source, line, column)
-        while start and (source[start - 1].isalnum() or source[start - 1] == "_"):
-            start -= 1
-        typed = source[start:end]
-        while end < len(source) and (source[end].isalnum() or source[end] == "_"):
-            end += 1
-
-        def add(name: str, kind: str, detail: str, of: dict | None = None) -> None:
-            if name.startswith(typed) and name.isidentifier() and name not in items:
-                items[name] = {"label": name, "kind": kind, "detail": detail} | (
-                    {"of": [of["module"], of["name"], of["n"]]} if of else {})
-
-        def add_function(name: str, overloads: list[dict]) -> None:
-            if not name.startswith(typed) or name in items:
-                return None
-            first = overloads[0]
-            if first.get("accessor"):
-                return add(name, "Property", self.prog.language.spell(first["result"]), first)
-            more = f" (+{len(overloads) - 1})" * (len(overloads) > 1)
-            return add(name, "Function", fmt_sig(self.prog.language, name, first["parameters"], first["result"],
-                                                 self.labels(first)) + more, first)
-
-        if source[:start].endswith("@"):
-            self.add_annotations(real, add)
-            return [*items.values()]
-        if (sought := self.sought(real, start, end)) is None:
-            return []
-        reading, found, table = sought
-        if named := next((each for each, *_ in reading.parsed["imports"] if SOUGHT in each), None):
-            before = named.partition(SOUGHT)[0]
-            for each in sorted(self.query(("table",))["names"]):
-                if each.startswith(before):
-                    add(each[len(before):].partition(".")[0], "Module", each)
-        elif isinstance(found, Reached) and found.type is not None:
-            self.add_members(found, table, add, add_function)
-        else:
-            self.add_names(real, found, start, add, add_function)
+        source, spell = self.prog.read(real), self.prog.language.spell
+        at = offset_of(source, line, column)
+        first = source.rfind("\n", 0, at) + 1
+        start, end = first + re.search(r"\w*$", source[first:at]).start(), re.compile(r"\w*").match(source, at).end()
+        for name, kind, detail in self.offered(real, source, start, end):
+            if name in items or not name.startswith(source[start:at]) or not name.isidentifier():
+                continue
+            items[name] = {"label": name, "kind": kind, "detail": detail}
+            if kind == "Function":
+                one, *more = detail
+                items[name] |= {"of": [one["module"], one["name"], one["n"]]} | (
+                    {"kind": "Property", "detail": spell(one["result"])} if one.get("accessor") else
+                    {"detail": fmt_sig(self.prog.language, name, one["parameters"], one["result"], self.labels(one))
+                     + f" (+{len(more)})" * bool(more)})
         return [*items.values()]
 
-    def add_annotations(self, real: str, add) -> None:
-        scope = self.query(("scope", real)) or {"visible": []}
-        for path in [real, *scope["visible"]]:
-            for word in sorted(self.query(("annotations", path)) or ()):
-                add(word, "Annotation", f"@{word}")
+    def offered(self, real: str, source: str, start: int, end: int) -> Iterator[tuple[str, str, str | list[dict]]]:
+        """What a name can be, the nearest first: each with its kind, and what the editor shows beside it or the
+        functions of that name."""
+        table, scope = self.query(("table",)), self.query(("scope", real)) or {"visible": []}
+        if source[:start].endswith("@"):
+            for path in [real, *scope["visible"]]:
+                yield from ((word, "Annotation", f"@{word}") for word in self.query(("annotations", path)) or ())
+        elif sought := self.sought(real, start, end):
+            reading, found = sought
+            known, *member = found.args if isinstance(found, Reached) else ([],)
+            if named := next((each for each, *_ in reading.parsed["imports"] if SOUGHT in each), None):
+                before = named.partition(SOUGHT)[0]
+                yield from ((each[len(before):].partition(".")[0], "Module", each) for each in sorted(table["names"])
+                            if each.startswith(before))
+            elif member:
+                yield from self.members(known, *member)
+            else:
+                if isinstance(found, Reached):
+                    yield from ((label, "Argument", f"{label} =") for function in self.callee(real, start)[0]
+                                for label in self.labels(function))
+                if not isinstance(found, CheckError):  # which says that only a type can be there
+                    yield from self.values(real, known, [real, *scope["visible"]], table)
+                yield from ((name, "TypeName", name) for name in sorted(self.query(("types", real)) or ()))
+                yield from ((word, "keyword", "") for word in sorted(self.prog.language.keywords))
 
-    def add_members(self, found: Reached, table: SymbolTable, add, add_function) -> None:
+    def members(self, table: SymbolTable, type: Type | None, itself: bool) -> Iterator[tuple]:
         """The members of a type that can be used here: of the type itself, or of a value of it."""
-        type = found.type
         for each in [type, *table.types.inherited(type.name)] if isinstance(type, UserType) else ():
             def usable(name: str, access: str) -> bool:
                 return table.hidden(None, name, access, each.shape["package"], each.name) is None
 
-            for name, (field, access, *_) in sorted((each.static_fields if found.itself else each.fields).items()):
+            for name, (field, access, *_) in sorted((each.static_fields if itself else each.fields).items()):
                 if usable(name, access):
-                    add(name, "Field", self.prog.language.spell(field))
+                    yield name, "Field", self.prog.language.spell(field)
             for name, overloads in sorted(each.functions.items()):
-                own = [one for one in overloads if one["object"] != found.itself and usable(name, one["access"])]
-                if own:
-                    add_function(name, own)
+                if own := [one for one in overloads if one["object"] != itself and usable(name, one["access"])]:
+                    yield name, "Function", own
 
-    def add_names(self, real: str, found: Reached | CheckError | None, start: int, add, add_function) -> None:
-        """What a name that stands alone can be: a parameter of the call around it, a variable, a function, a type or a
-        word of the language. An error says that only a type can be there."""
-        language, anything = self.prog.language, not isinstance(found, CheckError)
-        if anything:
-            for function in self.callee(real, start)[0] if isinstance(found, Reached) else ():
-                for label in self.labels(function):
-                    add(label, "Argument", f"{label} =")
-            for name, each in reversed((found.variables if found else {}).items()):
-                add(name, "Variable", language.spell(each.type))
-            for name, each in sorted((self.query(("variables", real)) or {}).items()):
-                add(name, "Variable", language.spell(each["type"]))
-            scope = self.query(("scope", real)) or {"visible": []}
-            for path in [real, *scope["visible"]]:
-                found = self.query(("signatures", path)) or {"functions": {}}
-                module = self.query(("module", path))
-                for name, overloads in sorted(found["functions"].items()):
-                    if path == real or overloads[0]["access"] == "public" or self.is_own(path):
-                        add_function(name, [{**each, "module": module} for each in overloads])
-        for name in sorted(self.query(("types", real)) or ()):
-            add(name, "TypeName", name)
-        for word in sorted(language.keywords):
-            add(word, "keyword", "")
-
-    def is_own(self, path: str) -> bool:
-        """Whether a file is one of the package itself."""
-        table = self.query(("table",))
-        return table["owner"][path] == len(table["packages"]) - 1
+    def values(self, real: str, known: list[Local], visible: list[str], table: dict) -> Iterator[tuple]:
+        """The variables around a place, and the variables and functions of the modules that its file can name."""
+        spell = self.prog.language.spell
+        yield from ((each.text, "Variable", spell(each.type)) for each in known)
+        yield from ((name, "Variable", spell(each["type"])) for name, each in sorted(
+            (self.query(("variables", real)) or {}).items()))
+        for path in visible:
+            found = (self.query(("signatures", path)) or {"functions": {}})["functions"]
+            yield from ((name, "Function", [{**each, "module": table["modules"][path]} for each in overloads])
+                        for name, overloads in sorted(found.items()) if usable(table, real, path, overloads[0]))
 
     # Calls
 
     def callee(self, real: str, offset: int) -> tuple[list[dict], int, str]:
         """The functions that the call around a place can mean, which of its arguments the place is in, and the name of
         that argument if it's written."""
-        reading, depth, number = self.prog.reading(real), 0, 0
+        reading, depth, commas = self.prog.reading(real), 0, []
         tokens = reading.tokens
-        at = last = reading.token_at(offset - 1)
-        while at >= 0 and (depth or tokens.text(at) not in ("(", "{", "}", ";", "[")):
+        at = reading.token_at(offset - 1)
+        while at > 0 and (depth or tokens.text(at) not in ("(", "{", "}", ";", "[")):
             text = tokens.text(at)
             depth += (text in (")", "]", "}")) - (text in ("(", "[", "{"))
-            if text == "," and not depth:
-                number, last = number + 1, at if not number else last
+            commas += [at] if text == "," and not depth else []
             at -= 1
-        if at < 1 or tokens.text(at) != "(":
+        called = re.search(r"(\w+)\s*(<[\w\s<>,.?]*>)?\s*$", tokens.source[:tokens.starts[at]][-200:])
+        if tokens.text(at) != "(" or called is None:
             return [], 0, ""
-        first = last + 1 if number else at + 1
-        named = tokens.text(first) if first + 1 < len(tokens.kinds) and tokens.text(first + 1) == "=" else ""
-        at -= 1
-        if tokens.text(at) == ">":  # the type arguments of the call
-            depth = 1
-            while at and depth:
-                at -= 1
-                depth += (tokens.text(at) == ">") - (tokens.text(at) == "<")
-            at -= 1
-        if at < 0 or tokens.kinds[at] != NAME:
-            return [], 0, ""
-        name, sought = tokens.text(at), self.sought(real, tokens.starts[at], tokens.ends[at])
-        found = sought and sought[1]
-        if isinstance(found, Reached) and found.type is not None:
-            table, type = sought[2], found.type
-            chain = [type, *table.types.inherited(type.name)] if isinstance(type, UserType) else []
-            return next((each.functions[name] for each in chain if name in each.functions), []), number, named
-        return self.query(("names", real, name)) or [], number, named
+        named = re.match(r"\s*(\w+)\s*=(?!=)", tokens.source[tokens.ends[[*commas, at][0]]:])
+        first = max(0, tokens.starts[at] - 200)
+        _, found = self.sought(real, first + called.start(1), first + called.end(1)) or (None, None)
+        functions = next((each for name, _, each in self.members(*found.args) if name == called[1]), []) if (
+            isinstance(found, Reached) and len(found.args) > 1) else self.query(("names", real, called[1])) or []
+        return functions, len(commas), named[1] if named else ""
 
     def arguments(self, path: str, line: int, column: int) -> dict | None:
         """The signatures of the function that is called around a place, the one that fits the arguments so far, and
         which of its parameters the place is for."""
-        real = self.norm(path)
+        real, spell, found = self.norm(path), self.prog.language.spell, []
         if self.query(("module", real)) is None:
             return None
         functions, number, named = self.callee(real, offset_of(self.prog.read(real), line, column))
-        if not functions:
-            return None
-        language, found = self.prog.language, []
         for each in functions:
             labels = [*self.labels(each)] or [""] * len(each["parameters"])
-            parameters = [f"{language.spell(type)} {label}".rstrip() for type, label in zip(each["parameters"], labels)]
-            name = split(each["name"])[0].rpartition(".")[2]
-            found.append({"label": f"{name}({', '.join(parameters)})", "result": language.spell(each["result"]),
-                          "parameters": parameters, "names": labels,
-                          "of": [each["module"], each["name"], each["n"]]})
+            parameters = [f"{spell(type)} {label}".rstrip() for type, label in zip(each["parameters"], labels)]
+            found.append({"label": f"{last_of(each['name'])}({', '.join(parameters)})", "result": spell(each["result"]),
+                          "parameters": parameters, "names": labels})
         fits = [at for at, each in enumerate(found) if (
             named in each["names"] if named else number < max(1, len(each["parameters"])))]
         active = fits[0] if fits else 0
         return {"signatures": found, "active": active,
-                "argument": found[active]["names"].index(named) if named and fits else number}
+                "argument": found[active]["names"].index(named) if named and fits else number} if found else None
 
-    def doc(self, module: str, name: str, n: int = 0) -> str:
-        """The doc comment of a declaration."""
-        path = self.query(("table",))["names"].get(module)
-        parsed = path and self.query(("parse", path))
-        each = next((each for each in (parsed or {}).get("declarations", ()) if (
-            each["label"], each["n"]) == (name, n)), None)
-        if each is None:
-            return ""
-        source = self.prog.read(path)
-        return extract_doc(source, location(source, self.prog.starts(path)[each["first"]])[0])
+
+def last_of(label: str) -> str:
+    """The name in the label of a declaration."""
+    return label.rpartition(".")[2]
