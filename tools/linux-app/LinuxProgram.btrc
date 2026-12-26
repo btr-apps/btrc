@@ -1,7 +1,9 @@
-//! LinuxProgram: what a program or a library for Linux needs of the system, as its file says.
+//! LinuxProgram: what a program or a library for Linux needs of the system, as its file says, and how it gets rid of what only this computer has.
 
-import Library.Core.Bytes.ByteReader;
+import Library.Core.Bytes.{ByteReader, Bytes};
 import Library.Core.Text.UTF8;
+import Library.System.{File, Path};
+import LinuxApp.Tar;
 
 const u32 ELF_MAGIC = 0x464C457F;
 const u8 LONG_ADDRESSES = 2;
@@ -9,53 +11,83 @@ const u8 LONG_ADDRESSES = 2;
 const u32 IN_MEMORY = 1;
 const u32 FOR_LOADER = 2;
 const u32 LOADER = 3;
-/// What an entry of the list for the loader is.
+/// Where the header of a part has its size in the file and in memory.
+const i64 FILE_SIZE = 32;
+const i64 MEMORY_SIZE = 40;
+/// Where the header of a section has its place and its size.
+const i64 SECTION_START = 24;
+const i64 SECTION_SIZE = 32;
+/// What an entry of the list for the loader is. `RPATH` is the older name for the folders in which it looks for libraries.
 const i64 NEEDED = 1;
 const i64 TEXTS = 5;
+const i64 RPATH = 15;
+const i64 RUNPATH = 29;
 const i64 VERSIONS = 0x6FFFFFFE;
 const i64 VERSION_COUNT = 0x6FFFFFFF;
+const i64 ENTRY_SIZE = 16;
 const string C_LIBRARY = "GLIBC_";
+/// A version without a number, and the first glibc that has it.
+const string PACKED_ADDRESSES = "GLIBC_ABI_DT_RELR";
+const string PACKED_ADDRESSES_SINCE = "2.36";
+/// Where Nix keeps everything, and no other system has anything.
+const string STORE = "/nix/store";
 
-/// A part of the file, and the address that it has in memory.
+/// A part of the file with the place of its header, and the address that it has in memory.
 struct FilePart {
 	const u32 kind;
+	const i64 header;
 	const i64 start;
 	const i64 address;
 	const i64 size;
 }
 
+/// An entry of the list for the loader, and where the file has it.
+struct LoaderEntry {
+	const i64 place;
+	const i64 kind;
+	const i64 value;
+}
+
 public class LinuxProgram {
 	private const MemoryRange<u8> data;
 	private const ByteReader file;
+	private const string path;
 	private const Vector<FilePart> parts = [];
+	private const Vector<LoaderEntry> entries = [];
+	/// Where the list for the loader ends, and where the file has the texts of its entries.
+	private i64 end = 0;
+	private i64 texts = 0;
 	/// The processor by Debian's name, or "" for one that this doesn't know.
 	public const string processor;
 	/// The program of the system that starts this one, or "" for a library and for a program that needs none.
 	public string loader { get; private set; } = "";
 	/// The libraries that have to be there when it starts.
 	public const Vector<string> needed = [];
+	/// The folders in which the loader looks for them before it does in those of the system.
+	public const Vector<string> folders = [];
 	/// The oldest version of glibc that has all functions it calls, or "" if it needs none.
 	public string libraryVersion { get; private set; } = "";
 
 	/// Reads the file `data`. `path` is for errors.
-	public LinuxProgram(MemoryRange<u8> data, string path) {
+	public LinuxProgram(const MemoryRange<u8> data, string path) {
 		ByteReader file = ByteReader(data, f"{path}: the program ends too early");
 		self.data = data;
 		self.file = file;
-		if (file.readU32LE() != ELF_MAGIC) {
-			throw FormatError(f"{path} isn't a program for Linux");
+		self.path = path;
+		if (file.readU32LE() != ELF_MAGIC || file.readU8() != LONG_ADDRESSES) {
+			throw FormatError(f"{path} isn't a program for Linux on a processor of 64 bits");
 		}
-		bool isLong = file.readU8() == LONG_ADDRESSES;
 		file.seek(18);
-		self.processor = isLong ? processorOf(file.readU16LE()) : "";
-		if (isLong) {
-			self.readParts();
-			self.readNeeds();
-		}
+		self.processor = processorOf(file.readU16LE());
+		self.readParts();
+		self.readEntries();
 	}
 
-	/// Whether a usual Linux can start it. A program that was linked on NixOS, for example, wants a loader that only this computer has.
-	public bool isForAnySystem { get => self.loader.isEmpty || self.loader.startsWith("/lib"); }
+	/// Whether Nix has linked it, so that it starts only where Nix has the same loader.
+	public bool isOfNix { get => self.loader.startsWith(STORE); }
+
+	/// Whether it uses the C library musl.
+	public bool isOfMusl { get => Path.fileName(self.loader).startsWith("ld-musl-"); }
 
 	/// The libraries whose names are in the program, such as those that it opens when it needs them.
 	public Set<string> libraryNames() {
@@ -71,6 +103,80 @@ public class LinuxProgram {
 		return names;
 	}
 
+	/// The same file for every Linux: with the loader where the system has it, and with no folder for libraries but those beside the program.
+	/// It's an error if something is left that only a computer with Nix has.
+	public MemoryRange<u8> portable() {
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(self.data.length);
+		made.copyRange(0, self.data, 0, self.data.length);
+		for part in self.parts {
+			if (part.kind == LOADER) {
+				self.putLoader(made, part);
+			}
+		}
+		// The last one first, since an entry that goes moves those after it.
+		for (i64 i = self.entries.length - 1; i >= 0; i -= 1) {
+			LoaderEntry entry = self.entries[i];
+			if (entry.kind == RUNPATH || entry.kind == RPATH) {
+				self.putFolders(made, entry);
+			}
+		}
+		LinuxProgram(made, self.path).refuseStore();
+		return made;
+	}
+
+	private void putLoader(MemoryRange<u8> made, FilePart part) {
+		string usual = usualLoader(self.loader);
+		if (usual.length >= part.size) {
+			throw StateError(f"{self.path} has no room for the name {usual} of the system's loader, only for one as long as {self.loader}");
+		}
+		for (i64 i = 0; i < part.size; i += 1) {
+			made[part.start + i] = 0;
+		}
+		put(made, part.start, usual);
+		Bytes.writeI64LE(made, part.header + FILE_SIZE, usual.length + 1);
+		Bytes.writeI64LE(made, part.header + MEMORY_SIZE, usual.length + 1);
+		// The loader doesn't read the table of sections, but `strip` does, and there the name is a section.
+		i64 table = Bytes.readI64LE(made, 40);
+		i64 size = i64(Bytes.readU16LE(made, 58));
+		i64 count = table == 0 ? 0 : i64(Bytes.readU16LE(made, 60));
+		for (i64 i = 0; i < count; i += 1) {
+			i64 section = table + i * size;
+			if (Bytes.readI64LE(made, section + SECTION_START) == part.start && Bytes.readI64LE(made, section + SECTION_SIZE) == part.size) {
+				Bytes.writeI64LE(made, section + SECTION_SIZE, usual.length + 1);
+			}
+		}
+	}
+
+	private void putFolders(MemoryRange<u8> made, LoaderEntry entry) {
+		string all = self.textAt(self.texts + entry.value);
+		Vector<string> kept = all.split(":").filter((string each) => each.startsWith("$ORIGIN") || each.startsWith("${ORIGIN}"));
+		if (kept.isEmpty) {
+			for (i64 at = entry.place; at + ENTRY_SIZE < self.end; at += 8) {
+				Bytes.writeU64LE(made, at, Bytes.readU64LE(made, at + ENTRY_SIZE));
+			}
+			return;
+		}
+		// A linker takes the end of one text for another text too, so nothing moves: the entry gets another start, and the text an end.
+		string joined = string.join(kept, ":");
+		i64 start = all.indexOf(joined);
+		if (start < 0) {
+			throw StateError(f"{self.path} looks for libraries in {all}, and the folders beside the program have others between them");
+		}
+		Bytes.writeI64LE(made, entry.place + 8, entry.value + start);
+		made[self.texts + entry.value + start + joined.length] = 0;
+	}
+
+	private void refuseStore() {
+		Vector<string> named = [self.loader];
+		named.extend(self.folders);
+		named.extend(self.needed);
+		for each in named {
+			if (each.contains(STORE)) {
+				throw StateError(f"{self.path} needs {each}, which only a computer with Nix has");
+			}
+		}
+	}
+
 	private void readParts() {
 		self.file.seek(32);
 		i64 start = i64(self.file.readU64LE());
@@ -78,13 +184,14 @@ public class LinuxProgram {
 		i64 size = i64(self.file.readU16LE());
 		i64 count = i64(self.file.readU16LE());
 		for (i64 i = 0; i < count; i += 1) {
-			self.file.seek(start + i * size);
+			i64 header = start + i * size;
+			self.file.seek(header);
 			u32 kind = self.file.readU32LE();
 			self.file.skip(4);
 			i64 place = i64(self.file.readU64LE());
 			i64 address = i64(self.file.readU64LE());
 			self.file.skip(8);
-			self.parts.push(FilePart(kind, place, address, i64(self.file.readU64LE())));
+			self.parts.push(FilePart(kind, header, place, address, i64(self.file.readU64LE())));
 			if (kind == LOADER) {
 				self.loader = self.textAt(place);
 			}
@@ -98,12 +205,10 @@ public class LinuxProgram {
 				return part.start + address - part.address;
 			}
 		}
-		throw FormatError(f"the program has nothing at the address {address}");
+		throw FormatError(f"{self.path} has nothing at the address {address}");
 	}
 
-	private void readNeeds() {
-		Vector<i64> names = [];
-		i64 texts = -1;
+	private void readEntries() {
 		i64 versions = -1;
 		i64 count = 0;
 		for part in self.parts {
@@ -114,10 +219,9 @@ public class LinuxProgram {
 			i64 kind = self.file.readI64LE();
 			while (kind != 0) {
 				i64 value = self.file.readI64LE();
-				if (kind == NEEDED) {
-					names.push(value);
-				} else if (kind == TEXTS) {
-					texts = self.placeOf(value);
+				self.entries.push(LoaderEntry(self.file.position - ENTRY_SIZE, kind, value));
+				if (kind == TEXTS) {
+					self.texts = self.placeOf(value);
 				} else if (kind == VERSIONS) {
 					versions = self.placeOf(value);
 				} else if (kind == VERSION_COUNT) {
@@ -125,20 +229,22 @@ public class LinuxProgram {
 				}
 				kind = self.file.readI64LE();
 			}
+			self.end = self.file.position + 8;
 		}
-		if (texts < 0) {
-			return;
-		}
-		for name in names {
-			self.needed.push(self.textAt(texts + name));
+		for entry in self.entries {
+			if (entry.kind == NEEDED) {
+				self.needed.push(self.textAt(self.texts + entry.value));
+			} else if (entry.kind == RUNPATH || entry.kind == RPATH) {
+				self.folders.extend(self.textAt(self.texts + entry.value).split(":"));
+			}
 		}
 		if (versions >= 0) {
-			self.readVersions(versions, count, texts);
+			self.readVersions(versions, count);
 		}
 	}
 
 	/// Reads which versions of their functions the libraries have to have. Each library is an entry, and after it comes one for each version.
-	private void readVersions(i64 start, i64 count, i64 texts) {
+	private void readVersions(i64 start, i64 count) {
 		i64 library = start;
 		for (i64 i = 0; i < count; i += 1) {
 			self.file.seek(library + 2);
@@ -148,9 +254,10 @@ public class LinuxProgram {
 			i64 next = i64(self.file.readU32LE());
 			for (i64 j = 0; j < versions; j += 1) {
 				self.file.seek(version + 8);
-				string name = self.textAt(texts + i64(self.file.readU32LE()));
-				if (name.startsWith(C_LIBRARY) && isNewer(name.sliceFrom(C_LIBRARY.length), self.libraryVersion)) {
-					self.libraryVersion = name.sliceFrom(C_LIBRARY.length);
+				string name = self.textAt(self.texts + i64(self.file.readU32LE()));
+				string asked = name == PACKED_ADDRESSES ? PACKED_ADDRESSES_SINCE : name.startsWith(C_LIBRARY) ? name.sliceFrom(C_LIBRARY.length) : "";
+				if (isNewer(asked, self.libraryVersion)) {
+					self.libraryVersion = asked;
 				}
 				version += i64(self.file.readU32LE());
 			}
@@ -166,6 +273,20 @@ public class LinuxProgram {
 		}
 		return UTF8.decodeLossy(self.data.subrange(start, end - start));
 	}
+}
+
+/// Copies a program or a library so that it runs on every Linux.
+void copyPortable(string from, string to, u32 mode) {
+	File.atomicWrite(to, LinuxProgram(File.readBytes(from), from).portable(), mode);
+}
+
+/// Where a system that keeps to the ABI of the processor has the loader with this name. One that this doesn't know stays where it is.
+string usualLoader(string loader) {
+	string name = Path.fileName(loader);
+	if (name == "ld-linux-x86-64.so.2") {
+		return f"/lib64/{name}";
+	}
+	return name.startsWith("ld-linux-") || name.startsWith("ld-musl-") ? f"/lib/{name}" : loader;
 }
 
 string processorOf(u16 machine) {

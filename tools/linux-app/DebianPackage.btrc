@@ -3,7 +3,7 @@
 import AppFacts.AppFacts;
 import Library.Core.Bytes.{ASCII, ByteWriter};
 import Library.Core.Compression.Gzip;
-import Library.System.{Directory, File, Path};
+import Library.System.{File, Path};
 import LinuxApp.{LinuxProgram, Tar};
 
 /// What a window of btrc needs. The number is that of `GTK_LEAST_MINOR` in Library.UI. Debian has such a GTK since 13, and Ubuntu since 24.04.
@@ -26,7 +26,8 @@ Map<string, string> openedPackages() {
 }
 
 bool isOfCLibrary(string library) {
-	return ["libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libresolv.so.2"].contains(library) || library.startsWith("ld-linux");
+	return ["libc.so", "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libresolv.so.2"].contains(library)
+		|| ["ld-linux-", "ld-musl-", "libc.musl-"].filter((string each) => library.startsWith(each)).length > 0;
 }
 
 /// What an app needs of the system, in Debian's words.
@@ -44,6 +45,9 @@ class DebianNeeds {
 		for file in files {
 			if (isNewer(file.libraryVersion, version)) {
 				version = file.libraryVersion;
+			}
+			if (file.isOfMusl) {
+				self.depends.push("musl");
 			}
 			for name in file.libraryNames() {
 				names.add(name);
@@ -81,14 +85,14 @@ void addOnce(Vector<string> all, string one) {
 	}
 }
 
-/// Writes the package `out` with what `writeLinuxApp` has put into the folder `made` for `program`. On the system all that is in /usr.
+/// Writes the package `out` with what `writeLinuxApp` has put into the folder `made`. On the system all that is in /usr.
 ///
 /// Returns the libraries that it needs and can't name to `apt`, since it doesn't know which packages have them.
-public Vector<string> writeDebianPackage(AppFacts app, LinuxProgram program, string made, string out) {
+public Vector<string> writeDebianPackage(AppFacts app, string made, string out) {
 	Tar files = Tar();
 	i64 size = 0;
 	Vector<string> folders = [];
-	Vector<LinuxProgram> all = [program];
+	Vector<LinuxProgram> all = [];
 	Vector<string> brought = [];
 	for name in filesIn(made) {
 		// Debian makes no folder that the package doesn't have.
@@ -103,13 +107,15 @@ public Vector<string> writeDebianPackage(AppFacts app, LinuxProgram program, str
 		size += data.length;
 		if (name.startsWith("lib/")) {
 			brought.push(Path.fileName(name));
+		}
+		if (name.startsWith("bin/") || name.startsWith("lib/")) {
 			all.push(LinuxProgram(data, name));
 		}
 		files.add(f"./usr/{name}", data, name.startsWith("bin/"));
 	}
 	DebianNeeds needs = DebianNeeds(all, brought);
 	Vector<string> lines = [
-		f"Package: {app.identifier.toLowerASCII().replace("_", "-")}", f"Version: {versionOf(app)}", f"Architecture: {program.processor}",
+		f"Package: {app.identifier.toLowerASCII().replace("_", "-")}", f"Version: {versionOf(app)}", f"Architecture: {all[0].processor}",
 		f"Maintainer: {lineOf(app.name)}", f"Installed-Size: {(size + 1023) / 1024}",
 	];
 	if (!needs.depends.isEmpty) {

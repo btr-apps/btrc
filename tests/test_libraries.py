@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
+import linux_programs
 from btrc import cli, conventions, loader, templates
 from btrc.build import build
 from manifests import manifest, tables
@@ -142,15 +143,25 @@ class Libraries(unittest.TestCase):
         if MAC:
             shutil.move(out / "My Shapes.app", moved)
             program = moved / "My Shapes.app/Contents/MacOS/Shapes"
+            start = [program]
             subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(program.with_name(SHARED))], check=True)
         else:
             subprocess.run(["tar", "-xzf", str(out / "My Shapes.tar.gz"), "-C", str(moved), "--strip-components=1"], check=True)
             program = moved / "bin/Shapes"
             # Another app's library with that name. The folder is the same for the programs of all apps.
             (moved / "bin" / SHARED).write_bytes(b"of another app")
+            [built] = (self.package / "build/bin").rglob("Shapes")
+            built, packed = (linux_programs.read(each.read_bytes()) for each in (built, program))
+            self.assertRegex(packed.loader, "^/lib")
+            self.assertEqual(Path(packed.loader).name, Path(built.loader).name)
+            self.assertEqual({each.partition("/")[0] for each in packed.folders}, {"$ORIGIN"})
+            for file in (program, moved / "lib/Shapes" / SHARED):
+                self.assertNotIn("/nix/store", str(linux_programs.read(file.read_bytes())))
+            # NixOS has no loader where every other system has it, so this computer's own starts the program.
+            start = [built.loader, "--library-path", str(Path(built.loader).parent), str(program)]
         shutil.rmtree(self.package)
         shutil.rmtree(out)
-        done = subprocess.run([program], capture_output=True, text=True, timeout=30, cwd="/")
+        done = subprocess.run(start, capture_output=True, text=True, timeout=30, cwd="/")
         self.assertEqual((done.returncode, done.stderr, done.stdout), (0, "", "9 16 2\n"))
 
     @unittest.skipUnless(ZIG, "needs zig, as a C compiler for other systems")

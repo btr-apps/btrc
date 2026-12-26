@@ -9,6 +9,7 @@ import io
 import json
 import plistlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -18,6 +19,9 @@ import unittest
 import zipfile
 import zlib
 from pathlib import Path
+
+from tests import linux_programs
+from tests.linux_programs import Program
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -45,7 +49,7 @@ import AndroidPackage.{Archive, JavaClass, Manifest, Resources};
 import AppFacts.AppFacts;
 import Library.Core.Bytes.ByteWriter;
 import Library.System.{File, Path};
-import LinuxApp.{DebianPackage, LinuxFolder, LinuxProgram};
+import LinuxApp.{DebianPackage, LinuxFolder};
 import WindowsApp.WindowsFolder;
 
 /// What an APK has beside its classes and libraries.
@@ -68,8 +72,8 @@ void main(Vector<string> args) {
 	File.writeBytes(Path.join(folder, "songs.apk"), partsForAndroid(app));
 	string program = Path.join(folder, "songs");
 	string made = Path.join(folder, app.fileName);
-	writeLinuxApp(app, program, [Path.join(folder, "libtune.so")], made);
-	Console.print(string.join(writeDebianPackage(app, LinuxProgram(File.readBytes(program), program), made, f"{made}.deb"), " "));
+	writeLinuxApp(app, program, [Path.join(folder, "libtune.so"), Path.join(folder, "libdeep.so")], made);
+	Console.print(string.join(writeDebianPackage(app, made, f"{made}.deb"), " "));
 	writeWindowsApp(app, Path.join(folder, "songs.exe"), [Path.join(folder, "tune.dll")], Path.join(folder, folderNameOf(app)));
 }
 """
@@ -104,26 +108,6 @@ def windows_program() -> bytes:
     section = struct.pack("<8sIIIIIIHHI", b".text", 16, 0x1000, 0x200, 0x400, 0, 0, 0, 0, 0x60000020)
     headers = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x80)
     return (headers.ljust(0x80, b"\0") + file + (optional + struct.pack("<I", 16)).ljust(240, b"\0") + section).ljust(0x400, b"\0") + bytes(0x200)
-
-
-def linux_program(needed: list[str], versions: list[str], texts: list[str] = [], loader: str = "") -> bytes:
-    """The parts of a program for Linux on x86-64 that say what it needs: the libraries, and the versions of the C library. It has nothing to
-    run. `texts` are in it as its own."""
-    names = ["libc.so.6", *needed, *(f"GLIBC_{version}" for version in versions)]
-    table = b"\0" + b"".join(each.encode() + b"\0" for each in names)
-
-    def named(name: str) -> int:
-        return table.index(b"\0" + name.encode() + b"\0") + 1
-    start, base = 64 + 3 * 56, 0x400000
-    asked = struct.pack("<HHIII", 1, len(versions), named("libc.so.6"), 16, 0) + b"".join(
-        struct.pack("<IHHII", 0, 0, 2 + i, named(f"GLIBC_{version}"), 16 * (i + 1 < len(versions))) for i, version in enumerate(versions))
-    dynamic = b"".join(struct.pack("<qQ", *each) for each in [
-        *((1, named(each)) for each in ["libc.so.6", *needed]), (5, base + start), (0x6FFFFFFE, base + start + len(table)), (0x6FFFFFFF, 1), (0, 0)])
-    body = table + asked + dynamic + loader.encode() + b"\0" + b"".join(each.encode() + b"\0" for each in texts)
-    list_start = start + len(table) + len(asked)
-    parts = [(1, 0, start + len(body)), (2, list_start, len(dynamic)), (3 if loader else 0, list_start + len(dynamic), len(loader) + 1)]
-    return (b"\x7fELF\2\1\1".ljust(16, b"\0") + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 64, 0, 0, 64, 56, len(parts), 0, 0, 0)
-            + b"".join(struct.pack("<IIQQQQQQ", kind, 4, place, base + place, base + place, size, size, 8) for kind, place, size in parts) + body)
 
 
 def resources(program: bytes) -> dict[tuple[int, int], bytes]:
@@ -268,6 +252,12 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
         self.assertEqual(entry["Desktop Action new-window"]["Exec"], r'"/opt/my \\"100%%\\" \\$app/songs" --new-window')
 
 
+STORE = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-"
+LINUX_PROGRAM = Program(
+    f"{STORE}glibc-2.40/lib/ld-linux-x86-64.so.2", ["libtune.so", "libstdc++.so.6", "libodd.so.3"],
+    ["$ORIGIN/../lib/songs", "$ORIGIN", f"{STORE}glibc-2.40/lib", f"{STORE}gcc/lib/libodd.so.3"], ["2.4", "2.34", "PRIVATE"])
+
+
 class PackedAppTests(unittest.TestCase):
     """The apps for Android, Linux and Windows. What a system itself makes of them isn't tested here."""
 
@@ -287,13 +277,14 @@ class PackedAppTests(unittest.TestCase):
         (cls.app / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"\nfiles = ["help/"]'))
         (cls.app / "songs.png").write_bytes(square(1024))
         (cls.app / "help/first.txt").write_text("how to sing")
-        (cls.app / "songs").write_bytes(linux_program(
-            ["libtune.so", "libstdc++.so.6", "libodd.so.3"], ["2.4", "2.34", "PRIVATE"], ["libadwaita-1.so.0", "libgtk-4.so.1", "libasound.so.2"],
-            "/lib64/ld-linux-x86-64.so.2"))
-        (cls.app / "libtune.so").write_bytes(linux_program(["libz.so.1"], ["2.38"]))
+        (cls.app / "songs").write_bytes(linux_programs.write(LINUX_PROGRAM, ("libadwaita-1.so.0", "libgtk-4.so.1", "libasound.so.2")))
+        (cls.app / "libtune.so").write_bytes(linux_programs.write(
+            Program("", ["libz.so.1", "libdeep.so"], [f"{STORE}zlib/lib"], ["2.38"]), run_path=linux_programs.RPATH))
+        (cls.app / "libdeep.so").write_bytes(linux_programs.write(Program("", [], [f"{STORE}glibc-2.40/lib", "$ORIGIN"], ["2.17"])))
         (cls.app / "songs.exe").write_bytes(windows_program())
         (cls.app / "tune.dll").write_bytes(b"a library")
-        cls.unknown = subprocess.run([made.executable, cls.app], check=True, timeout=120, stdout=subprocess.PIPE, text=True).stdout
+        cls.packer = made.executable
+        cls.unknown = subprocess.run([cls.packer, cls.app], check=True, timeout=120, stdout=subprocess.PIPE, text=True).stdout
 
     def test_an_app_for_android_has_its_icon_for_each_kind_of_display(self):
         with zipfile.ZipFile(self.app / "songs.apk") as archive:
@@ -334,11 +325,39 @@ class PackedAppTests(unittest.TestCase):
             help_text = archive.extractfile(f"{name}/share/songs/help/first.txt").read()
             small = archive.extractfile(f"{name}/share/icons/hicolor/48x48/apps/org.example.Songs.png").read()
         sizes = (16, 24, 32, 48, 64, 128, 256, 512)
-        self.assertEqual(modes, {"bin/songs": 0o755, "lib/songs/libtune.so": 0o644, "share/applications/org.example.Songs.desktop": 0o644, "share/songs/help/first.txt": 0o644,
+        self.assertEqual(modes, {"bin/songs": 0o755, "lib/songs/libtune.so": 0o644, "lib/songs/libdeep.so": 0o644, "share/applications/org.example.Songs.desktop": 0o644, "share/songs/help/first.txt": 0o644,
                                  **{f"share/icons/hicolor/{size}x{size}/apps/org.example.Songs.png": 0o644 for size in sizes}})
         self.assertIn("Exec=songs\nIcon=org.example.Songs\n", entry)
         self.assertEqual((help_text, struct.unpack_from(">II", small, 16)), (b"how to sing", (48, 48)))
         self.assertEqual(set(modes), {str(each.relative_to(self.app / name)) for each in (self.app / name).rglob("*") if each.is_file()})
+
+    def test_a_program_that_was_linked_on_nixos_runs_on_every_linux(self):
+        made = self.app / "Songs & <Sounds>"
+        self.assertEqual((made / "bin/songs").stat().st_mode & 0o777, 0o755)
+        program = linux_programs.read((made / "bin/songs").read_bytes())
+        self.assertEqual(program, Program("/lib64/ld-linux-x86-64.so.2", ["libc.so.6", *LINUX_PROGRAM.needed], LINUX_PROGRAM.folders[:2],
+                                          LINUX_PROGRAM.versions))
+        # The one has no folder left, and so no such entry, and the other has lost the first of two.
+        for name, folders in (("libtune.so", []), ("libdeep.so", ["$ORIGIN"])):
+            with self.subTest(name):
+                before = linux_programs.read((self.app / name).read_bytes())
+                before.folders = folders
+                self.assertEqual(linux_programs.read((made / "lib/songs" / name).read_bytes()), before)
+
+    def test_a_program_that_needs_something_of_nix_is_refused(self):
+        for wrong, message in ((Program("/x/ld-linux-x86-64.so.2"), "has no room for the name /lib64/ld-linux-x86-64.so.2"),
+                               (Program(f"{STORE}odd/lib/ld-odd.so.1"), f"needs {STORE}odd/lib/ld-odd.so.1"),
+                               (Program("", [f"{STORE}odd/lib/libodd.so"]), f"needs {STORE}odd/lib/libodd.so"),
+                               (Program("", [], ["$ORIGIN", f"{STORE}odd/lib", "$ORIGIN/other"]), "have others between them"),
+                               (Program("", [], [f"$ORIGIN{STORE}odd"]), f"needs $ORIGIN{STORE}odd")):
+            with self.subTest(message), tempfile.TemporaryDirectory() as room:
+                app = Path(room, "songs")
+                shutil.copytree(self.app, app)
+                (app / "libdeep.so").write_bytes(linux_programs.write(wrong))
+                done = subprocess.run([self.packer, app], timeout=120, capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("libdeep.so", done.stderr)
+                self.assertIn(message, done.stderr)
 
     def test_an_app_for_debian_says_what_it_needs(self):
         data, parts, at = (self.app / "Songs & <Sounds>.deb").read_bytes(), {}, 8

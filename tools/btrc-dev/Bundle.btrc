@@ -124,16 +124,15 @@ PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, strin
 		writeLinuxApp(app, program, libraries, folder);
 		string archive = f"{folder}.tar.gz";
 		LinuxProgram about = LinuxProgram(made, program);
-		if (!about.isForAnySystem) {
-			return PackedApp(folder, f"The program starts only on a system that has {about.loader}, which is this computer's own. For others, build it with a C compiler for them in BTRC_CC.", [archive]);
-		}
 		string left = f"To have the app among those of the desktop, unpack {archive} into ~/.local with tar's --strip-components=1. Or start bin/{Path.fileName(program)} in its folder, wherever that is.";
+		left += about.libraryVersion.isEmpty ? "" : f" It needs glibc {about.libraryVersion} or a newer one.";
+		left += about.isOfNix ? " NixOS starts it only with nix-ld." : "";
 		if (about.processor.isEmpty) {
 			return PackedApp(folder, left, [archive]);
 		}
 		string debian = f"{folder}.deb";
 		left += f" On Debian and Ubuntu, install {debian} with apt.";
-		Vector<string> unknown = writeDebianPackage(app, about, folder, debian);
+		Vector<string> unknown = writeDebianPackage(app, folder, debian);
 		if (!unknown.isEmpty) {
 			left += f" It doesn't tell apt that the app needs {string.join(unknown, ", ")}, since btrc doesn't know the packages.";
 		}
