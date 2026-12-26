@@ -1,0 +1,82 @@
+//! ThemeGallery: a window with every part of a theme in every state.
+
+import Library.Commands.{Commands, Parameter};
+import Library.Core.Reactive.{Background, State, StateList};
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image};
+import Library.UI.Items.ItemLayout;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, Look, Paint, Part};
+import Library.UI.Themes.Gallery.{LookPictures, PartStates};
+import Library.UI.View.{UI, View, Window};
+
+/// How high a line of the gallery is before its picture is there, and how wide the names at its start are, in points.
+const f64 EXPECTED_LINE = 90.0;
+const f64 NAME_WIDTH = 120.0;
+/// How many pixels a point of the pictures has.
+const f64 PICTURE_SCALE = 2.0;
+
+/// A theme in the gallery. Its pictures are made on another thread, so the gallery makes a theme of its own there.
+public struct GalleryTheme {
+	public const string name;
+	public const @send Function<DrawnTheme()> make;
+}
+
+/// Shows themes to whoever makes one: a line for each `Piece`, with all its states beside each other, in the light, in the dark or with more
+/// contrast. A person chooses the theme and the mode above.
+///
+/// ```btrc ignore
+/// UI.run((commands) => ThemeGallery.window(commands, [GalleryTheme("San Jose", () => SanJose()), GalleryTheme("Mine", () => Brand())]));
+/// ```
+public class ThemeGallery {
+	public static Window window(Commands commands, Vector<GalleryTheme> themes) {
+		Choice theme = Choice(commands, "gallery.theme", "Theme", themes.map((shown) => shown.name));
+		Choice mode = Choice(commands, "gallery.mode", "Mode", ["Light", "Dark", "More contrast"]);
+		StateList<i64> pieces = StateList<i64>(numbersOfPieces());
+		return UI.window(() => f"Themes: {theme.text}", 1100.0, 760.0).body(UI.column([
+			UI.row([UI.picker(theme), UI.picker(mode, PickerStyle.Segments), UI.spacer()], gap = 12.0).pad(12.0),
+			UI.items<i64>(pieces, (piece) => {
+				Background<Image?> picture = Background<Image?>(null);
+				return UI.row([
+					UI.label(() => f"{Piece(piece.value)}").width(NAME_WIDTH),
+					UI.image(() => {
+						@send Function<DrawnTheme()> make = themes[theme.value].make;
+						ThemeMode shown = ThemeMode(mode.value);
+						Piece asked = Piece(piece.value);
+						picture.run(() => lineOf(make(), asked, shown), (_image) => {});
+						return picture.value;
+					}, ImageFit.Pixels),
+				]);
+			}, ItemLayout.FittedRows(EXPECTED_LINE)),
+		], gap = 0.0));
+	}
+}
+
+Vector<i64> numbersOfPieces() {
+	Vector<i64> numbers = [];
+	for (i64 i = 0; Piece.of(i) != null; i += 1) {
+		numbers.push(i);
+	}
+	return numbers;
+}
+
+/// All states of `piece` in one picture, on the ground of the theme's window.
+public Image lineOf(DrawnTheme theme, Piece piece, ThemeMode mode) {
+	Vector<PlacedPart> parts = [];
+	f64 x = 0.0;
+	f64 high = 0.0;
+	for state in statesOf(theme, piece, mode) {
+		for part in state.parts {
+			parts.push(PlacedPart(part.piece, Rect(part.place.x + x, part.place.y, part.place.width, part.place.height), part.part));
+		}
+		x += state.size.width;
+		high = Math.max(high, state.size.height);
+	}
+	return LookPictures(theme).draw(parts, Size(x, high), groundOf(theme, mode), PICTURE_SCALE).forDisplay(PICTURE_SCALE);
+}
+
+/// The color of a window of `theme`.
+public Color groundOf(DrawnTheme theme, ThemeMode mode) {
+	Look window = theme.look(Piece.Window, theme.part(Piece.Window, 0.0, mode));
+	return window.ground?.from || themeColor(mode, Ink.Surface);
+}
