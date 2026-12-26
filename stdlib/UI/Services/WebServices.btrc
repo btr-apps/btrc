@@ -2,7 +2,7 @@
 //!
 //! A browser answers later, and gives the clipboard and files only to a page that a person has just clicked or pressed a key in.
 
-import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Concurrency.{BlockingQueue, MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
 import Library.UI.Backends.{DomControls, DomStyle};
 import Library.UI.Input.Keymap;
@@ -24,7 +24,7 @@ class Awaited implements IKeptByProgram {
 	private string error = "";
 
 	/// Gives `take` the result, or null and why there is none.
-	Awaited(Promised promised, Function<void(Result?, string)> take) {
+	Awaited(Promised promised, @ui Function<void(Result?, string)> take) {
 		self.failed = OnResult((reason) => {
 			try {
 				string said = reason == null ? "" : Result_toString(reason);
@@ -62,7 +62,7 @@ class Awaited implements IKeptByProgram {
 	} catch (IError ignored) {}
 }
 
-void await(Promised promised, Function<void(Result?, string)> take) {
+void await(Promised promised, @ui Function<void(Result?, string)> take) {
 	MainThread.keep(Awaited(promised, take));
 }
 
@@ -324,7 +324,9 @@ class WebFile implements IPickedContent {
 		Run run = Run();
 		f64 size = Blob_size(self.bytes);
 		f64 end = length == null ? size : Math.min(size, f64(offset) + f64(length));
-		readPart(self.bytes, f64(offset), end, take, run, done);
+		BlockingQueue<@send Function<void(const MemoryRange<u8>)>> taker = BlockingQueue<@send Function<void(const MemoryRange<u8>)>>();
+		taker.tryPush(take);
+		readPart(self.bytes, f64(offset), end, taker, run, done);
 		return run;
 	}
 
@@ -340,8 +342,20 @@ class WebFile implements IPickedContent {
 	}
 }
 
-/// Gives `take` the bytes from `at` to `end`, one part after the other, and then ends `run`.
-void readPart(Blob bytes, f64 at, f64 end, @send Function<void(const MemoryRange<u8>)> take, Run run, @ui Function<void()> done) {
+/// A part of a file to write, or null after the last one, and the function that gives the next.
+class GivenPart {
+	const MemoryRange<u8>? part;
+	const @send Function<const MemoryRange<u8>?()> next;
+
+	GivenPart(const MemoryRange<u8>? part, @send Function<const MemoryRange<u8>?()> next) {
+		self.part = part;
+		self.next = next;
+	}
+}
+
+/// Gives the function in `taker` the bytes from `at` to `end`, one part after the other, and then ends `run`. The function works in a
+/// job, as on every system, and waits in `taker` for the next part.
+void readPart(Blob bytes, f64 at, f64 end, BlockingQueue<@send Function<void(const MemoryRange<u8>)>> taker, Run run, @ui Function<void()> done) {
 	if (run.isDone) {
 		return;
 	}
@@ -355,13 +369,21 @@ void readPart(Blob bytes, f64 at, f64 end, @send Function<void(const MemoryRange
 			run.end(error);
 			return;
 		}
-		try {
-			take(Result_valueOf(part).toBytes());
-		} catch (IError thrown) {
-			run.end(thrown.message());
-			return;
-		}
-		readPart(bytes, next, end, take, run, done);
+		const MemoryRange<u8> got = Result_valueOf(part).toBytes();
+		Run.start<bool>(() => {
+			@send Function<void(const MemoryRange<u8>)>? take = taker.tryPop();
+			if (take != null) {
+				take(got);
+				taker.tryPush(take);
+			}
+			return true;
+		}, (_isTaken) => {
+			readPart(bytes, next, end, taker, run, done);
+		}).whenDone((taken) => {
+			if (taken.error != "") {
+				run.end(taken.error, taken.isCanceled);
+			}
+		});
 	});
 }
 
@@ -389,26 +411,33 @@ class WebDownload implements IPickedContent {
 
 	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
 		Run run = Run();
-		try {
-			Array parts = Array_constructor();
-			bool isMore = true;
-			while (isMore) {
-				const MemoryRange<u8>? part = next();
-				isMore = part != null;
-				if (part != null) {
-					// The `Blob` has a copy of the bytes, because `next` can use the same memory again.
-					Array_push(parts, Blob_constructor(Array_of(part.clone())));
-				}
+		self.addPart(Array_constructor(), next, run, done);
+		return run;
+	}
+
+	/// Asks `next` for a part in a job and adds it to `parts`, until there is none. Then the browser downloads them.
+	private void addPart(Array parts, @send Function<const MemoryRange<u8>?()> next, Run run, @ui Function<void()> done) {
+		WebDownload file = self;
+		Run.start<GivenPart>(() => {
+			const MemoryRange<u8>? part = next();
+			return GivenPart(part == null ? null : part.clone(), next);
+		}, (given) => {
+			const MemoryRange<u8>? part = given.part;
+			if (part != null) {
+				// A `Blob` is in the browser's memory, not in the program's.
+				Array_push(parts, Blob_constructor(Array_of(part.clone())));
+				file.addPart(parts, given.next, run, done);
+				return;
 			}
 			Blob all = Blob_constructor(parts);
-			self.bytes = all;
-			self.download(all);
-		} catch (IError thrown) {
-			run.end(thrown.message());
-			return run;
-		}
-		run.end(run.use(done));
-		return run;
+			file.bytes = all;
+			file.download(all);
+			run.end(run.use(done));
+		}).whenDone((asked) => {
+			if (asked.error != "") {
+				run.end(asked.error, asked.isCanceled);
+			}
+		});
 	}
 
 	private void download(Blob all) {
@@ -430,10 +459,10 @@ class WebDownload implements IPickedContent {
 /// The browser's question which files to open, which stays until the person has answered.
 class FileQuestion implements IKeptByProgram {
 	private const Element input = makeElement("input");
-	private const OnTask answered;
+	private const OnEvent answered;
 
 	FileQuestion(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-		self.answered = OnTask((_event) => {
+		self.answered = OnEvent((_event) => {
 			FileQuestion? asked = @weak(self);
 			try {
 				if (asked != null) {
@@ -454,7 +483,7 @@ class FileQuestion implements IKeptByProgram {
 		}
 		HTMLInputElement_setAccept(self.input, string.join(endings, ","));
 		for type in ["change", "cancel"] {
-			listenTask(self.answered, self.input, type, false);
+			listen(self.answered, self.input, type, false);
 		}
 	}
 

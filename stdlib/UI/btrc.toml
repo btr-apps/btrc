@@ -498,7 +498,7 @@ calls = [
 # What comes of a promise.
 [[native.bindings.callbacks]]
 name = "OnResult"
-thread = "caller"
+thread = "ui"
 mode = "c"
 params = [{ name = "value", role = "handle", handle = "Result", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [
