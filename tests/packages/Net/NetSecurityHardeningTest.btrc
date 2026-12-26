@@ -1,4 +1,4 @@
-//! Moved from test_security_net.TestNetSecurityHardening.
+//! Security hardening regression tests for `Library.Net` (URL, DNS, RPC, HTTP chunked, ChannelStream).
 
 import Library.Core.Concurrency.Task;
 import Library.Crypto.{Channel, Ed25519Keys, Errors};

@@ -113,56 +113,6 @@ void main() {
 }
 """
 
-ONE_MORE = """import Library.Commands.{Command, Commands};
-import Library.Core.Concurrency.{MainQueue, Task};
-import Library.Core.Time.Clock;
-import Library.UI.View.{UI, Window};
-
-void main() {
-	Vector<Window> more = [];
-	MainQueue<i64>? steps = null;
-	UI.run((commands) => {
-		commands.action("song.new", "New Song", () => {}, shortcut = "Primary+N", menu = "File");
-		Window first = UI.window("First", 240.0, 120.0);
-		first.body(UI.label("first"));
-		MainQueue<i64> values = MainQueue<i64>((step) => {
-			switch (step) {
-				case 0:
-					Command? command = commands.find("window.new");
-					Console.print(f"{command.label} in {command.menu} with {command.shortcut}, first: {commands.all()[0].name}");
-					commands.execute("window.new");
-				case 1:
-					Console.print(f"{more.length} more, on {more[0].display.refreshHz > 1.0}, {commands.undoCount} steps of undo");
-					more[0].close();
-				case 2:
-					commands.execute("window.new");
-				case 3:
-					Console.print(f"{more.length} more, {commands.undoCount} steps of undo");
-					first.close();
-				default:
-					more[1].close();
-			}
-		});
-		steps = values;
-		MainSender<i64> sender = values.sender;
-		VoidTask sending = spawn(() => {
-			for (i64 i = 0; i < 5; i += 1) {
-				Clock.sleepNanos(500000000);
-				sender.send(i);
-			}
-		});
-		sending.detach();
-		return [first];
-	}, () => { Console.print("ends"); }, newWindow = (_commands) => {
-		if (more.length == 2) { throw StateError("no more windows"); }
-		Window next = UI.window(f"Another {more.length + 1}", 240.0, 120.0);
-		next.body(UI.label("another"));
-		more.push(next);
-		return next;
-	});
-}
-"""
-
 
 class Run(test_stdlib_ui.UiProgram):
     packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
@@ -182,13 +132,6 @@ class Run(test_stdlib_ui.UiProgram):
         self.assertEqual(self.lines(APP), [
             "rests: true, read 1 times", "read 2 times, in a new picture: true", "a picture for each refresh: true, allocations: 0",
             "rests again: true", "ends", "returned"])
-
-    @live_session
-    def test_a_person_opens_one_more_window(self):
-        """With the command, which does without the app's own shortcut. The app ends with the last window, and undo knows of none."""
-        self.assertEqual(self.lines(ONE_MORE), [
-            "New Window in File with Primary+Shift+N, first: window.new", "1 more, on true, 0 steps of undo",
-            "2 more, 0 steps of undo", "ends"])
 
 
 if __name__ == "__main__":

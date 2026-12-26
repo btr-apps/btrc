@@ -846,23 +846,6 @@ void main() {
 """, args=[str(own / "cert.pem"), str(own / "key.pem")])
         self.assertEqual(lines, ["parseDER: true", "parseTrustedDER: true", "X509Identity: true"])
 
-    def test_nobody_changes_what_was_checked(self) -> None:
-        """A certificate, an identity and a key belong to whoever has them, but a name that is added afterwards was never checked."""
-        for change, said in (("key.n.wipe();", "'wipe' isn't exported"), ("certificate.isCA = true;", "'isCA' is private"),
-                             ('certificate.sanDNSNames[0] = "other.test";', "a 'const MemoryRange<string>' refuses that"),
-                             ('certificate.sanDNSNames.push("other.test");', "no member 'push'"),
-                             ("certificate.sanDNSNames = Vector<string>().memoryRange();", "'sanDNSNames' is private"),
-                             ("identity.chainDER[0] = certificate.rawDER;", "a 'const MemoryRange<const MemoryRange<u8>>' refuses that")):
-            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, f"Main.btrc:4:.*{re.escape(said)}"):
-                self._run(["Library.Core", "Library.Crypto"], f"""import Library.Crypto.{{RSA, X509Certificate, X509Identity}};
-
-void change(RSAPublicKey key, X509Certificate certificate, X509Identity identity) {{
-	{change}
-}}
-
-void main() {{}}
-""")
-
 
 if __name__ == "__main__":
     unittest.main()

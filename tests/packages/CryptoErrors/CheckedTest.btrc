@@ -1,0 +1,27 @@
+//! A certificate, an identity and a key belong to whoever has them, but a name that is added afterwards was never checked.
+
+import Library.Crypto.{RSA, X509Certificate, X509Identity};
+
+void nobodyWipesTheNumberOfAPublicKey(RSAPublicKey key) {
+	key.n.wipe(); // 8: error E0115: 'wipe' isn't exported, so only its package can use it
+}
+
+void nobodyMakesAnAuthorityOfACertificate(X509Certificate certificate) {
+	certificate.isCA = true; // 19: error E0115: 'isCA' is private to 'X509Certificate'
+}
+
+void nobodyChangesANameOfACertificate(X509Certificate certificate) {
+	certificate.sanDNSNames[0] = "other.test"; // 29: error E0108: 'operator []=' writes, and a 'const MemoryRange<string>' refuses that
+}
+
+void nobodyAddsANameToACertificate(X509Certificate certificate) {
+	certificate.sanDNSNames.push("other.test"); // 26: error E0101: 'MemoryRange' has no member 'push'
+}
+
+void nobodyGivesACertificateOtherNames(X509Certificate certificate) {
+	certificate.sanDNSNames = Vector<string>().memoryRange(); // 26: error E0115: 'sanDNSNames' is private to 'X509Certificate'
+}
+
+void nobodyChangesTheChainOfAnIdentity(X509Identity identity, X509Certificate certificate) {
+	identity.chainDER[0] = certificate.rawDER; // 23: error E0108: 'operator []=' writes, and a 'const MemoryRange<const MemoryRange<u8>>' refuses that
+}

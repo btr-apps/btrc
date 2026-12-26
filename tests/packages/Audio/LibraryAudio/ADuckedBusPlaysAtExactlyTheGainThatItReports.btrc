@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_audio.TestLibraryAudio.
+//! End-to-end build, execution, concurrency, DSP parity, and adversarial regression tests for `Library.Audio`.
 
 import Library.Audio.AudioTransport;
 import Library.Audio.DSP.AudioBusMixer;
