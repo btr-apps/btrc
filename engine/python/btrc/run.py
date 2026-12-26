@@ -61,7 +61,7 @@ class Run:
         self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
-        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}, "", ""], False
+        self.last, self.graph, self.tools, self.unsure = last, ({}, [], {}), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
         self.others, self.outputs = {}, {}
@@ -100,7 +100,7 @@ class Run:
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
-            graph, stale = self.prepare()
+            graph, stale, self.opened = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
@@ -182,14 +182,14 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[dict, list]:
+    def prepare(self) -> tuple[dict, list, dict]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
+        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [], {})
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
@@ -218,9 +218,11 @@ class Run:
             if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
-        live_extra, live_absent = (
-            sorted({p for node in graph.nodes("bind entry", "libraries") for p in graph[node][0].get(field, ())})
-            for field in ("deps", "absent"))
+        # The files that headers and libraries come from, by the node that opened them, which this build may not have read.
+        opened = {node: files for node, files in self.opened.items() if graph.part(node) in graph.saved} | {
+            node: [value.get(field, ()) for field in ("deps", "absent")] for node, (value, *_) in graph.items()
+            if node[0] in ("bind entry", "libraries")}
+        live_extra, live_absent = (sorted({p for files in opened.values() for p in files[at]}) for at in (0, 1))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
@@ -233,7 +235,7 @@ class Run:
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
-        data = packed(record, (graph.packed(), self.engine.stale()))
+        data = packed(record, (graph.packed(), self.engine.stale(), opened))
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:

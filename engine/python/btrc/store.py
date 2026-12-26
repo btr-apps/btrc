@@ -168,9 +168,9 @@ class Store:
             entry, _ = kept(path)
             if entry is None or (stamp_of(path) or (0, 0))[1] < cutoff:
                 continue
-            graph, _ = kept(entry["graph"], True, self.root)[1] or ({}, [])
-            live.update(a for n, v in graph.items() for a in (
-                *marshal.loads(v)[3], *([n[1]] if n[0] == "package" else ())))
+            graph, *_ = kept(entry["graph"], True, self.root)[1] or [{}]
+            live.update(a for part in graph.values() for n, v in marshal.loads(part).items() for a in (
+                *v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
                                        "states/*") for path in self.root.glob(kind)):
