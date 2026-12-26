@@ -1,0 +1,64 @@
+//! Moved from test_stdlib_ui.TestStdlibUi.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.GestureRecognizer;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+@test void gestureKeymapAndCommandDispatcher() {
+	Test.prints(["true"]);
+	// GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
+	UISession ses = UISession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);
+	bool inputOk = false;
+	try {
+		f64 modelVal = 50.0;
+		Handle<View> sld = ses.host.createNode(ControlKind.Slider, "gain");
+		ses.tree.setRange(sld, 0.0, 100.0);
+		ses.tree.setValue(sld, modelVal);
+		Commands cmds = ses.commands;
+		ViewTree sesTree = ses.tree;
+		cmds.register(Command("param.setGain", "Set Gain", parameters = [CommandParameter("v", ParameterKind.Number)]), (args) => {
+			f64 prev = modelVal;
+			f64 next = args.number("v");
+			modelVal = next;
+			sesTree.setValue(sld, next);
+			cmds.record(() => {
+				modelVal = prev;
+				sesTree.setValue(sld, prev);
+			}, () => {
+				modelVal = next;
+				sesTree.setValue(sld, next);
+			});
+			return JSONValue.Number(next);
+		});
+		GestureRecognizer g = ses.gestures;
+		// Live drag with Option fine 0.1x -> preview -> commit -> 1 undo entry!
+		g.pointerDown(sld, 10.0, 100.0, 50.0, 0.0, 100.0, 1.0);
+		GestureActionKind a1 = g.pointerMove(10.0, 70.0, false);
+		f64 v1 = g.previewValue;
+		GestureActionKind a2 = g.pointerMove(10.0, 60.0, true);
+		f64 v2 = g.previewValue;
+		GestureActionKind aUp = g.pointerUp(10.0, 60.0, 1030000000);
+		ses.commands.execute("param.setGain", {"v": JSONValue.Number(g.previewValue)});
+		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.abs(v1 - 80.0) < 0.01 && Math.abs((v2 - v1) - 1.0) < 0.01 && ses.commands.undoCount == 1;
+		// Keymap built-in Primary+Z (Cmd+Z on Apple) undoes the coalesced gesture!
+		bool undoKey = ses.dispatchEvent(UISyntheticEvent.KeyPress("Primary+Z"));
+		bool undoRestored = undoKey && Math.abs(modelVal - 50.0) < 1e-6;
+		// Escape cancel during drag reverts preview cleanly.
+		g.pointerDown(sld, 10.0, 100.0, 50.0, 0.0, 100.0, 1.0);
+		g.pointerMove(10.0, 80.0, false);
+		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.abs(g.previewValue - 50.0) < 1e-6;
+		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
+		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "⌘K" && kChord.format(false) == "Ctrl+K";
+		cmds.unregister("param.setGain"); // its function has the commands
+	} finally { ses.close(); }
+	Console.print(inputOk);
+}

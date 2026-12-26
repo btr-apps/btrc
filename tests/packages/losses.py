@@ -17,7 +17,6 @@ import collections
 import inspect
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -26,6 +25,7 @@ from pathlib import Path
 
 import literal
 from literal import ROOT
+from own import Own
 
 PACKAGES = ROOT / "tests" / "packages"
 STRING = r'"(?:[^"\\]|\\.)*"'
@@ -213,8 +213,8 @@ CHANGE = """	/// The lines of `prints` or `printsErrors` with the change that BT
 
 def run(copy: Path, packages: list[str], names: list[str], **more: str) -> tuple[list[list[str]], str]:
     """Runs tests of the copy. Returns the lines of their results, and the last line of the runner."""
-    results = copy.parent / f"{copy.name}-results.txt"
-    results.unlink(missing_ok=True)
+    results = copy / "results.txt"
+    Own(copy).remove(results)
     done = subprocess.run([sys.executable, "-B", "-S", "-m", "btrc.cli", "test", *(str(copy / "tests/packages" / each) for each in packages), *names,
                            "--all", "--results", str(results), "--store", os.environ.get("BTRC_MOVE_STORE") or str(copy.parent / "store")],
                           capture_output=True, text=True, cwd=copy, env={**os.environ, "PYTHONPATH": str(copy / "engine/python"), **more})
@@ -228,14 +228,13 @@ def wrong_packages(copy: Path, moved: dict[str, dict[str, list[str]]]) -> list[s
 
 
 def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
-    copy = Path(folder).resolve()
-    shutil.rmtree(copy, ignore_errors=True)
-    shutil.copytree(ROOT, copy, symlinks=True, ignore=shutil.ignore_patterns("build", ".git", "__pycache__", "node_modules"))
+    own = Own.copied(ROOT, Path(folder))
+    copy = own.folder
     test = copy / "stdlib/Testing/Test.btrc"
     text = test.read_text().replace("\t/// Says that the test can only run where", CHANGE + "\t/// Says that the test can only run where", 1)
     for call in ("prints", "printsErrors"):
         text = text.replace(f'"{call}": JSONValue.Array(lines.map(', f'"{call}": JSONValue.Array(Test.changed("{call}", lines).map(', 1)
-    test.write_text(text)
+    own.write(test, text)
     right = [each for each in moved if (copy / "tests/packages" / each).is_dir()]
     lines: dict[str, collections.Counter] = {"prints": collections.Counter(), "printsErrors": collections.Counter()}
     codes, homes = [], collections.defaultdict(set)  # tests whose exit code counts, and the packages that have a test of a name
@@ -266,9 +265,9 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
             changes += len(failed)
             unnoticed += [f"{each}: {call}, line {at + 1}, {how}" for each in passed]
             print(f"{call} line {at + 1} {how}: {len(failed)} noticed, {len(passed)} not ({last})", flush=True)
-    test.write_text((ROOT / "stdlib/Testing/Test.btrc").read_text())
+    own.write(test, (ROOT / "stdlib/Testing/Test.btrc").read_text())
     for file in (path for each in right for path in (copy / "tests/packages" / each).rglob("*.btrc")):
-        file.write_text(file.read_text().replace("Program(), i32(0));", "Program(), i32(1));"))
+        own.write(file, file.read_text().replace("Program(), i32(0));", "Program(), i32(1));"))
     if codes:
         results, last = run(copy, right, codes)
         passed = [each[2] for each in results if each[0] == "passed" and each[2].rpartition(".")[2] in codes]
@@ -295,7 +294,7 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
                     out[number_] = line[:here.start()].rstrip().removesuffix("//").rstrip() if not new else (
                         line[:here.start()] + new(here) + line[here.end():])
                     places.add(f"{file.relative_to(copy / 'tests/packages')}:{number_ + 1}")
-                file.write_text("\n".join(out))
+                own.write(file, "\n".join(out))
             results, last = run(copy, wrong, [])
             rows = [Path(each[2].partition(" ")[0]).name + "/" + each[2].partition(" ")[2] for each in results if each[0] == "FAILED"]
             # A package that loses its only comment has no wrong programs any more, so its build fails as a whole.
