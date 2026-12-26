@@ -101,22 +101,23 @@ class PlatformTargetsTests(unittest.TestCase):
         flags = templates.load(loader.load(SPEC), "windows")
         with tempfile.TemporaryDirectory() as raw:
             pkg = self._make_app(Path(raw))
-            made = build.build(str(pkg), str(Path(raw) / "store"), 2, str(SPEC), target="windows")
-            self.assertEqual(made.diagnostics, [])
-            for compiler in found:
-                with self.subTest(compiler=compiler[0]):
-                    exe = Path(raw) / f"{compiler[0]}.exe"
-                    done = subprocess.run([*compiler, *flags.flags_for(""), *made.outputs, *flags.flags_of("link"), "-o",
-                                           str(exe)], capture_output=True, text=True)
-                    self.assertEqual(done.returncode, 0, done.stderr)
-                    self.assertTrue(exe.exists())
+            for profile in ("", "live"):
+                made = build.build(str(pkg), str(Path(raw) / "store"), 2, str(SPEC), target="windows", profile=profile)
+                self.assertEqual(made.diagnostics, [])
+                for compiler in found:
+                    with self.subTest(compiler=compiler[0], profile=profile):
+                        exe = Path(raw) / f"{compiler[0]}{profile}.exe"
+                        done = subprocess.run([*compiler, *flags.flags_for(profile), *made.outputs,
+                                               *flags.flags_of("link"), "-o", str(exe)], capture_output=True, text=True)
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertTrue(exe.exists())
 
     def test_live_profile_emits_platform_specific_loaders(self):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
             pkg = self._make_app(td)
             store = str(td / "store")
-            for target_name, needle in (("windows", "LoadLibraryA"), ("web", "btrc__live_lookup__")):
+            for target_name, needle in (("windows", "LoadLibraryA"), ("web", "btrc__live_at__")):
                 res = build.build(str(pkg), store, 2, str(SPEC), target=target_name, profile="live")
                 self.assertEqual(res.diagnostics, [], target_name)
                 joined = "\n".join(Path(p).read_text() for p in res.outputs)

@@ -191,7 +191,6 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     param_texts, body_lines, extra = [], [], {}
 
     def filled(template: Template) -> str:
-        # What follows the body is on the line of the function value again.
         given = {"env": [env], "params": param_texts, "body": body_lines, **extra,
                  "line": [writer.on_line(core, "\n")[:-1]]}
         return template.fill(lambda slot: slot.joined([text for text in given[slot.name] if text])
@@ -199,7 +198,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
 
     def written(definition: Template, value: Template) -> tuple[str, int, str]:
         code, text = filled(definition), filled(value)
-        writer.closures.append(writer.on_line(core, code))
+        writer.closures.append(code)
         return text, value.precedence, value.operator
 
     effects = [each for each in writer.target.language.features

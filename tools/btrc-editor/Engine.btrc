@@ -3,28 +3,42 @@
 import EngineClient.EngineClient;
 import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.Core.Data.JSON;
+import Library.Core.Time.Clock;
 import Library.Net.RPCReader;
 import Library.System.{ChildPipe, Process, Terminal};
 
 /// The number that the editor's messages have among those of the engines.
 const i64 FROM_EDITOR = 0;
 
+/// How long after an engine saved what it knows it does so again.
+const i64 KEEP_AGAIN_MS = 30000;
+
 /// What a question to the engine is about.
-enum QuestionKind { Text, Close, Files, Errors, Hover, Definition, Completion, Format }
+enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Uses, CanRename, Rename, Kinds, Tests, Rest, Keep }
 
 /// A question that the engine hasn't answered yet, and which request of the editor wants the answer.
-struct Question {
+class Question {
 	const QuestionKind kind;
 	const string path;
 	/// The number of the text that the question is about.
 	const i64 version;
 	const JSONValue? id;
+	/// What the engine reads, and what only the answer to the editor needs.
+	Map<string, JSONValue> parameters = Map<string, JSONValue>();
+	JSONValue? item = null;
+	/// Whether the engine leaves it when another question comes. What is done by then stays, so asking again costs only the rest.
+	bool canDrop = false;
+	/// When it was asked, in milliseconds.
+	i64 askedAt = 0;
 
 	Question(QuestionKind kind, string path = "", i64 version = 0, JSONValue? id = null) {
 		self.kind = kind;
 		self.path = path;
 		self.version = version;
 		self.id = id;
+		if (!path.isEmpty) {
+			self.parameters["path"] = JSONValue.Text(path);
+		}
 	}
 
 	/// The engine's name for it.
@@ -37,7 +51,7 @@ struct Question {
 					return "close";
 				case QuestionKind.Files:
 					return "files";
-				case QuestionKind.Errors:
+				case QuestionKind.Errors, QuestionKind.AllErrors:
 					return "diagnostics";
 				case QuestionKind.Hover:
 					return "hover";
@@ -45,14 +59,30 @@ struct Question {
 					return "definition";
 				case QuestionKind.Completion:
 					return "completions";
+				case QuestionKind.Arguments:
+					return "arguments";
+				case QuestionKind.Doc:
+					return "doc";
 				case QuestionKind.Format:
 					return "syntax";
+				case QuestionKind.Uses:
+					return "uses";
+				case QuestionKind.CanRename, QuestionKind.Rename:
+					return "rename";
+				case QuestionKind.Kinds:
+					return "kinds";
+				case QuestionKind.Tests:
+					return "tests";
+				case QuestionKind.Rest:
+					return "rest";
+				case QuestionKind.Keep:
+					return "keep";
 			}
 		}
 	}
 }
 
-/// A message, and which program sent it: the editor or the engine with that number. A null text is the end of its messages.
+/// A message, and which program sent it: the editor, or the engine or the run of a test or a package with that number. A null text is the end of its messages.
 class Arrival {
 	const i64 from;
 	const string? text;
@@ -109,6 +139,11 @@ class Engine {
 	/// Every file of the package, and those that may have other errors since the last change.
 	Vector<string> files = [];
 	Vector<string> unchecked = [];
+	/// Whether it knows something that it hasn't saved for its next start, and when it last saved that.
+	bool hasNews = false;
+	private i64 keptAt = 0;
+	/// The file whose checks it has prepared since the last change, or an empty text.
+	string readyFor = "";
 
 	Engine(i64 number, string package, string target, BlockingQueue<Arrival> arrivals) {
 		self.number = number;
@@ -135,12 +170,36 @@ class Engine {
 	/// Whether it has answered everything.
 	bool isIdle { get => self.waiting.isEmpty; }
 
-	/// Asks a question. Its answer arrives later, with `parameters` read by the engine.
-	void ask(Question question, Map<string, JSONValue> parameters) {
+	/// Whether a new question is answered at once, because the engine has nothing to do or can leave it.
+	bool canLeave { get => self.waiting.values().filter((each) => !each.canDrop).isEmpty; }
+
+	/// Has it put its memory in order while nobody types, prepare the checks of a file, and save what it knows from time to time.
+	void rest(string path) {
+		self.readyFor = path;
+		Question question = Question(QuestionKind.Rest, path);
+		bool saves = self.hasNews && (self.keptAt == 0 || Clock.monotonicMillis() >= self.keptAt + KEEP_AGAIN_MS);
+		question.parameters["save"] = JSONValue.Bool(saves);
+		question.canDrop = true;
+		self.ask(question);
+	}
+
+	/// Notes that it has saved what it knows.
+	void hasSaved() {
+		self.hasNews = false;
+		self.keptAt = Clock.monotonicMillis();
+	}
+
+	/// Whether it's saving.
+	bool isKeeping { get => !self.waiting.values().filter((each) => each.kind == QuestionKind.Keep).isEmpty; }
+
+	/// Asks a question. Its answer arrives later.
+	void ask(Question question) {
 		self.asked += 1;
 		self.waiting[self.asked] = question;
+		question.askedAt = Clock.monotonicMillis();
 		self.questions.push(JSON.stringify(JSONValue.Object({
-			"id": JSONValue.Int(self.asked), "query": JSONValue.Text(question.name), "params": JSONValue.Object(parameters),
+			"id": JSONValue.Int(self.asked), "query": JSONValue.Text(question.name), "params": JSONValue.Object(question.parameters),
+			"droppable": JSONValue.Bool(question.canDrop),
 		})) + "\n");
 	}
 

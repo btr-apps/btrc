@@ -31,6 +31,8 @@ class Document {
 	string text { get; private set; }
 	/// The number of the text, which grows with each change.
 	i64 version = 0;
+	/// The number that the editor gave it, if it did.
+	JSONValue? numberInEditor = null;
 	private Vector<i64> starts = [];
 
 	Document(string uri, string path, string text) {
@@ -54,6 +56,8 @@ class Document {
 			end = self.text.indexOf("\n", end + 1);
 		}
 	}
+
+	i64 lineCount { get => self.starts.length; }
 
 	private i64 endOfLine(i64 line) {
 		return line + 1 < self.starts.length ? self.starts[line + 1] - 1 : self.text.length;
@@ -114,9 +118,26 @@ class Document {
 		return JSONValue.Object({"line": JSONValue.Int(line), "character": JSONValue.Int(units)});
 	}
 
+	/// The line from 0 of a place that the engine names, and where its characters start and end in UTF-16 units.
+	(i64, i64, i64) unitsOf(i64 line, i64 column, i64 length) {
+		var (at, start) = self.find(self.offsetOf(line, column), inUnits = true);
+		var (_, end) = self.find(self.offsetOf(line, column + length), inUnits = true);
+		return (at, start, end);
+	}
+
 	/// What is between two places in the bytes, for the editor.
 	JSONValue range(i64 start, i64 end) {
 		return JSONValue.Object({"start": self.position(start), "end": self.position(end)});
+	}
+
+	/// The text of a line of the engine, without the space at its start.
+	JSONValue rangeOfLine(i64 line) {
+		i64 start = self.offsetOf(line, 1);
+		i64 end = self.endOfLine(self.lineOf(start));
+		while (start < end && ASCII.isSpace(self.text.byteAt(start))) {
+			start += 1;
+		}
+		return self.range(start, end);
 	}
 
 	private bool isInWord(i64 at) {
