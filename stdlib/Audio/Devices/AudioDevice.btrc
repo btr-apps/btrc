@@ -133,6 +133,14 @@ public struct AudioDeviceChannels {
 		return rates;
 	}
 
+	/// The same channels with lists of their own, for another thread.
+	@exclusive AudioDeviceChannels copy() {
+		AudioDeviceChannels copied = AudioDeviceChannels(self.names.clone(), self.sampleRates.clone(), self.sampleRate, self.bufferFrames, self.minBufferFrames, self.maxBufferFrames, self.isDefault, self.positions.clone());
+		copied.stereoLeft = self.stereoLeft;
+		copied.stereoRight = self.stereoRight;
+		return copied;
+	}
+
 	public i64 count { get => self.names.length; }
 
 	/// The sample rates in one line, for a message.
@@ -164,5 +172,10 @@ public struct AudioDevice {
 
 	AudioDeviceChannels channels(bool isInput) {
 		return isInput ? self.inputs : self.outputs;
+	}
+
+	/// The same device with lists of its own, for another thread.
+	@exclusive AudioDevice copy() {
+		return AudioDevice(self.id, self.name, self.inputs.copy(), self.outputs.copy());
 	}
 }
