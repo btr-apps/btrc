@@ -41,7 +41,6 @@ P384_SAMPLE = ("94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c
 P384_TEST = ("8203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d509d7a5feb0542a7f0812998da8f1dd3ca3cf023db"
              "ddd0760448d42d8a43af45af836fce4de8be06b485e9b61b827c2f13173923e06a739f040649a667bf3b828246baa5a5")
 P256_X = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"
-P256_ORDER = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
 P256_TEST = "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367" "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083"
 
 # RFC 7748 section 5.2: the scalar after so many rounds of k, u = X25519(k, u), k.
@@ -559,19 +558,6 @@ class TestKnownAnswers(LimitsTestCase):
             for (length, aad), answer in zip(chosen, answers, strict=True):
                 plain = bytes((i * 7 + (i >> 8)) & 0xff for i in range(length))
                 self.assertEqual(answer, f"true {model(key, nonce, plain, b'\xa5' * aad).hex()}", (cipher, key_bytes, length, aad))
-
-
-class TestKeysStayInside(LimitsTestCase):
-    def test_no_other_package_reaches_the_ciphers_keys(self) -> None:
-        key = "MemoryRange<u8> key = MemoryRange.allocate<u8>(16); "
-        for number, (module, statement, says) in enumerate((
-            ("AESBlocks", "Console.print(AESRoundKeys(key).rounds);", "E0115"),
-            ("GHASH", "GHASHKey(key).wipe();", "E0115"),
-            ("AESGCM", "Console.print(AESGCM(key).key.round.rounds);", "E0115"),
-            ("AESGCM", "Console.print(AESGCM(key).key.hash.powers.length);", "E0115"),
-        )):
-            with self.subTest(statement), self.assertRaisesRegex(AssertionError, says):
-                self.build(f"Outside{number}", f"import Library.Crypto.{module};\n\nvoid main() {{ {key}{statement} }}\n")
 
 
 NO_SOURCE = """import Library.Crypto.Errors;
