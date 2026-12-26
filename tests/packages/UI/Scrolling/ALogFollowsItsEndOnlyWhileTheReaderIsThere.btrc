@@ -1,0 +1,85 @@
+//! Moved from test_ui_scrolling.Scrolling.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{State, StateRing};
+import Library.Geometry.Rect;
+import Library.Testing.Test;
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// The first and the last line that are shown whole.
+string seen(UISession session, View log) {
+	session.sync();
+	UIInspectNode? view = session.inspectNode(log.handle);
+	if (view == null) {
+		return "no view";
+	}
+	string first = "";
+	string last = "";
+	f64 top = 100000.0;
+	f64 bottom = -1.0;
+	for node in session.inspectTree() {
+		Rect at = node.frame;
+		if (!node.text.startsWith("line ") || at.y < view.frame.y - 0.5 || at.y + at.height > view.frame.y + view.frame.height + 0.5) {
+			continue;
+		}
+		if (at.y < top) {
+			top = at.y;
+			first = node.text;
+		}
+		if (at.y > bottom) {
+			bottom = at.y;
+			last = node.text;
+		}
+	}
+	return f"{first} to {last}";
+}
+
+void write(StateRing<string> lines, i64 first, i64 end) {
+	for (i64 line = first; line < end; line += 1) {
+		lines.add(f"line {line}");
+	}
+}
+
+@test void aLogFollowsItsEndOnlyWhileTheReaderIsThere() {
+	Test.prints([
+		"at the end: line 40 to line 49", "scrolled back: line 20 to line 29", "one more line: line 20 to line 29",
+		"after the oldest are gone: line 20 to line 29", "after these are gone too: line 47 to line 56",
+		"back at the end: line 102 to line 111", "in a smaller window: line 108 to line 112",
+		"not to follow: line 108 to line 112", "to follow: line 109 to line 113",
+	]);
+	UISession session = UISession.headless(640, 200, 120.0);
+	try {
+		StateRing<string> lines = StateRing<string>(64);
+		State<bool> follows = State(true);
+		View log = UI.items<string>(lines, (line) => UI.label(line.value), ItemLayout.Rows(20.0), followsEnd = follows.value);
+		UI.window("Log", 640, 200).body(log).mount(session.host);
+		session.sync();
+		write(lines, 0, 50);
+		Console.print(f"at the end: {seen(session, log)}");
+		session.dispatchEvent(UISyntheticEvent.Scroll(log.handle, 0.0, -400.0));
+		Console.print(f"scrolled back: {seen(session, log)}");
+		write(lines, 50, 51);
+		Console.print(f"one more line: {seen(session, log)}");
+		write(lines, 51, 81);
+		Console.print(f"after the oldest are gone: {seen(session, log)}");
+		write(lines, 81, 111);
+		Console.print(f"after these are gone too: {seen(session, log)}");
+		session.dispatchEvent(UISyntheticEvent.Scroll(log.handle, 0.0, 100000.0));
+		write(lines, 111, 112);
+		Console.print(f"back at the end: {seen(session, log)}");
+		session.dispatchEvent(UISyntheticEvent.Resize(640.0, 100.0));
+		session.sync();
+		write(lines, 112, 113);
+		Console.print(f"in a smaller window: {seen(session, log)}");
+		follows.value = false;
+		write(lines, 113, 114);
+		Console.print(f"not to follow: {seen(session, log)}");
+		follows.value = true;
+		Console.print(f"to follow: {seen(session, log)}");
+	} finally {
+		session.close();
+	}
+}

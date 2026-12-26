@@ -1,0 +1,57 @@
+//! Moved from test_arguments.Arguments.
+
+i64 bad(i64 a = 0, i64 b) { // 5: error E0103: parameter 'b' needs a default value because an earlier parameter has one
+	return a + b;
+}
+
+void namedAndDefaultArgumentMisusesAreReported1() {
+	Console.print(true);
+}
+
+class A {
+	public i64 x = 1;
+	public i64 f(i64 a = self.x) { // 23: error E0101: a default value can't use 'self'
+		return a;
+	}
+}
+
+void namedAndDefaultArgumentMisusesAreReported2() {
+	Console.print(true);
+}
+
+i64 clamp(i64 value, i64 low = 0, i64 high = 100) {
+	return value + low + high;
+}
+
+void namedAndDefaultArgumentMisusesAreReported5() {
+	Console.print(clamp(1, nope = 2)); // 25: error E0103: 'clamp' has no parameter 'nope'
+}
+
+void namedAndDefaultArgumentMisusesAreReported6() {
+	Console.print(clamp(1, value = 2)); // 25: error E0103: argument for 'value' is already given
+}
+
+void namedAndDefaultArgumentMisusesAreReported7() {
+	Console.print(clamp(low = 1, 2)); // 31: error E0103: positional argument can't follow a named argument
+}
+
+void namedAndDefaultArgumentMisusesAreReported8() {
+	Console.print(clamp(high = 10)); // 16: error E0103: 'clamp' needs an argument for 'value'
+}
+
+void namedAndDefaultArgumentMisusesAreReported9() {
+	Console.print(clamp()); // 16: error E0103: 'clamp' takes at least 1 argument, not 0
+}
+
+void namedAndDefaultArgumentMisusesAreReported10() {
+	Console.print(clamp(1, 2, 3, 4)); // 16: error E0103: 'clamp' takes at most 3 arguments, not 4
+}
+
+void namedAndDefaultArgumentMisusesAreReported11() {
+	Console.print(i32(x = 5)); // 20: error E0103: named arguments are only for function calls
+}
+
+void namedAndDefaultArgumentMisusesAreReported12() {
+	i64? opt = null;
+	Console.print(clamp(value = opt)); // 30: error E0119: this may have no value: check it with `!= null` first
+}

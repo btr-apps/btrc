@@ -1,0 +1,11 @@
+//! Moved from test_language.Programs.
+
+import LanguageTests.Programs.ModulesWithSimilarNamesGetDifferentNamesInC.Geo;
+import LanguageTests.Programs.ModulesWithSimilarNamesGetDifferentNamesInC.Geo_x;
+import Library.Testing.Test;
+
+@test void modulesWithSimilarNamesGetDifferentNamesInC() {
+	Test.prints(["1", "2"]);
+	Console.print(x_one());
+	Console.print(one());
+}

@@ -1,0 +1,7 @@
+//! Moved from test_names.Names.
+
+import Hello.Geometry;
+
+void twoNamesAreNeverTheSameNameInC1() {
+	i32 a__b = 1; // 6: error E0001: a name can't contain `__` or end with `_`
+}

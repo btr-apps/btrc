@@ -1,0 +1,108 @@
+//! Moved from test_generic_classes.GenericClasses.
+
+class Box<T> {
+	public T value;
+	private i32 reads = 0;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public ~Box() {
+		Console.print(1000 + self.reads);
+	}
+
+	public T get() {
+		self.reads += 1;
+		return self.value;
+	}
+
+	public void set(T value) {
+		self.value = value;
+	}
+
+	public Box<T> copy() {
+		return Box(self.value);
+	}
+
+	public bool readAsOften(Box<T> other) {
+		return self.reads == other.reads;
+	}
+
+	public static Box<T> of(T value) {
+		return Box(value);
+	}
+}
+
+void aWrongUseOfAGenericClassIsReported1() {
+	Box<i64, bool> box = Box(5); // 2: error E0102: 'Box' takes 1 type argument, not 2
+}
+
+void aWrongUseOfAGenericClassIsReported2() {
+	Box box = Box(5); // 2: error E0102: 'Box' takes 1 type argument, not 0
+}
+
+void aWrongUseOfAGenericClassIsReported3() {
+	Box<> box = Box(5); // 2: error E0102: 'Box' takes 1 type argument, not 0
+}
+
+void aWrongUseOfAGenericClassIsReported4() {
+	Box<Box<>> box = Box(5); // 2: error E0102: 'Box' takes 1 type argument, not 0
+}
+
+void aWrongUseOfAGenericClassIsReported5() {
+	i64<bool> box = 5; // 2: error E0102: 'i64' isn't a generic type
+}
+
+void aWrongUseOfAGenericClassIsReported6() {
+	Box<void> box = Box(5); // 2: error E0102: 'Box<void>' is no type: void has no values
+}
+
+void aWrongUseOfAGenericClassIsReported7() {
+	Box<Missing> box = Box(5); // 6: error E0102: unknown type 'Missing'
+}
+
+void aWrongUseOfAGenericClassIsReported8() {
+	Box<i64> box = Box(true); // 17: error E0103: expected Box<i64>, found Box<bool>
+}
+
+void aWrongUseOfAGenericClassIsReported9() {
+	Box<i64> box = Box(5);
+	Box<bool> other = box; // 20: error E0103: expected Box<bool>, found Box<i64>
+}
+
+void aWrongUseOfAGenericClassIsReported10() {
+	var box = Box(5); // 12: error E0104: can't infer which type this is: write out its type, such as Box<i64>, or a number's, such as i64(5)
+}
+
+void aWrongUseOfAGenericClassIsReported11() {
+	var box = Box.of(5); // 12: error E0104: can't infer which type this is: write out its type, such as Box<i64>, or a number's, such as i64(5)
+}
+
+void aWrongUseOfAGenericClassIsReported12() {
+	Box<i64> box = Box(5);
+	Console.print(box.reads); // 20: error E0115: 'reads' is private to 'Box'
+}
+
+void aWrongUseOfAGenericClassIsReported13() {
+	Box<i64> box = Box(5);
+	Console.print(box.missing); // 20: error E0101: 'Box' has no member 'missing'
+}
+
+void aWrongUseOfAGenericClassIsReported14() {
+	Box<i64> box = Box(5);
+	Console.print(box.get(3)); // 16: error E0103: 'Box.get' takes 0 arguments, not 1
+}
+
+void aWrongUseOfAGenericClassIsReported15() {
+	Box<i64> box = Box(5);
+	box.set(true); // 10: error E0103: expected i64, found bool
+}
+
+void aWrongUseOfAGenericClassIsReported16() {
+	Box<i64> box = Box.get(); // 21: error E0101: 'get' is called on an object, not on 'Box' itself
+}
+
+void aWrongUseOfAGenericClassIsReported17() {
+	Console.print(Box); // 16: error E0101: 'Box' is a type, not a variable
+}

@@ -1,0 +1,456 @@
+//! Win32Views: what Windows has for the nodes of a window, and where it is.
+//!
+//! A control of Windows is a window in the window, and so is each scroll view, which cuts off the controls that it holds. A popover and a
+//! dialog are windows over it. Their places are worked out for all nodes at once, just before a picture is drawn.
+
+import Library.Core.Bytes.Hash;
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Controls, Win32FieldPrint, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text, Win32Window};
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{NodeStorage, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Win32.RawWin32;
+
+/// How far a row of a form is from the edges of its card, as in the settings of Windows 11.
+const f64 CARD_INSET = 16.0;
+
+/// What Windows has for the nodes of one window: their controls, their drawn windows, and where all of it is.
+class Win32Views {
+	const Win32Window window;
+	private const Win32Program program;
+	private const Win32Controls controls;
+	private const Win32Palette colors;
+	const HandleMap<View, Win32Peer> peers = HandleMap<View, Win32Peer>();
+	/// The nodes with a window of their own, in no order.
+	const Vector<Handle<View>> windows = [];
+	/// The windows that are drawn here, the window itself first.
+	const Vector<Win32Area> areas = [];
+	/// Where each node is seen, by its slot.
+	const Vector<SeenNode> seen = [];
+	/// Whether something has another place than when the places were worked out last.
+	bool isMoved = true;
+	/// Whether a popover or a dialog fades, for which nothing has to be drawn.
+	bool isFading = false;
+	/// How many pixels a point has.
+	f64 scale;
+	/// The node that has the keys in Windows, or none when the window itself has them.
+	Handle<View> focusShown = Handle();
+	/// The control under the pointer, and the slider that is dragged.
+	Handle<View> hovered = Handle();
+	Handle<View> dragged = Handle();
+	/// Stands for the order of all windows in the last picture.
+	private u64 order = 0;
+	/// Takes the corner of the window on the desktop, for each picture.
+	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+	/// Whose the controls and the drawn windows are, as the program knows it.
+	i64 owner = -1;
+	/// The controls that have got another size.
+	private const Vector<Handle<View>> resized = [];
+	private i64 looks = 0;
+
+	Win32Views(Win32Window window, Win32Program program, Win32Controls controls, Win32Palette colors) {
+		self.window = window;
+		self.program = program;
+		self.controls = controls;
+		self.colors = colors;
+		HWND known = window.handle();
+		self.scale = scaleOf(known);
+		Win32Area whole = Win32Area(Handle(), known, false, program.drawing);
+		whole.isShown = true;
+		self.areas.push(whole);
+	}
+
+	// Which view it is.
+
+	/// The node of a control that a message names by its window, or none.
+	Handle<View> nodeOf(i64 window) {
+		return window == 0 ? Handle() : self.nodeAt(dataOf(u64(window), GWLP_ID));
+	}
+
+	/// The node of a control that Windows knows by `number`, or none.
+	Handle<View> nodeAt(i64 number) {
+		i64 slot = number - FIRST_CONTROL;
+		return slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
+	}
+
+	/// The node of a control whose window is `window`, or none.
+	Handle<View> nodeOfWindow(u64 window) {
+		Handle<View> node = self.nodeAt(dataOf(window, GWLP_ID));
+		return self.peers[node].control?.rawAddress() == window ? node : Handle();
+	}
+
+	/// The area that `node` is in: its own, or that of the nearest node around it that has one.
+	Win32Area areaOf(ViewTree tree, Handle<View> node) {
+		Handle<View> around = node;
+		while (!around.isNone && tree.isValid(around)) {
+			Win32Area? own = self.peers[around].area;
+			if (own != null) {
+				return own;
+			}
+			around = tree.parentOf(around);
+		}
+		return self.areas[0];
+	}
+
+	/// The point of the window for a pixel of `control`.
+	Point pointIn(HWND control, i32 x, i32 y) {
+		MemoryRange<POINT> at = self.corner;
+		at[0] = POINT(x, y);
+		ClientToScreen(control, at);
+		return self.pointAt(at[0].x, at[0].y);
+	}
+
+	/// Whether the list of a picker is open.
+	bool isListOpen(Win32Peer peer) {
+		HWND? control = peer.control;
+		return peer.kind == ControlKind.Picker && control != null && SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
+	}
+
+	/// The point of the window for one of the desktop.
+	Point pointAt(i32 x, i32 y) {
+		MemoryRange<POINT> at = self.corner;
+		at[0] = POINT(x, y);
+		ScreenToClient(self.window.handle(), at);
+		return Point(f64(at[0].x) / self.scale, f64(at[0].y) / self.scale);
+	}
+
+	// What is drawn again.
+
+	/// Has everything drawn again, and its places worked out.
+	void markAll() {
+		self.isMoved = true;
+		for area in self.areas {
+			area.markAll();
+		}
+		for node in self.windows {
+			self.peers[node].fieldPrint?.renew();
+		}
+	}
+
+	/// Has the control of `node` drawn again.
+	void markControl(Handle<View> node) {
+		Win32Peer? peer = self.peers[node];
+		if (peer != null && peer.control != null) {
+			peer.around?.mark(peer.rect);
+		}
+	}
+
+	/// Has `node` drawn again, and all that is in it.
+	void markIn(ViewTree tree, Handle<View> node) {
+		i64? top = tree.slotOf(node);
+		i64 at = top || -1;
+		while (top != null && at >= 0) {
+			if (at < self.seen.length) {
+				Win32Area area = self.areas[Math.min(i64(self.seen[at].area), self.areas.length - 1)];
+				if (area.isPopup) {
+					self.isFading = true;
+				}
+				area.mark(self.seen[at].rect);
+			}
+			at = tree.storage.nextIn(at, top);
+		}
+	}
+
+	// Their windows.
+
+	/// Makes what Windows has for `node`.
+	void create(Handle<View> node, ControlKind kind) {
+		HWND whole = self.window.handle();
+		if (isDrawnArea(kind)) {
+			bool isPopup = kind != ControlKind.Viewport;
+			HWND made = self.program.open("", (isPopup ? WS_POPUP : WS_CHILD) | WS_CLIPSIBLINGS, isPopup ? WS_EX_TOOLWINDOW | WS_EX_LAYERED : WS_EX_TRANSPARENT, whole, self.owner, node.slot);
+			if (isPopup) {
+				setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+				setWindowNumber(made, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+			}
+			Win32Area area = Win32Area(node, made, isPopup, isPopup ? self.program.drawing : null);
+			self.areas.push(area);
+			self.windows.push(node);
+			self.peers[node] = Win32Peer(kind, null, area);
+			return;
+		}
+		HWND? control = self.controls.open(kind, whole, self.owner, node.slot);
+		if (control != null) {
+			self.windows.push(node);
+		}
+		self.peers[node] = Win32Peer(kind, control, null);
+	}
+
+	/// Ends what Windows has for `node`.
+	void remove(Handle<View> node) {
+		Win32Peer? peer = self.peers.remove(node);
+		self.focusShown = self.focusShown == node ? Handle() : self.focusShown;
+		self.hovered = self.hovered == node ? Handle() : self.hovered;
+		self.dragged = self.dragged == node ? Handle() : self.dragged;
+		if (peer == null) {
+			return;
+		}
+		peer.menu.menu?.close();
+		Win32Area? area = peer.area;
+		HWND? window = area != null ? area.window : peer.control;
+		if (window != null) {
+			for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
+				if (self.windows[i] == node) {
+					self.windows.removeAt(i);
+				}
+			}
+			self.hide(peer);
+			if (area != null) {
+				self.leaveArea(area);
+			}
+			DestroyWindow(window);
+		}
+		self.markAll();
+	}
+
+	/// Forgets `area`, and takes the windows out of it that are still in it, since Windows would end them with it.
+	private void leaveArea(Win32Area area) {
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			HWND? window = peer.area != null ? peer.area.window : peer.control;
+			if (peer != null && window != null && peer.around === area) {
+				SetParent(window, self.window.handle());
+				peer.around = self.areas[0];
+				peer.place = PixelPlace(0, 0, -1, -1);
+			}
+		}
+		self.areas.removeAt(self.indexOf(area));
+	}
+
+	/// Has the controls dressed for the theme that the palette has now.
+	void dress() {
+		for area in self.areas {
+			if (area.isPopup) {
+				setWindowNumber(area.window, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+			}
+		}
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			HWND? control = peer.control;
+			if (peer != null && control != null) {
+				self.controls.dress(control, peer.kind);
+				if (peer.kind == ControlKind.Picker) {
+					// Windows has given it the height of its font again.
+					peer.place = PixelPlace(0, 0, -1, -1);
+				}
+			}
+		}
+	}
+
+	/// Gives the controls their fonts and their places for a display with `scale` pixels a point. There is no `tree` before the first session.
+	void setScale(f64 scale, ViewTree? tree) {
+		self.scale = scale;
+		if (tree != null) {
+			for node in self.windows {
+				Win32Peer? peer = self.peers[node];
+				HWND? control = peer.control;
+				if (peer != null && control != null) {
+					self.controls.setFont(tree, node, peer.kind, control, scale);
+					peer.place = PixelPlace(0, 0, -1, -1);
+				}
+			}
+		}
+		self.markAll();
+	}
+
+	/// Forgets everything. Windows ends the windows with the one that they are in.
+	void clear() {
+		for peer in self.peers.slots {
+			peer.menu.menu?.close();
+		}
+		self.peers.clear();
+		self.windows.clear();
+		self.areas.clear();
+	}
+
+	// Their places.
+
+	/// Works out where each node is seen, gives each window its place and its parent, and hides those whose nodes aren't seen.
+	void settle(ViewTree tree, LayoutFrame frame) {
+		NodeStorage nodes = tree.storage;
+		self.looks += 1;
+		Size size = self.window.contentSize;
+		self.areas[0].rect = Rect(0.0, 0.0, size.width, size.height);
+		self.areas[0].clip = self.areas[0].rect;
+		u64 order = 0;
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			i64 slot = frame.topoSlotAt(i);
+			i64 parent = nodes.parentSlots[slot];
+			if (slot >= self.seen.length) {
+				self.seen.resize(slot + 1, SeenNode());
+			}
+			// What covers the window isn't cut off or moved along by the view that it belongs to.
+			bool isInside = i > 0 && parent >= 0 && parent < self.seen.length && (nodes.flags[slot] & NODE_FLAG_OVER_WINDOW) == 0;
+			SeenNode around = isInside ? self.seen[parent] : SeenNode();
+			Handle<View> node = tree.handleAtSlot(slot);
+			Win32Peer? peer = node.isNone ? null : self.peers[node];
+			if (peer == null) {
+				self.seen[slot] = SeenNode(Rect(), around.shift, around.area);
+				continue;
+			}
+			Rect place = frame.rectAtSlot(slot);
+			Point shift = Point(around.shift.x + peer.shift.x, around.shift.y + peer.shift.y);
+			Rect rect = Rect(place.x + shift.x, place.y + shift.y, peer.size.width, peer.size.height);
+			if (peer.kind == ControlKind.Button && isLoneButton(tree, tree.parentOf(node))) {
+				// It has no card around it, so it begins where the cards do.
+				rect = Rect(rect.x - CARD_INSET, rect.y, rect.width, rect.height);
+			}
+			Win32Area holder = self.areas[around.area];
+			Win32Area? own = peer.area;
+			if (rect != peer.rect) {
+				holder.mark(own != null && own.isPopup ? Rect() : peer.rect.unionWith(rect));
+				peer.rect = rect;
+			}
+			self.seen[slot] = SeenNode(rect, shift, own == null ? around.area : i32(self.indexOf(own)));
+			if (peer.control == null && own == null) {
+				continue;
+			}
+			peer.seen = self.looks;
+			order = Hash.combine(order, u64(slot));
+			if (own != null) {
+				self.placeArea(peer, own, holder, rect);
+			} else {
+				self.placeControl(tree, node, peer, holder, rect);
+			}
+		}
+		self.fitControls(tree);
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			if (peer != null && peer.isShown && peer.seen != self.looks) {
+				self.hide(peer);
+			}
+		}
+		if (order != self.order) {
+			self.order = order;
+			self.stack(tree, frame);
+		}
+	}
+
+	/// Tells the controls that have got another size what of it is for their parts.
+	private void fitControls(ViewTree tree) {
+		for node in self.resized {
+			Win32Peer? peer = self.peers[node];
+			HWND? control = peer.control;
+			if (peer != null && control != null) {
+				self.controls.fit(control, peer.kind, peer.place, choicesIn(tree, node).length || 0);
+			}
+		}
+		self.resized.clear();
+	}
+
+	/// Puts the windows over each other in the order in which their nodes are drawn, so that the pointer hits what is seen.
+	private void stack(ViewTree tree, LayoutFrame frame) {
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			Win32Peer? peer = self.peers[tree.handleAtSlot(frame.topoSlotAt(i))];
+			HWND? window = peer.control || peer.area.window;
+			if (peer != null && window != null && peer.area.isPopup != true) {
+				SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOREDRAW);
+			}
+		}
+	}
+
+	private i64 indexOf(Win32Area area) {
+		for (i64 i = 0; i < self.areas.length; i += 1) {
+			if (self.areas[i] === area) {
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	private void hide(Win32Peer peer) {
+		peer.isShown = false;
+		Win32Area? area = peer.area;
+		HWND? window = area != null ? area.window : peer.control;
+		if (area != null) {
+			area.isShown = false;
+		}
+		if (window != null) {
+			HWND? focused = area == null ? null : GetFocus();
+			if (focused != null && GetAncestor(focused, GA_ROOT)?.rawAddress() == window.rawAddress()) {
+				// Otherwise Windows gives the keys to another program.
+				SetFocus(self.window.handle());
+			}
+			if (area != null && area.isPopup) {
+				ShowWindow(window, SW_HIDE);
+			} else {
+				peer.around?.mark(peer.rect);
+				SetWindowPos(window, 0, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOREDRAW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+			}
+		}
+	}
+
+	private void placeArea(Win32Peer peer, Win32Area own, Win32Area around, Rect rect) {
+		PixelPlace place = PixelPlace.of(rect, own.isPopup ? Point() : around.rect.origin, self.scale);
+		if (own.isPopup) {
+			if (own.rect != rect || !own.isShown) {
+				own.markAll();
+			}
+			own.rect = rect;
+			own.clip = rect;
+			MemoryRange<POINT> origin = self.corner;
+			origin[0] = POINT(0, 0);
+			ClientToScreen(self.window.handle(), origin);
+			PixelPlace onDesktop = PixelPlace(origin[0].x + place.left, origin[0].y + place.top, place.width, place.height);
+			if (!peer.isShown || onDesktop != peer.place) {
+				peer.place = onDesktop;
+				SetWindowPos(own.window, HWND_TOP, onDesktop.left, onDesktop.top, onDesktop.width, onDesktop.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+			}
+		} else {
+			own.inside = around;
+			own.rect = rect;
+			own.clip = rect.intersection(around.clip) || Rect();
+			self.moveWindow(peer, own.window, around, place);
+		}
+		own.isShown = true;
+		peer.isShown = true;
+	}
+
+	/// Moves a window that is in `around`. It gets there from another area when its node was moved in the tree.
+	private void moveWindow(Win32Peer peer, HWND window, Win32Area around, PixelPlace place) {
+		if (peer.around !== around) {
+			SetParent(window, around.window);
+			peer.around = around;
+			peer.place = PixelPlace(0, 0, -1, -1);
+			// Windows has put it over all that is there.
+			self.order = 0;
+		}
+		if (peer.isShown && place == peer.place) {
+			return;
+		}
+		around.move(window, place, !peer.isShown);
+		peer.place = place;
+		peer.isShown = true;
+	}
+
+	private void placeControl(ViewTree tree, Handle<View> node, Win32Peer peer, Win32Area around, Rect rect) {
+		HWND? control = peer.control;
+		if (control == null) {
+			return;
+		}
+		Rect inner = isWin32Field(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontOf(node), rect) : rect;
+		PixelPlace place = PixelPlace.of(inner, around.rect.origin, self.scale);
+		if (place.width <= 0 || place.height <= 0) {
+			return;
+		}
+		bool isResized = place.width != peer.place.width || place.height != peer.place.height;
+		self.moveWindow(peer, control, around, place);
+		if (isResized) {
+			self.resized.push(node);
+		}
+	}
+
+	/// The window has moved, and what stands over it as a window of its own has to follow. False if there's nothing of that kind.
+	bool movePopups() {
+		for area in self.areas {
+			if (area.isPopup && area.isShown) {
+				self.isMoved = true;
+			}
+		}
+		return self.isMoved;
+	}
+}

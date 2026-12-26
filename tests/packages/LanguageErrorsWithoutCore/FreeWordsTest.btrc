@@ -1,0 +1,16 @@
+//! Moved from test_free_words.FreeWords.
+
+f64 mix(f64 a, f64 b, f64 t) { return a + b + t; }
+
+i64 floor(i64 a) { return a * 1000; }
+
+i64 length(bool text) { return 43; }
+
+class Tool {
+	public i64 clamp(i64 value) { return value + 1; }
+	public static i64 abs(i64 value) { return value * 100; }
+}
+
+void aCallThatDoesNotFitItIsAnError() {
+	Console.print(floor(1, 2)); // 16: error E0103: 'floor' takes 1 argument, not 2
+}

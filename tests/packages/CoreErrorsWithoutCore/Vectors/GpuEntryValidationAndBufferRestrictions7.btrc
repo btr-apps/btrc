@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+@gpu(pixel) i8x4 b() { return i8x4(1); } // 13: error E0103: expected a gpucolor, found i8x4
+
+void gpuEntryValidationAndBufferRestrictions7() {
+	
+}
