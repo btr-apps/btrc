@@ -77,7 +77,7 @@ void use(GtkWindow window, GtkBackend backend) {
 	window.setContentSize(420.0, 360.0);
 	backend.attachWindow(window);
 	var (_rate, scale) = window.display;
-	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, null, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
+	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, backend, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
 	try {
 		MenuBar bar = MenuBar(commands);
 		try {
