@@ -101,19 +101,12 @@ Run loadAppFile(string name, @send Function<MemoryRange<u8>()> read, @ui Functio
 	return Runtime.hasThreads() ? Run.start<MemoryRange<u8>>(read, use) : AppFileLoad(name, use).begin();
 }
 
-/// The files of the app in a page with one thread, once the list has come. Such a page couldn't wait for the lock of `BroughtFiles`.
-class ListedFiles {
-	static ListedFiles ofPage = ListedFiles();
-	Map<string, i64>? lengths = null;
-}
-
-/// A file on its way to a page with one thread. The first one brings the list of all files with it, and the page asks for both at once.
+/// A file on its way to a page with one thread. If the server doesn't have it, the list of all files says whether the app brings it.
 class AppFileLoad {
 	private const string name;
 	private const @ui Function<void(MemoryRange<u8>)> use;
 	private const Run run;
-	private Vector<WebQuestion> asked = [];
-	private i64 missing = 0;
+	private WebQuestion? asked = null;
 	private WebAnswer? file = null;
 
 	AppFileLoad(string name, @ui Function<void(MemoryRange<u8>)> use) {
@@ -125,9 +118,6 @@ class AppFileLoad {
 	}
 
 	Run begin() {
-		if (ListedFiles.ofPage.lengths == null) {
-			self.ask(LIST);
-		}
 		self.ask(BESIDE + self.name);
 		return self.run;
 	}
@@ -135,29 +125,27 @@ class AppFileLoad {
 	/// The question keeps this until its answer is there.
 	private void ask(string place) {
 		AppFileLoad load = self;
-		self.missing += 1;
-		self.asked.push(WebQuestion("GET", addressOf(place), (answer) => {
+		self.asked = WebQuestion("GET", addressOf(place), (answer) => {
 			load.hear(place, answer);
-		}));
+		});
 	}
 
 	private void hear(string place, WebAnswer? answer) {
-		self.missing -= 1;
 		string error = "";
 		try {
 			if (place == LIST) {
-				ListedFiles.ofPage.lengths = BroughtFiles.listed(checked("App.file", self.name, addressOf(LIST), answer).body);
+				Map<string, i64> lengths = BroughtFiles.listed(checked("App.file", self.name, addressOf(LIST), answer).body);
+				if (lengths[self.name] == null) {
+					Vector<string> names = lengths.keys();
+					names.sort();
+					throw noSuchFile(self.name, names);
+				}
 			} else {
 				self.file = answer;
-			}
-			if (self.missing > 0) {
-				return;
-			}
-			Map<string, i64> files = ListedFiles.ofPage.lengths || {};
-			if (files[self.name] == null) {
-				Vector<string> names = files.keys();
-				names.sort();
-				throw noSuchFile(self.name, names);
+				if (answer != null && answer.status == NOT_FOUND) {
+					self.ask(LIST);
+					return;
+				}
 			}
 			MemoryRange<u8> bytes = checked("AppFile.load", self.name, addressOf(BESIDE + self.name), self.file).body;
 			error = self.run.use(() => {
@@ -166,15 +154,13 @@ class AppFileLoad {
 		} catch (IError failed) {
 			error = failed.message();
 		}
-		self.stop();
+		self.asked = null;
 		self.run.end(error);
 	}
 
 	private void stop() {
-		for question in self.asked {
-			question.cancel();
-		}
-		self.asked = [];
+		self.asked?.cancel();
+		self.asked = null;
 	}
 }
 
