@@ -7,10 +7,12 @@ once every kind and type is known. Splitting this out keeps both files small.
 import re
 import tomllib
 from collections import Counter
-from functools import cache
+from collections.abc import Iterable
+from functools import cache, partial
 
 from .meta import META, parse_derives
-from .reader import LENGTH, Bare, Feature, LanguageError, parse_pattern, part_literals, qualify_type
+from .reader import (LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, parse_pattern, part_literals,
+                     qualify_type)
 
 ACCESS = ("public", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
@@ -26,7 +28,18 @@ def rules(table: str) -> dict[str, list[tuple[int, str, str, str]]]:
     found: dict[str, list[tuple]] = {}
     for at, rule in enumerate(tomllib.loads((META.with_suffix("") / "features.toml").read_text())[table]):
         for each in rule[0].split(" or "):
-            found.setdefault(re.match(r"@?(\w+)", each)[1], []).append((at, *rule))
+            found.setdefault(re.search(r"(?<=@)\w+|\A\w+(?!.*@)", each)[0], []).append((at, *rule))
+    return found
+
+
+def written(annotations: list[Annotation]) -> Counter[str]:
+    """What the file can ask about annotations: how often each is there, with a word in it, or with a named value."""
+    found: Counter[str] = Counter()
+    for each in annotations:
+        found.update([f"@{each.name}", *(f"@{each.name}({word})" for word in each.words()),
+                      *(f"@{each.name}.{key}{of}" for key, value in each.named.items() for of in ("", f"({value})")),
+                      *[f"@{each.name}()"] * (not each.values)])
+        found[f"@{each.name} text"] += len(each.texts())
     return found
 
 
@@ -40,16 +53,13 @@ def facts(feature: Feature) -> Counter[str]:
     result = letter(feature.result) if feature.kind == VALUE else feature.kind
     kinds = [letter(each.kind) if each.takes == "value" else f"{each.takes}<{letter(each.of)}>" if each.of
              else each.takes for each in feature.parameters]
-    found = Counter({f"{result} ({', '.join(kinds)})": 1, feature.kind: 1})
+    found = written(feature.annotations) + Counter({f"{result} ({', '.join(kinds)})": 1, feature.kind: 1})
     found[f"({', '.join(each.takes for each in feature.parameters)})"] += 1
     found["top"] += feature.kind == feature.language.top
     found["once"] = len({*feature.order} - feature.repeats)
     found["variadic"] += feature.variadic is not None
     found["generic"] += "<" in feature.result
     found["all value"] += all(each.takes == "value" for each in feature.parameters)
-    for each in feature.annotations:
-        found.update([f"@{each.name}", *(f"@{each.name}({word})" for word in each.words()),
-                      *(f"@{each.name}.{key}" for key in each.named), *[f"@{each.name}()"] * (not each.values)])
     for index, each in enumerate(feature.parameters):
         found.update(f"{one.name}{key}" for one in each.annotations for key in ("", *(f".{key}" for key in one.named)))
         for name in ("takes", *(one.name for one in each.annotations)):
@@ -72,13 +82,22 @@ def holds(found: dict[str, int], what: str) -> bool:
                for one in parts(what))
 
 
-def names(language, feature: Feature, owner, said, value, split) -> set[str]:
-    """What that file can ask about a value of the annotation `said`. `owner` is what that is on: the feature or one of
+def sorts(value, generics: Iterable[str]) -> set[str]:
+    """What that file can ask about any value, on something with these type parameters."""
+    whole, word = type(value) is int and value >= 0, isinstance(value, Bare)
+    return {what for what, is_so in (
+        ("nothing", value is None), ("word", word), ("full name", word and "." in value), (f"`{value}`", word),
+        ("text", bool(value) and type(value) is str), ("number", type(value) in (int, float)), ("whole number", whole),
+        ("positive number", whole and value), ("power of two", whole and value.bit_count() == 1),
+        ("type parameter", word and value in generics),
+        (" and ".join(sorted({*re.findall(r"\{\w+\}", str(value))})), type(value) is str)) if is_so}
+
+
+def names_of(language, feature: Feature, owner, said, split, value) -> set[str]:
+    """What it can ask about a value of the annotation `said` besides. `owner` is what that is on: the feature or one of
     its parameters. No two of an annotation's named values can name one parameter."""
     found = {what for what, is_so in (
-        ("nothing", value is None), ("word", isinstance(value, Bare)), ("category", value in language.categories),
-        ("whole number", type(value) is int and value >= 0), ("type parameter", value in feature.generics),
-        ("type", isinstance(value, str) and language.typed(value, {})),
+        ("category", value in language.categories), ("type", isinstance(value, str) and language.typed(value, {})),
         ("word of the pattern", value in part_literals(feature.parts) and value.isidentifier())) if is_so}
     for index, each in enumerate(feature.parameters):
         if each.name == value and each is not owner and [*said.named.values()].count(value) < 2:
@@ -89,22 +108,35 @@ def names(language, feature: Feature, owner, said, value, split) -> set[str]:
     return found
 
 
-def check_values(language, feature: Feature, split, where: str) -> None:
-    """Refuses an annotation with a value that isn't what spec/schema/features.toml says it has to be."""
-    for owner, said in ((owner, said) for owner in (feature, *feature.parameters) for said in owner.annotations):
-        own = {f"@{said.name}"} if owner is feature else {said.name, f"{said.name} {owner.takes}"}
-        keys = {**{str(at): value for at, value in enumerate(said.values, 1)}, **said.named}
-        for _, on, needs, says in rules("values").get(said.name, ()):
-            for name, _, key in (each.partition(".") for each in on.split(" or ")):
-                for value in () if name not in own else [keys.get(key)] if key else said.values or [None]:
-                    if names(language, feature, owner, said, value, split).isdisjoint(needs.split(" or ")):
-                        raise LanguageError(f"{where}: {says.format(name=said.name, value=value)}")
+def check_values(said: Annotation, places: set[str], generics: Iterable[str], where: str, more) -> None:
+    """Refuses an annotation in one of these places with a value that isn't what spec/schema/features.toml says it has
+    to be. `more` gives what can be asked there about a value besides `sorts`."""
+    keys = {**{str(at): value for at, value in enumerate(said.values, 1)}, **said.named}
+    for _, on, needs, says in rules("values").get(said.name, ()):
+        for name, _, key in (each.partition(".") for each in on.split(" or ")):
+            for value in () if name not in places else [keys.get(key)] if key else said.values or [None]:
+                if (sorts(value, generics) | more(value)).isdisjoint(needs.split(" or ")):
+                    raise LanguageError(f"{where}: {says.format(name=said.name, value=value)}")
+
+
+def check_declaration(declaration: Declaration) -> None:
+    """Refuses an annotation of a type or a target that isn't what spec/schema/features.toml says it has to be."""
+    keyword, names = declaration.keyword, Counter(f"@{each.name}" for each in declaration.annotations)
+    names.update({keyword: 1, "generics": len(declaration.generics), "annotations": names.total(),
+                  "variadic": declaration.variadic is not None})
+    for said in declaration.annotations:
+        check_values(said, {f"{keyword} @{said.name}"}, declaration.generics, said.where, lambda value: set())
+        found = written([said]) | names | Counter({f"@{said.name}(T)": sum(
+            each in declaration.generics for each in (*said.values, *said.named.values()))})
+        for _, on, needs, says in rules("declarations").get(said.name, ()):
+            if holds(found, on) and not holds(found, needs):
+                raise LanguageError(f"{said.where}: {says}")
 
 
 def check_needs(feature: Feature, where: str) -> None:
     """Refuses an annotation on a feature that isn't what spec/schema/features.toml says it has to be, and keeps what
     that says of the declarations that a program can use the feature on."""
-    names = {each.name for owner in (feature, *feature.parameters) for each in owner.annotations}
+    names = {feature.kind, *(each.name for owner in (feature, *feature.parameters) for each in owner.annotations)}
     asked, uses = (sorted({rule for name in names for rule in rules(table).get(name, ())}) for table in (
         "features", "uses"))
     found = facts(feature) if asked or uses else {}
@@ -132,17 +164,11 @@ def resolve(language, feature: Feature, split, a) -> None:
     if feature.of and (feature.result in language.generic or feature.result in language.prelude_generic):
         # an expression of a generic type: `Optional<T>`
         feature.result, feature.of = f"{feature.result}<{feature.of}>", None
-    if feature.result == "Function":
-        if overload is None or syntax is shorthand or feature.parameters:
-            raise LanguageError(f"{where}: a feature returning `Function` is an @irreducible @overload feature "
-                                f"with no parameters")
+    if feature.result in ("Function", "Arguments"):
         if feature.of is not None and not language.typed(feature.of, feature.generics):
             raise LanguageError(f"{where}: its result, {feature.of}, is no type or type parameter")
-        feature.kind = "Function"
-    elif feature.result == "Arguments":
-        if feature.annotation("namedArgument") is None or syntax is shorthand:
-            raise LanguageError(f"{where}: a feature returning `Arguments` is an @irreducible @namedArgument feature")
-        feature.kind, feature.named_argument = "Arguments", True
+        feature.kind = feature.result
+        feature.named_argument = ann("namedArgument") is not None
     elif (feature.result == TYPE) != (feature.of is not None) or (feature.of and syntax is shorthand):
         raise LanguageError(f"{where}: a feature that writes a type is an @irreducible feature with result `Type<T>`")
     else:
@@ -151,20 +177,11 @@ def resolve(language, feature: Feature, split, a) -> None:
             feature.kind = feature.result
         elif not language.typed(feature.result, feature.generics):
             raise LanguageError(f"{where}: its result, {feature.result}, is no node, type or type parameter")
-    if overload is not None:
-        texts, category = overload.texts(), overload.named.get("category")
-        if feature.kind == "Function":
-            if not texts or len(texts) != len(overload.values) or (
-                    category is not None and not isinstance(category, str)):
-                raise LanguageError(f"{where}: @overload on a `Function` feature names one or more pattern strings")
-            feature.overloads = tuple(texts)
-            feature.overload_category = str(category) if category is not None else None
-        elif (shorthand is not None or feature.kind != VALUE) and not overload.named and (
-                overload.words() == {*overload.values} <= {"last"}):
-            feature.derived, feature.last = True, bool(overload.values)
-        else:
-            raise LanguageError(f"{where}: @overload on a feature goes on a `Function` feature with pattern strings, "
-                                f"or on a @reducible expression with no value but `last`")
+    if overload is not None and feature.kind == "Function":
+        feature.overloads, category = tuple(overload.texts()), overload.named.get("category")
+        feature.overload_category = category and str(category)
+    elif overload is not None:
+        feature.derived, feature.last = True, bool(overload.values)
     if feature.kind in language.lowers and shorthand is None:
         raise LanguageError(f"{where}: every feature of '{feature.kind}' is a @reducible")
     for generic, category in feature.generics.items():
@@ -204,7 +221,9 @@ def resolve(language, feature: Feature, split, a) -> None:
     parse_pattern(feature, syntax, names, where)
     feature.repeats |= {index for index, p in enumerate(feature.parameters) if p.has("parts") or p.has("tests")}
     if not language.meta.checked:
-        check_values(language, feature, split, where)
+        for owner, said in ((owner, said) for owner in (feature, *feature.parameters) for said in owner.annotations):
+            check_values(said, {f"@{said.name}"} if owner is feature else {said.name, f"{said.name} {owner.takes}"},
+                         feature.generics, where, partial(names_of, language, feature, owner, said, split))
         check_needs(feature, where)
     if (contextual := feature.annotation("contextual")) is not None:
         feature.contextual = frozenset(contextual.values)
@@ -288,13 +307,11 @@ def resolve(language, feature: Feature, split, a) -> None:
             raise LanguageError(f"{where}: @components takes equal-length component alphabets, a `@memberOf` `Field`, "
                                 f"and `@components` `Number` parameters on @irreducible")
         feature.components = tuple(texts)
-    feature.derives = parse_derives([each for each in feature.annotations if each.name == "derives"], where)
+    feature.derives = parse_derives([each for each in feature.annotations if each.name == "derives"])
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)
     for parameter in feature.parameters:
-        if parameter.has("trace") and (parameter.has("declares") or not parameter.has("memberOf")):
-            raise LanguageError(f"{where}: @trace goes on a `@memberOf` `Field` parameter")
         if parameter.takes == "value":
             parameter.kind = language.qualify(parameter.kind)
             if (pf := parameter.annotation("forbids")) is not None:

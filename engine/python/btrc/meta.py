@@ -14,7 +14,6 @@ ANY = "any"
 # A target's declaration, which isn't in a comment or a string.
 TARGET_DECL = re.compile(r"target(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;")
 BEFORE_DECL = re.compile(r'(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*(?<!\w)')  # what can be before it in its line: no comment
-FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "library", "archive", "name")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
 
@@ -62,21 +61,6 @@ class Meta:
                     raise LanguageError(f"{where}: @{name} has no value named `{key}`")
             for word in sorted(annotation.words() - set(words)) if words is not None else []:
                 raise LanguageError(f"{where}: @{name} has no word `{word}`")
-
-
-def declare_alias(language, declaration: Declaration) -> bool:
-    """Handles `@alias("Target")` on a `type` declaration; returns True if it was an alias."""
-    alias = declaration.all("alias")
-    if not alias:
-        return False
-    texts = alias[0].texts()
-    if len(declaration.annotations) > 1 or declaration.generics or len(texts) != 1 or not texts[0]:
-        raise LanguageError(f"{declaration.where}: @alias on a type takes one type string and no other annotations")
-    target = texts[0].replace(" ", "")
-    language.aliases[declaration.name] = target
-    language.alias_names.setdefault(target, declaration.name)
-    language.alias_where[declaration.name] = declaration.where
-    return True
 
 
 def validate_aliases(language, split) -> None:
@@ -143,19 +127,6 @@ def extended(kind: str, declared: dict[str, Declaration]) -> list[tuple[str, str
     for name in declared:
         add(name)
     return [*found.items()]
-
-
-def type_components(declaration: Declaration) -> int:
-    """Validates optional `@components(N)` on a generic `type` declaration."""
-    comps = declaration.all("components")
-    if not comps:
-        return 0
-    vals = comps[0].values
-    if (len(comps) > 1 or len(declaration.generics) != 1 or declaration.variadic
-            or len(vals) != 1 or type(vals[0]) is not int or vals[0] <= 0):
-        raise LanguageError(f"{declaration.where}: @components on a type takes one positive whole number on a "
-                            f"generic type")
-    return vals[0]
 
 
 def system() -> str:
@@ -301,38 +272,14 @@ def parse_flags(declaration: Declaration) -> tuple[dict[tuple[str, str], list[st
     """A target's `@flags` by stage and by profile or processor, or "*", and the profiles that name source lines."""
     flags, lines = {}, set()
     for each in declaration.all("flags"):
-        stage, whose = each.named.get("stage", "compile"), each.named.get("profile", each.named.get("processor", "*"))
-        words, texts, profile = each.words(), each.texts(), str(whose)
-        if stage not in FLAG_STAGES:
-            raise LanguageError(f"{each.where}: @flags `stage` must be one of {', '.join(FLAG_STAGES)}, not `{stage}`")
-        if stage != "compile" and "lines" in words:
-            raise LanguageError(f"{each.where}: @flags `lines` is only valid for `stage = compile`")
-        if not texts and "replace" not in words and "lines" not in words:
-            raise LanguageError(f"{each.where}: @flags needs at least one flag or `replace`")
-        if not profile:
-            raise LanguageError(f"{each.where}: @flags `profile` must be a non-empty name")
-        if "replace" in words:
+        stage, profile = each.named.get("stage", "compile"), str(
+            each.named.get("profile", each.named.get("processor", "*")))
+        if "replace" in each.words():
             flags[stage, profile] = []
-            if stage == "compile":
-                lines.discard(profile)
-        flags.setdefault((stage, profile), []).extend(texts)
-        if "lines" in words:
-            lines.add(profile)
+            lines -= {profile} if stage == "compile" else set()
+        flags.setdefault((stage, profile), []).extend(each.texts())
+        lines |= {profile} if "lines" in each.words() else set()
     return flags, frozenset(lines)
-
-
-def validate_line_template(layout: Annotation, name: str) -> str:
-    """Validates an optional `@file(..., line = "...")` directive template with `{line}` and `{file}`."""
-    raw = layout.named.get("line", "")
-    if not raw:
-        return ""
-    if not isinstance(raw, str):
-        raise LanguageError(f"{layout.where}: {name} @file `line` must be a string")
-    found = set(re.findall(r"\{(\w+)\}", raw))
-    bad = sorted(found - {"line", "file"})
-    if bad or not {"line", "file"} <= found:
-        raise LanguageError(f"{layout.where}: {name} @file `line` must use only `{{line}}` and `{{file}}`")
-    return raw
 
 
 def declare_extra(language, declaration: Declaration) -> bool:
@@ -349,34 +296,12 @@ def declare_extra(language, declaration: Declaration) -> bool:
     return False
 
 
-def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, int, str], ...]:
-    """Parses `@derives(cat..., [minFields = N], [grant = G], [makes = M])` into `(req_cats, grant_cat, min_fields,
-    makes)`."""
-    out: list[tuple[tuple[str, ...], str, int, str]] = []
-    for a in anns:
-        mf = a.number("minFields") or 0
-        grant = a.named.get("grant")
-        if len(a.words()) != len(a.values) or mf < 0 or (grant is not None and not isinstance(grant, Bare)):
-            raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
-        for needed in [a.values] if grant is not None else [(v,) for v in a.values]:
-            out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf,
-                        str(a.named.get("makes", ""))))
-    return tuple(out)
-
-
-def read_type_meta(declaration: Declaration, made, where: str) -> None:
-    """Reads `@layout(size, align)` and `@derives(...)` on a built-in or generic `type`."""
-    if lay := declaration.all("layout"):
-        size, align = (*lay[0].values, 1)[:2]  # a type parameter as the only value is how many elements there are
-        if size not in made.generics and (
-                len(lay) > 1 or any(type(v) is not int or v <= 0 for v in (size, align)) or (align & (align - 1))
-                or (made.generics and (len(made.generics) != 1 or made.variadic is not None))):
-            raise LanguageError(f"{where}: @layout takes a positive size and power-of-two alignment, or a length")
-        made.layout = (size, align, lay[0].number("most"), lay[0].number("local"))
-    if der := declaration.all("derives"):
-        if not made.generics:
-            raise LanguageError(f"{where}: @derives on a type goes on a generic type")
-        made.derives = parse_derives(der, where)
+def parse_derives(said: list[Annotation]) -> tuple[tuple[tuple[str, ...], str, int, str], ...]:
+    """What `@derives(category, ..., minFields = N, grant = G, makes = M)` say, each as (the categories that the fields
+    have, the one that the type gets, the least number of fields, the member that it gets)."""
+    return tuple((tuple(map(str, needed)), str(each.named.get("grant", needed[0])), each.number("minFields") or 0,
+                  str(each.named.get("makes", ""))) for each in said
+                 for needed in ([each.values] if "grant" in each.named else [[one] for one in each.values]))
 
 
 def register_categories(language, declared: list, op_cats: set[str], var_cats: set[str]) -> None:

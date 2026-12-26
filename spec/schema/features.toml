@@ -34,6 +34,16 @@ features = [
      "@compileError goes on a feature with @forbids or @coercion(narrowed), or on a @reducible in place of its body"],
     ["@accessor", "takes code or declares Function or memberOf Function",
      "@accessor goes on a wrapper feature or a feature accessing a `Function`"],
+    ["Function", "@irreducible and @overload and ()",
+     "a feature returning `Function` is an @irreducible @overload feature with no parameters"],
+    ["@overload and Function", "@overload text and 0 @overload(last)",
+     "@overload on a `Function` feature names one or more pattern strings"],
+    ["@overload and Expression", "@reducible",
+     "@overload on a feature goes on a `Function` feature with pattern strings, or on a @reducible expression with no value but `last`"],
+    ["@overload and 0 Function", "@overload(last) or @overload() and 0 @overload.category and 0 @overload.key and 0 @overload.hash",
+     "@overload on a feature goes on a `Function` feature with pattern strings, or on a @reducible expression with no value but `last`"],
+    ["Arguments", "@irreducible and @namedArgument",
+     "a feature returning `Arguments` is an @irreducible @namedArgument feature"],
     ["@namedArgument", "Arguments and (Name, value)",
      "a @namedArgument feature is `Arguments name<T>(Name name, T value)`"],
     ["defaultValue", "@defaultValue",
@@ -122,6 +132,8 @@ features = [
      "@proven(loop) wraps a member with 1 `Name` parameter(s)"],
     ["@proven and 0 Expression and 0 @proven(index) and 0 @proven(loop)", "takes code and 1 takes Name",
      "@proven({word}) wraps a member with 1 `Name` parameter(s)"],
+    ["trace", "memberOf Field and 0 declares Field",
+     "@trace goes on a `@memberOf` `Field` parameter"],
     ["components", "@components",
      "@components on a parameter goes on a @components feature"],
     ["@synthesized(temporary)", "A (Variable<B>, B, A) or A (Variable<A>, A, A)",
@@ -149,20 +161,63 @@ features = [
 # What each value of an annotation has to be. A rule says of which annotation, what its values have to be, and the error if one isn't.
 #
 #     @name, name, name Node           the values of this annotation: on a feature, on a parameter, or on one for this node
+#     type @name, target @name         those of one on a type or a target
 #     @name.key, name.1                its named value, or its first one
 #
 # A value can be any of these, with `or` between them. {name} in an error is the annotation, and {value} is the value.
 #
 #     nothing                          there is no value
-#     word, whole number               a word, or a number from 0 on
+#     word, `word`                     a word, or this one
+#     full name                        a word with a dot in it
+#     text                             a string in quotes that isn't empty
+#     number                           a number
+#     whole number, positive number    a whole number from 0 on, or from 1 on
+#     power of two                     1, 2, 4 and so on
+#     {a} and {b}                      a string in quotes that has exactly these names in braces
 #     word of the pattern              a word that the feature's pattern has
 #     type, category                   the name of a type of the language, or of a category
-#     type parameter                   one of the feature's type parameters
+#     type parameter                   one of the type parameters of the feature or the type
 #     another parameter, Node          another parameter of the feature, or one for this node: `code`, a `value`, or a built-in one
 #     another parameter..., Node...    one that repeats in the pattern
 #     parameter of its length          for a parameter that is `Number<N>`: one whose type has N in it, as `FixedArray<T, N>`
 
 values = [
+    ["type @prelude", "full name",
+     "@prelude on a type names its full type, as Module.Type"],
+    ["type @alias", "text",
+     "@alias on a type takes one type string and no other annotations"],
+    ["type @range", "number",
+     "@range takes two numbers, and @precision a whole number"],
+    ["type @precision", "whole number",
+     "@range takes two numbers, and @precision a whole number"],
+    ["type @referenceCounted", "type parameter or nothing",
+     "@referenceCounted on a type names one of its type parameters"],
+    ["type @void or type @void.allow", "type parameter or nothing",
+     "@void on a type names one of its type parameters"],
+    ["type @components", "positive number",
+     "@components on a type takes one positive whole number on a generic type"],
+    ["type @layout.1", "positive number or type parameter",
+     "@layout takes a positive size and power-of-two alignment, or a length"],
+    ["type @layout.2", "power of two or nothing",
+     "@layout takes a positive size and power-of-two alignment, or a length"],
+    ["@derives or type @derives", "word",
+     "@derives takes category names, non-negative `minFields`, and `grant`"],
+    ["@derives.minFields or type @derives.minFields", "whole number or nothing",
+     "@derives takes category names, non-negative `minFields`, and `grant`"],
+    ["@derives.grant or type @derives.grant", "word or nothing",
+     "@derives takes category names, non-negative `minFields`, and `grant`"],
+    ["target @flags.stage", "`compile` or `link` or `source` or `system` or `framework` or `beside` or `library` or `archive` or `name` or nothing",
+     "@flags `stage` must be one of compile, link, source, system, framework, beside, library, archive, name, not `{value}`"],
+    ["target @flags.profile", "word or text or nothing",
+     "@flags `profile` must be a non-empty name"],
+    ["target @file.line", "{file} and {line} or nothing",
+     "@file `line` must use only `{{line}}` and `{{file}}`"],
+    ["target @probe.extension", "text or nothing",
+     "@probe `extension` must be a string"],
+    ["target @format", "word",
+     "@format takes `words`, `bitstream` or `text`"],
+    ["target @escape", "text",
+     "@escape takes two strings"],
     ["@coercion or @synthesized or @accessor or @logic or @exits or @exhaustive or @effect or @forbids or @contract or @callable or @bounds or @proven or effect or forbids", "word or nothing",
      "@{name} takes a word"],
     ["memberOf.1", "another parameter or type parameter",
@@ -207,6 +262,41 @@ values = [
      "@arity names a repeating parameter and a positive count on @irreducible"],
     ["@arity.2", "whole number",
      "@arity names a repeating parameter and a positive count on @irreducible"],
+]
+
+# What a type or a target has to be for an annotation on it. The rules are like the first ones, and made of these parts:
+#
+#     type, target                     which of them it is
+#     @name                            it has this annotation
+#     @name(word), @name.key, @name()  the annotation of the rule has this word, this named value or no value
+#     @name.key(word)                  its named value is this word
+#     @name(T)                         a type parameter of the type is a value of it
+#     @name text                       it has a string in quotes
+#     generics, variadic               the type has type parameters, or a last one that stands for several types
+#     annotations                      it has annotations. `1 annotations` is: no other one
+declarations = [
+    ["@prelude and type", "1 annotations or 1 @is and 2 annotations",
+     "a @prelude type takes no other annotation than @is"],
+    ["@alias and type", "1 annotations and 0 generics and @alias text",
+     "@alias on a type takes one type string and no other annotations"],
+    ["@referenceCounted and type", "generics",
+     "@referenceCounted on a type names one of its type parameters"],
+    ["@void and type", "0 generics and 0 @void(T) or generics and 0 @void.allow and @void(T) or generics and @void() and @void(T)",
+     "@void on a type names one of its type parameters"],
+    ["@flattens and type", "1 generics and 0 variadic",
+     "@flattens goes on a generic type with one type parameter"],
+    ["@components and type", "1 @components and 0 @components() and 1 generics and 0 variadic",
+     "@components on a type takes one positive whole number on a generic type"],
+    ["@layout and type", "@layout(T) or 1 @layout and 0 generics or 1 @layout and 1 generics and 0 variadic",
+     "@layout takes a positive size and power-of-two alignment, or a length"],
+    ["@derives and type", "generics",
+     "@derives on a type goes on a generic type"],
+    ["@flags(lines)", "0 @flags.stage or @flags.stage(compile)",
+     "@flags `lines` is only valid for `stage = compile`"],
+    ["@flags", "@flags text or @flags(replace) or @flags(lines)",
+     "@flags needs at least one flag or `replace`"],
+    ["@binary", "@binary.precedence",
+     "@binary has a precedence"],
 ]
 
 # Where a program can use a feature that declares something or wraps a declaration. A rule says for which features it is, in the words

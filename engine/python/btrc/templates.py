@@ -20,7 +20,7 @@ from functools import cached_property
 from . import layout, meta
 from .inference import Core
 from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
-from .meta import LazyMap, byte_escapes, conditions, includes, optional_only, parse_flags, validate_line_template
+from .meta import LazyMap, byte_escapes, conditions, includes, optional_only, parse_flags
 from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 from .slots import Slot, Template
 from .symbol_table import CheckError, Word
@@ -141,15 +141,11 @@ class Target:
         self.entries = str(entries.values[0]) if entries is not None else ""
         probe = optional_only(declaration, "probe")
         self.probe, self.probe_ext = ("", "") if probe is None else (probe.text(), probe.named.get("extension") or "")
-        if not isinstance(self.probe_ext, str):
-            raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
         self.processor_probe, self.compiler = ("", "") if probe is None else (
             str(probe.named.get(name, "")) for name in ("processor", "compiler"))
         self.compiler = self.compiler.replace("{system}", meta.system().lower())
         self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
-        if fmt is not None and not fmt.words():
-            raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
         self.format = next(iter(fmt.words())) if fmt is not None else ""
         if self.format and self.probe:
             raise LanguageError(f"{declaration.where}: {name} can't combine @format with @probe")
@@ -161,8 +157,6 @@ class Target:
         self.binary: dict[str, tuple] = {}  # operator -> (precedence, family, right-associative, associative)
         for each in declaration.all("binary"):
             words = each.words()
-            if each.number("precedence") is None:
-                raise LanguageError(f"{each.where}: @binary has a precedence")
             for symbol in each.texts():
                 self.binary[symbol] = (each.number("precedence"), each.named.get("family"), "right" in words,
                                        "associative" in words)
@@ -175,7 +169,7 @@ class Target:
         self.identifiers: set[str] = set(identifiers) if identifiers is not None else set()
         layout = declaration.only("file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
-        self.line_template = validate_line_template(layout, name) if not lazy else str(layout.named.get("line", ""))
+        self.line_template = str(layout.named.get("line", ""))
         hdr = optional_only(declaration, "header")
         self.header = Template(hdr.text(), self) if hdr is not None else None
         if self.header is None:
