@@ -13,7 +13,6 @@ from test_stdlib_game import _run_game_prog
 SCENE = """import Library.Core.Collections.Handle;
 import Library.Game.ComponentStore;
 import Library.Game.Scene;
-import Library.Geometry.Vectors;
 
 /// What `work` throws, or nothing.
 string failure(Function<void()> work) {
@@ -274,7 +273,7 @@ void main() {
 
 class Shapes(unittest.TestCase):
     def test_boxes_move_and_grow(self):
-        lines = _run_game_prog("""import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+        lines = _run_game_prog("""import Library.Geometry.{Bounds, Quaternion, Transform};
 
 const f64 INFINITE = 1.0e300 * 1.0e300;
 

@@ -1,0 +1,43 @@
+//! The versions of Linux: that of its kernel is in `KernelVersion`, and the distribution has a name.
+
+import Library.System.File;
+import Library.System.KernelVersion;
+import Library.System.ShellWords;
+import Library.System.SystemVersion;
+
+/// Where the distribution says what it is. The second place is for one whose `/etc` is empty.
+const string OS_RELEASE = "/etc/os-release";
+const string OS_RELEASE_OF_VENDOR = "/usr/lib/os-release";
+const string PRETTY_NAME = "PRETTY_NAME=";
+
+/// Each distribution counts in its own way, so there is no number here.
+@inline Version? platformVersion() {
+	return null;
+}
+
+Version? platformKernel() {
+	return readKernelVersion();
+}
+
+@inline i64? platformAndroidLevel() {
+	return null;
+}
+
+string? platformDistribution() {
+	try {
+		return nameIn(File.readText(File.exists(OS_RELEASE) ? OS_RELEASE : OS_RELEASE_OF_VENDOR));
+	} catch (PlatformError ignored) {
+		return null;
+	}
+}
+
+/// The name in the text of the file, whose lines are assignments of a shell.
+string? nameIn(string text) {
+	for line in text.split("\n") {
+		if (line.startsWith(PRETTY_NAME)) {
+			Vector<string> words = ShellWords.split(line.sliceFrom(PRETTY_NAME.length));
+			return words.isEmpty ? null : words[0];
+		}
+	}
+	return null;
+}

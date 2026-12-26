@@ -73,9 +73,8 @@ public class Bindings {
 	/// Those that have to run, the oldest first, as `Heap` orders them.
 	Vector<Binding> marked = [];
 	i64 made = 0;
-	/// How many are open, and how many `marked` has room for: all of them, so that marking needs no memory.
+	/// How many are open. `marked` has room for all of them, so that marking needs no memory.
 	i64 open = 0;
-	i64 room = 0;
 	/// Those that threw. There is room for all here too.
 	Vector<Binding> failed = [];
 	/// Every write until this one has marked its readers.
@@ -87,12 +86,8 @@ public class Bindings {
 
 	/// Runs `work` now, and again in `runChanged` after a state that it read has changed. When it throws now, it isn't added.
 	public Binding add(@ui Function<void()> work) {
-		if (self.open == self.room) {
-			i64 room = Math.max(16, self.room * 2);
-			self.marked.reserve(room);
-			self.failed.reserve(room);
-			self.room = room;
-		}
+		self.marked.reserve(self.open + 1);
+		self.failed.reserve(self.open + 1);
 		Binding binding = Binding(self, work, self.made);
 		self.made += 1;
 		self.open += 1;

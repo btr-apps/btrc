@@ -49,8 +49,8 @@ class VkPushArena {
 	VkPushPlace place(VkOpenDevice gpu, MemoryRange<u8> bytes) {
 		i64 alignment = Math.max(gpu.limits.uniformAlignment, gpu.limits.storageAlignment);
 		// A uniform block's size is a multiple of 16 bytes, and the bound range has to cover it.
-		i64 length = (bytes.length + 15) / 16 * 16;
-		i64 at = (self.used + alignment - 1) / alignment * alignment;
+		i64 length = Math.alignUp(bytes.length, 16);
+		i64 at = Math.alignUp(self.used, alignment);
 		if (self.chunk < self.chunks.length && at + length > VK_PUSH_CHUNK_BYTES) {
 			self.chunk += 1;
 			at = 0;

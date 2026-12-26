@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
+from shared_tools import without_sanitizer
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
 
@@ -496,6 +497,7 @@ class TestSecretsAreWiped(LimitsTestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        without_sanitizer("it takes terabytes of addresses, too many to read them all")
         super().setUpClass()
         cls.openssl = _find_openssl3()
         if cls.openssl is None:

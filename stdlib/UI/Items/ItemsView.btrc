@@ -1,7 +1,7 @@
 //! ItemsView: shows the items that are seen, in slots that are used again and again.
 
 import Library.Core.Collections.{FlatIntMap, Handle};
-import Library.Core.Reactive.{Bindings, Selection, State, StateList};
+import Library.Core.Reactive.{Bindings, Selection, State, StateList, ViewPlace};
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
@@ -41,6 +41,8 @@ class ItemsView<T> {
 	/// How the items were placed the last time, and whether it followed the end then.
 	private ItemPlaces? before = null;
 	private bool followedEnd = false;
+	/// The first item that was seen the last time, and for how many there was room.
+	private ViewPlace viewPlace = ViewPlace(0, 0);
 	private Vector<ItemSlot<T>> slots = [];
 	/// The slot of each item that is seen, and the slots that are free.
 	private FlatIntMap slotOf = FlatIntMap();
@@ -58,7 +60,8 @@ class ItemsView<T> {
 	/// Shows the items that are seen now. It runs again after a scroll, for another size, and when the items, the layout or
 	/// the selection have changed.
 	void show(ControlHost host) {
-		IItems<T> items = self.items();
+		IItems<T> all = self.items();
+		IItems<T> items = all.soFar(self.viewPlace);
 		ItemLayout layout = self.layout();
 		bool followsEnd = self.followsEnd();
 		f64 wanted = self.scrolled.value;
@@ -69,6 +72,14 @@ class ItemsView<T> {
 		}
 		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap);
 		f64 from = Math.clamp(self.keptPlace(items, places, wanted, followsEnd), 0.0, places.end);
+		// Only now it's known which items are seen. A filter that still runs looks at those, and that can give them other numbers.
+		var (top, _bottom) = places.seen(from);
+		self.viewPlace.first = top;
+		self.viewPlace.room = places.room;
+		items = all.soFar(self.viewPlace);
+		f64 start = places.startOf(top);
+		places = ItemPlaces.of(layout, items.length, size, self.gap);
+		from = Math.clamp(from + places.startOf(self.viewPlace.first) - start, 0.0, places.end);
 		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
 		host.tree.setViewportContentSize(self.node, places.isSideways ? places.length : size.width, places.isSideways ? size.height : places.length);
 		host.tree.setViewportCamera(self.node, places.isSideways ? from : 0.0, places.isSideways ? 0.0 : from);
@@ -76,6 +87,7 @@ class ItemsView<T> {
 			self.reserve(places.mostSeen);
 		}
 		var (first, end) = places.seen(from);
+		self.viewPlace.first = first;
 		self.sort(host, items, first, end);
 		// The slots have the places of these items now, so a scroll and the next change start from here.
 		self.before = places;

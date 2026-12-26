@@ -535,7 +535,7 @@ class WordWriter extends Flow {
 				}
 			}
 			Vector<string> sorted = variables.toVector();
-			sorted.sortBy((string a, string b) => a < b ? -1 : a == b ? 0 : 1);
+			sorted.sort();
 			Vector<string> operands = entry.instruction.operands.clone();
 			operands.extend(sorted);
 			self.add(entry.section, entry.instruction.code, operands);
@@ -550,7 +550,7 @@ class WordWriter extends Flow {
 		Numbers numbers = Numbers(self.settings.number("id_base", 1));
 		ByteWriter body = ByteWriter();
 		Vector<i64> sections = self.sections.keys();
-		sections.sortBy((i64 a, i64 b) => a - b);
+		sections.sort();
 		for section in sections {
 			for each in self.sections[section] || [] {
 				u32 length = u32(each.operands.length) + more;

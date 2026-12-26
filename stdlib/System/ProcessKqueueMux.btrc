@@ -108,10 +108,8 @@ class ProcessMux {
 				return ProcessEvent.Nothing;
 			}
 		} catch (PlatformError e) {
-			if (e.code == i32(EINTR())) {
-				return ProcessEvent.Nothing;
-			}
-			throw e;
+			passInterrupted(e);
+			return ProcessEvent.Nothing;
 		}
 		if (self.event.filter == i16(EVFILT_PROC())) {
 			return ProcessEvent.ChildEnded;

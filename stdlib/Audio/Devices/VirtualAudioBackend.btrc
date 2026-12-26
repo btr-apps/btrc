@@ -168,7 +168,7 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 				added.played = old.played;
 			}
 		}
-		self.known = self.known.filter((old) => old.device.id != device.id);
+		self.known.removeWhere((old) => old.device.id == device.id);
 		self.known.push(added);
 	}
 
@@ -268,7 +268,7 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		}
 		i64 frames = request.bufferFrames > 0 ? request.bufferFrames : i64(Math.ceil(f64(chosen.channels(output == null).bufferFrames) * rate / deviceRate));
 		DeviceFormat format = DeviceFormat(rate, deviceRate, input == null ? 0 : input.inputs.count, output == null ? 0 : output.outputs.count, frames, frames, input == null ? 0 : frames, output == null ? 0 : frames);
-		self.threads = self.threads.filter((thread) => !thread.isClosed);
+		self.threads.removeWhere((thread) => thread.isClosed);
 		VirtualThread thread = VirtualThread(device, format);
 		self.threads.push(thread);
 		return VirtualStream(self, thread);

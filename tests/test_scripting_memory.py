@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import unittest
 
+from shared_tools import without_sanitizer
 from test_scripting_limits import DEPS, HEADER
 from test_stdlib_scripting_structs import _SharedStoreTestCase
 
@@ -66,6 +67,7 @@ class ScriptMemory(_SharedStoreTestCase):
         return self._run(DEPS, PROGRAM + body)
 
     def test_values_that_only_refer_to_each_other_are_freed(self):
+        without_sanitizer("120,000 calls need more than the minute of processor time that a test's program gets")
         lines = self.program("""
 string calls(string source) {
 	ScriptEngine engine = ScriptEngine();

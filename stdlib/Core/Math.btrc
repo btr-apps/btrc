@@ -186,8 +186,47 @@ public class Math {
 	}
 
 	/// Whether `x` is neither NaN nor infinite.
-	@inline @realtime public static bool isFinite(f64 x) {
-		return ((@f64Bits(x) >> 52) & 0x7FF) != 0x7FF;
+	@inline @realtime public static bool isFinite<T : floating>(T x) {
+		return ((@f64Bits(f64(x)) >> 52) & 0x7FF) != 0x7FF;
+	}
+
+	/// Whether no part of `v` is NaN or infinite.
+	@inline @realtime public static bool isFiniteVec2<T : floating>(Vec2<T> v) {
+		return Math.isFinite(v.x) && Math.isFinite(v.y);
+	}
+
+	/// Whether no part of `v` is NaN or infinite.
+	@inline @realtime public static bool isFiniteVec3<T : floating>(Vec3<T> v) {
+		return Math.isFinite(v.x) && Math.isFinite(v.y) && Math.isFinite(v.z);
+	}
+
+	/// Whether no part of `v` is NaN or infinite.
+	@inline @realtime public static bool isFiniteVec4<T : floating>(Vec4<T> v) {
+		return Math.isFinite(v.x) && Math.isFinite(v.y) && Math.isFinite(v.z) && Math.isFinite(v.w);
+	}
+
+	/// The next multiple of `alignment` from `value` on, which is at least 0: `Math.alignUp(13, 8)` is 16, and that of 16 is 16. The
+	/// alignment is a power of two.
+	@inline @realtime @send public static i64 alignUp(i64 value, i64 alignment) {
+		return (value + (alignment - 1)) & ~(alignment - 1);
+	}
+
+	/// The first number from `first` to `end` for which `isBefore` returns `false`, or `end` if there is none. It has to return `true` for
+	/// all before that one and `false` for all from it on, so this asks for no more numbers than `end - first` has bits.
+	/// `Vector.lowerBound` finds a value in a sorted list.
+	@inline public static i64 lowerBoundBy(i64 first, i64 end, Function<bool(i64)> isBefore) {
+		i64 low = first;
+		i64 left = end - first;
+		while (left > 0) {
+			i64 half = left >> 1;
+			if (isBefore(low + half)) {
+				low += half + 1;
+				left -= half + 1;
+			} else {
+				left = half;
+			}
+		}
+		return low;
 	}
 
 	/// `a * b + c`, rounded once, where the operators round twice. It rounds once on the CPU, Metal and CUDA, and
