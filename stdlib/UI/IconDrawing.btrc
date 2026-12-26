@@ -1,4 +1,4 @@
-//! IconDrawing: the icons of the catalog as lines and as pictures, for a system whose own set of icons lacks one.
+//! IconDrawing: the icons of the catalog as lines, as pictures and as drawings in SVG, for a system whose own set of icons lacks one.
 
 import Library.Geometry.Point;
 import Library.Image.{Color, Image};
@@ -186,4 +186,32 @@ Image iconImage(IconKind icon, i64 side, Color ink) {
 		}
 	}
 	return picture;
+}
+
+/// `icon` as a drawing in SVG that has only filled shapes: each of its lines is a shape with round ends, and they all turn the same way, so that
+/// none cuts a hole into another.
+string filledDrawing(IconKind icon) {
+	StringBuilder path = StringBuilder();
+	f64 half = ICON_LINE * 0.5;
+	for line in iconLines(icon) {
+		i64 last = line.points.length - 1;
+		if (isFilled(icon)) {
+			for (i64 i = 0; i <= last; i += 1) {
+				path.append(f"{i == 0 ? "M" : "L"}{line.points[i].x} {line.points[i].y}");
+			}
+			path.append("Z");
+			continue;
+		}
+		for (i64 i = line.isClosed ? 0 : 1; i <= last; i += 1) {
+			Point from = line.points[i == 0 ? last : i - 1];
+			Point to = line.points[i];
+			f64 length = Math.sqrt((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y));
+			if (length > 0.0) {
+				f64 x = (from.y - to.y) / length * half;
+				f64 y = (to.x - from.x) / length * half;
+				path.append(f"M{from.x + x} {from.y + y}L{to.x + x} {to.y + y}A{half} {half} 0 0 0 {to.x - x} {to.y - y}L{from.x - x} {from.y - y}A{half} {half} 0 0 0 {from.x + x} {from.y + y}Z");
+			}
+		}
+	}
+	return f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{i64(ICON_SIDE)}\" height=\"{i64(ICON_SIDE)}\"><path fill=\"#222222\" d=\"{path}\"/></svg>\n";
 }

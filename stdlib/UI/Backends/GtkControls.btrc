@@ -1,7 +1,7 @@
 //! GtkControls: makes GTK's widget for each kind of node, and gives it the properties of the node.
 
 import Library.Core.Collections.Handle;
-import Library.UI.Backends.GtkLibrary;
+import Library.UI.Backends.{GtkIcons, GtkLibrary};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
@@ -201,23 +201,17 @@ void showButton(GtkObject button, string text, IconKind icon) {
 		return;
 	}
 	if (text.isEmpty) {
-		gtk_button_set_icon_name(button, symbolicName(icon));
+		gtk_button_set_icon_name(button, GtkIcons.nameOf(icon));
 		return;
 	}
 	GtkObject row = need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 6), "gtk_box_new");
 	gtk_widget_set_halign(row, code(GTK_ALIGN_CENTER()));
 	GtkObject image = need(gtk_image_new(), "gtk_image_new");
-	gtk_image_set_from_icon_name(image, symbolicName(icon));
+	gtk_image_set_from_icon_name(image, GtkIcons.nameOf(icon));
 	GtkObject label = need(gtk_label_new(text), "gtk_label_new");
 	gtk_box_append(row, image);
 	gtk_box_append(row, label);
 	gtk_button_set_child(button, row);
-}
-
-/// The name of `icon` in the drawing of one color that GNOME's apps use, which follows the color of the text.
-string symbolicName(IconKind icon) {
-	string name = iconFreedesktop(icon);
-	return name.endsWith("-symbolic") ? name : f"{name}-symbolic";
 }
 
 /// How full a level is, between its least and its largest value.

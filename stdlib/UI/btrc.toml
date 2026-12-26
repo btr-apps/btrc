@@ -116,7 +116,7 @@ file = "Backends/GtkApplication.btrc"
 os = ["linux"]
 modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
-	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
+	"Backends/GtkFrames.btrc", "Backends/GtkIcons.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
 	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkReader.btrc", "Backends/GtkRows.btrc", "Backends/GtkSheet.btrc", "Backends/GtkSignals.btrc",
 	"Backends/GtkSliders.btrc", "Backends/GtkText.btrc",
 	"Backends/GtkWindow.btrc", "Services/GtkServices.btrc",
