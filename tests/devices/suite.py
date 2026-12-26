@@ -305,7 +305,9 @@ def replace_build(name: str) -> None:
     def built(package, store, *words, **options):
         if len(words) > 3 or any(map(options.get, ("target", "check_only", "only_look"))):  # `only_look` asks for a part of btrc
             return original(package, store, *words, **options)
-        with mock.patch.dict(os.environ, more):
+        # The arguments that a test gives its compiler go to the device's compiler.
+        added = os.environ.get("BTRC_CC", "").partition(" ")[2]
+        with mock.patch.dict(os.environ, more | ({"BTRC_CC": f"{more['BTRC_CC']} {added}"} if added else {})):
             result = original(package, store, *words, **options | {"target": here.target, "processor": here.processor})
         if result is not None and result.executable:
             result.executable = script(Path(f"{result.executable}.on-{name}"), [sys.executable, "-B", __file__, "program", name, file.name, result.executable])
