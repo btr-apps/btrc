@@ -1,0 +1,51 @@
+//! LongSleep: the time that a thread waits which may have nothing to do for long. It sleeps in parts at first, and
+//! gives memory back between them that nobody needs meanwhile.
+
+import Library.Core.Math;
+import Library.Core.Memory.HeapRest;
+
+/// The length of these parts, and how many there are. After the first one the thread gives back what its own heap has.
+/// The memory that all threads share goes back when nobody has needed it for a second, so it takes the others. Then the
+/// thread sleeps until it's woken up.
+const i64 REST_AFTER = 1000000000;
+const i64 RESTS = 3;
+
+/// A wait of less than a second is one sleep, as ever, and so is each wait of a thread that has no heap of Core: on most
+/// systems none has one. A thread that wakes up and doesn't allocate has none either, so its next wait is one sleep. A
+/// `@realtime` function can't use this, since it may not wait, and `Thread.wait` alone never gives anything back.
+///
+/// ```btrc
+/// LongSleep sleep = LongSleep(nanos);
+/// while (sleep.goesOn(Thread.wait(cell, expected, sleep.part()))) {}
+/// ```
+struct LongSleep {
+	/// How many nanoseconds are left, as `Thread.wait` says it.
+	i64 left;
+	private i64 rests;
+
+	@noThrow @realtime @send LongSleep(i64 nanos) {
+		self.left = nanos;
+		self.rests = hasHeap() ? 0 : RESTS;
+	}
+
+	/// How long to sleep now.
+	@inline @noThrow @realtime @send i64 part() {
+		return self.rests < RESTS && self.left > REST_AFTER ? REST_AFTER : self.left;
+	}
+
+	/// Whether to sleep again after a sleep of `part()`, of which `unslept` nanoseconds were left.
+	@mut @inline @noThrow @send bool goesOn(i64 unslept) {
+		i64 part = self.part();
+		bool isOver = unslept != 0 || part == self.left;
+		if (unslept < 0) {
+			self.left = unslept;
+		} else if (self.left != I64_MAX) {
+			self.left -= part - unslept;
+		}
+		if (!isOver) {
+			self.rests += 1;
+			restHeap();
+		}
+		return !isOver;
+	}
+}

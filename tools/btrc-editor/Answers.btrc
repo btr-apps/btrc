@@ -1,6 +1,6 @@
 //! Answers: what an engine says about a text, as the language server protocol has it.
 
-import BtrcEditor.{Document, OpenFile, TestRun};
+import BtrcEditor.{Document, MarkRun, OpenFile};
 import Library.Core.Data.{JSON, JSONNode};
 
 /// The number that the protocol has for a kind of completion. Those that it doesn't have are shown as keywords.

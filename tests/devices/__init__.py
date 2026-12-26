@@ -48,6 +48,9 @@ from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
+# HOME/store has what was built for the devices. Any program of this user may build into it at any time and needs no lock: `made` below
+# does, and so does `btrc.build.build` or `btrc.cli build --store`. Nobody deletes a file there but `Store.sweep` of btrc itself, which a
+# runner on the Mac calls when its tests have added too much. What a build has used in the last half hour stays.
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "iphone27": "iphone", "ipad": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
@@ -95,6 +98,7 @@ class Device:
     """What each kind of device answers. Only `run` has no answer here."""
 
     target, processor = "", ""
+    cc = "cc"  # what the script with its compiler is called, in the device's folder
     shares_files = False  # whether these are the files of this computer
     says_no_to: Iterable[str] = ()  # the words of `[app.asks]` that the device can refuse for a person
     lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
@@ -116,7 +120,7 @@ class Device:
         """The program of a package, built for the device."""
         self.home.mkdir(parents=True, exist_ok=True)
         command, headers = self.compiler()
-        return made(package, self.name, self.target, self.processor, profile, BTRC_CC=script(self.home / "cc", command), SDKROOT=str(headers or ""),
+        return made(package, self.name, self.target, self.processor, profile, BTRC_CC=script(self.home / self.cc, command), SDKROOT=str(headers or ""),
                     ZIG_GLOBAL_CACHE_DIR=str(HOME / "zig"), ZIG_LOCAL_CACHE_DIR=str(HOME / "zig"))
 
     def running(self) -> bool:
