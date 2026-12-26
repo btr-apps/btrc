@@ -3,13 +3,14 @@
 //! The action "New Window" of the desktop entry starts the program with `--new-window`, the same word as on Windows. Every second start
 //! asks for a window, so nothing has to read the word, and a first start with it opens the app as usual.
 
-import Library.System.{Directory, File, Path, Process};
+import Library.System.{Directory, Path, Process};
 import Library.UI.Backends.{GtkLibrary, GtkSignals};
 import Library.UI.RawGtk;
 
 /// The action of the desktop entry that opens one more window, as the entries of GNOME's own apps have it.
 const string NEW_WINDOW_ACTION = "new-window";
 const string DESKTOP_ENTRY = ".desktop";
+const i64 LONGEST_NAME = 4096;
 
 /// What the desktop knows of this app.
 struct InstalledApp {
@@ -17,19 +18,8 @@ struct InstalledApp {
 	const string identifier;
 	/// Whether the menu of the app's icon has "New Window".
 	const bool hasNewWindow;
-}
-
-/// The actions that a desktop entry has beside its start.
-Vector<string> actionsOf(string entry) {
-	bool isMain = false;
-	for line in entry.split("\n") {
-		if (line.startsWith("[")) {
-			isMain = line.trim() == "[Desktop Entry]";
-		} else if (isMain && line.startsWith("Actions=")) {
-			return line.slice("Actions=".length, line.length).trim().split(";");
-		}
-	}
-	return [];
+	/// What the desktop calls it, in the person's language where the entry has that.
+	const string name;
 }
 
 /// The desktop entry of this app, or null for a program that isn't installed. It's in `share/applications` beside the folder of the
@@ -42,11 +32,25 @@ InstalledApp? installedApp() {
 		for entry in Directory.list(folder) {
 			string identifier = Path.stem(entry.name);
 			if (entry.name.endsWith(DESKTOP_ENTRY) && identifier.toLowerASCII().endsWith(f".{name}") && g_application_id_is_valid(identifier) != 0) {
-				return InstalledApp(identifier, actionsOf(File.readText(Path.join(folder, entry.name))).contains(NEW_WINDOW_ACTION));
+				GtkKeyFile? facts = g_key_file_new();
+				if (facts == null || g_key_file_load_from_file(facts, Path.join(folder, entry.name), 0) == 0) {
+					return null;
+				}
+				string? shown = g_key_file_get_locale_string(facts, "Desktop Entry", "Name")?.readCStringAt(0, LONGEST_NAME);
+				return InstalledApp(identifier, g_key_file_has_group(facts, f"Desktop Action {NEW_WINDOW_ACTION}") != 0, shown || name);
 			}
 		}
 	} catch (IError ignored) {}
 	return null;
+}
+
+/// Says what a screen reader calls the app, and the desktop where it asks for one: `installed`'s name, or else the program's.
+void nameApp(InstalledApp? installed) {
+	string name = installed.name || Path.stem(Process.executablePath());
+	// GLib complains about a second name.
+	if (g_get_application_name() != name) {
+		g_set_application_name(name);
+	}
 }
 
 /// This start of an app that has an identifier. Whoever makes it closes it.

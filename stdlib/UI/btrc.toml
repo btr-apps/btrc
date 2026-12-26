@@ -563,7 +563,8 @@ symbols = [
 	"gtk_picture_new", "gtk_picture_set_paintable", "gtk_picture_set_content_fit", "gtk_picture_set_can_shrink", "GTK_CONTENT_FIT_FILL",
 	"gtk_widget_paintable_new", "gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped",
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
-	"gtk_widget_get_first_child", "GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus",
+	"gtk_widget_get_first_child", "gtk_widget_get_next_sibling", "gtk_widget_get_direction", "gtk_widget_set_direction", "GTK_TEXT_DIR_NONE", "GTK_TEXT_DIR_LTR", "GTK_TEXT_DIR_RTL",
+	"GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus",
 	"gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_has_css_class", "gtk_widget_remove_css_class", "gtk_widget_set_parent",
 	"gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height", "gtk_widget_measure", "gtk_widget_size_allocate",
 	"gtk_widget_queue_allocate", "gtk_widget_queue_resize", "gtk_widget_compute_point", "gtk_widget_compute_bounds", "gtk_widget_create_pango_layout",
@@ -581,7 +582,8 @@ symbols = [
 	"gtk_accessible_say_number", "gtk_accessible_reset_relation", "gtk_accessible_reset_state", "gtk_accessible_reset_property",
 	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED", "GTK_ACCESSIBLE_STATE_HIDDEN",
 	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_OPTION", "GTK_ACCESSIBLE_ROLE_TREE_ITEM", "GTK_ACCESSIBLE_ROLE_LIST", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
-	"gtk_viewport_set_scroll_to_focus", "g_set_prgname", "g_application_id_is_valid", "g_application_new", "g_application_register",
+	"gtk_viewport_set_scroll_to_focus", "g_set_prgname", "g_set_application_name", "g_get_application_name", "g_key_file_new", "g_key_file_load_from_file", "g_key_file_has_group",
+	"g_key_file_get_locale_string", "g_application_id_is_valid", "g_application_new", "g_application_register",
 	"g_application_get_is_registered", "g_application_get_is_remote", "g_application_activate", "g_application_get_dbus_connection",
 	"g_dbus_connection_flush_sync",
 	 "gtk_test_accessible_check_text", "gtk_accessible_get_at_context",
@@ -621,6 +623,7 @@ GtkNode = { types = ["GskRenderNode"], release = "gsk_render_node_unref", nullab
 GtkPath = { types = ["GskPath"], release = "gsk_path_unref" }
 GtkPathBuilder = { types = ["GskPathBuilder"], release = "gsk_path_builder_unref" }
 # Any thread may make it ready.
+GtkKeyFile = { types = ["GKeyFile"], release = "g_key_file_unref" }
 GtkSource = { types = ["GSource"], retain = "g_source_ref", release = "g_source_unref", send = true }
 GtkTransform = { types = ["GskTransform"], release = "gsk_transform_unref", nullable = true }
 GtkStroke = { types = ["GskStroke"], release = "gsk_stroke_free" }
@@ -755,6 +758,11 @@ gtk_test_accessible_check_number = { of = "gtk_test_accessible_check_relation", 
 g_application_new = { thread = "ui", result = "owned" }
 g_application_id_is_valid.thread = "ui"
 g_set_prgname.thread = "ui"
+g_set_application_name.thread = "ui"
+g_get_application_name.thread = "ui"
+g_key_file_new = { thread = "ui", result = "owned" }
+g_key_file_load_from_file = { parameters = { error = "null" } }
+g_key_file_get_locale_string = { parameters = { locale = "null", error = "null" } }
 g_application_register = { parameters = { cancellable = "null", error = "null" } }
 g_dbus_connection_flush_sync = { parameters = { cancellable = "null", error = "null" } }
 gtk_test_accessible_check_text = { of = "gtk_test_accessible_check_property", variadic = ["const char *"] }

@@ -84,6 +84,21 @@ GtkObject layoutIn(GtkObject widget, string text) {
 	return (f64(width) / PANGO_UNITS, f64(height) / PANGO_UNITS);
 }
 
+/// Tells `widget`, and all that is seen in it, that their font is another one now. GTK does that with the next picture, and until then
+/// they say the size that they had. A widget that gets another direction hears at once.
+void tellOfFont(GtkObject widget) {
+	bool isLeftward = gtk_widget_get_direction(widget) == code(GTK_TEXT_DIR_RTL());
+	gtk_widget_set_direction(widget, code(isLeftward ? GTK_TEXT_DIR_LTR() : GTK_TEXT_DIR_RTL()));
+	gtk_widget_set_direction(widget, code(GTK_TEXT_DIR_NONE()));
+	GtkObject? part = gtk_widget_get_first_child(widget);
+	while (part != null) {
+		if (gtk_widget_get_visible(part) != 0) {
+			tellOfFont(part);
+		}
+		part = gtk_widget_get_next_sibling(part);
+	}
+}
+
 /// How large `widget` likes to be.
 Size naturalSize(GtkObject widget) {
 	var (_leastWidth, width) = gtk_widget_measure(widget, code(GTK_ORIENTATION_HORIZONTAL()), -1);

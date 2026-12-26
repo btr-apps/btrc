@@ -848,9 +848,6 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (kind == ControlKind.SegmentedControl) {
 			peer.syncSegments(tree, handle, dirtyMask, () => @weak(self)?.use(handle));
 		}
-		if ((dirtyMask & PROP_BIT_FONT) != 0) {
-			peer.setFont(fontClass(tree.fontOf(handle)));
-		}
 		peer.syncLook(tree, handle, dirtyMask, self.looks);
 		peer.syncRow(tree, handle, dirtyMask);
 		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && controlIsContainer(kind) && kind != ControlKind.Window && kind != ControlKind.Viewport) {

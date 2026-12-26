@@ -105,6 +105,7 @@ class GtkApplication implements IUIApplication {
 		self.another = another;
 		InstalledApp? installed = installedApp();
 		self.installed = installed;
+		nameApp(installed);
 		if (installed == null) {
 			self.takeValuesAndShow(open, end);
 			return;

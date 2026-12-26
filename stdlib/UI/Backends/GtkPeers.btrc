@@ -164,6 +164,9 @@ class NodePeer {
 	/// The classes that say what its text is for, and in which color of the theme.
 	private string font = "";
 	private string ink = "";
+	/// The font of the app's own that a control has, and whether it was given any font yet.
+	private TextFont? ownFont = null;
+	private bool hasFont = false;
 	private string role = "";
 	private string action = "";
 	private string mark = "";
@@ -347,8 +350,15 @@ class NodePeer {
 		self.material = swapClass(self.widget, self.material, name);
 	}
 
-	void setFont(string name) {
+	/// Shows a text in the font of the class `name`, or in one of the app's `own`.
+	private void setFont(string name, TextFont? own) {
+		bool isOther = self.hasFont && (name != self.font || own != self.ownFont);
+		self.hasFont = true;
+		self.ownFont = own;
 		self.font = swapClass(self.widget, self.font, name);
+		if (isOther) {
+			tellOfFont(self.widget);
+		}
 	}
 
 	void setInk(string name) {
@@ -425,12 +435,16 @@ class NodePeer {
 		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
 		// A container shows no text, and what is in it would inherit its font, but only hear with the next picture that it's another one.
 		bool hasText = !isLabel && !controlIsContainer(self.kind);
-		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, hasText ? ownFontOf(font, looks.textScale) : null);
+		TextFont? own = hasText ? ownFontOf(font, looks.textScale) : null;
+		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, own);
 		self.setLook(looks, looks.take(look));
 		if (look.hasOwnColor && self.ownLook == null) {
 			self.ownLook = OwnLook(self.widget);
 		}
 		self.ownLook?.show(look.hasOwnColor ? look.rules() : "");
+		if (isLabel || hasText) {
+			self.setFont(fontClass(font), own);
+		}
 		self.setDestructive(self.kind == ControlKind.Button && tree.isDestructive(node) && background.isEmpty && textColor == null && textInk == null);
 	}
 
