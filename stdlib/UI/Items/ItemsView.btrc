@@ -48,7 +48,7 @@ class ItemsView<T> {
 	@ui Function<View(Item<T>)> cell;
 	@ui Function<ItemLayout()> layout;
 	Selection? selection;
-	f64 gap;
+	f64 askedGap;
 	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
@@ -73,6 +73,9 @@ class ItemsView<T> {
 	private i64 measurement = 0;
 	/// How high the system makes a row that a person presses.
 	private f64 rowHeight = 0.0;
+	/// How many pixels a point has, and the room between two lines in whole pixels.
+	private f64 scale = 1.0;
+	private f64 gap = 0.0;
 	/// How much room the system's scroll bar takes beside the items, and whether it's there, since there are more than the view shows.
 	private f64 barRoom = 0.0;
 	private bool hasBar = false;
@@ -96,7 +99,7 @@ class ItemsView<T> {
 		self.cell = cell;
 		self.layout = layout;
 		self.selection = selection;
-		self.gap = gap;
+		self.askedGap = gap;
 		self.followsEnd = followsEnd;
 		self.position = position;
 	}
@@ -117,6 +120,8 @@ class ItemsView<T> {
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
 		self.rowHeight = host.look.view.rowHeight;
+		self.scale = host.backingScale;
+		self.gap = snapToBackingScale(self.askedGap, self.scale);
 		self.barRoom = host.look.view.barRoom;
 		if (self.measurement != host.measurement) {
 			// The rows have another font, so none is as high as it was.
@@ -256,13 +261,13 @@ class ItemsView<T> {
 	/// is there stays while a filter runs, since nobody knows yet how many items it lets through.
 	private ItemPlaces placesFor(ItemLayout layout, IItems<T> items, Size size, bool isRunning) {
 		VirtualIndex? heights = self.heightsFor(layout, items);
-		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, self.gap, heights, self.rowHeight);
+		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, self.gap, heights, self.rowHeight, self.scale);
 		if (self.barRoom <= 0.0 || size.isEmpty) {
 			self.hasBar = false;
 			return whole;
 		}
 		Size rest = whole.isSideways ? Size(size.width, Math.max(1.0, size.height - self.barRoom)) : Size(Math.max(1.0, size.width - self.barRoom), size.height);
-		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, self.gap, heights, self.rowHeight);
+		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, self.gap, heights, self.rowHeight, self.scale);
 		self.hasBar = whole.end > 0.0 || beside.end > 0.0 || isRunning && self.hasBar;
 		return self.hasBar ? beside : whole;
 	}

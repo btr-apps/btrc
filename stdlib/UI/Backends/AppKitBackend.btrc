@@ -25,7 +25,7 @@ import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.{Values, ViewTree};
+import Library.UI.Tree.{Values, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -122,6 +122,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public bool reducesMotion { get => NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()); }
+	public bool hasHighContrast { get => systemTheme() == ThemeMode.HighContrast; }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.colorOf(ink);
@@ -552,8 +553,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			}
 			host.dispatchToggle(handle);
 		} else if (k == ControlKind.Slider) {
-			host.dispatchSlider(handle, NSControl_doubleValue(v), !isPointerPressed());
+			bool isEnd = !isPointerPressed();
+			host.dispatchSlider(handle, NSControl_doubleValue(v), isEnd);
 			self.showNow();
+			if (isEnd) {
+				self.tellValue(handle, v);
+			}
 		} else if (k == ControlKind.Picker) {
 			i64 idx = NSPopUpButton_indexOfSelectedItem(v);
 			if (idx >= 0) {
@@ -570,6 +575,16 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			if (k == ControlKind.TextField && !self.input.isAfterReturn) {
 				host.endTextEditing();
 			}
+		}
+	}
+
+	/// Tells VoiceOver the value of a slider as the app writes it. While a pointer drags the slider, that waits for the end, so a drag makes no
+	/// texts.
+	private void tellValue(Handle<View> handle, NSView view) {
+		ControlHost? host = self.eventHost;
+		if (host != null && host.tree.isValid(handle) && host.sliders.of(handle) == null) {
+			string text = valueTextOf(host, handle);
+			NSAccessibility_setAccessibilityValueDescription(view, text.isEmpty ? null : makeAppKitString(text));
 		}
 	}
 
@@ -838,6 +853,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
 		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
+		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
+			self.tellValue(handle, v);
+		}
 		if (kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.labelTexts.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);

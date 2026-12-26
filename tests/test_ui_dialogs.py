@@ -195,8 +195,43 @@ void main() {
 }
 """
 
+ANSWERS = PLACES[:PLACES.index("/// Tells where the layer")] + """
+import Library.UI.Layout.TextMeasurer;
+
+void main() {
+	Vector<(string, i64)> asked = [("Clear All Songs", 800), ("Clear All Songs", 375), ("Clear", 375), ("Clear", 200), ("Remove All Rows From the List", 800), ("Remove All Rows From the List", 375)];
+	for each in asked {
+		var (title, width) = each;
+		UISession session = UISession.headless(width, 700, 120.0);
+		try {
+			Commands commands = session.commands;
+			commands.register(Command("songs.clear", title, needsConfirmation = true, destructive = true), (_args) => JSONValue.Null);
+			UI.window("Songs", f64(width), 700).body(UI.label("Songs")).mount(session.host);
+			session.sync();
+			commands.press("songs.clear");
+			session.sync();
+			Handle<View> no = session.host.focusedHandle;
+			Handle<View> yes = session.tree.nextSiblingOf(no);
+			Rect first = session.host.layout.frame.rectOf(session.tree, no) || Rect();
+			Rect then = session.host.layout.frame.rectOf(session.tree, yes) || Rect();
+			f64 wanted = desktopControlSize(session.tree, yes, (text, font) => drawnTextExtent(text, font.size)).width;
+			string way = first.y == then.y ? "beside" : then.bottom <= first.y ? "above" : "below";
+			Console.print(f"{title}, {width}: {way} {session.tree.titleOf(no)}, {i64(then.width)} and {i64(first.width)} wide, whole {then.width >= wanted}");
+		} finally { session.close(); }
+	}
+}
+"""
+
 
 class Dialogs(test_stdlib_ui.UiProgram):
+    def test_the_answers_of_a_question_are_never_cut_off(self):
+        """They stand beside each other while both titles have room, and else above each other, with the one that runs the command on top."""
+        self.assertEqual(self._run_ui_prog(ANSWERS), [
+            "Clear All Songs, 800: beside Cancel, 174 and 174 wide, whole true", "Clear All Songs, 375: beside Cancel, 159 and 160 wide, whole true",
+            "Clear, 375: beside Cancel, 159 and 160 wide, whole true", "Clear, 200: above Cancel, 152 and 152 wide, whole true",
+            "Remove All Rows From the List, 800: above Cancel, 356 and 356 wide, whole true",
+            "Remove All Rows From the List, 375: above Cancel, 327 and 327 wide, whole true"])
+
     def test_a_dialog_dims_the_whole_window_and_keeps_off_its_edges(self):
         """The layer behind it goes under the tool bar and over the safe area. The dialog is as wide as it wants, if there is room for it."""
         self.assertEqual(self._run_ui_prog(PLACES), [
