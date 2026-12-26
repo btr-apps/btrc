@@ -665,7 +665,7 @@ helper threadStart;
 // is, the tasks that go on without anything that could join them, and the function that takes the lines.
 @emit("(({T} *)btrc__own__({place}))",
 	declarations = "extern _Alignas(8) unsigned char btrc__pool__[16];\nextern _Atomic int64_t btrc__tasks__[17];\nextern void *btrc__rest__;\nextern _Thread_local int64_t btrc__seat__;\nextern _Thread_local int64_t btrc__held__;\nextern _Thread_local int64_t btrc__error_text__[129];",
-	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tstatic int64_t threads__ = {helper.hasThreads} ? 1 : 0;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tcase 5: return btrc__tasks__;\n\tcase 6: return btrc__error_text__;\n\tcase 7: return &{helper.lines};\n\tcase 8: return &btrc__held__;\n\tcase 9: return &threads__;\n\tcase 13: return &btrc__rest__;\n\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
+	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tstatic int64_t threads__ = {helper.hasThreads} ? 1 : 0;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tcase 5: return btrc__tasks__;\n\tcase 6: return btrc__error_text__;\n\tcase 7: return &{helper.lines};\n\tcase 8: return &btrc__held__;\n\tcase 9: return &threads__;\n\tcase 13: return &btrc__rest__;\n{helper.heapPlaces}\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
 @include("stdint.h")
 native Library.Core.Memory.Memory.Memory.own;
 // An object with room behind its fields, which starts where the first slot is aligned.
@@ -688,10 +688,6 @@ native Library.Core.Memory.Memory.Memory.moveOut;
 native Library.Core.Memory.Memory.Memory.put;
 @emit("{start}[{index}] = {value}")
 native Library.Core.Memory.Memory.Memory.put;
-@when(T, referenceCounted) @emit("{T.store}(&{start}[{index}], {T.keep}({T.into}({helper.memoryOwner}({owner}), {value})))")
-native Library.Core.Memory.Memory.Memory.replace;
-@emit("{start}[{index}] = {value}")
-native Library.Core.Memory.Memory.Memory.replace;
 @emit("btrc__offset__",
 	helpers = "static inline void *btrc__offset__(void *start__, int64_t count__, size_t elem__) {{\n\treturn count__ == 0 ? start__ : (char *)start__ + (ptrdiff_t)count__ * (ptrdiff_t)elem__;\n}}")
 @include("stddef.h", "stdint.h")

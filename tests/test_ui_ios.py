@@ -65,7 +65,7 @@ class TestPhone(unittest.TestCase):
         self.assertEqual(self.done.exit, 0, self.done.output)
 
     def test_a_screen_reader_finds_each_row_also_after_its_cell_shows_another(self):
-        """It keeps the element that it stands on, whose row can go out of the window meanwhile."""
+        """It keeps the element that it stands on, whose row can go out of the window meanwhile. A slider says its number as the app writes it."""
         done = run(self.phone, "reader")
         self.assertEqual(done.exit, 0, done.output)
         self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
@@ -74,6 +74,7 @@ class TestPhone(unittest.TestCase):
             "back: Row 2, the same element true",
             "forty places: all rows true, the one left behind says nothing",
             "top again: Row 2",
+            "slider: 0.8 dB, then 0.3 dB",
         ], done.output)
 
     def test_texts_have_the_colors_of_the_system_also_when_a_person_asks_for_more_contrast(self):

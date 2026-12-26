@@ -88,7 +88,8 @@ SOUNDS_ONLY = """
     IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
     GdiFlush IFileOpenDialog_GetResults ShutdownBlockReasonCreate ShutdownBlockReasonDestroy
     UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
-    UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityViewIsModal:
+    UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityValueBlock:
+    UIView.setAccessibilityViewIsModal:
     UIViewController.presentViewController:animated:completion: UIViewController.presentedViewController UIViewController.presentationController
     UIViewController.sheetPresentationController UIViewController.setModalPresentationStyle: UIPresentationController.setDelegate:
     UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents

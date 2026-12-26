@@ -176,7 +176,7 @@ class HeaderReader:
         if not is_c and convention.command[0] == "cc":
             convention = replace(convention, command=(*objc_compiler(), *convention.command[1:]))
         if "#include <" in text and "-nostdinc" in convention.command:  # it has the folders of no system yet
-            convention = replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, "cc")))
+            convention = replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, ["cc"])))
         if names is None:
             own = DEFINED.findall(text)
             names = [name for name, (parameters, _) in macros(bind_headers.Source(convention, text, language=language)).items()
