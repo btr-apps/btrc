@@ -43,6 +43,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	public ThemeMode themeMode { get => self.colors.theme; }
+	public bool hasHighContrast { get => self.program.choices.theme == ThemeMode.HighContrast; }
 	private bool isResizing = false;
 	private i64 lastFrame = 0;
 	public bool isClosed { get; private set; } = false;
@@ -201,6 +202,14 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	/// Whether `window` is that of this backend, or in it or over it.
 	bool has(u64 window) {
 		return !self.isClosed && !self.window.isClosed && ownerOf(window) == self.window.handle().rawAddress();
+	}
+
+	/// Has the controls and the focus as the last key or press has left them, so that the next one finds them so, however long the next
+	/// picture takes.
+	void takeChanges() {
+		if (self.frames.isWanted) {
+			self.live?.sync();
+		}
 	}
 
 	/// Gives a key for `window` to the session before Windows gets it. True if Windows shouldn't get it.

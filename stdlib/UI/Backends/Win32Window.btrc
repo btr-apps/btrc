@@ -167,12 +167,20 @@ public class Win32Window {
 	/// Shows the window in front and gives it the keys. With `BTRC_GUI_BACKGROUND=1` it is shown behind the others.
 	public void show() {
 		HWND window = self.handle();
+		bool isNew = IsWindowVisible(window) == 0;
+		if (isNew) {
+			// Windows shows white in a window until its first picture is there, so nobody sees it before.
+			setWindowNumber(window, DWMWA_CLOAK, 1);
+		}
 		if (self.isInBackground) {
 			SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		} else {
 			ShowWindow(window, SW_SHOW);
 		}
 		UpdateWindow(window);
+		if (isNew) {
+			setWindowNumber(window, DWMWA_CLOAK, 0);
+		}
 	}
 
 	public void setTitle(string title) {
