@@ -1,0 +1,51 @@
+//! QtValue: an object of Qt that nothing but its owner knows of, such as a painter, a picture or a font.
+
+import Library.Interop.Qt.Qt;
+
+public class QtValue {
+	/// What it was made with.
+	public const Qt qt;
+	private u64 place;
+	private const bool isMade;
+	private const @ui Function<void(u64)>? ends;
+
+	public QtValue(QtMade made) {
+		self.qt = made.qt;
+		self.place = made.address;
+		self.isMade = made.isMade;
+		self.ends = made.ends;
+	}
+
+	/// Where C++ has the object. It's an error after `close`, and for one that a function of the program got for one call only.
+	public u64 address {
+		get {
+			if (self.place == 0) {
+				throw StateError("this object of Qt is closed, or its call is over");
+			}
+			return self.place;
+		}
+	}
+
+	/// Ends the object now. Otherwise that happens with the last reference to it.
+	public void close() {
+		u64 place = self.place;
+		self.place = 0;
+		if (place == 0 || !self.isMade) {
+			return;
+		}
+		@ui Function<void(u64)>? ends = self.ends;
+		if (ends != null) {
+			ends(place);
+		}
+		self.qt.free(place);
+	}
+
+	/// Forgets the object, which C++ ends.
+	public void leave() {
+		self.place = 0;
+	}
+
+	~QtValue() {
+		self.close();
+	}
+}

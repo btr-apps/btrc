@@ -1,0 +1,57 @@
+# What every class of Qt needs in btrc: memory and texts of C++, the lives of its objects, signals, and functions of a class
+# that a program replaces. `btrc-build bind` makes the classes themselves, with conventions = "qt".
+[package]
+name = "Library.Interop.Qt"
+stdlib = ["Library.Core"]
+
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.Interop.Qt.Raw"]
+load = ["libQt6Core.so.6"]
+
+[[native.bindings]]
+module = "Library.Interop.Qt.Raw"
+os = ["linux"]
+declarations = ["qt.toml"]
+symbols = [
+	"newBytes", "endBytes", "newReach", "qVersion", "QString_fromUtf8", "QString_assign", "QObject_make", "QObject_deleteLater",
+	"QObject_life", "QMetaObject_indexOfSignal", "QMetaObject_className", "QMetaObject_connect", "QMetaObject_disconnect", "QConnection_end",
+	"QCoreApplication_exit", "QCoreApplication_postEvent", "QEvent_make", "metaObjectOf", "ownEnd", "ownEvent",
+]
+
+[native.bindings.resources]
+# An object whose functions are called by their places in its table.
+QtSlot = { prefixes = ["QtSlot_"], ownership = "borrowed", nullable = true }
+
+[native.bindings.fields]
+"QtMemory.bytes" = "bytes:length"
+"QtSpace.bytes" = "bytes:length"
+
+[native.bindings.overrides]
+newBytes = { of = "_Znwm" }
+endBytes = { of = "_ZdlPv" }
+newReach = { of = "_Znam" }
+QString_fromUtf8 = { of = "_ZN7QString8fromUtf8E14QByteArrayView", parameters = { text = "buffer:length" } }
+QString_assign = { of = "_ZN7QStringaSERKS_" }
+QObject_make = { of = "_ZN7QObjectC1EPS_", thread = "ui" }
+QObject_deleteLater = { of = "_ZN7QObject11deleteLaterEv", thread = "ui" }
+QObject_life = { of = "_ZN15QtSharedPointer20ExternalRefCountData9getAndRefEPK7QObject", thread = "ui" }
+QMetaObject_indexOfSignal = { of = "_ZNK11QMetaObject13indexOfSignalEPKc" }
+QMetaObject_className = { of = "_ZNK11QMetaObject9classNameEv" }
+QMetaObject_connect = { of = "_ZN11QMetaObject7connectEPK7QObjectiS2_iiPi", thread = "ui" }
+QMetaObject_disconnect = { of = "_ZN11QMetaObject10disconnectEPK7QObjectiS2_i", thread = "ui" }
+QConnection_end = { of = "_ZN11QMetaObject10ConnectionD1Ev", thread = "ui" }
+QCoreApplication_exit = { of = "_ZN16QCoreApplication4exitEi", thread = "ui" }
+QCoreApplication_postEvent = { of = "_ZN16QCoreApplication9postEventEP7QObjectP6QEventi" }
+QEvent_make = { of = "_ZN6QEventC1ENS_4TypeE" }
+metaObjectOf = { of = "QtSlot_metaObject_call", thread = "ui", parameters = { self = "as:u64" } }
+ownEnd = { of = "QtSlot_ownEnd_call", thread = "ui", parameters = { self = "as:u64" } }
+ownEvent = { of = "QtSlot_ownEvent_call", thread = "ui", parameters = { self = "as:u64" } }
+
+[[native.bindings.callbacks]]
+name = "QtCall"
+thread = "ui"
+contextless = true
+sig-type = "QtCode"
+closed-value = "0"
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfCall" }]

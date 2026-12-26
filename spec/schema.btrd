@@ -123,8 +123,8 @@ annotation surface;
 
 /// On a `convention` declaration: selects the foreign declaration reader (`c` for C/ObjC/SAL
 /// headers, `java` for JVM class/jar archives, `idl` for Web IDL, `winmd` for metadata of the Windows
-/// Runtime). Inherited via `@extends`.
-@on(convention) @takes(1) @words(c, java, idl, winmd)
+/// Runtime, `cxx` for headers of C++). Inherited via `@extends`.
+@on(convention) @takes(1) @words(c, java, idl, winmd, cxx)
 annotation reader;
 
 /// On a `syntax` declaration inside a convention file: lexical keywords, attributes, or tokens

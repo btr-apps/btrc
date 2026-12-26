@@ -4,7 +4,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from . import bind_com, bind_gen, bind_structs, conventions, jobs, tools
+from . import bind_com, bind_gen, bind_headers, bind_structs, conventions, jobs, tools
 from .run import BuildError, describe
 
 
@@ -33,18 +33,19 @@ def bind(workspace) -> list[str]:
         found, convs, _, wrong, other = bind_gen.resolve_inputs(root, whole, loaded, system)
         if wrong:
             raise BuildError("E0144", wrong[0])
-        if "idl" in whole:  # no headers: the tool writes a package, with the declarations and with classes over them
-            conv = replace(conventions.load_conventions(loaded)[whole["conventions"]], store=run.store.root)
-            paths = [path for _, _, path in found]
-            [files] = bind_gen.ask_reader(conv, whole.get("symbols", ()), paths, whole["module"])
-            (folder := Path(root, entry["declarations"][0]).parent).mkdir(exist_ok=True)
-            for name, text in files.items():
-                (folder / name).write_text(text, "utf-8")
-                said.append(f"{folder / name}: {len(text.splitlines())} lines")
-            continue
         read = {}
-        job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)
         try:
+            conv = conventions.load_conventions(loaded).get(whole.get("conventions"))
+            if conv and conv.reader != "c":  # the tool writes a package, with the declarations and with classes over them
+                wanted = replace(conv, store=run.store.root), whole.get("symbols", ())
+                [files] = bind_gen.ask_reader(*wanted, [path for *_, path in found], whole["module"]) if "idl" in whole else (
+                    bind_gen.ask_compiler(*wanted, whole["module"], run.inputs.cc, bind_headers.includes(conv, found)))
+                (folder := Path(root, entry["declarations"][0]).parent).mkdir(exist_ok=True)
+                for name, text in bind_headers.Rows(files).items():
+                    (folder / name).write_text(text, "utf-8")
+                    said.append(f"{folder / name}: {len(text.splitlines())} lines")
+                continue
+            job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)
             conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
         except conventions.BindingError as error:
             raise BuildError(error.code, f"{entry['module']}: {error}") from None

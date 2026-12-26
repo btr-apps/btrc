@@ -7,7 +7,7 @@
 import DeclarationReaders.{CxxHeaders, Declarations};
 
 /// What each file of questions begins with.
-const string[27] PRELUDE = [
+const string[32] PRELUDE = [
 	"#include <new>",
 	"#include <type_traits>",
 	"#include <typeinfo>",
@@ -34,8 +34,34 @@ const string[27] PRELUDE = [
 	"}",
 	"template <int N, class C> KEEP void btrcEnd(C *at) { if constexpr (std::is_destructible_v<C>) at->C::~C(); }",
 	"template <int N, class C> KEEP void btrcCopy(void *at, const C *from) { if constexpr (std::is_copy_constructible_v<C> && !std::is_abstract_v<C>) new (at) C(*from); }",
-	"template <int N, auto M> struct BtrcField { KEEP static constexpr auto btrcAt = M; };",
+	"template <class C, class T> T btrcOf(T C::*);",
+	"template <int N, auto M> struct BtrcField {",
+	"\tKEEP static constexpr auto btrcAt = M;",
+	"\tKEEP static constexpr std::type_info const *btrcType = &typeid(BtrcType<decltype(btrcOf(M))>);",
+	"\tKEEP static constexpr long btrcFacts[] = { FACTS(BtrcPlain<decltype(btrcOf(M))>) };",
+	"};",
 ];
+
+/// What can't be bound, so that one error names all of it.
+public class Refusals {
+	public const Vector<string> all = [];
+
+	public Refusals() {}
+
+	public void around(Function<void()> work) {
+		try {
+			work();
+		} catch (FormatError error) {
+			self.all.push(error.message());
+		}
+	}
+
+	public void settle() {
+		if (!self.all.isEmpty) {
+			throw FormatError(string.join(self.all, "\n"));
+		}
+	}
+}
 
 /// A name in `symbols`: `QWidget.show`, `QPainter.drawText(QPointF, QString) as drawTextAt`, `override QWidget.paintEvent` or `QSize`.
 public class CxxSymbol {
@@ -75,10 +101,13 @@ public class CxxUse {
 	public const i64 number;
 	/// The class or enum that the headers have for it, or "".
 	public const string name;
+	/// Whether it's the type of a field.
+	public const bool isField;
 	/// Whether the compiler was asked for the number that a default value is.
 	public bool hasValue = false;
 
-	public CxxUse(string text, i64 number, string name) {
+	public CxxUse(string text, i64 number, string name, bool isField = false) {
+		self.isField = isField;
 		self.text = text;
 		self.number = number;
 		self.name = name;
@@ -130,18 +159,20 @@ public class CxxQuestions {
 	public CxxQuestions(CxxHeaders headers, Wanted wanted) {
 		self.headers = headers;
 		self.wanted = wanted;
+		Refusals refusals = Refusals();
 		for name in wanted.names {
 			CxxSymbol symbol = CxxSymbol(name);
 			if (symbol.member != "") {
-				self.choose(symbol);
+				refusals.around(() => self.choose(symbol));
 			} else if (headers.classes.has(symbol.owner)) {
 				self.classNamed(symbol.owner);
 			} else if (headers.enums.has(symbol.owner)) {
 				self.enumNamed(symbol.owner, self.last, name, false);
 			} else {
-				throw FormatError(f"the headers have no '{name}'");
+				refusals.all.push(f"the headers have no '{name}'");
 			}
 		}
+		refusals.settle();
 	}
 
 	private i64 next() {
@@ -166,11 +197,12 @@ public class CxxQuestions {
 			throw FormatError(above == "" ? f"the headers have no '{symbol.text}'" : f"'{symbol.member}' is a function of '{above}', not of '{symbol.owner}'");
 		}
 		string? types = symbol.types;
-		Vector<CxxFunction> fitting = types == null ? named : named.filter((each) => each.signature == types);
+		Vector<CxxFunction> open = named.filter((each) => each.access == CxxAccess.Public);
+		Vector<CxxFunction> fitting = types == null ? (open.isEmpty ? named : open) : named.filter((each) => each.signature == types);
 		// Two functions with the same parameters differ in `const`, and the one for a constant object is for every object.
 		Vector<CxxFunction> best = fitting.length > 1 && fitting.filter((each) => each.signature != fitting[0].signature).isEmpty ? fitting.filter((each) => each.isConst) : fitting;
 		if (best.length != 1) {
-			string all = string.join(named.map<string>((each) => f"{each.name}({each.signature})"), ", ");
+			string all = string.join((open.isEmpty ? named : open).map<string>((each) => f"{each.name}({each.signature})"), ", ");
 			throw FormatError(f"'{symbol.text}' has to say which function it is: {all}");
 		}
 		CxxFunction function = best[0];
@@ -213,7 +245,7 @@ public class CxxQuestions {
 			Vector<string> passed = [];
 			for (i64 i = 0; i < function.parameters.length; i += 1) {
 				given.push(f", {function.parameters[i].type} a{i}");
-				passed.push(f"static_cast<{function.parameters[i].type} &&>(a{i})");
+				passed.push(f"std::forward<{function.parameters[i].type}>(a{i})");
 			}
 			self.ask(lines, symbol.text, f"KEEP Btrc_{known.number}(BtrcTag<{number}>{string.join(given, "")}) : {owner.name}({string.join(passed, ", ")}) \{\}");
 		} else {
@@ -313,7 +345,7 @@ public class CxxQuestions {
 		}
 		if (!found.hasOtherFields && found.bases.isEmpty) {
 			for each in found.fields {
-				CxxUse use = CxxUse(each.type, self.next(), self.nameIn(name, each.type));
+				CxxUse use = CxxUse(each.type, self.next(), self.nameIn(name, each.type), true);
 				made.fields.push(use);
 				// Only an explicit instantiation may name a private field.
 				self.ask(self.last, name, f"template struct BtrcField<{use.number}, &{name}::{each.name}>;");

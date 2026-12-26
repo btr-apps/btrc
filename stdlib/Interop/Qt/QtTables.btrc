@@ -1,0 +1,115 @@
+//! QtTables: the tables of functions that objects of C++ have when their class is one of the program.
+//!
+//! Every object of a C++ class with virtual functions begins with the address of the table of its class. An object of a class of the
+//! program gets the address of a copy, in which some functions are the program's. After them the copy has the ones of the class once
+//! more, for a function that calls the one that it replaces.
+
+import Library.Interop.Qt.{QtLives, QtMemory, QtObject, Raw};
+
+/// How many places after the beginning the functions of the class are once more.
+const i64 OWN = 1024;
+/// `QEvent::ParentChange`, and where an event has its number.
+const u32 PARENT_CHANGE = 21;
+const u64 EVENT_TYPE = 8;
+
+/// A function of the program that C++ calls, for as long as this is there.
+class QtKeptCode {
+	QtKeptCode() {}
+}
+
+class QtCodeOf<T> extends QtKeptCode {
+	private const T code;
+
+	QtCodeOf(T code) {
+		super();
+		self.code = code;
+	}
+}
+
+class QtTables {
+	private const QtMemory memory;
+	private const QtLives lives;
+	/// The tables, by the class of C++ and the functions that are replaced.
+	private const Map<string, u64> made = {};
+	private const Map<string, u64> addresses = {};
+	private const Vector<QtKeptCode> codes = [];
+
+	QtTables(QtMemory memory, QtLives lives) {
+		self.memory = memory;
+		self.lives = lives;
+	}
+
+	u64 codeOf<T>(string name, @ui Function<T()> make, @ui Function<u64(T)> addressOf) {
+		u64? known = self.addresses[name];
+		if (known != null) {
+			return known;
+		}
+		T code = make();
+		u64 address = addressOf(code);
+		self.codes.push(QtCodeOf<T>(code));
+		self.addresses[name] = address;
+		return address;
+	}
+
+	/// Gives the object at `address` a table with `replaced` functions, each by its place.
+	void replace(u64 address, string name, i64 slots, Vector<(i64, u64)> replaced) {
+		if (slots > OWN) {
+			throw StateError(f"{name} has {slots} virtual functions, and there is room for {OWN}");
+		}
+		u64? known = self.made[name];
+		if (known == null) {
+			// Two words stand before the first function: what the class is, and where the whole object begins.
+			u64 from = self.memory.word(address) - 16;
+			u64 table = newBytes(u64(slots + OWN + 2) * 8);
+			for (i64 i = 0; i < slots + 2; i += 1) {
+				u64 word = self.memory.word(from + u64(i) * 8);
+				self.memory.write(table + u64(i) * 8, word);
+				if (i >= 2) {
+					self.memory.write(table + u64(i + OWN) * 8, word);
+				}
+			}
+			for each in replaced {
+				var (place, code) = each;
+				self.memory.write(table + u64(place + 2) * 8, code);
+			}
+			known = table + 16;
+			self.made[name] = known;
+		}
+		self.memory.write(address, known);
+	}
+
+	/// The same for an object of a class of the program, which also has to know when it gets a parent, loses it, or ends.
+	void dress(u64 address, string name, i64 slots, i64 endSlot, i64 eventSlot, Vector<(i64, u64)> replaced) {
+		Vector<(i64, u64)> all = replaced.slice(0, replaced.length);
+		// The place before it is of the function that ends an object without freeing its memory.
+		all.push((endSlot + 1, self.codeOf<QtCall>("the end", () => self.endCall(), (call) => addressOfCall(call, 0).w0)));
+		all.push((eventSlot, self.codeOf<QtCall>("an event", () => self.eventCall(), (call) => addressOfCall(call, 0).w0)));
+		self.replace(address, name, slots, all);
+	}
+
+	private QtCall endCall() {
+		QtLives lives = self.lives;
+		return QtCall((u64 at, u64 _first, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
+			QtLife? life = lives.lifeAt(at);
+			if (life != null) {
+				life.isEnding = true;
+				life.kept = null;
+			}
+			ownEnd(at);
+			return 0;
+		});
+	}
+
+	private QtCall eventCall() {
+		QtLives lives = self.lives;
+		QtMemory memory = self.memory;
+		return QtCall((u64 at, u64 event, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
+			bool isParent = u32(memory.at(event + EVENT_TYPE, 2).readU16At(0)) == PARENT_CHANGE;
+			bool isTaken = ownEvent(at, event);
+			if (isParent) {
+				lives.objectAt(at)?.keep();
+			}
+			return isTaken ? 1 : 0;
+		});
+	}
+}

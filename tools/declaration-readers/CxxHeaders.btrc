@@ -141,8 +141,8 @@ public class CxxHeaders {
 	/// The words after `public` that mark signals.
 	private const Set<string> signalMarks;
 
-	public CxxHeaders(string text, Set<string> signalMarks) {
-		CxxTokens tokens = CxxTokens(text);
+	public CxxHeaders(string text, Set<string> signalMarks, Set<string> folders) {
+		CxxTokens tokens = CxxTokens(text, folders);
 		self.tokens = tokens;
 		self.words = tokens.words;
 		self.signalMarks = signalMarks;

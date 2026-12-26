@@ -1,0 +1,52 @@
+//! QtMemory: reads and writes the memory of C++ objects by their addresses. Nothing outside of the classes for Qt needs it.
+
+import Library.Interop.Qt.Raw;
+
+public class QtMemory {
+	/// Where a view of any memory comes from: C reads the address and the length that stand here.
+	private const QtReachView reach;
+
+	QtMemory() {
+		QtReachView? made = newReach(16);
+		if (made == null) {
+			throw StateError("C++ has no memory left");
+		}
+		self.reach = made;
+	}
+
+	/// The `length` bytes from `address` on, for reading.
+	public ForeignReadView at(u64 address, i64 length) {
+		self.reach.number = QtNumber(address, u64(length));
+		return self.reach.memory.bytes;
+	}
+
+	/// The same for writing.
+	public ForeignWriteView space(u64 address, i64 length) {
+		self.reach.number = QtNumber(address, u64(length));
+		return self.reach.space.bytes;
+	}
+
+	/// The word of eight bytes at an address.
+	public u64 word(u64 address) {
+		return self.at(address, 8).readU64At(0);
+	}
+
+	public void write(u64 address, u64 word) {
+		self.space(address, 8).writeU64At(0, word);
+	}
+
+	public i32 number(u64 address) {
+		return self.at(address, 4).readI32At(0);
+	}
+}
+
+/// The lower half of a word as the number with a sign that C++ put in it.
+@inline public i32 numberIn(u64 word) {
+	i64 low = i64(word & 0xFFFFFFFF);
+	return i32(low > 0x7FFFFFFF ? low - 0x100000000 : low);
+}
+
+/// A number with a sign as the lower half of a word.
+@inline public u64 wordOf(i32 number) {
+	return u64(i64(number) & 0xFFFFFFFF);
+}

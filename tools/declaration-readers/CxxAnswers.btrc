@@ -62,33 +62,38 @@ public class CxxAnswers {
 		to[label] = words;
 	}
 
-	/// The words of the label that has the name `asked` in it.
-	private Vector<string> answer(string asked, Map<string, Vector<string>> among) {
-		for name, words in among {
-			if (nameHas(name, asked)) {
+	/// The words of the label that has the name `asked` in it, and `part` after that.
+	private Vector<string> answer(string asked, string part = "") {
+		for name, words in self.data {
+			if (nameHas(name, asked) && name.contains(part)) {
 				return words;
 			}
 		}
-		throw FormatError(f"the compiler's answer has no '{asked}'");
+		throw FormatError(f"the compiler's answer has no '{asked}' {part}");
 	}
 
 	/// The numbers that a question got.
 	public Vector<i64> numbers(string asked) {
-		return self.answer(asked, self.data).map<i64>((each) => each.parseI64() || 0);
+		return self.answer(asked).map<i64>((each) => each.parseI64() || 0);
 	}
 
 	public string word(string asked) {
-		return self.answer(asked, self.data)[0];
+		return self.answer(asked)[0];
 	}
 
-	public CxxType type(i64 number) {
-		return CxxNames.asked(self.word(f"btrcT{number}"));
+	public CxxType type(CxxUse use) {
+		return CxxNames.asked(use.isField ? self.answer(f"BtrcFieldILi{use.number}E", "btrcType")[0] : self.word(f"btrcT{use.number}"));
+	}
+
+	/// The numbers of `FACTS` for a type.
+	public Vector<i64> facts(CxxUse use) {
+		return use.isField ? self.answer(f"BtrcFieldILi{use.number}E", "btrcFacts").map<i64>((each) => each.parseI64() || 0) : self.numbers(f"btrcS{use.number}");
 	}
 
 	/// What a pointer to a function has in it. A pointer to one of a class has two words. For a virtual one, they are the place in
 	/// the table and one more on most processors, and on ARM twice what is added to the object, and one more.
 	public CxxPlace place(i64 number) {
-		Vector<string> words = self.answer(f"btrcF{number}", self.data);
+		Vector<string> words = self.answer(f"btrcF{number}");
 		i64? place = words[0].parseI64();
 		if (place == null) {
 			return CxxPlace(words[0], -1);
@@ -99,7 +104,7 @@ public class CxxAnswers {
 
 	/// The offset of a field, by the number of its question.
 	public i64 field(i64 number) {
-		return self.numbers(f"BtrcFieldILi{number}E")[0];
+		return self.answer(f"BtrcFieldILi{number}E", "btrcAt")[0].parseI64() || 0;
 	}
 
 	/// The constructor that the one with this number calls, or "" where the headers have all of it.

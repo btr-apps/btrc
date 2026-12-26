@@ -1,0 +1,97 @@
+//! QtObject: an object of Qt that knows when it ends, which is every `QObject`, and the life that Qt says of it.
+//!
+//! Four rules say who ends one. While it has a parent, the parent ends it, and an object of a class of the program stays as long as
+//! that. Without a parent it ends once the program has no reference to it. When Qt ends it first, a later call of it throws an error.
+//! And the program never ends an object that Qt made by itself.
+
+import Library.Interop.Qt.{Qt, QtLives, QtMemory, Raw};
+
+/// What the program knows of an object of Qt, for as long as either of them needs it.
+class QtLife {
+	const u64 address;
+	/// The note that Qt itself has about the object: how many know of it, and then -1 until it ends, and 0 after that.
+	private const u64 note;
+	private const QtMemory memory;
+	/// Whether the program made the object, and so ends it.
+	const bool isMade;
+	/// Whether Qt ends it just now.
+	bool isEnding = false;
+	/// How many objects of btrc stand for it.
+	i64 count = 0;
+	/// The last of them.
+	@weak QtObject? object = null;
+	/// The same while the object has a parent and is of a class of the program, whose fields it needs.
+	QtObject? kept = null;
+	/// The numbers of its connections.
+	const Vector<i32> connections = [];
+
+	QtLife(QtMemory memory, u64 address, bool isMade) {
+		self.address = address;
+		self.memory = memory;
+		self.isMade = isMade;
+		self.note = QObject_life(address);
+	}
+
+	bool isOver { get => self.isEnding || self.memory.number(self.note + 4) == 0; }
+
+	/// The address of the parent, or 0.
+	u64 parent { get => self.isOver ? 0 : self.memory.word(self.memory.word(self.address + 8) + 16); }
+
+	~QtLife() {
+		i32 left = self.memory.number(self.note) - 1;
+		self.memory.space(self.note, 4).writeI32At(0, left);
+		if (left == 0) {
+			endBytes(self.note);
+		}
+	}
+}
+
+public class QtObject {
+	/// What it was made with.
+	public const Qt qt;
+	/// Whether it's of a class of the program, so that C++ calls the functions which that class has.
+	public const bool isExtended;
+	private const QtLife life;
+
+	public QtObject(QtMade made) {
+		self.qt = made.qt;
+		self.isExtended = made.isExtended;
+		self.life = made.qt.lives.begin(made.address, made.isMade);
+		self.life.object = self;
+		self.life.count += 1;
+		if (made.isExtended) {
+			self.keep();
+		}
+	}
+
+	/// Where C++ has the object. It's an error once Qt has ended it.
+	public u64 address {
+		get {
+			if (self.life.isOver) {
+				throw StateError("Qt has already ended this object");
+			}
+			return self.life.address;
+		}
+	}
+
+	/// Whether Qt has ended the object, so that nothing can be done with it any more.
+	public bool isOver { get => self.life.isOver; }
+
+	/// The name of its class in C++.
+	public string className { get => QMetaObject_className(metaObjectOf(self.address)); }
+
+	/// Has Qt end the object when it's done with what it does now.
+	public void end() {
+		QObject_deleteLater(self.address);
+	}
+
+	/// Has C++ keep this object of the program for as long as its own has a parent.
+	void keep() {
+		self.life.kept = self.life.parent == 0 ? null : self;
+	}
+
+	~QtObject() {
+		self.life.count -= 1;
+		self.qt.lives.leave(self.life);
+	}
+}

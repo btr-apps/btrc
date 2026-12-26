@@ -126,8 +126,8 @@ public class CxxForms {
 
 	/// The form of a parameter, a result or a field.
 	public CxxForm of(CxxUse use) {
-		CxxType type = self.answers.type(use.number);
-		string plain = type.plain;
+		CxxType type = self.answers.type(use);
+		string plain = self.unwrapped(type.plain);
 		i64 depth = type.depth;
 		bool isAddress = depth == 1;
 		bool canBeNull = type.kind == CxxTypeKind.Pointer;
@@ -158,7 +158,7 @@ public class CxxForms {
 			return depth > 0 ? self.unknown(type) : CxxForm(isFlag ? CxxFormKind.Flag : CxxFormKind.Number, number.c, number.btrc, number.read, false, false, type.text);
 		}
 		if (self.questions.enums.has(plain)) {
-			CxxFacts facts = CxxFacts(self.answers.numbers(f"btrcS{use.number}"));
+			CxxFacts facts = CxxFacts(self.answers.facts(use));
 			return depth > 0 || facts.size != 4 ? self.unknown(type) : CxxForm(CxxFormKind.Enum, "int32_t", nameOf(plain), plain, false, false, type.text);
 		}
 		if (!self.questions.classes.has(plain)) {
@@ -173,6 +173,18 @@ public class CxxForms {
 			return isGiven ? CxxForm(CxxFormKind.Record, isAddress ? f"const {nameOf(plain)} *" : nameOf(plain), nameOf(plain), plain, isAddress, false, type.text) : self.unknown(type);
 		}
 		return CxxForm(CxxFormKind.Value, "uint64_t", nameOf(plain), plain, isAddress, canBeNull, type.text);
+	}
+
+	/// The number in a class that has nothing but that, and else the type itself.
+	private string unwrapped(string type) {
+		for each in self.wanted.words("cxx_wrapped") {
+			if (type.startsWith(f"{each}<")) {
+				string inner = type.sliceFrom(each.length + 1);
+				i64 end = inner.indexOf(",");
+				return inner.slice(0, end < 0 ? inner.length - 1 : end).trim();
+			}
+		}
+		return type;
 	}
 
 	private CxxForm unknown(CxxType type) {
