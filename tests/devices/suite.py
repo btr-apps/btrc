@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import faulthandler
-import fcntl
 import functools
 import hashlib
 import importlib
@@ -52,6 +51,7 @@ from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing", "UI"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
+KEPT = 1800  # seconds for which what a build has written or used stays there all the same
 FREE = 82e9  # bytes of the disk that stay free
 SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
@@ -558,6 +558,18 @@ def digest(name: str) -> str:
     return hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else ""
 
 
+def clear(store, ours: set[Path]) -> None:
+    """Deletes what isn't one of the files `ours` from a store when that is too much. The store does it itself, as after a build: it knows
+    which folders are one thing, so a tool is there with all its files or not at all, and others can build beside it."""
+    added = 0
+    for file in store.root.rglob("*"):
+        with contextlib.suppress(FileNotFoundError):  # a build has just renamed it
+            added += file.stat().st_size if file not in ours and file.is_file() else 0
+    if added > ROOM:
+        store.used = {part for file in ours for part in file.relative_to(store.root).parts}
+        store.sweep(KEPT)
+
+
 def main(words: list[str]) -> int:
     if words[0] in ("store", "tests"):
         end_with_runner()
@@ -606,47 +618,28 @@ def main(words: list[str]) -> int:
               f"{len(left) - len(chosen)} started nothing on {name} and are as they were", file=sys.stderr, flush=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
-    using = (HOME / "store.lock").open("w")  # every runner on this computer has the store while it holds this
-    fcntl.flock(using, fcntl.LOCK_SH)
     again = [sys.executable, "-B", "-m", "tests.devices.suite"]
     if child([*again, "store", name], cwd=ROOT, stdout=sys.stderr).wait():
         return 1
     os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
 
+    from btrc.store import Store
     small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
-    ours = {file for file in (HOME / "store").rglob("*") if file.is_file()} if small else set()
+    whole = Store(HOME / "store")
+    ours = {file for file in whole.root.rglob("*") if file.is_file()} if small else set()
 
-    gate, starting, running = threading.Condition(), threading.Lock(), set()
-
-    def tidy() -> None:
-        """Removes what the tests added to the store when that is too much, and waits before that until no test uses it. While another
-        runner has the store, it stays."""
-        while True:
-            added = [file for file in (HOME / "store").rglob("*") if file.is_file() and file not in ours]
-            if sum(file.stat().st_size for file in added if file.exists()) <= ROOM:
-                return
-            if not running:
-                try:
-                    fcntl.flock(using, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    for file in added:
-                        file.unlink(missing_ok=True)
-                except BlockingIOError:
-                    pass
-                fcntl.flock(using, fcntl.LOCK_SH)
-                return
-            gate.wait()
+    gate, starting, running = threading.Lock(), threading.Lock(), set()
 
     def run(each: str) -> list[list[str]]:
         with gate:
             if small:
-                tidy()
+                clear(whole, ours)
             running.add(each)
         try:
             return result(each)
         finally:
             with gate:
                 running.remove(each)
-                gate.notify_all()
 
     def result(each: str) -> list[list[str]]:
         began = time.monotonic()

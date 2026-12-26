@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from btrc.build import packed
+from btrc.store import Store, write
 from patience import connection_of
 from tests.devices import DEVICES, Missing, available, device, run_on, suite
 from tests.devices.android import PHONES, Emulator
@@ -120,6 +122,30 @@ class TestDevices(unittest.TestCase):
             waits = subprocess.run([sys.executable, "-c", WAITS, *more], capture_output=True, text=True, timeout=50)
             self.assertEqual((waits.returncode, waits.stdout), (suite.WAITED, "its program has ended\n"))
             self.assertIn("in <module>", waits.stderr)
+
+    def test_a_tool_in_the_store_is_there_whole_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store, tools, there = Store(Path(folder)), Path(folder, "tools"), []
+            for name in ("ours", "used", "old"):
+                for part in ("Tool/Main.btrc", "Tool/build/Tool"):
+                    (file := tools / name / part).parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(name)
+                    os.utime(file, (0, 0))
+                os.utime(tools / name, None if name == "used" else (0, 0))  # as `tool` does when something needs it
+            ours = {file for file in (tools / "ours").rglob("*") if file.is_file()}
+            write(store.root / "swept", packed(1))
+            delete = Path.unlink
+
+            def look(file, *words, **options):
+                there.append({each.name for each in tools.glob("[!.]*")})
+                delete(file, *words, **options)
+            with mock.patch.object(Path, "unlink", look):
+                suite.clear(store, ours)
+                self.assertEqual(there, [], "there was room for all")
+                with mock.patch.object(suite, "ROOM", 0):
+                    suite.clear(store, ours)
+            self.assertEqual(there, [{"ours", "used"}] * 2)
+            self.assertEqual({name: sum(file.is_file() for file in (tools / name).rglob("*")) for name in os.listdir(tools)}, {"ours": 2, "used": 2})
 
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
