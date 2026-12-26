@@ -262,11 +262,31 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 	}
 
 	/// Changes the item with this key to what `change` returns for it. Does nothing when it isn't in the list.
+	///
+	/// This takes no memory unless it begins a step of undo, so a program can call it in each frame, for a value that is live or during a
+	/// drag.
 	public void changeItem(Handle<T> key, @ui Function<T(T)> change) {
 		i64 place = self.find(key);
-		if (place >= 0) {
-			self.changeAt([place], change);
+		if (place < 0) {
+			return;
 		}
+		ListValues<T>? last = self.lastValues;
+		if (self.log != null && !(last != null && self.isInStep() && last.keys.length == 1 && last.keys[0] == key)) {
+			self.changeAt([place], change);
+			return;
+		}
+		T value = change(self.valueOf(key));
+		if (self.find(key) < 0) {
+			return;
+		}
+		self.table.set(key, value);
+		self.lastChange += 1;
+		self.revisions[key.slot] = self.lastChange;
+		ChangeRecord? changes = self.changes;
+		if (changes != null && changes.takes(1)) {
+			changes.add(key.bits, false);
+		}
+		self.version.value = self.lastChange;
 	}
 
 	/// Takes out the items that are selected.
@@ -317,6 +337,10 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 	/// The items that the function lets through which `filter` returns: `photos.filteredBy(() => { string word = typed.value; return
 	/// (photo) => photo.name.contains(word); })`. `filter` runs on the main thread when a state that it reads has changed. The
 	/// function that it returns can run on every thread, so a long list is looked through in the background.
+	///
+	/// The list can change meanwhile, and nobody waits. An item that is removed or replaced while a thread has it ends when that thread is
+	/// done, and its destructor runs there. So the compiler accepts only items whose destructor can run on every thread. For others there
+	/// is `filtered`, with which each item ends on the main thread, as soon as the list lets it go.
 	public Filtered<T> filteredBy(@ui Function<@ui @send Function<bool(T)>()> filter) {
 		return Filtered.onThreads<T>(self, filter);
 	}
@@ -347,6 +371,13 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		}
 	}
 
+	/// Whether the step of undo that `lastValues` belongs to still goes on. Then it has these items' values from before it already, as when
+	/// a drag changes the same ones again and again.
+	private bool isInStep() {
+		IUndoLog? log = self.log;
+		return log != null && self.lastValues != null && log.isRunning && log.runNumber == self.lastRun;
+	}
+
 	private void changeAt(Vector<i64> places, @ui Function<T(T)> change) {
 		if (places.isEmpty) {
 			return;
@@ -359,11 +390,9 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 			values.push(change(self.valueOf(key)));
 		}
 		ListValues<T> step = ListValues<T>(keys, values);
-		// A drag changes the same items again and again. The step has their values from before the drag already.
 		IUndoLog? log = self.log;
 		ListValues<T>? last = self.lastValues;
-		bool isKept = log != null && last != null && log.isRunning && log.runNumber == self.lastRun && StateList.sameKeys<T>(last.keys, keys);
-		if (!isKept) {
+		if (!(last != null && self.isInStep() && StateList.sameKeys<T>(last.keys, keys))) {
 			self.record(() => {
 				self.swap(step);
 				self.lastRun = -1;
