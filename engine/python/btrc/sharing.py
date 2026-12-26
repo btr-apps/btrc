@@ -14,6 +14,7 @@ from .read_only import stored, writable
 from .symbol_table import Local, TypeParameter, UserType
 
 READ, CHANGED, OUT = "", "=", ">"  # code for any thread has the field, other code changes it, or hands its object out
+LAST = "~"  # a destructor has the field, on the thread that has the object last
 SENT = ("", "", 0, False)  # in place of a type, for a closure that any thread can run
 GIVEN = ("", "", 1, False)  # the same for the type arguments of the type that has the field
 
@@ -160,6 +161,7 @@ class Fields:
         self.checker, self.types, self.release, self.callee = checker, checker.types, release, callee
         self.given = given  # whether a value was made by other code than a constructor
         nodes, self.new = every(declaration), alone(checker, declaration)
+        self.destroys = self.new is not None and not checker.table.own.get("constructor")
         self.has: dict[Local, set[tuple]] = {}  # the fields that a variable's object can have come from
         self.found: set[tuple] = set()
         while self.learn(nodes):
@@ -232,8 +234,8 @@ class Fields:
             self.note(marked(node, "body"), sent or other, vouched or other)
             self.new = new
             return
-        if sent and (own := self.field(node)):
-            self.add(READ, own)
+        if (sent or self.destroys) and (own := self.field(node)):
+            self.add(READ if sent else LAST, own)
         for index in releases.changed(node):
             self.change(node.values[index], vouched)
         for place, value in feature.assigns:
@@ -273,9 +275,10 @@ def keys(names: Iterable[str]) -> Iterator[tuple]:
 
 
 def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Callable[[tuple], bool]) -> Callable:
-    """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program, or,
-    with the name of one of its fields, whether anything gets the closure in that and can run it later. `below` has what
-    extends or implements each type, and `writes` is whether a function can change what it's given."""
+    """Whether other code can change what the `@send` code of a type reads or hands out, or what its destructor uses of
+    an object that other code has too, for the types of a program, or, with the name of one of its fields, whether
+    anything gets the closure in that and can run it later. `below` has what extends or implements each type, and
+    `writes` is whether a function can change what it's given."""
     fields: dict[tuple, dict[str, list[tuple]]] = {}  # a generic type's own, by its key without arguments, too
     for type, name, kind, objects in facts:
         fields.setdefault(type, {}).setdefault(name, []).append((kind, objects))
@@ -287,8 +290,9 @@ def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Cal
         for each in todo:
             for other in reached(reached([each], below), above):
                 for uses in [*fields.get(other, {}).values(), *fields.get(other[:3], {}).values()]:
-                    if any(kind == READ for kind, _ in uses):
-                        if any(kind == CHANGED or kind not in (READ, OUT) and writes(kind) for kind, _ in uses):
+                    kinds = {kind for kind, _ in uses}
+                    if READ in kinds or LAST in kinds and (OUT in kinds or each != type):
+                        if CHANGED in kinds or any(map(writes, kinds - {READ, LAST, OUT})):
                             return True
                         ahead = [one for kind, objects in uses if kind == OUT for has in objects
                                  for one in ([has] if has[:3] != GIVEN[:3] else keys(other[3:] or each[3:]))]

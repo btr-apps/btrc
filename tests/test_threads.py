@@ -791,6 +791,11 @@ Peer peerOf(Page page) { return Peer(page); }
                         code, read.format(make), f"try {{ {change} }} finally {{ t.join(); }}", before=peer, corpus="Gallery"))
             self.prints(["0 1"], read.format(make), "i64 seen = t.join();", "page.change();",
                         'Console.print(f"{seen} {page.number}");', before=peer, corpus="Gallery")
+        # The thread can have the peer last, and then it runs the destructor.
+        ending = peer.replace("return self.page.number;", "return 0;").replace("    @send", "    ~Peer() { self.page.change(); }\n    @send", 1)
+        self.assertIn("another thread uses 'page', and no variable has its task", self.reports_code(
+            "E0136", "Page page = Page(); Peer peer = Peer(page); spawn(() => { peer.read(); });", "page.change();", before=ending,
+            corpus="Gallery"))
         # The queue gets what no thread changes, though the end of the peer runs code that changes the page.
         self.prints(["2"], """
             BlockingQueue<Atomic<i64>> all = BlockingQueue<Atomic<i64>>();
