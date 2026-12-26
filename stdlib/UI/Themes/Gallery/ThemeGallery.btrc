@@ -73,10 +73,10 @@ const ThemeMode[3] MODES = [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContr
 Vector<GalleryCell> allCells() {
 	Vector<GalleryCell> cells = [];
 	DrawnTheme plain = DrawnTheme();
-	for (i64 i = 0; Piece.of(i) != null; i += 1) {
-		Piece piece = Piece(i);
-		for state in statesOf(plain, piece, ThemeMode.Light) {
-			cells.push(GalleryCell(piece, cells.length > 0 && cells[cells.length - 1].piece == piece ? cells[cells.length - 1].state + 1 : 0, f"{piece}: {state.name}"));
+	for piece in allPieces() {
+		Vector<ShownState> states = statesOf(plain, piece, ThemeMode.Light);
+		for (i64 i = 0; i < states.length; i += 1) {
+			cells.push(GalleryCell(piece, i, f"{piece}: {states[i].name}"));
 		}
 	}
 	return cells;

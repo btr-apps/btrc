@@ -16,7 +16,7 @@ const Tone RAISED = Tone(0xFFFFFFFF, 0x222222FF, 0x000000FF);
 const Tone HEADING = Tone(0xF3F3F3FF, 0x222222FF, 0x000000FF);
 const Tone FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF, 0x000000FF);
 const Tone ACTIVE_FILL = Tone(0xE1E1E1FF, 0x323232FF, 0x78C8FFFF);
-/// The ground of an outlined button under the pointer, one step lighter than that of a tool.
+/// The ground of an outlined button under the pointer, one step lighter than that of a tool. Held down it has the same.
 const Tone OUTLINED_FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF, 0x78C8FFFF);
 const Tone LINE = Tone(0xDADADAFF, 0x393939FF, 0xFFFFFFFF);
 const Tone ACTIVE_LINE = Tone(0xC6C6C6FF, 0x444444FF, 0x78C8FFFF);
@@ -208,7 +208,7 @@ public class SanJose extends DrawnTheme {
 				return touched(plate(part, isActive ? ACTIVE_NEGATIVE_FILL : NEGATIVE_FILL, ON_COLOR, round), part);
 			case Role.Plain:
 				Look bare = Look.bare(ink(part, TEXT)).round(Corners.all(round));
-				Look look = isActive ? plate(part, OUTLINED_FILL, ON_ACTIVE, round) : bare;
+				Look look = isActive ? plate(part, part.isPressed ? ACTIVE_FILL : OUTLINED_FILL, ON_ACTIVE, round) : bare;
 				return touched(look.bordered(firm(part, isActive ? ACTIVE_LINE : LINE)), part);
 			default:
 				// Only one thing in a window has the blue. The main button of a card or a bar is nearly black.
