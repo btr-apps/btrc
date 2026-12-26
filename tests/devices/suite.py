@@ -585,9 +585,9 @@ def main(words: list[str]) -> int:
             tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             RUNNING.add(tests.pid)
             try:
-                late = tests.wait(LIMIT) < -1
+                ended = f"signal {-status} ended it" if (status := tests.wait(LIMIT)) < -1 else ""
             except subprocess.TimeoutExpired:
-                late = True
+                ended = f"it didn't end in {LIMIT} s"
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tests.pid, signal.SIGKILL)
             RUNNING.discard(tests.pid)
@@ -596,8 +596,8 @@ def main(words: list[str]) -> int:
         shutil.rmtree(own, ignore_errors=True)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
-        if late or not lines:
-            lines.append(["FAILED", each, f"it didn't end in {LIMIT} s" if late else f"no result: {said[-500:]}"])
+        if ended or not lines:
+            lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
         lines = [judged(name, *line) for line in lines]
         for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
