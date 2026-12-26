@@ -11,6 +11,7 @@ FACTS = KEPT, CALLED, STATIC  # what it takes for some errors that a function re
 VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
 OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
 CLOSED = 16  # the same: the code that calls it closes what it gives
+CALLED_BY_C = "_tramp_"  # before a callback's name, in the name of the function that C calls for it
 CLASS = ":"  # before the class of the object that a call has, as the last of its type arguments. No type starts so
 
 
