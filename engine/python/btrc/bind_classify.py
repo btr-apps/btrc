@@ -92,11 +92,23 @@ class Classifier:
         """The range that a pointer is given as: a read-only one if C only reads there."""
         return self._mp("rangeRead" if ref.is_const else "rangeType").format(elem=elem)
 
-    def _buf_param(self, pname: str, ref: RawTypeRef, elem: str, lidx: int,
-                   len_p: RawParam) -> BoundParam:
-        rt, at = self._range(elem, ref), self._mp("addrType").format(elem=elem)
-        return BoundParam(pname, "buffer", rt, at, self._c_abi(ref), elem_type=elem, check=self._buf_elem_check(ref),
-                          paired_idx=lidx, len_type=self._int_len_type(len_p), len_c_type=self._c_abi(len_p.type))
+    def _addr(self, elem: str) -> str:
+        return self._mp("addrType").format(elem=elem)
+
+    def _handle_param(self, pname: str, ref: RawTypeRef, h: HandleSpec, is_null: bool, own: str = "borrowed",
+                      out: bool = False) -> BoundParam:
+        """A handle that a function is given, or with `out` the place where it leaves one."""
+        role, raw, elem = ("out_handle", self._addr(h.raw_type), h.raw_type) if out else ("handle", h.raw_type, "")
+        return BoundParam(pname, role, self._opt(h.name, is_null), raw, self._c_abi(ref), is_null, own, h.name,
+                          elem_type=elem)
+
+    def _with_length(self, made: BoundParam, at: int, length: RawParam) -> BoundParam:
+        """A parameter whose length C gets as another one."""
+        return replace(made, paired_idx=at, len_type=self._int_len_type(length), len_c_type=self._c_abi(length.type))
+
+    def _buf_param(self, pname: str, ref: RawTypeRef, elem: str, lidx: int, len_p: RawParam) -> BoundParam:
+        return self._with_length(BoundParam(pname, "buffer", self._range(elem, ref), self._addr(elem), self._c_abi(ref),
+                                            elem_type=elem, check=self._buf_elem_check(ref)), lidx, len_p)
 
     def _handle_hit(self, rx: re.Pattern, rule: dict[str, str], raw: str, c_tag: str) -> bool:
         return bool(rx.match(raw)) and bhand.spec_ok(rule, raw, c_tag, self.conv, self.unit, self.surf)
