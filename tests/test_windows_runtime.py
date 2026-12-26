@@ -36,6 +36,8 @@ de-DE en-US ja-JP (1, true) (0, false)
 left
 """
 OUTER = """\
+Slider true -6 dB false 40 ["-3 dB"]
+true
 Windows.UI.Xaml.Controls.ContentControl two
 of the object that was added
 1 two

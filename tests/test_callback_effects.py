@@ -135,12 +135,14 @@ void end(@closes WorkerCall worker) {
         self.assertEqual(([], ""), self.build(made.replace("END", "end").partition("\n@ui")[0]))
 
     def test_a_closure_that_c_calls_at_once_counts_where_c_gets_it(self):
-        for type, line in (("PlainCall", "run_now(call);"), ("ContextCall", "run_with(call);")):
+        for type, symbol in (("PlainCall", "run_now"), ("ContextCall", "run_with")):
             with self.subTest(type):
-                self.refused("Main.btrc", 7, "reached unguaranteed call via", f"""\tinHandler(() => {{
+                why = (f"reached unguaranteed call via main > {symbol} > {type}: C can call the closure of '{type}' then. If "
+                       'C calls it on the main thread, say thread = "ui" for that callback in btrc.toml')
+                self.refused("Main.btrc", 7, why, f"""\tinHandler(() => {{
 		{type} call = {type}(() => wait());
 		try {{
-			{line}
+			{symbol}(call);
 		}} finally {{
 			call.close();
 		}}

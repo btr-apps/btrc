@@ -112,7 +112,8 @@ void main() {
 void main() {}
 """, ["Main.btrc:2:37: E0136: 'count' forbids 'throws', reached 'throws' via count > Table.all > Vector.push",
       "Main.btrc:2:37: E0136: 'count' forbids 'allocates', reached 'allocates' via count > Table.all",
-      "Main.btrc:2:37: E0136: 'count' forbids 'blocks', reached 'blocks' via count > Table.all"])
+      "Main.btrc:2:37: E0136: 'count' forbids 'blocks', reached 'blocks' via count > Table.all: 'Table.all' is made when it's first used, "
+      "and another thread may be making it then: read it before, and give this code the object in a variable or a field"])
 
     def test_a_field_changes_if_no_other_thread_reaches_it(self):
         text = """class Node { public i32 a = 1; public i32 now() { return self.a; } }
@@ -136,7 +137,7 @@ void g() { Node first = Table.nodes[0]; first.a = 3; }
 """, ["6 7 3"])
         self.reports(text + """void c() { Table.all = [3]; }
 void main() {}
-""", ["Main.btrc:14:17: E0108: 'all' is one value for all threads, so it can't be assigned: a field of an object can"])
+""", ["Main.btrc:14:17: E0108: 'all' is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it"])
         spawns = "import Library.Core.Concurrency.Task;\n"
         self.reports(spawns + text + """i64 first() { return Table.nodes[0].now(); }
 void main() {
