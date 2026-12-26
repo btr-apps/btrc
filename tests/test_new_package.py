@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import native_sdks
 from tool_commands import STORE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,9 +23,9 @@ class NewPackage(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def command(self, *words: str) -> tuple[int, str, str]:
+    def command(self, *words: str, **environment: str) -> tuple[int, str, str]:
         done = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", *words, "--store", STORE], cwd=self.folder,
-                              env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python")}, capture_output=True, text=True)
+                              env={**os.environ, **environment, "PYTHONPATH": str(ROOT / "engine/python")}, capture_output=True, text=True)
         return done.returncode, done.stdout, done.stderr
 
     def test_an_app_and_its_test(self):
@@ -41,15 +42,25 @@ class NewPackage(unittest.TestCase):
         self.assertIn("1 passed, 0 failed", said)
 
     def test_it_is_right_on_each_system(self):
+        """For another system it needs that one's headers, and this computer may not have them."""
+        headers = {"macos": lambda _: native_sdks.apple(self, "macosx"), "ios": lambda _: native_sdks.apple(self, "iphoneos"),
+                   "windows": lambda _: native_sdks.windows(self), "android": lambda folder: native_sdks.android_app(self, folder)}
+        here = "macos" if sys.platform == "darwin" else "linux"
         self.assertEqual(self.command("new", "MyApp")[0], 0)
-        for target in ("macos", "ios", "linux", "windows", "android", "web"):
+        for target in {here: None, "web": None, **headers}:
             with self.subTest(target=target):
-                self.assertEqual(self.command("check", "MyApp", "--target", target), (0, "", ""))
+                environment = {}
+                if target not in (here, "web"):
+                    folder = self.folder / target
+                    folder.mkdir()
+                    sdk = headers[target](folder)
+                    environment = {"SDKROOT": str(sdk.root), "BTRC_CC": native_sdks._script(folder / "cc", sdk.compiler)}
+                self.assertEqual(self.command("check", "MyApp", "--target", target, **environment), (0, "", ""))
 
     def test_a_name_that_no_package_can_have_and_a_folder_that_is_there(self):
         for name in ("my-app", "myApp", "2048"):
             code, said, errors = self.command("new", name)
-            self.assertEqual((code, said), (1, ""))
+            self.assertEqual((code, said), (2, ""))
             self.assertIn(f"'{name}' can't be the name of a package", errors)
         (self.folder / "Mine").mkdir()
         code, _, errors = self.command("new", "Mine")

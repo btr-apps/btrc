@@ -3,7 +3,7 @@
 import Library.Core.Error;
 import Library.Core.Memory.Memory;
 import Library.Core.String;
-import Library.Core.Concurrency.Thread;
+import Library.Core.Concurrency.{Atomic, Thread};
 import Library.Core.Vector;
 
 /// What a program can ask about the process that it runs in.
@@ -39,11 +39,9 @@ public class Runtime {
 
 	/// How often live reload has brought newer code into this program since it started. It's -1 in a program that was built or started in
 	/// another way, whose code stays as it is.
-	@inline @noThrow @realtime public static i64 patchCount() {
-		return Runtime.patches();
+	@noThrow @realtime public static i64 patchCount() {
+		return Memory.atomicLoad(Memory.read(Memory.own<AtomicCell<i64>>(OWN_PATCHES), 0), i32(MemoryOrder.Acquire));
 	}
-
-	@realtime @native static i64 patches();
 
 	/// Returns process argument `index`, throwing `IndexError` if out of range. Argument 0 is the program.
 	///

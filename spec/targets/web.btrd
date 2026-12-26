@@ -168,7 +168,7 @@ helper cpuCountImpl;
 @emit("static {helper.livePlace}")
 helper liveAt;
 
-@emit("_Atomic(int64_t) {helper.livePatches} = -1;\n\nstatic void btrc__live_start__(void) {{\n}}")
+@emit("static void btrc__live_start__(void) {{\n}}")
 helper liveImpl;
 
 // A page's program calls the browser through one list of calls, which `spec/language/bindings.btrd` makes from Web IDL. Each

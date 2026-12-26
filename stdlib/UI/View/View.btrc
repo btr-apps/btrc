@@ -9,7 +9,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, ViewTree};
+import Library.UI.Tree.{ControlHost, LookParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
@@ -454,7 +454,7 @@ public class View {
 	}
 
 	private void takeOver(ControlHost host, Handle<View> node) {
-		Vector<Handle<View>> left = host.tree.childrenOf(node);
+		Vector<Handle<View>> left = childrenOf(host.tree, node);
 		Vector<Handle<View>> taken = [];
 		for child in self.children {
 			child.begin();
@@ -467,7 +467,7 @@ public class View {
 		for each in left {
 			host.destroySubtree(each);
 		}
-		host.refill(node, (same) => {
+		refill(host, node, (same) => {
 			self.fill(host, same);
 		});
 		self.handle = node;
@@ -478,7 +478,7 @@ public class View {
 				self.children[i].takeOver(host, taken[i]);
 			}
 		}
-		host.tree.order(node, self.children.map((child) => child.handle));
+		orderChildren(host.tree, node, self.children.map((child) => child.handle));
 	}
 
 	/// Takes the view and its children off the screen, and ends their bindings.
