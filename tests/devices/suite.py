@@ -48,7 +48,7 @@ if __name__ == "__main__" and not __package__:  # a program's script starts this
     os.environ.clear()  # what a test gives its program is for the device, and the file has what the runner itself needs here
     os.environ.update(json.loads(Path(sys.argv[3]).read_text()))
 
-from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device, preparing, script, started
+from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device, end_all_of, preparing, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing", "UI"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
@@ -120,11 +120,6 @@ def end_when_waiting() -> None:
     os._exit(WAITED)
 
 
-def end_all_of(folder: str | Path) -> None:
-    """Ends what still runs from a folder of tests. A program on the simulator isn't a child of the command that started it."""
-    subprocess.run(["pkill", "-KILL", "-f", re.escape(str(folder)) + "/"], check=False)
-
-
 @contextlib.contextmanager
 def scratch():
     """Gives a function that makes a folder for the temporary files of one class of tests. All of them are gone when this process ends. A
@@ -150,7 +145,7 @@ def scratch():
 
     def end() -> None:
         for tests in list(RUNNING):
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS says the second when all of them have just ended
                 os.killpg(tests, signal.SIGKILL)
         for made in own.read_text().splitlines():
             if Path(made).exists():
@@ -687,7 +682,7 @@ def main(words: list[str]) -> int:
                 ended = f"signal {-status} ended it" if (status := tests.wait(LIMIT)) < -1 else ""
             except subprocess.TimeoutExpired:
                 ended = f"it didn't end in {LIMIT} s"
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(tests.pid, signal.SIGKILL)
             RUNNING.discard(tests.pid)
             tests.wait()

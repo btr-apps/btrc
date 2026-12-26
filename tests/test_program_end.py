@@ -8,6 +8,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import random
 import signal
@@ -165,7 +166,7 @@ class TestProgramEnd(unittest.TestCase):
         # The tool under a name of its own only sleeps, and the test finds those of its own program and no others.
         self.sleep = Path(folder.name) / f"rest-{os.getpid()}-{random.randrange(10**9)}"
         self.sleep.symlink_to(self.tool)
-        self.addCleanup(subprocess.run, ["pkill", "-9", "-f", str(self.sleep)])
+        self.addCleanup(self.end_sleeps)
 
     def start(self, what: str, *args, inside: tuple = ()) -> subprocess.Popen:
         # A shell turns Ctrl-C off for what it starts in the background, and `nohup` the end of the terminal. This test may be such a program.
@@ -195,6 +196,11 @@ class TestProgramEnd(unittest.TestCase):
         shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "stat=", "-o", "args="], capture_output=True, text=True, check=True).stdout
         return [int(number) for number, state, args in (line.split(None, 2) for line in shown.splitlines() if len(line.split(None, 2)) == 3)
                 if str(self.sleep) in args and not args.startswith(str(self.tool)) and "Z" not in state]
+
+    def end_sleeps(self) -> None:
+        for number in self.running():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(number, signal.SIGKILL)
 
     def guards(self, program: subprocess.Popen) -> list[int]:
         shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="], capture_output=True, text=True, check=True).stdout

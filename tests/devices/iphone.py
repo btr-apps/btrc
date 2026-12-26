@@ -15,7 +15,6 @@ import hashlib
 import json
 import os
 import plistlib
-import re
 import select
 import shutil
 import signal
@@ -24,7 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import ROOT, Device, Streams, Unsettled, alone, app_of, made, preparing, taken, through, wait
+from . import ROOT, Device, Streams, Unsettled, alone, app_of, end_each, made, preparing, taken, through, wait
 
 PHONE, KIND = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType"
 MODELS = {  # `iphone` has iOS 26 and `iphone27` has iOS 27, which draws some controls in another way
@@ -166,7 +165,7 @@ class Simulator(Device):
                 wait(lambda: process.poll() is not None, timeout, room, self.picture)
             except TimeoutError:  # the program isn't a child of `simctl`
                 process.kill()
-                subprocess.run(["/usr/bin/pkill", "-KILL", "-f", f"^{re.escape(str(program))}"], check=False)
+                end_each(lambda words: words[:1] == [str(program)])
                 raise
         return process.returncode
 
