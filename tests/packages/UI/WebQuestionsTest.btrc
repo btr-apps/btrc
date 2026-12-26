@@ -1,0 +1,65 @@
+//! The question of a window as a dialog of the page. tests/test_ui_web.py presses its real keys.
+
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+import Library.Testing.UI.QuestionCheck;
+import Library.UI.Question;
+import Library.UI.View.{UI, Window};
+import UITests.WebPage;
+
+const string BUTTONS = "dialog.question:modal button";
+
+/// Opens a window with a field and waits until the page shows it.
+Window openedWindow() {
+	Window window = UI.window("Song", 420, 300).body(UI.textField(State("song"), "Name"));
+	UI.run((_commands) => [window]);
+	WebPage.waitUntil("the field", () => WebPage.count("#n0 input") == 1);
+	return window;
+}
+
+@test void eachButtonOfTheQuestionGivesItsOwnAnswer() {
+	Test.needs(TestNeed.Page);
+	Window window = openedWindow();
+	QuestionCheck check = QuestionCheck((question) => {
+		window.ask(question);
+	}, (label) => {
+		WebPage.press(label);
+	});
+	while (check.step()) {
+		Clock.sleepMillis(20);
+	}
+	Expect.equal(check.said, QuestionCheck.RIGHT);
+	Expect.equal(WebPage.count("dialog"), 0);
+}
+
+@test void aQuestionGetsOneAnswerAndTheNextOneComesAfterIt() {
+	Test.needs(TestNeed.Page);
+	Window window = openedWindow();
+	Vector<string> said = [];
+	Question first = Question("First?", "", [Answer("No", AnswerRole.Cancel), Answer("Yes")], (place) => { said.push(f"first {place}"); });
+	Question second = Question("Second?", "It can't be undone.", [Answer("Cancel", AnswerRole.Cancel), Answer("Delete", AnswerRole.Destroys)], (place) => { said.push(f"second {place}"); });
+	Question never = Question("Never?", "", [Answer("OK")], (place) => { said.push(f"never {place}"); });
+	window.ask(first);
+	window.ask(second);
+	window.ask(never);
+	never.withdraw();
+	Expect.equal(WebPage.texts(BUTTONS), ["No", "Yes"]);
+	Expect.equal(WebPage.texts(BUTTONS + ":focus"), ["Yes"]);
+	// The driver answers right after the person.
+	WebPage.press("Yes");
+	Expect.isFalse(first.answer(0));
+	Expect.equal(WebPage.texts(BUTTONS), ["Cancel", "Delete"]);
+	// Return destroys nothing.
+	Expect.equal(WebPage.texts(BUTTONS + ":focus"), ["Cancel"]);
+	Expect.equal(WebPage.attributes("dialog.question", "aria-describedby"), ["question-text"]);
+	Expect.isTrue(second.answer(1));
+	Expect.equal(said, ["first 1", "second 1"]);
+	Expect.equal(WebPage.count("dialog"), 0);
+	// One that is answered before any picture has shown it.
+	Question early = Question("Early?", "", [Answer("OK")], (place) => { said.push(f"early {place}"); });
+	window.ask(early);
+	early.answer(0);
+	Expect.equal(said.length, 3);
+	Expect.equal(WebPage.count("dialog"), 0);
+}

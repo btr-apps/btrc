@@ -8,11 +8,12 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
+import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomQuestion, DomStyle, DomText, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Question;
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
 import Library.UI.Theme;
@@ -25,10 +26,12 @@ const f64 SAME_PLACE = 0.01;
 /// A place that the browser has rounded to its pixels is less than this away from the one that it got.
 const f64 ROUNDED = 1.0;
 
-class DomBackend implements IUIBackend {
+class DomBackend implements IUIBackend, IUIQuestions {
 	private HandleMap<View, DomPeer> peers = HandleMap<View, DomPeer>();
 	const DomWindow window;
 	private const DomLook look;
+	/// What the window asks.
+	const DomQuestion question;
 	private const DomTextMeasurer measurer;
 	private const DomInput input = DomInput();
 	private const OnEvent failed;
@@ -66,6 +69,7 @@ class DomBackend implements IUIBackend {
 		self.jobs = jobs;
 		ThemeMode theme = themeOfPage();
 		self.window = DomWindow();
+		self.question = DomQuestion(self.window.root);
 		self.themeMode = theme;
 		self.systemTheme = theme;
 		Element ruler = makeBox("form", "ruler");
@@ -149,6 +153,15 @@ class DomBackend implements IUIBackend {
 	public void showWindow() {
 		self.window.show();
 		self.endFrame();
+	}
+
+	public bool showQuestion(Question question) {
+		self.question.show(question);
+		return true;
+	}
+
+	@noThrow public void closeQuestion() {
+		self.question.close();
 	}
 
 	/// A browser doesn't let a page close a window that a person has opened.
@@ -650,6 +663,9 @@ class DomBackend implements IUIBackend {
 		if (self.openSheet.isNone == self.isCovered) {
 			self.isCovered = !self.isCovered;
 			Element_setClassName(self.root, self.isCovered ? "covered" : "");
+		}
+		if (hasChanged) {
+			self.question.raise();
 		}
 		DomPeer? focused = hasChanged ? self.peers[self.focusShown] : null;
 		if (focused != null) {
