@@ -15,9 +15,10 @@ helper heapNeeded;
 @emit("4096U")
 helper heapPage;
 
-// What the heap asks of the system, with the numbers from Library.Core.Memory.HeapUnit.
-@emit("static void *btrc__heap_system__(int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__);")
-@include("stdint.h")
+// What the heap asks of the system, with the numbers from Library.Core.Memory.HeapUnit. A program without a heap of its
+// own asks for nothing.
+@emit("static void *btrc__heap_system__(int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__) {{\n\t(void)call__;\n\t(void)first__;\n\t(void)second__;\n\t(void)bytes__;\n\t(void)more__;\n\treturn NULL;\n}}")
+@include("stddef.h", "stdint.h")
 helper heapSystem;
 
 // How the heap hears that a thread has begun, that it ends, and that the process makes a copy of itself.
