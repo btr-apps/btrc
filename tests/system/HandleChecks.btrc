@@ -460,6 +460,34 @@ void checkMovingHandle(Checks check) {
 	check.that(isHeard, "a place hears of a handle that another place has just had");
 }
 
+/// Something to read comes at the moment when a call of the place says that it waits for that. Nobody reads it, and the place still hears of
+/// the end.
+void checkEndAfterUnread(Checks check) {
+	Heard heard = Heard();
+	Poller poller = Poller(1, (place, ready) => heard.note(ready));
+	i64 lost = 0;
+	try {
+		PollPlace place = poller.place(0);
+		for (i64 round = 0; round < ROUNDS && lost == 0; round += 1) {
+			withEnds("a socket", (ends) => {
+				i64 hadReads = heard.reads.get();
+				i64 hadEnds = heard.ends.get();
+				place.watch(ends.reader.handle);
+				heard.askForRead(place);
+				say(ends.writer, "abc");
+				heard.askForRead(place);
+				lost += grows(heard.reads, hadReads) ? 0 : 1;
+				ends.writer.close();
+				lost += grows(heard.ends, hadEnds) ? 0 : 1;
+				place.unwatch();
+			});
+		}
+	} finally {
+		poller.close();
+	}
+	check.that(lost == 0, "a place that leaves something unread hears of the end every time");
+}
+
 /// A handle that can't be watched, and one that isn't.
 void checkWrongHandles(Checks check) {
 	Poller poller = Poller(40, (place, ready) => PollInterest.Nothing);
@@ -498,5 +526,6 @@ public void checkHandles(Checks check) {
 	withEnds("a socket", (ends) => checkLaterInterest(check, ends));
 	checkClosedWhileWaiting(check);
 	checkMovingHandle(check);
+	checkEndAfterUnread(check);
 	checkWrongHandles(check);
 }
