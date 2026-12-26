@@ -115,7 +115,7 @@ class EdMultiple {
 		}
 	}
 
-	~EdMultiple() {
+	@send ~EdMultiple() {
 		self.wipe();
 	}
 
@@ -140,7 +140,7 @@ class EdMultiple {
 		return self.sum.toBytes();
 	}
 
-	@realtime void wipe() {
+	@dsp void wipe() {
 		@wipe(self.sum);
 		@wipe(self.multiples);
 	}
