@@ -196,7 +196,7 @@ public class MountainView extends DrawnTheme {
 				look = part.isOn ? self.on(part, ColorRole.Secondary, ColorRole.OnSecondary, 0.0) : self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0);
 			case Role.Quiet:
 				bool isTool = part.place == Place.Bar || part.place == Place.Field || part.place == Place.List;
-				look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
+				look = part.isOn || part.isOpen ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
 		}
 		return self.withTouch(look.round(Corners.all(self.buttonCorner(part))), part);
 	}
@@ -221,7 +221,8 @@ public class MountainView extends DrawnTheme {
 	}
 
 	public override Look searchField(Part part) {
-		Look look = self.on(part, MountainView.groundOn(part) == ColorRole.SurfaceContainer ? ColorRole.SurfaceContainerHigh : ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
+		Look look = self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
+		look.icon = self.paint(part, ColorRole.OnSurfaceVariant);
 		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
 	}
 
@@ -498,7 +499,7 @@ public class MountainView extends DrawnTheme {
 	/// Outlined at rest, and filled when what it's on is on.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		bool isFilled = part.isOn || icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop;
-		bool isSmall = piece == Piece.MenuItem || part.scale == Scale.Small || piece == Piece.Button && part.place != Place.Bar && part.scale == Scale.Regular;
+		bool isSmall = piece == Piece.MenuItem || piece == Piece.Picker || part.scale == Scale.Small || piece == Piece.Button && part.place != Place.Bar && part.scale == Scale.Regular;
 		f64 size = piece == Piece.SwitchThumb ? 16.0 : part.scale == Scale.Huge ? 32.0 : isSmall ? 20.0 : 24.0;
 		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 2.0);
 	}
@@ -539,7 +540,7 @@ public class MountainView extends DrawnTheme {
 
 	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
 	private Look withTouch(Look look, Part part) {
-		f64 strength = (part.isHovered || part.isOpen ? HOVERED : 0.0) + (part.isTarget ? DRAGGED : part.isPressed ? PRESSED : 0.0);
+		f64 strength = (part.isHovered ? HOVERED : 0.0) + (part.isTarget ? DRAGGED : part.isPressed ? PRESSED : 0.0);
 		return self.usable(self.ringed(strength > 0.0 ? look.tint(look.text.from, strength) : look, part), part);
 	}
 
