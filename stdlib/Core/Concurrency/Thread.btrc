@@ -1,6 +1,7 @@
 //! Thread: threads of the system, and the waits that everything else here sleeps in.
 
-import Library.Core.Concurrency.{Atomic, HostThreads};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.{Error, String};
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
 
@@ -13,7 +14,8 @@ public class Thread {
 
 	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,
 	/// so the caller looks at `cell` again. Returns how much of `nanos` is left, and 0 if the time ran out. `I64_MAX` is no
-	/// limit. Then the result is below 0 on a system without threads, where nothing could wake this one.
+	/// limit. The result is below 0 where nothing can wait: in a page without threads. A caller that may throw throws
+	/// `cantWait` then.
 	@blocking(threadWait) @native static i64 wait(AtomicCell<i32> cell, i32 expected, i64 nanos);
 
 	/// Wakes one thread that sleeps on `cell`, or all of them.
@@ -24,9 +26,16 @@ public class Thread {
 		return Memory.read(Memory.own<i64>(OWN_PROCESSORS), 0);
 	}
 
-	/// Whether the system runs threads beside this one. A browser doesn't: a task runs where it is started.
+	/// Whether the system runs threads beside this one. A page in a browser has none, unless the program was built for a processor
+	/// with threads: a task runs where it is started.
 	@inline @noThrow @realtime @send static bool runBeside() {
-		return HAS_THREADS;
+		return Memory.read(Memory.own<i64>(OWN_THREADS), 0) != 0;
+	}
+
+	/// The error of `what`, which would have to wait in a page without threads. There nobody could end the wait, and the page
+	/// would stand still meanwhile.
+	static PlatformError cantWait(string what) {
+		return PlatformError(what, kind = ErrorKind.Unsupported, detail = "this page has no threads, so nothing can wait in it");
 	}
 
 	/// A number that no other thread has while this one lives.

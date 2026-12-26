@@ -80,12 +80,12 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            chosen_flags = self.target.flags_for(self.profile)
-            if chosen_flags is None:
+            self.flags = self.target.flags_for(self.profile)
+            if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
                 raise BuildError("E0004", f"target '{self.target.name}' has no processor '{self.inputs.processor}'")
-            self.flags, self.link_flags = chosen_flags, self.target.flags_of("link", self.profile)
+            self.link_flags = self.target.flags_of("link", self.profile, self.inputs.processor)
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             saved, self.graph = self.saved_state(self.target_name, self.profile)
@@ -125,7 +125,7 @@ class Run:
             code = error.code if isinstance(error, self.failures) else "E0900"
             value = {"diagnostics": [f"error {code}: {error}"]}
             if not self.check_only and code == "E0900":  # a compiler can be faster than the check of the whole program
-                inputs = Inputs(self.package, self.inputs.language, self.target_name, self.profile, True,
+                inputs = Inputs(self.package, self.inputs.language, self.target.name, self.profile, True,
                                 self.inputs.processor)
                 check = type(self)(self.package, str(self.store.root), self.jobs, inputs, self.keep_seconds, None)
                 value["diagnostics"] = check.run(started).diagnostics or value["diagnostics"]
