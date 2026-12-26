@@ -237,16 +237,13 @@ class BindCallbackTests(unittest.TestCase):
             self.assertTrue(any("E0136" in d for d in res_alloc.diagnostics), res_alloc.diagnostics)
 
     def test_each_result_of_a_callback_without_context(self):
-        """C calls a function of the program that gives a small and a large struct, a pointer, a number or nothing, and calls it again
-        once it's closed. A struct has a template of its own, and so have a pointer and nothing."""
+        """C calls a function of the program that gives a small and a large struct, a number or nothing, and calls it again
+        once it's closed. A struct has a template of its own, and so has nothing. Only a callback of Objective-C may give an object."""
         kinds = {"small": ("small_t", "it.a * 100u + it.b"), "large": ("large_t", "it.a * 10000u + it.b * 100u + it.c"),
-                 "thing": ("thing_t *", "it == NULL ? 1u : (uint64_t)it->number"), "number": ("int64_t", "(uint64_t)(it + 100)")}
+                 "number": ("int64_t", "(uint64_t)(it + 100)")}
         hdr = (
-            "#include <stddef.h>\n#include <stdint.h>\n"
+            "#include <stdint.h>\n"
             "typedef struct { uint8_t a; uint8_t b; } small_t;\ntypedef struct { uint64_t a; uint64_t b; uint64_t c; } large_t;\n"
-            "typedef struct thing { int32_t owners; int32_t number; } thing_t;\nstatic thing_t g_one = { 1, 42 };\n"
-            "static inline thing_t *thing_ref(thing_t *it) { it->owners += 1; return it; }\n"
-            "static inline void thing_unref(thing_t *it) { it->owners -= 1; }\nstatic inline thing_t *thing_get(void) { return &g_one; }\n"
             + "".join(f"typedef {c} (*{name}_fn)(uint64_t at);\nstatic {name}_fn g_{name};\nstatic inline void set_{name}({name}_fn fn) {{ g_{name} = fn; }}\n"
                       f"static inline uint64_t ask_{name}(uint64_t at) {{ {c} it = g_{name}(at); return {gives}; }}\n" for name, (c, gives) in kinds.items())
             + "typedef void (*nothing_fn)(uint64_t at);\nstatic nothing_fn g_nothing;\nstatic inline void set_nothing(nothing_fn fn) { g_nothing = fn; }\n"
@@ -255,33 +252,30 @@ class BindCallbackTests(unittest.TestCase):
         names = [*kinds, "nothing"]
         toml = (
             '[[native.bindings]]\nmodule = "FormsApp.Raw"\nheader = ["forms.h"]\n'
-            f'symbols = ["small_t", "large_t", "thing_get", {", ".join(f"\"ask_{name}\"" for name in names)}]\n'
-            '[native.bindings.resources]\nThing = { types = ["thing_t *"], retain = "thing_ref", release = "thing_unref" }\n'
-            '[native.bindings.overrides]\nthing_get = { result = "handle:Thing" }\n'
+            f'symbols = ["small_t", "large_t", {", ".join(f"\"ask_{name}\"" for name in names)}]\n'
             + "".join(f'[[native.bindings.callbacks]]\nname = "{name.capitalize()}Call"\nthread = "caller"\ncontextless = true\nsig-type = "{name}_fn"\n'
-                      + ('result = "handle:Thing"\n' if name == "thing" else "") + ('closed-value = "-7"\n' if name == "number" else 'closed-value = "0"\n')
+                      + ('closed-value = "-7"\n' if name == "number" else 'closed-value = "0"\n')
                       + f'calls = [{{ symbol = "set_{name}", fn = "fn" }}]\n' for name in names)
         )
         main = (
             "import FormsApp.Raw;\n"
             "void main() {\n"
-            "\tThing one = thing_get();\n\tVector<u64> heard = [];\n"
+            "\tVector<u64> heard = [];\n"
             "\tSmallCall small = SmallCall((u64 at) => small_t(u8(at), u8(at + 1)));\n"
             "\tLargeCall large = LargeCall((u64 at) => large_t(at, at + 1, at + 2));\n"
-            "\tThingCall thing = ThingCall((u64 _at) => one);\n"
             "\tNumberCall number = NumberCall((u64 at) => i64(at) * 2);\n"
             "\tNothingCall nothing = NothingCall((u64 at) => {\n\t\ttry { heard.push(at); } catch (IError ignored) {}\n\t});\n"
             + "".join(f"\tset_{name}({name});\n" for name in names)
-            + '\task_nothing(5);\n\tConsole.print(f"{ask_small(7)} {ask_large(7)} {ask_thing(7)} {ask_number(7)} {heard}");\n'
+            + '\task_nothing(5);\n\tConsole.print(f"{ask_small(7)} {ask_large(7)} {ask_number(7)} {heard}");\n'
             + "".join(f"\t{name}.close();\n" for name in names)
-            + '\task_nothing(6);\n\tConsole.print(f"{ask_small(7)} {ask_large(7)} {ask_thing(7)} {ask_number(7)} {heard}");\n'
+            + '\task_nothing(6);\n\tConsole.print(f"{ask_small(7)} {ask_large(7)} {ask_number(7)} {heard}");\n'
             "}\n"
         )
         with tempfile.TemporaryDirectory(prefix="btrc-forms-") as td:
             pkg = _make_pkg(Path(td), "FormsApp", {"forms.h": hdr, "btrc.toml": toml, "Main.btrc": main})
             res, out = _run_pkg(pkg, Path(td) / "store")
         self.assertEqual(res.diagnostics, [])
-        self.assertEqual(out, "708 70809 42 114 [5]\n0 0 1 93 [5]\n")
+        self.assertEqual(out, "708 70809 114 [5]\n0 0 93 [5]\n")
 
     def test_com_sink_and_its_methods_live_c11(self):
         """Live pure ISO C11 COM IUnknown sink (multi-IID QueryInterface, AddRef/Release,
