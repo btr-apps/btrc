@@ -118,8 +118,83 @@ void main() {
 }
 """
 
+NARROW = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// How the label and the control of the row of `control` lie, and how high the row is.
+string rowOf(UISession session, View control) {
+	Handle<View> row = session.tree.parentOf(control.handle);
+	Handle<View> label = session.tree.firstChildOf(row);
+	Rect text = session.host.layout.frame.rectOf(session.tree, label) || Rect();
+	Rect place = session.host.layout.frame.rectOf(session.tree, control.handle) || Rect();
+	Rect around = session.host.layout.frame.rectOf(session.tree, row) || Rect();
+	return f"{text.bottom <= place.y ? "above" : "beside"} {i64(place.x)}+{i64(place.width)} {i64(around.height)}";
+}
+
+string scrolled(UISession session, Handle<View> scroll, View control) {
+	session.sync();
+	Rect last = session.host.layout.frame.rectOf(session.tree, control.handle) || Rect();
+	Rect place = session.host.layout.frame.rectOf(session.tree, scroll) || Rect();
+	return f"{i64(place.height)} high, content {i64(session.tree.viewportContentHeightOf(scroll))}, scrolled {i64(session.tree.viewportScrollYOf(scroll))}, switch at {i64(last.y)}";
+}
+
+void main() {
+	UISession session = UISession.headless(480, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		View device = UI.picker(commands.choice("device", "Output Device", ["Speakers", "Headphones"]));
+		View volume = UI.slider(commands.number("volume", "Volume", 0.5));
+		View name = UI.textField(commands.text("name", "Name", "Studio"));
+		View muted = UI.toggle(commands.flag("muted", "Start Muted"));
+		State<bool> hasMore = State(true);
+		View more = UI.button(commands.action("reset", "Reset", () => {})).visible(hasMore.value);
+		View form = UI.form([UI.section("Sound", [device, volume, name, muted]), more]);
+		UI.window("Settings", 480, 400).body(form).mount(session.host);
+		Vector<f64> widths = [480.0, 250.0, 236.0, 180.0, 130.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 400.0));
+			session.sync();
+			Console.print(f"{width}: picker {rowOf(session, device)}, slider {rowOf(session, volume)}, field {rowOf(session, name)}, switch {rowOf(session, muted)}");
+		}
+		Handle<View> scroll = session.tree.firstChildOf(form.handle);
+		Console.print(f"high enough: {scrolled(session, scroll, muted)}");
+		session.dispatchEvent(UISyntheticEvent.Resize(480.0, 150.0));
+		Console.print(f"low: {scrolled(session, scroll, muted)}");
+		session.dispatchEvent(UISyntheticEvent.Scroll(scroll, 0.0, 1000.0));
+		Console.print(f"at the end: {scrolled(session, scroll, muted)}");
+		hasMore.value = false;
+		Console.print(f"a section less: {scrolled(session, scroll, muted)}");
+		session.dispatchEvent(UISyntheticEvent.Resize(480.0, 400.0));
+		Console.print(f"high again: {scrolled(session, scroll, muted)}");
+	} finally {
+		session.close();
+	}
+}
+"""
+
 
 class Form(test_stdlib_ui.UiProgram):
+    def test_a_row_stacks_before_a_word_breaks_and_a_high_form_scrolls(self):
+        self.assertEqual(self._run_ui_prog(NARROW), [
+            # How the control lies to its label, where it is and how wide, and the height of its row.
+            "480: picker beside 325+125 40, slider beside 223+227 36, field beside 223+227 40, switch beside 406+44 36",
+            "250: picker beside 95+125 48, slider beside 120+100 36, field beside 120+100 40, switch beside 176+44 36",
+            "236: picker above 30+125 62, slider beside 114+92 36, field beside 114+92 40, switch beside 162+44 36",
+            "180: picker above 30+120 62, slider above 30+120 58, field above 30+120 62, switch beside 106+44 48",
+            "130: picker above 30+70 80, slider above 30+70 58, field above 30+70 62, switch beside 56+44 118",
+            "480: picker beside 325+125 40, slider beside 223+227 36, field beside 223+227 40, switch beside 406+44 36",
+            "high enough: 400 high, content 400, scrolled 0, switch at 174",
+            "low: 150 high, content 294, scrolled 0, switch at 174",
+            "at the end: 150 high, content 294, scrolled 144, switch at 30",
+            "a section less: 150 high, content 224, scrolled 74, switch at 100",
+            "high again: 400 high, content 400, scrolled 0, switch at 174"])
+
     @live_macos
     def test_a_form_looks_as_in_the_settings_of_macos(self):
         folder, made = self._build_ui_prog(SETTINGS)
