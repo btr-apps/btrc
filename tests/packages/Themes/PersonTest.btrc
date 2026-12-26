@@ -6,7 +6,7 @@ import Library.Testing.{Expect, Test};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, Move, Paint, Part, SeenColor, TextStyle};
+import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, Move, Paint, Part, Redmond, SeenColor, TextStyle};
 
 /// Glass bars, a shadow and a swing for everything, and a gray text that can't be read on a hovered plain button.
 class Loud extends DrawnTheme {
@@ -70,6 +70,23 @@ string shown(Look look) {
 	part.isEnabled = false;
 	Console.print(shown(seen.look(Piece.Button, part)));
 	Console.print(shown(seen.look(Piece.Bar, theme.part(Piece.Bar, 300.0, ThemeMode.HighContrast))));
+}
+
+@test void withMoreContrastAThemeWithAFrameHasTheRingOnlyThere() {
+	Redmond theme = Redmond();
+	Appearance seen = Appearance(theme, Person(moreContrast = true));
+	Part part = theme.part(Piece.Button, 120.0, ThemeMode.HighContrast);
+	part.isFocused = true;
+	part.isFocusFromKeys = true;
+	part.around = Piece.Button;
+	Expect.isTrue(seen.hasFocusFrame);
+	Expect.isTrue(seen.look(Piece.Button, part).ring == null, "the button has a ring beside its frame");
+	Expect.isTrue(seen.look(Piece.Focus, part).ring != null, "the frame of the button has no ring");
+	part.around = Piece.Field;
+	Expect.isTrue(seen.look(Piece.Focus, part).ring == null, "a field has a frame, though its line says that it has the focus");
+	part.around = Piece.Button;
+	part.isFocused = false;
+	Expect.isTrue(seen.look(Piece.Focus, part).ring == null, "a button without the focus has a frame");
 }
 
 @test void theOtherSettingsChangeSizesMovesAndMaterials() {
