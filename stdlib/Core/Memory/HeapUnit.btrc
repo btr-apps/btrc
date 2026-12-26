@@ -59,7 +59,8 @@ const i64 CALL_MOVE = 4;
 const i64 CALL_SLEEP = 5;
 /// Wakes a thread that sleeps there.
 const i64 CALL_WAKE = 6;
-/// Has `endThread` called with the first address, the heap of the calling thread, when that thread ends.
+/// Has `endThread` called with the first address, the heap of the calling thread, when that thread ends. It returns null if nobody
+/// will call it.
 const i64 CALL_BEGIN_THREAD = 7;
 /// Says why there is no block, which C programs find in `errno`: the first number is one of the two below. The second one
 /// is how many bytes the block should have had.

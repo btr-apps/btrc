@@ -26,30 +26,32 @@ const u64 MOST_BYTES = u64(1) << 60;
 			}
 		}
 	}
-	return allocateSlowly(bytes);
-}
-
-@noThrow Address<HeapUnit>? allocateSlowly(u64 bytes) {
-	Address<HeapUnit>? block = null;
-	if (bytes <= MOST_SHARED) {
-		Address<HeapUnit>? heap = ownHeap();
-		if (heap == null) {
-			heap = beginThread();
-		}
-		if (heap != null) {
-			block = findBlock(heap, bytes);
-		}
-	} else if (bytes <= MOST_BYTES) {
-		block = allocateSpans(bytes, SPAN_BYTES);
-	}
+	Address<HeapUnit>? block = allocateSlowly(bytes, SPAN_BYTES);
 	if (block == null) {
 		callSystem(CALL_REFUSE, null, null, NO_MEMORY, i64(bytes));
 	}
 	return block;
 }
 
-/// A block of whole spans.
-@noThrow Address<HeapUnit>? allocateSpans(u64 bytes, u64 alignment) {
+/// The same with no word to the program if there is no memory. A block of whole spans is at a multiple of `alignment`. If the system
+/// has no more memory, what the heap keeps for later can be enough.
+@noThrow Address<HeapUnit>? allocateSlowly(u64 bytes, u64 alignment) {
+	Address<HeapUnit>? block = tryToAllocate(bytes, alignment);
+	if (block == null && bytes <= MOST_BYTES) {
+		giveKept();
+		block = tryToAllocate(bytes, alignment);
+	}
+	return block;
+}
+
+@noThrow Address<HeapUnit>? tryToAllocate(u64 bytes, u64 alignment) {
+	if (bytes > MOST_BYTES) {
+		return null;
+	}
+	if (bytes <= MOST_SHARED) {
+		Address<HeapUnit>? heap = ownHeap();
+		return heap == null ? findFirstBlock(bytes) : findBlock(heap, bytes);
+	}
 	if (bytes + alignment > CHUNK_BYTES) {
 		return takeLarge(bytes, alignment);
 	}
@@ -95,8 +97,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 	if (size <= MOST_SHARED) {
 		return allocate(size);
 	}
-	// A block of 0 bytes needs a place that no other one has, so it gets a span like any other.
-	Address<HeapUnit>? block = allocateSpans(bytes == 0 ? 1 : bytes, alignment < SPAN_BYTES ? SPAN_BYTES : alignment);
+	// No shared span has such a place, so even a small block gets a whole one.
+	Address<HeapUnit>? block = allocateSlowly(bytes <= MOST_SHARED ? MOST_SHARED + 1 : bytes, alignment < SPAN_BYTES ? SPAN_BYTES : alignment);
 	if (block == null) {
 		callSystem(CALL_REFUSE, null, null, NO_MEMORY, i64(bytes));
 	}
@@ -110,7 +112,7 @@ const u64 MOST_BYTES = u64(1) << 60;
 	if (place != 0) {
 		Address<HeapUnit> header = unitAt(block, i64(place >> SPAN_BITS) * HEADER_UNITS - i64(place >> 4));
 		Address<HeapUnit>? heap = ownHeap();
-		if (heap != null && isSame(heap, linkAt(header, OWNER))) {
+		if (heap != null && isSame(heap, linkAt(header, OWNER)) && numberAt(header, NEXT) != LOCKED) {
 			if (place & 15 != 0 || isSame(block, Memory.read(header, BLOCKS).link)) {
 				endForBlock();
 			}
@@ -123,7 +125,7 @@ const u64 MOST_BYTES = u64(1) << 60;
 	}
 }
 
-/// Frees a block that isn't one of the thread's own small ones.
+/// Frees a block that isn't one of the thread's own small ones, or whose span is locked.
 @noThrow void releaseSlowly(Address<HeapUnit> block, Address<HeapUnit> header) {
 	checkBlock(block, header);
 	Address<HeapUnit>? owner = linkAt(header, OWNER);
@@ -137,7 +139,9 @@ const u64 MOST_BYTES = u64(1) << 60;
 	} else if (heap == null) {
 		// The thread has allocated nothing, or it ends. It needs no heap for this.
 		setLink(block, 0, null);
-		returnBlocks(owner, block, block);
+		returnBlocks(owner, block);
+	} else if (isSame(heap, owner)) {
+		putOwn(heap, header, block);
 	} else {
 		addToBatch(heap, owner, block, numberAt(header, OWNER));
 	}
@@ -182,9 +186,9 @@ const u64 MOST_BYTES = u64(1) << 60;
 	if (bytes <= room && (bytes > room / 2 || room == 16)) {
 		return block;
 	}
-	Address<HeapUnit>? made = allocate(bytes);
+	// A block that should only get shorter stays as it is if there is no memory, and nobody has to hear of that.
+	Address<HeapUnit>? made = bytes <= room ? allocateSlowly(bytes, SPAN_BYTES) : allocate(bytes);
 	if (made == null) {
-		// A block that should only get shorter stays as it is.
 		return bytes <= room ? block : null;
 	}
 	Memory.move(made, block, i64(((bytes < room ? bytes : room) + 15) >> 4));

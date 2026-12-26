@@ -114,7 +114,10 @@ target linux;
 // The heap of Core takes the place of the one that a C library has. glibc has a good one, and says that it's glibc.
 @emit("!defined(__GLIBC__)")
 helper heapNeeded;
-@emit("static void *btrc__heap_system__(int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__) {{\n\tswitch (call__) {{\n\tcase 0: first__ = mmap(NULL, (size_t)bytes__, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); break;\n\tcase 1: (void)munmap(first__, (size_t)bytes__); break;\n\tcase 2: first__ = madvise(first__, (size_t)bytes__, MADV_DONTNEED) == 0 ? first__ : NULL; break;\n\tcase 3: first__ = mremap(first__, (size_t)bytes__, (size_t)more__, 0); break;\n\tcase 4: first__ = mremap(first__, (size_t)bytes__, (size_t)more__, MREMAP_MAYMOVE | MREMAP_FIXED, second__); break;\n\tcase 5: (void)syscall(SYS_futex, &btrc__heap_locks__[bytes__ * 16], 128, (int32_t)more__, NULL, NULL, 0); break;\n\tdefault: (void)syscall(SYS_futex, &btrc__heap_locks__[bytes__ * 16], 129, 1, NULL, NULL, 0); break;\n\t}}\n\treturn first__ == MAP_FAILED ? NULL : first__;\n}}")
+@emit("(uint64_t)sysconf(_SC_PAGESIZE)")
+@include("stdint.h", "unistd.h")
+helper heapPage;
+@emit("static void *btrc__heap_system__(int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__) {{\n\tswitch (call__) {{\n\tcase 0: first__ = mmap(NULL, (size_t)bytes__, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); break;\n\tcase 1: first__ = munmap(first__, (size_t)bytes__) == 0 ? first__ : NULL; break;\n\tcase 2: first__ = madvise(first__, (size_t)bytes__, MADV_DONTNEED) == 0 ? first__ : NULL; break;\n\tcase 3: first__ = mremap(first__, (size_t)bytes__, (size_t)more__, 0); break;\n\tcase 4: first__ = mremap(first__, (size_t)bytes__, (size_t)more__, MREMAP_MAYMOVE | MREMAP_FIXED, second__); break;\n\tcase 5: (void)syscall(SYS_futex, &btrc__heap_locks__[bytes__ * 16], 128, (int32_t)more__, NULL, NULL, 0); break;\n\tdefault: (void)syscall(SYS_futex, &btrc__heap_locks__[bytes__ * 16], 129, 1, NULL, NULL, 0); break;\n\t}}\n\treturn first__ == MAP_FAILED ? NULL : first__;\n}}")
 @include("stddef.h", "stdint.h", "sys/mman.h", "sys/syscall.h", "unistd.h")
 helper heapSystem;
 @emit("{helper.heapCases}")

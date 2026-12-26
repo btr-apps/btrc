@@ -323,6 +323,145 @@ static inline void leave(int64_t threads) {
 }
 """
 
+# What stays in memory after a lot was freed. Each function returns how many KB, or whether something worked.
+KEPT = """#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static void *(*volatile take)(size_t) = malloc;  /* or clang leaves pairs of malloc and free out */
+static inline int64_t held(void) {
+	long all = 0;
+	long here = 0;
+	FILE *file = fopen("/proc/self/statm", "r");
+	if (file == NULL || fscanf(file, "%ld %ld", &all, &here) != 2) { return -1; }
+	(void)fclose(file);
+	return here * (sysconf(_SC_PAGESIZE) / 1024);
+}
+/* `megabytes` in blocks of `bytes`, each of which leads to the one before. */
+static void *fill(size_t megabytes, size_t bytes) {
+	void **last = NULL;
+	for (size_t made = 0; made < megabytes << 20; made += bytes) {
+		void **next = take(bytes);
+		if (next == NULL) { break; }
+		memset(next, 1, bytes);
+		*next = last;
+		last = next;
+	}
+	return last;
+}
+static void empty(void **last) {
+	while (last != NULL) {
+		void **next = *last;
+		free(last);
+		last = next;
+	}
+}
+static inline int64_t after_own(void) {
+	int64_t before = held();
+	empty(fill(100, 64));
+	return held() - before;
+}
+static pthread_barrier_t made_all;
+static pthread_barrier_t may_end;
+static void *make_and_wait(void *to) {
+	*(void **)to = fill(30, 200);
+	(void)pthread_barrier_wait(&made_all);
+	(void)pthread_barrier_wait(&may_end);
+	return NULL;
+}
+/* Threads that make 30 MB each and wait, while this one frees it. */
+static inline int64_t after_waiting(void) {
+	pthread_t threads[4];
+	(void)pthread_barrier_init(&made_all, NULL, 2);
+	(void)pthread_barrier_init(&may_end, NULL, 5);
+	int64_t before = held();
+	for (int each = 0; each < 4; each++) {
+		void *made = NULL;
+		(void)pthread_create(&threads[each], NULL, make_and_wait, &made);
+		(void)pthread_barrier_wait(&made_all);
+		empty(made);
+	}
+	int64_t after = held() - before;
+	(void)pthread_barrier_wait(&may_end);
+	for (int each = 0; each < 4; each++) { (void)pthread_join(threads[each], NULL); }
+	return after;
+}
+/* Whether a process that may have 300 MB gets blocks of each size after it has had all of its memory in those of the one before. */
+static inline int64_t fills_again(void) {
+	(void)fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		struct rlimit most = { 300U << 20, 300U << 20 };
+		(void)setrlimit(RLIMIT_AS, &most);
+		size_t sizes[] = { 1024, 5U << 20, 100000, 40000, 5U << 20, 48, 10U << 20 };
+		for (size_t each = 0; each < sizeof sizes / sizeof sizes[0]; each++) {
+			void *last = fill(150, sizes[each]);
+			size_t made = 0;
+			for (void **block = last; block != NULL; block = *block) { made += sizes[each]; }
+			if (made < 150U << 20) { _exit(1); }
+			void *rest = fill(400, sizes[each]);
+			empty(rest);
+			empty(last);
+		}
+		_exit(0);
+	}
+	int state = 1;
+	(void)waitpid(child, &state, 0);
+	return state == 0;
+}
+static pthread_key_t again;
+static void in_each_round(void *round) {
+	free(take(100));
+	(void)pthread_setspecific(again, round);
+}
+static void *allocate_to_the_end(void *round) {
+	free(take(100));
+	(void)pthread_setspecific(again, round);
+	return NULL;
+}
+static int64_t after_threads(void) {
+	int64_t before = held();
+	for (int each = 0; each < 2000; each++) {
+		pthread_t thread;
+		(void)pthread_create(&thread, NULL, allocate_to_the_end, &again);
+		(void)pthread_join(thread, NULL);
+	}
+	return held() - before;
+}
+/* Threads that allocate in each round of what the C library does at their end. */
+static inline int64_t after_ends(void) {
+	free(take(1));
+	(void)pthread_key_create(&again, in_each_round);
+	return after_threads();
+}
+/* The same if the program had all keys before the heap could have one. */
+__attribute__((constructor)) static void take_keys(void) {
+	pthread_key_t key;
+	if (getenv("NO_KEYS") != NULL) { while (pthread_key_create(&key, NULL) == 0) {} }
+}
+"""
+
+KEEPING = """import Keeping.Raw;
+
+/// Says whether less than 32 MB are held.
+void say(string what, i64 held) {
+	string much = held < 32768 ? "little" : f"{held} KB";
+	Console.print(f"{what}: {much}");
+}
+
+void main() {
+	i64 ends = after_ends();
+	Console.print(ends < 1024 ? "threads leave nothing" : f"2,000 threads leave {ends} KB");
+	say("own blocks", after_own());
+	say("blocks of threads that wait", after_waiting());
+	Console.print(fills_again() == 1 ? "all memory again" : "no memory");
+}
+"""
+
 LEAVING = """import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
 import Library.Core.Memory.Runtime;
@@ -372,13 +511,28 @@ class Heap(unittest.TestCase):
         declared = manifest("Heaps", "Library.Core", native=True) + (
             f'\n[[native.bindings]]\nmodule = "Heaps.Raw"\nconventions = "posix"\nheader = ["raw.h"]\nsymbols = {SYMBOLS}\n'
         ).replace("'", '"')
-        for profile in ("default", "release"):
-            with self.subTest(profile):
+        for profile, *flags in (("default",), ("release",), ("release", ""), ("release", "-static")):
+            # With flags, the C library is the original musl, which says nothing of a fork to a heap that isn't its own.
+            with self.subTest(profile, flags=flags), mock.patch.dict(os.environ, native_sdks.original_musl(self, self.folder, *filter(None, flags))
+                                                                     if flags else {}):
                 program = self.program("Heaps", PROGRAM, declared, profile)
                 done = subprocess.run([program], capture_output=True, text=True, timeout=600)
                 self.assertEqual(["one thread", "several threads", "1 1 1 2", "wrong vectors: 0", "no growth",
                                   "failed after fork: 0", "6 6"], done.stdout.splitlines(), done.stderr[-2000:])
                 self.assertEqual(2, done.stderr.count("a block of memory was freed twice, or it never was one"))
+
+    def test_what_is_freed_goes_back(self):
+        (self.folder / "Keeping").mkdir()
+        (self.folder / "Keeping" / "raw.h").write_text(KEPT)
+        declared = manifest("Keeping", "Library.Core", native=True) + (
+            '\n[[native.bindings]]\nmodule = "Keeping.Raw"\nconventions = "posix"\nheader = ["raw.h"]\n'
+            'symbols = ["after_ends", "after_own", "after_waiting", "fills_again"]\n')
+        program = self.program("Keeping", KEEPING, declared, "release")
+        for more in ({}, {"NO_KEYS": "1"}):
+            with self.subTest(more):
+                done = subprocess.run([program], capture_output=True, text=True, timeout=600, env={**os.environ, **more})
+                self.assertEqual(["threads leave nothing", "own blocks: little", "blocks of threads that wait: little", "all memory again"],
+                                 done.stdout.splitlines(), done.stderr[-2000:])
 
     def test_main_returns_while_threads_allocate_and_end(self):
         """With the report of a debug build too, which looks at the objects while the threads go on."""

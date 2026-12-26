@@ -20,10 +20,10 @@ const i64 HEADER_UNITS = 4;
 const i64 OWNER = 0;
 /// The first free block, and how many are in use.
 const i64 BLOCKS = 1;
-/// The next span in a list, and how many blocks were made in this one. The others have never been touched.
+/// The next span in a list, and whether the span is locked: see ThreadHeap.
 const i64 NEXT = 2;
-/// The span before it, and how many blocks are in use when its owner wants to know: see ThreadHeap. A span with no owner has
-/// one of the four kinds below there.
+/// The span before it, and in the upper half how many blocks were made. The others have never been touched. The lower half is
+/// for ThreadHeap. A span with no owner has one of the four kinds below there.
 const i64 PREVIOUS = 3;
 
 const u64 KIND_FREE = 0;
@@ -297,9 +297,7 @@ const i64 TRIES = 8;
 	if (isWhollyFree(chunk)) {
 		goes = numberAt(heapState(), FREE_CHUNKS) > numberAt(heapState(), CHUNKS) / 8;
 		if (goes) {
-			unlistChunk(chunk);
-			addToState(CHUNKS, -1);
-			addToState(SPANS_KEPT, -Bits.popcount64(ALL_SPANS & ~numberAt(chunk, CHUNK_PREVIOUS)));
+			dropChunk(chunk);
 		} else {
 			addToState(FREE_CHUNKS, 1);
 		}
@@ -308,6 +306,36 @@ const i64 TRIES = 8;
 	if (goes) {
 		releasePages(chunk, i64(CHUNK_BYTES));
 	}
+}
+
+/// Gives all chunks back that have nothing in use.
+@noThrow void giveFreeChunks() {
+	Address<HeapUnit>? free = null;
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit>? chunk = linkAt(heapState(), lengthOf(ALL_SPANS));
+	while (chunk != null) {
+		Address<HeapUnit>? next = linkAt(chunk, CHUNK_NEXT);
+		if (isWhollyFree(chunk)) {
+			dropChunk(chunk);
+			addToState(FREE_CHUNKS, -1);
+			setLink(chunk, CHUNK_NEXT, free);
+			free = chunk;
+		}
+		chunk = next;
+	}
+	leaveLock(CHUNKS_LOCK);
+	while (free != null) {
+		Address<HeapUnit>? next = linkAt(free, CHUNK_NEXT);
+		releasePages(free, i64(CHUNK_BYTES));
+		free = next;
+	}
+}
+
+/// Takes a chunk that goes back to the system out of what the heap knows, for whoever has the lock.
+@noThrow void dropChunk(Address<HeapUnit> chunk) {
+	unlistChunk(chunk);
+	addToState(CHUNKS, -1);
+	addToState(SPANS_KEPT, -Bits.popcount64(ALL_SPANS & ~numberAt(chunk, CHUNK_PREVIOUS)));
 }
 
 /// Makes a row of `count` spans one of `wanted` where it is. Returns whether it could.
