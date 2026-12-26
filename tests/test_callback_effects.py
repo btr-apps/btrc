@@ -37,7 +37,8 @@ MANIFEST = ('[[native.bindings]]\nmodule = "Calls.Raw"\nconventions = "c"\nheade
                        '{ name = "context", c-type = "void *", role = "context" }'))
 
 # `wait` blocks, and `Slow` does when it ends. What `inHandler` gets may not.
-SHARED = """import Library.Core.Time.{Clock, Duration};
+SHARED = """import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.{Clock, Duration};
 
 @noThrow void wait() {
 	try {
@@ -53,6 +54,12 @@ class Slow {
 	~Slow() {
 		wait();
 	}
+}
+
+class Step {
+	const Atomic<i64> at = Atomic<i64>(0);
+
+	Step() {}
 }
 
 void inHandler(@ui Function<void()> work) {
@@ -149,7 +156,7 @@ void end(@closes WorkerCall worker) {
             "\nPlainCall third() {\n\treturn PlainCall(() => wait());\n}\n"))
 
     def test_a_function_that_calls_what_c_has_kept_counts_as_a_call_of_the_closure(self):
-        self.refused("Main.btrc", 9, "reached unguaranteed call via", """\tPlainCall call = PlainCall(() => wait());
+        self.refused("Main.btrc", 8, "reached unguaranteed call via", """\tPlainCall call = PlainCall(() => wait());
 	try {
 		keep_call(call);
 		inHandler(() => {
@@ -169,32 +176,36 @@ void end(@closes WorkerCall worker) {
         for type, run in (("PlainCall", "run_now"), ("ContextCall", "run_with")):
             with self.subTest(type):
                 self.assertEqual(([], "closed, then left"), self.build(f"""\tStep step = Step();
-	{type} call = {type}(() => {{
-		step.at.store(1);
-		while (step.at.load() == 1) {{
+	Held held = Held();
+	held.made = {type}(() => {{
+		step.at.set(1);
+		while (step.at.get() == 1) {{
 			wait();
 		}}
 	}});
-	Thread<void> other = spawn(() => {{
-		while (step.at.load() == 0) {{
+	var other = spawn(() => {{
+		while (step.at.get() == 0) {{
 			wait();
 		}}
-		stop(call);
+		stop(held);
 		Console.print("closed, then left");
-		step.at.store(2);
+		step.at.set(2);
 	}});
-	{run}(call);
+	{type}? call = held.made;
+	if (call != null) {{
+		{run}(call);
+	}}
 	other.join();
 }}
 
-@realtime void stop({type} call) {{
-	call.close();
+@realtime void stop(Held held) {{
+	held.made?.close();
 }}
 
-class Step {{
-	const Atomic<i64> at = Atomic<i64>(0);
+class Held {{
+	{type}? made = null;
 
-	Step() {{}}
+	Held() {{}}
 }}
 """))
 
