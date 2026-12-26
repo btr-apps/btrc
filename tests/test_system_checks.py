@@ -27,7 +27,10 @@ ONLY_WINE = ("FAILED a program with a long path: CreateProcessW", "FAILED proces
              "FAILED replacing a file while others read it: SetFileInformationByHandle",
              "FAILED half a surrogate pair in the name of a new file",
              "FAILED a replaced file keeps its attributes: AS, A",
-             "FAILED run in a folder that a child can't start in: no error", "FAILED spawn in a folder that a child can't start in: no error")
+             "FAILED run in a folder that a child can't start in: no error", "FAILED spawn in a folder that a child can't start in: no error",
+             # Windows tells of the end of a connection at once. Wine's server looks for it with a read that takes nothing out (`sock_poll_event` in
+             # server/sock.c), and finds it only when everything that came before has been read.
+             "FAILED a socket: the end", "FAILED a place that leaves something unread hears of the end every time")
 # Wine starts every process with the help of others, so nothing tells how much time the program itself used. This only ends a run that hangs.
 WINE_SECONDS = 900
 

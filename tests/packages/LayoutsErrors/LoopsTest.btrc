@@ -1,0 +1,12 @@
+//! A loop over an array reads it where it is stored, unless something can change it before the loop ends.
+
+class Big {
+	public u8[40000] all = [0; 40000];
+	public u8[2][20000] rows = [[0; 20000]; 2];
+	public Big() {}
+	public void set() { self.all[0] = 1; }
+	public i64 calls() { i64 sum = 0; for each in self.all { sum += each; self.set(); } return sum; } // 52: error E0103: this takes 40000 bytes, and 16384 is the most on the stack: it is copied here. Use an index, or a MemoryRange
+	public i64 row(i32 at) { i64 sum = 0; for each in self.rows[at] { sum += each; } return sum; } // 61: error E0103: this takes 20000 bytes, and 16384 is the most on the stack: it is copied here. Use an index, or a MemoryRange
+}
+
+void aLoopThatCopiesALargeArrayIsAnError() {}

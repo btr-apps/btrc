@@ -1,0 +1,32 @@
+//! Static fields that are made when a program first uses them, because their values are no data.
+
+import Library.Core.Concurrency.Task;
+
+class Node { public i32 a = 1; public i32 now() { return self.a; } }
+
+class Table {
+	public static Vector<i32> all = [1, 2];
+	public static Vector<Node> nodes = [Node()];
+	public static Vector<i32> given() { return Table.all; }
+}
+
+class Holder { public Vector<i32> all = []; }
+
+void a() { Table.all.push(3); }
+
+void b() { Vector<i32> mine = Table.all; mine[0] = 7; }
+
+void d() { Holder h = Holder(); h.all = Table.all; h.all.push(4); }
+
+void e() { Vector<i32> kept = []; var f = () => { kept = Table.all; }; f(); kept.push(1); }
+
+void f() { var get = () => Table.all; get().push(3); }
+
+void g() { Node first = Table.nodes[0]; first.a = 3; }
+
+i64 first() { return Table.nodes[0].now(); }
+
+void aFieldChangesIfNoOtherThreadReachesIt2() {
+	Task<i64> t = spawn(() => Table.given().length); // 28: error E0136: closure in 'aFieldChangesIfNoOtherThreadReachesIt2' forbids 'sharedMut', reached 'Table.all', which 'Table.given' changes via aFieldChangesIfNoOtherThreadReachesIt2 > Table.given > Table.all
+	i64 n = t.join() + spawn(() => first()).join(); // 33: error E0136: closure in 'aFieldChangesIfNoOtherThreadReachesIt2' forbids 'sharedMut', reached 'Table.nodes', which 'g' changes via aFieldChangesIfNoOtherThreadReachesIt2 > first > Table.nodes
+}

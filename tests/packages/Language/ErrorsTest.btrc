@@ -1,4 +1,4 @@
-//! Moved from test_errors.Errors.
+//! throw, try/catch/finally, checked / and %, Storage/Vector/string errors, and `as Type?`.
 
 import Library.Testing.Test;
 
@@ -16,6 +16,7 @@ i64 pick(Vector<i64> numbers, i64 at) {
 	return found + failed + call + old + temporary;
 }
 
+/// The target writes `failed__1` and `call__1` beside a call that can throw.
 @test void aProgramSOwnFailedAndCallAreApartFromThoseOfACallThatThrows() {
 	Test.prints(["49"]);
 	Console.print(pick([4, 5], 1));

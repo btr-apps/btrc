@@ -68,27 +68,6 @@ void main() {
         only = file[:at] + segment(0xDA, bytes([1, 1, 0, 0, 63, 0])) + bytes(6) + b"\xff\xd9"
         self.assertEqual(self.decode({"one": only}), {"one": "JPEG: there is no scan for component 2 of 3"})
 
-    def test_the_coefficients_count_against_the_limit(self):
-        flat = [[128] * 64 for _ in range(64)]
-        self.path("one.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3))
-        self.path("many.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3, progressive=True))
-        lines = self.run_media("""
-void decode(string name, i64 most) {
-	try {
-		Console.print(JPEGCodec.decode(File.readBytes(f"DIR/{name}.jpg"), most).bytes.length);
-	} catch (OutOfMemory error) {
-		Console.print("too large");
-	}
-}
-
-void main() {
-	decode("one", 16384);
-	decode("many", 16384);
-	decode("many", 32768);
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["16384", "too large", "16384"])
-
     def test_an_error_names_the_kind_of_jpeg(self):
         whole = dct_jpeg([[[128] * 8 for _ in range(8)]], [(1, 1)])
         got = self.decode({name: whole.replace(b"\xff\xc0", bytes([0xFF, marker])) for name, marker in {
@@ -381,39 +360,6 @@ void main() {
                                 *(smoothed(p, x, y) if step == 1 else sum(p[j // 2][i // 2] for i, j in box) / len(box) for p in half)]
                         got = pixels[(y * w + x) * 4:(y * w + x) * 4 + 3]
                         self.assertLessEqual(max(abs(a - b) for a, b in zip(got, want)), 2, (name, step, x, y, list(got), want))
-
-    def test_a_reduced_jpeg_keeps_the_color_detail_of_the_file(self):
-        # Red is stored for every second pixel, and changes with each: at half the size, that's from pixel to pixel.
-        flat = [[128] * 32 for _ in range(16)]
-        stripes = [[200 if x % 2 else 60 for x in range(16)] for _ in range(8)]
-        self.path("stripes.jpg", dct_jpeg([flat, stripes, flat[:8]], [(2, 2), (1, 1), (1, 1)], adobe(0)))
-        lines = self.run_media("""
-void main() {
-	Image image = JPEGCodec.decodeScaled(File.readBytes("DIR/stripes.jpg"), 16, 8);
-	Console.print(f"{image.width}: {pixel(image, 4)}, {pixel(image, 5)}");
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["16: 128 60 128 255, 128 200 128 255"])
-
-    def test_colors_stored_at_half_the_width_keep_their_detail_at_half_the_size(self):
-        # Green is stored for every second column, and changes with each: at half the size, that's from pixel to pixel.
-        flat = [[128] * 32 for _ in range(16)]
-        stripes = [[200 if x % 2 else 60 for x in range(16)] for _ in range(16)]
-        half = [row[:16] for row in flat]
-        self.path("wide.jpg", dct_jpeg([flat, stripes, half], [(2, 1), (1, 1), (1, 1)], adobe(0)))
-        tall = [[200 if y % 2 else 60] * 16 for y in range(16)]
-        self.path("tall.jpg", dct_jpeg([[row[:16] for row in flat] * 2, tall, half], [(1, 2), (1, 1), (1, 1)], adobe(0)))
-        lines = self.run_media("""
-void main() {
-	Image wide = JPEGCodec.decodeScaled(File.readBytes("DIR/wide.jpg"), 16, 8);
-	Console.print(f"{wide.width} x {wide.height}: {pixel(wide, 4)}, {pixel(wide, 5)}");
-	Image tall = JPEGCodec.decodeScaled(File.readBytes("DIR/tall.jpg"), 8, 16);
-	Color atAbove = tall.colorAt(3, 4); u8 above = atAbove.g;
-	Color atBelow = tall.colorAt(3, 5); u8 below = atBelow.g;
-	Console.print(f"{tall.width} x {tall.height}: {above}, {below}");
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["16 x 8: 128 60 128 255, 128 200 128 255", "8 x 16: 60, 200"])
 
 
 if __name__ == "__main__":

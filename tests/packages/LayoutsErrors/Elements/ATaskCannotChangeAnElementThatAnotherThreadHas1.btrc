@@ -1,0 +1,9 @@
+//! A change to a part of an element: a field of it, or a call of its @mut method.
+
+struct Slot { public i64 id; @mut public void add() { self.id += 1; } }
+
+class Box { public Slot[1] slots = [Slot(1)]; }
+
+void aTaskCannotChangeAnElementThatAnotherThreadHas1() {
+	Vector<Slot> all = [Slot(1)]; Box box = Box(); spawn(() => { all[0] = Slot(2); }).join(); Console.print(all[0].id + box.slots[0].id); // 70: error E0136: closure in 'aTaskCannotChangeAnElementThatAnotherThreadHas1' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeAnElementThatAnotherThreadHas1 > Vector.operator []= > Memory.replace: another thread can use 'all' too, so leave that to an Atomic, or to @send code
+}

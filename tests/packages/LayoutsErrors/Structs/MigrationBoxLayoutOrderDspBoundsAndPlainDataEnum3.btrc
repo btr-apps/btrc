@@ -1,0 +1,11 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+import Library.Core.Collections.Array;
+
+enum Code : i32 { A = 1, B = 2 }
+
+/// sizedEnum without a 0 variant is NOT plain (zero-init would fabricate invalid variant 0).
+void migrationBoxLayoutOrderDspBoundsAndPlainDataEnum3() {
+	Array<Code> z = Array.zeroed<Code>(1); // 31: error E0103: expected a plain, found Code
+}
