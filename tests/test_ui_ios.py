@@ -46,6 +46,18 @@ class TestPhone(unittest.TestCase):
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 
+    def test_a_screen_reader_finds_each_row_also_after_its_cell_shows_another(self):
+        """It keeps the element that it stands on, whose row can go out of the window meanwhile."""
+        done = run_on("iphone", APP, [ROWS, "reader"])
+        self.assertEqual(done.exit, 0, done.output)
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "top: Row 1, Row 2",
+            "middle: only those in the window, all rows true, the row left behind says nothing",
+            "back: Row 2, the same element true",
+            "forty places: all rows true, the one left behind says nothing",
+            "top again: Row 2",
+        ], done.output)
+
 
 class TestPad(unittest.TestCase):
     @classmethod

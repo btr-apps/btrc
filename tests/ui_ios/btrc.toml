@@ -27,7 +27,7 @@ symbols = [
 	"UIApplication.sharedApplication", "UIApplication.keyWindow", "UIApplication.connectedScenes", "NSSet.allObjects",
 	"NSArray.valueForKey:", "NSArray.componentsJoinedByString:",
 	"UIView.subviews", "UIView.bounds", "UIView.isHidden", "UIView.isUserInteractionEnabled", "UIView.accessibilityLabel",
-	"UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
+	"UIView.accessibilityElements", "UIView.accessibilityTraits", "UIView.superview", "UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
 	"UIControl.sendActionsForControlEvents:", "UISwitch.isOn", "UISwitch.setOn:animated:", "UISlider.value", "UISlider.setValue:animated:",
 	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
 	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UITextField.delegate",

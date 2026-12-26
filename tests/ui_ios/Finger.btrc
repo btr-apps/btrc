@@ -49,6 +49,16 @@ void collect(UIView view, Vector<UIView> into) {
 	}
 }
 
+/// What VoiceOver reads for `element`, with "nothing" for one that has no words any more.
+string wordsOf(UIView element) {
+	string words = textFromUIKit(UIView_accessibilityLabel(element));
+	return words.isEmpty ? "nothing" : words;
+}
+
+bool isSame(UIView a, UIView b) {
+	return UIView_isDescendantOfView(a, b) && UIView_isDescendantOfView(b, a);
+}
+
 /// A text on the screen, and how far down it is.
 struct SeenText {
 	const f64 top;
@@ -172,8 +182,13 @@ struct Finger {
 			NSArray? commands = UIResponder_keyCommands(at);
 			for (u64 i = 0; commands != null && i < NSArray_count(commands); i += 1) {
 				UIMenuElement? command = NSArray_objectAtIndexedSubscript(commands, i);
-				if (command != null && textFromUIKit(UIKeyCommand_input(command)) == "\t" && UIKeyCommand_modifierFlags(command) == (isBack ? SHIFT : 0)) {
-					UIApplication_sendAction_to_from_forEvent(UIApplication_sharedApplication(), UIKeyCommand_action(command), at, command, null);
+				if (command == null) {
+					continue;
+				}
+				i64 held = UIKeyCommand_modifierFlags(command);
+				ObjcSel? action = UIKeyCommand_action(command);
+				if (action != null && textFromUIKit(UIKeyCommand_input(command)) == "\t" && held == (isBack ? SHIFT : 0)) {
+					UIApplication_sendAction_to_from_forEvent(UIApplication_sharedApplication(), action, at, command, null);
 					return;
 				}
 			}
@@ -215,6 +230,30 @@ struct Finger {
 			}
 		}
 		throw StateError("nothing scrolls");
+	}
+
+	/// The elements that VoiceOver finds in the cells of the list, from the top to the bottom. It asks for them in the same way.
+	Vector<UIView> elements() {
+		Vector<UIView> found = [];
+		for view in self.views {
+			UIView? list = UIView_superview(view);
+			if (list == null || class_getName(object_getClass(list)) != "UIScrollView") {
+				continue;
+			}
+			NSArray? inside = UIView_accessibilityElements(view);
+			for (u64 i = 0; inside != null && i < NSArray_count(inside); i += 1) {
+				UIView? each = NSArray_objectAtIndex(inside, i);
+				if (each != null) {
+					found.push(each);
+				}
+			}
+		}
+		found.sortBy((a, b) => self.topOf(a) < self.topOf(b) ? -1 : self.topOf(a) > self.topOf(b) ? 1 : 0);
+		return found;
+	}
+
+	private f64 topOf(UIView view) {
+		return UIView_convertRect_toView(view, UIView_bounds(view), self.window).origin.y;
 	}
 
 	/// The texts of all labels that begin with `start`, from the top to the bottom. The ones outside of the window aren't there.

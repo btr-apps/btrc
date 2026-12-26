@@ -1,5 +1,6 @@
 //! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says. With "windows" as its
-//! second one it opens a second window, and with "keys" it goes from control to control with Tab.
+//! second one it opens a second window, with "keys" it goes from control to control with Tab, and with "reader" it asks for the rows as
+//! VoiceOver does.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Concurrency.{MainQueue, Task};
@@ -47,6 +48,9 @@ void main() {
 	i64 count = words[1].parseI64() || 0;
 	bool hasTwo = words.contains("windows");
 	bool hasKeys = words.contains("keys");
+	bool hasReader = words.contains("reader");
+	/// The element that VoiceOver stands on.
+	UIView? stood = null;
 	State<i64> added = State(0);
 	Steps? steps = null;
 	UI.run((commands) => {
@@ -76,6 +80,42 @@ void main() {
 			() => {},
 			() => {},
 			() => { Console.print(f"> scenes: {titlesOfScenes()}"); },
+		]) : hasReader ? Steps([
+			() => {},
+			() => {
+				Vector<UIView> seen = Finger().elements();
+				UIView second = seen[1];
+				stood = second;
+				Console.print(f"> top: {wordsOf(seen[0])}, {wordsOf(second)}");
+				Finger().scroll(0.5);
+			},
+			() => {
+				UIView? kept = stood;
+				Vector<UIView> seen = Finger().elements();
+				Console.print(f"> middle: {seen.length < 40 ? "only those in the window" : "too many"}, all rows {seen.filter((each) => !wordsOf(each).startsWith("Row ")).isEmpty}, the row left behind says {kept != null ? wordsOf(kept) : "?"}");
+				Finger().scroll(0.0);
+			},
+			() => {
+				UIView? kept = stood;
+				UIView second = Finger().elements()[1];
+				Console.print(f"> back: {wordsOf(second)}, the same element {kept != null && isSame(kept, second)}");
+			},
+			() => {
+				// Each place has other rows, so their elements get more than the list keeps, and those that it drops are ended.
+				bool areRows = true;
+				for (i64 place = 1; place <= 40; place += 1) {
+					Finger().scroll(f64(place) / 40.0);
+					for each in Finger().elements() {
+						areRows = areRows && wordsOf(each).startsWith("Row ");
+					}
+				}
+				UIView? kept = stood;
+				Console.print(f"> forty places: all rows {areRows}, the one left behind says {kept != null ? wordsOf(kept) : "?"}");
+			},
+			() => {
+				Finger().scroll(0.0);
+				Console.print(f"> top again: {wordsOf(Finger().elements()[1])}");
+			},
 		]) : hasKeys ? Steps([
 			() => { Finger().focus("Name"); },
 			() => {},

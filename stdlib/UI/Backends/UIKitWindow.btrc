@@ -41,6 +41,14 @@ class UIKitWindowEvents {
 	}
 }
 
+/// What the person has chosen in the system, as `traits` say it.
+ThemeMode modeOf(UITraitCollection traits) {
+	if (UITraitCollection_accessibilityContrast(traits) == CONTRAST_HIGH) {
+		return ThemeMode.HighContrast;
+	}
+	return UITraitCollection_userInterfaceStyle(traits) == STYLE_DARK ? ThemeMode.Dark : ThemeMode.Light;
+}
+
 class UIKitWindow {
 	private const UIView win;
 	const UIKitHost host;
@@ -225,27 +233,21 @@ class UIKitWindow {
 	}
 
 	/// What the window shows: what the app has chosen, or else what the person has in the system.
-	ThemeMode theme { get => self.chosen || self.systemTheme; }
-
-	private ThemeMode systemTheme {
-		get {
-			UIWindowScene? scene = self.scene;
-			UITraitCollection traits = scene != null ? UIWindowScene_traitCollection(scene) : UITraitCollection_currentTraitCollection();
-			if (UITraitCollection_accessibilityContrast(traits) == CONTRAST_HIGH) {
-				return ThemeMode.HighContrast;
-			}
-			return UITraitCollection_userInterfaceStyle(traits) == STYLE_DARK ? ThemeMode.Dark : ThemeMode.Light;
-		}
-	}
+	ThemeMode theme { get => self.chosen || modeOf(self.traits); }
 
 	/// What decides which colors the system's own colors are now. More contrast is there in the light and in the dark appearance.
-	UITraitCollection traits { get => UIView_traitCollection(self.root); }
+	/// The controller has the new ones when it tells of a change, and the views in it get them later.
+	UITraitCollection traits { get => UIViewController_traitCollection(self.host); }
 
 	bool isDark { get => UITraitCollection_userInterfaceStyle(self.traits) == STYLE_DARK; }
 
 	/// Shows the window in `theme`, and follows the system from now on if that's what it has.
 	void setTheme(ThemeMode theme) {
-		self.chosen = theme == self.systemTheme ? null : theme;
+		if (theme == self.theme) {
+			return;
+		}
+		UIWindowScene? scene = self.scene;
+		self.chosen = scene != null && theme == modeOf(UIWindowScene_traitCollection(scene)) ? null : theme;
 		UIView_setOverrideUserInterfaceStyle(self.win, self.chosen == null ? STYLE_OF_SYSTEM : theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
 	}
 

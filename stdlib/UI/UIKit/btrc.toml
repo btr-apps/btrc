@@ -107,8 +107,8 @@ symbols = [
 	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
 	"UIResponder.pressesBegan:withEvent:",
-	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.accessibilityContrast", "UITraitCollection.currentTraitCollection",
-	"UITraitCollection.hasDifferentColorAppearanceComparedToTraitCollection:", "UIWindowScene.traitCollection", "UITraitCollection.activeAppearance", "UITraitCollection.layoutDirection",
+	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.accessibilityContrast",
+	"UITraitCollection.hasDifferentColorAppearanceComparedToTraitCollection:", "UIWindowScene.traitCollection", "UIViewController.traitCollection", "UITraitCollection.activeAppearance", "UITraitCollection.layoutDirection",
 	# The numbers and the look of a table, for forms.
 	"UITableView.alloc", "UITableView.initWithFrame:style:", "UITableView.setDataSource:", "UITableView.rectForSection:",
 	"UITableView.rectForHeaderInSection:", "UITableView.cellForRowAtIndexPath:", "UITableView.headerViewForSection:",
@@ -129,7 +129,7 @@ symbols = [
 	"UIButtonConfiguration.filledButtonConfiguration", "UIButtonConfiguration.glassButtonConfiguration",
 	"UIButtonConfiguration.prominentGlassButtonConfiguration",
 	"UIButtonConfiguration.setAttributedTitle:", "UIButtonConfiguration.attributedTitle", "UIButtonConfiguration.setTitle:", "UIButtonConfiguration.title",
-	"UIButtonConfiguration.setImage:", "UIButtonConfiguration.setImagePadding:", "UIButtonConfiguration.setIndicator:",
+	"UIButtonConfiguration.setImage:", "UIButtonConfiguration.setPreferredSymbolConfigurationForImage:", "UIImageSymbolConfiguration.configurationWithPointSize:weight:", "UIButtonConfiguration.setImagePadding:", "UIButtonConfiguration.setIndicator:",
 	"UIButtonConfiguration.setBaseForegroundColor:", "UIButtonConfiguration.setBaseBackgroundColor:",
 	"UIButtonConfiguration.setContentInsets:", "UIButtonConfiguration.contentInsets", "UIButtonConfiguration.setTitleLineBreakMode:",
 	"UILabel.new", "UILabel.setText:", "UILabel.text", "UILabel.setFont:", "UILabel.setTextColor:", "UILabel.setNumberOfLines:",
@@ -145,7 +145,7 @@ symbols = [
 	"UIImageView.new", "UIImageView.setImage:", "UIImageView.image", "UIImage.systemImageNamed:",
 	"UIFont.systemFontOfSize:", "UIFont.lineHeight", "UIFont.leading", "UIFontMetrics.defaultMetrics", "UIFontMetrics.scaledValueForValue:",
 	"UIColor.colorWithRed:green:blue:alpha:", "UIColor.clearColor", "UIColor.systemBackgroundColor", "UIColor.labelColor",
-	"UIColor.systemOrangeColor", "UIColor.secondaryLabelColor", "UIColor.systemGroupedBackgroundColor", "UIColor.systemRedColor",
+	"UIColor.systemOrangeColor", "UIColor.secondaryLabelColor", "UIColor.systemGroupedBackgroundColor", "UIColor.systemBlueColor", "UIColor.systemRedColor",
 	"UIColor.secondarySystemBackgroundColor", "UIColor.tertiarySystemBackgroundColor", "UIColor.secondarySystemGroupedBackgroundColor",
 	"UIColor.separatorColor", "UIColor.tintColor", "UIColor.whiteColor", "UIColor.systemGreenColor", "UIColor.systemGray4Color",
 	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:",
@@ -239,6 +239,7 @@ NSNotification = { types = ["NSNotification"] }
 UTType = { types = ["UTType"], retain = "CFRetain", release = "CFRelease" }
 UIFont = { types = ["UIFont"] }
 UIFontDescriptor = { types = ["UIFontDescriptor"] }
+UIImageSymbolConfiguration = { types = ["UIImageSymbolConfiguration", "UIImageConfiguration"] }
 UITouch = { types = ["UITouch"] }
 UIPress = { types = ["UIPress"] }
 UIWindowScene = { types = ["UIWindowScene", "UIScene"] }

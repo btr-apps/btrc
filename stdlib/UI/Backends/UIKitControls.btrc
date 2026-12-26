@@ -26,6 +26,9 @@ const i64 ROLE_NORMAL = 0;
 const i64 ROLE_DESTRUCTIVE = 3;
 const i64 INDICATOR_NONE = 1;
 const i64 INDICATOR_POPUP = 2;
+/// The arrow of a tree, as the lists of iOS have it.
+const f64 OPENER_POINTS = 13.0;
+const i64 SYMBOL_SEMIBOLD = 6;
 const i64 STATUS_EXPANDED = 1;
 const i64 STATUS_COLLAPSED = 2;
 const i64 FIELD_PLAIN = 0;
@@ -319,10 +322,11 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 
 /// Shows the arrow of a row that has other rows below it: down while they are open, and else the way that people read. VoiceOver says which
 /// from iOS 18 on, and what a tap does.
-void showOpener(ViewTree tree, Handle<View> handle, UIView view) {
+void showOpener(ViewTree tree, Handle<View> handle, UIView view, f64 textScale) {
 	bool isOpen = tree.isChecked(handle);
 	UIButtonConfiguration look = UIButtonConfiguration_plainButtonConfiguration();
 	UIButtonConfiguration_setImage(look, UIImage_systemImageNamed(makeNSString(isOpen ? "chevron.down" : "chevron.forward")));
+	UIButtonConfiguration_setPreferredSymbolConfigurationForImage(look, UIImageSymbolConfiguration_configurationWithPointSize_weight(OPENER_POINTS * textScale, SYMBOL_SEMIBOLD));
 	UIButtonConfiguration_setContentInsets(look, NSDirectionalEdgeInsets(0.0, 0.0, 0.0, 0.0));
 	UIButton_setConfiguration(view, look);
 	if (class_respondsToSelector(object_getClass(view), sel_registerName("setAccessibilityExpandedStatus:"))) {
@@ -461,8 +465,9 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 				showButton(tree, handle, kind, view, look, place);
 			}
 		case ControlKind.Disclosure:
-			if ((dirty & (PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
-				showOpener(tree, handle, view);
+			// A new one has only this.
+			if ((dirty & (PROP_BIT_ENABLED | PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+				showOpener(tree, handle, view, look.fonts.textScale);
 			}
 		case ControlKind.Picker:
 			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND)) != 0) {

@@ -60,20 +60,22 @@ u8 channelOf(f64 share) {
 
 /// The colors of a window as they are in one mode: those of the app's theme, and the system's for what that doesn't say.
 class InkColors {
-	private const UIView root;
 	private ThemeMode mode;
+	/// What the window shows, for more contrast, which there is in a light and in a dark window.
+	private UITraitCollection traits;
 	private Theme? theme = null;
 	private Vector<CGColor?> made = [];
 
-	/// The colors in the window whose view is `root`.
-	InkColors(UIView root, ThemeMode mode) {
-		self.root = root;
+	/// The colors in a window that has `traits` and shows `mode`.
+	InkColors(ThemeMode mode, UITraitCollection traits) {
 		self.mode = mode;
+		self.traits = traits;
 	}
 
-	/// Gives the colors of `mode` from now on, or those of the same one again after the system has got others.
-	void setMode(ThemeMode mode) {
+	/// Gives the colors of `mode` from now on, or those of the same one again after the window has got other `traits`.
+	void setMode(ThemeMode mode, UITraitCollection traits) {
 		self.mode = mode;
+		self.traits = traits;
 		self.made.clear();
 	}
 
@@ -112,9 +114,11 @@ class InkColors {
 		if (own != null) {
 			return own;
 		}
-		// Only the window knows about the contrast. It learns of another theme later than this.
-		UITraitCollection traits = self.mode == ThemeMode.HighContrast ? UIView_traitCollection(self.root) : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.mode == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
-		var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(colorForInk(ink), traits));
+		// The tint of a window is in its traits, and can still be the one that the app's theme had.
+		UIColor system = ink == Ink.Accent ? UIColor_systemBlueColor() : colorForInk(ink);
+		// The window gets the traits of another mode later than this.
+		UITraitCollection traits = self.mode == ThemeMode.HighContrast ? self.traits : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.mode == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+		var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(system, traits));
 		return Color(channelOf(red), channelOf(green), channelOf(blue), channelOf(alpha));
 	}
 

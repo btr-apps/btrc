@@ -71,7 +71,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
-		InkColors inks = InkColors(window.root, theme);
+		InkColors inks = InkColors(theme, window.traits);
 		self.inks = inks;
 		UIKitTextMeasurer measurer = UIKitTextMeasurer();
 		self.measurer = measurer;
@@ -234,7 +234,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Draws again what isn't a view of UIKit, and what has the theme's colors. The system's colors in a view follow the window.
 	private void showColors() {
-		self.inks.setMode(self.themeMode);
+		self.inks.setMode(self.themeMode, self.window.traits);
 		self.redrawCanvases();
 		self.keys.show(self.live);
 		if (self.inks.isThemed) {

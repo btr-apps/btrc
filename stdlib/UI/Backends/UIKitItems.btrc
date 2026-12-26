@@ -200,10 +200,19 @@ class UIKitItems {
 		return made;
 	}
 
-	/// An item that can be selected is something to press, and any other one is only a text.
+	/// An item that can be selected says whether it is. Any other one is a button if a press on it does something, and else a text.
 	@noThrow private u64 traitsOf(Handle<View> cell) {
 		bool? isSelected = self.itemIn(cell).isSelected;
-		return isSelected == null ? UIAccessibilityTraitStaticText() : isSelected ? UIAccessibilityTraitSelected() : 0;
+		if (isSelected != null) {
+			return isSelected ? UIAccessibilityTraitSelected() : 0;
+		}
+		UISession? session = self.session;
+		try {
+			bool isPressed = session != null && !session.isClosed && takesPress(session.host, cell);
+			return isPressed ? UIAccessibilityTraitButton() : UIAccessibilityTraitStaticText();
+		} catch (IError ignored) {
+			return 0;
+		}
 	}
 
 	@noThrow private i64 openStateOf(Handle<View> cell) {
@@ -279,12 +288,30 @@ bool hasOwnElement(ControlKind kind) {
 	return isUsedControl(kind) || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator || kind == ControlKind.Viewport || kind == ControlKind.WebView;
 }
 
+/// Whether a press on `node`, or on what is in it, does something. The controls in it have elements of their own.
+bool takesPress(ControlHost host, Handle<View> node) {
+	if (!host.tree.isValid(node) || hasOwnElement(host.tree.kindOf(node))) {
+		return false;
+	}
+	if (host.handlers[node].click != null) {
+		return true;
+	}
+	Handle<View> child = host.tree.firstChildOf(node);
+	while (host.tree.isValid(child)) {
+		if (takesPress(host, child)) {
+			return true;
+		}
+		child = host.tree.nextSiblingOf(child);
+	}
+	return false;
+}
+
 void addWords(ViewTree tree, Handle<View> node, Vector<string> words) {
 	if (!tree.isValid(node) || !tree.isVisible(node) || hasOwnElement(tree.kindOf(node))) {
 		return;
 	}
 	string name = tree.ariaLabelOf(node).trim();
-	string said = name.isEmpty && tree.kindOf(node) == ControlKind.Label ? tree.titleOf(node).trim() : name;
+	string said = name.isEmpty && tree.kindOf(node) == ControlKind.Label ? tree.textOf(node).trim() : name;
 	if (!said.isEmpty) {
 		words.push(said);
 		return;
