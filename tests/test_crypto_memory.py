@@ -225,17 +225,16 @@ void main() {
 """
 
 
-# Does what the first argument says, says that it is ready, and stays until it is killed, so that its memory can be read.
+# Does what the first argument says, says that it is ready, and stays until its input ends, so that its memory can be read.
 SECRETS = """import Library.Core.Memory.Runtime;
 import Library.Crypto.X509Key;
 import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
-import Library.Core.Time.Clock;
 import Library.System.{File, Terminal};
 
 void stay() {
 	string mark = f"this program was asked to {Runtime.arg(1)}";
 	Stdio.writeStdout("ready\\n");
-	Clock.sleepMillis(600000);
+	Stdio.readStdin(1);
 	Console.print(mark);
 }
 
@@ -261,7 +260,7 @@ X509PrivateKey readKey(string path) {
 	return key;
 }
 
-/// Keeps the key in `path` until this is killed.
+/// Keeps the key in `path` until the input ends.
 void holdKey(string path) {
 	X509PrivateKey key = readKey(path);
 	stay();
@@ -349,10 +348,10 @@ void main() {
 """
 
 
-# Makes a key, uses it, and wipes it or lets go of it as the first argument says. Then it says that it is ready and stays until it is killed.
+# Makes a key, uses it, and wipes it or lets go of it as the first argument says. Then it says that it is ready and stays until its input ends.
 FREED = """import Library.Core.Memory.Runtime;
-import Library.Core.Time.Clock;
 import Library.Crypto.Poly1305;
+import Library.System.Terminal;
 
 /// The same bytes as `freed_key` in the test. The program doesn't have them before it makes them.
 u8 keyByte(i64 seed, i64 at) {
@@ -378,8 +377,8 @@ u64 sum(MemoryRange<u8> bytes) {
 void stay(u64 total) {
 	string mark = f"this program was asked to {Runtime.arg(1)}";
 	Console.printError(f"ready {total}");
-	Clock.sleepMillis(600000);
-	Console.print(mark);
+	Stdio.readStdin(1);
+	Console.printError(mark);
 }
 
 u64 variable(i64 seed) {
@@ -454,7 +453,7 @@ def freed_key(seed: int) -> bytes:
 def memory(command: list[object], stream: str) -> Iterator[bytes]:
     """What a program has in its memory when it says on `stream` that it is ready. What isn't in there says something only if the memory
     was read, so the program holds a mark that has to be."""
-    child = subprocess.Popen([*map(str, command)], **{stream: subprocess.PIPE})
+    child = subprocess.Popen([*map(str, command)], stdin=subprocess.PIPE, **{stream: subprocess.PIPE})
     try:
         said = getattr(child, stream).readline()
         if not said.startswith(b"ready"):
@@ -467,6 +466,7 @@ def memory(command: list[object], stream: str) -> Iterator[bytes]:
         child.kill()
         child.wait()
         getattr(child, stream).close()
+        child.stdin.close()  # on another device the program goes on when this one is killed, which only started it there
 
 
 def expand(secret: bytes, label: str, length: int) -> bytes:
