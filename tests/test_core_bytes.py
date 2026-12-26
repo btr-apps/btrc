@@ -524,6 +524,60 @@ void main() {
 }
 """)
 
+    def test_fixed_arrays_at_any_address(self):
+        # Each place in and around a range that itself starts at every address: the elements are those of one read or write after the other,
+        # nothing beside them changes, and where one of them has no place, none is written.
+        code = """
+/// Tries every place for `N` elements, and returns how many were wrong.
+i64 wrongPlaces<T : bitwise, N : Number>(MemoryRange<T> range, T[N] values, Function<T(i64)> valueAt) {
+	i64 wrong = 0;
+	for (i64 at = -3; at <= range.length + 3; at += 1) {
+		for (i64 i = 0; i < range.length; i += 1) { range[i] = valueAt(i); }
+		bool isInside = at >= 0 && at + values.length <= range.length;
+		try {
+			T[N] before = range.getArray<N>(at);
+			for (i64 i = 0; i < before.length; i += 1) { wrong += before[i] == valueAt(at + i) ? 0 : 1; }
+			wrong += isInside ? 0 : 1;
+		} catch (IndexError error) {
+			wrong += isInside ? 1 : 0;
+		}
+		try {
+			range.setArray(at, values);
+			wrong += isInside ? 0 : 1;
+		} catch (IndexError error) {
+			wrong += isInside ? 1 : 0;
+		}
+		for (i64 i = 0; i < range.length; i += 1) {
+			bool isWritten = isInside && i >= at && i < at + values.length;
+			wrong += range[i] == (isWritten ? values[i - at] : valueAt(i)) ? 0 : 1;
+		}
+	}
+	return wrong;
+}
+void main() {
+	u8[16] bytes = [0; 16];
+	i16[5] words = [-1, 2, -3, 4, -5];
+	f32[4] numbers = [0.5, -1.5, 2.5, -3.5];
+	for (i64 i = 0; i < 16; i += 1) { bytes[i] = u8(200 + i); }
+	i64 wrong = 0;
+	for (i64 start = 0; start < 9; start += 1) {
+		MemoryRange<u8> memory = MemoryRange.allocate<u8>(100).sliceFrom(start);
+		wrong += wrongPlaces<u8, 16>(memory.sliceTo(40), bytes, (i64 i) => u8(i));
+		wrong += wrongPlaces<u8, 16>(memory.sliceTo(9), bytes, (i64 i) => u8(i));
+		wrong += wrongPlaces<i16, 5>(memory.sliceTo(40).viewAs<i16>(), words, (i64 i) => i16(300 + i));
+		wrong += wrongPlaces<f32, 4>(memory.sliceTo(40).viewAs<f32>(), numbers, (i64 i) => f32(i));
+	}
+	MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
+	for far in [I64_MAX, I64_MIN, I64_MAX - 15] {
+		try { none.setArray(far, bytes); wrong += 1; } catch (IndexError error) {}
+		try { none.getArray<16>(far); wrong += 1; } catch (IndexError error) {}
+	}
+	Console.print(f"wrong {wrong}");
+}
+"""
+        self.prints(["wrong 0"], code)
+        self.prints(["wrong 0"], code, "-O3")
+
     def test_copies_within_a_range_and_between_two(self):
         # All lengths and offsets of a short range, so that the regions overlap in every way, for values without
         # references, for structs, and for text, where each copy has to keep and let go of the right values.
