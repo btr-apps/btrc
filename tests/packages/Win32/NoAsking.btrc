@@ -1,0 +1,5 @@
+//! Asking where there is no Win32. No test comes to it.
+
+void useQuestions() {
+	throw StateError("only Windows has Win32");
+}

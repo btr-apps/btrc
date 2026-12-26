@@ -126,6 +126,8 @@ const i32 GWL_STYLE = -16;
 const i32 GWLP_ID = -12;
 const i32 GWLP_HWNDPARENT = -8;
 const u32 GA_ROOT = 2;
+/// The window that was opened over another one and takes input now.
+const u32 GW_ENABLEDPOPUP = 6;
 const i64 MA_NOACTIVATE = 3;
 const u64 SIZE_MINIMIZED = 1;
 const u32 PM_REMOVE = 0x0001;

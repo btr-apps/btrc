@@ -104,6 +104,10 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 			// The bar is measured before the window has its content.
 			return self.isClosed ? null : self.program.menus.answer(message, second);
 		}
+		if (message == WM_APP_ANSWER) {
+			// It also comes when the session has closed while the window asked.
+			return self.takeAnswer(session, i32(first), i32(second));
+		}
 		if (session == null) {
 			return null;
 		}
@@ -150,9 +154,6 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 					self.asking.meet(u64(second));
 				}
 				return null;
-			case WM_APP_ANSWER:
-				self.asking.end(i32(first), i32(second));
-				return 0;
 			case WM_INITMENU:
 				self.menus.prepareBar();
 				return null;
@@ -362,6 +363,18 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.asking.close();
 	}
 
+	/// Whether there is still a dialog, whose thread would never end if its window went first.
+	bool isAsking { get => self.asking.isShown; }
+
+	private i64 takeAnswer(UISession? session, i32 button, i32 error) {
+		try {
+			self.asking.end(button, error);
+		} catch (IError failed) {
+			session?.report(failed);
+		}
+		return 0;
+	}
+
 	public void closeWindow() {
 		self.window.leave();
 	}
@@ -375,7 +388,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		captureAreas(self.views.areas, self.views.scale, into);
 		HWND? dialog = self.asking.dialog;
-		if (dialog != null) {
+		if (dialog != null && IsWindowVisible(dialog) != 0) {
 			captureDialog(dialog, self.window.handle(), into);
 		}
 	}

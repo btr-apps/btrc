@@ -1,7 +1,7 @@
 //! Windows of Win32 that use themselves, on a display of Windows.
 
 import Library.Testing.{Expect, Test};
-import Win32Tests.{Look, Settings};
+import Win32Tests.{Asking, Look, Settings};
 
 @test(timeoutMs = 300000) void aSettingsWindowIsUsed() {
 	Test.needs(TestNeed.Windows);
@@ -29,6 +29,27 @@ import Win32Tests.{Look, Settings};
 		"returned"
 	]);
 	useSettings();
+}
+
+@test(timeoutMs = 300000) void aWindowAsks() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"a dialog of Windows with Löschen 1 left of Abbrechen",
+		"in the picture: true",
+		"Return: [0]",
+		"Escape: [0, 0]",
+		"the button: [0, 0, 1]",
+		"a driver before it shows: [0, 0, 1, 1]",
+		"a click and a driver at once: 5",
+		"nobody needs it: 5",
+		"each answer: Don't Save 0, Cancel 1, Save 2",
+		"in the dark it's the dialog of the library",
+		"ends",
+		"returned",
+		"the dialog has gone: true"
+	]);
+	useQuestions();
 }
 
 @test(timeoutMs = 300000) void theLookIsRight() {

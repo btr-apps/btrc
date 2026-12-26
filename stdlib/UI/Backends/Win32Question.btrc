@@ -57,6 +57,7 @@ class Win32Question {
 	private Vector<i64> order = [];
 	/// A button that the dialog has for sure.
 	private i32 anyButton = FIRST_BUTTON;
+	bool isShown { get => self.shown != null; }
 	/// The dialog, once Windows has told of it.
 	HWND? dialog { get; private set; } = null;
 
@@ -119,11 +120,12 @@ class Win32Question {
 		if (shown == null || self.dialog != null) {
 			return;
 		}
-		HWND? each = FindWindowExW(null, null, utf8ToWideNullTerminated(PLAIN_CLASS), null);
-		while (each != null && each.rawAddress() != number) {
-			each = FindWindowExW(null, each, utf8ToWideNullTerminated(PLAIN_CLASS), null);
+		HWND? dialog = GetWindow(self.owner, GW_ENABLEDPOPUP);
+		if (dialog == null || dialog.rawAddress() != number || threadOf(dialog) == threadOf(self.owner)) {
+			// It's the dialog for files, which has the thread of the window.
+			return;
 		}
-		self.dialog = each;
+		self.dialog = dialog;
 		if (!shown.isOpen) {
 			self.press();
 		}

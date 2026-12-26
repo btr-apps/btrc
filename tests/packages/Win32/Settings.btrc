@@ -56,18 +56,18 @@ class Sound {
 	}
 }
 
-/// The window of this program with `title`.
-HWND windowOf(string title) {
+/// The window of this program with `title`, once it's there. The class of a dialog is another `kind`.
+HWND windowOf(string title, string kind = "btrc") {
 	for (i64 i = 0; i < 1000; i += 1) {
 		Clock.sleepMillis(20);
-		HWND? each = FindWindowExW(null, null, utf8ToWideNullTerminated("btrc"), utf8ToWideNullTerminated(title));
+		HWND? each = FindWindowExW(null, null, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(title));
 		MemoryRange<u32> process = MemoryRange.allocate<u32>(1);
 		while (each != null) {
 			GetWindowThreadProcessId(each, process);
 			if (process[0] == GetCurrentProcessId()) {
 				return each;
 			}
-			each = FindWindowExW(null, each, utf8ToWideNullTerminated("btrc"), utf8ToWideNullTerminated(title));
+			each = FindWindowExW(null, each, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(title));
 		}
 	}
 	throw StateError("no window");

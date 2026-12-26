@@ -57,7 +57,7 @@ symbols = [
 	"CreateActCtxW", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW", "createControl",
 	"DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen",
 	"ScreenToClient", "AdjustWindowRectExForDpi", "GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW",
-	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
+	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetWindow", "GetClassNameW", "SendMessageW", "PostMessageW",
 	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
 	"ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint",
 	"EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "GetWindowDC", "GetDCEx", "ReleaseDC", "CreateCompatibleDC", "DeleteDC",
@@ -132,6 +132,7 @@ dataOf = { of = "GetWindowLongPtrW", parameters = { arg0 = "as:u64" } }
 SetParent = { status = "none", result = "nullable_handle:HWND", parameters = { arg1 = "nullable" } }
 GetAncestor = { status = "none", result = "nullable_handle:HWND" }
 GetParent = { status = "none", result = "nullable_handle:HWND" }
+GetWindow = { status = "none", result = "nullable_handle:HWND" }
 ShutdownBlockReasonCreate = { status = "none", parameters = { arg1 = "wide_text" } }
 ShutdownBlockReasonDestroy = { status = "none" }
 PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
