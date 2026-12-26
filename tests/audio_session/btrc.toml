@@ -1,6 +1,6 @@
 [package]
 name = "AudioSession"
-stdlib = ["Library.Core", "Library.Audio.Devices"]
+stdlib = ["Library.Core", "Library.Audio.Devices", "Library.Audio"]
 
 # Notifications like those that iOS sends for a call and for headphones, and what the session is for.
 [[native.bindings]]

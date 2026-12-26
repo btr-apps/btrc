@@ -3,7 +3,9 @@
 
 import AudioSession.RawNotifications;
 import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioDeviceHost, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls};
+import Library.Audio.DSP.AudioMath;
 import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;
 
 class Silent implements IAudioCallback {
@@ -92,7 +94,78 @@ void shareTheSession() {
 	}
 }
 
-void main() {
+/// Counts the blocks of a microphone, and those with any sound. It keeps none of it.
+class Hearing implements IAudioCallback {
+	private const Atomic<i64> blocks;
+	private const Atomic<i64> sounds;
+
+	Hearing(Atomic<i64> blocks, Atomic<i64> sounds) {
+		self.blocks = blocks;
+		self.sounds = sounds;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		self.blocks.add(1);
+		if (block.inputs.length > 0) {
+			self.sounds.add(peakOf(block.inputs[0], block.frames) > 0.0 ? 1 : 0);
+		}
+	}
+}
+
+/// A game plays, and then a second engine wants to record. iOS has to change the session for that, and the game goes on. Only an app with
+/// a reason in its Info.plist can do this. If the Mac's user is asked for the microphone, this waits a minute for the answer.
+void recordBesideAGame() {
+	AudioDeviceHost game = AudioDeviceHost.system();
+	Atomic<i64> blocks = Atomic<i64>(0);
+	AudioStream effects = game.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Game), Counting(blocks));
+	AudioStream? voice = null;
+	try {
+		effects.start();
+		Console.print(f"{goesOn(blocks)} {category()}");
+		AudioDeviceHost recorder = AudioDeviceHost.system(records = true);
+		Console.print(category());
+		Atomic<i64> heard = Atomic<i64>(0);
+		Atomic<i64> sounds = Atomic<i64>(0);
+		voice = recorder.open(AudioStreamConfig(output = null, input = AudioEndpoint()), Hearing(heard, sounds));
+		voice.start();
+		Console.print(f"{goesOn(heard)} {goesOn(blocks)} {effects.state} {category()}");
+		i64 end = Clock.monotonicNanos() + 60000000000;
+		while (sounds.get() == 0 && Clock.monotonicNanos() < end) {
+			Clock.sleepMillis(50);
+		}
+		Console.print(f"heard something: {sounds.get() > 0}");
+		voice.close();
+		voice = null;
+		Console.print(f"{goesOn(blocks)} {effects.state}");
+	} finally {
+		voice?.close();
+		effects.close();
+	}
+}
+
+/// Asks for the microphone as an app does. If a person has decided before, iOS answers without a question.
+void askForMicrophone() {
+	AudioEngine audio = AudioEngine();
+	State<string> answer = State<string>("");
+	audio.askForMicrophone((access) => {
+		answer.value = f"{access} '{audio.microphoneFailure}'";
+	});
+	until("an answer", () => answer.value != "", () => answer.value);
+	Console.print(answer.value);
+}
+
+/// With `record` or `ask` this uses the microphone, for which the app needs a reason in its Info.plist and iOS a decision.
+void main(Vector<string> args) {
+	if (args.contains("ask")) {
+		askForMicrophone();
+	} else if (args.contains("record")) {
+		recordBesideAGame();
+	} else {
+		playThroughACall();
+	}
+}
+
+void playThroughACall() {
 	shareTheSession();
 	AudioEngine audio = AudioEngine();
 	AudioStreamControls music = audio.open(AudioStreamConfig(AudioEndpoint()), Silent());
