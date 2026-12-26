@@ -466,6 +466,65 @@ void drawUnasked(IStage stage) {
 	} finally { dev.close(); }
 }
 
+/// The width and height of the textures that `closeLarge` closes.
+const i32 LARGE = 1024;
+
+/// A use of a large texture. The second one has four samples per pixel.
+struct LargeUse {
+	string name;
+	Function<void(GPUCommandEncoder, GPUTexture, GPUTexture)> record;
+
+	LargeUse(string name, Function<void(GPUCommandEncoder, GPUTexture, GPUTexture)> record) {
+		self.name = name;
+		self.record = record;
+	}
+}
+
+/// What the program holds after the next frame.
+string heldAfterFrame(Rig rig) {
+	// Metal keeps the command buffer that has finished until the next one, so there are two.
+	for (i32 i = 0; i < 2; i += 1) {
+		GPUCommandEncoder enc = rig.dev.createCommandEncoder();
+		enc.copyBufferToBuffer(rig.words.id, 0, rig.pixels.id, 0, 64);
+		rig.dev.queue.submit(enc.finish());
+		rig.dev.queue.waitIdle();
+	}
+	return held(rig);
+}
+
+/// Closes large textures right after each kind of use, and prints whether the driver has them all back after the next frame. No later use
+/// comes in between that could push them out of a backend's records.
+void closeLarge(Rig rig) {
+	GPUDevice dev = rig.dev;
+	TextureRegion small = TextureRegion(rig.mips.id, 0, 0, N, N);
+	Vector<LargeUse> uses = [
+		LargeUse("a pass", (enc, large, smooth) => { enc.beginRenderPass(ColorAttachmentDesc(large.id)); enc.endRenderPass(); }),
+		LargeUse("a resolve", (enc, large, smooth) => { enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(smooth.id, resolveTargetId = large.id)])); enc.endRenderPass(); }),
+		LargeUse("a copy from a buffer", (enc, large, smooth) => enc.copyBufferToTexture(BufferRows(rig.words.id, 0, 256), TextureRegion(large.id, 0, 0, N, N))),
+		LargeUse("a copy to a buffer", (enc, large, smooth) => enc.copyTextureToBuffer(TextureRegion(large.id, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256))),
+		LargeUse("a copy from a texture", (enc, large, smooth) => enc.copyTextureToTexture(small, TextureRegion(large.id, 0, 0, N, N))),
+		LargeUse("a copy to a texture", (enc, large, smooth) => enc.copyTextureToTexture(TextureRegion(large.id, 0, 0, N, N), small)),
+		LargeUse("mipmaps", (enc, large, smooth) => enc.generateMipmaps(large.id))
+	];
+	driver(FAIL_ONE, 0);
+	// In the first round the backend makes what it keeps for later.
+	for (i32 round = 0; round < 2; round += 1) {
+		for use in uses {
+			string before = heldAfterFrame(rig);
+			GPUTexture large = dev.createTexture(LARGE, LARGE, GPUFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3); try {
+			GPUTexture smooth = dev.createTextureWithDesc(GPUTextureDesc(LARGE, LARGE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				use.record(enc, large, smooth);
+				dev.queue.submit(enc.finish());
+			} finally { smooth.close(); } } finally { large.close(); }
+			string after = heldAfterFrame(rig);
+			if (round > 0) {
+				Console.print(after == before ? f"closed after {use.name}: ok" : f"closed after {use.name}: {after}, not {before}");
+			}
+		}
+	}
+}
+
 /// Prints how many native objects are left at the end.
 void countLeft() {
 	Console.print(f"left\\t{driver(LIVE, 0)}");
@@ -620,6 +679,13 @@ def runs_of(output: str, functions: list[str]) -> list[Run]:
     return found
 
 
+def closed_late(output: str) -> list[str]:
+    """What the program said about textures that the driver doesn't have back after the next frame."""
+    said = [line for line in output.splitlines() if line.startswith("closed after ")]
+    assert said
+    return [line for line in said if not line.endswith(": ok")]
+
+
 def not_told_of_the_loss(runs: list[Run]) -> list[Run]:
     """The runs whose device went away and whose errors aren't GPUDeviceLostError. A device that isn't open yet has none."""
     lost = [run for run in runs if run.kind == KINDS[7]]
@@ -639,7 +705,7 @@ def failing_source(rules_main: str, stage: str, kinds: str, stage_src: str = "")
     """The program that gets its shaders like `rules_main`, and its devices from the expression `stage`, whose class can
     be in `stage_src`."""
     imports = "import Library.Core.Time.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\nimport Library.GPU.Queue;\n"
-    main = f"\nvoid main() {{\n\tdrawUnasked({stage});\n\tfailEverything(() => {stage}, () => kernels(), [{kinds}]);\n\tcountLeft();\n}}\n"
+    main = f"\nvoid main() {{\n\tdrawUnasked({stage});\n\twithRig(() => {stage}, () => kernels(), (rig) => closeLarge(rig));\n\tfailEverything(() => {stage}, () => kernels(), [{kinds}]);\n\tcountLeft();\n}}\n"
     return imports + RULES_SRC + FAILING_SRC + stage_src + kernels_source(rules_main) + main
 
 

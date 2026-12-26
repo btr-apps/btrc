@@ -18,7 +18,7 @@ from unittest import mock
 
 import real_headers
 from gpu_expected import needs_gpu, no_gpu
-from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, not_told_of_the_loss, rebuild, run_tool, runs_of
+from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, closed_late, failing_source, library_for_tests, not_told_of_the_loss, rebuild, run_tool, runs_of
 from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers, vulkan_layer
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
@@ -136,6 +136,9 @@ class VulkanFailureTests(unittest.TestCase):
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertIn("unasked: ok\n", self.output)
 
+    def test_a_closed_texture_is_gone_after_the_next_frame(self):
+        self.assertEqual(closed_late(self.output), [])
+
     def test_everything_ends_with_the_device(self):
         self.assertIn("\nleft\t0\n", self.output)
 
@@ -229,6 +232,9 @@ class D3d12FailureTests(unittest.TestCase):
 
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertEqual([output.splitlines()[0] for output in self.outputs], ["unasked: ok"] * 2)
+
+    def test_a_closed_texture_is_gone_after_the_next_frame(self):
+        self.assertEqual([late for output in self.outputs for late in closed_late(output)], [])
 
     def test_everything_ends_with_the_device(self):
         self.assertEqual([output.splitlines()[-1] for output in self.outputs], ["left\t0"] * 2)
