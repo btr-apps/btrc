@@ -50,7 +50,7 @@ class Sound {
 	}
 
 	void say(string when) {
-		Console.print(f"{when}: {self.device.value}, {self.volume.text}, muted {self.muted.value}, reset {self.resets} times");
+		Console.print(f"{when}: {self.device.text}, {self.volume.text}, muted {self.muted.value}, reset {self.resets} times");
 	}
 }
 
