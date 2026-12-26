@@ -59,6 +59,9 @@ class AndroidSheet {
 		View_setBackgroundColor(shade, argbOf(look.shade));
 		View_setImportantForAccessibility(shade, NOT_SPOKEN);
 		View_setVisibility(shade, INVISIBLE());
+		// The title of the window lies over its content, and this over both. What Android draws for the shadow of a sheet isn't there then.
+		View_setElevation(shade, f32(OVER_BARS * look.density));
+		View_setOutlineProvider(shade, null);
 		AndroidView bar = View_new(look.context);
 		self.bar = bar;
 		Drawable shape = GradientDrawable_new();

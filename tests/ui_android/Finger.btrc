@@ -145,6 +145,22 @@ struct Finger {
 		return found.isEmpty ? 0.0 : f64(View_getAlpha(found[0]));
 	}
 
+	/// How well each view with `words` can be seen, from 0 to 1.
+	Vector<f64> opacitiesOf(string words) {
+		return self.views(words, BY_TEXT).map((view) => f64(View_getAlpha(view)));
+	}
+
+	/// How far down the view with `words` ends that a person sees.
+	i32 bottomOf(string words) {
+		for view in self.views(words, BY_TEXT) {
+			if (View_getAlpha(view) > 0.0) {
+				var (_left, top) = self.placeOf(view);
+				return top + View_getHeight(view);
+			}
+		}
+		throw StateError(f"nobody sees '{words}'");
+	}
+
 	/// Puts a finger on the knob of a slider, which is at the first of these parts of its way, and moves it to the others.
 	void slide(string slider, Vector<f64> parts) {
 		SeenView view = self.reach(slider);

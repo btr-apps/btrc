@@ -1,0 +1,249 @@
+//! AndroidTitleBar: the title of a window in Android's own bar, as Material shows it. A large title stands below the bar and goes up with
+//! what a person scrolls under it, and then its words are in the bar.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Interop.Android.RawAndroidApp;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidControls, AndroidLook, AndroidPeers, AndroidSheets};
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.View;
+
+/// How large Material writes a large title, and the room that it leaves above, below and beside it, in points.
+const f64 TITLE_SIZE = 28.0;
+const f64 TITLE_ABOVE = 24.0;
+const f64 TITLE_BELOW = 28.0;
+const f64 TITLE_SIDE = 16.0;
+/// A lower window has only the small title, such as that of a phone on its side.
+const f64 LEAST_HEIGHT_FOR_LARGE = 480.0;
+/// For how much of its way up the large title is seen. The one in the bar comes on the rest of it.
+const f64 LARGE_UNTIL = 0.75;
+/// How high over the content the ground of the bar lies, and the bar with the small title, in points. In Android that says what is in front.
+const f64 GROUND_OVER = 4.0;
+const f64 BAR_OVER = 5.0;
+const i32 AT_BOTTOM = 0x50;
+
+/// The bar of one window. It has no views while the window has no title to show.
+class AndroidTitleBar {
+	private const AndroidView root;
+	private AndroidLook look;
+	private string title = "";
+	private TitleBar kind = TitleBar.None;
+	/// Moves up with the content, and has the large title in it.
+	private AndroidView? ground = null;
+	private AndroidView? large = null;
+	private AndroidView? line = null;
+	/// What gives the ground its shadow, where Android has no color for a bar with content under it.
+	private ViewOutlineProvider? shadow = null;
+	/// Android's bar, which stays, with the small title.
+	private AndroidView? bar = null;
+	private AndroidView? small = null;
+	/// The size of the window and what the system covers of it, in pixels.
+	private Size window = Size();
+	private Insets edges = Insets();
+	/// The room of a large title below the bar, in pixels, or 0 for a small one.
+	private f64 largeRoom = 0.0;
+	/// How far the content is scrolled, as far as the bar goes with it, and whether it's under the bar.
+	private f64 gone = -1.0;
+	private bool isRaised = false;
+	/// The lists that begin below the bar.
+	private const Vector<Handle<View>> lists = [];
+
+	AndroidTitleBar(AndroidView root, AndroidLook look) {
+		self.root = root;
+		self.look = look;
+	}
+
+	/// Makes the bar again in the colors and with the fonts of `look`.
+	void setLook(AndroidLook look) {
+		self.look = look;
+		self.end();
+	}
+
+	/// Shows `title` in a window as large as `window`, of which the system covers `covered`, all in pixels.
+	void show(string title, TitleBar kind, Size window, Insets covered) {
+		// The keyboard changes nothing here.
+		Insets edges = Insets(covered.left, covered.top, covered.right, 0.0);
+		bool isNew = kind != self.kind || window != self.window || edges != self.edges;
+		if (!isNew && title == self.title && (kind == TitleBar.None || self.ground != null)) {
+			return;
+		}
+		self.title = title;
+		self.kind = kind;
+		self.window = window;
+		self.edges = edges;
+		if (isNew || kind == TitleBar.None) {
+			self.end();
+		}
+		if (kind == TitleBar.None) {
+			return;
+		}
+		if (self.ground == null) {
+			self.make();
+		}
+		AndroidView? large = self.large;
+		if (large != null) {
+			TextView_setText(large, title);
+		}
+		AndroidView? bar = self.bar;
+		if (bar != null) {
+			Toolbar_setTitle(bar, title);
+		}
+	}
+
+	private f64 barRoom { get => Math.round(self.look.barHeight * self.look.density); }
+
+	/// How many pixels the bar takes below what the system covers, while nothing is scrolled.
+	f64 room { get => self.kind == TitleBar.None ? 0.0 : self.barRoom + self.largeRoom; }
+
+	private void make() {
+		AndroidLook look = self.look;
+		i32 top = i32(self.edges.top + self.barRoom);
+		i32 side = i32(Math.round(TITLE_SIDE * look.density));
+		AndroidFont font = look.fontOf(TextFont(TITLE_SIZE));
+		bool isLarge = self.kind == TitleBar.Large && self.window.height >= LEAST_HEIGHT_FOR_LARGE * look.density;
+		f64 above = Math.round(TITLE_ABOVE * look.density);
+		self.largeRoom = isLarge ? above + font.lineHeight + Math.round(TITLE_BELOW * look.density) : 0.0;
+		AndroidView ground = FrameLayout_new(look.context);
+		self.ground = ground;
+		self.shadow = View_getOutlineProvider(ground);
+		View_setElevation(ground, f32(GROUND_OVER * look.density));
+		ViewGroup_addView_2(self.root, ground, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, top + i32(self.largeRoom), AT_TOP_LEFT));
+		if (isLarge) {
+			AndroidView large = makeText(look.context);
+			font.dress(large);
+			dressTitle(large, look);
+			LayoutParams place = FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, AS_LARGE_AS_CONTENT, AT_TOP_LEFT);
+			ViewGroup_MarginLayoutParams_setMargins(place, i32(self.edges.left) + side, top + i32(above), i32(self.edges.right) + side, 0);
+			ViewGroup_addView_2(ground, large, place);
+			self.large = large;
+		}
+		if (look.mode == ThemeMode.HighContrast) {
+			AndroidView line = View_new(look.context);
+			View_setBackgroundColor(line, argbOf(look.colorOf(Ink.TextPrimary)));
+			ViewGroup_addView_2(ground, line, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, i32(Math.max(1.0, look.density)), AT_BOTTOM));
+			self.line = line;
+		}
+		AndroidView bar = Toolbar_new(look.context);
+		Toolbar_setTitle(bar, self.title);
+		// Android makes the view for the title with the first one that it gets.
+		AndroidView? small = ViewGroup_getChildAt(bar, 0);
+		if (small != null) {
+			dressTitle(small, look);
+		}
+		self.small = small;
+		View_setPadding(bar, i32(self.edges.left), i32(self.edges.top), i32(self.edges.right), 0);
+		View_setElevation(bar, f32(BAR_OVER * look.density));
+		ViewGroup_addView_2(self.root, bar, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, top, AT_TOP_LEFT));
+		self.bar = bar;
+		self.readFirst();
+		self.gone = -1.0;
+		self.follow(0.0);
+	}
+
+	/// Says whether the list `node` begins below the bar.
+	void setBelow(Handle<View> node, bool isBelow) {
+		self.lists.removeWhere((each) => each == node);
+		if (isBelow) {
+			self.lists.push(node);
+		}
+		self.readFirst();
+	}
+
+	/// Has TalkBack read the title before the list below it. By itself it takes the larger one first where two views begin at the same height.
+	private void readFirst() {
+		i32 list = self.lists.isEmpty ? NO_ID : i32(self.lists[0].slot + 1);
+		for title in [self.large, self.small] {
+			if (title != null) {
+				View_setAccessibilityTraversalBefore(title, list);
+			}
+		}
+	}
+
+	/// Goes with the first list below the bar that a person sees.
+	void followLists(HandleMap<View, NodePeer> peers) {
+		if (self.ground == null) {
+			return;
+		}
+		for node in self.lists {
+			NodePeer? peer = peers[node];
+			ScrollPeer? scroll = peer != null ? peer.scroll : null;
+			if (peer != null && scroll != null && View_isShown(peer.view)) {
+				self.follow(scroll.down.shown * self.look.density);
+				return;
+			}
+		}
+		self.follow(0.0);
+	}
+
+	/// Moves with content that is scrolled `down` pixels. Nothing is laid out for it.
+	private void follow(f64 down) {
+		AndroidView? ground = self.ground;
+		f64 gone = Math.clamp(Math.round(down), 0.0, self.largeRoom);
+		bool isRaised = down > self.largeRoom;
+		if (ground == null || gone == self.gone && isRaised == self.isRaised) {
+			return;
+		}
+		bool isFirst = self.gone < 0.0;
+		if (gone != self.gone) {
+			self.gone = gone;
+			View_setTranslationY(ground, f32(-gone));
+			f64 share = self.largeRoom > 0.0 ? gone / self.largeRoom : 1.0;
+			AndroidView? large = self.large;
+			AndroidView? small = self.small;
+			if (large != null) {
+				View_setAlpha(large, f32(Math.max(0.0, 1.0 - share / LARGE_UNTIL)));
+			}
+			if (small != null) {
+				View_setAlpha(small, f32(Math.max(0.0, (share - LARGE_UNTIL) / (1.0 - LARGE_UNTIL))));
+			}
+		}
+		if (isFirst || isRaised != self.isRaised) {
+			self.isRaised = isRaised;
+			AndroidLook look = self.look;
+			Color? under = isRaised ? look.raisedBar : null;
+			View_setBackgroundColor(ground, argbOf(under || look.colorOf(Ink.Canvas)));
+			// The shadow of a view comes from its outline.
+			AndroidView? line = self.line;
+			View_setOutlineProvider(ground, isRaised && under == null ? self.shadow : null);
+			if (line != null) {
+				View_setVisibility(line, isRaised ? VISIBLE() : INVISIBLE());
+			}
+		}
+	}
+
+	/// Takes the views out of the window.
+	private void end() {
+		for view in [self.ground, self.bar] {
+			if (view != null) {
+				takeOut(view);
+			}
+		}
+		self.ground = null;
+		self.large = null;
+		self.line = null;
+		self.bar = null;
+		self.small = null;
+		self.largeRoom = 0.0;
+	}
+}
+
+/// Gives `text`, which shows the title, its color and one line. TalkBack goes by headings to it, and doesn't read the one that isn't seen.
+void dressTitle(AndroidView text, AndroidLook look) {
+	TextView_setTextColor(text, argbOf(look.colorOf(Ink.TextPrimary)));
+	TextView_setSingleLine(text, true);
+	TextUtilsTruncateAt? end = TextUtils_TruncateAt_valueOf("END");
+	if (end != null) {
+		TextView_setEllipsize(text, end);
+	}
+	View_setAccessibilityHeading(text, true);
+}
+
+/// Puts `view`, which covers the whole window, in front of the title and of what was open before.
+void bringInFront(AndroidView view, AndroidLook look) {
+	View_setOutlineProvider(view, null);
+	View_setElevation(view, f32(OVER_BARS * look.density));
+	View_bringToFront(view);
+}
