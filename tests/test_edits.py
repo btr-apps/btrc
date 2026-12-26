@@ -106,9 +106,10 @@ class Edits:
         self.chance.choice(self.modules).name = f"M{self.made}"
 
     def a_deleted_file(self) -> None:
-        self.modules.remove(gone := self.chance.choice(self.modules[1:]))
-        for each in self.users(gone):
-            each.uses.remove(gone)
+        if len(self.modules) > 2:
+            self.modules.remove(gone := self.chance.choice(self.modules[1:]))
+            for each in self.users(gone):
+                each.uses.remove(gone)
 
     def a_new_import(self) -> None:
         at = self.chance.randrange(1, len(self.modules))
