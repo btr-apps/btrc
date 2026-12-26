@@ -97,6 +97,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.isAppleShortcuts = isApple;
 		host.commands = self.commands;
 		host.isApple = isApple;
+		self.keymap.isWindows = backend.backendKind == UIBackendKind.WinUI3 || backend.backendKind == UIBackendKind.Win32;
 		self.keymap.bindShortcuts(self.commands);
 		self.takeCommands();
 		host.onUsed = () => {

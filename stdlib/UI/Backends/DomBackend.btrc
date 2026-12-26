@@ -127,6 +127,7 @@ class DomBackend implements IUIBackend {
 		self.session = session;
 		self.jobs.attach(session, self.frames);
 		if (session != null) {
+			session.keymap.isWindows = Navigator_platform().startsWith("Win");
 			self.input.start(self, self.root);
 			for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
 				DomPeer? peer = self.peers.valueAt(slot);
