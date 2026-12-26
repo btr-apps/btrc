@@ -90,6 +90,6 @@ public class PlaceRows {
 	}
 }
 
-private f32x4 vectorOf(Rect place) {
+f32x4 vectorOf(Rect place) {
 	return f32x4(f32(place.x), f32(place.y), f32(place.width), f32(place.height));
 }
