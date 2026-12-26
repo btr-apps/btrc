@@ -1,0 +1,71 @@
+//! Every look of every theme is asked for, and each text, icon and mark in it has to be readable.
+
+import Library.Image.Color;
+import Library.Testing.{Expect, Test};
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, Legibility, MountainView, Redmond, SoMa};
+
+/// Two colors with too little contrast that the maker of the original publishes so, which is why the theme keeps them.
+struct Published {
+	/// The text or the mark, and what's behind it, as a person sees them.
+	const u32 color;
+	const u32 ground;
+	/// Less than this is a fault all the same.
+	const f64 contrast;
+	const string where;
+}
+
+/// Names every pair of colors in `theme` that a person can't read. Those of `published` may stay, but not for a person who wants more contrast.
+/// One of them that no look has any more is a fault too, so the list stays true.
+void mustBeReadable(DrawnTheme theme, Vector<Published> published = []) {
+	Legibility found = Legibility(theme);
+	Vector<bool> isUsed = published.map((_pair) => false);
+	Vector<string> wrong = [];
+	for fault in found.faults {
+		bool isKnown = false;
+		for (i64 i = 0; i < published.length && fault.part.mode != ThemeMode.HighContrast; i += 1) {
+			Published pair = published[i];
+			if (fault.color == Color.hex(pair.color) && fault.ground == Color.hex(pair.ground)) {
+				isUsed[i] = true;
+				isKnown = fault.contrast >= pair.contrast;
+			}
+		}
+		if (!isKnown) {
+			wrong.push(f"  {fault.toString()}");
+		}
+	}
+	for (i64 i = 0; i < published.length; i += 1) {
+		if (!isUsed[i]) {
+			wrong.push(f"  no look has '{published[i].where}' any more, so take it out of the list");
+		}
+	}
+	Expect.isTrue(wrong.isEmpty, f"{wrong.length} faults in {found.asked} looks\n{string.join(wrong, "\n")}");
+}
+
+@test void thePlainThemeCanBeRead() {
+	mustBeReadable(DrawnTheme());
+}
+
+@test void soMaCanBeRead() {
+	mustBeReadable(SoMa());
+}
+
+@test void mountainViewCanBeRead() {
+	mustBeReadable(MountainView());
+}
+
+@test void cupertinoCanBeRead() {
+	mustBeReadable(Cupertino());
+}
+
+@test void redmondCanBeRead() {
+	mustBeReadable(Redmond());
+}
+
+@test void designDistrictCanBeRead() {
+	mustBeReadable(DesignDistrict());
+}
+
+@test void dogpatchCanBeRead() {
+	mustBeReadable(Dogpatch());
+}
