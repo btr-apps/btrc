@@ -14,6 +14,7 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 
+const u64 TOUCH_DOWN = 1 << 0;
 const u64 TOUCH_UP_INSIDE = 1 << 6;
 const u64 TOUCH_UP_OUTSIDE = 1 << 7;
 const u64 TOUCH_CANCEL = 1 << 8;

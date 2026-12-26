@@ -365,7 +365,7 @@ methods = [
 	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
 	] },
-	{ name = "onUiEnd", selector = "onUiEnd:", c-result = "void", result = "void", encoding = "v@:@", params = [
+	{ name = "onUiTouch", selector = "onUiTouch:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
 	] },
 ]

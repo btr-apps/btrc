@@ -6,7 +6,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitControls, UIKitDrawing, UIKitFrames, UIKitInput, UIKitKeys, UIKitMenus, UIKitPeers, UIKitText, UIKitWindow};
+import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitControls, UIKitDrawing, UIKitFrames, UIKitInput, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSliders, UIKitText, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -37,10 +37,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private bool isFrameWanted = false;
 	/// The field that has the keyboard, or none.
 	private Handle<View> focusShown = Handle();
-	/// The slider that moves, or none.
-	private Handle<View> sliding = Handle();
-	/// Whether it has moved since the last frame.
-	private bool hasSlid = false;
+	private const UIKitSliders sliders = UIKitSliders();
 	private Handle<View> windowNode = Handle();
 	public ThemeMode themeMode { get; private set; }
 	/// The colors that canvases draw with.
@@ -109,11 +106,21 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		UISession? session = self.live;
 		self.isFrameWanted = false;
 		if (session != null) {
-			self.endSlide(session);
+			self.restSliders(session);
 			session.showFrame(seenAt);
 		}
 		if (!self.isFrameWanted) {
 			self.frames?.stop();
+		}
+	}
+
+	private void restSliders(UISession session) {
+		try {
+			if (self.sliders.showFrame(session.host)) {
+				self.askForFrame();
+			}
+		} catch (IError error) {
+			session.report(error);
 		}
 	}
 
@@ -154,7 +161,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		// A field gets what it types from UIKit.
 		bool isTyped = !self.focusShown.isNone && !pressed.meta && !pressed.ctrl && pressed.key != "escape" && pressed.key != "tab";
-		return !isTyped && session.pressKey(pressed);
+		if (isTyped) {
+			return false;
+		}
+		self.stopSliders(session);
+		return session.pressKey(pressed);
 	}
 
 	public void setThemeMode(ThemeMode theme) {
@@ -279,7 +290,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.measurer.forget(handle);
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
-		self.sliding = self.sliding == handle ? Handle() : self.sliding;
+		self.sliders.forget(handle);
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
 		}
@@ -584,8 +595,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	// What a person does with a control.
 
-	/// Tells the session what a person has done with the control of `handle`. `isEnd` says that the finger has left it.
-	@noThrow private void use(Handle<View> handle, bool isEnd) {
+	/// Tells the session what a person has done with the control of `handle`. `isTouch` says that a finger has come to it or left it.
+	@noThrow private void use(Handle<View> handle, bool isTouch) {
 		UISession? session = self.live;
 		NodePeer? peer = self.peers[handle];
 		if (session == null || peer == null || !session.host.tree.isValid(handle)) {
@@ -594,6 +605,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		try {
 			ControlHost host = session.host;
 			UIView view = peer.view;
+			self.stopSliders(session, peer.kind == ControlKind.Slider ? handle : Handle());
 			switch (peer.kind) {
 				case ControlKind.Button:
 					host.dispatchClick(handle);
@@ -606,7 +618,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 					}
 					host.dispatchToggle(handle);
 				case ControlKind.Slider:
-					self.useSlider(host, handle, view, isEnd);
+					if (!isTouch) {
+						self.sliders.move(host, handle, view);
+					} else if (UIControl_isTracking(view)) {
+						self.sliders.begin(host, handle);
+					}
+					self.askForFrame();
 				case ControlKind.SegmentedControl:
 					i64 selected = UISegmentedControl_selectedSegmentIndex(view);
 					if (selected >= 0) {
@@ -620,34 +637,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Shows how far a slider has moved. `endSlide` finds out when it rests, and only that is a step for undo.
-	private void useSlider(ControlHost host, Handle<View> handle, UIView view, bool isEnd) {
-		if (!isEnd) {
-			self.sliding = handle;
-			self.hasSlid = true;
-			host.dispatchSlider(handle, f64(UISlider_value(view)), false);
-		}
+	/// Ends the drags of all sliders but `next`, before a person does something else.
+	private void stopSliders(UISession session, Handle<View> next = Handle()) {
+		self.sliders.stop(session.host, next);
 		self.askForFrame();
-	}
-
-	/// Ends the way of a slider in the first frame in which it hasn't moved and no finger is on it. A slider glides on after the finger
-	/// has left, and moves without one for VoiceOver, so what UIKit calls doesn't say when it rests.
-	private void endSlide(UISession session) {
-		UIView? view = self.viewOf(self.sliding);
-		if (view == null) {
-			return;
-		}
-		if (self.hasSlid) {
-			self.hasSlid = false;
-			self.askForFrame();
-		} else if (!UIControl_isTracking(view)) {
-			self.sliding = Handle();
-			try {
-				session.host.commitSlider();
-			} catch (IError error) {
-				session.report(error);
-			}
-		}
 	}
 
 	/// Selects the option of the picker `handle` whose entry a person has tapped.
@@ -658,6 +651,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		try {
 			i64? number = textOf(UIAction_identifier(entry)).parseI64();
+			self.stopSliders(session);
 			if (number != null) {
 				session.host.dispatchSelect(handle, number);
 			}
@@ -686,6 +680,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		try {
+			self.stopSliders(session);
 			session.pressKey(KeyChord(KeyName.of("return")));
 			if (!session.isClosed && session.host.focusedHandle == handle) {
 				session.host.setFocus(Handle());
@@ -801,7 +796,7 @@ void listen(UIView view, ControlKind kind, ControlCalls calls) {
 			UITextField_setDelegate(view, calls.typing);
 		case ControlKind.Slider:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
-			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiEnd:"), TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
+			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiTouch:"), TOUCH_DOWN | TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
 		case ControlKind.Switch, ControlKind.SegmentedControl:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
 		default:
