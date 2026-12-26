@@ -381,7 +381,8 @@ class Checker(Flow):
         if core.converted:
             self.convert(core)
         self.propagate(core)
-        if feature.error:  # the program's own code is what is wrong, whichever body it is in
+        # The program's own code is what is wrong, whichever body it is in. In an instance the body here is used.
+        if feature.error and not (feature.body is not None and self.table.own.get("types")):
             raise CheckError(outermost(core.word), "E0121", feature.error[0 if variable(core.values[0]) else -1])
         if feature.body is not None:
             if core.pending is not None and feature.steps is not None:

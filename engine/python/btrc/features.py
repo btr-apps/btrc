@@ -117,7 +117,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     syntax, overload, gen = ann("irreducible") or shorthand, ann("overload"), ann("synthesized")
     generated = feature.generated = next(iter(gen.words()), "") if gen is not None else ""
     added = sum(each is not None for each in (implicit, setter, gen))
-    if (syntax is None) == (added == 0) or added > 1 or (feature.body is None) != (shorthand is None or bool(error)):
+    if (syntax is None) == (added == 0) or added > 1 or (shorthand is None) != (
+            feature.body is None and not (shorthand and error)):
         raise LanguageError(f"{where} is a @reducible with a body, or an @irreducible, a @coercion, an "
                             f"@assignTarget or a @synthesized feature without one")
     feature.precedence = syntax.number("precedence") if syntax else None
