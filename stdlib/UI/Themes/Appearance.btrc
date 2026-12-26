@@ -120,6 +120,11 @@ public class Appearance {
 		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits);
 	}
 
+	/// The color of a label for `role`, or null for that of the look that it lies on. A person who wants more contrast gets the look's.
+	public Color? textColor(Piece piece, Font role, Part part) {
+		return part.isHighContrast ? null : self.theme.textColor(piece, role, part);
+	}
+
 	/// How `icon` is drawn on `piece`, as large as the person's texts are.
 	public Glyph glyph(Piece piece, IconKind icon, Part part) {
 		Glyph glyph = self.theme.glyph(piece, icon, part);

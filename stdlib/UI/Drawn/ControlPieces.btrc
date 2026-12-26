@@ -18,8 +18,18 @@ f64 shareOf(ViewTree tree, Handle<View> node) {
 	return Math.isFinite(span) && span > 0.0 && Math.isFinite(way) ? Math.clamp(way / span, 0.0, 1.0) : 0.0;
 }
 
-/// How many parts `node` is drawn from. A text and what only arranges others have none.
-i64 pieceCountOf(ViewTree tree, Handle<View> node, bool isItem) {
+/// Whether `node` lies over the content of the window: a dialog, the shade behind it, a popover or a menu.
+bool isSurface(ViewTree tree, Handle<View> node) {
+	ControlKind kind = tree.kindOf(node);
+	return kind == ControlKind.Popover || kind == ControlKind.Dialog || tree.coversWindow(node);
+}
+
+/// How many parts `node` is drawn from. A text and what only arranges others have none. `given` is what it is as an item of a list or a part of a
+/// menu, which its kind doesn't say.
+i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
+	if (given != null && given != Piece.Row) {
+		return 1;
+	}
 	switch (tree.kindOf(node)) {
 		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker, ControlKind.Section:
 			return 1;
@@ -33,7 +43,7 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, bool isItem) {
 			// The line between it and the row above.
 			return tree.isFirstChild(node) ? 0 : 1;
 		default:
-			return isItem || tree.coversWindow(node) || tree.materialOf(node) != MaterialKind.None || isPlainBox(tree, node) ? 1 : 0;
+			return given != null || tree.coversWindow(node) || tree.materialOf(node) != MaterialKind.None || isPlainBox(tree, node) ? 1 : 0;
 	}
 }
 
@@ -43,7 +53,10 @@ bool isPlainBox(ViewTree tree, Handle<View> node) {
 }
 
 /// What the part `at` of `node` is.
-Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, bool isItem) {
+Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
+	if (given != null && given != Piece.Row) {
+		return given;
+	}
 	switch (tree.kindOf(node)) {
 		case ControlKind.Window:
 			return Piece.Window;
@@ -74,7 +87,7 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, bool isItem) {
 		case ControlKind.SegmentedControl:
 			return at == 0 ? Piece.SegmentTrack : Piece.Segment;
 		default:
-			return tree.coversWindow(node) ? Piece.Shade : isItem ? Piece.Row : isPlainBox(tree, node) && tree.materialOf(node) == MaterialKind.None ? Piece.Window : pieceOfMaterial(tree.materialOf(node));
+			return tree.coversWindow(node) ? Piece.Shade : given != null ? Piece.Row : isPlainBox(tree, node) && tree.materialOf(node) == MaterialKind.None ? Piece.Window : pieceOfMaterial(tree.materialOf(node));
 	}
 }
 

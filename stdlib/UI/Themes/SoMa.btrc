@@ -77,6 +77,7 @@ public class SoMa extends DrawnTheme {
 
 	public SoMa() {
 		super();
+		self.menuPlace = MenuPlace.BelowEnd;
 		self.color(Ink.Canvas, Color.hex(GROUND.light), Color.hex(GROUND.dark));
 		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
 		self.color(Ink.Elevated, Color.hex(RAISED.light), Color.hex(RAISED.dark));
@@ -127,7 +128,7 @@ public class SoMa extends DrawnTheme {
 			case Piece.Header:
 				return Room(34.0, 10.0);
 			case Piece.Divider:
-				return Room(HAIRLINE, self.room(Piece.Row, part).padding);
+				return part.place == Place.Popover ? Room(HAIRLINE, 0.0, gap = 4.0) : Room(HAIRLINE, self.room(Piece.Row, part).padding);
 			case Piece.Bar:
 				return Room(46.0, 24.0);
 			case Piece.Sidebar:
@@ -363,6 +364,9 @@ public class SoMa extends DrawnTheme {
 
 	/// Outlines with thin lines. Only the two signs for playing and pausing are filled.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		if (piece == Piece.MenuItem && icon == IconKind.Check) {
+			return Glyph(icon, 20.0, stroke = 1.0, isAtEnd = true);
+		}
 		GlyphForm form = icon == IconKind.Play || icon == IconKind.Pause ? GlyphForm.Filled : GlyphForm.Outline;
 		return part.place == Place.Sidebar || part.scale == Scale.Small || piece == Piece.Picker || piece == Piece.SearchField ? Glyph(icon, 16.0, form, 1.25) : Glyph(icon, 20.0, form, 1.0);
 	}
