@@ -7,6 +7,8 @@ from .lexer import lex, number
 from .loader import ACCESS, TYPE, VALUE, Language
 from .parser import LEAF, MANY, NODE, Parser
 
+TYPE_TREE, VALUE_TREE = 6, 7  # where a row of a type's fields has the trees of the field's type and initial value
+
 
 def unplaced(tree: list) -> list:
     """A copy of a tree that stands nowhere in the file."""
@@ -17,80 +19,30 @@ def unplaced(tree: list) -> list:
     return [NODE, tree[1], 0, 0, [unplaced(each) for each in tree[4]]] if tree[0] == NODE else [*tree]
 
 
-def stored(loaded: Language, whole: list, name: str) -> list[tuple]:
-    """The fields that a type's tree declares, and those of its properties: who can use each, the tree of its type, its
-    name, the name that a program gives it, and the tree of its initial value if it has one."""
-    pats, fields = loaded.grammar.patterns, []
-
-    def scan(node: list, acc: str, outer_acc: str) -> None:
-        if node[0] != NODE:
-            return
-        f = pats[node[1]][0]
-        hit = next((a for a in ACCESS if f.annotation(a)), "")
-        cur, next_outer = (hit, acc) if hit else (acc, outer_acc)
-        if "Field" in f.declares and not f.annotation("variant"):
-            ps = {f.parameters[i].takes: c for i, c in zip(f.order, node[4])}
-            fn = next((c[2] for i, c in zip(f.order, node[4])
-                       if f.parameters[i].has("declares") and f.parameters[i].kind == "Field"), "")
-            if ps.get(TYPE) is not None and fn:
-                if "." not in fn:
-                    fields.append((cur, ps[TYPE], fn, fn, ps.get("value")))
-                elif len(parts := fn.split(".")) == 3 and parts[0] == name:
-                    fields.append((outer_acc, ps[TYPE], fn, parts[1], ps.get("value")))
-            return
-        for i, ch in zip(f.order, node[4]):
-            if not f.parameters[i].has("body") and f.parameters[i].takes == "code":
-                for e in (ch[1] if ch[0] == MANY else [ch]):
-                    scan(e, cur, next_outer)
-
-    scan(whole, "", "")
-    return fields
+def columns(rows: list, *places: int) -> list[list]:
+    """For each of these places the trees that all rows have there, as a list of the program: a name, or a tree."""
+    return [[MANY, [[LEAF, 0, row[at]] if isinstance(row[at], str) else unplaced(row[at]) for row in rows]]
+            for at in places]
 
 
-def memberwise_constructor(loaded: Language, whole: list, declared: dict) -> tuple[list, str]:
-    """Builds a synthesized memberwise constructor AST for a non-heap type with no explicit constructor."""
-    pats, name = loaded.grammar.patterns, declared["name"]
-    fields, cats = stored(loaded, whole, name), set(declared["categories"])
-    acc = (ACCESS[1] if any(a == ACCESS[1] for a, *_ in fields) else ACCESS[0]
-           if declared["access"] == ACCESS[0] and all(a == ACCESS[0] for a, *_ in fields) else "")
-    c_pat = next((i for i, o in enumerate(pats) if any(
-        f.annotation("constructor") and next((f.generics.get(p.kind) for p in f.parameters
-                                              if p.has("self")), None) in cats for f in o)),
-        loaded.default_constructor[1])
-    ctor_f = pats[c_pat][0]
-    p_kind = next((p.kind for p in ctor_f.parameters if p.takes == "code" and not p.has("body")
-                   and any(f.kind == p.kind and "Variable" in f.declares for f in loaded.features)), None)
-    if not fields or p_kind is None:
-        return [NODE, c_pat, 0, 0, [[LEAF, 0, name] if ctor_f.parameters[pi].has("declares") else [MANY, []]
-                                    for pi in ctor_f.order]], acc
-    sk = next(p.kind for p in ctor_f.parameters if p.has("body"))
-
-    def find(fn):
-        return next((i for i, o in enumerate(pats) if fn(o[0])), None)
-
-    p_pat = find(lambda f: len(f.order) == 2 and not f.default_value and f.kind == p_kind
-                 and [f.parameters[j].takes for j in f.order] == [TYPE, "Variable"])
-    dp_pat, rd = find(lambda f: f.default_value and f.kind == p_kind), find(lambda f: f is loaded.reads)
-    as_p = find(lambda f: f.assigns and len(f.order) == 2 and f.kind == VALUE
-                and f.parameters[f.order[0]].has("lvalue") and f.parameters[f.order[1]].has("retains"))
-    es_p = find(lambda f: f.kind == sk and not f.annotation("extern") and len(f.order) == 1
-                and f.parameters[f.order[0]].takes == "value" and f.parameters[f.order[0]].kind in f.generics)
-    mb_p = find(lambda f: f.annotation("lvalue") and len(f.order) == 2 and not f.components
-                and f.parameters[f.order[0]].takes == "value" and f.parameters[f.order[1]].takes == "Field"
-                and f.parameters[f.order[1]].has("memberOf"))
-    self_n = next(p.name for p in ctor_f.parameters if p.has("self"))
-    fdef = next((i for i in range(len(fields), 0, -1) if fields[i - 1][4] is None), 0) if dp_pat else len(fields)
-    params = [[NODE, dp_pat, 0, 0, [unplaced(tn), [LEAF, 0, pn], unplaced(vn)]] if idx >= fdef and vn and dp_pat
-              else [NODE, p_pat, 0, 0, [unplaced(tn), [LEAF, 0, pn]]] for idx, (_, tn, _, pn, vn) in enumerate(fields)]
-    stmts = [[NODE, es_p, 0, 0, [[NODE, as_p, 0, 0, [
-        [NODE, mb_p, 0, 0, [[NODE, rd, 0, 0, [[LEAF, 0, self_n]]], [LEAF, 0, fn]]],
-        [NODE, rd, 0, 0, [[LEAF, 0, pn]]]]]]] for _, _, fn, pn, _ in fields]
-    return [NODE, c_pat, 0, 0, [
-        [LEAF, 0, name] if ctor_f.parameters[pi].has("declares") else [MANY, stmts] if ctor_f.parameters[pi].has("body")
-        else [MANY, params] if ctor_f.parameters[pi].kind == p_kind else [MANY, []] for pi in ctor_f.order]], acc
+def called(name: str) -> str:
+    """The name that a program gives a field: the property's for the field behind one, which has dots in its name."""
+    return name.split(".")[1] if "." in name else name
 
 
-def derived_members(language: Language, declared: dict, tree: list, names: list[str]) -> list[tuple[list, dict]]:
+def memberwise_constructor(loaded: Language, declared: dict, fields: list[list]) -> tuple[list, str]:
+    """The constructor of a struct that writes none, as the use of a shorthand with the struct's fields, and who can
+    call it. The last fields that have an initial value are the parameters with a default."""
+    fields = [[*each, called(each[0])] for each in fields]
+    first = next((at for at in range(len(fields), 0, -1) if fields[at - 1][VALUE_TREE] is None), 0)
+    hidden = any(access == ACCESS[1] and "." not in name for name, _, access, *_ in fields)
+    return [NODE, loaded.from_fields, 0, 0, [
+        [LEAF, 0, declared["name"]], *columns(fields[:first], TYPE_TREE, -1), *columns(
+            fields[first:], TYPE_TREE, -1, VALUE_TREE), *columns(fields, 0, -1)]
+            ], ACCESS[1] if hidden else declared["access"]
+
+
+def derived_members(language: Language, declared: dict, fields: list[list], names: list[str]) -> list[tuple]:
     """The members that a type can get without declaring them, each with what is known of it: the operators that are
     made from its fields (@derives), and the accessors of its public fields, for the interfaces that it implements."""
     feature, generics, made = language.by_name.get(declared.get("feature")), [n for n, _ in declared["generics"]], []
@@ -98,13 +50,11 @@ def derived_members(language: Language, declared: dict, tree: list, names: list[
         if makes and all(language.operator_categories.get(name) != category for name in names):
             written = lex(declared["name"] + f"<{','.join(generics)}>" * bool(generics), language.symbols)
             type = unplaced(Parser(written, language.grammar).node(TYPE))
-            fields = [[LEAF, 0, name] for name, *_ in declared["fields"]]
-            made.append(([NODE, language.grammar.named[makes], 0, 0, [type, [MANY, fields]]], {}))
+            made.append(([NODE, language.grammar.named[makes], 0, 0, [type, *columns(declared["fields"], 0)]], {}))
     consts, weak = declared.get("consts", {}), {name for name, *_, weak in declared["fields"] if weak}
-    fields = stored(language, tree, declared["name"]) if declared.get("implements") or declared.get("extends") else ()
-    for access, type, name, called, _ in fields:
+    for name, _, access, *_, type, _ in fields if declared.get("implements") or declared.get("extends") else ():
         for role, makes in language.field_accessors.items():
-            if access == ACCESS[0] and name == called and name not in (*weak, *names) and (
+            if (access or declared["access"]) == ACCESS[0] and "." not in name and name not in (*weak, *names) and (
                     role == "get" or name not in consts and declared["reference_counted"]):
                 made.append(([NODE, language.grammar.named[makes], 0, 0, [unplaced(type), [LEAF, 0, name]]],
                              {"result_range": consts[name]} if role == "get" and consts.get(name) else {}))

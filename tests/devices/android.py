@@ -109,7 +109,8 @@ echo 1 > tracing_on"""
 # Starts the app {0} with the activity {1} and the extras {2}, and waits until its process has ended. The property makes the
 # system start the process with a script, which goes to the folder and takes a file for the output. The files get the owner
 # and the label of the app's own folder. What the app ended with stands in the log of Zygote, which starts all apps: there
-# it's the exit status of the shell that ran the script, so the script notes both processes.
+# it's the exit status of the shell that ran the script, so the script notes both processes. `loaded` gets the line that Android 16
+# writes when it has loaded the program.
 APP = LOOK + """home=/data/data/{0}
 mkdir -p $home/files && cp -r {3}/room/. $home/files/ && cd $home/files || exit 125
 echo 'cd '$home'/files; echo $$ $PPID > ../process; exec "$@" > ../output 2>&1 < /dev/null' > ../start
@@ -121,9 +122,10 @@ am start -W -n {1} {2} > /dev/null
 setprop wrap.{0} ''
 read process parent < ../process || {{ echo 'the app has not started'; exit 125; }}
 while kill -0 $process 2> /dev/null; do look; sleep 0.05; done > /dev/null
-cat ../output
+cp ../output {3}/output
 cp -r $home/files/. {3}/room/
-chown -R shell:shell {3}/room
+chown -R shell:shell {3}/room {3}/output
+logcat -d --pid=$process -s nativeloader | grep 'Load .*libmain.so' > {3}/loaded
 for turn in 1 2 3 4 5 6 7 8 9 10; do
     logcat -d -s Zygote:I | grep -E "Process ($process|$parent) exited" | tail -1 > {3}/ended
     [ -s {3}/ended ] && break
@@ -360,12 +362,21 @@ class Emulator(Device):
                     self.adb("shell", f"pm revoke {name} {right} && pm set-permission-flags {name} {right} user-fixed")
             activity = self.adb("shell", f"cmd package resolve-activity --brief {name}").splitlines()[-1]
             extras = shlex.join(word for at, each in enumerate(arguments) for word in ("--es", f"argument{at}", each))
-            status = self.shell(f"su 0 sh -c {shlex.quote(APP.format(name, activity, extras, there))}", timeout, name, streams)
-            ended = self.adb("shell", "cat", f"{there}/ended", check=False)
+            for again in (True, False):
+                status = self.shell(f"su 0 sh -c {shlex.quote(APP.format(name, activity, extras, there))}", timeout, name, streams)
+                ended = self.adb("shell", "cat", f"{there}/ended", check=False)
+                loaded = self.level < 36 or "due to signal" not in ended or self.adb("shell", "cat", f"{there}/loaded", check=False).strip()
+                if loaded or not again:
+                    break
+                # Android's own start of an app ends with a signal once in a while. Nothing of btrc has run then.
+                with (self.home / f"{self.name}-not-loaded.txt").open("a") as notes:
+                    notes.write(f"{time.strftime('%F %T')} {name}: Android ended before the program was loaded. {ended.strip()}\n")
+            self.shell(f"cat {there}/output", BUSY, name, streams)
             if status or not (how := re.search(r"exited (cleanly \(|due to signal )(\d+)", ended)):
                 raise RuntimeError(f"{apk.name} has no exit status. {ended}")
             return int(how[2]) + 128 * how[1].startswith("due")
         finally:
+            self.adb("shell", "am", "force-stop", name, check=False)  # otherwise Android can start it again while it goes
             self.adb("uninstall", name, check=False)
 
     def threads(self, process: str) -> str:

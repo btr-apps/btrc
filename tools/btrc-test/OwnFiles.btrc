@@ -1,0 +1,37 @@
+//! The files that the runner deletes and overwrites. Each goes through `ownFile`, so a name that leads elsewhere changes nothing.
+
+import Library.System.{Directory, File, Path};
+
+/// The file with this name in a folder that the runner writes to. The name can't lead out of the folder.
+string ownFile(string folder, string name) {
+	if (name.isEmpty || name == "." || name == ".." || Path.fileName(name) != name) {
+		throw StateError(f"'{name}' is no name of a file in {folder}: nothing was changed");
+	}
+	return Path.join(folder, name);
+}
+
+/// The folder at `path` below `root`, both made if they aren't there. It has to be there itself: behind a link are files of others.
+string ownFolder(string root, Vector<string> path) {
+	Directory.createAll(root);
+	string folder = root;
+	string real = File.realPath(root);
+	for name in path {
+		folder = ownFile(folder, name);
+		real = ownFile(real, name);
+	}
+	Directory.createAll(folder);
+	if (File.realPath(folder) != real) {
+		throw StateError(f"{folder} is {File.realPath(folder)}, and that isn't in {root}: nothing was changed");
+	}
+	return real;
+}
+
+/// Deletes what the next build of a package would start from. A build of it does all its work again, as far as the store hasn't got it.
+public void forgetBuild(string package) {
+	string folder = ownFolder(package, ["build"]);
+	for each in Directory.list(folder) {
+		if (each.isFile && each.name.startsWith("state.")) {
+			File.remove(ownFile(folder, each.name));
+		}
+	}
+}

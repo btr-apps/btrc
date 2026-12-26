@@ -9,6 +9,7 @@ const i64 LARGE_BYTES = 8000000;
 /// No divisor of the pattern's length or of the size of a socket's buffers.
 const i64 PART_BYTES = 70001;
 const i64 PATTERN = 251;
+const i64 CLOSED_PORTS = 500;
 
 MemoryRange<u8> pattern(i64 length) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(length);
@@ -177,6 +178,24 @@ void refuses(bool ipv6) {
 	Expect.throws(() => TCPListener.bind(ownAddress(ipv6), 0).close(), "backlog must be positive");
 }
 
+/// Windows can say that a connection has ended before it says why, which once passed for a connection.
+void alwaysRefuses(bool ipv6) {
+	for (i64 i = 0; i < CLOSED_PORTS; i += 1) {
+		SocketAddr address = freedAddress(ipv6);
+		Expect.equal(failureOf(() => {
+			TCPStream made = TCPStream.connect(address, LIMIT_MS);
+			try {
+				// A system may give the caller this very port, and then it's connected to itself.
+				if (made.localAddr() == address) {
+					throw PlatformError("connect", kind = ErrorKind.ConnectionRefused);
+				}
+			} finally {
+				made.close();
+			}
+		}), "connection refused", f"port {i}");
+	}
+}
+
 public void checkTCP(Report report, bool ipv6) {
 	string over = ipv6 ? "over IPv6" : "over IPv4";
 	report.check(f"TCP {over}: connect, and both sides talk", () => withPair(ipv6, talks));
@@ -185,6 +204,7 @@ public void checkTCP(Report report, bool ipv6) {
 	report.check(f"TCP {over}: a peer that closes", () => withPair(ipv6, closes));
 	report.check(f"TCP {over}: a peer that resets", () => resets(ipv6));
 	report.check(f"TCP {over}: a refused port, and one that is taken", () => refuses(ipv6));
+	report.check(f"TCP {over}: many ports that were just closed", () => alwaysRefuses(ipv6));
 }
 
 /// Serves until somebody stops the listener.
