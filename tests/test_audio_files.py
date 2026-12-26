@@ -328,6 +328,18 @@ MemoryRange<i32> count(i64 frames, i64 sign) {
 /// Which frame of the file a sample is, or -1 for silence.
 i64 frameOf(f32 sample) { return i64(Math.round(f64(Math.abs(sample)) * 8388608.0)) - 1; }
 
+/// How often silence comes after sound that says where it is.
+i64 silencesIn(Vector<f32> heard) {
+	i64 all = 0;
+	bool isSound = false;
+	for sample in heard {
+		i64 frame = frameOf(sample);
+		all += isSound && frame < 0 ? 1 : 0;
+		isSound = frame >= (isSound ? 0 : 1000);
+	}
+	return all;
+}
+
 /// What a window does: it can't wait, not even when it lets go of a player.
 @ui AudioPlayer opened(AudioEngine audio, string path) {
 	AudioPlayer player = audio.openFile(path);
@@ -536,7 +548,8 @@ void main() {
 	for sample in devices.played("virtual", 0) { heard = Math.max(heard, frameOf(sample)); }
 	free.set(true);
 	until(devices, "sound again", () => frameOf(last(devices, 0)) > heard + 1000);
-	until(devices, "the count", () => player.gaps > 0);
+	// On a busy machine the file can come too late once more. The player counts as many gaps as anyone hears.
+	until(devices, "the count", () => player.gaps == silencesIn(devices.played("virtual", 0)));
 	i64 expected = -1;
 	i64 wrong = 0;
 	for sample in devices.played("virtual", 0) {
@@ -545,10 +558,10 @@ void main() {
 		wrong += expected < 0 || frame == expected ? 0 : 1;
 		expected = frame + 1;
 	}
-	Console.print(f"{wrong} {player.gaps} '{player.failure}'");
+	Console.print(f"{wrong} {player.gaps > 0} '{player.failure}'");
 }
 """)
-        self.assertEqual(lines, ["0", "0 1 ''"])
+        self.assertEqual(lines, ["0", "0 true ''"])
 
     def test_a_jump_is_heard_after_the_device_went_away_in_the_middle_of_the_last_one(self):
         lines = self.run_lines(PLAYING + """

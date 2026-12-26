@@ -29,6 +29,9 @@ import Library.Audio.Devices.AudioFileBytes;
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.System.{Directory, File, Process};
 
+/// How much of a period has passed at `t`.
+f64 since(f64 t, f64 period) { return t - period * Math.floor(t / period); }
+
 /// A chord that is struck again and again, a tone that sweeps, and a drum. Both channels have some of it alike.
 Vector<MemoryRange<f32>> musicOf(i64 frames, i64 channels, i64 rate) {
 	Vector<MemoryRange<f32>> all = [];
@@ -37,11 +40,11 @@ Vector<MemoryRange<f32>> musicOf(i64 frames, i64 channels, i64 rate) {
 		MemoryRange<f32> one = MemoryRange.allocate<f32>(frames);
 		for (i64 i = 0; i < frames; i += 1) {
 			f64 t = f64(i) / f64(rate);
-			f64 struck = Math.exp(-4.0 * (t % 0.5));
+			f64 struck = Math.exp(-4.0 * since(t, 0.5));
 			state = state * 6364136223846793005 + 1442695040888963407;
 			f64 drum = f64(state >> 32) / 4294967296.0 - 0.5;
 			one[i] = f32(0.25 * struck * (Math.sin(t * 1382.0) + 0.5 * Math.sin(t * 2073.0 * f64(c + 1)))
-				+ 0.1 * Math.sin(t * t * 3000.0) + 0.5 * drum * Math.exp(-40.0 * (t % 0.37)));
+				+ 0.1 * Math.sin(t * t * 3000.0) + 0.5 * drum * Math.exp(-40.0 * since(t, 0.37)));
 		}
 		all.push(one);
 	}
@@ -254,9 +257,9 @@ void main() {
 	for (i64 i = 0; i < tone.length; i += 1) {
 		state = state * 6364136223846793005 + 1442695040888963407;
 		f64 noise = f64(state >> 32) / 4294967296.0 - 0.5;
-		f64 since = f64(i % 15000);
+		f64 after = f64(i % 15000);
 		tone[i] = f32(0.8 * Math.sin(f64(i) * 0.31) + 0.00001 * noise);
-		knocks[i] = f32(0.6 * Math.exp(-since / 2000.0) * Math.sin(f64(i) * 0.35) + 0.5 * noise * Math.exp(-since / 60.0));
+		knocks[i] = f32(0.6 * Math.exp(-after / 2000.0) * Math.sin(f64(i) * 0.35) + 0.5 * noise * Math.exp(-after / 60.0));
 	}
 	compare(tone);
 	compare(knocks);
