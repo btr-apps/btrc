@@ -125,6 +125,9 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_counts.Counts.test_what_a_round_counts",
+	"tests.test_crypto_stack.TestTheAddressSanitizer.test_it_finds_nothing",
+	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_in_memory_that_was_given_back",
+	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_on_the_stack_or_in_a_register",
 ]
 
 [[cannot]]
@@ -146,13 +149,6 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10"]
 tests = [
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
-]
-
-[[cannot]]
-why = "looks at this computer: gives its C compiler an option, and a build for a page uses zig"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_the_address_sanitizer_finds_nothing",
 ]
 
 [[cannot]]
