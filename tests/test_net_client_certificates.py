@@ -19,7 +19,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki
 
 PROGRAM = """import Library.Net.{HTTP, HTTPClientCertificate, HTTPRoutes, HTTPServer, SocketAddr, TLSConfig, TrustStore};
-import Library.System.{File, Terminal};
+import Library.System.Terminal;
 
 void main(Vector<string> args) {
 	HTTPRoutes routes = HTTPRoutes();
@@ -32,7 +32,7 @@ void main(Vector<string> args) {
 		string names = f"{shown.dnsNames().length} {string.join(shown.mailAddresses(), ",")} {string.join(shown.uris(), ",")}";
 		return HTTPResponse.withText(200, f"{shown.commonName} {names} {shown.fingerprint}");
 	});
-	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(args[1]), File.readText(args[2]));
+	TLSServerConfig config = TLSServerConfig.fromPEMFiles(args[1], args[2]);
 	config.clientTrustStore = TrustStore.fromPEMFile(args[3]);
 	config.requireClientCert = args.length < 5;
 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes, tls = config);
