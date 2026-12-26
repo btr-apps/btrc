@@ -44,6 +44,8 @@ public class ClassPath {
 	const Found found;
 	/// The places of the classes with a name, both `android/os/PowerManager` and the short `PowerManager`.
 	Map<string, Vector<ClassPlace>> places = {};
+	/// Of each class that was asked for, whether it can be closed.
+	private Map<string, bool> closeable = {};
 
 	public ClassPath(Wanted wanted, Found found) {
 		self.wanted = wanted;
@@ -96,15 +98,33 @@ public class ClassPath {
 		for owner in self.wanted.owners {
 			for place in self.places[owner] || [] {
 				ClassFile file = place.open(self.wanted);
-				file.typeInto(self.found);
+				file.typeInto(self.found, self.canBeClosed(file.name));
 				file.membersInto(self.found, mentioned);
 			}
 		}
 		for name in mentioned {
 			Vector<ClassPlace> all = self.places[name] || [];
 			if (all.length > 0) {
-				all[0].open(self.wanted).typeInto(self.found);
+				all[0].open(self.wanted).typeInto(self.found, self.canBeClosed(name));
 			}
 		}
+	}
+
+	/// Whether a class can be closed: it's one of the interfaces that say so, or extends or implements something that can.
+	bool canBeClosed(string name) {
+		bool? known = self.closeable[name];
+		if (known != null) {
+			return known;
+		}
+		bool can = self.wanted.words("java_closeable").has(name);
+		self.closeable[name] = can; // a class that extends itself in a broken archive ends here
+		Vector<ClassPlace> all = self.places[name] || [];
+		if (!can && all.length > 0) {
+			for each in all[0].open(self.wanted).above {
+				can = can || self.canBeClosed(each);
+			}
+			self.closeable[name] = can;
+		}
+		return can;
 	}
 }
