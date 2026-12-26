@@ -20,7 +20,7 @@ from pathlib import Path
 import real_headers
 import shared_tools  # noqa: F401
 
-from btrc import bind_headers, loader
+from btrc import bind_headers, loader, tools
 from btrc.conventions import BindingError, Convention, RawUnit
 
 MACROS = {
@@ -91,6 +91,20 @@ def macros(source: bind_headers.Source) -> dict[str, tuple[list[str] | None, str
         if change == "define":
             found[name] = parameters.split(",") if is_call else None, body
     return found
+
+
+def spent() -> float:
+    """The processor time of this process, of the compilers that it ran, and of the tools that are open, which read the headers."""
+    own = os.times()
+    seconds = own.user + own.system + own.children_user + own.children_system
+    for process in tools.OPEN.values():
+        if (stat := Path(f"/proc/{process.pid}/stat")).exists():
+            seconds += sum(map(int, stat.read_text().rpartition(")")[2].split()[11:13])) / os.sysconf("SC_CLK_TCK")
+        else:
+            minutes, _, rest = subprocess.run(["ps", "-o", "time=", "-p", str(process.pid)], capture_output=True, text=True,
+                                              check=True).stdout.strip().rpartition(":")
+            seconds += int(minutes) * 60 + float(rest)
+    return seconds
 
 
 def ask(convention: Convention, request: bytes, *texts: bytes) -> list[bytes]:

@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
-    "chrome-swiftshader": "chrome", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
+    "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
 SIGNAL = re.compile(rb"(?m)^(Child process terminated with signal \d+: .*|Aborted|Segmentation fault|Killed|Terminated|Bus error|"
                     rb"Illegal instruction|Floating point exception)( \(core dumped\))? *\n\Z")
 BUILD = """import json, os, sys
@@ -77,6 +77,7 @@ class Device:
     target, processor = "", ""
     has_files = True  # whether a program there can read and write files
     shares_files = False  # whether these are the files of this computer
+    lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
 
     def __init__(self, name: str):
         self.name, self.home = name, HOME / name

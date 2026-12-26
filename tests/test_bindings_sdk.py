@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from header_text import objc_compiler
+from header_text import objc_compiler, spent
 from native_sdks import _script
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
@@ -799,10 +799,10 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 adv_lines += [f"#define R_{chain} (LONG)-1", "typedef uint8_t LONG;"]
                 adv_lines += [f"typedef int T_{i};" for i in range(chain * 8)]
                 for _ in range(3):
-                    t1 = _time.process_time()
+                    t1 = spent()
                     r_adv = HeaderReader(convs_l["windows"], type_ranges=tr_l)
                     r_adv.read_text("\n".join(adv_lines) + "\n")
-                    took[chain] = min(took.get(chain, 60.0), _time.process_time() - t1)
+                    took[chain] = min(took.get(chain, 60.0), spent() - t1)
                 self.assertEqual(r_adv.unit.consts["R_0"].value, str(255 + chain))
             self.assertLess(took[24], took[12] * 4)
             # Round-26: `opaque_ptr_macro` calls `_sync_cast` & `#include` source-order + transitive alias `cast_ranges`.
