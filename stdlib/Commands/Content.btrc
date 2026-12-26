@@ -210,7 +210,7 @@ class FilesType extends ContentType {
 		self.isFolders = isFolders;
 	}
 
-	@override bool isIn(ContentOffer offer) {
+	override bool isIn(ContentOffer offer) {
 		if (offer.fileCount == 0 || offer.fileCount > 1 && !self.isSeveral) {
 			return false;
 		}
@@ -226,12 +226,12 @@ class FilesType extends ContentType {
 	}
 
 	/// The files with one of the endings, so a folder's worth of photos can have a text file among them.
-	@override Content? partOf(Content content) {
+	override Content? partOf(Content content) {
 		Vector<PickedFile> fitting = content.files.filter((file) => file.isFolder == self.isFolders && (self.endings.isEmpty || self.endings.contains(file.ending)));
 		return fitting.isEmpty || fitting.length > 1 && !self.isSeveral ? null : Content.ofFiles(fitting);
 	}
 
-	@override CommandParameter parameter() {
+	override CommandParameter parameter() {
 		string kinds = self.isFolders ? "folders" : self.endings.isEmpty ? "files" : string.join(self.endings, ", ") + " files";
 		return CommandParameter("files", ParameterKind.List, required = false, description = f"The paths of the {kinds}, from the root of the disk");
 	}
@@ -242,15 +242,15 @@ class TextType extends ContentType {
 		super();
 	}
 
-	@override bool isIn(ContentOffer offer) {
+	override bool isIn(ContentOffer offer) {
 		return offer.hasText;
 	}
 
-	@override Content? partOf(Content content) {
+	override Content? partOf(Content content) {
 		return content.hasText ? content : null;
 	}
 
-	@override Content? contentIn(CommandArguments args) {
+	override Content? contentIn(CommandArguments args) {
 		return args.has("text") ? Content.ofText(args.text("text")) : null;
 	}
 }
@@ -260,20 +260,20 @@ class ItemsType<T> extends ContentType {
 		super();
 	}
 
-	@override bool isIn(ContentOffer offer) {
+	override bool isIn(ContentOffer offer) {
 		Content? own = offer.own;
 		return own != null && own.hasItems<T>();
 	}
 
-	@override Content? partOf(Content content) {
+	override Content? partOf(Content content) {
 		return content.hasItems<T>() ? content : null;
 	}
 
-	@override CommandParameter parameter() {
+	override CommandParameter parameter() {
 		return CommandParameter("items", ParameterKind.List, required = false, description = "The numbers of the items' keys");
 	}
 
-	@override Content? contentIn(CommandArguments args) {
+	override Content? contentIn(CommandArguments args) {
 		if (!args.has("items")) {
 			return null;
 		}
