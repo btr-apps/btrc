@@ -847,7 +847,7 @@ class Contract(test_stdlib_ui.UiProgram):
             "with a selection: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
             "with a color: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
             "with room around it: 2 a row, the text from 20 to 180, 32 high, asked never and never while it scrolls",
-            "as high as its text: 1 a row, the text from 16 to 184, 40 high, asked at first and again while it scrolls"])
+            "as high as its text: 1 a row, the text from 16 to 184, 18 high, asked at first and again while it scrolls"])
 
     def test_a_key_before_the_next_picture_finds_what_the_last_one_has_left(self):
         """All of it comes in one frame: letters after Tab, Space on the next button, arrows on a slider that a key and a click have

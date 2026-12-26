@@ -243,6 +243,42 @@ class TestRunner(unittest.TestCase):
         code, lines = self.run_tests("Right", "multiplies")
         self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (1, "0 passed, 0 failed,"))
 
+    def test_only_the_words_of_an_error_are_written_into_its_comment(self):
+        wrong = """i64 half(i64 value) { return value / 2; }
+void words() { half(1, 2); } // 16: error E0103: an older text
+void both() { half(1, 2); } void again() { half(); } // error E0103: an older text // 44: error E0103: 'half' takes 1 argument, not 0
+void isNew() { half(1, 2); } void beside() { half(); } // error E0103: an older text
+void isAnother() { half(1, 2); } // error E0106: an older text
+void isElsewhere() { half(1, 2); } // 3: error E0103: an older text
+"""
+        right = wrong.replace("16: error E0103: an older text", "16: error E0103: 'half' takes 1 argument, not 2").replace(
+            "half(); } // error E0103: an older text // ", "half(); } // error E0103: 'half' takes 1 argument, not 2 // ")
+        self.package("Words", {"Some.btrc": wrong}, "Library.Core")
+        self.addCleanup(shutil.rmtree, self.folder / "Words")
+        code, lines = self.run_tests("Words", "--reword")
+        self.assertEqual((self.folder / "Words" / "Some.btrc").read_text(), right, lines)
+        self.assertEqual([line for line in lines if line.startswith("reworded ")], ["reworded Words/Some.btrc:2", "reworded Words/Some.btrc:3"])
+        self.assertEqual(code, 1, lines)
+
+    def test_a_run_that_only_checks_builds_and_runs_nothing(self):
+        self.package("Checked", {"Main.btrc": MAIN, "Some.btrc": TESTS}, "Library.Core", "Library.Testing", "Library.System")
+        self.addCleanup(shutil.rmtree, self.folder / "Checked")
+        code, lines = self.run_tests("Checked", "--only-check")
+        self.assertEqual((code, lines[-1].partition(", in ")[0]), (0, "1 passed, 0 failed"), lines)
+        self.assertEqual([file for file in (self.folder / "Checked").rglob("*") if file.is_file() and os.access(file, os.X_OK)], [])
+        (self.folder / "Checked" / "Some.btrc").write_text(TESTS + "\ni32 wrong() {\n\treturn missing;\n}\n")
+        code, lines = self.run_tests("Checked", "--only-check")
+        self.assertEqual((code, lines[-1].partition(", in ")[0]), (1, "0 passed, 1 failed"), lines)
+        self.assertTrue([line for line in lines if line.startswith("FAILED Some.btrc:") and "missing" in line], lines)
+
+    def test_a_run_that_is_not_repeated_leaves_no_saved_state_of_its_builds(self):
+        def states() -> int:
+            return len([*(self.folder / "Right" / "build").glob("state.*")])
+        self.run_tests("Right", "Some.adds")
+        self.assertGreater(states(), 0)
+        code, lines = self.run_tests("Right", "Some.adds", "--forget")
+        self.assertEqual((code, states()), (0, 0), lines)
+
     def test_a_full_name_means_only_that_test(self):
         code, lines = self.run_tests("Right", "Some.warns")  # and not Some.warnsAsItSays
         self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (1, "0 passed, 1 failed,"))
