@@ -279,6 +279,8 @@ public class Process {
 	/// The child gets this program's variables with those of `env` added or in their place. With `inheritEnv = false` it gets only `env`;
 	/// so to leave one out, take it from a copy of `Env.all()`. Many programs for Windows don't start without `SystemRoot`.
 	///
+	/// Other programs can read `args`, and those of the same user `env` too. A password for the child goes into `stdinData`.
+	///
 	/// The child reads `stdinData`, or nothing without it. With `shareStdin` it reads the input of this program instead. It belongs to
 	/// the same terminal as this program: it can ask there for a password, and Ctrl-C ends both.
 	///
