@@ -77,7 +77,7 @@ class Person(threading.Thread):
         installed.wait()  # Android 10 can hang when it's asked something while it gets the app
         done, orders = 0, {
             "HEADPHONES": "su 0 am broadcast -a android.media.AUDIO_BECOMING_NOISY", "AWAY": "input keyevent HOME",
-            "DARK": "cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
+            "DARK": "su 0 cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
         while not self.isOver:
             lines = self.shell(f"su 0 cat /data/data/{NAME}/output 2> /dev/null").splitlines()
             for line in lines[done:]:
@@ -124,7 +124,7 @@ class AndroidAppTests(unittest.TestCase):
                 person.isOver = True
                 installed.set()
                 person.join()
-                adb(phone, "shell", "cmd uimode night", colors or "no", check=False)
+                adb(phone, "shell", "su 0 cmd uimode night", colors or "no", check=False)
         print(done.output, person.seen, sep="\n")
         # The emulator's own driver of OpenGL writes there too.
         said = [each for each in done.output.splitlines() if not each.startswith("s_gl")]
