@@ -296,7 +296,7 @@ Window keys() {
 	}]));
 	return UI.window("Keys", 390.0, 800.0).body(UI.column([
 		UI.textField(first),
-		UI.textField(second)
+		UI.textField(second),
 	], 8.0));
 }
 
