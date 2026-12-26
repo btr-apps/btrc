@@ -345,19 +345,20 @@ i64 longestRun(i64 count) {
 	Expect.isTrue(told.startsWith("/") && told.endsWith("/sh 3\n"), told);
 }
 
+/// The program answers before and after, so it ran while its file was replaced.
 @test void aRunningProgramCanBeReplaced() {
-	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
+	needsToStartWhatItWrites();
 	Room room = Room();
-	File.copy(Expect.notNull(Process.findExecutable("sleep")), "program");
-	File.setPermissions("program", 0o755);
-	ChildProcess running = Process.spawn(room.at("program"), ["60"]);
-	try {
-		Expect.equal(File.copy(room.write("newer", "new"), room.at("program")), 3);
-		Expect.isNull(running.tryWait());
-	} finally {
-		running.close();
-	}
+	File.copy(Process.executablePath(), "program");
+	RunningTool running = RunningTool(["read", "4096"], copy = room.at("program"));
+	running.give("one".toBytes());
+	Expect.equal(running.line(), "[one]");
+	Expect.equal(File.copy(room.write("newer", "new"), room.at("program")), 3);
+	Expect.equal(room.read("program"), "new");
+	running.give("two".toBytes());
+	Expect.equal(running.line(), "[two]");
+	running.endInput();
+	Expect.equal(running.wait(), 0);
 }
 
 @test void aFolderThatCannotBeReadToItsEndIsAnError() {

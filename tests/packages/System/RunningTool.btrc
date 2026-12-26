@@ -81,8 +81,12 @@ class Leftovers {
 class RunningTool {
 	@closes private const ChildProcess child;
 
-	RunningTool(Vector<string> words, Vector<string> through = []) {
+	/// `copy` is a copy of this program that is started in place of it.
+	RunningTool(Vector<string> words, Vector<string> through = [], string? copy = null) {
 		Vector<string> command = toolCommand(words, through);
+		if (copy != null) {
+			command[through.length] = copy;
+		}
 		self.child = Process.spawn(command[0], command.sliceFrom(1), pipes = true);
 	}
 
