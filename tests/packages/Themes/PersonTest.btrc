@@ -129,3 +129,28 @@ string shown(Look look) {
 	Console.print(f"{gray != null ? gray.toString() : "nothing"}");
 	Console.print(f"{mixed(Blend.Take, Color.white, Color.hex(0x123456FF))} {mixed(Blend.Add, Color.hex(0xFFFFFF80), Color.hex(0x123456FF))} {mixed(Blend.Luminosity, Color.hex(0x808080FF), Color.hex(0x2050A0FF))}");
 }
+
+/// Its captions are too pale for a light window. Its busy words are that at times, and not at others.
+class Pale extends DrawnTheme {
+	public Pale() {
+		super();
+	}
+
+	public override Color? textColor(Piece _piece, Font role, Part part) {
+		return role == Font.Caption && part.mode == ThemeMode.Light ? Color.hex(0x999999FF) : null;
+	}
+}
+
+@test void aLabelNeedsTheContrastToo() {
+	Vector<string> labels = [];
+	for fault in Legibility(Pale()).faults {
+		string? label = fault.label;
+		if (label != null && fault.color == Color.hex(0x999999FF)) {
+			Expect.equal(label, "a label in Font.Caption");
+			Expect.equal(fault.part.mode, ThemeMode.Light);
+			labels.push(label);
+		}
+		Expect.isTrue(label == null || !label.endsWith("stands for work"), fault.toString());
+	}
+	Expect.isTrue(!labels.isEmpty, "the pale captions weren't found");
+}
