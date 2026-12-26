@@ -165,7 +165,7 @@ import Library.UI.Motion.Spring;
 import Library.UI.View.{UI, View};
 
 void main() {
-	State<bool> isOpen = State(false);
+	State<bool> isOpen = State(true);
 	State<bool> isAsked = State(false);
 	UI.run((commands) => {
 		Command more = commands.action("more", "More", () => { isOpen.value = !isOpen.value; });
@@ -311,6 +311,7 @@ class UIWebTest(ChromeTest):
         self.touch(chrome, *((200, top + 8 + step * 12) for step in range(12)))
         self.says(chrome, "no sheet is open")
         self.shows(chrome, place, None)
+        chrome.wait(0.5)  # Chrome takes a tap right after a fast swipe for the end of the swipe
         self.press(chrome, "Open", "touch")
         self.shows(chrome, place, [0, 390, 700])
         # What is behind the sheet doesn't get the press that closes it.
@@ -362,7 +363,7 @@ class UIWebTest(ChromeTest):
     def test_a_view_that_moves_and_one_that_fades(self):
         chrome = self.window("Moves", MOVES)
         found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.innerText == '{words}')"
-        # The words that come fade in, and those below go down in many small steps, for which the browser lays out nothing.
+        # The words that go fade, and nobody can use them any more. Those below go up in many small steps, for which the browser lays out nothing.
         watch = ("(() => { window.seen = []; const look = () => { const moving = " + found("It moves") + ", fading = " + found("It fades") + "; "
                  "seen.push([moving.getBoundingClientRect().top, Number(getComputedStyle(fading).opacity), fading.inert, fading.checkVisibility({ visibilityProperty: true })]); "
                  "requestAnimationFrame(look); }; look(); })()")
@@ -371,17 +372,19 @@ class UIWebTest(ChromeTest):
         chrome.wait(2.5)
         seen = chrome.ask("seen.splice(0)")
         tops, shades = [each[0] for each in seen], [each[1] for each in seen if each[3]]
-        self.assertGreater(tops[-1], tops[0] + 100)
+        self.assertLess(tops[-1], tops[0] - 100)
         self.assertGreater(len(set(tops)), 10)
-        self.assertEqual(tops, sorted(tops))
-        self.assertLess(shades[0], 0.5)
-        self.assertEqual(shades[-1], 1)
+        self.assertEqual(tops, sorted(tops, reverse=True))
+        self.assertGreater(len(set(shades)), 10)
+        self.assertEqual(shades, sorted(shades, reverse=True))
+        self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
+        self.assertEqual(seen[-1][2:], [False, False])
         self.press(chrome, "More")
         chrome.wait(2.5)
         seen = chrome.ask("seen.splice(0)")
-        self.assertEqual(seen[-1][0], tops[0])
-        self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
-        self.assertEqual(seen[-1][2:], [False, False])
+        shades = [each[1] for each in seen if each[3]]
+        self.assertLess(shades[0], 0.5)
+        self.assertEqual((seen[-1][0], shades[-1]), (tops[0], 1))
         # While a dialog fades, the page behind it can be used again.
         self.press(chrome, "Ask")
         self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
