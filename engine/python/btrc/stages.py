@@ -48,7 +48,7 @@ from .symbol_table import full, members, named, qualified, usable
 
 class Stages(Annotations, Constants, Run):
     failures = (BuildError, reader.LanguageError)
-    runs = [jobs.bind, jobs.parse, jobs.check]  # what workers do
+    runs = jobs.RUNS
 
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
@@ -63,7 +63,7 @@ class Stages(Annotations, Constants, Run):
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in dict.fromkeys(entries))
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
-                f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r})")
+                f"from btrc import jobs\njobs.work({str(self.store.root)!r}, {self.base!r})")
 
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,

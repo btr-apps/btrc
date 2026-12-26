@@ -457,7 +457,7 @@ class Run:
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
             inc_dirs, inc_digs, headers = (yield from self.bound(source[1])).get("local_inc") or ((), (), ())
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
-        busy = self.engine.pool.python >= self.jobs  # then waiting for a faster way to compile costs nothing
+        busy = self.engine.pool.ready  # then waiting for a faster way to compile costs nothing
         [tools] = yield [("toolchain",)] if self.foreign else (Untracked if busy else Peek)([("toolchain",)])
         if self.foreign and not tools.get("ok", True):
             return {"path": made["path"], "cross": tools["why"] or "it can't"}

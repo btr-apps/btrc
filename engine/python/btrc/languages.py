@@ -1,4 +1,4 @@
-"""The language and its targets, loaded once in each interpreter, with everything that is built from them once.
+"""The language and its targets, loaded once in each process, with everything that is built from them once.
 
 A language's files are read and checked once for each version of btrc. After that the store has them as tables, with the
 parsed bodies of the shorthands, what each pattern can need and the identifiers of the target. A build makes its
@@ -18,7 +18,7 @@ _languages: dict[tuple[str, str, str], loader.Language] = {}
 
 def language(job: dict) -> loader.Language:
     """The language, with everything that is built from it once: its grammar, its shorthands'
-    parsed bodies and its target. Loaded once per interpreter, using cached parsed btrd tables
+    parsed bodies and its target. Loaded once per process, using cached parsed btrd tables
     for the requested target when the store has them."""
     raw_id, chosen = job.get("raw", job["identity"]), job.get("target", "")
     known = job["language"], raw_id, chosen
