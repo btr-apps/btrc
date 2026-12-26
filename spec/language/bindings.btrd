@@ -101,6 +101,10 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 @extern @irreducible("@abiUnion(cType) type name")
 ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
+/// One structure that C takes by value, from the memory with it that btrc has the address of.
+@extern @irreducible("@abiInside(cType) type name")
+ExternParam externInsideParam<T>(String cType, Type<T> type, @declares Variable<T> name);
+
 /// One parameter that gets a constant, `NULL` or one of the header such as `SQLITE_TRANSIENT`, and not what btrc passes.
 @extern @irreducible("@abiConstant(value) type name")
 ExternParam externConstantParam<T>(String value, Type<T> type, @declares Variable<T> name);
@@ -637,6 +641,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	wasmHelperBridge = "@externWasm(\"count\", \"\", \"{symbol}\", \"undefined\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	abiUnionParam = "@abiUnion(\"{c_type}\") {raw_type} {name}",
+	abiInsideParam = "@abiInside(\"{c_type}\") {raw_type} {name}",
 	pointerBridge = "@externPointerFn(\"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	declared = "@externDeclaration(\"{text}\");",
 	cConstant = "#define {name} {value}",

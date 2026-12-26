@@ -452,6 +452,34 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             "\tConsole.print(lk_total(kept));\n"
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
+    def test_c_gets_a_copy_of_a_struct_that_is_an_object(self):
+        """As the VARIANT of Windows: a kind, and a union with a text in it. What C writes stays in its own copy."""
+        self.prints(
+            ["5", "40 2", "0", "half"],
+            'symbols = ["difference", "kind_of", "text_of"]\n[native.bindings.fields]\n"Any.text" = "text"\n',
+            "#include <stdint.h>\ntypedef struct tagAny {\n\tuint16_t kind;\n\tuint16_t rest[3];\n"
+            "\tunion { int64_t number; double real; const char *text; struct { void *a; void *b; } two; };\n} Any;\n"
+            "static inline double any_real(Any a) { return a.kind == 1 ? (double)a.number : a.real; }\n"
+            "static inline double difference(int32_t scale, Any before, const Any after) {\n"
+            "\tdouble made = scale * (any_real(after) - any_real(before));\n\tbefore.number = 99;\n\treturn made + (double)(before.number - 99);\n}\n"
+            "static inline uint16_t kind_of(struct tagAny value) { return value.kind; }\n"
+            "static inline const char *text_of(Any value) { return value.text; }\n",
+            """void main() {
+	Any before = Any();
+	before.kind = 1;
+	before.number = 40;
+	Any after = Any();
+	after.kind = 2;
+	after.real = 42.5;
+	Console.print(difference(2, before, after));
+	Console.print(f"{before.number} {kind_of(after)}");
+	Console.print(kind_of(Any(0)));
+	Any text = Any();
+	text.text = "half";
+	Console.print(text_of(text) || "none");
+}
+""")
+
     def test_a_struct_owns_its_utf16_text(self):
         self.prints(
             ["1 72", "0", "true"], 'symbols = ["rich_rec_t"]\n[native.bindings.fields]\n"rich_rec_t.wtitle" = "text"\n',
