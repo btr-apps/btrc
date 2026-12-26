@@ -11,6 +11,7 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.Testing.UI.QuestionCheck;
 import Library.UI.Items.ItemLayout;
 import Library.UI.Motion.Spring;
 import Library.UI.Services.{FilePicker, PickedFile};
@@ -432,8 +433,10 @@ Window files(Commands commands) {
 	return UI.window("Files", 390.0, 800.0).body(UI.column([UI.button(save), UI.button(open), UI.label(said.value)], 12.0));
 }
 
-/// Three commands. The first asks and destroys something, the second only asks, and the third fails.
+/// Four commands. The first asks and destroys something, the second only asks, the third fails, and the fourth has a question with three
+/// answers, another one of which a person gives each time.
 Window questions(Commands commands) {
+	Window window = UI.window("Songs", 390.0, 800.0);
 	State<string> said = State("nothing yet");
 	@ui Function<void(string)> say = (line) => {
 		said.value = line;
@@ -452,7 +455,18 @@ Window questions(Commands commands) {
 	Command save = commands.action("songs.save", "Save Songs", () => {
 		throw StateError("the disk is full");
 	});
-	return UI.window("Songs", 390.0, 800.0).body(UI.column([UI.button(clear), UI.button(send), UI.button(save), UI.label(said.value)], 12.0));
+	QuestionCheck check = QuestionCheck((question) => {
+		@weak(window)?.ask(question);
+	}, (_label) => {});
+	Command leave = commands.action("songs.leave", "Leave Songs", () => {
+		if (check.step()) {
+			// Which button the person presses now.
+			check.step();
+		} else {
+			say(check.said);
+		}
+	});
+	return window.body(UI.column([UI.button(clear), UI.button(send), UI.button(save), UI.button(leave), UI.label(said.value)], 12.0));
 }
 
 @requires(volume >= 0.0) f64 halfOf(f64 volume) {

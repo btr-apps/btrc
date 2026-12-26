@@ -16,6 +16,8 @@ from tests.devices import device, run_on
 APP, NAME = Path(__file__).parent / "ui_android", "btrc.uitest"
 ROWS = 100_000
 FILE = "btrc-ui-test.txt"
+# What Library.Testing.UI.QuestionCheck wants.
+ANSWERS = "Don't Save 0, Cancel 1, Save 2"
 
 
 class OnAndroid:
@@ -105,11 +107,13 @@ class OnAndroid:
             # Android makes the activity anew for the dark theme, and the question is still there.
             asked, ("All songs go.", "cmd uimode night yes; sleep 3"), ("All songs go.", False), ("(?i)clear songs", True), ("cleared", False),
             ("Send Songs", True), (r"Send Songs\?", press + "ENTER ENTER"), ("sent", False),
-            ("Save Songs", True), ("the disk is full", False), ("OK", True), ("sent", False)])
+            ("Save Songs", True), ("the disk is full", False), ("OK", True), ("sent", False),
+            *[step for answer in ("Don't Save", "Cancel", "Save") for step in (("Leave Songs", True), (f"(?i){answer}", True))],
+            ("Leave Songs", True), (ANSWERS, False)])
         person.start()
         done = run_on(self.name, self.apk, ["questions"], timeout=300)
         self.assertEqual((person.missed, done.exit), ("", 0), done.output)
-        self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), ["cleared", "sent"], done.output)
+        self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), ["cleared", "sent", ANSWERS], done.output)
 
     def test_keys_that_come_at_once_find_their_fields(self):
         done = run_on(self.name, self.apk, ["keys"], timeout=120)
