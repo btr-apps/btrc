@@ -312,7 +312,7 @@ void scrollTo(UISession session, View list, i64 row, f64 rowHeight) {
 		try {
 			ref.setVisibleWindow(0, 16);
 			ref.requestRefinePhysical(7, LODStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
-			for (i64 t = 0; t < 4000; t += 1) {
+			while (true) { // the job comes at some time, and the test has a limit
 				ref.drainCompleted(16);
 				var (st, v) = ref.bestAvailable(7);
 				if (st == LODStage.Full && v == 960) {

@@ -46,6 +46,7 @@ public class Notes {
 }
 
 @test void aClickChangesStatesAndBeginsWork() {
+	Test.needs(TestNeed.Files);
 	Test.prints([
 		"opens lakes.txt, [6, 4]", "at once: 6 '' true", "then: Lakes and rivers ", "counts a folder", "enabled false",
 		"enabled true", "prints",

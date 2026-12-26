@@ -32,6 +32,7 @@ from btrc.lexer import END, NAME, LexError, Tokens, lex
 
 PACKAGES = ROOT / "tests" / "packages"
 MOVED = PACKAGES / "moved.toml"
+DIGESTS = PACKAGES / "digests.toml"
 SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
 MOST_LINES = 700  # of a module: the repository allows 1,000
 WIDTH = 110
@@ -471,17 +472,23 @@ def main(package: str, files: list[str]) -> None:
             moved.setdefault(new.test, []).append(f"{name} {new.name}")
     all_moved[package] = {test: names for test, names in moved.items() if test not in out}
     all_left[package] = {test: " ".join(why.split())[:300] for test, why in out.items()}
-    text = ["# The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.\n"
-            "# move.py writes this file. `digests` has what each Python test built and expected when it was moved.\n"]
-    digests = known.get("digests", {}) | {package: {each.name: digest(each) for each in whole if each.name in all_moved[package]}}
-    for table, packages in (("moved", all_moved), ("left", all_left), ("digests", digests)):
-        for name, tests_of in sorted(packages.items()):
-            text.append(f"\n[{table}.{name}]\n")
-            text += [f"{json.dumps(test)} = {json.dumps(value, ensure_ascii=False)}\n" for test, value in tests_of.items()]
-    MOVED.write_text("".join(text))
+    digests = tomllib.loads(DIGESTS.read_text()) if DIGESTS.exists() else {}
+    digests[package] = {each.name: digest(each) for each in whole if each.name in all_moved[package]}
+    listed(MOVED, "The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.",
+           {"moved": all_moved, "left": all_left})
+    listed(DIGESTS, "What each Python test built and expected when it was moved.", {"": digests})
     print(f"{package}: {len(tests)} tests, {len(whole)} literal, {len(all_moved[package])} moved")
     for test, why in out.items():
         print(f"  not moved: {test}: {why}")
+
+
+def listed(file: Path, about: str, tables: dict[str, dict[str, dict[str, object]]]) -> None:
+    text = [f"# {about}\n# move.py writes this file.\n"]
+    for table, packages in tables.items():
+        for name, tests in sorted(packages.items()):
+            text.append(f"\n[{table}{'.' * bool(table)}{name}]\n")
+            text += [f"{json.dumps(test)} = {json.dumps(value, ensure_ascii=False)}\n" for test, value in tests.items()]
+    file.write_text("".join(text))
 
 
 def digest(test: Literal) -> str:
@@ -493,8 +500,7 @@ def digest(test: Literal) -> str:
 
 def changed() -> int:
     """Names the moved tests whose Python form has changed since. Their packages have to be moved again."""
-    known = tomllib.loads(MOVED.read_text())
-    old = {test: (package, seen) for package, tests in known["digests"].items() for test, seen in tests.items()}
+    old = {test: (package, seen) for package, tests in tomllib.loads(DIGESTS.read_text()).items() for test, seen in tests.items()}
     now = {each.name: "" if each.why else digest(each) for each in literal.every(sorted({test.partition(".")[0] for test in old}))}
     other = sorted((package, test) for test, (package, seen) in old.items() if now.get(test) != seen)
     for package, test in other:
