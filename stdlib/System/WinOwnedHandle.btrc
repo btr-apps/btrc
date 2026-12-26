@@ -1,0 +1,52 @@
+//! WinOwnedHandle: a handle of Windows that this program has to close.
+
+import Library.Core.Concurrency.Atomic;
+import Library.System.RawWinHandle;
+
+/// A handle of a file, a folder, a pipe, a process or anything else of the system's, which is closed by `close` or with its last owner.
+///
+/// Any thread can use it, and any can close it. Only the first `close` counts: Windows gives the number of a closed handle to whatever is
+/// opened next, so a second one could close that.
+class WinOwnedHandle {
+	private const WinHandle handle;
+	private const Atomic<bool> closed = Atomic<bool>(false);
+
+	WinOwnedHandle(WinHandle handle) {
+		self.handle = handle;
+	}
+
+	/// Takes over a handle from a call that worked, and so must have given one.
+	static WinOwnedHandle of(WinHandle? handle) {
+		if (handle == null) {
+			throw StateError("Windows gave no handle");
+		}
+		return WinOwnedHandle(handle);
+	}
+
+	~WinOwnedHandle() {
+		self.close();
+	}
+
+	@inline @realtime @send bool isClosed { get => self.closed.get(MemoryOrder.Acquire); }
+
+	/// The handle. Throws a `StateError` once it's closed.
+	@send WinHandle raw() {
+		if (self.isClosed) {
+			throw StateError("this handle is closed");
+		}
+		return self.handle;
+	}
+
+	/// The handle, or `null` once it's closed.
+	@noThrow @send WinHandle? rawIfOpen() {
+		return self.isClosed ? null : self.handle;
+	}
+
+	@closes @noThrow @send void close() {
+		if (self.closed.trySet(false, true)) {
+			try {
+				CloseHandle(self.handle);
+			} catch (IError ignored) {}
+		}
+	}
+}

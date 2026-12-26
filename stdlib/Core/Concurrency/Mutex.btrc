@@ -210,6 +210,11 @@ public class MutexGuard<T> {
 /// }
 /// ```
 public class CondVar {
+	/// Another number after each wake-up, which a thread sleeps on, and how many threads wait.
+	///
+	/// The mutex gives these their order, so `Relaxed` is enough. A thread counts itself and reads `wakes` before it unlocks the mutex. If
+	/// the value changes after that, whoever changes it locks the same mutex later, so that thread sees the count, and its new number can't
+	/// be the one that was read. If the value has changed before, the thread that wanted to wait has seen that and doesn't come here.
 	private AtomicCell<i32> wakes = @cell(i32(0));
 	private AtomicCell<i32> waiting = @cell(i32(0));
 
@@ -222,11 +227,11 @@ public class CondVar {
 	@blocking(threadWait) @send public i64 wait<T>(MutexGuard<T> guard, i64? nanos = null) {
 		guard.check();
 		Mutex<T> mutex = guard.mutex;
-		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.SequentiallyConsistent));
-		i32 seen = Memory.atomicLoad(self.wakes, i32(MemoryOrder.SequentiallyConsistent));
+		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.Relaxed));
+		i32 seen = Memory.atomicLoad(self.wakes, i32(MemoryOrder.Relaxed));
 		mutex.release();
 		i64 left = mutex.acquire(Thread.wait(self.wakes, seen, nanos || I64_MAX));
-		Memory.atomicFetchAdd(self.waiting, -1, i32(MemoryOrder.SequentiallyConsistent));
+		Memory.atomicFetchAdd(self.waiting, -1, i32(MemoryOrder.Relaxed));
 		if (left < 0) {
 			throw Thread.cantWait("CondVar.wait");
 		}
@@ -245,7 +250,8 @@ public class CondVar {
 
 	/// Whoever waits counted itself while it held the mutex. So a thread that has changed the value since sees the count.
 	@realtime @send private void wake(bool all) {
-		if (Memory.atomicLoad(self.waiting, i32(MemoryOrder.SequentiallyConsistent)) > 0) {
+		if (Memory.atomicLoad(self.waiting, i32(MemoryOrder.Relaxed)) > 0) {
+			// The system looks for sleeping threads after this, and mustn't do so before the new number is there.
 			Memory.atomicFetchAdd(self.wakes, 1, i32(MemoryOrder.SequentiallyConsistent));
 			Thread.wake(self.wakes, all);
 		}

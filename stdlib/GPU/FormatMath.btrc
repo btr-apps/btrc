@@ -24,11 +24,10 @@ i64 checkedAlignUp(i64 size, i64 alignment) {
 	if (size <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0) {
 		throw InvalidArgumentError("buffer size must be positive and alignment must be a positive power of two");
 	}
-	i64 mask = alignment - 1;
-	if (size > I64_MAX - mask) {
+	if (size > I64_MAX - (alignment - 1)) {
 		throw InvalidArgumentError("buffer aligned byte size overflows i64");
 	}
-	return (size + mask) & ~mask;
+	return Math.alignUp(size, alignment);
 }
 
 /// Overflow-safe checked positive `i64` multiplication.

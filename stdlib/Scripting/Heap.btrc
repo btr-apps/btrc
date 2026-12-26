@@ -159,11 +159,10 @@ class ScriptHeap {
 	i64 takeValues(i64 count) {
 		i64 first = self.valuesEnd;
 		if (count > self.values.length - first) {
-			i64 room = Math.max(self.values.length * 2, first + count);
-			if (room > I32_MAX) {
-				throw OutOfMemory(room);
+			if (count > I32_MAX - first) {
+				throw OutOfMemory(first + count);
 			}
-			self.values = largerRange<Slot>(self.values, room);
+			self.values = self.values.grown(first + count);
 			self.changes.haveMoved = true;
 		}
 		self.valuesEnd = first + count;

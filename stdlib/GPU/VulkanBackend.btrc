@@ -342,8 +342,8 @@ public class VulkanBackend implements IGPUBackend {
 			return;
 		}
 		// Swapchains first: they still need the queue and the device.
-		for (i64 slot = 0; slot < self.objects.swapchains.slotCount; slot += 1) {
-			self.objects.swapchains.valueAt(slot)?.close();
+		for swapchain in self.objects.swapchains.slots {
+			swapchain?.close();
 		}
 		self.isClosed = true;
 		self.objects.closed = true;

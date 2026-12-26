@@ -1,0 +1,37 @@
+//! FilterPlace: where one view of a filter's rows is, and what has been looked at there.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.ViewPlace;
+
+/// Where one view of a filter's rows is, and the items around that place that the filter has looked at.
+class FilterPlace<T> {
+	/// The view's own place, which ends with the view. There is none for those who read all rows.
+	@weak ViewPlace? view;
+	/// For how many rows the view has room.
+	i64 room = 0;
+	/// The item of the first row that the view shows, or none at the start of the list. If the filter has taken that row away, it stays the
+	/// place to go on from until the next row is found.
+	Handle<T> top = Handle();
+	/// How many rows are before that item now, and the number that the view got for it. When something else reads rows before the view asks
+	/// again, there can be more or fewer above it.
+	i64 topRow = 0;
+	i64 topNumber = 0;
+	/// All items from `first` to `last` have been looked at.
+	Handle<T> first = Handle();
+	Handle<T> last = Handle();
+	/// The rows that the view gets: from number `begin` up to `end`. These are all, unless it would show some of the filter before.
+	i64 begin = 0;
+	i64 end = 0;
+	/// Whether number `begin` is the first row of all, with nothing above it that has yet to be looked at.
+	bool isStart = false;
+
+	FilterPlace(ViewPlace? view) {
+		self.view = view;
+	}
+
+	/// Nothing has been looked at any more.
+	void clear() {
+		self.first = Handle();
+		self.last = Handle();
+	}
+}

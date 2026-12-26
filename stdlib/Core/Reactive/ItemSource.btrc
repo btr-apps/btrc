@@ -1,0 +1,109 @@
+//! ItemSource: what `Filtered` and `Outline` need of a list: its items by key and by place, and which of them changed last.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Error;
+import Library.Core.Memory.Storage;
+import Library.Core.Reactive.ItemTable;
+import Library.Core.Reactive.State;
+import Library.Core.Vector;
+
+/// How many changes are remembered. Who has missed more of them looks at everything again. It's a power of two.
+const i64 REMEMBERED = 1024;
+
+/// The keys of what changed last, in the order of the changes. Whoever shows something that follows from a list reads what
+/// is new here, and has nothing to do for all other items.
+class ChangeRecord {
+	private Vector<u64> keys = [];
+	private Vector<bool> moves = [];
+	/// How many changes there were. The next one gets this number.
+	i64 count { get; private set; } = 0;
+
+	ChangeRecord() {
+		self.keys.resize(REMEMBERED, 0);
+		self.moves.resize(REMEMBERED, false);
+	}
+
+	/// Notes a change of what has this key. It `isMove` if it came, went or changed its place, and not only its value.
+	void add(u64 key, bool isMove) {
+		i64 at = self.count & (REMEMBERED - 1);
+		self.keys[at] = key;
+		self.moves[at] = isMove;
+		self.count += 1;
+	}
+
+	/// Whether there is room for so many changes at once. If not they count all the same, and nobody has to `add` them.
+	bool takes(i64 count) {
+		if (count > REMEMBERED) {
+			self.count += count;
+			return false;
+		}
+		return true;
+	}
+
+	/// Whether every change from this number on is still known.
+	bool reaches(i64 number) {
+		return self.count - number <= REMEMBERED;
+	}
+
+	u64 keyOf(i64 number) {
+		return self.keys[number & (REMEMBERED - 1)];
+	}
+
+	bool isMove(i64 number) {
+		return self.moves[number & (REMEMBERED - 1)];
+	}
+}
+
+/// A list that others show a part of. What it says here is not followed: a reader calls `follow` once.
+abstract class ItemSource<T> {
+	State<i64> version = State(0);
+	/// The items by their keys. It can have others too, which the list has taken out and may bring back.
+	const ItemTable<T> table = ItemTable<T>();
+	/// There is one as soon as somebody has asked for it.
+	ChangeRecord? changes = null;
+
+	ItemSource() {}
+
+	void follow() {
+		i64 _version = self.version.value;
+	}
+
+	/// The changes from now on.
+	ChangeRecord recorded() {
+		ChangeRecord record = self.changes || ChangeRecord();
+		self.changes = record;
+		return record;
+	}
+
+	/// How many items there are.
+	abstract i64 count();
+
+	/// How many slots their keys can have.
+	i64 slotCount() {
+		return self.table.slotCount;
+	}
+
+	/// The key of the item at a place.
+	abstract Handle<T> at(i64 place);
+
+	/// Writes the keys of the items from place `from` up to `end` into `keys`, the first of them to its slot `at`.
+	abstract void copyKeys(i64 from, i64 end, Storage<Handle<T>> keys, i64 at);
+
+	/// Where the item with this key is, or -1.
+	abstract i64 find(Handle<T> key);
+
+	/// The item with a key of the list.
+	T valueOf(Handle<T> key) {
+		T? item = self.table.get(key);
+		if (item == null) {
+			throw StateError("a list lost an item, which is an error in Library.Core");
+		}
+		return item;
+	}
+
+	/// Another number after each change of the item. They rise: a later change of any item gives it a higher one than `lastRevision`.
+	abstract i64 revisionOf(Handle<T> key);
+
+	/// The highest revision that an item has so far.
+	abstract i64 lastRevision();
+}
