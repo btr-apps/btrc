@@ -198,7 +198,7 @@ def _find(target: str, test: unittest.TestCase, root: Path, processor: str) -> S
         # Android 9, API level 28, is the first with `aligned_alloc` and `posix_spawn`.
         tools = ndk()
         return tools and System(test, tools / "sysroot", processor,
-                                [str(tools / "bin/clang"), f"--target={processor}-linux-android28", "-D_GNU_SOURCE"],
+                                [str(tools / "bin/clang"), f"--target={processor}-linux-android29", "-D_GNU_SOURCE"],
                                 ("-llog", "-ldl"))
     found = zig()
     if found is None:

@@ -1,6 +1,6 @@
 //! ClassFile: the public methods and the constants in a class file, which chapter 4 of the specification of the JVM describes.
 
-import DeclarationReaders.Declarations;
+import DeclarationReaders.{Declarations, Versions};
 import Library.Core.Bytes.{ASCII, ByteReader};
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
@@ -49,11 +49,14 @@ public class ClassFile {
 	Vector<PoolEntry> pool = [PoolEntry.Unused];
 	/// The class that this one extends, and its interfaces.
 	const Vector<string> above = [];
+	/// What the SDK says of the versions of its classes, if it does.
+	const Versions? versions;
 
 	/// Reads the pool, and what the class is. `origin` is the file's name for errors.
-	public ClassFile(const MemoryRange<u8> data, string origin, Wanted wanted) {
+	public ClassFile(const MemoryRange<u8> data, string origin, Wanted wanted, Versions? versions = null) {
 		self.origin = origin;
 		self.wanted = wanted;
+		self.versions = versions;
 		self.bytes = ByteReader(data, f"{origin}: the class file ends too early");
 		if (self.bytes.readU32BE() != CLASS_FILE) {
 			throw self.wrong("this is no class file of the JVM");
@@ -295,7 +298,7 @@ public class ClassFile {
 			"is_static": JSONValue.Bool(makes || isStatic),
 			"jni_sig": JSONValue.Text(type),
 			"thread": JSONValue.Text(self.thread(annotations)),
-			"availability": JSONValue.Text(self.availability(annotations)),
+			"availability": JSONValue.Text(self.availability(annotations, name + type)),
 			"header": JSONValue.Text(self.origin),
 		}), isReplaced ? "-" : "");
 		if (found.functions.length > before) {
@@ -338,15 +341,16 @@ public class ClassFile {
 		return "";
 	}
 
-	/// The version of the system that a method needs: `@RequiresApi(29)` or `@RequiresApi(api = 29)`.
-	string availability(Vector<Annotation> annotations) {
+	/// The version of the system that a method needs, as the SDK says it, or `@RequiresApi(29)` or `@RequiresApi(api = 29)`.
+	string availability(Vector<Annotation> annotations, string member) {
+		Versions? versions = self.versions;
+		i64 since = versions == null ? 0 : versions.since(self.name, member);
 		for each in annotations {
 			if (self.wanted.words("java_availability").has(each.name)) {
-				i64? version = each.numbers["api"] || each.numbers["value"];
-				return version == null ? "api " : f"api {version}";
+				since = Math.max(since, each.numbers["api"] || each.numbers["value"] || 0);
 			}
 		}
-		return "";
+		return since == 0 ? "" : f"api {since}";
 	}
 
 	Vector<Annotation> annotationsIn(ByteReader bytes) {
