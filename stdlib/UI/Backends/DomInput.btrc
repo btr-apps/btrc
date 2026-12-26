@@ -2,7 +2,7 @@
 //!
 //! The browser's own controls and scroll views work by themselves, and tell what came of it. The session gets what they don't
 //! take: presses and drags on other views, two fingers on a view that zooms, and keys. One listener for each kind of event serves
-//! the whole page.
+//! the whole page. Only a scroll view has a listener of its own, which `DomBackend` makes, since it comes with each frame.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
@@ -85,9 +85,6 @@ class DomInput {
 		});
 		self.on(root, "wheel", (live, session, event) => {
 			self.wheel(session, event);
-		});
-		self.on(root, "scroll", (live, session, event) => {
-			live.followScroll(session.host, live.nodeOf(Event_target(event)));
 		});
 		self.on(root, "click", (live, session, event) => {
 			Handle<View> node = live.nodeOf(Event_target(event));
@@ -322,6 +319,9 @@ class DomInput {
 			}
 		} else if (kind == ControlKind.Slider) {
 			session.host.dispatchSlider(node, HTMLInputElement_valueAsNumber(target), isEnd);
+			if (isEnd) {
+				live.tellValue(node);
+			}
 		} else if (isEnd) {
 			live.takeChoice(session.host, node, kind, target);
 		}
