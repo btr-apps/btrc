@@ -102,7 +102,7 @@ symbols = [
 	"UIView.setAccessibilityTraits:", "UIView.setAccessibilityViewIsModal:", "UIView.setAccessibilityCustomActions:",
 	"UIView.accessibilityElementsHidden", "UIView.setAccessibilityElementsHidden:", "UIView.setAccessibilityExpandedStatus:",
 	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader", "UIAccessibilityTraitSelected",
-	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityElementsBlock:", "UIView.accessibilityElementIsFocused",
+	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityElementsBlock:", "UIView.setAccessibilityValueBlock:", "UIView.accessibilityElementIsFocused",
 	"UIAccessibilityPostNotification", "UIAccessibilityLayoutChangedNotification", "NSArray.arrayByAddingObject:",
 	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
@@ -350,6 +350,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIView.setTintColor:" = { parameters = { tintColor = "nullable_handle:UIColor" } }
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
 "UIView.setAccessibilityElementsBlock:" = { parameters = { accessibilityElementsBlock = "callback_fn:UIKitElementsAsked" } }
+"UIView.setAccessibilityValueBlock:" = { parameters = { accessibilityValueBlock = "callback_fn:UIKitValueAsked" } }
 UIAccessibilityPostNotification = { parameters = { argument = "nullable_handle:UIView" } }
 "UIControl.addTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
 "UIControl.removeTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
@@ -634,6 +635,15 @@ thread = "ui"
 mode = "objcBlock"
 c-result = "id"
 result = "nullable_handle:NSArray"
+params = []
+
+# What VoiceOver says for the value of a slider. It asks each time.
+[[native.bindings.callbacks]]
+name = "UIKitValueAsked"
+thread = "ui"
+mode = "objcBlock"
+c-result = "id"
+result = "nullable_handle:NSString"
 params = []
 
 # What a controller calls when it has come up or has gone.
