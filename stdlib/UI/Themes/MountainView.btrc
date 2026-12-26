@@ -4,7 +4,7 @@ import Library.Core.Math.Curve;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Part, Scheme, Shape, TextStyle};
+import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Part, Scheme, TextStyle};
 
 /// The corners of the standard.
 const f64 EXTRA_SMALL = 4.0;
@@ -306,7 +306,7 @@ public class MountainView extends DrawnTheme {
 
 	/// The outer ones follow the corners of the menu, and a chosen one has the third hue.
 	public override Look menuItem(Part part) {
-		Look look = part.isOn ? self.on(part, ColorRole.TertiaryContainer, ColorRole.OnTertiaryContainer, 0.0) : Look.bare(self.paint(part, part.role == Role.Danger ? ColorRole.Error : ColorRole.OnSurface));
+		Look look = part.isOn ? self.on(part, ColorRole.TertiaryContainer, ColorRole.OnTertiaryContainer, 0.0) : Look.bare(self.paint(part, part.role == Role.Danger ? ColorRole.Error : ColorRole.OnSurface)).withQuiet(self.paint(part, ColorRole.OnSurfaceVariant));
 		return self.touched(look.round(self.inColumn(part, MEDIUM, part.isOn ? MEDIUM : EXTRA_SMALL)), part);
 	}
 
@@ -358,8 +358,17 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.InverseSurface, ColorRole.InverseOnSurface, EXTRA_SMALL).shadowed(self.level3);
 	}
 
+	/// The standard has only the red one, which counts what is new. The others are for a word about a state.
 	public override Look badge(Part part) {
-		return self.on(part, ColorRole.Error, ColorRole.OnError, ROUND);
+		switch (part.meaning) {
+			case Meaning.None, Meaning.Failed:
+				return self.on(part, ColorRole.Error, ColorRole.OnError, ROUND);
+			case Meaning.Info:
+				return self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, ROUND);
+			case Meaning.Done, Meaning.Warning:
+				Color ground = part.ink(part.meaning == Meaning.Done ? Ink.Success : Ink.Warning);
+				return Look.on(Paint.flat(ground), Paint.flat(mostReadableOn(ground)), ROUND);
+		}
 	}
 
 	/// What comes grows out of a smaller one.
@@ -388,15 +397,22 @@ public class MountainView extends DrawnTheme {
 
 	/// The sizes, lines and weights of the standard, with the tracking that the maker's own pictures show. Letters are never drawn for a size
 	/// below 18, which is why the small ones are so close to each other.
-	public override TextStyle text(Font role, TextUse use, Part part) {
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		if (use == TextUse.Code) {
 			return TextStyle(self.code, 14.0, 20.0, 400.0, hasEqualDigits = true);
+		}
+		if (piece == Piece.Badge) {
+			return TextStyle(self.face, 11.0, 16.0, 500.0, 0.0045, cut = 18.0);
+		}
+		if (role == Font.Body && isControl(piece)) {
+			return part.scale == Scale.Large ? TextStyle(self.face, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
 		}
 		switch (role) {
 			case Font.Caption:
 				return TextStyle(self.face, 12.0, 16.0, 500.0, 0.0083, cut = 18.0);
 			case Font.Body:
-				return use == TextUse.Reading ? TextStyle(self.face, 16.0, 24.0, 400.0, 0.005, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 400.0, 0.005, cut = 18.0);
+				bool isLarge = use == TextUse.Reading || piece == Piece.Field || piece == Piece.SearchField || piece == Piece.Row && part.place != Place.Sidebar;
+				return isLarge ? TextStyle(self.face, 16.0, 24.0, 400.0, 0.005, cut = 18.0) : TextStyle(self.face, 14.0, 20.0, 400.0, 0.005, cut = 18.0);
 			case Font.Subheadline:
 				return TextStyle(self.face, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
 			case Font.Headline:
@@ -408,10 +424,22 @@ public class MountainView extends DrawnTheme {
 		}
 	}
 
+	/// Whether the words of `piece` are the name of something to act on, which are a little stronger.
+	private static bool isControl(Piece piece) {
+		switch (piece) {
+			case Piece.Button, Piece.Picker, Piece.Segment, Piece.Tab, Piece.MenuItem, Piece.Header:
+				return true;
+			default:
+				return false;
+		}
+	}
+
 	/// Outlined at rest, and filled when what it's on is on.
-	public override Glyph glyph(IconKind icon, Part part) {
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		bool isFilled = part.isOn || icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop;
-		return Glyph(icon, part.scale == Scale.Small || part.place == Place.Popover ? 20.0 : 24.0, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 2.0);
+		bool isSmall = piece == Piece.MenuItem || part.scale == Scale.Small || piece == Piece.Button && part.place != Place.Bar && part.scale == Scale.Regular;
+		f64 size = piece == Piece.SwitchThumb ? 16.0 : isSmall ? 20.0 : 24.0;
+		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 2.0);
 	}
 
 	/// Half of the shorter side, which makes round ends. It's a number and not `ROUND`, so that a corner that gets tighter does so at once.
@@ -443,7 +471,9 @@ public class MountainView extends DrawnTheme {
 	}
 
 	private Look on(Part part, ColorRole ground, ColorRole text, f64 corner) {
-		return Look.on(self.paint(part, ground), self.paint(part, text), corner);
+		Look look = Look.on(self.paint(part, ground), self.paint(part, text), corner);
+		// On a color of its own all words have the same one.
+		return text == ColorRole.OnSurface ? look.withQuiet(self.paint(part, ColorRole.OnSurfaceVariant)) : look;
 	}
 
 	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
@@ -474,6 +504,7 @@ public class MountainView extends DrawnTheme {
 		next.depth = null;
 		next.text = Paint.flat(faded(text, DISABLED_CONTENT));
 		next.icon = null;
+		next.quiet = null;
 		if (look.ground != null) {
 			next.ground = Paint.flat(faded(text, DISABLED_GROUND));
 		}
