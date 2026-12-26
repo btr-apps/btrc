@@ -177,7 +177,14 @@ class Pool {
 	private Storage<i64> busyWith;
 	/// Room for the one object that has the queues of the main thread.
 	private Storage<MainPosts> forMain = Storage.withRoom<MainPosts>(1);
+	/// The same for the queues that only the main thread reaches. Its `count` stays 0: a thread that gets the pool shares all that the
+	/// pool counts, and from there that would be every function and every window that waits for a value. What is shared is never
+	/// written in place, and each reference to it is counted with an atomic operation. The constructor puts the object here, before any
+	/// other thread can reach the pool, because later it would be shared at once. Nothing takes it out: the pool never ends.
 	private Storage<MainReceivers> forReceivers = Storage.withRoom<MainReceivers>(1);
+	/// Whether the main thread has asked for its queues. Only one thread can use a static field that changes, so the compiler refuses
+	/// a function for another thread that leads to `receivers` (E0136). It's here for that alone.
+	private static bool isAsked = false;
 	/// Who hears of jobs where the pool has no threads, if anybody does.
 	private Storage<IJobWatcher> forJobs = Storage.withRoom<IJobWatcher>(1);
 
@@ -199,19 +206,20 @@ class Pool {
 		Memory.put(self.forMain, self.forMain.start, 0, MainPosts());
 		self.forMain.count = 1;
 		Memory.put(self.forReceivers, self.forReceivers.start, 0, MainReceivers());
-		self.forReceivers.count = 1;
 	}
 
 	/// What the threads have for the main thread, such as the results of jobs.
 	@inline @noThrow @realtime @send MainPosts posts { get => Memory.read(self.forMain.start, 0); }
 
-	/// The queues of the main thread. No other thread can ask for them, as this isn't `@send`.
+	/// The queues of the main thread. No other thread can ask for them.
 	static MainReceivers receivers() {
+		Pool.isAsked = true;
 		return Memory.read(Pool.ofProgram().forReceivers.start, 0);
 	}
 
 	/// The queues of the main thread, for a caller that knows that there is a pool.
 	static MainReceivers readyReceivers() {
+		Pool.isAsked = true;
 		return Memory.read(Pool.ready().forReceivers.start, 0);
 	}
 

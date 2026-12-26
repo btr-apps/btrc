@@ -1,6 +1,7 @@
 //! ImageFit: where a picture goes in a view of another size.
 
 import Library.Geometry.{Point, Rect};
+import Library.Image.{ColorSpace, Image, PixelFormat};
 
 /// How a picture fills its view.
 public enum ImageFit : u8 {
@@ -13,6 +14,11 @@ public enum ImageFit : u8 {
 	/// Each pixel of the picture is a square of whole pixels of the display, for the screen of a game or an old computer. A
 	/// view that is too small for that shows the picture as `Fit` does.
 	Pixels = 3,
+}
+
+/// Whether a view can show `image` as it is: `RGBA8` in sRGB.
+bool canShow(Image image) {
+	return image.format == PixelFormat.RGBA8 && image.colorSpace == ColorSpace.SRGB;
 }
 
 /// The place of a picture of `picture` pixels in a view of size `view`, on a display with `backingScale` pixels for each

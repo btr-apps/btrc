@@ -148,8 +148,63 @@ void main() {
 }
 """
 
+PLACES = HEAD + """
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.UI.ControlCatalog;
+
+string place(UISession session, Handle<View> node) {
+	Rect? at = session.host.layout.frame.rectOf(session.tree, node);
+	return at != null ? f"{i64(at.x)} {i64(at.y)} {i64(at.width)} {i64(at.height)}" : "none";
+}
+
+/// Tells where the layer of an open dialog is, and how the dialog lies in it.
+void tell(UISession session, string what, Handle<View> dialog, i64 bars) {
+	Handle<View> layer = session.tree.parentOf(dialog);
+	Rect around = session.host.layout.frame.rectOf(session.tree, layer) || Rect();
+	Rect at = session.host.layout.frame.rectOf(session.tree, dialog) || Rect();
+	bool isInTheMiddle = Math.abs(at.x + at.width / 2.0 - around.width / 2.0) <= 1.0;
+	Console.print(f"{what}: dims {place(session, layer)}, {i64(at.x)} from the edge, {i64(at.width)} wide, in the middle {isInTheMiddle}, off the bars {at.y >= f64(bars)}");
+}
+
+void main() {
+	Vector<i64> widths = [800, 375];
+	for width in widths {
+		UISession session = UISession.headless(width, 700, 120.0);
+		try {
+			Commands commands = session.commands;
+			commands.register(Command("songs.clear", "Clear All Songs", description = "This takes every song from the list, and the files stay where they are.", needsConfirmation = true), (_args) => JSONValue.Null);
+			State<bool> isOpen = State(true);
+			View own = UI.dialog(UI.label("Export").width(600.0), isOpen);
+			View body = UI.column([UI.label("Songs"), UI.layers([UI.label("a list").height(100.0), own])]);
+			UI.window("Songs", f64(width), 700).toolbar([UI.label("tools").height(30.0)]).body(body).mount(session.host);
+			session.followWindow(Size(f64(width), 700.0), null, null, Insets(0.0, 50.0, 0.0, 30.0));
+			session.sync();
+			tell(session, f"{width}, the app's dialog", session.tree.firstChildOf(own.handle), 50);
+			isOpen.value = false;
+			session.sync();
+			Console.print(f"closed: list {place(session, session.tree.firstChildOf(session.tree.parentOf(own.handle)))}");
+			commands.press("songs.clear");
+			session.sync();
+			Handle<View> asked = session.host.focusedHandle;
+			while (session.tree.kindOf(asked) != ControlKind.Dialog) { asked = session.tree.parentOf(asked); }
+			tell(session, f"{width}, a question", asked, 50);
+		} finally { session.close(); }
+	}
+}
+"""
+
 
 class Dialogs(test_stdlib_ui.UiProgram):
+    def test_a_dialog_dims_the_whole_window_and_keeps_off_its_edges(self):
+        """The layer behind it goes under the tool bar and over the safe area. The dialog is as wide as it wants, if there is room for it."""
+        self.assertEqual(self._run_ui_prog(PLACES), [
+            "800, the app's dialog: dims 0 0 800 700, 88 from the edge, 624 wide, in the middle true, off the bars true",
+            "closed: list 0 0 800 100", "800, a question: dims 0 0 800 700, 198 from the edge, 404 wide, in the middle true, off the bars true",
+            "375, the app's dialog: dims 0 0 375 700, 12 from the edge, 351 wide, in the middle true, off the bars true",
+            "closed: list 0 0 375 100", "375, a question: dims 0 0 375 700, 12 from the edge, 351 wide, in the middle true, off the bars true"])
+
     def test_a_dialog_keeps_the_keyboard_and_gives_the_focus_back(self):
         self.assertEqual(self._run_ui_prog(DIALOGS), [
             "Primary+S: title", "before: focus title, saved 1, exported 0, exporting false, name song",

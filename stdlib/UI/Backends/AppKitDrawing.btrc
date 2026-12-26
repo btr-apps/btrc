@@ -12,14 +12,14 @@ import Library.UI.View.{Canvas, ImageFit};
 /// A text of a canvas as the system sets it, without a color.
 class CanvasLine {
 	const string text;
-	const Font font;
+	const TextFont font;
 	const CTLine line;
 	/// How far it goes above its baseline, and below.
 	const f64 ascent;
 	const f64 descent;
 
-	CanvasLine(string text, Font font) {
-		NSFont? face = appKitFontOf(TextFont.of(font));
+	CanvasLine(string text, TextFont font) {
+		NSFont? face = appKitFontOf(font);
 		if (face == null) {
 			throw PlatformError("NSFont.preferredFontForTextStyle:options:", -1);
 		}
@@ -182,7 +182,7 @@ class CanvasDrawing {
 		CGContextStrokePath(context);
 	}
 
-	private CanvasLine lineOf(string text, Font font) {
+	private CanvasLine lineOf(string text, TextFont font) {
 		for (i64 number = self.lines.place; number < self.lines.end; number += 1) {
 			CanvasLine known = self.lines.at(number);
 			if (known.font == font && known.text == text) {
@@ -206,7 +206,7 @@ class CanvasDrawing {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
-		CanvasLine line = self.lineOf(text, font);
+		CanvasLine line = self.lineOf(text, self.inks.fontOf(font));
 		CGContextSaveGState(context);
 		CGContextClipToRect(context, CGRect(CGPoint(area.x, area.y), CGSize(area.width, area.height)));
 		// Letters stand upright where y goes up.

@@ -10,14 +10,14 @@ import Library.Core.Text.TextBuffer;
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
-import Library.UI.Layout.GridTrack;
+import Library.UI.Layout.{GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Layout.LayoutAlign;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, RunningApp};
+import Library.UI.Tree.{ControlHost, LookParts, RunningApp};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -39,13 +39,21 @@ public enum PickerStyle : u8 {
 	Segments = 1,
 }
 
-/// How wide and high the button is that opens a node of a tree, and how far each level is moved in.
-const f64 OPENER_SIZE = 24.0;
+/// How far each level of a tree is moved in.
+const f64 BRANCH_STEP = 24.0;
 
-/// The size of the command palette, and how high each command in it is.
+/// Shows the keys of a command, as the system writes them.
+View keysLabel(@ui Function<string()> keys) {
+	return View(ControlKind.Label).font(Font.Caption).color(Ink.TextSecondary).with((host, node) => {
+		host.bind(node, (live) => {
+			live.tree.setText(node, KeyChord.shown(keys(), live.isApple));
+		});
+	});
+}
+
+/// The size of the command palette. Where it's a sheet, it's as wide as the window.
 const f64 PALETTE_WIDTH = 460.0;
 const f64 PALETTE_HEIGHT = 320.0;
-const f64 PALETTE_ROW = 30.0;
 
 /// Builds views. What may change is written as it is read, such as `UI.label(photo.value.name)`. It is read again when a
 /// state in it has changed.
@@ -91,19 +99,37 @@ public class UI {
 	///
 	/// On an iPhone an app has one window, so the command isn't there, as in an app without `newWindow`. A new window is no step of
 	/// undo, and neither is closing it.
-	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null) {
-		startApp(applicationOfProgram(), open, atEnd, newWindow);
-	}
-
-	private static f64 spacing(f64? gap) {
-		return gap || STANDARD_GAP;
+	///
+	/// Some systems have to know before the app runs that it can have more than one window. So its btrc.toml says that too, for an app
+	/// with a `newWindow` and for one that opens several windows at its start:
+	///
+	/// ```toml
+	/// [app]
+	/// many-windows = true
+	/// ```
+	///
+	/// The tool that packs the app tells the system. An app whose package says something else than what it does fails at its start, on
+	/// iPad, Android and Linux with GTK. macOS and Windows need no such word.
+	///
+	/// On Windows and Linux, the system's "New Window" starts the program a second time with the argument `--new-window`. That process
+	/// runs `main` up to here, asks the running app for the window, and ends without a call of `open`. So nothing that only one running
+	/// app may do stands before `UI.run`, such as taking a lock, opening a port or writing a file, and an app that reads its own
+	/// arguments lets `--new-window` pass. If no app is running, it opens as usual.
+	///
+	/// An app with a look of its own gives `theme`, and `Theme` says what can be in one. It holds for all windows. Like any value of a
+	/// view, it's asked again when a state that it has read changes, so a person can choose one while the app runs:
+	///
+	/// ```btrc ignore
+	/// UI.run(open, theme = isWarm.value ? warm : cool);
+	/// ```
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null) {
+		startApp(applicationOfProgram(), open, atEnd, newWindow, theme);
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
-		f64 room = UI.spacing(gap);
 		return View(ControlKind.Grid, children).with((host, node) => {
 			host.tree.setHorizontal(node, horizontal);
-			host.tree.setGap(node, room);
+			leaveGap(host, node, gap);
 			host.tree.setAlign(node, align);
 		});
 	}
@@ -122,7 +148,7 @@ public class UI {
 	public static View layers(Vector<View> children) {
 		for (i64 i = 0; i < children.length; i += 1) {
 			i64 level = i;
-			children[i].with((host, node) => {
+			children[i].withAll((host, node) => {
 				host.tree.setGridPlacement(node, 0, 0);
 				host.tree.setZIndex(node, level);
 			});
@@ -140,6 +166,7 @@ public class UI {
 		return View(ControlKind.Surface, [content.grow()]).with((host, node) => {
 			host.tree.setAlign(node, LayoutAlign.Stretch);
 			host.tree.setMaterial(node, material);
+			takeCorner(host, node, null);
 		});
 	}
 
@@ -154,13 +181,20 @@ public class UI {
 		return UI.tracks(columns, children, (children.length + columns.length - 1) / columns.length, gap);
 	}
 
-	/// Places `children` in lines of equal columns, as many as the width allows:
-	/// `UI.columns([GridBreakpoint(0, 1), GridBreakpoint(640, 2)], cards)` has one column, and two from 640 points on. `gap` is
-	/// the room between the lines.
+	/// Places `children` in lines of equal columns, as many as the width allows. `gap` is the room between the lines.
+	///
+	/// ```btrc
+	/// import Library.UI.Layout.GridTrack;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// /// One column, and two from 640 points on.
+	/// View board(Vector<View> cards) {
+	/// 	return UI.columns([GridBreakpoint(0.0, 1), GridBreakpoint(640.0, 2)], cards);
+	/// }
+	/// ```
 	public static View columns(Vector<GridBreakpoint> widths, Vector<View> children, f64? gap = null) {
-		f64 room = UI.spacing(gap);
 		return View(ControlKind.Grid, children).with((host, node) => {
-			host.tree.setGap(node, room);
+			leaveGap(host, node, gap);
 			host.tree.setGridBreakpoints(node, widths);
 		});
 	}
@@ -183,21 +217,21 @@ public class UI {
 	}
 
 	private static View place(View view, i64 column, i64 line, i64 span) {
-		return view.with((host, node) => {
+		return view.withAll((host, node) => {
 			host.tree.setGridPlacement(node, column, line, span, 1);
 		});
 	}
 
 	private static View tracks(Vector<GridTrack> columns, Vector<View> children, i64 lines, f64? gap) {
-		f64 room = UI.spacing(gap);
 		// A line without a track of its own would take a share of the height, and not the height of its content.
 		Vector<GridTrack> rows = Vector<GridTrack>(lines);
 		for (i64 i = 0; i < lines; i += 1) {
 			rows.push(GridTrack.auto());
 		}
 		return View(ControlKind.Grid, children).with((host, node) => {
-			host.tree.setGridTrackColumns(node, columns, room);
-			host.tree.setGridTrackRows(node, rows, room);
+			host.tree.setGridTrackColumns(node, columns);
+			host.tree.setGridTrackRows(node, rows);
+			leaveGap(host, node, gap);
 		});
 	}
 
@@ -208,10 +242,12 @@ public class UI {
 		});
 	}
 
-	/// A button that presses `command` and has its label. It can be used while the command can run.
+	/// A button that presses `command` and has its label. It can be used while the command can run. The button of a destructive command
+	/// looks as the system shows such a button, which is red on most.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
 			host.tree.setTitle(node, command.label);
+			host.tree.setDestructive(node, command.destructive);
 			host.bind(node, (live) => {
 				Commands? commands = live.commands;
 				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
@@ -236,16 +272,17 @@ public class UI {
 			});
 			if (parameter != null) {
 				host.onDoubleClick(node, (_node) => {
-					parameter.set(parameter.initial);
+					UI.edit<f64>(value, parameter.initial, DragPhase.End);
 				});
 			}
 		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
 			host.tree.setValue(node, now);
 		});
-		return parameter != null ? UI.named(slider, parameter.label) : slider;
+		return parameter != null ? slider.labeled(parameter.label) : slider;
 	}
 
-	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step.
+	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that
+	/// it began with.
 	static void edit<T>(IValue<T> value, T next, DragPhase phase) {
 		Field<T>? field = value as Field<T>?;
 		if (field == null) {
@@ -291,7 +328,7 @@ public class UI {
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
-		return field != null ? UI.named(typed, field.label) : typed;
+		return field != null ? typed.labeled(field.label) : typed;
 	}
 
 	/// A switch for `value`. A document's flag brings its label, and turning it is one undo step.
@@ -304,7 +341,7 @@ public class UI {
 		}).bind<bool>(() => value.value, (host, node, now) => {
 			host.tree.setChecked(node, now);
 		});
-		return field != null ? UI.named(toggle, field.label) : toggle;
+		return field != null ? toggle.labeled(field.label) : toggle;
 	}
 
 	/// How much of something is done, from 0 to 1.
@@ -320,19 +357,12 @@ public class UI {
 		View picker = View(kind).with((host, node) => {
 			host.tree.setOptions(node, value.options);
 			host.onSelected(node, (_node, index) => {
-				value.set(index);
+				UI.edit<i64>(value, index, DragPhase.End);
 			});
 		}).bind<i64>(() => value.value, (host, node, now) => {
 			host.tree.setSelectedIndex(node, now);
 		});
-		return UI.named(picker, value.label);
-	}
-
-	/// Gives a control the label of its value: a form writes it, and a screen reader says it.
-	private static View named(View control, string label) {
-		return control.labeled(label).with((host, node) => {
-			host.tree.setARIALabel(node, label);
-		});
+		return picker.labeled(value.label);
 	}
 
 	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(photos)`.
@@ -357,22 +387,36 @@ public class UI {
 		return scrollView(content, axis);
 	}
 
-	/// Shows a list of any length: `UI.items(library.photos, photoCell, ItemLayout.Grid(160))`. `cell` builds the view of an
-	/// item. It runs once for each slot that can be seen, and not for each item. A click selects an item in `selection`.
-	/// With Shift it selects all from the last selected one, and with Command, or Control on other systems than Apple's, that one
+	/// Shows a list of any length.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.{Selection, StateList};
+	/// import Library.UI.Items.ItemLayout;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View songs(StateList<string> titles, Selection chosen) {
+	/// 	return UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.Rows(28.0), selection = chosen);
+	/// }
+	/// ```
+	///
+	/// `cell` builds the view of an item. It runs once for each slot that can be seen, and not for each item. A click selects an item in
+	/// `selection`. With Shift it selects all from the last selected one, and with Command, or Control on other systems than Apple's, that one
 	/// too. The arrow keys, the page keys, Home and End select the item that they go to, or with Shift all up to it, and
 	/// Command+A selects all. Return does what a double click on the selected item does.
 	///
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
 	/// the end when there are more items, as for a log. The app scrolls to an item with `position`.
-	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null) {
+	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null) {
 		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
 		return View(ControlKind.Viewport).grow().with((host, node) => {
 			shown.node = node;
-			host.onKey(node, (pressed) => {
-				ControlHost? live = @weak(host);
-				return live != null && shown.press(live, pressed);
-			});
+			host.handlersFor(node).isList = true;
+			if (selection != null) {
+				host.onKey(node, (pressed) => {
+					ControlHost? live = @weak(host);
+					return live != null && shown.press(live, pressed);
+				});
+			}
 			host.onSolved(node, () => {
 				ControlHost? live = @weak(host);
 				return live != null && shown.measure(live);
@@ -390,7 +434,8 @@ public class UI {
 		});
 	}
 
-	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it.
+	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it. In a narrow
+	/// window, as on a phone, it's a sheet at the lower edge of the window, as high as its content.
 	/// When it closes and has the focus, the focus goes back to where it was before.
 	public static View popover(View content, State<bool> isOpen) {
 		return dismissed(raised(ControlKind.Popover, MaterialKind.Popover, content), () => {
@@ -398,8 +443,16 @@ public class UI {
 		}).visible(isOpen.value);
 	}
 
-	/// Shows `content` in a dialog while `isOpen` is true, in the middle of the layers that it is one of:
-	/// `UI.layers([photos, UI.dialog(exportForm, isExporting)])`.
+	/// Shows `content` in a dialog while `isOpen` is true, in the middle of the layers that it is one of.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.State;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View page(View photos, View exportForm, State<bool> isExporting) {
+	/// 	return UI.layers([photos, UI.dialog(exportForm, isExporting)]);
+	/// }
+	/// ```
 	///
 	/// Meanwhile the rest of the window takes no input, and the keys and the menu bar run no command. The buttons in the dialog
 	/// do. It has the focus, Tab stays in it, and Escape closes it. Then the focus is where it was before.
@@ -429,31 +482,48 @@ public class UI {
 			});
 		});
 		View list = UI.items<Command>(found.value, (command) => {
-			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(command.value.shortcut).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
-				host.tree.setPadding(node, STANDARD_GAP, 0.0, STANDARD_GAP, 0.0);
+			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
+				host.bind(node, (live) => {
+					live.tree.setPadding(node, live.look.view.gap, 0.0, live.look.view.gap, 0.0);
+				});
 				host.onClick(node, (_node) => {
 					isOpen.value = false;
 					commands.press(command.value.name);
 				});
 			}).enabled(commands.isEnabled(command.value.name));
-		}, ItemLayout.Rows(PALETTE_ROW)).grow();
+		}, ItemLayout.SystemRows).labeled("Commands").grow();
 		return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
 	}
 
 	/// A row of a tree in `UI.items`: `content`, moved in by how deep the node is, after a button that opens and closes it.
-	/// `UI.items(tree, (folder) => UI.branch(tree, folder, UI.label(folder.value.name)), ItemLayout.Rows(24))`.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.Outline;
+	/// import Library.UI.Items.ItemLayout;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View folders(Outline<string> tree) {
+	/// 	return UI.items<string>(tree, (folder) => UI.branch<string>(tree, folder, UI.label(folder.value)), ItemLayout.Rows(24.0));
+	/// }
+	/// ```
 	public static View branch<T>(Outline<T> tree, Item<T> node, View content) {
-		View opener = View(ControlKind.Button).with((host, button) => {
+		View opener = View(ControlKind.Disclosure).with((host, button) => {
 			host.bind(button, (live) => {
-				live.tree.setTitle(button, tree.isOpen(node.key) ? "v" : ">");
+				live.tree.setChecked(button, tree.isOpen(node.key));
 			});
-			host.onClick(button, (_button) => {
+			host.onToggled(button, (_button, _isOpen) => {
 				tree.toggle(node.key);
 			});
-		}).visible(tree.hasChildren(node.key)).size(OPENER_SIZE, OPENER_SIZE);
+			host.bind(button, (live) => {
+				live.tree.setPreferredSize(button, live.look.view.openerWidth, 0.0);
+			});
+		}).visible(tree.hasChildren(node.key)).align(LayoutAlign.Stretch);
 		return UI.row([opener, content.grow()]).with((host, row) => {
 			host.bind(row, (live) => {
-				live.tree.setPadding(row, STANDARD_GAP + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, STANDARD_GAP, 0.0);
+				ViewLook look = live.look.view;
+				// A node without a button begins where its neighbors do.
+				f64 opener = tree.hasChildren(node.key) ? 0.0 : look.openerWidth + look.gap;
+				live.tree.setPadding(row, look.gap + f64(tree.depthAt(node.index)) * BRANCH_STEP + opener, 0.0, look.gap, 0.0);
 			});
 			host.bind(row, (live) => {
 				bool _open = tree.isOpen(node.key) && tree.hasChildren(node.key);

@@ -127,9 +127,9 @@ import Library.UI.Items.ItemLayout;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
-/// Where the node with the focus is in the window, and how far `form` and `list` are scrolled.
+/// Where the node with the focus is in the window, and how far `form` and `list` are scrolled, when all of it has come to rest.
 string seen(UISession session, Handle<View> form, Handle<View> list) {
-	session.sync();
+	for (i64 i = 0; i < 120; i += 1) { session.frame(1.0 / 120.0, () => {}); }
 	Rect place = session.host.layout.frame.rectOf(session.tree, session.host.focusedHandle) || Rect();
 	return f"{session.tree.textOf(session.host.focusedHandle)} {i64(place.y)} to {i64(place.bottom)}, scrolled {i64(session.tree.viewportScrollYOf(form))} and {i64(session.tree.viewportScrollYOf(list))}";
 }
@@ -175,6 +175,97 @@ void main() {
 	} finally {
 		session.close();
 	}
+}
+"""
+
+STOPS = """import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.Testing.Measure;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Services.Menu;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// The names of all views where Tab stops, from the first to the last.
+string stops(UISession session) {
+	Vector<string> names = [];
+	Handle<View> first = Handle();
+	for (i64 i = 0; i < 50; i += 1) {
+		session.host.focusNext();
+		Handle<View> now = session.host.focusedHandle;
+		if (now == first) { break; }
+		first = first.isNone ? now : first;
+		names.push(session.tree.ariaLabelOf(now));
+	}
+	return string.join(names, ", ");
+}
+
+void main() {
+	UISession session = UISession.headless(300, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		Command press = commands.action("press", "Press", () => {});
+		StateList<i64> numbers = StateList<i64>([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		View picture = UI.canvas((_canvas) => {}).height(10.0).describe("picture");
+		View keys = UI.canvas((_canvas) => {}).height(10.0).describe("piano");
+		View plan = UI.canvas((_canvas) => {}).height(10.0).describe("plan");
+		View fits = UI.scroll(UI.label("short")).height(30.0).describe("fits");
+		View text = UI.scroll(UI.label("long").height(100.0)).height(30.0).describe("text");
+		View around = UI.scroll(UI.column([UI.button(press).describe("press"), UI.label("long").height(100.0)])).height(30.0).describe("around");
+		View chosen = UI.items<i64>(numbers, (_number) => UI.label("row"), ItemLayout.Rows(30.0), selection = Selection()).height(30.0).describe("songs");
+		View log = UI.items<i64>(StateList<i64>([1]), (_number) => UI.label("row"), ItemLayout.Rows(30.0)).height(30.0).describe("log");
+		UI.window("Stops", 300, 400).body(UI.column([picture, keys, plan, fits, text, around, chosen, log])).mount(session.host);
+		session.host.onKey(keys.handle, (_pressed) => true);
+		session.host.onClick(plan.handle, (_node) => {});
+		session.sync();
+		Console.print(stops(session));
+	} finally { session.close(); }
+}
+"""
+
+SAME = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Testing.Measure;
+import Library.UI.Services.Menu;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main() {
+	UISession session = UISession.headless(300, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		Choice input = commands.choice("input", "Input", ["Line", "Microphone"]);
+		Flag mute = commands.flag("mute", "Mute");
+		Parameter volume = commands.number("volume", "Volume", 0.5);
+		View menu = UI.picker(input);
+		View segments = UI.picker(input, PickerStyle.Segments);
+		View toggle = UI.toggle(mute);
+		View slider = UI.slider(volume);
+		View name = UI.textField(commands.text("name", "Name", "Blue"));
+		UI.window("Same", 300, 400).body(UI.column([menu, segments, toggle, slider, name])).mount(session.host);
+		session.sync();
+		session.host.dispatchSelect(menu.handle, 0);
+		session.host.dispatchSelect(segments.handle, 0);
+		session.host.dispatchSlider(slider.handle, 0.9, false);
+		session.host.dispatchSlider(slider.handle, 0.5, true);
+		session.host.dispatchDoubleClick(slider.handle);
+		session.host.dispatchSetText(name.handle, "Bluer");
+		session.host.dispatchSetText(name.handle, "Blue");
+		session.host.endTextEditing();
+		Console.print(f"nothing has changed: {commands.undoCount} steps, {commands.journal.length} in the journal");
+		session.host.dispatchSelect(menu.handle, 1);
+		session.host.dispatchSelect(segments.handle, 1);
+		session.host.dispatchToggle(toggle.handle);
+		Console.print(f"two changes: {commands.undoCount} steps, {input.text}, {mute.value}");
+
+		MenuBar bar = MenuBar(commands);
+		try {
+			i64 before = Measure.allocations();
+			for (i64 i = 0; i < 100; i += 1) { bar.update(); }
+			i64 made = Measure.allocations() - before;
+			Console.print(f"a menu bar that is up to date: {made} allocations");
+		} finally { bar.close(); }
+	} finally { session.close(); }
 }
 """
 
@@ -238,8 +329,64 @@ void main() {
 }
 """
 
+NAMES = """import Library.Commands.{Commands, Parameter};
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.Rect;
+import Library.Image.Image;
+import Library.Testing.UI.LayoutAudit;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.{Canvas, UI, View};
+
+void main() {
+	UISession session = UISession.headless(400, 800, 60.0);
+	try {
+		Commands commands = session.commands;
+		Parameter volume = commands.number("volume", "Volume", 0.5);
+		StateList<string> songs = StateList<string>([]);
+		State<string> searched = State("");
+		Vector<View> named = [
+			UI.items<string>(songs, (song) => UI.label(song.value)).height(20.0).labeled("Songs"),
+			UI.canvas((_scene) => {}).height(20.0).labeled("Waveform"),
+			UI.image(Image.allocate(2, 2)).size(20.0, 20.0).labeled("Cover"),
+			UI.textField(searched, "Name").labeled("Find"),
+			UI.slider(volume),
+			UI.slider(volume).labeled("Loudness"),
+			UI.column([UI.label("inside")]).labeled("Group"),
+			UI.button(commands.action("out", "Sign Out", () => {})).labeled("Account"),
+			UI.label("1.2 ms").labeled("Latency"),
+			UI.scroll(UI.label("text")).height(20.0).labeled("Notes").describe("What I wrote"),
+			UI.scroll(UI.label("text")).height(20.0).describe("What I wrote").labeled("Notes")
+		];
+		Vector<View> without = [UI.items<string>(songs, (song) => UI.label(song.value)).height(20.0).id("songs"), UI.canvas((_scene) => {}).height(20.0).id("waveform")];
+		UI.window("Names", 400, 800).body(UI.column([UI.form([UI.section("In a form", [named[0], named[4], named[9]])]).height(300.0), UI.column(named.slice(1, 4)), UI.column(named.slice(5, 9)), named[10], UI.column(without)])).mount(session.host);
+		session.sync();
+		Vector<string> names = ["a list", "a canvas", "a picture", "a field", "a slider", "another label", "a column", "a button", "a text", "described after", "described before"];
+		for (i64 i = 0; i < names.length; i += 1) {
+			UIInspectNode? seen = session.host.inspectNode(named[i].handle);
+			if (seen != null) { Console.print(f"{names[i]}: {seen.ariaLabel.isEmpty ? seen.title.isEmpty ? seen.text : seen.title : seen.ariaLabel}, {seen.role}"); }
+		}
+		for found in LayoutAudit.audit(session).violations {
+			if (found.code == "unnamed_view" || found.code == "unnamed_control") { Console.print(f"{found.severity} {found.message}"); }
+		}
+	} finally { session.close(); }
+}
+"""
+
 
 class Form(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing", "Library.Testing.UI")
+
+    def test_a_label_is_also_the_name_for_a_screen_reader(self):
+        """In a form and outside of one. What an app has given no name is found by the audit, as a warning."""
+        self.assertEqual(self._run_ui_prog(NAMES), [
+            "a list: Songs, list", "a canvas: Waveform, canvas", "a picture: Cover, img", "a field: Find, textbox", "a slider: Volume, slider",
+            "another label: Loudness, slider", "a column: Group, grid", "a button: Sign Out, button", "a text: 1.2 ms, text",
+            "described after: What I wrote, scrollarea", "described before: What I wrote, scrollarea",
+            'QASeverity.Warning list "songs" has no name for a screen reader: `labeled` or `describe` gives it one',
+            'QASeverity.Warning Canvas "waveform" has no name for a screen reader: `labeled` or `describe` gives it one'])
+
     def test_what_has_the_focus_is_in_view(self):
         self.assertEqual(self._run_ui_prog(FOCUS), [
             # The text of the field with the focus, where it is in the window, and how far the form and the list in it are scrolled.
@@ -252,6 +399,16 @@ class Form(test_stdlib_ui.UiProgram):
             "back: 0 12 to 40, scrolled 14 and 0",
             "true",
             "row:  122 to 152, scrolled 322 and 42"])
+
+    def test_tab_stops_only_where_keys_do_something(self):
+        """At a list with a selection, a text that is longer than its room, and a canvas that takes keys or clicks. Before, a form that fits
+        its window, or a picture, took the focus and nothing was seen of it."""
+        self.assertEqual(self._run_ui_prog(STOPS), ["piano, plan, text, press, songs"])
+
+    def test_what_ends_as_it_was_is_no_step(self):
+        self.assertEqual(self._run_ui_prog(SAME), [
+            "nothing has changed: 0 steps, 0 in the journal", "two changes: 2 steps, Microphone, true",
+            "a menu bar that is up to date: 0 allocations"])
 
     def test_a_row_stacks_before_a_word_breaks_and_a_high_form_scrolls(self):
         self.assertEqual(self._run_ui_prog(NARROW), [

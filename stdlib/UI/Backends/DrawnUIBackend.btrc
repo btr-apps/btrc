@@ -10,13 +10,16 @@ import Library.UI.BitmapFont;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer};
+import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
+import Library.UI.Motion.Motions;
 import Library.UI.FrameBuffer;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
+import Library.UI.Tree.HitTest;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -42,8 +45,10 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	Image idleSurface;
 	ViewTree? boundTree = null;
 	LayoutEngine? boundLayout = null;
+	private Motions? boundMotions = null;
 	public i64 batchArrangeDepth { get; private set; } = 0;
 	public i64 arrangeCallCount { get; private set; } = 0;
+	public i64 shiftCallCount { get; private set; } = 0;
 	public i64 propUpdateCount { get; private set; } = 0;
 	/// How often the session has asked for a frame.
 	public i64 askedFrameCount { get; private set; } = 0;
@@ -73,15 +78,29 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public const ITextMeasurer texts = DrawnTextMeasurer();
 
+	private Theme? theme = null;
+
 	public Color colorOf(Ink ink) {
-		return themeColor(self.themeMode, ink);
+		return self.theme?.colorOf(ink, self.themeMode) || themeColor(self.themeMode, ink);
+	}
+
+	public void useTheme(Theme? theme) {
+		self.theme = theme;
 	}
 
 	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	/// A test and an image have nobody who has asked for less.
+	public bool reducesMotion { get => false; }
 
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
 		self.boundLayout = layout;
+	}
+
+	/// Takes from `motions` where the views are that move.
+	@noThrow void bindMotions(Motions motions) {
+		self.boundMotions = motions;
 	}
 
 	@inline @realtime public void setThemeMode(ThemeMode theme) {
@@ -150,26 +169,32 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		self.arrangeCallCount += 1;
 	}
 
+	/// The picture takes it from `Motions`, as it takes the places from the layout.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.shiftCallCount += 1;
+	}
+
 	public void endBatchArrange() {
 		if (self.batchArrangeDepth > 0) {
 			self.batchArrangeDepth -= 1;
 		}
 	}
 
-	private void renderNode(ViewTree tree, Handle<View> handle, f64 x, f64 y, f64 w, f64 h) {
+	/// Draws one node. `share` is the opacity of all that it's in.
+	private void renderNode(ViewTree tree, Handle<View> handle, f64 x, f64 y, f64 w, f64 h, f64 share) {
 		SoftwarePainter painter = self.painter;
 		ControlKind kind = tree.kindOf(handle);
-		f64 op = tree.opacityOf(handle);
+		f64 op = tree.opacityOf(handle) * share;
 		if (!tree.isEnabled(handle)) {
 			op *= 0.5;
 		}
-		Color surf = themeColor(self.themeMode, Ink.Surface);
-		Color elev = themeColor(self.themeMode, Ink.Elevated);
-		Color canv = themeColor(self.themeMode, Ink.Canvas);
-		Color ink = themeColor(self.themeMode, Ink.TextPrimary);
-		Color acc = themeColor(self.themeMode, Ink.Accent);
-		Color accInk = themeColor(self.themeMode, Ink.AccentForeground);
-		Color bdr = themeColor(self.themeMode, Ink.Border);
+		Color surf = self.colorOf(Ink.Surface);
+		Color elev = self.colorOf(Ink.Elevated);
+		Color canv = self.colorOf(Ink.Canvas);
+		Color ink = self.colorOf(Ink.TextPrimary);
+		Color acc = self.colorOf(Ink.Accent);
+		Color accInk = self.colorOf(Ink.AccentForeground);
+		Color bdr = self.colorOf(Ink.Border);
 		Color? customBg = tree.backgroundOf(handle);
 		Color? customFg = tree.foregroundOf(handle);
 		Color? customBdr = tree.borderColorOf(handle);
@@ -189,7 +214,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			Color matBdr = mat != MaterialKind.None ? materialBorder(self.themeMode, mat) : borderColor;
 			painter.box(Rect(x, y, w, h), rad, fill, matBdr, Math.max(1.0, borderW), op);
 		} else if (kind == ControlKind.Button) {
-			Color btnBg = customBg || acc;
+			Color btnBg = customBg || (tree.isDestructive(handle) ? self.colorOf(Ink.Danger) : acc);
 			Color btnInk = customFg || accInk;
 			painter.box(Rect(x, y, w, h), rad, btnBg, borderColor, borderW, op);
 			string lbl = tree.titleOf(handle);
@@ -197,6 +222,8 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 				lbl = tree.textOf(handle);
 			}
 			painter.text(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
+		} else if (kind == ControlKind.Disclosure) {
+			painter.text(tree.isChecked(handle) ? "v" : ">", x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || self.colorOf(Ink.TextSecondary), op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
 			Color track = on ? acc : elev;
@@ -276,37 +303,69 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// Where the node in `slot` is seen now, which isn't its place while it, or something that it's in, moves there.
+	private Rect seenAt(NodeStorage nodes, LayoutFrame frame, i64 slot) {
+		Rect place = frame.rectAtSlot(slot);
+		Motions? motions = self.boundMotions;
+		if (motions == null || !motions.isMoving) {
+			return place;
+		}
+		Size size = motions.sizeNow(slot, Size(place.width, place.height));
+		f64 x = place.x;
+		f64 y = place.y;
+		i64 around = slot;
+		while (around >= 0) {
+			Point shift = motions.shiftNow(around);
+			x += shift.x;
+			y += shift.y;
+			around = nodes.parentSlots[around];
+		}
+		return Rect(x, y, size.width, size.height);
+	}
+
 	/// Draws the bound `ViewTree` into `into`, in the paint order of its `LayoutFrame`.
 	public void captureFrame(FrameBuffer into) {
 		into.resize(self.width, self.height, self.backingScale);
 		SoftwarePainter painter = self.painter;
 		painter.surface = into.surface;
 		painter.scale = self.backingScale;
-		into.surface.fillRect(0, 0, self.width, self.height, themeColor(self.themeMode, Ink.Canvas));
+		into.surface.fillRect(0, 0, self.width, self.height, self.colorOf(Ink.Canvas));
 		ViewTree? tree = self.boundTree;
 		LayoutEngine? layout = self.boundLayout;
 		if (tree != null && layout != null) {
 			LayoutFrame frame = layout.frame;
 			NodeStorage nodes = tree.storage;
+			i64 marked = -1;
 			for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
 				i64 slot = frame.topoSlotAt(i);
 				Handle<View> node = tree.handleAtSlot(slot);
 				if (node.isNone) {
 					continue;
 				}
-				// A node is seen through all viewports around it.
+				// A node is seen through the views around it that cut it off, and fades with all that it's in.
 				painter.clip = PixelClip(0, 0, self.width, self.height);
+				i64 cutter = cutterOf(nodes, slot);
+				while (cutter >= 0) {
+					painter.clip = painter.clip.within(self.seenAt(nodes, frame, cutter), self.backingScale);
+					cutter = cutterOf(nodes, cutter);
+				}
+				f64 share = 1.0;
 				i64 around = nodes.parentSlots[slot];
 				while (around >= 0) {
-					if (nodes.kinds[around] == ControlKind.Viewport) {
-						painter.clip = painter.clip.within(frame.rectAtSlot(around), self.backingScale);
-					}
+					share *= nodes.opacities[around];
 					around = nodes.parentSlots[around];
 				}
-				if (!painter.clip.isEmpty) {
-					Rect place = frame.rectAtSlot(slot);
-					self.renderNode(tree, node, place.x, place.y, place.width, place.height);
+				if (tree.showsFocus(node) && (nodes.kinds[slot] == ControlKind.Viewport || nodes.kinds[slot] == ControlKind.Canvas)) {
+					marked = slot;
 				}
+				if (!painter.clip.isEmpty) {
+					Rect place = self.seenAt(nodes, frame, slot);
+					self.renderNode(tree, node, place.x, place.y, place.width, place.height, share);
+				}
+			}
+			if (marked >= 0) {
+				painter.clip = PixelClip(0, 0, self.width, self.height);
+				painter.box(self.seenAt(nodes, frame, marked), nodes.cornerRadii[marked], Color.transparent, self.colorOf(Ink.Accent), 2.0, 1.0);
 			}
 		}
 		painter.surface = self.idleSurface;

@@ -18,6 +18,7 @@ from tests import real_headers
 from tests.test_stdlib_system_net import _run_prog
 
 SYSTEM = Path(__file__).parents[1] / "stdlib" / "System"
+WASI = SYSTEM.parent / "Core" / "Errors" / "HostErrorsWeb.btrc"
 HERE = "darwin" if sys.platform == "darwin" else "linux"
 
 
@@ -69,6 +70,10 @@ void main() {
         self.agrees("linux", "errno.h", numbers["linux"])
         self.agrees("android", "errno.h", numbers["linux"])
         self.agrees("windows", "errno.h", numbers["posix"])
+
+    def test_an_errno_of_wasi_has_the_number_that_its_headers_give_it(self):
+        rows = re.findall(r"case (\d+):\n\t\t\treturn ErrorFacts\(ErrorKind\.\w+, \"(\w+)\"", WASI.read_text())
+        self.agrees("web", "errno.h", {name: int(number) for number, name in rows})
 
     def test_a_signal_has_the_number_that_the_headers_give_it(self):
         table = (SYSTEM / "Signal.btrc").read_text()

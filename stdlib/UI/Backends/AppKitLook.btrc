@@ -4,6 +4,7 @@ import Library.Image.Color;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 
 /// Whether the person has chosen the light or the dark appearance of macOS.
@@ -77,24 +78,47 @@ Color colorNow(NSColor? color) {
 	return u8(Math.round(Math.clamp(share, 0.0, 1.0) * RGBA_CHANNEL_MAX));
 }
 
-/// The colors of macOS as they are now, for what needs a number and not a color that follows the appearance: the bindings of an app,
+/// The colors of macOS as they are now, with those of the app's theme in their place, for what needs a number and not a color that follows the appearance: the bindings of an app,
 /// Core Graphics and Core Animation. All are read at the first use.
 class AppKitColors {
 	/// Whose colors, or null for those of the program.
 	private NSAppearance? appearance;
+	private ThemeMode mode;
+	private Theme? theme = null;
 	private bool isRead = false;
 	private Vector<Color> known = [];
 	private Vector<CGColor?> made = [];
 	private Color line = Color.transparent;
 	private Color fill = Color.transparent;
 
-	AppKitColors(NSAppearance? appearance) {
+	AppKitColors(NSAppearance? appearance, ThemeMode mode) {
 		self.appearance = appearance;
+		self.mode = mode;
+	}
+
+	bool isThemed { get => self.theme != null; }
+
+	/// Takes the theme of the app, or none.
+	void use(Theme? theme) {
+		self.theme = theme;
+		self.isRead = false;
+	}
+
+	/// The color that the app's theme has for `ink`, or null.
+	Color? ownOf(Ink ink) {
+		return self.theme?.colorOf(ink, self.mode);
+	}
+
+	/// The font of a text that is for `role`.
+	TextFont fontOf(Font role) {
+		TextFont usual = TextFont.of(role);
+		return self.theme?.fontOf(usual) || usual;
 	}
 
 	/// Reads all colors again, in `appearance`.
-	void follow(NSAppearance? appearance) {
+	void follow(NSAppearance? appearance, ThemeMode mode) {
 		self.appearance = appearance;
+		self.mode = mode;
 		self.isRead = false;
 	}
 
@@ -124,10 +148,12 @@ class AppKitColors {
 
 	private void readNow() {
 		for (i64 i = 0; i < self.known.length; i += 1) {
-			self.known[i] = colorNow(systemColorOf(Ink(u8(i))));
+			Ink ink = Ink(u8(i));
+			self.known[i] = self.ownOf(ink) || colorNow(systemColorOf(ink));
 		}
-		Color window = self.known[i64(Ink.Surface)];
-		self.known[i64(Ink.Elevated)] = colorNow(NSColor_quaternarySystemFillColor()).over(window);
+		if (self.ownOf(Ink.Elevated) == null) {
+			self.known[i64(Ink.Elevated)] = colorNow(NSColor_quaternarySystemFillColor()).over(self.known[i64(Ink.Surface)]);
+		}
 		self.line = colorNow(NSColor_tertiarySystemFillColor());
 		self.fill = colorNow(NSColor_secondarySystemFillColor());
 	}
@@ -166,8 +192,20 @@ class AppKitColors {
 	}
 }
 
-/// The font of macOS for what a text is for, or the system's font in the size and weight of the app's own.
+/// The font of macOS for what a text is for, or one in the size and weight of the app's own. A family of the app's own takes the place of
+/// the system's, if there is one of that name.
 NSFont? appKitFontOf(TextFont wanted) {
+	NSFont? system = systemFontOf(wanted);
+	string? family = wanted.family;
+	NSFontManager? fonts = family != null ? NSFontManager_sharedFontManager() : null;
+	if (system == null || family == null || fonts == null) {
+		return system;
+	}
+	NSFont? own = NSFontManager_fontWithFamily_traits_weight_size(fonts, makeAppKitString(family), 0, NSFontManager_weightOfFont(fonts, system), NSFont_pointSize(system));
+	return own || system;
+}
+
+NSFont? systemFontOf(TextFont wanted) {
 	Font? role = wanted.role;
 	if (role == null) {
 		return NSFont_systemFontOfSize_weight(wanted.size, weightOf(wanted.weight));

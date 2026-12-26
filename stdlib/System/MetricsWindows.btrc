@@ -1,6 +1,7 @@
 //! Memory and CPU time of this process on Windows.
 
 import Library.System.ProcessMetrics;
+import Library.System.RawWinHandle;
 import Library.System.RawWinPseudo;
 
 const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
@@ -10,7 +11,7 @@ const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
 }
 
 ProcessUsage? platformProcessUsage() {
-	WinPseudoHandle? process = GetCurrentProcess();
+	WinHandle? process = GetCurrentProcess();
 	if (process == null) {
 		throw PlatformError("GetCurrentProcess", -1);
 	}

@@ -97,19 +97,24 @@ public class Command {
 	/// The name for people, as a menu or a button shows it.
 	public const string label;
 	public const string description;
-	/// The keys that run it: `"Primary+Shift+Z"`, where Primary is Command on Apple and Control elsewhere.
+	/// The keys that run it: `"Primary+Shift+Z"`, where Primary is Command on Apple and Control elsewhere. A system that keeps these keys
+	/// for itself never gives them to the app, as `Commands.keysOf` says.
 	public const string shortcut;
 	/// The menu it's in: `"File"`, or `"File/Export"` for a menu in a menu. Empty when it's in none.
 	public const string menu;
 	/// The commands of one section stand together in their menu, and a line separates two sections.
 	public const string section;
 	public const Vector<CommandParameter> parameters;
-	/// Whether it does something that can't be undone. The steps before it can't be undone either, once it has run.
+	/// Whether it does something that can't be undone. The steps before it can't be undone either, once it has run. Its button looks as
+	/// the system shows one that destroys something, which is red on most.
 	public const bool destructive;
 	/// Whether somebody has to agree each time before it runs.
 	public const bool needsConfirmation;
+	/// Whether it belongs to the app and not to one of its windows, such as Settings or New Window. A dialog blocks its window, and all
+	/// commands with it but these: they can still be run from the menu bar and with their keys.
+	public const bool ofApp;
 
-	public Command(string name, string label = "", string description = "", string shortcut = "", string menu = "", Vector<CommandParameter>? parameters = null, bool destructive = false, bool needsConfirmation = false, string section = "") {
+	public Command(string name, string label = "", string description = "", string shortcut = "", string menu = "", Vector<CommandParameter>? parameters = null, bool destructive = false, bool needsConfirmation = false, string section = "", bool ofApp = false) {
 		if (name.isEmpty || name.trim() != name || name.startsWith("-")) {
 			throw InvalidArgumentError(f"'{name}' can't be the name of a command");
 		}
@@ -122,6 +127,7 @@ public class Command {
 		self.parameters = parameters || Vector<CommandParameter>();
 		self.destructive = destructive;
 		self.needsConfirmation = needsConfirmation;
+		self.ofApp = ofApp;
 		for (i64 i = 0; i < self.parameters.length; i += 1) {
 			if (self.parameters[i].name.isEmpty) {
 				throw InvalidArgumentError(f"a parameter of '{name}' has no name");

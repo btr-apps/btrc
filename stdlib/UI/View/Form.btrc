@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, GridTrack, LayoutAlign};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, NodeStorage};
+import Library.UI.Tree.{ControlHost, LookParts, NodeStorage};
 import Library.UI.View.{Axis, Scroll, UI, View};
 
 /// Whether `view` likes to be as long as it can, or has something in it that does.
@@ -24,7 +24,7 @@ bool isLong(View view) {
 
 /// Lets `show` set what the look of a form says, now and whenever it's another one.
 View follows(View view, @ui Function<void(ControlHost, Handle<View>, FormLook)> show) {
-	return view.with((host, node) => {
+	return view.withAll((host, node) => {
 		host.bind(node, (live) => {
 			show(live, node, live.look.form);
 		});
@@ -71,7 +71,9 @@ View formOf(Vector<View> parts) {
 		host.tree.setGridTrackColumns(node, [GridTrack.fr()]);
 		host.tree.setGridTrackRows(node, [GridTrack.auto()]);
 	});
-	return View(ControlKind.Form, [scrollView(content, Axis.Vertical)]).grow().with((host, node) => {
+	return follows(View(ControlKind.Form, [scrollView(content, Axis.Vertical)]), (live, node, look) => {
+		live.tree.setStackedAlign(node, look.stackedAlign);
+	}).grow().with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 	});
 }
@@ -90,7 +92,7 @@ View sectionOf(string title, Vector<View> views) {
 	}
 	View heading = follows(UI.label(title), (live, node, look) => {
 		live.tree.setFont(node, TextFont.of(look.headingFont));
-		live.tree.setForeground(node, live.look.colorOf(look.headingInk), look.headingInk);
+		live.tree.setForeground(node, live.look.colorOf(look.headingInk), live.look.systemInk(look.headingInk));
 	});
 	View line = follows(UI.row([heading]), (live, node, look) => {
 		live.tree.setPadding(node, look.headingInset, 0.0, look.headingInset, 0.0);
@@ -133,6 +135,6 @@ View rowOf(View view) {
 		host.tree.setTitle(node, label);
 		host.tree.setStacks(node, stacks);
 		host.tree.setAlign(node, LayoutAlign.Center);
-		host.tree.setGap(node, isButton ? 0.0 : STANDARD_GAP);
+		leaveGap(host, node, isButton ? 0.0 : null);
 	});
 }

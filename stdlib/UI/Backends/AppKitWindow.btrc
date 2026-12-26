@@ -1,6 +1,7 @@
 //! AppKitWindow: a window of macOS that an `AppKitBackend` fills, and what the main display can do.
 
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.System.Env;
 import Library.UI.Backends.{AppKitControls, AppKitInput, AppKitLook, AppKitWake};
 import Library.UI.FrameBuffer;
@@ -153,8 +154,9 @@ public class AppKitWindow {
 	}
 
 	/// Calls `changed` when the window has another size, or its display another scale or rate, `scrolled` when one of the views of
-	/// `watchScrolls` has scrolled, and `recolored` when macOS has another appearance or other colors. Null ends that.
-	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null) {
+	/// `watchScrolls` has scrolled, `recolored` when macOS has another appearance or other colors, and `activated` when the window has got
+	/// the keys or lost them. Null ends that.
+	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null, @ui Function<void(bool)>? activated = null) {
 		UIWindowEvents? before = self.events;
 		self.events = null;
 		self.watch?.close();
@@ -166,6 +168,7 @@ public class AppKitWindow {
 					NSWindow_setDelegate(w, null);
 				}
 				NSNotificationCenter_removeObserver(NSNotificationCenter_defaultCenter(), before);
+				NSNotificationCenter_removeObserver(NSWorkspace_notificationCenter(NSWorkspace_sharedWorkspace()), before);
 			} finally {
 				before.close();
 			}
@@ -194,11 +197,21 @@ public class AppKitWindow {
 			if (window != null) {
 				window.isLeft = true;
 			}
+		}, (u64 _gained) => {
+			if (activated != null) {
+				quietly(() => activated(true));
+			}
+		}, (u64 _lost) => {
+			if (activated != null) {
+				quietly(() => activated(false));
+			}
 		});
 		self.events = events;
 		NSWindow_setDelegate(w, events);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onDisplaysSet:"), NSApplicationDidChangeScreenParametersNotification(), null);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onColorsSet:"), NSSystemColorsDidChangeNotification(), null);
+		// Less motion and more contrast, which macOS tells in a place of its own.
+		NSNotificationCenter_addObserver_selector_name_object(NSWorkspace_notificationCenter(NSWorkspace_sharedWorkspace()), events, sel_registerName("onColorsSet:"), NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification(), null);
 		NSView? root = self.rootView;
 		if (recolored != null && root != null) {
 			UIAppearanceWatch watch = UIAppearanceWatch(() => {
@@ -284,6 +297,15 @@ public class AppKitWindow {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
+	}
+
+	/// Fills the window behind its content with `ground`, or with the system's color for null.
+	void paint(Color? ground) {
+		NSView? w = self.win;
+		NSColor? shown = ground != null ? nsColorOf(ground) : NSColor_windowBackgroundColor();
+		if (w != null && shown != null) {
+			NSWindow_setBackgroundColor(w, shown);
+		}
 	}
 
 	/// Shows the window (`makeKeyAndOrderFront:` interactively, or `orderBack:` under `BTRC_GUI_BACKGROUND=1`).

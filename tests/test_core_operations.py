@@ -179,6 +179,88 @@ void run() {
 }
 """
 
+BYTE_QUEUE = """
+/// A queue that a stream fills and a reader empties, beside a list with the same bytes.
+void compare(i64 seed, i64 capacity, i64 limit, i64 most) {
+	Random random = Random(u64(seed));
+	ByteQueue queue = ByteQueue(capacity, limit);
+	Vector<u8> plain = [];
+	check("the first memory", queue.capacity == capacity && queue.isEmpty);
+	for (i64 round = 0; round < 5000; round += 1) {
+		i64 asked = random.nextRange(0, Math.min(most, limit - plain.length) + 1);
+		MemoryRange<u8> room = queue.room(asked);
+		check("room", room.length >= asked && queue.capacity <= limit);
+		i64 came = random.nextRange(0, asked + 1);
+		for (i64 i = 0; i < came; i += 1) { room[i] = u8(random.nextRange(97, 100)); plain.push(room[i]); }
+		// What is taken between `room` and `keep` doesn't disturb what comes in.
+		i64 early = random.nextRange(0, queue.length + 1);
+		check("take", queue.take(early) == plain.memoryRange().sliceTo(early));
+		queue.keep(came);
+		plain = plain.sliceFrom(early);
+		check("waiting", queue.waiting() == plain.memoryRange() && queue.length == plain.length);
+		string text = string.fromBytes(plain.memoryRange());
+		for mark in ["a", "abc", "ccab"] {
+			i64 from = random.nextRange(0, 3) * random.nextRange(0, 9);
+			i64 place = from > text.length ? -1 : text.indexOf(mark, from);
+			check("find", (queue.find(mark, from) || -1) == place && (queue.find(mark, from) || -1) == place);
+		}
+		i64 used = round % 40 == 0 ? plain.length : random.nextRange(0, plain.length + 1) / 2;
+		if (round % 3 == 0) {
+			MemoryRange<u8> some = MemoryRange.allocate<u8>(used + round % 2);
+			i64 count = Math.min(some.length, plain.length);
+			check("moveTo", queue.moveTo(some) == count && some.sliceTo(count) == plain.memoryRange().sliceTo(count));
+			used = count;
+		} else {
+			queue.drop(used);
+		}
+		plain = plain.sliceFrom(used);
+	}
+}
+
+/// Asked after each byte, `find` gives the place as soon as the whole mark is there, also when bytes were taken in between.
+void findAsItComes() {
+	ByteQueue queue = ByteQueue(4);
+	string text = "x\\r\\r\\n\\r\\nrest";
+	for (i64 i = 0; i < text.length; i += 1) {
+		queue.push(text.toBytes().subrange(i, 1));
+		if (i == 0) { queue.drop(1); }
+		check("a mark in parts", queue.find("\\r\\n\\r\\n") == (i < 5 ? null : 1));
+	}
+}
+
+bool refuses(Function<void()> call) {
+	try { call(); } catch (StateError error) { return true; } catch (IndexError error) { return true; }
+	return false;
+}
+
+void run() {
+	compare(1, 0, I64_MAX, 40);
+	compare(2, 33290, 33290, 16645);
+	compare(3, 7, 90, 30);
+	findAsItComes();
+	ByteQueue secret = ByteQueue(8, limit = 100);
+	secret.push("password".toBytes());
+	MemoryRange<u8> before = secret.waiting(4);
+	before[0] = 80;
+	secret.push("s".toBytes());
+	check("the old memory is wiped", before[0] == 0 && before[3] == 0);
+	MemoryRange<u8> now = secret.waiting();
+	check("changed in place", string.fromBytes(now) == "Passwords");
+	check("limit", refuses(() => { secret.room(92); }) && secret.length == 9 && secret.room(91).length == 91);
+	check("too many", refuses(() => { secret.drop(10); }) && refuses(() => { secret.take(-1); }) && refuses(() => { secret.keep(92); }) && refuses(() => { secret.waiting(10); }) && refuses(() => { secret.room(-1); }));
+	secret.wipe();
+	check("wipe", secret.isEmpty && now[0] == 0 && secret.find("a") == null);
+	secret.push("all".toBytes());
+	MemoryRange<u8> own = secret.takeAll();
+	secret.push("new".toBytes());
+	check("takeAll", string.fromBytes(own) == "all" && string.fromBytes(secret.waiting()) == "new");
+	Mutex<ByteQueue> shared = Mutex<ByteQueue>(ByteQueue(16));
+	VoidTask adding = spawn(() => { shared.lock().value.push("from a thread".toBytes()); });
+	adding.join();
+	Console.print(string.fromBytes(shared.lock().value.waiting()));
+}
+"""
+
 NUMBERS = """
 void run() {
 	f32 zero = 0.0;
@@ -215,6 +297,9 @@ class CoreOperations(test_core_containers.Containers):
     def test_queues_and_slots(self):
         self.prints(["- 1 - 3 - 5 "], "Collections.Deque Collections.Handle Collections.HandleMap Collections.HandleTable Math.Random",
                     CHECKS + QUEUES)
+
+    def test_bytes_that_wait_are_one_range(self):
+        self.prints(["from a thread"], "Bytes.ByteQueue Concurrency.Mutex Concurrency.Task Math.Random", CHECKS + BYTE_QUEUE)
 
     def test_numbers(self):
         self.prints(["true false false false true", "true false false", "true false", "0 16 16 8192 7"], "", NUMBERS)

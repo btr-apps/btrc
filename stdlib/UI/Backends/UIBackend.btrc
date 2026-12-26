@@ -6,14 +6,18 @@
 //!
 //! **Events.** `session.dispatchEvent` takes a `UISyntheticEvent`. The controls of the system work by themselves: a backend only
 //! says what came of it. For all other views the session gets the pointer and the keys.
+//! - What is at a point, `host.hitTest` says, and nothing else: it knows what the lists around a node show of it. That's for presses, the
+//!   wheel, drags, menus, hovering, and for what a screen reader finds under a finger, where the system doesn't find that in its own views.
 //! - Pointer: `PointerDown` unless `host.hitTest` finds a control of the system there, or the click only brings the window to the
 //!   front. If the session has taken it, `PointerMove` until the one `PointerUp`, also outside of the window. If not, neither.
 //!   When the system takes the press away, such as for a scroll or a call, `PointerCancel` ends it. Two fingers send `Pinch` with the
 //!   factor since the last one. Each has the modifier keys, and the time in nanoseconds.
-//! - A button calls `host.dispatchClick`, a switch `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
-//!   change, but not for the characters that an input method still composes, and `host.endTextEditing` when the person leaves it. A
-//!   system that has changed a control already, such as a switch, sets the same in the tree with `host.withQuiet` before it asks, or
-//!   puts its view back.
+//! - A button calls `host.dispatchClick`, a switch and a disclosure `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
+//!   change, and `host.endTextEditing` when the person leaves it. The state follows what the field shows. Characters that an input
+//!   method still composes, as in Chinese or Japanese or after a dead key, count when they're finished. A system that marks whole words
+//!   as unfinished while a person types them, as the keyboards of Android do, gives these at once. In both cases undo takes one edit
+//!   back, from the start of the typing to its end. A system that has changed a control already, such as a switch, sets the same in the
+//!   tree with `host.withQuiet` before it asks, or puts its view back.
 //! - A slider calls `dispatchSlider` with `false` for each movement, and once with `true` at the end, which is one step of undo. The
 //!   end is when no finger is on it and the knob has come to rest: a system can let it glide on after the finger has left, as an
 //!   iPhone does for almost half a second. Such a backend calls `host.commitSlider(node)` in the first frame in which both are so. Several
@@ -25,7 +29,12 @@
 //! - Keys: first the input method and the field that is edited, then the shortcuts of the system's menu, then `session.pressKey`,
 //!   and at last the system. What `pressKey` takes, the system doesn't get.
 //! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
-//!   field, the backend calls `host.setFocus`, and not for a move that it has made itself.
+//!   field, the backend calls `host.setFocus`, and not for a move that it has made itself. The controls of the system show by themselves
+//!   that they have it. Around a `Viewport` or a `Canvas` the backend shows the system's mark while `tree.showsFocus(node)` is true, which
+//!   it is after Tab and not after a press. The same bit says when that has changed.
+//! - The active window: `session.setActive(true)` when the system gives the window the keys, and `false` when it takes them away.
+//!   With several windows, a command of the menu bar asks and tells in the one that was active last. A press on a control or a view
+//!   says that by itself.
 //! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`.
 //!
 //! **Frames.** The display drives them. The session finds out by itself that something has changed, and then calls `askForFrame`.
@@ -39,25 +48,80 @@
 //! that is on no display. The backend doesn't answer the size that `resizeSurface` has set itself. A window can be larger or smaller
 //! than the app has asked for, since a system has limits of its own: the size that `followWindow` gives is the one that counts.
 //!
+//! **What an app asks a person for**, such as the microphone, stands with its reason under `[app.asks]` in btrc.toml, and the library that
+//! needs it asks. Where the system's own question has no place for the reason, as on Android, the library shows it in a short
+//! explanation of its own before the system asks a second time. The app writes nothing for that.
+//!
 //! **Look.** How things look belongs to the system. The app says what something is for, and the backend knows how it looks here, as the
 //! person has chosen it.
 //! - Colors: `colorOf` gives the system's color for an `Ink`. The tree keeps that color and what it's for, so a backend can also take a
 //!   color of the system that follows the appearance by itself, by `foregroundInkOf` and `backgroundInkOf`. A color of the app's own has
 //!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
 //!   contrast: `session.readColorsAgain()`.
-//! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size.
+//! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size. A `family`
+//!   takes the place of the system's in both, with the system's size and weight for what the text is for. When the system hasn't got it, the
+//!   text has the system's font.
+//! - Themes: an app can have a look of its own, for which `useTheme` gives the `Theme`. Its corners are in the tree like any others, its fonts
+//!   come with `fontOf`, and its colors with `foregroundOf` and `backgroundOf`, without an `Ink`. So a backend does three things. `colorOf`
+//!   asks the theme first. What the backend paints itself has the colors of `colorOf`: the ground of the window with `Ink.Canvas`, a text
+//!   without a color of its own with `Ink.TextPrimary`, and the parts of a form. And the controls of the system get `Ink.Accent`, where the
+//!   system has a call for that. The rest of a control stays the system's. A person can have colors of their own for all apps, as with a
+//!   contrast theme of Windows or forced colors in a browser. Then no color of the theme applies, and `colorOf` gives the person's.
+//! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
+//!   A color that the app gives the button goes before that.
+//! - Menus show the keys of a command that `commands.keysOf` gives, as `KeyChord.shown` writes them where the system doesn't do that. The menu "Edit" has Undo and Redo first, as rows like all others
+//!   with the names `undo` and `redo`. A system that puts two of its own there takes those away.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
-//!   `session.measureAgain()`. It reads `formLook` again as well.
+//!   `session.measureAgain()`. It reads `viewLook` and `formLook` again as well.
+//! - Room and corners: `viewLook` has the numbers of the system for views that an app gives none, and the tree has them like any others.
+//!   Only cards, sheets, buttons and fields have a `cornerRadiusOf` that the app didn't ask for. The layer behind a dialog, a pane and a
+//!   column with a background have none, so they fill their place to its corners.
+//!   `rowHeight` is the least height of a row that a person presses: 44 points on iOS and 48 on Android, and more for large texts.
+//!   `openerWidth` is the same for the button of a branch, whose arrow the backend shows in the middle, as large as the system's.
+//! - Dialogs: `ViewLook.dimming` says how dark the window behind one gets. The library draws that, and all of the window but the dialog
+//!   takes no input, except for the commands of the menu bar with `Command.ofApp`. The node of the layer that is dark, for which
+//!   `coversWindow` is true, is as large as the window, also under the bars of the system and the app's tool bar. So it can go beyond the
+//!   edges of its parent, which must not cut it off. The dialog in it keeps off the safe area and `ViewLook.padding` more.
+//! - Symbols: `iconOf` says which one a button has before its title, or alone without a title. `IconCatalog` has the name of each in the
+//!   system's own set. `PROP_BIT_ICON` says that it's another one.
+//! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
+//!   that has changed. The layout puts it at the lower edge of the window, as wide as the window and as high as its content, outside of
+//!   its parent. The backend presents it as the system's own sheet, with the size of the node. The system's sheet moves it, dims what is
+//!   behind it, and goes on below the safe area. When a person swipes it away, the backend calls `host.dismiss(node)`.
 //! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
 //!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows. A `Form` fills
 //!   its place and has one `Viewport` in it, in which its sections scroll when they are higher. So the backend paints the ground on
 //!   the `Form`, and it's there too where the content ends or bounces. The layout puts a label above its control when the row is too
 //!   narrow for both. `FormLook.stacks` does that in every row, for a system that wants it for very large texts.
 //!
-//! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. A cell of a list also tells which item it shows:
+//! **Motion.** `View.animate` lets a view and what is in it take their time. The window counts that, with one spring for each view that
+//! moves, and tells the backend in each frame what a person sees then. A backend starts no animation of its own for these calls, and
+//! switches off the one that a system makes by itself for a change of a view's place, size, color or opacity.
+//! - A place: `arrangeNode` has given the last one, and `shiftNode` says how far from there the view is seen, with (0, 0) at the end.
+//!   It moves the view with all that is in it, as a transform does, so it's one call for a whole panel, and no layout.
+//! - A size: `arrangeNode` with the one that is seen now. The views in it have their last places already. A label has its last size at
+//!   once, or its lines would break again in every frame.
+//! - Opacity and colors: `updateProps`, with the values of this frame in the tree. A color on its way has no `Ink`.
+//! - Coming and going: a view that goes stays visible until it has faded, and `isVisible` is false after that. It takes no room, no
+//!   press and no focus as soon as it goes, and `ViewTree.isLeaving` says so to a screen reader, for which it's gone.
+//! - Scrolling to something that isn't in view: the tree gets the place of each frame, as after a scroll of the app.
+//! `reducesMotion` is what the person has chosen in the system. Then nothing moves, and all of it is at its end at once. When they
+//! change that, the backend calls `session.readColorsAgain()`.
+//!
+//! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. What the app names with `labeled` has that in
+//! `ariaLabelOf`, and `isListOf(host, node)` says that a node is a list, for "Songs, list". A cell of a list also tells which item it shows:
 //! `shownItemOf(host, node)` gives its place, the count of all items, and whether it's selected. In a tree it also gives the level and
 //! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
 //! works that out when the system asks, and nobody keeps it. Where the system has to be told, `PROP_BIT_ITEM` says when.
+//!
+//! The button that opens and closes a row of a tree is a `Disclosure`: the triangle or the arrow of the system. `isChecked` says whether
+//! the row is open, and a screen reader gets that as the state expanded or collapsed. Where the system has no name for such a button, it's
+//! the system's word for Open or Close, in the language of the person.
+//!
+//! A cell that a scroll takes out of view shows another item then. The element of a screen reader is the item and not the cell, so its
+//! identity is `ShownItem.key`, as in the runtime id of UI Automation. When a cell gets another key, the focus of the screen reader doesn't
+//! go along: the backend takes it away from the cell, as if the item had left the window. When the item comes back, in whatever cell, it's
+//! the same element again. The focus of the keyboard needs nothing: the list keeps the cell that has it for its item.
 //!
 //! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
 //! the system calls anything, since that takes a lock. Woken up, the loop calls `takeValues()` of `Tree/Values.btrc`, whatever windows
@@ -89,8 +153,9 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.UIServices;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -104,11 +169,22 @@ public interface IUIBackend {
 	/// Says how large texts and controls are here.
 	ITextMeasurer texts { get; }
 
-	/// The system's color for `ink` in the theme that `setThemeMode` has set last, without a change of the view.
+	/// The color for `ink` in the mode that `setThemeMode` has set last, without a change of the view: the one of the theme that `useTheme`
+	/// has set last, `theme?.colorOf(ink, mode)`, or else the system's.
 	Color colorOf(Ink ink);
+
+	/// Takes the look of the app's own, or the system's again for null. It comes before the first node, and whenever the app changes it.
+	/// "Themes" above says what it's for. The session tells of all colors, corners and fonts again after it.
+	void useTheme(Theme? theme);
 
 	/// How the system lays out a form. It can be another one after `setThemeMode` and `session.measureAgain()`, and is read again then.
 	FormLook formLook { get; }
+
+	/// The room, the corners and the sizes that the system gives a view that says nothing. It's read again whenever `formLook` is.
+	ViewLook viewLook { get; }
+
+	/// Whether the person has asked the system for less motion. It's read again after `session.readColorsAgain()`.
+	bool reducesMotion { get; }
 
 	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
 	void attachSession(UISession? session);
@@ -154,6 +230,11 @@ public interface IUIBackend {
 	/// Updates one node's solved frame inside an open batch arrange transaction. The place is that in the window, not in the parent.
 	/// It's what the person sees of the control or of the text, without a shadow or a margin that the system's view has around it.
 	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
+
+	/// Shows `handle`'s peer, and all that is in it, `x` points to the right of the place that `arrangeNode` has given it and `y` points
+	/// below, as "Motion" above says. That stays so until the next call, also when `arrangeNode` gives another place meanwhile. It comes
+	/// inside of an open batch, in each frame for each node that moves, so it allocates nothing.
+	void shiftNode(Handle<View> handle, f64 x, f64 y);
 
 	/// Commits the open batched geometry transaction.
 	void endBatchArrange();
@@ -203,6 +284,17 @@ public interface IUIApplication {
 
 	/// Whether a person can have more than one window of an app here. It's asked in `open`, and an iPhone says no.
 	bool hasManyWindows { get; }
+
+	/// Whether the package of the app says that it can have more windows: `many-windows` under `[app]` in its btrc.toml, which the tool
+	/// that packs the app writes where the system looks before the app runs, as in the manifest on Android and in Info.plist on an iPad.
+	/// Null for a program that isn't packed, and on a system that needs no such word. The app has to have a `newWindow`, or more than one
+	/// window at its start, exactly when it's true. If not, `UI.run` fails.
+	bool? isPackedForManyWindows { get; }
+
+	/// Whether the system keeps the keys `shortcut` for itself, so that the app never gets them, such as Alt+F4 on Windows and Cmd+Tab on
+	/// a Mac, or Primary+N in a browser. A command with such keys has no shortcut here. `shortcut` is written as in `Command.shortcut`, and
+	/// `isOneOfKeys` compares it with a list.
+	bool keepsKeys(string shortcut);
 
 	/// Starts the app, and calls `open` once on the main thread, as soon as the system lets it make windows.
 	///

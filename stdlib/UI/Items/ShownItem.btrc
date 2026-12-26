@@ -7,6 +7,9 @@ import Library.UI.View.View;
 
 /// Which item a cell of `UI.items` shows, and where that is among all of them. It's worked out when somebody asks.
 public struct ShownItem {
+	/// Another number for each item, which stays with it while others come and go, as the list has it. A cell shows one item after the
+	/// other, so a screen reader knows by this number whether it's still the same one.
+	public const u64 key;
 	/// Its place, from 0.
 	public const i64 index;
 	/// How many items there are, whether they have a cell or not. While a filter runs, it's how many it has found so far.
@@ -17,6 +20,11 @@ public struct ShownItem {
 	public const i64? level;
 	/// Whether what is below it in the tree is shown, or null when there is nothing.
 	public const bool? isOpen;
+}
+
+/// Whether `node` is a list, which a screen reader says with its name. One without items is one too. Anything else that scrolls isn't.
+public bool isListOf(ControlHost host, Handle<View> node) {
+	return host.handlers[node].isList == true;
 }
 
 /// The item that `node` shows, or null when it isn't the cell of one. A backend asks when the system does. Where the system has to be
@@ -33,7 +41,7 @@ public ShownItem? shownItemOf(ControlHost host, Handle<View> node) {
 		return shown;
 	}
 	var (level, isOpen) = branch();
-	return ShownItem(shown.index, shown.count, shown.isSelected, level, isOpen);
+	return ShownItem(shown.key, shown.index, shown.count, shown.isSelected, level, isOpen);
 }
 
 /// Where the row of a tree in `node` is in that tree, or null when there is none. It's mostly `node` itself.

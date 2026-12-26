@@ -1,15 +1,16 @@
 //! The signals of a child on Linux.
 
-import Library.System.HeldSignals;
+import Library.System.ChildSignals;
 import Library.System.RawSpawn;
 import Library.System.Signal;
 
-/// Gives a child its signals back: it would hold those back that this thread holds back for its listener. Returns the flag for
-/// `attributes`.
+/// Gives a child its signals back, if this thread holds any back for its listener. Returns the flag for `attributes`.
 i16 childSignals(posix_spawnattr_t attributes) {
 	if (ListenedSignals.bits() == 0) {
 		return 0;
 	}
-	posix_spawnattr_setsigmask(attributes, heldForChildren());
+	sigset_t held = sigset_t();
+	readChildMask(held);
+	posix_spawnattr_setsigmask(attributes, held);
 	return i16(POSIX_SPAWN_SETSIGMASK());
 }

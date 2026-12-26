@@ -46,12 +46,12 @@ class MainValues<T> {
 		return self.isEnded.get() ? null : self.waiting.takeAtOnce();
 	}
 
-	bool isEmpty { get => self.isEnded.get() || self.waiting.length == 0; }
-
-	/// Waits until no other thread uses the queue.
-	void waitUntilFree() {
-		self.waiting.waitForItem(0);
+	/// The oldest value, or `null` if there is none or the queue has ended. It waits for a thread that uses the queue right now.
+	T? take() {
+		return self.isEnded.get() ? null : self.waiting.tryPop();
 	}
+
+	bool isEmpty { get => self.isEnded.get() || self.waiting.length == 0; }
 
 	@noThrow void end() {
 		self.isEnded.set(true, MemoryOrder.SequentiallyConsistent);
@@ -77,8 +77,11 @@ class MainReceiver<T> implements IMainReceiver {
 		return TakenValue.One;
 	}
 
-	public void waitUntilFree() {
-		self.values.waitUntilFree();
+	public void waitForOne() {
+		T? value = self.values.take();
+		if (value != null) {
+			self.take(value);
+		}
 	}
 }
 
@@ -105,29 +108,55 @@ public class MainThread {
 			return 0;
 		}
 		Pool.ofProgram().begin();
-		IError? failed = null;
+		i64 waiting = MainThread.countWaiting();
 		i64 taken = 0;
-		do {
-			if (MainThread.isBusy) {
-				MainThread.waitUntilFree();
-			}
+		IError? failed = null;
+		while (taken < waiting) {
 			try {
-				taken += MainThread.takeAtOnce();
+				MainThread.waitForNext();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-		} while (MainThread.isBusy);
+			taken += 1;
+		}
 		if (failed != null) {
 			throw failed;
 		}
 		return taken;
 	}
 
-	private static void waitUntilFree() {
-		if (MainThread.next != 0) {
-			Pool.receivers().waitUntilFree(MainThread.next);
-		} else {
-			Pool.ofProgram().posts.wait(0);
+	/// How many values there are to take now. Jobs can send faster than the main thread takes, so nothing counts again before these are
+	/// done: it might never end.
+	private static i64 countWaiting() {
+		MainThread.isBusy = false;
+		MainThread.isWanted = false;
+		return Pool.ofProgram().posts.look() + (MainThread.next != 0 ? 1 : 0);
+	}
+
+	/// Gives the next value to the function of its queue, if that hasn't ended. Returns false if another thread uses the queue, so that
+	/// this has to be called again.
+	private static bool takeNext() {
+		i64 number = MainThread.next != 0 ? MainThread.next : Pool.ofProgram().posts.takeAtOnce() || 0;
+		MainThread.isBusy = number == 0;
+		MainThread.isTaking = true;
+		try {
+			MainThread.isBusy = MainThread.isBusy || Pool.receivers().takeOne(number) == TakenValue.Busy;
+		} finally {
+			MainThread.isTaking = false;
+			MainThread.next = MainThread.isBusy ? number : 0;
+		}
+		return !MainThread.isBusy;
+	}
+
+	/// Does the same, but waits for the other thread. So it takes as long as that one has the queue, however many threads send.
+	private static void waitForNext() {
+		i64 number = MainThread.next != 0 ? MainThread.next : Pool.ofProgram().posts.take() || 0;
+		MainThread.next = 0;
+		MainThread.isTaking = true;
+		try {
+			Pool.receivers().waitForOne(number);
+		} finally {
+			MainThread.isTaking = false;
 		}
 	}
 
@@ -161,27 +190,17 @@ public class MainThread {
 			MainThread.isWanted = true;
 			return 0;
 		}
-		MainPosts posts = Pool.ofProgram().posts;
-		i64 waiting = posts.look() + (MainThread.next != 0 ? 1 : 0);
+		i64 waiting = MainThread.countWaiting();
 		i64 taken = 0;
 		IError? failed = null;
-		MainThread.isBusy = false;
-		MainThread.isWanted = false;
-		while (taken < waiting) {
-			i64 number = MainThread.next != 0 ? MainThread.next : posts.takeAtOnce() || 0;
-			MainThread.isBusy = number == 0;
-			MainThread.isTaking = true;
+		bool isTaken = true;
+		while (isTaken && taken < waiting) {
 			try {
-				MainThread.isBusy = MainThread.isBusy || Pool.receivers().takeOne(number) == TakenValue.Busy;
+				isTaken = MainThread.takeNext();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-			MainThread.isTaking = false;
-			MainThread.next = MainThread.isBusy ? number : 0;
-			if (MainThread.isBusy) {
-				break;
-			}
-			taken += 1;
+			taken += isTaken ? 1 : 0;
 		}
 		if (failed != null) {
 			throw failed;

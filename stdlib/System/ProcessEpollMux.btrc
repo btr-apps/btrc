@@ -150,10 +150,8 @@ class ProcessMux {
 				return ProcessEvent.Nothing;
 			}
 		} catch (PlatformError e) {
-			if (e.code == i32(EINTR())) {
-				return ProcessEvent.Nothing;
-			}
-			throw e;
+			passInterrupted(e);
+			return ProcessEvent.Nothing;
 		}
 		i32 fd = self.event.data.fd;
 		FileDescriptor? child = self.child;

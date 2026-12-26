@@ -16,11 +16,15 @@ module = "SystemMenu.Menus"
 conventions = "apple"
 sdk-header = [
 	"AppKit/NSApplication.h", "AppKit/NSWindow.h", "AppKit/NSView.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSEvent.h",
-	"Foundation/NSArray.h", "Foundation/NSString.h", "Foundation/NSValue.h", "CoreGraphics/CGGeometry.h",
+	"Foundation/NSArray.h", "Foundation/NSString.h", "Foundation/NSValue.h", "Foundation/NSNotification.h", "CoreGraphics/CGGeometry.h",
 ]
 symbols = [
 	"NSApplication.sharedApplication", "NSApplication.mainMenu", "NSMenu.update", "NSMenu.itemAtIndex:", "NSMenu.numberOfItems",
-	"NSMenu.performKeyEquivalent:", "NSMenu.delegate", "NSMenuDelegate.menuNeedsUpdate:", "NSMenuItem.submenu",
+	"NSMenu.performKeyEquivalent:", "NSMenu.performActionForItemAtIndex:", "NSApplication.postEvent:atStart:",
+	"NSWindow.windowNumber", "NSView.frame",
+	"NSNotificationCenter.defaultCenter", "NSNotificationCenter.postNotificationName:object:", "NSWindowDidBecomeKeyNotification",
+	"NSWindowDidResignKeyNotification",
+	"NSMenu.delegate", "NSMenuDelegate.menuNeedsUpdate:", "NSMenuItem.submenu",
 	"NSMenuItem.isEnabled", "NSMenuItem.state", "NSNumber.numberWithInteger:", "NSNumber.stringValue",
 	"NSApplication.windows", "NSWindow.contentView", "NSView.subviews", "NSView.menuForEvent:", "NSArray.count", "NSArray.objectAtIndex:",
 	"NSEvent.mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
@@ -37,10 +41,12 @@ NSString = { types = ["NSString"] }
 NSNumber = { types = ["NSNumber"] }
 NSView = { types = ["NSView", "NSWindow"] }
 NSArray = { types = ["NSArray"] }
+NSNotificationCenter = { types = ["NSNotificationCenter"] }
 
 [native.bindings.overrides]
 "NSMenu.delegate" = { result = "nullable_handle:NSMenuDelegate" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSView" }
+"NSNotificationCenter.postNotificationName:object:" = { parameters = { anObject = "nullable_handle:NSView" } }
 """
 
 SHOWN = """
@@ -71,8 +77,9 @@ void main() {
 		bar.install();
 		NSApplication? app = NSApplication_sharedApplication();
 		NSMenu? shown = app != null ? NSApplication_mainMenu(app) : null;
-		NSMenuItem? first = shown != null ? NSMenu_itemAtIndex(shown, 0) : null;
-		NSMenu? photo = first != null ? NSMenuItem_submenu(first) : null;
+		// "Edit" is the first one.
+		NSMenuItem? second = shown != null ? NSMenu_itemAtIndex(shown, 1) : null;
+		NSMenu? photo = second != null ? NSMenuItem_submenu(second) : null;
 		if (shown == null || photo == null) { Console.print("no menu"); return; }
 		NSNumber? seven = NSNumber_numberWithInteger(7);
 		NSString? text = seven != null ? NSNumber_stringValue(seven) : null;
@@ -179,6 +186,123 @@ void main() {
 }
 """
 
+# Two windows, told apart by their width. A step comes every half second from another thread, so AppKit's own loop has handled what the
+# step before has posted.
+TWO_WINDOWS = """import Library.Commands.{Command, Commands};
+import Library.Core.Concurrency.{MainQueue, Task};
+import Library.Core.Data.JSON;
+import Library.Core.Time.Clock;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.View.{UI, Window};
+import SystemMenu.Menus;
+
+const f64 FIRST = 300.0;
+const f64 SECOND = 400.0;
+const f64 HEIGHT = 200.0;
+
+NSView? windowOf(f64 width) {
+	NSApplication? app = NSApplication_sharedApplication();
+	NSArray? windows = app != null ? NSApplication_windows(app) : null;
+	for (u64 at = 0; windows != null && at < NSArray_count(windows); at += 1) {
+		NSView? window = NSArray_objectAtIndex(windows, at);
+		NSView? content = window != null ? NSWindow_contentView(window) : null;
+		if (content != null && NSView_frame(content).size.width == width) { return window; }
+	}
+	return null;
+}
+
+/// How many views of AppKit are in `view`.
+i64 viewsIn(NSView? view) {
+	NSArray? views = view != null ? NSView_subviews(view) : null;
+	i64 count = 1;
+	for (u64 at = 0; views != null && at < NSArray_count(views); at += 1) { count += viewsIn(NSArray_objectAtIndex(views, at)); }
+	return count;
+}
+
+/// A dialog adds views to the window that it's in.
+i64 viewsOf(f64 width) {
+	NSView? window = windowOf(width);
+	return window != null ? viewsIn(NSWindow_contentView(window)) : 0;
+}
+
+/// Presses and lets go of the mouse on the button of the window that is `width` wide.
+void click(f64 width) {
+	NSApplication? app = NSApplication_sharedApplication();
+	NSView? window = windowOf(width);
+	if (app == null || window == null) { throw StateError("no window"); }
+	for (u64 kind = 1; kind <= 2; kind += 1) {
+		NSEvent? event = NSEvent_mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+			kind, CGPoint(20.0, HEIGHT - 14.0), 0, f64(Clock.monotonicNanos()) / 1.0e9, NSWindow_windowNumber(window), null, 0, 1, 1.0);
+		if (event != null) { NSApplication_postEvent_atStart(app, event, false); }
+	}
+}
+
+/// Tells the program, and nobody else, what AppKit tells it when a window gets the keys or loses them.
+void tell(NSString name, f64 width) {
+	NSNotificationCenter? center = NSNotificationCenter_defaultCenter();
+	if (center != null) { NSNotificationCenter_postNotificationName_object(center, name, windowOf(width)); }
+}
+
+/// Chooses the first command of the last menu.
+void choose() {
+	NSApplication? app = NSApplication_sharedApplication();
+	NSMenu? bar = app != null ? NSApplication_mainMenu(app) : null;
+	NSMenuItem? last = bar != null ? NSMenu_itemAtIndex(bar, NSMenu_numberOfItems(bar) - 1) : null;
+	NSMenu? menu = last != null ? NSMenuItem_submenu(last) : null;
+	if (menu == null) { throw StateError("no menu"); }
+	NSMenu_performActionForItemAtIndex(menu, 0);
+}
+
+void main() {
+	i64 played = 0;
+	i64 first = 0;
+	i64 second = 0;
+	Vector<Window> windows = [];
+	MainQueue<i64>? steps = null;
+	UI.run((commands) => {
+		commands.action("song.play", "Play", () => { played += 1; });
+		commands.register(Command("song.delete", "Delete", menu = "Song", needsConfirmation = true), (_args) => JSONValue.Null);
+		for width in [FIRST, SECOND] {
+			Command? play = commands.find("song.play");
+			if (play == null) { continue; }
+			windows.push(UI.window(f"{width}", width, HEIGHT).body(UI.column([UI.button(play).align(LayoutAlign.Start)])));
+		}
+		MainQueue<i64> values = MainQueue<i64>((step) => {
+			switch (step) {
+				case 0:
+					first = viewsOf(FIRST);
+					second = viewsOf(SECOND);
+					click(SECOND);
+				case 1:
+					Console.print(f"played {played}");
+					choose();
+				case 2:
+					Console.print(f"asks in the first: {viewsOf(FIRST) > first}, in the second: {viewsOf(SECOND) > second}");
+					tell(NSWindowDidResignKeyNotification(), SECOND);
+					tell(NSWindowDidBecomeKeyNotification(), FIRST);
+					Console.print(f"active: {windows[0].isActive} {windows[1].isActive}");
+					choose();
+				case 3:
+					Console.print(f"asks in the first: {viewsOf(FIRST) > first}");
+					windows[0].close();
+				default:
+					windows[1].close();
+			}
+		});
+		steps = values;
+		MainSender<i64> sender = values.sender;
+		VoidTask sending = spawn(() => {
+			for (i64 i = 0; i < 5; i += 1) {
+				Clock.sleepNanos(500000000);
+				sender.send(i);
+			}
+		});
+		sending.detach();
+		return windows;
+	}, () => { Console.print("ends"); });
+}
+"""
+
 
 class AppKitMenus(unittest.TestCase):
     def lines(self, text: str) -> list[str]:
@@ -199,13 +323,19 @@ class AppKitMenus(unittest.TestCase):
     def test_a_menu_that_never_opened_knows_what_its_commands_can_do(self):
         """A key runs its command as soon as that can run, and not when it can't. The items show which can and which are on."""
         # AppKit takes a key that one of its items has, whether or not the command can run.
-        self.assertEqual(self.lines(BAR), ["true, ran 0", "true, ran 1", "true, ran 1", "2:x-e+, 2:e-e+", "2 menus"])
+        self.assertEqual(self.lines(BAR), ["true, ran 0", "true, ran 1", "true, ran 1", "2:x-e+, 2:e-e+", "3 menus"])
 
     @live_session
     def test_the_menu_of_a_view(self):
         """`shown` runs right before the menu opens and before the items are asked, so it can select the row first. After an
         error in it, the menu has no items. The menu goes with the node."""
         self.assertEqual(self.lines(VIEW), ["none", "first, 2:e-e-, second", "1:e-", "0:", "none", "1:e-, none"])
+
+    @live_session
+    def test_a_command_of_the_menu_asks_in_the_window_that_is_used(self):
+        """That is the one with the last click on a control, or the one that got the keys after it."""
+        self.assertEqual(self.lines(TWO_WINDOWS), [
+            "played 1", "asks in the first: false, in the second: true", "active: true false", "asks in the first: true", "ends"])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 //! AppKitPeers: what `AppKitBackend` keeps for each node.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm};
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
@@ -108,10 +108,13 @@ struct NodePlace {
 	const Rect? rect;
 	/// The frame of its view in the view around it. A row that scrolls with its list keeps it.
 	const Rect? frame;
+	/// How far from there the view is seen while it moves to its place.
+	const Point shift;
 
-	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null) {
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null, Point shift = Point()) {
 		self.parent = parent;
 		self.rect = rect;
 		self.frame = frame;
+		self.shift = shift;
 	}
 }
