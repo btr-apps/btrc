@@ -80,6 +80,7 @@ Element makeControl(ControlKind kind) {
 		case ControlKind.Disclosure:
 			Element opener = makeBox("button", "n disclosure");
 			HTMLInputElement_setType(opener, "button");
+			Element_setAttribute(opener, "aria-expanded", "false");
 			return opener;
 		case ControlKind.TextField:
 			return makeInput("text", "n");

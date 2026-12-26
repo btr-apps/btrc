@@ -369,7 +369,7 @@ class UIWebTest(ChromeTest):
                  "requestAnimationFrame(look); }; look(); })()")
         chrome.ask(watch)
         self.press(chrome, "More")
-        chrome.wait(2.5)
+        self.shows(chrome, "seen.at(-1)[3]", False)
         seen = chrome.ask("seen.splice(0)")
         tops, shades = [each[0] for each in seen], [each[1] for each in seen if each[3]]
         self.assertLess(tops[-1], tops[0] - 100)
@@ -378,7 +378,7 @@ class UIWebTest(ChromeTest):
         self.assertGreater(len(set(shades)), 10)
         self.assertEqual(shades, sorted(shades, reverse=True))
         self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
-        self.assertEqual(seen[-1][2:], [False, False])
+        self.assertFalse(seen[-1][2])
         self.press(chrome, "More")
         chrome.wait(2.5)
         seen = chrome.ask("seen.splice(0)")
