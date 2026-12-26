@@ -1,0 +1,35 @@
+//! FontFamily: a font that an app brings, with the files that it's made of.
+
+/// One file of a family.
+public struct FontSource {
+	/// What `App.file` calls it.
+	public const string file;
+	/// Its weight, or 0 if it has an axis for that.
+	public const f64 weight = 0.0;
+}
+
+/// A font that an app brings with it. Each is a package in a folder here, such as `Library.Fonts.Figtree`, whose module has a function that names
+/// it. An app that imports the module gets the files, with the licence that they come under.
+public class FontFamily {
+	public const string name;
+	public const Vector<FontSource> sources;
+
+	public FontFamily(string name, Vector<FontSource> sources) {
+		if (sources.isEmpty) {
+			throw InvalidArgumentError("a family of fonts needs a file");
+		}
+		self.name = name;
+		self.sources = sources;
+	}
+
+	/// The file for `weight`: the one that has it as an axis, or whose own is nearest to it.
+	public FontSource sourceFor(f64 weight) {
+		FontSource best = self.sources[0];
+		for source in self.sources {
+			if (Math.abs(source.weight - weight) < Math.abs(best.weight - weight)) {
+				best = source;
+			}
+		}
+		return best;
+	}
+}

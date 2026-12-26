@@ -1,0 +1,73 @@
+//! FontPart: a part of a font file and the numbers in it. The highest byte of a number comes first in every font file.
+//!
+//! A font file is input that nobody has checked. Each number here is read with a check, and one that isn't there is a `FormatError`.
+
+import Library.Core.Bytes.Bytes;
+
+/// How many steps the numbers with 14 bits after the point have for 1.
+const f32 F2DOT14 = 16384.0;
+
+/// Bytes of a font file, from the start of something in it that has places in it counted from there.
+struct FontPart {
+	const MemoryRange<u8> bytes;
+
+	FontPart(const MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+
+	@inline i64 length { get => self.bytes.length; }
+
+	@inline i64 u8At(i64 at) {
+		if (at < 0 || at >= self.bytes.length) {
+			throw FormatError("a byte is past the end of its table");
+		}
+		return i64(self.bytes[at]);
+	}
+
+	@inline i64 u16At(i64 at) {
+		return i64(Bytes.readU16BE(self.bytes, at));
+	}
+
+	@inline i64 i16At(i64 at) {
+		return i64(Bytes.readI16BE(self.bytes, at));
+	}
+
+	@inline i64 u32At(i64 at) {
+		return i64(Bytes.readU32BE(self.bytes, at));
+	}
+
+	@inline i64 i32At(i64 at) {
+		return i64(Bytes.readI32BE(self.bytes, at));
+	}
+
+	/// A number with 14 bits after the point, as places on an axis are.
+	@inline f32 fractionAt(i64 at) {
+		return f32(self.i16At(at)) / F2DOT14;
+	}
+
+	/// All from `at` on.
+	FontPart from(i64 at) {
+		if (at < 0 || at > self.bytes.length) {
+			throw FormatError("a place is past the end of its table");
+		}
+		return FontPart(self.bytes.sliceFrom(at));
+	}
+
+	/// Throws unless there are `count` things of `size` bytes from `at` on, so that a loop over them needs no room that a file only claims.
+	void require(i64 at, i64 count, i64 size) {
+		if (at < 0 || count < 0 || at > self.bytes.length || count > (self.bytes.length - at) / size) {
+			throw FormatError("a list is longer than its table");
+		}
+	}
+}
+
+/// How many bits of `flags` are 1, among those that `mask` has.
+i64 bitsIn(i64 flags, i64 mask) {
+	i64 left = flags & mask;
+	i64 count = 0;
+	while (left != 0) {
+		left &= left - 1; // takes away the lowest one
+		count += 1;
+	}
+	return count;
+}

@@ -1,0 +1,8 @@
+//! Hanken Grotesk: a sans serif with weights from 100 to 900.
+
+import Library.Fonts.FontFamily;
+
+/// Hanken Grotesk, a sans serif with weights from 100 to 900.
+public FontFamily hankenGrotesk() {
+	return FontFamily("Hanken Grotesk", [FontSource("Library.Fonts.HankenGrotesk/HankenGrotesk.ttf")]);
+}
