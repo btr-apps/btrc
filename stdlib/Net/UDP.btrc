@@ -64,7 +64,7 @@ public class UDPSocket {
 	}
 
 	/// Polls for an incoming datagram up to `timeoutMs` milliseconds.
-	public bool pollReadable(i32 timeoutMs) {
+	public bool pollReadable(i32? timeoutMs) {
 		return self.sock.pollReadable(timeoutMs);
 	}
 

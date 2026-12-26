@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Layout.ViewLook;
+import Library.UI.Layout.{LayoutAlign, ViewLook};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
 import Library.UI.View.View;
@@ -23,6 +23,17 @@ void leaveRoom(ControlHost host, Handle<View> node, f64? points) {
 		host.tree.setPaddingUniform(node, points);
 	} else {
 		take(host, node, NODE_FLAG_LOOK_PADDING);
+	}
+}
+
+/// Leaves `room` inside of both sides of `row`, a row of a list. What the row leaves itself with its padding comes on top of that.
+void setSides(ViewTree tree, Handle<View> row, f64 room) {
+	i64? slot = tree.slotOf(row);
+	if (slot != null && tree.storage.sides[slot] != room) {
+		tree.storage.padL[slot] += room - tree.storage.sides[slot];
+		tree.storage.padR[slot] += room - tree.storage.sides[slot];
+		tree.storage.sides[slot] = room;
+		tree.markDirtySlot(slot, PROP_BIT_LAYOUT);
 	}
 }
 
@@ -107,5 +118,18 @@ Corner cornerOf(u32 flag, ControlKind kind, ViewLook look) {
 			return Corner.Full;
 		default:
 			return kind == ControlKind.Popover || kind == ControlKind.Dialog ? look.sheetCorner : look.surfaceCorner;
+	}
+}
+
+/// Lets `node` fill its row from top to bottom, or its column from side to side, unless the app has said how high or how wide it is.
+void fillAcross(ViewTree tree, Handle<View> node) {
+	i64? slot = tree.slotOf(node);
+	if (slot == null) {
+		return;
+	}
+	i64 parent = tree.storage.parentSlots[slot];
+	bool isInRow = parent >= 0 && (tree.storage.flags[parent] & NODE_FLAG_HORIZONTAL) != 0;
+	if ((isInRow ? tree.storage.prefH[slot] : tree.storage.prefW[slot]) <= 0.0) {
+		tree.setAlignSelf(node, LayoutAlign.Stretch);
 	}
 }

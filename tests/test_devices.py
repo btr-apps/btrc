@@ -21,7 +21,7 @@ from tests.devices import DEVICES, Missing, available, device, run_on, suite
 from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
-PROGRAM, RANDOM = HERE / "program", HERE / "random"
+PROGRAM, RANDOM, BROUGHT = HERE / "program", HERE / "random", HERE / "brought"
 
 
 # Each prints the number of a process that it started, or that this one started, and waits.
@@ -156,6 +156,15 @@ class TestDevices(unittest.TestCase):
                 self.assertEqual([len(draw) for draw in draws], [64] * 8)
                 self.assertEqual(len(set(draws)), 8, draws)
                 self.assertTrue(all(len(set(bytes.fromhex(draw))) > 16 for draw in draws), draws)
+
+    def test_an_app_has_the_files_that_it_brings(self):
+        for name in DEVICES:
+            with self.subTest(name):
+                if why := device(name).missing():
+                    self.skipTest(f"no {name} here: {why}")
+                if device(name).target in ("android", "web"):
+                    self.skipTest("App.file doesn't open files there yet")
+                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder"])
 
     def test_a_device_that_is_missing_is_an_error(self):
         for name in DEVICES:
