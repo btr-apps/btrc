@@ -9,7 +9,7 @@
 @flags("-lpthread", stage = link)
 @flags("-Wl,-dead_strip", stage = link, profile = release)
 // With one namespace a patch calls the program's functions also where it has a newer version of one, and those lead to the newest.
-@flags("-O0", "-g", "-fPIC", "-DBTRC_PATCH", "-bundle", "-bundle_loader", "{program}", "-undefined", "dynamic_lookup",
+@flags("-O0", "-g", "-fPIC", "-DBTRC_LIVE", "-DBTRC_PATCH", "-bundle", "-bundle_loader", "{program}", "-undefined", "dynamic_lookup",
 	"-Wl,-flat_namespace", profile = patch, lines, replace)
 @flags("-Wl,-install_name,@rpath/{file}", stage = link, profile = shared)
 @flags("lib{name}.dylib", stage = name, profile = shared, replace)
@@ -89,9 +89,14 @@ helper random;
 
 @emit("extern {helper.livePlace} btrc__live_first__[] __asm__(\"section$start$__DATA$btrc_live\");\nextern {helper.livePlace} btrc__live_end__[] __asm__(\"section$end$__DATA$btrc_live\");")
 helper liveBounds;
-@emit("__attribute__((used, section(\"__DATA,btrc_live\"))) {helper.livePlace}",
+@emit("__attribute__((section(\"__DATA,btrc_class\")))")
+helper tableRoom;
+@emit("{helper.common}__attribute__((used, section(\"__DATA,btrc_live\"))) {helper.livePlace}",
 	helpers = "#if defined(BTRC_PATCH)\n{helper.liveBounds}\n{helper.liveJoin}\n#endif")
 helper liveAt;
+// A file uses its own data without a look at the program's, unless it says that one of several is taken.
+@emit("btrc__common__ ", helpers = "#if defined(BTRC_LIVE)\n#define btrc__common__ __attribute__((weak))\n#else\n#define btrc__common__\n#endif")
+helper common;
 
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};")

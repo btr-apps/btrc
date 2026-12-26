@@ -248,6 +248,23 @@ class LiveReload(unittest.TestCase):
         run.stop()
         self.assertEqual(run.output.read_text(), "one\n")
 
+    def test_changed_functions_that_have_not_run(self):
+        """The session names the one that only the start of the program calls, and one that is called later until then."""
+        ws = Workspace(self, "Gallery")
+        text = "public i64 first() { return 1; }\npublic i64 often() { return 1; }\npublic i64 late() { return 1; }\n"
+        ws.write("LiveMod.btrc", text)
+        ws.main("Console.print(first());", "i64 last = 0;", "while (often() < 3) {",
+                "\tif (often() != last) { last = often(); Console.print(last); }", "}", "Console.print(late());",
+                before="import Gallery.LiveMod;\n\n")
+        run = LiveRun(self, ws.package, ws.language)
+        run.until(lambda: run.output.read_text() == "1\n1\n")
+        ws.write("LiveMod.btrc", text.replace("return 1", "return 2"))
+        run.until(lambda: any(each["event"] == "waits" for each in run.said()))
+        self.assertEqual(sorted(run.said()[-1]["functions"]), ["first", "late"])
+        self.assertEqual(run.output.read_text(), "1\n1\n2\n")
+        ws.write("LiveMod.btrc", text.replace("return 1", "return 3"))
+        self.assertEqual(run.ended(), (0, "1\n1\n2\n3\n", ""))
+
     def test_a_function_that_starts_to_throw(self):
         """A loop from an earlier patch still sees the error of what it calls."""
         helper = "public i64 step() { return %s; }\ni64 same(i64 a) { return a; }\n"

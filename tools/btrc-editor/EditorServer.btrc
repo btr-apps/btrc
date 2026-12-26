@@ -40,6 +40,8 @@ class EditorServer {
 	/// The tests that run now, by the numbers of their messages, and the program that runs while its files are edited.
 	private Map<i64, TestRun> tests = Map<i64, TestRun>();
 	private LiveRun? live = null;
+	/// What the status said of the last patch.
+	private string reloaded = "";
 	private i64 started = 0;
 	private i64 changedAt = 0;
 	private bool canWatch = false;
@@ -403,7 +405,16 @@ class EditorServer {
 			for each in facts["changed"].items {
 				changed.push(each.text);
 			}
-			self.report(LIVE_ID, changed.isEmpty ? "Reloaded" : f"Reloaded {string.join(changed, ", ")}");
+			self.reloaded = changed.isEmpty ? "Reloaded" : f"Reloaded {string.join(changed, ", ")}";
+			self.report(LIVE_ID, self.reloaded);
+		} else if (event == "waits") {
+			Vector<string> waiting = [];
+			for each in facts["functions"].items {
+				waiting.push(each.text);
+			}
+			string names = string.join(waiting, ", ");
+			string rest = self.reloaded == f"Reloaded {names}" ? f", which {waiting.length == 1 ? "hasn't" : "haven't"} run since" : f". Not run since: {names}";
+			self.report(LIVE_ID, waiting.isEmpty ? self.reloaded : f"{self.reloaded}{rest}");
 		} else if (event == "errors") {
 			i64 count = facts["errors"].items.length;
 			self.report(LIVE_ID, count == 1 ? "Not reloaded: an error" : f"Not reloaded: {count} errors");

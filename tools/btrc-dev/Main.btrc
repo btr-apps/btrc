@@ -70,6 +70,7 @@ i32 runLive(CommandArguments args) {
 						return code;
 					}
 					session.update();
+					session.look();
 					Signal? signal = signals.next(timeoutMs = i32(args.integer("interval")));
 					if (signal != null) {
 						// A terminal gives Ctrl-C to the program as well, which may still have something to save.

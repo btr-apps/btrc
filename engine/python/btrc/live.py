@@ -20,7 +20,7 @@ from . import bind_gen, conventions, jobs, toolchain
 from .build import kept, opened, resolve_cc, state_path
 from .reader import LanguageError
 from .run import BuildError
-from .templates import Target
+from .templates import Target, encoded
 
 
 def interfaces(nodes: dict, target: Target) -> tuple[dict, dict, dict[str, str], set[str]]:
@@ -75,13 +75,13 @@ class Edits:
 
     def next(self, diagnostics: list[str]) -> dict | None:
         """What is new since the last time, now that the package was built with these errors: what makes the program
-        start again, or an empty text, and else the names of the functions that changed, and the files for a patch. None
-        if nothing was built since."""
+        start again, or an empty text, and else the names of the functions that changed, with their names in the target,
+        and the files for a patch. None if nothing was built since."""
         record = kept(self.state, trust=self.store)[0] or {"saved": 0}
         last, self.seen = self.seen, (record["saved"], diagnostics)
         if last == self.seen or diagnostics:
             return None if last == self.seen else {
-                "diagnostics": diagnostics, "restart": "", "files": [], "changed": []}
+                "diagnostics": diagnostics, "restart": "", "files": [], "changed": [], "symbols": []}
         known, out = self.parts, os.path.join(os.path.dirname(self.state), f"{self.target.name}-patch")
         self.parts = {
             name: known[name] if name in known and known[name][0] == part[1] else (
@@ -98,10 +98,12 @@ class Edits:
         restart = next((f"{name[2 if name[0] == 'declaration' else -1]} has changed" for name, said in now.items()
                         if said != self.interfaces.get(name, said)), "")
         edited = sorted(path for path, text in emitted.items() if text != self.emitted.get(path))
-        changed = [node[2] for node, said in inner.items() if said[1] and said != self.inner.get(node)]
+        changed = [node[1:3] for node, said in inner.items() if said[1] and said != self.inner.get(node)]
         self.interfaces = now if restart else self.interfaces | now
         self.inner, self.emitted = inner, emitted
-        return {"diagnostics": [], "restart": restart, "files": edited, "changed": changed}
+        return {"diagnostics": [], "restart": restart, "files": edited, "changed": [name for _, name in changed],
+                "symbols": [self.target.separator.join(map(encoded, f"{names[path]}.{name}".split(".")))
+                            for path, name in changed]}
 
     def patch(self, sources: list[str], output: str, program: str) -> str | None:
         """Compiles files into a library that the running program can load. Returns what is wrong with them. If somebody

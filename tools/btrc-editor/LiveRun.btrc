@@ -79,6 +79,7 @@ class LiveRun {
 							spawn(() => { LiveRun.pass((room) => output.read(room), number, arrivals); }).detach();
 						}
 					}
+					session.look();
 					i32? code = session.exitCode();
 					if (code != null) {
 						return code;
