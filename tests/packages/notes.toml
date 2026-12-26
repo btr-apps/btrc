@@ -2,13 +2,7 @@
 
 # What a test needs that not every system has: names of Library.Testing.TestNeed.
 [needs]
-"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Sockets"]
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = ["Sockets"]
-"test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = ["Folders"]
 "test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Folders"]
-"test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = ["Sockets"]
-"test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = ["POSIX"]
-"test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = ["POSIX"]
 # Its driver listens on a Unix socket. Windows has them since version 1803, so this is only until Library.Net has them there.
 "test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = ["POSIX"]
 
@@ -18,13 +12,15 @@
 
 # Tests that import what some system lacks. Each gets a module of its own, so that the tests of its class run there.
 [apart]
-"test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = "sockets and DNS, which a page in a browser hasn't got"
-"test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = "sockets with a path, which only Unix has here"
-"test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = "RawPosix, which only Unix has"
 
 # Tests that aren't moved although their programs are literal.
 [stays]
-"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "the destructor of its plan changes a static field, which no program with threads may do, and other tests of Audio start threads"
+"test_build" = "looks at which steps a build runs, and at what it keeps"
+"test_edits" = "compares builds after edits with whole ones, step by step"
+"test_package_cache" = "tests the engine's own cache of packages with repositories of git"
+"test_shared_store" = "tests the store that the Python tests share, and goes with the last of them"
+"test_test_runner" = "runs the test program over packages that it writes with every fault that it has to report"
+"test_tools" = "tests how the engine builds and keeps its tools"
 "test_cycles.Report.test_a_thread_has_nothing_of_the_program_once_its_task_is_over" = "it puts pauses of 0.4 s into the emitted C, before a thread lets go of its closure and after it has said that it is over"
 "test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "a program that ends right after it has joined a thread can say that C still has the thread's Ending, on a busy computer"
 
@@ -57,6 +53,3 @@
 
 # A test that checks more than its programs isn't moved, unless this says why the moved one checks as much of btrc.
 [seen]
-"test_gpu_mixed.Mixed.test_the_host_program_runs" = "its class compares the environment before and after each test, which its other tests still do"
-"test_gpu_workgroup.Workgroups.test_a_call_has_the_size" = "its class compares the environment before and after each test, which its other tests still do"
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = "its class looks whether a build changed files of the library, which its other tests still do"

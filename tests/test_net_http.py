@@ -494,13 +494,13 @@ class TestHttp(LimitsTestCase):
             url = f"http://127.0.0.1:{server.port}"
             for path, method, body in (("/303", "GET", b""), ("/302", "GET", b""), ("/307", "POST", b"body")):
                 server.got.clear()
-                self.assertEqual(self.lines("send", url + path, "post"), ["200 done", "in time"])
+                self.assertEqual(self.lines("send", url + path, "post patient"), ["200 done", "in time"])
                 line, headers, sent = server.got[-1]
                 self.assertEqual((line, sent), (f"{method} /end HTTP/1.1", body))
                 self.assertEqual({"content-type", "content-language"} <= set(headers), method == "POST")
                 self.assertTrue({"authorization", "cookie", "referer", "x-kept"} <= set(headers))
             server.got.clear()
-            self.assertEqual(self.lines("send", url + "/loop", "get")[0], "exceeded maximum HTTP redirect limit (3)")
+            self.assertEqual(self.lines("send", url + "/loop", "get patient")[0], "exceeded maximum HTTP redirect limit (3)")
             self.assertEqual(len(server.got), 4)
 
     def test_redirects_to_another_server(self) -> None:
@@ -509,10 +509,10 @@ class TestHttp(LimitsTestCase):
             second.answers = {"/end": "HTTP/1.1 200 OK||done"}
             url = f"http://127.0.0.1:{first.port}"
             for path in ("/307", "/308"):
-                self.assertEqual(self.lines("send", url + path, "post"), ["permission denied", "in time"])
+                self.assertEqual(self.lines("send", url + path, "post patient"), ["permission denied", "in time"])
             self.assertEqual(second.got, [])
             for path, options, body in (("/302", "post", b""), ("/307", "get", b""), ("/307", "post resend", b"body")):
-                self.assertEqual(self.lines("send", url + path, options), ["200 done", "in time"])
+                self.assertEqual(self.lines("send", url + path, f"{options} patient"), ["200 done", "in time"])
                 _, headers, sent = second.got[-1]
                 self.assertEqual(sent, body)
                 self.assertIn("x-kept", headers)

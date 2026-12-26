@@ -1,0 +1,7 @@
+//! How types lie in memory and in files: structs with a `@layout`, offsets of fields, and how large a value can be.
+
+struct Plain { public u8 a = 0; }
+
+void onlyAStructWithALayoutIsReadFromBytes1() {
+	Console.print("ab".toBytes().read<Plain>().a); // 36: error E0103: expected a record, found Plain
+}
