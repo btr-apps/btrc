@@ -22,7 +22,7 @@ CLOCK = ("public @native i64 ticks();\n\npublic @native i64 sum(i64 a, i64 b);\n
 SUM = '\n@emit("{a} + {b}")\nnative Library.Core.Clock.sum;\n'
 NOTE = ("class Note {\n\tpublic i64 pitch;\n\n\tpublic Note(i64 pitch) {\n\t\tself.pitch = pitch;\n\t}\n\n"
         "\t~Note() {\n\t\tConsole.print(0 - self.pitch);\n\t}\n}\n\n")
-NO_CODE = f"error E0124: {here()} has no code for '{{}}', which only the target can supply"
+NO_CODE = f"error E0124: {here().partition('-')[0]} has no code for '{{}}', which only the target can supply"
 
 
 class Native(Case):
@@ -113,21 +113,6 @@ class Native(Case):
         result = self.gallery("Console.print(sum(2, 3));", target=SUM + SUM, Clock=CLOCK).build()
         self.assertEqual(result.diagnostics, [f"error E0003: targets/c.btrd:{added + 3}: c already has a template for "
                                               f"'Library.Core.Clock.sum'"])
-
-    def test_only_a_package_that_says_native_can_declare_one(self):
-        only = "error E0123: only a package with `native = true` can"
-        self.reports(f"Program.btrc:1:1: {only} declare a function with '@native'", "Console.print(true);",
-                     before="@native i64 ticks();\n\n", corpus="Gallery")
-        self.reports(f"Program.btrc:2:2: {only} name 'Address'", "Address<i64>? start = null;", before="", corpus="Gallery")
-        self.reports(f"Program.btrc:1:12: {only} name 'Address'", "Console.print(true);",
-                     before="void clear(Address<i64> start) {\n}\n\n", corpus="Gallery")
-        # The runtime package keeps its own to itself: what it doesn't export, no other package can call.
-        self.reports("Program.btrc:2:16: error E0101: unknown name 'Memory'", "Console.print(Memory.read(1, 2));",
-                     before="", corpus="Gallery")
-        # An annotation can start with the letters of a keyword. The whole name has to be declared.
-        self.reports("Program.btrc:1:2: error E0101: unknown annotation '@natives'", "Console.print(true);",
-                     before="@natives i64 ticks() { return 3; }\n\n", corpus="Gallery")
-        self.prints(["3"], "i64 native = 3;", "Console.print(native);", before="", corpus="Gallery")
 
     def test_a_cell_is_used_where_it_is(self):
         gate = """import Library.Core.Concurrency.Atomic;

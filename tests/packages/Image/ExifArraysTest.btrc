@@ -1,4 +1,4 @@
-//! Moved from test_image_color.ExifArrays.
+//! Colors, sizes and formats that Library.Image reads and writes, against files and values made here from the formats' rules.
 
 import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
 import Library.System.File;

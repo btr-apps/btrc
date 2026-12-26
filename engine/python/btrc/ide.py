@@ -115,13 +115,14 @@ class IdeWorkspace(Uses):
                 "uses": {table["packages"][root]: root for root in table["uses"][self.package]}}
 
     def query(self, node: tuple):
-        for _ in range(4):
+        for turn in range(4):
             try:
                 return self.prog.engine.run(node)
             except Again as changed:  # somebody has written this file since it was hashed
                 self.set_buffer(str(changed), None)
-            except Damaged:
-                os.unlink(self.prog.state)
+            except Damaged:  # or a build beside this one has put the graph in another file, which its new state names
+                if turn:
+                    os.unlink(self.prog.state)
                 del self.prog
         return self.prog.engine.run(node)
 

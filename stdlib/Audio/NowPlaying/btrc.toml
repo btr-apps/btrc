@@ -1,0 +1,36 @@
+# What plays, on the lock screen, in the desktop's media controls and for the media keys.
+[package]
+name = "Library.Audio.NowPlaying"
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.NowPlaying.Android", "Library.Audio.NowPlaying.Apple", "Library.Commands", "Library.Interop.Android", "Library.Net", "Library.System", "Library.System.DBus"]
+
+[[platform.modules]]
+module = "Library.Audio.NowPlaying.PlatformNowPlaying"
+os = ["linux"]
+file = "PlatformNowPlayingLinux.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.NowPlaying.PlatformNowPlaying"
+os = ["macos", "ios", "ipados"]
+file = "PlatformNowPlayingApple.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.NowPlaying.PlatformNowPlaying"
+os = ["android"]
+file = "PlatformNowPlayingAndroid.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.NowPlaying.PlatformNowPlaying"
+os = ["windows", "web"]
+file = "PlatformNowPlayingNone.btrc"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["AppleNowPlaying.btrc"]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["MPRISPlayer.btrc"]
+
+[[platform.modules]]
+os = ["android"]
+modules = ["AndroidNowPlaying.btrc", "AndroidSoundKeeper.btrc"]

@@ -1,4 +1,4 @@
-//! Moved from test_security_core.TestCoreRuntimeAndCPURunSecurity.
+//! Security regression tests for C structs, CPURun, MemoryRange, Parallel, and runtime safety.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{Atomic, Parallel};

@@ -1,5 +1,6 @@
 //! JPEGReader: the bits of a JPEG's scans, and the Huffman codes in them.
 
+import Library.Core.Bytes.Bytes;
 import Library.Image.JPEGMarkers;
 
 /// Codes up to this length take one look in a table, which almost all symbols of a file do.
@@ -14,6 +15,11 @@ const i32 JPEG_ENTRY_RUN = 12;
 const i32 JPEG_ENTRY_NUMBER = 16;
 /// A symbol and its number take at most this many bits.
 const i64 JPEG_SYMBOL_BITS = 32;
+/// Bytes are taken from the file eight at a time where none of them is 0xFF. A word that has the lowest bit of each byte, and one with
+/// the highest.
+const i64 JPEG_WORD_BYTES = 8;
+const u64 JPEG_LOWEST_BITS = 0x0101010101010101;
+const u64 JPEG_HIGHEST_BITS = 0x8080808080808080;
 /// A restart marker whose number is up to this many too high comes after a gap. One whose number is higher is an old one.
 const i64 JPEG_LONGEST_GAP = 5;
 /// The size of a lossless difference that stands for 32768 and has no more bits.
@@ -27,12 +33,12 @@ const i32 JPEG_MAX_DIFFERENCE_SIZE = 16;
 /// One Huffman code of a JPEG.
 class JPEGHuffDecTable {
 	/// For every value of the next bits, the entry of the symbol that they start with, or 0 if its code is longer.
-	MemoryRange<i32> lookup = MemoryRange.allocate<i32>(JPEG_LOOKUP_SIZE);
+	i32[JPEG_LOOKUP_SIZE] lookup = [0; JPEG_LOOKUP_SIZE];
 	/// For each length, the first value of 16 bits that starts with a longer code.
 	i64[17] ends = [0; 17];
 	/// For each length, what a code is away from the place of its symbol.
 	i64[17] offsets = [0; 17];
-	MemoryRange<u8> symbols;
+	private const MemoryRange<u8> symbols;
 
 	/// The code with `counts[n]` codes of `n + 1` bits, whose symbols are in order in `symbols`. If `isAC`, a symbol is a run of
 	/// zeros and the size of the number after it, otherwise just a size.
@@ -97,10 +103,21 @@ struct JPEGBitWindow {
 	i64 count = 0;
 
 	/// Takes bytes until more than 56 bits are there or the data ends.
-	@mut @inline @noThrow void refill(const MemoryRange<u8> data) {
+	@mut @inline void refill(const MemoryRange<u8> data) {
 		u64 bits = self.bits;
 		i64 count = self.count;
 		i64 at = self.pos;
+		if (count >= 0 && count <= 56 && at >= 0 && at <= data.length - JPEG_WORD_BYTES) {
+			u64 next = Bytes.readU64BE(data, at);
+			// Only a byte of 0xFF has its highest bit and loses it when 1 is added. All others are bits of the scan.
+			if ((next & ~(next + JPEG_LOWEST_BITS) & JPEG_HIGHEST_BITS) == 0) {
+				i64 taken = (64 - count) & ~7;
+				self.bits = bits | (((next >> u64(64 - taken)) << u64(64 - taken)) >> u64(count));
+				self.count = count + taken;
+				self.pos = at + (taken >> 3);
+				return;
+			}
+		}
 		while (count <= 56 && at >= 0 && at < data.length) {
 			u8 byte = data[at];
 			if (byte == JPEG_MARKER_PREFIX) {

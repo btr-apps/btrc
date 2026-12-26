@@ -24,7 +24,7 @@ import tempfile
 import time
 import tomllib
 import unittest
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,14 +35,36 @@ from btrc import build as engine  # noqa: E402
 
 # What test_limits.py allows only in the files of the targets.
 TARGET_TEXT = re.compile("@(?:%s)\\(" % "|".join(tomllib.loads((ROOT / "limits.toml").read_text())["target_text"]["annotations"]))
-# What a person says about tests that move.
-NOTES = tomllib.loads((Path(__file__).parent / "notes.toml").read_text())
+
+
+def notes(folder: Path) -> dict[str, dict]:
+    """What people say about tests that move: notes.toml in `folder`, and the one in each package, which has the same tables."""
+    found = tomllib.loads((folder / "notes.toml").read_text())
+    for path in sorted(folder.glob("*/notes.toml")):
+        for table, tests in tomllib.loads(path.read_text()).items():
+            if table not in found:
+                raise SystemExit(f"{path}: there's no table '{table}'. The tables are {', '.join(found)}")
+            found[table] |= tests
+    return found
+
+
+NOTES = notes(Path(__file__).parent)
 MOST_LINES = 200  # a longer output is no text that somebody reads
 MOST_DATA = 65536  # bytes in all the files that a program reads
 
 
 class NotLiteral(Exception):
     """Why a test isn't literal."""
+
+
+@dataclass
+class Run:
+    """A start of a program, and what the test compared its answers with."""
+    made: "Made"
+    arguments: list[str]
+    printed: list[str] | None = None
+    warned: list[str] = field(default_factory=list)  # the lines on its error output
+    code: int = 0
 
 
 @dataclass
@@ -54,12 +76,25 @@ class Made:
     corpus: list[str]
     line: int
     errors: list[str] | None = None
-    printed: list[str] | None = None
-    warned: list[str] = field(default_factory=list)  # the lines on its error output
-    code: int = 0
+    runs: list[Run] = field(default_factory=list)
+    owner: str = ""  # the class of tests that share it, if it isn't the test's own
     comment: list[str] = field(default_factory=list)
     data: dict[str, bytes] = field(default_factory=dict)  # the files that Python made for the program, by path below `room`
     room: str = ""  # the temporary folder that the program names
+
+    @property
+    def printed(self) -> list[str] | None:
+        """The lines of all runs, or None if the test didn't compare those of each."""
+        return [line for run in self.runs for line in run.printed] if self.runs and all(run.printed is not None for run in self.runs) else None
+
+    @property
+    def warned(self) -> list[str]:
+        return [line for run in self.runs for line in run.warned]
+
+    @property
+    def isPlain(self) -> bool:
+        """Whether it runs at most once, and without arguments."""
+        return len(self.runs) < 2 and not any(run.arguments or run.code for run in self.runs)
 
 
 @dataclass
@@ -78,7 +113,9 @@ class Recording:
     """What the compiler and the programs of one test really answered, in their order."""
     store: str  # where the compiler keeps what it makes
     errors: list[list[str]] = field(default_factory=list)
-    outputs: list[tuple[str | bytes, str | bytes, str]] = field(default_factory=list)  # the two streams, and the folder that they name
+    outputs: list[tuple[str | bytes, str | bytes, int, str]] = field(default_factory=list)  # the two streams, the exit code, and the folder that they name
+    asked: int = 0  # how many builds it has given again
+    given: int = 0  # and how many outputs
     isReplay: bool = False  # whether the test gets these answers, and not new ones
     isSteady: bool = True  # whether each program printed the same when it ran again right away
 
@@ -89,10 +126,13 @@ class Recording:
 
 NOW = Literal("")
 PROGRAMS: dict[str, Made] = {}
+SHARED: list[Made] = []  # what the class of the test has built
 REAL = subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, engine.build
 RECORDING: Recording | None = None  # while a test runs with real answers
+RETURNS = re.compile(r"\bi32 main\((Vector<string> \w+)?\)")
 CLOCKS = ("time", "monotonic", "perf_counter", "process_time", "sleep")
-SAME = {("BTRC_REPORT", "fail"), ("MALLOC_PERTURB_", "165"), ("MallocScribble", "1")}  # what the runner sets for every test
+SAME = {("BTRC_REPORT", "fail"), ("MALLOC_PERTURB_", "165"), ("MallocScribble", "1"), ("BTRC_GUI_BACKGROUND", "1")}  # the runner sets it
+MOST_GIVEN = 400  # arguments in all the runs of a program
 
 
 def refuse(why: str):
@@ -137,10 +177,11 @@ class Errors(list):
 
 class Lines(list):
     made: Made
+    run: Run
     isError = False
 
     def __eq__(self, other):
-        setattr(self.made, "warned" if self.isError else "printed", [str(each) for each in other])
+        setattr(self.run, "warned" if self.isError else "printed", [str(each) for each in other])
         return True
 
     __hash__ = None
@@ -151,11 +192,12 @@ class Lines(list):
 
 class Output(str):
     made: Made
+    run: Run
     isError = False
 
     def lines(self):
         lines = Lines()
-        lines.made, lines.isError = self.made, self.isError
+        lines.made, lines.run, lines.isError = self.made, self.run, self.isError
         return lines
 
     def splitlines(self, *_):
@@ -184,10 +226,12 @@ class Output(str):
 
 class Code(int):
     made: Made
+    run: Run
 
     def __eq__(self, other):
-        self.made.code = int(other)
-        return int(other) == 0 or refuse(f"wants exit code {int(other)}")
+        self.run.code = int(other)  # what main returns, a test can compare
+        return int(other) == 0 or int(other) > 0 and any(RETURNS.search(text) for text in self.made.files.values()) or refuse(
+            f"wants exit code {int(other)}")
 
     __hash__ = None
     __ne__ = lambda self, other: not self == other
@@ -224,7 +268,7 @@ def sources(package: Path) -> dict[str, bytes]:
 
 
 def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]]:
-    """The packages of the standard library and those of tests/corpus that a package names."""
+    """The packages of the standard library that a package names, and those of tests/corpus. One of tools/ has its folder too."""
     stdlib, corpus = list(manifest["package"].get("stdlib", [])), []
     for name, where in manifest.get("dependencies", {}).items():
         folder = (package / where.get("path", "?")).resolve()
@@ -232,6 +276,10 @@ def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]
             if folder != (known := ROOT / "stdlib" / "Core") and sources(folder) != sources(known):
                 refuse("changes Library.Core")
             stdlib.append(name)
+        elif folder.is_relative_to(ROOT / "stdlib"):
+            stdlib.append(name)
+        elif folder.is_relative_to(ROOT / "tools"):
+            corpus.append(f"{name} = {folder.relative_to(ROOT)}")
         elif (known := ROOT / "tests" / "corpus" / folder.name).is_dir():
             if folder != known and sources(folder) != sources(known):
                 refuse("changes another package")
@@ -257,6 +305,8 @@ def note(package, store=None, jobs=1, language=engine.LANGUAGE, keep_days=30, ta
     if "BTRC_CC" in os.environ and not Path(os.environ["BTRC_CC"]).read_text().endswith('\nexec cc "$@"\n'):
         refuse("has a C compiler of its own")
     files = {}
+    if any(path.relative_to(package).parts[0] != "build" for path in package.rglob("*.h")):
+        refuse("has a C header of its own")
     for path in sorted(each for each in package.rglob("*") if each.is_file()):
         inside = path.relative_to(package)
         if inside.parts[0] == "build":
@@ -285,7 +335,8 @@ def note(package, store=None, jobs=1, language=engine.LANGUAGE, keep_days=30, ta
             if built.executable:
                 answer.executable = str(built.executable)
                 PROGRAMS[answer.executable] = made
-        made.errors = answer.diagnostics = RECORDING.errors[len(NOW.made) - 1]
+        made.errors = answer.diagnostics = RECORDING.errors[RECORDING.asked]
+        RECORDING.asked += 1
         answer.executable = None if made.errors else answer.executable
         NOW.recorded += made.errors
     return answer
@@ -301,14 +352,14 @@ def unreplaced(does, *arguments, **options):
         subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, engine.build = now
 
 
-def take_data(made: Made) -> None:
-    """Keeps the files that Python has made for a program, which names them by their path."""
-    top = f"{tempfile.gettempdir()}/"
-    named = {path for text in made.files.values() for path in re.findall(re.escape(top) + r'[^\s"\\{}]+', text)}
-    if any(top.rstrip("/") in text for text in made.files.values()) and not named:
+def take_data(made: Made, arguments: list[str]) -> None:
+    """Keeps the files that Python has made for a program, which names them by their path or gets it."""
+    top, texts = f"{tempfile.gettempdir()}/", [*made.files.values(), *arguments]
+    named = {path for text in texts for path in re.findall(re.escape(top) + r'[^\s"\\{}]+', text)}
+    if any(top.rstrip("/") in text for text in texts) and not named:
         refuse("names the folder for temporary files")
     rooms = {path.removeprefix(top).split("/")[0] for path in named}
-    if len(rooms) > 1:
+    if len({*rooms, *([made.room.removeprefix(top)] if made.room else [])}) > 1:
         refuse("reads files of several folders")
     for path in map(Path, sorted(named)):
         made.room = room = top + next(iter(rooms))
@@ -320,7 +371,8 @@ def take_data(made: Made) -> None:
                 continue  # the program itself, and what its build would keep
             if sum(map(len, made.data.values())) + file.stat().st_size > MOST_DATA:
                 refuse("reads large files")
-            made.data[inside.as_posix()] = file.read_bytes()
+            if made.data.setdefault(inside.as_posix(), content := file.read_bytes()) != content:
+                refuse("reads a file that changes between its runs")
 
 
 def started(command, *_, **options):
@@ -330,41 +382,55 @@ def started(command, *_, **options):
         words = words[3:]
     if words[0] not in PROGRAMS:
         refuse(f"runs {os.path.basename(words[0])}")
-    made = PROGRAMS[words[0]]
+    made = mine(PROGRAMS[words[0]])
     more = {name: value for name, value in (options.get("env") or {}).items()
             if os.environ.get(name) != value and (name, value) not in SAME}
-    if words[1:] or more or options.get("input"):
-        refuse("gives its program arguments, variables or input")
+    if more or options.get("input"):
+        refuse(f"gives its program {', '.join(sorted(more)) or 'input'}")
+    made.runs.append(run := Run(made, words[1:]))
+    if sum(len(each.arguments) for each in made.runs) > MOST_GIVEN:
+        refuse("gives its program very many arguments")
     if others := options.keys() - {"capture_output", "text", "timeout", "env", "cwd", "check", "encoding", "errors", "stdout", "stderr", "input"}:
         refuse(f"starts its program with {', '.join(sorted(others))}")
     if options.get("stderr") == subprocess.STDOUT:
         refuse("joins the two streams")
-    take_data(made)
+    take_data(made, run.arguments)
     if RECORDING:
-        return answered(made, command, options)
+        return answered(run, command, options)
     done = subprocess.CompletedProcess(words, Code(0), Output(), Output())
     done.returncode.made = done.stdout.made = done.stderr.made = made
+    done.returncode.run = done.stdout.run = done.stderr.run = run
     done.stderr.isError = True
     return done
 
 
-def answered(made: Made, command, options: dict) -> subprocess.CompletedProcess:
+def mine(made: Made) -> Made:
+    """What a test's class has built, as this test uses it."""
+    if made not in SHARED:
+        return made
+    if found := next((each for each in NOW.made if each.owner and each.files is made.files), None):
+        return found
+    NOW.made.append(copy := replace(made, runs=[], data={}, comment=[], line=place(), owner=NOW.name.split(".")[1]))
+    return copy
+
+
+def answered(run: Run, command, options: dict) -> subprocess.CompletedProcess:
     """Starts a test's program, or gives what it printed when it ran."""
-    if made.printed is not None:
-        refuse("starts a program twice")
+    made = run.made
     if not RECORDING.isReplay:
         done = unreplaced(REAL[0], command, **options)
-        if done.returncode != 0:
+        if done.returncode != 0 and not (done.returncode > 0 and any(RETURNS.search(text) for text in made.files.values())):
             refuse(f"wants exit code {done.returncode}")
-        RECORDING.outputs.append((done.stdout, done.stderr, made.room))
+        RECORDING.outputs.append((done.stdout, done.stderr, done.returncode, made.room))
         for _ in range(2):
             again = unreplaced(REAL[0], command, **{**options, "check": False})
-            RECORDING.isSteady &= (again.stdout, again.stderr, again.returncode) == (done.stdout, done.stderr, 0)
-    output, errors, room = RECORDING.outputs[len(NOW.outputs)]
+            RECORDING.isSteady &= (again.stdout, again.stderr, again.returncode) == (done.stdout, done.stderr, done.returncode)
+    output, errors, run.code, room = RECORDING.outputs[RECORDING.given]
+    RECORDING.given += 1
     NOW.outputs.append((output, errors))
-    made.printed, made.warned = ((each.decode() if isinstance(each, bytes) else each or "").replace(room or "\0", made.room).splitlines()
-                                 for each in (output, errors))
-    return subprocess.CompletedProcess(command, 0, *(
+    run.printed, run.warned = ((each.decode() if isinstance(each, bytes) else each or "").replace(room or "\0", made.room).splitlines()
+                               for each in (output, errors))
+    return subprocess.CompletedProcess(command, run.code, *(
         each.replace(room, made.room) if isinstance(each, str) and room else each for each in (output, errors)))
 
 
@@ -386,6 +452,26 @@ def comments(method, line: int) -> list[str]:
         at -= 1
         found.insert(0, source[at].strip().lstrip("# "))
     return found
+
+
+def prepares(kind: type) -> bool:
+    """Whether a class does something before its tests."""
+    return kind.setUpClass.__func__ is not unittest.TestCase.setUpClass.__func__
+
+
+def prepare(kind: type) -> None:
+    """Runs what a class does before its tests, and keeps what it builds for them."""
+    global NOW
+    NOW = Literal(f"{kind.__module__}.{kind.__name__}")
+    SHARED.clear()
+    kind.setUpClass()
+    SHARED[:] = NOW.made
+
+
+def tidy(kind: type) -> None:
+    """Ends what a class has prepared."""
+    kind.tearDownClass()
+    kind.doClassCleanups()
 
 
 def read(test: unittest.TestCase) -> Literal:
@@ -423,19 +509,29 @@ def with_real_answers(kind: type, name: str, store: str) -> Literal | None:
     """What a test expects that passes with the compiler's errors and with what its programs print, and with nothing else."""
     global RECORDING
     clocks = {each: getattr(time, each) for each in CLOCKS}
+
+    def once() -> Literal:
+        """Reads the test, and has its class prepare anew what it builds."""
+        if not prepares(kind):
+            return read(kind(name))
+        prepare(kind)
+        try:
+            return read(kind(name))
+        finally:
+            tidy(kind)
     try:
         RECORDING = first = Recording(store)
-        if read(kind(name)).why:
+        if once().why:
             return None
-        first.isReplay = True
+        first.isReplay, first.asked, first.given = True, 0, 0
         for each, real in clocks.items():
             setattr(time, each, no_clock(real))
-        found = read(kind(name))
+        found = once()
         for each, real in clocks.items():
             setattr(time, each, real)
         for _ in range(0 if first.isSteady or found.why else 2):  # one that writes a file can print something else only then
             RECORDING = again = Recording(store)
-            read(kind(name))
+            once()
             if again.texts() != first.texts():
                 return None
         return None if found.why else found
@@ -463,17 +559,18 @@ def every(files: list[str], store: str = "") -> list[Literal]:
                     continue
                 names, prepared = unittest.defaultTestLoader.getTestCaseNames(kind), None
                 try:
-                    kind.setUpClass()
+                    prepare(kind)
                 except (Exception, unittest.SkipTest) as error:
                     prepared = f"{type(error).__name__} before its class: {error}"
                 for each in names:
                     test = Literal(f"{file}.{name}.{each}", why=[prepared]) if prepared else read(kind(each))
-                    if store and test.why and not test.refused and test.made:
-                        test = with_real_answers(kind, each, store) or test
                     found.append(test)
                 if not prepared:
                     kind.tearDownClass()
                 kind.doClassCleanups()
+                for test in found[len(found) - len(names):] if store else ():
+                    if test.why and not test.refused and test.made:
+                        found[found.index(test)] = with_real_answers(kind, test.name.rpartition(".")[2], store) or test
         finally:
             subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone = REAL[:3]
     engine.build = REAL[3]

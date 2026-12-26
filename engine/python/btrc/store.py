@@ -35,9 +35,10 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from .build import ROOT, Damaged, kept, opened, packed, stamp_of
+from .build import ROOT, Damaged, checked, kept, opened, packed, stamp_of, state_key
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
+LIBRARY = "library-"  # begins the name of a graph of the standard library
 INSTALLED = [store for store in [os.path.join(ROOT, "built", "store")] if os.path.isdir(store)]
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
 
@@ -128,6 +129,43 @@ def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | 
     return stamp
 
 
+def lent(piece: tuple) -> bool:
+    """Whether a piece of a graph is in the file of the library's graph, see installed.py. No build writes there."""
+    return isinstance(piece[0], tuple) and os.path.basename(piece[0][0]).startswith(f"graph-a-{LIBRARY}")
+
+
+def place_of(pieces: dict[str, tuple]) -> str:
+    """The file that a graph's own pieces are in, or nothing if none of them has a place yet."""
+    return next((each[0][0] for each in pieces.values() if isinstance(each[0], tuple) and not lent(each)), "")
+
+
+def other_place(state: str, pieces: dict[str, tuple]) -> str:
+    """The file beside `state` that the pieces go to when they are all written again. Until then nobody needs it."""
+    folder, name = os.path.split(state)
+    first, second = (os.path.join(folder, f"graph-{each}-{name}") for each in "ab")
+    return second if place_of(pieces) == first else first
+
+
+def placed(state: str, pieces: dict[str, tuple]) -> dict[str, tuple]:
+    """The pieces of a graph, each with its place in a file beside `state` instead of its bytes. Those without a place
+    are written behind the others, so a build writes only what it has changed, and one that ends in the middle changes
+    nothing for the next. If more than half of the file would be of no use, all pieces go to the other one."""
+    new = {name: checked(piece) for name, piece in pieces.items() if isinstance(piece[0], bytes)}
+    path = place_of(pieces)
+    own = {name: piece for name, piece in pieces.items() if not lent(piece)}
+    end, used = (stamp_of(path) or (0,))[0], sum(data[2] for data, _ in own.values() if isinstance(data, tuple))
+    if not path or os.path.islink(path) or end > 2 * used + sum(map(len, new.values())):
+        path, end, new = other_place(state, pieces), 0, {name: checked(piece) for name, piece in own.items()}
+        write(path, b"".join(new.values()))
+    else:
+        with open(path, "ab") as file:
+            file.writelines(new.values())
+    places = {**pieces}
+    for name, data in new.items():
+        places[name], end = ((path, end, len(data)), pieces[name][1]), end + len(data)
+    return places
+
+
 def keep(place: str, files: dict[str, bytes]) -> None:
     """Writes a folder of files. It has its name only when it's complete."""
     os.makedirs(os.path.dirname(place), exist_ok=True)
@@ -188,6 +226,14 @@ class Store:
         wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
         write(os.path.join(self.root, "actions", action[:2], action), wire, again)
 
+    def save(self, state: str, data: bytes, pieces: dict[str, tuple]) -> None:
+        """Writes the state of a package, and says that this store wrote it. Then nothing needs the file any more that
+        the pieces of its graph were in before."""
+        write(state, data)
+        write(state_key(self.root, data), b"")
+        with suppress(OSError):
+            os.unlink(other_place(state, pieces))
+
     def sweep(self, keep_seconds: float, own: str = "") -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
         `keep_seconds`, then the blobs nothing points to. What this build used, whose entry in `live` is
@@ -207,7 +253,7 @@ class Store:
             if entry is not None and (path.name == own or (stamp_of(path) or (0, 0))[1] >= cutoff):
                 with suppress(Damaged):
                     live.update(a for part in (kept(entry["graph"], True, self.root)[1] or [{}])[-1].values()
-                                if type(part[0]) is not tuple for n, v in opened(part).items() for a in (
+                                if not lent(part) for n, v in opened(part).items() for a in (
                                     *v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
