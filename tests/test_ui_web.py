@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from tests import web_chrome  # noqa: E402
-from tests.test_web_page import PageTest  # noqa: E402
+from tests.test_web_page import CANNOT_SUSPEND, PageTest  # noqa: E402
 
 SETTINGS = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.UI.View.{UI, View, Window};
@@ -72,6 +72,7 @@ COUNTED = ROWS.replace("import Library.UI.Items", "import Library.Testing.Measur
 
 KINDS = """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.State;
 import Library.UI.Services.{Clipboard, FilePicker, PickedFile};
 import Library.UI.View.{UI, View, Window};
@@ -92,7 +93,11 @@ View all(Commands commands, Window window) {
 		});
 	});
 	Command ask = commands.action("ask", "Ask", () => { isOpen.value = true; });
-	Command yes = commands.action("yes", "Yes", () => { said.value = "yes"; isOpen.value = false; });
+	Command yes = commands.action("yes", "Yes", () => {
+		said.value = "yes";
+		isOpen.value = false;
+		Console.print(Runtime.canWait() ? "can wait" : "can't wait");
+	});
 	Command tab = commands.action("tab", "One More", () => { commands.execute("window.new"); });
 	Command never = commands.action("never", "Never", () => {}, isEnabled = () => false);
 	Command wipe = Command("wipe", "Wipe", shortcut = "Primary+N", destructive = true);
@@ -164,48 +169,6 @@ void main() {
 }
 """
 
-MOVES = """import Library.Commands.{Command, Commands};
-import Library.Core.Reactive.State;
-import Library.UI.Motion.Spring;
-import Library.UI.View.{UI, View};
-
-void main() {
-	State<bool> isOpen = State(true);
-	State<bool> isAsked = State(false);
-	UI.run((commands) => {
-		Command more = commands.action("more", "More", () => { isOpen.value = !isOpen.value; });
-		Command ask = commands.action("ask", "Ask", () => { isAsked.value = true; });
-		Command no = commands.action("no", "No", () => { isAsked.value = false; });
-		return [UI.window("Moves", 400, 600).body(UI.layers([
-			UI.column([
-				UI.row([UI.button(more), UI.button(ask)]),
-				UI.label("It fades").height(100).visible(isOpen.value).id("fading"),
-				UI.label("It moves").id("moving"),
-				UI.scroll(UI.column([UI.label("A list"), UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0, 0.0))])).height(60),
-			]).animate(Spring(1.0, 0.0)),
-		]))];
-	});
-}
-"""
-
-TEXTS = """import Library.Core.Reactive.State;
-import Library.UI.ThemeCatalog;
-import Library.UI.View.{UI, View};
-
-void main() {
-	State<string> name = State("Studio");
-	UI.run((commands) => {
-		return [UI.window("Texts", 500, 400).body(UI.column([
-			UI.label("Songs").heading(),
-			UI.label("11:11").equalDigits(), UI.label("28:46").equalDigits(), UI.label("28:46 left").equalDigits().font(Font.LargeTitle), UI.label("11:11 plain"),
-			UI.label("in the middle").textAlign(TextAlign.Center).align(LayoutAlign.Stretch),
-			UI.textField(name).textAlign(TextAlign.End),
-			UI.button(commands.action("ok", "OK", () => {})),
-		], align = LayoutAlign.Start))];
-	});
-}
-"""
-
 SONGS = """import Library.Core.Reactive.State;
 import Library.UI.View.{UI, View};
 
@@ -272,6 +235,40 @@ void main() {
 """
 
 
+# Jobs that take long, while the page shows pictures and hears of clicks.
+# For what only a browser from outside can change. tests/packages/UI/WebJobsTest.btrc and WebMotionTest.btrc have the rest of jobs and movement.
+WORK = """import Library.Commands.Commands;
+import Library.Core.Concurrency.{JobQueue, Thread};
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+import Library.UI.Motion.Spring;
+import Library.UI.View.UI;
+
+void main() {
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(8, 2), 8, (i64 parts, RunningJob _running) => {
+		Console.print("the job begins");
+		for (i64 i = 0; i < parts; i += 1) {
+			i64 end = Clock.monotonicNanos() + 200000;
+			while (Clock.monotonicNanos() < end) {}
+			Thread.giveWay();
+		}
+		Console.print("the job is done");
+	});
+	State<bool> isOpen = State(true);
+	UI.run((commands) => [UI.window("Work", 420, 300).body(UI.column([
+		UI.button(commands.action("work", "Work", () => { jobs.add(5000, JobPriority.Background); })),
+		UI.button(commands.action("more", "More", () => { isOpen.value = !isOpen.value; })),
+		UI.label("It goes").height(100).visible(isOpen.value),
+		UI.label("It moves"),
+	]).animate(Spring(1.0, 0.0)))]);
+}
+"""
+
+# Notes how long the page shows no new picture.
+PICTURES = """window.pictures = []; { let last = 0; const next = (time) => { pictures.push(last ? time - last : 0); last = time; requestAnimationFrame(next); };
+    requestAnimationFrame(next); }"""
+
+
 # The controls that aren't as large as the browser makes them, or don't lie in the box of a section.
 OUTSIDE = """(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect());
     return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = each.getBoundingClientRect();
@@ -294,8 +291,8 @@ PAIRS = """(() => { const probe = document.body.appendChild(document.createEleme
 class WindowTest(PageTest):
     """Opens windows of Library.UI, and looks for their words and presses them."""
 
-    def window(self, title: str, source: str, *libraries: str) -> web_chrome.Browser:
-        browser = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
+    def window(self, title: str, source: str, *libraries: str, script: str = "") -> web_chrome.Browser:
+        browser = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries), script=script)
         self.text = lambda: browser.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
         browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
         return browser
@@ -331,8 +328,6 @@ class WindowTest(PageTest):
 
 
 class UIWebTest(WindowTest):
-    bar_takes_room = True  # the scroll bar of a list, in the browser as this test starts it
-
     def test_the_window_of_settings(self):
         browser = self.window("Settings", SETTINGS)
         found = self.read_out(browser)
@@ -340,10 +335,14 @@ class UIWebTest(WindowTest):
             self.assertIn(each, found)
         self.assertEqual(browser.ask("document.title"), "Sound")
         self.says(browser, "80")
-        ends = browser.ask("[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), document.querySelector('#n0 button'), "
-                          "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
-                          ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
+        # The values end at one line, and a lone button begins where the labels do.
+        words = ("(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
+                 ".find((each) => each.textContent == '%s')); return range; })()")
+        ends = browser.ask(f"[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), {words % '80%'}]"
+                          ".map((each) => Math.round(each.getBoundingClientRect().right))")
         self.assertEqual(len(set(ends)), 1, ends)
+        begins = browser.ask(f"[document.querySelector('#n0 button'), {words % 'Volume'}, {words % 'Start Muted'}].map((each) => Math.round(each.getBoundingClientRect().left))")
+        self.assertEqual(len(set(begins)), 1, begins)
         self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
                          ["solid", "solid", "none"])  # a button that is alone has no card
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
@@ -366,32 +365,26 @@ class UIWebTest(WindowTest):
         self.assertEqual(browser.ask("getComputedStyle(document.querySelector('#n0 button')).forcedColorAdjust"), "auto")
         self.assertEqual(browser.errors, [])
 
-    def test_a_list_has_elements_only_for_the_rows_that_show(self):
+    def test_a_finger_and_keys_choose_rows_of_a_long_list(self):
+        """tests/packages/UI/WebListTest.btrc has which elements the list makes."""
         browser = self.window("Rows", ROWS)
         first = "[...document.querySelectorAll('[role=option]')].filter((each) => each.checkVisibility() && each.getBoundingClientRect().bottom > " \
                 "document.querySelector('.scroll').getBoundingClientRect().top + 1).sort((a, b) => a.ariaPosInSet - b.ariaPosInSet)[0]"
         place = f"Number({first}?.ariaPosInSet)"
         self.shows(browser, place, 1)
-        few = browser.ask("document.querySelectorAll('main *').length")
         size = 100
         for _ in range(3):
             size *= 10
             self.press(browser, "Ten Times More")
-            self.shows(browser, f"Number({first}.ariaSetSize)", size)
-        self.assertLess(browser.ask("document.querySelectorAll('main *').length"), few * 1.2)
-        # The rows end 8 points before the scroll bar, what they show 8 points before that, and nothing of the list lies below the bar.
-        self.assertEqual(browser.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
-                                    "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, "
-                                    "document.querySelector('[role=option] label').getBoundingClientRect().left - box.left, list.scrollWidth - list.clientWidth]; })()"), [self.bar_takes_room, -8, 16, 0])
-        browser.ask("document.querySelector('.scroll').scrollTop = 1e9")
-        self.shows(browser, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
+            self.says(browser, f"0 of {size} are selected")
         # The rows that the list has above what it shows lie behind the button, and take none of its presses.
+        browser.ask("document.querySelector('.scroll').scrollTop = 1e6")
+        browser.wait_for(f"{place} > 1000")
         self.press(browser, "Ten Times More")
         size *= 10
         self.says(browser, f"0 of {size} are selected")
         browser.ask("document.querySelector('.scroll').scrollTop = 0")
         self.shows(browser, place, 1)
-        self.assertLess(browser.ask("document.querySelectorAll('main *').length"), few * 1.3)
         # A finger scrolls and chooses, and keys go on from there.
         browser.take_fingers()
         browser.touch(*((200, 500 - step * 20) for step in range(16)))
@@ -473,22 +466,6 @@ class UIWebTest(WindowTest):
         self.shows(browser, f"{first} < 40", True)
         self.assertEqual(browser.errors, [])
 
-    def test_digits_that_are_equally_wide_headings_and_where_a_text_lies(self):
-        browser = self.window("Texts", TEXTS)
-        self.assertIn(("heading", "Songs"), self.read_out(browser))
-        self.assertEqual(browser.ask(CUT), [])
-        labels = "[...document.querySelectorAll('#n0 .label')]"
-        wide = browser.ask(f"{labels}.filter((each) => /^..:..$/.test(each.textContent)).map((each) => {{ const range = document.createRange(); "
-                          "range.selectNodeContents(each); return range.getBoundingClientRect().width; })")
-        self.assertEqual((len(wide), len(set(wide))), (2, 1), wide)
-        # The layout gives a text at most a pixel more than it has.
-        self.assertEqual(browser.ask(f"{labels}.filter((each) => each.textContent.includes(':')).map((each) => {{ const range = document.createRange(); "
-                                    "range.selectNodeContents(each); return each.getBoundingClientRect().width - range.getBoundingClientRect().width; })"
-                                    ".filter((free) => free < 0 || free > 1.1)"), [])
-        self.assertEqual(browser.ask(f"{labels}.filter((each) => each.textContent == 'in the middle').concat(document.querySelector('#n0 input'))"
-                                    ".map((each) => getComputedStyle(each).textAlign)"), ["center", "end"])
-        self.assertEqual(browser.errors, [])
-
     def test_the_look_of_an_app_s_own(self):
         """Its colors in light and in dark, its corners and its fonts, on what the page paints and on the browser's controls. A person
         who has forced the colors of all pages has those."""
@@ -550,51 +527,6 @@ class UIWebTest(WindowTest):
                 self.shows(browser, "document.querySelector('dialog').open", False)
             self.press(browser, "Next Look")
         self.assertEqual(hard, [], "\n".join(hard))
-        self.assertEqual(browser.errors, [])
-
-    def test_a_view_that_moves_and_one_that_fades(self):
-        browser = self.window("Moves", MOVES)
-        found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.textContent == '{words}')"
-        # The words that go fade, and nobody can use them any more. Those below go up in many small steps, for which the browser lays out nothing.
-        watch = ("(() => { window.seen = []; const look = () => { const moving = " + found("It moves") + ", fading = " + found("It fades") + "; "
-                 "seen.push([moving.getBoundingClientRect().top, Number(getComputedStyle(fading).opacity), fading.inert, fading.checkVisibility({ visibilityProperty: true })]); "
-                 "requestAnimationFrame(look); }; look(); })()")
-        browser.ask(watch)
-        self.press(browser, "More")
-        self.shows(browser, "seen.at(-1)[3]", False)
-        seen = browser.ask("seen.splice(0)")
-        tops, shades = [each[0] for each in seen], [each[1] for each in seen if each[3]]
-        self.assertLess(tops[-1], tops[0] - 100)
-        self.assertGreater(len(set(tops)), 10)
-        self.assertEqual(tops, sorted(tops, reverse=True))
-        self.assertGreater(len(set(shades)), 10)
-        self.assertEqual(shades, sorted(shades, reverse=True))
-        self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
-        self.assertFalse(seen[-1][2])
-        self.press(browser, "More")
-        browser.wait(2.5)
-        seen = browser.ask("seen.splice(0)")
-        shades = [each[1] for each in seen if each[3]]
-        self.assertLess(shades[0], 0.5)
-        self.assertEqual((seen[-1][0], shades[-1]), (tops[0], 1))
-        # While a dialog fades, the page behind it can be used again.
-        self.press(browser, "Ask")
-        self.shows(browser, "document.querySelector('dialog').matches(':modal')", True)
-        # The layer behind it covers the whole page, although both belong to a list that is 60 points high.
-        self.shows(browser, "(() => { const at = document.querySelector('.cover').getBoundingClientRect(); return [at.x, at.y, at.width - innerWidth, at.height - innerHeight]; })()", [0, 0, 0, 0])
-        self.shows(browser, "document.querySelector('.cover').matches(':popover-open')", True)
-        browser.wait(1.5)
-        self.press(browser, "No")
-        self.shows(browser, "document.querySelector('dialog').matches(':modal')", False)
-        self.assertTrue(browser.ask("document.querySelector('dialog').open"))
-        self.shows(browser, "document.querySelector('dialog').open", False)
-        # A person who wants less motion sees the end at once.
-        browser.prefer(prefers_reduced_motion="reduce")
-        browser.wait(0.5)
-        browser.ask("seen.splice(0)")
-        self.press(browser, "More")
-        browser.wait(1)
-        self.assertEqual({each[0] for each in browser.ask("seen.splice(0)")}, {tops[0], tops[-1]})
         self.assertEqual(browser.errors, [])
 
     def test_a_list_that_scrolls_makes_nothing_but_the_answers_of_the_browser(self):
@@ -726,7 +658,7 @@ class UIWebTest(WindowTest):
         file.write_bytes(b"small")
         browser.with_chooser(lambda: self.press(browser, "Open File"), file)
         self.says(browser, "said: read Small.txt")
-        self.assertEqual(browser.lines, ["5 bytes"])
+        self.assertEqual(browser.lines, ["can't wait", "5 bytes"])  # what handles a click can never wait
         browser.with_chooser(lambda: self.press(browser, "Open File"), None)
         self.says(browser, "said: canceled")
         self.press(browser, "One More")
@@ -748,6 +680,33 @@ class UIWebTest(WindowTest):
         browser.wait(0.5)
         browser.key("h", "KeyH", 72, modifiers=2)
         self.says(browser, "said: hello")
+
+    def lines_with(self, browser: web_chrome.Browser, count: int) -> list[str]:
+        browser.wait_lines(count)
+        lines = list(browser.lines)
+        browser.lines.clear()
+        return lines
+
+    def test_a_browser_that_cannot_suspend_a_job_runs_it_to_its_end_first(self):
+        browser = self.window("Work", WORK, script=PICTURES + CANNOT_SUSPEND)
+        browser.ask("pictures.length = 0")
+        self.press(browser, "Work")
+        self.assertEqual(self.lines_with(browser, 2), ["the job begins", "the job is done"], browser.told())
+        browser.wait_for("Math.max(...pictures) > 900")
+        self.press(browser, "Work")
+        self.assertEqual(self.lines_with(browser, 2), ["the job begins", "the job is done"], browser.told())
+        self.assertEqual(browser.errors, [])
+    def test_a_person_who_wants_less_motion_sees_the_end_at_once(self):
+        browser = self.window("Work", WORK)
+        browser.prefer(prefers_reduced_motion="reduce")
+        browser.wait(0.5)
+        browser.ask("(() => { const moving = [...document.querySelectorAll('label')].find((each) => each.textContent == 'It moves'); window.tops = new Set(); "
+                    "const look = () => { tops.add(moving.getBoundingClientRect().top); requestAnimationFrame(look); }; look(); })()")
+        self.press(browser, "More")
+        browser.wait(1)
+        first, last = browser.ask("[...tops]")
+        self.assertLess(last, first - 100)
+        self.assertEqual(browser.errors, [])
 
 
 if __name__ == "__main__":

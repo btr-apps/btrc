@@ -14,7 +14,6 @@ from tests import real_headers, test_ui_web, web_firefox  # noqa: E402
 
 class UIFirefoxTest(test_ui_web.UIWebTest):
     browser = web_firefox.Firefox
-    bar_takes_room = False  # on Linux it lies over the list
 
     def setUp(self):
         if web_firefox.find_firefox() is None:

@@ -31,10 +31,26 @@ public class Runtime {
 		return Thread.cpuCount();
 	}
 
-	/// Whether tasks run beside the thread that starts them. In a browser each one runs where it is started, so nothing
-	/// there may wait for another task.
+	/// Whether tasks run beside the thread that starts them. In a page with one thread each one runs where it is started, until it
+	/// waits for the first time.
 	@noThrow public static bool hasThreads() {
 		return Thread.runBeside();
+	}
+
+	/// Whether the caller can wait: for a task, a lock, an answer or a time. Everything can, except in a page with one thread, where the
+	/// page would stand still meanwhile. In such a page `main`, a task and a job can wait while they have no mutex locked, if the browser
+	/// can suspend them: Chrome 158, Firefox 161 and Safari 27.3 can, and Safari 26.4 can't. The handler of an event never can, such as the
+	/// one of a click, and neither can a function of a `MainQueue` in a program with a window. Whatever would have to wait and can't
+	/// throws `ErrorKind.Unsupported`.
+	/// Ask this in ordinary code: inside a `@realtime` function the answer there is no, whoever has called it.
+	///
+	/// The page goes on during such a wait. So what follows it sees what the handlers of events have changed meanwhile, as after
+	/// `MainThread.waitForValues`.
+	///
+	/// Each program with a window has one thread on the web, so it asks a server and reads files in a background job. A program without
+	/// a window can wait in every browser if it's built with `--processor wasm32_threads`.
+	@noThrow public static bool canWait() {
+		return Thread.canWait();
 	}
 
 	/// How often live reload has brought newer code into this program since it started. It's -1 in a program that was built or started in

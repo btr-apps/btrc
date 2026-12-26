@@ -538,15 +538,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "this page has no threads, so nothing can wait in it"
-on = ["chrome-one-thread"]
-tests = [
-	"tests.test_crypto_threads.TestSharedKeys.test_everything_with_a_secret_ends_on_any_thread",
-	"tests.test_crypto_threads.TestSharedKeys.test_the_thread_sanitizer_finds_nothing",
-	"tests.test_crypto_threads.TestSharedKeys.test_threads_sign_with_the_same_keys",
-]
-
-[[cannot]]
 why = "looks at this computer: at its Vulkan drivers"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [

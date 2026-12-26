@@ -2,10 +2,12 @@
 //! each with its length. `btrc-build bundle` makes both.
 
 import Library.Core.Bytes.ByteStream;
-import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.{Atomic, Mutex};
 import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.Background;
 import Library.Interop.Web.WebRequest;
+import Library.System.App;
 
 const string BESIDE = "Files/";
 const string LIST = "bundle.json";
@@ -16,56 +18,74 @@ const i32 WHOLE = 200;
 const i32 PART = 206;
 const i32 NOT_FOUND = 404;
 
-/// The files that the server has for the app, and how long each is. A program asks for the list once.
+/// The files that the server has for the app, and how long each is. A program that can wait keeps the list once it has come.
 class BroughtFiles {
-	private Map<string, i64> lengths = {};
-	private bool isRead = false;
-
-	private static Mutex<BroughtFiles> all = Mutex<BroughtFiles>(BroughtFiles());
-
-	BroughtFiles() {}
+	private static Mutex<Map<string, i64>> lengths = Mutex<Map<string, i64>>({});
+	private static Atomic<bool> isRead = Atomic<bool>(false);
 
 	/// How long the file `name` is, or null if the app doesn't bring it. `operation` is for an error.
 	static i64? lengthOf(string operation, string name) {
-		MutexGuard<BroughtFiles> files = BroughtFiles.all.lock();
-		files.value.read(operation, name);
-		return files.value.lengths[name];
+		BroughtFiles.read(operation, name);
+		return BroughtFiles.lengths.lock().value[name];
 	}
 
 	/// The names of all files, in the order of the alphabet.
 	static Vector<string> names() {
-		MutexGuard<BroughtFiles> files = BroughtFiles.all.lock();
-		files.value.read("App.file", "");
-		Vector<string> names = files.value.lengths.keys();
+		BroughtFiles.read("App.file", "");
+		Vector<string> names = BroughtFiles.lengths.lock().value.keys();
 		names.sort();
 		return names;
 	}
 
-	private void read(string operation, string name) {
-		if (self.isRead) {
-			return;
-		}
-		for each in JSON.read(string.fromBytes(ask(operation, name, LIST).body))["outputs"].items {
+	/// What is in the list that the server has given.
+	static Map<string, i64> listed(MemoryRange<u8> list) {
+		Map<string, i64> lengths = {};
+		for each in JSON.read(string.fromBytes(list))["outputs"].items {
 			string place = each["name"].text;
 			if (place.startsWith(BESIDE)) {
-				self.lengths[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
+				lengths[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
 			}
 		}
-		self.isRead = true;
+		return lengths;
 	}
+
+	/// Nothing is locked while it asks, since a page with one thread couldn't wait then. Two threads at the start may both ask.
+	private static void read(string operation, string name) {
+		if (!BroughtFiles.isRead.get()) {
+			Map<string, i64> come = BroughtFiles.listed(ask(operation, name, LIST).body);
+			MutexGuard<Map<string, i64>> lengths = BroughtFiles.lengths.lock();
+			for name, length in come {
+				lengths.value[name] = length;
+			}
+			BroughtFiles.isRead.set(true);
+		}
+	}
+}
+
+/// The address of `place`, a path from the folder with the program.
+string addressOf(string place) {
+	string program = Runtime.arg(0);
+	string folder = program.slice(0, program.lastIndexOf("/") + 1);
+	// A browser writes the other letters of an address as a server wants them. These three would end the path or begin a letter.
+	return folder + place.replace("%", "%25").replace("?", "%3F").replace("#", "%23");
 }
 
 /// Gets `place`, a path from the folder with the program. `range` is what to ask for of it, or "" for everything.
 WebAnswer ask(string operation, string name, string place, string range = "") {
-	string program = Runtime.arg(0);
-	string folder = program.slice(0, program.lastIndexOf("/") + 1);
-	// A browser writes the other letters of an address as a server wants them. These three would end the path or begin a letter.
-	string address = folder + place.replace("%", "%25").replace("?", "%3F").replace("#", "%23");
+	if (!Runtime.canWait()) {
+		throw PlatformError(operation, path = name, kind = ErrorKind.Unsupported,
+			detail = "this page has one thread, and it can't wait for the network here: see Runtime.canWait. `AppFile.load` reads a file without that");
+	}
 	Vector<(string, string)> headers = [];
 	if (!range.isEmpty) {
 		headers.push(("Range", range));
 	}
-	WebAnswer? answer = waitForAnswer(operation, name, "GET", address, headers);
+	string address = addressOf(place);
+	return checked(operation, name, address, waitForAnswer(operation, name, "GET", address, headers));
+}
+
+/// The answer, if it has what was asked for.
+WebAnswer checked(string operation, string name, string address, WebAnswer? answer) {
 	if (answer == null) {
 		throw PlatformError(operation, path = name, detail = f"no answer from {address}");
 	}
@@ -74,6 +94,74 @@ WebAnswer ask(string operation, string name, string place, string range = "") {
 			detail = f"the server answered {answer.status} for {address}. It has to give out the whole folder that `btrc-build bundle` makes");
 	}
 	return answer;
+}
+
+/// Has a job `read` the file. In a page with one thread the browser gets it, and calls when it's there.
+Run loadAppFile(string name, @send Function<MemoryRange<u8>()> read, @ui Function<void(MemoryRange<u8>)> use) {
+	return Runtime.hasThreads() ? Run.start<MemoryRange<u8>>(read, use) : AppFileLoad(name, use).begin();
+}
+
+/// A file on its way to a page with one thread. If the server doesn't have it, the list of all files says whether the app brings it.
+class AppFileLoad {
+	private const string name;
+	private const @ui Function<void(MemoryRange<u8>)> use;
+	private const Run run;
+	private WebQuestion? asked = null;
+	private WebAnswer? file = null;
+
+	AppFileLoad(string name, @ui Function<void(MemoryRange<u8>)> use) {
+		self.name = name;
+		self.use = use;
+		self.run = Run(() => {
+			@weak(self)?.stop();
+		});
+	}
+
+	Run begin() {
+		self.ask(BESIDE + self.name);
+		return self.run;
+	}
+
+	/// The question keeps this until its answer is there.
+	private void ask(string place) {
+		AppFileLoad load = self;
+		self.asked = WebQuestion("GET", addressOf(place), (answer) => {
+			load.hear(place, answer);
+		});
+	}
+
+	private void hear(string place, WebAnswer? answer) {
+		string error = "";
+		try {
+			if (place == LIST) {
+				Map<string, i64> lengths = BroughtFiles.listed(checked("App.file", self.name, addressOf(LIST), answer).body);
+				if (lengths[self.name] == null) {
+					Vector<string> names = lengths.keys();
+					names.sort();
+					throw noSuchFile(self.name, names);
+				}
+			} else {
+				self.file = answer;
+				if (answer != null && answer.status == NOT_FOUND) {
+					self.ask(LIST);
+					return;
+				}
+			}
+			MemoryRange<u8> bytes = checked("AppFile.load", self.name, addressOf(BESIDE + self.name), self.file).body;
+			error = self.run.use(() => {
+				self.use(bytes);
+			});
+		} catch (IError failed) {
+			error = failed.message();
+		}
+		self.asked = null;
+		self.run.end(error);
+	}
+
+	private void stop() {
+		self.asked?.cancel();
+		self.asked = null;
+	}
 }
 
 bool hasAppFile(string name) {

@@ -1,0 +1,26 @@
+//! WebPage for every system but the web, where no test asks for more than `Test.needs(TestNeed.Page)`.
+
+import Library.Geometry.Rect;
+import Library.Testing.Test;
+
+class WebPage {
+	@ui static Rect whole() { throw TestNeedError(TestNeed.Page); }
+	@ui static i64 count(string _selectors) { throw TestNeedError(TestNeed.Page); }
+	@ui static Vector<string> texts(string _selectors) { throw TestNeedError(TestNeed.Page); }
+	@ui static Vector<Rect> places(string _selectors) { throw TestNeedError(TestNeed.Page); }
+	@ui static Vector<Rect> wordPlaces(string _selectors) { throw TestNeedError(TestNeed.Page); }
+	@ui static Vector<string> styles(string _selectors, string _property) { throw TestNeedError(TestNeed.Page); }
+	@ui static Vector<string?> attributes(string _selectors, string _name) { throw TestNeedError(TestNeed.Page); }
+	@ui static (f64, f64) roomAndContent(string _selectors) { throw TestNeedError(TestNeed.Page); }
+	@ui static void scroll(string _selectors, f64 _place) { throw TestNeedError(TestNeed.Page); }
+	static void press(string _words) { throw TestNeedError(TestNeed.Page); }
+	static void waitUntil(string _what, Function<bool()> _isSo) { throw TestNeedError(TestNeed.Page); }
+}
+
+class WebPictures {
+	i64 count { get => 0; }
+	f64 longest { get => 0.0; }
+
+	WebPictures(@ui Function<void()> _seen = () => {}) { throw TestNeedError(TestNeed.Page); }
+	@noThrow void stop() {}
+}

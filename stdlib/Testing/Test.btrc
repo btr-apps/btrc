@@ -1,6 +1,7 @@
 //! Test: what a test says about itself in its first lines, such as what it needs from the computer.
 
 import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
 import Library.System.{Env, TargetOS};
 
 /// What a test can need that not every computer has.
@@ -19,6 +20,8 @@ public enum TestNeed : u8 {
 	IPhone,
 	Android,
 	Browser,
+	/// A page of a browser with its document, in which a window opens. A page whose program has threads has none for it.
+	Page,
 	/// Programs that it starts, which iOS and browsers refuse.
 	ChildProcesses,
 	/// Folders, and files with links, owners, modes and times, which a page in a browser hasn't got.
@@ -64,6 +67,8 @@ public class TestNeedError extends Error {
 			return system == TargetOS.Android;
 		case TestNeed.Browser:
 			return system == TargetOS.Web;
+		case TestNeed.Page:
+			return system == TargetOS.Web && !Runtime.hasThreads();
 		case TestNeed.ChildProcesses:
 			return system != TargetOS.Web && system != TargetOS.IOS && system != TargetOS.IPadOS;
 		case TestNeed.Folders, TestNeed.Sockets:

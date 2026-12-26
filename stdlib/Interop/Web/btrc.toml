@@ -37,8 +37,26 @@ idl = ["tables/web_request.webidl"]
 symbols = [
 	"XMLHttpRequest.constructor", "XMLHttpRequest.open", "XMLHttpRequest.setRequestHeader", "XMLHttpRequest.setTimeout",
 	"XMLHttpRequest.setResponseType", "XMLHttpRequest.send", "XMLHttpRequest.status", "XMLHttpRequest.statusText", "XMLHttpRequest.response",
-	"XMLHttpRequest.getAllResponseHeaders",
+	"XMLHttpRequest.getAllResponseHeaders", "XMLHttpRequest.abort",
 ]
+
+[[native.bindings.callbacks]]
+name = "OnAnswer"
+thread = "caller"
+mode = "c"
+params = [{ name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "listenAnswer", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
+
+[[native.bindings.callbacks]]
+name = "OnLoaded"
+thread = "ui"
+mode = "c"
+params = [{ name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "listenLoaded", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
+
+# It waits only for a request that `open` made so. `waitForAnswer` says that it waits.
+[native.bindings.overrides]
+"XMLHttpRequest.send".blocking = ""
 
 # What WASI's C library has for files. A page has none of them, but the page of a test gives a program the ones of its folder.
 # `btrc-build bind` writes the declarations from the headers.

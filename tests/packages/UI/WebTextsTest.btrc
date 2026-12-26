@@ -1,0 +1,32 @@
+//! What a page does with the words of an app: how wide their digits are, where they lie, and what is a heading.
+
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Testing.{Expect, Test};
+import Library.UI.ThemeCatalog;
+import Library.UI.View.UI;
+import UITests.WebPage;
+
+@test void digitsAreEquallyWideAndTextsLieWhereTheAppSays() {
+	Test.needs(TestNeed.Page);
+	State<string> name = State("Studio");
+	UI.run((_commands) => [UI.window("Texts", 500, 400).body(UI.column([
+		UI.label("Songs").heading(),
+		UI.label("11:11").equalDigits(), UI.label("28:46").equalDigits(), UI.label("28:46 left").equalDigits().font(Font.LargeTitle), UI.label("11:11 plain"),
+		UI.label("in the middle").textAlign(TextAlign.Center).align(LayoutAlign.Stretch),
+		UI.textField(name).textAlign(TextAlign.End),
+	], align = LayoutAlign.Start))]);
+	WebPage.waitUntil("the texts", () => WebPage.count("#n0 .label") == 6);
+	Expect.equal(WebPage.texts("#n0 [role=heading]"), ["Songs"]);
+	Vector<string> texts = WebPage.texts("#n0 .label");
+	Vector<Rect> places = WebPage.places("#n0 .label");
+	Vector<Rect> words = WebPage.wordPlaces("#n0 .label");
+	Expect.equal(words[texts.indexOf("11:11")].width, words[texts.indexOf("28:46")].width);
+	for (i64 i = 0; i < texts.length; i += 1) {
+		// The layout gives a text at most a pixel more than it has.
+		f64 free = places[i].width - words[i].width;
+		Expect.isTrue(free >= 0.0 && (free < 1.1 || texts[i] == "in the middle"), f"'{texts[i]}' has {free} points more than its words");
+	}
+	Expect.equal(WebPage.styles("#n0 .label", "text-align")[texts.indexOf("in the middle")], "center");
+	Expect.equal(WebPage.styles("#n0 input", "text-align"), ["end"]);
+}

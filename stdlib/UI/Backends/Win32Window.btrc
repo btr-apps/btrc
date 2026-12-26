@@ -3,7 +3,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.Interop.Windows.WideString;
 import Library.System.Env;
-import Library.UI.Backends.{Win32Constants, Win32Program};
+import Library.UI.Backends.{Win32AppIcon, Win32Constants, Win32Program};
 import Library.UI.FrameBuffer;
 import Library.UI.Win32.RawWin32;
 import Library.UI.ThemeCatalog;
@@ -52,11 +52,13 @@ public class Win32Window {
 	private const Win32Program program;
 	private i64 owner = -1;
 	private bool isInBackground;
-	/// What `fillAboveContent` works with, for each new size of the window.
+	/// What `fillAboveContent` works with, for each new size of the window, and `fillContent`.
 	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
 	private MemoryRange<RECT> line = MemoryRange.allocate<RECT>(1);
 	/// Whether a menu bar is between the title and the content.
 	bool hasBar = false;
+	/// Whether Windows is putting it on the display now, where it has no picture yet.
+	bool isOpening { get; private set; } = false;
 	/// Who takes the messages of the window before Windows does.
 	WindowHandler? follower = null;
 	/// Asks whether the window may close, when a person wants that. Without it, it closes.
@@ -89,6 +91,7 @@ public class Win32Window {
 		try {
 			made.setThemeMode(theme);
 			made.setContentSize(width, height);
+			made.showIcon();
 		} catch (IError error) {
 			made.close();
 			throw error;
@@ -167,24 +170,26 @@ public class Win32Window {
 	/// Shows the window in front and gives it the keys. With `BTRC_GUI_BACKGROUND=1` it is shown behind the others.
 	public void show() {
 		HWND window = self.handle();
-		bool isNew = IsWindowVisible(window) == 0;
-		if (isNew) {
-			// Windows shows white in a window until its first picture is there, so nobody sees it before.
-			setWindowNumber(window, DWMWA_CLOAK, 1);
-		}
+		self.isOpening = IsWindowVisible(window) == 0;
 		if (self.isInBackground) {
 			SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		} else {
 			ShowWindow(window, SW_SHOW);
 		}
 		UpdateWindow(window);
-		if (isNew) {
-			setWindowNumber(window, DWMWA_CLOAK, 0);
-		}
+		self.isOpening = false;
 	}
 
 	public void setTitle(string title) {
 		SetWindowTextW(self.handle(), utf8ToWideNullTerminated(title.replace("\0", "")));
+	}
+
+	/// Shows the app's icon in the title bar, in the taskbar and with Alt and Tab, as large as this display needs it.
+	void showIcon() {
+		HWND window = self.handle();
+		Win32AppIcon icon = self.program.iconAt(GetDpiForWindow(window));
+		SendMessageW(window, WM_SETICON, ICON_SMALL, i64(icon.small?.rawAddress() || 0));
+		SendMessageW(window, WM_SETICON, ICON_BIG, i64(icon.large?.rawAddress() || 0));
 	}
 
 	/// Colors the title bar for `theme`, and lets the desktop shine through it where Windows can.
@@ -212,6 +217,15 @@ public class Win32Window {
 		i32 top = self.corner[0].y - whole.top;
 		self.line[0] = RECT(left, top - 1, left + content.right, top);
 		HDC context = GetWindowDC(window);
+		FillRect(context, self.line, brush);
+		ReleaseDC(window, context);
+	}
+
+	/// Fills the content with `brush`, also where the controls are.
+	void fillContent(Win32Brush brush) {
+		HWND window = self.handle();
+		self.line[0] = GetClientRect(window);
+		HDC context = GetDCEx(window, DCX_CACHE);
 		FillRect(context, self.line, brush);
 		ReleaseDC(window, context);
 	}
