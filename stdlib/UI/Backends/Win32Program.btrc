@@ -6,7 +6,7 @@ import Library.Interop.Windows.WideString;
 import Library.System.{Directory, File, Path};
 import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Menus, Win32Palette, Win32Text};
 import Library.UI.Services.Win32FileDialog;
-import Library.UI.{RawCommonControls, RawDirect2D, RawShell, RawWin32, RawWin32Events};
+import Library.UI.Win32.{RawCommonControls, RawDirect2D, RawShell, RawWin32, RawWin32Events};
 
 /// The class of all windows that this program draws itself.
 const string WINDOW_CLASS = "btrc";

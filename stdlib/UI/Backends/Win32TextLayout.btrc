@@ -1,6 +1,6 @@
 //! Win32TextLayout: a text that DirectWrite has set, as a value. Each text that a row shows gets a new one, so it allocates nothing here.
 
-import Library.UI.RawDirectWrite;
+import Library.UI.Win32.RawDirectWrite;
 
 const i32 DWRITE_TRIMMING_GRANULARITY_CHARACTER = 1;
 /// A width and a height without a limit.

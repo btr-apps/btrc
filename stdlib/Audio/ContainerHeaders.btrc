@@ -5,6 +5,10 @@ const u32 WAV_RIFF = 0x46464952; // "RIFF"
 const u32 WAV_WAVE = 0x45564157; // "WAVE"
 const u32 WAV_FMT = 0x20746D66; // "fmt "
 const u32 WAV_DATA = 0x61746164; // "data"
+const u32 WAV_RF64 = 0x34364652; // "RF64"
+const u32 WAV_BW64 = 0x34365742; // "BW64"
+const u32 WAV_DS64 = 0x34367364; // "ds64"
+const u32 WAV_JUNK = 0x4B4E554A; // "JUNK"
 // The names in a Standard MIDI File, whose numbers have their highest byte first.
 const u32 MIDI_MTHD = 0x4D546864; // "MThd"
 const u32 MIDI_MTRK = 0x4D54726B; // "MTrk"
@@ -15,8 +19,14 @@ const u32 MIDI_MTRK = 0x4D54726B; // "MTrk"
 	/// The size of all that follows this number.
 	public u32 size = 0;
 	public u32 wave = WAV_WAVE;
+}
 
-	bool isValid { get => self.riff == WAV_RIFF && self.wave == WAV_WAVE; }
+/// The start of the `ds64` chunk, which is the first one of an RF64 or BW64 file. The sizes in the file's 32-bit fields are then the
+/// largest number.
+@layout(little) struct WAVLongSizes {
+	/// The size of the file without its first 8 bytes, and the size of the samples.
+	public u64 riff = 0;
+	public u64 data = 0;
 }
 
 /// What stands in front of each chunk of a WAV file: its name and the size of its data.

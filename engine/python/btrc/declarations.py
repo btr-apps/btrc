@@ -33,6 +33,8 @@ def bind(workspace) -> list[str]:
         found, convs, _, wrong, other = bind_gen.resolve_inputs(root, whole, loaded, system)
         if wrong:
             raise BuildError("E0144", wrong[0])
+        if (foreign := run.target.foreign) and other and any(is_sdk for _, is_sdk, _ in found):
+            raise BuildError("E0147", bind_gen.not_for(run, system, run.advice))
         read = {}
         try:
             conv = conventions.load_conventions(loaded).get(whole.get("conventions"))
@@ -46,7 +48,7 @@ def bind(workspace) -> list[str]:
                     (folder / name).write_text(text, "utf-8")
                     said.append(f"{folder / name}: {len(text.splitlines())} lines")
                 continue
-            job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)
+            job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not foreign)
             conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
         except conventions.BindingError as error:
             raise BuildError(error.code, f"{entry['module']}: {error}") from None

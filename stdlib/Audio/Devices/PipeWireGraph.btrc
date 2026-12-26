@@ -4,6 +4,7 @@
 //! it hears. The control thread enters it into the picture of the graph, which nobody else touches.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.LinuxChannels;
 import Library.Audio.Devices.LinuxPriorities;
 import Library.Audio.Devices.Linux.RawLinuxThreads;
@@ -51,10 +52,13 @@ Vector<i64> numbersIn(string text) {
 
 /// What PipeWire's thread notes about the connection, for the control thread to read.
 class PipeWireAnswers {
+	private const AudioSystemNews news;
 	private Atomic<bool> broken = Atomic<bool>(false);
 	private Atomic<i32> answered = Atomic<i32>(-1);
 
-	PipeWireAnswers() {}
+	PipeWireAnswers(AudioSystemNews news) {
+		self.news = news;
+	}
 
 	/// Whether the daemon ended the connection.
 	@send bool isBroken { get => self.broken.get(MemoryOrder.Acquire); }
@@ -64,6 +68,7 @@ class PipeWireAnswers {
 
 	@send void noteError() {
 		self.broken.set(true, MemoryOrder.Release);
+		self.news.tell(AudioSystemEvent.Devices);
 	}
 
 	@send void noteAnswer(i32 number) {
@@ -80,18 +85,20 @@ class PipeWireConnection {
 	PwCoreError errors;
 	spa_hook errorHook = spa_hook();
 
-	PipeWireConnection() {
-		PipeWireAnswers noted = PipeWireAnswers();
+	PipeWireConnection(AudioSystemNews news) {
+		PipeWireAnswers noted = PipeWireAnswers(news);
 		self.answers = noted;
 		self.errors = PwCoreError((u32 id, i32 seq, i32 result, ForeignReadView message) => {
 			// Number 0 is the connection itself. Errors of other objects reach the one that made them.
 			if (id == 0) {
-				noted.noteError();
+				try {
+					noted.noteError();
+				} catch (IError outOfMemory) {}
 			}
 		});
 	}
 
-	~PipeWireConnection() {
+	@send ~PipeWireConnection() {
 		self.dispose();
 	}
 
@@ -120,14 +127,14 @@ class PipeWireConnection {
 	}
 
 	/// Keeps PipeWire's thread out until `unlock`.
-	void lock() {
+	@send void lock() {
 		PwThreadLoop? loop = self.loop;
 		if (loop != null) {
 			pw_thread_loop_lock(loop);
 		}
 	}
 
-	void unlock() {
+	@send void unlock() {
 		PwThreadLoop? loop = self.loop;
 		if (loop != null) {
 			pw_thread_loop_unlock(loop);
@@ -159,24 +166,18 @@ class PipeWireConnection {
 	}
 
 	/// Ends the thread, then everything that lives on the connection. The streams must be gone.
-	@noThrow void dispose() {
+	@noThrow @send void dispose() {
 		PwThreadLoop? loop = self.loop;
-		PwContext? context = self.context;
-		self.loop = null;
-		self.context = null;
-		self.core = null;
 		if (loop != null) {
 			try {
 				pw_thread_loop_stop(loop);
 			} catch (IError notStarted) {}
 		}
-		if (context != null) {
-			context.close();
-		}
+		self.core = null;
+		// PipeWire frees the context here, and the loop once the function has ended, which has the last reference to it.
+		self.context = null;
 		self.errors.close();
-		if (loop != null) {
-			loop.close();
-		}
+		self.loop = null;
 	}
 }
 
@@ -218,6 +219,7 @@ interface IPipeWireNews {
 
 /// What the daemon told and the control thread hasn't entered yet.
 class PipeWireInbox {
+	private const AudioSystemNews news;
 	private BlockingQueue<IPipeWireNews> waiting;
 	private Atomic<bool> isOverfull = Atomic<bool>(false);
 	// The daemon's types of the objects that the picture has.
@@ -225,7 +227,8 @@ class PipeWireInbox {
 	private MemoryRange<u8> portType = "PipeWire:Interface:Port".toBytes();
 	private MemoryRange<u8> listType = pipeWireListType().toBytes();
 
-	PipeWireInbox(i64 capacity) {
+	PipeWireInbox(AudioSystemNews news, i64 capacity) {
+		self.news = news;
 		self.waiting = BlockingQueue<IPipeWireNews>(capacity);
 	}
 
@@ -234,6 +237,7 @@ class PipeWireInbox {
 		if (!self.waiting.tryPush(news)) {
 			self.isOverfull.set(true, MemoryOrder.Release);
 		}
+		self.news.tell(AudioSystemEvent.Devices);
 	}
 
 	/// Passes on a new object of the daemon if the picture has such objects.
@@ -493,10 +497,10 @@ class PipeWireGraph {
 	spa_hook removedHook = spa_hook();
 	spa_hook doneHook = spa_hook();
 
-	private PipeWireGraph(i64 mostNews) {
-		PipeWireConnection connection = PipeWireConnection();
+	private PipeWireGraph(AudioSystemNews news, i64 mostNews) {
+		PipeWireConnection connection = PipeWireConnection(news);
 		PipeWireAnswers answers = connection.answers;
-		PipeWireInbox inbox = PipeWireInbox(mostNews);
+		PipeWireInbox inbox = PipeWireInbox(news, mostNews);
 		self.connection = connection;
 		self.inbox = inbox;
 		self.added = PwGlobalAdded((u32 id, u32 permissions, ForeignReadView type, u32 version, spa_dictView? properties) => {
@@ -523,13 +527,14 @@ class PipeWireGraph {
 		});
 	}
 
-	~PipeWireGraph() {
+	@send ~PipeWireGraph() {
 		self.dispose();
 	}
 
-	/// Connects, and waits until everything that the graph has now is known. No more than `mostNews` wait to be entered.
-	static PipeWireGraph open(i64 mostNews = PIPEWIRE_MOST_NEWS) {
-		PipeWireGraph graph = PipeWireGraph(mostNews);
+	/// Connects, and waits until everything that the graph has now is known. `news` hears that there is more. No more than `mostNews`
+	/// wait to be entered.
+	static PipeWireGraph open(AudioSystemNews news, i64 mostNews = PIPEWIRE_MOST_NEWS) {
+		PipeWireGraph graph = PipeWireGraph(news, mostNews);
 		try {
 			graph.connection.open();
 			graph.listen();
@@ -667,7 +672,7 @@ class PipeWireGraph {
 
 	/// Ends the connection before the callbacks, so that nothing calls back any more. "Client must explicitly destroy all
 	/// proxies" (PipeWire's proxy.c), and `pw_context_destroy` ends only the connection's own.
-	@noThrow void dispose() {
+	@noThrow @send void dispose() {
 		PwProxy? registry = self.registry;
 		self.registry = null;
 		if (registry != null) {
@@ -678,7 +683,7 @@ class PipeWireGraph {
 				}
 				pw_proxy_destroy(registry);
 				self.connection.unlock();
-				self.lists.clear();
+				self.lists = [];
 			} catch (IError connectionIsGone) {}
 		}
 		self.connection.dispose();

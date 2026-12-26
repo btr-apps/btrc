@@ -218,6 +218,12 @@ i64 arrayLength<T, N : Number>(FixedArray<T, N> values, @memberOf(values, length
 	return length;
 }
 
+/// The number that a type parameter stands for: in `i64 size<T, N : Number>(T[N] all) { return N; }`.
+@reducible("name")
+i64 lengthName<N : Number>(TypeName<N> name, @count(name) Number<N> length) {
+	return length;
+}
+
 /// The elements of a fixed array as a `MemoryRange`, without a copy: what is written to one is read from
 /// the other. The range keeps the variable that has the array, so it is good for as long as anyone has it:
 ///

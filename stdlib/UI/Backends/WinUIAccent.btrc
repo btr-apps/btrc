@@ -7,7 +7,8 @@
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.Backends.{Win32Palette, WinUILook, WinUIViews};
-import Library.UI.{RawRegistry, Theme, ThemeCatalog};
+import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.Win32.RawRegistry;
 import Library.UI.WinUI.Classes;
 
 /// The names of WinUI's two sets.

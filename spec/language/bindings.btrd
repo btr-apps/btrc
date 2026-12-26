@@ -56,11 +56,6 @@ Declaration externLocalHeader(String header);
 @extern @irreducible("@externProcessor(macro);")
 Declaration externProcessor(String macro);
 
-/// Stops the C compiler: only the headers of another `system` were there to read. The program can be checked, and to
-/// build it `$SDKROOT` has to name the SDK of the target.
-@extern @irreducible("@externHeadersOf(system);")
-Declaration externHeadersOf(String system);
-
 /// Declares the C structure `cType` with these `fields`, as an Objective-C header does that no C file can include. A
 /// file that has it from two modules takes the first, by the name `guard`. `limit` is `, 4` for a header that says
 /// `#pragma pack(4)`, and empty for one that says nothing.
@@ -379,17 +374,16 @@ Statement externWriteBytesRangeAt(Address<u8> dst, i64 byteOffset, Address<u8> s
 @extern @irreducible("@externCstrLenAt(src, byteOffset, maxBytes)")
 i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 
-/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners, for the object `owner`,
-/// which closes it. A debug build goes this way when it lists the objects that keep each other. The result names
-/// the slot and its turn, and is never an address: C may keep it for good, and once the callback is dropped it names
-/// nothing, also when a later callback has the slot. A thread that calls a `realtime` callback never releases its
-/// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
-/// code does. A program that makes and closes no more callbacks keeps that closure until it ends.
+/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners, for the object `owner`, which closes it.
+/// A debug build goes this way when it lists the objects that keep each other. The result names the slot and its turn, and is never an
+/// address: C may keep it for good, and once the callback is dropped it names nothing, also when a later callback has the slot. A thread
+/// that calls a `realtime` callback never releases its closure: if it is the last to leave a dropped one, the next `@externCbNew` or
+/// `@externCbClose` that isn't in realtime code does. A program that makes and closes no more callbacks keeps that closure until it ends.
 ///
-/// If C can call the closure on a thread of its own while the program runs, the manifest says `thread = "worker"` or
-/// `realtime = true`, and the closure is `@send`: it can't change an object that other code reads. It can set an `Atomic`
-/// or hand its work to the program's own thread. A loop reads a length once and leaves out the checks that it proves, so a
-/// list that gets shorter meanwhile would be read outside its memory.
+/// If C can call the closure on a thread of its own while the program runs, the manifest says `thread = "worker"` or `realtime = true`, and
+/// the closure is `@send`: it can't change an object that other code reads. It can set an `Atomic` or hand its work to the program's own
+/// thread. A loop reads a length once and leaves out the checks that it proves, so a list that gets shorter meanwhile would be read outside
+/// its memory.
 @extern @effect(allocates) @irreducible("@externCbNew(owner, closure, extRefs, realtime)")
 Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
 
@@ -448,9 +442,8 @@ ExternCbParam externCbComSelf(@declares Variable<Address<u8>> name);
 Declaration externCbTrampoline<R>(String cResult, String fallback, Function<R> dispatch, Type<R> result,
 	@declares Function<R> name, ExternCbParam parameters);
 
-/// Declares the place in which a contextless trampoline finds its callback. Its name is the trampoline's with `_place` after it. It isn't
-/// the trampoline itself, because whatever names that counts as code that calls the closure, and making or closing a callback only
-/// changes this place.
+/// Declares the place in which a contextless trampoline finds its callback. What makes or closes a callback names only this place, since
+/// whatever names the trampoline counts as code that calls the closure.
 @extern @forbids(throws) @irreducible("@externCbStaticPlace result name;")
 Declaration externCbStaticPlace<R>(Type<R> result, @declares Function<R> name);
 
@@ -593,7 +586,6 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
 	processor = "@externProcessor(\"{macro}\");",
-	otherSystem = "@externHeadersOf(\"{system}\");",
 	numberCheck = "@externNumberCheck(\"{c_type}\", {type});",
 	valueCheck = "@externValueCheck(\"{symbol}\", \"{value}\");",
 	variableCheck = "@externVariableCheck(\"{symbol}\", \"{c_type}\");",
@@ -683,6 +675,9 @@ surface host;
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",
+	value = "/// The address of something that a system or a library ends. It's only a value: it keeps nothing alive, and nothing\n/// notices when a program keeps it longer than it is valid.\npublic struct {name}{holds} {{\n\tprivate {raw_type} raw;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n{extra}}}",
+	valueGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandle() {{\n\t\treturn {handle};\n\t}}\n",
+	valueRtGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandleRt() {{\n\t\treturn {handle};\n\t}}\n",
 	closeMethod = "\n\t@closes @noThrow {waits}public void close() {{\n\t\t{close_body}\n\t}}\n",
 	sendMark = "@send ",
 	sharedHandle = "self.raw",
@@ -892,9 +887,8 @@ surface thread;
 	realtime = "@blocking(threadWait) ")
 surface cbEnd;
 
-/// The text of a callback's class and of what C calls. `@externCbEnds` is there so that the end of a callback counts what its closure holds,
-/// and `{tramp}_place` so that making or closing one without a context isn't a call. For sinks, delegates and blocks, making one counts as
-/// a call of the closure, and nothing after it does.
+/// The text of a callback's class and of what C calls. For sinks, delegates and blocks, making one counts as a call of the closure, and
+/// nothing after it does.
 @surface("",
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",

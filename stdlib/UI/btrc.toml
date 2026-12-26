@@ -5,10 +5,13 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Windows", "Library.Interop.WindowsRuntime", "Library.Interop.Qt", "Library.UI.WinUI", "Library.UI.Qt"]
+stdlib = [
+	"Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Windows",
+	"Library.Interop.WindowsRuntime", "Library.Interop.Qt", "Library.UI.WinUI", "Library.UI.Qt", "Library.UI.UIKit",
+	"Library.UI.Win32",
+]
 
 # The application of each system, the modules that only one system has, and what macOS gives in AppKit.
-
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
@@ -22,7 +25,12 @@ file = "Backends/Win32Application.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
-os = ["ios", "ipados", "linux", "android", "web"]
+os = ["ios", "ipados"]
+file = "Backends/UIKitApplication.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["linux", "android", "web"]
 file = "Backends/MissingApplication.btrc"
 
 [[platform.modules]]
@@ -60,6 +68,16 @@ modules = [
 	"Backends/QtText.btrc",
 	"Backends/QtWindow.btrc",
 	"Services/QtServices.btrc",
+]
+
+[[platform.modules]]
+os = ["ios", "ipados"]
+modules = [
+	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitColors.btrc", "Backends/UIKitControls.btrc",
+	"Backends/UIKitDrawing.btrc", "Backends/UIKitFields.btrc", "Backends/UIKitFocus.btrc", "Backends/UIKitFonts.btrc", "Backends/UIKitForm.btrc", "Backends/UIKitFrames.btrc",
+	"Backends/UIKitInput.btrc", "Backends/UIKitItems.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
+	"Backends/UIKitPeers.btrc", "Backends/UIKitSheets.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
+	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc", "Services/UIKitMenuBar.btrc", "Services/UIKitServices.btrc",
 ]
 
 [[platform.modules]]
@@ -519,11 +537,12 @@ methods = [
 	] },
 ]
 
-# Windows: the windows, controls and drawing of Win32Backend.
+# Windows: the windows, controls and drawing of Win32Backend. What they use of Windows is in the package `Library.UI.Win32`.
 
 [[platform.modules]]
 os = ["windows"]
 modules = [
+	"Backends/Win32Answers.btrc",
 	"Backends/Win32Areas.btrc",
 	"Backends/Win32Backend.btrc",
 	"Backends/Win32Capture.btrc",
@@ -540,487 +559,26 @@ modules = [
 	"Backends/Win32Menus.btrc",
 	"Backends/Win32Palette.btrc",
 	"Backends/Win32Peers.btrc",
+	"Backends/Win32Picture.btrc",
 	"Backends/Win32Placed.btrc",
 	"Backends/Win32Program.btrc",
 	"Backends/Win32Read.btrc",
 	"Backends/Win32Reader.btrc",
+	"Backends/Win32Reading.btrc",
 	"Backends/Win32Scroll.btrc",
 	"Backends/Win32Taskbar.btrc",
 	"Backends/Win32Text.btrc",
 	"Backends/Win32TextLayout.btrc",
+	"Backends/Win32Views.btrc",
 	"Backends/Win32Window.btrc",
+	"Backends/Win32WindowMenus.btrc",
 	"Backends/Win32Words.btrc",
 	"Services/Win32FileDialog.btrc",
 	"Services/Win32Services.btrc",
 	"Services/Win32Tray.btrc",
 ]
 
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawWin32"]
-system = "uxtheme"
-
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawDirect2D"]
-system = "d2d1"
-
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawDirectWrite"]
-system = "dwrite"
-
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawRegistry"]
-system = "advapi32"
-
-# Windows 11 has the clock of the compositor. Before, the library lacks it, and `Win32Frames` waits for the desktop's.
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawCompositor"]
-load = ["dcomp.dll"]
-
-# Version 6 of the common controls, which Windows opens only for a program that asks for it. So the program opens it itself,
-# after `Win32Program` has asked.
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawCommonControls"]
-load = ["comctl32.dll"]
-
-[[native.bindings]]
-module = "Library.UI.RawWin32"
-os = ["windows"]
-sdk-header = ["windows.h", "winuser.h", "wingdi.h", "winbase.h", "libloaderapi.h", "memoryapi.h", "processthreadsapi.h", "dwmapi.h", "uxtheme.h", "commctrl.h"]
-symbols = [
-	"CreateActCtxW", "GetSystemDirectoryW", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW", "createControl",
-	"DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen",
-	"ScreenToClient", "AdjustWindowRectExForDpi", "GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW",
-	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
-	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
-	"ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint",
-	"EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "GetWindowDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC",
-	"CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush",
-	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
-	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
-	"SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos",
-	"SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo",
-	"SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
-	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
-	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
-	"FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "RECT", "POINT", "MSG", "PAINTSTRUCT",
-	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
-	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
-]
-
-[native.bindings.resources]
-# "The handle can be used by any thread": another thread posts messages to a window.
-HWND = { ownership = "borrowed", nullable = false, send = true }
-Win32DPIContext = { types = ["DPI_AWARENESS_CONTEXT"], ownership = "borrowed" }
-Win32Menu = { types = ["HMENU"], ownership = "borrowed" }
-Win32Icon = { types = ["HICON"], ownership = "borrowed" }
-Win32Brush = { types = ["HBRUSH"], ownership = "borrowed" }
-Win32Bitmap = { types = ["HBITMAP"], ownership = "borrowed" }
-Win32Object = { types = ["HGDIOBJ"], ownership = "borrowed" }
-Win32Font = { types = ["HFONT"], ownership = "borrowed" }
-Win32Monitor = { types = ["HMONITOR"], ownership = "borrowed" }
-Win32Library = { types = ["HMODULE", "HINSTANCE"], ownership = "borrowed" }
-# The choice of the common controls, which stays until the program ends, and the number that stands for this process.
-Win32Handle = { types = ["HANDLE"], ownership = "borrowed" }
-
-[native.bindings.fields]
-# A window is an object here, which is too much for one of each message. Its number is enough to find it.
-"MSG.hwnd" = "memory"
-cbSize = "size"
-dmSize = "size"
-"WNDCLASSEXW.lpszClassName" = "text"
-"ACTCTXW.lpSource" = "text"
-"ACTCTXW.lpAssemblyDirectory" = "text"
-"MENUITEMINFOW.dwTypeData" = "text"
-
-[native.bindings.overrides]
-CreateActCtxW = { status = "invalidWin" }
-GetSystemDirectoryW = { status = "none", parameters = { arg0 = "buffer:arg1" } }
-SetProcessDpiAwarenessContext = { status = "none", parameters = { arg0 = "as:u64" } }
-GetClassInfoExW = { parameters = { arg0 = "null", arg1 = "wide_text", arg2 = "handle:WNDCLASSEXW" } }
-RegisterClassExW = { status = "none", parameters = { arg0 = "handle:WNDCLASSEXW" } }
-CreateWindowExW = { status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nullable", arg9 = "null", arg10 = "null", arg11 = "null" } }
-createControl = { of = "CreateWindowExW", status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nonnull", arg9 = "as:u64", arg10 = "null", arg11 = "null" } }
-DestroyWindow = { status = "none" }
-IsWindowVisible = { status = "none" }
-IsIconic = { status = "none" }
-ShowWindow = { status = "none" }
-SetWindowPos = { status = "none", parameters = { arg1 = "as:u64" } }
-GetClientRect = { parameters = { arg1 = "out" } }
-GetWindowRect = { parameters = { arg1 = "out" } }
-HideCaret = { status = "none" }
-ShowCaret = { status = "none" }
-SetLayeredWindowAttributes = { status = "none" }
-LoadLibraryExW = { status = "nullWin", parameters = { arg0 = "wide_text", arg1 = "null" } }
-LoadStringW = { status = "none", parameters = { arg2 = "buffer:arg3" } }
-ClientToScreen = { parameters = { arg1 = "raw_buffer" } }
-ScreenToClient = { parameters = { arg1 = "raw_buffer" } }
-AdjustWindowRectExForDpi = { parameters = { arg0 = "raw_buffer" } }
-DefWindowProcW = { parameters = { arg0 = "as:u64" } }
-GetComboBoxInfo = { status = "none", parameters = { arg1 = "handle:COMBOBOXINFO" } }
-SetWindowTextW = { status = "none", parameters = { arg1 = "wide_text" } }
-GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
-GetWindowTextLengthW = { status = "none" }
-GetClassNameW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
-SetWindowLongPtrW = { status = "none" }
-# The number of a window that a message has in its `LPARAM`.
-dataOf = { of = "GetWindowLongPtrW", parameters = { arg0 = "as:u64" } }
-SetParent = { status = "none", result = "nullable_handle:HWND", parameters = { arg1 = "nullable" } }
-GetAncestor = { status = "none", result = "nullable_handle:HWND" }
-GetParent = { status = "none", result = "nullable_handle:HWND" }
-ShutdownBlockReasonCreate = { status = "none", parameters = { arg1 = "wide_text" } }
-ShutdownBlockReasonDestroy = { status = "none" }
-PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
-TranslateMessage = { status = "none", parameters = { arg0 = "handle:MSG" } }
-DispatchMessageW = { parameters = { arg0 = "handle:MSG" } }
-MsgWaitForMultipleObjectsEx = { status = "none", blocking = "", parameters = { arg1 = "null" } }
-InvalidateRect = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null" } }
-ValidateRect = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null" } }
-UpdateWindow = { status = "none" }
-RedrawWindow = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null", arg2 = "null" } }
-BeginPaint = { status = "nullWin", parameters = { arg1 = "handle:PAINTSTRUCT" } }
-EndPaint = { status = "none", parameters = { arg1 = "handle:PAINTSTRUCT" } }
-EnableWindow = { status = "none" }
-SetFocus = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable" } }
-GetFocus = { status = "none", result = "nullable_handle:HWND" }
-GetForegroundWindow = { status = "none", result = "nullable_handle:HWND" }
-GetWindowDC = { status = "nullWin" }
-GetDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
-ReleaseDC = { status = "none", parameters = { arg0 = "nullable" } }
-CreateCompatibleDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
-DeleteDC = { status = "none" }
-CreateDIBSection = { status = "nullWin", parameters = { arg0 = "nullable", arg1 = "handle:BITMAPINFO", arg3 = "out_view:ForeignWriteView", arg4 = "null" } }
-SelectObject = { status = "none", result = "nullable_handle:Win32Object", parameters = { arg1 = "handle:Win32Bitmap" } }
-putBack = { of = "SelectObject", status = "none", result = "nullable_handle:Win32Object" }
-DeleteObject = { status = "none", parameters = { arg0 = "handle:Win32Bitmap" } }
-deleteFont = { of = "DeleteObject", status = "none", parameters = { arg0 = "handle:Win32Font" } }
-deleteBrush = { of = "DeleteObject", status = "none", parameters = { arg0 = "handle:Win32Brush" } }
-BitBlt = { status = "none", parameters = { arg5 = "nonnull" } }
-PrintWindow = { status = "none" }
-GdiFlush = { status = "none" }
-CreateSolidBrush = { status = "nullWin" }
-FillRect = { status = "none", parameters = { arg1 = "raw_buffer" } }
-# Messages have a device context as a number.
-fillWith = { of = "FillRect", status = "none", parameters = { arg0 = "as:u64", arg1 = "raw_buffer" } }
-colorText = { of = "SetTextColor", status = "none", parameters = { arg0 = "as:u64" } }
-colorGround = { of = "SetBkColor", status = "none", parameters = { arg0 = "as:u64" } }
-CreateFontW = { status = "nullWin", parameters = { arg13 = "wide_text" } }
-DwmSetWindowAttribute = { status = "none", parameters = { arg2 = "raw_buffer" } }
-DwmExtendFrameIntoClientArea = { status = "none" }
-DwmFlush = { status = "none", blocking = "threadWait", thread = "worker" }
-DwmGetCompositionTimingInfo = { status = "none", parameters = { arg0 = "null", arg1 = "handle:DWM_TIMING_INFO" } }
-SetWindowTheme = { status = "none", parameters = { arg1 = "nullable_wide_text", arg2 = "nullable_wide_text" } }
-MonitorFromWindow = { status = "none", result = "nullable_handle:Win32Monitor" }
-GetMonitorInfoW = { status = "none", parameters = { arg1 = "handle:MONITORINFOEXW" } }
-EnumDisplaySettingsW = { status = "none", parameters = { arg0 = "nullable_wide_text", arg2 = "handle:DEVMODEW" } }
-SystemParametersInfoW = { status = "none", parameters = { arg2 = "raw_buffer" } }
-SetCapture = { status = "none", result = "nullable_handle:HWND" }
-ReleaseCapture = { status = "none" }
-GetCapture = { status = "none", result = "nullable_handle:HWND" }
-GetCursorPos = { status = "none", parameters = { arg0 = "raw_buffer" } }
-SetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
-GetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
-ShowScrollBar = { status = "none" }
-TrackMouseEvent = { status = "none", parameters = { arg0 = "handle:TRACKMOUSEEVENT" } }
-CreateMenu = { status = "nullWin" }
-CreatePopupMenu = { status = "nullWin" }
-InsertMenuItemW = { parameters = { arg3 = "handle:MENUITEMINFOW" } }
-DeleteMenu = { status = "none" }
-GetMenuItemCount = { status = "none" }
-DestroyMenu = { status = "none" }
-SetMenu = { status = "none", parameters = { arg1 = "nullable" } }
-DrawMenuBar = { status = "none" }
-SetMenuInfo = { status = "none", parameters = { arg1 = "handle:MENUINFO" } }
-# It handles the messages of the app until the menu is closed.
-TrackPopupMenuEx = { status = "none", blocking = "", parameters = { arg5 = "null" } }
-ExcludeClipRect = { status = "none", parameters = { arg0 = "as:u64" } }
-GetCurrentProcess = { status = "nullWin" }
-SetForegroundWindow = { status = "none" }
-GetActiveWindow = { status = "none", result = "nullable_handle:HWND" }
-RegisterWindowMessageW = { status = "none", parameters = { arg0 = "wide_text" } }
-AllowSetForegroundWindow = { status = "none" }
-GetCommandLineW = { status = "nullWin", result = "view:ForeignWriteView" }
-FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
-GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer" } }
-GetSystemMetricsForDpi = { status = "none" }
-CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
-DestroyIcon = { status = "none" }
-GetPointerType = { status = "none", parameters = { arg1 = "out" } }
-GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
-
-[[native.bindings]]
-module = "Library.UI.RawWin32Events"
-os = ["windows"]
-sdk-header = ["windows.h"]
-symbols = ["CreateEventW", "SetEvent", "WaitForSingleObject", "VirtualAlloc"]
-
-[native.bindings.resources]
-# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"). An event closes when neither thread has it
-# any more.
-WinEvent = { types = ["HANDLE"], release = "CloseHandle", closes = false, send = true }
-
-[native.bindings.overrides]
-CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nullable_wide_text" } }
-SetEvent = { status = "none" }
-VirtualAlloc = { status = "nullWin", result = "view:ForeignWriteView", parameters = { arg0 = "null" } }
-WaitForSingleObject = { status = "none", blocking = "threadWait", thread = "worker" }
-
-[[native.bindings]]
-module = "Library.UI.RawRegistry"
-os = ["windows"]
-sdk-header = ["windows.h", "winreg.h"]
-symbols = ["RegGetValueW"]
-
-[native.bindings.overrides]
-RegGetValueW = { status = "none", parameters = { arg0 = "constant:HKEY_CURRENT_USER", arg1 = "wide_text", arg2 = "wide_text", arg4 = "null", arg5 = "raw_buffer", arg6 = "raw_buffer" } }
-
-# What a message has in its `LPARAM` can be the address of a question in this process. A process can read and write its own memory with
-# these, and gets an error for an address that is wrong. In each module the type of an address stands for a number.
-[[native.bindings]]
-module = "Library.UI.RawMessageReading"
-os = ["windows"]
-sdk-header = ["windows.h", "memoryapi.h"]
-symbols = ["ReadProcessMemory"]
-
-[native.bindings.resources]
-Win32Handle.module = "Library.UI.RawWin32"
-Win32ReadAddress = { types = ["LPCVOID"], ownership = "borrowed" }
-
-[native.bindings.overrides]
-ReadProcessMemory = { status = "none", parameters = { arg1 = "as:u64", arg2 = "raw_buffer", arg4 = "null" } }
-
-[[native.bindings]]
-module = "Library.UI.RawMessageWriting"
-os = ["windows"]
-sdk-header = ["windows.h", "memoryapi.h"]
-symbols = ["WriteProcessMemory"]
-
-[native.bindings.resources]
-Win32Handle.module = "Library.UI.RawWin32"
-Win32WriteAddress = { types = ["LPVOID"], ownership = "borrowed" }
-
-[native.bindings.overrides]
-WriteProcessMemory = { status = "none", parameters = { arg1 = "as:u64", arg2 = "raw_buffer", arg4 = "null" } }
-
-[[native.bindings]]
-module = "Library.UI.RawClipboard"
-os = ["windows"]
-sdk-header = ["windows.h", "winuser.h", "winbase.h"]
-symbols = [
-	"OpenClipboard", "CloseClipboard", "EmptyClipboard", "IsClipboardFormatAvailable", "GetClipboardData", "SetClipboardData",
-	"GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalSize", "GlobalFree",
-]
-
-[native.bindings.resources]
-HWND.module = "Library.UI.RawWin32"
-# The clipboard owns what it has got and what it gives.
-Win32Memory = { types = ["HANDLE", "HGLOBAL"], ownership = "borrowed" }
-
-[native.bindings.overrides]
-OpenClipboard = { status = "none", parameters = { arg0 = "nullable" } }
-CloseClipboard = { status = "none" }
-EmptyClipboard = { status = "none" }
-IsClipboardFormatAvailable = { status = "none" }
-GetClipboardData = { status = "none", result = "nullable_handle:Win32Memory" }
-SetClipboardData = { status = "none", result = "nullable_handle:Win32Memory" }
-GlobalAlloc = { status = "nullWin" }
-GlobalLock = { status = "nullWin", result = "view:ForeignWriteView" }
-GlobalUnlock = { status = "none" }
-GlobalSize = { status = "none" }
-GlobalFree = { status = "none", result = "nullable_handle:Win32Memory" }
-
-[[native.bindings]]
-module = "Library.UI.RawShell"
-os = ["windows"]
-sdk-header = ["windows.h", "combaseapi.h", "shellapi.h", "shobjidl.h", "propsys.h", "oleacc.h"]
-symbols = [
-	"CoInitializeEx", "makeNames", "IAccPropServices_SetHwndPropStr", "makeFileDialog", "freeShellText", "SHCreateItemFromParsingName", "Shell_NotifyIconW", "iconIn", "NOTIFYICONDATAW", "COMDLG_FILTERSPEC",
-	"IFileDialog_SetOptions", "IFileDialog_SetTitle", "IFileDialog_SetFileName", "IFileDialog_SetFileTypes", "IFileDialog_SetDefaultExtension",
-	"IFileDialog_SetFolder", "IFileDialog_Show", "IFileDialog_GetResult", "IFileOpenDialog_GetResults",
-	"IShellItemArray_GetCount", "IShellItemArray_GetItemAt", "IShellItem_GetDisplayName",
-	"CoUninitialize", "makeEntry", "makeTaskList", "makeTaskMenu", "PROPERTYKEY",
-	"IShellLinkW_SetPath", "IShellLinkW_SetArguments", "IShellLinkW_SetIconLocation", "IShellLinkW_QueryInterface", "IPropertyStore_SetValue", "IPropertyStore_Commit",
-	"IObjectCollection_AddObject", "ICustomDestinationList_BeginList", "ICustomDestinationList_AddUserTasks", "ICustomDestinationList_CommitList",
-]
-
-[native.bindings.resources]
-HWND.module = "Library.UI.RawWin32"
-Win32Icon.module = "Library.UI.RawWin32"
-# A dialog to open files is a dialog for files. The header for C doesn't say so.
-FileDialog = { types = ["IFileDialog *", "IFileOpenDialog *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
-# An entry is an object like all others, and a list that one adds to is a list. The headers for C don't say so.
-ShellLink = { types = ["IShellLinkW *", "IUnknown *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
-# A value of any kind, which only its address says.
-PropertyValue = { types = ["PROPVARIANT *"], ownership = "borrowed" }
-TaskList = { types = ["IObjectCollection *", "IObjectArray *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
-
-[native.bindings.fields]
-cbSize = "size"
-"COMDLG_FILTERSPEC.pszName" = "text"
-"COMDLG_FILTERSPEC.pszSpec" = "text"
-
-[native.bindings.overrides]
-CoInitializeEx = { status = "none", parameters = { arg0 = "null" } }
-# Windows keeps the library of such an object, so only the first one reads a file.
-makeNames = { of = "CoCreateInstance", blocking = "", parameters = { arg1 = "null", arg4 = "out_handle:IAccPropServices" } }
-IAccPropServices_SetHwndPropStr = { parameters = { arg5 = "wide_text" } }
-makeFileDialog = { of = "CoCreateInstance", blocking = "", parameters = { arg1 = "null", arg4 = "out_handle:FileDialog" } }
-freeShellText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView" } }
-SHCreateItemFromParsingName = { blocking = "", parameters = { arg0 = "wide_text", arg1 = "null", arg3 = "out_handle:IShellItem" } }
-# None if the file has no icon. Both files that it is asked for are in memory already: the program and the library of the shell.
-iconIn = { of = "ExtractIconW", blocking = "", status = "none", result = "nullable_handle:Win32Icon", parameters = { arg0 = "null", arg1 = "wide_text" } }
-Shell_NotifyIconW = { status = "none", parameters = { arg1 = "handle:NOTIFYICONDATAW" } }
-IFileDialog_SetTitle = { parameters = { arg1 = "wide_text" } }
-IFileDialog_SetFileName = { parameters = { arg1 = "wide_text" } }
-IFileDialog_SetDefaultExtension = { parameters = { arg1 = "wide_text" } }
-IFileDialog_SetFileTypes = { parameters = { arg2 = "handle:COMDLG_FILTERSPEC" } }
-# It handles the messages of the app until the person has answered.
-IFileDialog_Show = { status = "none", blocking = "", parameters = { arg1 = "nullable" } }
-IFileDialog_GetResult = { parameters = { arg1 = "out_handle:IShellItem" } }
-IFileOpenDialog_GetResults = { parameters = { arg1 = "out_handle:IShellItemArray" } }
-IShellItemArray_GetCount = { parameters = { arg1 = "out" } }
-IShellItemArray_GetItemAt = { parameters = { arg2 = "out_handle:IShellItem" } }
-IShellItem_GetDisplayName = { parameters = { arg2 = "out_view:ForeignWriteView" } }
-makeEntry = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:ShellLink" } }
-makeTaskList = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:TaskList" } }
-makeTaskMenu = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:ICustomDestinationList" } }
-IShellLinkW_SetPath = { parameters = { arg1 = "wide_text" } }
-IShellLinkW_SetArguments = { parameters = { arg1 = "wide_text" } }
-IShellLinkW_SetIconLocation = { parameters = { arg1 = "wide_text" } }
-IShellLinkW_QueryInterface = { parameters = { arg2 = "out_handle:IPropertyStore" } }
-IPropertyStore_SetValue = { parameters = { arg2 = "as:u64" } }
-ICustomDestinationList_BeginList = { parameters = { arg1 = "out", arg3 = "out_handle:TaskList" } }
-
-[[native.bindings]]
-module = "Library.UI.RawCompositor"
-os = ["windows"]
-sdk-header = ["dcomp.h"]
-declarations = ["compositor.toml"]
-symbols = ["DCompositionWaitForCompositorClock"]
-
-[native.bindings.overrides]
-DCompositionWaitForCompositorClock = { status = "none", blocking = "threadWait", thread = "worker", parameters = { arg1 = "null" } }
-
-[[native.bindings]]
-module = "Library.UI.RawCommonControls"
-os = ["windows"]
-sdk-header = ["windows.h", "commctrl.h"]
-symbols = ["InitCommonControlsEx", "DefSubclassProc", "INITCOMMONCONTROLSEX"]
-
-[native.bindings.resources]
-HWND.module = "Library.UI.RawWin32"
-
-[native.bindings.fields]
-dwSize = "size"
-
-[native.bindings.overrides]
-InitCommonControlsEx = { status = "none", parameters = { arg0 = "handle:INITCOMMONCONTROLSEX" } }
-
-# Windows calls it on the thread of the window with each message for one of the program's windows.
-[[native.bindings.callbacks]]
-name = "Win32Messages"
-thread = "ui"
-contextless = true
-c-result = "LRESULT"
-result = "i64"
-params = [
-	{ name = "window", c-type = "HWND", type = "u64" },
-	{ name = "message", c-type = "UINT", type = "u32" },
-	{ name = "first", c-type = "WPARAM", type = "u64" },
-	{ name = "second", c-type = "LPARAM", type = "i64" },
-	{ name = "id", c-type = "UINT_PTR", type = "u64" },
-	{ name = "own", c-type = "DWORD_PTR", type = "u64" },
-]
-calls = [{ name = "followMessages", symbol = "SetWindowSubclass", fn = "pfnSubclass" }]
-
-# The same for the one window to which other threads post: that a refresh of the display has come, or that they have values for the
-# main thread. The functions that get those may use a lock.
-[[native.bindings.callbacks]]
-name = "Win32Calls"
-thread = "caller"
-contextless = true
-c-result = "LRESULT"
-result = "i64"
-params = [
-	{ name = "window", c-type = "HWND", type = "u64" },
-	{ name = "message", c-type = "UINT", type = "u32" },
-	{ name = "first", c-type = "WPARAM", type = "u64" },
-	{ name = "second", c-type = "LPARAM", type = "i64" },
-	{ name = "id", c-type = "UINT_PTR", type = "u64" },
-	{ name = "own", c-type = "DWORD_PTR", type = "u64" },
-]
-calls = [{ name = "followCalls", symbol = "SetWindowSubclass", fn = "pfnSubclass" }]
-
-[[native.bindings]]
-module = "Library.UI.RawDirectWrite"
-os = ["windows"]
-sdk-header = ["windows.h", "dwrite.h"]
-symbols = [
-	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
-	"IDWriteTextFormat_SetTrimming", "IDWriteTextFormat_SetLineSpacing", "DWRITE_LINE_METRICS", "IDWriteFactory_CreateEllipsisTrimmingSign",
-	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics",
-	"IDWriteTextLayout_GetLineMetrics", "IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
-]
-
-[native.bindings.overrides]
-DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }
-IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "null", arg7 = "wide_text", arg8 = "out_handle:IDWriteTextFormat" } }
-IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_view:ForeignWriteView" } }
-IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:IDWriteInlineObject" } }
-IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:IDWriteFontCollection" } }
-IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
-releaseLayout = { of = "IDWriteTextLayout_Release", status = "none", parameters = { arg0 = "view:ForeignWriteView" } }
-IDWriteTextLayout_SetTrimming = { parameters = { arg0 = "view:ForeignWriteView" } }
-IDWriteTextLayout_SetMaxWidth = { parameters = { arg0 = "view:ForeignWriteView" } }
-IDWriteTextLayout_SetMaxHeight = { parameters = { arg0 = "view:ForeignWriteView" } }
-IDWriteTextLayout_GetMetrics = { parameters = { arg0 = "view:ForeignWriteView", arg1 = "out" } }
-IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg0 = "view:ForeignWriteView", arg1 = "nullable_raw_buffer", arg3 = "out" } }
-
-[[native.bindings]]
-module = "Library.UI.RawDirect2D"
-os = ["windows"]
-sdk-header = ["windows.h", "d2d1.h"]
-symbols = [
-	"D2D1CreateFactory", "ID2D1Factory_CreateHwndRenderTarget", "ID2D1Factory_CreateDCRenderTarget", "ID2D1HwndRenderTarget_Resize",
-	"ID2D1DCRenderTarget_BindDC", "ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi",
-	"ID2D1RenderTarget_SetTransform", "ID2D1RenderTarget_CreateSolidColorBrush", "ID2D1RenderTarget_CreateBitmap", "ID2D1RenderTarget_DrawBitmap",
-	"ID2D1Bitmap_CopyFromMemory", "ID2D1RenderTarget_SetTextAntialiasMode", "ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle",
-	"ID2D1RenderTarget_DrawRectangle", "ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle",
-	"ID2D1RenderTarget_FillEllipse", "ID2D1RenderTarget_DrawEllipse", "ID2D1RenderTarget_DrawLine", "ID2D1RenderTarget_DrawTextLayout",
-	"ID2D1RenderTarget_PushAxisAlignedClip", "ID2D1RenderTarget_PopAxisAlignedClip", "ID2D1SolidColorBrush_SetColor",
-]
-
-[native.bindings.resources]
-HWND.module = "Library.UI.RawWin32"
-# Memory that GDI draws in, by its address.
-PixelAddress = { types = ["const void *"], ownership = "borrowed" }
-# A text that changes often gets a new layout each time. It has only its address here, since an object for each would be allocated.
-IDWriteTextLayout = { types = ["IDWriteTextLayout *"], ownership = "borrowed" }
-# What draws into a window or a device context is a render target, and the brush of one color a brush. The header for C doesn't say so.
-D2DTarget = { types = ["ID2D1RenderTarget *", "ID2D1HwndRenderTarget *", "ID2D1DCRenderTarget *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
-D2DBrush = { types = ["ID2D1Brush *", "ID2D1SolidColorBrush *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
-
-[native.bindings.overrides]
-D2D1CreateFactory = { parameters = { arg2 = "null", arg3 = "out_handle:ID2D1Factory" } }
-ID2D1Factory_CreateHwndRenderTarget = { parameters = { arg3 = "out_handle:D2DTarget" } }
-ID2D1Factory_CreateDCRenderTarget = { parameters = { arg2 = "out_handle:D2DTarget" } }
-ID2D1DCRenderTarget_BindDC = { parameters = { arg1 = "as:u64", arg2 = "raw_buffer" } }
-ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:D2DBrush" } }
-ID2D1Bitmap_CopyFromMemory = { parameters = { arg1 = "null", arg2 = "as:u64" } }
-ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "nullable_raw_buffer" } }
-ID2D1RenderTarget_DrawTextLayout = { parameters = { arg2 = "as:u64" } }
-ID2D1RenderTarget_CreateBitmap = { parameters = { arg2 = "nullable_raw_buffer", arg5 = "out_handle:ID2D1Bitmap" } }
-ID2D1RenderTarget_DrawRectangle = { parameters = { arg4 = "null" } }
-ID2D1RenderTarget_DrawRoundedRectangle = { parameters = { arg4 = "null" } }
-ID2D1RenderTarget_DrawEllipse = { parameters = { arg4 = "null" } }
-ID2D1RenderTarget_DrawLine = { parameters = { arg5 = "null" } }
-ID2D1RenderTarget_EndDraw = { status = "none", parameters = { arg1 = "null", arg2 = "null" } }
-
+# WinUI 3, which an app of Windows has only if it says `useWinUI()`. Its classes are in the package `Library.UI.WinUI`.
 [[platform.modules]]
 os = ["windows"]
 modules = [
@@ -1050,7 +608,7 @@ symbols = ["asWindowNative", "IWinRT_WindowNative_get_WindowHandle", "asBufferBy
 
 [native.bindings.resources]
 IInspectable.module = "Library.Interop.WindowsRuntime.Raw"
-HWND.module = "Library.UI.RawWin32"
+HWND.module = "Library.UI.Win32.RawWin32"
 
 [native.bindings.overrides]
 asWindowNative = { of = "IWinRT_Part_QueryInterface", parameters = { id = "constant:IID_WindowNative", result = "out_handle:IInspectable" } }
@@ -1058,205 +616,3 @@ asBufferByteAccess = { of = "IWinRT_Part_QueryInterface", parameters = { id = "c
 IWinRT_WindowNative_get_WindowHandle = { parameters = { result = "out" } }
 IWinRT_BufferByteAccess_Buffer = { parameters = { result = "out_view:ForeignWriteView" } }
 
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawReader"]
-system = "uiautomationcore"
-
-[[native.libraries]]
-os = ["windows"]
-modules = ["Library.UI.RawReaderValues"]
-system = "oleaut32"
-
-# The texts and lists that a reader gets.
-[[native.bindings]]
-module = "Library.UI.RawReaderValues"
-os = ["windows"]
-sdk-header = ["windows.h", "oleauto.h"]
-symbols = ["makeReaderText", "makeReaderList", "SafeArrayPutElement"]
-
-[native.bindings.resources]
-# Windows ends both, since it gets them as the answer to a question.
-ReaderText = { types = ["BSTR"], ownership = "borrowed" }
-ReaderList = { types = ["SAFEARRAY *"], ownership = "borrowed" }
-
-[native.bindings.overrides]
-makeReaderText = { of = "SysAllocString", status = "nullWin", parameters = { arg0 = "wide_text" } }
-makeReaderList = { of = "SafeArrayCreateVector", status = "nullWin" }
-SafeArrayPutElement = { parameters = { arg1 = "raw_buffer", arg2 = "raw_buffer" } }
-
-# What a window tells screen readers. Each `…Part` writes an object of the program to an address that Windows gave.
-[[native.bindings]]
-module = "Library.UI.RawReader"
-os = ["windows"]
-sdk-header = ["windows.h", "uiautomation.h"]
-symbols = [
-	"giveReader", "hostOfWindow", "UiaClientsAreListening", "UiaRaiseAutomationEvent",
-	"pressingPart", "turningPart", "valuePart", "rangePart", "scrollingPart", "fragmentPart", "rootPart", "windowsPart", "simpleToFragment", "simplePart", "choosingPart", "openingPart",
-]
-
-[native.bindings.resources]
-HWND.module = "Library.UI.RawWin32"
-# Where C wants an object written, which only its address says.
-ObjectResult = { types = ["void **"], ownership = "borrowed" }
-HostResult = { types = ["IRawElementProviderSimple **"], ownership = "borrowed" }
-
-[native.bindings.overrides]
-giveReader = { of = "UiaReturnRawElementProvider", status = "none" }
-hostOfWindow = { of = "UiaHostProviderFromHwnd", parameters = { elprov = "as:u64" } }
-UiaClientsAreListening = { status = "none" }
-UiaRaiseAutomationEvent = { status = "none" }
-pressingPart = { of = "IInvokeProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-turningPart = { of = "IToggleProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-valuePart = { of = "IValueProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-rangePart = { of = "IRangeValueProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-scrollingPart = { of = "IScrollProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-fragmentPart = { of = "IRawElementProviderFragment_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-rootPart = { of = "IRawElementProviderFragmentRoot_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-windowsPart = { of = "IRawElementProviderHwndOverride_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-simpleToFragment = { of = "IRawElementProviderSimple_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-simplePart = { of = "IRawElementProviderSimple_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-choosingPart = { of = "ISelectionItemProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-openingPart = { of = "IExpandCollapseProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-
-[[native.bindings.com-sinks]]
-name = "SimpleSink"
-thread = "ui"
-handle-pattern = '^IRawElementProviderSimple\s*\*$'
-handle-c-type = "IRawElementProviderSimple *"
-iids = ["d6dd68d1-86fd-4332-8666-9abedea2d24c", "00000000-0000-0000-0000-000000000000"]
-methods = [
-	{ name = "options", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "pattern", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "id", c-type = "int", type = "i32" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "property", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "id", c-type = "int", type = "i32" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "host", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "nextPart", c-result = "HRESULT", result = "i32", closed-value = "-2147467262", params = [{ name = "_id", role = "view", view = "ForeignReadView", c-type = "const void *" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "FragmentSink"
-thread = "ui"
-handle-pattern = '^IRawElementProviderFragment\s*\*$'
-handle-c-type = "IRawElementProviderFragment *"
-iids = ["f7063da8-8359-439c-9297-bbc5299a7d87"]
-methods = [
-	{ name = "navigate", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "way", c-type = "int", type = "i32" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "runtimeId", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "bounds", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "embedded", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "focus", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-	{ name = "root", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "RootSink"
-thread = "ui"
-handle-pattern = '^IRawElementProviderFragmentRoot\s*\*$'
-handle-c-type = "IRawElementProviderFragmentRoot *"
-iids = ["620ce2a5-ab8f-40a9-86cb-de3c75599b58"]
-methods = [
-	{ name = "elementAt", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "x", c-type = "double", type = "f64" }, { name = "y", c-type = "double", type = "f64" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "focused", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "WindowsSink"
-thread = "ui"
-handle-pattern = '^IRawElementProviderHwndOverride\s*\*$'
-handle-c-type = "IRawElementProviderHwndOverride *"
-iids = ["1d5df27c-8947-4425-b8d9-79787bb460b8"]
-methods = [
-	{ name = "placed", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "window", c-type = "unsigned long long", type = "u64" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "InvokeSink"
-thread = "ui"
-handle-pattern = '^IInvokeProvider\s*\*$'
-handle-c-type = "IInvokeProvider *"
-iids = ["54fcb24b-e18e-47a2-b4d3-eccbe77599a2"]
-methods = [
-	{ name = "press", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-]
-
-[[native.bindings.com-sinks]]
-name = "ToggleSink"
-thread = "ui"
-handle-pattern = '^IToggleProvider\s*\*$'
-handle-c-type = "IToggleProvider *"
-iids = ["56d00bd0-c4f4-433c-a836-1a52a57e0892"]
-methods = [
-	{ name = "turn", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-	{ name = "state", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "ValueSink"
-thread = "ui"
-handle-pattern = '^IValueProvider\s*\*$'
-handle-c-type = "IValueProvider *"
-iids = ["c7935180-6fb3-4201-b174-7df73adbf64a"]
-methods = [
-	{ name = "set", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "text", role = "view", view = "ForeignReadView", c-type = "const void *" }] },
-	{ name = "value", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "isFixed", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "RangeSink"
-thread = "ui"
-handle-pattern = '^IRangeValueProvider\s*\*$'
-handle-c-type = "IRangeValueProvider *"
-iids = ["36dc7aef-33e6-4691-afe1-2be7274b3d33"]
-methods = [
-	{ name = "set", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "to", c-type = "double", type = "f64" }] },
-	{ name = "value", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "isFixed", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "most", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "least", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "large", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "small", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "ChoiceSink"
-thread = "ui"
-handle-pattern = '^ISelectionItemProvider\s*\*$'
-handle-c-type = "ISelectionItemProvider *"
-iids = ["2acad808-b2d4-452d-a407-91ff1ad167b2"]
-methods = [
-	{ name = "select", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-	{ name = "add", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-	{ name = "remove", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-	{ name = "isSelected", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "list", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "OpenSink"
-thread = "ui"
-handle-pattern = '^IExpandCollapseProvider\s*\*$'
-handle-c-type = "IExpandCollapseProvider *"
-iids = ["d847d3a5-cab0-4a98-8c32-ecb45c59ad24"]
-methods = [
-	{ name = "open", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-	{ name = "shut", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
-	{ name = "state", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]
-
-[[native.bindings.com-sinks]]
-name = "ScrollSink"
-thread = "ui"
-handle-pattern = '^IScrollProvider\s*\*$'
-handle-c-type = "IScrollProvider *"
-iids = ["b38b8077-1fc3-42a5-8cae-d40c2215055a"]
-methods = [
-	{ name = "scroll", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "across", c-type = "int", type = "i32" }, { name = "down", c-type = "int", type = "i32" }] },
-	{ name = "scrollTo", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "across", c-type = "double", type = "f64" }, { name = "down", c-type = "double", type = "f64" }] },
-	{ name = "across", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "down", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "acrossShown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "downShown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "canAcross", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-	{ name = "canDown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
-]

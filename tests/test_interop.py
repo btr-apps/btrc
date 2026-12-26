@@ -326,14 +326,14 @@ class InteropPackagesTests(unittest.TestCase):
                     "}\n"
                 ),
             })
-            r_web = build.build(web_pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
-            self.assertEqual(r_web.diagnostics, [], r_web.diagnostics)
-            self.assertTrue(r_web.outputs)
-            # The browser provides WebHost. A WASI runtime has only its own imports.
-            browser = next(Path(path).read_text() for path in r_web.outputs if path.endswith("WebApp.Host.c"))
-            for symbol in ("logCode", "nowMillis"):
-                self.assertIn(f'"static WebHost.{symbol}(', browser)
             with real_headers.system("web", self) as web:
+                r_web = build.build(web_pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
+                self.assertEqual(r_web.diagnostics, [], r_web.diagnostics)
+                self.assertTrue(r_web.outputs)
+                # The browser provides WebHost. A WASI runtime has only its own imports.
+                browser = next(Path(path).read_text() for path in r_web.outputs if path.endswith("WebApp.Host.c"))
+                for symbol in ("logCode", "nowMillis"):
+                    self.assertIn(f'"static WebHost.{symbol}(', browser)
                 web.compile(r_web.outputs, tmp)
                 pkg = _make_consumer(tmp, "WasiApp", [("Library.Interop.Web", STDLIB / "Interop" / "Web")], {
                     "Main.btrc": (

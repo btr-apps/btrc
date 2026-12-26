@@ -5,7 +5,8 @@
 
 import Library.Core.Bytes.Hex;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.{RawWin32, RawWinUI};
+import Library.UI.RawWinUI;
+import Library.UI.Win32.RawWin32;
 import Library.UI.WinUI.{Classes, Raw};
 
 const string XAML_NAMES = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";

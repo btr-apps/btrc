@@ -224,6 +224,13 @@ FormatPart formatObject(@context TextWriter writer, IFormattable value) {
 	writer.append(value.toString())
 }
 
+/// A function has no text: `{song.title}` was meant to be `{song.title()}`. A value of a type parameter that stands for
+/// a function is written like any other value, and so is a function inside a value.
+@reducible("{value}") @compileError("a function has no text: call it, as in `title()`")
+FormatPart formatFunction<F : closure>(@context TextWriter writer, F value) {
+	writer.appendValue(value)
+}
+
 /// Any other value interpolated into an f-string. See `TextWriter.appendValue`.
 ///
 /// ```btrc
