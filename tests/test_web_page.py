@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import http.server
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -12,6 +15,7 @@ sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from btrc import build  # noqa: E402
 from tests import real_headers, web_chrome  # noqa: E402
+from tests.devices import run_on  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
@@ -23,6 +27,79 @@ def section(number: int, *items: bytes) -> bytes:
 
 def name(text: str) -> bytes:
     return bytes([len(text)]) + text.encode()
+
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    """A server that lets the pages of other servers read its answers."""
+
+    protocol_version = "HTTP/1.1"
+
+    def answer(self, status: int, body: bytes, **more: str) -> None:
+        self.send_response(status)
+        for name, value in {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Expose-Headers": "*",
+                            "X-Answer": "42", "Content-Length": str(len(body)), **more}.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self) -> None:
+        self.answer(200, b"")
+
+    def do_GET(self) -> None:
+        if self.path == "/late":
+            time.sleep(2)
+        if self.path == "/moved":
+            self.answer(302, b"", Location="/asked")
+        elif self.path == "/missing":
+            self.answer(404, b"nothing")
+        else:
+            self.answer(200, bytes(range(256)) if self.path == "/bytes" else f"asked {self.headers.get('X-Asked')}".encode())
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.answer(200, f"{len(body)} {sum(body)}".encode())
+
+    def log_message(self, *_words) -> None:
+        pass
+
+
+REQUESTS = """import Library.Net.{HTTP, HTTPClient, HTTPFraming};
+
+void show(string name, Function<HTTPResponse()> send) {
+	try {
+		HTTPResponse got = send();
+		Console.print(f"{name}: {got.statusCode} {got.reasonPhrase}, {got.headers.get("X-Answer") || "none"}, {name == "bytes" ? f"{got.body.length} {got.body[255]}" : got.bodyText()}");
+	} catch (PlatformError error) {
+		Console.print(f"{name}: {error.kind}");
+	} catch (IError error) {
+		Console.print(f"{name}: {error.message()}");
+	}
+}
+
+void main(Vector<string> args) {
+	string server = args[1];
+	HTTPClient client = HTTPClient();
+	HTTPHeaders headers = HTTPHeaders();
+	headers.set("X-Asked", "yes");
+	show("get", () => client.get(f"{server}/", headers));
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(300000);
+	body.fill(7);
+	show("post", () => client.send(HTTPMethod.Post, f"{server}/", body));
+	show("bytes", () => client.get(f"{server}/bytes"));
+	show("missing", () => client.get(f"{server}/missing"));
+	show("moved", () => client.get(f"{server}/moved"));
+	show("closed", () => client.get("http://127.0.0.1:1/"));
+	HTTPClientConfig late = HTTPClientConfig();
+	late.requestTimeoutMs = 300;
+	show("late", () => HTTPClient(late).get(f"{server}/late"));
+	HTTPClientConfig stays = HTTPClientConfig();
+	stays.followRedirects = false;
+	show("stays", () => HTTPClient(stays).get(f"{server}/"));
+	HTTPClientConfig small = HTTPClientConfig();
+	small.maxBodyBytes = 100;
+	show("small", () => HTTPClient(small).get(f"{server}/bytes"));
+}
+"""
 
 
 class WebPageTest(unittest.TestCase):
@@ -86,6 +163,23 @@ void main() {
         chrome.wait_lines(1)
         self.assertEqual(chrome.lines, [])
         self.assertIn("refused", " ".join(chrome.errors))
+
+    def test_a_thread_waits_for_the_answer_to_an_http_request(self):
+        package = self.folder / "Requests"
+        package.mkdir()
+        (package / "btrc.toml").write_text(manifest("Requests", "Library.Core", "Library.Net"))
+        (package / "Main.btrc").write_text(REQUESTS)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        address = f"http://127.0.0.1:{server.server_address[1]}"
+        self.assertEqual(run_on("chrome", package, [address], timeout=240).output.splitlines(), [
+            "get: 200 OK, 42, asked yes", "post: 200 OK, 42, 300000 2100000", "bytes: 200 OK, 42, 256 255", "missing: 404 Not Found, 42, nothing",
+            "moved: 200 OK, 42, asked None", "closed: ErrorKind.Other", "late: ErrorKind.TimedOut", "stays: ErrorKind.Unsupported",
+            "small: HTTP body exceeds the limit of 100 bytes"])
+        self.assertEqual(set(run_on("chrome-one-thread", package, [address], timeout=240).output.splitlines()),
+                         {f"{name}: ErrorKind.Unsupported" for name in ("get", "post", "bytes", "missing", "moved", "closed", "late", "stays", "small")})
 
     def test_a_program_ends_before_main_with_the_name_of_a_function_that_nobody_has(self):
         page = web_chrome.page_of(self.program("Page", 'void main() { Console.print("ran"); }\n').read_bytes())
