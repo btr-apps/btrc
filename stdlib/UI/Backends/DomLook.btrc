@@ -82,6 +82,9 @@ class DomLook {
 		return false;
 	}
 
+	/// The style around everything, for a text that no node has, such as that of a menu.
+	string baseStyle { get => f"font-size:{self.sizeOf(TextFont.of(Font.Body))}px"; }
+
 	/// How high `font` is in pixels of the page.
 	f64 sizeOf(TextFont font) {
 		Font? role = font.role;

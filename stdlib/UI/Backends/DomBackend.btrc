@@ -73,10 +73,14 @@ class DomBackend implements IUIBackend {
 		}, (_rate) => {
 			@weak(self)?.followWindow(true);
 		});
+		HTMLElement_setStyle(self.window.root, self.look.baseStyle);
 		self.failed = OnEvent((event) => {
 			try {
-				if (event != null) {
-					@weak(self).session?.report(PlatformError(ErrorEvent_message(event), -1));
+				UISession? session = @weak(self).session;
+				if (event != null && session != null) {
+					session.report(PlatformError(ErrorEvent_message(event), -1));
+					// The browser would tell of it once more.
+					Event_preventDefault(event);
 				}
 			} catch (IError ignored) {}
 		});
@@ -144,6 +148,7 @@ class DomBackend implements IUIBackend {
 		}
 		if (self.look.follow()) {
 			self.measurer.forgetAll();
+			HTMLElement_setStyle(self.root, self.look.baseStyle);
 			self.drawAgain();
 			session.measureAgain();
 		}
