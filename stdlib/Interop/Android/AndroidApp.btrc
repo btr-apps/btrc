@@ -1,6 +1,7 @@
 //! AndroidApp: the app that this program is on Android: its context, its activity, and what a person lets it do.
 
-import Library.Interop.Android.RawAndroidApp;
+import Library.Core.Concurrency.Mutex;
+import Library.Interop.Android.{AndroidAppState, AndroidLog, RawAndroidApp};
 
 /// What a person has decided about something that an app asks for. Android doesn't tell a question that nobody has asked from a no, so
 /// it's `Undecided` until this run of the program has asked.
@@ -15,52 +16,206 @@ public enum AndroidAccess : u8 { Undecided = 0, Asking = 1, Allowed = 2, Refused
 ///
 /// These functions wait for other threads for a moment, so a handler can't call them. The engine of a library asks on a job.
 public class AndroidApp {
+	private static Mutex<AndroidAppState> state = Mutex<AndroidAppState>(AndroidAppState());
+
+	private AndroidApp() {}
+
 	/// Takes the activity that this program begins with. Its `onCreate` calls this, before anything asks for the app. The app then hears by
 	/// itself of its other activities, and lets go of each that ends. A second call only takes the new activity.
 	@blocking(threadWait) public static void enter(Activity activity) {
-		throw missing();
+		Context? context = Activity_getApplication(activity);
+		if (context == null) {
+			throw StateError("AndroidApp.enter: the activity belongs to no app yet");
+		}
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		guard.value.add(activity);
+		if (guard.value.context == null) {
+			AndroidCalls calls = AndroidCalls((changed, change) => {
+				AndroidApp.follow(changed, change);
+			}, () => {
+				AndroidApp.showNext();
+			}, () => {
+				AndroidApp.agree();
+			}, () => {
+				AndroidApp.dismiss();
+			});
+			Application_registerActivityLifecycleCallbacks(context, calls.events);
+			guard.value.begin(context, calls);
+		}
 	}
 
 	/// Whether `enter` was called.
 	@blocking(threadWait) @send public static bool isRunning() {
-		return false;
+		return AndroidApp.context() != null;
 	}
 
 	/// The context of the whole app, for the services of Android, or null if this program isn't an app. It stays the same.
 	@blocking(threadWait) @send public static Context? context() {
-		return null;
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		return guard.value.context;
 	}
 
 	/// The activity that a person sees, or null while the app isn't in front.
 	@blocking(threadWait) @send public static Activity? activity() {
-		return null;
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		return guard.value.shown;
 	}
 
 	/// Calls `told` each time that the app comes back to the front, on Android's main thread, until `told` returns false.
 	@blocking(threadWait) @send public static void whenShown(@send Function<bool()> told) {
-		throw missing();
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		guard.value.watch(told);
 	}
 
 	/// Whether a person lets the app do what `word` stands for. Reading it asks nobody. It throws if `[app.asks]` doesn't have the word.
 	@blocking(threadWait) @send public static AndroidAccess accessTo(string word) {
-		throw missing();
+		AndroidApp.reasonFor(word);
+		if (isAllowed(AndroidApp.requireContext(), word)) {
+			return AndroidAccess.Allowed;
+		}
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		return guard.value.isAsking(word) ? AndroidAccess.Asking : guard.value.isAnswered(word) ? AndroidAccess.Refused : AndroidAccess.Undecided;
 	}
 
 	/// The reason that `[app.asks]` has for `word`. It throws if there is none.
 	@blocking(threadWait) @send public static string reasonFor(string word) {
-		throw missing();
+		string? reason = reasonIn(AndroidApp.requireContext(), word);
+		if (reason == null) {
+			throw StateError(f"this app can't ask for '{word}': [app.asks] in its btrc.toml has no reason for it");
+		}
+		return reason;
 	}
 
 	/// Has Android ask for what `word` stands for, and calls `answered` once on any thread: with `Allowed`, or with `Refused`. If a person has
 	/// said no before, the app first shows the reason, since Android's own question doesn't have it. Several questions come one after the
-	/// other. Where the answer is known, nobody is asked.
+	/// other. Nobody is asked for what is allowed.
 	///
 	/// It throws if `[app.asks]` doesn't have the word, and if the app isn't in front, since Android shows no question then.
 	@blocking(threadWait) @send public static void ask(string word, @send Function<void(AndroidAccess)> answered) {
-		throw missing();
+		string reason = AndroidApp.reasonFor(word);
+		if (isAllowed(AndroidApp.requireContext(), word)) {
+			answered(AndroidAccess.Allowed);
+			return;
+		}
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		guard.value.ask(word, reason, (isAllowed) => {
+			answered(isAllowed ? AndroidAccess.Allowed : AndroidAccess.Refused);
+		});
+	}
+
+	@blocking(threadWait) @send private static Context requireContext() {
+		Context? context = AndroidApp.context();
+		if (context == null) {
+			throw StateError("this program isn't an app of Android, or nobody has called AndroidApp.enter yet");
+		}
+		return context;
+	}
+
+	// Android's main thread calls the rest. What an app gave to be called is called outside the lock, since it may ask for the app.
+
+	/// Android's question for a permission is an activity of its own, so this one comes to the front again after the answer.
+	@noThrow @send private static void follow(Activity? activity, ActivityChange change) {
+		if (activity == null) {
+			return;
+		}
+		try {
+			AndroidApp.note(activity, change);
+			if (change != ActivityChange.Shown) {
+				return;
+			}
+			if (AndroidApp.wordAt(QuestionStage.Asked) != "") {
+				AndroidApp.answer(isAllowed(AndroidApp.requireContext(), AndroidApp.wordAt(QuestionStage.Asked)));
+			}
+			for each in AndroidApp.takeWatchers() {
+				if (each()) {
+					AndroidApp.whenShown(each);
+				}
+			}
+		} catch (IError error) {
+			logError(error);
+		}
+		AndroidApp.showNext();
+	}
+
+	@send private static void note(Activity activity, ActivityChange change) {
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		if (change == ActivityChange.Ended) {
+			guard.value.remove(activity);
+		} else {
+			guard.value.setShown(activity, change == ActivityChange.Shown);
+		}
+	}
+
+	/// Shows the next question. One that can't be shown counts as a no, so that nobody waits for ever.
+	@noThrow @send private static void showNext() {
+		try {
+			MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+			guard.value.showNext();
+			return;
+		} catch (IError error) {
+			logError(error);
+		}
+		AndroidApp.refuse();
+	}
+
+	/// A person wants to see Android's question, after the reason.
+	@noThrow @send private static void agree() {
+		try {
+			MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+			guard.value.agree();
+			return;
+		} catch (IError error) {
+			logError(error);
+		}
+		AndroidApp.refuse();
+	}
+
+	/// The reason has gone from the screen. If nobody has agreed, that's a no.
+	@noThrow @send private static void dismiss() {
+		try {
+			if (AndroidApp.wordAt(QuestionStage.Explaining) == "") {
+				return;
+			}
+		} catch (IError error) {
+			logError(error);
+		}
+		AndroidApp.refuse();
+	}
+
+	@noThrow @send private static void refuse() {
+		try {
+			AndroidApp.answer(false);
+		} catch (IError error) {
+			logError(error);
+		}
+		AndroidApp.showNext();
+	}
+
+	@send private static string wordAt(QuestionStage stage) {
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		return guard.value.wordAt(stage);
+	}
+
+	@exclusive @send private static Vector<@send Function<bool()>> takeWatchers() {
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		return guard.value.takeWatchers();
+	}
+
+	@exclusive @send private static Vector<@send Function<void(bool)>> finish() {
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		return guard.value.finish();
+	}
+
+	@send private static void answer(bool isAllowed) {
+		for each in AndroidApp.finish() {
+			each(isAllowed);
+		}
 	}
 }
 
-StateError missing() {
-	return StateError("AndroidApp isn't written yet: only its functions are there");
+/// Writes an error to Android's log, for a function that Android called.
+@noThrow @send void logError(IError error) {
+	try {
+		logWrite(LogPriority.Error, "btrc", error.message());
+	} catch (IError noMemory) {}
 }
