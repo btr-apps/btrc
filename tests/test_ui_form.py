@@ -1,0 +1,212 @@
+"""A settings window as macOS shows it: groups, lines, the system's colors and fonts, and controls in their own sizes.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=engine/python:tests BTRC_GUI_BACKGROUND=1 python3 -B -m unittest tests/test_ui_form.py
+
+The program saves a picture of the window in both appearances if it gets a folder.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import unittest
+
+import test_stdlib_ui
+from native_macos import live_macos
+
+SETTINGS = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Memory.Runtime;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.File;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+class Sound {
+	public const Choice device;
+	public const Parameter volume;
+	public const Flag muted;
+	public const Text name;
+	public const Command reset;
+
+	public Sound(Commands commands, Vector<string> devices) {
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Flag muted = commands.flag("sound.muted", "Start Muted", true);
+		self.device = commands.choice("sound.device", "Output Device", devices);
+		self.volume = volume;
+		self.muted = muted;
+		self.name = commands.text("sound.name", "Name", "Studio");
+		self.reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		}, shortcut = "Primary+R", menu = "Sound");
+	}
+}
+
+View sliderWithValue(Parameter value) {
+	return UI.row([UI.slider(value).grow(), UI.label(value.text).width(40.0)]).labeled(value.label);
+}
+
+/// Whether both are the same color to one step. Core Graphics rounds in another place.
+bool isLike(Color a, Color b) {
+	return Math.abs(i64(a.r) - i64(b.r)) <= 1 && Math.abs(i64(a.g) - i64(b.g)) <= 1 && Math.abs(i64(a.b) - i64(b.b)) <= 1;
+}
+
+Rect placeOf(UISession session, Handle<View> node) {
+	return session.host.layout.frame.rectOf(session.tree, node) || Rect();
+}
+
+void look(UISession session, AppKitBackend backend, View device, View volume, View muted, View name, string saveTo) {
+	session.sync();
+	backend.pumpEvents();
+	FrameBuffer frame = FrameBuffer();
+	session.captureFrame(frame);
+	Image seen = frame.copy();
+	if (!saveTo.isEmpty) { File.writeBytes(saveTo, PNGCodec.encode(seen)); }
+	f64 scale = f64(seen.width) / 480.0;
+	Rect first = placeOf(session, session.tree.parentOf(device.handle));
+	Rect next = placeOf(session, session.tree.parentOf(volume.handle));
+	@ui Function<Color(f64, f64)> at = (x, y) => seen.colorAt(i64(x * scale), i64(y * scale));
+	Color window = backend.colorOf(Ink.Canvas);
+	Color group = backend.colorOf(Ink.Elevated);
+	Color inGroup = at(first.x + 4.0, first.center.y);
+	Color line = at(next.x + 60.0, next.y - 0.5);
+	Console.print(f"window {isLike(at(4.0, 4.0), window)}, group {isLike(inGroup, group)} and another color {inGroup != window}, round {isLike(at(first.x + 1.0, first.y + 1.0), window)}");
+	Console.print(f"line between two rows {line != inGroup}, up to {isLike(at(next.x + 4.0, next.y - 0.5), group)}, none above the first {isLike(at(first.x + 60.0, first.y + 0.5), group)}");
+	Console.printError(f"window {window}, group {group} seen {inGroup}, line {line}, accent {backend.colorOf(Ink.Accent)}, text {backend.colorOf(Ink.TextPrimary)} {backend.colorOf(Ink.TextSecondary)}");
+	Console.printError(f"rows {first} {next}, switch {placeOf(session, muted.handle)}, picker {placeOf(session, device.handle)}, field {placeOf(session, name.handle)}");
+}
+
+void main() {
+	Commands commands = Commands();
+	Sound sound = Sound(commands, ["Speakers", "Headphones", "Studio Monitors"]);
+	View device = UI.picker(sound.device);
+	View volume = sliderWithValue(sound.volume);
+	View muted = UI.toggle(sound.muted);
+	View name = UI.textField(sound.name, "Name");
+	Window settings = UI.window("Sound", 480.0, 400.0).body(UI.form([
+		UI.section("Output", [device, volume]),
+		UI.section("Input", [name, muted]),
+		UI.button(sound.reset)
+	]));
+	Vector<string> words = Runtime.args();
+	string folder = words.length > 1 ? words[1] : "";
+	AppKitWindow window = AppKitWindow.create("Sound", ThemeMode.Light);
+	try {
+		window.setContentSize(480.0, 400.0);
+		window.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Light);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 480.0, 400.0, 60.0, backend, ThemeMode.Light, 2.0, isApple = true, commands = commands);
+			try {
+				settings.mount(session.host);
+				session.sync();
+				backend.attachSession(session);
+				look(session, backend, device, volume, muted, name, folder.isEmpty ? "" : f"{folder}/settings-light.png");
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				look(session, backend, device, volume, muted, name, folder.isEmpty ? "" : f"{folder}/settings-dark.png");
+			} finally { session.close(); }
+		} finally { backend.close(); }
+	} finally { window.close(); }
+}
+"""
+
+NARROW = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// How the label and the control of the row of `control` lie, and how high the row is.
+string rowOf(UISession session, View control) {
+	Handle<View> row = session.tree.parentOf(control.handle);
+	Handle<View> label = session.tree.firstChildOf(row);
+	Rect text = session.host.layout.frame.rectOf(session.tree, label) || Rect();
+	Rect place = session.host.layout.frame.rectOf(session.tree, control.handle) || Rect();
+	Rect around = session.host.layout.frame.rectOf(session.tree, row) || Rect();
+	return f"{text.bottom <= place.y ? "above" : "beside"} {i64(place.x)}+{i64(place.width)} {i64(around.height)}";
+}
+
+string scrolled(UISession session, Handle<View> scroll, View control) {
+	session.sync();
+	Rect last = session.host.layout.frame.rectOf(session.tree, control.handle) || Rect();
+	Rect place = session.host.layout.frame.rectOf(session.tree, scroll) || Rect();
+	return f"{i64(place.height)} high, content {i64(session.tree.viewportContentHeightOf(scroll))}, scrolled {i64(session.tree.viewportScrollYOf(scroll))}, switch at {i64(last.y)}";
+}
+
+void main() {
+	UISession session = UISession.headless(480, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		View device = UI.picker(commands.choice("device", "Output Device", ["Speakers", "Headphones"]));
+		View volume = UI.slider(commands.number("volume", "Volume", 0.5));
+		View name = UI.textField(commands.text("name", "Name", "Studio"));
+		View muted = UI.toggle(commands.flag("muted", "Start Muted"));
+		State<bool> hasMore = State(true);
+		View more = UI.button(commands.action("reset", "Reset", () => {})).visible(hasMore.value);
+		View form = UI.form([UI.section("Sound", [device, volume, name, muted]), more]);
+		UI.window("Settings", 480, 400).body(form).mount(session.host);
+		Vector<f64> widths = [480.0, 250.0, 236.0, 180.0, 130.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 400.0));
+			session.sync();
+			Console.print(f"{width}: picker {rowOf(session, device)}, slider {rowOf(session, volume)}, field {rowOf(session, name)}, switch {rowOf(session, muted)}");
+		}
+		Handle<View> scroll = session.tree.firstChildOf(form.handle);
+		Console.print(f"high enough: {scrolled(session, scroll, muted)}");
+		session.dispatchEvent(UISyntheticEvent.Resize(480.0, 150.0));
+		Console.print(f"low: {scrolled(session, scroll, muted)}");
+		session.dispatchEvent(UISyntheticEvent.Scroll(scroll, 0.0, 1000.0));
+		Console.print(f"at the end: {scrolled(session, scroll, muted)}");
+		hasMore.value = false;
+		Console.print(f"a section less: {scrolled(session, scroll, muted)}");
+		session.dispatchEvent(UISyntheticEvent.Resize(480.0, 400.0));
+		Console.print(f"high again: {scrolled(session, scroll, muted)}");
+	} finally {
+		session.close();
+	}
+}
+"""
+
+
+class Form(test_stdlib_ui.UiProgram):
+    def test_a_row_stacks_before_a_word_breaks_and_a_high_form_scrolls(self):
+        self.assertEqual(self._run_ui_prog(NARROW), [
+            # How the control lies to its label, where it is and how wide, and the height of its row.
+            "480: picker beside 325+125 40, slider beside 223+227 36, field beside 223+227 40, switch beside 406+44 36",
+            "250: picker beside 95+125 48, slider beside 120+100 36, field beside 120+100 40, switch beside 176+44 36",
+            "236: picker above 30+125 62, slider beside 114+92 36, field beside 114+92 40, switch beside 162+44 36",
+            "180: picker above 30+120 62, slider above 30+120 58, field above 30+120 62, switch beside 106+44 48",
+            "130: picker above 30+70 80, slider above 30+70 58, field above 30+70 62, switch beside 56+44 118",
+            "480: picker beside 325+125 40, slider beside 223+227 36, field beside 223+227 40, switch beside 406+44 36",
+            "high enough: 400 high, content 400, scrolled 0, switch at 174",
+            "low: 150 high, content 294, scrolled 0, switch at 174",
+            "at the end: 150 high, content 294, scrolled 144, switch at 30",
+            "a section less: 150 high, content 224, scrolled 74, switch at 100",
+            "high again: 400 high, content 400, scrolled 0, switch at 174"])
+
+    @live_macos
+    def test_a_form_looks_as_in_the_settings_of_macos(self):
+        folder, made = self._build_ui_prog(SETTINGS)
+        self.addCleanup(folder.cleanup)
+        self.assertEqual(made.diagnostics, [])
+        done = subprocess.run([made.executable], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [
+            "window true, group true and another color true, round true",
+            "line between two rows true, up to true, none above the first true"] * 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

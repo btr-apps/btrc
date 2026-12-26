@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.System.Env;
-import Library.UI.Backends.{AppKitControls, AppKitInput, AppKitWake};
+import Library.UI.Backends.{AppKitControls, AppKitInput, AppKitLook, AppKitWake};
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
@@ -40,6 +40,12 @@ f64? refreshRateOf(NSScreen screen) {
 	} catch (IError ignored) {}
 }
 
+/// `watch` as the view that it is.
+NSView? viewOfWatch(UIAppearanceWatch watch) {
+	NSValue? wrapped = NSValue_valueWithNonretainedObject(watch);
+	return wrapped != null ? NSValue_nonretainedObjectValue(wrapped) : null;
+}
+
 /// Owned macOS `NSWindow` + `HostViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
 public class AppKitWindow {
 	private NSView? win;
@@ -48,6 +54,7 @@ public class AppKitWindow {
 	NSView? rootView;
 	private bool bgMode;
 	private UIWindowEvents? events = null;
+	private UIAppearanceWatch? watch = null;
 	public bool isClosed { get; private set; } = false;
 
 	private AppKitWindow(NSView window, @closes HostViewController controller, NSView rootView, bool backgroundMode) {
@@ -67,19 +74,13 @@ public class AppKitWindow {
 			throw PlatformError("BtrcUiFlippedView.init", -1);
 		}
 		NSView_setWantsLayer(rootView, true);
-		NSAppearance? app = appearanceForTheme(theme);
-		if (app != null) {
-			NSAppearanceCustomization_setAppearance(rootView, app);
-		}
 		HostViewController vc = HostViewController(() => {}, () => {});
 		NSView? w = null;
 		try {
 			NSViewController_setView(vc, rootView);
 			w = NSWindow_windowWithContentViewController(vc);
 			if (w != null) {
-				if (app != null) {
-					NSAppearanceCustomization_setAppearance(w, app);
-				}
+				NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
 				NSWindow_setTitle(w, makeAppKitString(title));
 				NSWindow_orderOut(w, null);
 			}
@@ -151,11 +152,13 @@ public class AppKitWindow {
 		}
 	}
 
-	/// Calls `changed` when the window has another size, or its display another scale or rate, and `scrolled` when one of the views of
-	/// `watchScrolls` has scrolled. Null ends that.
-	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null) {
+	/// Calls `changed` when the window has another size, or its display another scale or rate, `scrolled` when one of the views of
+	/// `watchScrolls` has scrolled, and `recolored` when macOS has another appearance or other colors. Null ends that.
+	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null) {
 		UIWindowEvents? before = self.events;
 		self.events = null;
+		self.watch?.close();
+		self.watch = null;
 		NSView? w = self.win;
 		if (before != null) {
 			try {
@@ -178,6 +181,10 @@ public class AppKitWindow {
 			quietly(changed);
 		}, (u64 _set) => {
 			quietly(changed);
+		}, (u64 _colors) => {
+			if (recolored != null) {
+				quietly(recolored);
+			}
 		}, (u64 _scrolled) => {
 			if (scrolled != null) {
 				quietly(scrolled);
@@ -191,6 +198,18 @@ public class AppKitWindow {
 		self.events = events;
 		NSWindow_setDelegate(w, events);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onDisplaysSet:"), NSApplicationDidChangeScreenParametersNotification(), null);
+		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onColorsSet:"), NSSystemColorsDidChangeNotification(), null);
+		NSView? root = self.rootView;
+		if (recolored != null && root != null) {
+			UIAppearanceWatch watch = UIAppearanceWatch(() => {
+				quietly(recolored);
+			});
+			self.watch = watch;
+			NSView? view = viewOfWatch(watch);
+			if (view != null) {
+				NSView_addSubview(root, view);
+			}
+		}
 	}
 
 	/// The number by which AppKit's events name the window.
@@ -258,18 +277,13 @@ public class AppKitWindow {
 		NSWindow_setTitle(w, makeAppKitString(title));
 	}
 
-	/// Applies `ThemeMode` appearance (`Aqua`, `DarkAqua`, or HighContrast) to the window and content view.
+	/// Shows the window and all its views in the appearance for `theme`.
 	public void setThemeMode(ThemeMode theme) {
 		NSView? w = self.win;
-		NSView? rv = self.rootView;
-		if (self.isClosed || w == null || rv == null) {
+		if (self.isClosed || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
-		NSAppearance? app = appearanceForTheme(theme);
-		if (app != null) {
-			NSAppearanceCustomization_setAppearance(w, app);
-			NSAppearanceCustomization_setAppearance(rv, app);
-		}
+		NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
 	}
 
 	/// Shows the window (`makeKeyAndOrderFront:` interactively, or `orderBack:` under `BTRC_GUI_BACKGROUND=1`).

@@ -25,6 +25,8 @@ public class View {
 	string caption = "";
 	/// Whether the view is a section of a form: its caption is a heading, and its children are rows of the form.
 	bool isSection = false;
+	/// Whether the view is shown, if the app has said so. A form hides the view's whole row with it.
+	@ui Function<bool()>? shownWhen = null;
 	f64 fixedWidth = 0.0;
 	f64 fixedHeight = 0.0;
 
@@ -124,6 +126,7 @@ public class View {
 
 	/// Shows the view only while `shown` is true. A hidden view takes no room.
 	public View visible(@lazy @ui Function<bool()> shown) {
+		self.shownWhen = shown;
 		return self.bind<bool>(shown, (host, node, now) => {
 			host.tree.setVisible(node, now);
 		});

@@ -6,7 +6,7 @@
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
@@ -47,17 +47,20 @@ class SystemFont {
 	const NSFont font;
 	/// How high one line of it is in a label.
 	const f64 lineHeight;
+	/// The room that a label leaves free on each side of its text.
+	const f64 margin;
 
 	SystemFont(TextFont wanted) {
-		NSFont? font = NSFont_systemFontOfSize(wanted.size);
+		NSFont? font = appKitFontOf(wanted);
 		NSView? label = NSTextField_labelWithString(makeAppKitString("x"));
 		if (font == null || label == null) {
-			throw PlatformError("NSFont.systemFontOfSize:", -1);
+			throw PlatformError("NSFont.preferredFontForTextStyle:options:", -1);
 		}
 		NSControl_setFont(label, font);
 		self.wanted = wanted;
 		self.font = font;
 		self.lineHeight = NSView_intrinsicContentSize(label).height;
+		self.margin = NSView_alignmentRectInsets(label).left;
 	}
 }
 
@@ -65,6 +68,7 @@ class SystemFont {
 class SetText {
 	const CTTypesetter breaks;
 	const f64 lineHeight;
+	const f64 margin;
 	/// How many UTF-16 units it has without the spaces that it ends with, which take no line of their own.
 	const i64 length;
 	/// Whether it ends with a line break, after which an empty line follows.
@@ -89,6 +93,7 @@ class SetText {
 		}
 		self.breaks = breaks;
 		self.lineHeight = font.lineHeight;
+		self.margin = font.margin;
 		self.length = i64(NSAttributedString_length(whole)) - spaces;
 		self.endsWithBreak = spaces == 0 && text.endsWith("\n");
 	}
@@ -153,8 +158,22 @@ struct LabelLook {
 	bool hasMenu = false;
 }
 
-/// Measures the texts of labels and buttons as AppKit shows them, and says how wide AppKit's labels are.
+/// How large a control is that has no size of its own.
+Size usualSizeOf(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.TextField, ControlKind.SearchField:
+			return Size(180.0, 24.0);
+		case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			return Size(140.0, 16.0);
+		default:
+			return Size(80.0, 24.0);
+	}
+}
+
+/// Measures the texts of labels as AppKit shows them, and says how wide AppKit's labels are. The controls know their sizes.
 class AppKitTextMeasurer implements ITextMeasurer {
+	/// Whose views it measures.
+	@weak AppKitBackend? backend = null;
 	private Vector<SystemFont> fonts = [];
 	private HandleMap<View, SetText> texts = HandleMap<View, SetText>();
 	private HandleMap<View, LabelLook> looks = HandleMap<View, LabelLook>();
@@ -181,8 +200,15 @@ class AppKitTextMeasurer implements ITextMeasurer {
 	/// macOS has no text size for all apps.
 	@ui public f64 textScale { get => 1.0; }
 
+	/// As large as AppKit's view likes to be with what it shows. One that has no width of its own, such as a field, gets the usual one.
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
-		return desktopControlSize(tree, control, (text, font) => extentOf(SetText(text, self.fontOf(font))));
+		Size usual = usualSizeOf(tree.kindOf(control));
+		NSView? view = self.backend?.viewOf(control);
+		if (view == null) {
+			return usual;
+		}
+		CGSize liked = NSView_intrinsicContentSize(view);
+		return Size(liked.width > 0.0 ? Math.ceil(liked.width) : usual.width, liked.height > 0.0 ? Math.ceil(liked.height) : usual.height);
 	}
 
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
@@ -200,20 +226,23 @@ class AppKitTextMeasurer implements ITextMeasurer {
 		return set.linesIn(width);
 	}
 
-	/// How wide AppKit's label is for a place of `width` by `height`: as wide as its longest line. AppKit draws a label again
-	/// for each new width, and this one stays the same until the text breaks at other places.
-	f64 widthFor(Handle<View> label, f64 width, f64 height) {
+	/// The frame of AppKit's label whose text is at `place`: as wide as its longest line, and the room that AppKit leaves beside it.
+	/// AppKit draws a label again for each new width, and this one stays the same until the text breaks at other places.
+	Rect frameFor(Handle<View> label, Rect place) {
 		SetText? set = self.texts[label];
-		LabelLook look = self.looks[label] || LabelLook();
-		if (set == null || self.isMirrored || look.isFilled || look.hasMenu) {
-			return width;
+		if (set == null) {
+			return place;
 		}
-		f64 inset = 2.0 * textInsetOf(ControlKind.Label);
-		i64 lines = set.linesIn(width - inset);
-		i64 room = i64(Math.floor(height / set.lineHeight));
+		Rect whole = Rect(place.x - set.margin, place.y, place.width + 2.0 * set.margin, place.height);
+		LabelLook look = self.looks[label] || LabelLook();
+		if (self.isMirrored || look.isFilled || look.hasMenu) {
+			return whole;
+		}
+		i64 lines = set.linesIn(place.width);
+		i64 room = i64(Math.floor(place.height / set.lineHeight));
 		// What is seen of a text that's cut depends on the width.
 		bool isCut = lines > (look.most > 0 ? Math.min(look.most, room) : room);
-		return isCut ? width : Math.min(width, set.longestIn(width - inset) + inset);
+		return isCut ? whole : Rect(whole.x, whole.y, Math.min(place.width, set.longestIn(place.width)) + 2.0 * set.margin, whole.height);
 	}
 
 	/// Takes the look of `label` after a change of `dirtyMask`, and lets go of a text that is another one now.

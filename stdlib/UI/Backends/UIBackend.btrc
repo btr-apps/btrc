@@ -16,7 +16,9 @@
 //!   puts its view back.
 //! - A slider calls `dispatchSlider` with `false` for each movement, and once with `true` at the end, which is one step of undo. The
 //!   end is when no finger is on it and the knob has come to rest: a system can let it glide on after the finger has left, as an
-//!   iPhone does for almost half a second. Such a backend calls `host.commitSlider()` in the first frame in which both are so.
+//!   iPhone does for almost half a second. Such a backend calls `host.commitSlider(node)` in the first frame in which both are so. Several
+//!   sliders can be dragged at once, one with each finger. A command that runs meanwhile ends all these drags first, each as a step
+//!   of its own, and a `commitSlider` that comes after that does nothing.
 //! - Scrolling: the system scrolls its own view, with its own momentum. The backend then gives the tree the new place with
 //!   `setViewportCamera` and calls `host.dispatchScroll`, at once and not after the gesture, or the rows stay empty. It never
 //!   answers a place that came from the system. `ScrollAxis` lets a system scroll a content that is longer than it can.
@@ -47,11 +49,15 @@
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
 //!   `session.measureAgain()`. It reads `formLook` again as well.
 //! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
-//!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows.
+//!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows. A `Form` fills
+//!   its place and has one `Viewport` in it, in which its sections scroll when they are higher. So the backend paints the ground on
+//!   the `Form`, and it's there too where the content ends or bounces. The layout puts a label above its control when the row is too
+//!   narrow for both. `FormLook.stacks` does that in every row, for a system that wants it for very large texts.
 //!
 //! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
-//! the system calls anything, since that takes a lock. Woken up, the loop calls `session.takeValues` of one of its windows, also
-//! while they are hidden and have no frames, and wakes itself again if that returns false.
+//! the system calls anything, since that takes a lock. Woken up, the loop calls `takeValues()` of `Tree/Values.btrc`, whatever windows
+//! there are, also while they are hidden and have no frames, and wakes itself again if that returns false. The function has to be woken
+//! too while the system has a loop of its own, as for an open menu.
 //!
 //! **Without threads**, as in a browser, `IUIApplication.run` also gives `MainThread.tellOfJobs` an object, whose `onJobGiven` is called
 //! for each job, also while the window rests. The system then calls `session.runJobs` with the display's next refresh as the deadline,
@@ -63,7 +69,7 @@
 //! what they reach never blocks.
 //!
 //! **Errors.** None goes through code of the system. A function that the system calls catches it and gives it to `session.report`.
-//! `showFrame`, `takeValues` and `followWindow` do that by themselves.
+//! `showFrame`, `takeValues` and `followWindow` do that by themselves. Without a session it goes to `tellOfError`.
 //!
 //! **The end.** A backend holds its session with `@weak`, and the session holds the backend. When the person closes the window, the
 //! backend calls `session.closeAtOnce()`, in the callback or soon after it, and lets go of its views. That waits for nothing: the
@@ -141,6 +147,7 @@ public interface IUIBackend {
 	void beginBatchArrange();
 
 	/// Updates one node's solved frame inside an open batch arrange transaction. The place is that in the window, not in the parent.
+	/// It's what the person sees of the control or of the text, without a shadow or a margin that the system's view has around it.
 	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
 
 	/// Commits the open batched geometry transaction.
