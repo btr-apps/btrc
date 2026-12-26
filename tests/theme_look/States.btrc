@@ -19,9 +19,15 @@ const i64 MOST_FRAMES = 40;
 const string HOVER = "hover";
 const string PRESSED = "pressed";
 const string FOCUS = "focus";
+/// Somebody types: a word of the first field is selected, and the others have the caret after a text that is longer than they are.
+const string TYPING = "typing";
+const string LONG_TEXT = "Songs for the first hour after midnight, and for the long way home ⌘⇧N";
+/// Between two presses that belong together, and between two that don't.
+const i64 SOON_NANOS = 100000000;
+const i64 LATER_NANOS = 2000000000;
 
 bool isState(string word) {
-	return word == HOVER || word == PRESSED || word == FOCUS;
+	return word == HOVER || word == PRESSED || word == FOCUS || word == TYPING;
 }
 
 /// The picture for `state`, or as nobody touches it if that is empty. Only one control can be in it at a time, so each is brought into it by itself, drawn, and copied into the picture of all.
@@ -42,6 +48,30 @@ Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 
 			}
 			first = first.isNone ? focused : first;
 			take(session, backend, focused, frame, all, scale);
+		}
+		return all;
+	}
+	if (state == TYPING) {
+		i64 nanos = LATER_NANOS;
+		bool isFirst = true;
+		for node in controlsIn(session) {
+			Rect? place = session.host.layout.frame.rectOf(session.tree, node);
+			ControlKind kind = session.tree.kindOf(node);
+			if (place == null || kind != ControlKind.TextField && kind != ControlKind.SearchField) {
+				continue;
+			}
+			Point middle = Point(place.x + Math.min(place.width / 2.0, 60.0), place.y + place.height / 2.0);
+			for (i64 press = 0; press < (isFirst ? 2 : 1); press += 1) {
+				backend.pointerDown(middle, nanos + press * SOON_NANOS);
+				backend.pointerUp(middle, nanos + press * SOON_NANOS);
+			}
+			if (!isFirst) {
+				backend.keyDown("End", nanos);
+				backend.typed(LONG_TEXT);
+			}
+			take(session, backend, node, frame, all, scale);
+			nanos += LATER_NANOS;
+			isFirst = false;
 		}
 		return all;
 	}

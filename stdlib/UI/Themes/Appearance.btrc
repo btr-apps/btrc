@@ -95,6 +95,9 @@ public class Appearance {
 		return self.person.lessMotion ? self.look(piece, part).faded(0.0) : self.shown(self.theme.leaving(piece, part), piece, part);
 	}
 
+	/// For how many seconds the caret is seen, and then not, or 0. It stands still for a person who wants less motion.
+	public f64 caretBeat { get => self.person.lessMotion ? 0.0 : self.theme.caretBeat; }
+
 	/// How many seconds `piece` keeps a look while it's busy, or 0.
 	public f64 beat(Piece piece, Part part) {
 		return self.theme.beat(piece, part);
@@ -102,6 +105,9 @@ public class Appearance {
 
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
 	public Move move(Change change, Piece piece, Part part, f64 distance) {
+		if (piece == Piece.Caret || piece == Piece.Selection) {
+			return piece == Piece.Caret && !self.person.lessMotion ? self.theme.caretMove : Move.none();
+		}
 		if (!self.person.lessMotion) {
 			return self.theme.move(change, piece, part, distance);
 		}
@@ -126,7 +132,7 @@ public class Appearance {
 		if (!self.person.boldText) {
 			return style;
 		}
-		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits);
+		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits, style.raised);
 	}
 
 	/// The color of a label for `role`, or null for that of the look that it lies on. A person who wants more contrast gets the look's.

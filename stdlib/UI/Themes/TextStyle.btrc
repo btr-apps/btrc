@@ -116,8 +116,10 @@ public struct TextStyle {
 	/// The size that the letters are drawn for, for a font with an axis for that. Null is the text's own size.
 	public const f64? cut;
 	public const bool hasEqualDigits;
+	/// How far each line is moved up from the middle of its place, in points, for a product whose texts aren't in the middle of a control.
+	public const f64 raised;
 
-	public TextStyle(Typeface? face, f64 size, f64 line, f64 weight = 400.0, f64 tracking = 0.0, f64 wordSpace = 0.0, f64? cut = null, bool hasEqualDigits = false) {
+	public TextStyle(Typeface? face, f64 size, f64 line, f64 weight = 400.0, f64 tracking = 0.0, f64 wordSpace = 0.0, f64? cut = null, bool hasEqualDigits = false, f64 raised = 0.0) {
 		self.face = face;
 		self.size = size;
 		self.line = line;
@@ -126,6 +128,7 @@ public struct TextStyle {
 		self.wordSpace = wordSpace;
 		self.cut = cut;
 		self.hasEqualDigits = hasEqualDigits;
+		self.raised = raised;
 	}
 
 	/// What a window that we draw has for `role`: the system's family with our sizes.

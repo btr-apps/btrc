@@ -8,6 +8,7 @@
 //!
 //! - `film`: the pictures of a film, in which a person uses some of the controls.
 //! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
+//! - `typing`: every field as it looks while somebody types into it, with a caret or with a word that is selected.
 //! - `contrast`: for a person who wants more contrast, in `SoMa-contrast.png`.
 //! - `large`: with texts one and a half times as large, in `SoMa-large-light.png`.
 
@@ -27,7 +28,7 @@ import Library.UI.View.{UI, View, Window};
 import ThemeLook.{Film, States};
 
 const f64 WIDTH = 640.0;
-const f64 HEIGHT = 600.0;
+const f64 HEIGHT = 760.0;
 const f64 SCALE = 2.0;
 
 Window controlsOf(Commands commands) {

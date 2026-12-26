@@ -19,7 +19,7 @@ TextStyle styleOf(Appearance appearance, Piece piece, TextFont font, Part part, 
 	TextStyle style = appearance.text(piece, font.role || Font.Body, TextUse.Control, part);
 	f64 size = font.role == null ? font.size : style.size;
 	f64 weight = font.role == null ? TextStyle.weightOf(font.weight) : style.weight;
-	return TextStyle(style.face, size * scale, style.line / style.size * size * scale, weight, style.tracking, style.wordSpace, style.cut, font.hasEqualDigits);
+	return TextStyle(style.face, size * scale, style.line / style.size * size * scale, weight, style.tracking, style.wordSpace, style.cut, font.hasEqualDigits, style.raised / style.size * size * scale);
 }
 
 /// Measures texts and controls for the layout.

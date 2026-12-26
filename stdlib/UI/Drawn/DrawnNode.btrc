@@ -9,6 +9,8 @@ struct Asked {
 	const Piece piece;
 	const Part part;
 	const OwnLook own;
+	/// Whether it's for a text on that part that is less important, or for one that isn't, and not for the part itself.
+	const bool? isQuiet = null;
 
 	/// Whether nothing is another one than in `before`, except for the size of the part or of the window.
 	bool differsInSizeFrom(Asked before) {
@@ -17,7 +19,7 @@ struct Asked {
 		part.height = before.part.height;
 		part.windowWidth = before.part.windowWidth;
 		part.windowHeight = before.part.windowHeight;
-		return Asked(self.piece, part, self.own) == before;
+		return Asked(self.piece, part, self.own, self.isQuiet) == before;
 	}
 }
 

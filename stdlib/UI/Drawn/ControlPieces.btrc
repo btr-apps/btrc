@@ -7,6 +7,10 @@ import Library.UI.Themes.{Appearance, Look, Part};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
+/// The parts of a field after its box.
+const i64 SELECTION_PART = 1;
+const i64 CARET_PART = 2;
+
 /// How far a slider or a progress bar is, from 0 to 1.
 f64 shareOf(ViewTree tree, Handle<View> node) {
 	if (tree.kindOf(node) == ControlKind.ProgressIndicator) {
@@ -31,8 +35,11 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 		return 1;
 	}
 	switch (tree.kindOf(node)) {
-		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker, ControlKind.Section:
+		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.Picker, ControlKind.Section:
 			return 1;
+		case ControlKind.TextField, ControlKind.SearchField:
+			// The box, what is selected and the caret. A field has the last two also when nobody types into it, so the number of its parts stays.
+			return CARET_PART + 1;
 		case ControlKind.Switch, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return 2;
 		case ControlKind.Slider:
@@ -68,10 +75,8 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 			return Piece.Dialog;
 		case ControlKind.Button, ControlKind.Disclosure:
 			return Piece.Button;
-		case ControlKind.TextField:
-			return Piece.Field;
-		case ControlKind.SearchField:
-			return Piece.SearchField;
+		case ControlKind.TextField, ControlKind.SearchField:
+			return at == SELECTION_PART ? Piece.Selection : at == CARET_PART ? Piece.Caret : tree.kindOf(node) == ControlKind.TextField ? Piece.Field : Piece.SearchField;
 		case ControlKind.Picker:
 			return Piece.Picker;
 		case ControlKind.Section:
