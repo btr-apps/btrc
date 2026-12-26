@@ -1,0 +1,323 @@
+//! Glass: how a piece of glass looks, in numbers, and the light that comes through it.
+//!
+//! A glass has no color of its own that could be laid over what's behind. It bends the picture at its edge, softens it, moves its
+//! brightness towards one end, and catches light along its rim. How strongly depends on how large the piece is: a small button stays
+//! clear, and a menu softens all that is behind it.
+//!
+//! Lengths are in points here, and colors are the stored numbers of sRGB.
+
+import Library.UI.Painter.Fill;
+import Library.UI.Painter.PaintMath;
+
+/// The numbers of one kind of glass: 21 vectors in a table that both painters read. The look of a part names a row of it and says how
+/// much of the bending, the softness and the light the part has, from 0 to 1.
+///
+/// "Large" below is a number too: 0 for a piece whose shorter side is `smallSide` or less, and 1 from `largeSide` on.
+public struct GlassRow {
+	/// What white behind the glass becomes, what black becomes, and how strong the colors stay. 1 keeps them as they are.
+	public f32 white;
+	public f32 black;
+	public f32 saturation;
+	/// How much of the picture's brightness a white ground keeps, for a small and for a large piece.
+	public f32 brightestSmall;
+	public f32 brightestLarge;
+	public f32 smallSide;
+	public f32 largeSide;
+	/// 0 bends straight towards the outline, and 1 towards the middle of the piece, so straight lines become arcs.
+	public f32 oval;
+	/// The edge shows what lies further inside: by `x` of the shorter side, `y` points at most, on a rim that is `z` of the shorter side
+	/// wide, `w` points at most.
+	public f32x4 inner;
+	/// The outermost points mirror what lies outside: from `x` of the shorter side away, `y` points at least, on a rim that is `z` of the
+	/// shorter side wide, `w` points at least.
+	public f32x4 outer;
+	/// How strong the mirrored picture is on the outline, how deep it goes, and by how much and how deep the edge looks outwards.
+	public f32x4 mirror;
+	/// The radius of the softness, and how much of it is seen in the middle of a large piece, near its rim, and on the outline.
+	public f32x4 soft;
+	/// The radius of a second softness, and how much of it is mixed in: only where it's lighter, only where it's darker, and everywhere.
+	public f32x4 wide;
+	/// Lies on what comes through, multiplied by its alpha.
+	public f32x4 veil;
+	/// Large pieces take color from a wide surrounding: the radius in parts of the shorter side, how strong it is for a large piece,
+	/// and what's left of that over a ground with a color of its own.
+	public f32x4 spill;
+	/// What white, black and the colors of that surrounding become.
+	public f32x4 spillFace;
+	/// How far the shadow lies below, its radius for a small and for a large piece, and how dark it is for a small one.
+	public f32x4 shadow;
+	/// How dark the shadow is for a large piece, how much of the matrix below is used, and how far red and blue are bent apart.
+	public f32x4 more;
+	/// A dark ring inside: how far it lies below the outline, how wide it is, its softness and how dark it is.
+	public f32x4 ring;
+	/// The light on the rim: how strong and how deep its core is, and how strong and how deep the rest.
+	public f32x4 rim;
+	/// The angle at which the light from above fades, in degrees, how strong the wide light is, and the angle where that ends.
+	public f32x4 rimTurn;
+	/// The line outside, at the sides: how strong, how wide, and how much stronger the colors beside it are. The last number is how much
+	/// light it takes away from what is there. At 0 it's plain black.
+	public f32x4 line;
+	/// What red, green and blue become, from red, green, blue and one.
+	public f32x4 tintRed;
+	public f32x4 tintGreen;
+	public f32x4 tintBlue;
+	/// The light in two of the corners and in the other two, and in `warm.w` how deep it goes.
+	public f32x4 warm;
+	public f32x4 cool;
+}
+
+/// How many vectors a glass has.
+public const i64 GLASS_VECTORS = 21;
+
+/// How bright a color is, for all that a glass does.
+f32 lightOf(f32x3 color) {
+	return dot(color, f32x3(0.2126, 0.7152, 0.0722));
+}
+
+/// How far the profile of a quarter of a circle bends at `depth`, where 1 is the end of the rim: 1 on the outline and 0 from there on.
+f32 bendAt(f32 depth) {
+	f32 left = clamp(1.0 - depth, 0.0, 1.0);
+	return 1.0 - sqrt(max(1.0 - left * left, 0.0));
+}
+
+/// A color as the glass shows it: its brightness goes from `black` to `white`, and what is brightest is held back.
+f32x3 facedAs(f32x3 color, f32 white, f32 black, f32 saturation, f32 brightest) {
+	f32 light = lightOf(color);
+	f32 plain = black + (white - black) * light;
+	f32 held = plain - (white - black) * (1.0 - brightest) * light * light;
+	return (f32x3(plain) + (color - f32x3(light)) * saturation) * (held / max(plain, 0.0001));
+}
+
+/// The outline of a piece that can melt into another one, in pixels of the window.
+struct GlassForm {
+	/// The middle, and how far it reaches to each side.
+	f32x4 box;
+	f32x4 corners;
+	/// The cosine and the sine of the turn, how continuous the corners are, and how near the other piece has to be to melt, or 0.
+	f32x4 turn;
+	/// The other piece, in the same way. It isn't turned.
+	f32x4 otherBox;
+	f32x4 otherCorners;
+}
+
+/// How far `pixel` is from this piece alone.
+f32 aloneAt(GlassForm form, f32x2 pixel) {
+	f32x2 away = pixel - form.box.xy;
+	f32x2 at = f32x2(away.x * form.turn.x + away.y * form.turn.y, away.y * form.turn.x - away.x * form.turn.y);
+	return boxDistance(at, form.box.zw, form.corners, form.turn.z);
+}
+
+f32 otherAt(GlassForm form, f32x2 pixel) {
+	return boxDistance(pixel - form.otherBox.xy, form.otherBox.zw, form.otherCorners, form.turn.z);
+}
+
+/// How far `pixel` is from both pieces, as if they were one drop where they are near each other.
+f32 meltedAt(GlassForm form, f32x2 pixel) {
+	f32 own = aloneAt(form, pixel);
+	f32 reach = form.turn.w;
+	if (reach <= 0.0) {
+		return own;
+	}
+	f32 other = otherAt(form, pixel);
+	f32 near = max(reach - abs(own - other), 0.0) / reach;
+	return min(own, other) - near * near * reach * 0.25;
+}
+
+/// Where the outline is nearest to `pixel`, as a direction away from the piece. `oval` turns it towards the middle of the piece.
+f32x2 outwardAt(GlassForm form, f32x2 pixel, f32 oval) {
+	f32 across = meltedAt(form, pixel + f32x2(0.5, 0.0)) - meltedAt(form, pixel - f32x2(0.5, 0.0));
+	f32 down = meltedAt(form, pixel + f32x2(0.0, 0.5)) - meltedAt(form, pixel - f32x2(0.0, 0.5));
+	f32x2 outward = f32x2(across, down);
+	outward = outward / max(length(outward), 0.0001);
+	if (oval <= 0.0) {
+		return outward;
+	}
+	f32x2 middle = (pixel - form.box.xy) / max(form.box.zw * form.box.zw, f32x2(0.0001));
+	f32x2 mixed = mix(outward, middle / max(length(middle), 0.000001), oval);
+	return mixed / max(length(mixed), 0.0001);
+}
+
+/// What a pixel of a glass needs to know before it can read what's behind.
+struct GlassPlace {
+	/// The place that is seen through the pixel, and how far the bending has moved it.
+	f32x2 through;
+	f32x2 moved;
+	/// The place outside that the rim mirrors, and how strong the mirrored picture is.
+	f32x2 mirrored;
+	f32 mirror;
+	/// How much of the softness is seen.
+	f32 soft;
+	/// The place that the wide surrounding is read at, and its radius in pixels.
+	f32x2 spill;
+	f32 spillRadius;
+	/// Where the ground beside the outline is read, which decides how dark the line outside is.
+	f32x2 beside;
+	/// Away from the piece.
+	f32x2 outward;
+	/// How far the pixel is from the outline, in pixels.
+	f32 distance;
+	/// From 0 for a small piece to 1 for a large one.
+	f32 large;
+}
+
+/// `shorter` is the shorter side of the piece in points, `scale` how many pixels a point has, and `bend` and `soft` how much of both
+/// the part has.
+GlassPlace glassPlaceOf(GlassRow glass, GlassForm form, f32x2 pixel, f32 shorter, f32 scale, f32 bend, f32 soft) {
+	f32 distance = meltedAt(form, pixel);
+	f32x2 outward = outwardAt(form, pixel, glass.oval);
+	f32 depth = max(-distance / scale, 0.0);
+	f32 large = clamp((shorter - glass.smallSide) / max(glass.largeSide - glass.smallSide, 0.001), 0.0, 1.0);
+	f32 inner = min(shorter * glass.inner.x, glass.inner.y) * bendAt(depth / max(min(shorter * glass.inner.z, glass.inner.w), 0.001));
+	f32 wide = glass.mirror.z * bendAt(depth / max(glass.mirror.w, 0.001));
+	f32 outer = max(shorter * glass.outer.x, glass.outer.y) * bendAt(depth / max(max(shorter * glass.outer.z, glass.outer.w), 0.001));
+	f32 nearRim = mix(glass.soft.w, glass.soft.z * large, clamp(depth, 0.0, 1.0));
+	f32 far = clamp((depth - 1.0) / max(shorter * 0.5 - 1.0, 1.0), 0.0, 1.0);
+	f32 seen = depth < 1.0 ? nearRim : mix(glass.soft.z * large, glass.soft.y * large, far);
+	f32 spill = shorter * glass.spill.x;
+	return GlassPlace(
+		pixel + outward * (wide * bend * scale),
+		outward * (-inner * bend * scale),
+		pixel + outward * (outer * bend * scale),
+		glass.mirror.x * bend * clamp(1.0 - depth / max(glass.mirror.y, 0.001), 0.0, 1.0),
+		seen * soft,
+		pixel + outward * (spill * bendAt(depth / max(spill, 0.001)) * bend * scale),
+		spill * scale,
+		pixel + outward * (0.75 * scale),
+		outward,
+		distance,
+		large,
+	);
+}
+
+/// What comes through at one place: the sharp picture, the soft one and the wide one, which only makes it lighter or darker where the
+/// glass says so.
+f32x3 softenedAs(GlassRow glass, f32x3 sharp, f32x3 soft, f32x3 wide, f32 softness, f32 share) {
+	f32x3 seen = mix(sharp, soft, softness);
+	seen = mix(seen, max(seen, wide), glass.wide.y * share);
+	seen = mix(seen, min(seen, wide), glass.wide.z * share);
+	return mix(seen, wide, glass.wide.w * share);
+}
+
+/// How strongly the light from above and below reaches a side of the outline that faces `outward`: the angle in degrees, and from 0 to 1
+/// how much the side is one of the two at the left and right.
+f32x2 sideAt(GlassRow glass, f32x2 outward) {
+	f32 angle = atan2(abs(outward.x), abs(outward.y)) * 57.29578;
+	f32 part = angle / (glass.line.w > 0.0 ? f32(50.0) : f32(62.0));
+	return f32x2(angle, 1.0 - exp(-part * part * part * part));
+}
+
+/// The color inside of the glass, from what comes `through` it and from the `spill` of its surrounding. `light` is how much of the light
+/// the part has, and `share` how much of all that changes the color.
+f32x3 glassInside(GlassRow glass, GlassForm form, GlassPlace place, f32x2 pixel, f32x3 through, f32x3 spill, f32 scale, f32 light, f32 share) {
+	f32 depth = max(-place.distance / scale, 0.0);
+	f32x3 color = facedAs(through, glass.white, glass.black, glass.saturation, mix(glass.brightestSmall, glass.brightestLarge, place.large));
+	color = color * (1.0 - glass.veil.w) + glass.veil.xyz;
+	f32 spilled = glass.spill.y * place.large;
+	if (spilled > 0.0) {
+		f32 own = max(color.x, max(color.y, color.z)) - min(color.x, min(color.y, color.z));
+		color = mix(color, facedAs(spill, glass.spillFace.x, glass.spillFace.y, glass.spillFace.z, 1.0), spilled * mix(1.0, glass.spill.z, smoothstep(0.0, 0.25, own)));
+	}
+	f32 tinted = glass.more.y;
+	if (tinted > 0.0) {
+		f32x4 whole = f32x4(color.x, color.y, color.z, 1.0);
+		color = mix(color, clamp(f32x3(dot(glass.tintRed, whole), dot(glass.tintGreen, whole), dot(glass.tintBlue, whole)), f32x3(0.0), f32x3(1.0)), tinted);
+	}
+	color = mix(through, color, share);
+	// The dark ring inside, which lies a little lower than the outline.
+	f32 ringed = meltedAt(form, pixel - f32x2(0.0, glass.ring.x * scale)) / scale;
+	f32 ringSigma = max(glass.ring.z, 0.05);
+	color *= 1.0 - glass.ring.w * light * (blurredEdge(ringed - glass.ring.y * 0.5, ringSigma) - blurredEdge(ringed + glass.ring.y * 0.5, ringSigma));
+	// The light on the rim comes from above and from below, and gives more color too.
+	f32x2 side = sideAt(glass, place.outward);
+	f32x3 lit = f32x3(dot(color, f32x3(1.120, -0.189, -0.019)), dot(color, f32x3(-0.056, 0.987, -0.019)), dot(color, f32x3(-0.056, -0.189, 1.157))) + f32x3(0.147) - color;
+	lit = mix(lit, lit * f32x3(0.0, 0.7, 1.0), tinted);
+	f32 near = side.x / max(glass.rimTurn.x, 0.001);
+	f32 turn = (1.0 - glass.rimTurn.y) * exp(-near * near) + glass.rimTurn.y * max(1.0 - side.x / max(glass.rimTurn.z, 0.001), 0.0);
+	f32 rim = turn * light * (glass.rim.x * max(1.0 - depth / max(glass.rim.y, 0.001), 0.0) + glass.rim.z * exp(-depth / max(glass.rim.w, 0.001)));
+	f32 before = lightOf(color);
+	f32x3 stronger = (color - f32x3(before)) * (glass.line.z * light) + f32x3(0.02 * glass.line.z * light);
+	color = color + lit * rim + stronger * (side.y * max(1.0 - depth / 0.9, 0.0));
+	if (glass.warm.w > 0.0) {
+		f32 corner = 2.0 * place.outward.x * place.outward.y;
+		f32 deep = depth / glass.warm.w;
+		color += (corner > 0.0 ? glass.warm.xyz : glass.cool.xyz) * (abs(corner) * exp(-deep * deep) * light);
+	}
+	return clamp(color, f32x3(0.0), f32x3(1.0));
+}
+
+/// What lies around the glass: its shadow, and at the sides a thin line. It's multiplied by its alpha. `beside` is the ground next to the
+/// outline, and `below` the one at the pixel.
+f32x4 glassAround(GlassRow glass, GlassForm form, GlassPlace place, f32x2 pixel, f32x3 beside, f32x3 below, f32 scale, f32 light) {
+	bool isTaking = glass.line.w > 0.0;
+	f32 side = sideAt(glass, place.outward).y;
+	f32 radius = mix(glass.shadow.y, glass.shadow.z, place.large) * scale;
+	f32 shade = mix(glass.shadow.w, glass.more.x, place.large) * light * blurredEdge(meltedAt(form, pixel - f32x2(0.0, glass.shadow.x * scale)), radius);
+	f32 width = max(glass.line.y * scale, 0.5);
+	f32 line = glass.line.x * light * clamp(1.1 - abs(place.distance - width * 0.5) / width, 0.0, 1.0);
+	line *= isTaking ? side : mix(0.12, 1.0, side) * mix(1.0, 0.42, smoothstep(0.35, 0.95, lightOf(beside)));
+	f32x3 rimmed = isTaking ? max(below - (f32x3(1.0) + below) * glass.line.w, f32x3(0.0)) * line : f32x3(0.0);
+	return f32x4(rimmed.x, rimmed.y, rimmed.z, 1.0 - (1.0 - shade) * (1.0 - line));
+}
+
+/// How far the shadow of a glass reaches beyond its box, in points.
+f32 glassReach(GlassRow glass, f32 shorter) {
+	f32 large = clamp((shorter - glass.smallSide) / max(glass.largeSide - glass.smallSide, 0.001), 0.0, 1.0);
+	return abs(glass.shadow.x) + SHADOW_REACH * mix(glass.shadow.y, glass.shadow.z, large) + glass.line.y;
+}
+
+/// The numbers of a look that a material reads.
+struct MaterialLook {
+	f32 blur;
+	f32 saturation;
+	f32 bend;
+	f32 light;
+	f32 noise;
+	/// How near the other piece has to be to melt with this one, in points. 0 if there is none.
+	f32 melts;
+	/// How many pixels a point has in this part.
+	f32 scale;
+}
+
+/// The outline of the piece that `fill` draws, and of the `other` one.
+GlassForm glassFormOf(Fill fill, MaterialLook look, PartPlace other, f32x4 otherCorners) {
+	f32x4 otherBox = f32x4(other.middle.x, other.middle.y, other.half.x, other.half.y);
+	return GlassForm(fill.box, fill.corners, f32x4(fill.turn.x, fill.turn.y, fill.edgeForm.w, look.melts * look.scale), otherBox, fittedCorners(otherCorners * other.scale, other.half));
+}
+
+/// Whether `pixel` is drawn by the other piece. Of two pieces that melt, each draws the pixels that are nearer to it.
+bool isOthers(GlassForm form, f32x2 pixel) {
+	return form.turn.w > 0.0 && otherAt(form, pixel) < aloneAt(form, pixel);
+}
+
+/// The shorter side of a piece in points. Between two pieces that melt it goes over from one to the other.
+f32 shorterAt(GlassForm form, f32x2 pixel, f32 scale) {
+	f32 own = 2.0 * min(form.box.z, form.box.w) / scale;
+	if (form.turn.w <= 0.0) {
+		return own;
+	}
+	f32 other = 2.0 * min(form.otherBox.z, form.otherBox.w) / scale;
+	return mix(other, own, clamp(0.5 + 0.5 * (otherAt(form, pixel) - aloneAt(form, pixel)) / form.turn.w, 0.0, 1.0));
+}
+
+/// A color with a grain that stays where it is on the screen.
+f32x3 grained(f32x3 color, f32x2 pixel, f32 noise) {
+	f32 grain = fract(52.982918 * fract(dot(floor(pixel), f32x2(0.06711056, 0.00583715))));
+	return mix(color, f32x3(grain), noise);
+}
+
+/// What a material shows that only blurs.
+f32x3 plainMaterial(f32x3 soft, f32 saturation) {
+	f32 light = lightOf(soft);
+	return clamp(f32x3(light) + (soft - f32x3(light)) * saturation, f32x3(0.0), f32x3(1.0));
+}
+
+/// A box on a material that shows `inside`, and that has `covered` of the pixel. The ground and all that is over it lie on the material.
+f32x4 onMaterial(Fill fill, f32x2 pixel, f32 shaped, f32 covered, f32x3 inside) {
+	f32x2 at = turnedBack(pixel - fill.box.xy, fill.turn.xy);
+	return boxColor(fill, at, shaped, covered, blended(blendOf(fill), groundAt(fill, at), f32x4(inside.x, inside.y, inside.z, 1.0)));
+}
+
+/// How much of a pixel the clip of the group and the opacity of the part leave.
+f32 shownAt(Fill fill, f32x2 pixel) {
+	return coverageAt(boxDistance(pixel - fill.clip.xy, fill.clip.zw, fill.clipCorners, 0.0)) * fill.turn.w;
+}

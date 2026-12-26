@@ -14,6 +14,8 @@ const f64 BOLDER = 200.0;
 const f64 HEAVIEST = 900.0;
 /// How strong a sign that something is busy is at every second beat, for a person who wants less motion.
 const f64 BUSY_OPACITY = 0.5;
+/// What can't be used, with more contrast: 7.4 to black, and clearly darker than the texts and lines that can be used.
+const Color CONTRAST_DISABLED = Color(154, 154, 154, 255);
 /// How strong the layer behind a dialog is with more contrast.
 const f64 CONTRAST_SHADE = 0.8;
 
@@ -33,6 +35,9 @@ const f64 CONTRAST_SHADE = 0.8;
 public class Appearance {
 	public const DrawnTheme theme;
 	public const Person person;
+	/// Whether the theme has a frame for what has the focus, instead of a ring for each control. It's asked once, so that a control keeps the
+	/// number of its parts.
+	public const bool hasFocusFrame;
 	/// The colors by `Ink` that the person has chosen for more contrast, or nothing for those of the theme.
 	private const Vector<Color> chosen = [];
 
@@ -40,6 +45,12 @@ public class Appearance {
 	public Appearance(DrawnTheme theme, Person person, IUIBackend? system = null) {
 		self.theme = theme;
 		self.person = person;
+		Part part = theme.part(Piece.Focus, 100.0);
+		part.around = Piece.Button;
+		part.isFocused = true;
+		part.isFocusFromKeys = true;
+		Look frame = theme.look(Piece.Focus, part);
+		self.hasFocusFrame = frame.edge != null || frame.line != null || frame.ring != null || frame.innerRing != null || frame.ground != null;
 		if (person.moreContrast && system != null) {
 			for (u8 ink = 0; ink <= u8(Ink.Selection); ink += 1) {
 				self.chosen.push(system.colorOf(Ink(ink)));
@@ -86,6 +97,9 @@ public class Appearance {
 		return self.person.lessMotion ? self.look(piece, part).faded(0.0) : self.shown(self.theme.leaving(piece, part), piece, part);
 	}
 
+	/// For how many seconds the caret is seen, and then not, or 0. It stands still for a person who wants less motion.
+	public f64 caretBeat { get => self.person.lessMotion ? 0.0 : self.theme.caretBeat; }
+
 	/// How many seconds `piece` keeps a look while it's busy, or 0.
 	public f64 beat(Piece piece, Part part) {
 		return self.theme.beat(piece, part);
@@ -93,6 +107,9 @@ public class Appearance {
 
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
 	public Move move(Change change, Piece piece, Part part, f64 distance) {
+		if (piece == Piece.Caret || piece == Piece.Selection) {
+			return piece == Piece.Caret && !self.person.lessMotion ? self.theme.caretMove : Move.none();
+		}
 		if (!self.person.lessMotion) {
 			return self.theme.move(change, piece, part, distance);
 		}
@@ -117,7 +134,7 @@ public class Appearance {
 		if (!self.person.boldText) {
 			return style;
 		}
-		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits);
+		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits, style.raised);
 	}
 
 	/// The color of a label for `role`, or null for that of the look that it lies on. A person who wants more contrast gets the look's.
@@ -137,10 +154,15 @@ public class Appearance {
 		if (part.isHighContrast) {
 			return self.contrasted(look, piece, part);
 		}
-		if (!self.person.lessTransparency) {
-			return look;
-		}
 		Look next = look;
+		if (!self.person.lessTransparency) {
+			if (look.ground.material.glass != null) {
+				// A glass has a line and a shadow of its own. Those of the look are for the surface that stands in for it.
+				next.edge = null;
+				next.depth = null;
+			}
+			return next;
+		}
 		next.ground = solid(look.ground);
 		Blend blend = look.over.blend || Blend.Over;
 		// What only changes the colors behind the glass has nothing to change on a solid ground.
@@ -180,7 +202,9 @@ public class Appearance {
 			next.line = Edge(next.text, Math.max(divider.width, 1.0), divider.side, divider.gap, divider.span, divider.inset);
 		}
 		// The line around a field says by itself that it has the focus.
-		if (part.isFocused && piece != Piece.Field && piece != Piece.SearchField) {
+		Piece control = piece == Piece.Focus ? part.around : piece;
+		bool isFrame = piece == Piece.Focus || !self.hasFocusFrame;
+		if (part.isFocused && isFrame && control != Piece.Field && control != Piece.SearchField) {
 			next.innerRing = Edge(self.paint(Ink.Canvas, part), CONTRAST_INNER_RING, EdgeSide.Outside);
 			next.ring = Edge(self.paint(Ink.TextPrimary, part), CONTRAST_RING, EdgeSide.Outside, CONTRAST_INNER_RING);
 		}
@@ -197,6 +221,9 @@ public class Appearance {
 	}
 
 	private Paint paint(Ink ink, Part part) {
+		if (ink == Ink.TextSecondary && !part.isEnabled && self.chosen.isEmpty) {
+			return Paint.flat(CONTRAST_DISABLED);
+		}
 		return Paint.flat(self.chosen.isEmpty ? part.ink(ink) : self.chosen[i64(ink)]);
 	}
 }

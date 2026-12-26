@@ -1,6 +1,7 @@
 //! What a surface is painted with, what's at its edge, and what lies below it.
 
 import Library.Image.Color;
+import Library.UI.Themes.Glass;
 
 /// `color` with `amount` of its strength, from 0 to 1.
 public Color faded(Color color, f64 amount) {
@@ -13,22 +14,24 @@ public enum Blend : u8 { Over = 0, Add = 1, Take = 2, Luminosity = 3, Hue = 4 }
 
 /// How a surface treats what's behind it. Its numbers may depend on the size of the part, so a theme makes one for each `Part`.
 public struct Material {
-	/// The radius of the blur, in points.
+	/// The radius of the blur, in points. For a `glass`, how much of its softness is there, from 0 to 1.
 	public const f64 blur;
 	/// Lies over what's behind.
 	public const Color tint;
 	/// Stands in for the whole material when the person wants no transparency, and where nothing can be read from behind.
 	public const Color solid;
-	/// How strong the colors behind are: 1 keeps them, and 0 is gray.
+	/// How strong the colors behind are: 1 keeps them, and 0 is gray. For a `glass`, how much of its own colors is there.
 	public const f64 saturation;
 	/// How strong the grain is, from 0 to 1.
 	public const f64 noise;
-	/// How far the edge bends what's behind, in points.
+	/// How much of the bending of a `glass` is there, and how much of its light, its shadow and its line, from 0 to 1. So a plain surface can
+	/// turn into a glass and back.
 	public const f64 bend;
-	/// How bright the light on the edge is. 0 is none.
 	public const f64 light;
+	/// The kind of glass, or null for a material that only blurs.
+	public const Glass? glass;
 
-	public Material(f64 blur, Color tint, Color solid, f64 saturation = 1.0, f64 noise = 0.0, f64 bend = 0.0, f64 light = 0.0) {
+	public Material(f64 blur, Color tint, Color solid, f64 saturation = 1.0, f64 noise = 0.0, f64 bend = 0.0, f64 light = 0.0, Glass? glass = null) {
 		self.blur = blur;
 		self.tint = tint;
 		self.solid = solid;
@@ -36,6 +39,12 @@ public struct Material {
 		self.noise = noise;
 		self.bend = bend;
 		self.light = light;
+		self.glass = glass;
+	}
+
+	/// A piece of `glass`, with all that it has. `tint` lies over it.
+	public static Material of(Glass glass, Color solid, Color tint = Color.transparent) {
+		return Material(1.0, tint, solid, bend = 1.0, light = 1.0, glass = glass);
 	}
 }
 
@@ -91,7 +100,8 @@ public struct Paint {
 		Color? middle = self.middle;
 		return Paint(
 			faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.start, middle == null ? null : faded(middle, amount), self.middleAt, self.isBand, self.spot,
-			self.material, self.blend);
+			self.material, self.blend,
+		);
 	}
 }
 

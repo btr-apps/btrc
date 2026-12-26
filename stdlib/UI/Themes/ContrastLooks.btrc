@@ -6,7 +6,7 @@ import Library.UI.Themes.Part;
 
 /// The colors of one piece in one state, by what they're for. Null is no ground, or no line. In a contrast theme `Canvas` is the window and
 /// `Surface` a button, `TextPrimary` is on both, `Accent` is what is chosen with `AccentForeground` on it, and what is disabled has
-/// `TextSecondary`.
+/// `TextSecondary`, for which `Appearance` takes a darker gray unless the system says a color.
 struct ContrastLook {
 	const Ink? ground;
 	const Ink text;
@@ -51,10 +51,13 @@ ContrastLook contrastLookOf(Piece piece, Part part) {
 				return ContrastLook(null, Ink.TextSecondary, null);
 			}
 			return part.isOn || !isRest ? ContrastLook(Ink.Accent, Ink.AccentForeground, null) : ContrastLook(null, part.role == Role.Danger ? Ink.Danger : Ink.TextPrimary, null);
-		case Piece.Header:
+		case Piece.Header, Piece.Focus:
 			return ContrastLook(null, Ink.TextPrimary, null);
-		case Piece.Divider:
+		case Piece.Divider, Piece.Caret:
 			return ContrastLook(Ink.TextPrimary, Ink.TextPrimary, null);
+		case Piece.Selection:
+			// The letters on it keep their color, so it's a line around them.
+			return ContrastLook(null, Ink.TextPrimary, Ink.TextPrimary);
 		case Piece.Window, Piece.Shade:
 			return ContrastLook(Ink.Canvas, Ink.TextPrimary, null);
 		case Piece.Menu, Piece.Bar, Piece.Sidebar, Piece.Card, Piece.Popover, Piece.Dialog, Piece.Tooltip, Piece.Message:
@@ -83,8 +86,8 @@ ContrastLook contrastButton(Part part, ContrastState state) {
 		return ContrastLook(Ink.AccentForeground, Ink.Accent, Ink.Accent);
 	}
 	Ink text = part.role == Role.Danger ? Ink.Danger : Ink.TextPrimary;
-	// A quiet button has no line until somebody touches it.
-	return part.role == Role.Quiet ? ContrastLook(null, text, null) : ContrastLook(Ink.Surface, text, text);
+	// A quiet button has no line until somebody touches it. Only on a picture it needs a ground at once.
+	return part.role == Role.Quiet ? ContrastLook(part.place == Place.Picture ? Ink.Surface : null, text, null) : ContrastLook(Ink.Surface, text, text);
 }
 
 /// The box of a checkbox, a radio button or a switch, with the mark that's in it as its text.
