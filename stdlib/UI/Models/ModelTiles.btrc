@@ -304,7 +304,7 @@ ModelScene sceneOf(ModelMotion motion, ModelLight light, i32 width, i32 height) 
 	f32x4[3] seen = [f32x4(cy, 0.0, sy, 0.0), f32x4(sp * sy, cp, -sp * cy, -cp * camera.lift), f32x4(-cp * sy, sp, cp * cy, -sp * camera.lift)];
 	f32 across = camera.distance / camera.half;
 	f32x4 lens = f32x4(across, across * f32(width) / f32(height), camera.distance, f32(width) / camera.half);
-	f32x4 eye = f32x4(-cp * sy * camera.distance, sp * camera.distance + camera.lift, cp * cy * camera.distance, joints[0].y.w);
+	f32x4 eye = f32x4(-cp * sy * camera.distance, sp * camera.distance + camera.lift, cp * cy * camera.distance, 0.0);
 	return ModelScene(joints, drives, seen, lightView(light.lamp.xyz), lightView(f32x3(0.0, 1.0, 0.0)), lens, eye, light);
 }
 

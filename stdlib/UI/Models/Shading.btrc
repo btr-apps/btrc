@@ -46,7 +46,7 @@ public struct ModelScene {
 	/// How much a unit is of the picture's half width and half height at the distance 1, how far away the camera is, and how many pixels a
 	/// unit has.
 	public f32x4 lens;
-	/// Where the camera is, and in `w` how high the model is above the floor.
+	/// Where the camera is, and nothing in `w`.
 	public f32x4 eye;
 	public ModelLight light;
 }
@@ -162,6 +162,16 @@ f32 skyAt(Texture2D<f32> lit, f32x3 at, f32x3 normal, f32x2 turn, f32 radius) {
 	return open / 16.0;
 }
 
+/// How near things are above a place on the floor, from 0 to 1: 1 is where something stands on it.
+f32 standingOn(Texture2D<f32> lit, f32x3 at, f32x2 turn, f32 radius, f32 depthOfUnit) {
+	f32 near = 0.0;
+	for (u32 n = 0; n < 16; n += 1) {
+		f32 height = (at.z - nearest(lit, at.xy + disc(n, turn, radius), 1)) / depthOfUnit;
+		near += height < 0.01 ? f32(0.0) : exp(height * -7.0);
+	}
+	return near / 16.0;
+}
+
 /// Another turn of the disc for each pixel, so that its 16 places don't show. Four pixels of it become one.
 f32x2 discTurn() {
 	f32x4 at = GPU.pixelPosition();
@@ -230,9 +240,9 @@ f32x3 developed(f32x3 light) {
 	f32x3 skyNormal = onRows(scene.skyView[0], scene.skyView[1], scene.skyView[2], way) * (2.0 * LIT_HALF);
 	f32 facing = max(dot(n, toLamp), 0.0);
 	f32 open = facing > 0.0 ? lampAt(lit, fromLamp, lampNormal, turn, 0.22, 0.045) : f32(0.0);
-	// A wall sees half of the sky at most, and what looks down sees none.
+	// A wall sees half of the sky at most. What looks down gets its light from the floor, however much is above it.
 	f32 around = clamp(skyAt(lit, fromSky, skyNormal, turn, 0.07) / clamp(0.5 + 0.5 * n.y, 0.35, 1.0), 0.0, 1.0);
-	f32 sky = 0.25 + 0.75 * around;
+	f32 sky = 0.25 + 0.75 * mix(0.8, around, oneIn(-0.6, 0.1, n.y));
 
 	f32 sheen = 0.0;
 	if (part.axis.w == 1.0) {
@@ -250,10 +260,11 @@ f32x3 developed(f32x3 light) {
 		// Light is drawn out across the rings: it shows where a ring lies across the way between a light and the eye.
 		f32 first = dot(ringWay, h);
 		f32 second = dot(ringWay, normalize(f32x3(0.55, 0.62, 0.40) + toEye));
-		sheen = pow(max(1.0 - first * first, 0.0), 40.0) + 0.55 * pow(max(1.0 - second * second, 0.0), 60.0);
+		// Metal is brushed, so its light is drawn out wider than on the grooves of a record.
+		sheen = pow(max(1.0 - first * first, 0.0), mix(40.0, 4.0, metal)) + 0.55 * pow(max(1.0 - second * second, 0.0), mix(60.0, 9.0, metal));
 		// Rings that are finer than a pixel don't show one by one.
 		rough += 0.08 * sin(radius * 200.0) * oneIn(50.0, 130.0, scene.lens.w);
-		color = metal > 0.5 ? color * (0.55 + 0.70 * sheen) : color + f32x3(0.10, 0.10, 0.11) * (sheen * facing * open);
+		color = metal > 0.5 ? color * (0.50 + 0.70 * sheen + 0.10 * noise(f32x2(radius * 90.0, 1.0))) : color + f32x3(0.10, 0.10, 0.11) * (sheen * facing * open);
 	}
 	if (part.moves.y >= 0.0) {
 		u32 drive = u32(part.moves.y);
@@ -299,9 +310,9 @@ f32x3 developed(f32x3 light) {
 	f32x4 way = f32x4(0.0, 1.0, 0.0, 0.0);
 	f32x3 lampNormal = onRows(scene.lampView[0], scene.lampView[1], scene.lampView[2], way) * (2.0 * LIT_HALF);
 	f32 open = lampAt(lit, onRows(scene.lampView[0], scene.lampView[1], scene.lampView[2], place), lampNormal, turn, 0.6, 0.10);
-	f32 near = 1.0 - skyAt(lit, onRows(scene.skyView[0], scene.skyView[1], scene.skyView[2], place), f32x3(0.0, 0.0, -1.0), turn, 0.045);
+	f32 near = standingOn(lit, onRows(scene.skyView[0], scene.skyView[1], scene.skyView[2], place), turn, 0.045, abs(scene.skyView[2].y));
 	f32 reach = length(f32x2(at.world.x * 0.8, at.world.z));
-	f32 dark = ((1.0 - open) * 0.30 + near * 0.55 * exp(-5.0 * scene.eye.w)) * (1.0 - oneIn(0.6, FLOOR_REACH, reach));
+	f32 dark = ((1.0 - open) * 0.30 + near * 0.75) * (1.0 - oneIn(0.6, FLOOR_REACH, reach));
 	return f32x4(0.0, 0.0, 0.0, clamp(dark * scene.light.room.z, 0.0, 1.0));
 }
 

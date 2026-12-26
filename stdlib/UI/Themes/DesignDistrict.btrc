@@ -14,6 +14,7 @@ const Tone RAISED = Tone(0xFFFFFFFF, 0x191919FF);
 const Tone HOVER = Tone(0xF7F7F7FF, 0x222222FF);
 const Tone FILL = Tone(0xF2F2F2FF, 0x222222FF);
 const Tone FILL_HOVER = Tone(0xEBEBEBFF, 0x3F3F3FFF);
+const Tone CHOSEN_HOVER = Tone(0xEEEEEEFF, 0x3B3B3BFF);
 const Tone TEXT = Tone(0x222222FF, 0xF7F7F7FF);
 const Tone SECONDARY = Tone(0x6C6C6CFF, 0xA6A6A6FF, 0xDDDDDDFF);
 const Tone PLACEHOLDER = Tone(0x8C8C8CFF, 0x6C6C6CFF, 0xC1C1C1FF);
@@ -27,18 +28,24 @@ const Tone THUMB = Tone(0xF7F7F7FF, 0x2C2C2CFF);
 const Tone SHADE = Tone(0x00000066, 0x00000099, 0x00000099);
 const Tone CHOSEN_LINE = Tone(0x0000000A, 0xFFFFFF14, 0xF7F7F7FF);
 
-/// The red of the one main button goes to magenta, the same in light and dark. The brighter red is for the light at the pointer.
+/// The red of the one main button goes to magenta, the same in light and dark. Under the pointer the button gets deeper, and the light in it
+/// brings its red back, so that white letters can be read at every place. The brighter red is where a slider begins.
 const Tone RED = Tone(0xE61E4DFF, 0xE61E4DFF);
 const Tone MAGENTA = Tone(0xD70466FF, 0xD70466FF);
 const Tone RED_TO_MAGENTA = Tone(0xE31C5FFF, 0xE31C5FFF);
+const Tone DEEP_RED = Tone(0xC21B55FF, 0xC21B55FF);
+const Tone DEEP = Tone(0xBD1E59FF, 0xBD1E59FF);
+const Tone DEEP_MAGENTA = Tone(0xB31060FF, 0xB31060FF);
 const Tone BRIGHT = Tone(0xFF385CFF, 0xFF385CFF);
 const Tone CORE = Tone(0xDA1249FF, 0xFF385CFF);
 const Tone OFF_FILL = Tone(0xDDDDDDFF, 0x515151FF);
-const Tone DANGER = Tone(0xC13515FF, 0xE74D2EFF);
+const Tone DANGER = Tone(0xC13515FF, 0xE95A3EFF);
 const Tone DANGER_HOVER = Tone(0xA3150FFF, 0xF76B4FFF);
+/// The word of a badge that says something has failed.
+const Tone FAILED = Tone(0xB93313FF, 0xF76B4FFF);
 const Tone WRONG = Tone(0xD7251CFF, 0xFFD3CDFF);
 const Tone WARNING = Tone(0xEB6100FF, 0xEB6100FF);
-const Tone SUCCESS = Tone(0x038026FF, 0x4AC473FF);
+const Tone SUCCESS = Tone(0x037823FF, 0x4AC473FF);
 const Tone INFO = Tone(0x0D4DAAFF, 0x6BB2FFFF);
 
 /// From its upper side to its lower one, as a thing under a lamp.
@@ -49,6 +56,9 @@ const Tone SUNK = Tone(0xE8E8E8FF, 0x161616FF);
 const Tone KNOB_TOP = Tone(0xDDDDDDFF, 0x2C2C2CFF);
 const Tone KNOB = Tone(0xFFFFFFFF, 0x111111FF);
 const Tone BAR_END = Tone(0xF8F8F8FF, 0x1F1F1FFF);
+
+/// How much of its color the ground of a badge has.
+const f64 TINT = 0.08;
 
 /// How much narrower and lower a part is while it's held, whatever its size.
 const f64 HELD = -2.0;
@@ -211,13 +221,11 @@ public class DesignDistrict extends DrawnTheme {
 				if (!part.isEnabled) {
 					return self.plate(part, OFF_FILL, GROUND, round);
 				}
-				Look look = Look.on(self.brand(part), Paint.flat(self.onBrand(part)), round);
-				if (part.isHovered || part.isPressed || part.isOpen || part.isTarget) {
-					look = look.light(Paint.atPointer(self.isOwnRed(part) ? part.color(BRIGHT) : faded(Color.white, 0.25), 0.55 * part.width + 0.5 * part.height));
-				}
-				return self.held(look, part);
+				bool isActive = part.isHovered || part.isPressed || part.isOpen || part.isTarget;
+				Look look = Look.on(self.brand(part, isActive), Paint.flat(self.onBrand(part)), round);
+				return self.held(isActive ? look.light(Paint.atPointer(self.atPointer(part), 0.55 * part.width + 0.5 * part.height)) : look, part);
 			case Role.Send:
-				Look look = Look.on(self.brand(part), self.ink(part, INVERSE_TEXT), round).shadowed(self.sendDepth);
+				Look look = Look.on(self.brand(part), Paint.flat(self.onBrand(part)), round).shadowed(self.sendDepth);
 				return self.usable(self.ringed(part.isPressed ? look.scaled(0.9, part) : look, part), part);
 			case Role.Danger:
 				bool isActive = part.isHovered || part.isPressed || part.isOpen;
@@ -230,11 +238,15 @@ public class DesignDistrict extends DrawnTheme {
 		}
 	}
 
-	/// An underlined word. A button with only an icon has no line, but a gray disk while the pointer is on it.
+	/// An underlined word. A button with only an icon has no line, but a gray disk while the pointer is on it. On a picture each has a ground of
+	/// its own, because nobody knows what's under it.
 	private Look quiet(Part part) {
 		bool isIcon = part.width <= part.height * 1.2;
 		bool isActive = part.isHovered || part.isOpen || part.isPressed || part.isTarget;
 		Tone text = part.isEnabled ? TEXT : UNUSABLE;
+		if (part.place == Place.Picture) {
+			return self.plate(part, isActive || part.isOn ? HOVER : RAISED, text, part.height / 2.0);
+		}
 		f64 corner = isIcon ? part.height / 2.0 : 8.0;
 		Look look = Look.bare(self.ink(part, text)).round(Corners.all(corner));
 		if (part.isOn || isActive) {
@@ -357,7 +369,7 @@ public class DesignDistrict extends DrawnTheme {
 		Tone under = part.place == Place.Popover || part.place == Place.Sidebar ? FILL : HOVER;
 		Look look = isActive ? self.plate(part, under, text, 12.0) : Look.bare(self.ink(part, text)).round(Corners.all(12.0));
 		if (part.isOn) {
-			look = part.place == Place.Sidebar ? self.plate(part, isActive ? FILL_HOVER : FILL, text, 12.0) : look.round(Corners.all(8.0)).bordered(Edge(self.ink(part, TEXT), 1.0, span = part.isOnBefore ? part.isOnAfter ? EdgeSpan.Sides : EdgeSpan.NoTop : part.isOnAfter ? EdgeSpan.NoBottom : EdgeSpan.All));
+			look = part.place == Place.Sidebar ? self.plate(part, isActive ? CHOSEN_HOVER : FILL, text, 12.0) : look.round(Corners.all(8.0)).bordered(Edge(self.ink(part, TEXT), 1.0, span = part.isOnBefore ? part.isOnAfter ? EdgeSpan.Sides : EdgeSpan.NoTop : part.isOnAfter ? EdgeSpan.NoBottom : EdgeSpan.All));
 		}
 		return self.held(look.withQuiet(self.ink(part, SECONDARY)), part);
 	}
@@ -415,13 +427,13 @@ public class DesignDistrict extends DrawnTheme {
 			case Meaning.None:
 				return self.plate(part, FILL, TEXT, round);
 			case Meaning.Info:
-				return Look.on(Paint.flat(faded(part.color(INFO), 0.12)), self.ink(part, INFO), round);
+				return Look.on(Paint.flat(faded(part.color(INFO), TINT)), self.ink(part, INFO), round);
 			case Meaning.Done:
-				return Look.on(Paint.flat(faded(part.color(SUCCESS), 0.12)), self.ink(part, SUCCESS), round);
+				return Look.on(Paint.flat(faded(part.color(SUCCESS), TINT)), self.ink(part, SUCCESS), round);
 			case Meaning.Warning:
-				return Look.on(Paint.flat(faded(part.color(WARNING), 0.12)), self.ink(part, TEXT), round);
+				return Look.on(Paint.flat(faded(part.color(WARNING), TINT)), self.ink(part, TEXT), round);
 			case Meaning.Failed:
-				return Look.on(Paint.flat(faded(part.color(DANGER), 0.12)), self.ink(part, DANGER), round);
+				return Look.on(Paint.flat(faded(part.color(FAILED), TINT)), self.ink(part, FAILED), round);
 		}
 	}
 
@@ -523,14 +535,29 @@ public class DesignDistrict extends DrawnTheme {
 	}
 
 	/// Red at the start and magenta at the end. An app with an accent of its own gets that one, which goes over to the next hue in the same
-	/// way.
-	private Paint brand(Part part) {
+	/// way. A deep one is what's left of it where the light at the pointer doesn't reach.
+	private Paint brand(Part part, bool isDeep = false) {
 		f64 angle = part.isRightToLeft ? 180.0 : 0.0;
 		if (self.isOwnRed(part)) {
-			return Paint.gradient(part.color(RED), part.color(MAGENTA), angle, middle = part.color(RED_TO_MAGENTA));
+			return Paint.gradient(part.color(isDeep ? DEEP_RED : RED), part.color(isDeep ? DEEP_MAGENTA : MAGENTA), angle, middle = part.color(isDeep ? DEEP : RED_TO_MAGENTA));
 		}
 		Color accent = part.ink(Ink.Accent);
+		if (isDeep && self.isWhiteOnBrand(part)) {
+			accent = darker(accent, 0.16);
+		}
 		return Paint.gradient(accent, nextHue(accent), angle);
+	}
+
+	/// The light in the main button: its own color, or white where the words are black, so that they get easier to read in it.
+	private Color atPointer(Part part) {
+		if (self.isOwnRed(part)) {
+			return part.color(RED);
+		}
+		return self.isWhiteOnBrand(part) ? part.ink(Ink.Accent) : faded(Color.white, 0.25);
+	}
+
+	private bool isWhiteOnBrand(Part part) {
+		return self.onBrand(part).rgba == Color.white.rgba;
 	}
 
 	private Color onBrand(Part part) {
@@ -599,6 +626,13 @@ Shadow around(f64 amount) {
 
 Shadow ring(u32 color) {
 	return Shadow(0.0, 0.0, Color.hex(color), 0.0, 1.0);
+}
+
+/// `color` with `amount` of black in it.
+Color darker(Color color, f64 amount) {
+	f32x4 from = color.values;
+	f32 left = f32(1.0 - amount);
+	return Color.of(f32x4(from.r * left, from.g * left, from.b * left, from.a));
 }
 
 /// `color` with its hue turned back by 14 degrees, as from red to magenta.
