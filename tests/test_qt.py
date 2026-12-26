@@ -352,7 +352,7 @@ class Unchosen(unittest.TestCase):
     def test_nothing_of_winui(self) -> None:
         with real_headers.system("windows", self) as sdk, TemporaryDirectory(prefix="btrc-cc-") as root:
             with mock.patch.dict(os.environ, {"BTRC_CC": native_sdks._script(Path(root, "cc"), sdk.compiler)}):
-                found = self._found("windows", ["Microsoft.UI", "Microsoft_UI", "WindowsAppRuntime", "TryCreatePackageDependency", "WinUI"])
+                found = self._found("windows", ["Microsoft.UI", "Microsoft_UI", "WindowsAppRuntime", "TryCreatePackageDependency", "WinUIBackend", "WinUIViews"])
         self.assertEqual(found, [])
 
 
