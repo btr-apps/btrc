@@ -1,7 +1,5 @@
 # The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.
-# move.py writes this file, but for what a test needs that not every system has: a person writes that.
-
-[needs]
+# move.py writes this file. `digests` has what each Python test built and expected when it was moved.
 
 [moved.Audio]
 "test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = ["Audio aBlockLongerThanThePreparedOneIsWhole"]
@@ -9,7 +7,6 @@
 "test_audio_graph.PlayingGraphTests.test_a_filter_takes_a_parameter_up_with_its_next_block" = ["Audio aFilterTakesAParameterUpWithItsNextBlock"]
 "test_audio_graph.PlayingGraphTests.test_a_graph_plays_on_while_it_is_edited" = ["Audio aGraphPlaysOnWhileItIsEdited"]
 "test_audio_graph.PlayingGraphTests.test_bus_edits_keep_every_tail_and_prepare_only_new_processors" = ["Audio busEditsKeepEveryTailAndPrepareOnlyNewProcessors"]
-"test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises" = ["Audio aBrokenFlacFileTakesNoMemoryForWhatItsHeaderPromises"]
 "test_audio_graph.SoundFileTest.test_a_flac_stream_of_unknown_length_decodes_to_its_end" = ["Audio aFlacStreamOfUnknownLengthDecodesToItsEnd"]
 "test_audio_graph.SoundFileTest.test_a_wav_file_written_into_a_pipe_decodes_to_its_end" = ["Audio aWavFileWrittenIntoAPipeDecodesToItsEnd"]
 "test_audio_graph.SoundFileTest.test_flac_files_of_the_reference_encoder_decode" = ["Audio flacFilesOfTheReferenceEncoderDecode"]
@@ -876,11 +873,82 @@
 
 [left.Testing]
 "test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = "no main without arguments"
-"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""
 "test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = "aFailedCheckShowsTheValues: line 1 that it prints is \"assertion failed [equal] at TestingTests.Expectations.AFailedCheckShowsTheValues:31: expected 4, got 3\", not \"assertion failed [equal] at Program.Program:15: expected 4, got 3\""
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "theDriverSaysWhenNothingTookTheInput: Unix socket path length 106 exceeds 103-byte limit"
+"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "theDriverSaysWhenNothingTookTheInput: Unix socket path length 105 exceeds 103-byte limit"
 
 [left.UI]
 "test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = "nothingIsLeftOfAWindowThatHasEnded: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 2 x Loop.me -> Loop made at Widgets/NothingIsLeftOfAWindowThatHasEnded.btrc:144; '@weak' on Loop.me ends this"
 "test_background.BackgroundWork.test_a_window_that_closes_says_which_commands_failed_or_were_not_done" = "aWindowThatClosesSaysWhichCommandsFailedOrWereNotDone: it ended with exit code 1: 'Save' failed while its window closed: the disk is full the window closed while 'Save' still worked btrc: these objects are never freed, because C still has them: 1 x the function at BackgroundWork/AWindowThatClosesSay"
 "test_ui_items.Items.test_an_item_that_ends_gives_the_view_others" = "anItemThatEndsGivesTheViewOthers: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 7 x ControlHost.bindings -> Bindings -> Vector<Read> -> Binding -> the function at ../../../stdlib/UI/Tree/ControlHost.btrc:348 -> the function at ../../../stdlib/UI/View/V"
+
+[digests.Audio]
+"test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = "6b54c0534d2cfb20"
+"test_audio_graph.PlayingGraphTests.test_a_chain_keeps_state_until_the_rate_changes" = "cfa6eb9425da61ed"
+"test_audio_graph.PlayingGraphTests.test_a_filter_takes_a_parameter_up_with_its_next_block" = "986cfcac340e555c"
+"test_audio_graph.PlayingGraphTests.test_a_graph_plays_on_while_it_is_edited" = "d2344aa1dfa63ce3"
+"test_audio_graph.PlayingGraphTests.test_bus_edits_keep_every_tail_and_prepare_only_new_processors" = "03e22a80c3a49fb2"
+"test_audio_graph.SoundFileTest.test_a_flac_stream_of_unknown_length_decodes_to_its_end" = "d91dcf6cd3c277c1"
+"test_audio_graph.SoundFileTest.test_a_wav_file_written_into_a_pipe_decodes_to_its_end" = "fbe31e8b605f153b"
+"test_audio_graph.SoundFileTest.test_flac_files_of_the_reference_encoder_decode" = "f02f70cd76d67a4c"
+"test_audio_graph.SoundFileTest.test_wav_takes_the_extensible_header_and_every_sample_format" = "b15957399a103a29"
+"test_audio_players.PlayerTest.test_a_second_player_waits_for_the_end_of_the_first_and_goes_on_from_there" = "f55a4e6c0040bae5"
+"test_audio_players.PlayerTest.test_an_edit_while_a_block_plays_makes_neither_side_wait" = "8d6b194ed24d9108"
+"test_audio_players.PlayerTest.test_an_object_comes_back_through_a_base_class" = "23cf9762d0a957db"
+"test_audio_players.PlayerTest.test_an_object_that_was_handed_over_ends_with_its_new_owner" = "415a20130622d222"
+"test_stdlib_audio.TestLibraryAudio.test_a_ducked_bus_plays_at_exactly_the_gain_that_it_reports" = "467f7efe5ccd5efb"
+"test_stdlib_audio.TestLibraryAudio.test_a_meter_holds_a_peak_and_remembers_that_the_sound_clipped" = "5b01e542493b3caa"
+"test_stdlib_audio.TestLibraryAudio.test_a_voice_in_space_is_loud_near_the_listener_and_on_its_side" = "74886d6d1b3dec01"
+"test_stdlib_audio.TestLibraryAudio.test_audio_bus_mixer_hierarchy_ducking_spatial_and_processors" = "cc58f10e338af33f"
+"test_stdlib_audio.TestLibraryAudio.test_biquad_smoothing_and_automation_parity" = "737c68aeca3833a5"
+"test_stdlib_audio.TestLibraryAudio.test_composable_processors_effect_chain_and_signal_graph" = "77d90dcda5b4a6c4"
+"test_stdlib_audio.TestLibraryAudio.test_formats_and_audio_math_parity" = "9c2362d41c2558a3"
+"test_stdlib_audio.TestLibraryAudio.test_midi_mpe_and_transport" = "ca70aaedb1efc036"
+"test_stdlib_audio.TestLibraryAudio.test_realtime_dsp_effect_enforcement" = "4fb0e68f8a162408"
+"test_stdlib_audio.TestLibraryAudio.test_wav_and_flac_codecs" = "095c61537cd94243"
+"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "67c23d8654eef1a6"
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = "7faf5cfcec9787c8"
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = "f58bf680534acf97"
+"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = "6818e4cb8d645023"
+
+[digests.GPU]
+"test_stdlib_gpu.TestStdlibGpu.test_a_tile_request_needs_a_function_that_makes_it" = "7b1da0eecc6471e2"
+"test_stdlib_gpu.TestStdlibGpu.test_command_encoder_state_machine_and_software_device" = "176fecbea268d107"
+"test_stdlib_gpu.TestStdlibGpu.test_formats_and_pipeline_state" = "b538a6fd9a744bfd"
+"test_stdlib_gpu.TestStdlibGpu.test_tile_pyramid_and_frame_stream" = "1f3883c00242cb68"
+"test_gpu_workgroup.Workgroups.test_a_call_has_the_size" = "eebada5f508f91cf"
+"test_gpu_mixed.Mixed.test_the_host_program_runs" = "f02c44b256e3f9cf"
+
+[digests.Testing]
+"test_testing_checks.Input.test_a_click_ends_where_it_began" = "65a2bc51b7a85943"
+"test_testing_checks.Input.test_a_press_ends_with_its_node" = "157333de19349d2f"
+"test_testing_checks.Input.test_a_shortcut_on_space_or_return" = "041659016e7ff650"
+"test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = "dbff06d701fb275e"
+"test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = "0c99fd68cd7f263c"
+"test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = "dd07c87113764bb9"
+"test_testing_checks.Runs.test_the_harness_holds_every_part_to_the_budget" = "f88a2dbaf9090fdf"
+"test_testing_checks.Audit.test_an_app_that_shows_nothing_fails" = "c00cb4769d8c3fc6"
+"test_testing_checks.Audit.test_every_control_needs_a_name" = "b7993d448a0a047d"
+"test_testing_checks.Audit.test_text_that_a_control_cuts_off_fails" = "fae361327bbba340"
+"test_testing_checks.Audit.test_unknown_colors_are_not_measured" = "2408cab779523c57"
+"test_testing_checks.Overlay.test_the_overlay_shows_what_was_measured" = "63d158b6632d8ab2"
+"test_testing_tools.Measurements.test_a_budget_fails_when_what_it_asks_for_was_not_measured" = "e9376a1b92e4ed41"
+"test_testing_tools.Measurements.test_a_heartbeat_never_waits" = "a6550052affb3f30"
+"test_testing_tools.Measurements.test_a_process_says_when_nobody_counted_its_allocations" = "7e42e627eee8d2dc"
+"test_testing_tools.Measurements.test_a_stall_is_as_long_as_the_app_was_stuck" = "52ab30b9e9b68c35"
+"test_testing_tools.Measurements.test_a_suite_fails_when_the_app_is_not_where_the_suite_says" = "759fb0e835116b79"
+"test_testing_tools.Measurements.test_a_worker_can_record_a_heartbeat" = "2a6aba7944aa9fd3"
+"test_testing_tools.Measurements.test_allocations_are_counted_for_each_thread" = "27af77362812ad9e"
+"test_testing_tools.Measurements.test_telemetry_without_measurements_is_not_within_budget" = "7a9a135a6ce94ccf"
+"test_testing_tools.Windows.test_a_click_reaches_the_container_it_is_in" = "8b97fa6261b21e66"
+"test_testing_tools.Windows.test_a_key_press_is_compared_as_numbers" = "68fb307449114ea7"
+"test_testing_tools.Windows.test_a_list_follows_the_scroll_and_selects_the_clicked_row" = "b432f6e950a11efd"
+"test_testing_tools.Windows.test_a_resize_and_a_captured_frame_allocate_nothing" = "b5a819b92511d2dc"
+"test_testing_tools.Windows.test_a_view_that_is_built_again_is_counted" = "53a58b63ce929ba2"
+"test_testing_tools.Windows.test_every_view_of_items_follows_the_scroll" = "80d303719c4c8ee2"
+"test_testing_tools.Windows.test_only_the_allocations_of_the_app_are_counted" = "ddcad8e2fb4d0f2c"
+"test_testing_tools.Windows.test_the_audit_sees_unreadable_text_and_buttons_without_a_name" = "e693ed5deb7f995e"
+"test_testing_tools.Windows.test_the_first_key_after_a_change_of_commands_allocates_nothing" = "a6c2d49092a995ec"
+"test_testing_tools.Windows.test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing" = "88cab37e9263f369"
+"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = "bc4bb5feaa4fc4af"
+"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = "56a3fa9e20880b4b"

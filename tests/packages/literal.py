@@ -192,11 +192,11 @@ def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]
     for name, where in manifest.get("dependencies", {}).items():
         folder = (package / where.get("path", "?")).resolve()
         if name == "Library.Core" and folder.name == "Core":
-            if sources(folder) != sources(ROOT / "stdlib" / "Core"):
+            if folder != (known := ROOT / "stdlib" / "Core") and sources(folder) != sources(known):
                 refuse("changes Library.Core")
             stdlib.append(name)
         elif (known := ROOT / "tests" / "corpus" / folder.name).is_dir():
-            if sources(folder) != sources(known):
+            if folder != known and sources(folder) != sources(known):
                 refuse("changes another package")
             corpus.append(folder.name)
         else:

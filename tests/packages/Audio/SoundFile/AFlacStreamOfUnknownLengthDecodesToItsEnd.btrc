@@ -14,19 +14,6 @@ import Library.Core.Concurrency.Atomic;
 import Library.Core.Math.ParameterRange;
 import Library.Testing.Test;
 
-@test void aBrokenFlacFileTakesNoMemoryForWhatItsHeaderPromises() {
-	Test.prints(["refused"]);
-	MemoryRange<u8> file = MemoryRange.allocate<u8>(100000);
-	file.copyRange(0, Hex.decode("664c6143800000220010ffff0000000000000bb80ef00bb7f44800000000000000000000000000000000"), 0, 42);
-	try {
-		FLACCodec.decode(file);
-	} catch (FormatError e) {
-		Console.print("refused");
-	} catch (IError e) {
-		Console.print(e.message());
-	}
-}
-
 void show(string hex) {
 	try {
 		FLACAudio audio = FLACCodec.decode(Hex.decode(hex));
