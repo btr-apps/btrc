@@ -1,0 +1,32 @@
+//! AudioFileBytes: a sound file on a disk, for a reader of `Library.Audio`.
+
+import Library.Audio.AudioReader;
+import Library.System.File;
+
+/// The bytes of a file on a disk. It closes the file when nothing has it any more.
+public class AudioFileBytes implements IAudioBytes {
+	private const File file;
+
+	/// Opens the file, and throws when it can't.
+	public AudioFileBytes(string path) {
+		self.file = File.openRead(path);
+	}
+
+	@send ~AudioFileBytes() {
+		self.file.close();
+	}
+
+	public i64 length { get => self.file.fileInfo().size; }
+
+	public i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		i64 done = 0;
+		while (done < buffer.length) {
+			i64 count = self.file.readAt(offset + done, buffer.sliceFrom(done));
+			if (count == 0) {
+				break;
+			}
+			done += count;
+		}
+		return done;
+	}
+}

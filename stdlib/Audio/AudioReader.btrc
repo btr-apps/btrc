@@ -64,7 +64,8 @@ public interface IAudioReader {
 	void seek(i64 frame);
 
 	/// Reads the next `frames` frames, or as many as there are, and returns how many, which is 0 at the end. `out` has a range for
-	/// each channel, which it fills from `offset` on with samples from -1 to 1.
+	/// each channel, which it fills from `offset` on with samples from -1 to 1. Where the file is broken it returns what is in front
+	/// of that, and the next call throws.
 	i64 read(Vector<MemoryRange<f32>> out, i64 offset, i64 frames);
 }
 

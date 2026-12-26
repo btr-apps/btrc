@@ -40,6 +40,7 @@
 
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioPlayer;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.AudioStreamControls;
 import Library.Audio.Devices.DeviceBackend;
@@ -106,6 +107,13 @@ public class AudioEngine {
 		return controls;
 	}
 
+	/// Plays the WAV or FLAC file at `path` when `play` is called, on the default device and at the file's own rate. It returns before the
+	/// file is open: `duration` is 0.0 until then, and `failure` says why it can't be. `whenEnded` is called when the last sample has
+	/// passed the speaker, such as to go on with the next file of a list.
+	public AudioPlayer openFile(string path, @ui Function<void()>? whenEnded = null) {
+		return AudioPlayer(self.newStream(), self.requests, path, whenEnded);
+	}
+
 	/// The devices that play. The list follows what is plugged in and which one is the default, from the first time that somebody
 	/// reads it.
 	public IItems<AudioDevice> outputs {
@@ -149,7 +157,7 @@ public class AudioEngine {
 	/// Gives the jobs something to do. They do it in the order in which it comes.
 	void request(EngineRequest request) {
 		if (self.requests.add(request, JobPriority.Critical).isNone) {
-			throw StateError("the audio devices have too much to do: they don't answer");
+			throw StateError(BUSY_DEVICES);
 		}
 	}
 

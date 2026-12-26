@@ -84,7 +84,8 @@ class EngineProgram(unittest.TestCase):
             (package / "Main.btrc").write_text(PROGRAM + body)
             built = build(package, Path(STORE.name), jobs=2)
             self.assertEqual(built.diagnostics, [], built.diagnostics)
-            done = subprocess.run([built.executable], capture_output=True, text=True, timeout=120)
+            done = subprocess.run([built.executable], capture_output=True, text=True, timeout=120,
+                                  env={**os.environ, "TMPDIR": raw})
             self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
             return done.stdout.splitlines()
 
@@ -100,9 +101,11 @@ class StreamTests(EngineProgram):
 
 @ui void drop(Vector<AudioStreamControls> sounds) { sounds.clear(); }
 
+@ui AudioEngine engineOf(VirtualAudioBackend devices) { return AudioEngine(connect = () => devices); }
+
 void main() {
 	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
-	AudioEngine audio = AudioEngine(connect = () => devices);
+	AudioEngine audio = engineOf(devices);
 	Vector<AudioStreamControls> sounds = [opened(audio)];
 	AudioStreamControls first = sounds[0];
 	Console.print(f"{first.state} {first.isStarted}");

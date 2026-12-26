@@ -174,7 +174,7 @@ public interface IMicrophoneAccess {
 
 	/// Has the system ask the user, and calls `answered` on any thread once there is an answer. It throws when the system
 	/// wouldn't show the question.
-	void askForMicrophone(@realtime @send Function<void()> answered);
+	void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered);
 }
 
 /// Backend of a system on which this library can't play or record: every operation throws `AudioUnsupportedError`.

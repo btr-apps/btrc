@@ -16,6 +16,9 @@ const i64 LOOK_PAUSE = 250000000;
 /// takes seconds to open.
 const i64 REQUEST_ROOM = 1024;
 
+/// What a call says when `REQUEST_ROOM` requests wait.
+const string BUSY_DEVICES = "the audio devices have too much to do: they don't answer";
+
 /// What a stream says after a no. The user finds the question again in the settings of the system.
 const string REFUSED_MICROPHONE = "this program may not record: the user can allow it in the settings of the system, under privacy, microphone";
 
@@ -100,7 +103,7 @@ class EngineStream {
 
 /// What an engine on the main thread and its jobs have in common. Any thread can use it.
 class EngineLink {
-	private const i64 ownNumber = EngineJobs.all.newNumber();
+	private const i64 ownNumber = newJobNumber();
 	private const MainSender<EngineReport> reports;
 	private const Atomic<bool> over = Atomic<bool>(false);
 
@@ -282,7 +285,7 @@ class EngineJobs {
 		MicrophoneAccess access = microphone.microphoneAccess;
 		UnstartedJobQueue<EngineRequest> requests = self.requests;
 		if (access == MicrophoneAccess.Undecided && !self.isAsking) {
-			microphone.askForMicrophone(() => {
+			microphone.askForMicrophone((_access) => {
 				requests.add(EngineRequest.Look);
 			});
 			self.isAsking = true;
@@ -338,5 +341,26 @@ class EngineJobs {
 				self.listedVersion = version;
 			}
 		} catch (IError notNow) {}
+	}
+}
+
+/// Lets a job of something else, such as the one that reads a file, open a stream whose controls the main thread has already.
+class EngineOrders {
+	private const UnstartedJobQueue<EngineRequest> requests;
+	private const i64 stream;
+	private const StreamSignals signals;
+
+	EngineOrders(UnstartedJobQueue<EngineRequest> requests, i64 stream, StreamSignals signals) {
+		self.requests = requests;
+		self.stream = stream;
+		self.signals = signals;
+	}
+
+	@send void open(@exclusive AudioStreamConfig config, @exclusive IAudioCallback callback) {
+		AtomicSlot<StreamOpening> slot = AtomicSlot<StreamOpening>();
+		slot.tryPut(StreamOpening(config, callback, self.signals));
+		if (self.requests.add(EngineRequest.Open(self.stream, slot), JobPriority.Critical).isNone) {
+			throw StateError(BUSY_DEVICES);
+		}
 	}
 }

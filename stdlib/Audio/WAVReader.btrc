@@ -234,6 +234,9 @@ public class WAVReader implements IAudioReader {
 			i64 count = Math.min(wanted - done, self.part.length / frameBytes);
 			MemoryRange<u8> part = self.part.sliceTo(count * frameBytes);
 			if (self.bytes.readAt(self.layout.start + self.position * frameBytes, part) < part.length) {
+				if (done > 0) {
+					break;
+				}
 				throw FormatError("the WAV file has become shorter");
 			}
 			self.layout.unpack(part, out, offset + done, count);

@@ -1,0 +1,228 @@
+//! AudioPlayer: plays a sound file of any length, for an app with a window.
+
+import Library.Audio.Devices.AudioEngine;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.AudioStreamControls;
+import Library.Audio.Devices.AudioStreamStatus;
+import Library.Audio.Devices.EngineJobs;
+import Library.Audio.Devices.FilePlayback;
+import Library.Audio.Devices.PlayerJobs;
+import Library.Core.Concurrency.{JobQueue, JobTable, MainQueue};
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+
+/// How many things the audio thread can tell the main thread at a time.
+const i64 PLAYER_NEWS_ROOM = 64;
+
+/// A sound file that an `AudioEngine` plays, made with `openFile`. It belongs to the main thread, and each call returns at once.
+///
+/// The file is read in the background while it plays, about two seconds ahead, so it can be longer than memory should hold. After a
+/// jump, also one while it plays, the old sound goes on until the new one is there, and then fades over in 5 ms.
+///
+/// A window with a play button and a slider:
+///
+/// ```btrc
+/// import Library.Audio.{SampleFormat, WAVCodec};
+/// import Library.Audio.Devices.{AudioEngine, AudioPlayer, VirtualAudioBackend};
+/// import Library.System.{Directory, File};
+///
+/// void main() {
+/// 	string path = f"{Directory.createTemp()}/silence.wav";
+/// 	File.writeBytes(path, WAVCodec.encode(WAVAudio(48000, SampleFormat.I16, [MemoryRange.allocate<f32>(96000)])));
+/// 	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128); // An app leaves this out and gets its system's.
+/// 	AudioEngine audio = AudioEngine(connect = () => devices);
+/// 	AudioPlayer player = audio.openFile(path);
+/// 	player.toggle(); // The command of a button, whose symbol follows `player.isPlaying`.
+/// 	player.seconds.value = 1.5; // `player.seconds` and `player.share` are the value of a slider.
+/// 	while (player.duration == 0.0) { MainThread.waitForValues(1000000000); }
+/// 	Console.print(f"{player.isPlaying} {player.duration} {player.share.value}"); // => true 2 0.75
+/// }
+/// ```
+public class AudioPlayer {
+	private const AudioStreamControls stream;
+	private const PlaybackSignals signals;
+	private const UnstartedJobQueue<PlayerRequest> requests;
+	private const MainQueue<PlayerReport> reports;
+	private const @ui Function<void()>? whenEnded;
+	private const State<f64> place = State(0.0);
+	private const State<f64> length = State(0.0);
+	private const State<f64> rate = State(0.0);
+	private const State<bool> ended = State(false);
+	private const State<i64> late = State(0);
+	private const State<string> problem = State("");
+
+	AudioPlayer(AudioStreamControls stream, UnstartedJobQueue<EngineRequest> engine, string path, @ui Function<void()>? whenEnded) {
+		MainQueue<PlayerReport> reports = MainQueue<PlayerReport>((report) => {
+			@weak(self)?.show(report);
+		});
+		MainSender<PlayerReport> sender = reports.sender;
+		UnstartedJobQueue<PlayerReport> news = UnstartedJobQueue<PlayerReport>(JobGroup(), PLAYER_NEWS_ROOM, (PlayerReport report, RunningJob job) => {
+			sender.send(report);
+		});
+		i64 number = newJobNumber();
+		PlaybackSignals signals = PlaybackSignals();
+		PlayerOpening opening = PlayerOpening(path, signals, sender, news, EngineOrders(engine, stream.number, stream.signals));
+		UnstartedJobQueue<PlayerRequest> requests = UnstartedJobQueue<PlayerRequest>(JobGroup(1), PLAYER_REQUEST_ROOM, (PlayerRequest request, RunningJob job) => {
+			PlayerJobs.answer(number, opening, request);
+		});
+		self.stream = stream;
+		self.signals = signals;
+		self.reports = reports;
+		self.requests = requests;
+		self.whenEnded = whenEnded;
+		requests.add(PlayerRequest.Open(requests), JobPriority.Critical);
+	}
+
+	public ~AudioPlayer() {
+		self.end();
+	}
+
+	/// The place in seconds. Writing it jumps there, whether the file plays or not.
+	public IValue<f64> seconds { get => PlayerPlace(self, false); }
+
+	/// The same as a share of the whole file, from 0.0 to 1.0, for a slider that is there before the duration is known.
+	public IValue<f64> share { get => PlayerPlace(self, true); }
+
+	/// Whether the file plays, or will as soon as it's open. It's false again after the end.
+	public bool isPlaying { get => self.stream.isStarted; }
+
+	/// Whether the last sample was heard, and nobody has gone anywhere since then.
+	public bool isEnded { get => self.ended.value; }
+
+	/// Seconds of sound in the file, or 0.0 until it's open.
+	public f64 duration { get => self.length.value; }
+
+	/// The rate of the file's samples, or 0.0 until it's open.
+	public f64 sampleRate { get => self.rate.value; }
+
+	/// Why the file can't be read or the device can't play, in words, or "".
+	public string failure { get => self.problem.value != "" ? self.problem.value : self.stream.failure; }
+
+	/// How often sound was missing: the disk was too slow, or the computer had too much to do.
+	public i64 gaps { get => self.late.value + self.stream.status.gaps; }
+
+	/// The stream, for its device and its level. Start and stop the player, not the stream.
+	public AudioStreamControls sound { get => self.stream; }
+
+	/// Plays on, or from the start after the end. The sound fades in over a few milliseconds.
+	public void play() {
+		if (self.ended.peek()) {
+			self.jumpTo(0.0);
+		}
+		self.stream.start();
+	}
+
+	/// Stops where it is.
+	public void pause() {
+		self.stream.stop();
+	}
+
+	/// Plays a file that is paused, and pauses one that plays, for a button.
+	public void toggle() {
+		if (self.stream.wantsToRun) {
+			self.pause();
+		} else {
+			self.play();
+		}
+	}
+
+	/// Fades out, and closes the file and the device.
+	public void close() {
+		self.stream.close();
+		self.end();
+	}
+
+	@noThrow private void end() {
+		if (self.signals.end()) {
+			// If there's no room for this one, the first of those that wait does it.
+			self.requests.add(PlayerRequest.End, JobPriority.Critical);
+		}
+	}
+
+	/// The place that is heard now, without following it.
+	f64 currentPlace { get => self.place.peek(); }
+
+	/// The same for a view, which gets the next one by reading this one.
+	f64 shownPlace {
+		get {
+			self.signals.ask();
+			return self.place.value;
+		}
+	}
+
+	void jumpTo(f64 seconds) {
+		if (self.signals.isOver) {
+			return;
+		}
+		f64 length = self.length.peek();
+		f64 wanted = Math.isFinite(seconds) ? Math.max(seconds, 0.0) : 0.0;
+		wanted = length > 0.0 ? Math.min(wanted, length) : wanted;
+		self.ended.value = false;
+		self.place.value = wanted;
+		i64 jump = self.signals.beginJump(!self.stream.isRunning);
+		if (self.requests.add(PlayerRequest.Jump(jump, wanted), JobPriority.Critical).isNone) {
+			throw StateError("the disk has too much to do: it doesn't answer");
+		}
+	}
+
+	private void show(PlayerReport report) {
+		switch (report) {
+			case PlayerReport.Opened(seconds, sampleRate):
+				self.rate.value = sampleRate;
+				self.length.value = seconds;
+				self.place.value = Math.min(self.place.peek(), seconds);
+			case PlayerReport.Place:
+				self.showPlace();
+			case PlayerReport.Ended(jump):
+				if (jump == self.signals.lastJump) {
+					self.stream.stop();
+					self.place.value = self.length.peek();
+					self.ended.value = true;
+					@ui Function<void()>? then = self.whenEnded;
+					if (then != null) {
+						then();
+					}
+				}
+			case PlayerReport.Failed(reason):
+				self.problem.value = reason;
+		}
+	}
+
+	private void showPlace() {
+		self.late.value = self.signals.lateCount;
+		if (self.signals.jumpOfPlace != self.signals.lastJump || self.ended.peek()) {
+			return; // The sound of an earlier jump, on its last way.
+		}
+		// The frame has not been heard yet: it's on its way through the device.
+		f64 ahead = f64(self.signals.timeOfPlace - Clock.monotonicNanos()) / 1000000000.0;
+		f64 seconds = f64(self.signals.frameOfPlace) / self.rate.peek() - Math.max(ahead, 0.0);
+		self.place.value = Math.clamp(seconds, 0.0, self.length.peek());
+	}
+}
+
+/// The place of a player as a value that a slider shows and sets.
+class PlayerPlace implements IValue<f64> {
+	private const AudioPlayer player;
+	/// Whether 1.0 is the end, or else a second.
+	private const bool isShare;
+
+	PlayerPlace(AudioPlayer player, bool isShare) {
+		self.player = player;
+		self.isShare = isShare;
+	}
+
+	public f64 value {
+		get => self.scaled(self.player.shownPlace, self.player.duration);
+		set {
+			self.player.jumpTo(self.isShare ? value * self.player.duration : value);
+		}
+	}
+
+	public f64 peek() {
+		return self.scaled(self.player.currentPlace, self.player.duration);
+	}
+
+	private f64 scaled(f64 seconds, f64 duration) {
+		return !self.isShare ? seconds : duration > 0.0 ? seconds / duration : 0.0;
+	}
+}

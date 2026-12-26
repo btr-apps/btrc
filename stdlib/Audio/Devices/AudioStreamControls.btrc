@@ -44,6 +44,12 @@ public class AudioStreamControls {
 	/// `state` says.
 	public bool isStarted { get => self.started.value; }
 
+	/// The same, without following it.
+	bool wantsToRun { get => self.started.peek(); }
+
+	/// Whether there is sound now, without following it.
+	bool isRunning { get => self.shown.peek().state == AudioStreamState.Running && self.started.peek(); }
+
 	/// The loudest sample that went to the output since the level before, from 0.0 to 1.0, or above that if it was too loud.
 	/// There is one for each frame of the window that reads it.
 	public f64 level {
@@ -73,7 +79,7 @@ public class AudioStreamControls {
 
 	/// Starts a stream that is stopped, and stops one that is started, for a button.
 	public void toggle() {
-		self.follow(!self.started.peek());
+		self.follow(!self.wantsToRun);
 	}
 
 	private void follow(bool isStarted) {

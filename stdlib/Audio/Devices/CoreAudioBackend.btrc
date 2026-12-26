@@ -309,7 +309,7 @@ public class CoreAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess 
 
 	public MicrophoneAccess microphoneAccess { get => AppleMicrophone.access(); }
 
-	public void askForMicrophone(@realtime @send Function<void()> answered) {
+	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) {
 		AppleMicrophone.ask(answered);
 	}
 

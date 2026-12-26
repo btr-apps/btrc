@@ -162,16 +162,28 @@ public class FLACReader implements IAudioReader {
 		return frame >= self.blockStart && frame < self.blockStart + self.blockLength;
 	}
 
+	/// Decodes the frame after the last one, wherever its number says it belongs.
+	private void decodeNext() {
+		if (self.nextFrame >= self.bytes.length) {
+			throw FormatError("FLAC file ends before its last sample");
+		}
+		self.decodeAt(self.nextFrame);
+		self.blockStart = self.position;
+	}
+
 	public i64 read(Vector<MemoryRange<f32>> out, i64 offset, i64 frames) {
 		i64 wanted = Math.clamp(frames, 0, self.frameCount - self.position);
 		i64 done = 0;
 		while (done < wanted) {
 			if (!self.isDecoded(self.position)) {
-				if (self.nextFrame >= self.bytes.length) {
-					throw FormatError("FLAC file ends before its last sample");
+				try {
+					self.decodeNext();
+				} catch (FormatError broken) {
+					if (done > 0) {
+						return done;
+					}
+					throw broken;
 				}
-				self.decodeAt(self.nextFrame);
-				self.blockStart = self.position;
 			}
 			i64 from = self.position - self.blockStart;
 			i64 count = Math.min(wanted - done, self.blockLength - from);
