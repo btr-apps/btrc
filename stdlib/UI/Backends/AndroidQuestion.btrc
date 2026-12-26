@@ -31,6 +31,9 @@ Vector<i32> buttonsFor(Question question) {
 }
 
 /// The question that a window asks now. It outlives the activity that shows it, as the window does.
+///
+/// The keys of a keyboard work as in every dialog of Android. After a touch the first key only marks the button that Return presses, and
+/// the second one presses it, so a test that has tapped before sends Return twice. Return never presses what destroys something.
 class AndroidQuestion {
 	private Question? asked = null;
 	private AndroidDialog? dialog = null;
@@ -121,8 +124,7 @@ class AndroidQuestion {
 				TextView_setTextColor(shown, argbOf(look.colorOf(Ink.Danger)));
 			}
 		}
-		// Return presses what has the focus, and that is never the button that destroys something. After a touch Android only marks that
-		// button with the first key, as in every dialog.
+		// Return presses what has the focus.
 		i64 first = question.usualPlace || question.cancelPlace || -1;
 		AndroidView? button = first >= 0 ? AlertDialog_getButton(dialog, buttons[first]) : null;
 		if (button != null) {

@@ -115,6 +115,10 @@ class OnAndroid:
         self.assertEqual((person.missed, done.exit), ("", 0), done.output)
         self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), ["cleared", "sent", ANSWERS], done.output)
 
+    def test_a_driver_that_answers_first_closes_the_dialog(self):
+        done = run_on(self.name, self.apk, ["driver"], timeout=120)
+        self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), ["driver: 1 answers, the first is 1"], done.output)
+
     def test_keys_that_come_at_once_find_their_fields(self):
         done = run_on(self.name, self.apk, ["keys"], timeout=120)
         self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), [
