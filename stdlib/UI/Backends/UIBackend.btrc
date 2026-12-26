@@ -112,6 +112,7 @@
 //!   takes no input, except for the commands of the menu bar with `Command.ofApp`. The node of the layer that is dark, for which
 //!   `coversWindow` is true, is as large as the window, also under the bars of the system and the app's tool bar. So it can go beyond the
 //!   edges of its parent, which must not cut it off. The dialog in it keeps off the safe area and `ViewLook.padding` more.
+//! - Questions: a system that has a question of its own shows it. Its backend implements `IUIQuestions`, which says what belongs to it.
 //! - Symbols: `iconOf` says which one a button has before its title, or alone without a title. `IconCatalog` has the name of each in the
 //!   system's own set. `PROP_BIT_ICON` says that it's another one.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
@@ -189,6 +190,7 @@ import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Question;
 import Library.UI.Services.UIServices;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -289,6 +291,26 @@ public interface IUIBackend {
 	/// Draws the content with so many pixels for a point, also when the display has another scale, for a test or the driver
 	/// (`UISyntheticEvent.SetScale`). `followWindow` calls it as well, with the scale of the display.
 	void setBackingScale(f64 scale);
+}
+
+/// A backend whose system has a question of its own, such as a sheet with an `NSAlert` on macOS and a `UIAlertController` on iOS. The
+/// session asks it whenever a window has a question and the app has no theme. For all other questions, and for a backend without this,
+/// the library shows a dialog of its own.
+///
+/// The system decides where the answers stand, how they look, and which keys give them: `AnswerRole` says what each is for. While the
+/// question is open, the session takes nothing for the window behind it, and `host.hasDialog` is true. The session gives the focus back.
+public interface IUIQuestions {
+	/// Shows `question` over the window and all that is open in it, and returns at once, without a loop of its own. False if it can't be
+	/// shown, such as without a window. At most one is open: the session shows the next one after `closeQuestion`. It comes in the middle of a handler, so the system can show it with the next
+	/// frame, or when something else has ended its own movement.
+	///
+	/// When a person has chosen, the backend calls `question.answer(place)` once the system lets it show the next question, and gives
+	/// an error of that to `session.report`. `Library.Testing.UI.QuestionCheck` presses each button of the system once.
+	bool showQuestion(Question question);
+
+	/// Takes the question away, whose answer has come or isn't needed any more: a driver has given it, the window closes, or the app has
+	/// withdrawn it. It does nothing when the system has closed it already.
+	@noThrow void closeQuestion();
 }
 
 /// A window that a system has made, which isn't shown yet.

@@ -606,6 +606,7 @@ import Library.Core.Collections.Handle;
 import Library.Testing.UI.UIMonkey;
 import Library.Testing.UITelemetry;
 import Library.UI.Inspection;
+import Library.UI.Question;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
@@ -620,6 +621,7 @@ class Idle implements IUIDriverTarget {
 	private void work() { for (i64 i = 0; i < self.waste; i += 1) { Waste(); } }
 	public Vector<UIInspectNode> inspectTree() { return Vector<UIInspectNode>(); }
 	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Question? question { get => null; }
 	public Handle<View> pressedNode { get => Handle(); }
 	public bool dispatchEvent(UISyntheticEvent ev) { self.work(); return true; }
 	private Commands none = Commands();

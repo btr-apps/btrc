@@ -361,7 +361,7 @@ public class ControlHost {
 	/// Whether `handle` takes input now: it is shown and enabled, and no dialog is open over it.
 	bool isInteractable(Handle<View> handle) {
 		Handle<View> dialog = self.focus.dialog;
-		return self.isShown(handle) && self.isEffectivelyEnabled(handle) && (dialog.isNone || FocusScopes.isIn(self.tree, handle, dialog));
+		return !self.focus.isSystemAsking && self.isShown(handle) && self.isEffectivelyEnabled(handle) && (dialog.isNone || FocusScopes.isIn(self.tree, handle, dialog));
 	}
 
 	/// The handlers of `handle`, which gets some if it has none.
@@ -627,8 +627,8 @@ public class ControlHost {
 	/// The node that has the focus, or none.
 	public Handle<View> focusedHandle { get => self.focus.focused; }
 
-	/// Whether a dialog is open, so that nothing outside of it takes input.
-	public bool hasDialog { get => !self.focus.dialog.isNone; }
+	/// Whether a dialog or a question of the system is open, so that nothing outside of it takes input.
+	public bool hasDialog { get => self.focus.isSystemAsking || !self.focus.dialog.isNone; }
 
 	/// Gives `handle` the focus, or takes it away for none. False if `handle` can't take it, as behind a dialog.
 	public bool setFocus(Handle<View> handle) {

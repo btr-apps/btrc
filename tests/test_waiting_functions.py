@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # What gives something back, asks the kernel for a number that it has, or works in the process's own memory.
 DOES_NOT_WAIT = """
-    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid setsid
+    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty tcgetattr getpid getppid getuid geteuid getgid getsid setsid
     gethostname sysconf getenv setenv unsetenv environ clock_gettime clock_gettime_nsec_np mach_timebase_info kill eventfd
     epoll_create1 epoll_ctl kqueue prctl syscall uname android_get_device_api_level __system_property_get __android_log_write
     sigemptyset sigfillset sigaddset sigdelset sigismember sigpending pthread_sigmask sigaction sigignore sysctl memmove __errno _exit
@@ -80,7 +80,7 @@ SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|(?<!text)block|ope
 SOUNDS_ONLY = """
     vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemcpy3DAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
-    NSSavePanel.beginSheetModalForWindow:completionHandler:
+    NSSavePanel.beginSheetModalForWindow:completionHandler: NSAlert.beginSheetModalForWindow:completionHandler:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:

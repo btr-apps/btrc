@@ -14,6 +14,7 @@ import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer};
 import Library.UI.Inspection;
+import Library.UI.Question;
 import Library.UI.FrameBuffer;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -45,8 +46,14 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public Pointer pointer { get => self.pointing.last; }
 	/// The node that is pressed now, or none. It isn't a state.
 	public Handle<View> pressedNode { get => self.pointing.pressedNode; }
-	/// The dialog that asks whether a command should run, or none.
-	Handle<View> question = Handle();
+	/// What the window asks a person now, or null. The system shows it, or a dialog of the library.
+	public Question? question { get; private set; } = null;
+	/// What it asks after that, in this order.
+	private Vector<Question> waiting = [];
+	/// That dialog, or none.
+	private Handle<View> questionView = Handle();
+	/// What had the focus before the question of the system.
+	private Handle<View> focusBefore = Handle();
 	f64 viewportW;
 	f64 viewportH;
 	/// The display that the window is on.
@@ -132,7 +139,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// was used last.
 	void takeCommands() {
 		self.commands.askFirst = (command, run) => {
-			@weak(self)?.ask(command, run);
+			@weak(self)?.askBefore(command, run);
 		};
 		self.commands.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
@@ -180,24 +187,77 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
-	/// Asks in a dialog whether `command` should run, in place of a question that is still there.
-	private void ask(Command command, @ui Function<void()> run) {
-		if (self.host.tree.isValid(self.question)) {
-			self.host.destroySubtree(self.question);
-		}
-		self.question = askBefore(self.host, command, run);
+	/// Asks whether `command` should run.
+	private void askBefore(Command command, @ui Function<void()> run) {
+		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
+		self.ask(Question(f"{command.label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+			if (place == 1) {
+				run();
+			}
+		}));
 	}
 
-	/// Tells in a dialog why `command` failed, in place of a question or another error that is still there.
+	/// Shows `question` as the system's own, or in a dialog of the library where the system has none or the app has a theme. While another
+	/// one is open, it waits until that has gone. The change of a text ends first, so if that fails, the person hears of it before.
+	public void ask(Question question) {
+		self.ensureOpen();
+		try {
+			self.host.endTextEditing();
+		} finally {
+			question.ended = () => {
+				@weak(self)?.endQuestions();
+			};
+			self.waiting.push(question);
+			self.showQuestion();
+		}
+	}
+
+	/// Shows the question that waits the longest, unless one is open.
+	private void showQuestion() {
+		if (self.question != null || self.waiting.isEmpty || self.isClosed) {
+			return;
+		}
+		Question question = self.waiting[0];
+		self.waiting.removeAt(0);
+		self.question = question;
+		IUIQuestions? system = self.host.look.own == null ? self.backend as IUIQuestions? : null;
+		if (system == null || !system.showQuestion(question)) {
+			self.questionView = showDialog(self.host, question);
+			return;
+		}
+		self.focusBefore = self.host.focusedHandle;
+		self.host.setFocus(Handle());
+		self.host.focus.isSystemAsking = true;
+	}
+
+	/// Forgets the questions that have ended. If the window shows one of them, it takes that away, gives the focus back, and shows the next.
+	private void endQuestions() {
+		self.waiting = self.waiting.filter((question) => question.isOpen);
+		Question? shown = self.question;
+		if (shown == null || shown.isOpen) {
+			return;
+		}
+		self.question = null;
+		if (self.host.tree.isValid(self.questionView)) {
+			self.host.destroySubtree(self.questionView);
+		}
+		(self.backend as IUIQuestions?)?.closeQuestion();
+		if (self.host.focus.isSystemAsking) {
+			self.host.focus.isSystemAsking = false;
+			if (self.host.focus.canFocus(self.host, self.focusBefore)) {
+				self.host.setFocus(self.focusBefore);
+			}
+		}
+		self.showQuestion();
+	}
+
+	/// Tells why `command` failed.
 	private void tell(Command command, string error) {
 		if (self.isClosing) {
 			Console.printError(f"'{command.label}' failed while its window closed: {error}");
 			return;
 		}
-		if (self.host.tree.isValid(self.question)) {
-			self.host.destroySubtree(self.question);
-		}
-		self.question = tellFailure(self.host, command, error);
+		self.ask(Question(f"{command.label} didn't work", error, [Answer("OK")], (_place) => {}));
 	}
 
 	/// Hears that a state was written which the window shows.
@@ -466,6 +526,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		if (self.pointing.cancel()) {
 			return true;
 		}
+		if (self.host.focus.isSystemAsking) {
+			return self.question?.leave() == true;
+		}
 		self.host.focus.follow(self.host);
 		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
 		bool edited = self.host.cancelTextEditing();
@@ -474,6 +537,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text.
 	private bool activateFocused() {
+		if (self.host.focus.isSystemAsking) {
+			Question? question = self.question;
+			i64? usual = question != null ? question.usualPlace : null;
+			return question != null && usual != null && question.answer(usual);
+		}
 		Handle<View> focused = self.host.focusedHandle;
 		if (focused.isNone) {
 			return false;
@@ -634,6 +702,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.host.setFocus(target);
 			case UISyntheticEvent.Blur(target):
 				return self.host.focusedHandle == target && self.host.setFocus(Handle());
+			case UISyntheticEvent.Answer(place):
+				return self.question?.answer(place) == true;
 			case UISyntheticEvent.SetTheme(themeMode):
 				self.askedTheme = themeMode;
 				self.showTheme(self.dueTheme);
@@ -721,6 +791,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.commands.askFirst = null;
 		self.commands.showError = null;
 		self.commands.hasDialog = null;
+		try {
+			for question in self.waiting {
+				question.withdraw();
+			}
+			self.question?.withdraw();
+		} catch (IError ignored) {}
 		try {
 			self.app?.forget(self);
 		} catch (IError ignored) {}
