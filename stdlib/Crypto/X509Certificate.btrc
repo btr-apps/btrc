@@ -302,17 +302,20 @@ public class X509Certificate {
 	private void readAlternativeNames(const MemoryRange<u8> value) {
 		self.hasSANExtension = true;
 		for name in ASN1.parseItems(value, "SubjectAltName") {
-			if (name.tag == X509_GN_DNS_TAG) {
-				self.sanDNSNames.push(name.asIA5Text());
-			} else if (name.tag == X509_GN_IP_TAG) {
-				if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
-					throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
-				}
-				self.sanIPAddresses.push(name.content);
-			} else if (name.tag == X509_GN_DIRECTORY_NAME_TAG) {
-				self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
-			} else if (!self.sanOtherTags.contains(name.tag)) {
-				self.sanOtherTags.push(name.tag);
+			switch (name.tag) {
+				case X509_GN_DNS_TAG:
+					self.sanDNSNames.push(name.asIA5Text());
+				case X509_GN_IP_TAG:
+					if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
+						throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
+					}
+					self.sanIPAddresses.push(name.content);
+				case X509_GN_DIRECTORY_NAME_TAG:
+					self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
+				default:
+					if (!self.sanOtherTags.contains(name.tag)) {
+						self.sanOtherTags.push(name.tag);
+					}
 			}
 		}
 	}
@@ -367,11 +370,13 @@ public class X509Certificate {
 	public static X509Certificate parsePEM(string pemText, bool forTrustAnchor = false) {
 		Vector<PEMBlock> blocks = ASN1.decodePEMBlocks(pemText);
 		for blk in blocks {
-			if (blk.label == "CERTIFICATE") {
-				return X509Certificate.parseDER(blk.der, forTrustAnchor);
-			}
-			if (blk.label == "TRUSTED CERTIFICATE") {
-				return X509Certificate.parseTrustedDER(blk.der, forTrustAnchor);
+			switch (blk.label) {
+				case "CERTIFICATE":
+					return X509Certificate.parseDER(blk.der, forTrustAnchor);
+				case "TRUSTED CERTIFICATE":
+					return X509Certificate.parseTrustedDER(blk.der, forTrustAnchor);
+				default:
+					break;
 			}
 		}
 		throw FormatError("no CERTIFICATE PEM block found");
@@ -388,10 +393,13 @@ public class X509Certificate {
 		Vector<X509Certificate> out = Vector<X509Certificate>(blocks.length);
 		for block in blocks {
 			try {
-				if (block.label == "TRUSTED CERTIFICATE") {
-					out.push(X509Certificate.parseTrustedDER(block.der, forTrustAnchor));
-				} else if (block.label == "CERTIFICATE") {
-					out.push(X509Certificate.parseDER(block.der, forTrustAnchor));
+				switch (block.label) {
+					case "CERTIFICATE":
+						out.push(X509Certificate.parseDER(block.der, forTrustAnchor));
+					case "TRUSTED CERTIFICATE":
+						out.push(X509Certificate.parseTrustedDER(block.der, forTrustAnchor));
+					default:
+						break;
 				}
 			} catch (IError e) {
 				if (problems == null) {

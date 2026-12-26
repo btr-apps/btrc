@@ -98,6 +98,44 @@ void main() {{
         signature, refused = pkcs1_signature(key, b"message"), "RSA private exponent doesn't belong to the public key"
         self.assertEqual(lines, [signature, refused, signature, refused])
 
+    def test_the_parameters_of_a_pss_key_are_there_once_and_in_their_order(self) -> None:
+        def der(tag: int, *parts: bytes) -> bytes:
+            content = b"".join(parts)
+            return bytes([tag, *([len(content)] if len(content) < 128 else [0x81, len(content)])]) + content
+
+        def digest(last: int) -> bytes:  # SHA-256, SHA-384 and SHA-512 are 2.16.840.1.101.3.4.2.1 to .3
+            return der(0x30, der(6, bytes([0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, last])))
+
+        def mask(last: int) -> bytes:
+            return der(0xA1, der(0x30, der(6, bytes.fromhex("2a864886f70d010108")), digest(last)))
+
+        def pss(*fields: bytes) -> str:
+            return der(0x30, der(6, bytes.fromhex("2a864886f70d01010a")), der(0x30, *fields)).hex()
+
+        first, second, salt, trailer = der(0xA0, digest(1)), mask(1), der(0xA2, der(2, b"\x20")), der(0xA3, der(2, b"\1"))
+        right = [pss(first, second, salt), pss(first, second, salt, trailer), pss(der(0xA0, digest(2)), mask(2), der(0xA2, der(2, b"\x30"))),
+                 pss(der(0xA0, digest(3)), mask(3), der(0xA2, der(2, b"\x40")))]
+        wrong = [pss(second, first, salt), pss(first, first, second, salt), pss(first, second, salt, salt), pss(first, second, trailer, salt),
+                 pss(first, second, salt, trailer, trailer), pss(first, second, salt, der(0xA4, der(2, b"\1"))), pss(first, second, salt, der(0x82, b"\x20")),
+                 pss(first, second, der(0xA2, der(2, b"\x20"), der(2, b"\x20"))), pss(first, second, der(0xA2)), pss(first, mask(2), salt),
+                 pss(first, second, salt, der(0xA3, der(2, b"\2"))), pss(first, salt), pss(second, salt)]
+        lines = self._run(["Library.Core", "Library.Crypto"], f"""import Library.Core.Bytes.Hex;
+import Library.Crypto.{{ASN1, Errors, X509Key}};
+
+void main() {{
+	for text in "{' '.join(right + wrong)}".split(" ") {{
+		try {{
+			var (algorithm, salt) = parseX509SignatureAlgorithm(ASN1.parseExact(Hex.decode(text)));
+			Console.print(f"{{algorithm}} {{salt}}");
+		}} catch (FormatError error) {{
+			Console.print("refused");
+		}}
+	}}
+}}
+""")
+        named = [f"X509SignatureAlgorithm.RsaPssSha{size}" for size in ("256 32", "256 32", "384 48", "512 64")]
+        self.assertEqual(lines, named + ["refused"] * len(wrong))
+
     def with_crypto(self, name: str, changed: dict[str, str], program: str) -> list[str]:
         """What a program prints that uses a copy of the package in which some modules are others."""
         folder = Path(self._tmp.name) / name

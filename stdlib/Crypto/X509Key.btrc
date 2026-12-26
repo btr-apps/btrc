@@ -89,57 +89,35 @@ HashAlgorithm parseDigestAlgorithmId(ASN1Element algSeq) {
 	HashAlgorithm? hashAlg = null;
 	HashAlgorithm? mgfHashAlg = null;
 	i64 saltLen = X509_PSS_DEFAULT_SALT_LEN;
-	bool sawHash = false;
-	bool sawMGF = false;
-	bool sawSalt = false;
-	bool sawTrailer = false;
+	u8 last = 0;
 	for field in fields {
-		if (field.tag == ASN1_TAG_CTX0_CONSTRUCTED) {
-			if (sawHash || sawMGF || sawSalt || sawTrailer) {
-				throw FormatError("duplicate or out-of-order [0] hashAlgorithm in RSASSA-PSS-params");
-			}
-			sawHash = true;
-			Vector<ASN1Element> inner = field.children();
-			if (inner.length != 1) {
-				throw FormatError("RSASSA-PSS hashAlgorithm must contain 1 AlgorithmIdentifier");
-			}
-			hashAlg = parseDigestAlgorithmId(inner[0]);
-		} else if (field.tag == ASN1_TAG_CTX1_CONSTRUCTED) {
-			if (sawMGF || sawSalt || sawTrailer) {
-				throw FormatError("duplicate or out-of-order [1] maskGenAlgorithm in RSASSA-PSS-params");
-			}
-			sawMGF = true;
-			Vector<ASN1Element> inner = field.children();
-			if (inner.length != 1) {
-				throw FormatError("RSASSA-PSS maskGenAlgorithm must contain 1 AlgorithmIdentifier");
-			}
-			inner[0].expectTag(ASN1_TAG_SEQUENCE);
-			Vector<ASN1Element> mgfParts = inner[0].children();
-			if (mgfParts.length != 2 || mgfParts[0].asOIDString() != OID_MGF1) {
-				throw FormatError("RSASSA-PSS maskGenAlgorithm must be id-mgf1 with hash parameter");
-			}
-			mgfHashAlg = parseDigestAlgorithmId(mgfParts[1]);
-		} else if (field.tag == ASN1_TAG_CTX2_CONSTRUCTED) {
-			if (sawSalt || sawTrailer) {
-				throw FormatError("duplicate or out-of-order [2] saltLength in RSASSA-PSS-params");
-			}
-			sawSalt = true;
-			Vector<ASN1Element> inner = field.children();
-			if (inner.length != 1) {
-				throw FormatError("RSASSA-PSS saltLength must contain 1 INTEGER");
-			}
-			saltLen = inner[0].asNonNegativeI64();
-		} else if (field.tag == ASN1_TAG_CTX3_CONSTRUCTED) {
-			if (sawTrailer) {
-				throw FormatError("duplicate [3] trailerField in RSASSA-PSS-params");
-			}
-			sawTrailer = true;
-			Vector<ASN1Element> inner = field.children();
-			if (inner.length != 1 || inner[0].asNonNegativeI64() != X509_PSS_TRAILER_FIELD_BC) {
-				throw FormatError("RSASSA-PSS trailerField must equal 1");
-			}
-		} else {
-			throw FormatError(f"unexpected tag {field.tag} in RSASSA-PSS-params");
+		if (field.tag <= last) {
+			throw FormatError("a field of RSASSA-PSS-params is there twice or not in its place");
+		}
+		last = field.tag;
+		Vector<ASN1Element> inner = field.children();
+		if (inner.length != 1) {
+			throw FormatError("a field of RSASSA-PSS-params holds one value");
+		}
+		ASN1Element value = inner[0];
+		switch (field.tag) {
+			case ASN1_TAG_CTX0_CONSTRUCTED:
+				hashAlg = parseDigestAlgorithmId(value);
+			case ASN1_TAG_CTX1_CONSTRUCTED:
+				value.expectTag(ASN1_TAG_SEQUENCE);
+				Vector<ASN1Element> parts = value.children();
+				if (parts.length != 2 || parts[0].asOIDString() != OID_MGF1) {
+					throw FormatError("RSASSA-PSS maskGenAlgorithm must be id-mgf1 with hash parameter");
+				}
+				mgfHashAlg = parseDigestAlgorithmId(parts[1]);
+			case ASN1_TAG_CTX2_CONSTRUCTED:
+				saltLen = value.asNonNegativeI64();
+			case ASN1_TAG_CTX3_CONSTRUCTED:
+				if (value.asNonNegativeI64() != X509_PSS_TRAILER_FIELD_BC) {
+					throw FormatError("RSASSA-PSS trailerField must equal 1");
+				}
+			default:
+				throw FormatError(f"unexpected tag {field.tag} in RSASSA-PSS-params");
 		}
 	}
 	// RFC 4055 §3.1: omitted hashAlgorithm or maskGenAlgorithm defaults to SHA-1, which is forbidden.
@@ -627,14 +605,15 @@ public class X509PrivateKey {
 		Vector<PEMBlock> blocks = ASN1.decodePEM(pem);
 		try {
 			for blk in blocks {
-				if (blk.label == "PRIVATE KEY") {
-					return X509PrivateKey.parsePKCS8(blk.der);
-				}
-				if (blk.label == "EC PRIVATE KEY") {
-					return X509PrivateKey.parseSEC1(blk.der);
-				}
-				if (blk.label == "RSA PRIVATE KEY") {
-					return X509PrivateKey.parsePKCS1(blk.der);
+				switch (blk.label) {
+					case "PRIVATE KEY":
+						return X509PrivateKey.parsePKCS8(blk.der);
+					case "EC PRIVATE KEY":
+						return X509PrivateKey.parseSEC1(blk.der);
+					case "RSA PRIVATE KEY":
+						return X509PrivateKey.parsePKCS1(blk.der);
+					default:
+						break;
 				}
 			}
 		} finally {
