@@ -23,8 +23,12 @@ import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLS
 import Library.System.{Env, File};
 
 /// A file that the script has made for this run.
+string pathOf(string name) {
+	return f"{Env.get("BTRC_BENCHMARK_KEYS") || "."}/{name}";
+}
+
 string made(string name) {
-	return File.readText(f"{Env.get("BTRC_BENCHMARK_KEYS") || "."}/{name}");
+	return File.readText(pathOf(name));
 }
 
 i64 records(TLSCipherSuite suite, bool opens, i64 length, i64 rounds) {
@@ -53,10 +57,10 @@ i64 records(TLSCipherSuite suite, bool opens, i64 length, i64 rounds) {
 
 i64 handshakes(i64 rounds) {
 	Atomic<i64> port = Atomic<i64>(0);
-	string certificate = made("cert.pem");
-	string key = made("key.pem");
+	string certificate = pathOf("cert.pem");
+	string key = pathOf("key.pem");
 	Task<i64> serving = spawn(() => {
-		TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(certificate, key));
+		TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEMFiles(certificate, key));
 		try {
 			port.set(i64(server.localAddr().port));
 			i64 sum = 0;
@@ -108,7 +112,7 @@ i64 run(string name, i64 items, i64 rounds) {
 	ChaCha20Poly1305 chacha = ChaCha20Poly1305(key);
 	KeyPair kem = MLKEM768.keyGenFromSeeds(key, key);
 	NISTCurve p256 = NISTCurve.p256();
-	X509PrivateKey? rsa = name.startsWith("RSA") ? X509PrivateKey.parsePEM(made(name.endsWith("2048") ? "rsa2048.pem" : "rsa3072.pem")) : null;
+	X509PrivateKey? rsa = name.startsWith("RSA") ? X509PrivateKey.parsePEM(File.readBytes(pathOf(name.endsWith("2048") ? "rsa2048.pem" : "rsa3072.pem"))) : null;
 	string roots = name.contains("roots") ? made("roots.pem") : made("root.pem");
 	bool checks = name.startsWith("chain");
 	TrustStore store = checks ? TrustStore.fromPEM(roots) : TrustStore();

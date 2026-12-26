@@ -366,12 +366,12 @@ void main() {
 
 	// 4. Generalized RSA-PSS & RSA-PKCS1 SHA-384/SHA-512 sign & verify + RSAPrivateKey.fromCRT bogus dP/dQ rejection
 	string rsaPem = File.readText(Runtime.arg(1));
-	X509PrivateKey rsaPriv = X509PrivateKey.parsePEM(rsaPem);
+	X509PrivateKey rsaPriv = X509PrivateKey.parsePEM(rsaPem.toBytes());
 	MemoryRange<u8> msg = "rsa-sha384-sha512-msg".toBytes();
 	MemoryRange<u8> pss384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha384, msg);
 	MemoryRange<u8> pss512 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha512, msg);
 	MemoryRange<u8> pkcs384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPkcs1Sha384, msg);
-	X509PrivateKey p384Priv = X509PrivateKey.parsePEM(File.readText(Runtime.arg(2)));
+	X509PrivateKey p384Priv = X509PrivateKey.parsePEM(File.readBytes(Runtime.arg(2)));
 	MemoryRange<u8> p384DerSig = p384Priv.sign(X509SignatureAlgorithm.EcdsaSha384, msg);
 	Vector<PEMBlock> rsaBlks = ASN1.decodePEMBlocks(rsaPem);
 	Vector<ASN1Element> pkcs8Parts = ASN1.parseExact(rsaBlks[0].der).children();

@@ -703,7 +703,7 @@ void readInParts(TLSConfig config, X509Identity identity) {
 }
 
 void main() {
-	X509Identity identity = X509Identity.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	X509Identity identity = TLSConfig.readIdentity(Runtime.arg(1), Runtime.arg(2));
 	TLSConfig config = TLSConfig.withPinnedRootPEM("localhost", File.readText(Runtime.arg(3)));
 	Vector<string> twists = [TWISTS];
 	for twist in twists {
@@ -751,7 +751,7 @@ void run(string name, string twist, TLSServerConfig config) {
 }
 
 TLSServerConfig fresh() {
-	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	TLSServerConfig config = TLSServerConfig.fromPEMFiles(Runtime.arg(1), Runtime.arg(2));
 	config.alpnProtocols = ["h2"];
 	return config;
 }

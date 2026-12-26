@@ -17,6 +17,7 @@ import sys
 import threading
 import unittest
 from collections.abc import Iterator, Mapping
+from pathlib import Path
 from unittest import mock
 
 import manifests
@@ -227,9 +228,10 @@ void main() {
 
 
 # Does what the first argument says, says that it is ready, and stays until its input ends, so that its memory can be read.
-SECRETS = """import Library.Core.Memory.Runtime;
-import Library.Crypto.X509Key;
-import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
+SECRETS = """import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
+import Library.Crypto.{Ed25519Keys, X509Key};
+import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
 import Library.System.{File, Terminal};
 
 void stay() {
@@ -256,7 +258,7 @@ MemoryRange<u8> readFile(string path) {
 /// Reads the private key in `path` as the documentation says, and wipes the text.
 X509PrivateKey readKey(string path) {
 	MemoryRange<u8> text = readFile(path);
-	X509PrivateKey key = X509PrivateKey.parsePEMBytes(text);
+	X509PrivateKey key = X509PrivateKey.parsePEM(text);
 	text.wipe();
 	return key;
 }
@@ -327,14 +329,81 @@ TLSStream call(SocketAddr peer, Vector<TLSCipherSuite> suites) {
 }
 
 TLSStream serve(SocketAddr peer, Vector<TLSCipherSuite> suites) {
-	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(6)), File.readText(Runtime.arg(7)));
+	TLSServerConfig config = TLSServerConfig.fromPEMFiles(Runtime.arg(6), Runtime.arg(7));
 	config.cipherSuites = suites;
 	return TLSStream.serverOverTransport(TCPStream.connect(peer), config);
 }
 
+/// The key of the other side. It's no secret.
+Ed25519SigningKey otherKey() {
+	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);
+	seed.fill(7);
+	return Ed25519SigningKey.fromSeed(seed);
+}
+
+/// The other side of a channel, for a caller with the key `expected`.
+ChannelStream answer(TCPListener listener, const MemoryRange<u8> expected) {
+	TrustedKeys known = TrustedKeys();
+	known.add("the caller", Ed25519PublicKey(expected));
+	TCPStream? accepted = listener.accept();
+	if (accepted == null) {
+		throw StateError("nobody has called");
+	}
+	return ChannelStream.server(accepted, otherKey(), known);
+}
+
+/// Sends the last 32 bytes of the file in `path` over a channel, with a key made of the first 32, and says how many bytes have come back.
+i64 speak(SocketAddr address, string path) {
+	MemoryRange<u8> secrets = readFile(path);
+	TrustedKeys known = TrustedKeys();
+	known.add("the other", otherKey().publicKey());
+	ChannelStream channel = ChannelStream.client(TCPStream.connect(address), Ed25519SigningKey.fromSeed(secrets.subrange(0, 32)), known);
+	try {
+		channel.send(secrets.subrange(32, 32));
+		secrets.wipe();
+		MemoryRange<u8> back = channel.receive() || MemoryRange.allocate<u8>(0);
+		back.wipe();
+		return back.length;
+	} finally {
+		channel.close();
+	}
+}
+
+/// Both sides of a channel. With `keeps` it stays before the key and the message are wiped.
+void talk(string path, bool keeps) {
+	MemoryRange<u8> secrets = readFile(path);
+	Ed25519SigningKey caller = Ed25519SigningKey.fromSeed(secrets.subrange(0, 32));
+	secrets.wipe();
+	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	try {
+		SocketAddr address = listener.localAddr();
+		Task<i64> calling = spawn(() => speak(address, path));
+		ChannelStream channel = answer(listener, caller.publicKey().bytes());
+		try {
+			MemoryRange<u8> message = channel.receive() || MemoryRange.allocate<u8>(0);
+			channel.send(message);
+			if (calling.join() != 32) {
+				throw StateError("the message hasn't come back");
+			}
+			if (keeps) {
+				stay();
+				Console.print(caller.publicKey().toHex());
+			}
+			message.wipe();
+		} finally {
+			channel.close();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
 void main() {
 	string step = Runtime.arg(1);
-	if (step == "hold") {
+	if (step == "talk" || step == "keep talking") {
+		talk(Runtime.arg(2), step == "keep talking");
+		stay();
+	} else if (step == "hold") {
 		holdKey(Runtime.arg(2));
 	} else if (step == "leave") {
 		readFile(Runtime.arg(2));
@@ -547,6 +616,10 @@ class TestSecretsAreWiped(LimitsTestCase):
     def assert_gone(self, wanted: Mapping[str, bytes], held: bytes, step: str) -> None:
         self.assertEqual([what for what, part in wanted.items() if part in held], [], step)
 
+    def lines(self, file: Path) -> dict[str, bytes]:
+        """Pieces of the text of the private key in `file`."""
+        return {f"text {line} {at}": body[at:at + 24].encode() for line, body in enumerate(file.read_text().split("\n")[1:-2]) for at in range(0, len(body) - 23, 8)}
+
     def test_a_private_key_leaves_nothing(self) -> None:
         for name, *options in (
             ("ec256", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"), ("ec384", "EC", "-pkeyopt", "ec_paramgen_curve:P-384"), ("ed25519", "ED25519"),
@@ -563,8 +636,7 @@ class TestSecretsAreWiped(LimitsTestCase):
             self.assertEqual(len(fields), 6 if "rsa" in name else 1)
             secret = parts({field: bytes.fromhex(re.sub(r"[\s:]", "", digits)).lstrip(b"\0") for field, digits in fields})
             for file in files:
-                text = {f"text {line} {at}": body[at:at + 24].encode() for line, body in enumerate(file.read_text().split("\n")[1:-2])
-                        for at in range(0, len(body) - 23, 8)}
+                text = self.lines(file)
                 with self.subTest(file.name):
                     with self.ready("leave", file) as held:
                         self.assertEqual([what for what, part in text.items() if part not in held], [])
@@ -610,6 +682,15 @@ class TestSecretsAreWiped(LimitsTestCase):
         self.assertEqual(len(secrets), 11)  # five from the log, a key for each but the exporter's, and what comes next for two
         return held, secrets, text
 
+    def test_a_channel_leaves_nothing(self) -> None:
+        file = self.tmp / "channel"
+        file.write_bytes(random.SystemRandom().randbytes(64))
+        wanted = parts({"seed": file.read_bytes()[:32], "message": file.read_bytes()[32:]})
+        with self.ready("keep talking", file) as held:
+            self.assertEqual([what for what in ("seed forwards 0", "message forwards 0") if wanted[what] not in held], [])
+        with self.ready("talk", file) as held:
+            self.assert_gone(wanted, held, "talk")
+
     def test_a_tls_connection_leaves_nothing(self) -> None:
         handshake = ("CLIENT_HANDSHAKE_TRAFFIC_SECRET", "SERVER_HANDSHAKE_TRAFFIC_SECRET")
         held, _, text = self.session("left", "client", 0x1301, 100)
@@ -626,7 +707,7 @@ class TestSecretsAreWiped(LimitsTestCase):
                         self.assert_gone(parts({name: secret for name, secret in secrets.items() if "next" not in name and "EXPORTER" not in name}), held, "renewed")
                         held, secrets, text = self.session("closed", role, suite, length)
                         pieces = {f"text {at}": text[at:at + 16] for at in range(0, length - 15, 16)}
-                        self.assert_gone({**parts(secrets), **pieces}, held, "closed")
+                        self.assert_gone({**parts(secrets), **pieces, **(self.lines(self.tmp / "key.pem") if role == "server" else {})}, held, "closed")
 
 
 if __name__ == "__main__":
