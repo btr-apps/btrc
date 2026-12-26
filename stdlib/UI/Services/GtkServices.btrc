@@ -9,6 +9,7 @@ import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals};
 import Library.UI.RawGtk;
 import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.UI.Tree.Values;
 
 /// The most bytes of a text or a path that is read.
 const i64 MOST_TEXT = 1 << 30;
@@ -26,7 +27,7 @@ class PendingAnswer implements IKeptByProgram {
 					take(result);
 				}
 			} catch (IError error) {
-				reportError(error);
+				tellOfError(error);
 			}
 			try {
 				PendingAnswer? kept = @weak(self);

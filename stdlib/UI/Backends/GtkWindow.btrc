@@ -5,6 +5,7 @@ import Library.System.Env;
 import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSignals};
 import Library.UI.FrameBuffer;
 import Library.UI.RawGtk;
+import Library.UI.Tree.Values;
 
 /// GTK counts pictures in a thousand seconds.
 const f64 MILLIHERTZ = 1000.0;
@@ -110,7 +111,7 @@ public class GtkWindow {
 			try {
 				changed();
 			} catch (IError error) {
-				reportError(error);
+				tellOfError(error);
 			}
 		}
 	}

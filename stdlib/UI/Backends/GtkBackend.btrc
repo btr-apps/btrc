@@ -9,7 +9,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkReader, GtkSignals, GtkText, GtkWindow, UIBackend};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkReader, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -70,8 +70,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// Where in the window the menu that opens now was asked for, or null for one that a key opens.
 	private Point? menuPoint = null;
 	/// Whether a person has moved a slider and nobody has let go of it yet, and whether it moved since the last frame.
-	private bool hasMovedSlider = false;
-	private bool isSliderMoving = false;
+	private const GtkSliders sliders = GtkSliders();
 	public bool isClosed { get; private set; } = false;
 
 	/// Opens GTK, and throws where it or a display is missing. `Gtk.whyNot` says that before.
@@ -210,23 +209,18 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		UISession? session = self.session;
 		if (!self.isClosed && session != null && !session.isClosed) {
 			self.followScrolls();
-			self.endSlider(session.host);
+			if (!self.sliders.isEmpty && self.sliders.endAtRest(session.host)) {
+				self.askForFrame();
+			}
 			session.showFrame(seenAt);
 		}
 	}
 
-	/// Ends the drag of a slider, which is one step of undo, in the first frame in which it doesn't move and nobody holds it.
-	private void endSlider(ControlHost host) {
-		if (!self.hasMovedSlider) {
-			return;
-		}
-		if (self.isSliderMoving || self.input.isHeld == true) {
-			self.isSliderMoving = false;
+	/// Shows a frame after a person has let go, if a slider was held.
+	void endSlides() {
+		if (!self.sliders.isEmpty) {
 			self.askForFrame();
-			return;
 		}
-		self.hasMovedSlider = false;
-		host.commitSlider();
 	}
 
 	/// Shows what a scroll view shows now, in the same picture as its new place: GTK scrolls before it places the widgets of a
@@ -548,8 +542,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			}
 			host.dispatchToggle(handle);
 		} else if (kind == ControlKind.Slider) {
-			self.hasMovedSlider = true;
-			self.isSliderMoving = true;
+			self.sliders.move(handle, peer);
 			host.dispatchSlider(handle, gtk_range_get_value(peer.widget), false);
 			self.askForFrame();
 		} else if (kind == ControlKind.Picker) {
@@ -643,6 +636,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		NodePeer? peer = self.peers.remove(handle);
 		NodePlace? place = self.places.remove(handle);
 		self.labelTexts.forget(handle);
+		self.sliders.forget(handle);
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		if (peer == null) {

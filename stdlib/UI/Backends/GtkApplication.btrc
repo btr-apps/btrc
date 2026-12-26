@@ -1,11 +1,11 @@
 //! GtkApplication: an app of Linux with windows of GTK 4, and its event loop.
 
-import Library.Core.Concurrency.MainQueue;
-import Library.UI.Backends.{GtkBackend, GtkLibrary, GtkLooks, GtkSignals, GtkWindow, UIBackend};
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.UI.Backends.{GtkBackend, GtkLibrary, GtkLooks, GtkWindow, UIBackend};
 import Library.UI.Services.{GtkServices, UIServices};
 import Library.UI.RawGtk;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{Session, Values};
 
 /// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
 /// shown until then.
@@ -22,46 +22,59 @@ struct GtkPlace {
 }
 
 /// Takes what other threads have for the program, in the loop of GTK, whatever its windows do.
+///
+/// Each source is for one time. The next one is in the loop before the values are taken, so what comes meanwhile wakes that one, also
+/// in a loop that a function of the app runs. GLib gives a source that stays its next time after the function, and would lose the wake.
 class ValueSource {
-	/// The number of the source in the loop, by which any thread finds it.
-	private const u32 number;
+	/// The number of the source that waits, by which any thread finds it.
+	private const Atomic<u32> number = Atomic<u32>(0);
 	private const GtkTaking taking;
 
 	ValueSource() {
+		self.taking = GtkTaking(() => {
+			@weak(self)?.take();
+			return 0;
+		});
+		self.addNext();
+		Atomic<u32> number = self.number;
+		MainThread.wakeWith(() => { wake(number.get()); });
+	}
+
+	/// Puts a source in the loop that sleeps until `wake`.
+	private void addNext() {
 		GtkSource? made = g_timeout_source_new(u32.max);
 		if (made == null) {
 			throw PlatformError("g_timeout_source_new", detail = "GLib gave none");
 		}
-		GtkTaking taking = GtkTaking(() => {
-			try {
-				// Another thread uses a queue for a moment only.
-				do {
-					MainThread.takeAtOnce();
-				} while (MainThread.hasLeft());
-			} catch (IError error) {
-				reportError(error);
+		g_source_set_callback(self.taking, made);
+		self.number.set(g_source_attach(made));
+	}
+
+	private void take() {
+		try {
+			self.addNext();
+			if (!takeValues()) {
+				wake(self.number.get());
 			}
-			return 1;
-		});
-		self.taking = taking;
-		g_source_set_callback(taking, made);
-		u32 number = g_source_attach(made);
-		self.number = number;
-		// The loop sleeps until something has come. A time in the past makes the source ready at once.
-		MainThread.wakeWith(() => {
-			GtkSource? waiting = g_main_context_find_source_by_id(number);
-			if (waiting != null) {
-				g_source_set_ready_time(waiting, 0);
-			}
-		});
+		} catch (IError error) {
+			tellOfError(error);
+		}
 	}
 
 	@closes @noThrow void close() {
 		try {
 			MainThread.wakeWith(null);
-			g_source_remove(self.number);
+			g_source_remove(self.number.get());
 		} catch (IError ignored) {}
 		self.taking.close();
+	}
+}
+
+/// Makes the source `number` ready at once, from any thread: its time is in the past then.
+@send void wake(u32 number) {
+	GtkSource? waiting = g_main_context_find_source_by_id(number);
+	if (waiting != null) {
+		g_source_set_ready_time(waiting, 0);
 	}
 }
 

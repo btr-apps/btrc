@@ -2,6 +2,7 @@
 
 import Library.UI.Backends.{GtkLibrary, GtkSignals};
 import Library.UI.RawGtk;
+import Library.UI.Tree.Values;
 
 const i64 NANOS_IN_A_MICRO = 1000;
 
@@ -39,7 +40,7 @@ class GtkFrames {
 		try {
 			refreshed(self.seenAt());
 		} catch (IError error) {
-			reportError(error);
+			tellOfError(error);
 		}
 	}
 
@@ -59,7 +60,7 @@ class GtkFrames {
 		try {
 			gdk_frame_clock_request_phase(self.clock, code(GDK_FRAME_CLOCK_PHASE_UPDATE()));
 		} catch (IError error) {
-			reportError(error);
+			tellOfError(error);
 		}
 	}
 

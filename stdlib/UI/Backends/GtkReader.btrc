@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkText, GtkWindow};
+import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkSliders, GtkText, GtkWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.RawGtk;
 import Library.UI.View.View;
@@ -85,10 +85,19 @@ public struct GtkReader {
 		return peer != null && isGtkControl(peer.kind) && gtk_widget_activate(peer.widget) != 0;
 	}
 
-	/// Holds the button of the mouse down, or lets go of it, for the movements of a slider that `slide` makes.
-	public void hold(bool isDown) {
-		self.backend.ensureOpen();
-		self.backend.input?.hold(isDown);
+	/// Holds the knob of the slider `handle`, or lets go of it, for the movements that `slide` makes. False if it's no slider.
+	public bool hold(Handle<View> handle, bool isDown) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null || peer.kind != ControlKind.Slider) {
+			return false;
+		}
+		if (isDown) {
+			gtk_widget_add_css_class(peer.widget, HELD_STYLE);
+		} else {
+			gtk_widget_remove_css_class(peer.widget, HELD_STYLE);
+			self.backend.endSlides();
+		}
+		return true;
 	}
 
 	/// Moves the knob of the slider `handle` to `value` through GTK, as an arrow key does. False if it's no slider.

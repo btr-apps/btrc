@@ -322,6 +322,7 @@ gtk_widget_should_layout = "extern gboolean gtk_widget_should_layout(GtkWidget *
 gtk_widget_get_css_name = "extern const char *gtk_widget_get_css_name(GtkWidget *self) __attribute__ ((__pure__));"
 gtk_widget_add_css_class = "extern void gtk_widget_add_css_class(GtkWidget *widget, const char *css_class);"
 gtk_widget_remove_css_class = "extern void gtk_widget_remove_css_class(GtkWidget *widget, const char *css_class);"
+gtk_widget_has_css_class = "extern gboolean gtk_widget_has_css_class(GtkWidget *widget, const char *css_class);"
 gtk_widget_get_color = "extern void gtk_widget_get_color(GtkWidget *widget, GdkRGBA *color);"
 "struct _GtkWindow" = "struct _GtkWindow { GtkWidget parent_instance; };"
 gtk_window_new = "extern GtkWidget *gtk_window_new(void);"
