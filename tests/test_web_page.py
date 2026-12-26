@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
+from btrc.build import build  # noqa: E402
 from tests import real_headers, web_chrome  # noqa: E402
 from tests.devices import Streams, device, run_on  # noqa: E402
 from tests.devices.page import Page  # noqa: E402
@@ -424,6 +426,13 @@ void main() {
             with output.open("wb", buffering=0) as file:
                 chrome.run(program, [], 240, room, Streams(subprocess.DEVNULL, file, subprocess.STDOUT), {})
             self.assertEqual(sorted(output.read_text().splitlines()), sorted(ends))
+        with self.subTest("a program of this computer, with its files beside it"):
+            made = build(package, self.folder / "store", jobs=2)
+            self.assertFalse(made.diagnostics)
+            shutil.copy(made.executable, app := self.folder / "app")
+            shutil.copytree(bundle / "Files", app.parent / "Files")
+            done = subprocess.run([app], capture_output=True, text=True, timeout=60)
+            self.assertEqual((sorted(done.stdout.splitlines()), done.stderr), (sorted(ends), ""))
 
     def test_a_page_has_no_files_and_one_without_threads_cannot_wait_for_the_app_s(self):
         """A page of its own, as a person opens it. The one of a device gives its program a folder."""
