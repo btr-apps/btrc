@@ -2,8 +2,10 @@
 
 Such a field is const, or private and assigned only by its type's constructors, and these use `self` for
 nothing else, so that no other code sees the object before it is whole. A file has all the code that can
-name its private fields, so its parse says which these are. What is read from one stays the same whatever a
-program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loop read it once.
+name its private fields, so its parse says which these are. A property without code, such as
+`{ get; private set; }`, is a private field under another name, unless a class of the program replaces it.
+What is read from a fixed field stays the same whatever a program calls or stores: bounds.py keeps its proofs,
+and loop_reads.py has a loop read it once.
 """
 
 
@@ -154,6 +156,10 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
         members.setdefault(split(each["owner"] or "")[0], []).append((each, {*each["mentions"].get("Self", ())}))
     for word, type in (*types.items(), ("", {"fields": (), "functions": functions, "reference_counted": False})):
         names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
+        # The properties without code that no class replaces, each with whether only this file can assign it.
+        stored = {name: all(each["access"] == "private" for each in found if each["accessor"] == "set")
+                  for name, found in type["functions"].items()
+                  if all(each.get("backing") and not each.get("virtual") for each in found)}
         consts = type.get("consts", ())
         for each, used in own:
             mentions, static = each["mentions"], {*each["mentions"].get("Static", ())}
@@ -167,20 +173,23 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
                         type["reference_counted"] and function.get("object")):
                     function["alone"] = plain
         if type["reference_counted"] is False or type["extends"] or any(
-                each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
+                each["declares"].get("constructor") and not used <= {".", *names, *stored} for each, used in own):
             continue
+        called = {name: name.split(".")[1] if "." in name else name for name in names}  # by what code calls them
         fixed = type["fixed"] = {
-            name: name in consts or f"{name}[]" not in assigned for name, _, access, _, weak in type["fields"]
-            if not weak and (name in consts or access == "private" and name not in assigned)}
-        if counted := sorted(asked & fixed.keys()):
+            name: name in consts or f"{called[name]}[]" not in assigned for name, _, access, _, weak in type["fields"]
+            if not weak and (name in consts or access == "private" and called[name] not in assigned
+                             and stored.get(called[name], called[name] == name))}
+        if counted := sorted(name for name in fixed if called[name] in asked):
             type["asked"] = counted
         whole = {name for name in fixed if fixed[name]}
+        steady = whole | {called[name] for name in whole}
         if type["reference_counted"] is None and whole == names and not any(
                 each.get("mutating") for functions in type["functions"].values() for each in functions):
             type["immutable"] = True
         for each, used in own:
-            alone = used == {*each["mentions"].get("Member", ())} <= whole
-            copied = (type["reference_counted"] or type.get("immutable")) and used - {"."} <= whole == names
+            alone = used == {*each["mentions"].get("Member", ())} <= steady
+            copied = (type["reference_counted"] or type.get("immutable")) and whole == names and used <= {".", *steady}
             for function in type["functions"].get(each["declares"]["name"], ()):
                 if function["n"] == each["n"] and not function.get("virtual"):
                     function.update({key: True for key, holds in (
