@@ -1,0 +1,33 @@
+//! ALSA with one device, whose name is that of a plugin in the test's own settings.
+
+import Library.Audio.Devices.{ALSABackend, AudioDevice, DeviceBackend};
+
+/// ALSA with one device, which no sound card has.
+class FileBackend implements IAudioDeviceBackend {
+	ALSABackend alsa = ALSABackend();
+
+	@realtime public AudioBackendKind kind { get => AudioBackendKind.ALSA; }
+	public string name { get => self.alsa.name; }
+
+	public Vector<AudioDevice> devices() {
+		// The file device plays at either rate. A device that offers only 48000 Hz would need a conversion.
+		AudioDeviceChannels pair = AudioDeviceChannels(["1", "2"], [48000.0, 47952.05], 48000.0, 256, 64, 4096, true);
+		return [AudioDevice("files", "files", pair, pair)];
+	}
+
+	public i64 deviceVersion() {
+		return 1;
+	}
+
+	public bool runsTogether(DeviceRequest request) {
+		return self.alsa.runsTogether(request);
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		return self.alsa.open(request);
+	}
+}
+
+IAudioDeviceBackend alsaWithFiles() {
+	return FileBackend();
+}

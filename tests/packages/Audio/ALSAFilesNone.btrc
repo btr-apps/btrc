@@ -1,0 +1,7 @@
+//! Only Linux has ALSA.
+
+import Library.Audio.Devices.DeviceBackend;
+
+IAudioDeviceBackend alsaWithFiles() {
+	throw StateError("this system has no ALSA");
+}

@@ -35,7 +35,8 @@ void frames(UISession session, VirtualAudioBackend devices, string what, Functio
 void inWindow(@ui Function<View(Commands)> view, Function<void(UISession)> use) {
 	UISession session = UISession.headless(400, 400, 120.0);
 	try {
-		UI.window("App", 400, 400).body(view(session.commands)).mount(session.host);
+		Commands commands = session.commands;
+		UI.window("App", 400, 400).body(view(commands)).mount(session.host);
 		use(session);
 	} finally {
 		session.close();

@@ -1,6 +1,7 @@
 //! ALSA without a sound card: its file plugin over its null device records from a file and plays into another.
 
-import Library.Audio.Devices.{ALSABackend, AudioBlock, AudioDevice, AudioDeviceHost, AudioStream, DeviceBackend};
+import AudioTests.ALSAFiles;
+import Library.Audio.Devices.{AudioBlock, AudioDeviceHost, AudioStream, DeviceBackend};
 import Library.Core.Bytes.Bytes;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Math;
@@ -28,32 +29,6 @@ class Swap implements IAudioCallback {
 			}
 		}
 		self.frames.add(frames);
-	}
-}
-
-/// ALSA with one device, which no sound card has.
-class FileBackend implements IAudioDeviceBackend {
-	ALSABackend alsa = ALSABackend();
-
-	@realtime public AudioBackendKind kind { get => AudioBackendKind.ALSA; }
-	public string name { get => self.alsa.name; }
-
-	public Vector<AudioDevice> devices() {
-		// The file device plays at either rate. A device that offers only 48000 Hz would need a conversion.
-		AudioDeviceChannels pair = AudioDeviceChannels(["1", "2"], [48000.0, 47952.05], 48000.0, 256, 64, 4096, true);
-		return [AudioDevice("files", "files", pair, pair)];
-	}
-
-	public i64 deviceVersion() {
-		return 1;
-	}
-
-	public bool runsTogether(DeviceRequest request) {
-		return self.alsa.runsTogether(request);
-	}
-
-	public DeviceStream open(DeviceRequest request) {
-		return self.alsa.open(request);
 	}
 }
 
@@ -90,7 +65,7 @@ f32 recordedAt(i64 n) {
 void playsWhatItRecords(string folder) {
 	Atomic<i64> frames = Atomic<i64>(0);
 	// ALSA counts in whole frames a second. Film's 47952.05 Hz is 47952 for it.
-	AudioStream film = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05), Swap(frames));
+	AudioStream film = AudioDeviceHost.withBackend(alsaWithFiles()).open(AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05), Swap(frames));
 	try {
 		Expect.equal(film.sampleRate, 47952.05);
 		Expect.equal(film.conversions.length, 0);
@@ -98,7 +73,7 @@ void playsWhatItRecords(string folder) {
 		film.close();
 	}
 	i64 primed = 0;
-	AudioStream stream = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256), Swap(frames));
+	AudioStream stream = AudioDeviceHost.withBackend(alsaWithFiles()).open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256), Swap(frames));
 	try {
 		primed = stream.outputLatency;
 		stream.start();
