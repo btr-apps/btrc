@@ -1,9 +1,10 @@
 # Tests of btrc's own tools.
 [package]
 name = "ToolsTests"
-stdlib = ["Library.Core", "Library.System", "Library.Testing"]
+stdlib = ["Library.Core", "Library.Crypto", "Library.System", "Library.Testing"]
 
 [dependencies]
+AppleApp = { path = "../../../tools/apple-app" }
 BtrcDocs = { path = "../../../tools/btrc-docs" }
 BtrcTest = { path = "../../../tools/btrc-test" }
 EngineClient = { path = "../../../tools/engine-client" }

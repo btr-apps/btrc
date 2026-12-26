@@ -1,14 +1,14 @@
 //! AppFolder: the folder that Apple's systems call an app.
 
 import AppFacts.{AppFacts, AppFiles, AppIcon, InfoPlist};
-import AppleApp.{AppleIcon, AppSignature, MachProgram};
+import AppleApp.{AppleIcon, AppSignature, MachProgram, SimulatorRights};
 import Library.System.{Directory, File, Path};
 
 /// Makes the app `out` from the program in the file `program` and the libraries that it loads from beside it. An older one at `out` goes, but
 /// a folder there that is no app stays.
 ///
 /// Returns what the system still needs before it runs the app, or "". This Mac and the simulator need no more than the signature that the
-/// linker gave the program. A device takes only an app that `signer` has signed.
+/// linker gave the program. In the simulator the program itself says what the app may do. A device takes only an app that `signer` has signed.
 public string writeApp(AppFacts app, string program, Vector<string> libraries, string out, Signer signer) {
 	if (!out.endsWith(".app")) {
 		throw InvalidArgumentError(f"the name of an app ends in .app, and {out} doesn't");
@@ -26,7 +26,13 @@ public string writeApp(AppFacts app, string program, Vector<string> libraries, s
 		Directory.removeAll(out);
 	}
 	Directory.createAll(folder);
-	File.copy(program, Path.join(folder, executable));
+	if (about.isInSimulator) {
+		MemoryRange<u8> data = File.readBytes(program);
+		writeRights(data, app.identifier, program);
+		File.atomicWrite(Path.join(folder, executable), data, 0o755);
+	} else {
+		File.copy(program, Path.join(folder, executable));
+	}
 	Vector<string> copies = [];
 	for library in libraries {
 		string copy = Path.join(folder, Path.fileName(library));

@@ -1,0 +1,75 @@
+//! What an app may do in the simulator, which its packer writes into its program.
+//! Written by hand.
+
+import AppleApp.SimulatorRights;
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Crypto.SHA256;
+import Library.Testing.{Expect, Test};
+
+const i64 PAGE = 4096;
+/// The section goes from the first page into the second.
+const i64 SECTION = 4000;
+const i64 ROOM = 300;
+const i64 SIGNATURE = 10000;
+/// Where the signature has the hashes: after its own head, the only entry in its list, and the head of the part with them.
+const i64 HASHES = SIGNATURE + 20 + 44;
+
+/// A program with a segment that has one section, `name`, and with a signature of its three pages whose hashes are all wrong.
+MemoryRange<u8> program(string name) {
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(HASHES + 3 * 32);
+	Bytes.writeU32LE(data, 16, 2);
+	Bytes.writeU32LE(data, 32, 0x19);
+	Bytes.writeU32LE(data, 36, 152);
+	Bytes.writeU32LE(data, 96, 1);
+	name.copyIntoRange(data, 104);
+	Bytes.writeU64LE(data, 104 + 40, u64(ROOM));
+	Bytes.writeU32LE(data, 104 + 48, u32(SECTION));
+	Bytes.writeU32LE(data, 184, 0x1D);
+	Bytes.writeU32LE(data, 188, 16);
+	Bytes.writeU32LE(data, 192, u32(SIGNATURE));
+	Bytes.writeU32BE(data, SIGNATURE, 0xFADE0CC0);
+	Bytes.writeU32BE(data, SIGNATURE + 8, 1);
+	Bytes.writeU32BE(data, SIGNATURE + 16, 20);
+	i64 part = SIGNATURE + 20;
+	Bytes.writeU32BE(data, part, 0xFADE0C02);
+	Bytes.writeU32BE(data, part + 16, 44);
+	Bytes.writeU32BE(data, part + 32, u32(SIGNATURE));
+	data[part + 36] = 32;
+	data[part + 37] = 2;
+	data[part + 39] = 12;
+	return data;
+}
+
+/// The hash of a page as it is, and the one that the signature has for it.
+(string, string) hashes(const MemoryRange<u8> data, i64 page) {
+	SHA256 hash = SHA256();
+	hash.update(data.subrange(page * PAGE, Math.min(PAGE, SIGNATURE - page * PAGE)));
+	return (Hex.encode(hash.finish()), Hex.encode(data.subrange(HASHES + page * 32, 32)));
+}
+
+@test void aProgramForTheSimulatorGetsTheNameOfItsApp() {
+	MemoryRange<u8> data = program("__entitlements");
+	writeRights(data, "org.example.songs", "songs");
+	string rights = string.fromBytes(data.subrange(SECTION, ROOM));
+	Expect.equal(rights.trim(),
+		"<?xml version='1.0' encoding='UTF-8'?><plist version='1.0'><dict><key>application-identifier</key><string>org.example.songs</string></dict></plist>");
+	for page in [i64(0), 1] {
+		var (now, said) = hashes(data, page);
+		Expect.equal(said, now);
+	}
+	// No byte of the last page is another one, so its hash stays as the linker has made it.
+	var (_, last) = hashes(data, 2);
+	Expect.equal(last, "0".repeat(64));
+}
+
+@test void aNameThatDoesntFitIsAnError() {
+	Expect.throws(() => {
+		writeRights(program("__entitlements"), "a".repeat(ROOM), "songs");
+	}, "has at most 155 characters");
+}
+
+@test void aProgramWithoutAPlaceForItIsAnError() {
+	Expect.throws(() => {
+		writeRights(program("__text"), "org.example.songs", "songs");
+	}, "songs has no place for what its app may do");
+}
