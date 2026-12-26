@@ -1,0 +1,169 @@
+//! UIKitApplication: an app of iOS and iPadOS, with its scenes and its windows.
+//!
+//! UIKit has the loop, so `run` never returns. An app has no class of its own for UIKit's delegates: UIKit makes the scenes as the
+//! app's Info.plist says, and tells of them with notifications.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitControls, UIKitWake, UIKitWindow};
+import Library.UI.UIKit.RawUIKit;
+
+/// What a session starts with as the rate of a window that is on no display yet, until `followWindow` tells the real one.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+struct UIKitPlace {
+	const UIKitBackend backend;
+
+	@noThrow UIKitPlace(@closes UIKitBackend backend) {
+		self.backend = backend;
+	}
+}
+
+class UIKitApplication implements IUIApplication {
+	private Vector<UIKitPlace> places = [];
+	/// The scenes that have no window yet.
+	private Vector<UIWindowScene> scenes = [];
+	private @ui Function<void()>? open = null;
+	private UIKitSceneRefused? refused = null;
+
+	UIKitApplication() {}
+
+	public bool isApple { get => true; }
+
+	public void run(@ui Function<void()> open, @ui Function<void()> end) {
+		self.open = open;
+		UIKitWake wake = UIKitWake(() => {
+			self.takeValues();
+		});
+		UIKitLife life = UIKitLife((note) => {
+			UIWindowScene? scene = note != null ? sceneOf(note) : null;
+			if (scene != null) {
+				self.connect(scene);
+			}
+		}, (_note) => {
+			quietly(() => {
+				self.askForScene();
+			});
+		}, (_note) => {
+			for place in self.places {
+				quietly(() => {
+					place.backend.followTextSize();
+				});
+			}
+		}, (note) => {
+			quietly(() => {
+				self.followKeyboard(note);
+			});
+		}, (_note) => {
+			quietly(end);
+		});
+		try {
+			listenFor(life, "onConnected:", UISceneWillConnectNotification());
+			listenFor(life, "onLost:", UISceneDidDisconnectNotification());
+			listenFor(life, "onTextSize:", UIContentSizeCategoryDidChangeNotification());
+			listenFor(life, "onKeyboard:", UIKeyboardWillChangeFrameNotification());
+			listenFor(life, "onEnding:", UIApplicationWillTerminateNotification());
+			UIApplicationMain(0, null, null, null);
+		} finally {
+			life.close();
+			wake.close();
+		}
+	}
+
+	/// Gives a new scene to a window that has none, or opens the app's windows in the first one.
+	@noThrow private void connect(UIWindowScene scene) {
+		try {
+			for place in self.places {
+				if (place.backend.window.isLeft) {
+					place.backend.window.moveTo(scene);
+					return;
+				}
+			}
+			self.scenes.push(scene);
+			@ui Function<void()>? open = self.open;
+			self.open = null;
+			if (open != null) {
+				open();
+			}
+		} catch (IError error) {
+			// Nobody is there to catch it, and without a window the app shows only black.
+			quietly(() => {
+				Console.printError(error.message());
+			});
+			if (self.places.isEmpty) {
+				quietly(() => {
+					exit(1);
+				});
+			}
+		}
+	}
+
+	private void takeValues() {
+		for place in self.places {
+			UISession? session = place.backend.session;
+			if (session != null && !session.isClosed) {
+				session.takeValues();
+				return;
+			}
+		}
+	}
+
+	private void followKeyboard(NSNotification? note) {
+		NSMutableDictionary? facts = note != null ? NSNotification_userInfo(note) : null;
+		NSNumber? frame = facts != null ? NSDictionary_objectForKey(facts, UIKeyboardFrameEndUserInfoKey()) : null;
+		if (frame != null) {
+			for place in self.places {
+				place.backend.window.setKeyboard(NSValue_CGRectValue(frame));
+			}
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		UIWindowScene? scene = null;
+		if (!self.scenes.isEmpty) {
+			scene = self.scenes[0];
+			self.scenes.removeAt(0);
+		}
+		UIKitWindow window = UIKitWindow(scene, title);
+		ThemeMode theme = window.theme;
+		UIKitPlace place = UIKitPlace(UIKitBackend(window, theme));
+		self.places.push(place);
+		if (scene == null) {
+			self.askForScene();
+		}
+		Size size = window.contentSize;
+		var (rate, scale) = window.display;
+		return OpenedWindow(place.backend, size.isEmpty ? Size(width, height) : size, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, theme);
+	}
+
+	/// Asks an iPad for a scene more when a window has none. On an iPhone an app has one.
+	private void askForScene() {
+		UIApplication app = UIApplication_sharedApplication();
+		if (!UIApplication_supportsMultipleScenes(app)) {
+			return;
+		}
+		for place in self.places {
+			if (place.backend.window.isLeft) {
+				UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
+				self.refused = refused;
+				UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(app, null, null, null, refused);
+			}
+		}
+	}
+}
+
+/// The scene that `note` is about, or null.
+@noThrow UIWindowScene? sceneOf(NSNotification note) {
+	try {
+		return NSNotification_object(note);
+	} catch (IError ignored) {
+		return null;
+	}
+}
+
+void listenFor(UIKitLife life, string selector, NSString name) {
+	NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), life, sel_registerName(selector), name, null);
+}
+
+IUIApplication platformApplication() {
+	return UIKitApplication();
+}

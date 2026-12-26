@@ -1,0 +1,174 @@
+//! UIKitText: how large the text of a label is on iOS and where it breaks into lines, and how large controls are.
+//!
+//! Core Text breaks a text where `UILabel` does. A text is set once, when it changes, so its lines for another width cost little.
+
+import Library.Core.Bytes.Hash;
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
+import Library.UI.Backends.UIKitControls;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.Tree.ViewTree;
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+/// Wider than any line.
+const f64 ENDLESS = 1e7;
+/// The changes after which a label has another text to break.
+const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE;
+/// Those after which it looks different besides.
+const u64 LOOK_BITS = PROP_BIT_MOST_LINES | PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR;
+const u64 LABEL_BITS = TEXT_BITS | LOOK_BITS;
+
+/// The text of one label, set by Core Text, and how it was broken last.
+class SetText {
+	const CTTypesetter breaks;
+	const f64 lineHeight;
+	/// How many UTF-16 units it has without the spaces that it ends with, which take no line of their own.
+	const i64 length;
+	/// Whether it ends with a line break, after which an empty line follows.
+	const bool endsWithBreak;
+	/// The width that it was broken for, its lines there, and a number that's the same where all breaks are.
+	private f64 width = -1.0;
+	private i64 lines = 0;
+	private u64 shape = 0;
+	/// The longest line of a shape.
+	private f64 longest = 0.0;
+	private u64 longestShape = 0;
+
+	SetText(string text, SystemFont font) {
+		NSAttributedString whole = textInFont(text, font, false);
+		i64 spaces = 0;
+		while (spaces < text.length && (text.byteAt(text.length - 1 - spaces) == ' ' || text.byteAt(text.length - 1 - spaces) == '\t')) {
+			spaces += 1;
+		}
+		self.breaks = CTTypesetterCreateWithAttributedString(whole);
+		self.lineHeight = font.lineHeight;
+		self.length = i64(NSAttributedString_length(whole)) - spaces;
+		self.endsWithBreak = spaces == 0 && text.endsWith("\n");
+	}
+
+	/// How many units the line that starts at `start` has in `width`. It has at least one.
+	@inline private i64 unitsFrom(i64 start, f64 width) {
+		return Math.max(1, i64(CTTypesetterSuggestLineBreak(self.breaks, start, width)));
+	}
+
+	i64 linesIn(f64 width) {
+		if (width == self.width) {
+			return self.lines;
+		}
+		i64 lines = self.endsWithBreak ? 1 : 0;
+		u64 shape = 1;
+		i64 at = 0;
+		while (at < self.length) {
+			at += self.unitsFrom(at, width);
+			lines += 1;
+			shape = Hash.combine(shape, u64(at));
+		}
+		self.width = width;
+		self.lines = Math.max(1, lines);
+		self.shape = shape;
+		return self.lines;
+	}
+
+	/// How wide its longest line is in `width`. In any width from that on up to `width` it breaks at the same places.
+	f64 longestIn(f64 width) {
+		self.linesIn(width);
+		if (self.shape == self.longestShape) {
+			return self.longest;
+		}
+		f64 longest = 0.0;
+		i64 at = 0;
+		while (at < self.length) {
+			i64 units = Math.min(self.unitsFrom(at, width), self.length - at);
+			CTLine line = CTTypesetterCreateLine(self.breaks, CFRange(at, units));
+			var (wide, _ascent, _descent, _leading) = CTLineGetTypographicBounds(line);
+			longest = Math.max(longest, wide - CTLineGetTrailingWhitespaceWidth(line));
+			at += units;
+		}
+		self.longest = Math.ceil(longest);
+		self.longestShape = self.shape;
+		return self.longest;
+	}
+}
+
+/// What a label shows besides its text.
+struct LabelLook {
+	/// The most lines, or 0 without a limit.
+	i64 most = 0;
+	/// Whether a color or a border fills all of its place.
+	bool isFilled = false;
+}
+
+/// Measures the texts and the controls as UIKit shows them, and says where in its place the view of a label is.
+class UIKitTextMeasurer implements ITextMeasurer {
+	const SystemFonts fonts = SystemFonts();
+	private HandleMap<View, SetText> texts = HandleMap<View, SetText>();
+	private HandleMap<View, LabelLook> looks = HandleMap<View, LabelLook>();
+	/// Whether the app's language is written from right to left, so that a text is at the right of its label.
+	private const bool isMirrored = UIApplication_userInterfaceLayoutDirection(UIApplication_sharedApplication()) != 0;
+
+	UIKitTextMeasurer() {}
+
+	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
+		SetText set = SetText(text, self.fonts.of(fontSize));
+		self.texts[label] = set;
+		return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight);
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
+		SetText? known = self.texts[label];
+		SetText set = known || SetText(text, self.fonts.of(fontSize));
+		if (known == null) {
+			self.texts[label] = set;
+		}
+		return set.linesIn(width);
+	}
+
+	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 fontSize) {
+		return extentOfControl(kind, self.fonts.of(fontSize));
+	}
+
+	/// Where the view of `label` is in its place `room`: as wide as its longest line. UIKit draws a label again for each new width,
+	/// and this one stays the same until the text breaks at other places.
+	Rect placeOf(Handle<View> label, Rect room) {
+		SetText? set = self.texts[label];
+		LabelLook look = self.looks[label] || LabelLook();
+		if (look.isFilled) {
+			return room;
+		}
+		f64 inset = textInsetOf(ControlKind.Label);
+		f64 width = Math.max(0.0, room.width - 2.0 * inset);
+		if (set != null && !self.isMirrored) {
+			i64 lines = set.linesIn(width);
+			i64 fit = i64(Math.floor(room.height / set.lineHeight));
+			// What is seen of a text that's cut depends on the width.
+			bool isCut = lines > (look.most > 0 ? Math.min(look.most, fit) : fit);
+			width = isCut ? width : Math.min(width, set.longestIn(width));
+		}
+		return Rect(room.x + inset, room.y, width, room.height);
+	}
+
+	/// Takes the look of `label` after a change of `dirty`, and lets go of a text that is another one now.
+	void follow(ViewTree tree, Handle<View> label, u64 dirty) {
+		if ((dirty & LOOK_BITS) != 0) {
+			self.looks[label] = LabelLook(tree.mostLinesOf(label), tree.backgroundOf(label) != null || tree.borderColorOf(label) != null);
+		}
+		if ((dirty & TEXT_BITS) != 0) {
+			self.texts.remove(label);
+		}
+	}
+
+	/// Forgets `label`, which is gone.
+	@noThrow void forget(Handle<View> label) {
+		self.texts.remove(label);
+		self.looks.remove(label);
+	}
+
+	/// Forgets all sizes, after a person has chosen another size of text.
+	void forgetAll() {
+		self.fonts.forget();
+		self.texts.clear();
+	}
+}

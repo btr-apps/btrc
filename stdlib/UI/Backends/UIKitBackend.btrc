@@ -1,0 +1,738 @@
+//! UIKitBackend: the views of a window on an iPhone or an iPad, which are controls of UIKit.
+//!
+//! UIKit draws and scrolls them, and knows the keyboard, VoiceOver, Dynamic Type and Liquid Glass. The layout is that of
+//! `ControlHost`: each view gets its frame from here, without Auto Layout.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitControls, UIKitDrawing, UIKitFrames, UIKitInput, UIKitKeys, UIKitPeers, UIKitText, UIKitWindow};
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// Closer places in a content are the same one.
+const f64 SAME_PLACE = 0.01;
+
+public class UIKitBackend implements IUIBackend, IFrameCapture {
+	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
+	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
+	const UIKitWindow window;
+	/// Who gets what a person does in the window.
+	@weak UISession? session = null;
+	private UIKitInput? input = null;
+	private UIKitFrames? frames = null;
+	/// Whether the session waits for a frame.
+	private bool isFrameWanted = false;
+	/// The field that has the keyboard, or none.
+	private Handle<View> focusShown = Handle();
+	private Handle<View> windowNode = Handle();
+	public ThemeMode themeMode { get; private set; }
+	/// The colors that canvases draw with.
+	private const InkColors inks;
+	private const UIKitTextMeasurer measurer = UIKitTextMeasurer();
+	private f64? scaleOverride = null;
+	/// Whether a scroll view gets its place from here now.
+	private bool isMovingContent = false;
+	private i64 batches = 0;
+	public bool isClosed { get; private set; } = false;
+
+	UIKitBackend(@closes UIKitWindow window, ThemeMode theme) {
+		self.window = window;
+		self.themeMode = theme;
+		self.inks = InkColors(theme);
+		window.events = UIKitWindowEvents(() => {
+			@weak(self)?.followWindow();
+		}, () => {
+			@weak(self)?.followTheme();
+		}, (key) => @weak(self)?.pressKey(key) == true);
+		self.input = UIKitInput(self, window.root);
+		self.frames = UIKitFrames((seenAt) => {
+			@weak(self)?.showFrame(seenAt);
+		});
+	}
+
+	public UIBackendKind backendKind { get => UIBackendKind.UIKit; }
+	public ITextMeasurer texts { get => self.measurer; }
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("UIKitBackend is closed");
+		}
+	}
+
+	/// The session, unless its window is closed.
+	private UISession? live {
+		get {
+			UISession? session = self.session;
+			return self.isClosed || session == null || session.isClosed ? null : session;
+		}
+	}
+
+	// The window, its display and its frames.
+
+	public void attachSession(UISession? session) {
+		self.ensureOpen();
+		self.session = session;
+		self.followWindow();
+	}
+
+	public void showWindow() {
+		self.ensureOpen();
+		self.window.show();
+	}
+
+	@noThrow public void askForFrame() {
+		self.isFrameWanted = true;
+		self.frames?.start();
+	}
+
+	/// Makes the frame for one refresh of the display, and rests if it's the last one for now.
+	private void showFrame(i64 seenAt) {
+		self.isFrameWanted = false;
+		self.live?.showFrame(seenAt);
+		if (!self.isFrameWanted) {
+			self.frames?.stop();
+		}
+	}
+
+	/// Tells the session how large the window is and what covers it, and what its display can do.
+	private void followWindow() {
+		UISession? session = self.live;
+		Size size = self.window.contentSize;
+		if (session == null || size.isEmpty) {
+			return;
+		}
+		var (rate, scale) = self.window.display;
+		if (rate != null) {
+			self.frames?.setRate(rate);
+		}
+		session.followWindow(size, rate, self.scaleOverride == null ? scale : null, self.window.safeArea);
+	}
+
+	/// Follows the person, who has chosen the light or the dark appearance, until the app itself has chosen one.
+	private void followTheme() {
+		UISession? session = self.live;
+		ThemeMode theme = self.window.theme;
+		if (session != null && theme != self.themeMode) {
+			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		}
+	}
+
+	/// Shows all texts and controls in the size that the person has chosen for text now.
+	void followTextSize() {
+		self.measurer.forgetAll();
+		self.live?.measureAgain();
+	}
+
+	private bool pressKey(UIKey key) {
+		UISession? session = self.live;
+		KeyChord? pressed = session != null ? chordOf(key) : null;
+		if (session == null || pressed == null) {
+			return false;
+		}
+		// A field gets what it types from UIKit.
+		bool isTyped = !self.focusShown.isNone && !pressed.meta && !pressed.ctrl && pressed.key != "escape" && pressed.key != "tab";
+		return !isTyped && session.pressKey(pressed);
+	}
+
+	public void setThemeMode(ThemeMode theme) {
+		self.ensureOpen();
+		self.themeMode = theme;
+		self.inks.setTheme(theme);
+		if (theme != self.window.theme) {
+			self.window.setTheme(theme);
+		}
+		for peer in self.peers.slots {
+			peer.canvas?.redraw();
+		}
+	}
+
+	/// The system says how large a window is, so only the size of its node changes.
+	public void resizeSurface(f64 width, f64 height) {
+		self.ensureOpen();
+		NodePlace? known = self.places[self.windowNode];
+		if (known != null) {
+			Rect now = Rect(0.0, 0.0, width, height);
+			self.places[self.windowNode] = NodePlace(known.parent, now, now);
+		}
+	}
+
+	private f64 scale {
+		get {
+			var (_rate, scale) = self.window.display;
+			return self.scaleOverride || scale || 1.0;
+		}
+	}
+
+	public void setBackingScale(f64 scale) {
+		self.ensureOpen();
+		if (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"a display has between 0 and {UI_MAX_BACKING_SCALE} pixels for a point, not {scale}");
+		}
+		var (_rate, own) = self.window.display;
+		self.scaleOverride = scale == own ? null : scale;
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			Handle<View> node = self.peers.handleAt(slot);
+			NodePeer? peer = node.isNone ? null : self.peers[node];
+			if (peer != null) {
+				self.placeLayers(node, peer);
+			}
+		}
+	}
+
+	// The views of the nodes.
+
+	private UIView? viewOf(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null ? peer.view : null;
+	}
+
+	/// Whether UIKit has a control for `handle`, which handles its touches itself.
+	bool isControl(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null && isUsedControl(peer.kind);
+	}
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		self.ensureOpen();
+		// A view that is still in the slot belongs to a node that ended. What it calls has to be closed.
+		Handle<View> before = self.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
+		UIView? view = kind == ControlKind.Window ? self.window.root : makeControl(kind);
+		if (view == null) {
+			throw PlatformError("UIKit made no view", -1);
+		}
+		UIView inside = isOnMaterial(kind) ? UIVisualEffectView_contentView(view) : view;
+		ControlCalls? calls = isUsedControl(kind) ? self.callsOf(handle, kind) : null;
+		ScrollPeer? scroll = null;
+		CanvasPeer? canvas = null;
+		try {
+			if (kind == ControlKind.Viewport) {
+				scroll = ScrollPeer(view, () => {
+					@weak(self)?.takeScroll(handle);
+				});
+			} else if (kind == ControlKind.Canvas) {
+				canvas = CanvasPeer.of(view, self.inks, self.measurer.fonts);
+			}
+			PictureLayer? picture = kind == ControlKind.Canvas || kind == ControlKind.Image ? PictureLayer(view) : null;
+			if (calls != null) {
+				listen(view, kind, calls);
+			}
+			self.places[handle] = NodePlace(Handle(), null);
+			self.peers[handle] = NodePeer(kind, view, inside, calls, scroll, canvas, picture);
+		} catch (IError error) {
+			calls?.close();
+			scroll?.close();
+			canvas?.close();
+			throw error;
+		}
+		self.windowNode = kind == ControlKind.Window ? handle : self.windowNode;
+	}
+
+	/// What the control of `handle` calls when a person uses it.
+	private ControlCalls callsOf(Handle<View> handle, ControlKind kind) {
+		return ControlCalls(UIKitActionTarget((_sender) => {
+			@weak(self)?.use(handle, false);
+		}, (_sender) => {
+			@weak(self)?.use(handle, true);
+		}), isTextControl(kind) ? UIKitFieldEvents((_field) => {
+			@weak(self)?.endTyping(handle);
+			return false;
+		}, (_field) => {
+			@weak(self)?.followFocus(handle, true);
+		}, (_field) => {
+			@weak(self)?.followFocus(handle, false);
+		}) : null, kind == ControlKind.Picker ? UIKitMenuChoice((entry) => {
+			@weak(self)?.choose(handle, entry);
+		}) : null);
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers.remove(handle);
+		NodePlace? place = self.places.remove(handle);
+		self.measurer.forget(handle);
+		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
+		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
+		if (place != null) {
+			self.leaveScroll(place.parent, handle);
+		}
+		if (peer != null) {
+			peer.end();
+		}
+	}
+
+	private void leaveScroll(Handle<View> parent, Handle<View> child) {
+		ScrollPeer? scroll = self.peers[parent].scroll;
+		if (scroll == null) {
+			return;
+		}
+		for (i64 i = 0; i < scroll.children.length; i += 1) {
+			if (scroll.children[i] == child) {
+				scroll.children.removeAt(i);
+				return;
+			}
+		}
+	}
+
+	public void attachChild(Handle<View> parent, Handle<View> child) {
+		self.ensureOpen();
+		NodePeer? above = self.peers[parent];
+		UIView? view = self.viewOf(child);
+		if (above == null || view == null) {
+			return;
+		}
+		self.places[child] = NodePlace(parent, self.rectOf(child));
+		above.scroll.children?.push(child);
+		UIView_addSubview(above.inside, view);
+	}
+
+	public void detachChild(Handle<View> parent, Handle<View> child) {
+		self.ensureOpen();
+		UIView? view = self.viewOf(child);
+		if (view == null) {
+			return;
+		}
+		self.places[child] = NodePlace(Handle(), self.rectOf(child));
+		self.leaveScroll(parent, child);
+		UIView_removeFromSuperview(view);
+	}
+
+	/// Whether `handle` is in a toolbar.
+	private bool isInBar(Handle<View> handle) {
+		Handle<View> node = handle;
+		while (!node.isNone) {
+			NodePeer? peer = self.peers[node];
+			if (peer != null && peer.kind == ControlKind.Toolbar) {
+				return true;
+			}
+			NodePlace? place = self.places[node];
+			node = place != null ? place.parent : Handle();
+		}
+		return false;
+	}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		bool isButton = peer.kind == ControlKind.Button || peer.kind == ControlKind.Picker;
+		showProps(tree, handle, peer.kind, peer.view, self.measurer.fonts, isButton && self.isInBar(handle), peer.calls.chosen, dirtyMask);
+		if (peer.kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
+			self.measurer.follow(tree, handle, dirtyMask);
+			self.placeAgain(handle);
+		}
+		if (peer.picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
+			CATransaction_begin();
+			CATransaction_setDisableActions(true);
+			try {
+				peer.picture?.show(tree.imageOf(handle), tree.imageFitOf(handle));
+				peer.canvas?.show(tree.drawingOf(handle), self.scale);
+				self.placeLayers(handle, peer);
+			} finally {
+				CATransaction_commit();
+			}
+		}
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
+			self.showFocus(handle, peer, tree.isFocused(handle));
+		}
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			ViewportMode mode = tree.viewportModeOf(handle);
+			bool isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
+			bool isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
+			UIScrollView_setScrollEnabled(peer.view, isDown || isAcross);
+			UIScrollView_setAlwaysBounceVertical(peer.view, isDown);
+			UIScrollView_setAlwaysBounceHorizontal(peer.view, isAcross);
+			f64 zoom = tree.viewportZoomOf(handle);
+			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+		}
+	}
+
+	/// Keeps the menu for `handle`. UIKit opens it with a long press.
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		KeptMenu? made = null;
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			made = KeptMenu(Menu("", [], commands, () => asked(null)));
+		}
+		try {
+			self.peers[handle] = peer.withMenu(made);
+		} catch (IError error) {
+			made.menu?.close();
+			throw error;
+		}
+		peer.menu.menu?.close();
+	}
+
+	// Where they are.
+
+	/// Where `handle` is in the window, or null if it isn't arranged yet.
+	private Rect? rectOf(Handle<View> handle) {
+		NodePlace? place = self.places[handle];
+		return place == null ? null : place.rect;
+	}
+
+	/// The point of the window at which the coordinates of the views in `parent` begin.
+	private Point originIn(Handle<View> parent) {
+		Rect rect = self.rectOf(parent) || Rect();
+		ScrollPeer? scroll = self.peers[parent].scroll;
+		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+	}
+
+	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. UIKit isn't told what it knows.
+	private void placeView(Handle<View> handle, NodePeer peer, Handle<View> parent, Rect rect) {
+		Point origin = self.originIn(parent);
+		Rect room = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		Rect frame = peer.kind == ControlKind.Label ? self.measurer.placeOf(handle, room) : placeInRoom(peer.kind, peer.view, room);
+		// UIKit gives the window's own view its frame.
+		if (peer.kind != ControlKind.Window && self.places[handle].frame != frame) {
+			UIView_setFrame(peer.view, CGRect(CGPoint(frame.x, frame.y), CGSize(frame.width, frame.height)));
+		}
+		self.places[handle] = NodePlace(parent, rect, frame);
+	}
+
+	/// Places the view of `handle` where it is, after a change of how much of its place it takes.
+	private void placeAgain(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		NodePlace? place = self.places[handle];
+		Rect? rect = place.rect;
+		if (peer != null && place != null && rect != null) {
+			self.placeView(handle, peer, place.parent, rect);
+		}
+	}
+
+	/// Gives the canvas and the picture of a view its size and the scale of the display.
+	private void placeLayers(Handle<View> handle, NodePeer peer) {
+		if (peer.picture == null) {
+			return;
+		}
+		Size size = self.rectOf(handle).size || Size();
+		f64 scale = self.scale;
+		peer.picture?.place(size, scale);
+		peer.canvas?.place(size, scale);
+	}
+
+	public void beginBatchArrange() {
+		self.ensureOpen();
+		self.batches += 1;
+		CATransaction_begin();
+		// While the display turns, UIKit moves the views to their new places. Otherwise they are there at once.
+		CATransaction_setDisableActions(UIView_inheritedAnimationDuration() <= 0.0);
+	}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		self.ensureOpen();
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError(f"a view can't be {width} by {height} points at {x}, {y}");
+		}
+		NodePeer? peer = self.peers[handle];
+		NodePlace? known = self.places[handle];
+		if (peer == null || known == null) {
+			return;
+		}
+		self.placeView(handle, peer, known.parent, Rect(x, y, width, height));
+		self.placeLayers(handle, peer);
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null) {
+			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	public void endBatchArrange() {
+		self.ensureOpen();
+		if (self.batches > 0) {
+			self.batches -= 1;
+			CATransaction_commit();
+		}
+	}
+
+	// Scrolling.
+
+	/// Shows a content of the size `content` from `at` on in the scroll view `handle`, all in points. When UIKit has scrolled there
+	/// itself, it isn't told, so it goes on with the momentum of the finger.
+	private void showContent(Handle<View> handle, NodePeer peer, ScrollPeer scroll, Size content, Point at) {
+		Rect seen = self.rectOf(handle) || Rect();
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+		if (isWider || isLonger) {
+			self.isMovingContent = true;
+			try {
+				UIScrollView_setContentSize(peer.view, CGSize(scroll.across.length, scroll.down.length));
+			} finally {
+				self.isMovingContent = false;
+			}
+		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
+			return;
+		}
+		f64 beforeX = scroll.across.document;
+		f64 beforeY = scroll.down.document;
+		f64 toX = scroll.across.show(at.x);
+		f64 toY = scroll.down.show(at.y);
+		if (toX != beforeX || toY != beforeY) {
+			self.moveContent(handle, peer.view, scroll);
+		}
+	}
+
+	/// Scrolls to where the axes say, and keeps what is in the scroll view at its place in the window.
+	private void moveContent(Handle<View> node, UIView view, ScrollPeer scroll) {
+		self.isMovingContent = true;
+		try {
+			UIScrollView_setContentOffset(view, CGPoint(scroll.across.document, scroll.down.document));
+		} finally {
+			self.isMovingContent = false;
+		}
+		for child in scroll.children {
+			NodePeer? shown = self.peers[child];
+			Rect? rect = self.rectOf(child);
+			if (shown != null && rect != null) {
+				self.placeView(child, shown, node, rect);
+			}
+		}
+	}
+
+	/// Follows a scroll of UIKit at once, so that the rows that come into view are in the same picture as the new place.
+	private void takeScroll(Handle<View> node) {
+		UISession? session = self.live;
+		NodePeer? peer = self.peers[node];
+		ScrollPeer? scroll = peer.scroll;
+		if (self.isMovingContent || session == null || peer == null || scroll == null || !session.host.tree.isValid(node)) {
+			return;
+		}
+		CGPoint now = UIScrollView_contentOffset(peer.view);
+		f64 fromX = scroll.across.shown;
+		f64 fromY = scroll.down.shown;
+		f64 toX = scroll.across.follow(now.x);
+		f64 toY = scroll.down.follow(now.y);
+		if (scroll.across.document != now.x || scroll.down.document != now.y) {
+			self.moveContent(node, peer.view, scroll);
+		}
+		if (toX == fromX && toY == fromY) {
+			return;
+		}
+		try {
+			ViewTree tree = session.host.tree;
+			f64 zoom = tree.viewportZoomOf(node);
+			tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+			session.host.dispatchScroll(node, toX - fromX, toY - fromY);
+			if (self.batches == 0) {
+				session.sync();
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	// What a person does with a control.
+
+	/// Tells the session what a person has done with the control of `handle`. `isEnd` says that the finger has left it.
+	@noThrow private void use(Handle<View> handle, bool isEnd) {
+		UISession? session = self.live;
+		NodePeer? peer = self.peers[handle];
+		if (session == null || peer == null || !session.host.tree.isValid(handle)) {
+			return;
+		}
+		try {
+			ControlHost host = session.host;
+			UIView view = peer.view;
+			switch (peer.kind) {
+				case ControlKind.Button:
+					host.dispatchClick(handle);
+				case ControlKind.Switch:
+					bool isOn = UISwitch_isOn(view);
+					if (host.tree.isChecked(handle) == isOn) {
+						host.withQuiet(() => {
+							host.tree.setChecked(handle, !isOn);
+						});
+					}
+					host.dispatchToggle(handle);
+				case ControlKind.Slider:
+					host.dispatchSlider(handle, f64(UISlider_value(view)), isEnd || !UIControl_isTracking(view));
+				case ControlKind.SegmentedControl:
+					i64 selected = UISegmentedControl_selectedSegmentIndex(view);
+					if (selected >= 0) {
+						host.dispatchSelect(handle, selected);
+					}
+				default:
+					self.takeText(host, handle, view);
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Selects the option of the picker `handle` whose entry a person has tapped.
+	@noThrow private void choose(Handle<View> handle, UIMenuElement? entry) {
+		UISession? session = self.live;
+		if (session == null || entry == null || !session.host.tree.isValid(handle)) {
+			return;
+		}
+		try {
+			i64? number = textOf(UIAction_identifier(entry)).parseI64();
+			if (number != null) {
+				session.host.dispatchSelect(handle, number);
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Gives the host the text of the field `handle`, unless it has it, or an input method still composes a character.
+	private void takeText(ControlHost host, Handle<View> handle, UIView field) {
+		if (UITextInput_markedTextRange(field) != null) {
+			return;
+		}
+		string text = textOf(UITextField_text(field));
+		string known = host.tree.textOf(handle);
+		// UIKit shows a broken character as another one, and that alone changes nothing.
+		if (known != text && textOf(makeNSString(known)) != text) {
+			host.dispatchSetText(handle, text);
+		}
+	}
+
+	/// Does what Return is for in the field `handle`, and puts the keyboard away if the field still has it.
+	@noThrow private void endTyping(Handle<View> handle) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		try {
+			session.pressKey(KeyChord(KeyName.of("return")));
+			if (!session.isClosed && session.host.focusedHandle == handle) {
+				session.host.setFocus(Handle());
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Follows the keyboard of UIKit, which has come to the field `handle` or has left it.
+	@noThrow private void followFocus(Handle<View> handle, bool isHere) {
+		UISession? session = self.live;
+		UIView? field = self.viewOf(handle);
+		if (session == null || field == null || !session.host.tree.isValid(handle)) {
+			return;
+		}
+		try {
+			ControlHost host = session.host;
+			if (isHere) {
+				if (self.focusShown != handle) {
+					self.focusShown = handle;
+					host.setFocus(handle);
+				}
+				return;
+			}
+			self.takeText(host, handle, field);
+			if (host.editedNode == handle) {
+				host.endTextEditing();
+			}
+			if (self.focusShown == handle) {
+				self.focusShown = Handle();
+				host.setFocus(Handle());
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.
+	private void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
+		if (!isTextControl(peer.kind) || isFocused == (self.focusShown == handle)) {
+			return;
+		}
+		self.focusShown = isFocused ? handle : Handle();
+		if (isFocused) {
+			UIResponder_becomeFirstResponder(peer.view);
+		} else {
+			UIResponder_resignFirstResponder(peer.view);
+			self.window.takeKeys();
+		}
+	}
+
+	/// Draws the window as it is now, with what the system draws itself.
+	public void captureFrame(FrameBuffer into) {
+		self.ensureOpen();
+		captureView(self.window.root, self.window.contentSize, self.scale, into);
+	}
+
+	/// The name of the class of UIKit that shows `handle`, or null if it has no view.
+	public string? nativeControlClassOf(Handle<View> handle) {
+		UIView? view = self.viewOf(handle);
+		return view != null ? class_getName(object_getClass(view)) : null;
+	}
+
+	/// What VoiceOver says for the view of `handle`, or null when it has nothing to say.
+	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
+		UIView? view = self.viewOf(handle);
+		NSString? spoken = view != null ? UIView_accessibilityLabel(view) : null;
+		return spoken != null ? textOf(spoken) : null;
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.session = null;
+		self.frames?.close();
+		self.frames = null;
+		self.input?.close();
+		self.input = null;
+		for peer in self.peers.slots {
+			try {
+				peer?.end();
+			} catch (IError ignored) {}
+		}
+		try {
+			while (self.batches > 0) {
+				self.batches -= 1;
+				CATransaction_commit();
+			}
+			self.peers.clear();
+			self.places.clear();
+		} catch (IError ignored) {}
+		self.window.close();
+	}
+
+	~UIKitBackend() {
+		self.close();
+	}
+}
+
+/// Lets UIKit call `calls` for what a person does with a control of this `kind`.
+void listen(UIView view, ControlKind kind, ControlCalls calls) {
+	ObjcSel used = sel_registerName("onUiAction:");
+	switch (kind) {
+		case ControlKind.Button:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, TOUCH_UP_INSIDE);
+		case ControlKind.TextField, ControlKind.SearchField:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, EDITING_CHANGED);
+			UITextField_setDelegate(view, calls.typing);
+		case ControlKind.Slider:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
+			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiEnd:"), TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
+		case ControlKind.Switch, ControlKind.SegmentedControl:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
+		default:
+			return;
+	}
+}

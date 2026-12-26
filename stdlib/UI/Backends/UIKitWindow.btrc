@@ -1,0 +1,215 @@
+//! UIKitWindow: a window of an iPhone or an iPad that a `UIKitBackend` fills, and the display that it's on.
+//!
+//! On an iPhone a window is as large as the display. On an iPad a person makes it as large as they like, and UIKit tells its size.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.UIKitControls;
+import Library.UI.ThemeCatalog;
+import Library.UI.UIKit.RawUIKit;
+
+const i64 SCENE_UNATTACHED = -1;
+
+/// Calls `changed` from UIKit, which can't take an error.
+@noThrow void quietly(@ui Function<void()> changed) {
+	try {
+		changed();
+	} catch (IError ignored) {}
+}
+
+/// What a window tells whoever fills it.
+class UIKitWindowEvents {
+	/// Its size, its display or what covers it may be others.
+	const @ui Function<void()> changed;
+	/// The person has chosen the light or the dark appearance of the system.
+	const @ui Function<void()> themeChosen;
+	/// A key was pressed that no field took. Returns whether it was for something.
+	const @ui Function<bool(UIKey)> keyPressed;
+
+	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> themeChosen, @ui Function<bool(UIKey)> keyPressed) {
+		self.changed = changed;
+		self.themeChosen = themeChosen;
+		self.keyPressed = keyPressed;
+	}
+}
+
+class UIKitWindow {
+	private const UIView win;
+	private const UIKitHost host;
+	const UIViewController controller;
+	/// The view that holds all others. It's as large as the window.
+	const UIView root;
+	UIKitWindowEvents? events = null;
+	/// How far the keyboard reaches into the window from below.
+	private f64 keyboard = 0.0;
+	/// Whether the window has asked for its place on the display.
+	private bool isShown = false;
+	private bool isClosed = false;
+
+	/// Makes a window in `scene`. Without one it waits for `moveTo`.
+	UIKitWindow(UIWindowScene? scene, string title) {
+		UIView? made = scene != null ? UIWindow_alloc() : UIWindow_new();
+		UIView? root = UIView_new();
+		if (made == null || root == null) {
+			throw PlatformError("UIWindow.alloc", -1);
+		}
+		self.win = scene != null ? UIWindow_initWithWindowScene(made, scene) : made;
+		self.root = root;
+		UIView_setBackgroundColor(root, UIColor_systemBackgroundColor());
+		UIKitHost host = UIKitHost(() => {
+			@weak(self)?.tellChanged();
+		}, () => {
+			@weak(self)?.tellChanged();
+		}, (_before) => {
+			UIKitWindowEvents? events = @weak(self).events;
+			if (events != null) {
+				quietly(events.themeChosen);
+			}
+		}, () => true, (presses, event) => {
+			@weak(self)?.press(presses, event);
+		});
+		self.host = host;
+		try {
+			// btrc doesn't know that a `UIKitHost` is a controller, so a set gives it back as one.
+			UIViewController? controller = NSOrderedSet_firstObject(NSOrderedSet_orderedSetWithObject(host));
+			if (controller == null) {
+				throw PlatformError("UIViewController.new", -1);
+			}
+			self.controller = controller;
+			UIViewController_setView(controller, root);
+			UIWindow_setRootViewController(self.win, controller);
+			if (scene != null) {
+				UIScene_setTitle(scene, makeNSString(title));
+			}
+		} catch (IError error) {
+			host.close();
+			throw error;
+		}
+	}
+
+	@noThrow private void tellChanged() {
+		UIKitWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.changed);
+		}
+	}
+
+	/// Gives a key to the session, or else to the next one in UIKit's order, as a controller does that takes no keys.
+	@noThrow private void press(NSSet? presses, UIEvent? event) {
+		try {
+			UIPress? pressed = presses != null ? NSArray_firstObject(NSSet_allObjects(presses)) : null;
+			UIKey? key = pressed != null ? UIPress_key(pressed) : null;
+			UIKitWindowEvents? events = self.events;
+			bool isTaken = key != null && events != null && events.keyPressed(key);
+			UIView? next = isTaken ? null : UIView_superview(self.root);
+			if (next != null && presses != null) {
+				UIResponder_pressesBegan_withEvent(next, presses, event);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// The scene that the window is in, or null while it waits for one.
+	UIWindowScene? scene { get => UIWindow_windowScene(self.win); }
+
+	/// Whether the system has taken its scene away, as from an app that is in the background for long.
+	bool isLeft {
+		get {
+			UIWindowScene? scene = self.scene;
+			return scene == null || UIScene_activationState(scene) == SCENE_UNATTACHED;
+		}
+	}
+
+	/// Puts the window into another scene, as when the system has taken the last one from an app in the background.
+	void moveTo(UIWindowScene scene) {
+		UIWindow_setWindowScene(self.win, scene);
+		if (self.isShown) {
+			UIWindow_makeKeyAndVisible(self.win);
+		}
+		self.tellChanged();
+	}
+
+	/// The refresh rate and the scale of the display that the window is on, or null for both while it's on none.
+	(f64?, f64?) display {
+		get {
+			UIWindowScene? scene = self.scene;
+			if (scene == null) {
+				return (null, null);
+			}
+			f64 rate = f64(UIScreen_maximumFramesPerSecond(UIWindowScene_screen(scene)));
+			f64 scale = UITraitCollection_displayScale(UIView_traitCollection(self.root));
+			return (rate > 0.0 ? rate : null, scale > 0.0 ? scale : null);
+		}
+	}
+
+	Size contentSize {
+		get {
+			CGSize size = UIView_bounds(self.win).size;
+			return Size(size.width, size.height);
+		}
+	}
+
+	/// The room at the edges that the display's round corners, the system's bars and the keyboard cover.
+	Insets safeArea {
+		get {
+			UIEdgeInsets area = UIView_safeAreaInsets(self.win);
+			return Insets(area.left, area.top, area.right, Math.max(area.bottom, self.keyboard));
+		}
+	}
+
+	/// Takes where the keyboard ends up, in the coordinates of the display.
+	void setKeyboard(CGRect frame) {
+		CGRect here = UIWindow_convertRect_fromWindow(self.win, frame, null);
+		CGSize size = UIView_bounds(self.win).size;
+		// A keyboard that floats, or that is small as next to a hardware keyboard, covers nothing on its way.
+		bool isDocked = here.origin.y + here.size.height >= size.height && here.size.width >= size.width;
+		f64 covered = isDocked ? Math.clamp(size.height - here.origin.y, 0.0, size.height) : 0.0;
+		if (covered != self.keyboard) {
+			self.keyboard = covered;
+			self.tellChanged();
+		}
+	}
+
+	/// Whether the person has chosen the light or the dark appearance.
+	ThemeMode theme {
+		get {
+			bool isDark = UITraitCollection_userInterfaceStyle(UIView_traitCollection(self.root)) == STYLE_DARK;
+			return isDark && UIAccessibilityDarkerSystemColorsEnabled() ? ThemeMode.HighContrast : isDark ? ThemeMode.Dark : ThemeMode.Light;
+		}
+	}
+
+	/// Shows the window in `theme`, whatever the system has.
+	void setTheme(ThemeMode theme) {
+		UIView_setOverrideUserInterfaceStyle(self.win, theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+	}
+
+	/// Shows the window, and lets it hear of keys.
+	void show() {
+		self.isShown = true;
+		if (self.scene != null) {
+			UIWindow_makeKeyAndVisible(self.win);
+			self.takeKeys();
+		}
+	}
+
+	/// Sends the keys to the window itself, and to no field any more.
+	void takeKeys() {
+		UIViewController_becomeFirstResponder(self.controller);
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.events = null;
+		try {
+			UIView_setHidden(self.win, true);
+			UIWindow_setRootViewController(self.win, null);
+			UIWindow_setWindowScene(self.win, null);
+		} catch (IError ignored) {}
+		self.host.close();
+	}
+
+	~UIKitWindow() {
+		self.close();
+	}
+}

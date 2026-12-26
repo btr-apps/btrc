@@ -34,8 +34,8 @@ sdk-header = [
 ]
 symbols = [
 	"exit", "objc_lookUpClass", "sel_registerName",
-	"CFRunLoopGetMain", "CFRunLoopWakeUp", "CFRunLoopAddObserver", "CFRunLoopRemoveObserver", "kCFRunLoopCommonModes",
-	"kCFRunLoopBeforeWaiting",
+	"CFRunLoopGetMain", "CFRunLoopWakeUp", "CFRunLoopAddObserver", "CFRunLoopObserverCreateWithHandler", "kCFRunLoopCommonModes",
+	"kCFRunLoopBeforeWaiting", "kCFRunLoopAfterWaiting",
 	"CGColorSpaceCreateDeviceRGB", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "CGColorCreateSRGB",
 	"CGDataProviderCreateWithCFData", "CGImageCreate",
 	"CGBitmapContextCreate", "CGContextSetFillColorWithColor", "CGContextFillRect", "CGContextFlush",
@@ -75,33 +75,35 @@ symbols = [
 	"CADisplayLink.setPreferredFrameRateRange:",
 	"UTType.typeWithFilenameExtension:", "UTTypeItem", "UTTypeFolder",
 	# The app, its scenes and its windows.
-	"UIApplicationMain", "UIApplication.sharedApplication", "UIApplication.userInterfaceLayoutDirection",
-	"UIApplicationDidFinishLaunchingNotification", "UISceneWillConnectNotification", "UISceneDidDisconnectNotification",
-	"UISceneWillEnterForegroundNotification", "UISceneDidEnterBackgroundNotification", "UISceneDidActivateNotification",
-	"UIContentSizeCategoryDidChangeNotification", "UIKeyboardWillChangeFrameNotification", "UIKeyboardFrameEndUserInfoKey",
-	"UIScene.setTitle:", "UIWindowScene.screen",
+	"UIApplicationMain", "UIApplication.sharedApplication", "UIApplication.keyWindow", "UIApplication.userInterfaceLayoutDirection",
+	"UISceneWillConnectNotification", "UISceneDidDisconnectNotification",
+	
+	"UIApplicationWillTerminateNotification", "UIApplication.supportsMultipleScenes",
+	"UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:", "UIContentSizeCategoryDidChangeNotification", "UIKeyboardWillChangeFrameNotification", "UIKeyboardFrameEndUserInfoKey",
+	"UIScene.setTitle:", "UIScene.activationState", "UIWindowScene.screen",
 	"UIScreen.maximumFramesPerSecond", "UIScreen.nativeScale",
-	"UIWindow.alloc", "UIWindow.initWithWindowScene:", "UIWindow.setRootViewController:", "UIWindow.rootViewController",
-	"UIWindow.makeKeyAndVisible", "UIWindow.setWindowScene:",
+	"UIWindow.alloc", "UIWindow.new", "UIWindow.initWithWindowScene:", "UIWindow.setRootViewController:", "UIWindow.rootViewController",
+	"UIWindow.makeKeyAndVisible", "UIWindow.convertRect:fromWindow:", "UIWindow.windowScene", "UIWindow.setWindowScene:",
 	"UIViewController.setView:", "UIViewController.view", "UIViewController.new",
 	"UIViewController.presentViewController:animated:completion:", "UIViewController.dismissViewControllerAnimated:completion:",
 	"UIViewController.presentedViewController", "UIViewController.setModalPresentationStyle:",
 	"UIViewController.sheetPresentationController", "UIViewController.presentationController",
-	"UIViewController.setPreferredContentSize:", "UIViewController.becomeFirstResponder",
+	"UIViewController.setPreferredContentSize:", "UIViewController.becomeFirstResponder", "UIAccessibilityDarkerSystemColorsEnabled",
 	"UIPresentationController.setDelegate:",
 	"UISheetPresentationController.setDetents:", "UISheetPresentationController.setPrefersGrabberVisible:",
 	"UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:",
 	# Views.
 	"UIView.new", "UIView.setFrame:", "UIView.frame", "UIView.bounds", "UIView.addSubview:", "UIView.removeFromSuperview",
-	"UIView.setHidden:", "UIView.isHidden", "UIView.setAlpha:", "UIView.layer", "UIView.setBackgroundColor:", "UIView.setClipsToBounds:",
+	"UIView.inheritedAnimationDuration", "UIView.setHidden:", "UIView.isHidden", "UIView.setAlpha:", "UIView.layer", "UIView.setBackgroundColor:", "UIView.setClipsToBounds:",
 	"UIView.setUserInteractionEnabled:", "UIView.safeAreaInsets", "UIView.setOverrideUserInterfaceStyle:",
 	"UIView.overrideUserInterfaceStyle", "UIView.sizeThatFits:", "UIView.layoutIfNeeded", "UIView.setContentMode:",
 	"UIView.setAutoresizingMask:", "UIView.addGestureRecognizer:", "UIView.superview", "UIView.convertRect:fromView:", "UIView.window",
-	"UIView.drawViewHierarchyInRect:afterScreenUpdates:", "UIView.isDescendantOfView:", "UIView.setTintColor:", "UIView.traitCollection",
+	"UIView.drawViewHierarchyInRect:afterScreenUpdates:", "UIGraphicsPushContext", "UIGraphicsPopContext", "UIView.isDescendantOfView:", "UIView.setTintColor:", "UIView.traitCollection", "UIView.intrinsicContentSize",
 	"UIView.setAccessibilityLabel:", "UIView.accessibilityLabel", "UIView.setIsAccessibilityElement:", "UIView.isAccessibilityElement",
 	"UIView.setAccessibilityTraits:", "UIView.setAccessibilityViewIsModal:", "UIView.setAccessibilityCustomActions:",
 	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
+	"UIResponder.pressesBegan:withEvent:",
 	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.layoutDirection",
 	# Controls.
 	"UIControl.setEnabled:", "UIControl.isEnabled", "UIControl.addTarget:action:forControlEvents:",
@@ -117,7 +119,7 @@ symbols = [
 	"UIButtonConfiguration.setBaseForegroundColor:", "UIButtonConfiguration.setBaseBackgroundColor:",
 	"UIButtonConfiguration.setContentInsets:", "UIButtonConfiguration.setTitleLineBreakMode:",
 	"UILabel.new", "UILabel.setText:", "UILabel.text", "UILabel.setFont:", "UILabel.setTextColor:", "UILabel.setNumberOfLines:",
-	"UILabel.setLineBreakMode:",
+	"UILabel.setLineBreakMode:", "UILabel.setLineBreakStrategy:",
 	"UITextField.new", "UISearchTextField.new", "UITextField.setText:", "UITextField.text", "UITextField.setPlaceholder:",
 	"UITextField.setFont:", "UITextField.setTextColor:", "UITextField.setBorderStyle:", "UITextField.setDelegate:",
 	"UITextField.setClearButtonMode:", "UITextInput.markedTextRange", "UITextInputTraits.setReturnKeyType:",
@@ -129,7 +131,7 @@ symbols = [
 	"UIImageView.new", "UIImageView.setImage:", "UIImageView.image", "UIImage.systemImageNamed:",
 	"UIFont.systemFontOfSize:", "UIFont.lineHeight", "UIFontMetrics.defaultMetrics", "UIFontMetrics.scaledValueForValue:",
 	"UIColor.colorWithRed:green:blue:alpha:", "UIColor.clearColor", "UIColor.systemBackgroundColor", "UIColor.labelColor",
-	"UIColor.systemOrangeColor", "UIColor.systemRedColor",
+	"UIColor.systemOrangeColor", "UIColor.secondaryLabelColor", "UIColor.systemGroupedBackgroundColor", "UIColor.systemRedColor",
 	"UIVisualEffectView.new", "UIVisualEffectView.setEffect:", "UIVisualEffectView.contentView",
 	"UIBlurEffect.effectWithStyle:", "UIGlassEffect.effectWithStyle:", "UIGlassEffect.setInteractive:",
 	"UIGlassContainerEffect.new", "UIGlassContainerEffect.setSpacing:",
@@ -152,7 +154,7 @@ symbols = [
 	"UIPasteboard.generalPasteboard", "UIPasteboard.pasteboardWithName:create:", "UIPasteboard.string", "UIPasteboard.setString:",
 	"UIPasteboard.setItems:",
 	"UIMenu.menuWithTitle:children:", "UIMenu.menuWithTitle:image:identifier:options:children:",
-	"UIAction.actionWithTitle:image:identifier:handler:", "UIAction.setState:", "UIAction.setAttributes:",
+	"UIAction.actionWithTitle:image:identifier:handler:", "UIAction.setState:", "UIAction.identifier", "UIAction.setAttributes:",
 	"UIDocumentPickerViewController.alloc", "UIDocumentPickerViewController.initForOpeningContentTypes:asCopy:",
 	"UIDocumentPickerViewController.initForExportingURLs:asCopy:", "UIDocumentPickerViewController.setDelegate:",
 	"UIDocumentPickerViewController.setAllowsMultipleSelection:", "UIDocumentPickerViewController.allowsMultipleSelection",
@@ -190,11 +192,15 @@ UIPress = { types = ["UIPress"] }
 UIWindowScene = { types = ["UIWindowScene", "UIScene"] }
 UISheetPresentationControllerDetent = { types = ["UISheetPresentationControllerDetent"] }
 CADisplayLink = { types = ["CADisplayLink"] }
+CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", release = "CFRelease" }
+NSError = { types = ["NSError"] }
 UIKitDetentContext = { types = ["id"] }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 # What an `id` is.
 [native.bindings.overrides]
+CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UIKitLoopObserver" } }
+"UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:" = { parameters = { errorHandler = "callback_fn:UIKitSceneRefused" } }
 UIApplicationMain = { status = "none", parameters = { argv = "nullable_str_array" } }
 CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
@@ -216,7 +222,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSSet.anyObject" = { result = "nullable_handle:UITouch" }
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitCanvasPainter" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
-"CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIKitFrames" } }
+"CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIKitRefreshTarget" } }
 # An object of a delegate below that extends a class of UIKit isn't one of that class for btrc. A set takes it as an `id` and
 # gives it back as what it is.
 "NSOrderedSet.orderedSetWithObject:" = { parameters = { object = "handle:UIKitHost" } }
@@ -249,16 +255,13 @@ methods = [
 	{ name = "onLost", selector = "onLost:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
-	{ name = "onShown", selector = "onShown:", c-result = "void", result = "void", encoding = "v@:@", params = [
-		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
-	] },
-	{ name = "onHidden", selector = "onHidden:", c-result = "void", result = "void", encoding = "v@:@", params = [
-		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
-	] },
 	{ name = "onTextSize", selector = "onTextSize:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 	{ name = "onKeyboard", selector = "onKeyboard:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
+	] },
+	{ name = "onEnding", selector = "onEnding:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 ]
@@ -273,6 +276,9 @@ handle-c-type = "id"
 methods = [
 	{ name = "onLaidOut", selector = "viewDidLayoutSubviews", c-result = "void", result = "void", params = [] },
 	{ name = "onSafeArea", selector = "viewSafeAreaInsetsDidChange", c-result = "void", result = "void", params = [] },
+	{ name = "onTraits", selector = "traitCollectionDidChange:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "before", c-type = "uintptr_t", type = "u64" },
+	] },
 	{ name = "takesKeys", selector = "canBecomeFirstResponder", c-result = "BOOL", result = "bool", closed-value = "false", params = [] },
 	{ name = "onPressed", selector = "pressesBegan:withEvent:", c-result = "void", result = "void", encoding = "v@:@@", params = [
 		{ name = "presses", c-type = "id", role = "handle", handle = "NSSet" },
@@ -319,9 +325,13 @@ methods = [
 		{ name = "gesture", c-type = "id", role = "handle", handle = "UIGestureRecognizer" },
 		{ name = "touch", c-type = "id", role = "handle", handle = "UITouch" },
 	] },
+	{ name = "onTogether", selector = "gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:@@", params = [
+		{ name = "gesture", c-type = "id", role = "handle", handle = "UIGestureRecognizer" },
+		{ name = "other", c-type = "id", role = "handle", handle = "UIGestureRecognizer" },
+	] },
 ]
 
-# What a control calls when a person uses it, and a gesture when it's recognized.
+# What a control calls when a person uses it, and when the finger leaves it, and a gesture when it's recognized.
 [[native.bindings.delegates]]
 name = "UIKitActionTarget"
 objc-name = "BtrcUiKitActionTarget"
@@ -329,6 +339,9 @@ thread = "ui"
 super = "NSObject"
 methods = [
 	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "sender", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onUiEnd", selector = "onUiEnd:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
 	] },
 ]
@@ -365,12 +378,12 @@ methods = [
 
 # The display calls it before each refresh, for as long as its link isn't paused.
 [[native.bindings.delegates]]
-name = "UIKitFrames"
-objc-name = "BtrcUiKitFrames"
+name = "UIKitRefreshTarget"
+objc-name = "BtrcUiKitRefreshTarget"
 thread = "ui"
 super = "NSObject"
 methods = [
-	{ name = "onFrame", selector = "onFrame:", c-result = "void", result = "void", encoding = "v@:@", params = [
+	{ name = "onRefresh", selector = "onRefresh:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "link", c-type = "id", role = "handle", handle = "CADisplayLink" },
 	] },
 ]
@@ -443,8 +456,22 @@ result = "f64"
 closed-value = "0.0"
 params = [{ name = "context", c-type = "id", role = "handle", handle = "UIKitDetentContext" }]
 
+# The system gave the app no other window.
+[[native.bindings.callbacks]]
+name = "UIKitSceneRefused"
+thread = "ui"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "error", c-type = "id", role = "handle", handle = "NSError" }]
+
 [[native.bindings.callbacks]]
 name = "UIKitLoopObserver"
-sig-type = "CFRunLoopObserverCallBack"
 thread = "ui"
-calls = []
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "handle", handle = "CFRunLoopObserver" },
+	{ name = "activity", c-type = "CFRunLoopActivity", type = "u64" },
+]

@@ -1,0 +1,234 @@
+//! UIKitInput: what fingers, the pencil and a pointer do in a window of UIKit, as events for its `UISession`.
+//!
+//! UIKit's own controls and scroll views work by themselves, and the backend hears from them what has changed. The session gets
+//! what they don't take: taps and drags on other views, and two fingers on a view that zooms.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitFrames, UIKitKeys};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.HeldKeys;
+import Library.UI.Inspection;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+const i64 GESTURE_BEGAN = 1;
+const i64 GESTURE_CHANGED = 2;
+const i64 GESTURE_ENDED = 3;
+const i64 GESTURE_CANCELLED = 4;
+const i64 GESTURE_FAILED = 5;
+/// A finger that moves farther than this doesn't tap.
+const f64 TAP_ROOM = 10.0;
+
+/// What a finger does that is on the window.
+enum FingerPhase : u8 {
+	/// None is there, or another gesture has it.
+	Away = 0,
+	/// It may become a tap, or scroll.
+	Rests = 1,
+	/// The session has the press.
+	Presses = 2,
+}
+
+/// The view from `target` outwards that takes a drag, as far as its window, or none. `UISession` looks in the same way.
+Handle<View> dragTakerAt(ControlHost host, Handle<View> target) {
+	Handle<View> node = target;
+	while (host.tree.isValid(node)) {
+		if (host.handlers[node].drag != null) {
+			return node;
+		}
+		ControlKind kind = host.tree.kindOf(node);
+		bool isLast = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog || isUsedControl(kind);
+		node = isLast ? Handle() : host.tree.parentOf(node);
+	}
+	return Handle();
+}
+
+class UIKitInput {
+	@weak private UIKitBackend? backend;
+	private const UIView root;
+	private const UIKitTouches touches;
+	private const UIKitTouchFilter filter;
+	private const UIKitTouchFilter pinchFilter;
+	private const UIKitActionTarget pinched;
+	private const UIGestureRecognizer gesture;
+	private const UIGestureRecognizer pinch;
+	private FingerPhase phase = FingerPhase.Away;
+	private Point start = Point();
+	private bool isClosed = false;
+
+	/// Follows the touches on `root`, the view of a whole window.
+	UIKitInput(UIKitBackend backend, UIView root) {
+		self.backend = backend;
+		self.root = root;
+		self.touches = UIKitTouches((began, event) => {
+			@weak(self)?.follow(began, event, GESTURE_BEGAN);
+		}, (moved, event) => {
+			@weak(self)?.follow(moved, event, GESTURE_CHANGED);
+		}, (ended, event) => {
+			@weak(self)?.follow(ended, event, GESTURE_ENDED);
+		}, (cancelled, event) => {
+			@weak(self)?.follow(cancelled, event, GESTURE_CANCELLED);
+		}, () => {
+			@weak(self)?.reset();
+		});
+		self.filter = UIKitTouchFilter((_gesture, touch) => @weak(self)?.takes(touch) == true, (_gesture, _other) => false);
+		self.pinchFilter = UIKitTouchFilter((_gesture, _touch) => true, (_gesture, _other) => true);
+		self.pinched = UIKitActionTarget((_sender) => {
+			@weak(self)?.zoom();
+		}, (_sender) => {});
+		// btrc doesn't know that a `UIKitTouches` is a gesture, so a set gives it back as one.
+		NSOrderedSet one = NSMutableOrderedSet_orderedSetWithCapacity(1);
+		NSMutableOrderedSet_addObject(one, self.touches);
+		UIGestureRecognizer? gesture = NSOrderedSet_lastObject(one);
+		UIGestureRecognizer? pinch = UIPinchGestureRecognizer_new();
+		if (gesture == null || pinch == null) {
+			throw PlatformError("UIGestureRecognizer.new", -1);
+		}
+		self.gesture = gesture;
+		self.pinch = pinch;
+		UIGestureRecognizer_setCancelsTouchesInView(gesture, false);
+		UIGestureRecognizer_setDelegate(gesture, self.filter);
+		UIView_addGestureRecognizer(root, gesture);
+		UIGestureRecognizer_setCancelsTouchesInView(pinch, false);
+		UIGestureRecognizer_setDelegate(pinch, self.pinchFilter);
+		UIGestureRecognizer_addTarget_action(pinch, self.pinched, sel_registerName("onUiAction:"));
+		UIView_addGestureRecognizer(root, pinch);
+	}
+
+	/// Whether `touch` is for the session: on a view that isn't a control of UIKit, which handles its touches itself.
+	@noThrow private bool takes(UITouch? touch) {
+		try {
+			UIKitBackend? backend = self.backend;
+			UISession? session = backend.session;
+			if (touch == null || backend == null || session == null || session.isClosed) {
+				return false;
+			}
+			CGPoint at = UITouch_locationInView(touch, self.root);
+			return !backend.isControl(session.host.hitTest(at.x, at.y));
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	@noThrow private void follow(NSSet? touches, UIEvent? event, i64 change) {
+		UISession? session = self.backend.session;
+		if (touches == null || event == null || session == null || session.isClosed || self.isClosed) {
+			return;
+		}
+		try {
+			UITouch? touch = NSSet_anyObject(touches);
+			if (touch != null) {
+				self.step(session, touches, touch, event, change);
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	private void step(UISession session, NSSet touches, UITouch touch, UIEvent event, i64 change) {
+		CGPoint place = UITouch_locationInView(touch, self.root);
+		Point at = Point(place.x, place.y);
+		HeldKeys held = heldIn(UIEvent_modifierFlags(event));
+		i64 time = i64(UITouch_timestamp(touch) * NANOS_IN_A_SECOND);
+		if (change == GESTURE_BEGAN) {
+			// Only one finger presses. The others are for UIKit's gestures.
+			if (self.phase != FingerPhase.Away || NSSet_count(touches) > 1) {
+				NSArray others = NSSet_allObjects(touches);
+				for (u64 i = self.phase == FingerPhase.Away ? 1 : 0; i < NSArray_count(others); i += 1) {
+					UITouch? other = NSArray_objectAtIndexedSubscript(others, i);
+					if (other != null) {
+						UIGestureRecognizer_ignoreTouch_forEvent(self.gesture, other, event);
+					}
+				}
+				if (self.phase != FingerPhase.Away) {
+					return;
+				}
+			}
+			self.start = at;
+			self.phase = FingerPhase.Rests;
+			bool isDrag = !dragTakerAt(session.host, session.host.hitTest(at.x, at.y)).isNone;
+			if (isDrag && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held))) {
+				self.phase = FingerPhase.Presses;
+				UIGestureRecognizer_setState(self.gesture, GESTURE_BEGAN);
+			}
+			return;
+		}
+		if (self.phase == FingerPhase.Presses) {
+			if (change == GESTURE_CHANGED) {
+				session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+			} else {
+				self.phase = FingerPhase.Away;
+				session.dispatchEvent(change == GESTURE_ENDED ? UISyntheticEvent.PointerUp(at.x, at.y, time, held) : UISyntheticEvent.PointerCancel(time));
+			}
+			UIGestureRecognizer_setState(self.gesture, change);
+		} else if (self.phase == FingerPhase.Rests) {
+			bool isFar = at.distanceTo(self.start) > TAP_ROOM;
+			if (change == GESTURE_CHANGED && !isFar) {
+				return;
+			}
+			self.phase = FingerPhase.Away;
+			bool isTap = change == GESTURE_ENDED && !isFar;
+			if (isTap) {
+				// A finger that only rests may begin to scroll, so a tap is told when it has ended.
+				session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+			}
+			UIGestureRecognizer_setState(self.gesture, isTap ? GESTURE_ENDED : GESTURE_FAILED);
+		}
+	}
+
+	/// Follows UIKit, which is done with the gesture. When another one has won, the press ends without a click.
+	@noThrow private void reset() {
+		bool isLost = self.phase == FingerPhase.Presses;
+		self.phase = FingerPhase.Away;
+		UISession? session = self.backend.session;
+		if (isLost && session != null && !session.isClosed) {
+			try {
+				session.dispatchEvent(UISyntheticEvent.PointerCancel(0));
+			} catch (IError error) {
+				session.report(error);
+			}
+		}
+	}
+
+	/// Sends how far two fingers have moved apart since the last time.
+	@noThrow private void zoom() {
+		UISession? session = self.backend.session;
+		if (session == null || session.isClosed || self.isClosed) {
+			return;
+		}
+		try {
+			CGPoint at = UIGestureRecognizer_locationInView(self.pinch, self.root);
+			f64 factor = UIPinchGestureRecognizer_scale(self.pinch);
+			UIPinchGestureRecognizer_setScale(self.pinch, 1.0);
+			if (Math.isFinite(factor) && factor > 0.0) {
+				session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, factor));
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		try {
+			UIGestureRecognizer_setDelegate(self.gesture, null);
+			UIGestureRecognizer_setDelegate(self.pinch, null);
+			UIGestureRecognizer_setEnabled(self.gesture, false);
+			UIGestureRecognizer_setEnabled(self.pinch, false);
+		} catch (IError ignored) {}
+		self.touches.close();
+		self.filter.close();
+		self.pinchFilter.close();
+		self.pinched.close();
+	}
+
+	~UIKitInput() {
+		self.close();
+	}
+}

@@ -1,0 +1,76 @@
+//! UIKitFrames: tells the refreshes of the display that a window of UIKit is on.
+
+import Library.UI.UIKit.RawUIKit;
+
+const f64 NANOS_IN_A_SECOND = 1.0e9;
+
+/// The display link of one window. While it rests, the display wakes nobody. It goes on while a finger scrolls or a menu is open.
+class UIKitFrames {
+	private const CADisplayLink link;
+	private const UIKitRefreshTarget target;
+	private bool isRunning = false;
+	private bool isClosed = false;
+
+	/// Calls `refreshed` for each refresh between `start` and `stop`, with the time at which the display shows the picture.
+	UIKitFrames(@ui Function<void(i64)> refreshed) {
+		UIKitRefreshTarget target = UIKitRefreshTarget((_link) => {
+			@weak(self)?.tell(refreshed);
+		});
+		self.target = target;
+		try {
+			self.link = CADisplayLink_displayLinkWithTarget_selector(target, sel_registerName("onRefresh:"));
+			CADisplayLink_setPaused(self.link, true);
+			CADisplayLink_addToRunLoop_forMode(self.link, NSRunLoop_mainRunLoop(), NSRunLoopCommonModes());
+		} catch (IError error) {
+			target.close();
+			throw error;
+		}
+	}
+
+	@noThrow private void tell(@ui Function<void(i64)> refreshed) {
+		if (self.isClosed || !self.isRunning) {
+			return;
+		}
+		try {
+			refreshed(i64(CADisplayLink_targetTimestamp(self.link) * NANOS_IN_A_SECOND));
+		} catch (IError ignored) {}
+	}
+
+	/// Asks for all the pictures that the display can show, which are `hertz` a second.
+	void setRate(f64 hertz) {
+		CADisplayLink_setPreferredFrameRateRange(self.link, CAFrameRateRange(f32(hertz * 0.5), f32(hertz), f32(hertz)));
+	}
+
+	@noThrow void start() {
+		self.set(true);
+	}
+
+	@noThrow void stop() {
+		self.set(false);
+	}
+
+	@noThrow private void set(bool isRunning) {
+		if (self.isClosed || self.isRunning == isRunning) {
+			return;
+		}
+		self.isRunning = isRunning;
+		try {
+			CADisplayLink_setPaused(self.link, !isRunning);
+		} catch (IError ignored) {}
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		try {
+			CADisplayLink_invalidate(self.link);
+		} catch (IError ignored) {}
+		self.target.close();
+	}
+
+	~UIKitFrames() {
+		self.close();
+	}
+}

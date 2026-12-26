@@ -1,0 +1,43 @@
+//! UIKitWake: wakes the loop of UIKit from another thread.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.MainQueue;
+import Library.UI.UIKit.RawUIKit;
+
+/// Calls `woken` on the main thread each time that another thread has something for it. The loop belongs to UIKit, so this looks
+/// before each of its sleeps and after it.
+class UIKitWake {
+	private const UIKitLoopObserver watcher;
+
+	UIKitWake(@ui Function<void()> woken) {
+		Atomic<bool> isWaiting = Atomic<bool>(false);
+		UIKitLoopObserver watcher = UIKitLoopObserver((_observer, _activity) => {
+			if (isWaiting.trySet(true, false)) {
+				try {
+					woken();
+				} catch (IError ignored) {}
+			}
+		});
+		self.watcher = watcher;
+		CFRunLoop? loop = CFRunLoopGetMain();
+		CFRunLoopObserver? observer = CFRunLoopObserverCreateWithHandler(null, kCFRunLoopBeforeWaiting() | kCFRunLoopAfterWaiting(), true, 0, watcher);
+		NSString? modes = kCFRunLoopCommonModes();
+		if (loop == null || observer == null || modes == null) {
+			watcher.close();
+			throw PlatformError("CFRunLoopObserverCreateWithHandler", -1);
+		}
+		CFRunLoopAddObserver(loop, observer, modes);
+		MainThread.wakeWith(() => {
+			isWaiting.set(true);
+			wakeUIKit();
+		});
+	}
+}
+
+/// Ends the sleep of UIKit's loop. Any thread can do this.
+@send void wakeUIKit() {
+	CFRunLoop? loop = CFRunLoopGetMain();
+	if (loop != null) {
+		CFRunLoopWakeUp(loop);
+	}
+}
