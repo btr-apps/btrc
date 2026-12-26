@@ -1,0 +1,150 @@
+//! AppKitInput: what a person does in a window of AppKit, as events for its `UISession`.
+//!
+//! AppKit's own controls, menus and scroll views work by themselves, and the backend hears from them what has changed. The
+//! session gets what they don't take: presses and drags on other views, two fingers on a view that zooms, and keys.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{AppKitBackend, AppKitKeys, AppKitWindow};
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Inspection;
+import Library.UI.RawAppKit;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.View;
+
+const u64 APPKIT_MOUSE_DOWN = 1;
+const u64 APPKIT_MOUSE_UP = 2;
+const u64 APPKIT_RIGHT_MOUSE_DOWN = 3;
+const u64 APPKIT_MOUSE_DRAGGED = 6;
+const u64 APPKIT_KEY_DOWN = 10;
+const u64 APPKIT_MAGNIFY = 30;
+const f64 NANOS_IN_A_SECOND = 1.0e9;
+
+/// Whether the event that AppKit handles now is one of a pointer that is still pressed, so that a slider goes on.
+bool isPointerPressed() {
+	NSApplication? app = NSApplication_sharedApplication();
+	NSEvent? now = app != null ? NSApplication_currentEvent(app) : null;
+	u64 kind = now != null ? NSEvent_type(now) : 0;
+	return kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED;
+}
+
+class AppKitInput {
+	/// Whether the session has the press that is going on.
+	private bool hasPress = false;
+	/// Whether AppKit handles a Return that the session has handled already.
+	bool isAfterReturn { get; private set; } = false;
+
+	/// Handles `event`, which AppKit gets too unless a key was for the session.
+	void handle(AppKitBackend backend, UISession? session, NSApplication app, NSEvent event) {
+		AppKitWindow? window = backend.hostWindow;
+		if (session == null || session.isClosed || window == null || window.isClosed || NSEvent_windowNumber(event) != window.number) {
+			NSApplication_sendEvent(app, event);
+			return;
+		}
+		u64 kind = NSEvent_type(event);
+		if (kind == APPKIT_KEY_DOWN) {
+			self.key(backend, session, window, app, event);
+			return;
+		}
+		if (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED || kind == APPKIT_MOUSE_UP) {
+			self.pointer(backend, session, window, event, kind);
+		} else if (kind == APPKIT_MAGNIFY) {
+			Point at = window.pointOf(event);
+			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0 + NSEvent_magnification(event)));
+		}
+		NSApplication_sendEvent(app, event);
+		if (kind == APPKIT_MOUSE_DOWN && !self.hasPress && !session.isClosed) {
+			// A control of AppKit follows the pointer until it is released, and only then this goes on.
+			session.host.commitSlider();
+			AppKitInput.followFocus(backend, session.host, window);
+		}
+	}
+
+	private void pointer(AppKitBackend backend, UISession session, AppKitWindow window, NSEvent event, u64 kind) {
+		Point at = window.pointOf(event);
+		HeldKeys held = heldIn(event);
+		session.host.held = held;
+		i64 time = i64(NSEvent_timestamp(event) * NANOS_IN_A_SECOND);
+		if (kind == APPKIT_MOUSE_DOWN) {
+			bool isTheirs = !window.takesClicks || backend.isControl(session.host.hitTest(at.x, at.y));
+			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+		} else if (self.hasPress && kind == APPKIT_MOUSE_DRAGGED) {
+			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+		} else if (self.hasPress) {
+			self.hasPress = false;
+			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+		}
+	}
+
+	/// Cuts, copies, pastes or selects in the field that `editor` edits, for a shortcut that every Mac app has. An app needs no
+	/// menu for them.
+	private static bool edit(NSView editor, string key) {
+		switch (key) {
+			case "x":
+				NSText_cut(editor, null);
+				return true;
+			case "c":
+				NSText_copy(editor, null);
+				return true;
+			case "v":
+				NSText_paste(editor, null);
+				return true;
+			case "a":
+				NSText_selectAll(editor, null);
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// Gives a key to the field in which a person types, then to the menu bar, which has the shortcuts of its commands, then
+	/// to the session, and then to AppKit. While an input method composes a character, it gets each key.
+	private void key(AppKitBackend backend, UISession session, AppKitWindow window, NSApplication app, NSEvent event) {
+		ControlHost host = session.host;
+		KeyChord? pressed = chordOf(event);
+		NSView? editor = window.editor;
+		HeldKeys held = heldIn(event);
+		bool isPlain = !held.meta && !held.ctrl;
+		string name = pressed != null ? pressed.key : "";
+		bool isReturn = name == "return" || name == "enter";
+		bool isTyped = editor != null && (NSTextInputClient_hasMarkedText(editor) || isPlain && name != "escape" && name != "tab" && !isReturn);
+		if (pressed != null && !isTyped) {
+			if (editor != null && held == HeldKeys(meta = true) && AppKitInput.edit(editor, name)) {
+				return;
+			}
+			NSMenu? menu = held.meta ? NSApplication_mainMenu(app) : null;
+			if (menu != null && NSMenu_performKeyEquivalent(menu, event)) {
+				return;
+			}
+			host.focus.reachesAll = NSApplication_isFullKeyboardAccessEnabled(app);
+			Handle<View> before = host.focusedHandle;
+			if (session.pressKey(pressed)) {
+				// After Return, AppKit selects the text of the field that still has the focus.
+				if (editor != null && isPlain && isReturn && !session.isClosed && host.focusedHandle == before) {
+					self.isAfterReturn = true;
+					try {
+						NSApplication_sendEvent(app, event);
+					} finally {
+						self.isAfterReturn = false;
+					}
+				}
+				return;
+			}
+		}
+		NSApplication_sendEvent(app, event);
+		if (!session.isClosed && host.focusedHandle == backend.focusShown) {
+			AppKitInput.followFocus(backend, host, window);
+		}
+	}
+
+	/// Gives the focus to the field that AppKit has begun to edit, such as after a click into it.
+	private static void followFocus(AppKitBackend backend, ControlHost host, AppKitWindow window) {
+		NSView? editor = window.editor;
+		NSView? field = editor != null ? NSText_delegate(editor) : null;
+		Handle<View> node = field != null ? backend.nodeOf(field) : Handle();
+		if (!node.isNone && node != host.focusedHandle && host.tree.isValid(node)) {
+			backend.focusShown = node;
+			host.setFocus(node);
+		}
+	}
+}

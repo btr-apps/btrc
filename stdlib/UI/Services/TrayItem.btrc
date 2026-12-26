@@ -1,11 +1,13 @@
-//! TrayItem: linear `@closes` system status bar / tray item backed on macOS by `NSStatusBar` / `NSStatusItem`.
+//! TrayItem: an icon with a menu, in the menu bar of macOS or beside the clock on other systems.
 
-import Library.UI.Services.Menu;
-import Library.UI.Services.PlatformServices;
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
 
-/// Owned system status bar / tray item (`@closes`, removing the native `NSStatusItem` on `close()`).
+/// An icon of the app with a menu, which stays until `close`. A phone and a browser have no place for one, and there nobody sees it.
+/// What it says of itself isn't a state.
 public class TrayItem {
-	private PlatformTrayPeer peer;
+	private ITrayPeer peer;
+	/// Whether the system has a place for it.
+	public const bool isShown;
 	private string curTitle;
 	private string curTooltip;
 	private string curIcon;
@@ -17,13 +19,16 @@ public class TrayItem {
 		self.curTitle = title;
 		self.curTooltip = tooltip;
 		self.curIcon = symbolIcon;
-		self.peer = PlatformTrayPeer(title, tooltip, symbolIcon);
+		ITrayPeer? made = servicesOfProgram().newTray(title, tooltip, symbolIcon);
+		self.isShown = made != null;
+		self.peer = made || HiddenTray(title, tooltip, symbolIcon);
 	}
 
-	public string nativeTitle { get => self.peer.nativeTitle; }
-	public string nativeTooltip { get => self.peer.nativeTooltip; }
-	public bool hasNativeMenu { get => self.peer.hasNativeMenu; }
-	public bool hasNativeIcon { get => self.peer.hasNativeIcon; }
+	/// What the system shows.
+	public string nativeTitle { get => self.peer.title; }
+	public string nativeTooltip { get => self.peer.tooltip; }
+	public bool hasNativeMenu { get => self.peer.hasMenu; }
+	public bool hasNativeIcon { get => self.peer.hasIcon; }
 
 	/// Visible status bar button title.
 	public string title {
@@ -51,7 +56,7 @@ public class TrayItem {
 		set {
 			self.ensureOpen();
 			self.curIcon = value;
-			self.peer.setSymbolIcon(value);
+			self.peer.setSymbol(value);
 		}
 	}
 

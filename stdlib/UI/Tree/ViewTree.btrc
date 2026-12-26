@@ -5,11 +5,12 @@
 import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
-import Library.Image.{Color, ColorSpace, Image, PixelFormat};
+import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Canvas;
@@ -50,6 +51,8 @@ public class ViewTree {
 	const NodeStorage storage;
 	public i64 nodeCount { get; private set; } = 0;
 	public i64 dirtyNodeCount { get; private set; } = 0;
+	/// Runs when a node has changed and none had before, so that the window asks for a frame.
+	@noThrow @ui Function<void()>? onFirstChange = null;
 	/// Counts what can move or resize a node, so that a layout is solved again only after such a change.
 	i64 layoutChanges = 0;
 	bool reconciling = false;
@@ -127,27 +130,33 @@ public class ViewTree {
 		}
 	}
 
-	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
+	@noThrow private void tellOfChange() {
+		@noThrow @ui Function<void()>? tell = self.onFirstChange;
+		if (tell != null) {
+			tell();
+		}
+	}
+
+	@inline @ui void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
 		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
+		if ((mask & SIZING_BITS) != 0 && ((mask & SIZING_BITS) != PROP_BIT_TEXT || !controlIsTyped(self.storage.kinds[slot]))) {
+			self.storage.laidTexts[slot] = LaidText();
+		}
 		if (self.storage.inDirty[slot] == 0) {
 			self.storage.inDirty[slot] = 1;
 			self.storage.dirtyQueue[self.dirtyNodeCount] = slot;
 			self.dirtyNodeCount += 1;
+			if (self.dirtyNodeCount == 1) {
+				self.tellOfChange();
+			}
 		}
 	}
 
 	/// Lets `binding` end with `node`. When this throws, the binding is closed.
 	public void attachBinding(Handle<View> node, Binding binding) {
 		try {
-			NodeBinding entry = NodeBinding(binding);
-			i64 slot = self.requireSlot(node);
-			NodeBinding? next = self.storage.bindings[slot];
-			while (next != null && next.binding.isClosed) {
-				next = next.next;
-			}
-			entry.next = next;
-			self.storage.bindings[slot] = entry;
+			self.storage.addBinding(self.requireSlot(node), binding);
 		} catch (IError error) {
 			binding.close();
 			throw error;
@@ -172,13 +181,7 @@ public class ViewTree {
 
 	/// How many open bindings `node` has.
 	public i64 bindingCountOf(Handle<View> node) {
-		i64 count = 0;
-		NodeBinding? entry = self.isValid(node) ? self.storage.bindings[self.requireSlot(node)] : null;
-		while (entry != null) {
-			count += entry.binding.isClosed ? 0 : 1;
-			entry = entry.next;
-		}
-		return count;
+		return self.isValid(node) ? self.storage.bindingCount(self.requireSlot(node)) : 0;
 	}
 
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
@@ -199,32 +202,15 @@ public class ViewTree {
 		// Nothing fails from here on, so an error loses no slot.
 		self.storage.resetSlot(slot, handle, kind, tag);
 		self.nodeCount += 1;
-		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED);
+		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (self.storage.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
 		return handle;
 	}
 
 	private void detachSlot(i64 childSlot) {
-		i64 oldParent = self.storage.parentSlots[childSlot];
-		if (oldParent < 0) {
-			return;
+		i64 parent = self.storage.unlink(childSlot);
+		if (parent >= 0) {
+			self.markDirtySlot(parent, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
 		}
-		i64 prev = self.storage.prevSiblings[childSlot];
-		i64 next = self.storage.nextSiblings[childSlot];
-		if (prev >= 0) {
-			self.storage.nextSiblings[prev] = next;
-		} else {
-			self.storage.firstChildren[oldParent] = next;
-		}
-		if (next >= 0) {
-			self.storage.prevSiblings[next] = prev;
-		} else {
-			self.storage.lastChildren[oldParent] = prev;
-		}
-		self.storage.parentSlots[childSlot] = -1;
-		self.storage.prevSiblings[childSlot] = -1;
-		self.storage.nextSiblings[childSlot] = -1;
-		self.storage.childCounts[oldParent] -= 1;
-		self.markDirtySlot(oldParent, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
 	}
 
 	/// Appends `child` to `parent`, rejecting non-containers, self-parenting, and ancestor cycles.
@@ -237,25 +223,11 @@ public class ViewTree {
 		if (!controlIsContainer(self.storage.kinds[pSlot])) {
 			throw InvalidArgumentError("ViewTree parent must be a container control");
 		}
-		i64 cursor = pSlot;
-		while (cursor >= 0) {
-			if (cursor == cSlot) {
-				throw InvalidArgumentError("ViewTree cycle rejected");
-			}
-			cursor = self.storage.parentSlots[cursor];
+		if (self.storage.isIn(pSlot, cSlot)) {
+			throw InvalidArgumentError("ViewTree cycle rejected");
 		}
 		self.detachSlot(cSlot);
-		self.storage.parentSlots[cSlot] = pSlot;
-		i64 tail = self.storage.lastChildren[pSlot];
-		if (tail >= 0) {
-			self.storage.nextSiblings[tail] = cSlot;
-			self.storage.prevSiblings[cSlot] = tail;
-			self.storage.lastChildren[pSlot] = cSlot;
-		} else {
-			self.storage.firstChildren[pSlot] = cSlot;
-			self.storage.lastChildren[pSlot] = cSlot;
-		}
-		self.storage.childCounts[pSlot] += 1;
+		self.storage.link(cSlot, pSlot);
 		self.markDirtySlot(pSlot, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
 		self.markDirtySlot(cSlot, PROP_BIT_LAYOUT);
 	}
@@ -409,6 +381,14 @@ public class ViewTree {
 	public ControlKind kindOf(Handle<View> handle) {
 		return self.storage.kinds[self.requireSlot(handle)];
 	}
+	/// Whether no visible node stands before `handle` in its parent, as for the first row of a section of a form.
+	public bool isFirstChild(Handle<View> handle) {
+		i64 before = self.storage.prevSiblings[self.requireSlot(handle)];
+		while (before >= 0 && (self.storage.flags[before] & NODE_FLAG_VISIBLE) == 0) {
+			before = self.storage.prevSiblings[before];
+		}
+		return before < 0;
+	}
 	public string tagOf(Handle<View> handle) {
 		return self.storage.tags[self.requireSlot(handle)];
 	}
@@ -451,8 +431,13 @@ public class ViewTree {
 	public f64 cornerRadiusOf(Handle<View> handle) {
 		return self.storage.cornerRadii[self.requireSlot(handle)];
 	}
-	public f64 fontSizeOf(Handle<View> handle) {
-		return self.storage.fontSizes[self.requireSlot(handle)];
+	/// The most lines that a label shows, or 0 without a limit.
+	public i64 mostLinesOf(Handle<View> handle) {
+		return self.storage.mostLines[self.requireSlot(handle)];
+	}
+	/// The font of the node's text, with what the app's theme says of it.
+	public TextFont fontOf(Handle<View> handle) {
+		return self.storage.fontOf(self.requireSlot(handle));
 	}
 	public i64 selectedIndexOf(Handle<View> handle) {
 		return self.storage.selectedIndices[self.requireSlot(handle)];
@@ -468,6 +453,18 @@ public class ViewTree {
 	}
 	public bool isChecked(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_CHECKED) != 0;
+	}
+	/// Whether pressing the button destroys something.
+	public bool isDestructive(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_DESTRUCTIVE) != 0;
+	}
+	/// Whether the node is a layer as large as the window, also under its bars and beside its safe area, and not in the place of its parent.
+	public bool coversWindow(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_OVER_WINDOW) != 0;
+	}
+	/// Whether a popover is a sheet at the lower edge of the window now. `ViewLook.sheetsBelow` says when.
+	public bool isSheet(Handle<View> handle) {
+		return self.storage.hasSheets && self.kindOf(handle) == ControlKind.Popover;
 	}
 	public bool isFocused(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_FOCUSED) != 0;
@@ -503,6 +500,14 @@ public class ViewTree {
 	public Color? foregroundOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
 		return (self.storage.flags[s] & NODE_FLAG_HAS_FG) != 0 ? self.storage.fgColors[s] : null;
+	}
+	/// What the color of `foregroundOf` is for, so that a backend can take the system's own. Null for one of the app's own.
+	public Ink? foregroundInkOf(Handle<View> handle) {
+		return self.storage.fgInks[self.requireSlot(handle)];
+	}
+	/// What the color of `backgroundOf` is for, or null for one of the app's own.
+	public Ink? backgroundInkOf(Handle<View> handle) {
+		return self.storage.bgInks[self.requireSlot(handle)];
 	}
 	public Color? borderColorOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
@@ -580,6 +585,7 @@ public class ViewTree {
 			throw InvalidArgumentError("minValue must be <= maxValue");
 		}
 		i64 s = self.requireSlot(handle);
+
 		self.storage.minVals[s] = minValue;
 		self.storage.maxVals[s] = maxValue;
 		self.storage.values[s] = Math.clamp(self.storage.values[s], minValue, maxValue);
@@ -635,11 +641,39 @@ public class ViewTree {
 	public void setChecked(Handle<View> handle, bool checkedState) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_CHECKED, checkedState, PROP_BIT_CHECKED);
 	}
+	/// Whether the focus came with the keyboard.
+	bool isFocusMarked = false;
+
+	/// Whether the system's mark belongs around the node, since it has the focus and a person has gone there with Tab.
+	public bool showsFocus(Handle<View> handle) {
+		return self.isFocusMarked && self.isFocused(handle);
+	}
+
 	public void setFocused(Handle<View> handle, bool focused) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_FOCUSED, focused, PROP_BIT_FOCUSED);
 	}
+	/// Whether pressing the button destroys something, which many systems show in red.
+	public void setDestructive(Handle<View> handle, bool destructive) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_DESTRUCTIVE, destructive, PROP_BIT_DESTRUCTIVE);
+	}
+	/// Makes the node a layer as large as the window.
+	void setCoversWindow(Handle<View> handle) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_OVER_WINDOW, true, PROP_BIT_LAYOUT);
+	}
 	public void setHorizontal(Handle<View> handle, bool horizontal) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_HORIZONTAL, horizontal, PROP_BIT_LAYOUT);
+	}
+	/// Lets a row put its label above its control when it's too narrow for both.
+	void setStacks(Handle<View> handle, bool stacks) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_STACKS, stacks, PROP_BIT_LAYOUT);
+	}
+
+	/// Whether the view goes, and is only seen until it has faded.
+	public bool isLeaving(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_LEAVING) != 0;
+	}
+	void setLeaving(Handle<View> handle, bool isLeaving) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_LEAVING, isLeaving, PROP_BIT_LAYOUT);
 	}
 
 	public void setOpacity(Handle<View> handle, f64 opacity) {
@@ -652,10 +686,13 @@ public class ViewTree {
 		}
 	}
 
-	public void setBackground(Handle<View> handle, Color color) {
+	/// Shows `color` behind the node. `ink` says what the color is for, if it's the one that `host.look.colorOf` gave for that.
+	public void setBackground(Handle<View> handle, Color color, Ink? ink = null) {
+		self.storage.bgInks[self.requireSlot(handle)] = ink;
 		self.setColorProp(handle, self.storage.bgColors, color, NODE_FLAG_HAS_BG, PROP_BIT_BACKGROUND);
 	}
-	public void setForeground(Handle<View> handle, Color color) {
+	public void setForeground(Handle<View> handle, Color color, Ink? ink = null) {
+		self.storage.fgInks[self.requireSlot(handle)] = ink;
 		self.setColorProp(handle, self.storage.fgColors, color, NODE_FLAG_HAS_FG, PROP_BIT_FOREGROUND);
 	}
 	public void setBorderColor(Handle<View> handle, Color color) {
@@ -665,15 +702,27 @@ public class ViewTree {
 		self.setNonNegProp(handle, self.storage.borderWidths, width, "borderWidth", PROP_BIT_BORDER_WIDTH);
 	}
 	public void setCornerRadius(Handle<View> handle, f64 radius) {
+		self.storage.dropFlags(self.requireSlot(handle), NODE_FLAG_LOOK_CORNER);
 		self.setNonNegProp(handle, self.storage.cornerRadii, radius, "cornerRadius", PROP_BIT_CORNER_RADIUS);
 	}
 
-	public void setFontSize(Handle<View> handle, f64 sizePt) {
-		ViewTree.requireNonNeg(sizePt, "fontSize");
-		if (sizePt < 1.0) {
-			throw InvalidArgumentError("fontSize must be >= 1.0");
+	public void setFont(Handle<View> handle, TextFont font) {
+		i64 s = self.requireSlot(handle);
+		if (self.storage.setFont(s, font)) {
+			self.markDirtySlot(s, PROP_BIT_FONT | PROP_BIT_LAYOUT);
 		}
-		self.setNonNegProp(handle, self.storage.fontSizes, sizePt, "fontSize", PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
+	}
+
+	/// Lets a label show at most `most` lines, or any number of them with 0.
+	public void setMostLines(Handle<View> handle, i64 most) {
+		if (most < 0) {
+			throw InvalidArgumentError("a label can't have less than no lines");
+		}
+		i64 s = self.requireSlot(handle);
+		if (self.storage.mostLines[s] != most) {
+			self.storage.mostLines[s] = most;
+			self.markDirtySlot(s, PROP_BIT_MOST_LINES | PROP_BIT_LAYOUT);
+		}
 	}
 
 	public void setMaterial(Handle<View> handle, MaterialKind material) {
@@ -688,7 +737,7 @@ public class ViewTree {
 		i64 s = self.requireSlot(handle);
 		if (self.storage.icons[s] != icon) {
 			self.storage.icons[s] = icon;
-			self.markDirtySlot(s, PROP_BIT_ICON);
+			self.markDirtySlot(s, PROP_BIT_ICON | PROP_BIT_LAYOUT);
 		}
 	}
 
@@ -697,6 +746,11 @@ public class ViewTree {
 		i64 s = self.requireSlot(handle);
 		self.storage.imageFits[s] = fit;
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
+	}
+
+	/// How the picture of an image fills the node. It's stretched when nobody has said how.
+	public ImageFit imageFitOf(Handle<View> handle) {
+		return self.storage.imageFits[self.requireSlot(handle)] || ImageFit.Stretch;
 	}
 
 	/// The shapes that a canvas shows, or `null` when it shows a picture.
@@ -711,17 +765,12 @@ public class ViewTree {
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
 	}
 
-	/// Whether a node can show `image` as it is: `RGBA8` in sRGB.
-	public static bool canShow(Image image) {
-		return image.format == PixelFormat.RGBA8 && image.colorSpace == ColorSpace.SRGB;
-	}
-
 	/// Shows `image` in `handle`, or nothing for `null`. Throws if it isn't `RGBA8` in sRGB: `UI.image` converts one that isn't,
 	/// in the background.
 	public void setImage(Handle<View> handle, Image? image) {
 		i64 s = self.requireSlot(handle);
 		if (image != null) {
-			if (!ViewTree.canShow(image)) {
+			if (!canShow(image)) {
 				throw InvalidArgumentError("a node shows only a picture of RGBA8 in sRGB: use UI.image, or convert it before");
 			}
 			self.storage.images[s] = image;
@@ -765,6 +814,7 @@ public class ViewTree {
 		ViewTree.requireNonNeg(right, "padRight");
 		ViewTree.requireNonNeg(bottom, "padBottom");
 		i64 s = self.requireSlot(handle);
+		self.storage.dropFlags(s, NODE_FLAG_LOOK_PADDING);
 		self.storage.padL[s] = left;
 		self.storage.padT[s] = top;
 		self.storage.padR[s] = right;
@@ -776,7 +826,16 @@ public class ViewTree {
 		self.setPadding(handle, pad, pad, pad, pad);
 	}
 	public void setGap(Handle<View> handle, f64 gap) {
+		self.storage.dropFlags(self.requireSlot(handle), NODE_FLAG_LOOK_GAP);
 		self.setNonNegProp(handle, self.storage.gaps, gap, "gap", PROP_BIT_LAYOUT);
+	}
+
+	/// Where the controls stand that are below their labels, in all forms. `form` is one of them.
+	void setStackedAlign(Handle<View> form, LayoutAlign align) {
+		if (self.storage.stackedAlign != align) {
+			self.storage.stackedAlign = align;
+			self.markDirtySlot(self.requireSlot(form), PROP_BIT_LAYOUT);
+		}
 	}
 
 	public void setAlign(Handle<View> handle, LayoutAlign align) {

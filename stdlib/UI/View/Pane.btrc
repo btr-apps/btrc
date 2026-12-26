@@ -94,6 +94,8 @@ View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfte
 			if (live == null) {
 				return;
 			}
+			// The divider stays under the finger.
+			live.motions.moveAtOnce();
 			f64 distance = across ? drag.x : drag.y;
 			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
 			pane.drag(isAfter ? -distance : distance, drag.phase, pane.size.peek() + spare);
@@ -150,7 +152,7 @@ View splitView(Vector<Pane> panes, Axis axis) {
 }
 
 View onTrack(View view, i64 track, bool across) {
-	return view.with((host, node) => {
+	return view.withAll((host, node) => {
 		host.tree.setGridPlacement(node, across ? track : 0, across ? 0 : track);
 	});
 }

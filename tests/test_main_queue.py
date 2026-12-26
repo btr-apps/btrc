@@ -12,9 +12,9 @@ from test_soundness import Programs
 
 HANDED = """
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue, Parallel, Task};
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue, MainReceivers, Parallel, Task, WriteWatchers};
 import Library.Core.Memory.Runtime;
-import Library.Core.Reactive.State;
+import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Text.TextBuffer;
 import Library.Core.Time.Clock;
 
@@ -107,7 +107,7 @@ void handValues(i64 rounds) {
 }
 
 /// Jobs that still send when `main` returns, to a queue that the program keeps. They don't stop between two values unless many wait.
-class Working {
+class Working implements IKeptByProgram {
 	const Panel panel;
 	MainQueue<Ends> queue;
 	JobQueue<i64> jobs;
@@ -132,11 +132,6 @@ class Working {
 	}
 }
 
-/// Nothing ends this one.
-class Kept {
-	static Working working = Working();
-}
-
 /// How often a panel allocates that shows a number, after the threads of the pool have used the pool.
 i64 allocationsOfAPanel() {
 	Tally tally = Tally();
@@ -153,15 +148,24 @@ i64 allocationsOfAPanel() {
 	return panel.allocations;
 }
 """
+WATCHER = """
+class Watcher implements IWriteWatcher {
+	@noThrow public void onStateWritten() {}
+}
+"""
 
 # `main` returns while jobs still send to a queue that the program keeps.
-ENDS = ("Kept.working.begin();",)
+ENDS = ("Working working = Working();", "working.begin();", "MainThread.keep(working);")
 
 # What leads to the queues of the main thread.
 ONLY_THERE = (
     "MainQueue<i64> own = MainQueue<i64>((value) => {});",
+    "MainThread.keep(Working());",
+    "MainThread.letGo(Working());",
+    "Console.print(MainThread.kept((thing) => true) == null);",
     "MainThread.takeAll();",
     "MainThread.waitForValues(1);",
+    "Bindings().watchWrites(Watcher());",
     "State<i64> own = State(1);",
 )
 
@@ -177,7 +181,7 @@ class MainQueues(Programs):
     def test_only_the_main_thread_has_the_queues(self):
         lines = ["VoidTask other" + str(at) + " = spawn(() => { " + line + " });" for at, line in enumerate(ONLY_THERE)]
         joins = [f"other{at}.join();" for at in range(len(ONLY_THERE))]
-        found = self.reports_code("E0136", *lines, *joins, before=HANDED).splitlines()
+        found = self.reports_code("E0136", *lines, *joins, before=HANDED + WATCHER).splitlines()
         self.assertEqual(len([each for each in found if "sharedMut" in each]), len(ONLY_THERE), found)
 
     def test_the_thread_sanitizer_finds_nothing(self):
