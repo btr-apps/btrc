@@ -73,7 +73,6 @@ class DomBackend implements IUIBackend {
 		}, (_rate) => {
 			@weak(self)?.followWindow(true);
 		});
-		HTMLElement_setStyle(self.window.root, self.look.baseStyle);
 		self.failed = OnEvent((event) => {
 			try {
 				UISession? session = @weak(self).session;
@@ -85,6 +84,7 @@ class DomBackend implements IUIBackend {
 			} catch (IError ignored) {}
 		});
 		listen(self.failed, Window_window(), "error", false);
+		HTMLElement_setStyle(self.root, self.look.baseStyle);
 		self.window.setTheme(theme);
 		self.window.watch((isSizeOnly) => {
 			@weak(self)?.followWindow(isSizeOnly);
