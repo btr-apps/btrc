@@ -200,6 +200,29 @@ void main() {
        "'count.reset' can't be undone, so it can't run inside something that can 2", "1 1", "no more", "3 2 3 true 2 true 0",
        "nothing can be undone or redone while a command runs"])
 
+    def test_an_edit_that_ends_where_it_began_is_no_step(self):
+        self.assertEqual(self.lines("""void main() {
+	Commands commands = Commands();
+	Text name = commands.text("name", "Name", "Track 1");
+	Parameter volume = commands.number("volume", "Volume", 0.5);
+	name.preview("Track 12");
+	name.preview("Track 1");
+	name.commit();
+	volume.preview(0.8);
+	volume.preview(0.5);
+	volume.commit();
+	Console.print(f"{commands.undoCount} steps, {commands.revision} changes, {name.value} at {volume.value}");
+	volume.preview(0.8);
+	volume.commit();
+	name.preview("Track 12");
+	name.preview("Track 1");
+	Console.print(f"{commands.undoLabel || "nothing"}, {commands.undoCount} step");
+	// The open edit changes nothing, so this undoes the step before it.
+	commands.undo();
+	Console.print(f"{commands.undoCount} steps, {name.value} at {volume.value}, open {name.isPreviewed}");
+}
+"""), ["0 steps, 0 changes, Track 1 at 0.5", "Volume, 1 step", "0 steps, Track 1 at 0.5, open false"])
+
     def test_previews(self):
         self.assertEqual(self.lines("""void main() {
 	Counter counter = Counter();

@@ -54,6 +54,11 @@
 //!   the `Form`, and it's there too where the content ends or bounces. The layout puts a label above its control when the row is too
 //!   narrow for both. `FormLook.stacks` does that in every row, for a system that wants it for very large texts.
 //!
+//! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. A cell of a list also tells which item it shows:
+//! `shownItemOf(host, node)` gives its place, the count of all items, and whether it's selected. In a tree it also gives the level and
+//! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
+//! works that out when the system asks, and nobody keeps it. Where the system has to be told, `PROP_BIT_ITEM` says when.
+//!
 //! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
 //! the system calls anything, since that takes a lock. Woken up, the loop calls `takeValues()` of `Tree/Values.btrc`, whatever windows
 //! there are, also while they are hidden and have no frames, and wakes itself again if that returns false. The function has to be woken
@@ -196,14 +201,28 @@ public interface IUIApplication {
 	/// Whether shortcuts are written and pressed as on a Mac.
 	bool isApple { get; }
 
+	/// Whether a person can have more than one window of an app here. It's asked in `open`, and an iPhone says no.
+	bool hasManyWindows { get; }
+
 	/// Starts the app, and calls `open` once on the main thread, as soon as the system lets it make windows.
+	///
+	/// `another` opens one more window, or is null for an app that has no such window. The system then offers "New Window" where a
+	/// person looks for it: `UI.run` says where that is. It calls `another` when a person has chosen it there, or after
+	/// `askForWindow`, in the same way as `open`: on the main thread, where it may wait, and as soon as there is a place for the window.
+	/// `another` calls `openWindow` once. If that fails, it has told of the error, and the place stays empty, so the system takes it
+	/// away.
 	///
 	/// Where the program has the loop, as on macOS, Windows and Linux, it runs until the last window is closed and then calls
 	/// `end`. Where the system has it, `run` returns at once, as on Android and the web, or never, as on an iPhone. `end` then
 	/// runs when the system says that the app ends, which it may not do.
-	void run(Function<void()> open, Function<void()> end);
+	void run(Function<void()> open, Function<void()>? another, Function<void()> end);
 
-	/// Makes a window, which isn't shown yet.
+	/// Asks the system for one more window, for the command "New Window". It comes in the middle of a handler, so it does nothing
+	/// else, and `another` is called later. A page in a browser opens itself in a new tab instead.
+	@noThrow void askForWindow();
+
+	/// Makes a window, which isn't shown yet. `open` and `another` call it. Where the system has made the place already, as an iPad
+	/// has when a person taps "+", the window gets that one.
 	///
 	/// A system can take a window from an app that goes on, and give it another one later, as Android does when the display is
 	/// turned. The session stays. The backend lets go of its views, and for the new window it calls `session.renewViews()`.
