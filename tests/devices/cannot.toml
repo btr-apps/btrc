@@ -604,6 +604,11 @@ tests = [
 	"tests.test_appkit_input.AppKitInput",
 	"tests.test_appkit_menus.AppKitMenus",
 	"tests.test_apple_text.AppleText.test_a_control_shows_any_text",
+	"tests.test_stdlib_ui.TestStdlibUi.test_macos_live_appkit_backend",
+	"tests.test_stdlib_ui.TestStdlibUi.test_what_has_to_be_closed_is_not_left_open",
+	"tests.test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_appkit_controls_actions_events_and_capture",
+	"tests.test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_os_services",
+	"tests.test_testing_checks.Audit.test_voiceover_hears_the_names",
 ]
 
 [[cannot]]
