@@ -4,6 +4,9 @@
                         bytes and the bytes themselves when they're small, or "@" and the name of a blob
     blobs/ab/abcd...    larger outputs, named by their SHA-256, so equal ones are kept once
     lang/<id>           marshal-packed parsed .btrd tables, keyed by raw .btrd, reader.py and lexer.py digests
+    compilers/<id>      the hash of each file that a C compiler runs or reads, with the file's stamp at that time
+    states/<id>         an empty file: this store wrote the state of a package that has this hash, see build.py
+    packages/, tools/   the packages that came from a repository, and the programs of tools/
     swept               when the store was last swept
     live/<id>           a package whose build graph says which actions it still uses
 
