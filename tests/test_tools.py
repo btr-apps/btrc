@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import tools  # noqa: E402
 from btrc.build import packed  # noqa: E402
 from btrc.run import BuildError  # noqa: E402
-from btrc.store import Store, write  # noqa: E402
+from btrc.store import Store, keep, write  # noqa: E402
 
 GREET = """import Words.Greeting;
 
@@ -99,6 +99,22 @@ class Tools(unittest.TestCase):
         self.assertEqual(os.stat(first).st_mtime_ns, written)
         self.words("Welcome")
         self.assertNotEqual(self.greets("Welcome, Ada"), first)
+
+    def test_two_builds_that_copy_the_tools_at_once_both_have_them(self):
+        """Each binding of a package asks for the reader of headers, and in a new store none of them finds the copy."""
+        place, rename = self.store / "tools" / "copy", os.rename
+
+        def late(source, target):  # the other one finishes between the look and the renaming
+            if not place.exists():
+                shutil.copytree(source, target)
+            rename(source, target)
+
+        with mock.patch("os.rename", late):
+            keep(str(place), {"one/a.btrc": b"text"})
+        self.assertEqual(b"text", (place / "one" / "a.btrc").read_bytes())
+        with mock.patch("os.rename", side_effect=PermissionError), self.assertRaises(PermissionError):
+            keep(str(self.store / "tools" / "other"), {"a": b""})
+        self.assertEqual(["copy"], sorted(each.name for each in place.parent.iterdir()))
 
     def test_a_tool_is_for_this_computer(self):
         elsewhere = self.root / "cc"

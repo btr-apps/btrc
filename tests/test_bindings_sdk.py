@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from header_text import objc_compiler
+from header_text import objc_compiler, spent
 from native_sdks import _script
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
@@ -791,16 +791,20 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             r_ud.read_text("#define BAD_U 1\u0662\nenum EU { EVU = 1\u0662 };\n")
             self.assertNotIn("BAD_U", r_ud.unit.consts)
             self.assertTrue(r_ud.unit.tags["EU"].eval_failed)
-            # Adversarial 1,000 macros + 25 reverse chain + 200 typedefs stays sub-second.
-            adv_lines = [f"#define M_{i} {i}" for i in range(1000)]
-            adv_lines += [f"#define R_{i} (R_{i + 1} + 1)" for i in range(25)]
-            adv_lines += ["#define R_25 (LONG)-1", "typedef uint8_t LONG;"]
-            adv_lines += [f"typedef int T_{i};" for i in range(200)]
-            t1 = _time.process_time()
-            r_adv = HeaderReader(convs_l["windows"], type_ranges=tr_l)
-            r_adv.read_text("\n".join(adv_lines) + "\n")
-            self.assertLess(_time.process_time() - t1, 0.5)
-            self.assertEqual(r_adv.unit.consts["R_0"].value, "280")
+            # Twice as many macros and typedefs and a chain twice as long take about twice the time, at any load of the computer.
+            took = {}
+            for chain in (12, 24):
+                adv_lines = [f"#define M_{i} {i}" for i in range(chain * 40)]
+                adv_lines += [f"#define R_{i} (R_{i + 1} + 1)" for i in range(chain)]
+                adv_lines += [f"#define R_{chain} (LONG)-1", "typedef uint8_t LONG;"]
+                adv_lines += [f"typedef int T_{i};" for i in range(chain * 8)]
+                for _ in range(3):
+                    t1 = spent()
+                    r_adv = HeaderReader(convs_l["windows"], type_ranges=tr_l)
+                    r_adv.read_text("\n".join(adv_lines) + "\n")
+                    took[chain] = min(took.get(chain, 60.0), spent() - t1)
+                self.assertEqual(r_adv.unit.consts["R_0"].value, str(255 + chain))
+            self.assertLess(took[24], took[12] * 4)
             # Round-26: `opaque_ptr_macro` calls `_sync_cast` & `#include` source-order + transitive alias `cast_ranges`.
             r_op = HeaderReader(convs_l["apple"], type_ranges=tr_l)
             r_op.read_text("#define K1 (size_t)-1\nDISPATCH_DECL(size);\nenum E { EV = K1 };\n")

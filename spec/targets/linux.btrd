@@ -104,11 +104,8 @@
 	processor = "#ifndef __{processor}__\n#error not {processor}\n#endif\n")
 target linux;
 
-// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too. The CUDA
-// device reads PTX, which has compute alone, so a function that PTX can't have has no bytes there.
-@emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const _Alignas(16) unsigned char ptx__[] = {{ {compiled.ptx:, |0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ \"ptx\", ptx__, sizeof ptx__ }}, {{ NULL, NULL, 0U }} }};")
-helper gpuShaders;
-
+// These come first, because the files of the plain C target have them before `Memory.own`, and a helper of a system goes in there with
+// all that stand before it here.
 // The heap of Core takes the place of the one that a C library has. glibc has a good one, and says that it's glibc.
 @emit("!defined(__GLIBC__)")
 helper heapNeeded;
@@ -117,3 +114,8 @@ helper heapNeeded;
 helper heapSystem;
 @emit("{helper.heapCases}")
 helper heapPlaces;
+
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too. The CUDA
+// device reads PTX, which has compute alone, so a function that PTX can't have has no bytes there.
+@emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const _Alignas(16) unsigned char ptx__[] = {{ {compiled.ptx:, |0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ \"ptx\", ptx__, sizeof ptx__ }}, {{ NULL, NULL, 0U }} }};")
+helper gpuShaders;
