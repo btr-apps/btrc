@@ -23,7 +23,9 @@ import Library.Testing.TestRunner;
 	i64 unwrapped = Expect.notNull(optVal);
 	i64? nilVal = null;
 	Expect.isNull(nilVal);
-	string caughtMsg = Expect.throws(() => { throw InvalidArgumentError("bad-input"); }, "bad-input");
+	string caughtMsg = Expect.throws(() => {
+		throw InvalidArgumentError("bad-input");
+	}, "bad-input");
 	Expect.equal(unwrapped, 77);
 	Expect.contains(caughtMsg, "bad-input");
 }
@@ -38,7 +40,9 @@ import Library.Testing.TestRunner;
 	}
 	bool failedThrows = false;
 	try {
-		Expect.throws(() => { i64 x = 1; }, "boom");
+		Expect.throws(() => {
+			i64 x = 1;
+		}, "boom");
 	} catch (AssertionError e) {
 		failedThrows = e.check == "throws" && e.actual.contains("no error");
 	}
@@ -48,10 +52,18 @@ import Library.Testing.TestRunner;
 	} catch (AssertionError e) {
 		failedEq = e.check == "equal" && e.expected == "\"right\"" && e.actual == "\"left\"";
 	}
-	Expect.throws(() => { Expect.near(1.0, 1.0, Math.inf()); }, "tolerance");
-	Expect.throws(() => { Expect.near(1.0, 1.0, -0.1); }, "tolerance");
-	Expect.throws(() => { Expect.lessOrEqual(Math.nan(), 5.0); }, "lessOrEqual");
-	Expect.throws(() => { Expect.greaterOrEqual(Math.nan(), 5.0); }, "greaterOrEqual");
+	Expect.throws(() => {
+		Expect.near(1.0, 1.0, Math.inf());
+	}, "tolerance");
+	Expect.throws(() => {
+		Expect.near(1.0, 1.0, -0.1);
+	}, "tolerance");
+	Expect.throws(() => {
+		Expect.lessOrEqual(Math.nan(), 5.0);
+	}, "lessOrEqual");
+	Expect.throws(() => {
+		Expect.greaterOrEqual(Math.nan(), 5.0);
+	}, "greaterOrEqual");
 	Expect.isTrue(failedNearNan);
 	Expect.isTrue(failedThrows);
 	Expect.isTrue(failedEq);
@@ -62,9 +74,15 @@ import Library.Testing.TestRunner;
 	Vector<string> names = ["kick", "snare"];
 	Expect.equalItems(takes, [1, 2, 3]);
 	Expect.equalItems(names, ["kick", "snare"]);
-	Expect.contains(Expect.throws(() => { Expect.equalItems(takes, [1, 5, 3]); }), ": expected 5 as item 1, got 2");
-	Expect.contains(Expect.throws(() => { Expect.equalItems(takes, [1, 2]); }), ": expected 2 items, got 3 items");
-	Expect.contains(Expect.throws(() => { Expect.equalItems(names, ["kick", "hat"], "drums"); }), " (drums): expected \"hat\" as item 1, got \"snare\"");
+	Expect.contains(Expect.throws(() => {
+		Expect.equalItems(takes, [1, 5, 3]);
+	}), ": expected 5 as item 1, got 2");
+	Expect.contains(Expect.throws(() => {
+		Expect.equalItems(takes, [1, 2]);
+	}), ": expected 2 items, got 3 items");
+	Expect.contains(Expect.throws(() => {
+		Expect.equalItems(names, ["kick", "hat"], "drums");
+	}), " (drums): expected \"hat\" as item 1, got \"snare\"");
 }
 
 struct Take {
@@ -78,17 +96,39 @@ struct Take {
 	i64? chosen = 7;
 	SourceLocation at = @sourceLocation();
 	Vector<Function<void()>> failing = [
-		() => { Expect.equal(i64(3), 4); },
-		() => { Expect.equal("", "kick "); },
-		() => { Expect.equal("a".repeat(300), "b"); },
-		() => { Expect.equal(Take("intro"), Take("intro", 8)); },
-		() => { Expect.notEqual("kick", "kick"); },
-		() => { Expect.lessThan(i64(7), 5); },
-		() => { Expect.lessOrEqual(f64(2.5), 1.5); },
-		() => { Expect.greaterThan(i64(4), 4); },
-		() => { Expect.greaterOrEqual(i64(3), 4); },
-		() => { Expect.containsItem(takes, 3); },
-		() => { Expect.isNull(chosen); },
+		() => {
+			Expect.equal(i64(3), 4);
+		},
+		() => {
+			Expect.equal("", "kick ");
+		},
+		() => {
+			Expect.equal("a".repeat(300), "b");
+		},
+		() => {
+			Expect.equal(Take("intro"), Take("intro", 8));
+		},
+		() => {
+			Expect.notEqual("kick", "kick");
+		},
+		() => {
+			Expect.lessThan(i64(7), 5);
+		},
+		() => {
+			Expect.lessOrEqual(f64(2.5), 1.5);
+		},
+		() => {
+			Expect.greaterThan(i64(4), 4);
+		},
+		() => {
+			Expect.greaterOrEqual(i64(3), 4);
+		},
+		() => {
+			Expect.containsItem(takes, 3);
+		},
+		() => {
+			Expect.isNull(chosen);
+		},
 	];
 	Vector<string> wanted = [
 		"[equal] 4, got 3", "[equal] \"kick \", got \"\"", f"[equal] \"b\", got \"{"a".repeat(300)}\"", "[equal] Take(name = \"intro\", bars = 8), got Take(name = \"intro\", bars = 4)",
@@ -104,10 +144,13 @@ struct Take {
 
 /// The program's own runner, which a program can have in place of `@test`.
 @test void aRunnerCountsAndNamesItsTests() {
-	TestSuite suite = TestSuite("MathSuite")
-		.add("fast_adds", () => { Expect.equal(i64(1) + 2, 3); })
-		.add("fails", () => { Expect.equal(i64(1), 2, "intentional"); })
-		.add("fast_near_pi", () => { Expect.near(Math.pi(), 3.14159, 1e-4); });
+	TestSuite suite = TestSuite("MathSuite").add("fast_adds", () => {
+		Expect.equal(i64(1) + 2, 3);
+	}).add("fails", () => {
+		Expect.equal(i64(1), 2, "intentional");
+	}).add("fast_near_pi", () => {
+		Expect.near(Math.pi(), 3.14159, 1e-4);
+	});
 	TestRunner runner = TestRunner().addSuite(suite);
 	TestSummary full = runner.runAll();
 	Expect.equalItems([full.total, full.passed, full.failed, full.skipped], [3, 2, 1, 0]);

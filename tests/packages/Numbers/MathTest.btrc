@@ -209,8 +209,10 @@ void isAngleOf(ExactFunctions exactly, f64 found, f64 y, f64 x, string call) {
 		var (low, high) = around(root);
 		expectBetween(low * low * low, Exact.of(Math.abs(x)), high * high * high, f"cbrt({x})");
 	}
-	for each in some.pairs().filter((pair) => Math.max(Math.abs(pair.0), Math.abs(pair.1)) < 1.2e308) {
-		var (x, y) = each;
+	for x, y in some.pairs() {
+		if (Math.max(Math.abs(x), Math.abs(y)) >= 1.2e308) {
+			continue;
+		}
 		var (low, high) = around(Math.hypot(x, y));
 		expectBetween(low * low, Exact.of(x) * Exact.of(x) + Exact.of(y) * Exact.of(y), high * high, f"hypot({x}, {y})");
 	}

@@ -8,8 +8,11 @@ import Library.Core.Math.Random;
 import Library.Testing.Test;
 
 void check(string what, bool isRight) {
-	if (!isRight) { throw StateError(what); }
+	if (!isRight) {
+		throw StateError(what);
+	}
 }
+
 bool same<T : IEquatable>(Vector<T> a, Vector<T> b) {
 	return a.memoryRange() == b.memoryRange();
 }
@@ -22,12 +25,18 @@ bool same<T : IEquatable>(Vector<T> a, Vector<T> b) {
 	u8 next = 0;
 	for (i64 round = 0; round < 2000; round += 1) {
 		MemoryRange<u8> more = MemoryRange.allocate<u8>(random.nextRange(0, 40));
-		for (i64 i = 0; i < more.length; i += 1) { more[i] = next; next = u8((i64(next) + 1) % 251); plain.push(more[i]); }
+		for (i64 i = 0; i < more.length; i += 1) {
+			more[i] = next;
+			next = u8((i64(next) + 1) % 251);
+			plain.push(more[i]);
+		}
 		queue.pushBackRange(more);
 		MemoryRange<u8> some = MemoryRange.allocate<u8>(random.nextRange(0, 40));
 		i64 count = queue.popFrontRange(some);
 		check("popFrontRange", count == Math.min(some.length, plain.length));
-		for (i64 i = 0; i < count; i += 1) { check("its bytes", some[i] == plain[i]); }
+		for (i64 i = 0; i < count; i += 1) {
+			check("its bytes", some[i] == plain[i]);
+		}
 		plain = plain.sliceFrom(count);
 		check("the rest", queue.length == plain.length && (plain.isEmpty || queue[0] == plain[0] && queue.last() == plain.last()));
 	}
@@ -35,9 +44,13 @@ bool same<T : IEquatable>(Vector<T> a, Vector<T> b) {
 	HandleMap<string, i64> sizes = HandleMap<string, i64>();
 	for (i64 i = 0; i < 6; i += 1) {
 		Handle<string> name = names.insert(f"{i}");
-		if (i % 2 == 1) { sizes[name] = i; }
+		if (i % 2 == 1) {
+			sizes[name] = i;
+		}
 	}
 	string seen = "";
-	for size in sizes.slots { seen += size == null ? "- " : f"{size} "; }
+	for size in sizes.slots {
+		seen += size == null ? "- " : f"{size} ";
+	}
 	Console.print(seen);
 }

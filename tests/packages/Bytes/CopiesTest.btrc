@@ -1,6 +1,7 @@
 //! Copies within a range and between two, for values of every kind.
 
 import Library.Core.Collections.Array;
+import Library.Core.Concurrency.Atomic;
 import Library.Testing.Expect;
 
 struct Wide {
@@ -67,7 +68,7 @@ void check<T : IEquatable>(Function<T(i64)> valueAt) {
 }
 
 class Held {
-	static i64 ended = 0;
+	static Atomic<i64> ended = Atomic<i64>(0);
 	i64 id;
 
 	Held(i64 id) {
@@ -75,7 +76,7 @@ class Held {
 	}
 
 	~Held() {
-		Held.ended += 1;
+		Held.ended.add(1);
 		self.id = -1;
 	}
 }
@@ -111,14 +112,14 @@ i64 copied<T>(Function<T(i64)> made, Function<i64(T)> idOf) {
 	for (i64 index = 0; index < 3; index += 1) {
 		Expect.equalItems([idOf(values[index]), idOf(others[index]), idOf(row[index]), idOf(part[index])], [index, index, index, index]);
 	}
-	return Held.ended;
+	return Held.ended.get();
 }
 
 /// The three old objects end with the copy, whichever way the value holds the object, and the three new ones only when both lists are gone.
 void checkHeld<T>(string kind, Function<T(i64)> made, Function<i64(T)> idOf) {
-	Held.ended = 0;
+	Held.ended.set(0);
 	Expect.equal(copied<T>(made, idOf), 3, kind);
-	Expect.equal(Held.ended, 6, kind);
+	Expect.equal(Held.ended.get(), 6, kind);
 }
 
 @test void valuesThatHoldAnObject() {

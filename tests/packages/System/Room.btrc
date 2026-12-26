@@ -1,7 +1,7 @@
 //! What the tests of files and of child processes share: a folder of their own, what other programs see in it, and how a call fails.
 
 import Library.System.{Directory, File, Path, Process};
-import Library.Testing.{Expect, TestDir};
+import Library.Testing.{Expect, TestRunner};
 
 /// What a script of the shell prints. `args` are its `$1`, `$2` and so on.
 string shell(string script, Vector<string> args = []) {

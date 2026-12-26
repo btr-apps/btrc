@@ -24,14 +24,30 @@ import Library.Testing.UIWatchdog;
 	Expect.equal(FrameBudget.nanosForHz(480.0), 2083333);
 	Expect.equal(FrameBudget.nanosForHz(540.0), 1851852);
 	Expect.equal(FrameBudget.hitchThresholdNanos(120.0, 1.5), 12500000);
-	Expect.throws(() => { FrameBudget.nanosForHz(0.0); });
-	Expect.throws(() => { FrameBudget.nanosForHz(-60.0); });
-	Expect.throws(() => { FrameBudget.nanosForHz(Math.nan()); });
-	Expect.throws(() => { FrameBudget.nanosForHz(Math.inf()); });
-	Expect.throws(() => { FrameBudget.nanosForHz(1000000001.0); });
-	Expect.throws(() => { FrameBudget.hitchThresholdNanos(120.0, 0.5); });
-	Expect.throws(() => { UITelemetry(0.0); });
-	Expect.throws(() => { UITelemetry(1000000001.0); });
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(0.0);
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(-60.0);
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(Math.nan());
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(Math.inf());
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(1000000001.0);
+	});
+	Expect.throws(() => {
+		FrameBudget.hitchThresholdNanos(120.0, 0.5);
+	});
+	Expect.throws(() => {
+		UITelemetry(0.0);
+	});
+	Expect.throws(() => {
+		UITelemetry(1000000001.0);
+	});
 }
 
 /// The last 2,048 frames count, and one that is too long or allocates breaks the budget.
@@ -55,7 +71,9 @@ import Library.Testing.UIWatchdog;
 	Expect.equal(Expect.notNull(Expect.notNull(tel.latest).allocDelta), 3);
 	Expect.equal(tel[0].frameIndex, 53);
 	Expect.equal(Expect.notNull(tel[tel.length - 1].allocDelta), 3);
-	Expect.throws(() => { tel.recordFrame(1, 1, 1, 1, 1, 1, 0, -5); });
+	Expect.throws(() => {
+		tel.recordFrame(1, 1, 1, 1, 1, 1, 0, -5);
+	});
 	TelemetryStats st2 = tel.summarize();
 	Expect.equal(st2.hitchCount, 1);
 	Expect.equal(Expect.notNull(st2.maxAllocDelta), 3);
@@ -124,7 +142,7 @@ import Library.Testing.UIWatchdog;
 	SymbolResolver sr = SymbolResolver.fromSymbols([
 		SymbolEntry("alias_lbl", 0x5000, 0, true),
 		SymbolEntry("outer_fn", 0x5000, 64, true),
-		SymbolEntry("inner_fn", 0x5010, 16, true)
+		SymbolEntry("inner_fn", 0x5010, 16, true),
 	]);
 	Expect.equal(sr.length, 3);
 	Expect.equal(Expect.notNull(sr.resolve(0x5000)), "outer_fn");
@@ -156,6 +174,12 @@ import Library.Testing.UIWatchdog;
 	}
 	Expect.lessThan(Clock.monotonicNanos() - tCloseStart, 350000000);
 	i64 overMs = I64_MAX / NANOS_PER_MILLI + 1;
-	Expect.throws(() => { UIWatchdog _o1 = UIWatchdog(overMs, 5); _o1.close(); });
-	Expect.throws(() => { UIWatchdog _o2 = UIWatchdog(25, overMs); _o2.close(); });
+	Expect.throws(() => {
+		UIWatchdog _o1 = UIWatchdog(overMs, 5);
+		_o1.close();
+	});
+	Expect.throws(() => {
+		UIWatchdog _o2 = UIWatchdog(25, overMs);
+		_o2.close();
+	});
 }

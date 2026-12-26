@@ -7,15 +7,23 @@ import Library.Testing.Expect;
 /// The bytes of a character that starts at `at`, or 0 if none does, by table 3-7 of the Unicode Standard.
 i64 plainLength(const MemoryRange<u8> bytes, i64 at) {
 	i64 first = i64(bytes[at]);
-	if (first < 0x80) { return 1; }
+	if (first < 0x80) {
+		return 1;
+	}
 	i64 length = first >= 0xC2 && first <= 0xDF ? 2 : first >= 0xE0 && first <= 0xEF ? 3 : first >= 0xF0 && first <= 0xF4 ? 4 : 0;
-	if (length == 0 || at + length > bytes.length) { return 0; }
+	if (length == 0 || at + length > bytes.length) {
+		return 0;
+	}
 	i64 second = i64(bytes[at + 1]);
 	i64 least = first == 0xE0 ? 0xA0 : first == 0xF0 ? 0x90 : 0x80;
 	i64 most = first == 0xED ? 0x9F : first == 0xF4 ? 0x8F : 0xBF;
-	if (second < least || second > most) { return 0; }
+	if (second < least || second > most) {
+		return 0;
+	}
 	for (i64 i = at + 2; i < at + length; i += 1) {
-		if (bytes[i] < 0x80 || bytes[i] > 0xBF) { return 0; }
+		if (bytes[i] < 0x80 || bytes[i] > 0xBF) {
+			return 0;
+		}
 	}
 	return length;
 }
@@ -25,7 +33,9 @@ i64 firstWrong(const MemoryRange<u8> bytes) {
 	i64 at = 0;
 	while (at < bytes.length) {
 		i64 length = plainLength(bytes, at);
-		if (length == 0) { return at; }
+		if (length == 0) {
+			return at;
+		}
 		at += length;
 	}
 	return -1;
@@ -59,7 +69,9 @@ string refusal(Function<void()> body) {
 			Expect.isTrue(string.fromBytes(bytes).toBytes() == bytes, Hex.encode(bytes));
 		} else {
 			refused += 1;
-			Expect.equal(refusal(() => { string.fromBytes(bytes); }), f"the bytes are no UTF-8 from byte {wrong} on", Hex.encode(bytes));
+			Expect.equal(refusal(() => {
+				string.fromBytes(bytes);
+			}), f"the bytes are no UTF-8 from byte {wrong} on", Hex.encode(bytes));
 		}
 	}
 	Expect.isTrue(refused > 500 && refused < 4500, f"{refused}");
@@ -69,7 +81,9 @@ string refusal(Function<void()> body) {
 	Expect.equal(string.fromByte(126), "~");
 	Expect.equal(string.fromByte(127), "\u{7f}");
 	for byte in [u8(128), 129, 255] {
-		Expect.equal(refusal(() => { string.fromByte(byte); }), "the bytes are no UTF-8 from byte 0 on");
+		Expect.equal(refusal(() => {
+			string.fromByte(byte);
+		}), "the bytes are no UTF-8 from byte 0 on");
 	}
 	Expect.equal(string.fromBytes(Hex.decode("61ff"), 1), "a");
 }

@@ -2,7 +2,7 @@
 
 import Library.Core.Memory.Runtime;
 import Library.System.{File, MappedFile, Path, Directory};
-import Library.Testing.{Expect, Test, TestDir};
+import Library.Testing.{Expect, Test, TestRunner};
 
 /// The byte at `index` of the test's file, which has several pages.
 u8 byteAt(i64 index) {
@@ -54,9 +54,21 @@ void isTheFile(const MemoryRange<u8> piece, i64 from) {
 				Expect.equal(target[36 + i], 0x5A);
 			}
 			i64 outside = 0;
-			try { file.readSlice(20470, 20); } catch (IndexError error) { outside += 1; }
-			try { file.readByteAt(20480); } catch (IndexError error) { outside += 1; }
-			try { file.readSlice(0, -1); } catch (InvalidArgumentError error) { outside += 1; }
+			try {
+				file.readSlice(20470, 20);
+			} catch (IndexError error) {
+				outside += 1;
+			}
+			try {
+				file.readByteAt(20480);
+			} catch (IndexError error) {
+				outside += 1;
+			}
+			try {
+				file.readSlice(0, -1);
+			} catch (InvalidArgumentError error) {
+				outside += 1;
+			}
 			Expect.equal(outside, 3);
 		} finally {
 			file.close();
@@ -79,7 +91,11 @@ void isTheFile(const MemoryRange<u8> piece, i64 from) {
 			Expect.isTrue(file.readSlice(0, 0).isEmpty);
 			file.copyInto(0, MemoryRange.allocate<u8>(4), 0, 0);
 			bool isOutside = false;
-			try { file.readByteAt(0); } catch (IndexError error) { isOutside = true; }
+			try {
+				file.readByteAt(0);
+			} catch (IndexError error) {
+				isOutside = true;
+			}
 			Expect.isTrue(isOutside);
 		} finally {
 			file.close();

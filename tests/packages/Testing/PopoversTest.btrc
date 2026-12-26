@@ -15,8 +15,7 @@ UIInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, 
 
 /// What the audit says of a window with a label, a popover and a dialog, and `inside`.
 string overlap(Vector<UIInspectNode> inside) {
-	Vector<UIInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
-		shown(Handle(3), Handle(1), ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(Handle(4), Handle(1), ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
+	Vector<UIInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)), shown(Handle(3), Handle(1), ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(Handle(4), Handle(1), ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
 	for each in inside {
 		all.push(each);
 	}

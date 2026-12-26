@@ -95,7 +95,7 @@ class OneCharacter implements IPart {
 		self.fits = fits;
 	}
 
-	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+	public bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
 		return at < search.text.length && self.fits(search.text[at]) && rest(at + 1);
 	}
 }
@@ -108,7 +108,7 @@ class Place implements IPart {
 		self.isHere = isHere;
 	}
 
-	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+	public bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
 		return self.isHere(search, at) && rest(at);
 	}
 }
@@ -120,7 +120,7 @@ class Sequence implements IPart {
 		self.parts = parts;
 	}
 
-	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+	public bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
 		return self.matchesFrom(0, search, at, rest);
 	}
 
@@ -139,7 +139,7 @@ class Group implements IPart {
 		self.choices = choices;
 	}
 
-	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+	public bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
 		for choice in self.choices {
 			if (choice.matches(search, at, (end) => self.keeps(search, at, end, rest))) {
 				return true;
@@ -177,7 +177,7 @@ class Repeated implements IPart {
 		self.most = most;
 	}
 
-	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+	public bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
 		return self.matchesAfter(0, search, at, rest);
 	}
 
@@ -277,7 +277,7 @@ class PatternMaker {
 string exactSpans(IPart part, i64 groups, Vector<i32> text, bool withGroups) {
 	Vector<i64> places = [0]; // of each character in the bytes of the text
 	for each in text {
-		places.push(places.last() + (each < 128 ? 1 : 2));
+		places.push(places[places.length - 1] + (each < 128 ? 1 : 2));
 	}
 	Vector<string> found = [];
 	i64 from = 0;
@@ -315,8 +315,9 @@ string exactSpans(IPart part, i64 groups, Vector<i32> text, bool withGroups) {
 		Vector<i32> text = [];
 		StringBuilder shownText = StringBuilder();
 		for (i64 left = source.nextRange(0, 9); left > 0; left -= 1) {
-			text.push(characters[source.nextRange(0, characters.length)]);
-			shownText.append(text.last() == 0xE9 ? "é" : string.fromByte(u8(text.last())));
+			i32 character = characters[source.nextRange(0, characters.length)];
+			text.push(character);
+			shownText.append(character == 0xE9 ? "é" : string.fromByte(u8(character)));
 		}
 		bool withGroups = !pattern.contains(")*") && !pattern.contains(")+") && !pattern.contains("){");
 		string wanted = exactSpans(part, maker.groups, text, withGroups);

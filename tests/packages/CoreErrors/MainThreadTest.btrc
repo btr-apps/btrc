@@ -10,41 +10,57 @@ class Watcher implements IWriteWatcher {
 }
 
 void aQueueOfItsOwn() {
-	VoidTask other = spawn(() => { MainQueue<i64> own = MainQueue<i64>((value) => {}); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		MainQueue<i64> own = MainQueue<i64>((value) => {});
+	}); // 1: error E0136: sharedMut
 	other.join();
 }
 
 void anObjectToKeep() {
-	VoidTask other = spawn(() => { MainThread.keep(Working()); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		MainThread.keep(Working());
+	}); // 1: error E0136: sharedMut
 	other.join();
 }
 
 void anObjectToLetGo() {
-	VoidTask other = spawn(() => { MainThread.letGo(Working()); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		MainThread.letGo(Working());
+	}); // 1: error E0136: sharedMut
 	other.join();
 }
 
 void whatIsKept() {
-	VoidTask other = spawn(() => { Console.print(MainThread.kept((thing) => true) == null); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		Console.print(MainThread.kept((thing) => true) == null);
+	}); // 1: error E0136: sharedMut
 	other.join();
 }
 
 void allThatWaits() {
-	VoidTask other = spawn(() => { MainThread.takeAll(); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		MainThread.takeAll();
+	}); // 1: error E0136: sharedMut
 	other.join();
 }
 
 void waitingForMore() {
-	VoidTask other = spawn(() => { MainThread.waitForValues(1); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		MainThread.waitForValues(1);
+	}); // 1: error E0136: sharedMut
 	other.join();
 }
 
 void watchingWrites() {
-	VoidTask other = spawn(() => { Bindings().watchWrites(Watcher()); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		Bindings().watchWrites(Watcher());
+	}); // 1: error E0136: sharedMut
 	other.join();
 }
 
 void aStateOfItsOwn() {
-	VoidTask other = spawn(() => { State<i64> own = State(1); }); // 1: error E0136: sharedMut
+	VoidTask other = spawn(() => {
+		State<i64> own = State(1);
+	}); // 1: error E0136: sharedMut
 	other.join();
 }

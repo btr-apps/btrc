@@ -29,14 +29,60 @@ setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:s
 copyDescriptor = { of = "dup2", status = "none" }
 ptsname = { result = "text", status = "none" }
 
-# A function that a signal calls in the middle of anything, so it takes no lock.
+# A function that a signal calls in the middle of anything, so it takes no lock. Each system has its own structure for it.
+[[native.bindings]]
+module = "SystemTests.RawSignalAction"
+os = ["linux"]
+conventions = "posix"
+sdk-header = ["signal.h"]
+symbols = ["handleSignal"]
+
+[native.bindings.overrides]
+handleSignal = { of = "sigaction", parameters = { arg2 = "null" } }
+
 [[native.bindings.callbacks]]
 name = "SignalHandler"
 realtime = true
 contextless = true
 c-result = "void"
 params = [{ name = "number", c-type = "int" }]
-calls = [{ name = "handleSignal", symbol = "signal", fn = "arg1" }]
+calls = [{ name = "handleSignal", symbol = "sigaction", fn = "arg1.__sigaction_handler.sa_handler", values = { "__sigaction_handler.sa_sigaction" = "null", sa_restorer = "null" } }]
+
+[[native.bindings]]
+module = "SystemTests.RawSignalAction"
+os = ["android"]
+conventions = "posix"
+sdk-header = ["signal.h"]
+symbols = ["handleSignal"]
+
+[native.bindings.overrides]
+handleSignal = { of = "sigaction", parameters = { arg2 = "null" } }
+
+[[native.bindings.callbacks]]
+name = "SignalHandler"
+realtime = true
+contextless = true
+c-result = "void"
+params = [{ name = "number", c-type = "int" }]
+calls = [{ name = "handleSignal", symbol = "sigaction", fn = "arg1.sa_handler", values = { sa_sigaction = "null", sa_restorer = "null" } }]
+
+[[native.bindings]]
+module = "SystemTests.RawSignalAction"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["signal.h"]
+symbols = ["handleSignal"]
+
+[native.bindings.overrides]
+handleSignal = { of = "sigaction", parameters = { arg2 = "null" } }
+
+[[native.bindings.callbacks]]
+name = "SignalHandler"
+realtime = true
+contextless = true
+c-result = "void"
+params = [{ name = "number", c-type = "int" }]
+calls = [{ name = "handleSignal", symbol = "sigaction", fn = "arg1.__sigaction_u.__sa_handler", values = { "__sigaction_u.__sa_sigaction" = "null" } }]
 
 [[native.bindings]]
 module = "SystemTests.RawLinuxTool"

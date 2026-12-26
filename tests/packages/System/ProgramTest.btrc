@@ -1,7 +1,7 @@
 //! Memory, clocks, the standard streams and a few files of a program, seen by the program that has started it.
 
 import Library.Core.Memory.Runtime;
-import Library.Core.Time.{BudgetTimer, Clock, Deadline, Duration, Stopwatch};
+import Library.Core.Time.{Clock, Duration, Stopwatch};
 import Library.System.{File, MappedFile, Path, ProcessMetrics, Signal, TargetOS};
 import Library.Testing.{Expect, Test};
 import SystemTests.Room;
@@ -10,26 +10,29 @@ import SystemTests.RunningTool;
 @test void aClockReadAndAQuestionAboutAFileAllocateNothing() {
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
-	File file = File.openRead(room.write("file", "a file"));
 	Stopwatch watch = Stopwatch.startNew();
 	Deadline deadline = Deadline.after(Duration.fromSeconds(60));
 	BudgetTimer budget = BudgetTimer(Duration.fromSeconds(60));
-	i64 start = Runtime.allocationCount();
-	i64 sum = 0;
-	for (i64 i = 0; i < 100; i += 1) {
-		sum += (Clock.monotonicNanos() + Clock.monotonicMillis() + Clock.realtimeNanos() + Clock.unixMillis() + Clock.unixSeconds()) & 1;
-		sum += (watch.elapsed().totalNanos + watch.lap().totalNanos + deadline.remaining().totalNanos + budget.remaining().totalNanos) & 1;
-		sum += deadline.isExpired || budget.isExpired ? 1 : 0;
-	}
-	Expect.equal(Runtime.allocationCount() - start, 0);
-	sum += file.fileInfo().size & 1;
-	start = Runtime.allocationCount();
-	for (i64 i = 0; i < 100; i += 1) {
+	File file = File.openRead(room.write("file", "a file"));
+	try {
+		i64 start = Runtime.allocationCount();
+		i64 sum = 0;
+		for (i64 i = 0; i < 100; i += 1) {
+			sum += (Clock.monotonicNanos() + Clock.monotonicMillis() + Clock.realtimeNanos() + Clock.unixMillis() + Clock.unixSeconds()) & 1;
+			sum += (watch.elapsed().totalNanos + watch.lap().totalNanos + deadline.remaining().totalNanos + budget.remaining().totalNanos) & 1;
+			sum += deadline.isExpired || budget.isExpired ? 1 : 0;
+		}
+		Expect.equal(Runtime.allocationCount() - start, 0);
 		sum += file.fileInfo().size & 1;
+		start = Runtime.allocationCount();
+		for (i64 i = 0; i < 100; i += 1) {
+			sum += file.fileInfo().size & 1;
+		}
+		Expect.equal(Runtime.allocationCount() - start, 0);
+		Expect.greaterOrEqual(sum, 0);
+	} finally {
+		file.close();
 	}
-	Expect.equal(Runtime.allocationCount() - start, 0);
-	Expect.greaterOrEqual(sum, 0);
-	file.close();
 }
 
 /// On Linux two byte ranges of five each: the file's text, and its path for C.
@@ -135,18 +138,23 @@ import SystemTests.RunningTool;
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
 	string path = room.write("huge");
-	File file = File.openReadWrite(path);
 	bool isHuge = false;
-	for bits in [57, 52, 48] {
-		isHuge = isHuge || errorOf(() => { file.truncate(i64(1) << bits); }) == "none";
+	File file = File.openReadWrite(path);
+	try {
+		for bits in [i64(57), 52, 48] {
+			isHuge = isHuge || errorOf(() => {
+				file.truncate(i64(1) << bits);
+			}) == "none";
+		}
+	} finally {
+		file.close();
 	}
-	file.close();
 	Expect.isTrue(isHuge, "no file is that long here");
 	try {
 		MappedFile.openRead(path).close();
 		Expect.fail("it was mapped");
 	} catch (PlatformError error) {
-		Expect.equal(f"{nameOf(error.kind)} {error.code}", "Other 12");  // ENOMEM
+		Expect.equal(f"{nameOf(error.kind)} {error.code}", "Other 12"); // ENOMEM
 	}
 }
 
@@ -168,9 +176,15 @@ import SystemTests.RunningTool;
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
 	string folder = room.folderAt("folder");
-	Expect.equal(errorOf(() => { File.openRead(folder).close(); }), "IsDirectory");
-	Expect.equal(errorOf(() => { File.remove(folder); }), "IsDirectory");
-	Expect.equal(errorOf(() => { File.copy(folder, room.at("other")); }), "IsDirectory");
+	Expect.equal(errorOf(() => {
+		File.openRead(folder).close();
+	}), "IsDirectory");
+	Expect.equal(errorOf(() => {
+		File.remove(folder);
+	}), "IsDirectory");
+	Expect.equal(errorOf(() => {
+		File.copy(folder, room.at("other"));
+	}), "IsDirectory");
 }
 
 @test void namesThatMeanSomethingElseOnWindowsAreNotSafe() {

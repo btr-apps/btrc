@@ -11,19 +11,29 @@ class Hash {
 
 class Key implements IHashable {
 	public i64 id;
-	public Key(i64 id) { self.id = id; }
+	public Key(i64 id) {
+		self.id = id;
+	}
 	public u64 hashCode() {
 		Hash.calls += 1;
-		if (Hash.calls == Hash.throwsAt) { throw StateError("no hash"); }
+		if (Hash.calls == Hash.throwsAt) {
+			throw StateError("no hash");
+		}
 		return u64(self.id);
 	}
-	public bool operator ==(Key other) { return self.id == other.id; }
+	public bool operator ==(Key other) {
+		return self.id == other.id;
+	}
 }
 
 class Value {
 	public static i64 live = 0;
-	public Value() { Value.live += 1; }
-	~Value() { Value.live -= 1; }
+	public Value() {
+		Value.live += 1;
+	}
+	~Value() {
+		Value.live -= 1;
+	}
 }
 
 @test void everyEvictedEntryIsHeardOfWhenAHashThrows() {
@@ -32,7 +42,9 @@ class Value {
 		for (i64 at = 1; at < 10; at += 1) {
 			i64 heard = 0;
 			i64 before = Value.live;
-			WeightedCache<Key, Value> cache = WeightedCache<Key, Value>(5, (Key _key, Value _value) => { heard += 1; });
+			WeightedCache<Key, Value> cache = WeightedCache<Key, Value>(5, (Key _key, Value _value) => {
+				heard += 1;
+			});
 			for (i64 id = 0; id < 5; id += 1) {
 				cache.put(Key(id), Value());
 			}

@@ -88,8 +88,7 @@ void areTheNumbers(Vector<string> lines) {
 	}
 }
 
-@requires(isRight)
-void need(bool isRight) {}
+@requires(isRight) void need(bool isRight) {}
 
 /// What a program prints before it stops for a reason of its own comes before the reason, in a stream that both share.
 @test(timeoutMs = 60000) void everyLineIsThereBeforeTheProgramSaysWhyItStops() {

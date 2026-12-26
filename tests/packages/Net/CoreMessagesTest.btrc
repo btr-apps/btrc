@@ -91,7 +91,9 @@ string sorted(string text) {
 		("Content-Length: 5", "the stream ended in the header of a message"),
 	] {
 		var (text, why) = each;
-		Expect.equal(Expect.throws(() => { talk(text); }), why);
+		Expect.equal(Expect.throws(() => {
+			talk(text);
+		}), why);
 	}
 	var (count, sent) = talk("");
 	Expect.equal(count, 0);

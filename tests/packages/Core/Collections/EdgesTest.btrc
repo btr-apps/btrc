@@ -15,13 +15,17 @@ bool needsTooMuch(Function<void()> body) {
 
 /// The product or the sum of these lengths is more than an i64 holds, or more than there can be.
 @test void lengthsThatOverflow() {
-	Expect.isTrue(needsTooMuch(() => { "abcd".repeat(4611686018427387905); }));
+	Expect.isTrue(needsTooMuch(() => {
+		"abcd".repeat(4611686018427387905);
+	}));
 	Expect.isTrue(needsTooMuch(() => {
 		StringBuilder text = StringBuilder();
 		text.append("hi");
 		text.reserve(9223372036854775806);
 	}));
-	Expect.isTrue(needsTooMuch(() => { StringBuilder().reserve(4611686018427387905); }));
+	Expect.isTrue(needsTooMuch(() => {
+		StringBuilder().reserve(4611686018427387905);
+	}));
 }
 
 @test void aListCannotChangeWhileItIsSorted() {
@@ -45,13 +49,17 @@ bool needsTooMuch(Function<void()> body) {
 	Expect.throws(() => {
 		numbers.sortBy((i64 a, i64 b) => {
 			calls += 1;
-			if (calls == 3) { throw StateError("boom"); }
+			if (calls == 3) {
+				throw StateError("boom");
+			}
 			return a < b ? -1 : (b < a ? 1 : 0);
 		});
 	}, "boom");
 	Expect.equal(numbers.length, 3);
 	Expect.equal(numbers[0] + numbers[1] + numbers[2], 60);
-	for each in [i64(10), 20, 30] { Expect.containsItem(numbers, each); }
+	for each in [i64(10), 20, 30] {
+		Expect.containsItem(numbers, each);
+	}
 }
 
 /// A list can't change while a view of it is kept, so this fails if the map still has the view.

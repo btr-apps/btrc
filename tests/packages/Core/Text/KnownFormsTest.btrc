@@ -96,10 +96,16 @@ Vector<string> indentedInASCII() {
 @test void jsonThatIsRefused() {
 	string half = "\"" + "é".slice(1, 2) + "\"";
 	for text in ["01", "[1,]", "\"\\uD800\"", "1e500", half] {
-		Expect.isTrue(isMisformed(() => { JSON.parse(text); }), text);
+		Expect.isTrue(isMisformed(() => {
+			JSON.parse(text);
+		}), text);
 	}
-	Expect.isTrue(isMisformed(() => { JSON.parse("[[[1]]]", 2); }));
-	Expect.isTrue(isMisformed(() => { JSON.parse("[[[]]]", 2); }));
+	Expect.isTrue(isMisformed(() => {
+		JSON.parse("[[[1]]]", 2);
+	}));
+	Expect.isTrue(isMisformed(() => {
+		JSON.parse("[[[]]]", 2);
+	}));
 	Expect.equal(JSON.stringify(JSON.parse("[[]]", 2)), "[[]]");
 	// Zero stays zero with any exponent.
 	Expect.equal(JSON.stringify(JSON.parse("0e999")), "0.0");
@@ -173,7 +179,9 @@ i64 numberOf(TOMLValue? value) {
 		"x = _1\n", "x = 1_\n", "x = 0X10\n", "x = 0O7\n", "x = 0B1\n", "x = 1.\n", "x = .5\n", "a = \"x\u{7}\"", "x = \"\"\"\\ a\"\"\"\n", f"x = {deep}\n",
 		f"k = \"{half}\"",
 	] {
-		Expect.isTrue(isMisformed(() => { TOML.parse(text); }), text);
+		Expect.isTrue(isMisformed(() => {
+			TOML.parse(text);
+		}), text);
 	}
 }
 
@@ -193,7 +201,9 @@ i64 numberOf(TOMLValue? value) {
 		var (year, isLeap) = each;
 		Expect.equal(DateTime.isLeapYear(year), isLeap, f"{year}");
 	}
-	Expect.isTrue(isRefused(() => { DateTime(2023, 2, 29); }));
+	Expect.isTrue(isRefused(() => {
+		DateTime(2023, 2, 29);
+	}));
 	DateTime there = DateTime.parseISO8601("2026-12-22T22:48:46.25+02:00");
 	Expect.equal(there.formatISO8601(), "2026-12-22T20:48:46.25Z");
 	Expect.equalItems([i64(there.year), i64(there.month), i64(there.day), i64(there.hour), i64(there.minute), i64(there.second), i64(there.nanosecond)], [2026, 12, 22, 20, 48, 46, 250000000]);
@@ -251,7 +261,9 @@ i64 numberOf(TOMLValue? value) {
 }
 
 @test void bytesInBothOrders() {
-	Expect.isTrue(isRefused(() => { ByteWriter(-1); }));
+	Expect.isTrue(isRefused(() => {
+		ByteWriter(-1);
+	}));
 	ByteWriter out = ByteWriter();
 	out.writeU8(0x42);
 	out.writeU16LE(0x1234);
@@ -323,7 +335,9 @@ i64 numberOf(TOMLValue? value) {
 	Expect.equal(i64(late.peekBitsLSB(0)), 0);
 	Expect.equal(late.readZerosMSB(), 71);
 	Expect.isTrue(late.isEOF);
-	Expect.equal(Expect.throws(() => { late.readBitsMSB(1); }), "too short");
+	Expect.equal(Expect.throws(() => {
+		late.readBitsMSB(1);
+	}), "too short");
 }
 
 /// Base64 one bit after the other, as RFC 4648 describes it.
@@ -364,10 +378,14 @@ string plainBase64(const MemoryRange<u8> data, string alphabet, bool hasPadding)
 	}
 	// A character of the padding is missing, and bits that belong to no byte aren't zero.
 	for text in ["Zg=", "AB=="] {
-		Expect.isTrue(isMisformed(() => { Base64.decode(text); }), text);
+		Expect.isTrue(isMisformed(() => {
+			Base64.decode(text);
+		}), text);
 	}
 	for text in ["abc", "zz"] {
-		Expect.isTrue(isMisformed(() => { Hex.decode(text); }), text);
+		Expect.isTrue(isMisformed(() => {
+			Hex.decode(text);
+		}), text);
 	}
 	MemoryRange<u8> four = Hex.decode("DeAdBeEf");
 	Expect.equalItems([i64(four[0]), i64(four[1]), i64(four[2]), i64(four[3])], [0xDE, 0xAD, 0xBE, 0xEF]);
@@ -402,7 +420,9 @@ string plainBase64(const MemoryRange<u8> data, string alphabet, bool hasPadding)
 }
 
 @test void textOfOtherWidths() {
-	Expect.isTrue(isMisformed(() => { UTF8.decodeUTF16LE(Hex.decode("00d8"), false); }));
+	Expect.isTrue(isMisformed(() => {
+		UTF8.decodeUTF16LE(Hex.decode("00d8"), false);
+	}));
 	Expect.equal(UTF8.codePointCount(UTF8.decodeUTF16LE(Hex.decode("4100ff"), true)), 2);
 	Expect.isFalse(UTF8.isValid(Hex.decode("e282")));
 	Expect.isTrue(UTF8.isValid(Hex.decode("e282ac")));

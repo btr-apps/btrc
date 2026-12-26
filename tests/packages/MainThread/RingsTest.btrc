@@ -8,9 +8,13 @@ import Library.Testing.Expect;
 	SPSCRing<i64> ring = SPSCRing<i64>(4);
 	SPSCWriter<i64> writer = ring.takeWriter();
 	SPSCReader<i64> reader = ring.takeReader();
-	for (i64 i = 1; i <= 4; i += 1) { Expect.isTrue(writer.tryPush(i * 10)); }
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(writer.tryPush(i * 10));
+	}
 	Expect.isFalse(writer.tryPush(50));
-	for (i64 i = 1; i <= 4; i += 1) { Expect.isTrue(reader.tryPop() == i * 10); }
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(reader.tryPop() == i * 10);
+	}
 	Expect.isTrue(reader.tryPop() == null);
 	Expect.isTrue(reader.isEmpty);
 }
@@ -18,9 +22,13 @@ import Library.Testing.Expect;
 @test void aRingForManyWriters() {
 	MPSCRing<i64> ring = MPSCRing<i64>(4);
 	MPSCReader<i64> reader = ring.takeReader();
-	for (i64 i = 1; i <= 4; i += 1) { Expect.isTrue(ring.tryPush(i)); }
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(ring.tryPush(i));
+	}
 	Expect.isFalse(ring.tryPush(5));
-	for (i64 i = 1; i <= 4; i += 1) { Expect.isTrue(reader.tryPop() == i); }
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(reader.tryPop() == i);
+	}
 	Expect.isTrue(reader.isEmpty);
 }
 
@@ -87,7 +95,9 @@ Task<i64> pushing(MPSCRing<i64> ring, i64 first, i64 last) {
 		while (expected <= 2000) {
 			i64? got = way.tryTake();
 			if (got != null) {
-				if (got != expected) { return false; }
+				if (got != expected) {
+					return false;
+				}
 				expected += 1;
 			}
 		}

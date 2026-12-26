@@ -13,12 +13,16 @@ class Counter {
 Commands sample(Counter counter) {
 	Commands commands = Commands();
 	commands.register(Command("count.add", "Add", shortcut = "Primary+A", menu = "Count", parameters = [
-		CommandParameter("amount", ParameterKind.Integer, description = "How much", fallback = JSONValue.Int(1))
+		CommandParameter("amount", ParameterKind.Integer, description = "How much", fallback = JSONValue.Int(1)),
 	]), (args) => {
 		i64 before = counter.now;
 		i64 after = before + args.integer("amount");
 		counter.now = after;
-		args.commands.record(() => { counter.now = before; }, () => { counter.now = after; });
+		args.commands.record(() => {
+			counter.now = before;
+		}, () => {
+			counter.now = after;
+		});
 		return JSONValue.Int(after);
 	});
 	commands.register(Command("count.reset", "Reset", destructive = true, needsConfirmation = true), (args) => {
@@ -36,7 +40,9 @@ Commands sample(Counter counter) {
 /// What the server answers, or null if it doesn't.
 string? ask(MCPServer server, string message) {
 	Vector<string> replies = [];
-	server.answer(message, (reply) => { replies.push(reply); });
+	server.answer(message, (reply) => {
+		replies.push(reply);
+	});
 	return replies.isEmpty ? null : replies[0];
 }
 
@@ -84,8 +90,12 @@ string sorted(JSONNode node) {
 	Commands tools = Commands();
 	i64 looks = 0;
 	i64 hidden = 0;
-	tools.action("look", "Look", () => { looks += 1; });
-	tools.action("count.add", "Hidden", () => { hidden += 1; });
+	tools.action("look", "Look", () => {
+		looks += 1;
+	});
+	tools.action("count.add", "Hidden", () => {
+		hidden += 1;
+	});
 	MCPServer server = MCPServer([sample(Counter()), tools], "Counter", "1.2");
 	Expect.equal(sorted(call(server, "count.add", "{\"amount\":4}")["result"]), sorted("{\"content\": [{\"type\": \"text\", \"text\": \"4\"}], \"structuredContent\": {\"result\": 4}, \"isError\": false, \"_meta\": {\"revision\": 1}}"));
 	Expect.equal(call(server, "look")["result"]["content"].items[0]["text"].text, "null");

@@ -36,7 +36,7 @@ MemoryRange<u8> deflateBlock(Map<i64, i64> literals, Vector<i64> distances, Vect
 	out.add(u64(distances.length - 1), 5);
 	out.add(15, 4);
 	// Each length from 0 to 15 has a code of 4 bits, which goes in with its first bit lowest. RFC 1951 gives the order of the lengths.
-	for symbol in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15] {
+	for symbol in [i64(16), 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15] {
 		out.add(symbol < 16 ? 4 : 0, 3);
 	}
 	Vector<i64> lengths = [];
@@ -93,25 +93,11 @@ struct WrittenElsewhere {
 
 Vector<WrittenElsewhere> writtenElsewhere() {
 	return [
-		WrittenElsewhere("A word of the dictionary", 98, 0xFB21D3E6,
-			"4QgDQCZ/7q+vpHd9+8gQMgAPuPiQUp0WusUU8JC1alMuBTzfHio1T7XSKpxSVTTPSqMi1AW2wuOLc/xn0tbX9z89ROuDwq5LBYU4AAiYj6VvPxATrEahqqoQ"),
-		WrittenElsewhere("One of the last four distances", 115, 0xAFA0CB3E,
-			"E3IAAICqqqrq/3RluBvY4XA2O9lBDwagp5OYGSiYgamp2OFKPAAHY0EkJokB7rRpUKliEN4IOk0cLnRSXukkJzmJBzJAMwNq59+kv54a5AaDDaa8c7vw0lSU/1AnlxeCj89lFhU="),
-		WrittenElsewhere("Contexts of UTF-8 text", 365, 0x3EC79B7F,
-			"IZQBQGOkRmqa2zU0CEt0veFxvz6HQ7kuJRG1ucFpoFwW8IADRYNuA+42Bp7pEHE8oXGCTiU6yIG2183jgXY6H8tiSHQXPmpw9i+W3c3N5YIXUDcAFgEMfWeMH2EQgMZIjdQ0t4OJHGlAn1+EChxywH" +
-			"oP2iJKgmADDtwCDCKexAaHnNF3bQEFhW3IpGHiz6PZfZonyP6TowI="),
-		WrittenElsewhere("Contexts of numbers with a sign", 654, 0xF0287AE1,
-			"olEAxDN53HtULefuqfdnn2faNlIhv7vocTAkl5SKAIh/yy7UnxTKA3h5KJ/bdnMPk8mlvFnBUvMgWEi3JA2cH/2UImxb/n8QS4KIpXYcE2ysQcKld6AJvNTQu8BT+Pz+TzdP+duvcMtCLxUlUx96MW" +
-			"aNpmjuRM01F8hKGm4+v2t7PWYttYbCv9K5EmyVKCpCVpYLb10mUowkRErIaDn50FjorTpqUH3yPfc5jPvZ3R38ed0BArS6hcyrD5rFS310rchajQ4L3O5tw4p5h9fl9uA7LgyzNDBOqDfxoQ8QigjB" +
-			"AmCoDNv/T0XjMW2eq9qwNWjwluhdDAIfeJWSjMrAAQ=="),
-		WrittenElsewhere("Block types", 2000, 0xC1B6FFDC,
-			"G88HI5KGzRyIOhPsGMqUAsJngJ5XNsf503qzclrxJ2iwLxR/FBKhVhinGo103bI3cGpAvA0NVRUdPpvjK6p6D1bJH/Q5mFhc36JuCzk/Gw4PbdEwUMbxHFQI4HKPD/hg/Pdz0ti1aU6gBCOJKdYoAk" +
-			"tBvYlvhZSjIzxskWaJ34dBxgpQ++O7jL8eqTwQX/UP2f82KFHI41jTpOCnGGhWbx6/AXfnde8SBC+kTr9BMpO1//SdtW8fMgw/mUH4AF5VH32leB8GIXEt/aF5w+BZ3kr39tvvFxWSV22Fs7qoxPIw" +
-			"/vJQiEimN9J1UveeV8tVmFMixqlIOg3W19KvZ5Wmh9i+oqv1/+AWom2HlACVFq7KdBgeE43iqsJhNrDUH7M3GH/AT/4oOH4+8Tqufrupe9PNQpf36pff8d4LZiHJ74YDXVPOCdwBekAfAAgMAoZAIs" +
-			"AIPM6szIBKABPYFP6ZsFs9lzsZPqXZ4dyVZm70UPcipmpf8BHSGe/20oNFyTjApRK8KN7AVd4JX3Uybwa+W0Z4VNbkNNTJYsqTYoddHdKX+EaPWioNwgJkNQuXHsBMOICYdkOe5kGHZoqPTvIuPURZ" +
-			"5QPAyznqV63ql2k+ZKONMNPYOJzM7hT4wT2VKXz21LyqsTgN1CZM+0koMZOgeMdhO+3pErwUVpi/sqjdRRxKESYd4Fce1SIut/Ikljph70Bxhf2VurrvSRH+oaIxgykrnUlbBXWDrXSmGbuHomEmj7" +
-			"u8qdRmfDJwlEIWcTEXU+tcwT46bCI862RopRlSoI4gO9O5O9pv0nAsNk2ylO6ArxGaIw1S4SVNHU6iOH3Kn6knJpzUuMQvmAqNB1t50pe6jmCSlgOaysPiAlt4IwknLQhBtw8l+wYccrDRnBfJaGql" +
-			"WU3NdtnB7gxrU2ADp5NsuuFGCt2uHFqEJsZcqjbFN+ZJIg0XOuQr5DpAL/Mbbq5dfH3vchWBzgiub66vXmZdl+gT8nLnQ195VWh4xSLm08uzPcqr5FOofpKo6qsUggA="),
+		WrittenElsewhere("A word of the dictionary", 98, 0xFB21D3E6, "4QgDQCZ/7q+vpHd9+8gQMgAPuPiQUp0WusUU8JC1alMuBTzfHio1T7XSKpxSVTTPSqMi1AW2wuOLc/xn0tbX9z89ROuDwq5LBYU4AAiYj6VvPxATrEahqqoQ"),
+		WrittenElsewhere("One of the last four distances", 115, 0xAFA0CB3E, "E3IAAICqqqrq/3RluBvY4XA2O9lBDwagp5OYGSiYgamp2OFKPAAHY0EkJokB7rRpUKliEN4IOk0cLnRSXukkJzmJBzJAMwNq59+kv54a5AaDDaa8c7vw0lSU/1AnlxeCj89lFhU="),
+		WrittenElsewhere("Contexts of UTF-8 text", 365, 0x3EC79B7F, "IZQBQGOkRmqa2zU0CEt0veFxvz6HQ7kuJRG1ucFpoFwW8IADRYNuA+42Bp7pEHE8oXGCTiU6yIG2183jgXY6H8tiSHQXPmpw9i+W3c3N5YIXUDcAFgEMfWeMH2EQgMZIjdQ0t4OJHGlAn1+EChxywH" + "oP2iJKgmADDtwCDCKexAaHnNF3bQEFhW3IpGHiz6PZfZonyP6TowI="),
+		WrittenElsewhere("Contexts of numbers with a sign", 654, 0xF0287AE1, "olEAxDN53HtULefuqfdnn2faNlIhv7vocTAkl5SKAIh/yy7UnxTKA3h5KJ/bdnMPk8mlvFnBUvMgWEi3JA2cH/2UImxb/n8QS4KIpXYcE2ysQcKld6AJvNTQu8BT+Pz+TzdP+duvcMtCLxUlUx96MW" + "aNpmjuRM01F8hKGm4+v2t7PWYttYbCv9K5EmyVKCpCVpYLb10mUowkRErIaDn50FjorTpqUH3yPfc5jPvZ3R38ed0BArS6hcyrD5rFS310rchajQ4L3O5tw4p5h9fl9uA7LgyzNDBOqDfxoQ8QigjB" + "AmCoDNv/T0XjMW2eq9qwNWjwluhdDAIfeJWSjMrAAQ=="),
+		WrittenElsewhere("Block types", 2000, 0xC1B6FFDC, "G88HI5KGzRyIOhPsGMqUAsJngJ5XNsf503qzclrxJ2iwLxR/FBKhVhinGo103bI3cGpAvA0NVRUdPpvjK6p6D1bJH/Q5mFhc36JuCzk/Gw4PbdEwUMbxHFQI4HKPD/hg/Pdz0ti1aU6gBCOJKdYoAk" + "tBvYlvhZSjIzxskWaJ34dBxgpQ++O7jL8eqTwQX/UP2f82KFHI41jTpOCnGGhWbx6/AXfnde8SBC+kTr9BMpO1//SdtW8fMgw/mUH4AF5VH32leB8GIXEt/aF5w+BZ3kr39tvvFxWSV22Fs7qoxPIw" + "/vJQiEimN9J1UveeV8tVmFMixqlIOg3W19KvZ5Wmh9i+oqv1/+AWom2HlACVFq7KdBgeE43iqsJhNrDUH7M3GH/AT/4oOH4+8Tqufrupe9PNQpf36pff8d4LZiHJ74YDXVPOCdwBekAfAAgMAoZAIs" + "AIPM6szIBKABPYFP6ZsFs9lzsZPqXZ4dyVZm70UPcipmpf8BHSGe/20oNFyTjApRK8KN7AVd4JX3Uybwa+W0Z4VNbkNNTJYsqTYoddHdKX+EaPWioNwgJkNQuXHsBMOICYdkOe5kGHZoqPTvIuPURZ" + "5QPAyznqV63ql2k+ZKONMNPYOJzM7hT4wT2VKXz21LyqsTgN1CZM+0koMZOgeMdhO+3pErwUVpi/sqjdRRxKESYd4Fce1SIut/Ikljph70Bxhf2VurrvSRH+oaIxgykrnUlbBXWDrXSmGbuHomEmj7" + "u8qdRmfDJwlEIWcTEXU+tcwT46bCI862RopRlSoI4gO9O5O9pv0nAsNk2ylO6ArxGaIw1S4SVNHU6iOH3Kn6knJpzUuMQvmAqNB1t50pe6jmCSlgOaysPiAlt4IwknLQhBtw8l+wYccrDRnBfJaGql" + "WU3NdtnB7gxrU2ADp5NsuuFGCt2uHFqEJsZcqjbFN+ZJIg0XOuQr5DpAL/Mbbq5dfH3vchWBzgiub66vXmZdl+gT8nLnQ195VWh4xSLm08uzPcqr5FOofpKo6qsUggA="),
 	];
 }
 
@@ -126,10 +112,18 @@ Vector<WrittenElsewhere> writtenElsewhere() {
 @test void damagedStreams() {
 	MemoryRange<u8> whole = Base64.decode(writtenElsewhere()[0].stream);
 	MemoryRange<u8> longer = whole.grown(whole.length + 1);
-	Expect.equal(Expect.throws(() => { Brotli.decompress(longer); }), "data after the end of the Brotli stream");
-	Expect.equal(Expect.throws(() => { Brotli.decompress(whole.sliceTo(whole.length - 1)); }), "unexpected end of bit stream");
-	Expect.equal(Expect.throws(() => { Brotli.decompress([u8(0x11)]); }), "invalid Brotli window size");
-	Expect.equal(Expect.throws(() => { Brotli.decompress(MemoryRange.allocate<u8>(0)); }), "unexpected end of bit stream");
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress(longer);
+	}), "data after the end of the Brotli stream");
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress(whole.sliceTo(whole.length - 1));
+	}), "unexpected end of bit stream");
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress([u8(0x11)]);
+	}), "invalid Brotli window size");
+	Expect.equal(Expect.throws(() => {
+		Brotli.decompress(MemoryRange.allocate<u8>(0));
+	}), "unexpected end of bit stream");
 }
 
 /// The start of a Brotli stream with one meta-block of `length` bytes, which has one tree for each alphabet.
@@ -162,11 +156,15 @@ i64 reversed(i64 value) {
 @test void prefixCodesOfBrotli() {
 	BitFields twice = brotliBlock(1);
 	addAll(twice, [(1, 2), (1, 2), (65, 8), (65, 8)]);
-	Expect.throws(() => { Brotli.decompress(twice.finish()); }, "duplicate");
+	Expect.throws(() => {
+		Brotli.decompress(twice.finish());
+	}, "duplicate");
 	// Lengths of 2, 1 and 1 need more codes than there are.
 	BitFields tooMany = brotliBlock(1);
 	addAll(tooMany, [(0, 2), (3, 3), (7, 4), (7, 4)]);
-	Expect.throws(() => { Brotli.decompress(tooMany.finish()); }, "code-length");
+	Expect.throws(() => {
+		Brotli.decompress(tooMany.finish());
+	}, "code-length");
 	// Only the length 8 has a code, so all 256 literals have it, and each literal is its own number.
 	BitFields one = brotliBlock(2);
 	one.add(0, 2);

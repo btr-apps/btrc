@@ -80,7 +80,9 @@ string partsOf(string path) {
 	Room room = Room();
 	room.write("a/b/file", "outside");
 	for given in ["a/b/.", "a/b/..", "a/b/../"] {
-		Expect.equal(errorOf(() => { Directory.removeAll(room.at(given)); }), "InvalidPath", given);
+		Expect.equal(errorOf(() => {
+			Directory.removeAll(room.at(given));
+		}), "InvalidPath", given);
 		Expect.equal(room.read("a/b/file"), "outside", given);
 	}
 }
@@ -103,10 +105,12 @@ string partsOf(string path) {
 	Room room = Room();
 	room.write("d/locked/file");
 	room.folderAt("d/closed");
-	File.setPermissions(room.at("d/closed"), 0);  // empty, so nobody has to look into it
+	File.setPermissions(room.at("d/closed"), 0); // empty, so nobody has to look into it
 	File.setPermissions(room.at("d/locked"), 0o500);
 	if (!isRoot()) {
-		Expect.equal(errorOf(() => { Directory.removeAll(room.at("d")); }), "PermissionDenied");
+		Expect.equal(errorOf(() => {
+			Directory.removeAll(room.at("d"));
+		}), "PermissionDenied");
 		Expect.isTrue(room.has("d/locked/file"));
 		File.setPermissions(room.at("d/locked"), 0o700);
 	}
@@ -155,9 +159,13 @@ string partsOf(string path) {
 	Room room = Room();
 	string old = room.write("old", "important");
 	string folder = room.folderAt("folder");
-	Expect.equal(errorOf(() => { File.copy(folder, old); }), "IsDirectory");
+	Expect.equal(errorOf(() => {
+		File.copy(folder, old);
+	}), "IsDirectory");
 	Expect.equal(room.read("old"), "important");
-	Expect.equal(errorOf(() => { File.copy(room.at("missing"), old); }), "NotFound");
+	Expect.equal(errorOf(() => {
+		File.copy(room.at("missing"), old);
+	}), "NotFound");
 	Expect.equal(room.read("old"), "important");
 	Expect.equalItems(room.names(), ["folder", "old"]);
 }
@@ -169,8 +177,12 @@ string partsOf(string path) {
 	string source = room.write("a", "new");
 	string old = room.write("old", "important", 0o444);
 	string wanted = isRoot() ? "none" : "PermissionDenied";
-	Expect.equal(errorOf(() => { File.copy(source, old); }), wanted);
-	Expect.equal(errorOf(() => { File.atomicWriteText(old, "new"); }), wanted);
+	Expect.equal(errorOf(() => {
+		File.copy(source, old);
+	}), wanted);
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(old, "new");
+	}), wanted);
 	Expect.equal(room.read("old"), isRoot() ? "new" : "important");
 	Expect.equal(room.mode("old"), "-r--r--r--");
 	Expect.equalItems(room.names(), ["a", "old"]);
@@ -247,10 +259,16 @@ string partsOf(string path) {
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
 	string folder = room.folderAt("folder");
-	Expect.equal(errorOf(() => { File.atomicWriteText(folder, "text"); }), "IsDirectory");
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(folder, "text");
+	}), "IsDirectory");
 	Expect.equalItems(room.names(), ["folder"]);
-	Expect.equal(errorOf(() => { File.atomicWriteText(room.at("missing/file"), "text"); }), "NotFound");
-	Expect.equal(errorOf(() => { File.atomicWriteText(room.at("new/"), "text"); }), "IsDirectory");
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(room.at("missing/file"), "text");
+	}), "NotFound");
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(room.at("new/"), "text");
+	}), "IsDirectory");
 	Expect.equalItems(room.names(), ["folder"]);
 }
 
@@ -303,10 +321,11 @@ string partsOf(string path) {
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
 	Expect.equal(File.readBytes("/dev/null").length, 0);
-	for path, least in {"/proc/version": 10, "/proc/kallsyms": 100000} {
+	Map<string, i64> files = {"/proc/version": 10, "/proc/kallsyms": 100000};
+	for path, least in files {
 		if (PlatformInfo.current().target == TargetOS.Linux) {
 			string read = string.fromBytes(File.readBytes(path));
-			Expect.greaterThan(read.length, i64(least));
+			Expect.greaterThan(read.length, least);
 			Expect.isTrue(read == shell("cat \"$1\"", [path]), path);
 		}
 	}
@@ -324,12 +343,15 @@ string partsOf(string path) {
 	Atomic<bool> isDone = Atomic<bool>(false);
 	VoidTask changing = spawn(() => {
 		File file = File.openReadWrite(path);
-		while (!isDone.get()) {
-			for size in [i64(1), largest, largest / 3, 0, largest / 2] {
-				file.truncate(size);
+		try {
+			while (!isDone.get()) {
+				for size in [i64(1), largest, largest / 3, 0, largest / 2] {
+					file.truncate(size);
+				}
 			}
+		} finally {
+			file.close();
 		}
-		file.close();
 	});
 	try {
 		for (i64 i = 0; i < 20; i += 1) {
@@ -345,12 +367,17 @@ string partsOf(string path) {
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
 	string path = room.write("huge");
-	File file = File.openReadWrite(path);
 	i64 bits = 60;
-	while (errorOf(() => { file.truncate(i64(1) << bits); }) != "none") {
-		bits -= 1;
+	File file = File.openReadWrite(path);
+	try {
+		while (errorOf(() => {
+			file.truncate(i64(1) << bits);
+		}) != "none") {
+			bits -= 1;
+		}
+	} finally {
+		file.close();
 	}
-	file.close();
 	Expect.greaterThan(bits, 41, "this file system has no files of more than 2 TB");
 	bool isRefused = false;
 	try {
@@ -375,9 +402,14 @@ string partsOf(string path) {
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
 	File file = File.openRead(room.write("a"));
-	Expect.equal(file.seek(5), 5);
-	Expect.notEqual(errorOf(() => { file.seek(-1); }), "none");
-	file.close();
+	try {
+		Expect.equal(file.seek(5), 5);
+		Expect.notEqual(errorOf(() => {
+			file.seek(-1);
+		}), "none");
+	} finally {
+		file.close();
+	}
 }
 
 // Walking
@@ -451,7 +483,9 @@ Room roomWithTree() {
 	Expect.equal(File.realPath("link/../b/./file"), f"{folder}/file");
 	Expect.equal(File.realPath("link"), folder);
 	for missing in ["a/none", "", "none/.."] {
-		Expect.equal(errorOf(() => { File.realPath(missing); }), "NotFound", missing);
+		Expect.equal(errorOf(() => {
+			File.realPath(missing);
+		}), "NotFound", missing);
 	}
 }
 
@@ -508,9 +542,12 @@ string identityOf(string path) {
 	shell("ln a hard");
 	room.link("hard", "link");
 	File open = File.openRead(path);
-	Expect.isTrue(open.fileId() == File.id(room.at("link")));
-	Expect.isFalse(open.fileId() == File.id(other));
-	open.close();
+	try {
+		Expect.isTrue(open.fileId() == File.id(room.at("link")));
+		Expect.isFalse(open.fileId() == File.id(other));
+	} finally {
+		open.close();
+	}
 }
 
 /// The free bytes that `df` tells. Others write to the disk meanwhile.
@@ -528,5 +565,7 @@ i64 freeBytesNow() {
 	i64 slack = 1073741824;
 	Expect.greaterOrEqual(told, Math.min(before, after) - slack);
 	Expect.lessOrEqual(told, Math.max(before, after) + slack);
-	Expect.equal(errorOf(() => { Directory.freeBytes(room.at("missing")); }), "NotFound");
+	Expect.equal(errorOf(() => {
+		Directory.freeBytes(room.at("missing"));
+	}), "NotFound");
 }

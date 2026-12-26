@@ -42,11 +42,11 @@ struct Decimal {
 		i64 exponent = 0;
 		bool hasPoint = false;
 		i64 at = text.startsWith("-") || text.startsWith("+") ? 1 : 0;
-		while (at < text.length && text[at] != 'e') {
-			if (text[at] == '.') {
+		while (at < text.length && text.byteAt(at) != 'e') {
+			if (text.byteAt(at) == '.') {
 				hasPoint = true;
 			} else {
-				digits = digits * ten + BigInt.fromU64(u64(text[at]) - 48);
+				digits = digits * ten + BigInt.fromU64(u64(text.byteAt(at)) - 48);
 				exponent -= hasPoint ? 1 : 0;
 			}
 			at += 1;

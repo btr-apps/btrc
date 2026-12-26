@@ -34,6 +34,7 @@ class Item {
 		}
 	}
 }
+
 string ids(IIterable<Item> items) {
 	StringBuilder out = StringBuilder();
 	for item in items {
@@ -41,6 +42,7 @@ string ids(IIterable<Item> items) {
 	}
 	return out.toString();
 }
+
 i64 idOf(Item? item) {
 	return item == null ? 0 : item.id;
 }
@@ -51,13 +53,17 @@ void check<T>(T value) {
 	handles.remove(Handle<T>());
 	handles.remove(handles.insert(value));
 	handles.clear();
-	for (i64 count = 0; count < 20; count += 1) { handles.insert(value); }
+	for (i64 count = 0; count < 20; count += 1) {
+		handles.insert(value);
+	}
 
 	HandleMap<T, T> beside = HandleMap<T, T>();
 	beside.clear();
 	beside.remove(handles.handleAt(0));
 	beside.reserve(0);
-	for (i64 slot = 0; slot < 20; slot += 1) { beside[handles.handleAt(slot)] = value; }
+	for (i64 slot = 0; slot < 20; slot += 1) {
+		beside[handles.handleAt(slot)] = value;
+	}
 	beside.clear();
 
 	Vector<T>().clear();
@@ -117,12 +123,15 @@ void check<T>(T value) {
 	WeightedCache<i64, T> cache = WeightedCache<i64, T>(4);
 	cache.clear();
 	cache.remove(1);
-	for (i64 key = 0; key < 20; key += 1) { cache.put(key, value); }
+	for (i64 key = 0; key < 20; key += 1) {
+		cache.put(key, value);
+	}
 
 	PersistentMap<i64, T> tree = PersistentMap<i64, T>();
 	tree.remove(1).entries();
 	tree.set(1, value).remove(1).set(2, value);
 }
+
 @test void everyChangeOfAnEmptyContainer() {
 	Test.prints(["done", "errors in destructors: 0"]);
 	check<i64>(7);

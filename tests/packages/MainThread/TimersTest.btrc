@@ -1,6 +1,6 @@
 //! What a main thread that must not wait has for its work: timers, queues that start no threads, and objects that only jobs have.
 
-import Library.Core.Concurrency.{Atomic, JobQueue, JobTable, MainQueue, Parallel, Timer};
+import Library.Core.Concurrency.{Atomic, JobQueue, JobTable, MainQueue, Task, Timer};
 import Library.Core.Time.Clock;
 import Library.Testing.Expect;
 
@@ -68,9 +68,21 @@ bool waitFor(Function<bool()> isSo) {
 	for (i64 i = 0; i < 64; i += 1) {
 		Atomic<i64> count = Atomic<i64>(0);
 		calls.push(count);
-		timers.push(Timer(() => { count.add(1); }));
+		timers.push(Timer(() => {
+			count.add(1);
+		}));
 	}
-	Parallel.forRange(0, 6400, (i64 i) => { timers[i % 64].setAfter(i % 100 * 1000); });
+	Vector<VoidTask> setting = [];
+	for (i64 thread = 0; thread < 8; thread += 1) {
+		setting.push(spawn(() => {
+			for (i64 i = thread; i < 6400; i += 8) {
+				timers[i % 64].setAfter(i % 100 * 1000);
+			}
+		}));
+	}
+	for each in setting {
+		each.join();
+	}
 	Expect.isTrue(waitFor(() => {
 		for count in calls {
 			if (count.get() == 0) {
@@ -83,12 +95,16 @@ bool waitFor(Function<bool()> isSo) {
 
 /// A handler can't wait, and so it can't start threads.
 @ui UnstartedJobQueue<i64> made(MainSender<i64> sender) {
-	return UnstartedJobQueue<i64>(JobGroup(), 128, (i64 number, RunningJob _job) => { sender.send(number); });
+	return UnstartedJobQueue<i64>(JobGroup(), 128, (i64 number, RunningJob _job) => {
+		sender.send(number);
+	});
 }
 
 @test(timeoutMs = 30000) void aHandlerMakesAQueueWhoseJobsRunOnceTheThreadsAreThere() {
 	i64 sum = 0;
-	MainQueue<i64> results = MainQueue<i64>((number) => { sum += number; });
+	MainQueue<i64> results = MainQueue<i64>((number) => {
+		sum += number;
+	});
 	UnstartedJobQueue<i64> jobs = made(results.sender);
 	for (i64 i = 1; i <= 100; i += 1) {
 		jobs.add(i);
@@ -101,8 +117,12 @@ bool waitFor(Function<bool()> isSo) {
 class Kept {
 	static Atomic<i64> open = Atomic<i64>(0);
 	public i64 sum = 0;
-	public Kept() { Kept.open.add(1); }
-	@send ~Kept() { Kept.open.add(-1); }
+	public Kept() {
+		Kept.open.add(1);
+	}
+	@send ~Kept() {
+		Kept.open.add(-1);
+	}
 }
 
 class Places {

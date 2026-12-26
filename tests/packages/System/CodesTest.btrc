@@ -35,7 +35,7 @@ void agrees(string table, Function<ErrorFacts(i32)> factsOf) {
 		string symbol = factsOf(code).symbol;
 		if (symbol != "UNKNOWN") {
 			Expect.equal(numbers[symbol] || -1, i64(code), symbol);
-			Expect.isFalse(seen.contains(symbol), symbol);
+			Expect.isFalse(seen.has(symbol), symbol);
 			seen.add(symbol);
 		}
 	}

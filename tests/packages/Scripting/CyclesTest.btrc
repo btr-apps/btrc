@@ -43,15 +43,7 @@ void closeEmpty(ScriptEngine engine) {
 
 /// Links and unlinks 12 objects at random, and prints what it finds.
 string objects(i64 seed) {
-	string source = "let seed = SEED; fn next(n) { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 65536 % n; } let table = []; let made = 0; fn " +
-		"object(links) { made += 1; return {id: made, links: links}; } for (let i = 0; i < 12; i += 1) { push(table, object([])); } fn show(o, depth) { if " +
-		"(depth == 0) { return '.'; } let s = str(o.id) + '('; for (let l in o.links) { s = s + show(l, depth - 1); } if (contains(o, 'pair')) { let p = " +
-		"o.pair(); s = s + '!' + show(p[0], depth - 1) + show(p[1], depth - 1); } return s + ')'; } fn both(a, b) { return [a, b, {a: a, b: [b, a]}]; } fn " +
-		"step() { let kind = next(7); let a = table[next(12)]; let b = table[next(12)]; if (kind == 0) { table[next(12)] = object([a, b]); } if (kind == 1 && " +
-		"len(a.links) < 4) { push(a.links, b); } if (kind == 2) { a.links = [b, object([a])]; } if (kind == 3) { a.pair = () => both(b, a); } if (kind == 4) { " +
-		"let t = both(object([a]), object([b])); t[2].b[0].links[0].links = [t[1], t[0]]; } if (kind == 5) { let m = {}; for (let k in split('x,y,z', ',')) { " +
-		"m[k + str(next(3))] = object([b, a]); } for (let v in values(m)) { v.links[1] = m[keys(m)[0]]; } a.links = slice(values(m), 0, 2); } if (kind == 6) { " +
-		"print(show(a, 3) + str([a.id, b.id])); } } for (let i = 0; i < 1500; i += 1) { step(); } made";
+	string source = "let seed = SEED; fn next(n) { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 65536 % n; } let table = []; let made = 0; fn " + "object(links) { made += 1; return {id: made, links: links}; } for (let i = 0; i < 12; i += 1) { push(table, object([])); } fn show(o, depth) { if " + "(depth == 0) { return '.'; } let s = str(o.id) + '('; for (let l in o.links) { s = s + show(l, depth - 1); } if (contains(o, 'pair')) { let p = " + "o.pair(); s = s + '!' + show(p[0], depth - 1) + show(p[1], depth - 1); } return s + ')'; } fn both(a, b) { return [a, b, {a: a, b: [b, a]}]; } fn " + "step() { let kind = next(7); let a = table[next(12)]; let b = table[next(12)]; if (kind == 0) { table[next(12)] = object([a, b]); } if (kind == 1 && " + "len(a.links) < 4) { push(a.links, b); } if (kind == 2) { a.links = [b, object([a])]; } if (kind == 3) { a.pair = () => both(b, a); } if (kind == 4) { " + "let t = both(object([a]), object([b])); t[2].b[0].links[0].links = [t[1], t[0]]; } if (kind == 5) { let m = {}; for (let k in split('x,y,z', ',')) { " + "m[k + str(next(3))] = object([b, a]); } for (let v in values(m)) { v.links[1] = m[keys(m)[0]]; } a.links = slice(values(m), 0, 2); } if (kind == 6) { " + "print(show(a, 3) + str([a.id, b.id])); } } for (let i = 0; i < 1500; i += 1) { step(); } made";
 	return source.replace("SEED", f"{seed}");
 }
 
@@ -94,16 +86,7 @@ string outcome(i64 seed, i64 items) {
 
 /// A function that changes 12 objects at random, and functions that share variables.
 string sharing(i64 seed) {
-	string source = "let seed = SEED; fn next(n) { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 65536 % n; } let table = []; let made = 0; fn " +
-		"object(links) { made += 1; return {id: made, links: links}; } for (let i = 0; i < 12; i += 1) { push(table, object([])); } fn show(o, depth) { if " +
-		"(depth == 0) { return '.'; } let s = str(o.id) + '('; for (let l in o.links) { s = s + show(l, depth - 1); } if (contains(o, 'get')) { s = s + '?' + " +
-		"show(o.get(), depth - 1); } return s + ')'; } fn frame() { let kind = next(8); let a = table[next(12)]; let b = table[next(12)]; if (kind == 0) { " +
-		"table[next(12)] = object([a, b]); } if (kind == 1) { a.links = [b, object([a])]; } if (kind == 2) { print(show(a, 3)); } if (kind == 3) { let n = " +
-		"object([a]); a.get = () => n; b.set = (v) => { n = v; }; } if (kind == 4 && contains(a, 'set')) { a.set(object([b, table[next(12)]])); } if (kind == 5 " +
-		"&& contains(a, 'set') && contains(b, 'get')) { a.set(b.get()); } if (kind == 6) { let n = object([b]); let ring = {}; let f = () => { let g = () => n; " +
-		"ring.g = g; return g; }; ring.f = f; f(); let more = []; for (let i = 0; i < 20; i += 1) { push(more, [ring, i]); } n = object([a, n]); push(more, " +
-		"more); a.links = [n, ring.g()]; a.links = [n]; } if (kind == 7) { if (contains(a, 'get')) { let g = a.get; a.get = () => g(); } if (len(show(a, 9)) > " +
-		"3000) { a.links = []; a.get = () => b; } } return 0; }";
+	string source = "let seed = SEED; fn next(n) { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 65536 % n; } let table = []; let made = 0; fn " + "object(links) { made += 1; return {id: made, links: links}; } for (let i = 0; i < 12; i += 1) { push(table, object([])); } fn show(o, depth) { if " + "(depth == 0) { return '.'; } let s = str(o.id) + '('; for (let l in o.links) { s = s + show(l, depth - 1); } if (contains(o, 'get')) { s = s + '?' + " + "show(o.get(), depth - 1); } return s + ')'; } fn frame() { let kind = next(8); let a = table[next(12)]; let b = table[next(12)]; if (kind == 0) { " + "table[next(12)] = object([a, b]); } if (kind == 1) { a.links = [b, object([a])]; } if (kind == 2) { print(show(a, 3)); } if (kind == 3) { let n = " + "object([a]); a.get = () => n; b.set = (v) => { n = v; }; } if (kind == 4 && contains(a, 'set')) { a.set(object([b, table[next(12)]])); } if (kind == 5 " + "&& contains(a, 'set') && contains(b, 'get')) { a.set(b.get()); } if (kind == 6) { let n = object([b]); let ring = {}; let f = () => { let g = () => n; " + "ring.g = g; return g; }; ring.f = f; f(); let more = []; for (let i = 0; i < 20; i += 1) { push(more, [ring, i]); } n = object([a, n]); push(more, " + "more); a.links = [n, ring.g()]; a.links = [n]; } if (kind == 7) { if (contains(a, 'get')) { let g = a.get; a.get = () => g(); } if (len(show(a, 9)) > " + "3000) { a.links = []; a.get = () => b; } } return 0; }";
 	return source.replace("SEED", f"{seed}");
 }
 
@@ -143,7 +126,9 @@ string outcomeOfCalls(i64 seed, i64 items, i64 numbers) {
 @test(timeoutMs = 60000) void aClockMayChangeAListOrCallTheEngineDuringASearch() {
 	onAWorker(() => {
 		Vector<ScriptValue> rows = [];
-		for (i64 i = 0; i < 6; i += 1) { rows.push(ScriptValue.ofMap({"n": ScriptValue.ofInt(i)})); }
+		for (i64 i = 0; i < 6; i += 1) {
+			rows.push(ScriptValue.ofMap({"n": ScriptValue.ofInt(i)}));
+		}
 		Vector<ScriptEngine> engines = [];
 		Vector<i64> looks = [0];
 		ScriptPermissions permissions = granting([]);
@@ -151,15 +136,21 @@ string outcomeOfCalls(i64 seed, i64 items, i64 numbers) {
 		permissions.maxMemoryItems = 200;
 		permissions.limitTime(Duration.fromSeconds(1000), () => {
 			looks[0] += 1;
-			if (looks[0] % 5 == 0 && rows.length > 2) { rows.pop(); }
-			if (looks[0] % 7 == 0 && looks[0] < 700) { engines[0].eval("let a = [1]; push(a, a); 1"); }
+			if (looks[0] % 5 == 0 && rows.length > 2) {
+				rows.pop();
+			}
+			if (looks[0] % 7 == 0 && looks[0] < 700) {
+				engines[0].eval("let a = [1]; push(a, a); 1");
+			}
 			return 0;
 		});
 		ScriptEngine engine = ScriptEngine(permissions);
 		engines.push(engine);
 		// A search looks at the clock after it has gone through the rows, because this list comes after them.
 		Vector<ScriptValue> numbers = [];
-		for (i64 i = 0; i < 8000; i += 1) { numbers.push(ScriptValue.ofInt(i)); }
+		for (i64 i = 0; i < 8000; i += 1) {
+			numbers.push(ScriptValue.ofInt(i));
+		}
 		engine.setGlobal("numbers", ScriptValue.ofList(numbers));
 		ScriptValue? held = engine.getGlobal("numbers");
 		engine.setGlobal("numbers", ScriptValue.ofNull());

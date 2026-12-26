@@ -162,7 +162,7 @@ string digitsOf(Exact number, u64 factor, i64 times, u64 taken) {
 	}
 	string text = digits.toString();
 	i64 zeros = 0;
-	while (text[zeros] == '0') {
+	while (text.byteAt(zeros) == '0') {
 		zeros += 1;
 	}
 	return text.sliceFrom(zeros);

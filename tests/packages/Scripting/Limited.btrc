@@ -29,5 +29,7 @@ ScriptPermissions granting(Vector<string> granted) {
 
 /// Runs `body` on a thread of its own, as an app does with a long script. Its errors are those of the test.
 void onAWorker(@send Function<void()> body) {
-	spawn(() => { body(); }).join();
+	spawn(() => {
+		body();
+	}).join();
 }

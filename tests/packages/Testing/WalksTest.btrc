@@ -6,10 +6,15 @@ import Library.Testing.QASuite;
 
 @test void aWalkCanBeRepeatedFromItsTrace() {
 	i64 at = 0;
-	QASuite suite = QASuite("App", "a", () => { at = 0; }, () => at == 0 ? "a" : at == 1 ? "b" : "c")
-		.addEdge("a", "go", "b", () => { at = 1; })
-		.addEdge("b", "back", "a", () => { at = 0; })
-		.addEdge("b", "end", "c", () => { at = 2; });
+	QASuite suite = QASuite("App", "a", () => {
+		at = 0;
+	}, () => at == 0 ? "a" : at == 1 ? "b" : "c").addEdge("a", "go", "b", () => {
+		at = 1;
+	}).addEdge("b", "back", "a", () => {
+		at = 0;
+	}).addEdge("b", "end", "c", () => {
+		at = 2;
+	});
 	QACoverageReport walked = suite.runMonkey(3, 12);
 	string last = "nowhere";
 	for action in walked.trace {
@@ -50,8 +55,11 @@ string shown(QACoverageReport report) {
 }
 
 QASuite suite(App app, i64 millis, QABudget? budget) {
-	return QASuite("App", "closed", () => { app.state = "closed"; }, () => app.state, budget)
-		.addEdge("closed", "open", "open", () => { app.open(millis); });
+	return QASuite("App", "closed", () => {
+		app.state = "closed";
+	}, () => app.state, budget).addEdge("closed", "open", "open", () => {
+		app.open(millis);
+	});
 }
 
 /// A step of 30 ms breaks the budget of a frame at 120 Hz, unless the suite was given the times of the frames.

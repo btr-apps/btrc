@@ -6,7 +6,9 @@ import Library.Testing.{Expect, Test};
 /// The bytes of `text` as numbers.
 Vector<i64> bytesOf(string text) {
 	Vector<i64> bytes = [];
-	for (i64 i = 0; i < text.length; i += 1) { bytes.push(i64(text.byteAt(i))); }
+	for (i64 i = 0; i < text.length; i += 1) {
+		bytes.push(i64(text.byteAt(i)));
+	}
 	return bytes;
 }
 
@@ -42,7 +44,9 @@ class Point implements IFormattable {
 		self.y = y;
 	}
 
-	public string toString() { return f"({self.x}, {self.y})"; }
+	public string toString() {
+		return f"({self.x}, {self.y})";
+	}
 }
 
 @test void valuesBetweenTheText() {

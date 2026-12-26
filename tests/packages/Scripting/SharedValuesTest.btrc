@@ -1,5 +1,6 @@
 //! Values that the host and a script share: who keeps them, and what frees them.
 
+import Library.Core.Concurrency.Task;
 import Library.Core.Memory.WeakRef;
 import Library.Scripting.{Engine, Error, Permissions, Value};
 import Library.Testing.Expect;

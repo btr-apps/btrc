@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.System.{File, OtherProcess, Process, ProcessMetrics, Signal, TargetOS};
+import Library.System.{Env, File, OtherProcess, Process, ProcessMetrics, Signal, TargetOS};
 import Library.Testing.{Expect, Test};
 import SystemTests.Room;
 import SystemTests.RunningTool;
@@ -301,11 +301,15 @@ i64 longestRun(i64 count) {
 	Test.needs(TestNeed.POSIX);
 	Test.needs(TestNeed.ChildProcesses);
 	ChildProcess other = Process.spawn("sleep", ["60"]);
-	string pid = f"{other.pid}";
-	Expect.equal(runTool(["end", pid]).stdout, "true true\n");
-	other.wait();
-	Expect.equal(other.terminationSignal, Process.signalNumber(Signal.SIGKILL));
-	Expect.equal(runTool(["end", pid]).stdout, "none\n");
+	try {
+		string pid = f"{other.pid}";
+		Expect.equal(runTool(["end", pid]).stdout, "true true\n");
+		other.wait();
+		Expect.equal(other.terminationSignal, Process.signalNumber(Signal.SIGKILL));
+		Expect.equal(runTool(["end", pid]).stdout, "none\n");
+	} finally {
+		other.close();
+	}
 	Expect.equal(runTool(["end", "0"]).stdout, "none\n");
 	other.close();
 }
@@ -336,7 +340,6 @@ i64 longestRun(i64 count) {
 		Expect.equal(File.copy(room.write("newer", "new"), room.at("program")), 3);
 		Expect.isNull(running.tryWait());
 	} finally {
-		running.kill(Signal.SIGKILL);
 		running.close();
 	}
 }

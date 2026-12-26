@@ -18,8 +18,8 @@ void writeEnd(ByteWriter out, i64 count, i64 size, i64 offset) {
 
 /// The part that both headers of a file share: the version, the flags, no compression, the time, the checksum, the sizes and the length of the name.
 void writeFacts(ByteWriter out, const MemoryRange<u8> name, const MemoryRange<u8> content) {
-	for each in [20, 0, 0, 0, 0x21] {
-		out.writeU16LE(u16(each));
+	for each in [u16(20), 0, 0, 0, 0x21] {
+		out.writeU16LE(each);
 	}
 	out.writeU32LE(CRC32.compute(content));
 	out.writeU32LE(u32(content.length));
@@ -93,7 +93,7 @@ Vector<string> filesOf(const MemoryRange<u8> archive) {
 }
 
 @test void namesOfOtherProgramsKeepTheirBytes() {
-	Vector<ZipEntry> entries = ZipReader.open(archiveOf([u8(0x61), 0xFF, 0x62], "1")).entries();
+	Vector<ZipEntry> entries = ZipReader.open(archiveOf(Hex.decode("61ff62"), "1")).entries();
 	Expect.equalItems(entries.map((each) => Hex.encode(each.name.toBytes())), ["61ff62"]);
 }
 

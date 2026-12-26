@@ -12,7 +12,7 @@ CommandLine drive() {
 		CommandParameter("ignore", ParameterKind.List, required = false, letter = "i"),
 		CommandParameter("one", ParameterKind.Flag, required = false, letter = "1"),
 		CommandParameter("before", positional = true),
-		CommandParameter("after", positional = true)
+		CommandParameter("after", positional = true),
 	]), tell);
 	commands.register(Command("remote", "Lists the remotes"), tell);
 	commands.register(Command("remote.add", "Adds a remote", parameters = [CommandParameter("names", ParameterKind.List, positional = true)]), tell);
@@ -24,7 +24,7 @@ CommandLine drive() {
 	});
 	return CommandLine("drive", commands, "Drives an app.", "2.0", [
 		CommandParameter("sock", description = "The socket", required = false, letter = "s"),
-		CommandParameter("verbose", ParameterKind.Flag, required = false, letter = "v")
+		CommandParameter("verbose", ParameterKind.Flag, required = false, letter = "v"),
 	]);
 }
 
@@ -49,7 +49,10 @@ CommandLine drive() {
 		(["diff", "a", "b", "--sock"], "'--sock' needs a value"),
 		(["wipe"], "'wipe' needs --yes"),
 	];
-	Vector<string> said = wrong.map((each) => f"drive: {each.1}");
+	Vector<string> said = [];
+	for _words, why in wrong {
+		said.push(f"drive: {why}");
+	}
 	said.push("drive: it broke");
 	Test.printsErrors(said);
 	CommandLine line = drive();
@@ -122,7 +125,9 @@ Vector<string> helpOfDiff() {
 @test void aCommandThatIsMeantWhenNoneIsNamed() {
 	Commands one = Commands();
 	i64 searches = 0;
-	one.action("search", "Search", () => { searches += 1; });
+	one.action("search", "Search", () => {
+		searches += 1;
+	});
 	CommandLine alone = CommandLine("grep", one, standard = "search");
 	Expect.equal(alone.run([]), 0);
 	Expect.equal(searches, 1);

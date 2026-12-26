@@ -7,8 +7,11 @@ import Library.Core.Math.Random;
 import Library.Testing.Test;
 
 void check(string what, bool isRight) {
-	if (!isRight) { throw StateError(what); }
+	if (!isRight) {
+		throw StateError(what);
+	}
 }
+
 bool same<T : IEquatable>(Vector<T> a, Vector<T> b) {
 	return a.memoryRange() == b.memoryRange();
 }
@@ -24,7 +27,10 @@ void compare(i64 seed, i64 capacity, i64 limit, i64 most) {
 		MemoryRange<u8> room = queue.room(asked);
 		check("room", room.length >= asked && queue.capacity <= limit);
 		i64 came = random.nextRange(0, asked + 1);
-		for (i64 i = 0; i < came; i += 1) { room[i] = u8(random.nextRange(97, 100)); plain.push(room[i]); }
+		for (i64 i = 0; i < came; i += 1) {
+			room[i] = u8(random.nextRange(97, 100));
+			plain.push(room[i]);
+		}
 		// What is taken between `room` and `keep` doesn't disturb what comes in.
 		i64 early = random.nextRange(0, queue.length + 1);
 		check("take", queue.take(early) == plain.memoryRange().sliceTo(early));
@@ -56,13 +62,21 @@ void findAsItComes() {
 	string text = "x\r\r\n\r\nrest";
 	for (i64 i = 0; i < text.length; i += 1) {
 		queue.push(text.toBytes().subrange(i, 1));
-		if (i == 0) { queue.drop(1); }
+		if (i == 0) {
+			queue.drop(1);
+		}
 		check("a mark in parts", queue.find("\r\n\r\n") == (i < 5 ? null : 1));
 	}
 }
 
 bool refuses(Function<void()> call) {
-	try { call(); } catch (StateError error) { return true; } catch (IndexError error) { return true; }
+	try {
+		call();
+	} catch (StateError error) {
+		return true;
+	} catch (IndexError error) {
+		return true;
+	}
 	return false;
 }
 
@@ -80,8 +94,20 @@ bool refuses(Function<void()> call) {
 	check("the old memory is wiped", before[0] == 0 && before[3] == 0);
 	MemoryRange<u8> now = secret.waiting();
 	check("changed in place", string.fromBytes(now) == "Passwords");
-	check("limit", refuses(() => { secret.room(92); }) && secret.length == 9 && secret.room(91).length == 91);
-	check("too many", refuses(() => { secret.drop(10); }) && refuses(() => { secret.take(-1); }) && refuses(() => { secret.keep(92); }) && refuses(() => { secret.waiting(10); }) && refuses(() => { secret.room(-1); }));
+	check("limit", refuses(() => {
+		secret.room(92);
+	}) && secret.length == 9 && secret.room(91).length == 91);
+	check("too many", refuses(() => {
+		secret.drop(10);
+	}) && refuses(() => {
+		secret.take(-1);
+	}) && refuses(() => {
+		secret.keep(92);
+	}) && refuses(() => {
+		secret.waiting(10);
+	}) && refuses(() => {
+		secret.room(-1);
+	}));
 	secret.wipe();
 	check("wipe", secret.isEmpty && now[0] == 0 && secret.find("a") == null);
 	secret.push("all".toBytes());
@@ -89,7 +115,9 @@ bool refuses(Function<void()> call) {
 	secret.push("new".toBytes());
 	check("takeAll", string.fromBytes(own) == "all" && string.fromBytes(secret.waiting()) == "new");
 	Mutex<ByteQueue> shared = Mutex<ByteQueue>(ByteQueue(16));
-	VoidTask adding = spawn(() => { shared.lock().value.push("from a thread".toBytes()); });
+	VoidTask adding = spawn(() => {
+		shared.lock().value.push("from a thread".toBytes());
+	});
 	adding.join();
 	Console.print(string.fromBytes(shared.lock().value.waiting()));
 }

@@ -120,12 +120,14 @@ class ExactFunctions {
 
 	ExactFunctions() {
 		// ln((1 + t) / (1 - t)) = 2 (t + t^3 / 3 + t^5 / 5 ...): for 2, t is 1/3, and for 10/8 it is 1/9.
-		self.ln2 = ExactFunctions.odd(3, false, 320) * Exact.power(1);
-		self.ln2InOne = Exact.whole(1).dividedBy(self.ln2);
-		self.ln10 = self.ln2 * Exact.whole(3) + ExactFunctions.odd(9, false, 320) * Exact.power(1);
+		Exact ln2 = ExactFunctions.odd(3, false, 320) * Exact.power(1);
+		self.ln2 = ln2;
+		self.ln2InOne = Exact.whole(1).dividedBy(ln2);
+		self.ln10 = ln2 * Exact.whole(3) + ExactFunctions.odd(9, false, 320) * Exact.power(1);
 		// John Machin, 1706: pi / 4 = 4 arctan(1/5) - arctan(1/239).
-		self.quarter = (ExactFunctions.odd(5, true, 1500) * Exact.whole(4) - ExactFunctions.odd(239, true, 1500)) * Exact.power(1);
-		self.quartersOfOne = Exact.whole(1).dividedBy(self.quarter, 1400);
+		Exact quarter = (ExactFunctions.odd(5, true, 1500) * Exact.whole(4) - ExactFunctions.odd(239, true, 1500)) * Exact.power(1);
+		self.quarter = quarter;
+		self.quartersOfOne = Exact.whole(1).dividedBy(quarter, 1400);
 	}
 
 	/// `t + t^3 / 3 + t^5 / 5 ...` with `t = 1 / inverse`, or with every other sign turned, which is the arctangent.

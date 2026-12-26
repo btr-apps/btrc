@@ -10,8 +10,12 @@ import Library.Testing.Expect;
 
 class Ends {
 	Atomic<i64> ends;
-	public Ends(Atomic<i64> ends) { self.ends = ends; }
-	public ~Ends() { self.ends.add(1); }
+	public Ends(Atomic<i64> ends) {
+		self.ends = ends;
+	}
+	public ~Ends() {
+		self.ends.add(1);
+	}
 	@send public void keep() {}
 }
 
@@ -35,7 +39,9 @@ class Panel {
 	Ends? last = null;
 	const Ends own;
 
-	Panel(Ends own) { self.own = own; }
+	Panel(Ends own) {
+		self.own = own;
+	}
 
 	void take(Ends value) {
 		self.last = value;
@@ -63,7 +69,9 @@ void handValues(i64 rounds) {
 	i64 taken = 0;
 	for (i64 round = 0; round < rounds; round += 1) {
 		Panel panel = Panel(tally.make());
-		MainQueue<Ends>? queue = MainQueue<Ends>((value) => { panel.take(value); });
+		MainQueue<Ends>? queue = MainQueue<Ends>((value) => {
+			panel.take(value);
+		});
 		JobGroup group = JobGroup();
 		JobQueue<Hand> jobs = JobQueue<Hand>(group, 64, (Hand hand, RunningJob _job) => {
 			hand.sender.send(tally.make());
@@ -78,15 +86,21 @@ void handValues(i64 rounds) {
 		i64 until = Clock.monotonicNanos() + round % 50 * 1000;
 		while (Clock.monotonicNanos() < until) {}
 		MainThread.takeAll();
-		for (i64 i = round % 5; i < given.length; i += 5) { jobs.cancel(given[i]); }
+		for (i64 i = round % 5; i < given.length; i += 5) {
+			jobs.cancel(given[i]);
+		}
 		if (round % 3 == 0) {
 			queue?.close();
 		} else if (round % 3 == 1) {
 			queue = null;
 		}
 		MainThread.takeAll();
-		if (round % 2 == 0) { jobs.close(); }
-		while (group.waitingCount > 0) { MainThread.waitForValues(100000); }
+		if (round % 2 == 0) {
+			jobs.close();
+		}
+		while (group.waitingCount > 0) {
+			MainThread.waitForValues(100000);
+		}
 		taken += panel.taken;
 	}
 	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) {
@@ -106,20 +120,30 @@ class Working implements IKeptByProgram {
 	Working() {
 		Tally tally = Tally();
 		Panel panel = Panel(tally.make());
-		MainQueue<Ends> queue = MainQueue<Ends>((value) => { panel.take(value); });
+		MainQueue<Ends> queue = MainQueue<Ends>((value) => {
+			panel.take(value);
+		});
 		MainSender<Ends> sender = queue.sender;
 		self.panel = panel;
 		self.queue = queue;
 		self.jobs = JobQueue<i64>(JobGroup(), 8, (i64 _number, RunningJob job) => {
 			while (!job.isStale) {
-				if (tally.made.get() - tally.ended.get() < 1000) { sender.send(tally.make()); } else { Clock.sleepMillis(1); }
+				if (tally.made.get() - tally.ended.get() < 1000) {
+					sender.send(tally.make());
+				} else {
+					Clock.sleepMillis(1);
+				}
 			}
 		});
 	}
 
 	void begin() {
-		for (i64 i = 0; i < 8; i += 1) { self.jobs.add(i); }
-		while (self.panel.taken == 0) { MainThread.waitForValues(1000000); }
+		for (i64 i = 0; i < 8; i += 1) {
+			self.jobs.add(i);
+		}
+		while (self.panel.taken == 0) {
+			MainThread.waitForValues(1000000);
+		}
 	}
 }
 
@@ -127,9 +151,13 @@ class Working implements IKeptByProgram {
 i64 allocationsOfAPanel() {
 	Tally tally = Tally();
 	Panel panel = Panel(tally.make());
-	MainQueue<i64> queue = MainQueue<i64>((value) => { panel.show(value); });
+	MainQueue<i64> queue = MainQueue<i64>((value) => {
+		panel.show(value);
+	});
 	Atomic<i64> sum = Atomic<i64>(0);
-	@send Function<void(i64)> add = (i64 i) => { sum.add(i); };
+	@send Function<void(i64)> add = (i64 i) => {
+		sum.add(i);
+	};
 	Parallel.forRange(0, 1000, add);
 	for (i64 number = 1000; number < 1100; number += 1) {
 		panel.allocations = number == 1010 ? 0 : panel.allocations;

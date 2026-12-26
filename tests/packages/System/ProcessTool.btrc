@@ -12,6 +12,7 @@ import Library.Core.Time.Clock;
 import Library.Interop.Posix.Raw;
 import Library.System.{Directory, File, MappedFile, OtherProcess, Process, ProcessMetrics, Signal, Terminal};
 import SystemTests.LinuxTool;
+import SystemTests.RawSignalAction;
 import SystemTests.RawTool;
 import SystemTests.Room;
 
@@ -95,7 +96,9 @@ void runBeside(string script, i32 limitMs, string beside, Vector<string> args, i
 	i64 quickest = I64_MAX;
 	for (i64 i = 0; i < 3; i += 1) {
 		i64 start = Clock.monotonicNanos();
-		errorOf(() => { Process.run("/bin/sh", ["-c", script], timeoutMs = limitMs); });
+		errorOf(() => {
+			Process.run("/bin/sh", ["-c", script], timeoutMs = limitMs);
+		});
 		quickest = Math.min(quickest, Clock.monotonicNanos() - start);
 	}
 	Console.print(f"{other.join()} {quickest / 1000000}");

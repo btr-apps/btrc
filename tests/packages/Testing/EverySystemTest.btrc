@@ -39,7 +39,9 @@ import Library.Testing.UIWatchdog;
 	Expect.isTrue(ZipEntry("f.txt", 0, 0, 0, 0, 0) == ZipEntry("f.txt", 0, 0, 0, 0, 0));
 	Expect.isTrue(StallEvent(0, 10, 20, 1, QAPhase.Input, 0, "fn") == StallEvent(0, 10, 20, 1, QAPhase.Input, 0, "fn"));
 	Expect.isTrue(MilestoneSpec("m1", "M1", 1) == MilestoneSpec("m1", "M1", 1));
-	TestSuite s = TestSuite("Cross").add("ok", () => { Expect.isTrue(true); });
+	TestSuite s = TestSuite("Cross").add("ok", () => {
+		Expect.isTrue(true);
+	});
 	TestSummary sum = s.run();
 	Expect.isTrue(sum.allPassed && sum.passed == 1);
 	UITelemetry tel = UITelemetry(144.0);
@@ -69,7 +71,11 @@ import Library.Testing.UIWatchdog;
 		Expect.isTrue(threw);
 	}
 	Vector<string> at = ["a"];
-	QASuite qa = QASuite("Mini", "a", () => { at[0] = "a"; }, () => at[0], QABudget(144.0)).addEdge("a", "go", "b", () => { at[0] = "b"; });
+	QASuite qa = QASuite("Mini", "a", () => {
+		at[0] = "a";
+	}, () => at[0], QABudget(144.0)).addEdge("a", "go", "b", () => {
+		at[0] = "b";
+	});
 	qa.recordFrameSample(4000000, 0, 16000000);
 	Expect.isTrue(qa.verifyFullCoverage().passed);
 	GoalRegistry reg = GoalRegistry().addGoal(GoalSpec("g", "Canvas", "design", "ratio", GoalComparator.GreaterOrEqual, 0.65, "ratio", "test"));

@@ -1,0 +1,5 @@
+# Tests of what threads hand to each other and to the main thread. They aren't in CoreTests, because a list of objects whose end may wait,
+# as many of its tests have, can't be in a program that hands functions of the same type to a handler.
+[package]
+name = "MainThreadTests"
+stdlib = ["Library.Core", "Library.Testing"]
