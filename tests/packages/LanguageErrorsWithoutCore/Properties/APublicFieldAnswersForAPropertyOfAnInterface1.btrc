@@ -1,0 +1,44 @@
+//! Moved from test_properties.Properties.
+
+interface IX { i64 x { get; } }
+
+class A implements IX { public const bool x = true; } // 7: error E0131: 'x' of 'A' must match 'x' of 'IX': the same parameters, the same result and the same access
+
+void aPublicFieldAnswersForAPropertyOfAnInterface1() {
+	Console.print(true);
+}
+
+class Track {
+	private i64 secret { get; set; } = 1;
+	public i64 plays { get; private set; } = 0;
+	public i64 fixed { get => 10; }
+}
+
+void propertyMisusesReportRealNames1() {
+	Console.print(Track().secret); // 24: error E0115: 'secret' is private to 'Track'
+}
+
+void propertyMisusesReportRealNames2() {
+	Track().plays = 5; // 16: error E0115: 'plays' is private to 'Track'
+}
+
+void propertyMisusesReportRealNames3() {
+	Console.print(Track().plays()); // 24: error E0101: 'plays' is a property of 'Track', not a function
+}
+
+void propertyMisusesReportRealNames4() {
+	Track().fixed = 5; // 16: error E0108: 'fixed' has no setter, so it can't be assigned
+}
+
+class Inner {
+	public i64 v { get => 1; }
+}
+
+class Outer {
+	public Inner box { get => Inner(); }
+}
+
+void propertyMisusesReportRealNames18() {
+	Outer o = Outer();
+	o.box.v += 1; // 10: error E0108: 'v' has no setter, so it can't be assigned, in the body of '+='
+}

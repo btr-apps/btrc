@@ -1,5 +1,10 @@
 //! Expect: checks for tests, which throw an `AssertionError` that says what was wrong and where.
 
+import Library.Testing.Measure;
+
+/// How often `Expect.takesAtMost` runs each of its functions.
+const i64 ROUNDS = 3;
+
 /// Structured assertion failure thrown by `Expect` checks and visual/budget assertions.
 public class AssertionError extends Error {
 	/// The check that failed, such as `"equal"`, `"near"` or `"throws"`.
@@ -112,6 +117,47 @@ public class Expect {
 		f64 delta = Math.abs(actual - expected);
 		if (Math.isNaN(delta) || delta > tolerance) {
 			throw AssertionError("near", f"{expected} +/- {tolerance}", f"{actual} (delta {delta})", detail, at);
+		}
+	}
+
+	/// Asserts that `work` takes at most `times` as much processor time as `plain`, which does the same with an input that is known to
+	/// be easy. Both run in turn, and the best round of each counts. Other work on the computer slows both of them, so this holds
+	/// where a limit in seconds doesn't. On a target without a clock both run and nothing is compared.
+	///
+	/// ```btrc
+	/// import Library.Testing.Expect;
+	///
+	/// i64 sumTo(i64 count) {
+	/// 	i64 sum = 0;
+	/// 	for (i64 i = 0; i < count; i += 1) { sum ^= i * i; }
+	/// 	return sum;
+	/// }
+	///
+	/// void main() {
+	/// 	i64 all = 0;
+	/// 	Expect.takesAtMost(20.0, () => { all += sumTo(2000000); }, () => { all += sumTo(1000000); });
+	/// }
+	/// ```
+	public static void takesAtMost(f64 times, Function<void()> work, Function<void()> plain, string detail = "", SourceLocation at = @sourceLocation()) {
+		i64? hard = null;
+		i64? easy = null;
+		for (i64 round = 0; round < ROUNDS; round += 1) {
+			i64? first = Measure.processorNanos();
+			plain();
+			i64? second = Measure.processorNanos();
+			work();
+			i64? third = Measure.processorNanos();
+			easy = Measure.smaller(easy, Measure.between(first, second));
+			hard = Measure.smaller(hard, Measure.between(second, third));
+		}
+		if (hard == null || easy == null) {
+			return;
+		}
+		if (easy == 0) {
+			throw AssertionError("takesAtMost", "a plain input that takes a time which can be measured", "0 ns", detail, at);
+		}
+		if (f64(hard) > times * f64(easy)) {
+			throw AssertionError("takesAtMost", f"at most {times} times the {easy} ns of the plain input", f"{hard} ns", detail, at);
 		}
 	}
 

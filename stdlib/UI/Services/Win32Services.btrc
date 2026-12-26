@@ -1,0 +1,252 @@
+//! Win32Services: the clipboard, the dialogs for files, the menus and the icons beside the clock of Windows.
+
+import Library.Core.Reactive.Background;
+import Library.Core.Text.UTF8;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32Menus, Win32Palette, Win32Program, Win32Window};
+import Library.UI.Win32.{RawClipboard, RawWin32};
+import Library.UI.Services.{FilePicker, PickedFile, UIServices, Win32FileDialog, Win32Tray};
+
+const u32 CF_UNICODETEXT = 13;
+const u32 GMEM_MOVEABLE = 0x0002;
+/// How often the clipboard is tried, with other messages in between, while another program has it open.
+const i64 MOST_TRIES = 50;
+const string BUSY_CLIPBOARD = "another program uses the clipboard";
+
+/// What Windows gives an app besides windows. An app can ask before it runs. What needs a window waits until then.
+class Win32Services implements IUIServices {
+	private const Vector<@ui Function<void()>> waiting = [];
+	/// The clipboards with names, which Windows doesn't have. They are for this program only.
+	private const Map<string, string> named = {};
+	private const Vector<Win32Tray> trays = [];
+	private Win32Program? program = null;
+	private HWND? bell = null;
+	private u32 made = 0;
+	/// The menu bar for all windows, once an app has installed one.
+	Win32MenuPeer? bar { get; private set; } = null;
+	/// Shows the bar in the windows that are open.
+	@ui Function<void()>? onBar = null;
+
+	Win32Services() {}
+
+	/// The app runs from now on. `bell` gets the messages for this.
+	void begin(Win32Program program, HWND bell) {
+		self.program = program;
+		self.bell = bell;
+		if (!self.waiting.isEmpty) {
+			PostMessageW(bell, WM_APP_ASK, 0, 0);
+		}
+	}
+
+	void end() {
+		Win32Program? program = self.program;
+		HWND? bell = self.bell;
+		for tray in self.trays {
+			tray.close();
+			if (program != null && bell != null) {
+				tray.tell(program, bell);
+			}
+		}
+		self.trays.clear();
+		self.waiting.clear();
+		self.onBar = null;
+		self.program = null;
+		self.bell = null;
+	}
+
+	/// Has the loop of the app do `work`, since the app that asks may not wait.
+	private void later(@ui Function<void()> work) {
+		self.waiting.push(work);
+		HWND? bell = self.bell;
+		if (bell != null) {
+			PostMessageW(bell, WM_APP_ASK, 0, 0);
+		}
+	}
+
+	/// Does the oldest work that waits. A dialog in it takes until the person has answered, and meanwhile this can be called again.
+	void takeWork() {
+		if (!self.waiting.isEmpty) {
+			@ui Function<void()> work = self.waiting.removeAt(0);
+			work();
+		}
+	}
+
+	// The clipboard.
+
+	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
+		if (name != null) {
+			answer(self.named[name], "");
+			return;
+		}
+		self.tryToRead(answer, 0);
+	}
+
+	private void tryToRead(@ui Function<void(string?, string)> answer, i64 tries) {
+		if (IsClipboardFormatAvailable(CF_UNICODETEXT) == 0) {
+			answer(null, "");
+		} else if (OpenClipboard(self.bell) != 0) {
+			string? text = null;
+			try {
+				text = textOfClipboard();
+			} finally {
+				CloseClipboard();
+			}
+			answer(text, "");
+		} else if (tries < MOST_TRIES && self.bell != null) {
+			self.later(() => self.tryToRead(answer, tries + 1));
+		} else {
+			answer(null, BUSY_CLIPBOARD);
+		}
+	}
+
+	public void writeClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+		if (name != null) {
+			if (text == null) {
+				self.named.remove(name);
+			} else {
+				self.named[name] = text;
+			}
+			answer("");
+			return;
+		}
+		self.tryToWrite(text, answer, 0);
+	}
+
+	private void tryToWrite(string? text, @ui Function<void(string)> answer, i64 tries) {
+		// Windows takes a text only from a window.
+		HWND? bell = self.bell;
+		if (bell == null) {
+			self.later(() => self.tryToWrite(text, answer, tries));
+		} else if (OpenClipboard(bell) != 0) {
+			try {
+				EmptyClipboard();
+				if (text != null) {
+					giveToClipboard(text);
+				}
+			} finally {
+				CloseClipboard();
+			}
+			answer("");
+		} else if (tries < MOST_TRIES) {
+			self.later(() => self.tryToWrite(text, answer, tries + 1));
+		} else {
+			answer(BUSY_CLIPBOARD);
+		}
+	}
+
+	// The dialogs for files.
+
+	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		self.later(() => answerPaths(askForPaths(options, GetActiveWindow()), false, answer));
+	}
+
+	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+		self.later(() => {
+			string? path = null;
+			try {
+				path = askForPlace(options, GetActiveWindow());
+			} catch (IError error) {
+				answer(null, error.message());
+				return;
+			}
+			saveAtPath(path, write, answer);
+		});
+	}
+
+	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
+		answerPaths([kept], true, answer);
+	}
+
+	// Menus, and the icons beside the clock.
+
+	public IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		return Win32MenuPeer(title, onInvoke, stateOf, (menu) => {
+			self.bar = menu;
+			menu.onShown = () => self.tellOfBar();
+			self.tellOfBar();
+		});
+	}
+
+	private void tellOfBar() {
+		@ui Function<void()>? onBar = self.onBar;
+		if (onBar != null) {
+			onBar();
+		}
+	}
+
+	public ITrayPeer? newTray(string title, string tooltip, string symbol) {
+		self.made += 1;
+		Win32Tray tray = Win32Tray(self.made, title, tooltip, symbol, () => self.later(() => self.tellTrays()));
+		self.trays.push(tray);
+		return tray;
+	}
+
+	private void tellTrays() {
+		Win32Program? program = self.program;
+		HWND? bell = self.bell;
+		if (program == null || bell == null) {
+			return;
+		}
+		for (i64 i = self.trays.length - 1; i >= 0; i -= 1) {
+			self.trays[i].tell(program, bell);
+			if (self.trays[i].isClosed) {
+				self.trays.removeAt(i);
+			}
+		}
+	}
+
+	/// The taskbar has another color, or was started anew and has no icons.
+	void renewTrays(bool isGone) {
+		for tray in self.trays {
+			tray.forget(isGone);
+		}
+		self.tellTrays();
+	}
+
+	/// Opens the menu of the icon `number` after a click on it.
+	void takeTray(u32 number, u32 message) {
+		Win32Program? program = self.program;
+		HWND? bell = self.bell;
+		if (program == null || bell == null || message != WM_LBUTTONUP && message != WM_RBUTTONUP) {
+			return;
+		}
+		for tray in self.trays {
+			Win32MenuPeer? menu = tray.number == number ? tray.menu as Win32MenuPeer? : null;
+			if (menu != null) {
+				MemoryRange<POINT> at = MemoryRange.allocate<POINT>(1);
+				GetCursorPos(at);
+				// Without both, the menu would stay open after a click beside it (Microsoft Learn, "TrackPopupMenu").
+				SetForegroundWindow(bell);
+				program.menus.open(menu, bell, at[0].x, at[0].y, Win32Palette(program.choices.theme, program.choices), scaleOf(bell));
+				PostMessageW(bell, WM_NULL, 0, 0);
+				return;
+			}
+		}
+	}
+}
+
+string? textOfClipboard() {
+	Win32Memory? memory = GetClipboardData(CF_UNICODETEXT);
+	if (memory == null) {
+		return null;
+	}
+	i64 units = i64(GlobalSize(memory)) / 2;
+	var text = GlobalLock(memory);
+	try {
+		return UTF8.decodeUTF16UnitsNullTerminated(text.asReadOnly().readWideStringAt(0, units));
+	} finally {
+		GlobalUnlock(memory);
+	}
+}
+
+/// Puts `text` on the open clipboard, which owns the memory from then on.
+void giveToClipboard(string text) {
+	const MemoryRange<u8> bytes = utf8ToWideNullTerminated(text).asBytes();
+	Win32Memory memory = GlobalAlloc(GMEM_MOVEABLE, bytes.length);
+	GlobalLock(memory).writeBytesAt(0, bytes);
+	GlobalUnlock(memory);
+	if (SetClipboardData(CF_UNICODETEXT, memory) == null) {
+		GlobalFree(memory);
+		throw PlatformError("SetClipboardData", -1);
+	}
+}

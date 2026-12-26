@@ -1,0 +1,494 @@
+//! Moved from test_stdlib_core.TestStdlibCorePrelude.
+
+import Library.Core.Bytes.{BitStream, Bytes, ByteWriter, Hex};
+import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
+import Library.Core.Collections.WeightedCache;
+import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip};
+import Library.Core.Concurrency.Task;
+import Library.Core.Data.JSON;
+import Library.Core.Memory.WeakRef;
+import Library.Core.Memory.{Runtime, WeakRef};
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
+import Library.Testing.Test;
+
+@test void audit1CompressionPolish() {
+	Test.prints(["polish:true"]);
+	// BitReader throws FormatError (no CompressionError dep), Deflate/Brotli catch FormatError -> CompressionError, Gzip rejects NUL filename, JSON.isNull
+	BitReader emptyBr = BitReader(MemoryRange.allocate<u8>(0));
+	bool brFmtErr = false;
+	try {
+		emptyBr.readBitsLSB(8);
+	} catch (FormatError e) {
+		brFmtErr = true;
+	}
+	bool defCompErr = false;
+	try {
+		Deflate.decompress(MemoryRange.allocate<u8>(0));
+	} catch (CompressionError e) {
+		defCompErr = true;
+	}
+	bool brCompErr = false;
+	try {
+		Brotli.decompress(Hex.decode("00"));
+	} catch (CompressionError e) {
+		brCompErr = true;
+	}
+	MemoryRange<u8> nulNameBytes = MemoryRange.allocate<u8>(3);
+	nulNameBytes[0] = 'a';
+	nulNameBytes[1] = 0;
+	nulNameBytes[2] = 'b';
+	bool gzNULErr = false;
+	try {
+		Gzip.compress("hi".toBytes(), string.fromBytes(nulNameBytes, 3));
+	} catch (InvalidArgumentError e) {
+		gzNULErr = true;
+	}
+	bool jsonNullOk = JSON.isNull(JSONValue.Null) && !JSON.isNull(JSONValue.Int(0)) && !JSON.isNull(JSONValue.Bool(false));
+	Console.print(f"polish:{brFmtErr && defCompErr && brCompErr && gzNULErr && jsonNullOk}");
+}
+
+class OptNode {
+	public i64 tag;
+	public OptNode(i64 tag) { self.tag = tag; }
+}
+
+/// Follows `state` with a function that keeps an object, closes that, and tells where the object was.
+WeakRef<OptNode> followAndClose(Bindings bindings, State<i64> state) {
+	OptNode node = OptNode(3);
+	WeakRef<OptNode> kept = WeakRef<OptNode>(node);
+	Binding following = bindings.add(() => { node.tag += state.value; });
+	following.close();
+	return kept;
+}
+
+@test void audit1Reactive() {
+	Test.prints(["cellbox:true", "reactive:true", "wc_sound:true"]);
+	// A Computed whose value can be null keeps null as a value.
+	State<bool> hasOpt = State(false);
+	Computed<i64?> optInt = Computed<i64?>(() => hasOpt.value ? i64(42) : null);
+	Computed<OptNode?> optObj = Computed<OptNode?>(() => hasOpt.value ? OptNode(7) : null);
+	bool optNullInit = optInt.value == null && optInt.peek() == null && optObj.value == null && optObj.peek() == null;
+	hasOpt.value = true;
+	OptNode? liveNode = optObj.value;
+	bool optPresent = optInt.value == 42 && liveNode != null && liveNode.tag == 7;
+	hasOpt.value = false;
+	bool optBackNull = optInt.value == null && optObj.value == null;
+	Console.print(f"cellbox:{optNullInit && optPresent && optBackNull}");
+
+	// A value that is worked out from others over two ways, one of them only at times, is worked out once for each change
+	// and never from old and new values together. A function that is closed keeps nothing.
+	Bindings bindings = Bindings();
+	State<bool> dFlag = State(false);
+	State<i64> dx = State(1);
+	Computed<i64> dMid1 = Computed(() => dx.value * 2);
+	Computed<i64> dMid2 = Computed(() => dMid1.value + 1);
+	Computed<i64> dJoin = Computed(() => dFlag.value ? (dx.value + dMid2.value) : dx.value);
+	bool glitchFree = true;
+	i64 leafRuns = 0;
+	Computed<i64> dLeaf = Computed(() => {
+		leafRuns += 1;
+		i64 xv = dx.value;
+		i64 jv = dJoin.value;
+		if (dFlag.peek() && jv != xv + (xv * 2 + 1)) {
+			glitchFree = false;
+		}
+		return jv * 10 + xv;
+	});
+	Vector<i64> leafSeen = Vector<i64>();
+	Binding showsLeaf = bindings.add(() => { leafSeen.push(dLeaf.value); });
+	dFlag.value = true;
+	bindings.runChanged();
+	leafRuns = 0;
+	dx.value = 5;
+	bindings.runChanged();
+	dx.value = 9;
+	bindings.runChanged();
+	showsLeaf.close();
+	bool dynDiamondOk = glitchFree && leafRuns == 2 && leafSeen.length == 4 && leafSeen[0] == 11 && leafSeen[2] == 165 && leafSeen[3] == 289;
+	WeakRef<OptNode> closedNode = followAndClose(bindings, dx);
+	dx.value = 10;
+	bool unregOk = closedNode.value == null && bindings.runChanged() == 0;
+
+	// A value that is only looked at with `peek` isn't followed, by a Computed or by the function that shows that.
+	State<i64> pSrc = State(10);
+	Computed<i64> pTwice = Computed(() => pSrc.value * 2);
+	i64 evalRuns = 0;
+	Computed<i64> evaluator = Computed(() => {
+		evalRuns += 1;
+		return pTwice.peek() + pSrc.peek();
+	});
+	Vector<i64> pSeen = Vector<i64>();
+	Binding showsEvaluator = bindings.add(() => { pSeen.push(evaluator.value); });
+	pSrc.value = 20;
+	bool peekOk = bindings.runChanged() == 0 && evalRuns == 1 && evaluator.value == 30 && pTwice.value == 40
+		&& pSeen.length == 1 && pSeen[0] == 30;
+	showsEvaluator.close();
+
+	// Audit #4 P1 #4: @send bulk MemoryRange operations (fill, tryFillRange, fillRange, tryCopyRange, copyRange, copyFrom).
+	Task<bool> mrTask = spawn(() => {
+		MemoryRange<u8> a = MemoryRange.allocate<u8>(8);
+		MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+		a.fill(3);
+		bool tfOk = a.tryFillRange(7, 2, 4);
+		a.fillRange(9, 6, 2);
+		bool tcOk = b.tryCopyRange(0, a, 2, 6);
+		b.copyRange(6, a, 0, 2);
+		MemoryRange<u8> c = MemoryRange.allocate<u8>(8);
+		c.copyFrom(b);
+		return tfOk && tcOk && c[0] == 7 && c[3] == 7 && c[4] == 9 && c[6] == 3 && c[7] == 3;
+	});
+	bool mrSendOk = mrTask.join();
+	Console.print(f"reactive:{dynDiamondOk && unregOk && peekOk && mrSendOk}");
+
+	// Audit #4/#5: WeightedCache onEvict fires strictly after internal commit (safe under throw and re-entrant put/remove/clear).
+	bool wcSoundOk = false;
+	{
+		WeightedCache<string, i64> wc1 = WeightedCache<string, i64>(8, (string k, i64 v) => {
+			throw StateError(f"evict:{k}:{v}");
+		});
+		wc1.put("a", 1, 4);
+		wc1.put("b", 2, 4);
+		bool threwInsert = false;
+		try {
+			wc1.put("c", 3, 4);
+		} catch (StateError e) {
+			threwInsert = e.message() == "evict:a:1";
+		}
+		bool afterInsertOk = threwInsert && !wc1.has("a") && wc1.has("b") && wc1.has("c")
+			&& wc1.peek("c") == 3 && wc1.length == 2 && wc1.totalWeight == 8 && wc1.evictions == 1;
+		bool threwUpdate = false;
+		try {
+			wc1.put("b", 22, 6);
+		} catch (StateError e) {
+			threwUpdate = e.message() == "evict:c:3";
+		}
+		bool afterUpdateOk = threwUpdate && wc1.has("b") && wc1.peek("b") == 22 && !wc1.has("c")
+			&& wc1.length == 1 && wc1.totalWeight == 6 && wc1.evictions == 2;
+
+		Vector<string> reentLog = Vector<string>();
+		WeightedCache<string, i64> wc2 = WeightedCache<string, i64>(10);
+		wc2.onEvict = (string k, i64 v) => {
+			reentLog.push(k);
+			if (k == "k1") {
+				wc2.put("reent", 99, 2);
+			} else if (k == "k2") {
+				wc2.remove("reent");
+			}
+		};
+		wc2.put("k1", 1, 3);
+		wc2.put("k2", 2, 3);
+		wc2.put("k3", 3, 3);
+		wc2.put("big", 800, 8);
+		bool reentOk = reentLog.length == 3 && reentLog[0] == "k1" && reentLog[1] == "k2" && reentLog[2] == "k3"
+			&& wc2.has("big") && wc2.peek("big") == 800 && !wc2.has("reent") && wc2.length == 1 && wc2.totalWeight == 8;
+		wc2.onEvict = null;
+
+		WeightedCache<string, i64> wc3 = WeightedCache<string, i64>(6);
+		wc3.onEvict = (string k, i64 v) => {
+			wc3.clear();
+		};
+		wc3.put("x", 1, 4);
+		wc3.put("y", 2, 4);
+		bool clearedOk = wc3.isEmpty && wc3.length == 0 && wc3.totalWeight == 0;
+		wc3.onEvict = null;
+		wc3.put("z", 7, 3);
+		bool reuseAfterClear = wc3.length == 1 && wc3.totalWeight == 3 && wc3.peek("z") == 7;
+
+		Vector<string> optIntLog = Vector<string>();
+		WeightedCache<string, i64?> wcOptInt = WeightedCache<string, i64?>(8, (string k, i64? v) => {
+			optIntLog.push(v == null ? f"{k}:null" : f"{k}:{v}");
+		});
+		wcOptInt.put("a", null, 4);
+		wcOptInt.put("b", 5, 4);
+		bool optIntPeekOk = wcOptInt.has("a") && wcOptInt.peek("a") == null && wcOptInt.peek("b") == 5;
+		wcOptInt.put("c", null, 4);
+		wcOptInt.put("d", 7, 8);
+		bool optIntOk = optIntPeekOk && wcOptInt.evictions == 3 && wcOptInt.peek("d") == 7
+			&& optIntLog.length == 3 && optIntLog[0] == "a:null" && optIntLog[1] == "b:5" && optIntLog[2] == "c:null";
+
+		Vector<string> optObjLog = Vector<string>();
+		WeightedCache<string, OptNode?> wcOptObj = WeightedCache<string, OptNode?>(8, (string k, OptNode? v) => {
+			optObjLog.push(v == null ? f"{k}:null" : f"{k}:{v.tag}");
+		});
+		wcOptObj.put("n1", null, 4);
+		wcOptObj.put("n2", OptNode(42), 4);
+		wcOptObj.put("n3", OptNode(99), 4);
+		wcOptObj.put("n2", null, 4);
+		wcOptObj.put("n4", null, 8);
+		bool optObjOk = wcOptObj.evictions == 3 && wcOptObj.has("n4") && wcOptObj.peek("n4") == null
+			&& optObjLog.length == 3 && optObjLog[0] == "n1:null" && optObjLog[1] == "n3:99" && optObjLog[2] == "n2:null";
+
+		wcSoundOk = afterInsertOk && afterUpdateOk && reentOk && clearedOk && reuseAfterClear && optIntOk && optObjOk;
+	}
+	Console.print(f"wc_sound:{wcSoundOk}");
+}
+
+class Point implements IHashable {
+	public i64 x;
+	public i64 y;
+	public Point(i64 x, i64 y) { self.x = x; self.y = y; }
+	public u64 hashCode() { return u64(self.x) * 1315423911 ^ u64(self.y); }
+	public bool operator ==(Point other) { return self.x == other.x && self.y == other.y; }
+}
+
+@test void mapO1HashIhashableAndSet() {
+	Test.prints(["1000", "1500", "true", "400", "k600", "1800", "hit", "4", "2", "1"]);
+	Map<string, i64> m = Map<string, i64>();
+	for (i64 i = 0; i < 1000; i += 1) {
+		m[f"k{i}"] = i * 3;
+	}
+	Console.print(m.length);
+	Console.print(m["k500"] || -1);
+	Console.print(m.has("k999"));
+	// Delete 600 keys to trigger compaction, check insertion order preserved!
+	for (i64 i = 0; i < 600; i += 1) {
+		m.remove(f"k{i}");
+	}
+	Console.print(m.length);
+	Console.print(m.keyAt(0));
+	Console.print(m.valueAt(0));
+	Map<Point, string> pm = Map<Point, string>();
+	pm[Point(3, 4)] = "hit";
+	Console.print(pm[Point(3, 4)] || "miss");
+	Set<i64> a = Set<i64>();
+	a.add(1); a.add(2); a.add(3);
+	Set<i64> b = Set<i64>();
+	b.add(2); b.add(3); b.add(4);
+	Console.print(a.unionWith(b).length);
+	Console.print(a.intersectWith(b).length);
+	Console.print(a.differenceWith(b).length);
+}
+
+@test void memoryRangeAsBytesReinterpretAndPin() {
+	Test.prints(["8", "10", "2", "true", "true", "true", "3"]);
+	Vector<u32> v = [0x04030201, 0x08070605];
+	bool pinned = false;
+	{
+		MemoryRange<u32> r = v.memoryRange();
+		MemoryRange<u8> bytes = r.asBytes();
+		Console.print(bytes.length);
+		Console.print(bytes[0] + bytes[1] + bytes[2] + bytes[3]);
+		MemoryRange<u32> back = bytes.reinterpret<u32>();
+		Console.print(back.length);
+		Console.print(back[1] == 0x08070605);
+		try {
+			v.push(9);
+		} catch (RangeOpenError err) {
+			pinned = true;
+		}
+		bool misalign = false;
+		try {
+			MemoryRange<u8> odd = bytes.subrange(1, 5);
+			odd.reinterpret<u32>();
+		} catch (InvalidArgumentError err) {
+			misalign = true;
+		}
+		Console.print(misalign);
+	}
+	Console.print(pinned);
+	v.push(9);
+	Console.print(v.length);
+}
+
+@test void phaseS0PreludeLimitsMathAndErgonomics() {
+	Test.prints(["limits:true", "cbrt:true", "clamp01:true", "sat:true", "ergo:true", "task:true"]);
+	// Prelude integer limit constants (no extra imports required)
+	bool limitsOk = I8_MIN == -128 && I8_MAX == 127 && U8_MAX == 255
+		&& I16_MIN == -32768 && I16_MAX == 32767 && U16_MAX == 65535
+		&& I32_MIN == -2147483648 && I32_MAX == 2147483647 && U32_MAX == 4294967295
+		&& I64_MIN == (-9223372036854775807 - 1) && I64_MAX == 9223372036854775807
+		&& U64_MAX == u64(18446744073709551615);
+	Console.print(f"limits:{limitsOk}");
+
+	// Math.cbrt (positive, negative, zero, -0.0, exact subnormal 27*2^-1050, inf, NaN)
+	f64 cPos = Math.cbrt(27.0);
+	f64 cNeg = Math.cbrt(-27.0);
+	f64 cZero = Math.cbrt(0.0);
+	f64 cNegZero = Math.cbrt(-0.0);
+	f64 cSub = Math.cbrt(Math.ldexp(27.0, -1050));
+	f64 expSub = Math.ldexp(3.0, -350);
+	bool cbrtOk = Math.abs(cPos - 3.0) < 1e-14
+		&& Math.abs(cNeg + 3.0) < 1e-14
+		&& cZero == 0.0 && (Math.f64ToBits(cNegZero) >> 63) == 1
+		&& Math.abs(cSub - expSub) <= expSub * 1e-14
+		&& Math.isInfinite(Math.cbrt(Math.inf())) && Math.cbrt(Math.inf()) > 0.0
+		&& Math.isInfinite(Math.cbrt(-Math.inf())) && Math.cbrt(-Math.inf()) < 0.0
+		&& Math.isNaN(Math.cbrt(Math.nan()));
+	Console.print(f"cbrt:{cbrtOk}");
+
+	// Math.clamp01<T : floating> (f32 and f64), NaN -> 0.0
+	f32 nan32 = f32(Math.nan());
+	bool clampOk = Math.clamp01(f32(-0.5)) == f32(0.0)
+		&& Math.clamp01(f32(0.25)) == f32(0.25)
+		&& Math.clamp01(f32(2.5)) == f32(1.0)
+		&& Math.clamp01(nan32) == f32(0.0)
+		&& Math.clamp01(f64(-1.0)) == 0.0
+		&& Math.clamp01<f64>(0.75) == 0.75
+		&& Math.clamp01(f64(5.0)) == 1.0
+		&& Math.clamp01(Math.nan()) == 0.0;
+	Console.print(f"clamp01:{clampOk}");
+
+	// Saturating integer arithmetic
+	bool satOk = Math.satAdd(I64_MAX, 10) == I64_MAX
+		&& Math.satAdd(I64_MIN, -10) == I64_MIN
+		&& Math.satAdd(100, -40) == 60
+		&& Math.satMul(I64_MAX, 2) == I64_MAX
+		&& Math.satMul(I64_MAX, -2) == I64_MIN
+		&& Math.satMul(I64_MIN, -1) == I64_MAX
+		&& Math.satMul(-7, 6) == -42
+		&& Math.satAddU64(U64_MAX, 5) == U64_MAX
+		&& Math.satAddU64(10, 20) == 30;
+	Console.print(f"sat:{satOk}");
+
+	// string.fromBytes 1-arg default, StringBuilder.appendBytes 1-arg, MemoryRange == / subrange, Map keys/values
+	MemoryRange<u8> hello = "hello world".toBytes();
+	string sAll = string.fromBytes(hello);
+	string sSub = string.fromBytes(hello, 5);
+	StringBuilder sb = StringBuilder();
+	sb.appendBytes(hello.subrange(6, 5));
+	MemoryRange<u8> worldA = hello.subrange(6, 5);
+	MemoryRange<u8> worldB = "world".toBytes();
+	MemoryRange<u8> other = "other".toBytes();
+	Map<string, i64> m = {"a": 1, "b": 2};
+	Vector<string> ks = m.keys();
+	Vector<i64> vs = m.values();
+	bool ergoOk = sAll == "hello world" && sSub == "hello" && sb.toString() == "world"
+		&& worldA == worldB && worldA != other
+		&& ks.length == 2 && ks[0] == "a" && ks[1] == "b"
+		&& vs.length == 2 && vs[0] == 1 && vs[1] == 2;
+	Console.print(f"ergo:{ergoOk}");
+
+	// Task propagates typed StateError cleanly from worker
+	Task<i64> t = spawn(() => 42);
+	i64 res = t.join();
+	Task<i64> tFail = spawn(() => {
+		throw StateError("worker boom");
+		return 0;
+	});
+	bool workerErr = false;
+	try { tFail.join(); } catch (StateError e) { workerErr = e.message() == "worker boom"; }
+	Console.print(f"task:{res == 42 && workerErr}");
+}
+
+@test void pureBtrcIeee754Math() {
+	Test.prints(["true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true"]);
+	Console.print(Math.abs(Math.exp(1.0) - Math.e()) < 1e-14);
+	Console.print(Math.abs(Math.log(Math.e()) - 1.0) < 1e-14);
+	Console.print(Math.abs(Math.pow(2.0, 10.0) - 1024.0) < 1e-11);
+	Console.print(Math.abs(Math.sin(Math.pi() / 6.0) - 0.5) < 1e-14);
+	Console.print(Math.abs(Math.cos(Math.pi() / 3.0) - 0.5) < 1e-14);
+	Console.print(Math.abs(Math.tan(Math.pi() / 4.0) - 1.0) < 1e-14);
+	Console.print(Math.abs(Math.atan(1.0) - Math.pi() / 4.0) < 1e-14);
+	Console.print(Math.abs(Math.asin(0.5) - Math.pi() / 6.0) < 1e-14);
+	Console.print(Math.abs(Math.acos(0.5) - Math.pi() / 3.0) < 1e-14);
+	Console.print(Math.floor(-1.2) == -2.0 && Math.ceil(-1.2) == -1.0 && Math.trunc(-1.8) == -1.0);
+	Console.print(Math.isNaN(Math.nan()) && Math.isInfinite(Math.inf()) && !Math.isFinite(Math.inf()));
+}
+
+class BoxedItem { public string label; public BoxedItem(string label) { self.label = label; } }
+
+@dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return Bytes.tryReadU24BE(buf, off); }
+
+@test void step19WeakrefJsonOptAnd24bitCodecs() {
+	Test.prints(["step19:true"]);
+	Vector<WeakRef<BoxedItem>> refs = [WeakRef<BoxedItem>(null)];
+	bool wrOk = refs[0].value == null;
+	{
+		BoxedItem item = BoxedItem("alpha");
+		refs.push(WeakRef(item));
+		refs[0] = refs[1];
+		wrOk = wrOk && refs[0].value.label == "alpha" && refs[1].value != null;
+	}
+	wrOk = wrOk && refs[0].value == null && refs[1].value == null;
+	JSONValue? absent = null;
+	Map<string, JSONValue>? fs = JSON.asObject(JSON.parse("{\"s\":\"hi\",\"i\":-7,\"f\":2.5,\"b\":true,\"a\":[1],\"o\":{},\"n\":null}"));
+	bool jsonOk = fs != null && JSON.asString(absent) == null && JSON.asInt(absent) == null && JSON.asNumber(absent) == null
+		&& JSON.asBool(absent) == null && JSON.asArray(absent) == null && JSON.asObject(absent) == null && !JSON.isNull(absent)
+		&& JSON.isNull(fs["n"]) && JSON.asString(fs["s"]) == "hi" && JSON.asInt(fs["i"]) == -7 && JSON.asNumber(fs["f"]) == 2.5
+		&& JSON.asBool(fs["b"]) == true && JSON.asArray(fs["a"]) != null && JSON.asObject(fs["o"]) != null && JSON.asString(fs["x"]) == null;
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(12);
+	Bytes.writeU24LE(buf, 0, u32(0x123456)); Bytes.writeU24BE(buf, 3, u32(0xABCDEF));
+	Bytes.writeI24LE(buf, 6, -8388608); Bytes.writeI24BE(buf, 9, -1);
+	ByteWriter bb = ByteWriter(); bb.writeI24LE(-12345); bb.writeI24BE(8388607); MemoryRange<u8> bbOut = bb.toMemoryRange();
+	bool c24Ok = Bytes.readU24LE(buf, 0) == u32(0x123456) && Bytes.readU24BE(buf, 3) == u32(0xABCDEF)
+		&& Bytes.readI24LE(buf, 6) == -8388608 && Bytes.readI24BE(buf, 9) == -1
+		&& readDspU24(buf.subrange(3, 3), 0) == u32(0xABCDEF) && readDspU24(buf.subrange(0, 2), 0) == null
+		&& readDspU24(buf, I64_MAX) == null && readDspU24(buf, I64_MAX - 1) == null && readDspU24(buf, -1) == null
+		&& Bytes.readI24LE(bbOut, 0) == -12345 && Bytes.readI24BE(bbOut, 3) == 8388607;
+	Console.print(f"step19:{wrOk && jsonOk && c24Ok}");
+}
+
+@test void stringAndBuilderRichOps() {
+	Test.prints([
+		"Hello, World!", "hello, world!", "HELLO, WORLD!", "3", "a::b::c", "baz bar baz", "ababab", "true", "true",
+		"true", "3", "3", "abc", "true", "true", "true", "true", "8",
+	]);
+	string s = "  Hello, World!  ";
+	Console.print(s.trim());
+	Console.print(s.trim().toLowerASCII());
+	Console.print(s.trim().toUpperASCII());
+	Console.print("alpha,beta,gamma".split(",").length);
+	Console.print(string.join("a-b-c".split("-"), "::"));
+	Console.print("foo bar foo".replace("foo", "baz"));
+	Console.print("ab".repeat(3));
+	Console.print("hello".startsWith("hel"));
+	Console.print("hello".endsWith("llo"));
+	Console.print("hello".contains("ell"));
+	Console.print("ababa".indexOf("ba", 2));
+	Console.print("ababa".lastIndexOf("ba"));
+	Console.print("a" + "b" + "c");
+	i64? p1 = "-9223372036854775808".parseI64();
+	i64? p2 = "9223372036854775808".parseI64();
+	u64? p3 = "18446744073709551615".parseU64();
+	f64? p4 = "-1.25e2".parseF64();
+	Console.print(p1 != null && p1 == -9223372036854775808);
+	Console.print(p2 == null);
+	Console.print(p3 != null && p3 == 18446744073709551615);
+	Console.print(p4 != null && Math.abs(p4 + 125.0) < 1e-12);
+	StringBuilder sb = StringBuilder();
+	sb.append("hi ");
+	sb.appendChar(0x1F600);
+	sb.appendByte(33);
+	Console.print(sb.toString().length);
+}
+
+class Item {
+	public i64 key;
+	public i64 order;
+	public Item(i64 key, i64 order) {
+		self.key = key;
+		self.order = order;
+	}
+}
+
+@test void vectorMutationsAndStableSort() {
+	Test.prints(["1,2,3,4,5", "5,1", "99", "99", "true", "3", "1", "true"]);
+	Vector<i64> v = [5, 1, 4, 2, 3];
+	v.sort();
+	Console.print(f"{v[0]},{v[1]},{v[2]},{v[3]},{v[4]}");
+	v.reverse();
+	Console.print(f"{v[0]},{v[4]}");
+	v.insert(2, 99);
+	Console.print(v[2]);
+	Console.print(v.removeAt(2));
+	Console.print(v.contains(4));
+	Console.print(v.indexOf(2));
+	i64? popped = v.pop();
+	Console.print(popped != null ? popped : -1);
+	// Stability test over >16 elements to exercise bottom-up merge pass.
+	Vector<Item> items = Vector<Item>(40);
+	for (i64 i = 0; i < 40; i += 1) {
+		items.push(Item(i % 4, i));
+	}
+	items.sortBy((a, b) => a.key - b.key);
+	bool stable = true;
+	for (i64 i = 1; i < items.length; i += 1) {
+		Item prev = items[i - 1];
+		Item cur = items[i];
+		if (prev.key > cur.key || (prev.key == cur.key && prev.order >= cur.order)) {
+			stable = false;
+		}
+	}
+	Console.print(stable);
+}

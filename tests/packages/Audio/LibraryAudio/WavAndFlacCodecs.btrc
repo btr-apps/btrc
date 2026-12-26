@@ -1,0 +1,83 @@
+//! Moved from test_stdlib_audio.TestLibraryAudio.
+
+import Library.Audio.FLACCodec;
+import Library.Audio.SampleFormat;
+import Library.Audio.WAVCodec;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+import Library.Testing.Test;
+
+bool expectWAVFail(MemoryRange<u8> raw) {
+	try { WAVCodec.decode(raw); return false; } catch (FormatError e) { return true; }
+}
+
+bool expectFLACFail(MemoryRange<u8> raw) {
+	try { FLACCodec.decode(raw); return false; } catch (FormatError e) { return true; }
+}
+
+@test void wavAndFlacCodecs() {
+	Test.prints(["true", "true", "true", "true", "true", "true"]);
+	// 1. WAV round-trip (I16, I24, F32, including 768 kHz high sample rate) + encapsulated WAVAudio + malformed rejection.
+	MemoryRange<f32> chL = MemoryRange.allocate<f32>(32);
+	MemoryRange<f32> chR = MemoryRange.allocate<f32>(32);
+	for (i64 i = 0; i < 32; i += 1) {
+		chL[i] = f32(Math.sin(Math.tau() * f64(i) / 32.0) * 0.75);
+		chR[i] = f32(Math.cos(Math.tau() * f64(i) / 32.0) * 0.5);
+	}
+	chL[0] = 0.0; chL[1] = 0.5; chL[2] = -0.5; chL[3] = -1.0;
+	Vector<MemoryRange<f32>> stereo = [chL, chR];
+
+	MemoryRange<u8> wav16 = WAVCodec.encode(WAVAudio(44100, SampleFormat.I16, stereo));
+	WAVAudio dec16 = WAVCodec.decode(wav16);
+	bool ok16 = dec16.sampleRate == 44100 && dec16.channels == 2 && dec16.frameCount == 32 && dec16.format == SampleFormat.I16;
+	for (i64 i = 0; i < 32; i += 1) {
+		if (Math.abs(f64(dec16.channelData[0][i] - chL[i])) > 0.0002 || Math.abs(f64(dec16.channelData[1][i] - chR[i])) > 0.0002) { ok16 = false; }
+	}
+	Console.print(ok16 && dec16.channelData[0][1] == 0.5 && dec16.channelData[0][3] == -1.0);
+
+	WAVAudio dec24 = WAVCodec.decode(WAVCodec.encode(WAVAudio(48000, SampleFormat.I24, stereo)));
+	WAVAudio dec32 = WAVCodec.decode(WAVCodec.encode(WAVAudio(768000, SampleFormat.F32, stereo)));
+	bool ok2432 = dec24.format == SampleFormat.I24 && dec32.format == SampleFormat.F32 && dec32.sampleRate == 768000;
+	for (i64 i = 0; i < 32; i += 1) {
+		if (Math.abs(f64(dec24.channelData[0][i] - chL[i])) > 0.000002
+			|| Math.f32ToBits(dec32.channelData[0][i]) != Math.f32ToBits(chL[i])
+			|| Math.f32ToBits(dec32.channelData[1][i]) != Math.f32ToBits(chR[i])) { ok2432 = false; }
+	}
+	Console.print(ok2432);
+
+	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(wav16.length); badMagic.copyFrom(wav16); badMagic[0] = u8(0x58);
+	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); Bytes.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
+	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); Bytes.writeU16LE(badCh, 22, u16(0));
+	Console.print(expectWAVFail(badMagic) && expectWAVFail(wav16.subrange(0, 20)) && expectWAVFail(hugeChunk) && expectWAVFail(badCh));
+
+	// 2. FLAC 16-bit & 24-bit round-trip + CRC/MD5/DoS validation.
+	MemoryRange<i32> pcmL = MemoryRange.allocate<i32>(2560);
+	MemoryRange<i32> pcmR = MemoryRange.allocate<i32>(2560);
+	for (i64 i = 0; i < 2560; i += 1) { pcmL[i] = i < 32 ? 1234 : i32(((i * 777) % 30000) - 15000); pcmR[i] = i32(-((i * 513) % 28000) + 14000); }
+	MemoryRange<u8> flacMulti = FLACCodec.encode(FLACAudio(48000, 16, [pcmL, pcmR]), 16);
+	FLACAudio fMulti = FLACCodec.decode(flacMulti);
+	bool flac16Ok = fMulti.sampleRate == 48000 && fMulti.channels == 2 && fMulti.bitsPerSample == 16 && fMulti.frameCount == 2560;
+	for (i64 i = 0; i < 2560; i += 1) { if (fMulti.channelPCM[0][i] != pcmL[i] || fMulti.channelPCM[1][i] != pcmR[i]) { flac16Ok = false; } }
+	Console.print(flac16Ok);
+
+	MemoryRange<i32> pcm24 = MemoryRange.allocate<i32>(16);
+	for (i64 i = 0; i < 16; i += 1) { pcm24[i] = i32((i - 8) * 500000); }
+	MemoryRange<u8> flac24Bytes = FLACCodec.encode(FLACAudio(96000, 24, [pcm24]), 16);
+	FLACAudio fDec24 = FLACCodec.decode(flac24Bytes);
+	Console.print(fDec24.bitsPerSample == 24 && fDec24.channelPCM[0][0] == -4000000 && fDec24.channelPCM[0][15] == 3500000);
+
+	MemoryRange<i32> badPCM = MemoryRange.allocate<i32>(4); badPCM[0] = 40000;
+	bool rejPCMRange = false; try { FLACAudio(48000, 16, [badPCM]); } catch (InvalidArgumentError e) { rejPCMRange = true; }
+	MemoryRange<u8> dosBuf = MemoryRange.allocate<u8>(flac24Bytes.length); dosBuf.copyFrom(flac24Bytes);
+	u64 origPacked = Bytes.readU64BE(dosBuf, 18);
+	Bytes.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
+	MemoryRange<u8> badSr = MemoryRange.allocate<u8>(flac24Bytes.length); badSr.copyFrom(flac24Bytes);
+	Bytes.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
+	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(flac24Bytes.length); badCrc.copyFrom(flac24Bytes);
+	badCrc[badCrc.length - 1] = badCrc[badCrc.length - 1] ^ u8(0xFF);
+	Console.print(rejPCMRange && expectFLACFail(dosBuf) && expectFLACFail(badSr) && expectFLACFail(badCrc));
+}

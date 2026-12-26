@@ -1,0 +1,33 @@
+//! Moved from test_generic_classes.TypeArguments.
+
+import Library.Testing.Test;
+
+class Plain<T> {
+	public T value;
+
+	public Plain(T value) {
+		self.value = value;
+	}
+
+	public Plain<Plain<T>> nested() {
+		return Plain<Plain<T>>(Plain<T>(self.value));
+	}
+
+	public Plain<U> other<U>(U a) {
+		var made = Plain<U>(a);
+		return made;
+	}
+
+	public Plain<Plain<U>> both<U>(U a) {
+		return self.other<Plain<U>>(self.other<U>(a));
+	}
+}
+
+/// The two calls need two instances of nested. The last result's virtual table needs no third one.
+@test void aTypeArgumentCanBeATypeParameterOfTheFunctionItIsWrittenIn2() {
+	Test.prints(["5", "1.5", "5"]);
+	Plain<i64> plain = Plain(5);
+	Console.print(plain.nested().nested().value.value.value);
+	Console.print(plain.both<f64>(1.5).value.value);
+	Console.print(plain.both(plain).value.value.value);
+}

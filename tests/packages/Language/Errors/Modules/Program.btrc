@@ -1,0 +1,10 @@
+//! Moved from test_language.Errors.
+
+import LanguageTests.Errors.Modules.Geometry;
+import Library.Testing.Test;
+
+/// A function without `public` is for its package: test_packages.py has what another package sees.
+@test void modules() {
+	Test.prints(["1"]);
+	Console.print(hidden(1));
+}

@@ -271,6 +271,13 @@ public class StateError extends Error {
 	}
 }
 
+/// Work that ended before it was done because nobody needs it any more. See `Progress`.
+public class CanceledError extends Error {
+	@send public CanceledError(string text = "canceled") {
+		super(text);
+	}
+}
+
 /// Thrown when parsing structured text or binary data fails.
 public class FormatError extends Error {
 	public FormatError(string text = "invalid format") {

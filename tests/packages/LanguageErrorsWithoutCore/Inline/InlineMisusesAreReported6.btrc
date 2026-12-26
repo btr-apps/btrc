@@ -1,0 +1,9 @@
+//! Moved from test_inline.Inline.
+
+class A {
+	@inline public i64 x { get; set; } = 0; // 2: error E0122: '@inline' is for a function or property with a body
+}
+
+void inlineMisusesAreReported6() {
+	Console.print(true);
+}

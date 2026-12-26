@@ -1,0 +1,9 @@
+//! Moved from test_tuples.Tuples.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors5() {
+	(void, i64) bad = (1, 2); // 2: error E0102: '(void, i64)' is no type: void has no values
+}

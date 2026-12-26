@@ -1,0 +1,42 @@
+//! Moved from test_arc_weak.WeakCaptures.
+
+import Library.Testing.Test;
+
+class Button {
+	public Function<void()>? onClick = null;
+	public Button() {}
+	public void click() {
+		Function<void()>? run = self.onClick;
+		if (run != null) { run(); }
+	}
+	~Button() { Console.print("button ends"); }
+}
+
+class View {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public View() {}
+	public void count() { self.clicks += 1; Console.print(self.clicks); }
+	~View() { Console.print("view ends"); }
+
+	public Function<void()> dropper(Vector<View> views) {
+		return () => {
+			View? me = @weak(self);
+			if (me == null) { return; }
+			me.count();
+			views.clear();
+			Console.print(f"still {me.clicks}");
+		};
+	}
+}
+
+/// `me` keeps the view until the lambda has returned, although the lambda drops the last other reference to it.
+@test void anObjectThatEndsWhileTheLambdaRuns() {
+	Test.prints(["1", "still 1", "view ends", "button ends", "after", "button ends"]);
+	Vector<View> views = [View()];
+	Button button = Button();
+	button.onClick = views[0].dropper(views);
+	button.click();
+	button.click();
+	Console.print("after");
+}

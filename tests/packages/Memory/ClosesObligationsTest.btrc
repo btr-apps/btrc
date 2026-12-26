@@ -1,0 +1,67 @@
+//! Moved from test_closes.ClosesObligations.
+
+import Library.Testing.Test;
+
+class GPUFence {
+    public i64 id;
+    public GPUFence(i64 id) { self.id = id; }
+    @noThrow public i64 tag() { return self.id; }
+    @closes @noThrow public void wait(i64 ms) { i64 x = ms; }
+    @closes @noThrow public void close() {}
+    @closes @noThrow public void finish() { self.close(); }
+}
+
+@noThrow GPUFence openFence(i64 id) { return GPUFence(id); }
+
+@noThrow GPUFence? maybeFence(bool ok, i64 id) { return ok ? GPUFence(id) : null; }
+
+void mayFail(bool fail) { if (fail) { throw Error("boom"); } }
+
+@noThrow void safeStep(GPUFence f) { i64 t = f.tag(); }
+
+class Holder {
+    public GPUFence? saved = null;
+    public Holder() {}
+}
+
+@noThrow void adopt(@closes GPUFence f) {
+    f.close();
+}
+
+@noThrow GPUFence passThrough() {
+    var f = openFence(5);
+    safeStep(f);
+    return f;
+}
+
+@test void validCloseWaitReturnStoreOptionalAndTryFinally() {
+	Test.prints(["1", "2", "3", "4", "5", "6", "7", "done"]);
+	var f1 = openFence(1);
+	Console.print(f1.tag());
+	f1.close();
+	var f2 = openFence(2);
+	Console.print(f2.tag());
+	f2.wait(100);
+	var f3 = openFence(3);
+	Console.print(f3.tag());
+	f3.finish();
+	f1 = openFence(4);
+	Console.print(f1.tag());
+	adopt(f1);
+	var f5 = passThrough();
+	Console.print(f5.tag());
+	f5.close();
+	var h = Holder();
+	var f6 = openFence(6);
+	h.saved = f6;
+	Console.print(f6.tag());
+	GPUFence? opt = null;
+	if (true) { opt = maybeFence(true, 7); }
+	if (opt != null) { Console.print(opt.tag()); opt.close(); }
+	var opt2 = maybeFence(false, 8);
+	opt2?.close();
+	var f9 = openFence(9);
+	try { mayFail(false); } finally { f9.close(); }
+	openFence(10).close();
+	Console.print("done");
+}

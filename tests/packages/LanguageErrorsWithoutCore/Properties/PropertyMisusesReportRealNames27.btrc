@@ -1,0 +1,9 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	@set public void x(i64 a, i64 b) {} // 2: error E0122: '@set' is for an object property void setter with one parameter
+}
+
+void propertyMisusesReportRealNames27() {
+	Console.print(true);
+}
