@@ -457,7 +457,7 @@ void main() {
 	bool calls = Runtime.arg(1) == "client";
 	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
 	// What the client's handshake may take, in milliseconds.
-	i32 limit = i32(Runtime.arg(3).parseI64() || 10000);
+	i32 limit = i32(Runtime.arg(3).parseI64() || 0);
 	ChannelPairing attempt = ChannelPairing(identity(calls ? 1 : 2));
 	i64 start = Clock.monotonicNanos();
 	try {
@@ -516,9 +516,18 @@ class TestChannelStream(LimitsTestCase):
         """
         sent = bytearray()
         with socket.create_server(("127.0.0.1", 0)) as listener:
+            listener.settimeout(KILL_AFTER)
+
             def start(role: str) -> tuple[subprocess.Popen[str], socket.socket]:
-                process = subprocess.Popen([self.executable, role, str(listener.getsockname()[1])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                return process, listener.accept()[0]
+                process = subprocess.Popen([self.executable, role, str(listener.getsockname()[1]), "10000"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    wire = listener.accept()[0]
+                except TimeoutError:
+                    ended = process.poll()
+                    process.kill()
+                    self.fail(f"the {role} never came. Its exit status is {ended}, and it said {process.communicate()}")
+                wire.settimeout(KILL_AFTER)
+                return process, wire
             server, to_server = start("server")
             client, to_client = start("client")
 
