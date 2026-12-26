@@ -373,7 +373,10 @@ class EditorServer(unittest.TestCase):
             """What the program says and the server says of it, until all that is wanted has come."""
             said = []
             while not all(any(each in line for line in said) for each in wanted):
-                message = editor.next()[1]
+                try:
+                    message = editor.next()[1]
+                except AssertionError as error:
+                    raise AssertionError(f"{error}: {wanted} instead of {said}") from None
                 if message.get("method") == "$/progress":
                     said.append(message["params"]["value"].get("message", ""))
                 elif message.get("method") == "window/logMessage":
