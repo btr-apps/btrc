@@ -154,7 +154,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.session = session;
 		if (session != null) {
 			GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
-			session.gestures.doubleClickNanos = i64(g_object_get_number(settings, "gtk-double-click-time")) * NANOS_IN_A_MILLISECOND;
+			session.gestures.doubleClickNanos = i64(numberOf(settings, "gtk-double-click-time")) * NANOS_IN_A_MILLISECOND;
 		}
 		self.followWindow(false);
 	}

@@ -182,7 +182,7 @@ class GtkLooks {
 		bool isStrong = mode == ThemeMode.HighContrast;
 		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
 		if (Gtk.isAtLeast(GTK_CONTRAST_MINOR)) {
-			g_object_set_number(settings, "gtk-interface-contrast", code(isStrong ? GTK_INTERFACE_CONTRAST_MORE() : GTK_INTERFACE_CONTRAST_NO_PREFERENCE()));
+			setChoice(settings, "gtk-interface-contrast", isStrong ? GTK_INTERFACE_CONTRAST_MORE() : GTK_INTERFACE_CONTRAST_NO_PREFERENCE());
 		}
 		if (Gtk.hasAdwaita()) {
 			GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
@@ -190,9 +190,9 @@ class GtkLooks {
 				adw_style_manager_set_color_scheme(manager, code(isDark ? ADW_COLOR_SCHEME_FORCE_DARK() : ADW_COLOR_SCHEME_FORCE_LIGHT()));
 			}
 		} else if (Gtk.isAtLeast(GTK_CONTRAST_MINOR)) {
-			g_object_set_number(settings, "gtk-interface-color-scheme", code(isDark ? GTK_INTERFACE_COLOR_SCHEME_DARK() : GTK_INTERFACE_COLOR_SCHEME_LIGHT()));
+			setChoice(settings, "gtk-interface-color-scheme", isDark ? GTK_INTERFACE_COLOR_SCHEME_DARK() : GTK_INTERFACE_COLOR_SCHEME_LIGHT());
 		} else {
-			g_object_set_flag(settings, "gtk-application-prefer-dark-theme", isDark ? 1 : 0);
+			setFlag(settings, "gtk-application-prefer-dark-theme", isDark);
 		}
 		GtkObject? before = self.contrast;
 		self.contrast = isStrong ? before || GtkLooks.add(contrastSheet()) : null;

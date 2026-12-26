@@ -22,6 +22,33 @@ GtkObject need(GtkObject? made, string what) {
 	return i32(constant);
 }
 
+/// How large a `GValue` is on every system at most: its type, and two places of eight bytes.
+const u64 VALUE_SIZE = 24;
+
+/// What `property` of `object` is now. GObject gives an empty value the type of the property.
+GtkValue propertyOf(GtkObject object, string property) {
+	GtkValue value = g_value_make(VALUE_SIZE);
+	g_object_get_property(object, property, value);
+	return value;
+}
+
+i32 numberOf(GtkObject object, string property) {
+	return g_value_get_int(propertyOf(object, property));
+}
+
+/// Gives `property` one of the values of its enum.
+void setChoice(GtkObject object, string property, i64 choice) {
+	GtkValue value = propertyOf(object, property);
+	g_value_set_enum(value, code(choice));
+	g_object_set_property(object, property, value);
+}
+
+void setFlag(GtkObject object, string property, bool isOn) {
+	GtkValue value = propertyOf(object, property);
+	g_value_put_flag(value, isOn ? 1 : 0);
+	g_object_set_property(object, property, value);
+}
+
 enum GtkProblem : i32 { NotTried = 0, None = 1, NoLibrary = 2, TooOld = 3, NoDisplay = 4 }
 
 /// GTK in this program. It's opened once, when the first window, backend or service asks for it.

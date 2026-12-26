@@ -445,7 +445,7 @@ symbols = [
 	"gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version", "gtk_get_micro_version",
 	"g_main_context_iteration", "g_main_context_wakeup", "g_source_remove", "g_set_prgname",
 	"g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect", "g_value_set_boolean",
-	"g_object_set_flag", "g_object_set_number", "g_object_set_text", "g_object_get_number",
+	"g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_make", "g_value_set_enum", "g_value_put_flag",
 	"g_bytes_new", "g_list_model_get_n_items", "g_list_model_get_object", "g_list_store_new", "g_list_store_append",
 	"g_file_new_for_path", "g_file_get_path",
 	"g_menu_new", "g_menu_append_section", "g_menu_append_submenu", "g_menu_append_item", "g_menu_item_new",
@@ -550,6 +550,7 @@ retain = "g_object_ref_sink"
 release = "g_object_unref"
 
 [native.bindings.resources]
+GtkValue = { types = ["GValue"], release = "g_free" }
 GtkClosure = { types = ["GClosure"], retain = "g_closure_ref", release = "g_closure_unref" }
 GtkVariant = { types = ["GVariant"], retain = "g_variant_ref_sink", release = "g_variant_unref" }
 GtkBytes = { types = ["GBytes"], release = "g_bytes_unref" }
@@ -620,10 +621,8 @@ g_closure_new_simple = { thread = "ui", parameters = { data = "null" } }
 g_signal_connect_closure = { parameters = { instance = "handle:GtkObject" } }
 g_signal_handler_disconnect = { parameters = { instance = "handle:GtkObject" } }
 g_value_set_boolean = { thread = "ui", parameters = { value = "view:ForeignWriteView" } }
-g_object_set_flag = { of = "g_object_set", variadic = ["gboolean", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
-g_object_set_number = { of = "g_object_set", variadic = ["int", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
-g_object_set_text = { of = "g_object_set", variadic = ["const char *", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
-g_object_get_number = { of = "g_object_get", variadic = ["int *", "void *"], parameters = { object = "handle:GtkObject", arg2 = "out", arg3 = "null" } }
+g_value_make = { of = "g_malloc0", thread = "ui", result = "handle:GtkValue" }
+g_value_put_flag = { of = "g_value_set_boolean" }
 g_list_model_get_object = { result = "owned" }
 g_list_store_new = { thread = "ui", result = "owned" }
 g_list_store_append = { parameters = { item = "handle:GtkObject" } }
