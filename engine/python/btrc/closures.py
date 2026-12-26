@@ -221,7 +221,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
 def settle(checker, value: Core, type: str) -> tuple | None:
     """Gives an expression that has no type yet the one that is expected, or one that a @coercion feature makes it
     from, which it then returns with its types."""
-    if value.category is None or value.category in checker.types[type].categories or checker.other(value, type):
+    if value.category is None or value.category in checker.types[type].categories or checker.can_be(value, type):
         checker.infer(value, type)
         return None
     if (found := checker.through(type, value.category, value.word)) is None:

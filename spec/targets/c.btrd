@@ -390,7 +390,7 @@ irreducible defaultParameter;
 irreducible omittedArgument;
 
 // A module's constant is a macro, so that C takes it wherever it takes a number.
-@when(T, tuple, tagged) @emit("", declarations = "#define {name} ({value})")
+@when(T, tagged) @emit("", declarations = "#define {name} ({value})")
 irreducible constant;
 
 @emit("", declarations = "#define {name} (({type}){value})")
@@ -456,7 +456,7 @@ irreducible declare;
 irreducible declareInferred;
 @emit("{type} const {name} = {value};", kept = "{name} = {value};", declared = "{type} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
 irreducible declareConstant;
-@emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
+@emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}", init = "{{ {first.init}, {second.init}{rest.init+:, } }}")
 irreducible tupleLiteral;
 @emit("", declare = "", assign = "")
 irreducible discard;
@@ -616,17 +616,18 @@ irreducible asVariant;
 	helpers = "static inline {To} btrc__to__{To}__(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
 irreducible narrow;
 
-@when(T, object, address, closure) @emit("NULL") @include("stddef.h")
+@when(T, object, address, closure) @emit("NULL", init = "NULL") @include("stddef.h")
 irreducible missing;
-@when(T, spare) @emit("{T.spare}")
+@when(T, spare) @emit("{T.spare}", init = "{T.spare}")
 irreducible missing;
 @when(T, void) @emit("(void)0")
 irreducible missing;
-@emit("({Optional<T>}){{ .present = false }}") @include("stdbool.h")
+@emit("({Optional<T>}){{ .present = false }}", init = "{{ .present = false }}") @include("stdbool.h")
 irreducible missing;
-@when(T, object, address, closure, spare, void) @emit("{value}")
+@when(T, object, address, closure, spare, void) @emit("{value}", init = "{value.init}")
 irreducible present;
-@emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")
+@emit("({Optional<T>}){{ .value = {value}, .present = true }}", init = "{{ .value = {value.init}, .present = true }}")
+@include("stdbool.h")
 irreducible present;
 @when(T, object, address, closure, spare) @emit("{value}")
 irreducible unwrap;

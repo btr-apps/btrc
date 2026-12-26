@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, layout, lengths, lowering, parts, promises
+from . import arguments, closures, intervals, layout, lengths, lowering, parts, promises
 from .flow_analysis import Flow, outermost, returns, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -63,7 +63,7 @@ class Checker(Flow):
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
 
-    measure = lengths.measure
+    measure, can_be, exact = lengths.measure, lengths.can_be, intervals.exact
 
     def declaration(self, tree: list) -> Core:
         self.root_tree, self.root_exp = tree, Expansion(0, None, [], None, {})

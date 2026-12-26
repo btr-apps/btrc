@@ -92,6 +92,12 @@ def settled_default(language: Language, node: list) -> str | None:
         else None
 
 
+def is_literal(language: Language, node: list) -> bool:
+    """Whether a default value is a number or a text in quotes, or a word such as `true`: it can stand at the call."""
+    takes = {each.takes for each in language.grammar.patterns[node[1]][0].parameters}
+    return takes <= {"Number", "Character", "String"} and settled_default(language, node) == ""
+
+
 def imported(path: str):
     """The names that the modules which a module can use declare, and what is harmless of those and of its own."""
     [scope] = yield [("scope", path)]

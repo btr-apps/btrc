@@ -210,7 +210,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 [given] = [c for p, c in parameters if p.takes == "value"]
                 found.setdefault("constants", []).append(settled_default(language, given))
                 if given[0] == NODE and any(p.has("place") for p in language.grammar.patterns[given[1]][0].parameters):
-                    found.setdefault("placed", {})[str(found["defaults"][-1])] = given[1]
+                    found.setdefault("placed", {})[str(found["defaults"][-1])] = [given[1]]
             found.get("names", []).append(child[2])
         for inherits in ("extends", "underlying"):
             if parameter.has(inherits) and types[parameter.of]:
@@ -372,6 +372,8 @@ def mentioned(language: Language) -> list[list[tuple]]:
                     names |= {(position, each, -1) for each in LOOKED_UP.get(parameter.kind, ())}
                 elif parameter.has("memberOf") and parameter.kind in ("Field", "Function"):
                     names.add((position, "Member", -1))
+        if overloads[0] is language.reads:  # by itself a name is a variable, or a type parameter's length
+            names = {each for each in names if each[1] != TYPE}
         found.append(sorted(names))
     return found
 

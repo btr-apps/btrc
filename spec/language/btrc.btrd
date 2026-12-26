@@ -217,8 +217,8 @@ T omittedArgument<T>(Function<T> owner, Number index);
 /// const string NAME = "kick";
 /// ```
 ///
-/// Arrays and structs of numbers and texts can be constants too. All of it is in the program, so reading one makes nothing.
-/// The value can have other constants in it, in any order, but not the constant itself.
+/// Arrays, structs, tuples and optionals of numbers and texts can be constants too. All of it is in the program, so
+/// reading one makes nothing. The value can have other constants in it, in any order, but not the constant itself.
 @irreducible("const type name = value;")
 Declaration constant<T>(Type<T> type, @declares @immutable Variable<T> name, T value);
 
@@ -458,7 +458,8 @@ Statement expressionStatement<T>(T value);
 @irreducible("var name = value;")
 Statement declareInferred<T>(@declares Variable<T> name, @retains T value);
 
-/// A variable that is never assigned again.
+/// A variable that is never assigned again. One that is a whole number known when the program is built can be a length
+/// and a `case` too: `const i64 count = 3; f32[count] taps = [0; count];`.
 @irreducible("const type name = value;")
 Statement declareConstant<T>(Type<T> type, @declares @immutable Variable<T> name, @retains T value);
 

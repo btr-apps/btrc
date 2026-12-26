@@ -684,7 +684,7 @@ void main() {
                 "enum Color : i32 { Red = 0, Green = 1 }\n"
                 "const f32x2 BASE_V = f32x2(1.5, 2.5);\n"
                 "const i64 SCALAR_K = (1 + 2) * 3 - 4;\n"
-                "struct Pt { public i64 x; public i64 y; }\n"
+                "struct Pt { public i64 x; public i64 y = 4; }\n"
                 "struct GoodStatic {\n"
                 "\tpublic static i64 a = SCALAR_K;\n"
                 "\tpublic static bool b = true && !false;\n"
@@ -697,7 +697,7 @@ void main() {
                 "\tpublic static f32x2 v = BASE_V;\n"
                 "\tpublic static f32x4 v4 = f32x4(1.0);\n"
                 "\tpublic static f32x4x4 m4 = f32x4x4(1.0);\n"
-                "\tpublic static Pt pt = Pt(3, 4);\n"
+                "\tpublic static Pt pt = Pt(3);\n"
                 "}\n"
                 "void main() {\n"
                 "\tf32x4 sum = f32x4(1.0) + f32x4(2.0);\n"
@@ -716,7 +716,7 @@ void main() {
                 ("dot", "struct S { public static f32 d = dot(f32x2(1.0, 2.0), f32x2(3.0, 4.0)); }\n"),
                 ("sqrt", "struct S { public static f32 s = sqrt(4.0); }\n"),
                 ("ternary_struct", "struct P { public i64 x; }\nstruct S { public static P p = true ? P(1) : P(2); }\n"),
-                ("default_arg", "struct P { public i64 x = 1; public i64 y = 2; }\nstruct S { public static P p = P(10); }\n"),
+                ("default_arg", "i64 two() { return 2; }\nstruct P { public i64 x = 1; public i64 y = two(); }\nstruct S { public static P p = P(10); }\n"),
                 ("const_vec_alias",
                  "const f32x4 V2 = f32x4(1.0) + f32x4(2.0);\nstruct S { public static f32x4 g = V2; }\n"),
                 ("const_eq_alias",

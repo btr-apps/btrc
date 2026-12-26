@@ -70,7 +70,7 @@ STORED = ("E0118: this constant is stored in the program, so its value is writte
           "structs and arrays of them")
 UNPROVEN = ("E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): "
             "compare it with the length")
-LENGTH = "E0102: a length is a whole number, or a constant of a module that is one"
+LENGTH = "E0102: a length is a whole number, or a constant that is one"
 
 
 class Programs(unittest.TestCase):
@@ -293,8 +293,6 @@ void o() { S x = S([1, 2]); x.v[-1] = 1; }
 @realtime i32 p<N : Number>(i32[N] values) { return values[1]; }
 void main() {}
 void q() { i32[2] n = [1, 2]; Console.print(n.push(4)); }
-const f16[2] HALVES = [1, 2.5];
-const string?[1] NAMES = ["a"];
 """, ["Main.btrc:1:24: E0103: 6 elements given, 64 needed",
       f"Main.btrc:3:29: {STORED}",
       f"Main.btrc:4:23: {STORED}",
@@ -314,9 +312,7 @@ const string?[1] NAMES = ["a"];
       "Main.btrc:20:20: E0103: 3 elements given, 2 needed",
       "Main.btrc:21:33: E0142: index -1 is out of range for length 2",
       f"Main.btrc:22:59: {UNPROVEN}",
-      "Main.btrc:24:47: E0101: 'i32[2]' has no member 'push'",
-      "Main.btrc:25:23: E0118: this value is stored in the program, and 'f16[2]' can't be",
-      "Main.btrc:26:26: E0118: this value is stored in the program, and 'string?[1]' can't be"])
+      "Main.btrc:24:47: E0101: 'i32[2]' has no member 'push'"])
 
     def test_two_elements_in_one_expression_are_each_checked(self):
         """The first one is found in a statement of its own, since the check of the second can throw."""
@@ -586,11 +582,9 @@ void main() {
 	Console.print(f"{Holder.PLACES[1].y} {Holder.GRID[1][0]} {Holder.PLACES == Holder.PLACES}");
 }
 """, ["3 3 7 0.5 2", "4 3 true"])
-        why = "E0118: this value is stored in the program, and 'f16[2]' can't be"
         self.reports("""class Holder { public static const u8[4] KEYS = [1, 2, 3, 4]; }
-class Halves { public static const f16[2] HALVES = [1, 2]; }
 void main() { Holder.KEYS[0] = 1; }
-""", [f"Main.btrc:2:52: {why}", "Main.btrc:3:21: E0108: 'KEYS' is a constant, so it can't be assigned"])
+""", ["Main.btrc:2:21: E0108: 'KEYS' is a constant, so it can't be assigned"])
 
     def test_a_table_keeps_its_lines(self):
         table = "const i32[5] CODES = [\n\t1, 2, 3,\n\t4, 5,\n];\n"

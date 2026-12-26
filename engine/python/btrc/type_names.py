@@ -182,8 +182,14 @@ class TypeCode:
                            f"{'.'.join(name.split('.')[:2])} does")
 
     def length(self, child: list, expansion: Expansion) -> str:
-        """The number of a constant in type code, or the name of a type parameter that stands for a number."""
-        return expansion.arguments[child[1]].text if child[0] == PARAMETER else self.qualified_type(child[2], expansion)
+        """The number of a constant in type code, or the name of a type parameter that stands for one."""
+        if child[0] == PARAMETER:
+            return expansion.arguments[child[1]].text
+        if (own := self.table.local(word := Word(child[2], child[1], expansion))) is None:
+            return self.qualified_type(child[2], expansion)
+        if own.const_value is None:
+            raise CheckError(word, "E0102", no_length(word.text, word.text))
+        return str(own.const_value)
 
     def leaf(self, child: list, expansion: Expansion) -> str:
         """A name in type code: a type, or a generic type. In a shorthand's body it can be the

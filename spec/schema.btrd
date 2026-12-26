@@ -533,8 +533,9 @@ annotation virtual;
 annotation constant;
 
 /// A number that no program writes: how many values the program wrote for the named parameter
-/// that repeats, how many UTF-8 bytes the named `String` has, or how many elements the named
-/// expression has, whose type has that number as a type argument.
+/// that repeats, how many UTF-8 bytes the named `String` has, how many elements the named
+/// expression has, whose type has that number as a type argument, or the number that the named
+/// `TypeName` stands for, which is a type parameter such as `N : Number`.
 @on(Number) @takes(1)
 annotation count;
 

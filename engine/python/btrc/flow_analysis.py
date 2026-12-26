@@ -23,7 +23,7 @@ from .inference import Core
 from .loader import TYPE, VALUE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
-from .reader import Parameter
+from .reader import LENGTH, Parameter
 from .symbol_table import CheckError, Expansion, Local, Word, resolved
 from .type_names import constant
 
@@ -360,16 +360,17 @@ class Flow(Members):
                             0 if variable(target) else -1])
 
     def filter_overloads(self, over: list, pattern: int, given: list) -> tuple:
-        """Partitions overloads into fast-matching and generic-head-mismatched groups."""
-        heads = self.language.pattern_heads[pattern]
-        if not heads or len(over) != len(heads):
+        """Partitions overloads into fast-matching and generic-head-mismatched groups. A name is a variable, or else
+        the length that a type parameter stands for."""
+        if over and over[0][0] is self.language.reads:
+            named = isinstance(given[0], Word) and self.types.get(self.table.type_names.get(given[0].text))
+            return (over[:1], over[1:]) if named and LENGTH in named.categories else (over[:1],)
+        if not (heads := self.language.pattern_heads[pattern]) or len(over) != len(heads):
             return (over,)
-        fast, rest = [], []
-        for item, h in zip(over, heads):
-            other = any(isinstance(g := given[p], Core) and (
-                not g.type.startswith(pf) if g.type else g.category is not None and g.category not in cats)
-                for p, pf, cats in h)
-            (rest if other else fast).append(item)
+        others = [any(isinstance(g := given[p], Core) and (
+            not g.type.startswith(pf) if g.type else g.category is not None and g.category not in cats)
+            for p, pf, cats in h) for h in heads]
+        fast, rest = ([each for each, other in zip(over, others) if other is late] for late in (False, True))
         return (fast, rest) if fast and rest else (over,)
 
 

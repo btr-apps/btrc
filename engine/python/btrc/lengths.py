@@ -14,11 +14,12 @@ from .symbol_table import CheckError, Word
 
 def count_of(core: Core, parameter: Parameter) -> Word:
     """The number for a @count parameter: how many items repeated, how many UTF-8 bytes a `String`
-    parameter has, or the length in an expression's type. One that is a type parameter takes that length."""
+    parameter has, or the length in an expression's type, or the one that a name stands for. One that is a type
+    parameter takes that length."""
     other = next(i for i, each in enumerate(core.feature.parameters)
                  if each.name == str(parameter.annotation("count").values[0]))
     value = core.values[other]
-    if isinstance(value, Core):
+    if isinstance(value, Core) or core.feature.parameters[other].takes == "TypeName":
         text = core.types.get(parameter.of)
         if text is None:
             raise CheckError(value.word, "E0103", "the length of this isn't known: put it in a variable first", False)
@@ -47,6 +48,12 @@ def measure(checker, core: Core, wanted: str, value: Core) -> None:
                 elif own not in found.types:  # an array of arrays: the first one has the length of all
                     for first in [item for items in found.values if isinstance(items, list) for item in items][:1]:
                         measure(checker, core, each, first)
+
+
+def can_be(checker, value: Core, type: str) -> bool:
+    """Whether an overload that wasn't chosen makes this type, for each side of a `flag ? [1, 2] : [3, 4]`."""
+    sides = [each for wanted, each in value.deferred if wanted == value.pending and isinstance(each, Core)]
+    return all(can_be(checker, each, type) for each in sides) if sides else checker.other(value, type) is not None
 
 
 def check_index(checker, node: Core, env: Env) -> None:

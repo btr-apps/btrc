@@ -17,6 +17,7 @@ from .lexer import unescape
 from .loader import split
 from .reader import PLACE
 from .symbol_table import CheckError, Local, UserType, Word
+from .type_text import STEPS
 
 FLIP = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq"}
 SWAP = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
@@ -40,6 +41,45 @@ def named_value(constant) -> int | str | None:
         return None
     constant.asked = True
     return constant.const_value
+
+
+def step(node: Core) -> tuple[str, list]:
+    """What @bounds calls the step that an expression is, and what it takes."""
+    if (parts := call_parts(node)) is not None and (shorthand := next((
+            each.expansion.feature for each in node.values if isinstance(each, Word)), None)) is not None:
+        return shorthand.bounds, parts[3]  # a / b stands for a call, since it can throw
+    return node.feature.bounds, node.values
+
+
+def without_calls(checker, value):
+    """A constant's value, with the number in place of each division of constants, which would be a call."""
+    if isinstance(value, list):
+        return [without_calls(checker, each) for each in value]
+    if not isinstance(value, Core) or value.values is None:
+        return value
+    if call_parts(value) is None or (found := exact(checker, value)) is None:
+        value.values = [without_calls(checker, each) for each in value.values]
+        return value
+    return literal(checker, value, found)
+
+
+def literal(checker, value: Core, number: int) -> Core:
+    """A number in place of the expression that has it."""
+    [feature] = [each for each in checker.language.features if each.result in each.generics and [
+        (one.takes, one.has("negative")) for one in each.parameters] == [("Number", number < 0)]]
+    made = Core(feature, [Word(str(abs(number)), value.word.token, value.word.expansion)], value.word)
+    made.type = made.types[feature.result] = value.type
+    return made
+
+
+def exact(checker, node: Core) -> int | None:
+    """The whole number that an expression is, if no step to it leaves the range of its type."""
+    if (found := const_int(checker, node)) is None and (within := type_iv(checker, node.type)) is not None:
+        role, given = step(node := unwrap_expr(node))
+        values = [exact(checker, each) for each in given] if role in STEPS and len(given) == 2 else [None]
+        found = None if None in values else STEPS[role](*values)
+        found = found if found is not None and within[0] <= found <= within[1] else None
+    return found
 
 
 def branch_value(checker, core: Core) -> int | str | None:
@@ -242,10 +282,7 @@ def form(node: Core, env: Env, checker) -> Sum | None:
     if (k := expr_key(cur, checker)) is not None and (env.settled or not among(None)(k)):
         env.types[k] = (1, t_iv[1]) if isinstance(k, str) else t_iv
         return only(k)
-    role, given = cur.feature.bounds, cur.values
-    if parts is not None and (shorthand := next((each.expansion.feature for each in given if isinstance(
-            each, Word)), None)) is not None:  # a / b stands for a call, since it can throw
-        role, given = shorthand.bounds, parts[3]
+    role, given = step(cur)
     if (inner := converted(cur)) is not None:
         made = form(inner, env, checker) or number(*t_iv)
     elif role not in ("plus", "minus", "times", "dividedBy", "remainder", "bitAnd", "rightShift") or len(given) != 2:
@@ -380,7 +417,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
         raise CheckError(core.word, code, msg)
     if req_cat is not None and types is not None and core.type:
         ct = types.get(core.type)
-        if ct is not None and req_cat not in ct.categories:
+        if ct is not None and req_cat not in ct.categories and not constant_rules.form(target, ct):
             raise CheckError(core.word, code, f"this value is stored in the program, and "
                                               f"'{types.language.spell(core.type)}' can't be")
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
