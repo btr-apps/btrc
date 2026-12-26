@@ -6,7 +6,11 @@ From the repository root:
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -14,8 +18,15 @@ from btrc import toolchain
 from btrc.build import resolve_cc, stamp_of
 from btrc.scheduler import Again, Job, Pool
 from btrc.store import Store, digest, key
+from btrc.workers import work
 
 PROBE = "int main(void) { return 0; }\n"
+ROOT = Path(__file__).resolve().parents[1]
+BUILDS = """import sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from tests.test_workers import working
+working(sys.argv[3], sys.argv[4])
+"""
 
 
 def ends(given: dict) -> bytes:
@@ -31,6 +42,31 @@ def saves(given: dict) -> bytes:
     found = Path(given["path"]).read_bytes()
     Path(given["path"]).write_bytes(b"something else")
     return found
+
+
+def waits(given: dict) -> bytes:
+    """Says that it runs, and then takes half a second."""
+    Path(given["path"]).write_bytes(b"")
+    time.sleep(0.5)
+    return b""
+
+
+def begin(folder: str) -> None:
+    """What a new process that is a worker runs."""
+    work(Store(Path(folder, "store")), [waits], sys.stdin.buffer, sys.stdout.buffer)
+
+
+def working(folder: str, how: str) -> None:
+    """A build whose workers all have a job when somebody ends it."""
+    if how == "started":
+        threading.Thread(target=time.sleep, args=(1000,), daemon=True).start()
+    setup = (f"import sys\nsys.path[:0] = {[str(ROOT), str(ROOT / 'tests'), str(ROOT / 'engine' / 'python')]!r}\n"
+             f"from tests.test_workers import begin\nbegin({folder!r})")
+    pool = Pool(Store(Path(folder, "store")), 3, setup, [waits])
+    for number in range(9):
+        pool.submit(Job("check", str(number), waits, {"path": str(Path(folder, f"{how}-{number}"))}))
+    while pool.next(wait=True):
+        pass
 
 
 def compiles(jobs: list[dict]) -> list[bytes]:
@@ -62,6 +98,19 @@ class Workers(unittest.TestCase):
     def test_a_worker_that_ends_is_an_error(self) -> None:
         with self.assertRaisesRegex(RuntimeError, r"check \d: its worker has ended"):
             self.finished(self.pool(2), *(Job("check", str(n), ends, {}) for n in range(8)))
+
+    def test_a_build_that_somebody_ends_leaves_no_process(self) -> None:
+        for how in ("copied", "started"):
+            with self.subTest(how=how):
+                # A worker has the build's standard error, so its other side ends when the last of them is gone.
+                build = subprocess.Popen([sys.executable, "-B", "-c", BUILDS, str(ROOT), str(ROOT / "engine" / "python"),
+                                          str(self.folder), how], stderr=subprocess.PIPE)
+                late = time.monotonic() + 60
+                while len([*self.folder.glob(f"{how}-*")]) < 3 and time.monotonic() < late:
+                    time.sleep(0.01)
+                build.kill()
+                self.assertNotIn(b"Traceback", build.communicate(timeout=30)[1])
+                self.assertGreaterEqual(len([*self.folder.glob(f"{how}-*")]), 3)
 
     def test_workers_write_what_they_make(self) -> None:
         for jobs in (1, 4):
