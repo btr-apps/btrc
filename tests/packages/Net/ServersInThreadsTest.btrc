@@ -101,10 +101,6 @@ class WebHolder {
 		self.server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
 	}
 
-	@send ~WebHolder() {
-		self.server.stop(0);
-	}
-
 	@send string address() {
 		return self.server.address.toString();
 	}

@@ -990,8 +990,9 @@ class TLSRecordEngine {
 		}
 	}
 
-	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport.
-	@closes @noThrow public void close() {
+	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport. Unless it `waits`, it tries that once.
+	@closes @noThrow public void close(bool waits = true) {
+		self.closeTimeoutMs = waits ? self.closeTimeoutMs : 0;
 		self.end();
 	}
 }

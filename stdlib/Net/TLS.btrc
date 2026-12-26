@@ -154,6 +154,11 @@ public class TLSStream extends ByteStream implements ITransport {
 		self.engine.close();
 	}
 
+	/// Like `close`, but waits for nobody: a peer that has no room for the `close_notify` now doesn't get it.
+	@closes @noThrow void closeAtOnce() {
+		self.engine.close(false);
+	}
+
 	/// Connects a TLS 1.3 client over TCP to IPv4 or IPv6 `addr`.
 	public static TLSStream connect(SocketAddr addr, TLSConfig config) {
 		return TLSStream.clientOverTCP(TCPStream.connect(addr, config.connectTimeoutMs), TLSClientTerms(config), config.serverName);

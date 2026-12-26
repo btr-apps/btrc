@@ -77,12 +77,10 @@ class HTTPSocket {
 
 	/// Ends the connection. With `waits` that can take as long as the configuration of TLS allows, until the end of what was sent is out.
 	@noThrow void close(bool waits) {
-		TLSStream? tls = self.tls;
-		if (tls != null) {
-			if (!waits) {
-				tls.endsAtOnce();
-			}
-			tls.close();
+		if (waits) {
+			self.tls?.close();
+		} else {
+			self.tls?.closeAtOnce();
 		}
 		self.tcp?.close();
 	}
