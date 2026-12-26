@@ -59,7 +59,11 @@ class AppleMicrophone {
 	}
 
 	static MicrophoneAccess access() {
-		return AppleMicrophone.isUndecided() ? MicrophoneAccess.Undecided : AppleMicrophone.isRefused() ? MicrophoneAccess.Refused : MicrophoneAccess.Allowed;
+		i64 permission = AppleMicrophone.permission(); // It takes 10 ms on macOS, so once is enough.
+		if (permission == i64(AVAudioApplicationRecordPermissionUndetermined())) {
+			return MicrophoneAccess.Undecided;
+		}
+		return permission == i64(AVAudioApplicationRecordPermissionDenied()) ? MicrophoneAccess.Refused : MicrophoneAccess.Allowed;
 	}
 
 	/// Throws `AudioPermissionError` when the user said no.

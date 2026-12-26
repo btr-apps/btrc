@@ -70,6 +70,7 @@ public class AudioEngine {
 	private Vector<WeakRef<AudioStreamControls>> streams = [];
 	private i64 streamCount = 0;
 	private bool isWatching = false;
+	private bool isWatchingMicrophone = false;
 	@weak IUndoLog? log;
 
 	/// `records` says that the app also uses inputs: iOS lists them only for such an app. `connect` gives other devices than those of
@@ -134,8 +135,17 @@ public class AudioEngine {
 		}
 	}
 
-	/// Whether the user lets the app record.
-	public MicrophoneAccess microphone { get => self.access.value; }
+	/// Whether the user lets the app record. It's `Undecided` until the system has said so, which it's asked for when somebody reads this
+	/// or a stream records. Reading it doesn't ask the user.
+	public MicrophoneAccess microphone {
+		get {
+			if (!self.isWatchingMicrophone && !self.link.isOver) {
+				self.isWatchingMicrophone = true;
+				self.request(EngineRequest.WatchMicrophone);
+			}
+			return self.access.value;
+		}
+	}
 
 	/// Fades out and closes all streams, and lets go of the devices.
 	public void close() {

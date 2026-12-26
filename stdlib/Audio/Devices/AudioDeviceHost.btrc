@@ -54,6 +54,9 @@ public class AudioDeviceHost {
 	Vector<WeakRef<AudioStream>> streams = [];
 	i64 retryPause = 0;
 	i64 retryTime = 0;
+	/// The devices as they were at `listVersion`.
+	private Vector<AudioDevice>? list = null;
+	i64 listVersion = 0;
 
 	AudioDeviceHost(IAudioDeviceBackend backend) {
 		self.backend = backend;
@@ -73,6 +76,20 @@ public class AudioDeviceHost {
 	/// Every device there is now.
 	public Vector<AudioDevice> devices() {
 		return self.backend.devices();
+	}
+
+	/// The same for one who needs them often. Listing the devices takes 16 ms on macOS, so it happens only when their version isn't
+	/// that of the last list. `version` is the one there is now, if the caller knows it.
+	Vector<AudioDevice> knownDevices(i64? version = null) {
+		i64 now = version || self.backend.deviceVersion();
+		Vector<AudioDevice>? known = self.list;
+		if (known != null && now == self.listVersion) {
+			return known;
+		}
+		Vector<AudioDevice> devices = self.backend.devices();
+		self.list = devices;
+		self.listVersion = now;
+		return devices;
 	}
 
 	/// The device that plays when an app doesn't choose one, or `null` when there is none.

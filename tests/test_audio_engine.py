@@ -205,6 +205,65 @@ void main() {
         self.assertEqual(lines, ["64", "64", "AudioStreamState.Running the device takes 128 frames at a time, which the callback gets in blocks of 64 at most"])
 
 
+class CostTests(EngineProgram):
+    def test_the_system_is_asked_only_for_what_somebody_needs(self):
+        lines = self.run_lines("""
+/// Counts the questions that take a system long: which devices there are, and what the user has decided about the microphone.
+class Counted implements IAudioDeviceBackend, IMicrophoneAccess {
+	const VirtualAudioBackend all;
+	const Atomic<i64> lists;
+	const Atomic<i64> accesses;
+	public const AudioBackendKind kind = AudioBackendKind.Virtual;
+
+	@send Counted(VirtualAudioBackend devices, Atomic<i64> lists, Atomic<i64> accesses) {
+		self.all = devices;
+		self.lists = lists;
+		self.accesses = accesses;
+	}
+
+	public string name { get => "Counted"; }
+	public Vector<AudioDevice> devices() { self.lists.add(1); return self.all.devices(); }
+	public i64 deviceVersion() { return self.all.deviceVersion(); }
+	public bool runsTogether(DeviceRequest request) { return self.all.runsTogether(request); }
+	public DeviceStream open(DeviceRequest request) { return self.all.open(request); }
+	public MicrophoneAccess microphoneAccess { get { self.accesses.add(1); return self.all.microphoneAccess; } }
+	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) { self.all.askForMicrophone(answered); }
+}
+
+void main() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	Atomic<i64> lists = Atomic<i64>(0);
+	Atomic<i64> accesses = Atomic<i64>(0);
+	AudioEngine audio = AudioEngine(connect = () => Counted(devices, lists, accesses));
+	Vector<AudioStreamControls> sounds = [];
+	for (i64 i = 0; i < 10; i += 1) {
+		sounds.push(audio.open(playing(), Steady(0.01)));
+		sounds[i].start();
+	}
+	until(devices, "ten streams", () => sounds.filter((each) => each.state == AudioStreamState.Running).length == 10);
+	sounds[3].stop();
+	until(devices, "a stop", () => sounds[3].state == AudioStreamState.Stopped);
+	// The engine looks at its devices several times in this second.
+	i64 end = Clock.monotonicNanos() + 1000000000;
+	Function<void()> rest = () => {
+		while (Clock.monotonicNanos() < end) { devices.run(0.005); MainThread.waitForValues(5000000); }
+	};
+	rest();
+	Console.print(f"ten that play: {lists.get()} list, {accesses.get()} questions");
+	i64 _length = audio.outputs.length;
+	until(devices, "the list", () => audio.outputs.length == 1);
+	until(devices, "the microphone", () => audio.microphone == MicrophoneAccess.Allowed);
+	Console.print(f"a window that shows both: {lists.get()} list, {accesses.get()} question");
+	devices.plugIn(VirtualAudioBackend.device("other", 48000.0, 128, 0, 2, false));
+	until(devices, "another device", () => audio.outputs.length == 2);
+	end = Clock.monotonicNanos() + 500000000;
+	rest();
+	Console.print(f"after another device: {accesses.get()} question");
+}
+""", imports="import Library.Audio.Devices.DeviceBackend;\n")
+        self.assertEqual(lines, ["ten that play: 1 list, 0 questions", "a window that shows both: 1 list, 1 question", "after another device: 1 question"])
+
+
 class PermissionTests(EngineProgram):
     def test_a_stream_that_records_waits_for_the_user_and_hears_of_a_no(self):
         lines = self.run_lines("""
