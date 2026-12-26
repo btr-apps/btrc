@@ -397,7 +397,7 @@ def judged(name: str, how: str, test: str, why: str) -> list[str]:
     reason = whole or next((each["why"] for each in listed(name) if test in each["tests"]), "")
     if reason and (how == "passed" or how == "here" and not whole):
         return ["FAILED", test, f"it passes, but cannot.toml says that {name} can't run it: {reason}"]
-    return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
+    return ["can't", test, reason] if reason and (how in ("FAILED", "unsettled") or why == LEFT_OUT) else [how, test, why]
 
 
 def packages() -> dict[str, dict]:
