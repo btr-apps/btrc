@@ -232,14 +232,12 @@ class UIKitFormLook {
 	}
 }
 
-/// The ground of a form at `form`, in its coordinates. Where the form ends at the edge of what is free in the window, the ground goes on
-/// below the bars of the system up to the edge of the window.
-Rect groundOf(Rect form, Size window, Insets covered) {
+/// The ground of a form at `form`, in its coordinates. Where the form ends at the edge of what is free in the window, which is `width` points
+/// wide, the ground goes on to the side of the window. At the top and at the bottom the form itself does.
+Rect groundOf(Rect form, f64 width, Insets covered) {
 	f64 left = form.x - covered.left < SAME_LENGTH ? 0.0 : form.x;
-	f64 top = form.y - covered.top < SAME_LENGTH ? 0.0 : form.y;
-	f64 right = form.x + form.width > window.width - covered.right - SAME_LENGTH ? window.width : form.x + form.width;
-	f64 bottom = form.y + form.height > window.height - covered.bottom - SAME_LENGTH ? window.height : form.y + form.height;
-	return Rect(left - form.x, top - form.y, right - left, bottom - top);
+	f64 right = form.x + form.width > width - covered.right - SAME_LENGTH ? width : form.x + form.width;
+	return Rect(left - form.x, 0.0, right - left, form.height);
 }
 
 /// The place that a control at `room` gets in the row of a form at `row`, both in the window: all of its height, so that a finger

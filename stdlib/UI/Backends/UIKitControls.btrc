@@ -44,6 +44,7 @@ const i64 TRUNCATE_AT_END = 4;
 const u64 BREAK_AS_CORE_TEXT = 0;
 const i64 CONTENT_FITS = 1;
 const i64 INSETS_NEVER = 2;
+const i64 INSETS_ALWAYS = 3;
 const i64 KEYBOARD_FOLLOWS_FINGER = 2;
 const i64 GLASS_REGULAR = 0;
 const i64 GLASS_CLEAR = 1;

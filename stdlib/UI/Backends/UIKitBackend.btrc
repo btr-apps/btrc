@@ -12,12 +12,11 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
-import Library.UI.Items.ShownItem;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{Menu, UIKitServices};
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, Session, TextParts, ValueText, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -58,6 +57,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private bool isActive = false;
 	/// How wide forms are in the window as it was last.
 	private FormWidth formWidth = FormWidth();
+	/// What UIKit left free in a scroll view when the scroll views heard of it last.
+	private Insets ownRoom = Insets();
 	/// What the system's colors were read with last.
 	private UITraitCollection traits;
 	private f64? scaleOverride = null;
@@ -207,6 +208,16 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			session.readColorsAgain();
 		}
 		session.followWindow(size, rate, self.scaleOverride == null ? scale : null, self.window.safeArea);
+		Insets ownRoom = self.window.ownRoom;
+		for (i64 slot = 0; ownRoom != self.ownRoom && slot < self.peers.slotCount; slot += 1) {
+			Handle<View> node = self.peers.handleAt(slot);
+			NodePeer? peer = node.isNone ? null : self.peers[node];
+			ScrollPeer? scroll = peer.scroll;
+			if (peer != null && scroll != null) {
+				self.cover(node, peer, scroll);
+			}
+		}
+		self.ownRoom = ownRoom;
 	}
 
 	/// Follows the person, who has chosen the light or the dark appearance or more contrast. The app itself can have chosen one of them.
@@ -364,7 +375,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			if (kind == ControlKind.Viewport) {
 				scroll = ScrollPeer(view, () => {
 					@weak(self)?.takeScroll(handle);
-				}, () => @weak(self)?.rowsSeenIn(handle));
+				}, () => {
+					UIKitBackend? live = @weak(self);
+					ScrollPeer? cells = live.peers[handle].scroll;
+					return live != null && cells != null ? live.items.rowsSeen(handle, view, cells.children) : null;
+				});
 			} else if (kind == ControlKind.Canvas) {
 				canvas = CanvasPeer.of(view, self.inks, self.measurer.fonts);
 			}
@@ -427,6 +442,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.items.forget(handle);
 		self.keys.forget(handle);
 		self.sheets.forget(handle);
+		self.window.titleBar.leave(handle);
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
 		}
@@ -514,6 +530,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		ButtonPlace place = isUsedControl(peer.kind) ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
 		showProps(tree, handle, peer.kind, peer.view, self.look, place, peer.calls.chosen, dirtyMask);
+		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
+			self.window.showTitle(tree.titleOf(handle), titleBarOf(tree, handle));
+		}
 		if (peer.kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.measurer.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
@@ -553,32 +572,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			UIScrollView_setAlwaysBounceVertical(peer.view, isDown);
 			UIScrollView_setAlwaysBounceHorizontal(peer.view, isAcross);
 			f64 zoom = tree.viewportZoomOf(handle);
+			self.cover(handle, peer, scroll);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
-	}
-
-	/// The rows that are seen in the list at `handle`, or null when it isn't one.
-	private string? rowsSeenIn(Handle<View> handle) {
-		UISession? session = self.live;
-		ScrollPeer? scroll = self.peers[handle].scroll;
-		if (session == null || scroll == null) {
-			return null;
-		}
-		Rect shown = self.rectOf(handle) || Rect();
-		i64 first = I64_MAX;
-		i64 last = -1;
-		i64 count = 0;
-		for child in scroll.children {
-			ShownItem? item = shownItemOf(session.host, child);
-			Rect? place = self.rectOf(child);
-			if (item != null && place != null && place.bottom > shown.y && place.y < shown.bottom && session.host.tree.isVisible(child)) {
-				first = Math.min(first, item.index);
-				last = Math.max(last, item.index);
-				count = item.count;
-			}
-		}
-		return last < 0 ? null : f"Rows {first + 1} to {last + 1} of {count}";
 	}
 
 	/// Keeps the menu for `handle`. UIKit opens it with a long press.
@@ -638,7 +635,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private Point originIn(Handle<View> parent) {
 		Rect rect = self.rectOf(parent) || Rect();
 		ScrollPeer? scroll = self.peers[parent].scroll;
-		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+		if (scroll == null) {
+			return Point(rect.x, rect.y);
+		}
+		return Point(rect.x + scroll.covered.left - (scroll.across.shown - scroll.across.start), rect.y + scroll.covered.top - (scroll.down.shown - scroll.down.start));
 	}
 
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. UIKit isn't told what it knows.
@@ -666,7 +666,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.places[handle] = NodePlace(parent, rect, frame, shift);
 		UIView? part = peer.part;
 		if (part != null) {
-			Rect place = peer.kind == ControlKind.Form ? groundOf(rect, self.window.contentSize, self.window.safeArea) : self.forms.lineOf(rect, self.rectOf(parent) || rect, self.scale);
+			Rect place = peer.kind == ControlKind.Form ? groundOf(rect, self.window.contentSize.width, self.window.safeArea) : self.forms.lineOf(rect, self.rectOf(parent) || rect, self.scale);
 			UIView_setFrame(part, CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height)));
 		}
 	}
@@ -727,6 +727,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.placeLayers(handle, peer);
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
+			self.cover(handle, peer, scroll);
 			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
 	}
@@ -751,12 +752,36 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	// Scrolling.
 
+	/// Lets the content of a scroll view go on under the bars as far as the layout says, and keeps it at its place there.
+	private void cover(Handle<View> handle, NodePeer peer, ScrollPeer scroll) {
+		UISession? session = self.live;
+		if (session == null || !session.host.tree.isValid(handle)) {
+			return;
+		}
+		Insets covered = coveredOf(session.host.tree, handle);
+		self.isMovingContent = true;
+		bool isOther = false;
+		try {
+			isOther = scroll.cover(peer.view, covered, self.window.ownRoom);
+		} finally {
+			self.isMovingContent = false;
+		}
+		if (covered.top > 0.0) {
+			self.window.titleBar.follow(handle, peer.view);
+		} else {
+			self.window.titleBar.leave(handle);
+		}
+		if (isOther) {
+			self.moveContent(handle, peer.view, scroll);
+		}
+	}
+
 	/// Shows a content of the size `content` from `at` on in the scroll view `handle`, all in points. When UIKit has scrolled there
 	/// itself, it isn't told, so it goes on with the momentum of the finger.
 	private void showContent(Handle<View> handle, NodePeer peer, ScrollPeer scroll, Size content, Point at) {
 		Rect seen = self.rectOf(handle) || Rect();
-		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
-		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width - scroll.covered.horizontal));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height - scroll.covered.vertical));
 		if (isWider || isLonger) {
 			self.isMovingContent = true;
 			try {
@@ -780,7 +805,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private void moveContent(Handle<View> node, UIView view, ScrollPeer scroll) {
 		self.isMovingContent = true;
 		try {
-			UIScrollView_setContentOffset(view, CGPoint(scroll.across.document, scroll.down.document));
+			UIScrollView_setContentOffset(view, CGPoint(scroll.across.document - scroll.covered.left, scroll.down.document - scroll.covered.top));
 		} finally {
 			self.isMovingContent = false;
 		}
@@ -801,7 +826,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (self.isMovingContent || session == null || peer == null || scroll == null || !session.host.tree.isValid(node)) {
 			return;
 		}
-		CGPoint now = UIScrollView_contentOffset(peer.view);
+		if (scroll.covered != Insets() && !scroll.isCovered(self.window.ownRoom)) {
+			return;
+		}
+		CGPoint at = UIScrollView_contentOffset(peer.view);
+		Point now = Point(at.x + scroll.covered.left, at.y + scroll.covered.top);
 		f64 fromX = scroll.across.shown;
 		f64 fromY = scroll.down.shown;
 		f64 toX = scroll.across.follow(now.x);
@@ -905,7 +934,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	/// Draws the window as it is now, with what the system draws itself.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
-		captureView(self.window.root, self.window.contentSize, self.scale, into);
+		captureView(self.window.whole, self.window.contentSize, self.scale, into);
 	}
 
 	/// The name of the class of UIKit that shows `handle`, or null if it has no view.

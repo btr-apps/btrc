@@ -1,0 +1,66 @@
+//! UIKitTitleBar: the bar of the system at the top of a window, with its title. What scrolls goes on under it, and a large title shrinks into
+//! the bar meanwhile.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Backends.UIKitControls;
+import Library.UI.ControlCatalog;
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+/// `NSDirectionalRectEdgeTop`.
+const u64 TOP_EDGE = 1;
+
+class UIKitTitleBar {
+	private const UIKitHost host;
+	/// Has the bar and, under it, the controller of the content.
+	const UIViewController controller;
+	private const UIView bar;
+	private bool isHidden = false;
+	/// The scroll view that the bar follows, or none.
+	private Handle<View> followed = Handle();
+
+	/// Puts a bar with a large `title` over the content of `host`.
+	UIKitTitleBar(UIKitHost host, string title) {
+		UIViewController? made = UINavigationController_alloc();
+		if (made == null) {
+			throw PlatformError("UINavigationController.alloc", -1);
+		}
+		UIViewController controller = UINavigationController_initWithRootViewController(made, host);
+		self.host = host;
+		self.controller = controller;
+		self.bar = UINavigationController_navigationBar(controller);
+		self.show(title, title.isEmpty ? TitleBar.None : TitleBar.Large);
+	}
+
+	void show(string title, TitleBar kind) {
+		UINavigationItem_setTitle(UIViewController_navigationItem(self.host), makeNSString(title));
+		UINavigationBar_setPrefersLargeTitles(self.bar, kind == TitleBar.Large);
+		self.isHidden = kind == TitleBar.None;
+		UINavigationController_setNavigationBarHidden_animated(self.controller, self.isHidden, false);
+	}
+
+	/// How much lower the bar is now than while nothing is scrolled. It's less than 0 while a person pulls the content down.
+	f64 shrunk {
+		get {
+			CGSize now = UIView_bounds(self.bar).size;
+			return self.isHidden ? 0.0 : UIView_sizeThatFits(self.bar, now).height - now.height;
+		}
+	}
+
+	/// Has the large title follow the scroll view `node`, whose view is `view`. The first one keeps the title until `leave`, also when more
+	/// lie under the bar, such as two lists beside each other.
+	void follow(Handle<View> node, UIView view) {
+		if (self.followed.isNone) {
+			self.followed = node;
+			UIViewController_setContentScrollView_forEdge(self.host, view, TOP_EDGE);
+		}
+	}
+
+	/// Follows `node` no more, which has ended or isn't under the bar any longer.
+	void leave(Handle<View> node) {
+		if (!node.isNone && self.followed == node) {
+			self.followed = Handle();
+			UIViewController_setContentScrollView_forEdge(self.host, null, TOP_EDGE);
+		}
+	}
+}

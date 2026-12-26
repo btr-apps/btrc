@@ -82,6 +82,11 @@ symbols = [
 	"UIScreen.maximumFramesPerSecond", "UIScreen.nativeScale", "UIScreen.coordinateSpace",
 	"UIWindow.alloc", "UIWindow.new", "UIWindow.initWithWindowScene:", "UIWindow.setRootViewController:", "UIWindow.rootViewController",
 	"UIWindow.makeKeyAndVisible", "UICoordinateSpace.convertRect:fromCoordinateSpace:", "UIWindow.windowScene", "UIWindow.setWindowScene:",
+	"UINavigationController.alloc", "UINavigationController.initWithRootViewController:", "UINavigationController.navigationBar",
+	"UINavigationController.setNavigationBarHidden:animated:",
+	"UINavigationBar.setPrefersLargeTitles:", "UIViewController.navigationItem", "UINavigationItem.setTitle:",
+	"UIViewController.setContentScrollView:forEdge:", "UIScrollView.setContentInset:", "UIScrollView.adjustedContentInset",
+	"UIScrollView.setScrollIndicatorInsets:",
 	"UIViewController.setView:", "UIViewController.view", "UIViewController.new",
 	"UIViewController.presentViewController:animated:completion:", "UIViewController.dismissViewControllerAnimated:completion:",
 	"UIViewController.presentedViewController", "UIViewController.setModalPresentationStyle:",
@@ -208,11 +213,12 @@ ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UITextField", "UISearchTextField", "UISlider",
 	"UISwitch", "UISegmentedControl", "UIProgressView", "UIImageView", "UIVisualEffectView", "UIScrollView",
-	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UICoordinateSpace", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
+	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UICoordinateSpace", "UINavigationBar", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
 ] }
 NSIndexPath = { types = ["NSIndexPath"] }
 UILayoutGuide = { types = ["UILayoutGuide"] }
-UIViewController = { types = ["UIViewController", "UIDocumentPickerViewController"] }
+UIViewController = { types = ["UIViewController", "UIDocumentPickerViewController", "UINavigationController"] }
+UINavigationItem = { types = ["UINavigationItem"] }
 UIPresentation = { types = ["UIPresentationController", "UISheetPresentationController"] }
 UIGestureRecognizer = { types = ["UIGestureRecognizer", "UIPinchGestureRecognizer", "UILongPressGestureRecognizer", "UITapGestureRecognizer"] }
 UIEvent = { types = ["UIEvent", "UIPressesEvent"] }

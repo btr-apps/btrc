@@ -4,7 +4,8 @@
 
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitKeys};
+import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitKeys, UIKitTitleBar};
+import Library.UI.ControlCatalog;
 import Library.UI.Input.Keymap;
 import Library.UI.Services.UIKitMenuBar;
 import Library.UI.ThemeCatalog;
@@ -54,10 +55,11 @@ class UIKitWindow {
 	const UIKitHost host;
 	/// Tab and Shift+Tab, as UIKit asks for them.
 	private const NSArray tabKeys;
-	/// The view that holds all others. It's as large as the window.
+	const UIKitTitleBar titleBar;
+	/// The view that holds all others. It's as large as the window, and goes on under the bar with the title.
 	const UIView root;
 	UIKitWindowEvents? events = null;
-	private const string title;
+	private string title;
 	/// What the system keeps of the scene that the window has, or had.
 	private UISceneSession? kept = null;
 	/// The system's name for that scene, or "" before the first one.
@@ -114,7 +116,8 @@ class UIKitWindow {
 		self.host = host;
 		try {
 			UIViewController_setView(host, root);
-			UIWindow_setRootViewController(self.win, host);
+			self.titleBar = UIKitTitleBar(host, title);
+			UIWindow_setRootViewController(self.win, self.titleBar.controller);
 			if (scene != null) {
 				self.nameScene(scene);
 			}
@@ -162,6 +165,16 @@ class UIKitWindow {
 		UIScene_setTitle(scene, makeNSString(self.title));
 		self.kept = UIScene_session(scene);
 		self.sceneName = nameOfScene(scene);
+	}
+
+	/// Shows another title, or another bar for it. An iPad also shows the title where it lists the windows of an app.
+	void showTitle(string title, TitleBar bar) {
+		self.title = title;
+		self.titleBar.show(title, bar);
+		UIWindowScene? scene = self.scene;
+		if (scene != null) {
+			UIScene_setTitle(scene, makeNSString(title));
+		}
 	}
 
 	/// Whether the window needs a scene: it has asked for its first one, or the system has taken the last one away.
@@ -215,12 +228,27 @@ class UIKitWindow {
 		}
 	}
 
-	/// The room at the edges that the display's round corners, the system's bars and the keyboard cover.
+	/// The room at the edges that the display's round corners, the system's bars and the keyboard cover. It has the title at its full height,
+	/// so nothing moves for a title that shrinks.
 	Insets safeArea {
 		get {
-			UIEdgeInsets area = hasGlass() ? UIView_edgeInsetsForLayoutRegion(self.win, UIViewLayoutRegion_safeAreaLayoutRegionWithCornerAdaptation(BELOW_CORNERS)) : UIView_safeAreaInsets(self.win);
-			return Insets(area.left, area.top, area.right, Math.max(area.bottom, self.covered));
+			UIEdgeInsets area = hasGlass() ? UIView_edgeInsetsForLayoutRegion(self.root, UIViewLayoutRegion_safeAreaLayoutRegionWithCornerAdaptation(BELOW_CORNERS)) : UIView_safeAreaInsets(self.root);
+			return Insets(area.left, self.atRest(area.top), area.right, Math.max(area.bottom, self.covered));
 		}
+	}
+
+	/// The part of `safeArea` that UIKit itself leaves free in a scroll view. It knows nothing of the keyboard.
+	Insets ownRoom {
+		get {
+			UIEdgeInsets area = UIView_safeAreaInsets(self.root);
+			return Insets(area.left, self.atRest(area.top), area.right, area.bottom);
+		}
+	}
+
+	/// How much of the top is covered while nothing is scrolled, when it's `now` with the title as it is. A bar has whole pixels then.
+	private f64 atRest(f64 now) {
+		f64 scale = Math.max(1.0, UITraitCollection_displayScale(UIView_traitCollection(self.root)));
+		return Math.round((now + self.titleBar.shrunk) * scale) / scale;
 	}
 
 	/// How far the keyboard reaches into the window from below. The window of an iPad can be anywhere on the display. A keyboard that floats, or
@@ -250,6 +278,9 @@ class UIKitWindow {
 
 	/// What the window shows: what the app has chosen, or else what the person has in the system.
 	ThemeMode theme { get => self.chosen || modeOf(self.traits); }
+
+	/// All that is seen of the window.
+	UIView whole { get => self.win; }
 
 	/// What decides which colors the system's own colors are now. More contrast is there in the light and in the dark appearance.
 	/// The controller has the new ones when it tells of a change, and the views in it get them later.

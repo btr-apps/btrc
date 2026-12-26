@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{UIKitControls, UIKitDrawing};
+import Library.UI.Backends.{UIKitControls, UIKitDrawing, UIKitForm};
 import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
 import Library.UI.UIKit.RawUIKit;
@@ -47,6 +47,10 @@ class ScrollPeer {
 	const ScrollAxis across = ScrollAxis(LONGEST_CONTENT);
 	const ScrollAxis down = ScrollAxis(LONGEST_CONTENT);
 	private const UIKitScrollEvents events;
+	/// How much of the scroll view lies under the bars and the keyboard while nothing is scrolled, and the part of it that UIKit doesn't leave
+	/// free by itself. `down` and `across` know nothing of either: at 0 the content begins below the bar.
+	Insets covered { get; private set; } = Insets();
+	private Insets added = Insets();
 
 	/// Calls `scrolled` whenever `view` shows another place, also when the program has set it. `status` says for VoiceOver what is seen
 	/// then, or null.
@@ -71,9 +75,40 @@ class ScrollPeer {
 		}
 	}
 
+	/// Leaves the room `covered` free in `view`, of which UIKit does the part `own`. Returns whether the content has another place now.
+	bool cover(UIView view, Insets covered, Insets own) {
+		Insets added = Insets(besides(covered.left, own.left), besides(covered.top, own.top), besides(covered.right, own.right), besides(covered.bottom, own.bottom));
+		if (covered == self.covered && added == self.added) {
+			return false;
+		}
+		self.covered = covered;
+		self.added = added;
+		UIEdgeInsets room = UIEdgeInsets(added.top, added.left, added.bottom, added.right);
+		UIScrollView_setContentInsetAdjustmentBehavior(view, covered == Insets() ? INSETS_NEVER : INSETS_ALWAYS);
+		UIScrollView_setContentInset(view, room);
+		UIScrollView_setScrollIndicatorInsets(view, room);
+		return true;
+	}
+
+	/// Whether the bars still cover what `covered` says, when UIKit leaves `own` free now. If not, as while the display turns, UIKit has moved
+	/// the content to a new place by itself, and no person has scrolled.
+	bool isCovered(Insets own) {
+		return isClose(self.covered.top, own.top + self.added.top) && isClose(self.covered.left, own.left + self.added.left);
+	}
+
 	@noThrow void close() {
 		self.events.close();
 	}
+}
+
+/// What is missing at an edge that is `covered` so far, when UIKit leaves `own` free.
+f64 besides(f64 covered, f64 own) {
+	return covered > 0.0 ? Math.max(0.0, covered - own) : 0.0;
+}
+
+/// Whether an edge that is `covered` so far has that much `room`. One that isn't covered needs none.
+bool isClose(f64 covered, f64 room) {
+	return covered == 0.0 || Math.abs(covered - room) < SAME_LENGTH;
 }
 
 /// What the backend keeps for a node as long as it exists.
