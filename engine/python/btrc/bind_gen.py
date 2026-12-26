@@ -239,7 +239,10 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     conv = replace(conv, store=job["store"])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
-        return conv, read_foreign(conv, job["symbols"], paths) if paths else RawUnit()
+        overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
+                     for owner in (*each.get("protocols", ()), *filter(None, [each.get("super")]))
+                     for method in each.get("methods", ())]
+        return conv, read_foreign(conv, [*job["symbols"], *overrides], paths) if paths else RawUnit()
     conv, unit = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
     unit.declared = [row for name, _, real in job["files"] if real for row in bind_headers.rows(real)]
     return conv, unit

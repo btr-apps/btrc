@@ -1,0 +1,173 @@
+//! DexCode: the instructions of the classes that btrc writes for Java. Each method of such a class calls a `native` one by the same
+//! name, and gives it the object's slot first, in which the runtime finds the program's closure.
+
+import AndroidPackage.{DexNames, JavaClass};
+
+/// The instructions that are needed, as the table of Dalvik's bytecode numbers them.
+enum Opcode : u16 {
+	MoveObject = 0x08, MoveResult = 0x0A, MoveResultWide = 0x0B, MoveResultObject = 0x0C, ReturnVoid = 0x0E, Return = 0x0F, ReturnWide = 0x10,
+	ReturnObject = 0x11, Constant = 0x12, ConstantString = 0x1A, IfZero = 0x38, GetWide = 0x53, GetStaticWide = 0x61, InvokeSuper = 0x75, InvokeDirect = 0x76,
+	InvokeStatic = 0x77
+}
+
+/// The field with the slot, in each class.
+public const string SLOT = "slot";
+/// The class that loads the program's library.
+public const string PROGRAM = "btrc/Program";
+
+/// The code of one method.
+public class DexCode {
+	public const i64 registers;
+	/// How many of them are parameters, which are the last ones.
+	public const i64 parameters;
+	/// The most registers that a call takes.
+	public i64 passed { get; private set; } = 0;
+	public Vector<u16> units = [];
+	const DexNames names;
+
+	DexCode(DexNames names, i64 registers, i64 parameters) {
+		self.names = names;
+		self.registers = registers;
+		self.parameters = parameters;
+	}
+
+	void put(Opcode code, i64 high = 0) {
+		self.units.push(u16(i64(code) | high << 8));
+	}
+
+	/// Calls a method with `count` registers from `first` on.
+	void invoke(Opcode code, i64 method, i64 first, i64 count) {
+		self.put(code, count);
+		self.units.push(u16(method));
+		self.units.push(u16(first));
+		self.passed = Math.max(self.passed, count);
+	}
+
+	void moveObject(i64 to, i64 from) {
+		self.put(Opcode.MoveObject, to);
+		self.units.push(u16(from));
+	}
+
+	/// Puts the result of the last call into the register 0.
+	void takeResult(string type) {
+		if (type != "V") {
+			self.put(isWide(type) ? Opcode.MoveResultWide : isObject(type) ? Opcode.MoveResultObject : Opcode.MoveResult);
+		}
+	}
+
+	void giveBack(string type, i64 register = 0) {
+		self.put(type == "V" ? Opcode.ReturnVoid : isWide(type) ? Opcode.ReturnWide : isObject(type) ? Opcode.ReturnObject : Opcode.Return, register);
+	}
+
+	/// The code that loads the program, before the first use of a class.
+	public static DexCode loader(DexNames names) {
+		DexCode code = DexCode(names, 1, 0);
+		code.put(Opcode.ConstantString);
+		code.units.push(u16(names.string("main")));
+		code.invoke(Opcode.InvokeStatic, names.method("java/lang/System", "loadLibrary", "V", ["Ljava/lang/String;"]), 0, 1);
+		code.giveBack("V");
+		return code;
+	}
+
+	/// What runs before the first use of a class whose objects the system makes: it has the program loaded.
+	public static DexCode start(DexNames names) {
+		DexCode code = DexCode(names, 0, 0);
+		code.invoke(Opcode.InvokeStatic, names.method(PROGRAM, "load", "V", []), 0, 0);
+		code.giveBack("V");
+		return code;
+	}
+
+	public static DexCode nothing(DexNames names) {
+		DexCode code = DexCode(names, 0, 0);
+		code.giveBack("V");
+		return code;
+	}
+
+	public static DexCode constructor(DexNames names, string superclass) {
+		DexCode code = DexCode(names, 1, 1);
+		code.invoke(Opcode.InvokeDirect, names.method(superclass, "<init>", "V", []), 0, 1);
+		code.giveBack("V");
+		return code;
+	}
+
+	/// A method that calls the `native` one. The registers are the result, a copy of `this`, the slot, `this` again for a class with
+	/// one slot, and the parameters, so that a call finds its arguments one behind the other.
+	public static DexCode method(DexNames names, JavaClass of, JavaMethod method) {
+		Vector<string> types = method.parameters;
+		string result = method.result;
+		i64 words = 0;
+		i64 sameType = -1;
+		i64 this = of.isMadeBySystem ? 5 : 4;
+		for each in types {
+			sameType = each == result && sameType < 0 ? this + 1 + words : sameType;
+			words += isWide(each) ? 2 : 1;
+		}
+		DexCode code = DexCode(names, this + 1 + words, 1 + words);
+		i64 above = names.method(of.superclass, method.name, result, types);
+		bool keepsResult = method.superCall == SuperCall.First && isObject(result);
+		if (method.superCall == SuperCall.First) {
+			code.invoke(Opcode.InvokeSuper, above, this, 1 + words);
+			if (keepsResult) {
+				code.takeResult(result);
+			}
+		}
+		code.moveObject(2, this);
+		if (of.isMadeBySystem) {
+			code.put(Opcode.GetStaticWide, 3);
+		} else {
+			code.units.push(u16(i64(Opcode.GetWide) | 3 << 8 | 2 << 12));
+		}
+		code.units.push(u16(names.field(of.name, SLOT, "J")));
+		Vector<string> given = nativeParameters(of, types);
+		string native = isObject(result) ? "V" : result;
+		code.invoke(Opcode.InvokeDirect, names.method(of.name, method.name, native, given), 2, 3 + words + (of.isMadeBySystem ? 1 : 0));
+		code.takeResult(native);
+		if (method.superCall == SuperCall.UnlessTrue) {
+			code.put(Opcode.IfZero, 0);
+			code.units.push(3); // over the test and the return
+			code.giveBack(result);
+			code.moveObject(this, 2);
+			code.invoke(Opcode.InvokeSuper, above, this, 1 + words);
+			code.takeResult(result);
+			code.giveBack(result);
+		} else if (keepsResult || !isObject(result)) {
+			code.giveBack(result);
+		} else if (sameType >= 0) {
+			code.giveBack(result, sameType);
+		} else {
+			code.put(Opcode.Constant);
+			code.giveBack(result);
+		}
+		return code;
+	}
+
+	/// Tells the runtime that Java has nothing left that could call the object's closures.
+	public static DexCode finalizer(DexNames names, JavaClass of) {
+		DexCode code = DexCode(names, 4, 1);
+		code.moveObject(0, 3);
+		code.units.push(u16(i64(Opcode.GetWide) | 1 << 8 | 3 << 12));
+		code.units.push(u16(names.field(of.name, SLOT, "J")));
+		code.invoke(Opcode.InvokeDirect, names.method(of.name, "finalize", "V", ["J"]), 0, 3);
+		code.invoke(Opcode.InvokeSuper, names.method(of.superclass, "finalize", "V", []), 3, 1);
+		code.giveBack("V");
+		return code;
+	}
+}
+
+/// The types that the `native` method takes: the slot, the object if the system has made it, and the method's own.
+public Vector<string> nativeParameters(JavaClass of, Vector<string> types) {
+	Vector<string> given = ["J"];
+	if (of.isMadeBySystem) {
+		given.push(typeOf(of.superclass));
+	}
+	given.extend(types);
+	return given;
+}
+
+public bool isObject(string type) {
+	return type.startsWith("L") || type.startsWith("[");
+}
+
+bool isWide(string type) {
+	return type == "J" || type == "D";
+}
