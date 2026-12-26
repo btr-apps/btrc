@@ -13,9 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
-from btrc import build  # noqa: E402
 from tests import real_headers, web_chrome  # noqa: E402
-from tests.devices import run_on  # noqa: E402
+from tests.devices import device, run_on  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
@@ -106,9 +105,9 @@ class ChromeTest(unittest.TestCase):
     """Builds programs for the web and opens them in Chrome."""
 
     def setUp(self):
-        if web_chrome.find_chrome() is None:
-            real_headers.not_tested(f"{self.id()}: it needs Chrome")
-            self.skipTest("Chrome isn't here")
+        if why := device("chrome-one-thread").missing():
+            real_headers.not_tested(f"{self.id()}: {why}")
+            self.skipTest(why)
         holder = tempfile.TemporaryDirectory(prefix="btrc-web-")
         self.addCleanup(holder.cleanup)
         self.folder = Path(holder.name)
@@ -118,10 +117,7 @@ class ChromeTest(unittest.TestCase):
         package.mkdir()
         (package / "btrc.toml").write_text(manifest(title, "Library.Core", *libraries))
         (package / "Main.btrc").write_text(source)
-        with real_headers.system("web", self) as web:
-            made = build.build(package, self.folder / f"{title}-store", target="web", jobs=2)
-            self.assertEqual(made.diagnostics, [])
-            return web.link(["-Wl,--export-table", *made.outputs], package, "program.wasm")
+        return device("chrome-one-thread").built(package)
 
     def open(self, program: Path, lines: int = 0) -> web_chrome.Chrome:
         folder = program.parent / "page"
