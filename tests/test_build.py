@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import scheduler  # noqa: E402
+from btrc import queries, scheduler, toolchain  # noqa: E402
 from btrc.build import Result, build, kept, packed, state_path  # noqa: E402
 from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
@@ -151,6 +151,25 @@ class Incremental(unittest.TestCase):
         self.assertEqual(self.rebuild(), ["parse Hello.Geometry", "check Hello.Geometry.square",
                                           "compile Hello.Geometry", "link Hello"])
 
+    def test_the_c_compiler_of_an_edit_starts_before_the_c_is_there(self):
+        """It has ended and left no folder behind when its file is compiled, when the C is the same as before, and when
+        the edit is wrong."""
+        started, begin = [], toolchain.Early
+
+        def early(command):
+            started.append(begin(command))
+            return started[-1]
+        with mock.patch.object(toolchain, "Early", early):
+            for old, new, compiles in (("x * x;", "x * x + 1;", True), ("x + 1;", "x + 1; // the same", False),
+                                       ("x + 1;", "x +;", False)):
+                self.workspace.edit("Geometry.btrc", old, new)
+                ran = self.workspace.build().ran()
+                self.assertEqual("compile Hello.Geometry" in ran, compiles, ran)
+        self.assertIn(len(started), (0, 3))  # gcc has no command that this could start
+        for each in started:
+            self.assertIsNotNone(each.process.returncode)
+            self.assertFalse(Path(each.folder.name).exists())
+
     def test_a_new_function_reaches_no_caller(self):
         self.workspace.edit("Geometry.btrc", "/// 1 + 4", "public i32 cube(i32 x) {\n\treturn x * x * x;\n}\n\n/// 1 + 4")
         self.assertEqual(self.rebuild(), ["parse Hello.Geometry", "check Hello.Geometry.cube",
@@ -243,8 +262,8 @@ class Incremental(unittest.TestCase):
         self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
         self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
         # Valid cross-module builds record zero `has private` edges in the graph.
-        graph, _ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
-        self.assertFalse(any(node[0] == "has private" for node in graph))
+        graph, *_ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
+        self.assertEqual(queries.Graph(graph).nodes("has private"), [])
         # Failing private lookups still trigger lazy `has private` checks and update cleanly when fixed.
         self.workspace.main("Console.print(Counter().helper());", before="import Hello.Counter;\n\n")
         fourth = self.workspace.build()
@@ -256,8 +275,8 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         fifth = self.workspace.build()
         self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
-        graph, _ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
-        self.assertFalse(any(node[0] == "has private" for node in graph))
+        graph, *_ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
+        self.assertEqual(queries.Graph(graph).nodes("has private"), [])
         # Missing member error (E0101) upgrades to E0115 if a matching private member is added later.
         self.workspace.main("Console.print(Counter().later());", before="import Hello.Counter;\n\n")
         self.assertEqual(self.workspace.build().diagnostics,
@@ -353,6 +372,25 @@ class Scale(unittest.TestCase):
             self.assertEqual(result.diagnostics, [])
             lookups[functions] = result.lookups
         self.assertEqual(lookups[6], lookups[2])
+
+    def test_an_edit_unpacks_only_the_parts_of_the_graph_that_it_reaches(self):
+        unpacked, load = {}, queries.Graph.load
+        for modules in (4, 9):
+            workspace, parts = self.generated(modules, 2), set()
+            self.assertEqual(workspace.build().diagnostics, [])
+            workspace.edit("Module0.btrc", "total + i * 0;", "total + i * 7;")
+
+            def note(graph, part, parts=parts):
+                parts |= {os.path.basename(part)} & {os.path.basename(each) for each in graph.saved}
+                load(graph, part)
+            with mock.patch.object(queries.Graph, "load", note):
+                self.assertEqual(workspace.build().diagnostics, [])
+            unpacked[modules] = parts
+        self.assertEqual(unpacked[4], unpacked[9])
+        # The others were saved as they were, so an edit in one of them finds all that it needs.
+        for old, new, wanted in (("i * 0;", "i * 7;", {"parse", "check", "compile", "link"}), ("i * 7;", "i * 0;", set())):
+            workspace.edit("Module7.btrc", old, new)
+            self.assertEqual({each.split()[0] for each in workspace.build().ran()}, wanted)
 
     def test_a_new_function_reaches_only_the_functions_that_call_that_name(self):
         # Every function in Module1 has a variable named `total`. A new public function `total` in
@@ -461,7 +499,7 @@ class Cache(unittest.TestCase):
                                   stderr=subprocess.PIPE) as writer:
                 while writer.poll() is None:
                     write(store.root / "swept", packed(1))  # the last sweep was long ago
-                    store.sweep(hours * 3600, set)
+                    store.sweep(hours * 3600)
                 self.assertEqual((writer.returncode, writer.stderr.read()), (0, ""))
         self.assertEqual([each for each in range(4000) if store.find(key(each)) is None], [])
         # An old blob that a build needs again is new from then on. A sweep that has read the actions before the

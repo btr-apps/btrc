@@ -35,9 +35,9 @@ VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
 class Graph(dict):
-    """The nodes of a graph. A saved one has them in parts: what is about one declaration is in a part for its file, with
-    the file's parse, and the rest in one. A part stays as it was saved until something asks for a node in it, so an edit
-    reads and writes the parts that it reaches, and copies the others."""
+    """The nodes of a graph. A saved one has them in parts: what is about one declaration is in a part for its file,
+    with the file's parse, and the rest in one, which each build reads. A part stays as it was saved until something
+    asks for a node in it, so an edit unpacks and packs the parts that it reaches, and copies the others."""
 
     def __init__(self, saved: dict[str, bytes]):
         super().__init__()
@@ -45,7 +45,7 @@ class Graph(dict):
 
     @staticmethod
     def part(node: tuple) -> str:
-        return node[1] if node[2:] or node[0] == "parse" else ""
+        return node[1] if node[2:] and node[0] != "bind entry" or node[0] == "parse" else ""
 
     def load(self, part: str) -> None:
         if part in self.saved:
@@ -60,16 +60,15 @@ class Graph(dict):
         return self.get(node) is not None
 
     def get(self, node: tuple) -> list | None:
-        if (entry := super().get(node)) is None and self.saved:
+        if not super().__contains__(node):
             self.load(self.part(node))
-            entry = super().get(node)
-        return entry
+        return super().get(node)
 
     def nodes(self, *names: str) -> list[tuple]:
-        """All nodes, or those of the queries with these names."""
+        """All nodes of the queries with these names."""
         for part in [*self.saved]:
             self.load(part)
-        return [node for node in self if not names or node[0] in names]
+        return [node for node in self if node[0] in names]
 
     def packed(self) -> dict[str, bytes]:
         parts = {}
@@ -99,8 +98,8 @@ def as_rules(*functions: Callable) -> dict[str, Callable]:
 
 
 class Wait:
-    """A rule that waits for the values of nodes, or a node that waits to hear whether those that it read last time, which
-    are all in the graph, have others now."""
+    """A rule that waits for the values of nodes, or a node that waits to hear whether those that it read last time,
+    which are all in the graph, have others now."""
     __slots__ = ("task", "nodes", "changes", "remaining")
 
     def __init__(self, task: Generator, nodes: list, changes: bool):
@@ -152,7 +151,7 @@ class Engine:
     # The build
 
     def run(self, root: tuple):
-        self.ready.append((self.ask([root], changes=False), None))
+        self.ready.append((self.ask([root]), None))
         while root not in self.done:
             finished = self.pool.next(wait=not self.ready)  # comes first, because more can start then
             if finished is None:
@@ -168,9 +167,8 @@ class Engine:
             self.ready.appendleft((job.token, output))
         return self.graph[root][VALUE]
 
-    def ask(self, nodes: list, changes: bool) -> Generator:
-        values = yield ("changes" if changes else "values", nodes)
-        return values
+    def ask(self, nodes: list) -> Generator:
+        return (yield ("values", nodes))
 
     def step(self, task: Generator, sent) -> None:
         try:
@@ -238,7 +236,7 @@ class Engine:
             if isinstance(request, Peek):
                 sent = [self.peek(other) for other in request]
             elif isinstance(request, Start):
-                sent = self.ready.append((self.ask(list(request), changes=False), None))
+                sent = self.ready.append((self.ask(list(request)), None))
             elif isinstance(request, Job):
                 if request.key:
                     self.use(node, request.key)
