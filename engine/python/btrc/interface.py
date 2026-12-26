@@ -263,7 +263,7 @@ def placed(language: Language, found: dict, **where: bool) -> dict[str, int]:
     `where` it is on that."""
     given, forbids = found["parameters"], found.get("forbids", ())
     return {**where, "native": "names" in found, "void": found.get("result") == language.void_type,
-            "result": bool(given) and reads(language, given[-1]),
+            "result": bool(given and language.block_lambda) and reads(language, given[-1]),
             "refused effect": any(each in forbids for each in found.get("effects", ())),
             **{f"{key} {found.get(key)}": True for key in ("kind", "accessor", "access")},
             **{key: len(found[key]) for key in ("parameters", "generics", "defaults")},
