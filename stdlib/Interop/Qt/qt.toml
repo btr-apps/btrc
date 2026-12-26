@@ -19,6 +19,7 @@ _ZN7QStringaSERKS_ = "uint64_t _ZN7QStringaSERKS_(const QtString *self, const Qt
 _ZN7QString11fromRawDataEPK5QCharx = "QtWords3 _ZN7QString11fromRawDataEPK5QCharx(QtCode address, int64_t length);"
 _ZN7QObjectC1EPS_ = "void _ZN7QObjectC1EPS_(uint64_t self, uint64_t parent);"
 _ZN7QObject11deleteLaterEv = "void _ZN7QObject11deleteLaterEv(uint64_t self);"
+_ZN7QObject18installEventFilterEPS_ = "void _ZN7QObject18installEventFilterEPS_(uint64_t self, uint64_t filter);"
 _ZN15QtSharedPointer20ExternalRefCountData9getAndRefEPK7QObject = "uint64_t _ZN15QtSharedPointer20ExternalRefCountData9getAndRefEPK7QObject(uint64_t object);"
 _ZNK11QMetaObject13indexOfSignalEPKc = "int32_t _ZNK11QMetaObject13indexOfSignalEPKc(uint64_t self, const char *signal);"
 _ZNK11QMetaObject9classNameEv = "const char *_ZNK11QMetaObject9classNameEv(uint64_t self);"

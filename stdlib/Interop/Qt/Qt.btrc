@@ -5,15 +5,21 @@
 //! that the program called, and is thrown there. While Qt waits for events, that is `QApplication.exec`, which it ends.
 
 import Library.Core.Text.UTF8;
-import Library.Interop.Qt.{QtLives, QtMemory, QtObject, QtTables, Raw};
+import Library.Interop.Qt.{QtLives, QtMemory, QtObject, QtTables, Raw, RawCalls};
 
-/// The number of the first event that Qt leaves to programs.
+/// The numbers of the events that Qt leaves to programs: one that only this file posts, and the one of a `QtWaker`.
 const i32 OWN_EVENT = 1000;
+const i32 WAKE_EVENT = 1001;
+/// `QEvent::UpdateRequest`, which a window gets when its display is ready for the next picture.
+const i32 UPDATE_REQUEST = 77;
+/// Where an event has its number.
+const u64 EVENT_KIND = 8;
 /// How many bytes an event has.
 const u64 EVENT_SIZE = 16;
-/// The places of three functions in the table of every `QObject`.
+/// The places of some functions in the table of every `QObject`, and how many it has.
 const i64 METACALL_SLOT = 2;
 const i64 EVENT_SLOT = 5;
+const i64 FILTER_SLOT = 6;
 const i64 OBJECT_SLOTS = 12;
 /// What Qt says to `qt_metacall` when it calls a slot.
 const i32 INVOKE = 0;
@@ -71,6 +77,27 @@ public struct QtArguments {
 	}
 }
 
+/// Wakes the loop of Qt, from any thread.
+public struct QtWaker {
+	private const u64 receiver;
+
+	QtWaker(u64 receiver) {
+		self.receiver = receiver;
+	}
+
+	/// Has the loop call what `Qt.whenWoken` got, soon.
+	@send public void wake() {
+		post(self.receiver, WAKE_EVENT);
+	}
+}
+
+/// Gives an event to an object. Any thread may do that, and Qt ends the event.
+@send void post(u64 receiver, i32 kind) {
+	u64 event = newBytes(EVENT_SIZE);
+	QEvent_make(event, kind);
+	QCoreApplication_postEvent(receiver, event, 0);
+}
+
 /// The connection of a lambda with a signal.
 public class QtConnection {
 	private const Qt qt;
@@ -93,30 +120,44 @@ public class QtConnection {
 
 public class Qt {
 	/// The memory of C++.
-	public const QtMemory memory = QtMemory();
+	public const QtMemory memory;
 	const QtLives lives;
 	const QtTables tables;
 	/// The object of Qt that gets all signals and events for the program, and the function that Qt calls for them.
 	private u64 receiver = 0;
 	private const Map<i32, @ui Function<void(QtArguments)>> handlers = {};
-	private const Vector<QtCall> calls = [];
 	private i32 last = 0;
+	/// What runs after a wake, and when the display is ready for a picture of a window, by the address of its `QWindow`. Both may wait.
+	private Function<void()>? woken = null;
+	private const Map<u64, Function<void()>> pictures = {};
+	/// What Qt calls the receiver with.
+	private QtSignalCall? signalCall = null;
+	private QtWakeCall? wakeCall = null;
+	private QtPictureCall? pictureCall = null;
 	/// The first error since the last function that the program called.
 	private IError? error = null;
 	private bool isAsked = false;
 	/// Room for one word.
-	private const u64 spot = newBytes(8);
+	private const u64 spot;
 	/// What `QApplication.make` wants as the arguments of the program: only its name, for the rest of its life.
-	public const u64 argumentCount = newBytes(8);
-	public const u64 arguments = newBytes(24);
+	public const u64 argumentCount;
+	public const u64 arguments;
 
 	private Qt() {
-		self.lives = QtLives(self.memory);
-		self.tables = QtTables(self.memory, self.lives);
-		self.memory.write(self.argumentCount, 1);
-		self.memory.write(self.arguments, self.arguments + 16);
-		self.memory.write(self.arguments + 8, 0);
-		self.memory.write(self.arguments + 16, 0x71); // "q"
+		QtMemory memory = QtMemory();
+		QtLives lives = QtLives(memory);
+		u64 count = newBytes(8);
+		u64 arguments = newBytes(24);
+		memory.write(count, 1);
+		memory.write(arguments, arguments + 16);
+		memory.write(arguments + 8, 0);
+		memory.write(arguments + 16, 0x71); // "q"
+		self.memory = memory;
+		self.lives = lives;
+		self.tables = QtTables(memory, lives);
+		self.spot = newBytes(8);
+		self.argumentCount = count;
+		self.arguments = arguments;
 	}
 
 	/// Whether this computer has Qt 6.
@@ -129,7 +170,7 @@ public class Qt {
 		if (!RawLibrary.isLoaded()) {
 			throw StateError("this computer doesn't have Qt 6");
 		}
-		string here = qVersion();
+		string here = qVersion() || "without a version";
 		if (!isAsNew(here, bound)) {
 			throw StateError(f"this program was made with Qt {bound} and can't use Qt {here}, which this computer has");
 		}
@@ -142,19 +183,26 @@ public class Qt {
 	private void receive() {
 		u64 made = newBytes(16);
 		QObject_make(made, 0);
-		QtCall signals = QtCall((u64 _at, u64 call, u64 number, u64 values, u64 _fourth, u64 _fifth) => {
+		QtSignalCall signalCall = QtSignalCall((u64 _at, u64 call, u64 number, u64 values, u64 _fourth, u64 _fifth) => {
 			if (numberIn(call) == INVOKE) {
 				@weak(self)?.take(numberIn(number), values);
 			}
 			return u64.max;
 		});
-		QtCall events = QtCall((u64 _at, u64 event, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
-			@weak(self)?.wake();
+		self.signalCall = signalCall;
+		QtWakeCall wakeCall = QtWakeCall((u64 _at, u64 event, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
+			@weak(self)?.wake(event);
 			return 1;
 		});
-		self.calls.push(signals);
-		self.calls.push(events);
-		self.tables.replace(made, "the receiver of btrc", OBJECT_SLOTS, [(METACALL_SLOT, addressOfCall(signals, 0).w1), (EVENT_SLOT, addressOfCall(events, 0).w1)]);
+		self.wakeCall = wakeCall;
+		QtPictureCall pictureCall = QtPictureCall((u64 _at, u64 window, u64 event, u64 _third, u64 _fourth, u64 _fifth) => {
+			return @weak(self)?.showPicture(window, event) == true ? 1 : 0;
+		});
+		self.pictureCall = pictureCall;
+		u64 signals = addressOfQtSignalCall(signalCall, 0).w1;
+		u64 events = addressOfQtWakeCall(wakeCall, 0).w1;
+		u64 filter = addressOfQtPictureCall(pictureCall, 0).w1;
+		self.tables.replace(made, "the receiver of btrc", OBJECT_SLOTS, [(METACALL_SLOT, signals), (EVENT_SLOT, events), (FILTER_SLOT, filter)]);
 		self.receiver = made;
 		self.lives.onLeft = () => {
 			@weak(self)?.ask();
@@ -162,13 +210,12 @@ public class Qt {
 	}
 
 	/// Calls the lambda of a signal.
-	private void take(i32 number, u64 values) {
-		@ui Function<void(QtArguments)>? handler = self.handlers[number];
-		if (handler == null) {
-			return;
-		}
+	@noThrow private void take(i32 number, u64 values) {
 		try {
-			handler(QtArguments(self.memory, values));
+			@ui Function<void(QtArguments)>? handler = self.handlers[number];
+			if (handler != null) {
+				handler(QtArguments(self.memory, values));
+			}
 		} catch (IError error) {
 			self.fail(error);
 		}
@@ -180,26 +227,77 @@ public class Qt {
 			return;
 		}
 		self.isAsked = true;
-		u64 event = newBytes(EVENT_SIZE);
-		QEvent_make(event, OWN_EVENT);
-		QCoreApplication_postEvent(self.receiver, event, 0);
+		post(self.receiver, OWN_EVENT);
 	}
 
-	private void wake() {
-		self.isAsked = false;
-		self.lives.look();
-		if (self.error != null) {
-			// Nothing of the program has asked for it since, so it's the loop that has to end.
-			QCoreApplication_exit(1);
+	private bool isEvent(u64 event, i32 kind) {
+		return i32(self.memory.at(event + EVENT_KIND, 2).readU16At(0)) == kind;
+	}
+
+	@noThrow private void wake(u64 event) {
+		try {
+			if (self.isEvent(event, WAKE_EVENT)) {
+				Function<void()>? woken = self.woken;
+				if (woken != null) {
+					woken();
+				}
+				return;
+			}
+			self.isAsked = false;
+			self.lives.look();
+			if (self.error != null) {
+				// Nothing of the program has asked for it since, so it's the loop that has to end.
+				QCoreApplication_exit(1);
+			}
+		} catch (IError error) {
+			self.fail(error);
 		}
+	}
+
+	/// What wakes the loop from any thread. The function that `whenWoken` got runs then.
+	public QtWaker waker { get => QtWaker(self.receiver); }
+
+	public void whenWoken(Function<void()>? woken) {
+		self.woken = woken;
+	}
+
+	/// Calls `show` each time that the display is ready for the next picture of `window`, a `QWindow` whose `requestUpdate` has asked for
+	/// that. Qt itself then draws only what has changed. Null ends it.
+	public void whenReady(QtObject window, Function<void()>? show) {
+		u64 address = window.address;
+		if (show == null) {
+			self.pictures.remove(address);
+			return;
+		}
+		if (!self.pictures.has(address)) {
+			QObject_installEventFilter(address, self.receiver);
+		}
+		self.pictures[address] = show;
+	}
+
+	/// Whether the event asked for a picture, which is made now.
+	@noThrow private bool showPicture(u64 window, u64 event) {
+		try {
+			Function<void()>? show = self.isEvent(event, UPDATE_REQUEST) ? self.pictures[window] : null;
+			if (show == null) {
+				return false;
+			}
+			show();
+		} catch (IError error) {
+			self.fail(error);
+		}
+		return true;
 	}
 
 	/// Keeps an error until the function is done that the program called.
-	public void fail(IError error) {
-		if (self.error == null) {
-			self.error = error;
-			self.ask();
+	@noThrow public void fail(IError error) {
+		if (self.error != null) {
+			return;
 		}
+		self.error = error;
+		try {
+			self.ask();
+		} catch (IError ignored) {}
 	}
 
 	/// Throws the error that came while a function of Qt ran.
@@ -305,7 +403,7 @@ public class Qt {
 	private QtConnection link(QtLife life, string signal, @ui Function<void(QtArguments)> handler) {
 		i32 index = QMetaObject_indexOfSignal(metaObjectOf(life.address), signal);
 		if (index < 0) {
-			throw StateError(f"{QMetaObject_className(metaObjectOf(life.address))} has no signal {signal}");
+			throw StateError(f"{QMetaObject_className(metaObjectOf(life.address)) || "the class"} has no signal {signal}");
 		}
 		self.last += 1;
 		self.handlers[self.last] = handler;
@@ -330,9 +428,10 @@ public class Qt {
 		life.connections.clear();
 	}
 
-	/// The address of a function of the program that C++ can call: the one that `name` has, or a new one that `make` makes.
-	public u64 codeOf<T>(string name, @ui Function<T()> make, @ui Function<u64(T)> addressOf) {
-		return self.tables.codeOf<T>(name, make, addressOf);
+	/// The address of a function of the program that C++ can call: the one that `name` has, or a new one. `make` gives that with what
+	/// keeps it.
+	public u64 codeOf(string name, @ui Function<(QtKeptCode, u64)()> make) {
+		return self.tables.codeOf(name, make);
 	}
 }
 

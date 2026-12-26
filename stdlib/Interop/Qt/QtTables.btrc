@@ -13,16 +13,17 @@ const u32 PARENT_CHANGE = 21;
 const u64 EVENT_TYPE = 8;
 
 /// A function of the program that C++ calls, for as long as this is there.
-class QtKeptCode {
-	QtKeptCode() {}
+public class QtKeptCode {
+	@noThrow public QtKeptCode() {}
 }
 
-class QtCodeOf<T> extends QtKeptCode {
-	private const T code;
+/// The one of a callback of the type `T`.
+public class QtCodeOf<T> extends QtKeptCode {
+	public const T call;
 
-	QtCodeOf(T code) {
+	@noThrow public QtCodeOf(@closes T call) {
 		super();
-		self.code = code;
+		self.call = call;
 	}
 }
 
@@ -39,14 +40,14 @@ class QtTables {
 		self.lives = lives;
 	}
 
-	u64 codeOf<T>(string name, @ui Function<T()> make, @ui Function<u64(T)> addressOf) {
+	/// The address of the function that has this name. The first time `make` makes it, and gives what keeps it and its address.
+	u64 codeOf(string name, @ui Function<(QtKeptCode, u64)()> make) {
 		u64? known = self.addresses[name];
 		if (known != null) {
 			return known;
 		}
-		T code = make();
-		u64 address = addressOf(code);
-		self.codes.push(QtCodeOf<T>(code));
+		var (code, address) = make();
+		self.codes.push(code);
 		self.addresses[name] = address;
 		return address;
 	}
@@ -82,34 +83,45 @@ class QtTables {
 	void dress(u64 address, string name, i64 slots, i64 endSlot, i64 eventSlot, Vector<(i64, u64)> replaced) {
 		Vector<(i64, u64)> all = replaced.slice(0, replaced.length);
 		// The place before it is of the function that ends an object without freeing its memory.
-		all.push((endSlot + 1, self.codeOf<QtCall>("the end", () => self.endCall(), (call) => addressOfCall(call, 0).w1)));
-		all.push((eventSlot, self.codeOf<QtCall>("an event", () => self.eventCall(), (call) => addressOfCall(call, 0).w1)));
+		all.push((endSlot + 1, self.codeOf("the end", () => self.endCode())));
+		all.push((eventSlot, self.codeOf("an event", () => self.eventCode())));
 		self.replace(address, name, slots, all);
 	}
 
-	private QtCall endCall() {
+	private (QtKeptCode, u64) endCode() {
 		QtLives lives = self.lives;
-		return QtCall((u64 at, u64 _first, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
-			QtLife? life = lives.lifeAt(at);
-			if (life != null) {
-				life.isEnding = true;
-				life.kept = null;
-			}
-			ownEnd(at);
+		QtCodeOf<QtEndCall> code = QtCodeOf<QtEndCall>(QtEndCall((u64 at, u64 _first, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
+			try {
+				QtLife? life = lives.lifeAt(at);
+				if (life != null) {
+					life.isEnding = true;
+					life.kept = null;
+				}
+				ownEnd(at);
+			} catch (IError ignored) {}
 			return 0;
-		});
+		}));
+		u64 address = addressOfQtEndCall(code.call, 0).w1;
+		QtKeptCode kept = code;
+		return (kept, address);
 	}
 
-	private QtCall eventCall() {
+	private (QtKeptCode, u64) eventCode() {
 		QtLives lives = self.lives;
 		QtMemory memory = self.memory;
-		return QtCall((u64 at, u64 event, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
-			bool isParent = u32(memory.at(event + EVENT_TYPE, 2).readU16At(0)) == PARENT_CHANGE;
-			bool isTaken = ownEvent(at, event);
-			if (isParent) {
-				lives.objectAt(at)?.keep();
-			}
+		QtCodeOf<QtEventCall> code = QtCodeOf<QtEventCall>(QtEventCall((u64 at, u64 event, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
+			bool isTaken = false;
+			try {
+				bool isParent = u32(memory.at(event + EVENT_TYPE, 2).readU16At(0)) == PARENT_CHANGE;
+				isTaken = ownEvent(at, event);
+				if (isParent) {
+					lives.objectAt(at)?.keep();
+				}
+			} catch (IError ignored) {}
 			return isTaken ? 1 : 0;
-		});
+		}));
+		u64 address = addressOfQtEventCall(code.call, 0).w1;
+		QtKeptCode kept = code;
+		return (kept, address);
 	}
 }

@@ -4,7 +4,7 @@ import Library.Interop.Qt.Raw;
 
 public class QtMemory {
 	/// Where a view of any memory comes from: C reads the address and the length that stand here.
-	private const QtReachView reach;
+	private QtReachView reach;
 
 	QtMemory() {
 		QtReachView? made = newReach(16);

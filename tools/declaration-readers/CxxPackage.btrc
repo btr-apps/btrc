@@ -30,12 +30,17 @@ public MemoryRange<u8> cxxPackage(Vector<MemoryRange<u8>> parts) {
 }
 
 /// What a call needs: how btrc declares its parameters, how C does, and what comes before and after it.
+/// What the manifest says of a function that can wait.
+const string WAITING = ", blocking = \"threadWait\"";
+
 class CxxCall {
 	const Vector<string> declared = [];
 	const Vector<string> inC = [];
 	const Vector<string> before = [];
 	const Vector<string> given = [];
 	const Vector<string> after = [];
+	/// The texts that can be null, by their names in C.
+	const Vector<string> open = [];
 
 	CxxCall() {}
 
@@ -57,7 +62,8 @@ public class CxxPackage {
 	private const Vector<string> slots = [];
 	/// The functions that turn an address into an object or a record, by the class.
 	private const Map<string, string> readers = {};
-	private const Set<string> noted = Set<string>();
+	/// What each name of a function in `Raw` stands for.
+	private const Map<string, string> noted = {};
 	private const Refusals refusals = Refusals();
 
 	public CxxPackage(CxxQuestions questions, CxxAnswers answers, Wanted wanted, string module) {
@@ -102,7 +108,7 @@ public class CxxPackage {
 		string version = self.answers.word("btrcV0");
 		string support = self.only("cxx_support");
 		string from = f"the headers of version {version}";
-		string start = f"//! The classes of a C++ library that this package uses. `btrc-build bind` wrote this file from {from}.\n\nimport {self.module}.Raw;\nimport {support}.\{Qt, QtMemory, QtObject, QtValue\};\n\n/// The version of the library that this package was made with. An older one may lack what it calls.\npublic const string BOUND_VERSION = \"{version}\";\n\n";
+		string start = f"//! The classes of a C++ library that this package uses. `btrc-build bind` wrote this file from {from}.\n\nimport {self.module}.Raw;\nimport {support}.\{Qt, QtMemory, QtObject, QtTables, QtValue\};\n\n/// The version of the library that this package was made with. An older one may lack what it calls.\npublic const string BOUND_VERSION = \"{version}\";\n\n";
 		Vector<string> declared = [f"# `btrc-build bind` wrote this file from {from}. Don't edit it."];
 		for name, text in self.forms.records {
 			declared.push(f"{nameOf(name)} = {JSON.stringify(JSONValue.Text(text))}");
@@ -125,27 +131,41 @@ public class CxxPackage {
 			f"# `btrc-build bind` wrote this file from {from}. Don't edit it.",
 			f"[package]\nname = \"{self.module}\"\nstdlib = [\"Library.Core\", \"{support}\"]\n",
 			f"[[native.libraries]]\n{systems}\nmodules = [\"{self.module}.Raw\"]\nload = [\"{library}\"]\n",
-			f"[[native.bindings]]\nmodule = \"{self.module}.Raw\"\n{systems}\ndeclarations = [\"declarations.toml\"]\nsymbols = [{names}]\n",
+			f"[[native.bindings]]\nmodule = \"{self.module}.Raw\"\n{systems}\ndeclarations = [\"declarations.toml\"]\nthread = \"ui\"\nsymbols = [{names}]\n",
 			self.slots.isEmpty ? "" : f"[native.bindings.resources]\nQtSlot = \{ types = [{string.join(self.slots.map<string>((each) => f"\"{each}\""), ", ")}], ownership = \"borrowed\", nullable = true \}\n",
 			f"[native.bindings.overrides]\n{string.join(self.overrides, "\n")}\n",
 			string.join(self.callbacks, "\n"),
 		], "\n");
 	}
 
-	/// Declares a function of the library, and gives it its name in btrc.
-	private void declare(string alias, string symbol, string result, Vector<string> inC) {
-		if (!self.noted.add(alias)) {
+	/// Whether nothing has the name yet.
+	private bool isNew(string alias, string symbol) {
+		string? known = self.noted[alias];
+		if (known == null) {
+			self.noted[alias] = symbol;
+			return true;
+		}
+		if (known != symbol) {
+			throw FormatError(f"'{known}' and '{symbol}' both get the name '{alias}': give one of them another one with 'as'");
+		}
+		return false;
+	}
+
+	/// Declares a function of the library, and gives it its name in btrc. The parameters in `open` are texts that can be null.
+	private void declare(string alias, string symbol, string result, Vector<string> inC, Vector<string> open = [], bool waits = false) {
+		if (!self.isNew(alias, symbol)) {
 			return;
 		}
 		string parameters = inC.isEmpty ? "void" : string.join(inC, ", ");
 		self.declarations[symbol] = f"{result} {symbol}({parameters});";
 		self.symbols.push(alias);
-		self.overrides.push(f"{alias} = \{ of = \"{symbol}\", thread = \"ui\" \}");
+		string texts = string.join(open.map<string>((each) => f"{each} = \"nullable_text\""), ", ");
+		self.overrides.push(f"{alias} = \{ of = \"{symbol}\"{texts == "" ? "" : f", parameters = \{ {texts} \}"}{waits ? WAITING : ""} \}");
 	}
 
 	/// Declares a function that is called by its place in the table of an object.
-	private void declareSlot(string alias, i64 slot, string result, Vector<string> inC) {
-		if (!self.noted.add(alias)) {
+	private void declareSlot(string alias, i64 slot, string result, Vector<string> inC, bool waits) {
+		if (!self.isNew(alias, f"the function at {slot}")) {
 			return;
 		}
 		string type = f"QtSlot_{alias}";
@@ -154,7 +174,7 @@ public class CxxPackage {
 		self.declarations[type] = f"typedef struct {type} {type}; typedef struct {type}Table \{ {before}{result} (*call)(const {type} *self{rest}); \} {type}Table; struct {type} \{ const {type}Table *table; \};";
 		self.slots.push(type);
 		self.symbols.push(alias);
-		self.overrides.push(f"{alias} = \{ of = \"{type}_call\", thread = \"ui\", parameters = \{ self = \"as:u64\" \} \}");
+		self.overrides.push(f"{alias} = \{ of = \"{type}_call\", parameters = \{ self = \"as:u64\" \}{waits ? WAITING : ""} \}");
 	}
 
 	/// The structure of so many words, in which a function gives an object as its bytes. C++ takes the address for one that isn't
@@ -224,6 +244,7 @@ public class CxxPackage {
 			return "";
 		}
 		switch (form.kind) {
+			case CxxFormKind.Letters: return value == "nullptr" || value == "0" ? "null" : "";
 			case CxxFormKind.Object, CxxFormKind.Value: return form.canBeNull && (value == "nullptr" || value == "0") ? "null" : "";
 			case CxxFormKind.Text: return value == "QString ( )" || value == "{ }" ? "\"\"" : "";
 			case CxxFormKind.Flag: return value == "true" || value == "false" ? value : "";
@@ -265,7 +286,11 @@ public class CxxPackage {
 			CxxForm form = all[i];
 			string name = parameterName(said[i].name, i);
 			string value = defaults[i] == "" ? "" : f" = {defaults[i]}";
-			string type = form.canBeNull ? f"{form.btrc}?" : form.btrc;
+			bool isOpen = form.kind == CxxFormKind.Letters && self.defaultOf(said[i], chosen.parameters[i], form) == "null";
+			if (isOpen) {
+				call.open.push(f"value{i}");
+			}
+			string type = form.canBeNull || isOpen ? f"{form.btrc}?" : form.btrc;
 			string c = form.kind == CxxFormKind.Text || form.kind == CxxFormKind.Value ? "uint64_t" : form.c;
 			call.inC.push(c.endsWith("*") ? f"{c}value{i}" : f"{c} value{i}");
 			if (form.kind != CxxFormKind.Kept && form.kind != CxxFormKind.Unknown) {
@@ -315,8 +340,8 @@ public class CxxPackage {
 			if (symbol == "") {
 				throw FormatError(f"the library has no function that copies a '{form.name}'");
 			}
-			self.declare(f"{name}_copy", symbol, "void", ["uint64_t self", "uint64_t other"]);
-			copy = f"{name}_copy(place, address);";
+			self.declare(f"copyOf{name}", symbol, "void", ["uint64_t self", "uint64_t other"]);
+			copy = f"copyOf{name}(place, address);";
 		}
 		self.readers[reader] = f"/// A copy of the object at an address.\npublic {name} {reader}(Qt qt, u64 address) \{\n\tu64 place = qt.space({facts.size});\n\t{copy}\n\treturn {name}({self.ownValue(form.name, "qt")});\n\}\n";
 	}
@@ -332,8 +357,8 @@ public class CxxPackage {
 		if (symbol == "") {
 			throw FormatError(f"the library has no function that ends a '{name}'");
 		}
-		self.declare(f"{nameOf(name)}_end", symbol, "void", ["uint64_t self"]);
-		return f"QtMade.value({qt}, place, (u64 at) => {nameOf(name)}_end(at))";
+		self.declare(f"endOf{nameOf(name)}", symbol, "void", ["uint64_t self"]);
+		return f"QtMade.value({qt}, place, (u64 at) => endOf{nameOf(name)}(at))";
 	}
 
 	/// How C has the result of a function.
@@ -390,8 +415,33 @@ public class CxxPackage {
 
 	private string aliasOf(CxxChosen chosen) {
 		string own = chosen.function.name;
-		string simple = chosen.function.isConstructor ? "make" : own.sliceFrom(own.lastIndexOf(":") + 1);
-		return chosen.symbol.alias == "" ? small(simple) : chosen.symbol.alias;
+		return chosen.symbol.alias == "" ? small(own.sliceFrom(own.lastIndexOf(":") + 1)) : chosen.symbol.alias;
+	}
+
+	/// What btrc gives a function and gets of it.
+	private string typesOf(CxxChosen chosen) {
+		CxxUse? result = chosen.result;
+		Vector<CxxForm> forms = chosen.parameters.map<CxxForm>((each) => self.forms.of(each)).filter((each) => each.kind != CxxFormKind.Kept && each.kind != CxxFormKind.Unknown);
+		return f"{string.join(forms.map<string>((each) => self.resultType(each)), ", ")} gives {result == null ? "void" : self.resultType(self.forms.of(result))}";
+	}
+
+	/// Whether a base of the class already has the function, so that this one replaces it. In C++ one with other parameters only
+	/// hides it, which nothing in btrc does.
+	private bool isAgain(CxxChosen chosen, string name) {
+		string at = self.baseOf(chosen.symbol.owner);
+		while (at != "") {
+			for each in self.questions.chosen {
+				if (each.symbol.owner != at || each.function.isConstructor || self.aliasOf(each) != name) {
+					continue;
+				}
+				if (each.function.isSignal || each.function.isStatic || chosen.function.isStatic || self.typesOf(each) != self.typesOf(chosen)) {
+					throw FormatError(f"'{chosen.symbol.text}' has the name of '{each.symbol.text}', which its class has from '{at}': give it another one with 'as'");
+				}
+				return true;
+			}
+			at = self.baseOf(at);
+		}
+		return false;
 	}
 
 	/// A function that isn't a constructor or a signal. `owner` is its class.
@@ -404,19 +454,20 @@ public class CxxPackage {
 		CxxForm form = result == null ? CxxForm(CxxFormKind.Nothing, "void", "", "", false, false, "void") : self.forms.of(result);
 		string c = self.resultInC(chosen, form);
 		string name = self.aliasOf(chosen);
-		string raw = owner == null ? name : f"{nameOf(owner.name)}_{name}";
+		string raw = f"{owner == null ? "library" : nameOf(owner.name)}_{name}";
 		Vector<string> inC = isOne ? ["uint64_t self"] : [];
 		inC.extend(call.inC);
 		CxxPlace place = self.answers.place(chosen.number);
+		bool waits = self.wanted.words("cxx_waits").has(function.name);
 		if (place.slot >= 0) {
-			self.declareSlot(raw, place.slot, c, inC);
+			self.declareSlot(raw, place.slot, c, inC, waits);
 			if (chosen.symbol.isReplaced) {
-				self.declareSlot(f"{raw}_own", place.slot + OWN, c, inC);
+				self.declareSlot(f"{raw}_own", place.slot + OWN, c, inC, waits);
 			}
 		} else if (self.answers.isInHeaders(place.symbol)) {
 			throw FormatError(f"'{chosen.symbol.text}' is only in the headers, and the library has no such function to call");
 		} else {
-			self.declare(raw, place.symbol, c, inC);
+			self.declare(raw, place.symbol, c, inC, call.open, waits);
 		}
 		string indent = owner == null ? "" : "\t";
 		Vector<string> declared = isOne ? [] : ["Qt qt"];
@@ -426,7 +477,7 @@ public class CxxPackage {
 		string arguments = string.join(given, ", ");
 		string direct = f"{raw}({arguments})";
 		self.line(f"{indent}/// `{function.name}({string.join(function.parameters.map<string>((each) => f"{each.type} {each.name}".trim().replace(" ::", "::").replace(":: ", "::")), ", ")})`.{chosen.symbol.isReplaced ? " A class that extends this one can have its own." : ""}");
-		self.line(f"{indent}public {isOne || owner == null ? "" : "static "}{self.resultType(form)} {name}({string.join(declared, ", ")}) \{");
+		self.line(f"{indent}public {isOne || owner == null ? "" : "static "}{owner != null && self.isAgain(chosen, name) ? "override " : ""}{self.resultType(form)} {name}({string.join(declared, ", ")}) \{");
 		for each in call.before {
 			self.line(f"{indent}\t{each}");
 		}
@@ -523,35 +574,37 @@ public class CxxPackage {
 			throw FormatError(f"'{chosen.symbol.text}' has the parameters ({wanted}), but the compiler calls the one with ({has})");
 		}
 		CxxCall call = self.callOf(chosen, "qt");
-		string alias = self.aliasOf(chosen);
-		string raw = f"{type}_{alias}";
+		// Functions beside the classes, because one of a class can't have the name of another one of its base.
+		string alias = chosen.symbol.alias == "" ? f"make{type}" : chosen.symbol.alias;
+		string begin = chosen.symbol.alias == "" ? f"begin{type}" : f"begin{capital(alias)}";
+		string raw = f"new_{alias}";
 		Vector<string> inC = ["uint64_t self"];
 		inC.extend(call.inC);
-		self.declare(raw, symbol, "void", inC);
+		self.declare(raw, symbol, "void", inC, call.open);
 		Vector<string> declared = ["Qt qt"];
 		declared.extend(call.declared);
 		Vector<string> given = ["place"];
 		given.extend(call.given);
-		Vector<string> lines = [f"\t\tu64 place = qt.space({facts.size});"];
+		Vector<string> lines = [f"\tu64 place = qt.space({facts.size});"];
 		for each in call.before {
-			lines.push(f"\t\t{each}");
+			lines.push(f"\t{each}");
 		}
-		lines.push(f"\t\t{raw}({string.join(given, ", ")});");
+		lines.push(f"\t{raw}({string.join(given, ", ")});");
 		for each in call.after {
-			lines.push(f"\t\t{each}");
+			lines.push(f"\t{each}");
 		}
-		lines.push("\t\tqt.settle();");
+		lines.push("\tqt.settle();");
 		string parameters = string.join(declared, ", ");
 		Vector<string> table = self.answers.table(known.number);
 		Vector<string> replaced = facts.isObject ? self.replaced(name, table) : [];
 		if (!facts.isAbstract) {
-			self.line(f"\t/// Makes an object with `{chosen.symbol.text}`.");
-			self.line(f"\tpublic static {type} {alias}({parameters}) \{");
+			self.line(f"/// Makes an object with `{chosen.symbol.text}`.");
+			self.line(f"public {type} {alias}({parameters}) \{");
 			for each in lines {
 				self.line(each);
 			}
-			self.line(f"\t\treturn {type}({facts.isObject ? "QtMade.object(qt, place)" : self.ownValue(name, "qt")});");
-			self.line("\t}\n");
+			self.line(f"\treturn {type}({facts.isObject ? "QtMade.object(qt, place)" : self.ownValue(name, "qt")});");
+			self.line("}\n");
 		}
 		if (!replaced.isEmpty) {
 			i64 end = -1;
@@ -560,13 +613,13 @@ public class CxxPackage {
 				end = table[i].endsWith("D1Ev") ? i : end;
 				event = table[i].endsWith("5eventEP6QEvent") ? i : event;
 			}
-			self.line(f"\t/// Makes the object of C++ for a class that extends this one, whose constructor gives it to `super`.");
-			self.line(f"\tpublic static QtMade {alias == "make" ? "begin" : f"begin{capital(alias)}"}({parameters}) \{");
+			self.line(f"/// Makes the object of C++ for a class that extends this one, whose constructor gives it to `super`.");
+			self.line(f"public QtMade {begin}({parameters}) \{");
 			for each in lines {
 				self.line(each);
 			}
-			self.line(f"\t\treturn QtMade.extended(qt, place, \"{type}\", {table.length}, {end}, {event}, [{string.join(replaced, ", ")}]);");
-			self.line("\t}\n");
+			self.line(f"\treturn QtMade.extended(qt, place, \"{type}\", {table.length}, {end}, {event}, [{string.join(replaced, ", ")}]);");
+			self.line("}\n");
 		}
 	}
 
@@ -595,11 +648,9 @@ public class CxxPackage {
 			var (symbol, use) = each;
 			self.refusals.around(() => self.field(symbol, use));
 		}
-		for each in own {
+		for each in own.filter((each) => !each.function.isConstructor) {
 			self.refusals.around(() => {
-				if (each.function.isConstructor) {
-					self.constructor(each, name, known);
-				} else if (each.function.isSignal) {
+				if (each.function.isSignal) {
 					self.signal(each);
 				} else {
 					self.function(each, known.made);
@@ -608,7 +659,9 @@ public class CxxPackage {
 		}
 		self.line("}\n");
 		for each in own {
-			if (each.symbol.isReplaced) {
+			if (each.function.isConstructor) {
+				self.refusals.around(() => self.constructor(each, name, known));
+			} else if (each.symbol.isReplaced) {
 				self.refusals.around(() => self.slotFunction(each, name));
 			}
 		}
@@ -714,17 +767,18 @@ public class CxxPackage {
 		self.line(f"/// The address of the function that C++ calls for `{chosen.function.name}` of a class that extends `{owner}`.");
 		self.line(f"u64 codeOf{type}{capital(name)}(Qt qt) \{");
 		string used = self.wordsTaken(chosen.parameters.length);
-		self.line(f"\treturn qt.codeOf<{call}>(\"{type}.{name}\", () => {call}(({used}) => \{");
-		self.line(f"\t\t{type}? object = qt.extendedAt(at) as {type}?;");
-		self.line("\t\tif (object == null) {");
+		self.line(f"\treturn qt.codeOf(\"{type}.{name}\", () => \{\n\t\tQtCodeOf<{call}> code = QtCodeOf<{call}>({call}(({used}) => \{");
+		self.line("\t\ttry {");
+		self.line(f"\t\t\t{type}? object = qt.extendedAt(at) as {type}?;");
+		self.line("\t\t\tif (object == null) {");
 		if (isNothing) {
-			self.line(f"\t\t\t{raw};\n\t\t\treturn 0;");
+			self.line(f"\t\t\t\t{raw};\n\t\t\t\treturn 0;");
 		} else if (form.kind == CxxFormKind.Enum) {
-			self.line(f"\t\t\treturn {asRaw};");
+			self.line(f"\t\t\t\treturn {asRaw};");
 		} else {
-			self.line(f"\t\t\t{form.btrc} answer = {raw};\n\t\t\treturn {asRaw};");
+			self.line(f"\t\t\t\t{form.btrc} answer = {raw};\n\t\t\t\treturn {asRaw};");
 		}
-		self.line("\t\t}\n\t\ttry {");
+		self.line("\t\t\t}");
 		for each in lines {
 			self.line(f"\t\t\t{each}");
 		}
@@ -740,12 +794,12 @@ public class CxxPackage {
 			}
 			self.line("\t\t\t}");
 		}
-		self.line("\t\t} catch (IError error) {\n\t\t\tqt.fail(error);\n\t\t}\n\t\treturn 0;\n\t}), (call) => " + f"addressOf{call}(call, 0).w1);\n\}\n");
+		self.line("\t\t} catch (IError error) {\n\t\t\tqt.fail(error);\n\t\t}\n\t\treturn 0;\n\t\t}));\n\t\t" + f"u64 address = addressOf{call}(code.call, 0).w1;\n\t\tQtKeptCode kept = code;\n\t\treturn (kept, address);\n\t\});\n\}\n");
 		string code = self.words(24);
 		self.declarations["QtCode"] = "typedef uint64_t (*QtCode)(uint64_t at, uint64_t first, uint64_t second, uint64_t third, uint64_t fourth, uint64_t fifth);";
 		string symbol = self.only("cxx_address"); // a function of the library that gives back the address that it gets
 		self.declarations[symbol] = f"{code} {symbol}(QtCode address, int64_t length);";
-		self.callbacks.push(f"[[native.bindings.callbacks]]\nname = \"{call}\"\nthread = \"ui\"\ncontextless = true\nsig-type = \"QtCode\"\nclosed-value = \"0\"\ncalls = [\{ symbol = \"{symbol}\", fn = \"address\", name = \"addressOf{call}\" \}]\n");
+		self.callbacks.push(f"[[native.bindings.callbacks]]\nname = \"{call}\"\ncontextless = true\nsig-type = \"QtCode\"\nclosed-value = \"0\"\ncalls = [\{ symbol = \"{symbol}\", fn = \"address\", name = \"addressOf{call}\" \}]\n");
 	}
 
 	/// A record is declared in C, and the module `Raw` has it.

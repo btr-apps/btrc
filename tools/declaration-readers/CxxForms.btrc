@@ -155,6 +155,9 @@ public class CxxForms {
 		}
 		if (number != null) {
 			bool isFlag = number.btrc == "bool";
+			if (canBeNull && depth == 1 && number.btrc == "u8") { // where bytes are, such as the pixels of a picture
+				return CxxForm(CxxFormKind.Number, "uint64_t", "u64", "readU64At", false, false, type.text);
+			}
 			return depth > 0 ? self.unknown(type) : CxxForm(isFlag ? CxxFormKind.Flag : CxxFormKind.Number, number.c, number.btrc, number.read, false, false, type.text);
 		}
 		if (self.questions.enums.has(plain)) {

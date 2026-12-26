@@ -46,6 +46,8 @@ public class QtValue {
 	}
 
 	~QtValue() {
-		self.close();
+		try {
+			self.close();
+		} catch (IError ignored) {}
 	}
 }

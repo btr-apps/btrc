@@ -6,15 +6,16 @@ stdlib = ["Library.Core"]
 
 [[native.libraries]]
 os = ["linux"]
-modules = ["Library.Interop.Qt.Raw"]
+modules = ["Library.Interop.Qt.Raw", "Library.Interop.Qt.RawCalls"]
 load = ["libQt6Core.so.6"]
 
 [[native.bindings]]
 module = "Library.Interop.Qt.Raw"
 os = ["linux"]
 declarations = ["qt.toml"]
+thread = "ui"
 symbols = [
-	"newBytes", "endBytes", "newReach", "qVersion", "QString_fromUtf8", "QString_assign", "QObject_make", "QObject_deleteLater",
+	"newBytes", "endBytes", "newReach", "qVersion", "QString_fromUtf8", "QString_assign", "QObject_make", "QObject_deleteLater", "QObject_installEventFilter",
 	"QObject_life", "QMetaObject_indexOfSignal", "QMetaObject_className", "QMetaObject_connect", "QMetaObject_disconnect", "QConnection_end",
 	"QCoreApplication_exit", "QCoreApplication_postEvent", "QEvent_make", "metaObjectOf", "ownEnd", "ownEvent",
 ]
@@ -33,25 +34,63 @@ endBytes = { of = "_ZdlPv" }
 newReach = { of = "_Znam" }
 QString_fromUtf8 = { of = "_ZN7QString8fromUtf8E14QByteArrayView", parameters = { text = "buffer:length" } }
 QString_assign = { of = "_ZN7QStringaSERKS_" }
-QObject_make = { of = "_ZN7QObjectC1EPS_", thread = "ui" }
-QObject_deleteLater = { of = "_ZN7QObject11deleteLaterEv", thread = "ui" }
-QObject_life = { of = "_ZN15QtSharedPointer20ExternalRefCountData9getAndRefEPK7QObject", thread = "ui" }
+QObject_make = { of = "_ZN7QObjectC1EPS_" }
+QObject_deleteLater = { of = "_ZN7QObject11deleteLaterEv" }
+QObject_installEventFilter = { of = "_ZN7QObject18installEventFilterEPS_" }
+QObject_life = { of = "_ZN15QtSharedPointer20ExternalRefCountData9getAndRefEPK7QObject" }
 QMetaObject_indexOfSignal = { of = "_ZNK11QMetaObject13indexOfSignalEPKc" }
 QMetaObject_className = { of = "_ZNK11QMetaObject9classNameEv" }
-QMetaObject_connect = { of = "_ZN11QMetaObject7connectEPK7QObjectiS2_iiPi", thread = "ui" }
-QMetaObject_disconnect = { of = "_ZN11QMetaObject10disconnectEPK7QObjectiS2_i", thread = "ui" }
-QConnection_end = { of = "_ZN11QMetaObject10ConnectionD1Ev", thread = "ui" }
-QCoreApplication_exit = { of = "_ZN16QCoreApplication4exitEi", thread = "ui" }
+QMetaObject_connect = { of = "_ZN11QMetaObject7connectEPK7QObjectiS2_iiPi" }
+QMetaObject_disconnect = { of = "_ZN11QMetaObject10disconnectEPK7QObjectiS2_i" }
+QConnection_end = { of = "_ZN11QMetaObject10ConnectionD1Ev" }
+QCoreApplication_exit = { of = "_ZN16QCoreApplication4exitEi" }
 QCoreApplication_postEvent = { of = "_ZN16QCoreApplication9postEventEP7QObjectP6QEventi" }
 QEvent_make = { of = "_ZN6QEventC1ENS_4TypeE" }
-metaObjectOf = { of = "QtSlot_metaObject_call", thread = "ui", parameters = { self = "as:u64" } }
-ownEnd = { of = "QtSlot_ownEnd_call", thread = "ui", parameters = { self = "as:u64" } }
-ownEvent = { of = "QtSlot_ownEvent_call", thread = "ui", parameters = { self = "as:u64" } }
+metaObjectOf = { of = "QtSlot_metaObject_call", parameters = { self = "as:u64" } }
+ownEnd = { of = "QtSlot_ownEnd_call", parameters = { self = "as:u64" } }
+ownEvent = { of = "QtSlot_ownEvent_call", parameters = { self = "as:u64" } }
 
+# Each has one function of C, which gives no context. So each thing that Qt calls the program for has a class of its own.
 [[native.bindings.callbacks]]
-name = "QtCall"
-thread = "ui"
+name = "QtSignalCall"
 contextless = true
 sig-type = "QtCode"
 closed-value = "0"
-calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfCall" }]
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQtSignalCall" }]
+
+[[native.bindings.callbacks]]
+name = "QtEndCall"
+contextless = true
+sig-type = "QtCode"
+closed-value = "0"
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQtEndCall" }]
+
+[[native.bindings.callbacks]]
+name = "QtEventCall"
+contextless = true
+sig-type = "QtCode"
+closed-value = "0"
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQtEventCall" }]
+
+# The same for what may wait: the functions of the app that get values of other threads, and a frame.
+[[native.bindings]]
+module = "Library.Interop.Qt.RawCalls"
+os = ["linux"]
+declarations = ["qt.toml"]
+symbols = ["QtWords3"]
+
+[[native.bindings.callbacks]]
+name = "QtWakeCall"
+thread = "caller"
+contextless = true
+sig-type = "QtCode"
+closed-value = "0"
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQtWakeCall" }]
+
+[[native.bindings.callbacks]]
+name = "QtPictureCall"
+thread = "caller"
+contextless = true
+sig-type = "QtCode"
+closed-value = "0"
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQtPictureCall" }]

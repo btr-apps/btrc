@@ -38,11 +38,13 @@ class QtLife {
 	u64 parent { get => self.isOver ? 0 : self.memory.word(self.memory.word(self.address + 8) + 16); }
 
 	~QtLife() {
-		i32 left = self.memory.number(self.note) - 1;
-		self.memory.space(self.note, 4).writeI32At(0, left);
-		if (left == 0) {
-			endBytes(self.note);
-		}
+		try {
+			i32 left = self.memory.number(self.note) - 1;
+			self.memory.space(self.note, 4).writeI32At(0, left);
+			if (left == 0) {
+				endBytes(self.note);
+			}
+		} catch (IError ignored) {}
 	}
 }
 
@@ -78,7 +80,7 @@ public class QtObject {
 	public bool isOver { get => self.life.isOver; }
 
 	/// The name of its class in C++.
-	public string className { get => QMetaObject_className(metaObjectOf(self.address)); }
+	public string className { get => QMetaObject_className(metaObjectOf(self.address)) || ""; }
 
 	/// Has Qt end the object when it's done with what it does now.
 	public void end() {
@@ -92,6 +94,8 @@ public class QtObject {
 
 	~QtObject() {
 		self.life.count -= 1;
-		self.qt.lives.leave(self.life);
+		try {
+			self.qt.lives.leave(self.life);
+		} catch (IError ignored) {}
 	}
 }

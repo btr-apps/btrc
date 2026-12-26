@@ -56,6 +56,11 @@ syntax cxx_wrapped;
 @syntax("argumentCount int &", "arguments char **")
 syntax cxx_kept;
 
+// The functions that run the loop of events, or hand out all that wait, whatever class they are of. What they call can be anything, so a
+// caller counts as one that waits, and none of the program's handlers can call them.
+@syntax("exec", "processEvents", "sendPostedEvents")
+syntax cxx_waits;
+
 // The package of btrc with what all classes need, the library with their functions, and the function in it that gives an address back.
 @syntax("Library.Interop.Qt")
 syntax cxx_support;
@@ -75,6 +80,7 @@ syntax cxx_address;
 	"std::is_same_v<decltype(QMetaObject::connect((QObject *)0, 0, (QObject *)0, 0, 0, (int *)0)), QMetaObject::Connection>",
 	"std::is_same_v<decltype(&QCoreApplication::exit), void (*)(int)>",
 	"std::is_same_v<decltype(&QCoreApplication::postEvent), void (*)(QObject *, QEvent *, int)>",
-	"sizeof(QtSharedPointer::ExternalRefCountData) == 16", "QEvent::ParentChange == 21 && QEvent::User == 1000",
+	"sizeof(QtSharedPointer::ExternalRefCountData) == 16", "std::is_same_v<decltype(&QObject::installEventFilter), void (QObject::*)(QObject *)>",
+	"QEvent::ParentChange == 21 && QEvent::UpdateRequest == 77 && QEvent::User == 1000",
 	"QMetaObject::InvokeMetaMethod == 0 && Qt::DirectConnection == 1")
 syntax cxx_facts;
