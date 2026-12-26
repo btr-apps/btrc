@@ -406,16 +406,15 @@ class Stages(Annotations, Constants, Run):
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
         read, retry, rules = {}, False, []
         while True:
-            prof_tpl = self.form if self.form in self.target.profile_templates else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names,
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
                    "native": native, "rules": rules, "generated": gen, "annotations": declaration["annotations"],
-                   "tests": tests, "lines": self.emit_lines, "profile_tpl": prof_tpl}
+                   "tests": tests, "lines": self.emit_lines, "profile_tpl": self.form}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               read, self.emit_lines, prof_tpl, gen, declaration["annotations"], rules, tests))
+                               read, self.emit_lines, self.form, gen, declaration["annotations"], rules, tests))
             result = json.loads(output)
             used = result.pop("values", {})
             if any(values[word] != value for word, value in used.items()):  # it was saved for other values
