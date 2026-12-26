@@ -106,8 +106,11 @@ class GtkTextMeasurer implements ITextMeasurer {
 	private const HandleMap<View, GtkObject> widgets = HandleMap<View, GtkObject>();
 	private const HandleMap<View, SetLabel> texts = HandleMap<View, SetLabel>();
 	private const GtkObject plain;
+	/// How much larger the desktop shows texts. GTK tells when it changes, so nobody asks for each row.
+	@ui public f64 textScale { get; private set; } = 1.0;
 
 	GtkTextMeasurer() {
+		self.textScale = textScaleNow();
 		self.plain = need(gtk_label_new(""), "gtk_label_new");
 	}
 
@@ -120,8 +123,6 @@ class GtkTextMeasurer implements ITextMeasurer {
 		self.widgets.remove(node);
 		self.texts.remove(node);
 	}
-
-	@ui public f64 textScale { get => textScaleNow(); }
 
 	/// How high one line of the usual text is. A new label has the font of now, since GTK tells one outside of a window of no change.
 	f64 lineHeight { get => naturalSize(need(gtk_label_new(""), "gtk_label_new")).height; }
@@ -213,6 +214,7 @@ class GtkTextMeasurer implements ITextMeasurer {
 
 	/// The font of the system has changed, so every text is another one.
 	void clear() {
+		self.textScale = textScaleNow();
 		self.texts.clear();
 	}
 }

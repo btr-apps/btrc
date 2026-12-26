@@ -5,7 +5,7 @@
 
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.{GtkLibrary, GtkProgram};
+import Library.UI.Backends.{GtkLibrary, GtkProgram, GtkText};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
@@ -329,6 +329,8 @@ class GtkLooks {
 	private const Map<Ink, Color> colors = Map<Ink, Color>();
 	/// The look of the app's own, with its colors for all windows, and the mode that it's shown in.
 	private Theme? theme = null;
+	/// How much larger the desktop shows texts.
+	f64 textScale { get; private set; } = 1.0;
 	private ThemeSheet? themeSheet = null;
 	private const GtkProgram program;
 	private ThemeMode mode = ThemeMode.Light;
@@ -337,6 +339,7 @@ class GtkLooks {
 
 	GtkLooks() {
 		self.program = GtkProgram.shared();
+		self.textScale = textScaleNow();
 		if (!Gtk.hasAdwaita()) {
 			GtkLooks.add(plainColors());
 		}
@@ -395,8 +398,9 @@ class GtkLooks {
 		return gtk_widget_get_color(probe);
 	}
 
-	/// The theme has other colors now.
+	/// The desktop has other colors now, or texts of another size.
 	void forgetColors() {
+		self.textScale = textScaleNow();
 		self.colors.clear();
 	}
 

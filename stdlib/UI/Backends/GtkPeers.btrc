@@ -353,7 +353,7 @@ class NodePeer {
 
 	/// Gives a node its colors, its border and its font. What the theme has for them comes as a class or by its name, and follows the
 	/// theme by itself.
-	void syncLook(ViewTree tree, Handle<View> node, u64 dirtyMask, GtkLooks looks, f64 textScale) {
+	void syncLook(ViewTree tree, Handle<View> node, u64 dirtyMask, GtkLooks looks) {
 		if ((dirtyMask & LOOK_BITS) == 0 || self.kind == ControlKind.Window) {
 			return;
 		}
@@ -365,13 +365,13 @@ class NodePeer {
 		if (isLabel) {
 			// A label has a color and a font of its own with its text, so that a color that changes all the time needs no style sheet.
 			self.setInk(inkClass(textInk));
-			gtk_label_set_attributes(self.widget, labelLooks(font, textInk == null ? textColor : null, textScale));
+			gtk_label_set_attributes(self.widget, labelLooks(font, textInk == null ? textColor : null, looks.textScale));
 		}
 		string background = cssColorOf(tree.backgroundOf(node), tree.backgroundInkOf(node), false, isStrong);
 		Color? border = tree.borderColorOf(node);
 		// Only what the app draws has the app's corners. All else keeps the theme's.
 		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
-		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, isLabel ? null : ownFontOf(font, textScale));
+		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, isLabel ? null : ownFontOf(font, looks.textScale));
 		self.setLook(looks, looks.take(look));
 		if (look.hasOwnColor && self.ownLook == null) {
 			self.ownLook = OwnLook(self.widget);

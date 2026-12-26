@@ -308,7 +308,7 @@ class GtkDrawing {
 		swapClass(label, "", fontClass(font));
 		GtkObject layout = layoutIn(label, text);
 		pango_layout_set_single_paragraph_mode(layout, 1);
-		pango_layout_set_attributes(layout, labelLooks(font, null, textScaleNow()));
+		pango_layout_set_attributes(layout, labelLooks(font, null, self.looks.textScale));
 		var (_width, height) = sizeOf(layout);
 		return CanvasText(text, font, layout, height);
 	}
