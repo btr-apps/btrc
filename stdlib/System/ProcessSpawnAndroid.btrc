@@ -1,0 +1,207 @@
+//! Starts a child on Android.
+//!
+//! The `posix_spawn` of Android says that all is well when the system can't run the file, and its child ends with 127 then, as any
+//! program can. Before Android 14 it can't start a child in another folder either. So this does the same with `fork` and `execve`, and
+//! the child sends the error if one of its calls fails.
+
+import Library.Core.Bytes.ByteReader;
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.Raw;
+import Library.System.ChildPipeBackend;
+import Library.System.ChildStreams;
+import Library.System.HeldSignals;
+import Library.System.OpenDescriptors;
+import Library.System.ProcFile;
+import Library.System.ProcessBackend;
+import Library.System.ProcessRun;
+import Library.System.RawPosix;
+import Library.System.RawSpawn;
+
+/// What the child couldn't do. It sends this byte, and then the four of the system's error.
+const u8 STREAMS_FAILED = 1;
+const u8 FOLDER_FAILED = 2;
+const u8 PROGRAM_FAILED = 3;
+const i64 FAILURE_BYTES = 5;
+
+/// How many signals Linux has. The first one is 1.
+const i32 SIGNAL_COUNT = 64;
+
+/// Texts as C wants a list of them: the address of each, and a zero after the last one. Each text ends with a zero too.
+class CTexts {
+	private const MemoryRange<u8> bytes;
+	const MemoryRange<u64> addresses;
+
+	CTexts(Vector<string> texts) {
+		i64 size = 0;
+		for text in texts {
+			size += text.length + 1;
+		}
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+		MemoryRange<u64> addresses = MemoryRange.allocate<u64>(texts.length + 1);
+		u64 start = startOf(bytes, bytes.sliceTo(0)).rawAddress();
+		i64 at = 0;
+		for (i64 i = 0; i < texts.length; i += 1) {
+			const MemoryRange<u8> text = texts[i].toNullTerminatedBytes();
+			bytes.copyRange(at, text, 0, text.length);
+			addresses[i] = start + u64(at);
+			at += text.length;
+		}
+		self.bytes = bytes;
+		self.addresses = addresses;
+	}
+}
+
+/// What a child does between `fork` and `execve`.
+///
+/// It has a copy of this program's memory, but only of the thread that called `fork`. Any other one can have held a lock at that
+/// moment, such as the one of `malloc`, and nobody opens it in the child. So everything is made before, and `run` is `@realtime`: the
+/// compiler refuses whatever takes memory, a lock or an error there. The calls that are left are those that POSIX allows here. Those that
+/// can wait for a disk go to the kernel through `syscall`: nothing of this program waits for the child's thread.
+class ForkedChild {
+	private const MemoryRange<u8> program;
+	private const CTexts args;
+	private const CTexts variables;
+	private const MemoryRange<u8>? folder;
+	private const ChildStreams streams;
+	private const MemoryRange<u8> nothing = "/dev/null".toNullTerminatedBytes();
+	/// The descriptors that something else than this package has opened, and doesn't keep from the child.
+	private const MemoryRange<i32> others;
+	/// The signals that this program has a function for. The child has none of its functions soon, and none may run in it before.
+	private const MemoryRange<i32> handled;
+	private const sigaction standard = sigaction();
+	/// The signals that the thread holds back which starts the child, and those that the child holds back too, as after `posix_spawn`.
+	private const sigset_t held = sigset_t();
+	private const sigset_t passedOn = heldForChildren();
+	/// Where the child sends its error, and what it couldn't do, each in a byte of its own.
+	private const i32 news;
+	private const MemoryRange<u8> streamsFailed = byteOf(STREAMS_FAILED);
+	private const MemoryRange<u8> folderFailed = byteOf(FOLDER_FAILED);
+	private const MemoryRange<u8> programFailed = byteOf(PROGRAM_FAILED);
+
+	ForkedChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams, i32 news) {
+		self.program = path.toNullTerminatedBytes();
+		self.args = CTexts(argv);
+		self.variables = CTexts(envp);
+		self.folder = cwd?.toNullTerminatedBytes();
+		self.streams = streams;
+		self.others = inheritedDescriptors().memoryRange();
+		self.handled = handledSignals().memoryRange();
+		self.news = news;
+	}
+
+	/// Starts the child and returns its process id.
+	i32 start() {
+		// No signal may call a function of this program in the child.
+		sigset_t all = sigset_t();
+		sigfillset(all);
+		holdSignals(i32(SIG_SETMASK()), all, self.held);
+		try {
+			i32 pid = fork();
+			if (pid == 0) {
+				self.run();
+			}
+			return pid;
+		} finally {
+			setMask(i32(SIG_SETMASK()), self.held);
+		}
+	}
+
+	/// The child. It never returns.
+	@noThrow @realtime private void run() {
+		for (i64 i = 0; i < self.handled.length; i += 1) {
+			setAction(self.handled[i], self.standard);
+		}
+		if (!self.connect(self.streams.input, i32(STDIN_FILENO())) || !self.connect(self.streams.output, i32(STDOUT_FILENO())) || !self.connect(self.streams.errors, i32(STDERR_FILENO()))) {
+			self.fail(self.streamsFailed);
+		}
+		for (i64 i = 0; i < self.others.length; i += 1) {
+			closeInChild(self.others[i]);
+		}
+		const MemoryRange<u8>? folder = self.folder;
+		if (folder != null && enterFolder(i64(SYS_chdir()), folder) < 0) {
+			self.fail(self.folderFailed);
+		}
+		setMask(i32(SIG_SETMASK()), self.passedOn);
+		runProgram(i64(SYS_execve()), self.program, self.args.addresses, self.variables.addresses);
+		self.fail(self.programFailed);
+	}
+
+	@noThrow @realtime private bool connect(ChildStream from, i32 to) {
+		switch (from) {
+			case ChildStream.Shared:
+				return true;
+			case ChildStream.Descriptor(fd):
+				return copyInChild(fd, to) >= 0;
+			case ChildStream.Empty:
+				i32 fd = i32(openInChild(i64(SYS_openat()), i32(AT_FDCWD()), self.nothing, i32(O_RDONLY())));
+				if (fd >= 0 && fd != to) {
+					i32 made = copyInChild(fd, to);
+					closeInChild(fd);
+					return made >= 0;
+				}
+				return fd >= 0;
+		}
+	}
+
+	/// Sends what the child couldn't do and why, and ends it.
+	@noThrow @realtime private void fail(const MemoryRange<u8> what) {
+		sendByte(i64(SYS_write()), self.news, what, 1);
+		sendError(i64(SYS_write()), self.news, errorPlace(), 4);
+		endChild(127);
+	}
+}
+
+MemoryRange<u8> byteOf(u8 value) {
+	MemoryRange<u8> byte = MemoryRange.allocate<u8>(1);
+	byte[0] = value;
+	return byte;
+}
+
+/// The signals that this program has a function for.
+Vector<i32> handledSignals() {
+	MemoryRange<u8> room = MemoryRange.allocate<u8>(STATUS_BYTES);
+	u64 caught = u64(numberAfter(readProcFile("/proc/self/status", room), "SigCgt:", 16));
+	Vector<i32> signals = [];
+	for (i32 number = 1; number <= SIGNAL_COUNT; number += 1) {
+		if ((caught >> u64(number - 1)) & 1 == 1) {
+			signals.push(number);
+		}
+	}
+	return signals;
+}
+
+/// Starts the program `path` in the folder `cwd` and returns its process id. It stays in the process group of this program: a
+/// terminal sends Ctrl-C to that group, and stops every other one that reads from it.
+i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams) {
+	PipePair news = privatePipe();
+	try {
+		i32 pid = ForkedChild(path, argv, envp, cwd, streams, news.writer.raw()).start();
+		news.closeWriter();
+		// The pipe ends without a byte once the program runs, as nothing that it runs has the other end.
+		MemoryRange<u8> failure = MemoryRange.allocate<u8>(FAILURE_BYTES);
+		i64 length = 0;
+		i64 got = 1;
+		while (got > 0 && length < FAILURE_BYTES) {
+			got = news.reader.readBytes(failure.subrange(length, FAILURE_BYTES - length));
+			length += got;
+		}
+		if (length < FAILURE_BYTES) {
+			return pid;
+		}
+		waitPosixPid(pid);
+		throw startError(failure[0], i32(ByteReader(failure.subrange(1, 4)).readU32LE()), path, cwd);
+	} finally {
+		news.close();
+	}
+}
+
+/// The error for what a child couldn't do.
+PlatformError startError(u8 failed, i32 code, string path, string? cwd) {
+	if (failed == FOLDER_FAILED && cwd != null) {
+		return PlatformError("chdir", code, cwd);
+	}
+	if (failed == PROGRAM_FAILED && code == i32(ENOEXEC())) {
+		return notAProgram("execve", code, path);
+	}
+	return PlatformError(failed == PROGRAM_FAILED ? "execve" : "dup2", code, path);
+}

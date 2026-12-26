@@ -1,22 +1,4 @@
-//! What starting a child takes on Android.
-
-import Library.System.OpenDescriptors;
-import Library.System.RawSpawn;
-
-/// None: Android has no flag that keeps the other descriptors from the child.
-@inline i16 spawnFlags() {
-	return 0;
-}
-
-/// Nothing to do: the child gets what isn't marked.
-@inline void shareDescriptor(posix_spawn_file_actions_t actions, i32 fd) {}
-
-/// Closes every other descriptor in the child.
-void closeOthers(posix_spawn_file_actions_t actions) {
-	for fd in inheritedDescriptors() {
-		posix_spawn_file_actions_addclose(actions, fd);
-	}
-}
+//! How Android is asked whether a program may be run.
 
 /// None: Android's `faccessat` takes no flag, and an app acts as the user that started it.
 @inline i32 accessFlag() {

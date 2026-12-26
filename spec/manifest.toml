@@ -64,6 +64,11 @@ notifications = "{text}"
 bluetooth = "{text}"
 local-network = "{text}"
 
+# The page of a program for the web. `memory-megabytes` is the most memory that it gives a program with threads, whose memory gets its
+# largest size at the start: 1024 without this, and at most 4095.
+[web]
+memory-megabytes = 0
+
 # The other packages that this one uses: with `path` one in a folder of this computer, and with `git` and `version` one
 # from a repository. A program has one version of each, so everybody has to want the same.
 [dependencies."*"]
