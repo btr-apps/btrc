@@ -3,7 +3,7 @@
 
 import Library.Core.Memory.Runtime;
 import Library.System.{Directory, Env, Path, Process, TargetOS};
-import SystemChecks.{Checks, Child, ClockChecks, FileChecks, ProcessChecks, ReplaceChecks, SignalChecks, WindowsChecks};
+import SystemChecks.{Checks, Child, ClockChecks, FileChecks, ProcessChecks, ReplaceChecks, SignalChecks, VersionChecks, WindowsChecks};
 
 i32 main() {
 	Vector<string> args = Runtime.args();
@@ -20,6 +20,7 @@ i32 main() {
 	};
 	try {
 		checkClocks(check);
+		checkVersions(check);
 		checkFiles(check, room("files"));
 		checkReplacing(check, own, room("replacing"));
 		if (PlatformInfo.current().isMobile && PlatformInfo.current().target != TargetOS.Android) {

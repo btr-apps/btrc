@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOES_NOT_WAIT = """
     close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid
     gethostname sysconf getenv setenv unsetenv environ clock_gettime clock_gettime_nsec_np mach_timebase_info kill eventfd
-    epoll_create1 epoll_ctl kqueue prctl syscall android_get_device_api_level __android_log_write
+    epoll_create1 epoll_ctl kqueue prctl syscall uname android_get_device_api_level __system_property_get __android_log_write
     sigemptyset sigfillset sigaddset sigdelset sigismember sigpending pthread_sigmask sigaction sigignore sysctl memmove __errno _exit
     posix_spawn_file_actions_init posix_spawn_file_actions_destroy posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addopen
     posix_spawn_file_actions_addclose posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_addinherit_np
@@ -34,7 +34,7 @@ DOES_NOT_WAIT = """
     arc4random_buf BCryptGenRandom WebCrypto.getRandomValues
     proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap mach_port_deallocate task_info _NSGetExecutablePath
 
-    GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
+    RtlGetVersion GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
     ConvertStringSecurityDescriptorToSecurityDescriptorW GetSecurityDescriptorControl RtlNtStatusToDosError SetLastError GetLastError
     GetSystemPowerStatus GetSystemInfo GetComputerNameW GetEnvironmentVariableW SetEnvironmentVariableW GetEnvironmentStringsW
     GetCurrentProcess GetCurrentProcessId GetCurrentThreadId QueryPerformanceCounter QueryPerformanceFrequency

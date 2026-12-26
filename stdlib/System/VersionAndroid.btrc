@@ -1,0 +1,22 @@
+//! The versions of Android: that of its kernel is in `KernelVersion`.
+
+import Library.System.KernelVersion;
+import Library.System.RawAndroidLevel;
+import Library.System.SystemVersion;
+
+/// The most bytes that a property of the system has, with a zero at the end.
+const i64 PROPERTY_BYTES = 92;
+
+Version? platformVersion() {
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(PROPERTY_BYTES);
+	i64 length = i64(readProperty("ro.build.version.release", text));
+	return Version.parse(string.fromBytes(text.sliceTo(length)));
+}
+
+i64? platformAndroidLevel() {
+	return i64(android_get_device_api_level());
+}
+
+@inline string? platformDistribution() {
+	return null;
+}

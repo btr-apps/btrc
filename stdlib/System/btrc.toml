@@ -59,6 +59,12 @@ modules = [
 	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["windows"], file = "PowerWindows.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["web"], file = "PowerWeb.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["macos", "ios", "ipados"], file = "VersionApple.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["linux"], file = "VersionLinux.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["android"], file = "VersionAndroid.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["windows"], file = "VersionWindows.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["web"], file = "VersionWeb.btrc" },
+	{ module = "Library.System.KernelVersion", os = ["linux", "android"], file = "KernelVersion.btrc" },
 	{ module = "Library.System.FileTarget", os = ["macos", "ios", "ipados"], file = "FileApple.btrc" },
 	{ module = "Library.System.FileTarget", os = ["linux", "android"], file = "FileLinux.btrc" },
 	{ module = "Library.System.ProcessMux", os = ["macos", "ios", "ipados"], file = "ProcessKqueueMux.btrc" },
@@ -89,7 +95,7 @@ module = "Library.System.RawAppleEnv"
 os = ["macos", "ios", "ipados"]
 sdk-header = ["Foundation/NSProcessInfo.h", "Foundation/NSDictionary.h", "Foundation/NSArray.h", "Foundation/NSString.h"]
 symbols = [
-	"NSProcessInfo.processInfo", "NSProcessInfo.environment", "NSDictionary.allKeys",
+	"NSProcessInfo.processInfo", "NSProcessInfo.environment", "NSProcessInfo.operatingSystemVersion", "NSDictionary.allKeys",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSString.UTF8String",
 ]
 
@@ -329,11 +335,37 @@ parameters = { arg1 = "out" }
 module = "Library.System.RawAndroidLevel"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["android/api-level.h"]
-symbols = ["android_get_device_api_level"]
+sdk-header = ["android/api-level.h", "sys/system_properties.h"]
+symbols = ["android_get_device_api_level", "readProperty"]
 
 [native.bindings.overrides.android_get_device_api_level]
 status = "none"
+[native.bindings.overrides]
+readProperty = { of = "__system_property_get", status = "none", parameters = { arg1 = "raw_buffer" } }
+
+[[native.bindings]]
+module = "Library.System.RawKernelVersion"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/utsname.h"]
+symbols = ["uname"]
+
+[native.bindings.overrides.uname]
+parameters = { arg0 = "handle:utsname" }
+
+[[native.bindings]]
+module = "Library.System.RawWinVersion"
+os = ["windows"]
+sdk-header = ["ddk/ntddk.h"]
+declarations = ["ntddk.toml"]
+symbols = ["RtlGetVersion"]
+
+[native.bindings.fields]
+"RTL_OSVERSIONINFOW.dwOSVersionInfoSize" = "size"
+
+[native.bindings.overrides.RtlGetVersion]
+status = "nonZero"
+parameters = { arg0 = "handle:RTL_OSVERSIONINFOW" }
 
 [[native.bindings]]
 module = "Library.System.RawSignalMask"
