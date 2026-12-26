@@ -83,6 +83,8 @@ class AnnotationLists(Case):
                   "class A {\n\t@(inline, range(min = 0)) i64 size() {\n\t\treturn 3;\n\t}\n}\n")
         self.assertEqual(format_source(rough, loaded), smooth)
         self.assertEqual(format_source(smooth, loaded), smooth)
+        with self.assertRaisesRegex(Refused, r"1:11: expected '\)' to end the list that '@\(' starts"):
+            format_source("@(realtime", loaded)
 
 
 if __name__ == "__main__":

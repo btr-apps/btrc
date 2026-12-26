@@ -38,6 +38,45 @@ def _gpu_pkg(tmp: Path, name: str, src: str) -> tuple[Path, Path]:
 
 
 class StructsRound1(unittest.TestCase):
+    def test_a_structure_whose_constructor_throws_is_all_zero_in_a_release_build(self):
+        """The part of its layout that `{ 0 }` sets comes first, so the C compiler can't leave the texts as they were."""
+        with tempfile.TemporaryDirectory(prefix="btrc-s-r1-") as td:
+            package = make_package(Path(td), "RcO2", {"Main.btrc": """struct PairRc {
+	public string a = "";
+	public string b = "";
+	public PairRc(bool boom) {
+		self.a = "ok";
+		if (boom) { throw Error("bad"); }
+		self.b = "done";
+	}
+}
+void main() {
+	string msg = "none";
+	try { PairRc p = PairRc(true); msg = p.a; } catch (Error e) { msg = e.message(); }
+	PairRc ok = PairRc(false);
+	Console.print(f"{msg}|{ok.a}:{ok.b}");
+}
+"""})
+            result = run_build(package, Path(td) / "store", jobs=1, profile="release")
+            self.assertEqual(result.diagnostics, [])
+            self.assertEqual(subprocess.check_output([result.executable], text=True, timeout=20).strip(), "bad|ok:done")
+            layout = main_source(package).split("struct RcO2__Main__PairRc {")[1].split("\n};")[0]
+            self.assertLess(layout.index("struct {"), layout.index("_Alignas("))
+
+    def test_an_aligned_object_has_its_own_functions_for_memory_on_windows(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-s-r1b-") as td:
+            package = make_package(Path(td), "AlignWin", {"Main.btrc": """@align(64)
+public struct Line { public i64 a = 1; }
+class Wrap { public Line line = Line(10); }
+void main() { Console.print(Wrap().line.a); }
+"""})
+            run_build(package, Path(td) / "store", jobs=1, target="windows")
+            c = main_source(package)
+            self.assertIn("_aligned_malloc", c)
+            self.assertIn("_aligned_free", c)
+            self.assertNotIn("aligned_alloc", c)
+            self.assertNotIn("\tfree(object);", c)
+
     def test_soundness_union_order_o2_elision_boxed_rc_lvalues_const_and_single_eval(self):
         with tempfile.TemporaryDirectory(prefix="btrc-s-r1-") as td:
             tmp = Path(td)
