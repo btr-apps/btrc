@@ -172,6 +172,11 @@ class Chrome:
         while time.monotonic() < until:
             self._take(until)
 
+    def wait_lines(self, count: int) -> None:
+        """Waits until the page has printed this many lines, or has told an error."""
+        while len(self.lines) < count and not self.errors:
+            self._take(self.ends)
+
     def wait_for(self, expression: str, seconds: float = 20.0):
         """Waits until JavaScript in the page gives something true, and returns it."""
         until = time.monotonic() + seconds

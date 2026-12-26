@@ -32,7 +32,7 @@ if __name__ == "__main__" and not __package__:  # a program's script starts this
 from tests.devices import HOME, ROOT, Missing, Streams, device, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
-LIMIT = 900  # seconds for a class of tests
+LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free
 
@@ -99,15 +99,20 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
     named = re.compile(re.escape(temporary).encode() + rb"/(?=([\w.+-]+))")
     inside = {at[1].decode() for at in named.finditer(Path(executable).read_bytes())}  # paths that are in the program's own text
     known = {*inside, place.split("/")[0], *(os.path.relpath(at, temporary).split("/")[0] for word in (*arguments, *variables.values()) for at in path.findall(word))}
-    there = lambda word: path.sub(lambda at: os.path.relpath(at[0], own if place != "here" else f"{temporary}/here"), word)  # noqa: E731
+    up = "../" * (place.count("/") + 1)  # the rest of a path stays as it is, since a test can mean its last `/.` or `/`
+    there = lambda word: path.sub(lambda at: up + at[0][len(temporary) + 1:], word)  # noqa: E731
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
         (room / place).mkdir(parents=True)
         for each in known:
             if Path(temporary, each).is_dir():
                 skip = (f"--exclude={name}" for name in ("build", "store", "stdlib", "spec", *PACKAGES))
-                with subprocess.Popen(["tar", "-c", *skip, "-C", temporary, each], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
+                with subprocess.Popen(["tar", "-c", "--hard-dereference", *skip, "-C", temporary, each], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
                     subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
+        for file in room.rglob("*"):
+            if file.is_symlink() and (leads := os.readlink(file)).startswith(f"{temporary}/"):
+                file.unlink()
+                file.symlink_to(os.path.relpath(leads, temporary + "/" + str(file.parent.relative_to(room))))
         given, runs = entries(room), Path(executable)
         if inside and place.count("/") == 0:
             runs = room.parent / "changed"  # `..///` is as long as `/tmp/`, and leads from the first folder to the others

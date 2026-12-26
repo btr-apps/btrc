@@ -37,7 +37,8 @@ LOOK = """look() {{
     before=$(find . -name '*.png' -size 0)
 }}
 """
-RUN = LOOK + """mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
+RUN = LOOK + """umask 022
+mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
 while sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
 looking=$!
 sh {0}/command
@@ -190,7 +191,7 @@ class Emulator(Device):
         there = f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
         self.adb("shell", "mkdir", "-p", f"{there}/room")
         try:
-            self.copy(["tar", "-c", "-C", room, "."], ["shell", "-T", f"tar -x -p -C {there}/room"])
+            self.copy(["tar", "-c", "--owner=shell:2000", "--group=shell:2000", "-C", room, "."], ["shell", "-T", f"tar -x -p -C {there}/room"])
             if program.suffix == ".apk":
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
                     done = self.app(program, arguments, timeout, there, streams)

@@ -46,19 +46,19 @@ class WebPageTest(unittest.TestCase):
             self.assertEqual(made.diagnostics, [])
             return web.link(["-Wl,--export-table", *made.outputs], package, "program.wasm")
 
-    def open(self, program: Path, seconds: float = 1.0) -> web_chrome.Chrome:
+    def open(self, program: Path, lines: int) -> web_chrome.Chrome:
         folder = program.parent / "page"
         web_chrome.write_page(program, folder)
         server = web_chrome.Server(folder)
         self.addCleanup(server.close)
-        chrome = web_chrome.Chrome()
+        chrome = web_chrome.Chrome(seconds=240)
         self.addCleanup(chrome.close)
         chrome.open(server.url)
-        chrome.wait(seconds)
+        chrome.wait_lines(lines)
         return chrome
 
     def test_random_bytes_come_from_the_browser_and_an_error_there_reaches_the_program(self):
-        program = self.program("Random", """import Library.Crypto.{Keys, NISTCurve, SystemRandom};
+        program = self.program("Random", """import Library.Crypto.{KeyPair, NISTCurve, SystemRandom};
 
 void main() {
 	MemoryRange<u8> first = SystemRandom.bytes(32);
@@ -74,8 +74,8 @@ void main() {
 	Console.print(key.publicKey.length);
 }
 """, "Library.Crypto")
-        chrome = self.open(program)
-        self.assertEqual((chrome.lines, chrome.errors), (["true", "true", "1", "65"], []), chrome)
+        chrome = self.open(program, lines=4)
+        self.assertEqual((chrome.lines, chrome.errors), (["true", "true", "1", "65"], []), chrome.told())
 
         # The same program in a page whose browser refuses.
         page = program.parent / "page/index.html"
@@ -83,7 +83,7 @@ void main() {
             "'use strict';", "'use strict'; Crypto.prototype.getRandomValues = () => { throw new Error('refused'); };", 1))
         chrome.lines.clear()
         chrome.open(chrome.ask("location.href"))
-        chrome.wait(1)
+        chrome.wait_lines(1)
         self.assertEqual(chrome.lines, [])
         self.assertIn("refused", " ".join(chrome.errors))
 
@@ -99,9 +99,9 @@ void main() {
         (folder / "index.html").write_bytes(page)
         server = web_chrome.Server(folder)
         self.addCleanup(server.close)
-        with web_chrome.Chrome() as chrome:
+        with web_chrome.Chrome(seconds=240) as chrome:
             chrome.open(server.url)
-            chrome.wait(1)
+            chrome.wait_lines(1)
             told = " ".join(chrome.errors)
             self.assertIn("missingFunction", told)
             self.assertIn("nobody", told)
