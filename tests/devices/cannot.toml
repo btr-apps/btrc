@@ -517,7 +517,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the memory and the registers of the process that it starts there, which has no secret of the page"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_crypto_memory.TestNoCompilerRemovesAWipe.test_a_wiped_key_is_gone",
 	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_in_memory_that_was_given_back",
