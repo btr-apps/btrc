@@ -248,9 +248,13 @@ void stops(SocketAddr address) {
 public void checkStopping(Report report) {
 	report.check("TCP: a listener that is stopped while four threads wait in accept", () => {
 		stops(ownAddress(false));
-		// `stop` wakes one that listens on all addresses in another way. Windows' firewall would ask its user about that program.
-		if (PlatformInfo.current().target != TargetOS.Windows) {
+		// `stop` wakes one that listens on all addresses in another way. Windows and macOS would ask their user about that program, and an iPhone's
+		// simulator listens on the Mac itself.
+		TargetOS target = PlatformInfo.current().target;
+		if (target == TargetOS.Linux || target == TargetOS.Android) {
 			stops(SocketAddr.v4(IPv4Addr.any(), 0));
+		} else {
+			report.leaveOut("a listener on all addresses, about which the system would ask its user");
 		}
 	});
 }
