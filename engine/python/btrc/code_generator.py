@@ -342,11 +342,10 @@ class Writer(Control):
             texts += enter
             if self.preconditions and not self.pre_done:
                 texts += self.emit_contracts(self.preconditions)
-            if (whole := self.target.emit(core, self.types).named.get("whole")) is not None:
-                text, own = whole.fill(lambda each: self.slot(core, each)[0]), flow_analysis.marked(core, "self")
-                # From there on it's an object of the class.
-                self.whole = dict.fromkeys(rules.unset_fields(self.types, value, own, {})[1], text)
-                texts += [] if self.whole else [text]
+            if whole := self.target.emit(core, self.types).named.get("whole"):  # an object of the class from there on
+                rules.unset_after(self.types, value, flow_analysis.marked(core, "self"), {}, last := [])
+                self.whole = dict.fromkeys(last or [None], whole.fill(lambda each: self.slot(core, each)[0]))
+                texts.append(self.whole.get(None, ""))
         if branch:
             self.loops.append((len(self.scopes), len(self.statements), False))
         is_stmt = code and slot.named is None and not parameter.has("binds")
@@ -360,8 +359,7 @@ class Writer(Control):
             text = self.named(each, slot.named) if slot.named and isinstance(each, Core) else self.value(
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
-            texts.append(self.end_statement(each, text, "\n" in slot.separator) if is_stmt else text)
-            texts.append(self.whole.get(each, "") if is_stmt else "")
+            texts += [self.end_statement(each, text, "\n" in slot.separator) if is_stmt else text, self.whole.get(each)]
         if branch:
             self.loops.pop()
         if parameter.has("body") and self.postconditions and self.return_type is None and not flow_analysis.ends(value):

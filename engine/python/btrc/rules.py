@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import arguments, captures, elements, layout, ownership, promises, workgroups
+from . import captures, elements, layout, ownership, promises, workgroups
 from .intervals import branch_value, check_range_override, constant
 from .flow_analysis import ends, every, given, marked, member, returns, steps, within
 from .inference import Core
@@ -72,9 +72,10 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                                          "numbers and other constants, or structs and arrays of them")
         return
     for category, effects in checker.language.left_out:
-        if effects <= {*function.feature.effects}:
-            word, types = checker.declared, [each.type for each in given(function)]
-            arguments.kept(checker, word, word.text, types, category)
+        if effects <= {*function.feature.effects} and sum(
+                category in checker.types[each.type].categories for each in given(function)) > 1:
+            raise CheckError(checker.declared, "E0103",
+                             f"'{checker.declared.text}' has more than one parameter that a call leaves out")
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
     if checker.result is not None and not ends(body):
@@ -94,26 +95,22 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                    for parameter, value in zip(node.feature.parameters, node.values)):
                 raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
     lacking: dict[str, Core] = {}
-    if unset := unset_fields(checker.types, body, object, lacking)[0]:
+    if unset := unset_after(checker.types, body, object, lacking, []):
         raise CheckError(lacking[unset[0]].word if unset[0] in lacking else checker.declared, "E0116",
                          f"the constructor must set {field_label(unset[0], lacking)}")
 
 
-def unset_fields(types, body: list, object: Local, lacking: dict[str, Core]) -> tuple[list[str], list[Core]]:
-    """The fields that the body of a constructor doesn't set, and the statements after which none is left to set."""
-    own_type, whole = types[object.type], []
-    return unset_after(body, [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
-                              if uninitialized and type in types and not types[type].void],
-                       object, own_type, lacking, whole), whole
-
-
-def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: dict[str, Core],
-                whole: list[Core]) -> list[str]:
-    """Those of an object's unset fields that some way through this code of its constructor leaves unset and goes on.
+def unset_after(types, code: list, object: Local, lacking: dict[str, Core], whole: list[Core],
+                unset: list[str] | None = None) -> list[str]:
+    """Those of an object's unset fields, at first all, that some way through this code of its constructor leaves unset.
     Until all are set, a statement may assign to a field of the object, and may not use the object for anything else.
     The ways are the parameters that @terminates names, or the guarded code and the handlers of @handles, where a
     handler can't tell what the guarded code has set. `lacking` gets the statement that sets a field on one way only,
     and `whole` each one after which nothing is unset."""
+    own_type = types[object.type]
+    unset = unset if unset is not None else [
+        field for field, (type, _, uninitialized, *_) in own_type.fields.items()
+        if uninitialized and type in types and not types[type].void]
     for statement in code:
         if not unset:
             break
@@ -131,8 +128,8 @@ def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: 
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
                                                     f"{field_label(unset[0], lacking)}")
         if ways:
-            always, *left = [unset_after(way if isinstance(way, list) else [way], unset, object, own_type, lacking,
-                                         whole) for way in [last, *ways]]
+            always, *left = [unset_after(types, way if isinstance(way, list) else [way], object, lacking, whole, unset)
+                             for way in [last, *ways]]
             left = [fields for way, fields in zip(ways, left) if not ends(way)]
             unset = [each for each in always if any(each in fields for fields in left)]
             lacking.update({each: statement for each in unset if not all(each in fields for fields in left)})
