@@ -21,7 +21,7 @@ from unittest import mock
 from btrc.build import packed
 from btrc.store import Store, write
 from patience import connection_of
-from tests.devices import DEVICES, Missing, available, device, run_on, suite
+from tests.devices import DEVICES, Missing, available, device, run_on, suite, windows
 from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
@@ -146,6 +146,20 @@ class TestDevices(unittest.TestCase):
                     suite.clear(store, ours)
             self.assertEqual(there, [{"ours", "used"}] * 2)
             self.assertEqual({name: sum(file.is_file() for file in (tools / name).rglob("*")) for name in os.listdir(tools)}, {"ours": 2, "used": 2})
+
+    def test_the_last_program_that_uses_a_port_closes_its_way(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(windows, "ssh") as ssh:
+            asked = lambda: [each.args[2] for each in ssh.call_args_list if "-R" in each.args]  # noqa: E731
+            here = windows.DEVICE("windows")
+            here.home = Path(folder)
+            server, client = (here.reaching({("tcp", 7), ("udp", 8)}) for _ in range(2))
+            with client:
+                with server:
+                    self.assertEqual(asked(), ["forward"])
+                self.assertEqual(asked(), ["forward"], "the client still needs it")
+            self.assertEqual(asked(), ["forward", "cancel"])
+            with here.reaching({("tcp", 7)}):
+                self.assertEqual(asked(), ["forward", "cancel", "forward"])
 
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):

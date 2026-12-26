@@ -616,6 +616,10 @@ tests = [
 	"tests.test_ui_canvas.Painting.test_appkit_shows_the_same",
 	"tests.test_ui_display.Display.test_a_window_of_appkit_tells_its_session",
 	"tests.test_ui_form.Form.test_a_form_looks_as_in_the_settings_of_macos",
+	"tests.test_ui_scrolling.Scrolling.test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows",
+	"tests.test_ui_text.Text.test_a_label_of_appkit_is_as_wide_as_its_longest_line",
+	"tests.test_ui_text.Text.test_appkit_breaks_where_the_layout_does",
+	"tests.test_ui_text.Text.test_voiceover_hears_what_a_slider_says",
 ]
 
 [[cannot]]
