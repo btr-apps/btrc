@@ -73,12 +73,12 @@ class GHASHKey {
 		}
 	}
 
-	@noThrow private void wipe() {
+	@dsp private void wipe() {
 		@wipe(self.own);
 		@wipe(self.powers);
 	}
 
-	~GHASHKey() {
+	@send ~GHASHKey() {
 		self.wipe();
 	}
 }
@@ -90,11 +90,11 @@ class GHASH {
 	/// Part `p` of the factor in lane `b` is `factors[p * 8 + b]`.
 	u64[GHASH_PARTS * GHASH_LANES] factors = [0; GHASH_PARTS * GHASH_LANES];
 
-	~GHASH() {
+	@send ~GHASH() {
 		self.wipe();
 	}
 
-	@noThrow void wipe() {
+	@dsp void wipe() {
 		@wipe(self.high);
 		@wipe(self.low);
 		@wipe(self.factors);

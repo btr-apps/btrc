@@ -92,12 +92,12 @@ class AESRoundKeys {
 		@wipe(words);
 	}
 
-	@noThrow private void wipe() {
+	@dsp private void wipe() {
 		@wipe(self.own);
 		@wipe(self.bytes);
 	}
 
-	~AESRoundKeys() {
+	@send ~AESRoundKeys() {
 		self.wipe();
 	}
 }
@@ -117,11 +117,11 @@ class AESBlocks {
 	/// The counter of block 0 of `stream`, negative while there is none.
 	private i64 first = -1;
 
-	~AESBlocks() {
+	@send ~AESBlocks() {
 		self.wipe();
 	}
 
-	@noThrow void wipe() {
+	@dsp void wipe() {
 		@wipe(self.bits);
 		@wipe(self.stream);
 		@wipe(self.nonceHigh);

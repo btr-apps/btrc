@@ -182,6 +182,9 @@ Declaration public(Declaration declaration);
 /// takes and gives numbers, `bool` or nothing. If it can't throw, C gets its result directly. Otherwise C gets 0, or 1 for
 /// an error, and the result through a last parameter. The text of the error is then in the function `Dsp_error` of a
 /// library `Dsp`, until the same thread calls the library again.
+///
+/// The header that btrc writes beside a library says what the linker needs. Give a program that has a static library all of
+/// it: without `-z now`, which is there for Linux, copies of keys and other secrets can stay on the stack.
 @irreducible("@exported(name) declaration") @exported(staticInit)
 Declaration exportedDeclaration(String name, Declaration declaration);
 
