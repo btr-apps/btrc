@@ -171,14 +171,13 @@ def link(job: dict) -> bytes:
         return output.read_bytes()
 
 
-def start(command: list[str], stdin: str = "", cwd: str | Path | None = None,
-          env: dict | None = None) -> subprocess.CompletedProcess:
+def start(command: list[str], cwd: str | Path | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     """Runs a tool and waits for it. The build's own input isn't the tool's: zig reads all of it when it is asked what
     it would run, and a terminal has no end. With `close_fds=False` Python starts a program without a fork of the
     build, which holds the GIL while the build's memory map is copied. Nothing leaks to the program: Python opens its
     own files so that no program it starts inherits them."""
-    return subprocess.run(command, input=stdin, capture_output=True, text=True, cwd=cwd, env=env, timeout=120,
-                          close_fds=False)
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd, env=env,
+                          timeout=120, close_fds=False)
 
 
 def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]:
