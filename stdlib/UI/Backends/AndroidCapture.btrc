@@ -1,0 +1,40 @@
+//! AndroidCapture: draws a window of Android into a `FrameBuffer`.
+//!
+//! Android draws its views once more, without the display. The shadows of what lies over the window are missing then, and what is cut
+//! off at round corners isn't, since only the GPU does these.
+
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidLook;
+import Library.UI.FrameBuffer;
+
+/// Draws `view` into `into`, which has the pixels of the view, of which `scale` are a point.
+void captureView(AndroidView view, f64 scale, FrameBuffer into) {
+	i32 width = View_getWidth(view);
+	i32 height = View_getHeight(view);
+	if (width < 1 || height < 1) {
+		throw StateError("a window without a size has no picture");
+	}
+	Bitmap picture = emptyBitmap(width, height);
+	View_draw(view, Canvas_new(picture));
+	i64 count = i64(width) * i64(height);
+	I32Array read = I32Array.make(count);
+	Bitmap_getPixels(picture, read, 0, width, 0, 0, width, height);
+	Bitmap_recycle(picture);
+	MemoryRange<i32> colors = MemoryRange.allocate<i32>(count);
+	read.read(colors);
+	into.resize(i64(width), i64(height), scale);
+	MemoryRange<u8> bytes = into.surface.bytes;
+	i64 from = 0;
+	for (i64 y = 0; y < i64(height); y += 1) {
+		i64 at = y * into.surface.strideBytes;
+		for (i64 x = 0; x < i64(width); x += 1) {
+			i32 color = colors[from];
+			bytes[at] = u8((color >> 16) & 0xFF);
+			bytes[at + 1] = u8((color >> 8) & 0xFF);
+			bytes[at + 2] = u8(color & 0xFF);
+			bytes[at + 3] = u8((color >> 24) & 0xFF);
+			from += 1;
+			at += 4;
+		}
+	}
+}

@@ -1,0 +1,173 @@
+//! DomPeers: what `DomBackend` keeps for each node.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{DomDrawing, DomItems};
+import Library.UI.ControlCatalog;
+import Library.UI.RawDom;
+import Library.UI.Services.Menu;
+import Library.UI.View.View;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
+
+/// How long the content of a scroll view is at most. A browser places what is in it with 32-bit numbers, which are exact to an
+/// eighth of a point up to here.
+const f64 LONGEST_DOCUMENT = 1000000.0;
+
+/// The content of a scroll view, and where the browser has scrolled it.
+class DomScroll {
+	const Element document;
+	/// The nodes in it, as their elements follow each other in the page. They stay where they are in the window while it scrolls.
+	Vector<Handle<View>> children = [];
+	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+	/// Whether the next place that the browser tells is one that it got from here.
+	bool isOwn = false;
+	/// Whether cells in it have got other items since `DomItems.settle`, and whether some have since the last frame.
+	bool isUnsettled = false;
+	bool hasOtherItems = false;
+	/// Whether its cells have been settled before.
+	bool wasSettled = false;
+
+	DomScroll(Element view) {
+		self.document = Document_createElement(Window_document(), "div");
+		Element_setClassName(self.document, "document");
+		Node_appendChild(view, self.document);
+	}
+}
+
+/// What the backend keeps for a node as long as it exists.
+class DomPeer {
+	const ControlKind kind;
+	/// Another one when the cell of a list that it's in gets another item.
+	Element element;
+	/// The id of the element, which stays.
+	const string id;
+	/// The style of the element, once a number in it has changed alone, or null.
+	CSSStyleDeclaration? style = null;
+	const DomScroll? scroll;
+	Handle<View> parent = Handle();
+	/// Where it is in the window, or null until it is arranged.
+	Rect? rect = null;
+	/// Where its element is in the one around it. A row that scrolls with its list keeps it.
+	Rect? frame = null;
+	/// What the app has set, as a style.
+	string look = "";
+	/// The way in which it scrolls according to `look`.
+	ViewportMode mode = ViewportMode.Fixed;
+	f64 opacity = 1.0;
+	/// The most lines of a label, or 0 without a limit, and how far they are apart.
+	i64 mostLines = 0;
+	f64 lineHeight = 0.0;
+	/// The text that a field has in the browser.
+	string text = "";
+	/// What a canvas or an image shows.
+	DomShown? shown = null;
+	KeptMenu? menu = null;
+	/// How far from its place it's seen while it moves there.
+	Point shift = Point();
+	/// Whether its style says that it's seen away from its place.
+	private bool isAway = false;
+	/// Whether the app hides this view itself, and whether it goes now and is only seen until it has faded.
+	bool isHidden = false;
+	bool isLeaving = false;
+	/// Whether the browser has it open as a dialog or a sheet, and whether it still shows a dialog that it has closed.
+	bool isOpen = false;
+	bool isFading = false;
+	/// Whether a popover is a sheet at the lower edge of the page, and how far down a finger has it now.
+	bool isSheet = false;
+	/// Whether it's the layer behind a dialog, which is as large as the window.
+	bool isCover = false;
+	f64 swiped = 0.0;
+	/// Whether Tab stops here, at a view that scrolls.
+	bool isStop = false;
+	/// What a screen reader calls the cell of a list or the list, or "" for any other view.
+	string itemRole = "";
+	/// Whether it's a list, also before it has an item.
+	bool isList = false;
+	/// What a cell of a list shows.
+	DomCell? cell = null;
+	/// The item of a list that has the keys for a screen reader, or null, and the cell that shows it.
+	u64? lead = null;
+	Handle<View> leadCell = Handle();
+	/// Whether a row of a form has another one above it.
+	bool isBelow = false;
+
+	DomPeer(ControlKind kind, Element element, string id) {
+		self.kind = kind;
+		self.element = element;
+		self.id = id;
+		self.scroll = kind == ControlKind.Viewport ? DomScroll(element) : null;
+	}
+
+	/// Writes the whole style of its element, which has its place with it. One without a place yet gets its style with that.
+	void writeStyle() {
+		Rect? frame = self.frame;
+		if (frame == null) {
+			return;
+		}
+		i64 lines = self.linesIn(frame.height);
+		if (self.kind == ControlKind.Label) {
+			Element_setClassName(self.element, lines > 1 ? "n label lines" : "n label");
+		}
+		Point away = self.away;
+		self.isAway = away != Point();
+		string clamp = self.kind == ControlKind.Label && lines > 1 ? f"-webkit-line-clamp:{lines};" : "";
+		string moved = self.isAway ? f"--dx:{away.x};--dy:{away.y};translate:calc(var(--dx)*1px) calc(var(--dy)*1px);transition:none;" : "";
+		HTMLElement_setStyle(self.element, f"--x:{frame.x};--y:{frame.y};--w:{frame.width};--h:{frame.height};opacity:{self.opacity};{self.look}{clamp}{moved}");
+	}
+
+	/// Gives its element the place `frame`. Only the numbers that are others than before go to the browser, unless a label breaks its lines
+	/// in another way.
+	void place(Rect frame) {
+		Rect? before = self.frame;
+		self.frame = frame;
+		if (before == null || self.linesIn(before.height) != self.linesIn(frame.height)) {
+			self.writeStyle();
+			return;
+		}
+		self.writeNumber("--x", before.x, frame.x);
+		self.writeNumber("--y", before.y, frame.y);
+		self.writeNumber("--w", before.width, frame.width);
+		self.writeNumber("--h", before.height, frame.height);
+	}
+
+	/// How far from its place the view is seen. The browser moves it with all that is in it, without a layout.
+	private Point away { get => Point(self.shift.x, self.shift.y + self.swiped); }
+
+	/// Lets the view be seen `shift` from its place, and `swiped` further down.
+	void move(Point shift, f64 swiped) {
+		Point before = self.away;
+		self.shift = shift;
+		self.swiped = swiped;
+		Point now = self.away;
+		if (self.isAway != (now != Point())) {
+			self.writeStyle();
+		} else if (self.isAway) {
+			self.writeNumber("--dx", before.x, now.x);
+			self.writeNumber("--dy", before.y, now.y);
+		}
+	}
+
+	void fade(f64 opacity) {
+		f64 before = self.opacity;
+		self.opacity = opacity;
+		if (self.frame != null) {
+			self.writeNumber("opacity", before, opacity);
+		}
+	}
+
+	private void writeNumber(string property, f64 before, f64 now) {
+		if (now == before) {
+			return;
+		}
+		CSSStyleDeclaration style = self.style || HTMLNumberedElement_style(self.element);
+		self.style = style;
+		CSSStyleDeclaration_setProperty(style, property, now);
+	}
+
+	/// How many lines a label shows that is `height` high.
+	i64 linesIn(f64 height) {
+		i64 room = self.lineHeight > 0.0 ? Math.max(1, i64(Math.floor(height / self.lineHeight + 0.01))) : 1;
+		return self.mostLines > 0 ? Math.min(self.mostLines, room) : room;
+	}
+}
