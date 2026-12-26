@@ -1,0 +1,5 @@
+//! An import that nobody can read.
+
+import Shapes.; // 15: error E0001: expected '{', found ';'
+
+void imports() {}

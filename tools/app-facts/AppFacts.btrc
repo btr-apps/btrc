@@ -17,6 +17,8 @@ public class AppFacts {
 	public const i64 build;
 	/// Whether a person can open more windows of the app.
 	public const bool hasManyWindows;
+	/// Whether the app's sound goes on when a person puts the app away on a phone.
+	public const bool hasBackgroundSound;
 	/// The file with the picture of the app, or "" without one. `AppIcon` reads it.
 	public const string icon;
 	/// The files that the app brings with it.
@@ -37,8 +39,8 @@ public class AppFacts {
 		self.version = textIn(app, "version") || "1.0";
 		TOMLValue? build = app["build"];
 		self.build = build != null ? TOML.asInt(build) || 1 : 1;
-		TOMLValue? windows = app["many-windows"];
-		self.hasManyWindows = windows != null && TOML.asBool(windows) == true;
+		self.hasManyWindows = isTrue(app, "many-windows");
+		self.hasBackgroundSound = isTrue(app, "background-sound");
 		string? icon = textIn(app, "icon");
 		self.icon = icon != null ? Path.join(package, icon) : "";
 		self.files = filesOf(package, textsIn(app, "files"));
@@ -60,6 +62,11 @@ public class AppFacts {
 Map<string, TOMLValue> tableIn(Map<string, TOMLValue> all, string name) {
 	TOMLValue? found = all[name];
 	return found != null ? TOML.asTable(found) || {} : {};
+}
+
+bool isTrue(Map<string, TOMLValue> all, string name) {
+	TOMLValue? found = all[name];
+	return found != null && TOML.asBool(found) == true;
 }
 
 string? textIn(Map<string, TOMLValue> all, string name) {

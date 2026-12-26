@@ -8,7 +8,8 @@ Each gets one of these words, by the first rule that fits:
 - goes: nothing is lost without it. The reason names the tests that check the same.
 
 The rules only see what a test does, and not what it's for. Whoever knows better says so in the notes.toml of the package: in `[stays]`
-and `[goes]` with the reason, or in `[written]` with the names of the new tests. Then `--left` says that.
+and `[goes]` with the reason, or in `[written]` with the names of the new tests. Then `--left` says that. In `[stays]`, the name of a
+file stands for all of its tests that nothing else is said of.
 """
 
 from __future__ import annotations
@@ -41,11 +42,12 @@ RULES = [(re.compile(pattern), word, why) for pattern, word, why in (
     (r"builds with the profile", "stays", "builds with another profile"),
     (r"changes Library.Core|changes another package", "stays", "builds again with a changed package"),
     (r"builds a package of the repository", "stays", "builds a package of the repository"),
+    (r"has a C header of its own", "stays", "a C header of its own"),
     (r"has more in its btrc.toml than names of packages", "stays", "a header, a library or an annotation in btrc.toml"),
     (r"BTRC_GUI_BACKGROUND", "anew", "a window"),
     (r"starts a program and goes on|waits longer than|runs (openssl|curl|nghttpx?|h2load|adb|ssh)\b", "anew", "the other side of a connection, or a program that runs beside it"),
     (r"runs (python\S*|sh|git|ffmpeg|None|\S+)", "anew", "another program"),
-    (r"gives its program|joins the two streams|starts its program with|starts a program twice", "anew", "arguments, variables, input or several runs"),
+    (r"gives its program|joins the two streams|starts its program with", "anew", "variables, input or very many arguments"),
     (r"wants exit code", "anew", "how a program ends"),
     (r"uses another package that it writes", "anew", "a second package"),
     (r"reads large files|a file that isn't there|FileNotFoundError|IsADirectoryError|folder for temporary files|several folders|has files beside", "anew", "a file"),
@@ -108,8 +110,8 @@ def lines(file: str) -> dict[tuple[str, str], int]:
 def judged(test: str, canTry: bool, why: str, tried: set[str]) -> tuple[str, str]:
     """The word for a test, and the reason. `tried` has the files that the mover has gone through already."""
     for word, table in (("stays", "stays"), ("goes", "goes")):
-        if test in NOTES[table]:
-            return word, NOTES[table][test]
+        if said := NOTES[table].get(test) or NOTES[table].get(test.partition(".")[0]):
+            return word, said
     if test in NOTES["compiled"]:
         return "goes", f"once these have passed on {', '.join(NOTES['compiled'][test]['on'])}: {', '.join(NOTES['compiled'][test]['runs'])}"
     first = why.partition(" | ")[0]

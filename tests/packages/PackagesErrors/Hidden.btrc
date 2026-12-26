@@ -1,0 +1,36 @@
+//! What another package doesn't export.
+
+import Lids.Lids;
+import Shapes.Boxes;
+
+void aFunctionThatIsExported() {
+	Console.print(area(3)); // 21: error E0103: expected Box, found a number
+}
+
+void aFunction() {
+	Console.print(scale(3)); // 16: error E0115: 'scale' isn't exported, so only its package can use it
+}
+
+void aConstructor() {
+	Lid lid = Lid(2); // 12: error E0115: 'Lid.Lid' isn't exported, so only its package can use it
+}
+
+void aField() {
+	Console.print(Lid.light().weight); // 28: error E0115: 'weight' isn't exported, so only its package can use it
+}
+
+void aMethod() {
+	Console.print(Lid.light().heavy()); // 28: error E0115: 'heavy' isn't exported, so only its package can use it
+}
+
+void aPrivateField() {
+	Console.print(Lid.light().secret); // 28: error E0115: 'secret' is private to 'Lid'
+}
+
+void aClass() {
+	Crate crate = Crate(); // 2: error E0102: unknown type 'Crate'
+}
+
+void aConstant() {
+	Console.print(DEPTH); // 16: error E0101: unknown name 'DEPTH'
+}
