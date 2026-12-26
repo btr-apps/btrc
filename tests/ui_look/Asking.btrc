@@ -35,6 +35,8 @@ public class Asking {
 	/// Whether the driver has to press a button now, and how many steps came after the ones with the driver.
 	private bool isPressing = false;
 	private i64 later = 0;
+	/// The picture of the window while it asked.
+	private FrameBuffer? asked = null;
 
 	public Asking() {
 		self.name = UI.textField(self.commands.text("name", "Name", ""), "Name");
@@ -104,7 +106,7 @@ public class Asking {
 	}
 
 	private void go() {
-		if (self.isPressing && self.shown?.isOpen == true) {
+		if (self.isPressing && self.shown.isOpen == true) {
 			return;
 		}
 		self.isPressing = false;
@@ -123,11 +125,10 @@ public class Asking {
 				self.opened.host?.setFocus(self.name.handle);
 				self.ask();
 			case 3:
-				FrameBuffer asked = self.picture();
+				self.asked = self.picture();
 				self.shown?.answer(1);
-				self.isInPicture = asked;
 			case 4:
-				self.lines.push(f"in the picture: {self.isOther(self.isInPicture, self.picture())}");
+				self.lines.push(f"in the picture: {self.isOther(self.asked, self.picture())}");
 				self.lines.push(f"answered by the program: {string.join(self.given.map<string>((each) => f"{each}"), " ")}, the focus stays where the answer has put it: {self.isIn(self.other)}");
 				self.given.clear();
 				self.ask();
@@ -137,8 +138,6 @@ public class Asking {
 				return;
 		}
 	}
-
-	private FrameBuffer? isInPicture = null;
 
 	private FrameBuffer picture() {
 		FrameBuffer into = FrameBuffer(1, 1);
@@ -163,9 +162,9 @@ public class Asking {
 	}
 
 	public void close() {
-		if (self.later == 5) {
-			self.lines.push(f"no answer when the window closed: {self.given.isEmpty && self.shown?.isOpen != true}");
-		}
 		self.opened?.closeAtOnce();
+		if (self.later == 5) {
+			self.lines.push(f"no answer when the window closed: {self.given.isEmpty && self.shown.isOpen != true}");
+		}
 	}
 }

@@ -1,4 +1,4 @@
-//! Main: the window "Asking" with Qt. tests/test_qt.py presses the buttons of its questions through AT-SPI, and ends the program.
+//! Main: the window "Asking" with Qt. tests/test_qt.py presses the buttons of its questions through AT-SPI.
 
 import Library.Core.Text.ConsoleOutput;
 import Library.UI.Backends.{Qt, QtApplication};
@@ -15,5 +15,6 @@ i32 main() {
 	system.run(() => asking.open(system), null, () => {
 		asking.close();
 	});
-	return 0;
+	Console.print(asking.result);
+	return asking.result == Asking.RIGHT ? 0 : 1;
 }

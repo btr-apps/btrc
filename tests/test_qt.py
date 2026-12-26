@@ -382,26 +382,32 @@ class Windows(unittest.TestCase):
             self.assertIsNone(app.poll())
 
     def test_the_answers_to_a_question(self) -> None:
-        """A driver presses the buttons of three message boxes, which come one after the other. The fourth is answered before Qt has shown it."""
+        """A driver presses the buttons of three message boxes. The program itself answers one before Qt has shown it and one that is seen, and
+        closes its window while it asks the last."""
         with self._display() as (root, environment), contextlib.ExitStack() as running:
             address, program = self._bus(root, running), self._built("qt_asking", root)
             environment |= {"AT_SPI_BUS_ADDRESS": address, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1"}
-            app = subprocess.Popen([program], env=environment, cwd=root / "qt_asking")
+            app = subprocess.Popen([program], env=environment, cwd=root / "qt_asking", stdout=subprocess.PIPE, text=True)
             running.callback(app.wait)
             running.callback(app.terminate)
-            said = "answered"
-            for button, answer in ("Don't Save", " 0"), ("Cancel", " 1"), ("Save", " 2 1"):
-                until(lambda: app.poll() is not None or f"push button {button}" in spoken(address), f"the button '{button}'")
+            for button in "Don't Save", "Cancel", "Save":
+                until(lambda: app.poll() is not None or {f"push button {button}", f"label press {button}"} <= set(spoken(address)), f"'{button}'")
                 if app.poll() == NO_QT:
                     self.skipTest("programs find no Qt 6 here")
                 self.assertIsNone(app.poll(), "the program has ended")
                 things = spoken(address)
                 self.assertLessEqual({"label Save the changes?", "label They're lost if you don't."}, set(things))
                 replied(address, *things[f"push button {button}"], "org.a11y.atspi.Action.DoAction", "int32:0")
-                said += answer
-                until(lambda: f"label {said}" in spoken(address), f"the label '{said}'")
-            until(lambda: "push button Save" not in spoken(address), "the end of the last box")
-            self.assertIsNone(app.poll())
+            printed = app.communicate(timeout=60)[0]
+            self.assertEqual(printed.splitlines(), [
+                "Don't Save 0, Cancel 1, Save 2",
+                "the focus is back: true",
+                "answered before it was shown: 1, the focus stays where the answer has put it: true",
+                "in the picture: true",
+                "answered by the program: 1, the focus stays where the answer has put it: true",
+                "no answer when the window closed: true",
+            ])
+            self.assertEqual(app.returncode, 0)
 
 
 class Unchosen(unittest.TestCase):
