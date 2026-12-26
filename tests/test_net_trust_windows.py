@@ -125,7 +125,10 @@ string exchange(string root, string host) {
 		TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(certificate, key));
 		try {
 			port.set(i64(server.localAddr().port));
-			TLSStream stream = server.acceptAndHandshake();
+			TLSStream? stream = server.acceptAndHandshake();
+			if (stream == null) {
+				throw StateError("no client");
+			}
 			try {
 				MemoryRange<u8> request = MemoryRange.allocate<u8>(4096);
 				string line = string.fromBytes(request.sliceTo(stream.read(request))).split("\\r\\n")[0];

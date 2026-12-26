@@ -19,21 +19,6 @@ const i64 SOCKADDR_UN_HEADER_BYTES = 2;
 	return (address, u32(SOCKADDR_UN_HEADER_BYTES + path.length + 1));
 }
 
-/// Takes over a new socket. A child process doesn't inherit it, and writing to a peer that has gone raises no `SIGPIPE`.
-FileDescriptor ownUnixSocket(i32 number, bool isAccepted = false) {
-	FileDescriptor fd = FileDescriptor(number);
-	try {
-		try {
-			fcntl(number, i32(F_SETFD()), i32(FD_CLOEXEC()));
-		} catch (IError ignored) {}
-		posixConfigureSocketNoSigpipe(number, isAccepted);
-	} catch (IError e) {
-		fd.close();
-		throw e;
-	}
-	return fd;
-}
-
 /// Waits until one of `events`, an error or the end is there, and returns whether that came before `deadlineNs`.
 @send bool awaitUnixSocket(FileDescriptor fd, i64 events, i64? deadlineNs) {
 	return awaitSocket(MemoryRange.allocate<pollfd>(1), fd, i16(events), deadlineNs) != 0;
@@ -53,7 +38,7 @@ class PlatformUnixStream {
 
 	static PlatformUnixStream connect(string path) {
 		var (address, length) = encodeUnixPath(path);
-		FileDescriptor fd = ownUnixSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
+		FileDescriptor fd = ownSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
 		try {
 			while (true) {
 				try {
@@ -141,7 +126,7 @@ class PlatformUnixListener {
 	static PlatformUnixListener bind(string path, i32 backlog) {
 		var (address, length) = encodeUnixPath(path);
 		try {
-			FileDescriptor fd = ownUnixSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
+			FileDescriptor fd = ownSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
 			try {
 				bind(fd.raw(), address, length);
 			} catch (IError e) {
@@ -172,7 +157,7 @@ class PlatformUnixListener {
 	@send PlatformUnixStream? accept(i64? deadlineNs) {
 		while (!self.stopped.get(MemoryOrder.Acquire) && (deadlineNs == null || self.isReadable(deadlineNs))) {
 			try {
-				PlatformUnixStream client = PlatformUnixStream(ownUnixSocket(accept(self.fd.raw()), true));
+				PlatformUnixStream client = PlatformUnixStream(ownSocket(accept(self.fd.raw()), true));
 				if (!self.stopped.get(MemoryOrder.Acquire)) {
 					return client;
 				}

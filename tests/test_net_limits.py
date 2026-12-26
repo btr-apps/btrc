@@ -667,10 +667,16 @@ void main() {
 		string rootPem = File.readText(Runtime.arg(3));
 		TCPStream silent = TCPStream.connect(address);
 		try {
-			TLSPendingConnection first = server.accept();
+			TLSPendingConnection? first = server.accept();
+			if (first == null) {
+				throw StateError("no client");
+			}
 			try {
 				Task<string> answer = spawn(() => ask(address, rootPem));
-				TLSPendingConnection second = server.accept();
+				TLSPendingConnection? second = server.accept();
+				if (second == null) {
+					throw StateError("no client");
+				}
 				try {
 					Console.print(HANDSHAKE);
 					Console.print(answer.join());
@@ -702,7 +708,11 @@ SPAWN_CHANNEL = """TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Add
 				channel.close();
 			}
 		});
-		ChannelStream channel = ChannelStream.server(listener.accept(), key(2), trusting(key(1)));
+		TCPStream? accepted = listener.accept();
+		if (accepted == null) {
+			throw StateError("no client");
+		}
+		ChannelStream channel = ChannelStream.server(accepted, key(2), trusting(key(1)));
 		try {
 			channel.send(channel.receive() || MemoryRange.allocate<u8>(0));
 			Console.print(client.join());

@@ -125,7 +125,10 @@ void main() {
 			Ed25519SigningKey sk = chanKey(2);
 			TrustedKeys st = TrustedKeys();
 			st.add("cli", ck.publicKey());
-			TCPStream rawSrv = chanListen.accept();
+			TCPStream? rawSrv = chanListen.accept();
+			if (rawSrv == null) {
+				throw StateError("no client");
+			}
 			ChannelStream cs = ChannelStream.server(rawSrv, sk, st, 5000);
 			try {
 				cs.receive();

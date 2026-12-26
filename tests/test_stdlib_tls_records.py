@@ -175,7 +175,10 @@ public class RecordProbe {
 			SocketAddr meeting = relay == 0 ? listener.localAddr() : SocketAddr.parse(f"127.0.0.1:{relay}");
 			TCPStream one = TCPStream.connect(meeting);
 			try {
-				TCPStream other = relay == 0 ? listener.accept() : TCPStream.connect(meeting);
+				TCPStream? other = relay == 0 ? listener.accept() : TCPStream.connect(meeting);
+				if (other == null) {
+					throw StateError("no client");
+				}
 				try {
 					return RecordProbe.exchange(one, other, suite, data, rounds);
 				} finally {

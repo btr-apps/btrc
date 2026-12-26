@@ -34,7 +34,10 @@ void linkLocal(string address) {
 		SocketAddr bound = listener.localAddr();
 		TCPStream client = TCPStream.connect(bound);
 		try {
-			TCPStream server = listener.accept();
+			TCPStream? server = listener.accept();
+			if (server == null) {
+				throw StateError("no client");
+			}
 			try {
 				client.writeText("scoped");
 				Console.print(string.fromBytes(server.readExact(6)));
@@ -81,7 +84,10 @@ void accepts(u16 test) {
 		// Both clients are there, and the first is gone again, before the first accept.
 		Clock.sleepMillis(500);
 		while (true) {
-			TCPStream server = listener.accept();
+			TCPStream? server = listener.accept();
+			if (server == null) {
+				throw StateError("no client");
+			}
 			try {
 				if (server.read(MemoryRange.allocate<u8>(1)) == 1) {
 					Console.print("served");
@@ -275,7 +281,7 @@ class Peer {
 
 	void makeRoom() {
 		while (self.listener.pollAcceptable(0)) {
-			self.listener.accept().close();
+			self.listener.accept()?.close();
 		}
 	}
 
@@ -284,7 +290,10 @@ class Peer {
 		if (!self.listener.pollAcceptable(0)) {
 			return "nobody";
 		}
-		TCPStream client = self.listener.accept();
+		TCPStream? client = self.listener.accept();
+		if (client == null) {
+			throw StateError("no client");
+		}
 		try {
 			return string.fromBytes(client.readAll());
 		} finally {

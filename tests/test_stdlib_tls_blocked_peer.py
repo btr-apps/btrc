@@ -314,7 +314,11 @@ string run(string what, bool full, i32 writeTimeoutMs) {
 		Line far = Line();
 		TLSStream stream = TLSStream(Wire(TCPStream.connect(listener.localAddr()), near), null, false);
 		try {
-			TLSRecordEngine peer = TLSRecordEngine(Wire(listener.accept(), far), true);
+			TCPStream? accepted = listener.accept();
+			if (accepted == null) {
+				throw StateError("no client");
+			}
+			TLSRecordEngine peer = TLSRecordEngine(Wire(accepted, far), true);
 			try {
 				near.isFull = full;
 				ready(stream.engine);

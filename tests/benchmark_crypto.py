@@ -61,7 +61,10 @@ i64 handshakes(i64 rounds) {
 			port.set(i64(server.localAddr().port));
 			i64 sum = 0;
 			for (i64 round = 0; round < rounds; round += 1) {
-				TLSStream stream = server.acceptAndHandshake();
+				TLSStream? stream = server.acceptAndHandshake();
+				if (stream == null) {
+					throw StateError("no client");
+				}
 				try {
 					sum += stream.read(MemoryRange.allocate<u8>(1));
 				} finally {

@@ -1,8 +1,10 @@
 //! TCP: connections to other programs, and listening for them, over IPv4 and IPv6.
 
 import Library.Core.Bytes.ByteStream;
+import Library.Core.Concurrency.Atomic;
 import Library.Net.ConnectRace;
 import Library.Net.DNS;
+import Library.Net.IPAddr;
 import Library.Net.NetSocketBackend;
 import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
@@ -172,56 +174,95 @@ public class TCPStream extends ByteStream implements ITransport {
 	}
 }
 
-/// Listens on a TCP port and accepts the connections that others make to it.
-public class TCPListener {
-	@closes private PlatformRawSocket sock;
+/// How long `TCPListener.stop` tries to wake a thread that waits.
+const i32 TCP_WAKE_MS = 1000;
 
-	TCPListener(@closes PlatformRawSocket sock) {
-		self.sock = sock;
+/// Listens on a TCP port and accepts the connections that others make to it. Any number of threads can use one.
+public class TCPListener {
+	@closes private const PlatformTCPListener backend;
+	private const Atomic<bool> stopped = Atomic<bool>(false);
+
+	TCPListener(@closes PlatformTCPListener backend) {
+		self.backend = backend;
 	}
 
 	~TCPListener() {
-		self.sock.close();
+		self.backend.close();
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port). On POSIX a restarted server can rebind at once (`SO_REUSEADDR`); Windows gives that option another meaning, so it is not set there.
 	public static TCPListener bind(SocketAddr addr, i32 backlog = 128) {
-		return TCPListener(PlatformRawSocket.bindTCPListener(addr, backlog));
+		return TCPListener(PlatformTCPListener.bind(addr, backlog));
 	}
 
 	/// Returns the actual bound local IPv4 or IPv6 address and assigned port.
-	public SocketAddr localAddr() {
-		return self.sock.localAddr();
+	@send public SocketAddr localAddr() {
+		return self.backend.localAddr();
 	}
 
-	/// Accepts the next incoming TCP connection and returns a connected `TCPStream`.
-	public TCPStream accept() {
-		PlatformRawSocket? client = self.sock.accept();
-		if (client == null) {
-			throw StateError("no connection has come");
+	/// Accepts the next connection, waiting at most `timeoutMs` milliseconds (null for no limit). Returns `null` when that time is over
+	/// without a client, and after `stop`.
+	@exclusive @send public TCPStream? accept(i32? timeoutMs = null) {
+		i64? deadlineNs = SocketDeadline.after(timeoutMs);
+		while (!self.stopped.get(MemoryOrder.Acquire)) {
+			PlatformRawSocket? client = self.backend.acceptNow();
+			if (client != null && self.stopped.get(MemoryOrder.Acquire)) {
+				// This may have been the one that wakes all who wait.
+				client.close();
+				self.wake();
+				return null;
+			}
+			if (client != null) {
+				return TCPStream(client);
+			}
+			if (!self.backend.awaitClient(deadlineNs)) {
+				return null;
+			}
 		}
-		return TCPStream(client);
+		return null;
 	}
 
-	/// The next incoming connection if one is there already.
-	@exclusive TCPStream? acceptNow() {
-		PlatformRawSocket? client = self.sock.accept(false);
+	/// The next connection if one is there already.
+	@exclusive @send TCPStream? acceptNow() {
+		PlatformRawSocket? client = self.backend.acceptNow();
 		return client == null ? null : TCPStream(client);
 	}
 
 	/// The system's number for the socket, which a `Poller` waits for.
-	i64 handle { get => self.sock.handle; }
+	@send i64 handle { get => self.backend.handle; }
 
 	/// Polls for an incoming pending connection up to `timeoutMs` milliseconds.
-	public bool pollAcceptable(i32? timeoutMs) {
-		return self.sock.pollReadable(timeoutMs);
+	@send public bool pollAcceptable(i32? timeoutMs) {
+		return self.backend.awaitClient(SocketDeadline.after(timeoutMs));
+	}
+
+	/// Takes no more clients: `accept` returns `null` from now on, also on other threads that wait there. `close` alone doesn't wake them, and
+	/// has to follow when they have stopped.
+	@noThrow @send public void stop() {
+		if (self.stopped.trySet(false, true, MemoryOrder.AcquireRelease)) {
+			self.wake();
+		}
+	}
+
+	/// Wakes all threads that wait for a client, with the only thing that does so on every system: a client. Nobody accepts it after `stop`, so
+	/// it is there for each of them.
+	@noThrow @send private void wake() {
+		try {
+			SocketAddr bound = self.localAddr();
+			if (bound == SocketAddr.v4(IPv4Addr.any(), bound.port)) {
+				bound = SocketAddr.v4(IPv4Addr.localhost(), bound.port);
+			} else if (bound == SocketAddr.v6(IPv6Addr.any(), bound.port)) {
+				bound = SocketAddr.v6(IPv6Addr.localhost(), bound.port);
+			}
+			TCPStream.connect(bound, TCP_WAKE_MS).close();
+		} catch (IError ignored) {}
 	}
 
 	/// Whether this TCP listener has been closed.
-	@inline @realtime public bool isClosed { get => self.sock.isClosed; }
+	@inline @realtime @send public bool isClosed { get => self.backend.isClosed; }
 
 	/// Closes the listening socket. Safe to call more than once.
-	@closes @noThrow public void close() {
-		self.sock.close();
+	@closes @noThrow @send public void close() {
+		self.backend.close();
 	}
 }

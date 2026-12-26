@@ -1,6 +1,6 @@
-import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
+import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.Net.{SocketAddr, TCP};
+import Library.Net.{IPAddr, SocketAddr, TCP};
 import Library.Testing.Expect;
 import NetChecks.Report;
 
@@ -185,50 +185,55 @@ public void checkTCP(Report report, bool ipv6) {
 	report.check(f"TCP {over}: a refused port, and one that is taken", () => refuses(ipv6));
 }
 
-/// Serves until `stop` is set. A `TCPListener` belongs to the thread that made it, so another thread stops it with a flag and one last connection.
-i64 serve(BlockingQueue<SocketAddr> addresses, Atomic<bool> stop) {
-	TCPListener listener = TCPListener.bind(ownAddress(false));
+/// Serves until somebody stops the listener.
+i64 serve(TCPListener listener) {
 	i64 served = 0;
-	try {
-		addresses.push(listener.localAddr());
-		while (true) {
-			TCPStream client = listener.accept();
-			try {
-				if (stop.get()) {
-					return served;
-				}
-				client.writeText("served");
-				served += 1;
-			} finally {
-				client.close();
-			}
+	while (true) {
+		TCPStream? client = listener.accept();
+		if (client == null) {
+			return served;
 		}
-	} finally {
-		listener.close();
+		try {
+			client.writeText("served");
+			served += 1;
+		} finally {
+			client.close();
+		}
 	}
 	return served;
 }
 
 void stops() {
-	BlockingQueue<SocketAddr> addresses = BlockingQueue<SocketAddr>();
-	Atomic<bool> stop = Atomic<bool>(false);
-	Task<i64> serving = spawn(() => serve(addresses, stop));
-	SocketAddr address = Expect.notNull(addresses.pop());
-	for (i64 i = 0; i < 3; i += 1) {
-		TCPStream client = connectTo(address);
-		try {
-			Expect.equal(string.fromBytes(client.readAll()), "served");
-		} finally {
-			client.close();
+	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.any(), 0));
+	try {
+		SocketAddr address = ownAddress(false, listener.localAddr().port);
+		Vector<Task<i64>> serving = [];
+		for (i64 i = 0; i < 4; i += 1) {
+			serving.push(spawn(() => serve(listener)));
 		}
+		for (i64 i = 0; i < 9; i += 1) {
+			TCPStream client = connectTo(address);
+			try {
+				Expect.equal(string.fromBytes(client.readAll()), "served");
+			} finally {
+				client.close();
+			}
+		}
+		Expect.isFalse(serving[0].waitFor(200000000), "it waits for a client");
+		listener.stop();
+		i64 served = 0;
+		for each in serving {
+			served += each.join();
+		}
+		Expect.equal(served, 9);
+		Expect.isTrue(listener.accept() == null, "nobody is accepted after that");
+		listener.close();
+		Expect.equal(failureOf(() => connectTo(address).close()), "connection refused", "after the end");
+	} finally {
+		listener.close();
 	}
-	Expect.isFalse(serving.waitFor(200000000), "the server waits for a client");
-	stop.set(true);
-	connectTo(address).close();
-	Expect.equal(serving.join(), 3);
-	Expect.equal(failureOf(() => connectTo(address).close()), "connection refused", "after the end");
 }
 
 public void checkStopping(Report report) {
-	report.check("TCP: a listener that is stopped while another thread waits in accept", stops);
+	report.check("TCP: a listener that is stopped while four threads wait in accept", stops);
 }

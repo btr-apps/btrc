@@ -765,7 +765,10 @@ void main() {
 			TCPListener rawL = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 			try {
 				Stdio.writeStdout(f"{rawL.localAddr().port}\\n");
-				TCPStream peer = rawL.accept();
+				TCPStream? peer = rawL.accept();
+				if (peer == null) {
+					throw StateError("no client");
+				}
 				try {
 					MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
 					peer.read(drain);
@@ -784,7 +787,10 @@ void main() {
 			if (sc == "alpn_fail") {
 				bool gotNoAlpn = false;
 				try {
-					TLSStream s = srv.acceptAndHandshake();
+					TLSStream? s = srv.acceptAndHandshake();
+					if (s == null) {
+						throw StateError("no client");
+					}
 					s.close();
 				} catch (TLSError e) {
 					gotNoAlpn = e.alert == TLSAlertDescription.NoApplicationProtocol;
@@ -792,7 +798,10 @@ void main() {
 				Console.print(gotNoAlpn ? "SRV_OK" : "SRV_FAIL");
 				return;
 			}
-			TLSStream s = srv.acceptAndHandshake();
+			TLSStream? s = srv.acceptAndHandshake();
+			if (s == null) {
+				throw StateError("no client");
+			}
 			try {
 				if (sc == "s1_mtls") {
 					MemoryRange<u8> m1 = s.readExact(14);

@@ -756,7 +756,10 @@ void main() {
 		TCPStream client = TCPStream.connect(bound);
 		try {
 			Console.print(!client.isClosed && listener.pollAcceptable(2000));
-			TCPStream server = listener.accept();
+			TCPStream? server = listener.accept();
+			if (server == null) {
+				throw StateError("no client");
+			}
 			try {
 				Console.print(!server.isClosed && client.peerAddr().port == bound.port && server.peerAddr().port == client.localAddr().port);
 				HTTPHeaders h = HTTPHeaders();
@@ -782,7 +785,10 @@ void main() {
 		MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
 		TCPStream c2 = TCPStream.connect(bound);
 		try {
-			TCPStream s2 = listener.accept();
+			TCPStream? s2 = listener.accept();
+			if (s2 == null) {
+				throw StateError("no client");
+			}
 			s2.close();
 			c2.pollReadable(2000);
 			c2.read(drain);

@@ -60,6 +60,118 @@ SocketAddr decodePosixSockAddr(sockaddr_in6 raw, u32 length) {
 	return 0;
 }
 
+/// Takes over a new socket. A child process doesn't inherit it, and writing to a peer that has gone raises no `SIGPIPE`.
+FileDescriptor ownSocket(i32 number, bool isAccepted = false) {
+	FileDescriptor fd = FileDescriptor(number);
+	try {
+		try {
+			fcntl(number, i32(F_SETFD()), i32(FD_CLOEXEC()));
+		} catch (IError ignored) {}
+		posixConfigureSocketNoSigpipe(number, isAccepted);
+	} catch (IError e) {
+		fd.close();
+		throw e;
+	}
+	return fd;
+}
+
+/// Takes over a new socket, and has every call for it return at once.
+FileDescriptor ownNetSocket(i32 number, bool isAccepted = false) {
+	FileDescriptor fd = ownSocket(number, isAccepted);
+	try {
+		fcntl(number, i32(F_SETFL()), fcntl(number, i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
+	} catch (IError e) {
+		fd.close();
+		throw e;
+	}
+	return fd;
+}
+
+/// Opens a TCP or UDP socket for an address of the kind of `addr`.
+FileDescriptor openNetSocket(SocketAddr addr, i64 type, i64 protocol) {
+	return ownNetSocket(socket(i32(addr.ipv6 == null ? AF_INET() : AF_INET6()), i32(type), i32(protocol)));
+}
+
+/// The address and the port that the socket `fd` has here.
+SocketAddr ownPosixAddress(FileDescriptor fd) {
+	sockaddr_in6 raw = sockaddr_in6();
+	return decodePosixSockAddr(raw, getsockname(fd.raw(), raw, u32(sockaddr_in6.byteSize())));
+}
+
+/// The socket that TCP clients connect to. Any number of threads can use it.
+class PlatformTCPListener {
+	@closes private const FileDescriptor fd;
+
+	private PlatformTCPListener(@closes FileDescriptor fd) {
+		self.fd = fd;
+	}
+
+	~PlatformTCPListener() {
+		self.fd.close();
+	}
+
+	/// Binds and listens on IPv4 or IPv6 `addr`.
+	static PlatformTCPListener bind(SocketAddr addr, i32 backlog) {
+		try {
+			FileDescriptor fd = openNetSocket(addr, SOCK_STREAM(), IPPROTO_TCP());
+			try {
+				MemoryRange<i32> flag = MemoryRange.allocate<i32>(1);
+				flag[0] = 1;
+				setsockopt(fd.raw(), i32(SOL_SOCKET()), i32(SO_REUSEADDR()), flag.asBytes());
+				bind(fd.raw(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
+				listen(fd.raw(), backlog);
+			} catch (IError e) {
+				fd.close();
+				throw e;
+			}
+			return PlatformTCPListener(fd);
+		} catch (PlatformError e) {
+			throw e.at(addr.toString());
+		}
+	}
+
+	/// Whether `accept` failed for the connection it took, and not for the listener. Linux reports a pending network error of the new
+	/// connection this way, and every system says so if the client gave up first.
+	private static bool lostBeforeAccept(i32 code) {
+		return code == i32(ECONNABORTED()) || code == i32(EPROTO()) || code == i32(ENETDOWN()) || code == i32(ENETUNREACH()) || code == i32(EHOSTUNREACH());
+	}
+
+	/// The next client that waits, or null if there is none. One that has given up is passed over.
+	@exclusive @send PlatformRawSocket? acceptNow() {
+		while (true) {
+			try {
+				return PlatformRawSocket(ownNetSocket(accept(self.fd.raw()), true));
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.WouldBlock) {
+					return null;
+				}
+				if (e.kind != ErrorKind.Interrupted && !PlatformTCPListener.lostBeforeAccept(e.code)) {
+					throw e;
+				}
+			}
+		}
+		return null;
+	}
+
+	/// Whether a client waits, or has come by `deadlineNs`.
+	@send bool awaitClient(i64? deadlineNs) {
+		return awaitSocket(MemoryRange.allocate<pollfd>(1), self.fd, i16(POLLIN()), deadlineNs) != 0;
+	}
+
+	@send SocketAddr localAddr() {
+		return ownPosixAddress(self.fd);
+	}
+
+	/// The number that a `Poller` waits for.
+	@send i64 handle { get => i64(self.fd.raw()); }
+
+	@inline @realtime @send bool isClosed { get => self.fd.isClosed; }
+
+	@closes @noThrow @send void close() {
+		self.fd.close();
+	}
+}
+
 /// A TCP or UDP socket of the system.
 ///
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
@@ -79,37 +191,12 @@ class PlatformRawSocket {
 		self.fd.close();
 	}
 
-	private static PlatformRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
-		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
-		return PlatformRawSocket.adopt(socket(domain, sockType, protocol));
-	}
-
-	private static PlatformRawSocket adopt(i32 number) {
-		FileDescriptor fd = FileDescriptor(number);
-		try {
-			try {
-				fcntl(number, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			fcntl(number, i32(F_SETFL()), fcntl(number, i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
-		} catch (IError e) {
-			fd.close();
-			throw e;
-		}
-		return PlatformRawSocket(fd);
-	}
-
 	i32 rawFd() {
 		return self.fd.raw();
 	}
 
 	/// The number that a `Poller` waits for.
 	i64 handle { get => i64(self.fd.raw()); }
-
-	private void setReuseAddr(bool enabled) {
-		Vector<i32> flag = [enabled ? 1 : 0];
-		MemoryRange<i32> view = flag.memoryRange();
-		setsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_REUSEADDR()), view.asBytes());
-	}
 
 	/// Enables or disables Nagle's algorithm (`TCP_NODELAY`) on this TCP socket.
 	void setNoDelay(bool enabled) {
@@ -150,9 +237,8 @@ class PlatformRawSocket {
 	/// Starts to connect to `addr`, without waiting for that. `isConnected` says how it went.
 	static PlatformRawSocket startConnect(SocketAddr addr) {
 		try {
-			PlatformRawSocket sock = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+			PlatformRawSocket sock = PlatformRawSocket(openNetSocket(addr, SOCK_STREAM(), IPPROTO_TCP()));
 			try {
-				posixConfigureSocketNoSigpipe(sock.rawFd());
 				try {
 					connect(sock.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
 				} catch (PlatformError e) {
@@ -189,29 +275,10 @@ class PlatformRawSocket {
 		return true;
 	}
 
-	/// Binds and listens on IPv4 or IPv6 `addr`.
-	static PlatformRawSocket bindTCPListener(SocketAddr addr, i32 backlog) {
-		try {
-			PlatformRawSocket sock = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
-			try {
-				posixConfigureSocketNoSigpipe(sock.rawFd());
-				sock.setReuseAddr(true);
-				bind(sock.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
-				listen(sock.rawFd(), backlog);
-			} catch (IError e) {
-				sock.close();
-				throw e;
-			}
-			return sock;
-		} catch (PlatformError e) {
-			throw e.at(addr.toString());
-		}
-	}
-
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
 	static PlatformRawSocket bindUDP(SocketAddr addr) {
 		try {
-			PlatformRawSocket sock = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+			PlatformRawSocket sock = PlatformRawSocket(openNetSocket(addr, SOCK_DGRAM(), IPPROTO_UDP()));
 			try {
 				bind(sock.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
 			} catch (IError e) {
@@ -222,40 +289,6 @@ class PlatformRawSocket {
 		} catch (PlatformError e) {
 			throw e.at(addr.toString());
 		}
-	}
-
-	/// Whether `accept` failed for the connection it took, and not for the listener. Linux reports a pending network error of the new
-	/// connection this way, and every system says so if the client gave up first.
-	private static bool lostBeforeAccept(i32 code) {
-		return code == i32(ECONNABORTED()) || code == i32(EPROTO()) || code == i32(ENETDOWN()) || code == i32(ENETUNREACH()) || code == i32(EHOSTUNREACH());
-	}
-
-	/// Accepts the next incoming TCP connection, and waits for one with `waits`. Returns null if none is there. A client that gives up before
-	/// then is passed over.
-	@exclusive PlatformRawSocket? accept(bool waits = true) {
-		while (true) {
-			i32 clientFd = -1;
-			try {
-				clientFd = accept(self.rawFd());
-			} catch (PlatformError e) {
-				if (!waits && e.kind == ErrorKind.WouldBlock) {
-					return null;
-				}
-				if (!PlatformRawSocket.lostBeforeAccept(e.code)) {
-					self.waitToRetry(e, i16(POLLIN()), null, "TCPListener.accept");
-				}
-				continue;
-			}
-			PlatformRawSocket client = PlatformRawSocket.adopt(clientFd);
-			try {
-				posixConfigureSocketNoSigpipe(client.rawFd(), true);
-			} catch (IError e) {
-				client.close();
-				throw e;
-			}
-			return client;
-		}
-		return null;
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
@@ -389,8 +422,7 @@ class PlatformRawSocket {
 
 	/// The address that this socket is bound to.
 	SocketAddr localAddr() {
-		sockaddr_in6 raw = sockaddr_in6();
-		return decodePosixSockAddr(raw, getsockname(self.rawFd(), raw, u32(sockaddr_in6.byteSize())));
+		return ownPosixAddress(self.fd);
 	}
 
 	/// The address of the peer that this socket is connected to.

@@ -45,7 +45,10 @@ public SocketAddr ownAddress(bool ipv6, u16 port = 0) {
 /// The next client of `listener`. It is an error if none comes.
 public TCPStream nextClient(TCPListener listener) {
 	Expect.isTrue(listener.pollAcceptable(LIMIT_MS), "no client came");
-	TCPStream client = listener.accept();
+	TCPStream? client = listener.accept();
+	if (client == null) {
+		throw StateError("no client");
+	}
 	client.setReadTimeout(LIMIT_MS);
 	client.setWriteTimeout(LIMIT_MS);
 	return client;
