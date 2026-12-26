@@ -785,6 +785,30 @@ void main() {
             "hardened=true",
         ])
 
+    def test_every_kind_of_name_that_a_program_asks_for_is_kept(self) -> None:
+        names = Path(self._tmp.name) / "names"
+        names.mkdir()
+        _run_ossl(_find_openssl3(), names, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "key.pem", "-out", "cert.pem",
+                  "-subj", "/CN=names", "-addext", "subjectAltName=email:one@example.com,URI:spiffe://example.com/server,DNS:localhost,email:two@example.com,RID:1.2.3")
+        lines = self._run(["Library.Core", "Library.Crypto", "Library.System"], """import Library.Core.Memory.Runtime;
+import Library.Crypto.X509Certificate;
+import Library.System.File;
+
+void main() {
+	X509Certificate certificate = X509Certificate.parsePEM(File.readText(Runtime.arg(1)));
+	for texts in [certificate.sanDNSNames, certificate.sanMailAddresses, certificate.sanURIs] {
+		for text in texts {
+			Console.print(text);
+		}
+	}
+	for tag in certificate.sanOtherTags {
+		Console.print(tag);
+	}
+}
+""", args=[str(names / "cert.pem")])
+        # A constraint on mail addresses, URIs or registered numbers still refuses the certificate.
+        self.assertEqual(lines, ["localhost", "one@example.com", "two@example.com", "spiffe://example.com/server", "129", "134", "136"])
+
 
 if __name__ == "__main__":
     unittest.main()

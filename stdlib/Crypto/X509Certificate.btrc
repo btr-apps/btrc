@@ -101,7 +101,12 @@ public class X509Certificate {
 	public Vector<const MemoryRange<u8>> sanIPAddresses = Vector<const MemoryRange<u8>>();
 	/// Subject Alternative Name `directoryName` entries in canonical DN form.
 	public Vector<string> sanDirectoryNames = Vector<string>();
-	/// Tags of the other kinds of `GeneralName` that this certificate has, in `SubjectAltName` or, for a mail address, in its subject.
+	/// Mail addresses in the `SubjectAltName` (`rfc822Name`), as they are written there.
+	public Vector<string> sanMailAddresses = Vector<string>();
+	/// URIs in the `SubjectAltName`, as they are written there.
+	public Vector<string> sanURIs = Vector<string>();
+	/// Tags of the kinds of `GeneralName` that this certificate has and whose constraints a chain's check doesn't know, so that it refuses any:
+	/// all but the first three above. A mail address in the subject counts too.
 	public Vector<u8> sanOtherTags = Vector<u8>();
 	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
 	public Optional<const MemoryRange<u8>> subjectKeyId = null;
@@ -186,7 +191,7 @@ public class X509Certificate {
 			throw FormatError("X.509 certificate validity notBefore exceeds notAfter");
 		}
 		if (subject.hasMailAddress) {
-			self.sanOtherTags.push(X509_GN_MAIL_TAG);
+			self.addOtherTag(X509_GN_MAIL_TAG);
 		}
 		// What may follow comes in this order: issuerUniqueID, subjectUniqueID, the extensions.
 		u8 last = 0;
@@ -312,11 +317,21 @@ public class X509Certificate {
 					self.sanIPAddresses.push(name.content);
 				case X509_GN_DIRECTORY_NAME_TAG:
 					self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
+				case X509_GN_MAIL_TAG:
+					self.sanMailAddresses.push(name.asIA5Text());
+					self.addOtherTag(name.tag);
+				case X509_GN_URI_TAG:
+					self.sanURIs.push(name.asIA5Text());
+					self.addOtherTag(name.tag);
 				default:
-					if (!self.sanOtherTags.contains(name.tag)) {
-						self.sanOtherTags.push(name.tag);
-					}
+					self.addOtherTag(name.tag);
 			}
+		}
+	}
+
+	private void addOtherTag(u8 tag) {
+		if (!self.sanOtherTags.contains(tag)) {
+			self.sanOtherTags.push(tag);
 		}
 	}
 
