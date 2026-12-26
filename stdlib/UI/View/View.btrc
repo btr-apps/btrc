@@ -297,6 +297,9 @@ public class View {
 	/// A change on the way goes on from where the view is, with the speed that it has. The state has its new value at once, and only
 	/// what is seen takes time. The view is there at once for a person who wants less motion, while the edge of the window or a divider
 	/// is dragged, and when the theme changes. An app needs no other way to move something, so it never counts frames.
+	///
+	/// A list from `UI.items` takes this for its rows: one that comes fades in, one that goes fades out, and the others go to their new
+	/// places. The list needs an `animate` of its own for that, and what a person scrolls or types into a filter is there at once.
 	public View animate(Spring spring = Spring.Quick) {
 		return self.withAll((host, node) => {
 			host.motions.add(host, node, spring);

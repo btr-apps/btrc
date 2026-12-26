@@ -1,6 +1,6 @@
 //! ItemLayout: how an items view places its items.
 
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Virtual.VirtualIndex;
 
 /// How many lines beyond each edge of the view have their items already, so a scroll shows no gap.
@@ -107,6 +107,11 @@ struct ItemPlaces {
 	f64 startOf(i64 index) {
 		VirtualIndex? heights = self.heights;
 		return heights != null ? heights.offsetOf(index) : f64(index / self.columns) * self.step;
+	}
+
+	/// The point that is `along` in the direction of the scroll and `across` beside it.
+	Point along(f64 along, f64 across) {
+		return self.isSideways ? Point(along, across) : Point(across, along);
 	}
 
 	/// Where the item at `index` is in the content.

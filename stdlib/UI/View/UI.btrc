@@ -405,7 +405,8 @@ public class UI {
 	/// Command+A selects all. Return does what a double click on the selected item does.
 	///
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
-	/// the end when there are more items, as for a log. The app scrolls to an item with `position`.
+	/// the end when there are more items, as for a log. The app scrolls to an item with `position`. With `.animate()` the items that
+	/// are seen go to their new places when some come, go or move.
 	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null) {
 		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
 		return View(ControlKind.Viewport).grow().with((host, node) => {

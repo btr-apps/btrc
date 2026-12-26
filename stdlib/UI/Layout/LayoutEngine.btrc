@@ -61,6 +61,11 @@ struct GridCell {
 	return (st.flags[s] & NODE_FLAG_OVER_WINDOW) != 0;
 }
 
+/// Whether the node at `s` has a place of its own in its parent. It keeps that while it fades, also when its parent is scrolled.
+@inline @ui bool isPutThere(NodeStorage st, i64 s) {
+	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS)) == (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS) && !isSheet(st, s);
+}
+
 /// How far from the start something lies when `free` is left over.
 @inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
 	return align == LayoutAlign.Center ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
@@ -626,7 +631,7 @@ public class LayoutEngine {
 
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if (hasPlace(st, ch)) {
+			if (hasPlace(st, ch) || isPutThere(st, ch)) {
 				f64 wantedW = fr.measW[ch];
 				f64 wantedH = fr.measH[ch];
 				if ((st.flags[ch] & NODE_FLAG_EXPLICIT_POS) != 0) {
