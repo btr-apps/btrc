@@ -307,7 +307,6 @@ methods = [
 	] },
 ]
 
-# What an `id` is.
 # `newer` functions are there since a later iOS than the oldest one that programs run on, and who calls one asks for it first.
 [native.bindings.overrides]
 "UIButtonConfiguration.glassButtonConfiguration" = { newer = true }
@@ -315,6 +314,7 @@ methods = [
 "UIControl.performPrimaryAction" = { newer = true }
 "UIMenuBuilder.insertElements:atStartOfMenuForIdentifier:" = { newer = true }
 "UIView.setAccessibilityExpandedStatus:" = { newer = true }
+# What an `id` is.
 object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UIKitLoopObserver" } }
