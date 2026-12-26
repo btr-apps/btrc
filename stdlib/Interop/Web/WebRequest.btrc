@@ -1,11 +1,10 @@
 //! What a page asks a server for. The browser sends the request itself, and the thread waits for the answer.
 
-import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.{Atomic, Mutex};
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.RawRequest;
 
-/// What helps, too.
-const string CANNOT_WAIT = "this page has one thread, which can't wait for an answer here. `main`, a task and a job can, if the browser can suspend them. A program without a window can everywhere if it's built with `--processor wasm32_threads`";
+const string CANNOT_WAIT = "this page has one thread, and it can't wait for an answer here: see Runtime.canWait";
 
 /// What a server answered.
 public class WebAnswer {
@@ -54,17 +53,19 @@ public WebAnswer? waitForAnswer(string operation, string path, string method, st
 
 /// Sends `request` and lets the page go on until it has ended, in whatever way.
 void sendAndSuspend(XMLHttpRequest request, MemoryRange<u8> body) {
-	Mutex<bool> isOver = Mutex<bool>(false);
+	Atomic<bool> isOver = Atomic<bool>(false);
 	CondVar changed = CondVar();
 	OnAnswer ended = OnAnswer(() => {
-		isOver.lock().value = true;
+		isOver.set(true);
 		changed.wakeAll();
 	});
 	try {
 		listenAnswer(ended, request, "loadend", false);
 		XMLHttpRequest_send(request, body);
-		MutexGuard<bool> guard = isOver.lock();
-		while (!guard.value) {
+		// With one thread nothing can come between the look and the wait, so the mutex is only there because `wait` takes one.
+		Mutex<bool> page = Mutex<bool>(true);
+		MutexGuard<bool> guard = page.lock();
+		while (!isOver.get()) {
 			changed.wait(guard);
 		}
 	} finally {

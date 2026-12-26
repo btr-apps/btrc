@@ -20,7 +20,7 @@ public class Thread {
 
 	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,
 	/// so the caller looks at `cell` again. Returns how much of `nanos` is left, and 0 if the time ran out. `I64_MAX` is no
-	/// limit. The result is below 0 where the caller can't wait: see `OWN_WAITS`. A caller that may throw throws `cantWait` then.
+	/// limit. The result is below 0 where the caller can't wait: see `Runtime.canWait`. A caller that may throw throws `cantWait` then.
 	@blocking(threadWait) @native static i64 wait(AtomicCell<i32> cell, i32 expected, i64 nanos);
 
 	/// Wakes one thread that sleeps on `cell`, or all of them.
@@ -76,10 +76,10 @@ public class Thread {
 		}
 	}
 
-	/// The error of `what`, which would have to wait in a page with one thread, where it can't: see `OWN_WAITS`. The page would stand
-	/// still meanwhile. `instead` says what the program can do.
+	/// The error of `what`, which would have to wait in a page with one thread, where it can't. `instead` is a sentence that says what
+	/// the program can do.
 	static PlatformError cantWait(string what, string instead = "") {
-		return PlatformError(what, kind = ErrorKind.Unsupported, detail = f"this page has one thread, and it can't wait here{instead}");
+		return PlatformError(what, kind = ErrorKind.Unsupported, detail = f"this page has one thread, and it can't wait here: see Runtime.canWait{instead}");
 	}
 
 	/// A number that no other thread has while this one lives, and no other job with a stack of its own.
@@ -132,8 +132,9 @@ class Ending {
 	/// Whether the thread has ended by now.
 	@noThrow @realtime @send bool hasEnded { get => Memory.atomicLoad(self.isOver, i32(MemoryOrder.Acquire)) != 0; }
 
-	/// Waits until the thread has ended, or until `nanos` have passed. Returns whether it has ended.
-	@blocking(threadWait) @send bool wait(i64 nanos) {
+	/// Waits until the thread has ended, or until `nanos` have passed. Returns whether it has ended. An error names `caller`, the function
+	/// that the program has called.
+	@blocking(threadWait) @send bool wait(i64 nanos, string caller) {
 		i64 left = nanos;
 		while (Memory.atomicLoad(self.isOver, i32(MemoryOrder.Acquire)) == 0) {
 			if (left <= 0 || Memory.atomicLoad(self.thread, i32(MemoryOrder.Relaxed)) == Thread.current()) {
@@ -141,7 +142,7 @@ class Ending {
 			}
 			left = Thread.wait(self.isOver, 0, left);
 			if (left < 0) {
-				throw Thread.cantWait("Task.join", ": a MainQueue brings what the task has made");
+				throw Thread.cantWait(caller, ". A MainQueue brings what the task has made");
 			}
 		}
 		return true;

@@ -43,8 +43,7 @@ public class Clock {
 		return Duration(Clock.read(true)).inMillis();
 	}
 
-	/// Lets the calling thread sleep for at least `nanos` nanoseconds. A page without threads can't wait: there it throws
-	/// `ErrorKind.Unsupported`.
+	/// Lets the calling thread sleep for at least `nanos` nanoseconds. Not everything can wait in a page: see `Runtime.canWait`.
 	public static void sleepNanos(i64 nanos) {
 		if (nanos <= 0) {
 			return;

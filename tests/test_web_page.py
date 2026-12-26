@@ -315,7 +315,7 @@ void main() {
             "19900"], []), new.told())
         old = self.open(program, lines=5, script=CANNOT_SUSPEND)
         self.assertEqual((old.lines, old.errors), ([
-            "first begins", "second begins", *["Clock.sleep: this page has one thread, and it can't wait here"] * 2, "main ends"], []), old.told())
+            "first begins", "second begins", *["Clock.sleep: this page has one thread, and it can't wait here: see Runtime.canWait"] * 2, "main ends"], []), old.told())
 
     def test_a_thread_waits_for_the_answer_to_an_http_request(self):
         package = self.folder / "Requests"
@@ -362,8 +362,7 @@ void main() {
     def test_a_page_has_no_files_and_one_that_cannot_wait_says_so(self):
         """A page of its own, as a person opens it. The one of a device gives its program a folder."""
         chrome = self.open(self.program("Alone", READER, "Library.System"), 7, CANNOT_SUSPEND)
-        cannot = ("this page has one thread, which can't wait for an answer here. `main`, a task and a job can, if the browser can suspend them. "
-                  "A program without a window can everywhere if it's built with `--processor wasm32_threads`")
+        cannot = "this page has one thread, and it can't wait for an answer here: see Runtime.canWait"
         self.assertEqual(chrome.lines[:7], [
             f"{what}: ErrorKind.Unsupported, App.file '{name}': {cannot}" for what, name in (
                 ("text", "help/first 100%?.txt"), ("whole", "song.bin"), ("streamed", "song.bin"), ("empty", "help/empty.txt"), ("path", "song.bin"),

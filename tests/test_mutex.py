@@ -368,7 +368,7 @@ class Waits(Programs):
             Console.print(n.tryLock() == null);
             n.lock();""", "import Library.Core.Time.Clock;\n")
         self.assertEqual(ran.stdout.splitlines(), [
-            "5", "false", "0", "0", "true", *["CondVar.wait: this page has one thread, and it can't wait here"] * 2, "true"])
+            "5", "false", "0", "0", "true", *["CondVar.wait: this page has one thread, and it can't wait here: see Runtime.canWait"] * 2, "true"])
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("hasOtherThreads", ran.stderr)
 
