@@ -230,7 +230,7 @@ void playBoth(MIDIPlayedBlock block, BroadcastReader arrivals) {
     @unittest.skipUnless(sys.platform == "linux" and os.access("/dev/snd/seq", os.R_OK | os.W_OK), "needs the kernel's sequencer")
     def test_messages_go_through_the_kernel_and_back(self):
         # "Midi Through" is a port of the kernel's own, which gives back what is sent to it.
-        self.assertEqual(self.run_inside("""import Library.Audio.MIDIMessage;
+        self.assertEqual(self.run_inside("""import Library.Audio.{MIDIMessage, MIDITables};
 import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice, MIDIEngine, MIDIInput, SequencerBackend};
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;

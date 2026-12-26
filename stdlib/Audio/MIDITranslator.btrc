@@ -84,11 +84,13 @@ public class MIDITranslator {
 		return self.message(self.status, one, value);
 	}
 
-	/// Takes a whole message, for a system that has cut them already. `two` counts only if the message has a second data byte.
+	/// Takes a whole message, for a system that has cut them already. `one` and `two` count only as far as the message has data bytes, since
+	/// what a system gives for the others can be anything.
 	@dsp public MIDIMessage? message(u32 status, u32 one, u32 two) {
 		if (status >= 0xF0) {
 			self.status = 0;
-			return status == EXCLUSIVE_START || status == EXCLUSIVE_END ? null : MIDIMessage(SYSTEM_PACKET << 28 | status << 16 | (one & 0x7F) << 8 | (status == 0xF2 ? two & 0x7F : 0));
+			i32 count = dataBytes(status);
+			return status == EXCLUSIVE_START || status == EXCLUSIVE_END ? null : MIDIMessage(SYSTEM_PACKET << 28 | status << 16 | (count > 0 ? (one & 0x7F) << 8 : 0) | (count > 1 ? two & 0x7F : 0));
 		}
 		i64 at = i64(status & 0xF);
 		if (status < 0x80 || at >= self.channels.length) {

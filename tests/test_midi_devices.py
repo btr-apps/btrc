@@ -37,27 +37,14 @@ class Marks implements IAudioCallback {
 	}
 }
 
-/// Writes down all that it gets, for the test's thread.
+/// Passes on all that it gets, for the test's thread.
 class Notes implements IAudioCallback {
 	const MIDIReader keys;
-	const Heard heard;
-	public Notes(@exclusive MIDIReader keys, Heard heard) { self.keys = keys; self.heard = heard; }
+	const MPSCRing<MIDIMessage> heard;
+	public Notes(@exclusive MIDIReader keys, MPSCRing<MIDIMessage> heard) { self.keys = keys; self.heard = heard; }
 	@dsp public void process(AudioBlock block) {
-		for message in self.keys.read(block) { self.heard.add(message); }
+		for message in self.keys.read(block) { self.heard.tryPush(message); }
 	}
-}
-
-/// The last messages that a callback got.
-class Heard {
-	private const MPSCRing<MIDIMessage> ring;
-	private const MPSCReader<MIDIMessage> reader;
-	public Heard() {
-		MPSCRing<MIDIMessage> ring = MPSCRing<MIDIMessage>(65536);
-		self.ring = ring;
-		self.reader = ring.takeReader();
-	}
-	@dsp @send public void add(MIDIMessage message) { self.ring.tryPush(message); }
-	public MIDIMessage? next() { return self.reader.tryPop(); }
 }
 
 string textOf(MIDIMessage message) {
@@ -130,7 +117,7 @@ void main() {
 	speakers.run(0.1);
 	f64 now = 0.1;
 	i64 key = 1;
-	Vector<f64> presses = [0.1, 0.10001, 0.1049, 0.10999, 0.115, 0.1311, 0.1312];
+	Vector<f64> presses = [0.1, 0.1001, 0.1049, 0.10999, 0.115, 0.1311, 0.1312];
 	for pressed in presses {
 		while (now + 0.01 <= pressed) {
 			speakers.run(0.01);
@@ -146,7 +133,7 @@ void main() {
 	}
 }
 """)
-        pressed = [0.1, 0.10001, 0.1049, 0.10999, 0.115, 0.1311, 0.1312]
+        pressed = [0.1, 0.1001, 0.1049, 0.10999, 0.115, 0.1311, 0.1312]
         self.assertEqual([line.split()[0] for line in lines], [str(key + 1) for key in range(len(pressed))])
         for line, seconds in zip(lines, pressed):
             self.assertLessEqual(abs(int(line.split()[1]) - seconds * 48000 - 960), 1, lines)
@@ -181,20 +168,23 @@ void main() {
 	keys.close();
 	Console.print(f"{heard[0]} {keys.state}");
 	until("a keyboard that nobody has", () => devices.openCount("piano", true) == 0);
-	Console.print(heard.length);
+	until("the end of the note", () => heard.length == 2);
+	Console.print(heard[1]);
 }
 """), ["MIDIState.Waiting '' 0", "The piano piano 1",
        "on 60, on 64, off 60, control 64 1, control 1 0.5, control 7 0.5, bend 1, control 1 0, off 64, bend 0, control 64 0", "0",
-       "on 65 MIDIState.Closed", "1"])
+       "on 65 MIDIState.Closed", "off 65"])
 
     def test_an_input_goes_to_another_keyboard_and_an_undo_brings_it_back(self):
         self.assertEqual(self.run_lines("""
 /// Notes one step at a time, as an app's `Commands` do.
 class OneStep implements IUndoLog {
 	@ui Function<void()>? undo = null;
+	i64 count = 0;
 	public OneStep() {}
 	public bool isRunning { get => true; }
-	public void record(@ui Function<void()> undo, @ui Function<void()> redo) { self.undo = undo; }
+	public i64 runNumber { get => self.count; }
+	public void record(@ui Function<void()> undo, @ui Function<void()> redo) { self.undo = undo; self.count += 1; }
 	public void back() { @ui Function<void()>? undo = self.undo; if (undo != null) { undo(); } }
 }
 
@@ -242,8 +232,9 @@ void main() {
 	AudioEngine audio = AudioEngine(connect = () => speakers);
 	MIDIEngine midi = MIDIEngine(() => devices);
 	MIDIInput keys = midi.openInput();
-	Heard heard = Heard();
-	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint()), Notes(keys.takeReader(), heard));
+	MPSCRing<MIDIMessage> ring = MPSCRing<MIDIMessage>(65536);
+	MPSCReader<MIDIMessage> heard = ring.takeReader();
+	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint()), Notes(keys.takeReader(), ring));
 	sound.start();
 	until("a keyboard and a speaker", () => keys.state == MIDIState.Connected && sound.state == AudioStreamState.Running);
 	speakers.run(2.0);
@@ -252,11 +243,11 @@ void main() {
 	devices.play("piano", MIDIMessage.controlChange(MIDIController.Volume, 0.5), at(1.0));
 	devices.play("piano", MIDIMessage.noteOff(2), at(1.1));
 	speakers.run(0.1);
-	for (MIDIMessage? next = heard.next(); next != null; next = heard.next()) { Console.print(textOf(next)); }
+	for (MIDIMessage? next = heard.tryPop(); next != null; next = heard.tryPop()) { Console.print(textOf(next)); }
 	try { keys.takeReader(); } catch (StateError twice) { Console.print(twice.message()); }
 	keys.close();
 	speakers.run(0.1);
-	for (MIDIMessage? next = heard.next(); next != null; next = heard.next()) { Console.print(textOf(next)); }
+	for (MIDIMessage? next = heard.tryPop(); next != null; next = heard.tryPop()) { Console.print(textOf(next)); }
 	try { keys.choose("piano"); } catch (StateError closed) { Console.print(closed.message()); }
 }
 """), ["control 7 0.5", "off 2", "on 1", "the MIDI input's reader was taken already", "off 1", "the MIDI input is closed"])

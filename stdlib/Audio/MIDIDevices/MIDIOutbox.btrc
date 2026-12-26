@@ -57,9 +57,9 @@ class MIDIOutbox {
 	/// Whether somebody waits for a job that hasn't taken the `OutputLine` yet.
 	private const Atomic<bool> asked = Atomic<bool>(false);
 	/// Asks for a job that calls `OutputLines.send`, and returns false if there's no room for it.
-	private const @realtime @send Function<bool()> ask;
+	private const @dsp @send Function<bool()> ask;
 
-	MIDIOutbox(i64 number, @realtime @send Function<bool()> ask) {
+	MIDIOutbox(i64 number, @dsp @send Function<bool()> ask) {
 		self.ownNumber = number;
 		self.ask = ask;
 	}
@@ -73,21 +73,21 @@ class MIDIOutbox {
 	}
 
 	/// Gives a message to the jobs. It returns false if there was no room for it.
-	@realtime @send bool send(MIDIMessage message) {
+	@dsp @send bool send(MIDIMessage message) {
 		bool isIn = self.ring.tryPush(message);
 		self.wake();
 		return isIn;
 	}
 
 	/// Asks for a job, unless one is on its way.
-	@realtime @send void wake() {
+	@dsp @send void wake() {
 		if (self.asked.trySet(false, true)) {
 			self.askAgain();
 		}
 	}
 
 	/// Asks for another job if the last one found that somebody else had the line.
-	@realtime @send void askAgain() {
+	@dsp @send void askAgain() {
 		if (self.asked.get() && !self.ask()) {
 			self.asked.set(false);
 		}
@@ -261,13 +261,13 @@ public class MIDIWriter {
 
 	/// Has the device play `message` when the frame `frame` of `block` is heard, so that both sound together. It returns false if 4096
 	/// messages wait already.
-	@realtime @send public bool sendWith(MIDIMessage message, AudioBlock block, i64 frame) {
+	@dsp @send public bool sendWith(MIDIMessage message, AudioBlock block, i64 frame) {
 		i64 start = block.outputTime != 0 ? block.outputTime : Clock.monotonicNanos();
 		return self.outbox.send(message.at(start + i64(f64(frame) * 1000000000.0 / block.sampleRate)));
 	}
 
 	/// Sends a message, to be heard at `message.time` on the system's monotonic clock, or at once if that's 0.
-	@realtime @send public bool send(MIDIMessage message) {
+	@dsp @send public bool send(MIDIMessage message) {
 		return self.outbox.send(message);
 	}
 }
