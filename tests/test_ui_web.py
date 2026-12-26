@@ -226,9 +226,9 @@ void main() {
 		Command choose = commands.action("choose", "Choose", () => { chosen.set(rows.keyAt(1)); });
 		Field<bool> isOn = commands.flag("on", "Is On", true);
 		Choice kind = commands.choice("kind", "Kind", ["First Kind", "Second Kind"]);
-		return [UI.window(f"Read {look.value}", 700, 620).body(UI.column([
+		return [UI.window("Read", 700, 620).body(UI.column([
 			UI.row([UI.button(next), UI.button(ask).icon(IconKind.Info), UI.button(remove), UI.button(choose), UI.picker(kind, PickerStyle.Segments)]),
-			UI.row([UI.label("A title").font(Font.LargeTitle), UI.label("Less important").color(Ink.TextSecondary), UI.label("A link").color(Ink.Accent), UI.label("Small").font(Font.Caption)]),
+			UI.row([UI.label("A title").font(Font.LargeTitle), UI.label("Less important").color(Ink.TextSecondary), UI.label("A link").color(Ink.Accent), UI.label(f"Look {look.value}").font(Font.Caption)]),
 			UI.row([UI.label("On a selection").pad().background(Ink.Selection), UI.surface(UI.label("On a surface").pad())]),
 			UI.items<i64>(rows, (row) => UI.row([UI.label(f"Row {row.value}").grow(), UI.label(f"beside {row.value}").color(Ink.TextSecondary)]), selection = chosen).height(110.0),
 			UI.form([UI.section("Heading", [UI.slider(loud, 0.0, 1.0).labeled("Level"), UI.toggle(isOn), UI.textField(name, "Name")])]).height(200.0),
@@ -428,7 +428,7 @@ class UIWebTest(ChromeTest):
         self.press(chrome, "Choose")
         hard = []
         for look in range(3):
-            self.shows(chrome, "document.title", f"Read {look}")
+            self.says(chrome, f"Look {look}")
             for least, features in ((4.5, {"prefers_color_scheme": "light"}), (4.5, {"prefers_color_scheme": "dark"}),
                                     (7.0, {"prefers_color_scheme": "light", "prefers_contrast": "more"}), (7.0, {"prefers_color_scheme": "dark", "prefers_contrast": "more"}),
                                     (7.0, {"prefers_color_scheme": "light", "forced_colors": "active"}), (7.0, {"prefers_color_scheme": "dark", "forced_colors": "active"})):
