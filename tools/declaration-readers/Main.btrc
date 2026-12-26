@@ -1,6 +1,8 @@
 //! Main: the program `declaration-readers`. A request has what the binding wants, as JSON, and then two parts for each file, its
 //! path and its bytes. The answer has a part for each kind of declaration: see `Found.parts`. bind_headers.py is the other side.
 //!
+//! A package for classes of the Windows Runtime or of C++ is what `declarations` writes, with `RuntimePackage` and `CxxPackage`.
+//!
 //! This opens no file by itself, because Library.System can't be built without a reader of headers.
 
 import DeclarationReaders.{ClassPath, Declarations, WebIDL};

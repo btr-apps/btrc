@@ -1,0 +1,429 @@
+//! LookChecks: what a picture of a window has to show, by its pixels, since those are what a person sees.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.View;
+
+/// The least contrast of a text with what is behind it, and the one in a high contrast.
+public const f64 TEXT_CONTRAST = 4.5;
+public const f64 HIGH_CONTRAST = 7.0;
+/// The least contrast of the line or the mark by which a person sees where a control is.
+public const f64 PLACE_CONTRAST = 3.0;
+/// The widest gap between two words of a text in the usual size.
+const f64 WORD_GAP = 7.0;
+
+public class Shot {
+	public const string name;
+	public const i64 width;
+	public const i64 height;
+	public const MemoryRange<u8> pixels;
+	/// How many pixels a point has.
+	private const f64 scale;
+
+	public Shot(UISession session, string name) {
+		FrameBuffer frame = FrameBuffer();
+		session.captureFrame(frame);
+		self.name = name;
+		self.width = frame.width;
+		self.height = frame.height;
+		self.pixels = frame.pixels();
+		self.scale = f64(frame.width) / sizeOf(session).width;
+		if (self.isEmpty) {
+			throw StateError(f"the picture {name} is empty: all of its pixels have one color");
+		}
+	}
+
+	/// Whether nothing is drawn in it. Then nothing that is looked for in it can be wrong or right.
+	private bool isEmpty {
+		get {
+			Color first = self.colorAt(0, 0);
+			for (i64 y = 0; y < self.height; y += 1) {
+				for (i64 x = 0; x < self.width; x += 1) {
+					if (self.colorAt(x, y) != first) {
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+	}
+
+	public Color colorAt(i64 x, i64 y) {
+		i64 at = 4 * (y * self.width + x);
+		return Color(self.pixels[at], self.pixels[at + 1], self.pixels[at + 2]);
+	}
+
+	/// The color at a point of the window.
+	public Color color(f64 x, f64 y) {
+		return self.colorAt(Math.clamp(i64(x * self.scale), 0, self.width - 1), Math.clamp(i64(y * self.scale), 0, self.height - 1));
+	}
+
+	private void each(Rect area, @ui Function<void(i64, i64, Color)> take) {
+		i64 endX = Math.min(self.width, i64(Math.floor(area.right * self.scale)));
+		i64 endY = Math.min(self.height, i64(Math.floor(area.bottom * self.scale)));
+		for (i64 y = Math.max(0, i64(Math.ceil(area.y * self.scale))); y < endY; y += 1) {
+			for (i64 x = Math.max(0, i64(Math.ceil(area.x * self.scale))); x < endX; x += 1) {
+				take(x, y, self.colorAt(x, y));
+			}
+		}
+	}
+
+	/// The color that most pixels of `area` have.
+	public Color ground(Rect area) {
+		Map<u32, i64> counts = {};
+		u32 most = 0;
+		i64 count = 0;
+		self.each(area, (_x, _y, color) => {
+			u32 number = u32(color.r) << 16 | u32(color.g) << 8 | u32(color.b);
+			i64 known = (counts[number] || 0) + 1;
+			counts[number] = known;
+			if (known > count) {
+				count = known;
+				most = number;
+			}
+		});
+		return Color(u8(most >> 16 & 0xFF), u8(most >> 8 & 0xFF), u8(most & 0xFF));
+	}
+
+	/// The most contrast that a pixel of `area` has with the ground there.
+	public f64 contrast(Rect area) {
+		Color ground = self.ground(area);
+		f64 most = 1.0;
+		self.each(area, (_x, _y, color) => {
+			most = Math.max(most, color.contrast(ground));
+		});
+		return most;
+	}
+
+	/// How wide what is drawn on the ground of `area` is, in points.
+	public f64 inkWidth(Rect area) {
+		Color ground = self.ground(area);
+		i64 first = self.width;
+		i64 last = -1;
+		self.each(area, (x, _y, color) => {
+			if (color.contrast(ground) > 1.6) {
+				first = Math.min(first, x);
+				last = Math.max(last, x);
+			}
+		});
+		return last < first ? 0.0 : f64(last - first + 1) / self.scale;
+	}
+
+	/// How wide the first text in `area` is, in points. It ends at a gap that is wider than one between two words, such as the one before
+	/// the arrow of a picker.
+	public f64 firstTextWidth(Rect area) {
+		Color ground = self.ground(area);
+		Set<i64> inked = Set<i64>();
+		self.each(area, (x, _y, color) => {
+			if (color.contrast(ground) > 1.6) {
+				inked.add(x);
+			}
+		});
+		i64 gap = i64(Math.ceil(WORD_GAP * self.scale));
+		i64 first = -1;
+		i64 last = -1;
+		for (i64 x = 0; x < self.width && (last < 0 || x - last <= gap); x += 1) {
+			if (inked.has(x)) {
+				first = first < 0 ? x : first;
+				last = x;
+			}
+		}
+		return first < 0 ? 0.0 : f64(last - first + 1) / self.scale;
+	}
+
+	/// How many pixels of `area` have this color, or a lighter or darker one with the same hue, as a control mixes one from its accent.
+	public i64 count(Rect area, Color wanted) {
+		i64 found = 0;
+		self.each(area, (_x, _y, color) => {
+			found += hasHue(color, wanted) ? 1 : 0;
+		});
+		return found;
+	}
+
+	/// How many pixels differ from the ones of `other` in `area`, and how many beside it. Their three parts together may be `most` apart.
+	public (i64, i64) differences(Shot other, Rect area, i64 most = 6) {
+		if (self.width != other.width || self.height != other.height) {
+			return (self.width * self.height, self.width * self.height);
+		}
+		i64 inside = 0;
+		i64 beside = 0;
+		self.each(Rect(0.0, 0.0, f64(self.width) / self.scale + 1.0, f64(self.height) / self.scale + 1.0), (x, y, color) => {
+			if (!isNear(color, other.colorAt(x, y), most)) {
+				if (area.contains(Point(f64(x) / self.scale, f64(y) / self.scale))) {
+					inside += 1;
+				} else {
+					beside += 1;
+				}
+			}
+		});
+		return (inside, beside);
+	}
+
+	/// The first pixel that is another one than in `other`, with its place in pixels and both colors, and how many there are. Where `other`
+	/// has one color all around a pixel, both have to be the same. At an edge, as letters have it, they may be `atEdges` apart.
+	public (string, i64) changed(Shot other, i64 atEdges) {
+		if (self.width != other.width || self.height != other.height) {
+			return (f"it's {self.width} by {self.height} pixels large and was {other.width} by {other.height}", self.width * self.height);
+		}
+		string first = "";
+		i64 found = 0;
+		for (i64 y = 0; y < self.height; y += 1) {
+			for (i64 x = 0; x < self.width; x += 1) {
+				Color before = other.colorAt(x, y);
+				Color now = self.colorAt(x, y);
+				if (isNear(now, before, 0) || isNear(now, before, atEdges) && !other.isEven(x, y)) {
+					continue;
+				}
+				if (found == 0) {
+					first = f"{written(now)} and not {written(before)} at pixel {x} {y}";
+				}
+				found += 1;
+			}
+		}
+		return (first, found);
+	}
+
+	/// Whether the pixels around this one have the same color as it.
+	private bool isEven(i64 x, i64 y) {
+		Color here = self.colorAt(x, y);
+		for (i64 down = Math.max(0, y - 1); down <= Math.min(self.height - 1, y + 1); down += 1) {
+			for (i64 across = Math.max(0, x - 1); across <= Math.min(self.width - 1, x + 1); across += 1) {
+				if (!isNear(self.colorAt(across, down), here, 0)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+}
+
+public Size sizeOf(UISession session) {
+	for node in session.inspectTree() {
+		if (node.kind == ControlKind.Window) {
+			return node.frame.size;
+		}
+	}
+	throw StateError("the session has no window");
+}
+
+public bool isNear(Color one, Color other, i64 most) {
+	return Math.abs(i64(one.r) - i64(other.r)) + Math.abs(i64(one.g) - i64(other.g)) + Math.abs(i64(one.b) - i64(other.b)) <= most;
+}
+
+/// How far the parts of a color are from the grey that is as bright.
+(f64, f64, f64) partsBesideGrey(Color color) {
+	f64 grey = f64(i64(color.r) + i64(color.g) + i64(color.b)) / 3.0;
+	return (f64(color.r) - grey, f64(color.g) - grey, f64(color.b) - grey);
+}
+
+/// Whether both have clearly the same hue. A grey has none.
+public bool hasHue(Color one, Color other) {
+	var (red, green, blue) = partsBesideGrey(one);
+	var (otherRed, otherGreen, otherBlue) = partsBesideGrey(other);
+	f64 length = Math.sqrt(red * red + green * green + blue * blue);
+	f64 otherLength = Math.sqrt(otherRed * otherRed + otherGreen * otherGreen + otherBlue * otherBlue);
+	return length > 24.0 && red * otherRed + green * otherGreen + blue * otherBlue > 0.95 * length * otherLength;
+}
+
+public string written(Color color) {
+	return f"{color.r} {color.g} {color.b}";
+}
+
+/// Finds what is wrong in one picture.
+public class Checks {
+	public const Vector<string> wrong = [];
+	private const UISession session;
+	public const Shot shot;
+	/// How large the window's content is, in points.
+	public const Size size;
+
+	public Checks(UISession session, Shot shot) {
+		self.session = session;
+		self.shot = shot;
+		self.size = sizeOf(session);
+	}
+
+	public void expect(bool isRight, string otherwise) {
+		if (!isRight) {
+			self.wrong.push(otherwise);
+		}
+	}
+
+	/// The window's own color.
+	public Color ground { get => self.shot.color(2.0, self.size.height - 3.0); }
+
+	public Rect rectOf(View view) {
+		return self.session.host.layout.frame.rectOf(self.session.tree, view.handle) || Rect();
+	}
+
+	/// The margin around the content is empty and has one color. It's dark or light, or for null either.
+	public void margin(bool? isDark, Color? wanted = null) {
+		f64 width = self.size.width;
+		f64 height = self.size.height;
+		Color ground = self.shot.color(2.0, height - 3.0);
+		for area in [Rect(0.0, 0.0, width, 10.0), Rect(0.0, 0.0, 10.0, height), Rect(width - 10.0, 0.0, 10.0, height)] {
+			f64 found = self.shot.contrast(area);
+			self.expect(found < 1.05 && isNear(self.shot.ground(area), ground, 6), f"something is drawn in the empty margin at {area.x} {area.y}");
+		}
+		if (isDark != null) {
+			self.expect(isDark ? ground.luminance < 0.1 : ground.luminance > 0.7, f"the window's ground is {written(ground)}");
+		}
+		if (wanted != null) {
+			self.expect(isNear(ground, wanted, 9), f"the window's ground is {written(ground)} and not {written(wanted)}");
+		}
+	}
+
+	/// Each label and each button's title can be read: its strongest pixel has at least this contrast with what is behind it. The texts in
+	/// fields, pickers and menus aren't looked at, and neither is one that the edge of a scroll view cuts off.
+	public void texts(f64 least = TEXT_CONTRAST) {
+		for each in self.wholeNodes() {
+			var (node, seen) = each;
+			if (node.shownText.isEmpty || node.kind != ControlKind.Label && node.kind != ControlKind.Button) {
+				continue;
+			}
+			bool isButton = node.kind == ControlKind.Button;
+			Rect area = isButton ? seen.insetBy(Insets.uniform(5.0)) : seen;
+			f64 found = self.shot.contrast(area);
+			self.expect(found >= least, f"'{node.shownText}' has a contrast of {Math.round(found * 10.0) / 10.0} on {written(self.shot.ground(area))}");
+		}
+	}
+
+	/// What can be seen of each node that no scroll view cuts off at its top or its bottom.
+	private Vector<(UIInspectNode, Rect)> wholeNodes() {
+		Rect whole = Rect(0.0, 0.0, self.size.width, self.size.height);
+		HandleMap<View, Rect> shown = HandleMap<View, Rect>();
+		Vector<(UIInspectNode, Rect)> found = [];
+		for node in self.session.inspectTree() {
+			Rect around = shown[node.parentHandle] || whole;
+			shown[node.handle] = node.kind == ControlKind.Viewport ? around.intersection(node.frame) || Rect() : around;
+			Rect? seen = node.frame.intersection(around);
+			if (node.visible && seen != null && seen.width >= 4.0 && seen.height >= Math.min(node.frame.height, around.height)) {
+				found.push((node, seen));
+			}
+		}
+		return found;
+	}
+
+	/// It can be seen where each field, switch, slider and arrow of a row is, and whether a switch is on: a pixel of its edge, its rail or its
+	/// mark has at least PLACE_CONTRAST with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text. The kinds in `weak` have
+	/// lines that the system draws weaker by itself, and aren't looked at.
+	public void places(Vector<ControlKind> weak = []) {
+		for each in self.wholeNodes() {
+			var (node, seen) = each;
+			if (weak.contains(node.kind)) {
+				continue;
+			}
+			switch (node.kind) {
+				case ControlKind.TextField, ControlKind.SearchField:
+					// The middle of its lower edge, below its text.
+					self.place(node, "lower edge", Rect(seen.x + seen.width / 2.0 - 2.0, seen.bottom - 4.0, 4.0, 8.0));
+				case ControlKind.Disclosure:
+					// Without its arrow nobody sees that a row opens.
+					self.place(node, "arrow", seen);
+				case ControlKind.Switch:
+					// Its left edge, with more of what is around it than of what is in it.
+					self.place(node, "edge", Rect(seen.x - 5.0, seen.y + seen.height / 2.0 - 2.0, 9.0, 4.0));
+					if (node.checked) {
+						self.place(node, "mark", seen.insetBy(Insets.uniform(4.0)));
+					}
+				case ControlKind.Slider:
+					// Both ends of the rail. No test has the knob there.
+					f64 end = Math.max(10.0, seen.width * 0.1);
+					self.place(node, "rail at its left", Rect(seen.x + 2.0, seen.y, end - 4.0, seen.height));
+					self.place(node, "rail at its right", Rect(seen.right - end + 2.0, seen.y, end - 4.0, seen.height));
+				default:
+					continue;
+			}
+		}
+	}
+
+	private void place(UIInspectNode node, string part, Rect area) {
+		f64 found = self.shot.contrast(area);
+		self.expect(found >= PLACE_CONTRAST, f"the {part} of a {node.kind} at {node.frame} has a contrast of {Math.round(found * 100.0) / 100.0} on {written(self.shot.ground(area))}");
+	}
+
+	/// A row that was chosen after the picture `before` has another ground than it had, and its texts can still be read there.
+	public void chosen(Shot before, Rect row, f64 least = TEXT_CONTRAST) {
+		Color ground = self.shot.ground(row);
+		self.expect(!isNear(ground, before.ground(row), 6), f"the chosen row has the ground {written(ground)}, as before");
+		f64 found = self.shot.contrast(row);
+		self.expect(found >= least, f"the chosen row's text has a contrast of {Math.round(found * 10.0) / 10.0}");
+	}
+
+	/// A picker shows the whole text of its option. A little less than the measured width is drawn, since letters have room at their sides.
+	public void wholeOption(View picker, string option) {
+		Rect inside = self.rectOf(picker).insetBy(Insets.uniform(5.0));
+		f64 wanted = self.session.backend.texts.measure(picker.handle, option, TextFont.of(Font.Body)).width;
+		f64 drawn = self.shot.firstTextWidth(inside);
+		self.expect(drawn >= wanted - 4.0, f"the picker draws {drawn} points of '{option}', which is {wanted} points wide");
+	}
+
+	/// The line around a field is seen at its left and its right in the same way, so nothing covers an end of it. A line that a scroll bar
+	/// has there doesn't count, since what is inside and outside of it has to be the same at both ends too. Only a bar that is right beside
+	/// the field, in the room that the layout left for it, may look different outside.
+	public void ends(View field, string name) {
+		Rect place = self.rectOf(field);
+		f64 middle = place.y + place.height / 2.0;
+		f64 left = self.shot.contrast(Rect(place.x - 1.0, middle - 2.0, 4.0, 4.0));
+		f64 right = self.shot.contrast(Rect(place.right - 3.0, middle - 2.0, 4.0, 4.0));
+		self.expect(left > 1.05 && Math.abs(left - right) < 0.1, f"the line of {name} has a contrast of {left} at its left and {right} at its right");
+		Color before = self.shot.color(place.x - 4.0, middle);
+		Color after = self.shot.color(place.right + 4.0, middle);
+		// Just inside of the line, before a text can begin.
+		Color first = self.shot.color(place.x + 2.5, middle);
+		Color last = self.shot.color(place.right - 2.5, middle);
+		bool isBesideBar = self.barLeftOf(field) <= place.right + 4.0;
+		self.expect((isBesideBar || isNear(before, after, 6)) && isNear(first, last, 6), f"{name} is {written(first)} on {written(before)} at its left and {written(last)} on {written(after)} at its right");
+	}
+
+	/// Where the bar beside the scroll view that has `view` begins, or how wide the window is if there is none. No view lies under its bar.
+	private f64 barLeftOf(View view) {
+		ControlHost host = self.session.host;
+		Handle<View> around = host.tree.parentOf(view.handle);
+		while (host.tree.isValid(around)) {
+			var (isDown, _isAcross) = host.tree.barsOf(around);
+			Rect? shown = isDown ? host.layout.shownOf(host.tree, around) : null;
+			if (shown != null) {
+				self.expect(self.rectOf(view).right <= shown.right + 0.5, f"a view at {self.rectOf(view)} is under the bar that begins at {shown.right}");
+				return shown.right;
+			}
+			around = host.tree.parentOf(around);
+		}
+		return self.size.width;
+	}
+
+	/// Prints which bars the layout has left room for in each scroll view, and where its content is seen.
+	public void bars() {
+		ControlHost host = self.session.host;
+		for node in self.session.inspectTree() {
+			if (node.kind == ControlKind.Viewport && node.visible) {
+				var (isDown, isAcross) = host.tree.barsOf(node.handle);
+				Console.print(f"a scroll view at {node.frame} with a bar beside it: {isDown}, below it: {isAcross}, room {host.layout.barRoom}, shows {host.layout.shownOf(host.tree, node.handle)}");
+			}
+		}
+	}
+
+	/// What is behind the rows of the form is dark or light, and isn't the window's own ground.
+	public void card(bool isDark) {
+		for node in self.session.inspectTree() {
+			if (node.kind == ControlKind.Section && node.visible) {
+				Color card = self.shot.ground(node.frame.insetBy(Insets.uniform(4.0)));
+				self.expect(isDark ? card.luminance < 0.15 : card.luminance > 0.7, f"the form's card is {written(card)}");
+				self.expect(!isNear(card, self.shot.color(2.0, self.size.height - 3.0), 3), "the form's card can't be told from the window");
+			}
+		}
+	}
+
+	/// The part of the slider before its knob has the accent.
+	public void accent(View slider, Color wanted) {
+		Rect area = self.rectOf(slider);
+		i64 found = self.shot.count(area, wanted);
+		self.expect(found >= 60, f"{found} pixels of the slider have the accent {written(wanted)}");
+	}
+}
