@@ -1,7 +1,8 @@
 # The Python tests that a device can't run, and why. `suite.py` reports them as "can't" with the reason, and calls it a failure
 # when one of them passes: then its line has to go. A reason that begins with "looks at this computer:" says that the
 # system could do it, but that the test doesn't look there. With `run = false` the test isn't even started, because it
-# passes there or not by chance. A test that has moved to tests/packages says there itself what it needs.
+# passes there or not by chance. A name can also be that of a class, for all of its tests. A test that has moved to
+# tests/packages says there itself what it needs.
 
 [[cannot]]
 why = "iOS lets no app start another program"
@@ -400,4 +401,20 @@ why = "the test's own C includes sys/resource.h, which Windows doesn't have"
 on = ["windows"]
 tests = [
 	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
+]
+
+[[cannot]]
+why = "AppKit is the UI of macOS alone"
+on = ["iphone"]
+tests = [
+	"tests.test_appkit_input.AppKitInput",
+	"tests.test_appkit_menus.AppKitMenus",
+	"tests.test_apple_text.AppleText.test_a_control_shows_any_text",
+]
+
+[[cannot]]
+why = "power assertions are of macOS alone"
+on = ["iphone"]
+tests = [
+	"tests.test_apple_text.AppleText.test_a_string_of_foundation_holds_any_text",
 ]

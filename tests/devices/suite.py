@@ -271,8 +271,10 @@ def listed(name: str) -> list[dict]:
 
 def judged(name: str, how: str, test: str, why: str) -> list[str]:
     """How a test ended, seen by what `cannot.toml` says of it on this device."""
-    reason = next((each["why"] for each in listed(name) if test in each["tests"]), "")
-    if reason and how in ("passed", "here"):
+    of = test[len("setUpClass ("):-1] if test.startswith("setUpClass (") else test.rpartition(".")[0]
+    whole = next((each["why"] for each in listed(name) if of in each["tests"]), "")  # its class is there
+    reason = whole or next((each["why"] for each in listed(name) if test in each["tests"]), "")
+    if reason and (how == "passed" or how == "here" and not whole):
         return ["FAILED", test, f"it passes, but cannot.toml says that {name} can't run it: {reason}"]
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
