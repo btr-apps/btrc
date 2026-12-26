@@ -1,0 +1,66 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+import Library.Testing.Test;
+
+const i32[8] REVERSED = [0, 4, 2, 6, 1, 5, 3, 7];
+
+struct Frame { public f32[8] samples; }
+
+@realtime Frame reordered(Frame frame) {
+	Frame made = frame;
+	for (i32 i = 0; i < REVERSED.length; i += 1) { made.samples[i] = frame.samples[REVERSED[i] & 7]; }
+	return made;
+}
+
+@realtime f32 sum(f32[8] values) {
+	f32 total = 0;
+	for (u8 i = 0; i <= 7; i += 1) { total += values[i]; }
+	for (i64 i = 0; i < values.length; i += 1) { total += values[i]; }
+	return total;
+}
+
+/// A counter that is compared with a constant can't wrap, whatever its type is. One that is compared with
+/// a Vector's length can, if it is narrower.
+@test void aLoopUpToALengthNeedsNoCheck() {
+	Test.prints(["4 3 56"]);
+	Frame made = reordered(Frame([0, 1, 2, 3, 4, 5, 6, 7]));
+	Console.print(f"{made.samples[1]} {made.samples[6]} {sum(made.samples)}");
+}
+
+class Counter { public i64 live = 0; public Counter() {} }
+
+class Node {
+	public i32 id;
+	Counter counter;
+	public Node(i32 id, Counter counter) { self.id = id; self.counter = counter; counter.live += 1; }
+	public ~Node() { self.counter.live -= 1; }
+}
+
+struct Pair { public Node[2] nodes; }
+
+Node[2] make(Counter counter) { return [Node(1, counter), Node(2, counter)]; }
+
+@test void countedElementsAreKeptAndReleased() {
+	Test.prints(["1 3 2 3", "3 4 2 4", "azy", "2 77", "0"]);
+	var counter = Counter();
+	{
+		Node[2] a = make(counter);
+		Node[2] b = a;
+		b[0] = Node(3, counter);
+		Console.print(f"{a[0].id} {b[0].id} {b[1].id} {counter.live}");
+		Pair p = Pair(b);
+		p.nodes[1] = Node(4, counter);
+		Pair q = p;
+		q.nodes[0] = a[1];
+		Console.print(f"{p.nodes[0].id} {p.nodes[1].id} {q.nodes[0].id} {counter.live}");
+		string[2][2] grid = [["a", "b"], ["c", "d"]];
+		grid[1][0] = "z";
+		var copy = grid;
+		copy[0] = ["x", "y"];
+		Console.print(f"{grid[0][0]}{grid[1][0]}{copy[0][1]}");
+		var closure = () => a[1].id;
+		a[0].id = 77;
+		Console.print(f"{closure()} {a[0].id}");
+	}
+	Console.print(f"{counter.live}");
+}

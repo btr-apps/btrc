@@ -1,39 +1,28 @@
-"""What the widgets of the UI library leave in the tree when they can't be made.
+//! What a window leaves when it ends: nothing of its host, its tree, its commands and what the widgets in it were made from.
 
-From the repository root:
-    nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_ui_widgets.py
-"""
-
-import unittest
-
-from test_testing_tools import UI, Programs
-
-
-class Widgets(Programs):
-    def test_nothing_is_left_of_a_window_that_has_ended(self):
-        """Each kind of widget in a window that is closed, and in one that is dropped. Only the loop made here is left."""
-        self.assertEqual(self.lines("""import Library.Commands.{Command, Commands, Parameter};
 import Library.Commands.Field;
+import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Math.Curve;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Backends.UIBackend;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
-import Library.UI.View.{Pane, UI};
 import Library.UI.View.View;
 import Library.UI.View.Window;
+import Library.UI.View.{Pane, UI};
 import Library.UI.Virtual.ViewportMode;
 
 interface IWatched {
@@ -124,7 +113,7 @@ class Quiet implements IUIBackend {
 	public void setBackingScale(f64 _scale) {}
 }
 
-/// Leads back to itself, so it's always left. That shows that this program would notice.
+/// Leads back to itself, so it's always left until the test takes that away. That shows that the test would notice.
 class Loop {
 	public Loop? me = null;
 	public Loop() {}
@@ -161,15 +150,27 @@ void useSession(Vector<IWatched> all) {
 	}
 }
 
-void main() {
+/// Each kind of widget in a window that is closed, and in one that is dropped. Only the loop made here is left.
+/// Each kind of widget in a window that is closed, and in one that is dropped. Only the loop made here is left.
+@test void nothingIsLeftOfAWindowThatHasEnded() {
+	Test.prints(["loop closed: loop", "loop dropped: loop"]);
 	Vector<IWatched> used = Vector<IWatched>();
 	useSession(used);
 	tell("session", used);
+	Vector<Watched<Loop>> loops = [];
 	ends("loop", (_host, _root, all) => {
 		Loop loop = Loop();
 		loop.me = loop;
-		all.push(Watched<Loop>("loop", loop));
+		Watched<Loop> watched = Watched<Loop>("loop", loop);
+		all.push(watched);
+		loops.push(watched);
 	});
+	for each in loops {
+		Loop? left = each.it;
+		if (left != null) {
+			left.me = null;
+		}
+	}
 	ends("nothing", (_host, _root, _all) => {});
 	ends("items", (host, root, all) => {
 		StateList<string> list = StateList<string>(["a", "b"]);
@@ -276,8 +277,3 @@ void main() {
 		all.push(Watched<State<bool>>("isOpen", isOpen));
 	});
 }
-""", (*UI, "Library.Commands")), ["loop closed: loop", "loop dropped: loop"])
-
-
-if __name__ == "__main__":
-    unittest.main()
