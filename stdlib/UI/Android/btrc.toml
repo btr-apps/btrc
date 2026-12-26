@@ -186,6 +186,7 @@ methods = [
 	{ name = "onDestroy", selector = "onDestroy", super = "first" },
 	{ name = "onConfigurationChanged", selector = "onConfigurationChanged", super = "first" },
 	{ name = "onActivityResult", selector = "onActivityResult", super = "first" },
+	{ name = "onFocusChanged", selector = "onWindowFocusChanged", super = "first" },
 ]
 
 # What fills the window goes through these two, and frames and values of other threads through the next three.

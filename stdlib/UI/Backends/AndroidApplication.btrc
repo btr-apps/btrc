@@ -120,6 +120,10 @@ class AndroidApplication implements IUIApplication {
 			quietly(() => {
 				self.system.takeAnswer(question, result, answer);
 			});
+		}, (activity, hasFocus) => {
+			quietly(() => {
+				self.placeOf(activity).backend?.session?.setActive(hasFocus);
+			});
 		});
 	}
 
