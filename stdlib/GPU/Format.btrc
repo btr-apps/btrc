@@ -62,7 +62,7 @@ struct FormatFacts {
 			return FormatFacts("rgb10a2unorm", 4, 4, metal = 90, vulkan = 64, dxgi = 24);
 		case GPUFormat.D32Float:
 			return FormatFacts("depth32float", 4, 1, metal = 252, vulkan = 126, dxgi = 40, isFloat = true, isDepth = true);
-		// Apple's chips have no 24 bit depth, so Metal takes the format with 32 bits.
+		// Apple's chips have no 24 bit depth, so Metal takes the format with 32 bits. So does Vulkan where 129 is missing.
 		case GPUFormat.D24PlusStencil8:
 			return FormatFacts("depth24plus-stencil8", 4, 2, metal = 260, vulkan = 129, dxgi = 45, isDepth = true, hasStencil = true);
 		case GPUFormat.D32FloatStencil8:
@@ -136,7 +136,7 @@ struct FormatFacts {
 	return formatFacts(fmt).metal;
 }
 
-/// The `VkFormat` of `fmt`.
+/// The `VkFormat` of `fmt`. A device without 24 bits of depth takes that of `D32FloatStencil8` for `D24PlusStencil8`.
 @inline @realtime public i32 vulkanFormat(GPUFormat fmt) {
 	return formatFacts(fmt).vulkan;
 }

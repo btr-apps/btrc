@@ -3,7 +3,6 @@
 
 import JavaClosed.RawFiles;
 import Library.Core.Text.ConsoleOutput;
-import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 
 /// An open file that nobody closes.
 class Forgotten {
@@ -70,6 +69,14 @@ void check(string folder) {
 	}
 }
 
+/// Ends the app, and with it the test.
+@noThrow void end(Activity activity) {
+	try {
+		ConsoleOutput.flush();
+		Activity_finishAndRemoveTask(activity);
+	} catch (IError ignored) {}
+}
+
 class ClosedFiles {
 	/// Its function has this object too, so both stay after `main` has returned. Only then does Android give the program its activity.
 	private TestActivity? life = null;
@@ -78,22 +85,17 @@ class ClosedFiles {
 
 	void begin() {
 		self.life = TestActivity((activity, _state) => {
+			if (activity == null || self.life == null) {
+				return;
+			}
 			try {
-				if (activity == null || self.life == null) {
-					return;
-				}
-				AndroidApp.enter(activity);
-				Context? app = AndroidApp.context();
 				try {
-					if (app != null) {
-						check(File_getPath(Context_getFilesDir(app)));
-					}
+					check(File_getPath(Context_getFilesDir(activity)));
 				} catch (IError error) {
 					Console.print(error.message());
 				}
-				ConsoleOutput.flush();
-				Activity_finishAndRemoveTask(activity);
 			} catch (IError ignored) {}
+			end(activity);
 		});
 	}
 }

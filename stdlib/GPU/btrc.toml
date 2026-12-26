@@ -27,7 +27,7 @@ file = "NativeBackendWeb.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["MetalFoundation.btrc", "MetalLayer.btrc", "MetalResources.btrc", "MetalQueue.btrc", "MetalTransfer.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalBackend.btrc"]
+modules = ["MetalFoundation.btrc", "MetalLayer.btrc", "MetalResources.btrc", "MetalQueue.btrc", "MetalTransfer.btrc", "MSLSampling.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalBackend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android", "windows"]
@@ -35,11 +35,11 @@ modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanMemory.btrc", "Vulkan
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["D3D12Helpers.btrc", "D3D12Memory.btrc", "DXILReflect.btrc", "D3D12Sync.btrc", "D3D12Device.btrc", "D3D12Resources.btrc", "D3D12Frames.btrc", "D3D12Tables.btrc", "D3D12Pipelines.btrc", "D3D12Copies.btrc", "D3D12Render.btrc", "D3D12Objects.btrc", "D3D12Swapchain.btrc", "D3D12Backend.btrc"]
+modules = ["D3D12Helpers.btrc", "D3D12Memory.btrc", "DXILReflect.btrc", "D3D12Sync.btrc", "D3D12Device.btrc", "D3D12Resources.btrc", "D3D12Frames.btrc", "D3D12Tables.btrc", "D3D12Pipelines.btrc", "D3D12Copies.btrc", "D3D12Mipmaps.btrc", "D3D12Render.btrc", "D3D12Objects.btrc", "D3D12Swapchain.btrc", "D3D12Backend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "windows"]
-modules = ["CUDAMemory.btrc", "CUDABackend.btrc"]
+modules = ["CUDAMemory.btrc", "PTXSampling.btrc", "CUDAKernels.btrc", "CUDATextures.btrc", "CUDALaunch.btrc", "CUDAMipmaps.btrc", "CUDABackend.btrc"]
 
 [[native.bindings]]
 module = "Library.GPU.RawApplePool"
@@ -74,15 +74,15 @@ sdk-header = [
 	"QuartzCore/CALayer.h", "QuartzCore/CAMetalLayer.h",
 ]
 symbols = [
-	"sel_registerName", "objc_lookUpClass", "class_respondsToSelector", "CFStringCreateWithCString", "CGColorSpaceCreateWithName", "NSObject.valueForKey:", "NSString.stringWithCharacters:length:", "NSString.UTF8String", "NSURL.fileURLWithPath:", "NSError.localizedDescription",
+	"sel_registerName", "objc_lookUpClass", "class_respondsToSelector", "CFStringCreateWithCString", "CGColorSpaceCreateWithName", "NSObject.valueForKey:", "NSString.stringWithCharacters:length:", "NSString.UTF8String", "NSURL.fileURLWithPath:", "NSError.localizedDescription", "NSError.code",
 	"NSMethodSignature.signatureWithObjCTypes:", "NSInvocation.invocationWithMethodSignature:", "NSInvocation.target", "NSInvocation.setTarget:", "NSInvocation.setSelector:", "NSInvocation.setArgument:atIndex:", "NSInvocation.getReturnValue:", "NSInvocation.invoke",
 	"MTLCreateSystemDefaultDevice", "MTLDevice.name", "MTLDevice.hasUnifiedMemory", "MTLDevice.maxBufferLength", "MTLDevice.supportsTextureSampleCount:", "MTLDevice.minimumLinearTextureAlignmentForPixelFormat:", "MTLDevice.newCommandQueue", "MTLDevice.newBufferWithLength:options:", "MTLDevice.newBufferWithBytes:length:options:",
 	"MTLDevice.newLibraryWithSource:options:error:", "MTLDevice.newLibraryWithURL:error:", "MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:", "MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:", "MTLDevice.newDepthStencilStateWithDescriptor:",
 	"MTLDevice.newSamplerStateWithDescriptor:", "MTLDevice.newTextureWithDescriptor:", "MTLCompileOptions.setFastMathEnabled:", "MTLCompileOptions.new", "MTLFunctionConstantValues.new", "MTLSamplerDescriptor.new", "MTLStencilDescriptor.new", "MTLRenderPipelineDescriptor.new",
 	"MTLDepthStencilDescriptor.new", "CAMetalLayer.new", "MTLFunctionConstantValues.setConstantValue:type:atIndex:", "MTLLibrary.newFunctionWithName:", "MTLLibrary.newFunctionWithName:constantValues:error:",
 	"MTLRenderPipelineReflection.vertexBindings", "MTLRenderPipelineReflection.fragmentBindings", "MTLComputePipelineReflection.bindings", "NSArray.count", "NSArray.objectAtIndex:",
-	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.isUsed", "MTLBufferBinding.bufferDataSize",
-	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
+	"MTLBinding.name", "MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.isUsed", "MTLBufferBinding.bufferDataSize",
+	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLComputePipelineState.staticThreadgroupMemoryLength", "MTLDevice.maxThreadgroupMemoryLength", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
 	"MTLCommandBuffer.presentDrawable:", "MTLCommandBuffer.commit", "MTLCommandBuffer.waitUntilCompleted", "MTLCommandBuffer.status", "MTLCommandBuffer.GPUEndTime", "MTLCommandBuffer.error", "MTLCommandEncoder.endEncoding",
 	"MTLComputeCommandEncoder.setComputePipelineState:", "MTLComputeCommandEncoder.setBuffer:offset:atIndex:", "MTLComputeCommandEncoder.setBytes:length:atIndex:", "MTLComputeCommandEncoder.setTexture:atIndex:", "MTLComputeCommandEncoder.setSamplerState:atIndex:",
 	"MTLComputeCommandEncoder.setBufferOffset:atIndex:", "MTLComputeCommandEncoder.dispatchThreadgroups:threadsPerThreadgroup:", "MTLComputeCommandEncoder.dispatchThreads:threadsPerThreadgroup:", "MTLDevice.maxThreadsPerThreadgroup",
@@ -155,7 +155,7 @@ symbols = [
 	"vkCreateDescriptorPool", "vkDestroyDescriptorPool", "vkAllocateDescriptorSets", "vkUpdateDescriptorSets", "vkCreateGraphicsPipelines", "vkCreateComputePipelines", "vkDestroyPipeline", "vkCreateCommandPool", "vkDestroyCommandPool", "vkResetCommandPool",
 	"vkAllocateCommandBuffers", "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkCreateFence", "vkDestroyFence", "vkGetFenceStatus", "vkResetFences", "vkWaitForFences", "vkCreateQueryPool", "vkDestroyQueryPool", "vkCmdResetQueryPool", "vkCmdWriteTimestamp", "vkGetQueryPoolResults", "vkCreateSemaphore", "vkDestroySemaphore",
 	"vkCmdBeginRendering", "vkCmdEndRendering", "vkCmdBindPipeline", "vkCmdBindDescriptorSets", "vkCmdBindVertexBuffers", "vkCmdBindIndexBuffer", "vkCmdSetViewport", "vkCmdSetScissor", "vkCmdSetDepthBias", "vkCmdSetBlendConstants", "vkCmdSetStencilReference",
-	"vkCmdDraw", "vkCmdDrawIndexed", "vkCmdDispatch", "vkCmdCopyBuffer", "vkCmdCopyBufferToImage", "vkCmdCopyImageToBuffer", "vkCmdCopyImage", "vkCmdBlitImage", "vkCmdPipelineBarrier",
+	"vkCmdDraw", "vkCmdDrawIndexed", "vkCmdDispatch", "vkCmdFillBuffer", "vkCmdCopyBuffer", "vkCmdCopyBufferToImage", "vkCmdCopyImageToBuffer", "vkCmdCopyImage", "vkCmdBlitImage", "vkCmdPipelineBarrier",
 	"vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
 	# what pNext goes to
 	"VkPhysicalDeviceVulkan11Features", "VkPhysicalDeviceVulkan12Features", "VkPhysicalDeviceVulkan13Features", "VkPhysicalDeviceVertexAttributeDivisorFeatures",
@@ -294,7 +294,8 @@ symbols = [
 	"ID3D12GraphicsCommandList_Close", "ID3D12GraphicsCommandList_Reset", "ID3D12GraphicsCommandList_DrawInstanced",
 	"ID3D12GraphicsCommandList_DrawIndexedInstanced", "ID3D12GraphicsCommandList_Dispatch",
 	"ID3D12GraphicsCommandList_CopyBufferRegion", "ID3D12GraphicsCommandList_CopyTextureRegion",
-	"ID3D12GraphicsCommandList_ResolveSubresource", "ID3D12GraphicsCommandList_IASetPrimitiveTopology",
+	"ID3D12GraphicsCommandList_ResolveSubresource", "ID3D12GraphicsCommandList_DiscardResource",
+	"ID3D12GraphicsCommandList_IASetPrimitiveTopology",
 	"ID3D12GraphicsCommandList_RSSetViewports", "ID3D12GraphicsCommandList_RSSetScissorRects",
 	"ID3D12GraphicsCommandList_OMSetBlendFactor", "ID3D12GraphicsCommandList_OMSetStencilRef",
 	"ID3D12GraphicsCommandList_SetPipelineState", "ID3D12GraphicsCommandList_ResourceBarrier",
@@ -388,8 +389,9 @@ os = ["linux", "windows"]
 sdk-header = ["cuda.h"]
 declarations = ["cuda.toml"]
 symbols = [
-	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceGetAttribute", "cuDeviceTotalMem", "cuCtxCreate", "cuCtxDestroy", "cuCtxSetCurrent", "cuMemAlloc", "cuMemFree", "cuMemAllocHost", "cuMemFreeHost", "cuMemcpyAsync", "cuMemsetD8Async", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuFuncGetParamCount", "cuFuncGetParamInfo", "cuLaunchKernel",
-	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuEventSynchronize",
+	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceGetAttribute", "cuDeviceTotalMem", "cuCtxCreate", "cuCtxDestroy", "cuCtxSetCurrent", "cuMemAlloc", "cuMemFree", "cuMemAllocHost", "cuMemFreeHost", "cuMemcpyAsync", "cuMemsetD8Async", "cuMemcpy3DAsync", "cuModuleLoadDataEx", "cuModuleUnload", "cuModuleGetFunction", "cuFuncGetAttribute", "cuFuncGetParamCount", "cuFuncGetParamInfo", "cuLaunchKernel",
+	"cuMipmappedArrayCreate", "cuMipmappedArrayGetLevel", "cuMipmappedArrayDestroy", "cuTexObjectCreate", "cuTexObjectDestroy",
+	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuStreamQuery", "cuEventSynchronize",
 ]
 handle-arrays = [
 	{ name = "CUDAParamArray", handle = "CUDAHostSlot", c-type = "void *" },
@@ -398,12 +400,18 @@ errors = { CUresult = "nonZero" }
 
 # CUDABackend destroys them.
 
+# A union of structs that have no names.
+[native.bindings.fields]
+"CUDA_RESOURCE_DESC_v1.res" = "memory"
+
 [native.bindings.resources]
 CUcontext = { ownership = "borrowed" }
 CUmodule = { ownership = "borrowed" }
 CUfunction = { ownership = "borrowed" }
 CUstream = { ownership = "borrowed", nullable = true }
 CUevent = { ownership = "borrowed" }
+CUarray = { ownership = "borrowed", nullable = true }
+CUmipmappedArray = { ownership = "borrowed", nullable = true }
 CUctxCreateParams = { ownership = "borrowed", nullable = true }
 CUDAHostSlot = { types = ["void *"], ownership = "borrowed", nullable = true, memory = "readWrite" }
 
@@ -419,7 +427,11 @@ cuDeviceTotalMem = { parameters = { bytes = "out" } }
 cuCtxCreate = { blocking = "io", parameters = { pctx = "out", ctxCreateParams = "nullable" } }
 cuMemAlloc = { parameters = { dptr = "out" } }
 cuMemAllocHost = { length = "bytesize", parameters = { pp = "out_handle:CUDAHostSlot" } }
-cuModuleLoadData = { blocking = "compute", parameters = { module = "out", image = "raw_buffer" } }
+cuModuleLoadDataEx = { blocking = "compute", parameters = { module = "out", image = "raw_buffer", options = "raw_buffer" } }
+cuFuncGetAttribute = { parameters = { pi = "out" } }
+cuMipmappedArrayCreate = { parameters = { pHandle = "out" } }
+cuMipmappedArrayGetLevel = { parameters = { pLevelArray = "out" } }
+cuTexObjectCreate = { parameters = { pTexObject = "out", pResViewDesc = "null" } }
 cuModuleGetFunction = { parameters = { hfunc = "out" } }
 cuFuncGetParamCount = { parameters = { paramCount = "out" } }
 cuFuncGetParamInfo = { parameters = { paramOffset = "out", paramSize = "out" } }
@@ -427,3 +439,4 @@ cuLaunchKernel = { parameters = { hStream = "nullable", kernelParams = "nullable
 cuStreamCreate = { parameters = { phStream = "out" } }
 cuEventCreate = { parameters = { phEvent = "out" } }
 cuEventQuery = { status = "none" }
+cuStreamQuery = { status = "none" }

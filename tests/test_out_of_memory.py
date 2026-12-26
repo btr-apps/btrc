@@ -173,11 +173,12 @@ class FailingMemory(unittest.TestCase):
             text = text.replace(old, new)
         runtime.write_text(text)
 
-    def prints(self, expected: list[str], packages: str, imports: str, code: str) -> None:
+    def prints(self, expected: list[str], packages: str, imports: str, code: str, folders: dict | None = None) -> None:
+        """`folders` are packages by path, a folder for each name."""
         with tempfile.TemporaryDirectory(dir=self.root) as folder:
             program = Path(folder) / "Failing"
             program.mkdir()
-            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split()))))
+            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split())), folders=folders))
             names = "".join(f"import Library.{name};\n" for name in imports.split())
             (program / "Main.btrc").write_text(f"{names}{FAILING}{code}")
             result = build(program, self.root / "store", jobs=2, language=self.root / "spec")

@@ -6,6 +6,7 @@
 import Library.Core.Collections.Handle;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
@@ -15,9 +16,22 @@ import Library.GPU.PipelineDesc;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
+import Library.GPU.TextureContents;
 
 /// Which stage's bindings a need is about. A compute shader has the first set for itself.
 enum BindingStage { First, Pixel }
+
+struct GPUSamplerFacts {
+	/// Whether it takes the mean of several texels as they are. One that compares takes it of the results.
+	bool filters;
+	bool compares;
+
+	GPUSamplerFacts(SamplerDesc desc) {
+		bool compares = desc.compareOp != null;
+		self.compares = compares;
+		self.filters = !compares && (desc.minFilter == GPUFilterMode.Linear || desc.magFilter == GPUFilterMode.Linear || desc.mipFilter == GPUFilterMode.Linear);
+	}
+}
 
 struct GPUBufferFacts {
 	i64 byteLength;
@@ -56,6 +70,12 @@ struct GPUTextureFacts {
 	@inline @realtime i32 layersAt(i32 mipLevel) {
 		return self.dimension == GPUTextureDimension.D3 ? textureMipExtent(self.layers, mipLevel) : self.layers;
 	}
+
+	/// Two if the format has depth and stencil values, which passes load, clear and store by themselves.
+	@inline @realtime i32 planes { get => hasStencil(self.format) ? 2 : 1; }
+
+	/// How many parts `GPUTextureContents` keeps a note for.
+	@inline @realtime i64 partCount { get => i64(self.layers) * i64(self.mipLevels) * i64(self.planes); }
 }
 
 /// The binding number of `slot` among those for a `kind` of resource.
@@ -83,6 +103,10 @@ struct GPUBindingNeed {
 	i64 parameterBytes = 0;
 	/// What a texture has to be, or null if nobody knows.
 	ShaderTextureShape? texture = null;
+	/// The slots of the samplers that the shader samples a texture with, one bit for each.
+	u32 samplers = 0;
+	/// Whether the shader compares with a sampler, or null if nobody knows.
+	bool? compares = null;
 }
 
 /// A vertex buffer slot that a pipeline fetches from: `last * stride + reach` bytes for element `last`.
@@ -104,9 +128,9 @@ struct GPUVertexNeed {
 
 /// What a pipeline needs from the commands before a draw or a dispatch.
 class GPUPipelineFacts {
-	Vector<GPUBindingNeed> needs = [];
-	Vector<GPUVertexNeed> vertexNeeds = [];
-	Vector<GPUFormat> colorFormats = [];
+	const Vector<GPUBindingNeed> needs = [];
+	const Vector<GPUVertexNeed> vertexNeeds = [];
+	const Vector<GPUFormat> colorFormats = [];
 	GPUFormat? depthFormat = null;
 	i32 sampleCount = 1;
 	/// Whether this is a render pipeline, and not a compute one.
@@ -118,6 +142,14 @@ class GPUPipelineFacts {
 	string? fixedInstanceBase = null;
 	/// The entry name of a shader that the device doesn't have yet.
 	string? missingShader = null;
+	/// The functions that run in the first stage and for the pixels, by name.
+	string firstShader = "";
+	string pixelShader = "";
+	/// Whether a function that the program registered with the software device is among the shaders. It doesn't say what it
+	/// reads and writes, so that can be every texture that is bound.
+	bool isRegistered = false;
+	/// The bytes that the threads of a workgroup share, as far as the backend can tell.
+	i64 workgroupBytes = 0;
 
 	GPUPipelineFacts() {}
 
@@ -159,9 +191,14 @@ class GPUPipelineFacts {
 		if (shader == null) {
 			return;
 		}
+		if (stage == BindingStage.Pixel) {
+			self.pixelShader = shader.entryPoint;
+		} else {
+			self.firstShader = shader.entryPoint;
+		}
 		for b in shader.bindings {
 			if (self.declared(stage, b.slot, slotKindOf(b.kind)) == null) {
-				self.needs.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize, texture = b.texture));
+				self.needs.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize, texture = b.texture, samplers = b.samplers, compares = b.compares));
 			}
 		}
 	}
@@ -188,10 +225,13 @@ class GPUPipelineFacts {
 				}
 				need.byteSize = Math.max(need.byteSize, have.byteSize);
 				need.texture = mergedShape(need.texture, have.texture);
+				need.samplers |= have.samplers;
+				need.compares = need.compares == null ? have.compares : need.compares;
 				found[i] = need;
 			}
 		}
-		self.needs = found;
+		self.needs.clear();
+		self.needs.extend(found);
 	}
 }
 
@@ -224,17 +264,22 @@ public class GPUResourceTable {
 	GPUFeatures features = GPUFeatures();
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	HandleAllocator<GPUBuffer> bufferIds = HandleAllocator<GPUBuffer>();
-	HandleAllocator<GPUTexture> textureIds = HandleAllocator<GPUTexture>();
-	HandleAllocator<GPUSampler> samplerIds = HandleAllocator<GPUSampler>();
-	HandleAllocator<GPURenderPipeline> renderIds = HandleAllocator<GPURenderPipeline>();
-	HandleAllocator<GPUComputePipeline> computeIds = HandleAllocator<GPUComputePipeline>();
-	Vector<GPUBufferFacts> buffers = [];
-	Vector<GPUTextureFacts> textures = [];
-	Vector<GPUPipelineFacts?> renderPipelines = [];
-	Vector<GPUPipelineFacts?> computePipelines = [];
+	const HandleAllocator<GPUBuffer> bufferIds = HandleAllocator<GPUBuffer>();
+	const HandleAllocator<GPUTexture> textureIds = HandleAllocator<GPUTexture>();
+	const HandleAllocator<GPUSampler> samplerIds = HandleAllocator<GPUSampler>();
+	const HandleAllocator<GPURenderPipeline> renderIds = HandleAllocator<GPURenderPipeline>();
+	const HandleAllocator<GPUComputePipeline> computeIds = HandleAllocator<GPUComputePipeline>();
+	const Vector<GPUBufferFacts> buffers = [];
+	const Vector<GPUTextureFacts> textures = [];
+	const Vector<GPUSamplerFacts> samplers = [];
+	/// Which parts of the textures have content.
+	const GPUTextureContents contents = GPUTextureContents();
+	/// Whether the device is lost, for everything that has this table.
+	const GPUDeviceLoss loss = GPUDeviceLoss();
+	const Vector<GPUPipelineFacts?> renderPipelines = [];
+	const Vector<GPUPipelineFacts?> computePipelines = [];
 	// Of the command buffer that was checked last.
-	GPUPassUses uses = GPUPassUses();
+	const GPUPassUses uses = GPUPassUses();
 
 	GPUResourceTable() {}
 
@@ -244,14 +289,25 @@ public class GPUResourceTable {
 		return id;
 	}
 
+	/// Makes room for one more texture. A device asks before a backend makes the native object.
+	void reserveTexture(GPUTextureDesc desc) {
+		reserveOne(self.textureIds);
+		self.textures.reserve(self.textures.length + 1);
+		self.contents.reserve(self.textures.length, GPUTextureFacts(desc));
+	}
+
 	Handle<GPUTexture> addTexture(GPUTextureDesc desc) {
 		Handle<GPUTexture> id = self.textureIds.allocate();
-		putAt(self.textures, id.slot, GPUTextureFacts(desc));
+		GPUTextureFacts facts = GPUTextureFacts(desc);
+		putAt(self.textures, id.slot, facts);
+		self.contents.renew(id.slot, facts);
 		return id;
 	}
 
-	Handle<GPUSampler> addSampler() {
-		return self.samplerIds.allocate();
+	Handle<GPUSampler> addSampler(SamplerDesc desc) {
+		Handle<GPUSampler> id = self.samplerIds.allocate();
+		putAt(self.samplers, id.slot, GPUSamplerFacts(desc));
+		return id;
 	}
 
 	Handle<GPURenderPipeline> addRenderPipeline(GPUPipelineFacts facts) {
@@ -310,7 +366,7 @@ public class GPUResourceTable {
 		}
 	}
 
-	/// Notes whether the frame that the swapchain texture `id` belongs to is acquired.
+	/// Notes whether the frame that the swapchain texture `id` belongs to is acquired. A frame starts without content.
 	void setAcquired(Handle<GPUTexture> id, bool acquired) {
 		i64 slot = self.textureIds.slotOf(id);
 		if (slot >= 0) {
@@ -318,7 +374,16 @@ public class GPUResourceTable {
 			facts.presentable = true;
 			facts.acquired = acquired;
 			self.textures[slot] = facts;
+			if (acquired) {
+				self.contents.renew(slot, facts);
+			}
 		}
+	}
+
+	/// Whether a part of the texture `id` has no content.
+	bool lacksContent(Handle<GPUTexture> id) {
+		i64 slot = self.textureIds.slotOf(id);
+		return slot >= 0 && self.contents.lacking[slot] != 0;
 	}
 
 	/// The buffer `id`. An error calls it `what`, with the number of its binding if it has one.
@@ -352,10 +417,10 @@ public class GPUResourceTable {
 	}
 
 	/// The texture `id`, which has to have been made with `usage`.
-	GPUTextureFacts usedTexture(Handle<GPUTexture> id, string what, u32 usage, string usageName, i32? binding = null) {
+	GPUTextureFacts usedTexture(Handle<GPUTexture> id, string what, u32 usage, i32? binding = null) {
 		GPUTextureFacts facts = self.textureFacts(id, what, binding);
 		if ((facts.usage & usage) == 0) {
-			throw InvalidArgumentError(f"{named(what, binding)} was made without TEXTURE_USAGE_{usageName}");
+			throw InvalidArgumentError(f"{named(what, binding)} was made without {usageFlags(usage)}");
 		}
 		return facts;
 	}

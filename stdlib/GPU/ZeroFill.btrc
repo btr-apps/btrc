@@ -1,0 +1,91 @@
+//! ZeroFill: the commands that fill parts of textures with zeros, for `GPUQueue`, in front of commands that read those parts
+//! before anything was written to them. `TextureContents` finds them.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Format;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.TextureContents;
+
+// How many zeros one copy takes at most, unless a single row of the device's widest texture needs more.
+const i64 ZERO_BYTES = 1 << 20;
+const i64 WIDEST_TEXEL_BYTES = 16;
+// Every device copies rows at this distance without a detour.
+const i64 ZERO_ROW_ALIGNMENT = 256;
+
+/// Makes the commands. It keeps the buffer that the zeros are copied from, and makes it when a texture first needs one.
+class ZeroFill {
+	IGPUBackend backend;
+	i64 byteLength;
+	Handle<GPUBuffer> zeros = Handle<GPUBuffer>();
+
+	ZeroFill(IGPUBackend backend, GPULimits limits) {
+		self.backend = backend;
+		self.byteLength = Math.max(ZERO_BYTES, Math.alignUp(i64(limits.maxTextureDimension2D) * WIDEST_TEXEL_BYTES, ZERO_ROW_ALIGNMENT));
+	}
+
+	/// The commands for `blanks`.
+	GPUCommandBuffer record(Vector<TextureBlank> blanks) {
+		GPUCommandEncoder encoder = GPUCommandEncoder("zeros for new textures");
+		GPUResourceTable table = self.backend.resources;
+		for blank in blanks {
+			GPUTextureFacts facts = table.textures[blank.id.slot];
+			// A cleared attachment takes the GPU the least work. It clears the part whole, so only if nothing is in it yet.
+			if (isDepth(facts.format)) {
+				self.clearDepth(encoder, table.contents, facts, blank);
+			} else if (blank.row == 0 && (facts.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
+				encoder.beginRenderPass(ColorAttachmentDesc(blank.id, clearColor = f64x4(0.0), mipLevel = blank.mipLevel, arrayLayer = blank.layer));
+				encoder.endRenderPass();
+			} else {
+				self.copyZeros(encoder, facts, blank);
+			}
+		}
+		return encoder.finish();
+	}
+
+	/// Clears the depth, the stencil values or both, whichever is new, and leaves the other one.
+	private void clearDepth(GPUCommandEncoder encoder, GPUTextureContents contents, GPUTextureFacts facts, TextureBlank blank) {
+		if (blank.row > 0) {
+			self.copyZeros(encoder, facts, blank);
+			return;
+		}
+		i32 depth = contents.stateOf(blank.id.slot, facts, blank.mipLevel, blank.layer, COLOR_OR_DEPTH);
+		i32 stencil = facts.planes > 1 ? contents.stateOf(blank.id.slot, facts, blank.mipLevel, blank.layer, STENCIL) : GIVEN_AWAY;
+		encoder.beginRenderPassWithDesc(RenderPassDesc([], DepthStencilAttachmentDesc(blank.id, loadFor(depth), storeFor(depth), 0.0, loadFor(stencil), storeFor(stencil), mipLevel = blank.mipLevel, arrayLayer = blank.layer)));
+		encoder.endRenderPass();
+	}
+
+	private void copyZeros(GPUCommandEncoder encoder, GPUTextureFacts facts, TextureBlank blank) {
+		i32 width = textureMipExtent(facts.width, blank.mipLevel);
+		i32 height = textureMipExtent(facts.height, blank.mipLevel);
+		i64 pitch = Math.alignUp(i64(width) * i64(bytesPerPixel(facts.format)), ZERO_ROW_ALIGNMENT);
+		i32 most = i32(Math.min(self.byteLength / pitch, i64(height)));
+		for (i32 y = blank.row; y < height; y += most) {
+			i32 rows = Math.min(most, height - y);
+			encoder.copyBufferToTexture(BufferRows(self.source(), 0, pitch), TextureRegion(blank.id, 0, y, width, rows, blank.mipLevel, blank.layer));
+		}
+	}
+
+	/// The buffer with the zeros.
+	private Handle<GPUBuffer> source() {
+		if (self.zeros.isNone) {
+			reserveOne(self.backend.resources.bufferIds);
+			// A buffer that shaders can write is in the GPU's own memory, where the copies are fastest.
+			self.zeros = self.backend.createBuffer(self.byteLength, self.byteLength, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_STORAGE, "zeros for new textures");
+		}
+		return self.zeros;
+	}
+}
+
+GPULoadOp loadFor(i32 state) {
+	return state == WHOLE ? GPULoadOp.Load : (state == GIVEN_AWAY ? GPULoadOp.DontCare : GPULoadOp.Clear);
+}
+
+GPUStoreOp storeFor(i32 state) {
+	return state == GIVEN_AWAY ? GPUStoreOp.DontCare : GPUStoreOp.Store;
+}

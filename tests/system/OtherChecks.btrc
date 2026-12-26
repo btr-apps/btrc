@@ -75,5 +75,8 @@ void checkOthers(Checks check, string own) {
 		check.kind(ErrorKind.PermissionDenied, "a signal to a process of another user", () => {
 			first.kill(Signal.SIGWINCH);
 		});
+		check.kind(ErrorKind.PermissionDenied, "a process of another user that shall end with this program", () => {
+			first.endWithThisProgram();
+		});
 	}
 }
