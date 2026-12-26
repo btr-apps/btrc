@@ -1,3 +1,0 @@
-//! Whether the system runs threads beside the first one. A page in a browser has only one.
-
-const bool HAS_THREADS = false;

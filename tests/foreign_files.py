@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import shared_tools  # noqa: F401
@@ -15,4 +16,4 @@ def found(conv: Convention, files: dict[str, str | bytes], names: tuple[str, ...
         for name, content in files.items():
             (Path(folder) / name).write_bytes(content.encode() if isinstance(content, str) else content)
         paths = [str(Path(folder) / name) for name in files]
-        return bind_gen.read_foreign(conv, os.environ["BTRC_TOOL_STORE"], list(names), paths)
+        return bind_gen.read_foreign(replace(conv, store=os.environ["BTRC_TOOL_STORE"]), list(names), paths)

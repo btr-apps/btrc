@@ -103,8 +103,12 @@ def keep(place: str, files: dict[str, bytes]) -> None:
             os.makedirs(os.path.dirname(file), exist_ok=True)
             with open(file, "xb") as out:
                 out.write(data)
-        if not os.path.exists(place) and not os.path.islink(place):  # another build can have been faster
-            os.rename(os.path.join(folder, "made"), place)
+        if not os.path.lexists(place):
+            try:
+                os.rename(os.path.join(folder, "made"), place)
+            except OSError:
+                if not os.path.isdir(place):  # else another build was faster
+                    raise
 
 
 class Store:

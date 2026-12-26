@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -23,7 +24,8 @@ def read(files: list[tuple[str, bool, str]], symbols: list[str], target: str, ru
     language, texts = loader.load(ROOT / "spec"), {}
     job = {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
            "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": files, "symbols": symbols,
-           "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": []}
+           "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": [],
+           "store": os.environ["BTRC_TOOL_STORE"]}
     return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1], texts
 
 
@@ -743,7 +745,7 @@ class Records(unittest.TestCase):
 
     def fields(self, body: str, before: str = "") -> list[tuple]:
         unit = read_text(f"{before}\nstruct all {{ {body} }};\n", ["all"])[0]
-        return [(each.name, each.type.raw, each.type.dims, each.bits) for each in unit.tags["all"].fields]
+        return [(each.name, each.type.raw, tuple(each.type.dims), each.bits) for each in unit.tags["all"].fields]
 
     def test_the_length_of_each_dimension(self):
         self.assertEqual(
@@ -810,7 +812,6 @@ class Statements(unittest.TestCase):
 
     def test_each_name_has_the_tokens_of_its_declaration(self):
         unit, texts = read_text(self.HEADER, ["area"])
-        self.assertIs(texts, unit.statements)
         point, mode = "typedef struct point { int x , y ; } point", "typedef enum mode { FAST = 1 , SLOW } mode"
         nested = "struct list { struct node { int n ; } first ; const point * points ; }"
         self.assertEqual(

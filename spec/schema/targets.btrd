@@ -30,8 +30,10 @@ annotation entries;
 /// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
 /// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
 /// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the
-/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file.
-@on(target) @takes(0, any) @named(profile, stage) @words(lines, replace)
+/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file. Flags with a
+/// `processor` are for a build with `--processor` and that name. A build for a processor that no `@flags` names, or without
+/// `--processor`, gets the others alone.
+@on(target) @takes(0, any) @named(profile, processor, stage) @words(lines, replace)
 annotation flags;
 
 /// The target's reserved names, each a regular expression that must match a whole name. A variable
