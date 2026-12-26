@@ -34,7 +34,7 @@ from . import ROOT, Device, Streams
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
 BUSY = 300  # seconds that the guest may take for an answer
-BESIDE = 2  # as many programs run there at the same time, since others use the guest too. The agent after these only answers questions
+BESIDE = 4  # as many programs run there at the same time. A test can need two, a server and its client. The next agent only answers questions
 OUTPUT, ERRORS, LAST = 0, 1, 2  # what a part of an agent's answer is
 
 
