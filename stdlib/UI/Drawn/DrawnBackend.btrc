@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.UIBackend;
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnMenu, DrawnPointer, DrawnTexts, DrawnThumbs, TextEdit, TextSpan};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnMenu, DrawnTexts, DrawnThumbs, TextEdit, TextSpan};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
@@ -697,7 +697,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	public f64? nextBeat { get => self.controls.nextBeat; }
 
 	private i64 choiceUnder(UISession session, Handle<View> node, Point at) {
-		return choiceAt(session.host, node, at, self.appearance, self.anywhere(Place.Window));
+		return self.controls.choiceAt(session.host, node, at);
 	}
 
 	/// Brings all that is drawn up to date for a frame that is seen `seconds` after the last one. Returns whether something still moves, so

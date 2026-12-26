@@ -102,6 +102,7 @@ public class SanJose extends DrawnTheme {
 	public SanJose() {
 		super();
 		self.symbols = SpectrumSymbols();
+		self.hasTabs = true;
 		// The answers of a question are 32 points below its text.
 		self.answersAtEnd = true;
 		self.answersRoom = 24.0;
@@ -296,13 +297,14 @@ public class SanJose extends DrawnTheme {
 		return pushed(look.bordered(firm(part, part.isEnabled ? ACTIVE_CHOSEN : DISABLED_LINE)), part);
 	}
 
-	/// Words with a mark below the chosen one, as wide as they are.
+	/// Only words. They don't give way to a press.
 	public override Look tab(Part part) {
-		Look look = Look.bare(ink(part, !part.isEnabled ? DISABLED_TEXT : part.isOn || isActive(part) ? TEXT : SECONDARY)).round(Corners.all(8.0));
-		if (!part.isOn) {
-			return ringed(look, part);
-		}
-		return ringed(look.lined(Edge(ink(part, part.isEnabled ? CHOSEN : DISABLED_TEXT), FIRM, span = EdgeSpan.Bottom, inset = self.room(Piece.Tab, part).padding)), part);
+		return ringed(Look.bare(ink(part, !part.isEnabled ? DISABLED_TEXT : part.isOn || isActive(part) ? TEXT : SECONDARY)).round(Corners.all(8.0)), part);
+	}
+
+	/// A line with round ends, as wide as the words above it.
+	public override Look tabMark(Part part) {
+		return plate(part, part.isEnabled ? CHOSEN : DISABLED_TEXT, TEXT, part.height / 2.0);
 	}
 
 	public override Look menuItem(Part part) {
@@ -422,7 +424,7 @@ public class SanJose extends DrawnTheme {
 				if (piece == Piece.SliderThumb || piece == Piece.SliderFill) {
 					return Move.none();
 				}
-				return piece == Piece.SegmentThumb || piece == Piece.Tab ? self.glide : self.state;
+				return piece == Piece.SegmentThumb || piece == Piece.TabMark ? self.glide : self.state;
 			case Change.Color, Change.Text, Change.Depth, Change.Focus:
 				// A row changes at once, and everything else takes its time.
 				return piece == Piece.Row && part.place != Place.Sidebar ? Move.none() : self.state;

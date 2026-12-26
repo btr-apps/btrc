@@ -126,7 +126,22 @@ EdgeSpan? spanOf(Look look) {
 	Appearance strong = Appearance(SanJose(), Person(moreContrast = true));
 	Expect.isTrue(strong.look(Piece.Segment, part).ground == null);
 	Expect.isTrue(strong.look(Piece.SegmentThumb, part).ground != null);
+	Expect.isTrue(strong.look(Piece.TabMark, part).ground != null);
 	Appearance other = Appearance(SoMa(), Person(moreContrast = true));
 	Expect.isFalse(other.hasSegmentThumb);
 	Expect.isTrue(other.look(Piece.Segment, part).ground != null);
+}
+
+/// The line of the chosen tab is as wide as its words, and goes to the next tab like the mark of a segmented control.
+@test void theLineOfTheChosenTabGlides() {
+	SanJose theme = SanJose();
+	Expect.isTrue(theme.hasTabs);
+	Expect.isFalse(SoMa().hasTabs);
+	Part part = theme.part(Piece.Tab, 100.0);
+	part.isOn = true;
+	Room line = theme.room(Piece.TabMark, part);
+	Expect.equal(line.height, 2.0);
+	Expect.equal(line.padding, theme.room(Piece.Tab, part).padding);
+	Expect.isTrue(theme.tab(part).line == null);
+	Expect.equal(theme.move(Change.Place, Piece.TabMark, part, 100.0).seconds, 0.2);
 }

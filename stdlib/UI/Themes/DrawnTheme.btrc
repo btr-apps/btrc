@@ -50,6 +50,9 @@ public class DrawnTheme extends Theme {
 	/// above them in addition to the usual gap of 8.
 	public bool answersAtEnd = false;
 	public f64 answersRoom = 8.0;
+	/// Whether the parts of a window are shown as `Piece.Tab`, each as wide as its icon, its words and the padding of its `Room`, with `between`
+	/// from one to the next. Without it they are a segmented control.
+	public bool hasTabs = false;
 	/// For how many seconds the thumb of a view is still seen after that has scrolled. With 0 it's always seen.
 	public f64 thumbStays = 1.0;
 	/// What a switch says where `Room.hasWords` is true.
@@ -78,6 +81,9 @@ public class DrawnTheme extends Theme {
 				return Room(4.0, 0.0);
 			case Piece.TrackEnd:
 				return Room(0.0, 0.0);
+			case Piece.TabMark:
+				// As wide as the words of its tab, `across` above the tab's lower edge.
+				return Room(2.0, self.room(Piece.Tab, part).padding);
 			case Piece.ScrollThumb:
 				return Room(0.0, 2.0, width = 8.0);
 			case Piece.Divider:
@@ -143,6 +149,8 @@ public class DrawnTheme extends Theme {
 				return self.segmentThumb(part);
 			case Piece.Tab:
 				return self.tab(part);
+			case Piece.TabMark:
+				return self.tabMark(part);
 			case Piece.ScrollThumb:
 				return self.scrollThumb(part);
 			case Piece.Menu:
@@ -340,8 +348,16 @@ public class DrawnTheme extends Theme {
 		return Look.bare(self.words(part));
 	}
 
+	/// One of the parts of a window. Only a theme with `hasTabs` is asked.
 	public Look tab(Part part) {
 		return self.segment(part);
+	}
+
+	/// The mark of the chosen tab, which lies below the tabs and glides from one to the next as `Change.Place` says. `room` has its height, how
+	/// much narrower than its tab it is at each side as `padding`, and how far above the lower edge it lies as `across`. Nothing by default, for
+	/// a theme whose chosen tab has a ground.
+	public Look tabMark(Part part) {
+		return Look.bare(self.words(part));
 	}
 
 	public Look scrollThumb(Part part) {

@@ -54,6 +54,9 @@ ContrastLook contrastLookOf(Piece piece, Part part) {
 		case Piece.SegmentThumb:
 			// The words of a chosen part that can't be used have no other color than the rest, so a line says which it is.
 			return isDisabled ? ContrastLook(null, Ink.TextSecondary, Ink.TextSecondary) : ContrastLook(Ink.Accent, Ink.AccentForeground, null);
+		case Piece.TabMark:
+			// The chosen tab has a ground that covers it, unless it can't be used.
+			return ContrastLook(isDisabled ? Ink.TextSecondary : Ink.Accent, Ink.TextPrimary, null);
 		case Piece.Header, Piece.Focus:
 			return ContrastLook(null, Ink.TextPrimary, null);
 		case Piece.Divider, Piece.Caret:

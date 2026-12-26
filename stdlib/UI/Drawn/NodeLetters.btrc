@@ -1,4 +1,4 @@
-//! NodeLetters: the letters and the icon of one control in their places, for the painter.
+//! NodeLetters: the letters and the icons of one control in their places, for the painter.
 
 import Library.Fonts.{FontFace, GlyphOutline};
 import Library.Geometry.Rect;
@@ -19,7 +19,7 @@ struct PlacedSign {
 	const i64 at;
 }
 
-/// The texts and the icon of one node. A node keeps one and fills it again when something changes, which asks for no memory unless a text is
+/// The texts and the icons of one node. A node keeps one and fills it again when something changes, which asks for no memory unless a text is
 /// longer than all before.
 ///
 /// Which picture of a letter fits depends on where in a pixel it begins. So the letters are written again when their part has moved by
@@ -29,7 +29,7 @@ class NodeLetters {
 	/// The part that each text is on, counted from the first of its node.
 	private const Vector<i64> parts = [];
 	private i64 count = 0;
-	private PlacedSign? sign = null;
+	private const Vector<PlacedSign> signs = [];
 	/// Which of the letters cross over, or null if all are at rest.
 	private WordChange? change = null;
 	/// Of a label: its text, how it was set, its color, how far to the right it began, and since when it has had this text, in seconds.
@@ -52,7 +52,7 @@ class NodeLetters {
 	i64 room {
 		get {
 			WordChange? change = self.change;
-			i64 room = (self.sign == null ? 0 : 1) + (change == null ? 0 : change.leavingCount);
+			i64 room = self.signs.length + (change == null ? 0 : change.leavingCount);
 			for (i64 i = 0; i < self.count; i += 1) {
 				room += self.texts[i].glyphs.length;
 			}
@@ -63,7 +63,7 @@ class NodeLetters {
 	/// Forgets what is there.
 	void clear() {
 		self.count = 0;
-		self.sign = null;
+		self.signs.clear();
 		self.change = null;
 		self.generation = -1;
 	}
@@ -114,8 +114,9 @@ class NodeLetters {
 		self.count += 1;
 	}
 
-	void addSign(IGlyphShapes shapes, ControlSign sign) {
-		self.sign = PlacedSign(shapes, sign.glyph, sign.area.x, sign.area.y + (sign.area.height - sign.glyph.size) / 2.0, sign.at);
+	/// Adds `sign`, whose part has its upper left corner at `(x, y)` in the control.
+	void addSign(IGlyphShapes shapes, ControlSign sign, f64 x, f64 y) {
+		self.signs.push(PlacedSign(shapes, sign.glyph, sign.area.x - x, sign.area.y - y + (sign.area.height - sign.glyph.size) / 2.0, sign.at));
 	}
 
 	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window, `lead` points to the right of their places.
@@ -152,8 +153,7 @@ class NodeLetters {
 				next += rows.setGlyph(next, to, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x) + lead, f64(glyph.y)) ? 1 : 0;
 			}
 		}
-		PlacedSign? sign = self.sign;
-		if (sign != null) {
+		for sign in self.signs {
 			next += rows.setGlyph(next, u32(part + sign.at), sign.shapes, i64(sign.glyph.icon), sign.glyph.size, sign.x + lead, sign.y, isIcon = true) ? 1 : 0;
 		}
 		return next - first;

@@ -227,9 +227,9 @@ bool isGliding(Piece piece, Part before, Part part) {
 	switch (piece) {
 		case Piece.SwitchThumb, Piece.SliderThumb, Piece.SliderFill, Piece.ProgressFill:
 			return before.isOn != part.isOn || before.value != part.value;
-		case Piece.SegmentThumb:
-			// Only another choice moves it. When the control gets another size or other choices, it's at its place at once.
-			return before.index != part.index && before.count == part.count && before.width == part.width && before.height == part.height;
+		case Piece.SegmentThumb, Piece.TabMark:
+			// Only another choice moves it. When the control gets another size or other choices, or when nothing was chosen, it's there at once.
+			return before.index != part.index && before.count == part.count && before.width > 0.0 && part.width > 0.0;
 		case Piece.Button:
 			// One that the layout has made larger is that large at once.
 			bool isOther = before.isPressed != part.isPressed || before.isPressedBefore != part.isPressedBefore || before.isPressedAfter != part.isPressedAfter;
