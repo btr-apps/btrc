@@ -1,6 +1,8 @@
 //! SoMa: warm paper, near-black buttons, blue for what is on, and hardly any clay.
 
 import Library.Core.Math.Curve;
+import Library.Fonts.HankenGrotesk.HankenGroteskFamily;
+import Library.Fonts.SourceSerif.SourceSerifFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
@@ -70,8 +72,8 @@ public class SoMa extends DrawnTheme {
 	private const Move messageOut = Move.along(0.2, Curve.bezier(0.42, 0.0, 1.0, 1.0));
 
 	/// The free fonts that come closest, set a little larger, with lines as high as the original's.
-	private const Typeface sans = Typeface("Hanken Grotesk", size = 1.06, ascent = 0.992, descent = 0.258);
-	private const Typeface serif = Typeface("Source Serif 4", size = 1.1, ascent = 0.992, descent = 0.258);
+	private const Typeface sans = Typeface(hankenGrotesk(), size = 1.06, ascent = 0.992, descent = 0.258);
+	private const Typeface serif = Typeface(sourceSerif(), size = 1.1, ascent = 0.992, descent = 0.258);
 
 	public SoMa() {
 		super();

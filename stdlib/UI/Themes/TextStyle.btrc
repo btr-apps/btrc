@@ -1,19 +1,33 @@
 //! How a theme sets its texts.
 
+import Library.Fonts.FontFamily;
 import Library.UI.ThemeCatalog;
 
 /// What a text belongs to, since some makers have a family for each. `Control` is what a person acts on, with the names and numbers around
 /// it. `Reading` is what is read in lines, such as an article, or an answer that speaks to the person. `Code` has letters of equal width.
 public enum TextUse : u8 { Control = 0, Reading = 1, Code = 2 }
 
+/// What the shipped font needs to look like the original at one weight: a number of its own for the weight, for which its lines are as thick,
+/// and as part of the size how much more room there is between any two letters and between words. `size` is the size of the text that this holds
+/// for, or 0 if it's the same for all.
+public struct Fit {
+	/// The original's weight, as a `TextStyle` has it.
+	public const f64 weight;
+	/// The shipped font's.
+	public const f64 axis;
+	public const f64 tracking = 0.0;
+	public const f64 wordSpace = 0.0;
+	public const f64 size = 0.0;
+}
+
 /// A family of fonts for all systems: the one that ships with the theme, and the one to use instead where a system has it. A theme makes each
-/// once.
+/// once, and writes its texts in the numbers of the original.
 ///
-/// A font that stands in for another has other proportions. `size`, `ascent` and `descent` correct that, so that a text of 14 points has the
-/// height, the length and the place that it has in the original.
+/// A font that stands in for another has other proportions. `size`, `ascent`, `descent`, `cut` and `fits` correct that where the shipped one is
+/// used, so that a text of 14 points has the height, the length, the place and the thickness that it has in the original.
 public class Typeface {
-	/// The family in the theme's package. Its licence allows an app to have it.
-	public const string shipped;
+	/// The family that the app brings with it. Its licence allows that.
+	public const FontFamily shipped;
 	/// The family by system, or null to use the shipped one there.
 	public const string? onApple;
 	public const string? onWindows;
@@ -24,8 +38,13 @@ public class Typeface {
 	/// The height of a line above and below the baseline, as part of the text's size. Null is what the font itself says.
 	public const f64? ascent;
 	public const f64? descent;
+	/// The size that the shipped font's letters are always drawn for, or null for that of the text.
+	public const f64? cut;
+	/// By weight, and by size within one weight. Between two of them the numbers go evenly from one to the other, and beyond the last they stay.
+	/// Without any, the shipped font gets the original's weight and nothing more.
+	public const Vector<Fit> fits;
 
-	public Typeface(string shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null) {
+	public Typeface(FontFamily shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null, f64? cut = null, Vector<Fit>? fits = null) {
 		self.shipped = shipped;
 		self.onApple = onApple;
 		self.onWindows = onWindows;
@@ -34,10 +53,54 @@ public class Typeface {
 		self.size = size;
 		self.ascent = ascent;
 		self.descent = descent;
+		self.cut = cut;
+		self.fits = fits == null ? [] : fits;
+	}
+
+	/// What the shipped font needs for a text of `weight` and `size`.
+	public Fit fitFor(f64 weight, f64 size) {
+		if (self.fits.isEmpty) {
+			return Fit(weight, weight);
+		}
+		f64 low = self.fits[0].weight;
+		f64 high = self.fits[self.fits.length - 1].weight;
+		for fit in self.fits {
+			if (fit.weight <= weight) {
+				low = fit.weight;
+			} else {
+				high = fit.weight;
+				break;
+			}
+		}
+		Fit one = self.fitAt(low, size);
+		return weight <= low || high <= low ? one : between(one, self.fitAt(high, size), (weight - low) / (high - low));
+	}
+
+	/// The same for a weight that is in the list.
+	private Fit fitAt(f64 weight, f64 size) {
+		Fit? last = null;
+		for fit in self.fits {
+			if (fit.weight != weight) {
+				continue;
+			}
+			if (fit.size >= size) {
+				return last == null || fit.size <= last.size ? fit : between(last, fit, (size - last.size) / (fit.size - last.size));
+			}
+			last = fit;
+		}
+		return last == null ? Fit(weight, weight) : last;
 	}
 }
 
-/// How one text is set. A theme gives one for each `Font`, `TextUse` and `Part`, so a weight can be lighter in the dark.
+/// The numbers that are `share` of the way from `one` to `other`.
+Fit between(Fit one, Fit other, f64 share) {
+	return Fit(
+		Math.lerp(one.weight, other.weight, share), Math.lerp(one.axis, other.axis, share), Math.lerp(one.tracking, other.tracking, share),
+		Math.lerp(one.wordSpace, other.wordSpace, share), Math.lerp(one.size, other.size, share),
+	);
+}
+
+/// How one text is set, in the numbers of the original font. A theme gives one for each `Font`, `TextUse` and `Part`, so a weight can be lighter in the dark.
 public struct TextStyle {
 	/// Null for the system's own family.
 	public const Typeface? face;

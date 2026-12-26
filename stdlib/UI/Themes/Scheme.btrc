@@ -113,7 +113,7 @@ public class Scheme extends Palette {
 	public Scheme vibrant() {
 		Scheme next = Scheme();
 		for (i64 i = 0; i < 3 * COLOR_ROLES; i += 1) {
-			next.colors[i] = self.colors[3 * i64(vibrantRole(ColorRole(u8(i / 3)))) + i % 3];
+			next.colors[i] = self.colors[3 * i64(Scheme.vibrantRole(ColorRole(u8(i / 3)))) + i % 3];
 		}
 		return next;
 	}
@@ -136,7 +136,7 @@ public class Scheme extends Palette {
 	}
 
 	public override Color? colorOf(Ink ink, ThemeMode mode) {
-		ColorRole? role = roleOf(ink);
+		ColorRole? role = Scheme.roleOf(ink);
 		return role != null ? self.of(role, mode) : null;
 	}
 

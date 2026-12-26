@@ -28,6 +28,11 @@ public class DrawnTheme extends Theme {
 		super();
 	}
 
+	/// Two themes are the same one only if they are one object. So a part can be compared with the one before.
+	public bool operator ==(DrawnTheme other) {
+		return self === other;
+	}
+
 	/// The room of `piece`.
 	public Room room(Piece piece, Part part) {
 		switch (piece) {

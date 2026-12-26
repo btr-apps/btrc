@@ -59,6 +59,8 @@ public struct Part {
 	public bool isBusy = false;
 	/// How many beats have passed since `isBusy` began. The theme is asked for another look at each, `DrawnTheme.beat` seconds apart.
 	public i64 beat = 0;
+	/// Its value is only shown, such as the level of a sound, and nothing works towards its end.
+	public bool isMeter = false;
 	/// What it holds can't be used as it is.
 	public bool isWrong = false;
 	/// From 0 to 1: how far a slider or a progress bar is.
