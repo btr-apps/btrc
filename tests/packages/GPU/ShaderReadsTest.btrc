@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.MemoryRange;
-import Library.GPU.{Backend, CommandEncoder, Device, Format, Queue, Settings, ShaderCalls};
+import Library.GPU.{Backend, CommandEncoder, Device, Format, Queue, RenderPassDesc, Settings, ShaderCalls};
 import Library.Testing.{Expect, Test};
 import GPUTests.Devices;
 
@@ -96,15 +96,12 @@ f32x4 corner(Texture2D<f32> picture, u32 level) {
 const u32 USAGE = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
 const i64 COUNT = 64;
 
-/// A buffer of these numbers.
-GPUBuffer bufferOf(GPUDevice device, Vector<f32> numbers) {
+MemoryRange<u8> bytesOf(Vector<f32> numbers) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length * 4);
 	for (i64 n = 0; n < numbers.length; n += 1) {
 		Bytes.writeF32LE(bytes, n * 4, numbers[n]);
 	}
-	GPUBuffer made = device.createBuffer(bytes.length, USAGE);
-	made.writeBytes(0, bytes);
-	return made;
+	return bytes;
 }
 
 Vector<f32> numbersIn(GPUBuffer buffer) {
@@ -186,10 +183,12 @@ void readsArrays(GPUDevice device) {
 		sum += ((i & 7) == 2 ? f32(100.0) : f32(0.0)) + ((i & 1) == 1 ? f32(9.0) : f32(4.0));
 		wanted.push(sum + ((i & 1) == 1 ? f32(i) : f32(5.0)));
 	}
-	GPUBuffer input = bufferOf(device, scenes);
+	GPUBuffer input = device.createBuffer(scenes.length * 4, USAGE);
 	try {
-		GPUBuffer rows = bufferOf(device, starts);
+		input.writeBytes(0, bytesOf(scenes));
+		GPUBuffer rows = device.createBuffer(starts.length * 4, USAGE);
 		try {
+			rows.writeBytes(0, bytesOf(starts));
 			GPUBuffer output = device.createBuffer(COUNT * 4, USAGE);
 			try {
 				Mat4<f32> turn = f32x4x4(f32x4(turnAt(0), turnAt(1), turnAt(2), turnAt(3)), f32x4(turnAt(4), turnAt(5), turnAt(6), turnAt(7)), f32x4(turnAt(8), turnAt(9), turnAt(10), turnAt(11)), f32x4(turnAt(12), turnAt(13), turnAt(14), turnAt(15)));
@@ -207,9 +206,14 @@ void readsArrays(GPUDevice device) {
 	}
 }
 
-/// A texture of 4 by 4 texels and `layers` layers, whose numbers count up from `first`.
-GPUTexture counted(GPUDevice device, GPUTextureDimension dimension, i32 layers, GPUFormat format, i64 first) {
-	bool isFloat = format == GPUFormat.RGBA16Float;
+/// 4 by 4 texels, and `layers` layers of them.
+GPUTextureDesc layered(GPUTextureDimension dimension, i32 layers, GPUFormat format) {
+	return GPUTextureDesc(4, 4, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension, 1, layers);
+}
+
+/// Fills such a texture with numbers that count up from `first`.
+void count(GPUDevice device, GPUTexture made, i32 layers, i64 first) {
+	bool isFloat = made.format == GPUFormat.RGBA16Float;
 	i64 texel = isFloat ? 8 : 16;
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(256 * 4 * i64(layers));
 	for (i64 n = 0; n < 64 * i64(layers); n += 1) {
@@ -221,7 +225,6 @@ GPUTexture counted(GPUDevice device, GPUTextureDimension dimension, i32 layers, 
 			Bytes.writeU32LE(bytes, at, u32(first + n));
 		}
 	}
-	GPUTexture made = device.createTextureWithDesc(GPUTextureDesc(4, 4, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension, 1, layers));
 	GPUBuffer from = device.createBuffer(bytes.length, USAGE);
 	try {
 		from.writeBytes(0, bytes);
@@ -233,16 +236,18 @@ GPUTexture counted(GPUDevice device, GPUTextureDimension dimension, i32 layers, 
 	} finally {
 		from.close();
 	}
-	return made;
 }
 
 void readsTextures(GPUDevice device) {
-	GPUTexture picture = counted(device, GPUTextureDimension.D2, 1, GPUFormat.RGBA16Float, 0);
+	GPUTexture picture = device.createTextureWithDesc(layered(GPUTextureDimension.D2, 1, GPUFormat.RGBA16Float));
 	try {
-		GPUTexture pages = counted(device, GPUTextureDimension.D2Array, 3, GPUFormat.RGBA16Float, 100);
+		count(device, picture, 1, 0);
+		GPUTexture pages = device.createTextureWithDesc(layered(GPUTextureDimension.D2Array, 3, GPUFormat.RGBA16Float));
 		try {
-			GPUTexture block = counted(device, GPUTextureDimension.D3, 2, GPUFormat.RGBA32Uint, 1000);
+			count(device, pages, 3, 100);
+			GPUTexture block = device.createTextureWithDesc(layered(GPUTextureDimension.D3, 2, GPUFormat.RGBA32Uint));
 			try {
+				count(device, block, 2, 1000);
 				GPUSampler smooth = device.createSampler();
 				try {
 					GPUBuffer output = device.createBuffer(128 * 16, USAGE);

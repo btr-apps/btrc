@@ -59,8 +59,8 @@ const i64 COUNT = 8192;
 }
 
 void saysTheSame(GPUDevice device) {
-	GPUBuffer output = device.createBuffer(COUNT * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
 	ShaderCalls shaders = ShaderCalls(device);
+	GPUBuffer output = device.createBuffer(COUNT * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
 	try {
 		GPUCommandEncoder encoder = device.createCommandEncoder();
 		encoder.beginComputePass();

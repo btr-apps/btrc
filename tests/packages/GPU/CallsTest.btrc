@@ -107,13 +107,16 @@ Vector<string> argumentsOf(GPUCall call, Vector<u8> values) {
 	return found;
 }
 
-const Look LOOK = Look(f32x3(1.0, 2.0, 3.0), 2.0, f32x2(0.5, 0.25), 3);
 const f32x4x4 TURN = f32x4x4(f32x4(0.0, 1.0, 0.0, 0.0), f32x4(1.0, 0.0, 0.0, 0.0), f32x4(0.0, 0.0, 2.0, 0.0), f32x4(0.0, 0.0, 0.0, 1.0));
+
+Look givenLook() {
+	return Look(f32x3(1.0, 2.0, 3.0), 2.0, f32x2(0.5, 0.25), 3);
+}
 
 @test void aCallHasEachArgumentInTheLayoutOfTheShader() {
 	ReadWriteBuffer<f32x4> input = GPUArguments.buffer(Handle<Stored>());
 	ReadWriteBuffer<f32x4> output = GPUArguments.buffer(Handle<Stored>(1), 256);
-	GPUCall call = GPU.call(brighten, input, output, 1.5, LOOK, TURN, f32x3(4.0, 5.0, 6.0), u32x2(8, 4));
+	GPUCall call = GPU.call(brighten, input, output, 1.5, givenLook(), TURN, f32x3(4.0, 5.0, 6.0), u32x2(8, 4));
 	Expect.equal(GPUArguments.name(call), "GPUTests_qCallsTest_qbrighten");
 	Expect.isTrue(GPUArguments.isCompute(call));
 	Vector<u8> values = [];
@@ -130,7 +133,7 @@ const f32x4x4 TURN = f32x4x4(f32x4(0.0, 1.0, 0.0, 0.0), f32x4(1.0, 0.0, 0.0, 0.0
 }
 
 Vector<f32> floatsAt(Vector<u8> bytes, i64 at, i64 count) {
-	MemoryRange<u8> all = bytes.toMemoryRange();
+	MemoryRange<u8> all = bytes.memoryRange();
 	Vector<f32> found = [];
 	for (i64 n = 0; n < count; n += 1) {
 		found.push(Bytes.readF32LE(all, at + n * 4));
@@ -171,7 +174,7 @@ void brightens(GPUDevice device) {
 			input.writeBytes(0, given);
 			GPUCommandEncoder encoder = device.createCommandEncoder();
 			encoder.beginComputePass();
-			shaders.dispatch(encoder, GPU.call(brighten, input.argument(), output.argument(), 1.5, LOOK, TURN, f32x3(4.0, 5.0, 6.0), u32x2(8, 4)), 32);
+			shaders.dispatch(encoder, GPU.call(brighten, input.argument(), output.argument(), 1.5, givenLook(), TURN, f32x3(4.0, 5.0, 6.0), u32x2(8, 4)), 32);
 			encoder.endComputePass();
 			device.queue.submit(encoder.finish());
 			MemoryRange<u8> made = output.readBytes(0, 512);

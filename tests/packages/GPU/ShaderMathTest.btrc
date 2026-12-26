@@ -274,8 +274,8 @@ i64 allowed(GPUDevice device, string name) {
 /// Runs `call` for every input of the cases `names`, and compares the bits with those of `onCPU`.
 void compares(GPUDevice device, Vector<string> names, Function<GPUCall(GPUBuffer)> call, Function<u32(u32, u32)> onCPU) {
 	i64 count = names.length * i64(COUNT);
-	GPUBuffer output = device.createBuffer(count * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
 	ShaderCalls shaders = ShaderCalls(device);
+	GPUBuffer output = device.createBuffer(count * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
 	try {
 		GPUCommandEncoder encoder = device.createCommandEncoder();
 		encoder.beginComputePass();

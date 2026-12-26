@@ -1,6 +1,6 @@
 //! The shaders of the scenes for this computer's GPU, as `@gpu` functions, and how far its driver goes where the rules leave something open.
 
-import GPUTests.{Devices, DrawingRules, SoftwareScenes};
+import GPUTests.{Devices, DrawingRules, SoftwareScenes, WrittenShaders};
 import Library.Core.MemoryRange;
 import Library.GPU.{Backend, Device, Format, Kernels, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
 import Library.System.File;
@@ -56,7 +56,7 @@ ShaderModule written(GPUBackendKind kind, string name, GPUShaderStage stage) {
 			from, ShaderBindingInfo(1, ShaderBindingKind.SampledTexture, readOnly = true), ShaderBindingInfo(2, ShaderBindingKind.Sampler, readOnly = true),
 			ShaderBindingInfo(3, ShaderBindingKind.StorageBuffer),
 		];
-		return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage, bindings = bindings), File.readText("data/Scenes/scenes.metal"));
+		return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage, bindings = bindings), SCENES_IN_METAL);
 	}
 	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"data/Scenes/{name}.spv"), 1, 1, 1);
 }
@@ -118,28 +118,16 @@ void withDevice(Function<void(DeviceRig)> body) {
 				try {
 					GPUSampler how = device.createSampler();
 					try {
-						Function<ShaderModule(string, GPUShaderStage)> moduleOf = (name, stage) => {
-							switch (name) {
-								case "plain":
-									return shaders.module(GPU.call(plain, some.argument()));
-								case "shown":
-									return shaders.module(GPU.call(shown));
-								case "picked":
-									return shaders.module(GPU.call(picked, some.argument()));
-								case "textured":
-									return shaders.module(GPU.call(textured, flat.argument(), how.argument()));
-								case "chained":
-									return shaders.module(GPU.call(chained, flat.argument(), how.argument()));
-								case "loads":
-									return shaders.module(GPU.call(loads, some.argument(), flat.argument(), how.argument(), some.argument()));
-								case "samples":
-									return shaders.module(GPU.call(samples, some.argument(), flat.argument(), how.argument(), some.argument()));
-								case "samples3D":
-									return shaders.module(GPU.call(samples3D, some.argument(), deep.argument(), how.argument(), some.argument()));
-								default:
-									return written(kind, name, stage);
-							}
+						Map<string, ShaderModule> modules = {
+							"plain": shaders.module(GPU.call(plain, some.argument())), "shown": shaders.module(GPU.call(shown)),
+							"picked": shaders.module(GPU.call(picked, some.argument())),
+							"textured": shaders.module(GPU.call(textured, flat.argument(), how.argument())),
+							"chained": shaders.module(GPU.call(chained, flat.argument(), how.argument())),
+							"loads": shaders.module(GPU.call(loads, some.argument(), flat.argument(), how.argument(), some.argument())),
+							"samples": shaders.module(GPU.call(samples, some.argument(), flat.argument(), how.argument(), some.argument())),
+							"samples3D": shaders.module(GPU.call(samples3D, some.argument(), deep.argument(), how.argument(), some.argument())),
 						};
+						Function<ShaderModule(string, GPUShaderStage)> moduleOf = (name, stage) => modules.get(name) || written(kind, name, stage);
 						body(DeviceRig(device, SceneRig(device, moduleOf, kind == GPUBackendKind.D3D12 ? "plain" : "plainPoint")));
 					} finally {
 						how.close();

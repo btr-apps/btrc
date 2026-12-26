@@ -65,7 +65,7 @@ Vector<f64> floatsOf(MemoryRange<u8> bytes) {
 					Expect.near(colors[n], wanted[n], Math.abs(wanted[n]) / 8388608.0, f"{raw.format}, number {n}");
 				}
 			}
-			Expect.equalItems(each.rig.stored(raw.format, colors.map((color) => f32(color))), rangeOf(raw.bytes), f"{raw.format}, stored again");
+			equalBytes(each.rig.stored(raw.format, colors.map((color) => f32(color))), rangeOf(raw.bytes), f"{raw.format}, stored again");
 		}
 	});
 }
@@ -182,7 +182,10 @@ bool isBetweenFaces(f32x4 at) {
 	f32 y = Math.abs(at.y);
 	f32 z = Math.abs(at.z);
 	f32 longest = Math.max(x, Math.max(y, z));
-	return (x == longest ? 1 : 0) + (y == longest ? 1 : 0) + (z == longest ? 1 : 0) > 1;
+	i64 count = x == longest ? 1 : 0;
+	count += y == longest ? 1 : 0;
+	count += z == longest ? 1 : 0;
+	return count > 1;
 }
 
 @test(timeoutMs = 60000) void aGPUFiltersTheAnswersOfAComparison() {

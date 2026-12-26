@@ -57,7 +57,7 @@ ShaderModule function(GPUDevice device, string name, GPUShaderStage stage) {
 	if (device.adapterInfo.kind == GPUBackendKind.Software) {
 		return ShaderModule.fromSoftware(name, stage, 1, 1, 1);
 	}
-	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), File.readText("data/shaders.metal"));
+	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), VALIDATED_SHADERS);
 }
 
 MemoryRange<u8> floats(Vector<f32> numbers) {

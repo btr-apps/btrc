@@ -19,7 +19,7 @@ import Library.Testing.Expect;
 			for (i64 n = 0; n < values.length; n += 4) {
 				wanted.extend(storedAs(format, [f64(values[n]), f64(values[n + 1]), f64(values[n + 2]), f64(values[n + 3])]));
 			}
-			Expect.equalItems(rig.stored(format, values), rangeOf(wanted), f"{format}");
+			equalBytes(rig.stored(format, values), rangeOf(wanted), f"{format}");
 		}
 	});
 }
@@ -34,7 +34,7 @@ import Library.Testing.Expect;
 				floats.push(Bytes.readF32LE(got, at));
 			}
 			Expect.equalItems(floats, loadedFrom(each.format, each.bytes).map((color) => f32(color)), f"{each.format}");
-			Expect.equalItems(rig.stored(each.format, floats), raw, f"{each.format}, stored again");
+			equalBytes(rig.stored(each.format, floats), raw, f"{each.format}, stored again");
 		}
 	});
 }
@@ -53,7 +53,7 @@ import Library.Testing.Expect;
 					Expect.near(f64(Bytes.readF32LE(got, k * 4)), wanted[k], 1.0 / 1048576.0, what);
 				}
 			} else {
-				Expect.equalItems(got, rangeOf(storedAs(each.format, wanted)), what);
+				equalBytes(got, rangeOf(storedAs(each.format, wanted)), what);
 			}
 		}
 	});
@@ -85,8 +85,9 @@ const u32[5] EXACT = [0xFEDCBA98, 0xFEDCBA99, 0xFEDCBA9A, 0xFEDCBA9B, 0x80000001
 										Bytes.writeU32LE(bytes, n * 4, EXACT[n % 5]);
 									}
 									numbers.writeBytes(0, bytes);
+									Handle<GPUBuffer> given = numbers.id;
 									rig.drawOnce(RenderPassDesc([cleared(wide.id), cleared(low.id)]), draw, MemoryRange.allocate<u8>(96), (encoder) => {
-										encoder.setVertexBuffer(0, numbers.id);
+										encoder.setVertexBuffer(0, given);
 									});
 									GPUCommandEncoder encoder = device.createCommandEncoder();
 									encoder.beginComputePass();
@@ -99,10 +100,10 @@ const u32[5] EXACT = [0xFEDCBA98, 0xFEDCBA99, 0xFEDCBA9A, 0xFEDCBA9B, 0x80000001
 									encoder.endComputePass();
 									device.queue.submit(encoder.finish());
 									for picture in [wide, wideCopy] {
-										Expect.equalItems(texelsOf(picture), bytes.subrange(0, 16));
+										equalBytes(texelsOf(picture), bytes.subrange(0, 16));
 									}
 									for picture in [low, lowCopy] {
-										Expect.equalItems(texelsOf(picture), bytes.subrange(16, 4));
+										equalBytes(texelsOf(picture), bytes.subrange(16, 4));
 									}
 								} finally {
 									lowCopy.close();
@@ -143,23 +144,26 @@ const u32[5] EXACT = [0xFEDCBA98, 0xFEDCBA99, 0xFEDCBA9A, 0xFEDCBA9B, 0x80000001
 	});
 }
 
+/// Draws the whole picture with two shaders of these names.
+void drawWith(SceneRig rig, Handle<GPUTexture> target, string vertex, string pixel) {
+	GPURenderPipeline pipeline = rig.device.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(vertex, GPUShaderStage.Vertex), ShaderModule.fromSoftware(pixel, GPUShaderStage.Pixel), label = pixel));
+	try {
+		rig.drawOnce(RenderPassDesc([cleared(target)]), pipeline, floatBytes(everywhere(f32x4(1.0))));
+	} finally {
+		pipeline.close();
+	}
+}
+
 @test void wholeNumbersAreRefusedWhereFloatsBelong() {
 	withRig((rig) => {
 		GPUTexture picture = rig.device.createTexture(1, 1, GPUFormat.RGBA8Unorm, DRAWN);
 		try {
-			Function<void(string, string)> draw = (vertex, pixel) => {
-				GPURenderPipeline pipeline = rig.device.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(vertex, GPUShaderStage.Vertex), ShaderModule.fromSoftware(pixel, GPUShaderStage.Pixel), label = pixel));
-				try {
-					rig.drawOnce(RenderPassDesc([cleared(picture.id)]), pipeline, floatBytes(everywhere(f32x4(1.0))));
-				} finally {
-					pipeline.close();
-				}
-			};
+			Handle<GPUTexture> target = picture.id;
 			Expect.throws(() => {
-				draw("numbered", "shown");
+				drawWith(rig, target, "numbered", "shown");
 			}, "varying 0 holds whole numbers, which can't be interpolated: name it in flatVaryingMask");
 			Expect.throws(() => {
-				draw("plain", "numbered");
+				drawWith(rig, target, "plain", "numbered");
 			}, "color target 0 doesn't hold whole numbers: give it a color with emitAt");
 		} finally {
 			picture.close();
@@ -195,7 +199,7 @@ const u32[5] EXACT = [0xFEDCBA98, 0xFEDCBA99, 0xFEDCBA9A, 0xFEDCBA9B, 0x80000001
 					isRefused = true;
 				}
 				Expect.isTrue(isRefused, "the submit throws an IndexError");
-				Expect.equalItems(words.readBytes(0, 64), MemoryRange.allocate<u8>(64));
+				equalBytes(words.readBytes(0, 64), MemoryRange.allocate<u8>(64));
 			} finally {
 				words.close();
 			}

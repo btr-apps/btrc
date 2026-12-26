@@ -3,7 +3,7 @@
 import Library.Core.Math;
 import Library.Core.Memory.Runtime;
 import Library.Core.MemoryRange;
-import Library.GPU.{Backend, CommandEncoder, Device, Queue, Settings, SoftwareBackend};
+import Library.GPU.{Backend, CommandEncoder, Device, PipelineDesc, Queue, Settings, SoftwareBackend};
 
 class SlowGPU extends SoftwareBackend {
 	i64 done = 0;

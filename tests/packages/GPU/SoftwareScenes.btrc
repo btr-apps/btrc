@@ -8,6 +8,7 @@ import Library.Core.Math.Random;
 import Library.Core.MemoryRange;
 import Library.Geometry.Rect;
 import Library.GPU.{Backend, CommandEncoder, Device, Format, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderModule, SoftwareBackend, SoftwareCompute, SoftwareRaster};
+import Library.Testing.Expect;
 
 const u32 DRAWN = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC;
 const u32 PLAIN = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_STORAGE;
@@ -157,8 +158,9 @@ class SceneRig {
 			GPUBuffer colors = self.device.createBuffer(values.length, WORDS);
 			try {
 				colors.writeBytes(0, values);
+				Handle<GPUBuffer> given = colors.id;
 				self.drawOnce(RenderPassDesc([cleared(texture.id)]), pipeline, floatBytes(everywhere(f32x4(0.0))), (encoder) => {
-					encoder.bindBuffer(0, colors.id, 0, SHADER_STAGE_PIXEL);
+					encoder.bindBuffer(0, given, 0, SHADER_STAGE_PIXEL);
 				});
 			} finally {
 				colors.close();
@@ -331,6 +333,16 @@ MemoryRange<u8> floatBytes(Vector<f32> numbers) {
 	return bytes;
 }
 
+/// Asserts that two parts of memory have the same bytes, and names the first that differs.
+void equalBytes(const MemoryRange<u8> actual, const MemoryRange<u8> expected, string what = "") {
+	Expect.equal(actual.length, expected.length, what);
+	for (i64 at = 0; at < expected.length; at += 1) {
+		if (actual[at] != expected[at]) {
+			Expect.equal(actual[at], expected[at], f"{what}, byte {at}");
+		}
+	}
+}
+
 MemoryRange<u8> rangeOf(Vector<u8> bytes) {
 	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes.length);
 	for (i64 n = 0; n < bytes.length; n += 1) {
@@ -436,10 +448,12 @@ void withNumberedLevels(SceneRig rig, Function<void(Function<Vector<f32>(string,
 				}
 				rig.upload(levels, mip, 0, halves(same));
 			}
+			Handle<GPUTexture> texture = levels.id;
+			Handle<GPUSampler> how = sampler.id;
 			body((shader, step) => {
 				MemoryRange<u8> picture = rig.shapes(GPUTopology.TriangleList, 3, step.triangle(), target = ColorTargetState(GPUFormat.RGBA32Float), pixel = shader, with = (encoder) => {
-					encoder.bindTexture(0, levels.id, SHADER_STAGE_PIXEL);
-					encoder.bindSampler(1, sampler.id, SHADER_STAGE_PIXEL);
+					encoder.bindTexture(0, texture, SHADER_STAGE_PIXEL);
+					encoder.bindSampler(1, how, SHADER_STAGE_PIXEL);
 				})[0];
 				Vector<f32> red = [];
 				for (i64 at = 0; at < picture.length; at += 16) {

@@ -139,7 +139,7 @@ const f64 ROUNDED = 1.0 / 4194304.0;
 						Expect.near(f64(Bytes.readF32LE(got, at)), f64(Math.f32FromBits(u32(numberAt(above, at, 4)))), ROUNDED, what);
 					}
 				} else {
-					Expect.equalItems(got, rangeOf(above), what);
+					equalBytes(got, rangeOf(above), what);
 				}
 			}
 			Expect.equal(width * height, 1);
