@@ -44,6 +44,9 @@ class Win32Look {
 		f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
 		if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
 			// Its window has this color already.
+			if (kind != ControlKind.Window && self.colors.isForAllApps) {
+				painter.outline(area, 0.0, 1.0, self.colors.of(Ink.Border), share);
+			}
 			return;
 		}
 		if (isWin32Field(kind)) {
