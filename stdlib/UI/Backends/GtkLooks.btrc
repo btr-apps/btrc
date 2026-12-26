@@ -403,6 +403,18 @@ class GtkLooks {
 	/// How dark a dialog makes the window, from 0 to 1.
 	f64 dimming { get => Math.min(1.0, f64(GtkLooks.found("btrc-shade").alpha) * DIALOG_SHADE); }
 
+	/// How wide a scroll bar beside the content is. 0 where the bars lie over it, which is what a person gets who changes nothing.
+	static f64 barRoom() {
+		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
+		if (flagOf(settings, "gtk-overlay-scrolling")) {
+			return 0.0;
+		}
+		GtkObject view = need(gtk_scrolled_window_new(), "gtk_scrolled_window_new");
+		GtkObject bar = need(gtk_scrolled_window_get_vscrollbar(view), "gtk_scrolled_window_get_vscrollbar");
+		var (_least, natural) = gtk_widget_measure(bar, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+		return f64(natural);
+	}
+
 	/// The color that the class `name` gives a text.
 	private static GdkRGBA found(string name) {
 		// A new one, since GTK tells a widget outside of a window nothing of another theme.
@@ -550,8 +562,8 @@ string themeRules(Theme theme, ThemeMode mode) {
 
 /// The room and the corners of libadwaita, and rows with room for a text of `lineHeight`. Its dialogs are sheets in a window as narrow
 /// as that of a phone, which is wider with larger texts.
-ViewLook roomLook(f64 lineHeight, f64 textScale, f64 dimming) {
-	return ViewLook(CONTROL_GAP, PAGE_ACROSS, Insets.uniform(CONTROL_GAP), BUTTON_CORNER, CARD_CORNER, WINDOW_CORNER, rowHeight = Math.max(LEAST_ROW, lineHeight + 2.0 * ROW_ROOM), sheetsBelow = Gtk.hasSheet() ? NARROW_WINDOW * textScale : 0.0, dimming = dimming);
+ViewLook roomLook(f64 lineHeight, f64 textScale, f64 dimming, f64 barRoom) {
+	return ViewLook(CONTROL_GAP, PAGE_ACROSS, Insets.uniform(CONTROL_GAP), BUTTON_CORNER, CARD_CORNER, WINDOW_CORNER, rowHeight = Math.max(LEAST_ROW, lineHeight + 2.0 * ROW_ROOM), sheetsBelow = Gtk.hasSheet() ? NARROW_WINDOW * textScale : 0.0, dimming = dimming, barRoom = barRoom);
 }
 
 /// As `AdwPreferencesPage` lays out its groups, also where there is no libadwaita.
