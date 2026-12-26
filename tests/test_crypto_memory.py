@@ -23,6 +23,7 @@ import manifests
 import real_headers
 import shared_tools
 from shared_tools import without_sanitizer
+from test_crypto_stack import compiler as with_options
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
 
@@ -505,10 +506,7 @@ class TestNoCompilerRemovesAWipe(LimitsTestCase):
                 if found is None:
                     raise real_headers.missing(self.id(), compiler)
                 name = re.sub(r"\W", "", f"Freed{compiler}{options}")
-                script = self.tmp / f"{name}.sh"
-                script.write_text(f'#!/bin/sh\nexec {found} "$@" {options}\n')
-                script.chmod(0o755)
-                with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):
+                with mock.patch.dict(os.environ, with_options(self.tmp, found, options)):
                     program = self.build(name, FREED, profile="release")
                 key = freed_key(5)
                 # Poly1305 keeps the second half of its key as four words of 32 bits in numbers of 64.
