@@ -149,8 +149,8 @@ void main() {
 				UI.row([UI.button(more), UI.button(ask)]),
 				UI.label("It fades").height(100).visible(isOpen.value).id("fading"),
 				UI.label("It moves").id("moving"),
-			]).animate(Spring(1.0)),
-			UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0)),
+			]).animate(Spring(1.0, 0.0)),
+			UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0, 0.0)),
 		]))];
 	});
 }
@@ -268,6 +268,7 @@ class UIWebTest(ChromeTest):
         chrome = self.window("Sheet", SHEET)
         chrome.send("Emulation.setDeviceMetricsOverride", width=390, height=700, deviceScaleFactor=2, mobile=True)
         chrome.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
+        chrome.wait(0.5)
         sheet = "document.querySelector('.sheet:popover-open')"
         place = f"(() => {{ const at = {sheet}?.getBoundingClientRect(); return at ? [at.left, at.right, at.bottom] : null; }})()"
         self.press(chrome, "Open", "touch")
@@ -285,7 +286,11 @@ class UIWebTest(ChromeTest):
         self.shows(chrome, place, None)
         self.press(chrome, "Open", "touch")
         self.shows(chrome, place, [0, 390, 700])
-        self.touch(chrome, (200, 100))
+        # What is behind the sheet doesn't get the press that closes it.
+        at = chrome.ask("(() => { const at = document.querySelector('#n0 button').getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; })()")
+        self.touch(chrome, at)
+        self.says(chrome, "no sheet is open")
+        chrome.wait(0.5)
         self.says(chrome, "no sheet is open")
         # The button of a branch has the name of the branch, and says whether that is open.
         opener = "document.querySelector('.disclosure:not([style*=hidden])')"
@@ -367,6 +372,9 @@ class UIWebTest(ChromeTest):
 
     def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
         chrome = self.window("Kinds", KINDS)
+        # Chrome without a window has nobody who gives the page the keys.
+        chrome.send("Emulation.setFocusEmulationEnabled", enabled=True)
+        chrome.ask("window.dispatchEvent(new Event('focus')); 1")
         self.says(chrome, "active: true")
         chrome.ask("document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); 1")
         self.says(chrome, "active: false")

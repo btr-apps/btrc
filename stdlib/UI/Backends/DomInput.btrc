@@ -55,6 +55,8 @@ class DomInput {
 	/// The sheet on which a finger presses, or none, whether it moves the sheet, and when it came.
 	private Handle<View> sheet = Handle();
 	private bool isSwiping = false;
+	/// Whether the last press was beside a sheet, which it has closed. What was behind the sheet doesn't get the rest of it.
+	private bool isBeside = false;
 	private i64 pressedAt = 0;
 
 	DomInput() {}
@@ -68,7 +70,7 @@ class DomInput {
 		self.on(root, "mousedown", (live, session, event) => {
 			// The browser would give its focus to what is under the pointer. The session has already said who has it.
 			Point at = Point(PointerEvent_clientX(event), PointerEvent_clientY(event));
-			if (!live.isControl(session.host.hitTest(at.x, at.y))) {
+			if (self.isBeside || !live.isControl(session.host.hitTest(at.x, at.y))) {
 				Event_preventDefault(event);
 			}
 		});
@@ -90,7 +92,9 @@ class DomInput {
 		self.on(root, "click", (live, session, event) => {
 			Handle<View> node = live.nodeOf(Event_target(event));
 			ControlKind? kind = live.kindOf(node);
-			if (kind == ControlKind.Button || kind == ControlKind.Disclosure) {
+			if (self.isBeside) {
+				Event_preventDefault(event);
+			} else if (kind == ControlKind.Button || kind == ControlKind.Disclosure) {
 				session.host.held = heldIn(event);
 				if (kind == ControlKind.Button) {
 					session.host.dispatchClick(node);
@@ -150,7 +154,8 @@ class DomInput {
 		self.on(page, "pointerdown", (live, session, event) => {
 			// What is behind a sheet takes no presses, so this one is beside the sheet.
 			Element? target = Event_target(event);
-			if (target != null && Element_closest(target, "main") == null && !live.openSheet.isNone) {
+			self.isBeside = target != null && Element_closest(target, "main") == null && !live.openSheet.isNone;
+			if (self.isBeside) {
 				session.host.dismiss(live.openSheet);
 			}
 		});
