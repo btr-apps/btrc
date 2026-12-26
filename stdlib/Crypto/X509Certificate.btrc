@@ -236,46 +236,47 @@ public class X509Certificate {
 
 	/// Reads the extension `oid`. Returns whether it is understood in full.
 	private bool readExtension(string oid, const MemoryRange<u8> value) {
-		if (oid == OID_EXT_BASIC_CONSTRAINTS) {
-			self.readBasicConstraints(value);
-		} else if (oid == OID_EXT_KEY_USAGE) {
-			var (unused, bits) = ASN1.parseExact(value).asBitStringRaw();
-			if (bits.length == 0) {
-				throw FormatError("empty KeyUsage BIT STRING");
-			}
-			self.hasKeyUsage = true;
-			self.keyUsageDigitalSignature = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_DIGITAL_SIG_BIT);
-			self.keyUsageKeyCertSign = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
-		} else if (oid == OID_EXT_EXTENDED_KEY_USAGE) {
-			self.hasExtendedKeyUsage = true;
-			for purpose in ASN1.parseItems(value, "ExtendedKeyUsage") {
-				self.extendedKeyUsages.push(purpose.asOIDString());
-			}
-		} else if (oid == OID_EXT_SUBJECT_ALT_NAME) {
-			self.readAlternativeNames(value);
-		} else if (oid == OID_EXT_SUBJECT_KEY_ID) {
-			self.subjectKeyId = ASN1.parseExact(value).asOctetString();
-		} else if (oid == OID_EXT_AUTHORITY_KEY_ID) {
-			ASN1Element sequence = ASN1.parseExact(value);
-			sequence.expectTag(ASN1_TAG_SEQUENCE);
-			for field in sequence.children() {
-				if (field.tag == ASN1_TAG_CTX0_PRIMITIVE) {
-					self.authorityKeyId = field.content;
-					break;
+		switch (oid) {
+			case OID_EXT_BASIC_CONSTRAINTS:
+				self.readBasicConstraints(value);
+			case OID_EXT_KEY_USAGE:
+				var (unused, bits) = ASN1.parseExact(value).asBitStringRaw();
+				if (bits.length == 0) {
+					throw FormatError("empty KeyUsage BIT STRING");
 				}
-			}
-		} else if (oid == OID_EXT_NAME_CONSTRAINTS) {
-			self.nameConstraints = X509NameConstraints.parseDER(value);
-		} else if (oid == OID_EXT_CERTIFICATE_POLICIES) {
-			return self.policies.readPolicies(value);
-		} else if (oid == OID_EXT_POLICY_MAPPINGS) {
-			self.policies.readMappings(value);
-		} else if (oid == OID_EXT_POLICY_CONSTRAINTS) {
-			self.policies.readConstraints(value);
-		} else if (oid == OID_EXT_INHIBIT_ANY_POLICY) {
-			self.policies.readInhibitAny(value);
-		} else {
-			return false;
+				self.hasKeyUsage = true;
+				self.keyUsageDigitalSignature = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_DIGITAL_SIG_BIT);
+				self.keyUsageKeyCertSign = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
+			case OID_EXT_EXTENDED_KEY_USAGE:
+				self.hasExtendedKeyUsage = true;
+				for purpose in ASN1.parseItems(value, "ExtendedKeyUsage") {
+					self.extendedKeyUsages.push(purpose.asOIDString());
+				}
+			case OID_EXT_SUBJECT_ALT_NAME:
+				self.readAlternativeNames(value);
+			case OID_EXT_SUBJECT_KEY_ID:
+				self.subjectKeyId = ASN1.parseExact(value).asOctetString();
+			case OID_EXT_AUTHORITY_KEY_ID:
+				ASN1Element sequence = ASN1.parseExact(value);
+				sequence.expectTag(ASN1_TAG_SEQUENCE);
+				for field in sequence.children() {
+					if (field.tag == ASN1_TAG_CTX0_PRIMITIVE) {
+						self.authorityKeyId = field.content;
+						break;
+					}
+				}
+			case OID_EXT_NAME_CONSTRAINTS:
+				self.nameConstraints = X509NameConstraints.parseDER(value);
+			case OID_EXT_CERTIFICATE_POLICIES:
+				return self.policies.readPolicies(value);
+			case OID_EXT_POLICY_MAPPINGS:
+				self.policies.readMappings(value);
+			case OID_EXT_POLICY_CONSTRAINTS:
+				self.policies.readConstraints(value);
+			case OID_EXT_INHIBIT_ANY_POLICY:
+				self.policies.readInhibitAny(value);
+			default:
+				return false;
 		}
 		return true;
 	}
