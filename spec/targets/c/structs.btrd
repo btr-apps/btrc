@@ -393,12 +393,12 @@ irreducible indexSet;
 
 @when(R, void)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}({O.given}env__->receiver__{P.argGiven+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn {helper.here}(&env__->base__);\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}({O.given}env__->receiver__{P.argGiven+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n{line}\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}({O.given}env__->receiver__{P.argGiven+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn {helper.here}(&env__->base__);\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}({O.given}env__->receiver__{P.argGiven+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n{line}\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 
