@@ -85,11 +85,12 @@ public class Bindings {
 	/// Without any function yet.
 	public Bindings() {}
 
-	/// Tells `watcher`, as long as it exists, of the first write of any state after some `Bindings` has looked for changes. So a
-	/// window that rests asks for a frame. It can't write a state itself.
+	/// Tells `watcher`, as long as it exists, of the next write of any state, and later of the first one after some `Bindings` has
+	/// looked for changes. So a window that rests asks for a frame. It can't write a state itself.
 	public static void watchWrites(IWriteWatcher watcher) {
 		Pool.receivers().addWatcher(watcher);
 		Writes.isWatched = true;
+		Writes.looked = Writes.count;
 	}
 
 	/// Whether the function of a binding here has read `state`, and runs again after a write.

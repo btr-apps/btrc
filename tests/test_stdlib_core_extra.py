@@ -738,6 +738,34 @@ void main() {
 """)
         self.assertEqual(lines, ["reactive:true:true:true"])
 
+    def test_a_watcher_hears_of_the_next_write_whatever_was_written_before(self):
+        lines, _ = _run_prog("""
+import Library.Core.Concurrency.MainReceivers;
+import Library.Core.Reactive.{Bindings, State};
+
+class Listener implements IWriteWatcher {
+	i64 heard = 0;
+	@noThrow public void onStateWritten() { self.heard += 1; }
+}
+
+void main() {
+	State<i64> a = State(1);
+	a.value = 2; // Before anybody watches, and no Bindings has looked at it.
+	Listener listener = Listener();
+	Bindings.watchWrites(listener);
+	Bindings bindings = Bindings();
+	i64 shown = 0;
+	bindings.add(() => { shown = a.value; });
+	a.value = 3;
+	a.value = 4;
+	i64 first = listener.heard;
+	bindings.runChanged();
+	a.value = 5;
+	Console.print(f"{first} {shown} {listener.heard}");
+}
+""")
+        self.assertEqual(lines, ["1 4 2"])
+
     def test_audit_regressions_and_negative_cases(self):
         # Build malicious ZIPs (Zip-Slip ../../etc/passwd, absolute /etc/passwd, truncated CD, ZIP64 sentinel)
         def make_zip(name: str) -> bytes:
