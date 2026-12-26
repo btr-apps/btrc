@@ -52,7 +52,7 @@ i64 wholeIn(string text) {
 	for line in File.readText("data/lines.txt").trim().split("\n") {
 		Vector<string> words = line.split(" ");
 		FontFace face = faceOf(words[0], words[1], words[2]);
-		string text = words.slice(4, words.length).join(" ");
+		string text = string.join(words.slice(4, words.length), " ");
 		f64 length = face.setLine(text, 0, text.length, LineSetting(1.0));
 		f64 expected = numberIn(words[3]) * f64(face.file.unit);
 		// HarfBuzz rounds each width to a whole unit.

@@ -10,7 +10,7 @@ import Library.UI.Drawn.{ControlState, DrawnControls, DrawnPointer, DrawnTexts};
 import Library.UI.Input.HeldKeys;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
-import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part, TextSetter};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 
@@ -30,6 +30,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private Appearance appearance;
 	private const DrawnControls controls;
 	private const DrawnTexts measurer;
+	private const TextSetter setter;
 	private const SoftwarePainter painter = SoftwarePainter();
 	@weak private UISession? session = null;
 	private f64 width;
@@ -43,7 +44,8 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	/// Called when the window needs a frame.
 	public @noThrow @ui Function<void()>? onFrameAsked = null;
 
-	public DrawnBackend(DrawnTheme theme, f64 width, f64 height, f64 scale = 2.0, ThemeMode mode = ThemeMode.Light, Person person = Person()) {
+	/// An app gives all its windows the same `letters`, since those keep the fonts.
+	public DrawnBackend(DrawnTheme theme, f64 width, f64 height, f64 scale = 2.0, ThemeMode mode = ThemeMode.Light, Person person = Person(), TextSetter? letters = null) {
 		self.theme = theme;
 		self.mode = mode;
 		self.width = width;
@@ -51,8 +53,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.scale = scale;
 		Appearance appearance = Appearance(theme, person);
 		self.appearance = appearance;
-		self.controls = DrawnControls(appearance);
-		self.measurer = DrawnTexts(appearance);
+		TextSetter setter = letters || TextSetter();
+		self.setter = setter;
+		self.controls = DrawnControls(appearance, setter);
+		self.measurer = DrawnTexts(appearance, setter);
 	}
 
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
@@ -115,6 +119,22 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 
 	public void attachSession(UISession? session) {
 		self.session = session;
+		self.measurer.tree = null;
+		if (session != null) {
+			self.measurer.tree = session.tree;
+			TextSetter setter = self.setter;
+			session.host.bindings.add(() => {
+				if (setter.changed.value > 0) {
+					@weak(self)?.followFonts();
+				}
+			});
+		}
+	}
+
+	/// Sets all texts again, because a font has come that some of them need.
+	private void followFonts() {
+		self.controls.changeAll();
+		self.session?.measureAgain();
 	}
 
 	@noThrow public void askForFrame() {
@@ -234,6 +254,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 		ControlHost host = session.host;
 		Point? at = self.pointer;
+		self.controls.useScale(self.scale);
 		// Nothing is under a finger before it presses.
 		Handle<View> hovered = at == null || self.isFinger ? Handle() : host.pressedBy(host.hitTest(at.x, at.y));
 		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), self.isFinger));
@@ -244,12 +265,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	public void captureFrame(FrameBuffer into) {
 		self.advance(0.0);
 		into.resize(i64(Math.ceil(self.width * self.scale)), i64(Math.ceil(self.height * self.scale)), self.scale);
-		self.controls.rows.pixelsPerPoint = f32(self.scale);
 		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
 		self.painter.draw(self.controls.rows, into.surface);
-		UISession? session = self.session;
-		if (session != null) {
-			self.controls.writeTexts(session.host, into.surface, self.scale);
-		}
 	}
 }

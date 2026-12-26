@@ -2,6 +2,7 @@
 
 import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Image, PNGCodec};
@@ -9,7 +10,7 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.DrawnTheme;
+import Library.UI.Themes.{DrawnTheme, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 
@@ -85,15 +86,30 @@ void drawPointer(Image image, Point at, bool isDown) {
 	}
 }
 
+/// Lays the window out until all fonts are there. A window shows its texts when their fonts have come, and a picture waits for that.
+void waitForLetters(UISession session, DrawnBackend backend, TextSetter letters) {
+	backend.advance(0.0);
+	while (letters.isWaiting) {
+		MainThread.waitForValues(1000000000);
+		session.sync();
+		backend.advance(0.0);
+	}
+	if (letters.error != "") {
+		throw StateError(letters.error);
+	}
+}
+
 /// Writes the pictures of the film into `folder`, as `name`-10000.png and so on.
 void film(string folder, string name, DrawnTheme theme, ThemeMode mode) {
 	Commands commands = Commands();
-	DrawnBackend backend = DrawnBackend(theme, WIDTH, HEIGHT, SCALE, mode);
+	TextSetter letters = TextSetter();
+	DrawnBackend backend = DrawnBackend(theme, WIDTH, HEIGHT, SCALE, mode, letters = letters);
 	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, FRAMES_PER_SECOND, backend, mode, SCALE, commands = commands);
 	try {
 		backend.attachSession(session);
 		filmed(commands).mount(session.host);
 		session.sync();
+		waitForLetters(session, backend, letters);
 		Vector<Step> plan = steps();
 		FrameBuffer frame = FrameBuffer();
 		Point pointer = Point(WIDTH - 20.0, HEIGHT - 12.0);
