@@ -1,8 +1,8 @@
 //! The question that a control asks its theme.
 
 import Library.Image.Color;
-import Library.UI.{Theme, ThemeCatalog};
-import Library.UI.Themes.Palette;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, Palette};
 
 /// What is asked about: a control, or a part that a control draws by itself. A track is the line or the box in which something moves, a fill
 /// what is done or chosen of it, and a thumb what moves. `Segment` is one choice of a segmented control, `Shade` lies between a dialog and the
@@ -86,7 +86,7 @@ public struct Part {
 	public f64 tinted = 0.0;
 	/// The colors of this part of the window, if it has its own.
 	public Palette? palette = null;
-	public Theme? theme = null;
+	public DrawnTheme? theme = null;
 
 	public bool isDark { get => self.mode == ThemeMode.Dark; }
 	public bool isHighContrast { get => self.mode == ThemeMode.HighContrast; }

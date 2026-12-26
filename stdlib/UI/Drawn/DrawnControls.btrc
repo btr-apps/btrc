@@ -1,0 +1,521 @@
+//! DrawnControls: all that is drawn of a window, as the rows that the painter reads.
+
+import Library.Core.Collections.Handle;
+import Library.Core.MemoryRange;
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.UI.ControlCatalog;
+import Library.UI.Drawn.{ControlPieces, ControlState, RowPool, TestLetters};
+import Library.UI.Items.ShownItem;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Painter.{DrawList, Instance, LookRow};
+import Library.UI.Themes.{Appearance, Look, Paint, Part};
+import Library.UI.Themes.Motion.{LookRows, PlaceRows};
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// How much a window can show at once. A window that wants more gets an error, and no picture that lacks something.
+const i64 MOST_INSTANCES = 65536;
+const i64 MOST_PARTS = 8192;
+const i64 MOST_LOOKS = 2048;
+const i64 MOST_GROUPS = 256;
+const i64 MOST_SHAPES = 64;
+
+/// The instances of a part that aren't shadows or content: its box, its second line and its two rings.
+const i64 LINES_OF_PART = 4;
+
+/// What the theme was asked for one part. The same question again needs no answer.
+struct Asked {
+	const Piece piece;
+	const Part part;
+	const OwnLook own;
+}
+
+/// What is drawn of one node: a run of parts, and a run of instances.
+struct DrawnNode {
+	public i64 firstPart = -1;
+	public i64 partRoom = 0;
+	public i64 partCount = 0;
+	public i64 firstInstance = -1;
+	public i64 instanceRoom = 0;
+	public i64 instanceCount = 0;
+	/// Where the layout has put it in the window, and how far from there it's seen while it moves.
+	public Rect place = Rect(0.0, 0.0, 0.0, 0.0);
+	public Point shift = Point(0.0, 0.0);
+	/// The group of what is in it, which is another one than its own only for a view that scrolls. -1 for none.
+	public i64 group = -1;
+	/// Whether it's among the nodes that have changed.
+	public bool isListed = false;
+}
+
+/// Where a node is seen in this frame, together with all that it's in.
+struct Seen {
+	const Point shift = Point(0.0, 0.0);
+	const f64 opacity = 1.0;
+	const i64 group = 0;
+	/// The row of the look whose text a label has that says no color.
+	const i64 look = 0;
+}
+
+/// The parts of all controls of a window. The backend says what has changed, and `refresh` brings the rows up to date once in each frame.
+/// Only what has changed is asked, measured and written.
+class DrawnControls {
+	const DrawList rows = DrawList(DrawListSize(instances = MOST_INSTANCES, parts = MOST_PARTS, groups = MOST_GROUPS, looks = MOST_LOOKS, shapes = MOST_SHAPES));
+	private Appearance appearance;
+	private LookRows looks;
+	private const RowPool partPool = RowPool(MOST_PARTS);
+	/// The first row of these two is a plain one that belongs to the painter.
+	private const RowPool lookPool = RowPool(MOST_LOOKS, reserved = 1);
+	private const RowPool groupPool = RowPool(MOST_GROUPS, reserved = 1);
+	private const RowPool instancePool = RowPool(MOST_INSTANCES);
+
+	/// By the slot of a node.
+	private Vector<DrawnNode> nodes = [];
+	private Vector<Seen> seen = [];
+	/// By the row of a part: what was asked, its look's row or -1 for a label that has the text of what it's on, where it is in its node, and
+	/// for how many shadows it has room, outside and inside.
+	private const Vector<Asked?> asked = [];
+	private MemoryRange<i64> lookOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	private const PlaceRows places = PlaceRows();
+	private MemoryRange<i64> shadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	private MemoryRange<i64> innerShadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
+
+	/// The slots of the nodes that have changed since the last frame.
+	private const Vector<i64> changed = [];
+	/// Whether something has another place, another order or other instances than in the last frame.
+	private bool isMoved = true;
+	private Touch touch = Touch();
+	private MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(LOOK_VECTORS);
+
+	DrawnControls(Appearance appearance) {
+		self.appearance = appearance;
+		self.looks = LookRows(appearance.mixing());
+		self.looks.fit(MOST_LOOKS);
+		self.asked.resize(MOST_PARTS, null);
+		self.places.fit(MOST_PARTS);
+		self.lookOf.fill(-1);
+	}
+
+	/// Takes another theme, or the same one for a person who has chosen something else. Everything is there at once.
+	void useAppearance(Appearance appearance) {
+		for (i64 slot = 0; slot < self.nodes.length; slot += 1) {
+			self.giveBack(slot);
+			self.list(slot);
+		}
+		self.appearance = appearance;
+		self.looks = LookRows(appearance.mixing());
+		self.looks.fit(MOST_LOOKS);
+	}
+
+	/// Hears that `node` is new. Its slot can have been that of another one.
+	void begin(Handle<View> node) {
+		i64 slot = node.slot;
+		if (slot >= self.nodes.length) {
+			i64 length = RowPool.roomFor(slot + 1);
+			self.nodes.resize(length, DrawnNode());
+			self.seen.resize(length, Seen());
+		}
+		self.end(node);
+		self.list(slot);
+	}
+
+	/// Hears that `node` is gone.
+	void end(Handle<View> node) {
+		i64 slot = node.slot;
+		self.giveBack(slot);
+		bool isListed = self.nodes[slot].isListed;
+		DrawnNode empty = DrawnNode();
+		empty.isListed = isListed;
+		self.nodes[slot] = empty;
+		self.isMoved = true;
+	}
+
+	/// Hears that something about `node` is new that its look or its content can depend on.
+	void change(Handle<View> node) {
+		self.list(node.slot);
+	}
+
+	private void list(i64 slot) {
+		DrawnNode drawn = self.nodes[slot];
+		if (!drawn.isListed) {
+			drawn.isListed = true;
+			self.nodes[slot] = drawn;
+			self.changed.push(slot);
+		}
+	}
+
+	/// Hears where the layout has put `node`.
+	void place(Handle<View> node, Rect place) {
+		DrawnNode drawn = self.nodes[node.slot];
+		bool isResized = drawn.place.width != place.width || drawn.place.height != place.height;
+		drawn.place = place;
+		self.nodes[node.slot] = drawn;
+		self.isMoved = true;
+		if (isResized) {
+			self.list(node.slot);
+		}
+	}
+
+	/// Hears how far from its place `node` is seen now.
+	void shift(Handle<View> node, Point shift) {
+		DrawnNode drawn = self.nodes[node.slot];
+		drawn.shift = shift;
+		self.nodes[node.slot] = drawn;
+		self.isMoved = true;
+	}
+
+	/// Hears what the pointer is on and what is pressed.
+	void useTouch(Touch touch) {
+		Touch before = self.touch;
+		if (touch == before) {
+			return;
+		}
+		self.touch = touch;
+		for node in [before.hovered, before.pressed, touch.hovered, touch.pressed] {
+			if (!node.isNone && node.slot < self.nodes.length) {
+				self.list(node.slot);
+			}
+		}
+		if (touch.isActive != before.isActive || touch.isFinger != before.isFinger) {
+			for (i64 slot = 0; slot < self.nodes.length; slot += 1) {
+				self.list(slot);
+			}
+		}
+	}
+
+	/// Brings all rows up to date for a frame that is seen `seconds` after the last one, and returns whether something still moves.
+	bool refresh(ControlHost host, f64 seconds) {
+		for (i64 i = 0; i < self.changed.length; i += 1) {
+			i64 slot = self.changed[i];
+			DrawnNode drawn = self.nodes[slot];
+			drawn.isListed = false;
+			self.nodes[slot] = drawn;
+			Handle<View> node = host.tree.handleAtSlot(slot);
+			if (!node.isNone) {
+				self.show(host, node);
+			}
+		}
+		self.changed.clear();
+		self.looks.tick(seconds);
+		for (i64 i = 0; i < self.looks.count; i += 1) {
+			i64 row = self.looks.movingAt(i);
+			self.write(row);
+			// The turn is a number of the part, and not of its look.
+			self.isMoved = self.isMoved || self.looks.turnAt(row) != 0.0;
+		}
+		self.places.tick(seconds);
+		if (self.isMoved || self.places.count > 0) {
+			self.isMoved = false;
+			self.arrange(host);
+		}
+		bool isLookNext = self.looks.endFrame();
+		return self.places.endFrame() || isLookNext;
+	}
+
+	/// Tells the painter how the look `row` is seen now.
+	private void write(i64 row) {
+		self.looks.copy(row, self.row);
+		self.rows.setLookVectors(row, self.row);
+	}
+
+	/// Asks the theme for all parts of `node`, and writes their instances again.
+	private void show(ControlHost host, Handle<View> node) {
+		ViewTree tree = host.tree;
+		i64 slot = node.slot;
+		bool isItem = shownItemOf(host, node) != null;
+		bool isLabel = tree.kindOf(node) == ControlKind.Label;
+		i64 pieces = pieceCountOf(tree, node, isItem);
+		self.fitParts(slot, pieces + (isLabel ? 1 : 0));
+		DrawnNode drawn = self.nodes[slot];
+		if (drawn.partCount == 0) {
+			self.fitInstances(slot, 0);
+			return;
+		}
+		Part state = stateOf(host, node, self.appearance.theme, self.appearance.person, self.touch);
+		OwnLook own = ownLookOf(tree, node, isItem);
+		Size size = Size(drawn.place.width, drawn.place.height);
+		bool isSegmented = tree.kindOf(node) == ControlKind.SegmentedControl;
+		for (i64 at = 0; at < pieces; at += 1) {
+			Part part = isSegmented && at > 0 ? choiceOf(state, tree, node, at - 1) : state;
+			Rect place = placeOfPiece(tree, node, at, size, self.appearance, part);
+			part.width = place.width;
+			part.height = place.height;
+			self.showPlace(drawn.firstPart + at, place, pieceAt(tree, node, at, isItem), part);
+			self.showPart(drawn.firstPart + at, Asked(pieceAt(tree, node, at, isItem), part, at == 0 ? own : OwnLook()));
+		}
+		if (isLabel) {
+			self.showLabel(drawn.firstPart + pieces, state, own, size);
+		}
+		self.writeInstances(slot);
+		self.isMoved = true;
+	}
+
+	/// Lets the part `row` be at `place` in its control. What says a value glides there, and all else is there at once.
+	private void showPlace(i64 row, Rect place, Piece piece, Part part) {
+		Part? before = self.asked[row].part;
+		bool isValue = piece == Piece.SwitchThumb || piece == Piece.SliderThumb || piece == Piece.SliderFill || piece == Piece.ProgressFill;
+		if (isValue && before != null && before.isOn != part.isOn || isValue && before != null && before.value != part.value) {
+			self.places.go(row, place, self.appearance, piece, part);
+		} else {
+			self.places.put(row, place);
+		}
+	}
+
+	/// Lets the part `row` look as the theme says for `asked`: at once if it's new, and else on its way there.
+	private void showPart(i64 row, Asked asked) {
+		Asked? before = self.asked[row];
+		if (before != null && before == asked) {
+			return;
+		}
+		Look look = asked.own.over(self.appearance.look(asked.piece, asked.part));
+		self.asked[row] = asked;
+		self.countShadows(row, look);
+		if (self.lookOf[row] >= 0) {
+			self.looks.go(self.lookOf[row], look, self.appearance, asked.piece, asked.part);
+			return;
+		}
+		self.lookOf[row] = self.takeLook();
+		self.looks.put(self.lookOf[row], look, asked.part);
+		self.write(self.lookOf[row]);
+	}
+
+	/// A label with a color of its own has a look with nothing but that. Another one has the text of the part that it's on.
+	private void showLabel(i64 row, Part state, OwnLook own, Size size) {
+		Color? color = own.text;
+		self.places.put(row, Rect(0.0, 0.0, size.width, size.height));
+		if (color == null) {
+			self.forgetLook(row);
+			return;
+		}
+		if (self.lookOf[row] < 0) {
+			self.lookOf[row] = self.takeLook();
+		}
+		self.looks.put(self.lookOf[row], Look.bare(Paint.flat(color)), state);
+		self.write(self.lookOf[row]);
+	}
+
+	private i64 takeLook() {
+		i64 look = self.lookPool.take(1);
+		if (look < 0) {
+			throw StateError(f"a window that we draw can't show more than {MOST_LOOKS} parts with a look of their own at once");
+		}
+		return look;
+	}
+
+	private void forgetLook(i64 row) {
+		if (self.lookOf[row] >= 0) {
+			self.looks.forget(self.lookOf[row]);
+			self.lookPool.give(self.lookOf[row], 1);
+			self.lookOf[row] = -1;
+		}
+	}
+
+	/// Keeps for how many shadows the part `row` needs room: as many as the look with the most of them had.
+	private void countShadows(i64 row, Look look) {
+		i64 inside = 0;
+		i64 outside = 0;
+		Vector<Shadow>? depth = look.depth;
+		if (depth != null) {
+			for shadow in depth {
+				inside += shadow.isInside ? 1 : 0;
+				outside += shadow.isInside ? 0 : 1;
+			}
+		}
+		self.shadowsOf[row] = Math.max(self.shadowsOf[row], outside);
+		self.innerShadowsOf[row] = Math.max(self.innerShadowsOf[row], inside);
+	}
+
+	/// Gives the node in `slot` room for `count` parts. If it needs another run, all of them are new.
+	private void fitParts(i64 slot, i64 count) {
+		DrawnNode drawn = self.nodes[slot];
+		if (count > drawn.partRoom || count == 0) {
+			self.giveBack(slot);
+			drawn = self.nodes[slot];
+		}
+		if (count > drawn.partRoom) {
+			i64 room = RowPool.roomFor(count);
+			drawn.firstPart = self.partPool.take(room);
+			if (drawn.firstPart < 0) {
+				throw StateError(f"a window that we draw can't show more than {MOST_PARTS} parts at once");
+			}
+			drawn.partRoom = room;
+		}
+		for (i64 at = count; at < drawn.partCount; at += 1) {
+			self.forgetPart(drawn.firstPart + at);
+		}
+		drawn.partCount = count;
+		self.nodes[slot] = drawn;
+	}
+
+	private void forgetPart(i64 row) {
+		self.forgetLook(row);
+		self.asked[row] = null;
+		self.shadowsOf[row] = 0;
+		self.innerShadowsOf[row] = 0;
+	}
+
+	/// Gives the node in `slot` room for `count` instances.
+	private void fitInstances(i64 slot, i64 count) {
+		DrawnNode drawn = self.nodes[slot];
+		if (count > drawn.instanceRoom) {
+			if (drawn.instanceRoom > 0) {
+				self.instancePool.give(drawn.firstInstance, drawn.instanceRoom);
+			}
+			i64 room = RowPool.roomFor(count);
+			drawn.firstInstance = self.instancePool.take(room);
+			drawn.instanceRoom = drawn.firstInstance < 0 ? 0 : room;
+			if (drawn.firstInstance < 0) {
+				drawn.instanceCount = 0;
+				self.nodes[slot] = drawn;
+				throw StateError(f"a window that we draw can't show more than {MOST_INSTANCES} boxes, shadows and letters at once");
+			}
+		}
+		drawn.instanceCount = count;
+		self.nodes[slot] = drawn;
+	}
+
+	/// Takes back all rows of the node in `slot`.
+	private void giveBack(i64 slot) {
+		DrawnNode drawn = self.nodes[slot];
+		for (i64 at = 0; at < drawn.partCount; at += 1) {
+			self.forgetPart(drawn.firstPart + at);
+		}
+		if (drawn.partRoom > 0) {
+			self.partPool.give(drawn.firstPart, drawn.partRoom);
+		}
+		if (drawn.instanceRoom > 0) {
+			self.instancePool.give(drawn.firstInstance, drawn.instanceRoom);
+		}
+		if (drawn.group >= 0) {
+			self.groupPool.give(drawn.group, 1);
+		}
+		DrawnNode empty = DrawnNode();
+		empty.place = drawn.place;
+		empty.shift = drawn.shift;
+		empty.isListed = drawn.isListed;
+		self.nodes[slot] = empty;
+	}
+
+	/// Writes the instances of the node in `slot`, from below to above: for each part its shadows, its box, the shadows inside, its lines.
+	private void writeInstances(i64 slot) {
+		DrawnNode drawn = self.nodes[slot];
+		i64 count = 0;
+		for (i64 at = 0; at < drawn.partCount; at += 1) {
+			i64 row = drawn.firstPart + at;
+			// A label is only its text.
+			count += self.asked[row] == null ? 0 : LINES_OF_PART + self.shadowsOf[row] + self.innerShadowsOf[row];
+		}
+		self.fitInstances(slot, count);
+		i64 next = self.nodes[slot].firstInstance;
+		for (i64 at = 0; at < drawn.partCount; at += 1) {
+			i64 row = drawn.firstPart + at;
+			if (self.asked[row] == null) {
+				continue;
+			}
+			for (i64 shadow = self.shadowsOf[row] - 1; shadow >= 0; shadow -= 1) {
+				next = self.writeInstance(next, row, DRAWS_SHADOW, u32(shadow));
+			}
+			next = self.writeInstance(next, row, DRAWS_BOX, 0);
+			for (i64 shadow = self.innerShadowsOf[row] - 1; shadow >= 0; shadow -= 1) {
+				next = self.writeInstance(next, row, DRAWS_INNER_SHADOW, u32(shadow));
+			}
+			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_SECOND);
+			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_INNER_RING);
+			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_RING);
+		}
+	}
+
+	private i64 writeInstance(i64 at, i64 part, u32 kind, u32 first) {
+		self.rows.setInstance(at, Instance(part = u32(part), kind = kind, first = first));
+		return at + 1;
+	}
+
+	/// Writes where every part is seen, and in which order all of them are drawn. A node comes after all that it's in.
+	private void arrange(ControlHost host) {
+		LayoutFrame frame = host.layout.frame;
+		ViewTree tree = host.tree;
+		i64 drawnRows = 0;
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			i64 slot = frame.topoSlotAt(i);
+			Handle<View> node = tree.handleAtSlot(slot);
+			if (node.isNone) {
+				continue;
+			}
+			DrawnNode drawn = self.nodes[slot];
+			Handle<View> parent = tree.parentOf(node);
+			Seen around = parent.isNone ? Seen() : self.seen[parent.slot];
+			Point shift = Point(around.shift.x + drawn.shift.x, around.shift.y + drawn.shift.y);
+			f64 opacity = around.opacity * tree.opacityOf(node);
+			// What opens over the window isn't cut off by the view that it belongs to.
+			bool isOverAll = tree.coversWindow(node) || tree.kindOf(node) == ControlKind.Popover || tree.kindOf(node) == ControlKind.Dialog;
+			i64 group = isOverAll ? 0 : around.group;
+			i64 look = around.look;
+			for (i64 at = 0; at < drawn.partCount; at += 1) {
+				i64 row = drawn.firstPart + at;
+				Rect place = self.places.seenAt(row);
+				i64 own = self.lookOf[row];
+				self.rows.setPart(row, DrawnPart(f32x4(f32(drawn.place.x + shift.x + place.x), f32(drawn.place.y + shift.y + place.y), f32(place.width), f32(place.height)), u32(own >= 0 ? own : look), u32(group), f32(opacity), own >= 0 ? f32(self.looks.turnAt(own) * Math.pi() / 180.0) : f32(0.0)));
+				Asked? asked = self.asked[row];
+				look = at == 0 && asked != null && asked.piece != Piece.Divider ? own : look;
+			}
+			for (i64 at = 0; at < drawn.instanceCount; at += 1) {
+				self.rows.setOrder(drawnRows, u32(drawn.firstInstance + at));
+				drawnRows += 1;
+			}
+			i64 inside = tree.kindOf(node) == ControlKind.Viewport ? self.groupIn(slot, shift, group) : group;
+			self.seen[slot] = Seen(shift, opacity, inside, look);
+		}
+		self.rows.orderCount = drawnRows;
+	}
+
+	/// Writes the texts of all nodes over the finished picture `image`, in the font of dots.
+	void writeTexts(ControlHost host, Image image, f64 scale) {
+		LayoutFrame frame = host.layout.frame;
+		ViewTree tree = host.tree;
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			i64 slot = frame.topoSlotAt(i);
+			Handle<View> node = tree.handleAtSlot(slot);
+			if (node.isNone || self.seen[slot].opacity <= 0.0) {
+				continue;
+			}
+			DrawnNode drawn = self.nodes[slot];
+			Rect at = drawn.place;
+			Point shift = self.seen[slot].shift;
+			writeLetters(host, node, Rect(at.x + shift.x, at.y + shift.y, at.width, at.height), self.appearance, self.touch, self.lookAround(tree, node), image, scale);
+		}
+	}
+
+	/// The look of the nearest part that `node` stands on.
+	private Look lookAround(ViewTree tree, Handle<View> node) {
+		Handle<View> around = tree.parentOf(node);
+		while (!around.isNone) {
+			DrawnNode drawn = self.nodes[around.slot];
+			Asked? asked = drawn.partCount > 0 ? self.asked[drawn.firstPart] : null;
+			// The line between two rows is no ground for a text.
+			if (asked != null && asked.piece != Piece.Divider) {
+				return asked.own.over(self.appearance.look(asked.piece, asked.part));
+			}
+			around = tree.parentOf(around);
+		}
+		return Look();
+	}
+
+	/// The group of what the node in `slot` scrolls, cut off at its edges and at those of the group `around`.
+	private i64 groupIn(i64 slot, Point shift, i64 around) {
+		DrawnNode drawn = self.nodes[slot];
+		if (drawn.group < 0) {
+			drawn.group = self.groupPool.take(1);
+			if (drawn.group < 0) {
+				throw StateError(f"a window that we draw can't show more than {MOST_GROUPS} views at once that scroll");
+			}
+			self.nodes[slot] = drawn;
+		}
+		f32x4 outer = self.rows.groupAt(around).clip;
+		f32 left = Math.max(outer.x, f32(drawn.place.x + shift.x));
+		f32 top = Math.max(outer.y, f32(drawn.place.y + shift.y));
+		f32 right = Math.min(outer.x + outer.z, f32(drawn.place.x + shift.x + drawn.place.width));
+		f32 bottom = Math.min(outer.y + outer.w, f32(drawn.place.y + shift.y + drawn.place.height));
+		self.rows.setGroup(drawn.group, DrawnGroup(clip = f32x4(left, top, Math.max(f32(0.0), right - left), Math.max(f32(0.0), bottom - top))));
+		return drawn.group;
+	}
+}
