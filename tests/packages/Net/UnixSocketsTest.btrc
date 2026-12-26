@@ -157,6 +157,19 @@ class SharedClient {
 	});
 }
 
+/// A path is UTF-8 on every system, also on Windows.
+@test void aPathNeedNotBeASCII() {
+	Test.needs(TestNeed.Sockets);
+	string path = "größe 日本.socket";
+	withBoth(path, (client, server) => {
+		Expect.isTrue(File.exists(path));
+		client.requireSameUser();
+		client.sendLine("hello");
+		Expect.equal(server.recvLine() || "", "hello");
+	});
+	Expect.isFalse(File.exists(path));
+}
+
 /// A socket file that another program has left behind stays there and is in the way.
 @test void aFileThatIsThereAlreadyStays() {
 	Test.needs(TestNeed.Sockets);
