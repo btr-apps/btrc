@@ -927,8 +927,8 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (peer == null || window == null || window.isClosed) {
 			return null;
 		}
-		var (isFound, at) = gtk_widget_compute_point(peer.widget, window.root.widget, graphene_point_t(0.0, 0.0));
-		return isFound == 0 ? null : Rect(f64(at.x), f64(at.y), f64(gtk_widget_get_width(peer.widget)), f64(gtk_widget_get_height(peer.widget)));
+		var (isFound, bounds) = gtk_widget_compute_bounds(peer.widget, window.root.widget);
+		return isFound == 0 ? null : Rect(f64(bounds.origin.x), f64(bounds.origin.y), f64(bounds.size.width), f64(bounds.size.height));
 	}
 
 	/// Whether a screen reader says `name` for the widget of `handle`.

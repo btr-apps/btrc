@@ -269,6 +269,7 @@ gtk_widget_get_realized = "extern gboolean gtk_widget_get_realized(GtkWidget *wi
 gtk_widget_get_mapped = "extern gboolean gtk_widget_get_mapped(GtkWidget *widget);"
 gtk_widget_set_parent = "extern void gtk_widget_set_parent(GtkWidget *widget, GtkWidget *parent);"
 gtk_widget_get_parent = "extern GtkWidget *gtk_widget_get_parent(GtkWidget *widget);"
+gtk_widget_compute_bounds = "extern gboolean gtk_widget_compute_bounds(GtkWidget *widget, GtkWidget *target, graphene_rect_t *out_bounds) __attribute__ ((warn_unused_result));"
 gtk_widget_compute_point = "extern gboolean gtk_widget_compute_point(GtkWidget *widget, GtkWidget *target, const graphene_point_t *point, graphene_point_t *out_point) __attribute__ ((warn_unused_result));"
 gtk_widget_get_width = "extern int gtk_widget_get_width(GtkWidget *widget);"
 gtk_widget_get_height = "extern int gtk_widget_get_height(GtkWidget *widget);"

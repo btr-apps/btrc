@@ -115,6 +115,12 @@ GtkObject makeLabel() {
 	return label;
 }
 
+/// Puts `widget` in the middle of its place, as high as it wants to be. GTK would stretch it.
+GtkObject atOwnHeight(GtkObject widget) {
+	gtk_widget_set_valign(widget, code(GTK_ALIGN_CENTER()));
+	return widget;
+}
+
 /// GTK's widget for a node of a `kind` that has only one widget.
 GtkObject makeControl(ControlKind kind) {
 	switch (kind) {
@@ -132,17 +138,19 @@ GtkObject makeControl(ControlKind kind) {
 			gtk_range_set_round_digits(slider, NO_ROUNDING);
 			return slider;
 		case ControlKind.Switch:
-			return need(gtk_switch_new(), "gtk_switch_new");
+			GtkObject made = need(gtk_switch_new(), "gtk_switch_new");
+			gtk_widget_set_halign(made, code(GTK_ALIGN_START()));
+			return atOwnHeight(made);
 		case ControlKind.Picker:
 			return need(gtk_drop_down_new(), "gtk_drop_down_new");
 		case ControlKind.ProgressIndicator:
-			return need(gtk_progress_bar_new(), "gtk_progress_bar_new");
+			return atOwnHeight(need(gtk_progress_bar_new(), "gtk_progress_bar_new"));
 		case ControlKind.LevelIndicator:
 			GtkObject level = need(gtk_level_bar_new(), "gtk_level_bar_new");
 			for name in ["low", "high", "full"] {
 				gtk_level_bar_remove_offset_value(level, name);
 			}
-			return level;
+			return atOwnHeight(level);
 		default:
 			throw InvalidArgumentError(f"{controlKindName(kind)} isn't one control of GTK");
 	}

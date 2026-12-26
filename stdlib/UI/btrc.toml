@@ -513,7 +513,7 @@ symbols = [
 	"gtk_widget_grab_focus", "gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_remove_css_class",
 	"gtk_widget_set_parent", "gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height",
 	"gtk_widget_measure", "gtk_widget_size_allocate", "gtk_widget_queue_allocate", "gtk_widget_queue_resize", "gtk_widget_queue_draw",
-	"gtk_widget_compute_point", "gtk_widget_is_ancestor", "gtk_widget_create_pango_layout", "gtk_widget_get_settings",
+	"gtk_widget_compute_point", "gtk_widget_compute_bounds", "gtk_widget_is_ancestor", "gtk_widget_create_pango_layout", "gtk_widget_get_settings",
 	"gtk_widget_set_direction", "GTK_TEXT_DIR_LTR",
 	"gtk_widget_add_controller", "gtk_event_controller_focus_new", "gtk_widget_realize", "gtk_widget_pick", "GTK_PICK_DEFAULT", "gtk_widget_get_css_name", "gtk_widget_remove_controller", "gtk_widget_insert_action_group", "gtk_widget_get_state_flags",
 	"GTK_STATE_FLAG_ACTIVE", "GTK_ORIENTATION_HORIZONTAL", "GTK_ORIENTATION_VERTICAL",
@@ -662,6 +662,7 @@ gtk_drop_down_set_model = { parameters = { model = "nullable" } }
 gtk_picture_set_paintable = { parameters = { paintable = "nullable" } }
 gtk_widget_measure = { parameters = { minimum = "out", natural = "out", minimum_baseline = "null", natural_baseline = "null" } }
 gtk_widget_compute_point = { parameters = { out_point = "out" } }
+gtk_widget_compute_bounds = { parameters = { out_bounds = "out" } }
 gtk_widget_insert_action_group = { parameters = { group = "nullable" } }
 gtk_menu_button_set_menu_model = { parameters = { menu_model = "nullable" } }
 gtk_css_provider_new = { thread = "ui", result = "owned" }
