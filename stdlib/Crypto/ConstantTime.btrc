@@ -1,7 +1,11 @@
 //! ConstantTime: constant-time comparisons, selections and swaps without a branch.
 //!
-//! In this package `@dataIndependentTiming` is on every function that computes with a key, a private number or a tag itself, so that no
-//! instruction takes longer for some values on an ARM processor. One that only passes a secret on to such a function doesn't have it.
+//! In this package every computation with a key, a private number or a tag happens in a function with `@dataIndependentTiming` or in one
+//! that it calls, so that no instruction takes longer for some values on an ARM processor, and no copy that the C compiler made is left on
+//! the stack or in a register. The outermost such function clears both when it ends, which takes 20 to 80 ns. So the function around a loop
+//! has the annotation, and so does one that calls several others with it. A function inside needs it if its variables, or those of what it
+//! calls, reach further than 2 KiB below the last one that has it, as those that add points of a curve do. tests/test_crypto_stack.py finds
+//! the ones that need it.
 
 /// Constant-time primitives safe for secrets and authentication tags.
 public class ConstantTime {

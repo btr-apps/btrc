@@ -320,14 +320,15 @@ def mutated_locals(types, nodes: list[Core]) -> set[Local]:
     return {each for each in out if each is not None and each.module is None}
 
 
-def deref_by_ref(writer, type_name: str, base: str) -> str:
-    """Fills the `deref` named template from the language's `@mutating` feature for a `by_ref` local."""
+def deref_by_ref(writer, type_name: str, base: str, named: str) -> str:
+    """Fills a named template of the language's `@mutating` feature for a `by_ref` local: `deref`, or `written` for a
+    place that a value is stored in."""
     feat = writer.target.language.mutating_feat
     e = writer.target.emits[feat.name][-1] if feat and feat.name in writer.target.emits else None
-    if e is None or "deref" not in e.named:
+    if e is None or named not in e.named:
         return base
     writer.includes.update(e.includes)
-    return e.named["deref"].fill(lambda s: base if s.name == "name" else writer.type(type_name, s.named))
+    return e.named[named].fill(lambda s: writer.type(type_name, s.named, base) if s.named else base)
 
 
 def struct_info_for(writer, core: Core) -> dict | None:

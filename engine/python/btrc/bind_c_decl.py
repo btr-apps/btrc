@@ -310,9 +310,6 @@ class Grammar:
                 break
             self.pos += 1
 
-    def _is_type(self, name: str) -> bool:
-        return name in self.kinds or name in self.conv.type_maps or name in self.unit.types or name in self.objc_types
-
     def _nests(self, needed: bool) -> bool:
         """Whether the parenthesis at `pos` is around a name, and not around parameters. Where a name is `needed`,
         that of a type is declared again."""
@@ -321,9 +318,9 @@ class Grammar:
             at += 1
             if self.toks[at] == "(" and self.toks[at - 1] in self.grouped:
                 at = matched_close(self.toks, at, "(", ")")
-        tok = self.toks[at]
-        return tok in self.pointers or tok in ("(", "[") or tok.isidentifier() and not (
-            tok in self.kinds if needed else self._is_type(tok))
+        tok, types = self.toks[at], [] if needed else [self.conv.type_maps, self.unit.types, self.objc_types]
+        return tok in self.pointers or tok in ("(", "[") or tok.isidentifier() and not any(
+            tok in each for each in (self.kinds, *types))
 
     def declarator(self, said: dict, needed: bool = False) -> tuple[str, list[tuple]]:
         """A name, or "" without one if it isn't `needed`, and the shape of its type from the name outwards:

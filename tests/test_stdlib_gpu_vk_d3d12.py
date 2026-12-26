@@ -16,6 +16,7 @@ from unittest import mock
 import native_sdks
 import real_headers
 from gpu_debug_layer import add_debug_layer, without_layer
+from gpu_expected import needs_gpu, no_gpu
 from test_stdlib_gpu_xplat import (
     FRAME_COUNT_SRC,
     LANGUAGE,
@@ -734,7 +735,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
     def check_cuda(self, kernels: str = "") -> None:
         driver = find_cuda_driver()
         if driver is None:
-            self.skipTest("found no NVIDIA driver with CUDA")
+            no_gpu("cuda", "found no NVIDIA driver with CUDA")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             app = make_gpu_app(tmp, "LiveCuda", LIVE_CUDA_SRC)
@@ -747,8 +748,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))
             env = {**os.environ, **({"LIVE_PTX": str(ptx)} if kernels else {}), "LD_LIBRARY_PATH": str(driver)}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)
-        if "CUDA found no GPU" in proc.stderr:
-            self.skipTest(proc.stderr.strip())
+        needs_gpu(proc)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         device, *lines = proc.stdout.splitlines()
         print(device, file=sys.stderr)
@@ -763,7 +763,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         """A compute kernel, a render pass, readbacks and frame timing on this computer's GPU, without a window."""
         loader = find_vulkan_loader()
         if loader is None:
-            self.skipTest("found no Vulkan loader")
+            no_gpu("vulkan", "found no Vulkan loader")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             kernels = build.build(make_gpu_app(tmp, "LiveKernels", LIVE_KERNELS_SRC), tmp / "kernels", jobs=4, language=LANGUAGE, target="spirv")
@@ -775,8 +775,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "LIVE_SPIRV": str(spirv), "LD_LIBRARY_PATH": str(loader)}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)
-        if "Vulkan found no GPU" in proc.stderr:
-            self.skipTest(proc.stderr.strip())
+        needs_gpu(proc)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         device, *lines = proc.stdout.splitlines()
         print(device, file=sys.stderr)
@@ -788,7 +787,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         drivers = ["/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json", *glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")]
         driver = next(filter(os.path.isfile, drivers), None)
         if loader is None or driver is None:
-            self.skipTest("found no Vulkan loader or no lavapipe")
+            no_gpu("lavapipe", "found no Vulkan loader or no lavapipe")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             app = make_gpu_app(tmp, "LiveAdapter", LIVE_ADAPTER_SRC)
@@ -836,11 +835,15 @@ def find_cuda_driver() -> Path | None:
     return next((Path(each) for each in folders if (Path(each) / "libcuda.so").is_file()), None)
 
 
+# What Wine and vkd3d, its Direct3D 12, write about a GPU that doesn't start. Everything else that they say stays off.
+WINE_TELLS = {"WINEDEBUG": "fixme-all,err+all,warn+d3d,warn+d3d12,warn+dxgi,warn+vulkan", "VKD3D_DEBUG": "warn"}
+
+
 def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str]:
-    """Runs `exe` on Windows, or with Wine and no display."""
+    """Runs `exe` on Windows, or with Wine and no display. `driver_log` of the result has what Wine and vkd3d wrote."""
     wine = find_wine()
     env = {k: x for k, x in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-    env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
+    env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", **WINE_TELLS, "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
     if wine is None:
         return subprocess.run([exe], capture_output=True, text=True, timeout=300, env=env)
     # Wine writes its own setup and font warnings to the host's stderr. Redirect inside Windows
@@ -848,9 +851,10 @@ def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str
     errors = exe.with_suffix(".stderr")
     errors.unlink(missing_ok=True)
     ran = subprocess.run([wine, "cmd", "/d", "/c", exe.name, "2>", errors.name], cwd=exe.parent,
-                         capture_output=True, text=True, timeout=300, env=env)
+                         capture_output=True, text=True, errors="replace", timeout=300, env=env)
     if not errors.exists():
         raise RuntimeError(f"Wine did not launch {exe.name}: {ran.stderr}")
+    ran.driver_log = "\n".join(line for line in ran.stderr.splitlines() if "Unsupported format" not in line)
     ran.stderr = errors.read_text()
     return ran
 
@@ -860,12 +864,11 @@ class GpuD3d12LiveTests(unittest.TestCase):
     def test_d3d12_gpu_agrees_with_the_software_device(self):
         """The scenes of the Vulkan test on Direct3D 12, without a window."""
         if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
-            self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
+            no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             proc = run_windows_program(build_d3d12_program(tmp, "LiveD3d12", LIVE_D3D12_SRC), tmp)
-        if "Direct3D 12 found no GPU" in proc.stderr:
-            self.skipTest(proc.stderr.strip())
+        needs_gpu(proc)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         device, *lines = without_layer(proc.stdout)
         print(device, file=sys.stderr)

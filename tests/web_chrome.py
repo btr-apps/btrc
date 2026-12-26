@@ -92,13 +92,13 @@ class Chrome:
         to_read, self.to = os.pipe()
         self.of, to_write = os.pipe()
         # Chrome reads the protocol from its file 3 and writes it to its file 4.
-        self.process = subprocess.Popen(
-            ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
-             "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
-             "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
-             "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
-            pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=open(Path(self.home) / "stderr", "wb"))
+        with open(Path(self.home) / "stderr", "wb") as errors:
+            self.process = subprocess.Popen(
+                ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
+                 "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
+                 "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
+                 "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
+                pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         os.close(to_read)
         os.close(to_write)
         self.session = ""

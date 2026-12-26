@@ -23,6 +23,14 @@ syntax idl_namespace;
 syntax idl_optional;
 @syntax("attribute", "readonly", "const", "inherit", "getter", "setter", "deleter", "stringifier")
 syntax idl_member_mod;
+@syntax("attribute")
+syntax idl_attribute;
+@syntax("readonly")
+syntax idl_readonly;
+@syntax("constructor")
+syntax idl_constructor;
+@syntax("undefined")
+syntax idl_nothing;
 @syntax("Promise")
 syntax idl_promise;
 @syntax("sequence", "FrozenArray", "ObservableArray")
@@ -71,11 +79,20 @@ typeMap w_bytestring;
 typeMap w_arraybuffer;
 @map(foreign = "Uint8Array", to = "MemoryRange<u8>")
 typeMap w_u8array;
+@map(foreign = "Uint8ClampedArray", to = "MemoryRange<u8>")
+typeMap w_u8clamped;
 @map(foreign = "Float32Array", to = "MemoryRange<f32>")
 typeMap w_f32array;
 @map(foreign = "Int32Array", to = "MemoryRange<i32>")
 typeMap w_i32array;
 
+// Everything in a page is a node, and what a node can do is spread over many interfaces that inherit from each other. They
+// have one class here, so that a button can be moved, watched and clicked without a cast.
+@map(pattern = "^(EventTarget|Node|Element|Document|HTML[A-Za-z]*Element)$", name = "Element", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", unify = "true")
+handle web_node;
+// An event says what it is by the listener that gets it.
+@map(pattern = "^([A-Z][A-Za-z]*)?Event$", name = "Event", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", unify = "true")
+handle web_event;
 // Web JS object handle pattern.
 @map(pattern = "^[A-Z][A-Za-z0-9_]*$", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", catchAll = "true")
 handle web_js_object;

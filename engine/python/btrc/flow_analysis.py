@@ -386,9 +386,9 @@ def root(place: Local | tuple) -> Local:
 
 def variable(core, include_weak: bool = False) -> Local | None:
     """The variable that an expression reads, if reading it is all the expression does."""
-    if isinstance(core, Core) and core.values and core.feature.annotation("lvalue") is not None:
-        if len(core.values) == 1 and type(core.values[0]) is Local:
-            return core.values[0] if include_weak or not core.values[0].weak else None
+    if (isinstance(core, Core) and len(core.values) == 1 and type(core.values[0]) is Local
+            and core.feature.annotation("lvalue") is not None and (include_weak or not core.values[0].weak)):
+        return core.values[0]
     return None
 
 
@@ -514,9 +514,8 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     leaves the function or enclosing loop, and `"any"` includes leaving an enclosing branch."""
     if isinstance(code, list):
         return any(ends(each, leaves) for each in code)
-    if leaves and (lv := code.feature.annotation("exits")) is not None:
-        if leaves == "any" or "loop" in lv.words():
-            return True
+    if leaves and (lv := code.feature.annotation("exits")) is not None and (leaves == "any" or "loop" in lv.words()):
+        return True
     if code.feature.handles is not None:
         _, g_idx, h_idx, c_idx = code.feature.handles
         cleanup = code.values[c_idx]

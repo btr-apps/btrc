@@ -31,7 +31,7 @@ DOES_NOT_WAIT = """
     posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags
     socket bind listen shutdown setsockopt getsockopt getsockname getpeername freeaddrinfo gai_strerror ioctlsocket
     WSAStartup WSACleanup
-    arc4random_buf BCryptGenRandom WebCrypto.getRandomValues
+    arc4random_buf BCryptGenRandom Crypto.getRandomValues
     proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap mach_port_deallocate task_info _NSGetExecutablePath
 
     GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
@@ -43,6 +43,7 @@ DOES_NOT_WAIT = """
     SetInformationJobObject TerminateJobObject TerminateProcess GetExitCodeProcess CreateToolhelp32Snapshot Process32FirstW
     Process32NextW GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode CreateFileMappingW MapViewOfFile
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
+    CertVerifyCertificateChainPolicy
 
     Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
@@ -60,7 +61,7 @@ SYSTEM = ("Interop", "System", "Net", "Crypto")
 SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|block|open|connect|accept|recv|send(?!Action)|flush|idle|acquire|"
                                  r"present|drain|poll|drawable$|compile(?!Options)|library(?!\.)|PipelineState(?=With)|Pipelines$|readPipe|writePipe", re.I)
 SOUNDS_ONLY = """
-    vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync vkGetPhysicalDeviceSurfacePresentModesKHR
+    vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
     NSSavePanel.beginSheetModalForWindow:completionHandler:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
