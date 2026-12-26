@@ -1,0 +1,121 @@
+//! What tests/test_audio_phones.py runs as a music app on an iPhone. Its song is a silent file. After AWAY the test puts the app away, and
+//! brings it back some seconds later. It writes its lines into the folder of its first argument, where the test reads them meanwhile.
+
+import AudioAwayPhone.RawApplication;
+import Library.Audio.Devices.{AudioEngine, AudioPlayer, AudioStream};
+import Library.Audio.NowPlaying.{NowPlaying, Track};
+import Library.Commands.Commands;
+import Library.Core.Concurrency.{MainQueue, Timer};
+import Library.Core.Time.Clock;
+import Library.System.File;
+import Library.UI.View.{UI, View, Window};
+
+const i64 LONGEST_WAIT = 60000000000;
+const i64 SECOND = 1000000000;
+
+/// Something that comes by itself, and what the app does after it.
+class Step {
+	const string what;
+	const Function<bool()> isSo;
+	const Function<void()> after;
+
+	Step(string what, Function<bool()> isSo, Function<void()> after) {
+		self.what = what;
+		self.isSo = isSo;
+		self.after = after;
+	}
+}
+
+/// Follows the song a hundred times a second. iOS lets an app that is put away and has no sound sleep, and this then sleeps too.
+class Listener implements IKeptByProgram {
+	private const string folder;
+	private const bool playsOn;
+	private const AudioPlayer song;
+	private const NowPlaying shown;
+	private const MainQueue<bool> ticks;
+	private const Timer clock;
+	private const Vector<Step> steps = [];
+	private string lines = "";
+	private i64 next = 0;
+	private i64 since = Clock.monotonicNanos();
+	private f64 place = 0.0;
+
+	Listener(string folder, bool playsOn, AudioPlayer song, NowPlaying shown) {
+		self.folder = folder;
+		self.playsOn = playsOn;
+		self.song = song;
+		self.shown = shown;
+		MainQueue<bool> ticks = MainQueue<bool>((_tick) => {
+			@weak(self)?.look();
+		});
+		MainSender<bool> sender = ticks.sender;
+		self.ticks = ticks;
+		self.clock = Timer(() => {
+			sender.send(true);
+		});
+		self.plan();
+		self.clock.setAfter(10000000);
+	}
+
+	private bool hasState(UIApplicationState wanted) {
+		UIApplication? app = UIApplication_sharedApplication();
+		return app != null && UIApplication_applicationState(app) == wanted;
+	}
+
+	private f64 moved { get => self.song.seconds.peek() - self.place; }
+
+	private bool isAfter(i64 nanos) {
+		return Clock.monotonicNanos() - self.since > nanos;
+	}
+
+	private string told { get => f"{self.song.isPlaying} {self.song.sound.state} '{self.song.failure}{self.shown.failure}'"; }
+
+	private void say(string line) {
+		self.lines = f"{self.lines}{line}\n";
+		File.writeText(f"{self.folder}/said", self.lines);
+	}
+
+	private void plan() {
+		self.wait("sound", () => self.hasState(UIApplicationStateActive()) && self.moved > 0.2, () => {
+			self.say("AWAY");
+		});
+		self.wait("the app put away", () => self.hasState(UIApplicationStateBackground()), () => {});
+		self.wait("the state of the sound while it is away", () => self.playsOn ? self.isAfter(3 * SECOND) : self.song.sound.state == AudioStreamState.Interrupted, () => {
+			self.say(f"away: {self.told}, goes on: {self.moved > 1.5}");
+		});
+		self.wait("the app brought back", () => self.hasState(UIApplicationStateActive()), () => {});
+		self.wait("sound after it came back", () => self.moved > 0.2, () => {
+			self.say(f"back: {self.told}");
+			exit(0);
+		});
+	}
+
+	private void wait(string what, Function<bool()> isSo, Function<void()> after) {
+		self.steps.push(Step(what, isSo, after));
+	}
+
+	private void look() {
+		Step step = self.steps[self.next];
+		if (step.isSo()) {
+			self.next += 1;
+			step.after();
+			self.since = Clock.monotonicNanos();
+			self.place = self.song.seconds.peek();
+		} else if (self.isAfter(LONGEST_WAIT)) {
+			self.say(f"it never came: {step.what}: {self.told}, moved {self.moved}");
+			exit(1);
+		}
+		self.clock.setAfter(10000000);
+	}
+}
+
+void main(Vector<string> args) {
+	AudioEngine audio = AudioEngine();
+	UI.run((commands) => {
+		AudioPlayer song = audio.openFile("song.wav");
+		NowPlaying shown = NowPlaying(commands, () => Track(song, "So What", artist = "Miles Davis"));
+		MainThread.keep(Listener(args[0], args[1] == "plays on", song, shown));
+		song.play();
+		return [UI.window("Audio away", 300, 300).body(UI.label(f"{song.isPlaying}"))];
+	});
+}
