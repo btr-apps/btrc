@@ -103,9 +103,7 @@ public class Redmond extends DrawnTheme {
 	private const Move knob = Move.along(0.367, Curve.bezier(0.1, 0.9, 0.2, 1.0));
 	private const Move travel = Move.along(0.25, Curve.bezier(0.55, 0.55, 0.0, 1.0));
 
-	/// The free font has the widths of the one in Windows, but its strong letters run a little wider.
-	private const Typeface regular = Typeface("Selawik", onWindows = "Segoe UI Variable");
-	private const Typeface strong = Typeface("Selawik", onWindows = "Segoe UI Variable", tracking = -0.0115);
+	private const Typeface sans = Typeface("Selawik", onWindows = "Segoe UI Variable");
 
 	public Redmond() {
 		super();
@@ -450,25 +448,25 @@ public class Redmond extends DrawnTheme {
 	/// Two weights, and the size makes the order. A line in a control is as high as the letters need.
 	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		if (role == Font.Caption || piece == Piece.Tooltip) {
-			return TextStyle(self.regular, 12.0, 16.0);
+			return TextStyle(self.sans, 12.0, 16.0);
 		}
 		if (piece == Piece.Badge) {
-			return TextStyle(self.regular, 11.0, 14.0);
+			return TextStyle(self.sans, 11.0, 14.0);
 		}
 		if (role == Font.Title && (piece == Piece.Dialog || part.place == Place.Dialog)) {
-			return TextStyle(self.strong, 20.0, 28.0, 600.0);
+			return TextStyle(self.sans, 20.0, 28.0, 600.0);
 		}
 		switch (role) {
 			case Font.LargeTitle:
-				return TextStyle(self.strong, 40.0, 52.0, 600.0);
+				return TextStyle(self.sans, 40.0, 52.0, 600.0);
 			case Font.Title:
-				return TextStyle(self.strong, 28.0, 36.0, 600.0);
+				return TextStyle(self.sans, 28.0, 36.0, 600.0);
 			case Font.Headline:
-				return TextStyle(self.strong, 20.0, 28.0, 600.0);
+				return TextStyle(self.sans, 20.0, 28.0, 600.0);
 			case Font.Subheadline:
-				return TextStyle(self.strong, 14.0, 20.0, 600.0);
+				return TextStyle(self.sans, 14.0, 20.0, 600.0);
 			default:
-				return piece == Piece.Header ? TextStyle(self.strong, 14.0, 20.0, 600.0) : TextStyle(self.regular, 14.0, 20.0);
+				return TextStyle(self.sans, 14.0, 20.0, piece == Piece.Header ? 600.0 : 400.0);
 		}
 	}
 
