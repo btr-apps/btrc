@@ -8,7 +8,7 @@ const i64 BODY_BYTES = 300000;
 const i64 UPLOAD_BYTES = 3000000;
 const i64 LETTERS = 26;
 
-string letters(i64 length) {
+public string letters(i64 length) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(length);
 	for (i64 i = 0; i < length; i += 1) {
 		bytes[i] = u8('a' + i % LETTERS);

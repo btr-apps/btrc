@@ -2,6 +2,7 @@
 // standards, in their own names. `Window` has what every script sees without naming an object.
 
 callback EventListener = undefined (Event event);
+callback PlainListener = undefined ();
 callback FrameRequestCallback = undefined (double time);
 callback PromiseCallback = undefined (Result value);
 
@@ -106,7 +107,7 @@ interface MessageChannel {
 [Exposed=*]
 interface MessagePort {
   undefined start();
-  undefined addEventListener(DOMString type, EventListener callback, boolean capture);
+  undefined addEventListener(DOMString type, PlainListener callback, boolean capture);
   undefined postMessage(long message);
 };
 
@@ -116,6 +117,12 @@ interface EventTarget {
   boolean dispatchEvent(Event event);
   undefined addEventListener(DOMString type, EventListener callback, boolean capture);
   undefined removeEventListener(DOMString type, EventListener callback, boolean capture);
+};
+
+// The same targets for a listener that only has to hear that something has happened. The program makes no object for such an event.
+[Exposed=*]
+interface PlainEventTarget {
+  undefined addEventListener(DOMString type, PlainListener callback, boolean capture);
 };
 
 [Exposed=Window]
@@ -195,6 +202,11 @@ interface Node {
   Element replaceChild(Element node, Element child);
 };
 
+[Exposed=*]
+interface DOMRect {
+  readonly attribute double width;
+};
+
 [Exposed=Window]
 interface Element {
   attribute DOMString id;
@@ -207,6 +219,7 @@ interface Element {
   Element? closest(DOMString selectors);
   Element? querySelector(DOMString selectors);
   boolean matches(DOMString selectors);
+  DOMRect getBoundingClientRect();
   readonly attribute Element? firstElementChild;
   readonly attribute Element? lastElementChild;
   readonly attribute Element? nextElementSibling;

@@ -12,11 +12,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests" / "packages")]
 
+from device import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from own import MARK, Own  # noqa: E402
 
 import shared_tools  # noqa: E402, F401
 
@@ -239,6 +242,84 @@ class TestRunner(unittest.TestCase):
     def test_a_name_that_no_test_has_fails(self):
         code, lines = self.run_tests("Right", "multiplies")
         self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (1, "0 passed, 0 failed,"))
+
+    def test_a_full_name_means_only_that_test(self):
+        code, lines = self.run_tests("Right", "Some.warns")  # and not Some.warnsAsItSays
+        self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (1, "0 passed, 1 failed,"))
+        code, lines = self.run_tests("Right", "Some.warnsA")
+        self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (0, "1 passed, 0 failed,"))
+
+
+class Owned(unittest.TestCase):
+    """The tools beside the packages delete and overwrite only what is in the folder that they own."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="btrc-own-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for file in ("library/Slot.btrc", "own/Some.btrc", "own/Inner/Other.btrc"):
+            (self.folder / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.folder / file).write_text("text")
+
+    def files(self) -> dict[str, str]:
+        return {str(each.relative_to(self.folder)): each.read_text() for each in self.folder.rglob("*") if each.is_file()}
+
+    def test_a_path_that_leads_elsewhere_is_refused(self):
+        (self.folder / "own/link.btrc").symlink_to(self.folder / "library/Slot.btrc")
+        (self.folder / "own/links").symlink_to(self.folder / "library")
+        (self.folder / "own/inside").symlink_to(self.folder / "own/Inner")
+        before, own = self.files(), Own(self.folder / "own")
+        elsewhere = ("../library/Slot.btrc", "Inner/../../library/Slot.btrc", "../library", "link.btrc", "links", "links/Slot.btrc",
+                     str(self.folder / "library/Slot.btrc"), "..", ".", "", "Inner/..", "/", "../own")
+        for path in elsewhere:
+            for change in (own.remove, lambda path: own.write(path, "new"), lambda path: own.copy(self.folder / "library", path)):
+                with self.subTest(path=path), self.assertRaises(PermissionError):
+                    change(path)
+        self.assertRaises(PermissionError, own.remove, "inside")
+        self.assertEqual(self.files(), before)
+
+    def test_what_is_in_the_folder_is_deleted_and_written(self):
+        own = Own(self.folder / "own")
+        own.remove("Some.btrc")
+        own.remove("Inner")
+        own.remove("NotThere.btrc")
+        own.write("Deep/New.btrc", "new")
+        own.copy(self.folder / "library", "Copy")
+        self.assertEqual(self.files(), {"library/Slot.btrc": "text", "own/Deep/New.btrc": "new", "own/Copy/Slot.btrc": "text"})
+
+    def test_a_named_folder_is_only_replaced_if_an_earlier_run_made_it(self):
+        before = self.files()
+        for folder in ("own", "library", "library/inside", "."):
+            with self.subTest(folder=folder), self.assertRaises(PermissionError):
+                Own.copied(self.folder / "library", self.folder / folder)
+        self.assertEqual(self.files(), before)
+        for _ in range(2):  # the second time in place of the first copy
+            Own.copied(self.folder / "library", self.folder / "copy").write("Slot.btrc", "changed")
+        self.assertEqual({**before, "copy/Slot.btrc": "changed", f"copy/{MARK}": ""}, self.files())
+
+    def test_an_error_in_a_library_deletes_nothing(self):
+        """The compile error names a file of the library, by a path that leads out of the package and out of its copy."""
+        store = self.folder / "store"
+        package = self.folder / "repository/tests/packages/Some"
+        for file in (package / "Some.btrc", self.folder / "repository/stdlib/Slot.btrc", store / "stdlib/Slot.btrc"):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("text")
+        before = self.files()
+
+        class Phone:
+            name, target = "phone", "ios"
+
+            def built(self, folder: Path) -> Path:
+                raise RuntimeError("../../../stdlib/Slot.btrc:3:1: error E0101: no such name\nSome.btrc:1:1: error E0102: another")
+
+        with mock.patch.dict(os.environ, {"BTRC_DEVICES_STORE": str(store)}), self.assertRaisesRegex(RuntimeError, "Slot.btrc:3:1: error E0101"):
+            build(Phone(), package)
+        self.assertEqual(self.files(), before)
+
+    def test_only_one_file_of_the_tools_deletes_or_overwrites(self):
+        for file in (ROOT / "tests/packages").glob("*.py"):
+            if file.name != "own.py":
+                self.assertNotRegex(file.read_text(), r"\bshutil\.\w+\(|\.(unlink|rmdir|write_text|write_bytes|rename|touch)\(|os\.(remove|unlink|rename|replace)\(", file.name)
 
 
 if __name__ == "__main__":

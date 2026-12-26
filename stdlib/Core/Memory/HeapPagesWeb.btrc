@@ -1,5 +1,5 @@
-//! HeapPages on the web: the memory that the heap gets from the page. A page takes none back, so what is given back here is
-//! used again. All of it is in whole chunks, and the free ones are in a list, in the order of their addresses.
+//! HeapPages on the web: the memory that the heap gets from the page. A page takes none back, so what is given back
+//! here is used again. All of it is in whole chunks, and the free ones are in a list, in the order of their addresses.
 
 import Library.Core.Memory.HeapUnit;
 import Library.Core.Memory.Memory;
@@ -12,7 +12,7 @@ const i64 SPAN_UNITS = 1024;
 const i64 SPANS = 16;
 /// A bit for each span that a chunk can give away. The first one describes the others.
 const u64 ALL_SPANS = 0xFFFE;
-/// How many units the heap of a thread has: 141, and one for each 256 bytes of the largest block that shares a span.
+/// How many units the heap of a thread has: 142, and one for each 256 bytes of the largest block that shares a span.
 const i64 HEAP_UNITS = 176;
 /// The memory of a large block is a multiple of a chunk.
 const u64 LARGE_BITS = CHUNK_BITS;
@@ -20,8 +20,8 @@ const u64 LARGE_BITS = CHUNK_BITS;
 /// Whether all memory from `reservePages` is zero.
 const bool PAGES_ARE_ZERO = false;
 
-/// The unit of the shared state that leads to the first free piece. Each piece begins with its number of bytes, and with a
-/// link to the next one.
+/// The unit of the shared state that leads to the first free piece. Each piece begins with its number of bytes, and
+/// with a link to the next one.
 const i64 FREE_PIECES = 15;
 
 /// `bytes` of memory, whole chunks, at a multiple of a chunk. It returns null if the page gives no more.

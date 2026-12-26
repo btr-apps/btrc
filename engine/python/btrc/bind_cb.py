@@ -79,11 +79,13 @@ def _objc_encoding(surf: Surface, what: str, result: str, params: list[dict]) ->
         codes.get(p["type"]) or codes.get(p["c_type"]) or pointer for p in params)
 
 
-def _effects(surf: Surface, kind: str, spec: dict) -> tuple[str, str]:
-    """What a closure promises, and what its end says, by the thread that C calls it on."""
+def _effects(surf: Surface, kind: str, spec: dict) -> tuple[str, dict[str, str]]:
+    """What a closure promises, and how its class says which thread C calls it on, and whether its end waits."""
     said = spec.get("thread", "")
     check_bind(bool(said) == bool(spec.get("realtime")), f"{kind} '{spec['name']}' {surf.main('thread')}")
-    return surf.part("thread", said or "realtime"), surf.part("cbEnd", said or "realtime")
+    waits, own = surf.part("cbEnd", said or "realtime"), surf.part("cbThread", said or "realtime")
+    return surf.part("thread", said or "realtime"), {
+        "waits": waits, "thread": own, "wait_flag": surf.part("wrapper", "trueBool" if waits else "zeroBool")}
 
 
 def _norm_closed(val, is_void: bool, surf: Surface) -> str:
@@ -208,8 +210,7 @@ def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> list[str]:
         what, cb, known, name, effects, "", "cb_handler", {"cbBlockCtx": "blk_ctx"} if is_block
         else {}, "staticTrampDecl" if no_ctx else "trampDecl", takes_context(cb))
     return [*blocks, surf.part("cb", "blkClass" if is_block else "cbStaticClass" if no_ctx else "cbClass").format(
-        name=name, fn_type=fn_type, tramp=f"_tramp_{name}", waits=waits,
-        rt_flag=surf.part("wrapper", "trueBool" if realtime else "zeroBool"))]
+        name=name, fn_type=fn_type, tramp=f"_tramp_{name}", **waits)]
 
 
 def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: RawUnit, called,
@@ -264,7 +265,7 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: Ra
         iids=", ".join(own_cp("Iid").format(bytes=parse_guid_bytes(each)) for each in spec.get("iids", ()))),
         cp("sinkClass").format(
             **{key: cp(key).format(parent=above.name) if above else "" for key in SINK_ABOVE}, name=name, params=params,
-            holder=holder, args=", ".join(fields), waits=waits, factory=factory, release=own_cp("Release"))]
+            holder=holder, args=", ".join(fields), **waits, factory=factory, release=own_cp("Release"))]
 
 
 def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedModule, unit: RawUnit) -> list[str]:

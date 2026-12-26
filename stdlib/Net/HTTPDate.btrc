@@ -1,0 +1,55 @@
+//! HTTPDate: times as HTTP writes them (RFC 9110, 5.6.7), such as `Sun, 06 Nov 1994 08:49:37 GMT`.
+
+import Library.Core.Text.UTF8;
+import Library.Core.Time.{Clock, DateTime};
+
+/// How long such a text always is.
+const i64 HTTP_DATE_BYTES = 29;
+const i64 SECONDS_PER_DAY = 86400;
+const string HTTP_WEEKDAYS = "ThuFriSatSunMonTueWed";
+const string HTTP_MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+
+/// The time in the `Date` header of a server's answers, which is written anew once a second and allocates nothing.
+class HTTPDate {
+	private i64 second = -1;
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(HTTP_DATE_BYTES);
+
+	HTTPDate() {}
+
+	/// The text for now, which holds until the next call.
+	const MemoryRange<u8> now() {
+		i64 second = Clock.unixSeconds();
+		if (second != self.second) {
+			self.second = second;
+			HTTPDate.write(second, self.bytes);
+		}
+		return self.bytes;
+	}
+
+	static string text(i64 unixSeconds) {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(HTTP_DATE_BYTES);
+		HTTPDate.write(unixSeconds, bytes);
+		return UTF8.decodeLossy(bytes);
+	}
+
+	private static void write(i64 unixSeconds, MemoryRange<u8> into) {
+		DateTime time = DateTime.fromUnixSeconds(Math.max(unixSeconds, 0));
+		i64 weekday = (Math.max(unixSeconds, 0) / SECONDS_PER_DAY) % 7;
+		"Thu, 00 Jan 0000 00:00:00 GMT".copyIntoRange(into);
+		for (i64 i = 0; i < 3; i += 1) {
+			into[i] = HTTP_WEEKDAYS.byteAt(weekday * 3 + i);
+			into[8 + i] = HTTP_MONTHS.byteAt((time.month - 1) * 3 + i);
+		}
+		HTTPDate.writeTwo(into, 5, time.day);
+		HTTPDate.writeTwo(into, 12, time.year / 100);
+		HTTPDate.writeTwo(into, 14, time.year % 100);
+		HTTPDate.writeTwo(into, 17, time.hour);
+		HTTPDate.writeTwo(into, 20, time.minute);
+		HTTPDate.writeTwo(into, 23, time.second);
+	}
+
+	private static void writeTwo(MemoryRange<u8> into, i64 at, i64 number) {
+		into[at] = u8('0' + number / 10 % 10);
+		into[at + 1] = u8('0' + number % 10);
+	}
+}

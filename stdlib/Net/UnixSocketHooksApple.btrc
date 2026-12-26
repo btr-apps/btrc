@@ -1,4 +1,4 @@
-//! UnixOSApple: writing to a Unix socket on Apple's systems without a `SIGPIPE` if the peer has gone: the socket's `SO_NOSIGPIPE` turns it off.
+//! UnixSocketHooksApple: writing to a Unix socket on Apple's systems without a `SIGPIPE` if the peer has gone: the socket's `SO_NOSIGPIPE` turns it off.
 
 import Library.Net.RawAppleSock;
 import Library.Net.RawUnixSock;

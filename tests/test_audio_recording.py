@@ -25,6 +25,7 @@ from tests.test_audio_engine import PROGRAM, STORE, EngineProgram  # noqa: E402
 RECORDING = """
 import Library.Audio.{AudioReader, SampleFormat};
 import Library.Audio.Devices.{AudioFileBytes, AudioRecorder, AudioSystemEvents, SoundTape};
+import Library.Core.Concurrency.Thread;
 import Library.Core.Text.ConsoleOutput;
 import Library.System.{Directory, File};
 
@@ -169,29 +170,43 @@ void main() {
 
     def test_silence_takes_the_place_of_sound_that_the_disk_was_too_slow_for(self):
         lines = self.record("""
-void main() {
+/// Records while the disk is too slow, and prints whether the file is as long as the take says, and what it has.
+void recordLate(bool stopsMeanwhile) {
 	string path = f"{Directory.makeTempDir()}/late.wav";
 	VirtualAudioBackend devices = numberedDevices();
 	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
 	AudioRecorder take = audio.recordFile(path);
 	until(devices, "a second", () => take.seconds > 1.0);
-	// Every thread of the pool gets a job that takes until `free` is set, as if each waited for a disk.
+	// Every thread of the pool gets a job that takes until `free` is set, as if each waited for a disk. The recorder's jobs are done
+	// before that: as long as one still runs, it could write some of the sound.
 	Atomic<bool> free = Atomic<bool>(false);
+	Atomic<i64> held = Atomic<i64>(0);
 	JobQueue<i64> others = JobQueue<i64>(JobGroup(), 256, (i64 number, RunningJob job) => {
+		held.add(1);
 		while (!free.get()) { Clock.sleepNanos(1000000); }
 	});
 	for (i64 i = 0; i < 256; i += 1) { others.add(i, JobPriority.Critical); }
+	while (held.get() < Math.max(1, Thread.cpuCount() - 1)) { Clock.sleepNanos(1000000); }
 	devices.run(10.0);
+	if (stopsMeanwhile) { take.stop(); }
 	free.set(true);
-	until(devices, "what comes after it", () => take.seconds > 12.0);
-	take.stop();
+	if (!stopsMeanwhile) {
+		until(devices, "what comes after it", () => take.seconds > 12.0);
+		take.stop();
+	}
 	until(devices, "the file", () => take.isSaved);
-	Console.print(f"{take.gaps} {f64(framesOf(path)) / 48000.0 == take.seconds}");
+	Console.print(f"{take.gaps} {f64(framesOf(path)) / 48000.0 == take.seconds} {take.seconds > 11.0}");
 	Console.print(contentOf(path));
 }
+
+void main() {
+	recordLate(false);
+	recordLate(true);
+}
 """)
-        self.assertEqual(lines[0], "1 true")
-        self.assertRegex(lines[1], r"^48000 2 [1-9][0-9]* silent 0 wrong$")
+        self.assertEqual(lines[::2], ["1 true true", "1 true true"])
+        for said in lines[1::2]:
+            self.assertRegex(said, r"^48000 2 [1-9][0-9]* silent 0 wrong$")
 
     def test_a_recording_that_cant_be_or_ends_with_something_else_says_so(self):
         lines = self.record("""

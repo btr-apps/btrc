@@ -1,0 +1,530 @@
+//! HTTP1Session: the server's side of HTTP/1.1 (RFC 9112), over the bytes of one connection.
+
+import Library.Core.Bytes.{ASCII, ByteQueue};
+import Library.Core.Time.Duration;
+import Library.Net.HTTP;
+import Library.Net.HTTP2Frames;
+import Library.Net.HTTP2ServerSession;
+import Library.Net.HTTPAnswer;
+import Library.Net.HTTPBodyDecoder;
+import Library.Net.HTTPDate;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPReader;
+import Library.Net.HTTPServerExchange;
+import Library.Net.HTTPService;
+import Library.Net.HTTPStatus;
+import Library.Net.HTTPWire;
+import Library.Net.WebSocket;
+import Library.System.Poller;
+
+/// After this long without an event a stream gets an empty line, which shows whether the client is still there.
+const i64 HTTP_EVENTS_NANOS = 15000000000;
+const string HTTP_EVENTS_SIGN = ":\n\n";
+/// The most bytes of an event stream that go into one chunk.
+const i64 HTTP_CHUNK_BYTES = 16384;
+/// Room for the size of a chunk, its two line ends and the last chunk of all.
+const i64 HTTP_CHUNK_FRAME_BYTES = 32;
+
+/// Where a connection is in its requests.
+enum HTTP1Step : i32 { Head = 0, Body = 1, Waiting = 2, Sending = 3, Events = 4, Over = 5 }
+
+/// Reads one request after the other, has it answered and writes the answer. Requests that a client sends without waiting for the answers are
+/// answered in their order.
+class HTTP1Session implements IHTTPSession {
+	private const HTTPService service;
+	private const PollPlace place;
+	private const HTTPPeer client;
+	private const HTTPServerExchange exchange;
+	private const HTTPBodyDecoder decoder = HTTPBodyDecoder();
+	private const HTTPDate date = HTTPDate();
+	private HTTP1Step step = HTTP1Step.Head;
+	/// Whether the connection takes another request after this one.
+	private bool keepsOpen = true;
+	private bool isStopping = false;
+	/// Whether no request has come yet.
+	private bool isFirst = true;
+	/// Whether the request came with HTTP/1.1 rather than 1.0.
+	private bool isNew = true;
+	/// What of the answer's body is still to be sent.
+	private MemoryRange<u8> left = MemoryRange.allocate<u8>(0);
+	private HTTPFileBody? file = null;
+	/// When the connection became idle, or when its first bytes of a request came, or when the app got the request.
+	private i64 since;
+	private bool hasBytes = true;
+	private HTTPPace pace = HTTPPace();
+	private HTTPOutboxReader? events = null;
+	private IHTTPSession? successor = null;
+
+	HTTP1Session(HTTPService service, PollPlace place, HTTPPeer client, i64 now) {
+		self.service = service;
+		self.place = place;
+		self.client = client;
+		self.exchange = HTTPServerExchange(service, place);
+		self.since = now;
+	}
+
+	public bool wantsInput() {
+		return self.step == HTTP1Step.Head || self.step == HTTP1Step.Body || self.step == HTTP1Step.Events;
+	}
+
+	public bool isIdle() {
+		HTTPOutboxReader? events = self.events;
+		return self.step == HTTP1Step.Head || (self.step == HTTP1Step.Events && events != null && events.left == 0);
+	}
+
+	public bool isOver() {
+		return self.step == HTTP1Step.Over;
+	}
+
+	public IHTTPSession? next() {
+		return self.successor;
+	}
+
+	public i64? deadline() {
+		HTTPServerLimits limits = self.service.limits;
+		switch (self.step) {
+			case HTTP1Step.Head:
+				return after(self.since, self.hasBytes ? limits.headerTimeoutMs : limits.idleTimeoutMs);
+			case HTTP1Step.Body:
+				return self.pace.deadline(limits.minBytesPerSecond);
+			case HTTP1Step.Waiting:
+				return after(self.since, limits.answerTimeoutMs);
+			case HTTP1Step.Events:
+				return self.since + HTTP_EVENTS_NANOS;
+			case HTTP1Step.Sending, HTTP1Step.Over:
+				return null;
+		}
+	}
+
+	public void goOn(HTTPWire wire, i64 now) {
+		bool goesOn = true;
+		while (goesOn) {
+			switch (self.step) {
+				case HTTP1Step.Head:
+					goesOn = self.readHead(wire, now);
+				case HTTP1Step.Body:
+					goesOn = self.readBody(wire, now);
+				case HTTP1Step.Waiting:
+					self.exchange.lookForAnswer();
+					goesOn = self.exchange.step != HTTPExchangeStep.Waiting;
+					if (goesOn) {
+						self.startAnswer(wire, now);
+					}
+				case HTTP1Step.Sending:
+					goesOn = self.sendBody(wire, now);
+				case HTTP1Step.Events:
+					goesOn = self.sendEvents(wire, now);
+				case HTTP1Step.Over:
+					goesOn = false;
+			}
+		}
+	}
+
+	/// Reads the first line and the headers of the next request, once they are there in full.
+	private bool readHead(HTTPWire wire, i64 now) {
+		ByteQueue input = wire.input;
+		if (wire.output.length >= WIRE_OUTPUT_BYTES) {
+			return false;
+		}
+		// A few old programs send an empty line after a body.
+		while (input.length >= 2 && input.waiting(2)[0] == '\r' && input.waiting(2)[1] == '\n') {
+			input.drop(2);
+		}
+		i64? length = input.find("\r\n\r\n");
+		if ((length || input.length) > self.service.limits.maxHeaderBytes) {
+			self.refuse(431, "the headers are too long", wire, now);
+			return true;
+		}
+		if (self.isFirst && length != null && isText(input.waiting(length), H2_FIRST_LINE)) {
+			// The client knows that this server speaks HTTP/2, and begins with it at once (RFC 9113, 3.3).
+			HTTP2ServerSession next = HTTP2ServerSession(self.service, self.place, self.client, now);
+			if (self.isStopping) {
+				next.stop();
+			}
+			self.successor = next;
+			self.step = HTTP1Step.Over;
+			return true;
+		}
+		if (length == null) {
+			if (wire.inputEnded || (self.isStopping && input.isEmpty)) {
+				self.step = HTTP1Step.Over;
+			} else if (!self.hasBytes && !input.isEmpty) {
+				self.hasBytes = true;
+				self.since = now;
+			}
+			return false;
+		}
+		self.isFirst = false;
+		try {
+			MemoryRange<u8> head = input.take(length + 4).sliceTo(length);
+			self.readRequestLine(head.sliceTo(HTTPReader.lineLength(head)));
+			HTTPHeaders headers = self.exchange.request.headers;
+			HTTPReader.readHeaders(head, headers, false);
+			if (headers.length > self.service.limits.maxHeaders) {
+				throw HTTPError(431, "too many headers");
+			}
+			self.service.checkHost(headers, self.isNew);
+			self.keepsOpen = !self.isStopping && (self.isNew ? !headers.lists("Connection", "close") : headers.lists("Connection", "keep-alive"));
+			i64? bodyLength = self.bodyLength(headers);
+			self.exchange.begin(bodyLength);
+			self.decoder.start(bodyLength);
+			self.pace.start(now);
+			self.step = HTTP1Step.Body;
+			if (self.exchange.step == HTTPExchangeStep.Body && !self.decoder.isOver && input.isEmpty && self.isNew && headers.has("Expect")) {
+				if (!headers.lists("Expect", "100-continue")) {
+					throw HTTPError(417);
+				}
+				pushText(wire.output, "HTTP/1.1 100 Continue\r\n\r\n");
+			}
+		} catch (HTTPError e) {
+			self.refuse(e.statusCode, e.message(), wire, now);
+		} catch (FormatError e) {
+			self.refuse(HTTP_STATUS_BAD_REQUEST, e.message(), wire, now);
+		}
+		return true;
+	}
+
+	/// Reads the method, the target and the version. A target with the name of a server in front, which every server has to understand, is
+	/// taken without that.
+	private void readRequestLine(const MemoryRange<u8> line) {
+		i64 first = line.indexOf(' ');
+		i64 second = first < 0 ? -1 : line.indexOf(' ', first + 1);
+		if (first <= 0 || second <= first + 1) {
+			throw FormatError("the first line of the request makes no sense");
+		}
+		const MemoryRange<u8> version = line.sliceFrom(second + 1);
+		self.isNew = isText(version, "HTTP/1.1");
+		if (!self.isNew && !isText(version, "HTTP/1.0")) {
+			throw HTTPError(version.length == 8 && isText(version.sliceTo(5), "HTTP/") ? 505 : HTTP_STATUS_BAD_REQUEST);
+		}
+		HTTPMethod? method = httpMethodOf(line.sliceTo(first));
+		if (method == null || method == HTTPMethod.Connect || method == HTTPMethod.Trace) {
+			throw HTTPError(501);
+		}
+		const MemoryRange<u8> target = line.subrange(first + 1, second - first - 1);
+		checkTarget(target, method);
+		self.exchange.startOver(method, self.isNew ? "HTTP/1.1" : "HTTP/1.0", withoutServer(target), self.client);
+	}
+
+	/// How long the body is, or null for a chunked one. What another reader might understand differently is refused.
+	private i64? bodyLength(HTTPHeaders headers) {
+		i64 count = headers.count("Content-Length");
+		if (headers.has("Transfer-Encoding")) {
+			if (count > 0 || !self.isNew) {
+				throw FormatError("a request has a Transfer-Encoding next to a Content-Length or in HTTP/1.0");
+			}
+			try {
+				validateChunked(headers);
+			} catch (FormatError e) {
+				throw HTTPError(501, "this server knows no Transfer-Encoding but chunked");
+			}
+			return null;
+		}
+		MemoryRange<u8>? text = headers.bytesOf("Content-Length");
+		if (text == null) {
+			return 0;
+		}
+		if (count > 1) {
+			throw FormatError("a request has more than one Content-Length");
+		}
+		return decimalLength(text);
+	}
+
+	private bool readBody(HTTPWire wire, i64 now) {
+		HTTPServerExchange exchange = self.exchange;
+		try {
+			if (exchange.step == HTTPExchangeStep.Body && !self.decoder.isOver && !exchange.takesPieces && self.decoder.fits(wire.input)) {
+				// The app gets a small body where it is, once all of it is there.
+				self.pace.set(wire.input.length);
+				if (!wire.inputEnded && !self.decoder.isWhole(wire.input)) {
+					return false;
+				}
+				if (self.decoder.isWhole(wire.input)) {
+					exchange.finish(self.decoder.next(wire.input));
+				}
+			}
+			while (exchange.step == HTTPExchangeStep.Body && !self.decoder.isOver) {
+				MemoryRange<u8>? bytes = self.decoder.next(wire.input);
+				if (bytes != null) {
+					self.pace.add(bytes.length);
+					exchange.receive(bytes);
+				} else if (!self.decoder.isOver) {
+					if (wire.inputEnded) {
+						self.step = HTTP1Step.Over;
+						exchange.end();
+					}
+					return false;
+				}
+			}
+			if (exchange.step == HTTPExchangeStep.Body) {
+				exchange.finish(null);
+			}
+		} catch (FormatError e) {
+			self.refuse(HTTP_STATUS_BAD_REQUEST, e.message(), wire, now);
+			return true;
+		}
+		if (exchange.step == HTTPExchangeStep.Waiting) {
+			self.step = HTTP1Step.Waiting;
+			self.since = now;
+			return true;
+		}
+		// An answer before the end of the body: whatever still comes isn't read as the next request.
+		self.keepsOpen = self.keepsOpen && self.decoder.isOver;
+		self.startAnswer(wire, now);
+		return true;
+	}
+
+	/// Answers a request that makes no sense or asks for too much, after which nobody can say where the next one begins.
+	private void refuse(i32 statusCode, string text, HTTPWire wire, i64 now) {
+		self.keepsOpen = false;
+		self.exchange.answer(HTTPResponse.withText(statusCode, text));
+		self.startAnswer(wire, now);
+	}
+
+	/// Writes the first line and the headers of the answer.
+	private void startAnswer(HTTPWire wire, i64 now) {
+		HTTPResponse? response = self.exchange.response;
+		if (response == null) {
+			self.step = HTTP1Step.Over;
+			return;
+		}
+		ByteQueue output = wire.output;
+		bool isEvents = self.exchange.step == HTTPExchangeStep.Events;
+		bool isSocket = self.exchange.step == HTTPExchangeStep.Socket;
+		bool hasBody = response.statusCode != HTTP_STATUS_NO_CONTENT && response.statusCode != HTTP_STATUS_NOT_MODIFIED && !isSocket;
+		if (isEvents && !self.isNew) {
+			self.keepsOpen = false;
+		}
+		pushText(output, "HTTP/1.1 ");
+		pushNumber(output, i64(response.statusCode));
+		pushText(output, " ");
+		pushText(output, HTTPStatus.reasonPhrase(response.statusCode));
+		pushText(output, "\r\nDate: ");
+		output.push(self.date.now());
+		pushText(output, "\r\n");
+		HTTPHeaders headers = response.headers;
+		for (i64 i = 0; i < headers.length; i += 1) {
+			MemoryRange<u8> name = headers.nameAt(i);
+			// How the message is framed and what becomes of the connection is up to this class.
+			if (isTextIgnoringCase(name, "Content-Length") || isTextIgnoringCase(name, "Transfer-Encoding") || (isTextIgnoringCase(name, "Connection") && !isSocket)) {
+				continue;
+			}
+			output.push(name);
+			pushText(output, ": ");
+			output.push(headers.valueAt(i));
+			pushText(output, "\r\n");
+		}
+		HTTPFileBody? file = response.file;
+		if (isEvents) {
+			pushText(output, self.isNew ? "Transfer-Encoding: chunked\r\n" : "");
+		} else if (hasBody) {
+			pushText(output, "Content-Length: ");
+			pushNumber(output, file == null ? response.body.length : file.left);
+			pushText(output, "\r\n");
+		}
+		if (!self.keepsOpen && !isSocket) {
+			pushText(output, "Connection: close\r\n");
+		} else if (!self.isNew) {
+			pushText(output, "Connection: keep-alive\r\n");
+		}
+		pushText(output, "\r\n");
+		bool sendsBody = hasBody && self.exchange.request.method != HTTPMethod.Head;
+		self.file = sendsBody ? file : null;
+		self.left = sendsBody && file == null ? response.body : response.body.sliceTo(0);
+		self.step = isEvents && sendsBody ? HTTP1Step.Events : HTTP1Step.Sending;
+		self.since = now;
+		WebSocketListener? listener = self.exchange.listener;
+		HTTPOutbox? outbox = self.exchange.outbox;
+		if (self.step == HTTP1Step.Events && outbox != null) {
+			self.events = HTTPOutboxReader(outbox);
+		}
+		if (isSocket && listener != null && outbox != null) {
+			self.successor = WebSocketSession(outbox, listener, true, self.service.limits.maxMessageBytes, now);
+			self.exchange.end();
+			self.step = HTTP1Step.Over;
+		}
+	}
+
+	/// Puts as much of the body into the output as there is room for.
+	private bool sendBody(HTTPWire wire, i64 now) {
+		HTTPFileBody? file = self.file;
+		while (file != null && file.left > 0 && wire.outputRoom() > 0) {
+			try {
+				i64 count = Math.min(file.left, wire.outputRoom());
+				wire.output.keep(file.read(wire.output.room(count).sliceTo(count)));
+			} catch (IError e) {
+				// The client has half of the body. That it's cut off shows by its length.
+				self.service.failure(self.exchange.request, e);
+				self.exchange.end();
+				self.file = null;
+				self.step = HTTP1Step.Over;
+				return false;
+			}
+		}
+		i64 count = Math.min(self.left.length, wire.outputRoom());
+		wire.output.push(self.left.sliceTo(count));
+		self.left = self.left.sliceFrom(count);
+		if (!self.left.isEmpty || (file != null && file.left > 0)) {
+			return false;
+		}
+		self.file = null;
+		self.exchange.end();
+		self.since = now;
+		self.hasBytes = false;
+		self.step = self.keepsOpen ? HTTP1Step.Head : HTTP1Step.Over;
+		return self.keepsOpen;
+	}
+
+	/// Puts the next event into the output, or as much of it as fits, in a chunk of its own.
+	private bool sendEvents(HTTPWire wire, i64 now) {
+		HTTPOutboxReader? events = self.events;
+		if (events == null || wire.inputEnded || events.outbox.isFull) {
+			self.endEvents();
+			return false;
+		}
+		// Whether all has gone is asked before the next message is taken: another thread can add one in between.
+		if (events.isOver || (self.isStopping && events.left == 0)) {
+			if (self.isNew) {
+				pushText(wire.output, "0\r\n\r\n");
+			}
+			self.endEvents();
+			return false;
+		}
+		i64 room = Math.min(HTTP_CHUNK_BYTES, wire.outputRoom() - HTTP_CHUNK_FRAME_BYTES);
+		if (room <= 0 || (events.left == 0 && events.begin() == null)) {
+			return false;
+		}
+		self.startChunk(wire.output, Math.min(room, events.left));
+		events.moveTo(wire.output, room);
+		self.endChunk(wire.output);
+		self.since = now;
+		return true;
+	}
+
+	private void startChunk(ByteQueue output, i64 count) {
+		if (self.isNew) {
+			pushHexNumber(output, count);
+			pushText(output, "\r\n");
+		}
+	}
+
+	private void endChunk(ByteQueue output) {
+		if (self.isNew) {
+			pushText(output, "\r\n");
+		}
+	}
+
+	private void endEvents() {
+		self.events = null;
+		self.exchange.end();
+		self.step = HTTP1Step.Over;
+	}
+
+	public void onLate(HTTPWire wire, i64 now) {
+		switch (self.step) {
+			case HTTP1Step.Head:
+				if (wire.input.isEmpty) {
+					self.step = HTTP1Step.Over;
+				} else {
+					self.refuse(408, "the headers took too long", wire, now);
+				}
+			case HTTP1Step.Body:
+				self.refuse(408, "the body comes too slowly", wire, now);
+			case HTTP1Step.Waiting:
+				self.exchange.fail(HTTPError(504));
+				self.startAnswer(wire, now);
+			case HTTP1Step.Events:
+				self.startChunk(wire.output, HTTP_EVENTS_SIGN.length);
+				pushText(wire.output, HTTP_EVENTS_SIGN);
+				self.endChunk(wire.output);
+				self.since = now;
+			case HTTP1Step.Sending, HTTP1Step.Over:
+				return;
+		}
+	}
+
+	public void stop() {
+		self.isStopping = true;
+		self.keepsOpen = false;
+	}
+
+	public void onEnd() {
+		self.exchange.end();
+		self.file = null;
+		self.step = HTTP1Step.Over;
+	}
+}
+
+/// The time `timeoutMs` after `since`, or null for no limit.
+i64? after(i64 since, i32? timeoutMs) {
+	return timeoutMs == null ? null : since + i64(timeoutMs) * NANOS_PER_MILLI;
+}
+
+/// Checks the target of a request: a path, `*` for OPTIONS, or an address with the name of a server.
+void checkTarget(const MemoryRange<u8> target, HTTPMethod method) {
+	for (i64 i = 0; i < target.length; i += 1) {
+		if (target[i] <= ' ' || target[i] == ASCII_DEL || target[i] == '#') {
+			throw FormatError("the target of a request has something in it that doesn't belong there");
+		}
+	}
+	bool isStar = target.length == 1 && target[0] == '*' && method == HTTPMethod.Options;
+	if (target.isEmpty || (withoutServer(target)[0] != '/' && !isStar)) {
+		throw FormatError("the target of a request has to be a path");
+	}
+}
+
+/// The path of a target such as `http://example.org/path`, or the target itself if it doesn't begin like that.
+const MemoryRange<u8> withoutServer(const MemoryRange<u8> target) {
+	i64 start = target.length > 7 && isTextIgnoringCase(target.sliceTo(7), "http://") ? 7 : target.length > 8 && isTextIgnoringCase(target.sliceTo(8), "https://") ? 8 : 0;
+	if (start == 0) {
+		return target;
+	}
+	i64 slash = target.indexOf('/', start);
+	return slash < 0 ? target : target.sliceFrom(slash);
+}
+
+/// The number that `text` writes in decimal digits and nothing else.
+i64 decimalLength(const MemoryRange<u8> text) {
+	i64 number = 0;
+	for (i64 i = 0; i < text.length; i += 1) {
+		if (!ASCII.isDigit(text[i]) || number > (I64_MAX - 9) / 10) {
+			throw FormatError("the Content-Length isn't a number");
+		}
+		number = number * 10 + i64(text[i] - '0');
+	}
+	if (text.isEmpty) {
+		throw FormatError("the Content-Length is empty");
+	}
+	return number;
+}
+
+/// Adds `text` to `output` without making a copy of it first.
+void pushText(ByteQueue output, string text) {
+	text.copyIntoRange(output.room(text.length));
+	output.keep(text.length);
+}
+
+/// Adds `number`, which isn't negative, in decimal digits.
+void pushNumber(ByteQueue output, i64 number) {
+	pushDigits(output, number, 10);
+}
+
+void pushHexNumber(ByteQueue output, i64 number) {
+	pushDigits(output, number, 16);
+}
+
+void pushDigits(ByteQueue output, i64 number, i64 base) {
+	i64 count = 1;
+	i64 rest = number / base;
+	while (rest > 0) {
+		count += 1;
+		rest /= base;
+	}
+	MemoryRange<u8> room = output.room(count);
+	rest = number;
+	for (i64 i = count - 1; i >= 0; i -= 1) {
+		room[i] = "0123456789abcdef".byteAt(rest % base);
+		rest /= base;
+	}
+	output.keep(count);
+}
