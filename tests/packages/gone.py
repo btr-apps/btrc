@@ -219,7 +219,10 @@ def settled(folder: Path, ours: str, names: list[str]) -> bool:
 
 
 def forget(folder: Path, tests: set[str]) -> None:
-    """Takes the lines of these tests out of all notes."""
+    """Takes the lines of these tests out of all notes. The notes of a package go if they say nothing more."""
     for path in [folder / "notes.toml", *folder.glob("*/notes.toml")]:
-        lines = path.read_text().splitlines(keepends=True)
-        Own(folder).write(path, "".join(line for line in lines if not (line.startswith('"') and line.split('"')[1] in tests)))
+        lines = [line for line in path.read_text().splitlines(keepends=True) if not (line.startswith('"') and line.split('"')[1] in tests)]
+        if path.parent == folder or any(line.strip() and not line.startswith("[") for line in lines):
+            Own(folder).write(path, "".join(lines))
+        else:
+            Own(folder).remove(path)
