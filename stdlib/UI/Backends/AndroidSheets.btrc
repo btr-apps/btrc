@@ -80,7 +80,9 @@ class AndroidSheet {
 
 	@noThrow private void leave() {
 		@ui Function<void()> dismiss = self.dismiss;
-		quietly(dismiss);
+		try {
+			dismiss();
+		} catch (IError ignored) {}
 	}
 
 	/// Puts the view at `place` of the window, in pixels. A sheet that is on its way goes there.
@@ -145,10 +147,10 @@ class AndroidSheet {
 	@noThrow private void rest() {
 		self.isComing = false;
 		if (!self.isShown) {
-			quietly(() => {
+			try {
 				View_setVisibility(self.view, INVISIBLE());
 				View_setVisibility(self.shade, INVISIBLE());
-			});
+			} catch (IError ignored) {}
 		}
 	}
 
@@ -222,55 +224,68 @@ void takeOut(AndroidView view) {
 	}
 }
 
+/// A sheet with the node that it shows. The one that takes it out of the map closes it.
+struct SheetPeer {
+	const AndroidSheet sheet;
+
+	@noThrow SheetPeer(@closes AndroidSheet sheet) {
+		self.sheet = sheet;
+	}
+}
+
 /// The sheets of a window.
 class AndroidSheets {
-	private HandleMap<View, AndroidSheet> open = HandleMap<View, AndroidSheet>();
+	private HandleMap<View, SheetPeer> open = HandleMap<View, SheetPeer>();
 
 	@noThrow bool has(Handle<View> popover) {
-		return self.open[popover] != null;
+		return self.open.has(popover);
 	}
 
 	void begin(Handle<View> popover, AndroidView view, AndroidView root, AndroidLook look, @ui Function<void()> dismiss) {
-		self.open[popover] = AndroidSheet(view, root, look, dismiss);
+		self.open[popover] = SheetPeer(AndroidSheet(view, root, look, dismiss));
 	}
 
 	@noThrow void end(Handle<View> popover) {
-		AndroidSheet? sheet = self.open.remove(popover);
-		sheet?.close();
+		SheetPeer? peer = self.open.remove(popover);
+		if (peer != null) {
+			peer.sheet.close();
+		}
 	}
 
 	/// Puts `popover` at `rect` of a window that is `below` pixels high. Its ground goes on below the edge of the window, so nobody sees
 	/// its lower corners, and it's behind the bars of the system too. False if it's no sheet.
 	bool place(Handle<View> popover, Rect rect, f64 below, f64 corner, f64 density) {
-		AndroidSheet? sheet = self.open[popover];
-		if (sheet == null) {
+		SheetPeer? peer = self.open[popover];
+		if (peer == null) {
 			return false;
 		}
 		f64 left = Math.round(rect.x * density);
 		f64 top = Math.round(rect.y * density);
-		sheet.setPlace(Rect(left, top, Math.round(rect.right * density) - left, Math.max(below, Math.round(rect.bottom * density)) - top + Math.ceil(corner * density)));
+		peer.sheet.setPlace(Rect(left, top, Math.round(rect.right * density) - left, Math.max(below, Math.round(rect.bottom * density)) - top + Math.ceil(corner * density)));
 		return true;
 	}
 
 	bool pull(Handle<View> popover, MotionEvent event) {
-		AndroidSheet? sheet = self.open[popover];
-		return sheet != null && sheet.pull(event);
+		SheetPeer? peer = self.open[popover];
+		return peer != null && peer.sheet.pull(event);
 	}
 
 	/// Opens and closes the sheets, as `isShown` says, once all views have their places.
 	void follow(@ui Function<bool(Handle<View>)> isShown) {
 		for (i64 slot = 0; slot < self.open.slotCount; slot += 1) {
 			Handle<View> popover = self.open.handleAt(slot);
-			AndroidSheet? sheet = self.open[popover];
-			if (sheet != null) {
-				sheet.setShown(isShown(popover));
+			SheetPeer? peer = self.open[popover];
+			if (peer != null) {
+				peer.sheet.setShown(isShown(popover));
 			}
 		}
 	}
 
 	@noThrow void clear() {
-		for sheet in self.open.slots {
-			sheet?.close();
+		for peer in self.open.slots {
+			if (peer != null) {
+				peer.sheet.close();
+			}
 		}
 		self.open.clear();
 	}

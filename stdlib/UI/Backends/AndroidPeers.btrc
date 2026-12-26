@@ -1,10 +1,10 @@
 //! AndroidPeers: what `AndroidBackend` keeps for each node.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidEvents, AndroidLook, AndroidPainter};
+import Library.UI.Backends.{AndroidControls, AndroidEvents, AndroidLook, AndroidPainter};
 import Library.UI.ControlCatalog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
@@ -176,10 +176,47 @@ struct NodePlace {
 	const Rect? rect;
 	/// Where its view is in the view around it, in whole pixels. A row that scrolls with its list keeps it.
 	const Rect? frame;
+	/// How far from there it is seen while it moves to its place, in points.
+	const Point shift;
 
-	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null) {
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null, Point shift = Point()) {
 		self.parent = parent;
 		self.rect = rect;
 		self.frame = frame;
+		self.shift = shift;
 	}
+}
+
+/// Notes that `child` isn't in `scroll` any more.
+void leaveScroll(ScrollPeer? scroll, Handle<View> child) {
+	if (scroll == null) {
+		return;
+	}
+	for (i64 i = 0; i < scroll.children.length; i += 1) {
+		if (scroll.children[i] == child) {
+			scroll.children.removeAt(i);
+			return;
+		}
+	}
+}
+
+/// The next node of this `kind` around `handle`, or none.
+Handle<View> nodeAround(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> handle, ControlKind kind) {
+	Handle<View> node = handle;
+	while (!node.isNone) {
+		NodePeer? peer = peers[node];
+		if (peer != null && peer.kind == kind) {
+			return node;
+		}
+		NodePlace? place = places[node];
+		node = place != null ? place.parent : Handle();
+	}
+	return node;
+}
+
+ButtonPlace buttonPlaceOf(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> handle) {
+	if (!nodeAround(peers, places, handle, ControlKind.Row).isNone) {
+		return ButtonPlace.InRow;
+	}
+	return nodeAround(peers, places, handle, ControlKind.Toolbar).isNone ? ButtonPlace.Alone : ButtonPlace.InBar;
 }

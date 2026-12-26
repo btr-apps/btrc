@@ -121,7 +121,7 @@ class AndroidApplication implements IUIApplication {
 			});
 		}, (activity, hasFocus) => {
 			quietly(() => {
-				self.placeOf(activity).backend.session?.setActive(hasFocus);
+				self.placeOf(activity).backend?.setActive(hasFocus);
 			});
 		});
 	}

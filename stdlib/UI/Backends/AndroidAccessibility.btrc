@@ -1,9 +1,9 @@
 //! AndroidAccessibility: what TalkBack hears of a node that its view doesn't say itself.
 
-import Library.Core.Collections.Handle;
-import Library.Interop.Android.RawNDK;
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidControls, AndroidLook};
+import Library.UI.Backends.{AndroidControls, AndroidLook, AndroidPeers, AndroidWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
@@ -37,6 +37,28 @@ void speakAsItem(AndroidView view, AndroidSpeech speech) {
 void leaveView(AndroidView view) {
 	if (View_isAccessibilityFocused(view)) {
 		View_performAccessibilityAction(view, LEAVE, null);
+	}
+}
+
+/// Takes TalkBack's focus away from the view of `handle` and from all that is in it.
+void leaveNodes(ViewTree tree, HandleMap<View, NodePeer> peers, Handle<View> handle) {
+	NodePeer? peer = peers[handle];
+	if (peer != null) {
+		leaveView(peer.view);
+	}
+	Handle<View> child = tree.firstChildOf(handle);
+	while (tree.isValid(child)) {
+		leaveNodes(tree, peers, child);
+		child = tree.nextSiblingOf(child);
+	}
+}
+
+/// Lets TalkBack jump to the heading of `section`, a label in the line above it.
+void markHeading(ViewTree tree, HandleMap<View, NodePeer> peers, Handle<View> section) {
+	Handle<View> line = tree.firstChildOf(tree.parentOf(section));
+	NodePeer? heading = line != section && tree.isValid(line) ? peers[tree.firstChildOf(line)] : null;
+	if (heading != null && heading.kind == ControlKind.Label) {
+		View_setAccessibilityHeading(heading.view, true);
 	}
 }
 
@@ -105,37 +127,92 @@ void showOpen(AccessibilityNodeInfo spoken, bool isOpen) {
 string nameOfOpener(Context context, bool isOpen) {
 	Resources? resources = Context_getResources(context);
 	i32 name = resources != null ? Resources_getIdentifier(resources, isOpen ? "expand_button_content_description_expanded" : "expand_button_content_description_collapsed", "string", "android") : 0;
-	return name != 0 ? Context_getString(context, name) || "" : "";
+	return name != 0 ? Context_getString(context, name) : "";
 }
 
-/// Keeps TalkBack in the dialog or the sheet that is in front: what is around it says nothing until that closes.
-class SpokenFront {
-	private AndroidView? front = null;
-	/// The views that say nothing, and what each was before.
-	private const Vector<(AndroidView, i32)> silent = [];
+/// A view that says nothing for now, and what it was for TalkBack before.
+struct SilentView {
+	const AndroidView view;
+	const i32 before;
+}
 
-	/// Android has another view in front now, or none.
-	void set(AndroidView? front) {
+/// What TalkBack knows of the views of a window.
+class AndroidVoice {
+	/// The item that each cell had when TalkBack asked last.
+	private HandleMap<View, u64> items = HandleMap<View, u64>();
+	/// The nodes that only fade, and what their views were for TalkBack before.
+	private HandleMap<View, i32> leaving = HandleMap<View, i32>();
+	/// The dialog or the sheet in front, or none, and the views around it with what each was before. They say nothing until it closes.
+	private Handle<View> front = Handle();
+	private const Vector<SilentView> silent = [];
+
+	/// Notes which item TalkBack hears of in the cell `handle`.
+	void note(Handle<View> handle, u64? key) {
+		if (key != null) {
+			self.items[handle] = key;
+		}
+	}
+
+	/// Whether TalkBack knows the cell `handle` with another item than the one with this `key`. It's asked once for each change.
+	bool forgets(Handle<View> handle, u64? key) {
+		u64? before = self.items[handle];
+		if (before == null || key == before) {
+			return false;
+		}
+		self.items.remove(handle);
+		return true;
+	}
+
+	/// Leaves the view of a node out while it only fades.
+	void setLeaving(Handle<View> handle, AndroidView view, bool isLeaving) {
+		i32? before = self.leaving[handle];
+		if (isLeaving == (before != null)) {
+			return;
+		}
+		if (before != null) {
+			self.leaving.remove(handle);
+			View_setImportantForAccessibility(view, before);
+		} else {
+			self.leaving[handle] = View_getImportantForAccessibility(view);
+			View_setImportantForAccessibility(view, SILENT);
+		}
+	}
+
+	/// Keeps TalkBack in `view`, which shows the dialog or the sheet `front`, or lets it go everywhere for null.
+	void setFront(Handle<View> front, AndroidView? view) {
 		if (front == self.front) {
 			return;
 		}
-		for (view, before) in self.silent {
-			View_setImportantForAccessibility(view, before);
+		for each in self.silent {
+			View_setImportantForAccessibility(each.view, each.before);
 		}
 		self.silent.clear();
 		self.front = front;
-		AndroidView? inner = front;
-		AndroidView? around = front != null ? View_getParent(front) : null;
+		AndroidView? inner = view;
+		AndroidView? around = view != null ? View_getParent(view) : null;
+		// The view of the window has an id, and what Android has around it has none.
 		while (inner != null && around != null && View_getId(around) != NO_ID) {
 			for (i32 i = 0; i < ViewGroup_getChildCount(around); i += 1) {
 				AndroidView? other = ViewGroup_getChildAt(around, i);
-				if (other != null && other != inner) {
-					self.silent.push((other, View_getImportantForAccessibility(other)));
+				if (other != null && View_getId(other) != View_getId(inner)) {
+					self.silent.push(SilentView(other, View_getImportantForAccessibility(other)));
 					View_setImportantForAccessibility(other, SILENT);
 				}
 			}
 			inner = around;
 			around = View_getParent(around);
 		}
+	}
+
+	@noThrow void forget(Handle<View> handle) {
+		self.items.remove(handle);
+		self.leaving.remove(handle);
+	}
+
+	void clear() {
+		self.items.clear();
+		self.leaving.clear();
+		self.silent.clear();
+		self.front = Handle();
 	}
 }

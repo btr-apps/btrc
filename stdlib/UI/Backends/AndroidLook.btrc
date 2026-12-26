@@ -157,7 +157,7 @@ T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
 
 /// What `read` finds for the attribute `name` in the style that the theme has for the attribute `style`.
 T styledIn<T>(Context context, i32 style, i32 name, Function<T(TypedArray)> read) {
-	TypedArray values = Context_obtainStyledAttributes_3(context, null, intsOf([name]), style, 0);
+	TypedArray values = Context_obtainStyledAttributes_2(context, null, intsOf([name]), style, 0);
 	try {
 		T found = read(values);
 		TypedArray_recycle(values);

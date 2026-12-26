@@ -6,7 +6,7 @@ import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidIcons, AndroidLook, AndroidPeers, AndroidWindow};
+import Library.UI.Backends.{AndroidAccessibility, AndroidIcons, AndroidLook, AndroidPeers, AndroidWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
@@ -359,8 +359,9 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	if ((dirty & PROP_BIT_ENABLED) != 0 && isUsedControl(kind)) {
 		View_setEnabled(view, tree.isEnabled(handle));
 	}
-	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
-		string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+	if (((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 || kind == ControlKind.Disclosure && (dirty & PROP_BIT_CHECKED) != 0) && kind != ControlKind.Window) {
+		string own = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		string spoken = kind == ControlKind.Disclosure && own.isEmpty ? nameOfOpener(look.context, tree.isChecked(handle)) : own;
 		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`.
 		View_setContentDescription(view, isTextControl(kind) ? "" : spoken);
 	}
