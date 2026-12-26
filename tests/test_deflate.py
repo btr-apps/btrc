@@ -1,4 +1,5 @@
-"""`Deflate.compress` in `Library.Core`: Python's zlib and `Deflate` itself read back what it writes, and each block takes the fewest bytes.
+"""`Deflate.compress` in `Library.Core`: Python's zlib and `Deflate` itself read back what it writes, each block takes the fewest bytes, and
+`compressOnThreads` writes the same.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_deflate
@@ -19,7 +20,7 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 PROGRAM = """
-import Library.Core.Compression.Deflate;
+import Library.Core.Compression.{Deflate, Zlib};
 import Library.Core.Memory.Runtime;
 import Library.System.File;
 
@@ -30,7 +31,8 @@ void main() {
 		MemoryRange<u8> packed = Deflate.compress(plain);
 		File.writeBytes(name + ".deflate", packed);
 		var (again, used) = Deflate.decompressWithConsumed(packed);
-		Console.print(again == plain && used == packed.length);
+		File.writeBytes(name + ".zlib", Zlib.compressOnThreads(plain));
+		Console.print(again == plain && used == packed.length && packed == Deflate.compressOnThreads(plain) && File.readBytes(name + ".zlib") == Zlib.compress(plain));
 	}
 }
 """
@@ -64,7 +66,8 @@ class Written(unittest.TestCase):
         done = subprocess.run([self.executable, *names], check=True, capture_output=True, text=True, timeout=600)
         self.assertEqual(done.stdout.split(), ["true"] * len(texts))
         made = [Path(f"{name}.deflate").read_bytes() for name in names]
-        for text, packed in zip(texts, made):
+        for name, text, packed in zip(names, texts, made):
+            self.assertEqual(zlib.decompress(Path(f"{name}.zlib").read_bytes()), text)
             reader = zlib.decompressobj(-15)
             self.assertEqual(reader.decompress(packed), text)
             self.assertTrue(reader.eof)
@@ -76,6 +79,14 @@ class Written(unittest.TestCase):
         for size in [*range(12), 32767, 32768, 32769, 65534, 65535, 65536, 131070, 131071]:
             texts += [self.text[:size], self.noise[:size], bytes(size), (b"abc" * size)[:size]]
         self.compress(texts)
+
+    def test_sizes_around_those_of_the_parts_that_threads_compress(self):
+        part, window = 1 << 20, 1 << 15
+        text = (self.text * (3 * part // len(self.text) + 1))[:2 * part] + self.noise * 4 + bytes(part)
+        sizes = [at + near for at in (part, 2 * part) for near in (-window, 0, window)]
+        made = self.compress([text[:size + one] for size in sizes for one in (-1, 0, 1)] + [text])
+        # A part begins with copies from the one before: the text comes again after its first 240 KB.
+        self.assertLess(len(made[-2]), len(zlib.compress(text[:sizes[-1] + 1], 6)) * 1.05)
 
     def test_copies_of_every_length_and_from_as_far_as_they_go(self):
         lengths = b"".join(self.noise[:length] + self.source.randbytes(3) for length in range(1, 600))

@@ -458,6 +458,7 @@ public class Commands implements IUndoLog {
 			run.end();
 			return;
 		}
+		run.follow(work);
 		// The work can last longer than the commands, so it doesn't keep them.
 		StartedCommand started = StartedCommand(command, given);
 		self.started.push(started);
