@@ -9,3 +9,41 @@ void aSwitchOverAString1() {
 		default: break;
 	}
 }
+
+void aSwitchOverAString2() {
+	switch (NAME) {
+		case "A": break;
+		case "\u{41}": break; // 8: error E0135: duplicate value "A"
+		default: break;
+	}
+}
+
+void aSwitchOverAString3() {
+	switch (NAME) {
+		case "jpeg": break;
+		case NAME: break; // 8: error E0135: duplicate value "jpeg"
+		default: break;
+	}
+}
+
+void aSwitchOverAString4() {
+	switch (NAME) {
+		case "png": break;
+		case f"{NAME}": break; // 8: error E0135: branch value must be a text in quotes
+		default: break;
+	}
+}
+
+void aSwitchOverAString5() {
+	switch (NAME) {
+		case "png": break;
+		case i64(3): break; // 8: error E0103: expected string, found i64
+		default: break;
+	}
+}
+
+void aSwitchOverAString6() {
+	switch ("png") { // 2: error E0135: 'switch' on string needs a default
+		case "png": break;
+	}
+}
