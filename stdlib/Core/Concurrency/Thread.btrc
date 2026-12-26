@@ -42,10 +42,10 @@ public class Thread {
 		return Memory.read(Memory.own<i64>(OWN_WAITS), 0) != 0;
 	}
 
-	/// The error of `what`, which would have to wait in a page without threads. There nobody could end the wait, and the page
-	/// would stand still meanwhile. `instead` says what the program can do.
+	/// The error of `what`, which would have to wait in a page with one thread, where it can't: see `OWN_WAITS`. The page would stand
+	/// still meanwhile. `instead` says what the program can do.
 	static PlatformError cantWait(string what, string instead = "") {
-		return PlatformError(what, kind = ErrorKind.Unsupported, detail = f"this page has no threads, so nothing can wait in it{instead}");
+		return PlatformError(what, kind = ErrorKind.Unsupported, detail = f"this page has one thread, and it can't wait here{instead}");
 	}
 
 	/// A number that no other thread has while this one lives, and no other job with a stack of its own.

@@ -126,26 +126,12 @@ def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: i
     return subprocess.CompletedProcess([runner, program], code, *said)
 
 
-@functools.cache
-def wasi_runner() -> str | None:
-    """A runtime for the WASI programs made by the web target."""
-    for name in ("wasmtime", "wasmer"):
-        if program := shutil.which(name):
-            return program
-        for path in sorted(STORE.glob(f"*-{name}-*/bin/{name}"), reverse=True):
-            if path.is_file() and os.access(path, os.X_OK):
-                return str(path)
-    return None
-
-
 def run_wasi(program: Path, *, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    """Runs a linked program for the web: in a runtime of its own if there is one, and otherwise in Chrome."""
-    if runner := wasi_runner():
-        return subprocess.run([runner, "run", program], capture_output=True, text=True, timeout=timeout)
+    """Runs a linked program for the web in Chrome."""
     from tests.devices import Streams, device
     if why := device("chrome").missing():
-        not_tested(f"{program.name}: running the web program needs wasmtime, wasmer or Chrome")
-        raise unittest.SkipTest(f"running the web program needs wasmtime or wasmer, and {why}")
+        not_tested(f"{program.name}: running the web program needs Chrome")
+        raise unittest.SkipTest(f"running the web program needs Chrome: {why}")
     with tempfile.TemporaryDirectory(prefix="btrc-web-") as raw, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         status = device("chrome").run(program, [], timeout, Path(raw), Streams(subprocess.DEVNULL, output, errors), {})
         texts = [(file.seek(0), file.read().decode())[1] for file in (output, errors)]
@@ -213,7 +199,8 @@ def _find(target: str, test: unittest.TestCase, root: Path, processor: str) -> S
                       [str(program), "cc", "-target", f"{processor}-linux-musl", "-D_GNU_SOURCE", "-pthread"])
     if target == "web":
         _together(WASI_PARTS, headers, root)
-        return System(test, root, "wasm32", [str(program), "cc", "-target", "wasm32-wasi-musl"])
+        # The page of a program reaches these two: see `@flags` in spec/targets/web.btrd.
+        return System(test, root, "wasm32", [str(program), "cc", "-target", "wasm32-wasi-musl"], ["-Wl,--export-table", "-Wl,--export=__stack_pointer"])
     if target in APPLE:  # only to read: these are the C library's headers, without frameworks
         (root / "usr").mkdir()
         (root / "usr/include").symlink_to(headers / "any-darwin-any")

@@ -32,8 +32,9 @@ const i32 OWN_THREADS = 9;
 /// The function that waits until the pool's threads have nothing of the program any more, a `PoolRest`, or 0 without a pool. When
 /// `main` has returned, the report of a debug build calls it, and then looks for objects that are never freed.
 const i32 OWN_REST = 13;
-/// An `i64`: 1 if the calling thread can wait now, otherwise 0. It's always 1 except in a page with one thread. There only a job on a
-/// stack of its own can, and only while it has no mutex locked, no error is on its way, and it isn't in realtime code or a callback.
+/// An `i64`: 1 if the calling thread can wait now, otherwise 0. It's always 1 except in a page with one thread. There `main`,
+/// a task and a job of the pool can, if the browser can suspend them, and only while they have no mutex locked, no error is on its way, and
+/// they aren't in realtime code or a callback.
 const i32 OWN_WAITS = 14;
 
 /// The program has no such function, and each line is written at once.

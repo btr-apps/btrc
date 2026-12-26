@@ -31,10 +31,16 @@ public class Runtime {
 		return Thread.cpuCount();
 	}
 
-	/// Whether tasks run beside the thread that starts them. In a browser each one runs where it is started, so nothing
-	/// there may wait for another task.
+	/// Whether tasks run beside the thread that starts them. In a page with one thread each one runs where it is started, until it
+	/// waits for the first time.
 	@noThrow public static bool hasThreads() {
 		return Thread.runBeside();
+	}
+
+	/// Whether the caller can wait: for a task, an answer or a time. It can everywhere but in a page with one thread. There `main`, a
+	/// task and a job can wait if the browser can suspend them, and what handles an event never can: the page would stand still.
+	@noThrow public static bool canWait() {
+		return Thread.canWait();
 	}
 
 	/// Returns process argument `index`, throwing `IndexError` if out of range. Argument 0 is the program.

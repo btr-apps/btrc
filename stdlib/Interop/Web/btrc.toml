@@ -40,6 +40,13 @@ symbols = [
 	"XMLHttpRequest.getAllResponseHeaders",
 ]
 
+[[native.bindings.callbacks]]
+name = "OnAnswer"
+thread = "caller"
+mode = "c"
+params = [{ name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "listenAnswer", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
+
 # What WASI's C library has for files. A page has none of them, but the page of a test gives a program the ones of its folder.
 # `btrc-build bind` writes the declarations from the headers.
 [[native.bindings]]

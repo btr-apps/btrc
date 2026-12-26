@@ -220,6 +220,7 @@ void main() {
 	});
 	try {
 		Clock.sleepMillis(1);
+		Console.print("main has slept");
 	} catch (IError error) {
 		Console.print(error.message());
 	}
@@ -228,12 +229,15 @@ void main() {
 	} catch (IError error) {
 		Console.print(error.message());
 	}
-	// They go on after `main`, and the program doesn't name them at its end.
-	first.detach();
+	// It goes on after `main`, and the program doesn't name it at its end.
 	second.detach();
 	Console.print("main ends");
 }
 """
+
+
+# A browser that can't suspend a program, as Safari was until 26.4.
+CANNOT_SUSPEND = "delete WebAssembly.Suspending; delete WebAssembly.promising;"
 
 
 class PageTest(unittest.TestCase):
@@ -256,9 +260,12 @@ class PageTest(unittest.TestCase):
         (package / "Main.btrc").write_text(source)
         return device("chrome-one-thread").built(package)
 
-    def open(self, program: Path, lines: int = 0) -> web_chrome.Browser:
+    def open(self, program: Path, lines: int = 0, script: str = "") -> web_chrome.Browser:
+        """Opens the page of `program`, where `script` runs first, and waits until it has written `lines` lines."""
         folder = program.parent / "page"
         web_chrome.write_page(program, folder)
+        page = folder / "index.html"
+        page.write_text(page.read_text().replace("'use strict';", "'use strict'; " + script, 1))
         server = web_chrome.Server(folder)
         self.addCleanup(server.close)
         browser = self.browser(seconds=240)
@@ -299,13 +306,16 @@ void main() {
         self.assertEqual(chrome.lines, [])
         self.assertIn("refused", " ".join(chrome.errors))
 
-    def test_a_task_waits_in_a_page_with_one_thread(self):
-        """Its browser suspends it, and does the other things of the program meanwhile."""
-        browser = self.open(self.program("Waiting", WAITING), lines=9)
-        self.assertEqual((browser.lines, browser.errors), ([
-            "first begins", "second begins", "Clock.sleep: this page has no threads, so nothing can wait in it",
-            "Task.join: this page has no threads, so nothing can wait in it: a MainQueue brings what the task has made", "main ends", "first goes on",
-            "second has the text of the first", "the inner one can't", "19900"], []), browser.told())
+    def test_main_and_a_task_wait_in_a_page_with_one_thread(self):
+        """The browser suspends them, and does the other things of the program meanwhile. Before 2025 no browser could."""
+        program = self.program("Waiting", WAITING)
+        new = self.open(program, lines=8)
+        self.assertEqual((new.lines, new.errors), ([
+            "first begins", "second begins", "main has slept", "first goes on", "second has the text of the first", "main ends", "the inner one can't",
+            "19900"], []), new.told())
+        old = self.open(program, lines=5, script=CANNOT_SUSPEND)
+        self.assertEqual((old.lines, old.errors), ([
+            "first begins", "second begins", *["Clock.sleep: this page has one thread, and it can't wait here"] * 2, "main ends"], []), old.told())
 
     def test_a_thread_waits_for_the_answer_to_an_http_request(self):
         package = self.folder / "Requests"
@@ -318,13 +328,13 @@ void main() {
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         address = f"http://127.0.0.1:{server.server_address[1]}"
-        self.assertEqual(run_on("chrome", package, [address], timeout=240).output.splitlines(), [
-            "get: 200 OK, 42, asked yes", "post: 200 OK, 42, 300000 2100000", "bytes: 200 OK, 42, 256 255", "missing: 404 Not Found, 42, nothing",
-            "moved: 200 OK, 42, asked None", "closed: ErrorKind.Other", "late: ErrorKind.TimedOut", "drips: ErrorKind.TimedOut",
-            "interim: 200 OK, 42, 300000 2100000", "refused: 413 Content Too Large, 42, too large", "stays: ErrorKind.Unsupported",
-            "small: HTTP body exceeds the limit of 100 bytes"])
-        self.assertEqual(set(run_on("chrome-one-thread", package, [address], timeout=240).output.splitlines()),
-                         {f"{name}: ErrorKind.Unsupported" for name in ("get", "post", "bytes", "missing", "moved", "closed", "late", "drips", "interim", "refused", "stays", "small")})
+        for page in ("chrome", "chrome-one-thread"):
+            with self.subTest(page=page):
+                self.assertEqual(run_on(page, package, [address], timeout=240).output.splitlines(), [
+                    "get: 200 OK, 42, asked yes", "post: 200 OK, 42, 300000 2100000", "bytes: 200 OK, 42, 256 255", "missing: 404 Not Found, 42, nothing",
+                    "moved: 200 OK, 42, asked None", "closed: ErrorKind.Other", "late: ErrorKind.TimedOut", "drips: ErrorKind.TimedOut",
+                    "interim: 200 OK, 42, 300000 2100000", "refused: 413 Content Too Large, 42, too large", "stays: ErrorKind.Unsupported",
+                    "small: HTTP body exceeds the limit of 100 bytes"])
 
     def test_a_program_reads_the_files_that_its_app_brings(self):
         """The bundle is what a person puts on a server, so the program runs from there."""
@@ -336,21 +346,24 @@ void main() {
         (package / "help/first 100%?.txt").write_text("how to sing")
         (package / "help/empty.txt").write_text("")
         total = functools.reduce(lambda sum, each: (sum * 31 + each) % 1000003, song, 0)
-        chrome, room, output = device("chrome"), self.folder / "room", self.folder / "output"
-        room.mkdir()
-        program = chrome.bundled(package, bundle := self.folder / "bundle")
-        self.assertEqual({each["name"]: each["bytes"] for each in json.loads((bundle / "bundle.json").read_text())["outputs"] if each["name"].startswith("Files/")},
-                         {"Files/song.bin": len(song), "Files/help/first 100%?.txt": 11, "Files/help/empty.txt": 0})
-        with output.open("wb", buffering=0) as file:
-            chrome.run(program, [], 240, room, Streams(subprocess.DEVNULL, file, subprocess.STDOUT), {})
-        self.assertEqual(output.read_text().splitlines()[:6], [
-            "text: how to sing", f"whole: {total}", f"streamed: {len(song)} bytes, {total}", "empty: 0 bytes, 0", "path: none",
-            "missing: ErrorKind.NotFound, App.file 'help/none.txt': the app brings no such file. It has help/empty.txt, help/first 100%?.txt, song.bin"])
+        for name in ("chrome", "chrome-one-thread"):
+            with self.subTest(page=name):
+                chrome, room, output, bundle = device(name), self.folder / f"room-{name}", self.folder / f"output-{name}", self.folder / f"bundle-{name}"
+                room.mkdir()
+                program = chrome.bundled(package, bundle)
+                self.assertEqual({each["name"]: each["bytes"] for each in json.loads((bundle / "bundle.json").read_text())["outputs"] if each["name"].startswith("Files/")},
+                                 {"Files/song.bin": len(song), "Files/help/first 100%?.txt": 11, "Files/help/empty.txt": 0})
+                with output.open("wb", buffering=0) as file:
+                    chrome.run(program, [], 240, room, Streams(subprocess.DEVNULL, file, subprocess.STDOUT), {})
+                self.assertEqual(output.read_text().splitlines()[:6], [
+                    "text: how to sing", f"whole: {total}", f"streamed: {len(song)} bytes, {total}", "empty: 0 bytes, 0", "path: none",
+                    "missing: ErrorKind.NotFound, App.file 'help/none.txt': the app brings no such file. It has help/empty.txt, help/first 100%?.txt, song.bin"])
 
-    def test_a_page_has_no_files_and_one_without_threads_cannot_wait_for_the_app_s(self):
+    def test_a_page_has_no_files_and_one_that_cannot_wait_says_so(self):
         """A page of its own, as a person opens it. The one of a device gives its program a folder."""
-        chrome = self.open(self.program("Alone", READER, "Library.System"), 7)
-        cannot = "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`"
+        chrome = self.open(self.program("Alone", READER, "Library.System"), 7, CANNOT_SUSPEND)
+        cannot = ("this page has one thread, which can't wait for an answer here. `main`, a task and a job can, if the browser can suspend them. "
+                  "A program without a window can everywhere if it's built with `--processor wasm32_threads`")
         self.assertEqual(chrome.lines[:7], [
             f"{what}: ErrorKind.Unsupported, App.file '{name}': {cannot}" for what, name in (
                 ("text", "help/first 100%?.txt"), ("whole", "song.bin"), ("streamed", "song.bin"), ("empty", "help/empty.txt"), ("path", "song.bin"),

@@ -2,7 +2,7 @@
 //! each with its length. `btrc-build bundle` makes both.
 
 import Library.Core.Bytes.ByteStream;
-import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.{Atomic, Mutex};
 import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.WebRequest;
@@ -16,42 +16,39 @@ const i32 WHOLE = 200;
 const i32 PART = 206;
 const i32 NOT_FOUND = 404;
 
-/// The files that the server has for the app, and how long each is. A program asks for the list once.
+/// The files that the server has for the app, and how long each is. A program keeps the list once it has come.
 class BroughtFiles {
-	private Map<string, i64> lengths = {};
-	private bool isRead = false;
-
-	private static Mutex<BroughtFiles> all = Mutex<BroughtFiles>(BroughtFiles());
-
-	BroughtFiles() {}
+	private static Mutex<Map<string, i64>> lengths = Mutex<Map<string, i64>>({});
+	private static Atomic<bool> isRead = Atomic<bool>(false);
 
 	/// How long the file `name` is, or null if the app doesn't bring it. `operation` is for an error.
 	static i64? lengthOf(string operation, string name) {
-		MutexGuard<BroughtFiles> files = BroughtFiles.all.lock();
-		files.value.read(operation, name);
-		return files.value.lengths[name];
+		BroughtFiles.read(operation, name);
+		return BroughtFiles.lengths.lock().value[name];
 	}
 
 	/// The names of all files, in the order of the alphabet.
 	static Vector<string> names() {
-		MutexGuard<BroughtFiles> files = BroughtFiles.all.lock();
-		files.value.read("App.file", "");
-		Vector<string> names = files.value.lengths.keys();
+		BroughtFiles.read("App.file", "");
+		Vector<string> names = BroughtFiles.lengths.lock().value.keys();
 		names.sort();
 		return names;
 	}
 
-	private void read(string operation, string name) {
-		if (self.isRead) {
+	/// Nothing is locked while it asks, since a page with one thread couldn't wait then. Two threads at the start may both ask.
+	private static void read(string operation, string name) {
+		if (BroughtFiles.isRead.get()) {
 			return;
 		}
-		for each in JSON.read(string.fromBytes(ask(operation, name, LIST).body))["outputs"].items {
+		JSONValue files = JSON.read(string.fromBytes(ask(operation, name, LIST).body))["outputs"];
+		MutexGuard<Map<string, i64>> lengths = BroughtFiles.lengths.lock();
+		for each in files.items {
 			string place = each["name"].text;
 			if (place.startsWith(BESIDE)) {
-				self.lengths[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
+				lengths.value[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
 			}
 		}
-		self.isRead = true;
+		BroughtFiles.isRead.set(true);
 	}
 }
 
