@@ -82,7 +82,7 @@ string bothOf(Ink ink) {
 
 /// `ink` for a person who wants more contrast: darker on a light page and lighter on a dark one.
 string sharpOf(Ink ink) {
-	return f"color-mix(in srgb,{bothOf(ink)} 60%,CanvasText)";
+	return f"color-mix(in srgb,{bothOf(ink)} 50%,CanvasText)";
 }
 
 /// How a button, a picker and a field look in a browser that paints them as plain boxes. They stay its own controls, with its menu of a

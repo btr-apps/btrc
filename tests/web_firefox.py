@@ -234,7 +234,8 @@ class Firefox(Browser):
         self.take_fingers()
 
     def take_keys(self) -> None:
-        """Gives the page the keys. `focusmanager.testmode` has done that."""
+        """Gives the page the keys. `focusmanager.testmode` has given them to the window, though nobody looks at it."""
+        self._inside("gBrowser.selectedBrowser.focus();")
 
     def reload_as(self, agent: str) -> None:
         """Loads the page again for a browser that calls itself `agent`."""

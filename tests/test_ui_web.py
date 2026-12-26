@@ -249,6 +249,14 @@ CUT = """[...document.querySelectorAll('#n0 :is(.label, button, .segments span)'
     range.selectNodeContents(each); return each.checkVisibility() && range.getBoundingClientRect().width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) > each.clientWidth + 0.5; })
     .map((each) => each.innerText)"""
 
+# How well a chosen thing and a link can be read in the colors that a person has forced, which the page can't choose.
+PAIRS = """(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.forcedColorAdjust = 'none';
+    const part = (value) => value <= 10 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4;
+    const light = (name) => { probe.style.color = name; const [red, green, blue] = getComputedStyle(probe).color.match(/[\\d.]+/g).map(Number);
+        return 0.2126 * part(red) + 0.7152 * part(green) + 0.0722 * part(blue) + 0.05; };
+    const contrast = (one, other) => Math.max(light(one), light(other)) / Math.min(light(one), light(other));
+    const found = [contrast('HighlightText', 'Highlight'), contrast('Highlight', 'Canvas')]; probe.remove(); return found; })()"""
+
 
 class WindowTest(PageTest):
     """Opens windows of Library.UI, and looks for their words and presses them."""
@@ -310,8 +318,9 @@ class UIWebTest(WindowTest):
         browser.click(*browser.center(switch))
         self.shows(browser, f"document.querySelector({switch!r}).checked", True)
         browser.ask(f"document.querySelector({slider!r}).focus()")
-        browser.key("ArrowLeft", number=37)
-        self.says(browser, "79")
+        for key, number, part in (("PageUp", 33, "90"), ("PageDown", 34, "80"), ("ArrowLeft", 37, "79")):
+            browser.key(key, number=number)
+            self.says(browser, part)
         self.shows(browser, f"document.querySelector({slider!r}).ariaValueText.startsWith('79')", True)
         browser.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
         self.says(browser, "80")
@@ -412,8 +421,10 @@ class UIWebTest(WindowTest):
         light, dark = "rgb(180, 67, 14)", "rgb(255, 157, 92)"
         browser.prefer(prefers_color_scheme="light")
         self.shows(browser, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
-        self.assertEqual(browser.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
-                         ['"Warm Serif", system-ui, sans-serif', "34px", '"Warm \\"Sans\\"", system-ui, sans-serif'])
+        title, size, plain = browser.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]")
+        # Firefox writes a name of plain words without quotes.
+        self.assertIn(title, ('"Warm Serif", system-ui, sans-serif', "Warm Serif, system-ui, sans-serif"))
+        self.assertEqual((size, plain), ("34px", '"Warm \\"Sans\\"", system-ui, sans-serif'))
         browser.prefer(prefers_color_scheme="dark")
         self.shows(browser, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
         browser.prefer(prefers_color_scheme="dark", forced_colors="active")
@@ -439,6 +450,8 @@ class UIWebTest(WindowTest):
                                     (7.0, {"prefers_color_scheme": "light", "prefers_contrast": "more"}), (7.0, {"prefers_color_scheme": "dark", "prefers_contrast": "more"}),
                                     (7.0, {"prefers_color_scheme": "light", "forced_colors": "active"}), (7.0, {"prefers_color_scheme": "dark", "forced_colors": "active"})):
                 browser.prefer(**features)
+                # What is chosen or a link has the person's own pair of colors then, however well that can be read.
+                own = dict(zip(("First Kind", "A link"), browser.ask(PAIRS))) if "forced_colors" in features else {}
                 for asks in (False, True):
                     if asks:
                         self.press(browser, "Ask")
@@ -449,7 +462,7 @@ class UIWebTest(WindowTest):
                     if look == 0 or "prefers_contrast" in features:
                         found.pop("A link", None)  # the accent color is the person's own, unless the app has one
                     hard += [f"look {look}, {' '.join(features.values())}: '{text}' {contrast:.1f}" for text, contrast in found.items()
-                             if contrast < least and (not asks or text in ("Really?", "Yes"))]
+                             if contrast < min(least, own.get(text, 21) - 0.1) and (not asks or text in ("Really?", "Yes"))]
                 self.press(browser, "Yes")
                 self.shows(browser, "document.querySelector('dialog').open", False)
             self.press(browser, "Next Look")
