@@ -1,0 +1,87 @@
+//! Manifest: AndroidManifest.xml from what the package says about its app.
+
+import AndroidPackage.{BinaryXML, JavaClass};
+import AppFacts.AppFacts;
+import Library.Interop.Android.AndroidPermissions;
+
+/// The oldest Android that these apps run on, and the one whose behaviour they are written for.
+const i64 OLDEST = 29;
+const i64 NEWEST = 36;
+/// `@android:style/Theme.DeviceDefault.DayNight`: the look of the phone's maker, light and dark.
+const u32 THEME = 0x010302E3;
+/// What an activity keeps its window for: all but the switch between light and dark, the language and the fonts, whose values the views
+/// have in them. For those the system makes the activity again.
+const u32 CHANGES = 0x40003FFB & ~0x0200;
+/// The keyboard makes the content shorter.
+const u32 RESIZE = 0x10;
+
+/// What `usesPermissionFlags` has for a permission that isn't for finding out where a person is.
+const u32 NEVER_FOR_LOCATION = 0x00010000;
+
+/// What the app asks Android for, each once. Two words can need the same, and then the one that every version needs counts.
+Vector<Element> permissionsOf(AppFacts app, bool usesNetwork) {
+	Map<string, AndroidPermission> wanted = {};
+	for word in app.asks.keys() {
+		for each in androidPermissions(word) {
+			AndroidPermission? other = wanted[each.name];
+			if (other == null || other.last != null) {
+				wanted[each.name] = each;
+			}
+		}
+	}
+	Vector<Element> found = [];
+	for name, each in wanted {
+		Vector<Attribute> about = [nameOf(name)];
+		i64? last = each.last;
+		if (last != null) {
+			about.push(Attribute.ofNumber("maxSdkVersion", 0x01010271, last));
+		}
+		// It's a promise, and Android then leaves out some of the devices that it finds.
+		if (each.isNotForPlace && !app.asks.has("location")) {
+			about.push(Attribute.ofFlags("usesPermissionFlags", 0x01010644, NEVER_FOR_LOCATION));
+		}
+		found.push(Element("uses-permission", about));
+	}
+	Vector<string> others = usesNetwork ? ["android.permission.INTERNET"] : [];
+	others.extend(app.androidPermissions);
+	for name in others {
+		if (!wanted.has(name)) {
+			found.push(Element("uses-permission", [nameOf(name)]));
+		}
+	}
+	return found;
+}
+
+/// The manifest of an app that begins with `activity`.
+public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool usesNetwork, bool isDebuggable) {
+	Vector<Element> parts = [
+		Element("uses-sdk", [
+			Attribute.ofNumber("minSdkVersion", 0x0101020C, OLDEST), Attribute.ofNumber("targetSdkVersion", 0x01010270, NEWEST),
+		]),
+	];
+	parts.extend(permissionsOf(app, usesNetwork));
+	Vector<Element> inApp = [];
+	for word, reason in app.asks {
+		// The running program finds here what it can ask for, and the reason.
+		inApp.push(Element("meta-data", [nameOf(f"btrc.asks.{word}"), Attribute.ofText("value", 0x01010024, reason)]));
+	}
+	inApp.push(Element("activity", [
+		nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true), Attribute.ofNumber("launchMode", 0x0101001D, 2),
+		Attribute.ofFlags("configChanges", 0x0101001F, CHANGES), Attribute.ofFlags("windowSoftInputMode", 0x0101022B, RESIZE), Attribute.ofTruth("resizeableActivity", 0x010104F6, true),
+	], [
+		Element("intent-filter", [], [
+			Element("action", [nameOf("android.intent.action.MAIN")]), Element("category", [nameOf("android.intent.category.LAUNCHER")]),
+		]),
+	]));
+	parts.push(Element("application", [
+		Attribute.ofResource("theme", 0x01010000, THEME), Attribute.ofText("label", 0x01010001, app.name), Attribute.ofTruth("debuggable", 0x0101000F, isDebuggable),
+		Attribute.ofTruth("supportsRtl", 0x010103AF, true), Attribute.ofTruth("extractNativeLibs", 0x010104EA, false), Attribute.ofTruth("enableOnBackInvokedCallback", 0x0101066C, true),
+	], inApp));
+	return BinaryXML.bytesOf(Element("manifest", [
+		Attribute.ofText("package", 0, app.identifier), Attribute.ofNumber("versionCode", 0x0101021B, app.build), Attribute.ofText("versionName", 0x0101021C, app.version),
+	], parts));
+}
+
+Attribute nameOf(string name) {
+	return Attribute.ofText("name", 0x01010003, name);
+}

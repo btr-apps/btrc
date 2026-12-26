@@ -1,0 +1,200 @@
+//! BinaryXML: XML as an APK has it, with a table of its texts and the numbers of the system's attributes.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Text.UTF8;
+
+const string ANDROID = "http://schemas.android.com/apk/res/android";
+const u32 NOTHING = 0xFFFFFFFF;
+
+/// What a value is.
+enum ValueKind : u8 { Reference = 0x01, Text = 0x03, Number = 0x10, Flags = 0x11, Truth = 0x12 }
+
+/// An attribute. Those of the system have a number, by which it finds them, and stand in the order of these numbers.
+struct Attribute {
+	public const string name;
+	/// Its number in `android.R.attr`, or 0 for one without a namespace.
+	public const u32 id;
+	public const ValueKind kind;
+	public const u32 number;
+	public const string text;
+
+	Attribute(string name, u32 id, ValueKind kind, u32 number, string text = "") {
+		self.name = name;
+		self.id = id;
+		self.kind = kind;
+		self.number = number;
+		self.text = text;
+	}
+
+	public static Attribute ofText(string name, u32 id, string text) {
+		return Attribute(name, id, ValueKind.Text, 0, text);
+	}
+
+	public static Attribute ofNumber(string name, u32 id, i64 number) {
+		return Attribute(name, id, ValueKind.Number, u32(number));
+	}
+
+	public static Attribute ofFlags(string name, u32 id, u32 flags) {
+		return Attribute(name, id, ValueKind.Flags, flags);
+	}
+
+	public static Attribute ofResource(string name, u32 id, u32 resource) {
+		return Attribute(name, id, ValueKind.Reference, resource);
+	}
+
+	public static Attribute ofTruth(string name, u32 id, bool isTrue) {
+		return Attribute(name, id, ValueKind.Truth, isTrue ? NOTHING : 0);
+	}
+}
+
+class Element {
+	public const string name;
+	public const Vector<Attribute> attributes;
+	public const Vector<Element> children;
+
+	Element(string name, Vector<Attribute> attributes, Vector<Element> children = []) {
+		self.name = name;
+		self.attributes = attributes;
+		self.children = children;
+	}
+}
+
+/// Writes one document.
+class BinaryXML {
+	Vector<string> texts = [];
+	Map<string, i64> places = {};
+	Vector<u32> ids = [];
+	const ByteWriter body = ByteWriter();
+
+	BinaryXML() {}
+
+	public static MemoryRange<u8> bytesOf(Element root) {
+		BinaryXML file = BinaryXML();
+		// The names of attributes with a number come first, since a table beside the texts has these numbers.
+		Map<string, u32> known = {};
+		collect(root, known);
+		Vector<string> names = known.keys();
+		names.sortByKey((string each) => i64(known[each] || 0));
+		for each in names {
+			file.placeOf(each);
+			file.ids.push(known[each] || 0);
+		}
+		file.writeNamespace(0x0100);
+		file.write(root);
+		file.writeNamespace(0x0101);
+		return file.finish();
+	}
+
+	i64 placeOf(string text) {
+		i64? known = self.places[text];
+		if (known != null) {
+			return known;
+		}
+		self.texts.push(text);
+		self.places[text] = self.texts.length - 1;
+		return self.texts.length - 1;
+	}
+
+	/// The start of a part: what it is, how long its own head is, and how long all of it. The two numbers after that are the line in
+	/// the text and a comment, which there aren't.
+	void begin(i64 kind, i64 bytes) {
+		self.body.writeU16LE(u16(kind));
+		self.body.writeU16LE(16);
+		self.body.writeU32LE(u32(bytes));
+		self.body.writeU32LE(1);
+		self.body.writeU32LE(NOTHING);
+	}
+
+	void writeNamespace(i64 kind) {
+		self.begin(kind, 24);
+		self.body.writeU32LE(u32(self.placeOf("android")));
+		self.body.writeU32LE(u32(self.placeOf(ANDROID)));
+	}
+
+	void write(Element element) {
+		self.begin(0x0102, 36 + 20 * element.attributes.length);
+		self.body.writeU32LE(NOTHING);
+		self.body.writeU32LE(u32(self.placeOf(element.name)));
+		self.body.writeU16LE(20);
+		self.body.writeU16LE(20);
+		self.body.writeU16LE(u16(element.attributes.length));
+		self.body.writeU16LE(0);
+		self.body.writeU32LE(0);
+		Vector<Attribute> attributes = element.attributes.slice(0, element.attributes.length);
+		attributes.sortByKey((Attribute each) => i64(each.id));
+		for each in attributes {
+			bool isText = each.kind == ValueKind.Text;
+			u32 value = isText ? u32(self.placeOf(each.text)) : each.number;
+			self.body.writeU32LE(each.id == 0 ? NOTHING : u32(self.placeOf(ANDROID)));
+			self.body.writeU32LE(u32(self.placeOf(each.name)));
+			self.body.writeU32LE(isText ? value : NOTHING);
+			self.body.writeU16LE(8);
+			self.body.writeU8(0);
+			self.body.writeU8(u8(each.kind));
+			self.body.writeU32LE(value);
+		}
+		for each in element.children {
+			self.write(each);
+		}
+		self.begin(0x0103, 24);
+		self.body.writeU32LE(NOTHING);
+		self.body.writeU32LE(u32(self.placeOf(element.name)));
+	}
+
+	MemoryRange<u8> finish() {
+		ByteWriter data = ByteWriter();
+		Vector<i64> starts = [];
+		for each in self.texts {
+			starts.push(data.length);
+			MemoryRange<u16> units = UTF8.encodeUTF16Units(each);
+			if (units.length > 0x7FFF) {
+				throw FormatError("a text of the manifest has more than 32767 characters");
+			}
+			data.writeU16LE(u16(units.length));
+			for (i64 i = 0; i < units.length; i += 1) {
+				data.writeU16LE(units[i]);
+			}
+			data.writeU16LE(0);
+		}
+		if (data.length % 4 != 0) {
+			data.writeU16LE(0);
+		}
+		i64 textBytes = 28 + 4 * starts.length + data.length;
+		i64 idBytes = 8 + 4 * self.ids.length;
+		ByteWriter out = ByteWriter();
+		out.writeU16LE(0x0003);
+		out.writeU16LE(8);
+		out.writeU32LE(u32(8 + textBytes + idBytes + self.body.length));
+		out.writeU16LE(0x0001);
+		out.writeU16LE(28);
+		out.writeU32LE(u32(textBytes));
+		out.writeU32LE(u32(starts.length));
+		out.writeU32LE(0);
+		out.writeU32LE(0);
+		out.writeU32LE(u32(28 + 4 * starts.length));
+		out.writeU32LE(0);
+		for each in starts {
+			out.writeU32LE(u32(each));
+		}
+		out.writeBytes(data.toMemoryRange());
+		out.writeU16LE(0x0180);
+		out.writeU16LE(8);
+		out.writeU32LE(u32(idBytes));
+		for each in self.ids {
+			out.writeU32LE(each);
+		}
+		out.writeBytes(self.body.toMemoryRange());
+		return out.toMemoryRange();
+	}
+}
+
+void collect(Element element, Map<string, u32> known) {
+	for each in element.attributes {
+		if (each.id != 0) {
+			known[each.name] = each.id;
+		}
+	}
+	for each in element.children {
+		collect(each, known);
+	}
+}

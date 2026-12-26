@@ -63,7 +63,8 @@
 //!   come with `fontOf`, and its colors with `foregroundOf` and `backgroundOf`, without an `Ink`. So a backend does three things. `colorOf`
 //!   asks the theme first. What the backend paints itself has the colors of `colorOf`: the ground of the window with `Ink.Canvas`, a text
 //!   without a color of its own with `Ink.TextPrimary`, and the parts of a form. And the controls of the system get `Ink.Accent`, where the
-//!   system has a call for that. The rest of a control stays the system's.
+//!   system has a call for that. The rest of a control stays the system's. A person can have colors of their own for all apps, as with a
+//!   contrast theme of Windows or forced colors in a browser. Then no color of the theme applies, and `colorOf` gives the person's.
 //! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
 //!   A color that the app gives the button goes before that.
 //! - Menus show the keys of a command that `commands.keysOf` gives. The menu "Edit" has Undo and Redo first, as rows like all others
