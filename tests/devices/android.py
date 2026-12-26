@@ -196,6 +196,17 @@ class Emulator(Device):
         finally:
             self.adb("shell", "rm", "-rf", there)
 
+    @contextlib.contextmanager
+    def reaching(self, ports: set[int]):
+        """Inside of `with`, these ports of 127.0.0.1 on the phone lead to the same ones of this computer."""
+        for port in ports:
+            self.adb("reverse", f"tcp:{port}", f"tcp:{port}")
+        try:
+            yield
+        finally:
+            for port in ports:
+                self.adb("reverse", "--remove", f"tcp:{port}", check=False)
+
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
         name = subprocess.run([self.parts["build-tools"] / "aapt2", "dump", "packagename", apk], check=True, capture_output=True, text=True).stdout.strip()

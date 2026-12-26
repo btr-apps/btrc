@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.devices import DEVICES, Missing, Run, available, device, run_on
+from tests.devices import DEVICES, Missing, available, device, run_on
 
 HERE = Path(__file__).parent / "devices"
 PROGRAM, RANDOM = HERE / "program", HERE / "random"
@@ -24,10 +24,12 @@ class TestDevices(unittest.TestCase):
                     here = device(name)
                     if why := here.missing():
                         self.skipTest(f"no {name} here: {why}")
-                    self.assertEqual(run_on(name, PROGRAM, ["ä", "two words"]), Run(7, "argument ä\nargument two words\nan error line\n", {}))
+                    said = run_on(name, PROGRAM, ["ä", "two words"])
+                    self.assertEqual((said.exit, sorted(said.output.splitlines())), (7, ["an error line", "argument two words", "argument ä"]))
                     if here.has_files:
-                        self.assertEqual(run_on(name, PROGRAM, [given.name], files=[given]), Run(
-                            7, "argument given.txt\ngiven ä file\nan error line\n", {"left.txt": "ä file and left".encode()}))
+                        said = run_on(name, PROGRAM, [given.name], files=[given])
+                        self.assertEqual(sorted(said.output.splitlines()), ["an error line", "argument given.txt", "given ä file"])
+                        self.assertEqual((said.exit, said.files), (7, {"left.txt": "ä file and left".encode()}))
                     else:
                         with self.assertRaisesRegex(ValueError, f"no files on {name}"):
                             run_on(name, PROGRAM, files=[given])

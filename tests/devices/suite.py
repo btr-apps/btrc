@@ -9,6 +9,7 @@ system, or that looks into the files of the build, checks nothing about the devi
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -29,6 +30,8 @@ if __name__ == "__main__" and not __package__:  # a program's script starts this
 from tests.devices import HOME, ROOT, Missing, Streams, contents, device, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
+LIMIT = 900  # seconds for a class of tests
+ROOM = 200 << 20  # what one class after another may add to the store
 BEFORE = "BTRC_DEVICES_BEFORE"  # names a file with the environment that the tests got
 
 
@@ -53,10 +56,14 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
             if Path(temporary, each).is_dir():
                 shutil.copytree(Path(temporary, each), room / each, symlinks=True, dirs_exist_ok=True,
                                 ignore=shutil.ignore_patterns("build", "store", "stdlib", "spec", *PACKAGES))
-        given = contents(room)
+        given, line = contents(room), " ".join(arguments)
+        # A test that starts a server tells the program its port, in an address or as a word of its own.
+        ports = {int(port) for port in re.findall(r"(?<![\w.])[1-9]\d{3,4}(?![\w.])", line) if 1024 <= int(port) < 65536
+                 } if re.search(r"127\.0\.0\.1|localhost", line) else set()
         try:
-            return here.run(Path(executable), [*map(there, arguments)], 600, room, Streams(0, 1, 2),
-                            {key: there(value) for key, value in variables.items()}, place)
+            with here.reaching(ports):
+                return here.run(Path(executable), [*map(there, arguments)], 600, room, Streams(0, 1, 2),
+                                {key: there(value) for key, value in variables.items()}, place)
         finally:
             left = contents(room)
             for at in given.keys() - left.keys():
@@ -120,7 +127,7 @@ class Lines(unittest.TextTestResult):
 
     def stopTest(self, test) -> None:
         super().stopTest(test)
-        print("RESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
+        print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
 def classes(names: list[str]) -> list[str]:
@@ -162,15 +169,35 @@ def main(words: list[str]) -> int:
     subprocess.run([sys.executable, "-B", "-m", "tests.devices.suite", "store", name], cwd=ROOT, stdout=sys.stderr, check=True)
     os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
 
+    ours = {file for file in (HOME / "store").rglob("*") if file.is_file()}
+
+    def tidy() -> None:
+        """Removes what the tests added to the store when that is too much."""
+        added = {file: file.stat().st_size for file in (HOME / "store").rglob("*") if file.is_file() and file not in ours}
+        for file in added if sum(added.values()) > ROOM else ():
+            file.unlink(missing_ok=True)
+
     def run(each: str) -> list[list[str]]:
         began = time.monotonic()
-        done = subprocess.run([sys.executable, "-B", "-m", "tests.devices.suite", "tests", name, each], cwd=ROOT, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, errors="replace")
-        (logs / f"{each}.txt").write_text(done.stdout + done.stderr)
-        lines = [json.loads(line[7:]) for line in done.stdout.splitlines() if line.startswith("RESULT ")]
-        for how, test, why in lines or [["FAILED", each, f"no result: {done.stderr[-500:]}"]]:
+        with (logs / f"{each}.txt").open("w") as log:
+            tests = subprocess.Popen([sys.executable, "-B", "-m", "tests.devices.suite", "tests", name, each], cwd=ROOT,
+                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                late = tests.wait(LIMIT) < -1
+            except subprocess.TimeoutExpired:
+                late = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(tests.pid, signal.SIGKILL)
+            tests.wait()
+        said = (logs / f"{each}.txt").read_text(errors="replace")
+        lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
+        if late or not lines:
+            lines.append(["FAILED", each, f"it didn't end in {LIMIT} s" if late else f"no result: {said[-500:]}"])
+        for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
             print(f"{how}\t{test}\t{first[:300]}", flush=True)
+        if jobs == 1:  # nobody else uses the store meanwhile
+            tidy()
         print(f"# {each}: {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
         return lines
 
