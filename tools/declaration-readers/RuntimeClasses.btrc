@@ -40,6 +40,8 @@ public class RuntimeClasses {
 	const RuntimeTables tables;
 	Map<string, RuntimeClassText> classes = {};
 	Map<string, string> choices = {};
+	/// The functions that make a list for a function of the Windows Runtime, by the name of the class of the list.
+	Map<string, string> lists = {};
 
 	public RuntimeClasses(RuntimeTypes types, Wanted wanted, RuntimeTables tables) {
 		self.types = types;
@@ -98,12 +100,47 @@ public class RuntimeClasses {
 		RuntimeClassText made = RuntimeClassText(name, type);
 		self.classes[type.word] = made;
 		string parent = "RuntimeObject";
+		if (self.isCollection(type)) {
+			for each in self.tables.methods(type) {
+				if (!each.hasArray) {
+					self.addMember(type, each.name.startsWith("get_") ? each.name.sliceFrom(4) : each.name);
+				}
+			}
+		}
 		if (type.kind == TypeKind.Class) {
 			string? above = self.types.find(type.name).parent();
 			parent = above == null ? parent : self.classFor(self.types.find(above).type).name;
 		}
 		made.head = f"/// `{type.name}`.\npublic class {name} extends {parent} \{\n\tpublic {name}(IInspectable object) \{\n\t\tsuper(object);\n\t\}\n";
 		return made;
+	}
+
+	bool isCollection(RuntimeType type) {
+		return type.kind == TypeKind.Interface && self.wanted.words("runtime_collections").has(type.name);
+	}
+
+	/// Writes the function that makes a list with some elements, if a list can have them.
+	void addList(RuntimeType element) {
+		Vector<string> numbers = [];
+		string name = "";
+		for each in self.wanted.words("runtime_list") {
+			RuntimeType part = self.types.find(each).type;
+			part.arguments = [element];
+			numbers.push(f"\"{dashed(self.types.idOf(part, self.wanted))}\"");
+			name = name == "" ? self.nameFor(part) : name;
+		}
+		if (self.lists.has(name) || element.kind == TypeKind.Number || element.kind == TypeKind.Choice || element.kind == TypeKind.Record || element.kind == TypeKind.GUID) {
+			return;
+		}
+		string type = element.kind == TypeKind.Text ? "string" : self.inBtrc(element).replace("?", "");
+		string items = "RuntimeTexts(items)";
+		if (element.kind == TypeKind.Object) {
+			items = "RuntimeObjects(items.map((RuntimeObject each) => each.object), \"af86e2e0-b12d-4c6a-9c5a-d7aa65101e90\")";
+		} else if (element.kind != TypeKind.Text) {
+			RuntimeType own = element.kind == TypeKind.Class ? self.types.find(element.name).ownInterface() : element;
+			items = f"RuntimeObjects(items.map(({type} each) => {self.tables.ask(own)}(each.object)), \"{dashed(self.types.idOf(own, self.wanted))}\")";
+		}
+		self.lists[name] = f"/// Makes a list for a function that takes one. It works as long as this object is there.\npublic {name} {beginSmall(name)}(Vector<{type}> items) \{\n\tvar (object, parts) = runtimeList({items}, ListNumbers({string.join(numbers, ", ")}));\n\t{name} made = {name}(object);\n\tmade.keep(\"list\", 0, parts);\n\treturn made;\n\}\n";
 	}
 
 	/// The class with what a class has for all of its objects. An object of it keeps the class's factory.
@@ -238,21 +275,27 @@ public class RuntimeClasses {
 		Vector<string> gives = [own];
 		Vector<RuntimeType> results = method.result.kind == TypeKind.Nothing ? [] : [method.result];
 		for each in method.parameters {
-			if (each.type.kind == TypeKind.List) {
-				throw FormatError(f"{found.owner.name}.{member} has a list, which nothing here can pass");
-			}
-			if (each.isOut) {
+			if (each.isOut && (each.type.kind != TypeKind.List || each.type.isAddress)) {
 				results.insert(results.length - (method.result.kind == TypeKind.Nothing ? 0 : 1), each.type);
 			} else {
 				string name = beginSmall(each.name);
-				takes.push(f"{self.inBtrc(each.type)} {name}");
+				if (self.isCollection(each.type) && self.wanted.words("runtime_list").has(each.type.name)) {
+					self.addList(each.type.arguments[0]);
+				}
+				takes.push(f"{each.type.kind == TypeKind.Interface ? "RuntimeObject?" : self.inBtrc(each.type)} {name}");
 				gives.push(self.taken(each.type, name));
 			}
 		}
 		string call = f"{self.tables.call(found.owner, method.name)}({string.join(gives, ", ")})";
 		string type = "void";
 		string body = f"\t\t{call};\n";
-		if (results.length == 1) {
+		if (method.givesArray) {
+			if (results.length > 1) {
+				throw FormatError(f"{found.owner.name}.{member} gives an array and something else, which nothing here can write");
+			}
+			type = self.inBtrc(results[0]);
+			body = f"\t\tvar (count, memory) = {call};\n{self.elementsOf(results[0].arguments[0], type)}";
+		} else if (results.length == 1) {
 			type = self.inBtrc(results[0]);
 			body = f"\t\treturn {self.given(results[0], call)};\n";
 		} else if (results.length > 1) {
@@ -318,7 +361,8 @@ public class RuntimeClasses {
 		}
 		switch (type.kind) {
 			case TypeKind.Class: return f"{self.nameFor(type)}?";
-			case TypeKind.Interface: return "RuntimeObject?";
+			case TypeKind.Interface: return self.isCollection(type) ? f"{self.nameFor(type)}?" : "RuntimeObject?";
+			case TypeKind.List: return type.isAddress || type.arguments[0].kind == TypeKind.Text ? f"Vector<{self.inBtrc(type.arguments[0])}>" : f"MemoryRange<{self.inBtrc(type.arguments[0])}>";
 			case TypeKind.Choice: return self.nameFor(type);
 			case TypeKind.Record: return self.tables.inC(type);
 			case TypeKind.Delegate: return f"{self.tables.handler(type).name}?";
@@ -335,6 +379,7 @@ public class RuntimeClasses {
 				RuntimeType own = type.kind == TypeKind.Class ? self.types.find(type.name).ownInterface() : type;
 				return f"{value} == null ? null : {self.tables.ask(own)}({value}.object)";
 			case TypeKind.Choice: return f"{self.numberOf(type)}({value})";
+			case TypeKind.List: return type.arguments[0].kind == TypeKind.Text ? f"textsIn({value})" : value;
 			default: return value;
 		}
 	}
@@ -343,7 +388,8 @@ public class RuntimeClasses {
 	string given(RuntimeType type, string value) {
 		switch (type.kind) {
 			case TypeKind.Text: return f"textOf({value})";
-			case TypeKind.Object, TypeKind.Interface: return f"objectOf({value})";
+			case TypeKind.Interface: return self.isCollection(type) ? f"{beginSmall(self.nameFor(type))}Of({value})" : f"objectOf({value})";
+			case TypeKind.Object: return f"objectOf({value})";
 			case TypeKind.Class:
 				string name = self.nameFor(type);
 				return f"{beginSmall(name)}Of({value})";
@@ -352,9 +398,28 @@ public class RuntimeClasses {
 		}
 	}
 
+	/// The lines that copy an array which a function gave, and that the caller has to end.
+	string elementsOf(RuntimeType element, string type) {
+		string read = "";
+		if (element.kind == TypeKind.Text) {
+			read = "givenText(memory.readU64At(i * 8))";
+		} else {
+			for row in self.wanted.words("runtime_reads") {
+				Vector<string> words = row.split(" ");
+				if (words[0] == self.inBtrc(element)) {
+					read = f"memory.{words[2]}(i * {words[1]})";
+				}
+			}
+			if (read == "") {
+				throw FormatError(f"an array of {element.name} can't be copied here");
+			}
+		}
+		return f"\t\t{type} all = [];\n\t\tfor (i64 i = 0; memory != null && i < i64(count); i += 1) \{\n\t\t\tall.push({read});\n\t\t\}\n\t\treturn all;\n";
+	}
+
 	/// The file with the classes.
 	public string text(string source, string rawModule, string support) {
-		Vector<string> parts = [f"//! The classes of the Windows Runtime that this package uses. `btrc-build bind` wrote this file from {source}: don't edit it.\n\nimport {rawModule};\nimport {support}.\{Raw, RawText, RuntimeObject\};\n"];
+		Vector<string> parts = [f"//! The classes of the Windows Runtime that this package uses. `btrc-build bind` wrote this file from {source}: don't edit it.\n\nimport {rawModule};\nimport {support}.\{Raw, RawText, RuntimeList, RuntimeObject, RuntimeTexts\};\n"];
 		for each in self.classes.values() {
 			string fields = "";
 			string functions = "";
@@ -368,11 +433,15 @@ public class RuntimeClasses {
 			if (each.name.endsWith("Statics")) {
 				continue;
 			}
-			parts.push(f"{each.name}? {beginSmall(each.name)}Of(IInspectable? object) \{\n\treturn object == null ? null : {each.name}(object);\n\}\n");
+			parts.push(f"/// The object as a `{each.name}`. Using it is an error if it isn't one.\npublic {each.name}? {beginSmall(each.name)}Of(IInspectable? object) \{\n\treturn object == null ? null : {each.name}(object);\n\}\n");
 		}
 		for name in self.tables.handlers.keys() {
 			parts.push(f"class Kept{name} implements IKeptHandler \{\n\tconst {name} handler;\n\n\t@noThrow Kept{name}(@closes {name} handler) \{\n\t\tself.handler = handler;\n\t\}\n\n\t@ui public void end() \{\n\t\tself.handler.close();\n\t\}\n\}\n");
 		}
+		if (self.tables.takesTexts) {
+			parts.push("HStringArray textsIn(Vector<string> texts) \{\n\tHStringArray made = HStringArray(texts.length);\n\tfor (i64 i = 0; i < texts.length; i += 1) \{\n\t\tmade.set(i, textFor(texts[i]));\n\t\}\n\treturn made;\n\}\n");
+		}
+		parts.extend(self.lists.values());
 		parts.extend(self.choices.values());
 		return string.join(parts, "\n");
 	}

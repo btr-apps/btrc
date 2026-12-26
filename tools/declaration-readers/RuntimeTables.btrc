@@ -45,6 +45,10 @@ public class RuntimeTables {
 	Map<string, string> declared = {};
 	/// The functions with a name of their own: the C function and the number of the interface that it's asked for.
 	Map<string, string> asked = {};
+	/// What the manifest says of functions with arrays, by the name of the function.
+	Map<string, string> arrays = {};
+	/// Whether a function takes an array of texts.
+	bool takesTexts = false;
 
 	public RuntimeTables(RuntimeTypes types, Wanted wanted) {
 		self.types = types;
@@ -59,7 +63,9 @@ public class RuntimeTables {
 				if (table.used.add(method)) {
 					self.note(each);
 				}
-				return f"{PREFIX}{owner.word}_{method}";
+				string name = f"{PREFIX}{owner.word}_{method}";
+				self.noteArrays(name, each);
+				return name;
 			}
 		}
 		throw FormatError(f"{owner.name} has no method {method}");
@@ -88,10 +94,29 @@ public class RuntimeTables {
 	/// Declares the records that a method takes or gives, and the handlers.
 	void note(RuntimeMethod method) {
 		if (method.result.name != "") {
-			self.inC(method.result);
+			self.inC(method.result.kind == TypeKind.List ? method.result.arguments[0] : method.result);
 		}
 		for each in method.parameters {
-			self.inC(each.type);
+			self.inC(each.type.kind == TypeKind.List ? each.type.arguments[0] : each.type);
+		}
+	}
+
+	/// Notes for the manifest which number says how long an array is. An array of texts is an object, which holds them.
+	void noteArrays(string name, RuntimeMethod method) {
+		Vector<string> said = [];
+		for (i64 i = 0; i < method.parameters.length; i += 1) {
+			RuntimeParameter each = method.parameters[i];
+			if (each.type.kind == TypeKind.List && !each.type.isAddress) {
+				RuntimeType element = each.type.arguments[0];
+				if (each.isOut && element.kind == TypeKind.Text || element.isObject) {
+					throw FormatError(f"{name} takes an array of {element.name}, which nothing here can pass");
+				}
+				self.takesTexts = self.takesTexts || element.kind == TypeKind.Text;
+				said.push(f"value{i} = \"buffer:size{i}\"");
+			}
+		}
+		if (!said.isEmpty) {
+			self.arrays[name] = string.join(said, ", ");
 		}
 	}
 
@@ -210,6 +235,11 @@ public class RuntimeTables {
 	}
 
 	string parameterIn(RuntimeType type, bool isOut, string name) {
+		if (type.kind == TypeKind.List) {
+			string size = name.replace("value", "size");
+			string c = self.inC(type.arguments[0]);
+			return isOut && (type.isAddress || name == "result") ? f"_Out_ uint32_t *size_{name}, _Out_ WinRT_Memory **{name}" : f"uint32_t {size}, {isOut ? "" : "const "}{c} *{name}";
+		}
 		string c = self.inC(type);
 		bool isPointer = type.isObject || type.kind == TypeKind.Text;
 		if (isOut) {
@@ -238,9 +268,15 @@ public class RuntimeTables {
 		for name in self.asked.keys() {
 			rows.push(f"\t\"{name}\",");
 		}
-		rows.extend(["]", "", "[native.bindings.resources]", f"{HOLDER}.module = \"{holderModule}\"", f"HString.module = \"{holderModule}Text\"", "", "[native.bindings.overrides]"]);
+		rows.extend(["]", "", "[native.bindings.resources]", f"{HOLDER}.module = \"{holderModule}\"", f"HString.module = \"{holderModule}Text\"", f"TaskMemory.module = \"{holderModule}Memory\"", "", "[native.bindings.overrides]"]);
 		for name, id in self.asked {
 			rows.push(f"{name} = \{ of = \"{PREFIX}Object_QueryInterface\", parameters = \{ id = \"constant:{id}\", result = \"out_handle:{HOLDER}\" \} \}");
+		}
+		for name, said in self.arrays {
+			rows.push(f"{name} = \{ parameters = \{ {said} \} \}");
+		}
+		if (self.takesTexts) {
+			rows.extend(["", "[[native.bindings.handle-arrays]]", "name = \"HStringArray\"", "handle = \"HString\"", "c-type = \"HSTRING\""]);
 		}
 		for shape in self.handlers.values() {
 			rows.extend(self.sinkOf(shape));

@@ -108,6 +108,28 @@ public class RuntimeMethod {
 		self.result = result;
 		self.parameters = parameters;
 	}
+
+	/// Whether it gives an array that the caller has to end.
+	public bool givesArray {
+		get {
+			bool found = self.result.kind == TypeKind.List;
+			for each in self.parameters {
+				found = found || each.type.kind == TypeKind.List && each.type.isAddress;
+			}
+			return found;
+		}
+	}
+
+	/// Whether it takes or gives an array.
+	public bool hasArray {
+		get {
+			bool found = self.givesArray;
+			for each in self.parameters {
+				found = found || each.type.kind == TypeKind.List;
+			}
+			return found;
+		}
+	}
 }
 
 /// What a file says of a type or a member beside its declaration, by the last part of the attribute's name.

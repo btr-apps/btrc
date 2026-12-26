@@ -16,10 +16,25 @@ convention winrt;
 	"Windows.Foundation.TimeSpan - int64_t i64", "Windows.Foundation.DateTime - int64_t i64")
 syntax runtime_types;
 
+// How an array of numbers is read out of memory: the type in btrc, its size, and the function.
+@syntax("u8 1 readByteAt", "u16 2 readU16At", "i32 4 readI32At", "u32 4 readU32At", "i64 8 readI64At", "u64 8 readU64At", "f32 4 readF32At",
+	"f64 8 readF64At")
+syntax runtime_reads;
+
 // What each file of declarations begins with, a name and its declaration.
 @syntax("HRESULT typedef long HRESULT;", "HSTRING typedef struct HSTRING__ *HSTRING;",
+	"WinRT_Memory typedef struct WinRT_Memory WinRT_Memory;",
 	"WinRT_GUID typedef struct WinRT_GUID { uint32_t Data1; uint16_t Data2; uint16_t Data3; uint8_t Data4[8]; } WinRT_GUID;")
 syntax runtime_declarations;
+
+// The interfaces of lists and maps, whose classes get all of their members, and the four that a list of the program has.
+@syntax("Windows.Foundation.Collections.IVector`1", "Windows.Foundation.Collections.IVectorView`1", "Windows.Foundation.Collections.IIterable`1",
+	"Windows.Foundation.Collections.IIterator`1", "Windows.Foundation.Collections.IMap`2", "Windows.Foundation.Collections.IMapView`2",
+	"Windows.Foundation.Collections.IKeyValuePair`2")
+syntax runtime_collections;
+@syntax("Windows.Foundation.Collections.IVector`1", "Windows.Foundation.Collections.IVectorView`1", "Windows.Foundation.Collections.IIterable`1",
+	"Windows.Foundation.Collections.IIterator`1")
+syntax runtime_list;
 
 // The functions that begin the table of every interface: three of IUnknown, and three of IInspectable, which a delegate lacks.
 @syntax("QueryInterface", "AddRef", "Release")

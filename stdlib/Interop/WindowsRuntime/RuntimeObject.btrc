@@ -3,6 +3,7 @@
 //! The classes themselves are in packages that `btrc-build bind` makes of the files with their metadata (`.winmd`). Here is what
 //! they all need: an object with its handlers, the texts of the Windows Runtime, and the factories that make objects.
 
+import Library.Core.Bytes.Hex;
 import Library.Core.Text.UTF8;
 import Library.Interop.WindowsRuntime.{Raw, RawText};
 import Library.Interop.Windows.WideString;
@@ -11,6 +12,8 @@ import Library.Interop.Windows.WideString;
 const i32 RPC_E_CHANGED_MODE = -2147417850;
 /// The status of an error that has no other.
 const i32 E_FAIL = -2147467259;
+/// IActivationFactory, which every class has for all of its objects.
+const string FACTORY_NUMBER = "00000035-0000-0000-c000-000000000046";
 
 /// A handler of an event. It ends with this object, or when `end` says so.
 public interface IKeptHandler {
@@ -85,10 +88,7 @@ public IInspectable activatedBy(IInspectable factory, string name) {
 /// What a class has for all: its static functions and the ones that make objects. The first call for a class may load its
 /// library, so a program asks once, when it starts, and keeps what it gets.
 public IInspectable factoryOf(string name) {
-	GUID id = GUID(0x00000035, 0, 0); // IActivationFactory
-	id.Data4[0] = 0xC0;
-	id.Data4[7] = 0x46;
-	return madeObject(RoGetActivationFactory(textFor(name), id), name);
+	return madeObject(RoGetActivationFactory(textFor(name), guidOf(FACTORY_NUMBER)), name);
 }
 
 /// The object that a class made, or an error that names the class.
@@ -97,6 +97,27 @@ public IInspectable madeObject(IInspectable? object, string name) {
 		throw StateError(f"Windows made no object of the class {name}");
 	}
 	return object;
+}
+
+/// The number of an interface as C has it in memory: three numbers from the smallest byte on, and then eight bytes.
+public MemoryRange<u8> numberBytes(string number) {
+	MemoryRange<u8> digits = Hex.decode(number.replace("-", ""));
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(16);
+	Vector<i64> places = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+	for (i64 i = 0; i < 16; i += 1) {
+		made[i] = digits[places[i]];
+	}
+	return made;
+}
+
+/// The number of an interface, such as `af86e2e0-b12d-4c6a-9c5a-d7aa65101e90`.
+public GUID guidOf(string number) {
+	MemoryRange<u8> digits = Hex.decode(number.replace("-", ""));
+	GUID made = GUID(u32(digits[0]) << 24 | u32(digits[1]) << 16 | u32(digits[2]) << 8 | u32(digits[3]), u16(digits[4]) << 8 | u16(digits[5]), u16(digits[6]) << 8 | u16(digits[7]));
+	for (i64 i = 0; i < 8; i += 1) {
+		made.Data4[i] = digits[8 + i];
+	}
+	return made;
 }
 
 /// The status that a handler gives for an error, which tells the caller of the event.
