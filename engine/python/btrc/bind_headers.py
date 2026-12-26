@@ -220,5 +220,8 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     unit.functions |= {name: fn for name in wanted if "." in name and (fn := unit.message(name)) is not None}
     if statements is not None:
         statements.update(*(Rows(each).items() for each in kinds[5:]))
-    conv = replace(conv, syntax={**conv.syntax, "predefined": tuple(said["macros"])})  # what the compiler really has
-    return conv.with_macros(said["held"]), unit
+    # A type with one of the compiler's macros in `when` is `then` there.
+    types = {name: {**each, "to": each["then"]} if each.get("when") in said["held"] else each
+             for name, each in conv.type_maps.items()}
+    has = {**conv.syntax, "predefined": tuple(said["macros"])}  # what the compiler really has
+    return replace(conv, syntax=has, type_maps=types), unit

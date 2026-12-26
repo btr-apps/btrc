@@ -310,12 +310,6 @@ class Convention:
                        foreign=foreign, command=("cc", "-std=c11", "-w", "-nostdinc", sign, *(
                            f"-U{name}" for name in other), *(f"-D{each}" for each in given)))
 
-    def with_macros(self, macros: list[str]) -> Convention:
-        """The convention with the types that a compiler has: one with this macro in `when` is `then` there."""
-        maps = {name: {**each, "to": each["then"]} if each.get("when") in macros else each
-                for name, each in self.type_maps.items()}
-        return replace(self, type_maps=maps)
-
     def element_type(self, base: str) -> str:
         """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""
         entry = self.type_maps.get(base, {})
