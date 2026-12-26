@@ -1,0 +1,96 @@
+//! StreamSignals: what the main thread, the jobs and the audio thread of an engine's stream tell each other without a lock.
+
+import Library.Audio.DSP.AudioMath;
+import Library.Audio.Devices.AudioBlock;
+import Library.Core.Concurrency.Atomic;
+
+/// Any thread can use this.
+class StreamSignals {
+	private const Atomic<bool> started = Atomic<bool>(false);
+	private const Atomic<bool> over = Atomic<bool>(false);
+	/// Whether the window has shown the last levels and wants the next ones.
+	private const Atomic<bool> asked = Atomic<bool>(false);
+	private const Atomic<f32> outputPeak = Atomic<f32>(0.0);
+	private const Atomic<f32> inputPeak = Atomic<f32>(0.0);
+
+	StreamSignals() {}
+
+	/// Whether the app wants the stream to run.
+	@noThrow @realtime @send bool isStarted { get => self.started.get(); }
+
+	@noThrow @realtime @send void setStarted(bool isStarted) {
+		self.started.set(isStarted);
+	}
+
+	/// Whether the app has closed the stream.
+	@noThrow @realtime @send bool isOver { get => self.over.get(); }
+
+	@noThrow @realtime @send void end() {
+		self.over.set(true);
+	}
+
+	@noThrow @realtime @send void ask() {
+		self.asked.set(true);
+	}
+
+	@inline @dsp @send bool isAsked { get => self.asked.get(); }
+
+	/// The loudest samples since the levels before these.
+	@send f64 output { get => f64(self.outputPeak.get()); }
+	@send f64 input { get => f64(self.inputPeak.get()); }
+
+	@inline @dsp @send bool areLevels(f32 output, f32 input) {
+		return self.outputPeak.get() == output && self.inputPeak.get() == input;
+	}
+
+	@inline @dsp @send void setLevels(f32 output, f32 input) {
+		self.outputPeak.set(output);
+		self.inputPeak.set(input);
+		self.asked.set(false);
+	}
+}
+
+/// Calls the app's callback, and measures its sound for a window that shows it.
+class MeteredCallback implements IAudioCallback {
+	private const IAudioCallback callback;
+	private const StreamSignals signals;
+	/// Has the main thread read the levels. It gives a job, and returns false if there was no room for it.
+	private const @dsp @send Function<bool()> tell;
+	/// The loudest samples since the last time that the main thread was told.
+	private f32 output = 0.0;
+	private f32 input = 0.0;
+
+	MeteredCallback(@exclusive IAudioCallback callback, StreamSignals signals, @dsp @send Function<bool()> tell) {
+		self.callback = callback;
+		self.signals = signals;
+		self.tell = tell;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		self.callback.process(block);
+		self.output = MeteredCallback.loudest(self.output, block.outputs, block.frames);
+		self.input = MeteredCallback.loudest(self.input, block.inputs, block.frames);
+		if (!self.signals.isAsked || self.signals.areLevels(self.output, self.input)) {
+			// The window shows them already.
+			self.output = 0.0;
+			self.input = 0.0;
+			return;
+		}
+		// The main thread asks again when it has shown these, so there are never more of them than frames.
+		self.signals.setLevels(self.output, self.input);
+		if (!self.tell()) {
+			self.signals.ask();
+			return;
+		}
+		self.output = 0.0;
+		self.input = 0.0;
+	}
+
+	@dsp private static f32 loudest(f32 before, Vector<MemoryRange<f32>> channels, i64 frames) {
+		f32 loudest = before;
+		for (i64 c = 0; c < channels.length; c += 1) {
+			loudest = Math.max(loudest, peakOf(channels[c], frames));
+		}
+		return loudest;
+	}
+}

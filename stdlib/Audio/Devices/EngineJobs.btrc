@@ -1,0 +1,353 @@
+//! EngineJobs: what the jobs of an `AudioEngine` do with its devices, one after the other and never on the main thread.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.AudioStreamStatus;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.StreamSignals;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, MainQueue, Mutex, Slot, Timer};
+
+/// How long after one look at the devices the next one is, in nanoseconds.
+const i64 LOOK_PAUSE = 250000000;
+
+/// How many requests can wait. The jobs do what the last one of a kind says, so more than a few wait only while a device
+/// takes seconds to open.
+const i64 REQUEST_ROOM = 1024;
+
+/// What a stream says after a no. The user finds the question again in the settings of the system.
+const string REFUSED_MICROPHONE = "this program may not record: the user can allow it in the settings of the system, under privacy, microphone";
+
+/// What to open.
+class StreamOpening {
+	AudioStreamConfig config;
+	const StreamSignals signals;
+	private const Slot<IAudioCallback> callback = Slot<IAudioCallback>();
+
+	StreamOpening(@exclusive AudioStreamConfig config, @exclusive IAudioCallback callback, StreamSignals signals) {
+		self.config = config;
+		self.signals = signals;
+		self.callback.put(callback);
+	}
+
+	/// The app's callback, which only the first call returns.
+	@exclusive IAudioCallback? take() {
+		return self.callback.take();
+	}
+}
+
+/// Where a stream should go on. What is `null` stays as it is.
+class StreamMove {
+	const AudioEndpoint? output;
+	const AudioEndpoint? input;
+
+	StreamMove(@exclusive AudioEndpoint? output, @exclusive AudioEndpoint? input) {
+		self.output = output;
+		self.input = input;
+	}
+}
+
+/// What the jobs do. A stream has a number.
+enum EngineRequest {
+	/// Comes first: the queue of the requests, for the timer.
+	Begin(UnstartedJobQueue<EngineRequest> queue),
+	Open(i64 stream, AtomicSlot<StreamOpening> opening),
+	/// Starts or stops the stream, as its signals say now.
+	Follow(i64 stream),
+	Move(i64 stream, AtomicSlot<StreamMove> to),
+	Close(i64 stream),
+	/// Somebody looks at the lists of devices.
+	Watch,
+	/// The time for the next look has come, or the user has answered.
+	Look,
+	/// The app has let go of the engine, as `EngineLink.isOver` says.
+	End,
+}
+
+/// What the main thread gets to know.
+enum EngineReport {
+	Stream(i64 stream, AudioStreamStatus status),
+	Devices(Vector<AudioDevice> devices),
+	Microphone(MicrophoneAccess access),
+	/// There are new levels.
+	Levels(i64 stream),
+}
+
+/// A stream of the engine, for the jobs.
+class EngineStream {
+	const i64 number;
+	const StreamSignals signals;
+	/// What to open, until the stream is made.
+	StreamOpening? opening;
+	const bool records;
+	AudioStream? stream = null;
+	/// What the main thread knows.
+	AudioStreamStatus told = AudioStreamStatus();
+
+	EngineStream(i64 number, StreamOpening opening) {
+		self.number = number;
+		self.signals = opening.signals;
+		self.records = opening.config.input != null;
+		self.opening = opening;
+	}
+
+	/// Fades out and closes the devices.
+	@send ~EngineStream() {
+		self.stream?.close();
+	}
+}
+
+/// What an engine on the main thread and its jobs have in common. Any thread can use it.
+class EngineLink {
+	private static Atomic<i64> made = Atomic<i64>(0);
+	private const i64 ownNumber = EngineLink.made.add(1);
+	private const MainSender<EngineReport> reports;
+	private const Atomic<bool> over = Atomic<bool>(false);
+
+	EngineLink(MainSender<EngineReport> reports) {
+		self.reports = reports;
+	}
+
+	/// Tells the engines of a program apart.
+	@noThrow @realtime @send i64 number { get => self.ownNumber; }
+
+	@send void tell(@exclusive EngineReport report) {
+		self.reports.send(report);
+	}
+
+	@noThrow @realtime @send bool isOver { get => self.over.get(); }
+
+	/// Lets the next job, whatever it was for, end the streams. Returns false if that was said before.
+	@noThrow @realtime @send bool end() {
+		return self.over.trySet(false, true);
+	}
+}
+
+/// The engines whose streams and devices are still there, by their numbers. Only jobs use this. The main thread has nothing but
+/// an `EngineLink` and a queue, which hold no device: so whatever it drops, it never waits for one.
+class OpenEngines {
+	private static Mutex<Map<i64, AtomicSlot<EngineJobs>>> all = Mutex<Map<i64, AtomicSlot<EngineJobs>>>({});
+
+	/// Does what the main thread asks of an engine.
+	@send static void answer(EngineLink link, @send Function<IAudioDeviceBackend()> connect, UnstartedJobQueue<i64> levels, @exclusive EngineRequest request) {
+		AtomicSlot<EngineJobs>? place = OpenEngines.all.lock().value[link.number];
+		if (link.isOver) {
+			// This job has it alone after that, so the streams fade out here, while other engines go on.
+			OpenEngines.all.lock().value.remove(link.number);
+			return;
+		}
+		switch (request) {
+			case EngineRequest.Begin(queue):
+				AtomicSlot<EngineJobs> made = AtomicSlot<EngineJobs>();
+				made.tryPut(EngineJobs(link, connect, levels, queue));
+				OpenEngines.all.lock().value[link.number] = made;
+			default:
+				// One job of an engine runs at a time, so nothing else takes it from its place.
+				EngineJobs? engine = place?.tryTake();
+				if (engine != null) {
+					try {
+						engine.answer(request);
+					} finally {
+						place?.tryPut(engine);
+					}
+				}
+		}
+	}
+}
+
+/// The queue of an engine's requests. One job runs at a time, in the order in which they came. The first one gets the devices from
+/// `connect`. `levels` has the levels of a stream read on the main thread.
+UnstartedJobQueue<EngineRequest> engineQueue(EngineLink link, @send Function<IAudioDeviceBackend()> connect, UnstartedJobQueue<i64> levels) {
+	return UnstartedJobQueue<EngineRequest>(JobGroup(1), REQUEST_ROOM, (EngineRequest request, RunningJob job) => {
+		OpenEngines.answer(link, connect, levels, request);
+	});
+}
+
+/// The devices of an engine and all its streams.
+class EngineJobs {
+	private const EngineLink link;
+	/// Gives the devices, which can take long.
+	private const @send Function<IAudioDeviceBackend()> connect;
+	private const UnstartedJobQueue<i64> levels;
+	/// The queue lives as long as this does, also when the main thread has dropped it.
+	private const UnstartedJobQueue<EngineRequest> requests;
+	private AudioDeviceHost? host = null;
+	private Vector<EngineStream> streams = [];
+	private Timer? timer = null;
+	private bool isWatched = false;
+	private i64? listedVersion = null;
+	private bool isAsking = false;
+	private bool wasRefused = false;
+	private MicrophoneAccess toldAccess = MicrophoneAccess.Undecided;
+
+	@send EngineJobs(EngineLink link, @send Function<IAudioDeviceBackend()> connect, UnstartedJobQueue<i64> levels, UnstartedJobQueue<EngineRequest> requests) {
+		self.link = link;
+		self.connect = connect;
+		self.levels = levels;
+		self.requests = requests;
+	}
+
+	void answer(EngineRequest request) {
+		switch (request) {
+			case EngineRequest.Open(number, slot):
+				StreamOpening? opening = slot.tryTake();
+				if (opening != null && !opening.signals.isOver) {
+					self.streams.push(EngineStream(number, opening));
+				}
+			case EngineRequest.Move(number, slot):
+				self.move(number, slot.tryTake());
+			case EngineRequest.Close(number):
+				self.streams.removeWhere((each) => each.number == number);
+			case EngineRequest.Watch:
+				self.isWatched = true;
+			case EngineRequest.Look:
+				self.look();
+			default:
+				break; // All streams are looked after below.
+		}
+		for each in self.streams {
+			self.follow(each);
+		}
+		self.tell();
+		if (self.streams.length > 0 || self.isWatched) {
+			self.lookLater();
+		}
+	}
+
+	/// The devices. It throws when the system can't give them now, and tries again the next time.
+	private AudioDeviceHost devices() {
+		AudioDeviceHost? known = self.host;
+		if (known != null) {
+			return known;
+		}
+		AudioDeviceHost host = AudioDeviceHost.withBackend(self.connect());
+		self.host = host;
+		return host;
+	}
+
+	private void look() {
+		try {
+			self.devices().update();
+		} catch (IError notNow) {
+			// The streams say what is wrong with them, and the next look tries again.
+		}
+	}
+
+	private void lookLater() {
+		UnstartedJobQueue<EngineRequest> requests = self.requests;
+		Timer timer = self.timer || Timer(() => {
+			requests.add(EngineRequest.Look);
+		});
+		self.timer = timer;
+		timer.setAfter(LOOK_PAUSE);
+	}
+
+	/// Opens, starts or stops a stream, as the app wants it now.
+	private void follow(EngineStream each) {
+		try {
+			if (each.stream == null) {
+				self.open(each);
+			}
+			AudioStream? stream = each.stream;
+			if (stream == null) {
+				return;
+			}
+			if (each.signals.isStarted && !stream.isStarted) {
+				stream.startWhenReady();
+			} else if (!each.signals.isStarted && stream.isStarted) {
+				stream.stop();
+			}
+			self.wasRefused = each.records ? stream.wasRefused : self.wasRefused;
+			self.report(each, AudioStreamStatus.of(stream));
+		} catch (IError failed) {
+			self.report(each, AudioStreamStatus.failed(failed.message()));
+		}
+	}
+
+	/// Makes the stream, unless it has to wait for the user's answer.
+	private void open(EngineStream each) {
+		AudioDeviceHost host = self.devices();
+		if (each.records && !self.mayRecord(host)) {
+			self.report(each, self.isAsking ? AudioStreamStatus(AudioStreamState.Asking) : AudioStreamStatus.failed(REFUSED_MICROPHONE));
+			return;
+		}
+		StreamOpening? opening = each.opening;
+		IAudioCallback? callback = opening == null ? null : opening.take();
+		if (opening == null || callback == null) {
+			return;
+		}
+		i64 number = each.number;
+		UnstartedJobQueue<i64> levels = self.levels;
+		each.stream = host.openLater(opening.config, MeteredCallback(callback, each.signals, () => !levels.add(number).isNone));
+		each.opening = null;
+		each.stream?.reconnect(host.devices());
+	}
+
+	/// Whether a stream may use an input now. If nobody has decided that, the user is asked.
+	private bool mayRecord(AudioDeviceHost host) {
+		IMicrophoneAccess? microphone = host.backend as IMicrophoneAccess?;
+		if (microphone == null) {
+			return true;
+		}
+		MicrophoneAccess access = microphone.microphoneAccess;
+		UnstartedJobQueue<EngineRequest> requests = self.requests;
+		if (access == MicrophoneAccess.Undecided && !self.isAsking) {
+			microphone.askForMicrophone(() => {
+				requests.add(EngineRequest.Look);
+			});
+			self.isAsking = true;
+		}
+		self.isAsking = self.isAsking && access == MicrophoneAccess.Undecided;
+		return access == MicrophoneAccess.Allowed;
+	}
+
+	private void move(i64 number, StreamMove? to) {
+		if (to == null) {
+			return;
+		}
+		for each in self.streams {
+			AudioStream? stream = each.stream;
+			StreamOpening? opening = each.opening;
+			if (each.number == number && stream != null) {
+				stream.move(to.output, to.input, self.devices().devices());
+			} else if (each.number == number && opening != null) {
+				opening.config.output = to.output || opening.config.output;
+				opening.config.input = to.input || opening.config.input;
+			}
+		}
+	}
+
+	private void report(EngineStream each, AudioStreamStatus status) {
+		if (!status.isSame(each.told)) {
+			each.told = status;
+			self.link.tell(EngineReport.Stream(each.number, status));
+		}
+	}
+
+	/// Tells the main thread of new devices and of the user's decision.
+	private void tell() {
+		AudioDeviceHost? host = self.host;
+		if (host == null) {
+			return;
+		}
+		IMicrophoneAccess? microphone = host.backend as IMicrophoneAccess?;
+		MicrophoneAccess access = microphone != null ? microphone.microphoneAccess : self.wasRefused ? MicrophoneAccess.Refused : MicrophoneAccess.Allowed;
+		access = self.isAsking && access == MicrophoneAccess.Undecided ? MicrophoneAccess.Asking : access;
+		if (access != self.toldAccess) {
+			self.toldAccess = access;
+			self.link.tell(EngineReport.Microphone(access));
+		}
+		try {
+			i64 version = host.backend.deviceVersion();
+			if (self.isWatched && self.listedVersion != version) {
+				Vector<AudioDevice> devices = [];
+				for device in host.devices() {
+					devices.push(device.copy());
+				}
+				self.link.tell(EngineReport.Devices(devices));
+				self.listedVersion = version;
+			}
+		} catch (IError notNow) {}
+	}
+}

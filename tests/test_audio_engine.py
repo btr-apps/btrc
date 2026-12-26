@@ -1,0 +1,267 @@
+"""`AudioEngine`: streams that an app with a window opens, starts, moves and drops without waiting, on devices in memory.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest tests/test_audio_engine.py
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc.build import build  # noqa: E402
+from tests import native_sdks  # noqa: E402
+from manifests import manifest  # noqa: E402
+
+PROGRAM = """import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioStream, AudioStreamControls, AudioStreamStatus, VirtualAudioBackend};
+import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{State, StateList};
+import Library.Core.Time.Clock;
+import Library.System.ProgramEnd;
+
+/// Plays the same sample all the time, and adds what the input hears.
+class Steady implements IAudioCallback {
+	const f32 value;
+	public Steady(f32 value) { self.value = value; }
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		for (i64 c = 0; c < outputs.length; c += 1) {
+			if (c < inputs.length) { outputs[c].tryCopyRange(0, inputs[c], 0, block.frames); }
+			else { outputs[c].tryFillRange(self.value, 0, block.frames); }
+		}
+	}
+}
+
+AudioStreamConfig playing(string id = "") { return AudioStreamConfig(output = AudioEndpoint(id)); }
+
+/// Lets the devices run and the main thread take what the jobs say, until `isSo`.
+void until(VirtualAudioBackend devices, string what, Function<bool()> isSo) {
+	i64 end = Clock.monotonicNanos() + 20000000000;
+	while (!isSo()) {
+		if (Clock.monotonicNanos() > end) { throw StateError(f"it never came: {what}"); }
+		devices.run(0.005);
+		MainThread.waitForValues(2000000);
+	}
+}
+
+/// The largest step between two samples, which a click makes.
+f32 largestStep(Vector<f32> samples) {
+	f32 largest = 0.0;
+	f32 before = 0.0;
+	for sample in samples {
+		largest = Math.max(largest, Math.abs(sample - before));
+		before = sample;
+	}
+	return largest;
+}
+"""
+
+
+# The programs share what was built for the one before, since all but their main function is the same.
+STORE = tempfile.TemporaryDirectory()
+unittest.addModuleCleanup(STORE.cleanup)
+
+
+class EngineProgram(unittest.TestCase):
+    def run_lines(self, body: str) -> list[str]:
+        """Builds and runs a program, and returns the lines it prints. A leak or an error on its standard error fails."""
+        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(
+                os.environ, {**native_sdks.host_audio(self, Path(raw)), "BTRC_REPORT": "fail"}):
+            package = Path(raw) / "App"
+            package.mkdir()
+            (package / "btrc.toml").write_text(
+                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"))
+            (package / "Main.btrc").write_text(PROGRAM + body)
+            built = build(package, Path(STORE.name), jobs=2)
+            self.assertEqual(built.diagnostics, [], built.diagnostics)
+            done = subprocess.run([built.executable], capture_output=True, text=True, timeout=120)
+            self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+            return done.stdout.splitlines()
+
+
+class StreamTests(EngineProgram):
+    def test_a_stream_opens_starts_shows_its_levels_stops_and_ends_without_a_wait_or_a_click(self):
+        lines = self.run_lines("""
+@ui AudioStreamControls opened(AudioEngine audio) {
+	AudioStreamControls sound = audio.open(playing(), Steady(0.5));
+	sound.start();
+	return sound;
+}
+
+@ui void drop(Vector<AudioStreamControls> sounds) { sounds.clear(); }
+
+void main() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = AudioEngine(connect = () => devices);
+	Vector<AudioStreamControls> sounds = [opened(audio)];
+	AudioStreamControls first = sounds[0];
+	Console.print(f"{first.state} {first.isStarted}");
+	until(devices, "a running stream", () => first.state == AudioStreamState.Running);
+	AudioStreamStatus status = first.status;
+	Console.print(f"{status.outputName} {status.sampleRate} {status.blockFrames} {status.gaps} '{status.failure}' '{status.conversions}'");
+	until(devices, "a level", () => first.level == 0.5);
+	first.stop();
+	Console.print(first.isStarted);
+	until(devices, "a stopped stream", () => first.state == AudioStreamState.Stopped);
+	Console.print(first.level);
+	first.start();
+	first.stop();
+	first.start();
+	until(devices, "a running stream", () => first.state == AudioStreamState.Running);
+	first = audio.open(playing(), Steady(0.25));
+	first.start();
+	until(devices, "a second stream", () => first.state == AudioStreamState.Running);
+	drop(sounds);
+	until(devices, "only the second sound", () => {
+		Vector<f32> heard = devices.played("virtual", 0);
+		return heard[heard.length - 1] == 0.25;
+	});
+	audio.close();
+	Console.print(f"{first.state} {first.isStarted}");
+	until(devices, "silence", () => {
+		Vector<f32> heard = devices.played("virtual", 0);
+		return heard.length > 0 && heard[heard.length - 1] == 0.0;
+	});
+	Console.print(largestStep(devices.played("virtual", 0)) < 0.01);
+}
+""")
+        self.assertEqual(lines, ["AudioStreamState.Opening true", "Virtual virtual 48000 128 0 '' ''", "false", "0", "AudioStreamState.Closed false", "true"])
+
+    def test_a_stream_follows_the_devices_and_the_list_of_them_does_too(self):
+        lines = self.run_lines("""
+string names(AudioEngine audio) {
+	Vector<string> names = [];
+	IItems<AudioDevice> devices = audio.outputs;
+	for (i64 i = 0; i < devices.length; i += 1) { names.push(devices.get(i).id + (devices.get(i).outputs.isDefault ? "*" : "")); }
+	return string.join(names, " ");
+}
+
+void main() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = AudioEngine(connect = () => devices);
+	AudioStreamControls sound = audio.open(playing(), Steady(0.5));
+	AudioStreamControls missing = audio.open(playing("headphones"), Steady(0.25));
+	sound.start();
+	missing.start();
+	until(devices, "a list", () => names(audio) == "virtual*");
+	Handle<AudioDevice> key = audio.outputs.keyAt(0);
+	until(devices, "a failure", () => missing.state == AudioStreamState.Failed);
+	Console.print(f"{missing.failure}; {missing.isStarted}");
+	devices.plugIn(VirtualAudioBackend.device("headphones", 48000.0, 128, 0, 2, true));
+	until(devices, "both on the headphones", () => sound.status.outputId == "headphones" && missing.state == AudioStreamState.Running && names(audio) == "virtual headphones*");
+	Console.print(f"{names(audio)} {audio.outputs.placeOf(key)} '{missing.failure}'");
+	sound.move(output = AudioEndpoint("virtual"));
+	until(devices, "the way back", () => sound.status.outputId == "virtual" && sound.state == AudioStreamState.Running);
+	devices.unplug("virtual");
+	until(devices, "a lost device", () => sound.state == AudioStreamState.Failed && names(audio) == "headphones*");
+	Console.print(sound.failure);
+	devices.plugIn(VirtualAudioBackend.device("virtual", 48000.0, 128, 2, 2));
+	until(devices, "the device again", () => sound.state == AudioStreamState.Running);
+	Console.print(largestStep(devices.played("headphones", 0)) < 0.01);
+}
+""")
+        self.assertEqual(lines, [
+            "there is no audio device 'headphones'; true", "virtual headphones* 0 ''", "its device is gone", "true"])
+
+    def test_a_stream_with_the_least_delay_has_short_blocks_until_gaps_keep_coming(self):
+        lines = self.run_lines("""
+void main() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 512);
+	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+	AudioStreamControls guitar = audio.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint(channels = [1]), leastDelay = true), Steady(0.0));
+	devices.setSound("virtual", (channel, seconds) => f32(0.25 * f64(channel)));
+	guitar.start();
+	until(devices, "a running stream", () => guitar.state == AudioStreamState.Running);
+	Console.print(guitar.status.blockFrames);
+	until(devices, "the guitar", () => guitar.level == 0.25 && guitar.inputLevel == 0.25);
+	devices.addGap("virtual");
+	until(devices, "a gap", () => guitar.status.gaps == 1);
+	Console.print(guitar.status.blockFrames);
+	until(devices, "longer blocks", () => {
+		devices.addGap("virtual");
+		return guitar.status.blockFrames == 128;
+	});
+	Console.print(f"{guitar.state} {guitar.status.conversions}");
+}
+""")
+        self.assertEqual(lines, ["64", "64", "AudioStreamState.Running the device takes 128 frames at a time, which the callback gets in blocks of 64 at most"])
+
+
+class PermissionTests(EngineProgram):
+    def test_a_stream_that_records_waits_for_the_user_and_hears_of_a_no(self):
+        lines = self.run_lines("""
+void main() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	devices.setMicrophoneAccess(MicrophoneAccess.Undecided);
+	devices.setSound("virtual", (channel, seconds) => 0.25);
+	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+	AudioStreamControls player = audio.open(playing(), Steady(0.5));
+	player.start();
+	until(devices, "a player", () => player.state == AudioStreamState.Running);
+	Console.print(f"{audio.microphone} {devices.questions}");
+	AudioStreamControls recorder = audio.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), Steady(0.0));
+	recorder.start();
+	until(devices, "the question", () => recorder.state == AudioStreamState.Asking);
+	Console.print(f"{audio.microphone} {devices.questions} {player.state}");
+	devices.setMicrophoneAccess(MicrophoneAccess.Refused);
+	until(devices, "the no", () => recorder.state == AudioStreamState.Failed);
+	Console.print(f"{audio.microphone} {recorder.failure}");
+	devices.setMicrophoneAccess(MicrophoneAccess.Allowed);
+	until(devices, "a change of mind", () => recorder.state == AudioStreamState.Running);
+	until(devices, "the input", () => recorder.inputLevel == 0.25);
+	Console.print(f"{audio.microphone} {devices.questions}");
+}
+""")
+        self.assertEqual(lines, [
+            "MicrophoneAccess.Undecided 0", "MicrophoneAccess.Asking 1 AudioStreamState.Running",
+            "MicrophoneAccess.Refused this program may not record: the user can allow it in the settings of the system, under privacy, microphone",
+            "MicrophoneAccess.Allowed 0"])
+
+
+class ProgramEndTests(EngineProgram):
+    def test_a_program_that_ends_while_it_plays_fades_out(self):
+        lines = self.run_lines("""
+/// Runs last, since it was given first.
+class Check implements IProgramEndWork {
+	const @send Function<Vector<f32>()> played;
+	Check(@send Function<Vector<f32>()> played) { self.played = played; }
+	@send public void run() {
+		Vector<f32> heard = self.played();
+		Console.print(f"{heard.length > 0 && heard[heard.length - 1] == 0.0} {largestStep(heard) < 0.01}");
+	}
+}
+
+void main() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	ProgramEnd.call(Check(() => devices.played("virtual", 0)));
+	spawn(() => {
+		while (true) {
+			devices.run(0.001);
+			Clock.sleepMillis(1);
+		}
+	}).detach();
+	AudioEngine audio = AudioEngine(connect = () => devices);
+	AudioStreamControls sound = audio.open(playing(), Steady(0.5));
+	sound.start();
+	until(devices, "the whole sound", () => {
+		Vector<f32> heard = devices.played("virtual", 0);
+		return heard.length > 0 && heard[heard.length - 1] == 0.5;
+	});
+	Console.print("playing");
+}
+""")
+        self.assertEqual(lines, ["playing", "true true"])
+
+
+if __name__ == "__main__":
+    unittest.main()

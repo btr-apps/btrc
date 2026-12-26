@@ -1,0 +1,130 @@
+//! AudioStreamControls: what an app with a window has of a stream that an `AudioEngine` runs.
+
+import Library.Audio.Devices.AudioEngine;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.AudioStreamStatus;
+import Library.Audio.Devices.EngineJobs;
+import Library.Audio.Devices.StreamSignals;
+import Library.Core.Reactive.State;
+
+/// A stream of an `AudioEngine`, for the main thread. Each call returns at once, and a job does what it says. A view that reads
+/// one of the values changes when it does.
+///
+/// The sound fades out and the devices are closed when nothing has the controls any more, or after `close`.
+public class AudioStreamControls {
+	/// Keeps the engine as long as one of its streams is in use.
+	private const AudioEngine engine;
+	const i64 number;
+	const StreamSignals signals;
+	private const State<AudioStreamStatus> shown = State(AudioStreamStatus());
+	private const State<bool> started = State(false);
+	private const State<f64> outputPeak = State(0.0);
+	private const State<f64> inputPeak = State(0.0);
+
+	AudioStreamControls(AudioEngine engine, i64 number, StreamSignals signals) {
+		self.engine = engine;
+		self.number = number;
+		self.signals = signals;
+	}
+
+	public ~AudioStreamControls() {
+		self.end();
+	}
+
+	/// All that there is to show, as it was a moment ago.
+	public AudioStreamStatus status { get => self.shown.value; }
+
+	/// What the stream does. A `Failed` one goes on by itself when its device is back.
+	public AudioStreamState state { get => self.shown.value.state; }
+
+	/// Why the stream is `Failed`, in words, or "".
+	public string failure { get => self.shown.value.failure; }
+
+	/// Whether the app has started it, which `start` and `stop` change at once. A button shows this. Whether there is sound,
+	/// `state` says.
+	public bool isStarted { get => self.started.value; }
+
+	/// The loudest sample that went to the output since the level before, from 0.0 to 1.0, or above that if it was too loud.
+	/// There is one for each frame of the window that reads it.
+	public f64 level {
+		get {
+			self.signals.ask();
+			return self.outputPeak.value;
+		}
+	}
+
+	/// The same for the input, before the callback had it.
+	public f64 inputLevel {
+		get {
+			self.signals.ask();
+			return self.inputPeak.value;
+		}
+	}
+
+	/// Starts the callback, now or as soon as the devices are open. The sound fades in over a few milliseconds.
+	public void start() {
+		self.follow(true);
+	}
+
+	/// Fades the sound out and ends the callbacks. The stream can start again.
+	public void stop() {
+		self.follow(false);
+	}
+
+	/// Starts a stream that is stopped, and stops one that is started, for a button.
+	public void toggle() {
+		self.follow(!self.started.peek());
+	}
+
+	private void follow(bool isStarted) {
+		if (self.signals.isOver) {
+			throw StateError("the audio stream is closed");
+		}
+		if (self.started.peek() != isStarted) {
+			self.started.value = isStarted;
+			self.signals.setStarted(isStarted);
+			self.engine.request(EngineRequest.Follow(self.number));
+		}
+	}
+
+	/// Goes on with another device, or with other channels of the same one, and fades out and in. What is `null` stays as it is.
+	/// If the new device isn't there, the stream is `Failed` until it comes.
+	public void move(AudioEndpoint? output = null, AudioEndpoint? input = null) {
+		self.engine.move(self.number, output, input);
+	}
+
+	/// Fades out and closes the devices. Nothing starts the stream again.
+	public void close() {
+		if (!self.signals.isOver) {
+			self.end();
+			self.show(AudioStreamStatus(AudioStreamState.Closed));
+		}
+	}
+
+	@noThrow private void end() {
+		if (!self.signals.isOver) {
+			self.signals.end();
+			self.engine.closeStream(self.number);
+		}
+	}
+
+	/// Shows what a job says of the stream.
+	void show(AudioStreamStatus status) {
+		self.shown.value = status;
+		if (status.state != AudioStreamState.Running) {
+			self.signals.setLevels(0.0, 0.0);
+			self.outputPeak.value = 0.0;
+			self.inputPeak.value = 0.0;
+		}
+		if (status.state == AudioStreamState.Closed) {
+			self.started.value = false;
+		}
+	}
+
+	void showLevels() {
+		if (self.shown.peek().state == AudioStreamState.Running) {
+			self.outputPeak.value = self.signals.output;
+			self.inputPeak.value = self.signals.input;
+		}
+	}
+}
