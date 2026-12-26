@@ -2,7 +2,8 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{Win32Look, Win32Palette, Win32Program, Win32Text, WinUILook, WinUIPeers, WinUIViews};
+import Library.Image.Color;
+import Library.UI.Backends.{Win32Look, Win32ControlLook, Win32Palette, Win32Program, Win32Text, Win32TextLayout, Win32Words, WinUILook, WinUIPeers, WinUIViews};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
@@ -25,8 +26,13 @@ class WinUIControls {
 	private const Win32TextMeasurer texts;
 	private const SystemFonts fonts;
 	private const Win32Palette colors;
+	/// Windows' own words for what a button does that opens a row, and closes it.
+	private const string openWord;
+	private const string closeWord;
 
 	WinUIControls(WinUIViews views, Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
+		self.openWord = readerWord(WORD_OPEN);
+		self.closeWord = readerWord(WORD_CLOSE);
 		self.views = views;
 		self.texts = texts;
 		self.fonts = program.fonts;
@@ -38,10 +44,16 @@ class WinUIControls {
 		if ((changed & PROP_BIT_FONT) != 0) {
 			self.setFont(tree, node, peer);
 		}
-		if ((changed & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND)) != 0) {
+		if ((changed & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
 			self.dress(tree, node, peer);
 		}
-		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && peer.kind != ControlKind.Label) {
+		if ((changed & PROP_BIT_CORNER_RADIUS) != 0 && (peer.kind == ControlKind.Button || isWinUIField(peer.kind))) {
+			Control? control = peer.core as Control?;
+			if (control != null) {
+				self.views.setCorners(control, tree.cornerRadiusOf(node));
+			}
+		}
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && peer.kind != ControlKind.Label && peer.kind != ControlKind.Disclosure) {
 			string name = spokenNameOf(peer.kind, tree.ariaLabelOf(node), tree.titleOf(node));
 			self.views.setName(peer.core, name);
 		}
@@ -53,6 +65,10 @@ class WinUIControls {
 			case ControlKind.Button:
 				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT)) != 0) {
 					self.fillButton(tree, node, peer);
+				}
+			case ControlKind.Disclosure:
+				if ((changed & (PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+					self.tellOpener(tree, node, peer);
 				}
 			case ControlKind.Switch:
 				self.tellSwitch(tree, node, peer);
@@ -79,6 +95,28 @@ class WinUIControls {
 			SystemFont font = self.fonts.of(tree.fontOf(node));
 			self.views.setControlFont(control, font.family, font.size, font.weight);
 		}
+		self.dressSegments(tree, node, peer);
+	}
+
+	/// Gives the segments the font and the color of the control around them. WinUI's style of a segment has its own of both, so it takes
+	/// neither from there.
+	private void dressSegments(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		SelectorBar? bar = peer.core as SelectorBar?;
+		VectorOfSelectorBarItem? items = bar.items;
+		if (items == null) {
+			return;
+		}
+		SystemFont font = self.fonts.of(tree.fontOf(node));
+		Color? color = tree.foregroundOf(node);
+		for (u32 i = 0; i < items.size; i += 1) {
+			SelectorBarItem? item = items.getAt(i);
+			if (item != null) {
+				self.views.setControlFont(item, font.family, font.size, font.weight);
+				if (color != null) {
+					item.foreground = self.views.brushOf(packedColor(color));
+				}
+			}
+		}
 	}
 
 	/// Gives a text or a control its colors. A control without one of the app's own has WinUI's.
@@ -92,8 +130,20 @@ class WinUIControls {
 		if (control == null) {
 			return;
 		}
-		if (tree.foregroundOf(node) != null) {
-			control.foreground = self.views.brushOf(packedColor(tree.foregroundOf(node)));
+		FontIcon? sign = peer.sign;
+		if (sign != null) {
+			sign.foreground = self.views.brushOf(packedColor(tree.foregroundOf(node) || self.colors.of(Ink.TextSecondary)));
+		}
+		bool isRed = peer.kind == ControlKind.Button && tree.isDestructive(node);
+		if (tree.foregroundOf(node) != null || isRed || peer.hasOwnColor) {
+			peer.hasOwnColor = tree.foregroundOf(node) != null || isRed;
+			u32 color = packedColor(tree.foregroundOf(node) || self.colors.of(isRed ? Ink.Danger : Ink.TextPrimary));
+			control.foreground = self.views.brushOf(color);
+			self.dressSegments(tree, node, peer);
+			Button? button = peer.core as Button?;
+			if (button != null) {
+				self.views.setButtonColor(button, peer.hasOwnColor ? color : null);
+			}
 		}
 		if (tree.backgroundOf(node) != null) {
 			control.background = self.views.brushOf(packedColor(tree.backgroundOf(node)));
@@ -136,6 +186,26 @@ class WinUIControls {
 				self.views.setPadding(button, 0.0, 0.0, 0.0, 0.0);
 			}
 		}
+	}
+
+	/// Turns the arrow of a button that opens a row, and says to a screen reader what a press does.
+	private void tellOpener(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Button? button = peer.core as Button?;
+		if (button == null) {
+			return;
+		}
+		string arrow = characterOf(i32(tree.isChecked(node) ? DOWN_ARROW : OPENS_ARROW));
+		FontIcon? sign = peer.sign;
+		if (sign == null) {
+			sign = self.views.icon(arrow, self.fonts.symbolsOf(OPENER_SIGN).family, OPENER_SIGN);
+			sign.foreground = self.views.brushOf(packedColor(tree.foregroundOf(node) || self.colors.of(Ink.TextSecondary)));
+			button.content = sign;
+			peer.sign = sign;
+		} else {
+			sign.glyph = arrow;
+		}
+		string name = tree.ariaLabelOf(node).trim();
+		self.views.setName(button, !name.isEmpty ? name : (tree.isChecked(node) ? self.closeWord : self.openWord));
 	}
 
 	private void tellSwitch(ViewTree tree, Handle<View> node, WinUIPeer peer) {
@@ -211,6 +281,7 @@ class WinUIControls {
 			for option in tree.optionsOf(node) {
 				items.append(self.views.segment(option));
 			}
+			self.dressSegments(tree, node, peer);
 			self.fitSegments(peer);
 		}
 		i64 index = tree.selectedIndexOf(node);
@@ -231,18 +302,17 @@ class WinUIControls {
 		return isThere ? i64(index) : -1;
 	}
 
-	/// Shares the width of the control among its segments.
+	/// Makes the segments as high as the room in the control. Each is as wide as its text wants.
 	private void fitSegments(WinUIPeer peer) {
 		SelectorBar? bar = peer.core as SelectorBar?;
 		VectorOfSelectorBarItem? items = bar.items;
-		if (items == null || items.size == 0 || peer.rect.width <= 0.0) {
+		if (bar == null || items == null || items.size == 0 || peer.rect.width <= 0.0) {
 			return;
 		}
 		for (u32 i = 0; i < items.size; i += 1) {
 			SelectorBarItem? item = items.getAt(i);
 			if (item != null) {
-				item.width = peer.rect.width / f64(items.size);
-				item.height = peer.rect.height;
+				item.height = Math.max(0.0, peer.rect.height - self.views.paddingAcross(bar));
 			}
 		}
 	}

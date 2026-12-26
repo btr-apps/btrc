@@ -1,16 +1,21 @@
 //! WinUILook: how the views look on Windows 11 that aren't controls: the cards of a form, popovers, and the boxes of the app.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Backends.{Win32Look, Win32Palette};
 import Library.UI.ControlCatalog;
+import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// How round a popover and a dialog are. A card is as round as `CARD_RADIUS`.
 const f64 LAYER_RADIUS = 8.0;
+/// How round WinUI's controls are.
+const f64 CONTROL_CORNER = 4.0;
 
 /// The box behind a view.
 struct BoxLook {
@@ -20,6 +25,33 @@ struct BoxLook {
 	const f64 radius;
 
 	bool isSeen { get => self.fill != null || self.line != null && self.width > 0.0; }
+}
+
+/// The accent of an app's own under the names by which WinUI's controls find that of the person, or nothing if `theme` has none. What
+/// stands out in a light window is `Dark1`, and in a dark one `Light2`. The other steps, which some texts have, stand out more.
+Vector<(string, u32)> accentColors(Theme theme) {
+	Color? inLight = theme.colorOf(Ink.Accent, ThemeMode.Light);
+	Color? inDark = theme.colorOf(Ink.Accent, ThemeMode.Dark);
+	if (inLight == null || inDark == null) {
+		return [];
+	}
+	Color black = Color.hex(0x000000FF);
+	Color white = Color.hex(0xFFFFFFFF);
+	return [
+		("SystemAccentColor", packedColor(inLight)),
+		("SystemAccentColorDark1", packedColor(inLight)),
+		("SystemAccentColorDark2", packedColor(black.withAlpha(51).over(inLight))),
+		("SystemAccentColorDark3", packedColor(black.withAlpha(102).over(inLight))),
+		("SystemAccentColorLight1", packedColor(black.withAlpha(51).over(inDark))),
+		("SystemAccentColorLight2", packedColor(inDark)),
+		("SystemAccentColorLight3", packedColor(white.withAlpha(77).over(inDark)))
+	];
+}
+
+/// The numbers of WinUI for views that say none: 4 points for the corners of a control, and 8 for a card and for what lies over the window.
+/// `line` is how high a line of text is. A popover can be larger than its window, so it's never a sheet.
+ViewLook winUIViewLook(f64 line) {
+	return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = CONTROL_CORNER, mediumCorner = LAYER_RADIUS, largeCorner = LAYER_RADIUS, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3);
 }
 
 /// A color as WinUI's brushes have it, with the alpha in the highest byte. Without one nothing is seen.

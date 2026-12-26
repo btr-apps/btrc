@@ -16,9 +16,9 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// Breeze's colors for what is wrong, what needs care and what is fine. Qt has no names for these.
-const Color BREEZE_DANGER = Color(218, 68, 83);
-const Color BREEZE_WARNING = Color(246, 116, 0);
-const Color BREEZE_SUCCESS = Color(39, 174, 96);
+const u32 BREEZE_DANGER = 0xFFDA4453;
+const u32 BREEZE_WARNING = 0xFFF67400;
+const u32 BREEZE_SUCCESS = 0xFF27AE60;
 /// How much of the text's color a line has, and with more contrast.
 const f64 LINE_PART = 0.2;
 const f64 STRONG_LINE_PART = 0.6;
@@ -108,11 +108,11 @@ class QtColors {
 			case Ink.Border:
 				return mixed(self.of(Ink.Surface), self.of(Ink.TextPrimary), self.mode == ThemeMode.HighContrast ? STRONG_LINE_PART : LINE_PART);
 			case Ink.Danger:
-				return BREEZE_DANGER;
+				return colorIn(BREEZE_DANGER);
 			case Ink.Warning:
-				return BREEZE_WARNING;
+				return colorIn(BREEZE_WARNING);
 			case Ink.Success:
-				return BREEZE_SUCCESS;
+				return colorIn(BREEZE_SUCCESS);
 			case Ink.Selection:
 				Color accent = self.of(Ink.Accent);
 				return Color(accent.r, accent.g, accent.b, u8(SELECTED_PART * 255.0));

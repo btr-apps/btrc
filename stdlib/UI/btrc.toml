@@ -5,7 +5,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Windows", "Library.Interop.WindowsRuntime", "Library.UI.WinUI"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Windows", "Library.Interop.WindowsRuntime", "Library.Interop.Qt", "Library.UI.WinUI", "Library.UI.Qt"]
 
 # The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
@@ -34,6 +34,33 @@ file = "Backends/WinUI.btrc"
 module = "Library.UI.Backends.WinUI"
 os = ["macos", "ios", "ipados", "linux", "android", "web"]
 file = "Backends/MissingWinUI.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.Qt"
+os = ["linux"]
+file = "Backends/Qt.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.Qt"
+os = ["macos", "ios", "ipados", "windows", "android", "web"]
+file = "Backends/MissingQt.btrc"
+
+[[platform.modules]]
+os = ["linux"]
+modules = [
+	"Backends/QtApplication.btrc",
+	"Backends/QtBackend.btrc",
+	"Backends/QtControls.btrc",
+	"Backends/QtInput.btrc",
+	"Backends/QtKeys.btrc",
+	"Backends/QtLook.btrc",
+	"Backends/QtMenus.btrc",
+	"Backends/QtPeers.btrc",
+	"Backends/QtPictures.btrc",
+	"Backends/QtText.btrc",
+	"Backends/QtWindow.btrc",
+	"Services/QtServices.btrc",
+]
 
 [[platform.modules]]
 os = ["macos"]
@@ -1002,6 +1029,7 @@ os = ["windows"]
 modules = [
 	"Backends/WinUIApplication.btrc",
 	"Backends/WinUIBackend.btrc",
+	"Backends/WinUIBar.btrc",
 	"Backends/WinUIControls.btrc",
 	"Backends/WinUIInput.btrc",
 	"Backends/WinUILook.btrc",
@@ -1128,6 +1156,7 @@ symbols = [
 	"Microsoft.UI.Xaml.FrameworkElement.MinWidth",
 	"Microsoft.UI.Xaml.FrameworkElement.MinHeight",
 	"Microsoft.UI.Xaml.FrameworkElement.RequestedTheme",
+	"Microsoft.UI.Xaml.FrameworkElement.Resources",
 	"Microsoft.UI.Xaml.FrameworkElement.Loaded",
 	"Microsoft.UI.Xaml.FrameworkElement.HorizontalAlignment",
 	"Microsoft.UI.Xaml.FrameworkElement.VerticalAlignment",
@@ -1144,6 +1173,8 @@ symbols = [
 	"Microsoft.UI.Xaml.Controls.Control.Foreground",
 	"Microsoft.UI.Xaml.Controls.Control.Background",
 	"Microsoft.UI.Xaml.Controls.Control.Padding",
+	"Microsoft.UI.Xaml.Controls.Control.BorderThickness",
+	"Microsoft.UI.Xaml.Controls.Control.CornerRadius",
 	"Microsoft.UI.Xaml.Controls.Control.IsTextScaleFactorEnabled",
 	"Microsoft.UI.Xaml.Controls.Panel.Children",
 	"Microsoft.UI.Xaml.Controls.Panel.Background",
@@ -1472,4 +1503,76 @@ methods = [
 	{ name = "downShown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
 	{ name = "canAcross", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
 	{ name = "canDown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+# Qt 6, for an app that says `useQt()`. `btrc-build bind` writes the package `Library.UI.Qt` from the headers of Qt, and asks a C++
+# compiler for the sizes and places in it. An app needs neither: the program opens the Qt of the machine, or shows its windows without it.
+[[native.bindings]]
+module = "Library.UI.Qt"
+os = ["linux"]
+conventions = "qt"
+sdk-header = [
+	"QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect", "QLabel", "QLineEdit", "QMenu",
+	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
+	"QStyle", "QStyleHints", "QToolButton", "QWindow",
+]
+declarations = ["Qt/btrc.toml"]
+symbols = [
+	"QApplication.QApplication", "QApplication.exec", "QApplication.activePopupWidget", "QApplication.activeWindow", "QCoreApplication.quit",
+	"QGuiApplication.clipboard", "QGuiApplication.font", "QGuiApplication.palette", "QGuiApplication.setQuitOnLastWindowClosed",
+	"QGuiApplication.styleHints", "QStyleHints.mouseDoubleClickInterval", "QStyleHints.colorScheme", "QStyleHints.setColorScheme",
+	"QStyle.styleHint",
+	"QObject.QObject", "QObject.installEventFilter", "override QObject.eventFilter",
+	"QWidget.QWidget", "override QWidget.paintEvent", "QWidget.setParent(QWidget *) as putInto", "QWidget.show", "QWidget.setVisible",
+	"QWidget.isVisibleTo", "QWidget.setEnabled", "QWidget.resize(QSize)", "QWidget.setGeometry(QRect)", "QWidget.frameGeometry",
+	"QWidget.sizeHint", "QWidget.heightForWidth", "QWidget.update()", "QWidget.raise", "QWidget.lower", "QWidget.setWindowTitle",
+	"QWidget.setAttribute", "QWidget.setFocusPolicy", "QWidget.setFocus(Qt::FocusReason)", "QWidget.hasFocus", "QWidget.winId",
+	"QWidget.windowHandle", "QWidget.screen", "QWidget.grab", "QWidget.mapToGlobal(QPoint)", "QWidget.childAt(QPoint)",
+	"QWidget.setAutoFillBackground", "QWidget.setFont", "QWidget.setPalette", "QWidget.setAccessibleName", "QWidget.setGraphicsEffect",
+	"QWidget.style", "QWidget.addAction(QString)",
+	"QWindow.geometry", "QWindow.devicePixelRatio", "QWindow.requestUpdate", "QScreen.refreshRate",
+	"QEvent", "QEvent::Type", "QEvent.t as type", "QEvent.setAccepted", "QInputEvent.m_timeStamp as timestamp",
+	"QInputEvent.m_modState as modifiers", "QPointerEvent.point", "QEventPoint.position", "QSinglePointEvent.m_button as button",
+	"QMouseEvent", "QWheelEvent.m_angleDelta as angleDelta", "QNativeGestureEvent.m_gestureType as gesture",
+	"QNativeGestureEvent.m_realValue as amount", "QKeyEvent.m_key as key",
+	"Qt::Key", "Qt::KeyboardModifier", "Qt::AlignmentFlag", "Qt::TextFlag",
+	"QLabel.QLabel(QWidget *, Qt::WindowFlags)", "QLabel.setText", "QLabel.setTextFormat", "QLabel.setAlignment", "QLabel.setWordWrap",
+	"QAbstractButton.setText", "QAbstractButton.setIcon", "QAbstractButton.setCheckable", "QAbstractButton.setChecked",
+	"QAbstractButton.isChecked", "QAbstractButton.setAutoExclusive", "QAbstractButton.clicked", "QAbstractButton.toggled",
+	"QPushButton.QPushButton(QWidget *)", "QCheckBox.QCheckBox(QWidget *)", "QToolButton.QToolButton", "QToolButton.setAutoRaise",
+	"QToolButton.setArrowType",
+	"QLineEdit.QLineEdit(QWidget *)", "QLineEdit.text", "QLineEdit.setText", "QLineEdit.setPlaceholderText", "QLineEdit.selectAll",
+	"QLineEdit.textChanged",
+	"QAbstractSlider.setRange", "QAbstractSlider.setValue", "QAbstractSlider.value", "QAbstractSlider.setSingleStep",
+	"QAbstractSlider.setPageStep", "QAbstractSlider.isSliderDown", "QAbstractSlider.valueChanged", "QAbstractSlider.sliderReleased",
+	"QSlider.QSlider(Qt::Orientation, QWidget *)", "QScrollBar",
+	"QComboBox.QComboBox", "QComboBox.clear", "QComboBox.insertItem(int, QIcon, QString, QVariant)", "QComboBox.setCurrentIndex",
+	"QComboBox.count", "QComboBox.activated",
+	"QProgressBar.QProgressBar", "QProgressBar.setTextVisible", "QProgressBar.setRange", "QProgressBar.setValue",
+	"QScrollArea.QScrollArea", "QScrollArea.setWidget", "QFrame.setFrameShape", "QAbstractScrollArea.viewport",
+	"QAbstractScrollArea.horizontalScrollBar", "QAbstractScrollArea.verticalScrollBar",
+	"QAbstractScrollArea.setHorizontalScrollBarPolicy", "QAbstractScrollArea.setVerticalScrollBarPolicy",
+	"QGraphicsOpacityEffect.QGraphicsOpacityEffect", "QGraphicsOpacityEffect.setOpacity", "QGraphicsEffect.setEnabled",
+	"QMenu.QMenu(QWidget *)", "QMenu.popup", "QMenu.addSeparator", "QMenu.addMenu(QString)", "QMenu.clear", "QMenu.aboutToShow",
+	"QMenuBar.QMenuBar", "QMenuBar.addMenu(QString)", "QAction.setEnabled", "QAction.setCheckable", "QAction.setChecked", "QAction.triggered",
+	"QClipboard.text(Mode)", "QClipboard.setText", "QClipboard.clear",
+	"QFileDialog.QFileDialog(QWidget *, QString, QString, QString)", "QFileDialog.setAcceptMode", "QFileDialog.setFileMode",
+	"QFileDialog.setNameFilter", "QFileDialog.setDefaultSuffix", "QFileDialog.selectFile", "QFileDialog.filesSelected",
+	"QDialog.open", "QDialog.rejected",
+	"QPainter.QPainter(QPaintDevice *)", "QPainter.save", "QPainter.restore", "QPainter.translate(QPointF)", "QPainter.rotate",
+	"QPainter.setRenderHint", "QPainter.setClipRect(QRectF, Qt::ClipOperation)", "QPainter.setFont", "QPainter.setPen(QPen)",
+	"QPainter.setPen(Qt::PenStyle) as setPenStyle", "QPainter.setBrush(QBrush)", "QPainter.setBrush(Qt::BrushStyle) as setBrushStyle",
+	"QPainter.fillRect(QRectF, QBrush)", "QPainter.drawRoundedRect(QRectF, qreal, qreal, Qt::SizeMode)",
+	"QPainter.drawImage(QRectF, QImage, QRectF, Qt::ImageConversionFlags)", "QPainter.drawText(QRectF, int, QString, QRectF *)",
+	"QPixmap.toImage", "QImage.QImage(int, int, Format)", "QImage.bits", "QImage.width", "QImage.height", "QImage.bytesPerLine",
+	"QImage.fill(uint)", "QImage.pixel(int, int)", "QImage.convertTo",
+	"QPalette.brush(ColorGroup, ColorRole)", "QPalette.setBrush(ColorGroup, ColorRole, QBrush)",
+	"QColor.QColor(QRgb)", "QColor.setRgba", "QBrush.QBrush(QColor, Qt::BrushStyle)",
+	"QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)",
+	"QFont.setFamily", "QFont.setPointSizeF", "QFont.pointSizeF", "QFont.setPixelSize", "QFont.pixelSize", "QFont.setWeight",
+	"QFontMetrics.QFontMetrics(QFont)", "QFontMetrics.height", "QFontMetrics.leading", "QFontMetrics.fontDpi",
+	"QFontMetrics.horizontalAdvance(QString, int)", "QFontMetrics.boundingRect(QRect, int, QString, int, int *)",
+	"QFontMetrics.elidedText",
+	"QIcon.QIcon()", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
+	"QVariant.QVariant(QString)", "QRect", "QRectF", "QSize", "QPoint", "QPointF",
 ]

@@ -1,0 +1,224 @@
+# `btrc-build bind` wrote this file from the headers of version 6.12.0. Don't edit it.
+[package]
+name = "Library.UI.Qt"
+stdlib = ["Library.Core", "Library.Interop.Qt"]
+
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.UI.Qt.Raw"]
+load = ["libQt6Widgets.so.6"]
+
+[[native.bindings]]
+module = "Library.UI.Qt.Raw"
+os = ["linux"]
+declarations = ["declarations.toml"]
+thread = "ui"
+symbols = ["QApplication_exec", "QApplication_activePopupWidget", "QApplication_activeWindow", "new_makeQApplication", "QGuiApplication_clipboard", "QGuiApplication_font", "endOfQFont", "QGuiApplication_palette", "endOfQPalette", "QGuiApplication_setQuitOnLastWindowClosed", "QGuiApplication_styleHints", "QCoreApplication_quit", "QObject_installEventFilter", "QObject_eventFilter", "QObject_eventFilter_own", "new_makeQObject", "QWidget_paintEvent", "QWidget_paintEvent_own", "QWidget_putInto", "QWidget_show", "QWidget_setVisible", "QWidget_isVisibleTo", "QWidget_setEnabled", "QWidget_resize", "QWidget_setGeometry", "QWidget_frameGeometry", "QWidget_sizeHint", "QWidget_heightForWidth", "QWidget_update", "QWidget_raise", "QWidget_lower", "QWidget_setWindowTitle", "QWidget_setAttribute", "QWidget_setFocusPolicy", "QWidget_setFocus", "QWidget_hasFocus", "QWidget_winId", "QWidget_windowHandle", "QWidget_screen", "QWidget_grab", "endOfQPixmap", "QWidget_mapToGlobal", "QWidget_childAt", "QWidget_setAutoFillBackground", "QWidget_setFont", "QWidget_setPalette", "QWidget_setAccessibleName", "QWidget_setGraphicsEffect", "QWidget_style", "QWidget_addAction", "new_makeQWidget", "QClipboard_text", "QClipboard_setText", "QClipboard_clear", "QFont_setFamily", "QFont_setPointSizeF", "QFont_pointSizeF", "QFont_setPixelSize", "QFont_pixelSize", "QFont_setWeight", "QPalette_brush", "copyOfQBrush", "endOfQBrush", "QPalette_setBrush", "QStyleHints_mouseDoubleClickInterval", "QStyleHints_colorScheme", "QStyleHints_setColorScheme", "QStyle_styleHint", "QEvent_setAccepted", "QSize", "QRect", "QWindow_geometry", "QWindow_devicePixelRatio", "QWindow_requestUpdate", "QScreen_refreshRate", "QPixmap_toImage", "endOfQImage", "QPoint", "QGraphicsEffect_setEnabled", "QAction_setEnabled", "QAction_setCheckable", "QAction_setChecked", "QPointerEvent_point", "copyOfQEventPoint", "endOfQEventPoint", "QEventPoint_position", "QPointF", "QLabel_setText", "QLabel_setTextFormat", "QLabel_setAlignment", "QLabel_setWordWrap", "new_makeQLabel", "QFrame_setFrameShape", "QAbstractButton_setText", "QAbstractButton_setIcon", "QAbstractButton_setCheckable", "QAbstractButton_setChecked", "QAbstractButton_isChecked", "QAbstractButton_setAutoExclusive", "QIcon_isNull", "QIcon_fromTheme", "endOfQIcon", "QIcon_paint", "new_makeQIcon", "new_makeQPushButton", "new_makeQCheckBox", "QToolButton_setAutoRaise", "QToolButton_setArrowType", "new_makeQToolButton", "QLineEdit_text", "QLineEdit_setText", "QLineEdit_setPlaceholderText", "QLineEdit_selectAll", "new_makeQLineEdit", "QAbstractSlider_setRange", "QAbstractSlider_setValue", "QAbstractSlider_value", "QAbstractSlider_setSingleStep", "QAbstractSlider_setPageStep", "QAbstractSlider_isSliderDown", "new_makeQSlider", "QComboBox_clear", "QComboBox_insertItem", "QComboBox_setCurrentIndex", "QComboBox_count", "new_makeQComboBox", "new_makeQVariant", "endOfQVariant", "QProgressBar_setTextVisible", "QProgressBar_setRange", "QProgressBar_setValue", "new_makeQProgressBar", "QScrollArea_setWidget", "new_makeQScrollArea", "QAbstractScrollArea_viewport", "QAbstractScrollArea_horizontalScrollBar", "QAbstractScrollArea_verticalScrollBar", "QAbstractScrollArea_setHorizontalScrollBarPolicy", "QAbstractScrollArea_setVerticalScrollBarPolicy", "QGraphicsOpacityEffect_setOpacity", "new_makeQGraphicsOpacityEffect", "QMenu_popup", "QMenu_addSeparator", "QMenu_addMenu", "QMenu_clear", "new_makeQMenu", "QMenuBar_addMenu", "new_makeQMenuBar", "QFileDialog_setAcceptMode", "QFileDialog_setFileMode", "QFileDialog_setNameFilter", "QFileDialog_setDefaultSuffix", "QFileDialog_selectFile", "new_makeQFileDialog", "QDialog_open", "QPainter_save", "QPainter_restore", "QPainter_translate", "QPainter_rotate", "QPainter_setRenderHint", "QPainter_setClipRect", "QPainter_setFont", "QPainter_setPen", "QPainter_setPenStyle", "QPainter_setBrush", "QPainter_setBrushStyle", "QPainter_fillRect", "QPainter_drawRoundedRect", "QPainter_drawImage", "QPainter_drawText", "new_makeQPainter", "endOfQPainter", "QRectF", "new_makeQPen", "endOfQPen", "new_makeQBrush", "QImage_bits", "QImage_width", "QImage_height", "QImage_bytesPerLine", "QImage_fill", "QImage_pixel", "QImage_convertTo", "new_makeQImage", "QColor_setRgba", "new_makeQColor", "QFontMetrics_height", "QFontMetrics_leading", "QFontMetrics_fontDpi", "QFontMetrics_horizontalAdvance", "QFontMetrics_boundingRect", "QFontMetrics_elidedText", "new_makeQFontMetrics", "endOfQFontMetrics"]
+
+[native.bindings.resources]
+QtSlot = { types = ["QtSlot_QObject_eventFilter", "QtSlot_QObject_eventFilter_own", "QtSlot_QWidget_paintEvent", "QtSlot_QWidget_paintEvent_own", "QtSlot_QWidget_setVisible", "QtSlot_QWidget_sizeHint", "QtSlot_QWidget_heightForWidth", "QtSlot_QStyle_styleHint", "QtSlot_QEvent_setAccepted", "QtSlot_QDialog_open"], ownership = "borrowed", nullable = true }
+
+[native.bindings.overrides]
+QApplication_exec = { of = "_ZN12QApplication4execEv", blocking = "threadWait" }
+QApplication_activePopupWidget = { of = "_ZN12QApplication17activePopupWidgetEv" }
+QApplication_activeWindow = { of = "_ZN12QApplication12activeWindowEv" }
+new_makeQApplication = { of = "_ZN12QApplicationC2ERiPPci" }
+QGuiApplication_clipboard = { of = "_ZN15QGuiApplication9clipboardEv" }
+QGuiApplication_font = { of = "_ZN15QGuiApplication4fontEv" }
+endOfQFont = { of = "_ZN5QFontD1Ev" }
+QGuiApplication_palette = { of = "_ZN15QGuiApplication7paletteEv" }
+endOfQPalette = { of = "_ZN8QPaletteD1Ev" }
+QGuiApplication_setQuitOnLastWindowClosed = { of = "_ZN15QGuiApplication25setQuitOnLastWindowClosedEb" }
+QGuiApplication_styleHints = { of = "_ZN15QGuiApplication10styleHintsEv" }
+QCoreApplication_quit = { of = "_ZN16QCoreApplication4quitEv" }
+QObject_installEventFilter = { of = "_ZN7QObject18installEventFilterEPS_" }
+QObject_eventFilter = { of = "QtSlot_QObject_eventFilter_call", parameters = { self = "as:u64" } }
+QObject_eventFilter_own = { of = "QtSlot_QObject_eventFilter_own_call", parameters = { self = "as:u64" } }
+new_makeQObject = { of = "_ZN7QObjectC2EPS_" }
+QWidget_paintEvent = { of = "QtSlot_QWidget_paintEvent_call", parameters = { self = "as:u64" } }
+QWidget_paintEvent_own = { of = "QtSlot_QWidget_paintEvent_own_call", parameters = { self = "as:u64" } }
+QWidget_putInto = { of = "_ZN7QWidget9setParentEPS_" }
+QWidget_show = { of = "_ZN7QWidget4showEv" }
+QWidget_setVisible = { of = "QtSlot_QWidget_setVisible_call", parameters = { self = "as:u64" } }
+QWidget_isVisibleTo = { of = "_ZNK7QWidget11isVisibleToEPKS_" }
+QWidget_setEnabled = { of = "_ZN7QWidget10setEnabledEb" }
+QWidget_resize = { of = "_ZN7QWidget6resizeERK5QSize" }
+QWidget_setGeometry = { of = "_ZN7QWidget11setGeometryERK5QRect" }
+QWidget_frameGeometry = { of = "_ZNK7QWidget13frameGeometryEv" }
+QWidget_sizeHint = { of = "QtSlot_QWidget_sizeHint_call", parameters = { self = "as:u64" } }
+QWidget_heightForWidth = { of = "QtSlot_QWidget_heightForWidth_call", parameters = { self = "as:u64" } }
+QWidget_update = { of = "_ZN7QWidget6updateEv" }
+QWidget_raise = { of = "_ZN7QWidget5raiseEv" }
+QWidget_lower = { of = "_ZN7QWidget5lowerEv" }
+QWidget_setWindowTitle = { of = "_ZN7QWidget14setWindowTitleERK7QString" }
+QWidget_setAttribute = { of = "_ZN7QWidget12setAttributeEN2Qt15WidgetAttributeEb" }
+QWidget_setFocusPolicy = { of = "_ZN7QWidget14setFocusPolicyEN2Qt11FocusPolicyE" }
+QWidget_setFocus = { of = "_ZN7QWidget8setFocusEN2Qt11FocusReasonE" }
+QWidget_hasFocus = { of = "_ZNK7QWidget8hasFocusEv" }
+QWidget_winId = { of = "_ZNK7QWidget5winIdEv" }
+QWidget_windowHandle = { of = "_ZNK7QWidget12windowHandleEv" }
+QWidget_screen = { of = "_ZNK7QWidget6screenEv" }
+QWidget_grab = { of = "_ZN7QWidget4grabERK5QRect" }
+endOfQPixmap = { of = "_ZN7QPixmapD1Ev" }
+QWidget_mapToGlobal = { of = "_ZNK7QWidget11mapToGlobalERK6QPoint" }
+QWidget_childAt = { of = "_ZNK7QWidget7childAtERK6QPoint" }
+QWidget_setAutoFillBackground = { of = "_ZN7QWidget21setAutoFillBackgroundEb" }
+QWidget_setFont = { of = "_ZN7QWidget7setFontERK5QFont" }
+QWidget_setPalette = { of = "_ZN7QWidget10setPaletteERK8QPalette" }
+QWidget_setAccessibleName = { of = "_ZN7QWidget17setAccessibleNameERK7QString" }
+QWidget_setGraphicsEffect = { of = "_ZN7QWidget17setGraphicsEffectEP15QGraphicsEffect" }
+QWidget_style = { of = "_ZNK7QWidget5styleEv" }
+QWidget_addAction = { of = "_ZN7QWidget9addActionERK7QString" }
+new_makeQWidget = { of = "_ZN7QWidgetC2EPS_6QFlagsIN2Qt10WindowTypeEE" }
+QClipboard_text = { of = "_ZNK10QClipboard4textENS_4ModeE" }
+QClipboard_setText = { of = "_ZN10QClipboard7setTextERK7QStringNS_4ModeE" }
+QClipboard_clear = { of = "_ZN10QClipboard5clearENS_4ModeE" }
+QFont_setFamily = { of = "_ZN5QFont9setFamilyERK7QString" }
+QFont_setPointSizeF = { of = "_ZN5QFont13setPointSizeFEd" }
+QFont_pointSizeF = { of = "_ZNK5QFont10pointSizeFEv" }
+QFont_setPixelSize = { of = "_ZN5QFont12setPixelSizeEi" }
+QFont_pixelSize = { of = "_ZNK5QFont9pixelSizeEv" }
+QFont_setWeight = { of = "_ZN5QFont9setWeightENS_6WeightE" }
+QPalette_brush = { of = "_ZNK8QPalette5brushENS_10ColorGroupENS_9ColorRoleE" }
+copyOfQBrush = { of = "_ZN6QBrushC1ERKS_" }
+endOfQBrush = { of = "_ZN6QBrushD1Ev" }
+QPalette_setBrush = { of = "_ZN8QPalette8setBrushENS_10ColorGroupENS_9ColorRoleERK6QBrush" }
+QStyleHints_mouseDoubleClickInterval = { of = "_ZNK11QStyleHints24mouseDoubleClickIntervalEv" }
+QStyleHints_colorScheme = { of = "_ZNK11QStyleHints11colorSchemeEv" }
+QStyleHints_setColorScheme = { of = "_ZN11QStyleHints14setColorSchemeEN2Qt11ColorSchemeE" }
+QStyle_styleHint = { of = "QtSlot_QStyle_styleHint_call", parameters = { self = "as:u64" } }
+QEvent_setAccepted = { of = "QtSlot_QEvent_setAccepted_call", parameters = { self = "as:u64" } }
+QWindow_geometry = { of = "_ZNK7QWindow8geometryEv" }
+QWindow_devicePixelRatio = { of = "_ZNK7QWindow16devicePixelRatioEv" }
+QWindow_requestUpdate = { of = "_ZN7QWindow13requestUpdateEv" }
+QScreen_refreshRate = { of = "_ZNK7QScreen11refreshRateEv" }
+QPixmap_toImage = { of = "_ZNK7QPixmap7toImageEv" }
+endOfQImage = { of = "_ZN6QImageD1Ev" }
+QGraphicsEffect_setEnabled = { of = "_ZN15QGraphicsEffect10setEnabledEb" }
+QAction_setEnabled = { of = "_ZN7QAction10setEnabledEb" }
+QAction_setCheckable = { of = "_ZN7QAction12setCheckableEb" }
+QAction_setChecked = { of = "_ZN7QAction10setCheckedEb" }
+QPointerEvent_point = { of = "_ZN13QPointerEvent5pointEx" }
+copyOfQEventPoint = { of = "_ZN11QEventPointC1ERKS_" }
+endOfQEventPoint = { of = "_ZN11QEventPointD1Ev" }
+QEventPoint_position = { of = "_ZNK11QEventPoint8positionEv" }
+QLabel_setText = { of = "_ZN6QLabel7setTextERK7QString" }
+QLabel_setTextFormat = { of = "_ZN6QLabel13setTextFormatEN2Qt10TextFormatE" }
+QLabel_setAlignment = { of = "_ZN6QLabel12setAlignmentE6QFlagsIN2Qt13AlignmentFlagEE" }
+QLabel_setWordWrap = { of = "_ZN6QLabel11setWordWrapEb" }
+new_makeQLabel = { of = "_ZN6QLabelC2EP7QWidget6QFlagsIN2Qt10WindowTypeEE" }
+QFrame_setFrameShape = { of = "_ZN6QFrame13setFrameShapeENS_5ShapeE" }
+QAbstractButton_setText = { of = "_ZN15QAbstractButton7setTextERK7QString" }
+QAbstractButton_setIcon = { of = "_ZN15QAbstractButton7setIconERK5QIcon" }
+QAbstractButton_setCheckable = { of = "_ZN15QAbstractButton12setCheckableEb" }
+QAbstractButton_setChecked = { of = "_ZN15QAbstractButton10setCheckedEb" }
+QAbstractButton_isChecked = { of = "_ZNK15QAbstractButton9isCheckedEv" }
+QAbstractButton_setAutoExclusive = { of = "_ZN15QAbstractButton16setAutoExclusiveEb" }
+QIcon_isNull = { of = "_ZNK5QIcon6isNullEv" }
+QIcon_fromTheme = { of = "_ZN5QIcon9fromThemeERK7QString" }
+endOfQIcon = { of = "_ZN5QIconD1Ev" }
+QIcon_paint = { of = "_ZNK5QIcon5paintEP8QPainterRK5QRect6QFlagsIN2Qt13AlignmentFlagEENS_4ModeENS_5StateE" }
+new_makeQIcon = { of = "_ZN5QIconC2Ev" }
+new_makeQPushButton = { of = "_ZN11QPushButtonC2EP7QWidget" }
+new_makeQCheckBox = { of = "_ZN9QCheckBoxC2EP7QWidget" }
+QToolButton_setAutoRaise = { of = "_ZN11QToolButton12setAutoRaiseEb" }
+QToolButton_setArrowType = { of = "_ZN11QToolButton12setArrowTypeEN2Qt9ArrowTypeE" }
+new_makeQToolButton = { of = "_ZN11QToolButtonC2EP7QWidget" }
+QLineEdit_text = { of = "_ZNK9QLineEdit4textEv" }
+QLineEdit_setText = { of = "_ZN9QLineEdit7setTextERK7QString" }
+QLineEdit_setPlaceholderText = { of = "_ZN9QLineEdit18setPlaceholderTextERK7QString" }
+QLineEdit_selectAll = { of = "_ZN9QLineEdit9selectAllEv" }
+new_makeQLineEdit = { of = "_ZN9QLineEditC2EP7QWidget" }
+QAbstractSlider_setRange = { of = "_ZN15QAbstractSlider8setRangeEii" }
+QAbstractSlider_setValue = { of = "_ZN15QAbstractSlider8setValueEi" }
+QAbstractSlider_value = { of = "_ZNK15QAbstractSlider5valueEv" }
+QAbstractSlider_setSingleStep = { of = "_ZN15QAbstractSlider13setSingleStepEi" }
+QAbstractSlider_setPageStep = { of = "_ZN15QAbstractSlider11setPageStepEi" }
+QAbstractSlider_isSliderDown = { of = "_ZNK15QAbstractSlider12isSliderDownEv" }
+new_makeQSlider = { of = "_ZN7QSliderC2EN2Qt11OrientationEP7QWidget" }
+QComboBox_clear = { of = "_ZN9QComboBox5clearEv" }
+QComboBox_insertItem = { of = "_ZN9QComboBox10insertItemEiRK5QIconRK7QStringRK8QVariant" }
+QComboBox_setCurrentIndex = { of = "_ZN9QComboBox15setCurrentIndexEi" }
+QComboBox_count = { of = "_ZNK9QComboBox5countEv" }
+new_makeQComboBox = { of = "_ZN9QComboBoxC2EP7QWidget" }
+new_makeQVariant = { of = "_ZN8QVariantC2ERK7QString" }
+endOfQVariant = { of = "_ZN8QVariantD1Ev" }
+QProgressBar_setTextVisible = { of = "_ZN12QProgressBar14setTextVisibleEb" }
+QProgressBar_setRange = { of = "_ZN12QProgressBar8setRangeEii" }
+QProgressBar_setValue = { of = "_ZN12QProgressBar8setValueEi" }
+new_makeQProgressBar = { of = "_ZN12QProgressBarC2EP7QWidget" }
+QScrollArea_setWidget = { of = "_ZN11QScrollArea9setWidgetEP7QWidget" }
+new_makeQScrollArea = { of = "_ZN11QScrollAreaC2EP7QWidget" }
+QAbstractScrollArea_viewport = { of = "_ZNK19QAbstractScrollArea8viewportEv" }
+QAbstractScrollArea_horizontalScrollBar = { of = "_ZNK19QAbstractScrollArea19horizontalScrollBarEv" }
+QAbstractScrollArea_verticalScrollBar = { of = "_ZNK19QAbstractScrollArea17verticalScrollBarEv" }
+QAbstractScrollArea_setHorizontalScrollBarPolicy = { of = "_ZN19QAbstractScrollArea28setHorizontalScrollBarPolicyEN2Qt15ScrollBarPolicyE" }
+QAbstractScrollArea_setVerticalScrollBarPolicy = { of = "_ZN19QAbstractScrollArea26setVerticalScrollBarPolicyEN2Qt15ScrollBarPolicyE" }
+QGraphicsOpacityEffect_setOpacity = { of = "_ZN22QGraphicsOpacityEffect10setOpacityEd" }
+new_makeQGraphicsOpacityEffect = { of = "_ZN22QGraphicsOpacityEffectC2EP7QObject" }
+QMenu_popup = { of = "_ZN5QMenu5popupERK6QPointP7QAction" }
+QMenu_addSeparator = { of = "_ZN5QMenu12addSeparatorEv" }
+QMenu_addMenu = { of = "_ZN5QMenu7addMenuERK7QString" }
+QMenu_clear = { of = "_ZN5QMenu5clearEv" }
+new_makeQMenu = { of = "_ZN5QMenuC2EP7QWidget" }
+QMenuBar_addMenu = { of = "_ZN8QMenuBar7addMenuERK7QString" }
+new_makeQMenuBar = { of = "_ZN8QMenuBarC2EP7QWidget" }
+QFileDialog_setAcceptMode = { of = "_ZN11QFileDialog13setAcceptModeENS_10AcceptModeE" }
+QFileDialog_setFileMode = { of = "_ZN11QFileDialog11setFileModeENS_8FileModeE" }
+QFileDialog_setNameFilter = { of = "_ZN11QFileDialog13setNameFilterERK7QString" }
+QFileDialog_setDefaultSuffix = { of = "_ZN11QFileDialog16setDefaultSuffixERK7QString" }
+QFileDialog_selectFile = { of = "_ZN11QFileDialog10selectFileERK7QString" }
+new_makeQFileDialog = { of = "_ZN11QFileDialogC2EP7QWidgetRK7QStringS4_S4_" }
+QDialog_open = { of = "QtSlot_QDialog_open_call", parameters = { self = "as:u64" } }
+QPainter_save = { of = "_ZN8QPainter4saveEv" }
+QPainter_restore = { of = "_ZN8QPainter7restoreEv" }
+QPainter_translate = { of = "_ZN8QPainter9translateERK7QPointF" }
+QPainter_rotate = { of = "_ZN8QPainter6rotateEd" }
+QPainter_setRenderHint = { of = "_ZN8QPainter13setRenderHintENS_10RenderHintEb" }
+QPainter_setClipRect = { of = "_ZN8QPainter11setClipRectERK6QRectFN2Qt13ClipOperationE" }
+QPainter_setFont = { of = "_ZN8QPainter7setFontERK5QFont" }
+QPainter_setPen = { of = "_ZN8QPainter6setPenERK4QPen" }
+QPainter_setPenStyle = { of = "_ZN8QPainter6setPenEN2Qt8PenStyleE" }
+QPainter_setBrush = { of = "_ZN8QPainter8setBrushERK6QBrush" }
+QPainter_setBrushStyle = { of = "_ZN8QPainter8setBrushEN2Qt10BrushStyleE" }
+QPainter_fillRect = { of = "_ZN8QPainter8fillRectERK6QRectFRK6QBrush" }
+QPainter_drawRoundedRect = { of = "_ZN8QPainter15drawRoundedRectERK6QRectFddN2Qt8SizeModeE" }
+QPainter_drawImage = { of = "_ZN8QPainter9drawImageERK6QRectFRK6QImageS2_6QFlagsIN2Qt19ImageConversionFlagEE" }
+QPainter_drawText = { of = "_ZN8QPainter8drawTextERK6QRectFiRK7QStringPS0_" }
+new_makeQPainter = { of = "_ZN8QPainterC2EP12QPaintDevice" }
+endOfQPainter = { of = "_ZN8QPainterD1Ev" }
+new_makeQPen = { of = "_ZN4QPenC2ERK6QBrushdN2Qt8PenStyleENS3_11PenCapStyleENS3_12PenJoinStyleE" }
+endOfQPen = { of = "_ZN4QPenD1Ev" }
+new_makeQBrush = { of = "_ZN6QBrushC2ERK6QColorN2Qt10BrushStyleE" }
+QImage_bits = { of = "_ZNK6QImage4bitsEv" }
+QImage_width = { of = "_ZNK6QImage5widthEv" }
+QImage_height = { of = "_ZNK6QImage6heightEv" }
+QImage_bytesPerLine = { of = "_ZNK6QImage12bytesPerLineEv" }
+QImage_fill = { of = "_ZN6QImage4fillEj" }
+QImage_pixel = { of = "_ZNK6QImage5pixelEii" }
+QImage_convertTo = { of = "_ZN6QImage9convertToENS_6FormatE6QFlagsIN2Qt19ImageConversionFlagEE" }
+new_makeQImage = { of = "_ZN6QImageC2EiiNS_6FormatE" }
+QColor_setRgba = { of = "_ZN6QColor7setRgbaEj" }
+new_makeQColor = { of = "_ZN6QColorC2Ej" }
+QFontMetrics_height = { of = "_ZNK12QFontMetrics6heightEv" }
+QFontMetrics_leading = { of = "_ZNK12QFontMetrics7leadingEv" }
+QFontMetrics_fontDpi = { of = "_ZNK12QFontMetrics7fontDpiEv" }
+QFontMetrics_horizontalAdvance = { of = "_ZNK12QFontMetrics17horizontalAdvanceERK7QStringi" }
+QFontMetrics_boundingRect = { of = "_ZNK12QFontMetrics12boundingRectERK5QRectiRK7QStringiPi" }
+QFontMetrics_elidedText = { of = "_ZNK12QFontMetrics10elidedTextERK7QStringN2Qt13TextElideModeEii" }
+new_makeQFontMetrics = { of = "_ZN12QFontMetricsC2ERK5QFont" }
+endOfQFontMetrics = { of = "_ZN12QFontMetricsD1Ev" }
+
+[[native.bindings.callbacks]]
+name = "QObjectEventFilterCall"
+contextless = true
+sig-type = "QtCode"
+closed-value = "0"
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQObjectEventFilterCall" }]
+
+[[native.bindings.callbacks]]
+name = "QWidgetPaintEventCall"
+contextless = true
+sig-type = "QtCode"
+closed-value = "0"
+calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQWidgetPaintEventCall" }]

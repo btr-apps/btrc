@@ -15,10 +15,21 @@ const f64 HALF_TURN = 180.0;
 
 /// The pixels of `image` in a picture of Qt.
 QImage qImageOf(Qt qt, Image image) {
-	Image plain = image.format == PixelFormat.RGBA8 ? image : image.toFormat(PixelFormat.RGBA8);
+	Image plain = image.format == PixelFormat.RGBA8 ? image : plainOf(image);
 	QImage made = makeQImage(qt, i32(plain.width), i32(plain.height), QImageFormat.Format_RGBA8888);
 	// A row of both ends without a gap, since a pixel has four bytes.
 	qt.memory.space(made.bits(), plain.bytes.length).writeBytesAt(0, plain.bytes);
+	return made;
+}
+
+/// A copy with four bytes for each pixel. A window draws it, so it's made here and by no other thread.
+Image plainOf(Image image) {
+	Image made = Image.allocate(image.width, image.height, PixelFormat.RGBA8);
+	MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(image.width);
+	for (i64 y = 0; y < image.height; y += 1) {
+		image.readRow(y, row);
+		made.writeRow(y, row);
+	}
 	return made;
 }
 
@@ -191,7 +202,7 @@ class QtPictures {
 		}
 		painter.setPen(makeQPen(self.qt, self.colors.brushOf(ink), 1.0, QtPenStyle.SolidLine, QtPenCapStyle.SquareCap, QtPenJoinStyle.MiterJoin));
 		painter.setFont(self.fonts.of(TextFont.of(font)).font);
-		painter.drawText(qRectFOf(area), i32(QtAlignmentFlag.AlignVCenter) | i32(QtTextFlag.TextSingleLine), text, 0);
+		painter.drawText(qRectFOf(area), i32(QtAlignmentFlag.AlignVCenter) | i32(QtTextFlag.TextSingleLine), text);
 	}
 
 	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`.

@@ -10,7 +10,7 @@ import Library.Interop.Qt.{Qt, QtObject};
 import Library.UI.Backends.{QtBackend, QtKeys, QtPeers};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
-import Library.UI.Qt.Classes;
+import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
 

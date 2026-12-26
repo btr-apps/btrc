@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Interop.Qt.Qt;
-import Library.System.Environment;
+import Library.System.Env;
 import Library.UI.Backends.{QtBackend, QtKeys, QtLook, QtMenus, QtWindow, UIBackend};
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Services.{QtServices, UIServices};
@@ -16,16 +16,25 @@ const f64 QT_RATE_WITHOUT_DISPLAY = 1.0;
 bool hasQtDisplay() {
 	Vector<string> names = ["WAYLAND_DISPLAY", "DISPLAY", "QT_QPA_PLATFORM"];
 	for name in names {
-		if (!(Environment.get(name) || "").isEmpty) {
+		if (!(Env.get(name) || "").isEmpty) {
 			return true;
 		}
 	}
 	return false;
 }
 
+/// A window of the app, which `run` closes.
+class QtPlace {
+	const QtBackend backend;
+
+	@noThrow QtPlace(@closes QtBackend backend) {
+		self.backend = backend;
+	}
+}
+
 /// What `useQt` has an app run on. A test runs it itself, to get the session of a window.
 public class QtApplication implements IUIApplication {
-	private const Vector<QtBackend> windows = [];
+	private const Vector<QtPlace> places = [];
 	private const QtServices given = QtServices();
 	private Qt? qt = null;
 	private Function<void()>? another = null;
@@ -62,7 +71,7 @@ public class QtApplication implements IUIApplication {
 		MainThread.wakeWith(() => waker.wake());
 		try {
 			open();
-			if (!self.windows.isEmpty) {
+			if (!self.places.isEmpty) {
 				QApplication.exec(qt);
 			}
 		} finally {
@@ -78,10 +87,10 @@ public class QtApplication implements IUIApplication {
 		try {
 			end();
 		} finally {
-			for window in self.windows {
-				window.close();
+			for place in self.places {
+				place.backend.close();
 			}
-			self.windows.clear();
+			self.places.clear();
 			self.given.end();
 			self.another = null;
 			self.bar = null;
@@ -99,21 +108,29 @@ public class QtApplication implements IUIApplication {
 	}
 
 	@noThrow private void wake() {
-		self.qt?.waker.wake();
+		Qt? qt = self.qt;
+		if (qt == null) {
+			return;
+		}
+		try {
+			qt.waker.wake();
+		} catch (IError error) {
+			qt.fail(error);
+		}
 	}
 
 	/// Ends the windows that a person or the app has closed, and the loop after the last one.
 	private void closeLeft() {
-		for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
-			QtBackend window = self.windows[i];
-			if (window.window.isLeft) {
-				self.windows.removeAt(i);
-				window.session?.closeAtOnce();
-				window.close();
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			QtPlace place = self.places[i];
+			if (place.backend.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
 			}
 		}
 		Qt? qt = self.qt;
-		if (self.windows.isEmpty && self.wanted == 0 && qt != null) {
+		if (self.places.isEmpty && self.wanted == 0 && qt != null) {
 			QCoreApplication.quit(qt);
 		}
 	}
@@ -135,8 +152,8 @@ public class QtApplication implements IUIApplication {
 
 	private void showBar(QtMenuPeer menu) {
 		self.bar = menu;
-		for window in self.windows {
-			window.window.showBar(menu);
+		for place in self.places {
+			place.backend.window.showBar(menu);
 		}
 	}
 
@@ -146,16 +163,15 @@ public class QtApplication implements IUIApplication {
 			throw StateError("a window opens while the app runs");
 		}
 		ThemeMode theme = desktopTheme(qt);
-		QtBackend made = QtBackend(qt, title, width, height, theme);
-		self.windows.push(made);
-		QtWindow window = made.window;
-		window.onLeft = () => {
+		QtPlace place = QtPlace(QtBackend(qt, title, width, height, theme));
+		self.places.push(place);
+		place.backend.window.onLeft = () => {
 			@weak(self)?.wake();
 		};
 		QtMenuPeer? bar = self.bar;
 		if (bar != null) {
-			window.showBar(bar);
+			place.backend.window.showBar(bar);
 		}
-		return OpenedWindow(made, window.contentSize, window.refreshRate || QT_RATE_WITHOUT_DISPLAY, window.scale, theme, made);
+		return OpenedWindow(place.backend, place.backend.window.contentSize, place.backend.window.refreshRate || QT_RATE_WITHOUT_DISPLAY, place.backend.window.scale, theme, place.backend);
 	}
 }

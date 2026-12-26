@@ -32,7 +32,7 @@ class WinUIPictures {
 			Win32Painter painter = self.canvas.begin(sheet.context.rawAddress(), i32(width), i32(height), scale);
 			try {
 				painter.clear(self.look.groundOf(tree, node));
-				self.look.drawNode(painter, tree, node, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale));
+				self.look.drawNode(painter, tree, node, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale), 1.0);
 			} finally {
 				self.canvas.end();
 			}

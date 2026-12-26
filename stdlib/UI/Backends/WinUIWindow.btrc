@@ -2,22 +2,30 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{Win32Capture, Win32Constants, Win32Window, WinUIViews};
+import Library.UI.Backends.{Win32Capture, Win32Constants, Win32Program, Win32Window, WinUIViews};
 import Library.UI.FrameBuffer;
 import Library.UI.RawWin32;
 import Library.UI.ThemeCatalog;
 import Library.UI.WinUI.Classes;
 
+/// How high WinUI's menu bar is.
+const f64 BAR_HEIGHT = 40.0;
+
 /// Whoever makes it closes it.
 class WinUIWindow {
 	private Window? native;
 	private Canvas? content;
+	/// The menu bar, and the canvas with it and the content.
+	private MenuBar? bar = null;
+	private Canvas? whole = null;
 	/// The window as Windows knows it.
 	private const HWND handle;
 	private const bool isInBackground = worksInBackground();
 	private const RuntimeHandlers handlers = RuntimeHandlers();
 	/// The window has another size, another display or another place.
 	@ui Function<void(bool)>? onChanged = null;
+	/// Windows has given the window the keys, or taken them away.
+	@ui Function<void(bool)>? onActive = null;
 	/// The person or the app has closed it.
 	@ui Function<void()>? onLeft = null;
 	/// Whether the window is gone, or is asked to go, so that only `close` is left to do.
@@ -49,13 +57,79 @@ class WinUIWindow {
 		frame?.onChanged(self.handlers, (AppWindow? _sender, AppWindowChangedEventArgs? _event) => {
 			@weak(self)?.tell(false);
 		});
+		native.onActivated(self.handlers, (RuntimeObject? _sender, WindowActivatedEventArgs? event) => {
+			if (event != null) {
+				@weak(self)?.tellActive(event.windowActivationState != WindowActivationState.Deactivated);
+			}
+		});
 		native.onClosed(self.handlers, (RuntimeObject? _sender, WindowEventArgs? _event) => {
 			@weak(self)?.end();
 		});
 		self.setContentSize(width, height);
 	}
 
+	/// Puts `bar` above the content, or takes it away for null. The content keeps its size.
+	void setBar(WinUIViews views, MenuBar? bar) {
+		Window? native = self.native;
+		if (native == null) {
+			return;
+		}
+		Size size = self.contentSize;
+		Canvas content = self.root;
+		native.content = null;
+		self.whole.children?.clear();
+		self.whole = null;
+		self.bar = bar;
+		if (bar == null) {
+			views.move(content, 0.0, 0.0);
+			content.width = Math.nan();
+			content.height = Math.nan();
+			native.content = content;
+		} else {
+			Canvas whole = views.canvas();
+			whole.children?.append(bar);
+			whole.children?.append(content);
+			views.move(content, 0.0, BAR_HEIGHT);
+			self.whole = whole;
+			native.content = whole;
+		}
+		self.setContentSize(size.width, size.height);
+		self.fit();
+	}
+
+	/// The color behind the menu bar.
+	void setAround(Brush brush) {
+		Canvas? whole = self.whole;
+		if (whole != null) {
+			whole.background = brush;
+		}
+	}
+
+	/// How much room the menu bar takes above the content.
+	private f64 top { get => self.bar == null ? 0.0 : BAR_HEIGHT; }
+
+	/// Makes the bar as wide as the window, and the content as large as the room below it.
+	private void fit() {
+		MenuBar? bar = self.bar;
+		if (bar != null) {
+			Size size = self.contentSize;
+			bar.width = size.width;
+			self.root.width = size.width;
+			self.root.height = size.height;
+		}
+	}
+
+	private void tellActive(bool isActive) {
+		@ui Function<void(bool)>? onActive = self.onActive;
+		if (onActive != null) {
+			onActive(isActive);
+		}
+	}
+
 	private void tell(bool isResized) {
+		if (isResized && !self.isClosed) {
+			self.fit();
+		}
 		@ui Function<void(bool)>? onChanged = self.onChanged;
 		if (onChanged != null && !self.isClosed) {
 			onChanged(isResized);
@@ -101,7 +175,7 @@ class WinUIWindow {
 		get {
 			RECT size = GetClientRect(self.handle);
 			f64 scale = self.scale;
-			return Size(f64(size.right) / scale, f64(size.bottom) / scale);
+			return Size(f64(size.right) / scale, Math.max(0.0, f64(size.bottom) / scale - self.top));
 		}
 	}
 
@@ -111,7 +185,7 @@ class WinUIWindow {
 		}
 		AppWindow? frame = self.native.appWindow;
 		if (frame != null) {
-			resizeContent(frame, i32(Math.round(width * self.scale)), i32(Math.round(height * self.scale)));
+			resizeContent(frame, i32(Math.round(width * self.scale)), i32(Math.round((height + self.top) * self.scale)));
 		}
 	}
 
@@ -134,11 +208,28 @@ class WinUIWindow {
 	void setThemeMode(ThemeMode theme) {
 		bool isLight = theme == ThemeMode.Light;
 		bool isOfPerson = theme == ThemeMode.HighContrast;
-		self.root.requestedTheme = isOfPerson ? ElementTheme.Default : (isLight ? ElementTheme.Light : ElementTheme.Dark);
+		ElementTheme wanted = isOfPerson ? ElementTheme.Default : (isLight ? ElementTheme.Light : ElementTheme.Dark);
+		self.root.requestedTheme = wanted;
+		Canvas? whole = self.whole;
+		if (whole != null) {
+			whole.requestedTheme = wanted;
+		}
 		AppWindowTitleBar? bar = self.native.appWindow.titleBar;
 		if (bar != null) {
 			bar.preferredTheme = isOfPerson ? TitleBarTheme.UseDefaultAppMode : (isLight ? TitleBarTheme.Light : TitleBarTheme.Dark);
 		}
+	}
+
+	/// Has the controls look for their colors again, which WinUI does when a window gets another theme.
+	void readColorsAgain(ThemeMode theme) {
+		self.setThemeMode(theme == ThemeMode.Light ? ThemeMode.Dark : ThemeMode.Light);
+		self.setThemeMode(theme);
+	}
+
+	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for null.
+	void paintTitle(u32? ground, u32? text) {
+		setWindowNumber(self.handle, DWMWA_CAPTION_COLOR, ground || DWMWA_COLOR_DEFAULT);
+		setWindowNumber(self.handle, DWMWA_TEXT_COLOR, text || DWMWA_COLOR_DEFAULT);
 	}
 
 	/// Draws the content as it is on the display into `into`, also when other windows are over it.
@@ -147,13 +238,14 @@ class WinUIWindow {
 		if (size.right < 1 || size.bottom < 1) {
 			throw StateError("a window that is as small as possible has nothing to capture");
 		}
-		into.resize(i64(size.right), i64(size.bottom), self.scale);
+		i64 above = i64(Math.round(self.top * self.scale));
+		into.resize(i64(size.right), Math.max(1, i64(size.bottom) - above), self.scale);
 		Win32Sheet sheet = Win32Sheet(i64(size.right), i64(size.bottom));
 		try {
 			if (PrintWindow(self.handle, sheet.context, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0) {
 				throw PlatformError("PrintWindow", -1);
 			}
-			sheet.copyTo(into, 0, 0);
+			sheet.copyTo(into, 0, -above);
 		} finally {
 			sheet.end();
 		}
@@ -164,6 +256,7 @@ class WinUIWindow {
 		Window? native = self.native;
 		self.native = null;
 		self.onChanged = null;
+		self.onActive = null;
 		self.onLeft = null;
 		self.isLeft = true;
 		try {
@@ -173,5 +266,7 @@ class WinUIWindow {
 		} catch (IError ignored) {}
 		self.isClosed = true;
 		self.content = null;
+		self.bar = null;
+		self.whole = null;
 	}
 }

@@ -2,14 +2,14 @@
 
 import Library.Geometry.Rect;
 import Library.Interop.Qt.Qt;
-import Library.System.Environment;
+import Library.System.Env;
 import Library.UI.Backends.{QtLook, QtMenus, QtPeers};
 import Library.UI.FrameBuffer;
 import Library.UI.Qt.{Classes, Raw};
 
 /// Whether windows are shown without the keys and behind the others, as in a test.
 bool qtWorksInBackground() {
-	return Environment.get("BTRC_GUI_BACKGROUND") == "1";
+	return Env.getBool("BTRC_GUI_BACKGROUND", false);
 }
 
 class QtWindow {

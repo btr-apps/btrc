@@ -20,8 +20,9 @@ import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, ViewTree};
 import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 
-const u64 QT_BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL;
+const u64 QT_BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL;
 const u64 QT_PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_ENABLED;
 /// How much is left of what is disabled, for a view that isn't a control.
 const f64 QT_DISABLED_OPACITY = 0.5;
@@ -56,12 +57,12 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	/// Opens a window whose content is `width` by `height` points large.
 	QtBackend(Qt qt, string title, f64 width, f64 height, ThemeMode theme) {
-		QtWindow window = QtWindow(qt, title, width, height);
 		QtColors colors = QtColors(qt, theme);
 		QtFonts fonts = QtFonts(qt);
 		QtTextMeasurer texts = QtTextMeasurer(fonts);
-		self.qt = qt;
+		QtWindow window = QtWindow(qt, title, width, height);
 		self.window = window;
+		self.qt = qt;
 		self.colors = colors;
 		self.fonts = fonts;
 		self.labelTexts = texts;
@@ -385,7 +386,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	private void dressWindow() {
 		Color ground = self.colors.of(Ink.Canvas);
-		self.window.root.setPalette(self.colors.paletteWith([(QPaletteColorRole.Window, ground)]));
+		self.window.root.setPalette(self.colors.paletteWith([(QPaletteColorRole.Window, ground as Color?)]));
 	}
 
 	/// Gives all views the colors of now.

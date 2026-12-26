@@ -4,7 +4,8 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
 import Library.Interop.WindowsRuntime.{Raw, RuntimeObject};
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, WinUIBackend, WinUIMenus, WinUIViews};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, Win32Taskbar, WinUIBackend, WinUIMenus, WinUIViews};
+import Library.UI.Input.Keymap;
 import Library.UI.{RawCommonControls, RawWin32};
 import Library.UI.Services.{UIServices, Win32Services};
 import Library.UI.ThemeCatalog;
@@ -52,6 +53,14 @@ public class WinUIApplication implements IUIApplication {
 	public IUIServices services { get => self.given; }
 	public bool hasManyWindows { get => true; }
 
+	/// A program without a package can't know what a package would say.
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What Windows does with these keys, whatever window has them. It keeps every key with the Windows key too.
+	public bool keepsKeys(string shortcut) {
+		return KeyChord.parse(shortcut).meta == true || isOneOfKeys(shortcut, ["Alt+F4", "Alt+Tab", "Alt+Shift+Tab", "Ctrl+Alt+Tab", "Alt+Escape", "Alt+Space", "Ctrl+Escape", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete"], false);
+	}
+
 	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		withRuntime(true, () => {
 			Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
@@ -71,7 +80,7 @@ public class WinUIApplication implements IUIApplication {
 	}
 
 	private void runWith(Win32Program program, Win32Calls calls, Function<void()> end) {
-		HWND bell = program.openHidden();
+		HWND bell = program.openHidden(nameOfApp());
 		ObjectHandler begin = ObjectHandler((IInspectable? _params) => {
 			try {
 				self.begin();
@@ -97,6 +106,7 @@ public class WinUIApplication implements IUIApplication {
 			});
 			self.newTaskbar = RegisterWindowMessageW(utf8ToWideNullTerminated("TaskbarCreated"));
 			self.given.begin(program, bell);
+			self.given.onBar = () => self.showBar();
 			ApplicationStatics().start(begin);
 		} finally {
 			self.given.end();
@@ -122,8 +132,9 @@ public class WinUIApplication implements IUIApplication {
 		XamlControlsResourcesStatics resources = XamlControlsResourcesStatics();
 		Application application = ApplicationStatics().makeWith((LaunchActivatedEventArgs? _event) => {
 			try {
-				self.application.resources.mergedDictionaries?.append(resources.make());
-				self.views = WinUIViews();
+				VectorOfResourceDictionary? shared = self.application.resources.mergedDictionaries;
+				shared?.append(resources.make());
+				self.views = WinUIViews(shared);
 				self.menus = WinUIMenus();
 				self.post(WM_APP_READY);
 			} catch (IError error) {
@@ -220,6 +231,12 @@ public class WinUIApplication implements IUIApplication {
 		}
 	}
 
+	private void showBar() {
+		for place in self.places {
+			place.backend.showBar(self.given.bar);
+		}
+	}
+
 	private void showFrame(u64 number) {
 		for place in self.places {
 			if (place.number == number) {
@@ -278,6 +295,7 @@ public class WinUIApplication implements IUIApplication {
 		WinUIPlace place = WinUIPlace(self.made, WinUIBackend(program, views, menus, title, width, height, theme, bell, self.made));
 		self.places.push(place);
 		place.backend.window.onLeft = () => self.post(WM_APP_LEFT);
+		place.backend.showBar(self.given.bar);
 		return OpenedWindow(place.backend, place.backend.window.contentSize, place.backend.window.refreshRate || RATE_WITHOUT_DISPLAY, place.backend.window.scale, theme, place.backend);
 	}
 }

@@ -463,6 +463,22 @@ public class Control extends FrameworkElement {
 		}
 	}
 
+	/// `BorderThickness`.
+	public Thickness borderThickness {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_BorderThickness(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_BorderThickness(self.iControl(), value);
+		}
+	}
+
+	/// `CornerRadius`.
+	public CornerRadius cornerRadius {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_CornerRadius(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_CornerRadius(self.iControl(), value);
+		}
+	}
+
 	/// `IsTextScaleFactorEnabled`.
 	public bool isTextScaleFactorEnabled {
 		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsTextScaleFactorEnabled(self.iControl());
@@ -528,6 +544,14 @@ public class FrameworkElement extends UIElement {
 		get => ElementTheme(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_RequestedTheme(self.iFrameworkElement()));
 		set {
 			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_RequestedTheme(self.iFrameworkElement(), i32(value));
+		}
+	}
+
+	/// `Resources`.
+	public ResourceDictionary? resources {
+		get => resourceDictionaryOf(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Resources(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Resources(self.iFrameworkElement(), value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
 		}
 	}
 

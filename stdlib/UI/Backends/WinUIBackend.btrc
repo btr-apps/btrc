@@ -10,14 +10,15 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIViews, WinUIWindow};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer};
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.RawWin32;
 import Library.UI.Services.Menu;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
@@ -26,6 +27,9 @@ import Library.UI.WinUI.Classes;
 
 const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_CHILDREN | PROP_BIT_TITLE;
 const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND;
+/// The outer line of the mark around a view with the keys, as WinUI draws it around its controls.
+const f64 RING_WIDTH = 2.0;
+const f64 RING_RADIUS = 4.0;
 /// Two places in a content that are closer than this are the same.
 const f64 SAME_SPOT = 0.01;
 
@@ -62,6 +66,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	/// Where the right button was pressed whose menu opens now.
 	private Point? clicked = null;
 	private f64 scale;
+	private WinUIBar? bar = null;
 	/// What the window's view tells the session.
 	private const RuntimeHandlers handlers = RuntimeHandlers();
 	private bool isResizing = false;
@@ -79,7 +84,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.views = views;
 		self.menus = menus;
 		self.labelTexts = texts;
-		self.sizes = WinUIMeasures(views, texts, program.fonts, window.root);
+		self.sizes = WinUIMeasures(views, texts, program.fonts, window.root, window.scale);
 		self.colors = colors;
 		self.controls = WinUIControls(views, program, texts, colors);
 		self.pictures = WinUIPictures(program, texts, colors);
@@ -87,6 +92,9 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.frames = Win32Frames(bell, number, window.refreshRate || RATE_WITHOUT_DISPLAY);
 		self.showTheme(theme);
 		window.onChanged = (isResized) => @weak(self)?.takeChange(isResized);
+		window.onActive = (isActive) => {
+			@weak(self)?.takeActive(isActive);
+		};
 		self.watchRoot(window.root);
 	}
 
@@ -94,6 +102,14 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (self.isClosed) {
 			throw StateError("WinUIBackend is closed");
 		}
+	}
+
+	private void takeActive(bool isActive) {
+		self.live?.setActive(isActive);
+	}
+
+	private void tellError(IError error) {
+		self.live?.report(error);
 	}
 
 	private UISession? live {
@@ -204,6 +220,13 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 		WinUIPeer? peer = self.peers[node];
 		return peer == null ? [] : self.views.cutTexts(peer.core);
+	}
+
+	/// Each text that the control of `node` draws, with the size of its font, for a test.
+	public Vector<(string, f64)> drawnTexts(Handle<View> node) {
+		self.ensureOpen();
+		WinUIPeer? peer = self.peers[node];
+		return peer == null ? [] : self.views.drawnTexts(peer.core);
 	}
 
 	/// Opens the menu of what was clicked at a point, or without one of what has the keys. False if there is none.
@@ -340,6 +363,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		f64 scale = self.window.scale;
+		self.sizes.setScale(scale);
 		bool hasOtherSize = isResized || scale != session.backingScale;
 		f64? rate = isResized && scale == session.backingScale ? null : self.window.refreshRate;
 		if (rate != null) {
@@ -397,6 +421,30 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.askForFrame();
 	}
 
+	/// Shows `menu` as the bar of the window, or none.
+	void showBar(Win32MenuPeer? menu) {
+		if (self.isClosed || self.window.isClosed) {
+			return;
+		}
+		WinUIBar? bar = self.bar;
+		if (menu == null) {
+			self.bar = null;
+			if (bar != null) {
+				self.window.setBar(self.views, null);
+			}
+			return;
+		}
+		if (bar == null) {
+			bar = WinUIBar(self.menus, (error) => {
+				@weak(self)?.tellError(error);
+			});
+			self.bar = bar;
+			self.window.setBar(self.views, bar.view);
+			self.showTheme(self.colors.theme);
+		}
+		bar.show(menu);
+	}
+
 	/// Draws the window as it is on the display now into `into`. What has changed right before is in the next picture.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
@@ -411,6 +459,11 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		return self.colors.of(ink);
 	}
 
+	public ViewLook viewLook { get => winUIViewLook(self.program.fonts.of(self.colors.fontOf(Font.Body)).lineHeight); }
+
+	/// Whether the person has switched the animations of Windows off.
+	public bool reducesMotion { get => self.program.choices.reducesMotion; }
+
 	/// As in the settings of Windows 11, where each row is a card.
 	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(16.0, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }
 
@@ -422,9 +475,25 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.askForFrame();
 	}
 
+	/// Shows all in the colors of the app's theme from now on. WinUI has one accent for the program, so all windows get the one that comes
+	/// last. In a high contrast its controls have the person's colors.
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.colors.use(theme);
+		if (self.views.setAccent(theme == null ? [] : accentColors(theme))) {
+			self.window.readColorsAgain(self.colors.theme);
+		}
+		self.showTheme(self.colors.theme);
+		self.dressAll();
+		self.askForFrame();
+	}
+
 	private void showTheme(ThemeMode theme) {
 		self.window.setThemeMode(theme);
+		Color? ground = self.colors.ownOf(Ink.Canvas);
+		self.window.paintTitle(ground == null ? null : gdiColor(ground), ground == null ? null : gdiColor(self.colors.of(Ink.TextPrimary)));
 		self.window.root.background = self.views.brushOf(packedColor(self.colors.of(Ink.Canvas)));
+		self.window.setAround(self.views.brushOf(packedColor(self.colors.of(Ink.Canvas))));
 	}
 
 	/// Gives all views the colors of now.
@@ -512,9 +581,14 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 			@weak(self)?.takeFocus(node, false);
 		});
 		Button? button = peer.core as Button?;
+		bool isOpener = peer.kind == ControlKind.Disclosure;
 		button?.onClick(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			@weak(self)?.answer((session) => {
-				session.host.dispatchClick(node);
+				if (isOpener) {
+					session.host.dispatchToggle(node);
+				} else {
+					session.host.dispatchClick(node);
+				}
 			});
 		});
 		ToggleSwitch? toggle = peer.core as ToggleSwitch?;
@@ -599,12 +673,51 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		peer.menu.menu?.close();
 	}
 
-	/// The canvas that the element of `peer` is in. The popovers and the dialogs are all in the window itself.
+	/// The canvas that the element of `peer` is in.
 	private UIElementCollection? aroundOf(WinUIPeer peer) {
 		if (peer.parent.isNone || peer.kind == ControlKind.Window) {
 			return null;
 		}
-		return peer.isLayer ? self.window.root.children : self.peers[peer.parent].inside;
+		return self.isInRoot(peer) ? self.window.root.children : self.peers[peer.parent].inside;
+	}
+
+	/// Whether its element is in the window itself, as those of the popovers and the dialogs are. A dialog with a dark layer around it is in
+	/// that one.
+	private bool isInRoot(WinUIPeer peer) {
+		return peer.isLayer && self.peers[peer.parent].coversWindow != true;
+	}
+
+	/// Puts the dark layer behind a dialog over the whole window, and the dialog into it. It takes the presses on all that is under it.
+	private void cover(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Vector<(Handle<View>, WinUIPeer)> inside = [];
+		Handle<View> child = tree.firstChildOf(node);
+		while (tree.isValid(child)) {
+			WinUIPeer? each = self.peers[child];
+			if (each != null && each.isLayer && each.parent == node) {
+				self.takeOut(child, each);
+				inside.push((child, each));
+			}
+			child = tree.nextSiblingOf(child);
+		}
+		Handle<View> parent = peer.parent;
+		if (!parent.isNone) {
+			self.takeOut(node, peer);
+		}
+		peer.coversWindow = true;
+		peer.frame = Rect(0.0, 0.0, -1.0, -1.0);
+		Canvas? canvas = peer.core as Canvas?;
+		if (canvas != null) {
+			// A color that isn't seen still takes the presses.
+			canvas.background = self.views.brushOf(0);
+		}
+		if (!parent.isNone) {
+			self.attachChild(parent, node);
+		}
+		for each in inside {
+			var (handle, layer) = each;
+			layer.frame = Rect(0.0, 0.0, -1.0, -1.0);
+			self.attachChild(node, handle);
+		}
 	}
 
 	public void attachChild(Handle<View> parent, Handle<View> child) {
@@ -617,7 +730,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		peer.parent = parent;
 		above.scroll.children?.push(child);
 		UIElementCollection? around = self.aroundOf(peer);
-		if (peer.kind == ControlKind.Dialog) {
+		if (peer.kind == ControlKind.Dialog && self.isInRoot(peer)) {
 			Canvas shield = self.views.canvas();
 			// A color that isn't seen still takes the presses.
 			shield.background = self.views.brushOf(0);
@@ -690,6 +803,9 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			self.window.setTitle(tree.titleOf(handle));
 		}
+		if (tree.coversWindow(handle) && !peer.coversWindow) {
+			self.cover(tree, handle, peer);
+		}
 		if ((dirtyMask & BOX_BITS) != 0) {
 			self.dress(tree, handle, peer);
 		}
@@ -723,6 +839,14 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, tree.isFocused(handle));
+			if (peer.kind == ControlKind.Viewport || peer.kind == ControlKind.Canvas) {
+				self.showRing(handle, peer, tree.showsFocus(handle));
+			}
+		}
+		if ((dirtyMask & PROP_BIT_LAYOUT) != 0 && tree.isLeaving(handle) != peer.isLeaving) {
+			peer.isLeaving = tree.isLeaving(handle);
+			peer.view.isHitTestVisible = !peer.isLeaving;
+			self.setRead(tree, handle, !peer.isLeaving);
 		}
 		WinUIScroll? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
@@ -734,10 +858,58 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Tells a screen reader which item of a list `node` shows now.
+	/// Has a screen reader find `node` and what is in it, or not, since it goes.
+	private void setRead(ViewTree tree, Handle<View> node, bool isRead) {
+		WinUIPeer? peer = self.peers[node];
+		if (peer != null) {
+			self.views.setRead(peer.core, isRead);
+			if (peer.view !== peer.core) {
+				self.views.setRead(peer.view, isRead);
+			}
+		}
+		Handle<View> child = tree.firstChildOf(node);
+		while (tree.isValid(child)) {
+			self.setRead(tree, child, isRead);
+			child = tree.nextSiblingOf(child);
+		}
+	}
+
+	/// Shows the mark around a view that has the keys and is no control of WinUI, or takes it away.
+	private void showRing(Handle<View> node, WinUIPeer peer, bool isShown) {
+		WinUIRing? ring = peer.ring;
+		if (ring == null) {
+			if (!isShown) {
+				return;
+			}
+			UIElementCollection? around = peer.wrap(self.views, self.aroundOf(peer)).children;
+			ring = WinUIRing(self.views.border(), self.views.border());
+			around?.append(ring.outer);
+			around?.append(ring.inner);
+			peer.ring = ring;
+			self.views.move(ring.inner, RING_WIDTH, RING_WIDTH);
+			self.placeAgain(node, peer);
+			self.fitRing(peer);
+		}
+		self.views.dress(ring.outer, 0, isShown ? packedColor(self.colors.of(Ink.TextPrimary)) : 0, RING_WIDTH, RING_RADIUS);
+		self.views.dress(ring.inner, 0, isShown ? packedColor(self.colors.of(Ink.Canvas)) : 0, 1.0, RING_RADIUS - 1.0);
+	}
+
+	private void fitRing(WinUIPeer peer) {
+		WinUIRing? ring = peer.ring;
+		if (ring != null) {
+			self.resize(ring.outer, peer.rect);
+			self.resize(ring.inner, Rect(0.0, 0.0, Math.max(0.0, peer.rect.width - 2.0 * RING_WIDTH), Math.max(0.0, peer.rect.height - 2.0 * RING_WIDTH)));
+		}
+	}
+
+	/// Tells a screen reader which item of a list `node` shows now, or that it is a list.
 	private void tellItem(Handle<View> node, WinUIPeer peer) {
 		UISession? session = self.live;
 		peer.isAsked = true;
+		if (session != null && !peer.isList && isListOf(session.host, node)) {
+			peer.isList = true;
+			self.views.setList(peer.core, false);
+		}
 		ShownItem? item = session == null ? null : shownItemOf(session.host, node);
 		if (item == null && peer.item == null) {
 			return;
@@ -752,9 +924,10 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		while (list != null && list.scroll == null) {
 			list = self.peers[list.parent];
 		}
-		if (list != null && item != null && !list.isList) {
+		if (list != null && item != null && (!list.isList || level != null && !list.isTree)) {
 			list.isList = true;
-			self.views.setList(list.core, level != null);
+			list.isTree = level != null;
+			self.views.setList(list.core, list.isTree);
 		}
 	}
 
@@ -896,6 +1069,16 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// WinUI moves what is in the view along, without a layout.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		WinUIPeer? peer = self.peers[handle];
+		if (peer != null && (x != peer.shiftX || y != peer.shiftY)) {
+			peer.shiftX = x;
+			peer.shiftY = y;
+			self.views.shift(peer.view, x, y);
+		}
+	}
+
 	public void endBatchArrange() {
 		self.settle();
 	}
@@ -912,7 +1095,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 
 	/// Puts the element of `node` where its node is. WinUI isn't told what it knows.
 	private void placeAgain(Handle<View> node, WinUIPeer peer) {
-		Point origin = peer.isLayer ? Point(0.0, 0.0) : self.originIn(peer.parent);
+		Point origin = self.isInRoot(peer) ? Point(0.0, 0.0) : self.originIn(peer.parent);
 		Rect frame = self.controls.frameFor(peer.kind, Rect(peer.rect.x - origin.x, peer.rect.y - origin.y, peer.rect.width, peer.rect.height));
 		Rect before = peer.frame;
 		if (frame == before) {
@@ -933,6 +1116,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (box != null) {
 			self.resize(box, peer.rect);
 		}
+		self.fitRing(peer);
 		Canvas? shield = peer.shield;
 		if (shield != null) {
 			Size whole = self.window.contentSize;

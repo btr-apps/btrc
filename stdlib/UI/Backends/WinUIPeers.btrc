@@ -31,6 +31,17 @@ class WinUIScroll {
 	}
 }
 
+/// The mark around a view with the keys that is no control of WinUI: two lines, which are seen on a light ground and on a dark one.
+struct WinUIRing {
+	const Border outer;
+	const Border inner;
+
+	WinUIRing(Border outer, Border inner) {
+		self.outer = outer;
+		self.inner = inner;
+	}
+}
+
 class WinUIPeer {
 	const ControlKind kind;
 	/// The control, the text or the picture of the node, or the canvas with the views in it.
@@ -44,14 +55,26 @@ class WinUIPeer {
 	ItemContainer? item = null;
 	/// Whether it was asked already if it shows an item.
 	bool isAsked = false;
-	/// Whether UI Automation knows it as a list, because the views in it are items.
+	/// Whether UI Automation knows it as a list, because the views in it are items, or as a tree.
 	bool isList = false;
+	bool isTree = false;
 	/// Where the views of other nodes in it are. A control has none.
 	const UIElementCollection? inside;
 	const WinUIScroll? scroll;
 	/// The box behind it, once it has a color or a border.
 	Border? box = null;
-	/// The sign in front of a search field.
+	/// The mark around it, once it had the keys.
+	WinUIRing? ring = null;
+	/// How far it's seen from its place.
+	f64 shiftX = 0.0;
+	f64 shiftY = 0.0;
+	/// Whether it goes and is only seen until it has faded.
+	bool isLeaving = false;
+	/// Whether it's the dark layer behind a dialog, which is over the whole window and not only over the view around it.
+	bool coversWindow = false;
+	/// Whether the control has another color for its text than WinUI's.
+	bool hasOwnColor = false;
+	/// The sign in front of a search field, or the arrow of the button that opens a row.
 	FontIcon? sign = null;
 	/// What is behind a dialog and takes the presses there.
 	Canvas? shield = null;
@@ -78,8 +101,8 @@ class WinUIPeer {
 		self.scroll = scroll;
 	}
 
-	/// Whether it's a popover or a dialog, which is over all other views of the window.
-	bool isLayer { get => self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
+	/// Whether it's over all other views of the window.
+	bool isLayer { get => self.coversWindow || self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
 
 	/// Whether it's drawn by the program, pixel by pixel.
 	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
@@ -94,7 +117,7 @@ class WinUIPeer {
 		self.wrapping = made;
 		ItemContainer? item = self.item;
 		if (item == null) {
-			self.standIn(made, around);
+			self.standIn(views, made, around);
 		} else {
 			item.child = made;
 		}
@@ -112,13 +135,13 @@ class WinUIPeer {
 		ItemContainer made = views.item();
 		UIElement inner = self.view;
 		self.item = made;
-		self.standIn(made, around);
+		self.standIn(views, made, around);
 		made.child = inner;
 		return made;
 	}
 
 	/// Has `made` stand for the node in place of `view`, which is in nothing then.
-	private void standIn(FrameworkElement made, UIElementCollection? around) {
+	private void standIn(WinUIViews views, FrameworkElement made, UIElementCollection? around) {
 		FrameworkElement before = self.view;
 		if (around != null) {
 			var (index, isThere) = around.indexOf(before);
@@ -127,10 +150,7 @@ class WinUIPeer {
 				around.insertAt(index, made);
 			}
 		}
-		made.opacity = before.opacity;
-		made.visibility = before.visibility;
-		before.opacity = 1.0;
-		before.visibility = Visibility.Visible;
+		views.standFor(made, before);
 		self.view = made;
 		self.frame = Rect(0.0, 0.0, -1.0, -1.0);
 	}
@@ -143,7 +163,7 @@ class WinUIPeer {
 /// Whether WinUI has a control for `kind` that a person uses.
 @realtime bool isWinUIControl(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Button, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
+		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
 			return true;
 		default:
 			return false;
@@ -157,6 +177,8 @@ WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
 			return WinUIPeer(kind, views.text());
 		case ControlKind.Button:
 			return WinUIPeer(kind, views.button());
+		case ControlKind.Disclosure:
+			return WinUIPeer(kind, views.opener());
 		case ControlKind.Switch:
 			return WinUIPeer(kind, views.toggle());
 		case ControlKind.TextField, ControlKind.SearchField:

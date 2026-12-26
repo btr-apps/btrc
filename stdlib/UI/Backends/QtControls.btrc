@@ -260,7 +260,7 @@ class QtControls {
 				part = Math.clamp((value - low) / span, 0.0, 1.0);
 			}
 			Color color = self.colors.of(part >= QT_LEVEL_DANGER ? Ink.Danger : (part >= QT_LEVEL_WARNING ? Ink.Warning : Ink.Success));
-			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color), (QPaletteColorRole.Accent, color)]));
+			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color as Color?), (QPaletteColorRole.Accent, color as Color?)]));
 		}
 		bar.setRange(0, QT_SLIDER_PARTS);
 		bar.setValue(i32(Math.round(part * f64(QT_SLIDER_PARTS))));

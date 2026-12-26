@@ -3,6 +3,7 @@
 //! It knows nothing of the view tree. WinUI gives some types the names that the standard library has for its own, such as `Color`, `Image`
 //! and `Point`, so those are used only here, and the modules of the backend pass numbers.
 
+import Library.Core.Bytes.Hex;
 import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.{RawWin32, RawWinUI};
 import Library.UI.WinUI.{Classes, Raw};
@@ -14,9 +15,12 @@ const i64 MOST_BRUSHES = 256;
 /// How far a popover stands above the window, for its shadow.
 const f32 POPOVER_HEIGHT = 32.0;
 
-/// What makes elements. The library of a class is loaded with its first factory, so an app makes one of these before its first window.
 /// Where the controls are that are only asked: left of every window.
 const f64 HIDDEN_PLACE = -30000.0;
+/// How many pixels are added at most until a text fits. WinUI loses less than one at each border or padding around it.
+const i64 MOST_TRIES = 8;
+
+/// What makes elements. The library of a class is loaded with its first factory, so an app makes one of these before its first window.
 
 class WinUIViews {
 	private const CanvasStatics canvases = CanvasStatics();
@@ -47,8 +51,15 @@ class WinUIViews {
 	private const VisualTreeHelperStatics parts = VisualTreeHelperStatics();
 	private const Map<u32, SolidColorBrush> brushes = {};
 	private const Map<string, FontFamily> families = {};
+	/// The dictionaries of the app, in which every control of every window looks for its colors.
+	private const VectorOfResourceDictionary? shared;
+	/// The one in it with the accent of the app's own theme, and what is in it.
+	private ResourceDictionary? accent = null;
+	private Vector<(string, u32)> accents = [];
 
-	WinUIViews() {}
+	WinUIViews(VectorOfResourceDictionary? shared) {
+		self.shared = shared;
+	}
 
 	/// Lets go of what it keeps, before WinUI ends.
 	@noThrow void forget() {
@@ -56,6 +67,7 @@ class WinUIViews {
 			self.brushes.clear();
 			self.families.clear();
 			self.bare = null;
+			self.accent = null;
 		} catch (IError ignored) {}
 	}
 
@@ -97,6 +109,15 @@ class WinUIViews {
 		return made;
 	}
 
+	/// The button that opens and closes a row of a tree. Only its arrow is seen, until the pointer is on it.
+	Button opener() {
+		Button made = self.button();
+		made.background = self.brushOf(0);
+		made.borderThickness = Thickness(0.0, 0.0, 0.0, 0.0);
+		made.padding = Thickness(0.0, 0.0, 0.0, 0.0);
+		return made;
+	}
+
 	ToggleSwitch toggle() {
 		ToggleSwitch made = self.switches.make();
 		self.fit(made);
@@ -134,6 +155,7 @@ class WinUIViews {
 
 	SelectorBarItem segment(string name) {
 		SelectorBarItem made = self.segmentItems.make();
+		made.isTextScaleFactorEnabled = false;
 		made.text = name;
 		return made;
 	}
@@ -174,6 +196,44 @@ class WinUIViews {
 		return (f64(wanted.Width), f64(wanted.Height));
 	}
 
+	/// How wide the text `shown` in a control wants to be, or null if the control doesn't show it.
+	f64? widthOfText(Control control, string shown) {
+		TextBlock? text = self.textIn(control, shown);
+		return text == null ? null : f64(text.desiredSize.Width);
+	}
+
+	private TextBlock? textIn(Control control, string shown) {
+		Vector<TextBlock> found = [];
+		self.addTexts(control, found);
+		return found.filter((text) => text.text == shown).first();
+	}
+
+	/// How much wider a hidden control has to be than its content, so that WinUI cuts nothing of that off. `shown` is the text in it now,
+	/// and `pixel` how wide one is.
+	///
+	/// `wantedSize` alone isn't enough: WinUI rounds the sum of the content, the paddings and the borders to the nearest pixel, and then
+	/// rounds what is left for the content down. With a padding of 22 points at 125%, half a pixel is lost, and then the last letters give
+	/// way to an ellipsis. So this tries the width, and adds pixels until WinUI cuts nothing off.
+	f64 roomAround(Control control, string shown, f64 pixel) {
+		var (width, _height) = self.wantedSize(control);
+		TextBlock? text = self.textIn(control, shown);
+		if (text == null) {
+			throw StateError(f"a control of WinUI doesn't show its text '{shown}'");
+		}
+		f64 content = f64(text.desiredSize.Width);
+		text.textTrimming = TextTrimming.CharacterEllipsis;
+		control.width = width;
+		control.updateLayout();
+		for (i64 i = 0; i < MOST_TRIES && text.isTextTrimmed; i += 1) {
+			width += pixel;
+			control.width = width;
+			control.updateLayout();
+		}
+		text.textTrimming = TextTrimming.None;
+		control.width = Math.nan();
+		return width - content;
+	}
+
 	/// The room above and below what is in `control`.
 	f64 paddingAcross(Control control) {
 		Thickness around = control.padding;
@@ -190,6 +250,18 @@ class WinUIViews {
 		}
 		view.updateLayout();
 		return found.filter((text) => text.isTextTrimmed).map<string>((text) => text.text);
+	}
+
+	/// Each text that `view` draws, with the size of its font, for a test.
+	Vector<(string, f64)> drawnTexts(UIElement view) {
+		Vector<TextBlock> found = [];
+		self.addTexts(view, found);
+		Vector<(string, f64)> drawn = found.map<(string, f64)>((text) => (text.text, text.fontSize));
+		TextBox? field = view as TextBox?;
+		if (field != null) {
+			drawn.push((field.text, field.fontSize));
+		}
+		return drawn;
 	}
 
 	private void addTexts(DependencyObject view, Vector<TextBlock> found) {
@@ -285,16 +357,16 @@ class WinUIViews {
 		control.fontWeight = FontWeight(u16(weight));
 	}
 
-	/// Gives a button its text, its symbol, or both.
-	void setContent(Button button, string text, string symbol, string symbolFont, f64 size) {
+	/// Gives a button its text, its symbol, or both, and returns the element with the symbol. WinUI makes the one of a text by itself.
+	UIElement? setContent(Button button, string text, string symbol, string symbolFont, f64 size) {
 		if (symbol.isEmpty) {
 			button.content = self.values.createString(text);
-			return;
+			return null;
 		}
 		FontIcon icon = self.icon(symbol, symbolFont, size + 2.0);
 		if (text.isEmpty) {
 			button.content = icon;
-			return;
+			return icon;
 		}
 		StackPanel both = self.stacks.make();
 		both.orientation = Orientation.Horizontal;
@@ -305,6 +377,7 @@ class WinUIViews {
 		both.children?.append(icon);
 		both.children?.append(beside);
 		button.content = both;
+		return both;
 	}
 
 	/// A character of a font for symbols.
@@ -351,6 +424,75 @@ class WinUIViews {
 		self.canvases.setZIndex(view, order);
 	}
 
+	/// Shows `view` so far from its place, without a new layout. What stands above the window for its shadow goes on doing that.
+	void shift(UIElement view, f64 x, f64 y) {
+		view.translation = Vector3(f32(x), f32(y), view.translation.Z);
+	}
+
+	/// Has `made` be seen as `before` was, which is in it from now on.
+	void standFor(UIElement made, UIElement before) {
+		made.opacity = before.opacity;
+		made.visibility = before.visibility;
+		made.translation = before.translation;
+		made.isHitTestVisible = before.isHitTestVisible;
+		before.opacity = 1.0;
+		before.visibility = Visibility.Visible;
+		before.translation = Vector3(0.0, 0.0, 0.0);
+		before.isHitTestVisible = true;
+	}
+
+	void setCorners(Control control, f64 radius) {
+		control.cornerRadius = CornerRadius(radius, radius, radius, radius);
+	}
+
+	/// Says whether a screen reader finds `view`.
+	void setRead(UIElement view, bool isRead) {
+		self.names.setAccessibilityView(view, isRead ? AccessibilityView.Content : AccessibilityView.Raw);
+	}
+
+	/// Gives a button a color for its text that stays under the pointer and when it's pressed, or WinUI's own for null.
+	void setButtonColor(Button button, u32? color) {
+		Vector<string> names = color == null ? [] : ["ButtonForegroundPointerOver", "ButtonForegroundPressed"];
+		string inside = string.join(names.map<string>((name) => f"<SolidColorBrush x:Key='{name}' Color='{writtenColor(color || 0)}'/>"), "");
+		button.resources = self.dictionary(inside);
+	}
+
+	/// Has the controls of all windows find these colors by their names, before the ones of the person, and says whether that's a change.
+	/// WinUI's controls look for them again when the theme of their window changes.
+	bool setAccent(Vector<(string, u32)> colors) {
+		VectorOfResourceDictionary? shared = self.shared;
+		if (shared == null || isSameAccent(colors, self.accents)) {
+			return false;
+		}
+		ResourceDictionary? before = self.accent;
+		if (before != null) {
+			var (index, isThere) = shared.indexOf(before);
+			if (isThere) {
+				shared.removeAt(index);
+			}
+		}
+		self.accents = colors;
+		self.accent = null;
+		if (!colors.isEmpty) {
+			Vector<string> written = colors.map<string>((each) => {
+				var (name, color) = each;
+				return f"<Color x:Key='{name}'>{writtenColor(color)}</Color>";
+			});
+			ResourceDictionary made = self.dictionary(string.join(written, ""));
+			shared.append(made);
+			self.accent = made;
+		}
+		return true;
+	}
+
+	private ResourceDictionary dictionary(string inside) {
+		ResourceDictionary? made = resourceDictionaryOf(self.reader.load(f"<ResourceDictionary xmlns='{XAML_NAMES}' xmlns:x='{XAML_WORDS}'>{inside}</ResourceDictionary>").object);
+		if (made == null) {
+			throw StateError("WinUI made no dictionary");
+		}
+		return made;
+	}
+
 	/// Colors a box. A color without an alpha isn't seen.
 	void dress(Border box, u32 fill, u32 line, f64 width, f64 radius) {
 		box.background = fill >> 24 == 0 ? null : self.brushOf(fill);
@@ -386,6 +528,20 @@ class WinUIViews {
 			}
 		}
 	}
+}
+
+/// A color as XAML writes it, with the alpha first.
+string writtenColor(u32 color) {
+	MemoryRange<u8> parts = MemoryRange.allocate<u8>(4);
+	for (i64 i = 0; i < 4; i += 1) {
+		parts[i] = u8(color >> u32(24 - 8 * i) & 0xFF);
+	}
+	return f"#{Hex.encode(parts)}";
+}
+
+/// How wide an element wants to be, which WinUI knows since it has measured the control around it.
+f64 widthOf(UIElement view) {
+	return f64(view.desiredSize.Width);
 }
 
 /// Whether an element has a pointer that is pressed.
@@ -427,4 +583,18 @@ void openAt(MenuFlyout menu, UIElement root, f64 x, f64 y) {
 /// The number of a key as Windows has it, and whether it isn't in the main block.
 (u64, bool) numberOfKey(KeyRoutedEventArgs event) {
 	return (u64(i32(event.key)), event.keyStatus.IsExtendedKey);
+}
+
+bool isSameAccent(Vector<(string, u32)> one, Vector<(string, u32)> other) {
+	if (one.length != other.length) {
+		return false;
+	}
+	for (i64 i = 0; i < one.length; i += 1) {
+		var (name, color) = one[i];
+		var (otherName, otherColor) = other[i];
+		if (name != otherName || color != otherColor) {
+			return false;
+		}
+	}
+	return true;
 }
