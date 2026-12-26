@@ -145,9 +145,8 @@ struct Field25519 {
 		return Field25519.reduced(h0, l0, h1, l1, h2, l2, h3, l3, h4, l4);
 	}
 
-	/// Two elements in their order when `bit` is 0 and exchanged when it is 1, with the same work.
-	@realtime static (Field25519, Field25519) swappedIf(u64 bit, Field25519 a, Field25519 b) {
-		u64 mask = 0 - (bit & 1);
+	/// Two elements in their order when `mask` is 0 and exchanged when it is all ones, with the same work.
+	@realtime static (Field25519, Field25519) swappedIf(u64 mask, Field25519 a, Field25519 b) {
 		Field25519 first = a;
 		Field25519 second = b;
 		for (i64 i = 0; i < FIELD25519_LIMBS; i += 1) {
