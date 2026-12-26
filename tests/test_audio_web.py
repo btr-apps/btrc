@@ -212,21 +212,21 @@ void main() {
 
 class SoundTest(PageTest):
     """Opens pages with sound, and listens to them."""
-    def hear(self, title: str, source: str, *flags: str) -> web_chrome.Chrome:
+    def hear(self, title: str, source: str, microphone: str = "") -> web_chrome.Browser:
         """Opens an app in a page and listens to it."""
-        return self.listen(self.program(title, IMPORTS + source, *LIBRARIES), *flags)
+        return self.listen(self.program(title, IMPORTS + source, *LIBRARIES), microphone)
 
-    def listen(self, program: Path, *flags: str) -> web_chrome.Chrome:
+    def listen(self, program: Path, microphone: str = "") -> web_chrome.Browser:
         web_chrome.write_page(program, program.parent / "page")
         server = web_chrome.Server(program.parent / "page", isolated=self.device == "chrome")
         self.addCleanup(server.close)
-        chrome = web_chrome.Chrome(400, 400, 1.0, 600, *flags)
+        chrome = self.browser(400, 400, 1.0, 600, *self.browser.MICROPHONE.get(microphone, ()))
         self.addCleanup(chrome.close)
-        chrome.send("Page.addScriptToEvaluateOnNewDocument", source=EAR)
+        chrome.before(EAR)
         chrome.open(server.url)
         return chrome
 
-    def text(self, chrome: web_chrome.Chrome, text: str) -> None:
+    def text(self, chrome: web_chrome.Browser, text: str) -> None:
         chrome.wait_for(f"document.body.innerText.includes({text!r})", 120)
 
     def assert_sine(self, samples: list[float], hertz: float) -> None:
@@ -266,11 +266,11 @@ void main() {
 	AudioEngine audio = AudioEngine(records = true);
 	UI.run((commands) => [UI.window("Guitar", 400, 400).body(guitarView(commands, audio, ""))]);
 }
-""", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream")
+""", microphone="allowed")
         chrome.wait_for("document.querySelector('button') !== null", 120)
         chrome.click(*chrome.center("button"))
         self.text(chrome, "Default to Default")
-        # Chrome's own microphone for tests beeps once a second.
+        # The browser's own microphone for tests beeps once a second in Chrome, and hums in Firefox.
         chrome.wait_for("heard.some((each) => Math.abs(each) > 0.1)", 60)
         # The one that asked the person is off, and only the stream's is open.
         self.assertEqual(chrome.ask("microphones.filter((each) => each.readyState === 'live').length"), 1)
@@ -281,7 +281,7 @@ void main() {
 	AudioEngine audio = AudioEngine(records = true);
 	UI.run((commands) => [UI.window("Guitar", 400, 400).body(guitarView(commands, audio, ""))]);
 }
-""", "--use-fake-device-for-media-stream", "--deny-permission-prompts")
+""", microphone="refused")
         chrome.wait_for("document.querySelector('button') !== null", 120)
         chrome.click(*chrome.center("button"))
         self.text(chrome, "This app may not record.")
@@ -312,18 +312,18 @@ class WebAudioThreadTests(SoundTest):
         self.assert_sine(chrome.ask("heard"), 440.0)
 
     def test_what_the_microphone_hears_is_played(self):
-        chrome = self.listen(self.program("Through", STEPS + AMPLIFIER, *LIBRARIES[:4]), "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream")
+        chrome = self.listen(self.program("Through", STEPS + AMPLIFIER, *LIBRARIES[:4]), microphone="allowed")
         chrome.click(300, 280)
         chrome.wait_lines(1)
         self.assertEqual((chrome.lines, chrome.errors), (["heard"], []), chrome.told())
-        # Chrome's own microphone for tests beeps once a second.
+        # The browser's own microphone for tests beeps once a second in Chrome, and hums in Firefox.
         self.assertGreater(chrome.ask("Math.max(...heard.map(Math.abs))"), 0.1)
         # The program tried again and again until the microphone was open, and the browser was asked once.
         self.assertEqual(chrome.ask("microphones.length"), 1)
 
     def test_a_microphone_that_no_stream_takes_is_let_go(self):
         through = AMPLIFIER[:AMPLIFIER.index("/// Opens the stream once")]
-        chrome = self.listen(self.program("Left", STEPS + through + LEFT, *LIBRARIES[:4]), "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream")
+        chrome = self.listen(self.program("Left", STEPS + through + LEFT, *LIBRARIES[:4]), microphone="allowed")
         chrome.wait_lines(1)
         self.assertEqual((chrome.lines, chrome.errors), (["the browser is opening 'Default'"], []), chrome.told())
         chrome.wait_for("microphones.length === 1 && microphones[0].readyState === 'live'", 60)
