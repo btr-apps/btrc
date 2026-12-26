@@ -35,7 +35,7 @@ void main(Vector<string> args) {
 	File.writeText(Path.join(args[1], "app.desktop"), writeDesktopEntry(app, args[2]));
 	JavaClass activity = JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem");
 	JavaClass service = JavaClass("btrc/Playing\\nandroid/app/Service\\nsystem");
-	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, app.hasBackgroundSound ? service : null, false, false));
+	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, app.hasBackgroundSound ? service : null, 29, false, false));
 }
 """
 PACKER = """
@@ -49,7 +49,7 @@ import WindowsApp.WindowsFolder;
 /// What an APK has beside its classes and libraries.
 MemoryRange<u8> partsForAndroid(AppFacts app) {
 	Archive archive = Archive();
-	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), null, false, false));
+	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), null, 29, false, false));
 	addIcon(archive, app.icon);
 	MemoryRange<u8> directory = archive.directory();
 	ByteWriter whole = ByteWriter();

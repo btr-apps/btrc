@@ -1,0 +1,502 @@
+//! Objects whose destructor wipes the bytes in their field, where something else can have the same bytes. A thread that lets go of the
+//! last one of them would wipe what other code reads, so no thread can keep one after the function that started it. `touch` isn't
+//! `@send`: such a type is asked about in each function that gets an object of it.
+
+import Library.Core.Concurrency.Task;
+
+/// Something that keeps bytes, or what reads them.
+class ByteBoard {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1);
+	ByteReader? reader = null;
+	Function<i64()>? closure = null;
+
+	ByteBoard() {}
+}
+
+class ByteBoards {
+	static ByteBoard now = ByteBoard();
+}
+
+class ByteReader {
+	private const MemoryRange<u8> bytes;
+
+	ByteReader(MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+
+	i64 first() {
+		return i64(self.bytes[0]);
+	}
+}
+
+MemoryRange<u8> partOf(MemoryRange<u8> bytes) {
+	return bytes.sliceFrom(1);
+}
+
+MemoryRange<u8> sharedBytes() {
+	return ByteBoards.now.bytes;
+}
+
+/// Has the same bytes in two fields.
+class SameBytesTwice {
+	private MemoryRange<u8> bytes;
+	private MemoryRange<u8> part;
+
+	SameBytesTwice() {
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(8);
+		self.bytes = made;
+		self.part = made;
+	}
+
+	~SameBytesTwice() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	MemoryRange<u8> shown() {
+		return self.part;
+	}
+}
+
+Task<i64> laterSameBytesTwice(SameBytesTwice it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Has a part of the bytes that it wipes in another field.
+class PartInAnotherField {
+	private MemoryRange<u8> bytes;
+	private MemoryRange<u8> part;
+
+	PartInAnotherField() {
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(8);
+		self.bytes = made;
+		self.part = made.sliceFrom(1);
+	}
+
+	~PartInAnotherField() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	MemoryRange<u8> shown() {
+		return self.part;
+	}
+}
+
+Task<i64> laterPartInAnotherField(PartInAnotherField it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Wipes a part of the bytes that another field has.
+class WipesAPart {
+	private MemoryRange<u8> bytes;
+	private MemoryRange<u8> part;
+
+	WipesAPart() {
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(8);
+		self.part = made;
+		self.bytes = made.sliceFrom(1);
+	}
+
+	~WipesAPart() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	MemoryRange<u8> shown() {
+		return self.part;
+	}
+}
+
+Task<i64> laterWipesAPart(WipesAPart it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Has the part from a function.
+class PartFromAFunction {
+	private MemoryRange<u8> bytes;
+	private MemoryRange<u8> part;
+
+	PartFromAFunction() {
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(8);
+		self.bytes = made;
+		self.part = partOf(made);
+	}
+
+	~PartFromAFunction() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	MemoryRange<u8> shown() {
+		return self.part;
+	}
+}
+
+Task<i64> laterPartFromAFunction(PartFromAFunction it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Gives its new bytes to something else too, after its own field has them.
+class SharesAfterwards {
+	private MemoryRange<u8> bytes;
+
+	SharesAfterwards(ByteBoard board) {
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(8);
+		self.bytes = made;
+		board.bytes = made;
+	}
+
+	~SharesAfterwards() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterSharesAfterwards(SharesAfterwards it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// The same, before its own field has them.
+class SharesBefore {
+	private MemoryRange<u8> bytes;
+
+	SharesBefore(ByteBoard board) {
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(8);
+		board.bytes = made;
+		self.bytes = made;
+	}
+
+	~SharesBefore() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterSharesBefore(SharesBefore it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Wipes the bytes that it was given.
+class WipesWhatItGot {
+	private MemoryRange<u8> bytes;
+
+	WipesWhatItGot(MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+
+	~WipesWhatItGot() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterWipesWhatItGot(WipesWhatItGot it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Wipes a part of a part of them.
+class WipesAPartOfWhatItGot {
+	private MemoryRange<u8> bytes;
+
+	WipesAPartOfWhatItGot(MemoryRange<u8> bytes) {
+		MemoryRange<u8> rest = bytes.sliceFrom(1);
+		self.bytes = rest.sliceTo(3);
+	}
+
+	~WipesAPartOfWhatItGot() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterWipesAPartOfWhatItGot(WipesAPartOfWhatItGot it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Gives something that reads its bytes.
+class GivesAReader {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	GivesAReader() {}
+
+	~GivesAReader() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	ByteReader reader() {
+		return ByteReader(self.bytes);
+	}
+}
+
+Task<i64> laterGivesAReader(GivesAReader it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Stores something that reads them, already in its constructor.
+class StoresAReader {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	StoresAReader(ByteBoard board) {
+		ByteReader reader = ByteReader(self.bytes);
+		board.reader = reader;
+	}
+
+	~StoresAReader() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterStoresAReader(StoresAReader it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Gives a closure that reads them.
+class GivesAClosure {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	GivesAClosure() {}
+
+	~GivesAClosure() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	Function<i64()> reader() {
+		MemoryRange<u8> bytes = self.bytes;
+		return () => i64(bytes[0]);
+	}
+}
+
+Task<i64> laterGivesAClosure(GivesAClosure it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Gives one with statements.
+class GivesAClosureWithABody {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	GivesAClosureWithABody() {}
+
+	~GivesAClosureWithABody() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	Function<i64()> reader() {
+		MemoryRange<u8> bytes = self.bytes;
+		return () => {
+			i64 first = i64(bytes[0]);
+			return first;
+		};
+	}
+}
+
+Task<i64> laterGivesAClosureWithABody(GivesAClosureWithABody it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Stores a closure that reads them.
+class StoresAClosure {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	StoresAClosure() {}
+
+	~StoresAClosure() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	void show(ByteBoard board) {
+		MemoryRange<u8> bytes = self.bytes;
+		board.closure = () => i64(bytes[0]);
+	}
+}
+
+Task<i64> laterStoresAClosure(StoresAClosure it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Its bytes can be read outside, where a variable has them longer than the object lives.
+class ReadOutside {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	ReadOutside() {}
+
+	~ReadOutside() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterReadOutside(ReadOutside it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// A method reads the bytes of another object.
+class ReadsAnother {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	ReadsAnother() {}
+
+	~ReadsAnother() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+
+	i64 both(ReadsAnother other) {
+		MemoryRange<u8> shown = other.bytes;
+		return i64(self.bytes[0]) + i64(shown[0]);
+	}
+}
+
+Task<i64> laterReadsAnother(ReadsAnother it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Its bytes are those of an object that everything can reach.
+class BytesOfAStaticObject {
+	private MemoryRange<u8> bytes = ByteBoards.now.bytes;
+
+	BytesOfAStaticObject() {}
+
+	~BytesOfAStaticObject() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterBytesOfAStaticObject(BytesOfAStaticObject it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// The same, through a function.
+class BytesThroughAFunction {
+	private MemoryRange<u8> bytes = sharedBytes();
+
+	BytesThroughAFunction() {}
+
+	~BytesThroughAFunction() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	void touch() {}
+}
+
+Task<i64> laterBytesThroughAFunction(BytesThroughAFunction it) {
+	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// The bytes that a variable has are wiped as soon as the last object with them ends.
+i64 readsOutside(ReadOutside it) {
+	MemoryRange<u8> shown = it.bytes;
+	return i64(shown[0]);
+}
+
+/// Makes one of each, since a constructor that nobody calls is nobody's.
+void wipedBytes(ByteBoard board, MemoryRange<u8> bytes) {
+	laterSameBytesTwice(SameBytesTwice()).join();
+	laterPartInAnotherField(PartInAnotherField()).join();
+	laterWipesAPart(WipesAPart()).join();
+	laterPartFromAFunction(PartFromAFunction()).join();
+	laterSharesAfterwards(SharesAfterwards(board)).join();
+	laterSharesBefore(SharesBefore(board)).join();
+	laterWipesWhatItGot(WipesWhatItGot(bytes)).join();
+	laterWipesAPartOfWhatItGot(WipesAPartOfWhatItGot(bytes)).join();
+	laterGivesAReader(GivesAReader()).join();
+	laterStoresAReader(StoresAReader(board)).join();
+	laterGivesAClosure(GivesAClosure()).join();
+	laterGivesAClosureWithABody(GivesAClosureWithABody()).join();
+	laterStoresAClosure(StoresAClosure()).join();
+	laterReadOutside(ReadOutside()).join();
+	laterReadsAnother(ReadsAnother()).join();
+	laterBytesOfAStaticObject(BytesOfAStaticObject()).join();
+	laterBytesThroughAFunction(BytesThroughAFunction()).join();
+	readsOutside(ReadOutside());
+}
