@@ -35,6 +35,9 @@ static inline void tick_again(void) {
     pthread_join(other, 0);
 }
 static inline void ticks_end(void) { pthread_join(g_ticker, 0); }
+static inline void frame_here(tick_t fn, void *ctx, int32_t n) { fn(ctx, n); }
+static _Thread_local int32_t g_first;
+static inline int32_t first_thread(int32_t is) { g_first |= is; return g_first; }
 typedef struct listener_obj *listener_t;
 """
 BINDINGS = """
@@ -42,7 +45,7 @@ BINDINGS = """
 module = "Ticks.Raw"
 conventions = "c"
 header = ["ticks.h"]
-symbols = ["ticks_end", "tick_again"]
+symbols = ["ticks_end", "tick_again", "first_thread"]
 
 [[native.bindings.callbacks]]
 name = "Tick"
@@ -51,6 +54,14 @@ c-result = "void"
 result = "void"
 params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "n", c-type = "int32_t", type = "i32" }]
 calls = [{ symbol = "tick_here", fn = "fn", ctx = "ctx", fn-c-type = "tick_t" }]
+
+[[native.bindings.callbacks]]
+name = "Frame"
+thread = "ui"
+c-result = "void"
+result = "void"
+params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "n", c-type = "int32_t", type = "i32" }]
+calls = [{ symbol = "frame_here", fn = "fn", ctx = "ctx", fn-c-type = "tick_t" }]
 
 [[native.bindings.callbacks]]
 name = "WorkerTick"
@@ -216,6 +227,84 @@ class CallbackCounts(unittest.TestCase):
                 loseWaiting(() => tick_again());
                 Console.print(calls.get());
             } finally { tick.close(); }
+        }
+        """)
+
+    TREE = """
+        import Library.Core.Concurrency.{Atomic, Task};
+        import Library.Core.Memory.Runtime;
+        import Library.Core.Text.TextBuffer;
+        class Row { public string text = ""; public const TextBuffer buffer = TextBuffer(); public Row() {} }
+        class Tree {
+            public Vector<Row> rows = [Row(), Row(), Row()];
+            public i64 made = 0;
+            const Atomic<i64> ended;
+            public Tree(Atomic<i64> ended) { self.ended = ended; }
+            ~Tree() { self.ended.add(first_thread(0) == 1 ? 1 : 1000000); }
+            public void frame(i32 n) {
+                i64 before = Runtime.allocationCount();
+                try {
+                    for each in self.rows { each.text = each.buffer.write(f"the text of frame {n}"); }
+                } catch (IError e) {}
+                self.made = Runtime.allocationCount() - before;
+            }
+        }
+        class Held { public Frame? frame = null; public Held() {} }
+        Held show(Atomic<i64> ended) {
+            Tree tree = Tree(ended);
+            Held held = Held();
+            held.frame = Frame((i32 n) => { tree.frame(n); });
+            return held;
+        }
+    """
+
+    def test_a_callback_of_the_main_thread_shares_nothing(self):
+        # A new text takes the memory of an old one only if no other thread can have that. A callback of any other kind
+        # shares what it leads to, so each of its rows takes new memory in each frame.
+        self.prints(["0 for 3 rows", "3 for 3 rows", "2"], self.TREE + """
+        void main() {
+            Atomic<i64> ended = Atomic<i64>(0);
+            i32 first = first_thread(1);
+            {
+                Tree own = Tree(ended);
+                Frame frame = Frame((i32 n) => { own.frame(n); });
+                try { for (i32 n = 0; n < 9; n += 1) { frame_here(frame, n); } } finally { frame.close(); }
+                Console.print(f"{own.made} for {own.rows.length} rows");
+                Tree any = Tree(ended);
+                Tick tick = Tick((i32 n) => { any.frame(n); });
+                try { for (i32 n = 0; n < 9; n += 1) { tick_here(tick); } } finally { tick.close(); }
+                Console.print(f"{any.made} for {any.rows.length} rows");
+            }
+            Console.print(ended.get());
+        }
+        """)
+
+    def test_the_main_thread_ends_what_another_thread_closes_or_has_last(self):
+        self.prints(["400"], self.TREE + """
+        @realtime void stop(Held held) { held.frame?.close(); }
+        void main() {
+            Atomic<i64> ended = Atomic<i64>(0);
+            i32 first = first_thread(1);
+            Frame other = Frame((i32 n) => {});
+            try {
+                for (i32 round = 0; round < 200; round += 1) {
+                    Held held = show(ended);
+                    Frame? frame = held.frame;
+                    if (frame != null) { frame_here(frame, round); }
+                    var closes = spawn(() => stop(held));
+                    Atomic<i64> alone = Atomic<i64>(0);
+                    Task<i64>? ends = null;
+                    {
+                        Held last = show(ended);
+                        ends = spawn(() => { while (alone.get() == 0) {} return last.frame == null ? 0 : 1; });
+                    }
+                    alone.set(1);
+                    closes.join();
+                    ends?.join();
+                    frame_here(other, round);
+                }
+            } finally { other.close(); }
+            Console.print(ended.get());
         }
         """)
 

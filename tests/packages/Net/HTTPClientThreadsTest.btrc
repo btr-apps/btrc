@@ -1,0 +1,27 @@
+//! One client for all threads of a program.
+
+import Library.Core.Concurrency.Task;
+import Library.Net.HTTPClient;
+import Library.Testing.Test;
+
+string reasonFor(HTTPClient client, string address) {
+	try {
+		client.get(address);
+	} catch (IError wrong) {
+		return "refused";
+	}
+	return "sent";
+}
+
+/// The compiler refuses this if other code can change something that the client reads.
+@test void aClientGoesToThreadsThatGoOn() {
+	Test.prints(["refused", "refused"]);
+	HTTPClient client = HTTPClient();
+	Vector<Task<string>> tasks = [];
+	for address in ["nowhere", "ftp://127.0.0.1/"] {
+		tasks.push(spawn(() => reasonFor(client, address)));
+	}
+	for task in tasks {
+		Console.print(task.join());
+	}
+}

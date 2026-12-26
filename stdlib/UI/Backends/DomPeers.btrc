@@ -7,7 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.RawDom;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
-import Library.UI.Virtual.{ScrollAxis, ViewportMode};
+import Library.UI.Virtual.ScrollAxis;
 
 /// How long the content of a scroll view is at most. A browser places what is in it with 32-bit numbers, which are exact to an
 /// eighth of a point up to here.
@@ -20,6 +20,8 @@ class DomScroll {
 	Vector<Handle<View>> children = [];
 	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
 	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+	/// Hears that the browser has scrolled it. That comes with each frame, so it makes no object, not even one for the event.
+	private const OnScroll moved;
 	/// Whether the next place that the browser tells is one that it got from here.
 	bool isOwn = false;
 	/// Whether cells in it have got other items since `DomItems.settle`, and whether some have since the last frame.
@@ -28,10 +30,17 @@ class DomScroll {
 	/// Whether its cells have been settled before.
 	bool wasSettled = false;
 
-	DomScroll(Element view) {
+	DomScroll(Element view, @noThrow @ui Function<void()> scrolled) {
+		OnScroll moved = OnScroll(scrolled);
+		self.moved = moved;
 		self.document = Document_createElement(Window_document(), "div");
 		Element_setClassName(self.document, "document");
 		Node_appendChild(view, self.document);
+		listenScroll(moved, view, "scroll", false);
+	}
+
+	@closes @noThrow void close() {
+		self.moved.close();
 	}
 }
 
@@ -52,13 +61,13 @@ class DomPeer {
 	Rect? frame = null;
 	/// What the app has set, as a style.
 	string look = "";
-	/// The way in which it scrolls according to `look`.
-	ViewportMode mode = ViewportMode.Fixed;
+	/// The way in which it scrolls, as a style.
+	private string overflow = "";
 	f64 opacity = 1.0;
 	/// The most lines of a label, or 0 without a limit, and how far they are apart.
 	i64 mostLines = 0;
 	f64 lineHeight = 0.0;
-	/// The text that a field has in the browser.
+	/// The text that a field has in the browser, or what a screen reader says for the value of a slider.
 	string text = "";
 	/// What a canvas or an image shows.
 	DomShown? shown = null;
@@ -92,11 +101,12 @@ class DomPeer {
 	/// Whether a row of a form has another one above it.
 	bool isBelow = false;
 
-	DomPeer(ControlKind kind, Element element, string id) {
+	/// `scrolled` hears that the browser has scrolled the view, and is null for one that doesn't scroll.
+	DomPeer(ControlKind kind, Element element, string id, @noThrow @ui Function<void()>? scrolled) {
 		self.kind = kind;
 		self.element = element;
 		self.id = id;
-		self.scroll = kind == ControlKind.Viewport ? DomScroll(element) : null;
+		self.scroll = scrolled != null ? DomScroll(element, scrolled) : null;
 	}
 
 	/// Writes the whole style of its element, which has its place with it. One without a place yet gets its style with that.
@@ -113,7 +123,15 @@ class DomPeer {
 		self.isAway = away != Point();
 		string clamp = self.kind == ControlKind.Label && lines > 1 ? f"-webkit-line-clamp:{lines};" : "";
 		string moved = self.isAway ? f"--dx:{away.x};--dy:{away.y};translate:calc(var(--dx)*1px) calc(var(--dy)*1px);transition:none;" : "";
-		HTMLElement_setStyle(self.element, f"--x:{frame.x};--y:{frame.y};--w:{frame.width};--h:{frame.height};opacity:{self.opacity};{self.look}{clamp}{moved}");
+		HTMLElement_setStyle(self.element, f"--x:{frame.x};--y:{frame.y};--w:{frame.width};--h:{frame.height};opacity:{self.opacity};{self.look}{self.overflow}{clamp}{moved}");
+	}
+
+	/// Lets it scroll in the way that `overflow` says.
+	void scrollIn(string overflow) {
+		if (overflow != self.overflow) {
+			self.overflow = overflow;
+			self.writeStyle();
+		}
 	}
 
 	/// Gives its element the place `frame`. Only the numbers that are others than before go to the browser, unless a label breaks its lines
