@@ -3,7 +3,7 @@
 //! DO NOT use `SHA1` or `MD5` for signatures, password hashing, integrity checks against
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
-import Library.Core.Bytes.{Bits, Bytes, Hex};
+import Library.Core.Bytes.{Bits, Bytes, ByteWriter, Hex};
 import Library.Crypto.Digest;
 
 /// What a digest of SHA-1 starts from (FIPS 180-4, 5.3.1).
@@ -354,6 +354,34 @@ public class MD5 implements IDigest {
 		}
 		self.reset();
 		return out;
+	}
+
+	/// The checksum in a container of Direct3D, which is of everything after it. It finds a damaged file and is nothing for security.
+	/// It pads the last block in a way of its own: the number of bits is its first word, and a number made of that its last.
+	public static MemoryRange<u8> ofContainer(const MemoryRange<u8> data) {
+		MD5 digest = MD5();
+		i64 whole = data.length & ~63;
+		digest.update(data.sliceTo(whole));
+		u32 bits = u32(u64(data.length) * 8 & 0xFFFFFFFF);
+		bool fits = data.length - whole < 56;
+		ByteWriter end = ByteWriter(128);
+		if (fits) {
+			end.writeU32LE(bits);
+		}
+		end.writeBytes(data.sliceFrom(whole));
+		end.writeU8(0x80);
+		if (!fits) {
+			while (end.length < 64) {
+				end.writeU8(0);
+			}
+			end.writeU32LE(bits);
+		}
+		while (end.length % 64 != 60) {
+			end.writeU8(0);
+		}
+		end.writeU32LE(bits >> 2 | 1);
+		digest.update(end.toMemoryRange());
+		return digest.finishPadded();
 	}
 
 	/// Finalizes and returns the 16-byte MD5 digest, resetting for reuse.
