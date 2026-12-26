@@ -49,11 +49,11 @@ class AppKitDrags {
 	}
 
 	/// Follows a drag, and returns what AppKit's pointer shows. AppKit asks many times a second, also while the pointer rests.
-	@noThrow u64 over(NSDraggingInfo drag) {
+	@noThrow u64 over(NSDraggingInfo? drag) {
 		try {
 			UISession? session = self.open;
 			AppKitWindow? window = self.backend.hostWindow;
-			if (session == null || window == null) {
+			if (drag == null || session == null || window == null) {
 				return 0;
 			}
 			i64 number = NSDraggingInfo_draggingSequenceNumber(drag);
@@ -88,8 +88,8 @@ class AppKitDrags {
 	}
 
 	/// Gives what was dropped to the view below the pointer, and returns whether one takes it.
-	@noThrow bool drop(NSDraggingInfo drag) {
-		if (self.over(drag) == 0) {
+	@noThrow bool drop(NSDraggingInfo? drag) {
+		if (drag == null || self.over(drag) == 0) {
 			self.leave();
 			return false;
 		}
@@ -131,7 +131,8 @@ class AppKitDrags {
 		NSArray dragged = NSArray_array();
 		// The first carries the picture, and the others are only counted.
 		for (i64 i = 0; i < boardCountOf(what); i += 1) {
-			NSDraggingItem? item = NSDraggingItem_initWithPasteboardWriter(NSDraggingItem_alloc(), boardItemOf(what, i));
+			NSDraggingItem? fresh = NSDraggingItem_alloc();
+			NSDraggingItem? item = fresh != null ? NSDraggingItem_initWithPasteboardWriter(fresh, boardItemOf(what, i)) : null;
 			if (item == null) {
 				return false;
 			}
@@ -166,7 +167,8 @@ class AppKitDrags {
 /// What `view` shows in `frame`, for the pointer to carry.
 NSImage? pictureOf(NSView view, CGRect frame) {
 	NSImageRep? pixels = NSView_bitmapImageRepForCachingDisplayInRect(view, frame);
-	NSImage? picture = pixels != null ? NSImage_initWithSize(NSImage_alloc(), frame.size) : null;
+	NSImage? empty = NSImage_alloc();
+	NSImage? picture = empty != null ? NSImage_initWithSize(empty, frame.size) : null;
 	if (pixels != null && picture != null) {
 		NSView_cacheDisplayInRect_toBitmapImageRep(view, frame, pixels);
 		NSImage_addRepresentation(picture, pixels);

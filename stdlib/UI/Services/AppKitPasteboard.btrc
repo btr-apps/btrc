@@ -69,7 +69,8 @@ i64 boardCountOf(Content content) {
 
 /// The item at `index` of those. The first has the text as well.
 NSPasteboardItem boardItemOf(Content content, i64 index) {
-	NSPasteboardItem? item = NSPasteboardItem_init(NSPasteboardItem_alloc());
+	NSPasteboardItem? empty = NSPasteboardItem_alloc();
+	NSPasteboardItem? item = empty != null ? NSPasteboardItem_init(empty) : null;
 	if (item == null) {
 		throw PlatformError("NSPasteboardItem", -1);
 	}

@@ -67,9 +67,9 @@ def check_value_cycle(types, type, name: Word) -> None:
         if name in seen or (found := types.get(name)) is None or found.heap or found.native:
             return False
         seen.add(name)
-        return any(map(contains, releases.inside(found)))
+        return any(map(contains, releases.inside(types, found)))
 
-    if any(map(contains, releases.inside(type))):
+    if any(map(contains, releases.inside(types, type))):
         raise CheckError(name, "E0134", f"'{type.word}' contains itself by value")
 
 
@@ -122,7 +122,7 @@ def type_layout(types, name: str, packed: bool = False, inside: tuple[str, ...] 
     if (under := (type.shape or {}).get("underlying")) is not None:
         return type_layout(types, under, packed, inside)
     cases = [map(type.of, each["parameters"]) for functions in type.functions.values() for each in functions
-             if "tag" in each] or [releases.inside(type)]
+             if "tag" in each] or [releases.inside(types, type)]
     found = [aggregate_layout(types, [*enumerate(case)], type.align, packed, inside) for case in cases]
     return max(each["size"] for each in found), max(each["align"] for each in found)
 
@@ -182,7 +182,7 @@ def packed(types, name: str) -> list[tuple[str, str, int]]:
     elements of an array are one field."""
     owner = types[name]
     fields = owner.layout_fields if isinstance(owner, UserType) else [
-        ("", each) for each in releases.inside(owner) if not each.isdecimal()]  # one is the length of an array
+        ("", each) for each in releases.inside(types, owner) if not each.isdecimal()]  # one is the length of an array
     return [(each["type"], each["name"], each["offset"])
             for each in aggregate_layout(types, fields, packed=True)["by_name"].values()]
 

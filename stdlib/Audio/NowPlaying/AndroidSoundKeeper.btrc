@@ -1,0 +1,222 @@
+//! AndroidSoundKeeper: keeps the app's sound playing while a person has put the app away, with a service of Android that shows what plays.
+//!
+//! Android ends the sound of an app without one after a while. The service has a notification with the buttons of the player.
+
+import Library.Audio.NowPlaying.Android.RawMediaSession;
+import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
+import Library.Core.Concurrency.{MainQueue, Mutex};
+import Library.Interop.Android.{AndroidApp, AndroidLog, RawAndroidApp};
+
+/// The number of the notification, which is the only one of this library, and its channel, whose name a person sees in the settings.
+const i32 NOTIFICATION = 0x62747263;
+const string CHANNEL = "btrc.playing";
+
+/// What the buttons of the notification send to the service.
+const string PLAY = "btrc.play";
+const string PAUSE = "btrc.pause";
+const string NEXT = "btrc.next";
+const string PREVIOUS = "btrc.previous";
+
+/// What the jobs and Android's main thread know of the service.
+class KeeperState {
+	Notification? notification = null;
+	MainSender<PlayingWish>? wishes = null;
+	bool isPlaying = false;
+	/// The service while Android runs it, and whether it holds the app in front of others now.
+	Service? service = null;
+	bool isHolding = false;
+
+	KeeperState() {}
+}
+
+/// What Android calls whenever it runs the service. It says nowhere that it won't any more, so this stays.
+class KeeperCalls {
+	private const AndroidSoundService service;
+
+	KeeperCalls() {
+		self.service = AndroidSoundService((service, intent, _flags, _number) => {
+			if (service != null) {
+				AndroidSoundKeeper.start(service, actionOf(intent));
+			}
+			return START_NOT_STICKY();
+		});
+	}
+}
+
+/// The service's side, of which a program has one.
+class AndroidSoundKeeper {
+	private static Mutex<KeeperState> state = Mutex<KeeperState>(KeeperState());
+	private static Mutex<Vector<KeeperCalls>> calls = Mutex<Vector<KeeperCalls>>([]);
+
+	private AndroidSoundKeeper() {}
+
+	/// Shows the notification, and has the service `name` hold the app while it plays.
+	@send static void show(Context context, string name, Notification notification, bool isPlaying, MainSender<PlayingWish> wishes) {
+		AndroidSoundKeeper.listen();
+		MutexGuard<KeeperState> guard = AndroidSoundKeeper.state.lock();
+		guard.value.notification = notification;
+		guard.value.wishes = wishes;
+		guard.value.isPlaying = isPlaying;
+		bool isHolding = guard.value.isHolding;
+		Service? service = guard.value.service;
+		guard.value.isHolding = isHolding && isPlaying;
+		guard.unlock();
+		if (isPlaying && !isHolding) {
+			Context_startForegroundService(context, serviceIntent(context, name, "")); // Android then calls `start`.
+			return;
+		}
+		if (service != null && isHolding && !isPlaying) {
+			Service_stopForeground(service, STOP_FOREGROUND_DETACH());
+		}
+		NotificationManager? manager = Context_getSystemService(context, NOTIFICATION_SERVICE());
+		if (manager != null) {
+			NotificationManager_notify(manager, NOTIFICATION, notification);
+		}
+	}
+
+	/// Ends the service and takes the notification away.
+	@send static void hide(Context context) {
+		MutexGuard<KeeperState> guard = AndroidSoundKeeper.state.lock();
+		Service? service = guard.value.service;
+		guard.value.notification = null;
+		guard.value.isPlaying = false;
+		guard.value.isHolding = false;
+		guard.value.service = null;
+		guard.unlock();
+		if (service != null) {
+			Service_stopForeground(service, STOP_FOREGROUND_REMOVE());
+			Service_stopSelf(service);
+		}
+		NotificationManager? manager = Context_getSystemService(context, NOTIFICATION_SERVICE());
+		if (manager != null) {
+			NotificationManager_cancel(manager, NOTIFICATION);
+		}
+	}
+
+	/// Android has started the service, or a person has pressed a button of the notification. Android ends an app whose service doesn't show
+	/// a notification then, so this does so also if the app has stopped playing meanwhile.
+	@noThrow @send static void start(Service service, string action) {
+		try {
+			MutexGuard<KeeperState> guard = AndroidSoundKeeper.state.lock();
+			Notification? notification = guard.value.notification;
+			MainSender<PlayingWish>? wishes = guard.value.wishes;
+			bool isPlaying = guard.value.isPlaying;
+			guard.value.service = notification == null ? null : service;
+			guard.value.isHolding = isPlaying;
+			guard.unlock();
+			Service_startForeground(service, NOTIFICATION, notification || emptyNotification(), FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK());
+			if (!isPlaying) {
+				Service_stopForeground(service, notification == null ? STOP_FOREGROUND_REMOVE() : STOP_FOREGROUND_DETACH());
+			}
+			if (notification == null) {
+				Service_stopSelf(service);
+			}
+			PlayingWish? wish = wishOf(action);
+			if (wish != null && wishes != null) {
+				wishes.send(wish);
+			}
+		} catch (IError error) {
+			logFailure(error);
+		}
+	}
+
+	@send private static void listen() {
+		MutexGuard<Vector<KeeperCalls>> guard = AndroidSoundKeeper.calls.lock();
+		if (guard.value.isEmpty) {
+			guard.value.push(KeeperCalls());
+		}
+	}
+}
+
+/// The button that sent an intent to the service, or "" for a plain start.
+@noThrow string actionOf(Intent? intent) {
+	try {
+		return intent == null ? "" : Intent_getAction(intent) || "";
+	} catch (IError error) {
+		logFailure(error);
+		return "";
+	}
+}
+
+@noThrow @send void logFailure(IError error) {
+	try {
+		logWrite(LogPriority.Error, "btrc", error.message());
+	} catch (IError noMemory) {}
+}
+
+@send PlayingWish? wishOf(string action) {
+	switch (action) {
+		case "btrc.play":
+			return PlayingWish.Play;
+		case "btrc.pause":
+			return PlayingWish.Pause;
+		case "btrc.next":
+			return PlayingWish.Next;
+		case "btrc.previous":
+			return PlayingWish.Previous;
+		default:
+			return null;
+	}
+}
+
+@send Intent serviceIntent(Context context, string service, string action) {
+	Intent intent = Intent_new();
+	Intent_setClassName(intent, context, service);
+	if (!action.isEmpty) {
+		Intent_setAction(intent, action);
+	}
+	return intent;
+}
+
+/// For a service that Android starts when there is nothing to show any more. It's gone at once.
+@send Notification emptyNotification() {
+	Context? context = AndroidApp.context();
+	if (context == null) {
+		throw StateError("a service without an app");
+	}
+	NotificationBuilder builder = Notification_Builder_new(context, CHANNEL);
+	Notification_Builder_setSmallIcon(builder, ic_media_play());
+	return Notification_Builder_build(builder);
+}
+
+/// The notification of a track, whose buttons go to the service `name`. Since Android 13 the system draws those of the session instead.
+Notification notificationOf(Context context, string name, MediaSession session, TrackFacts track, Bitmap? picture) {
+	NotificationManager? manager = Context_getSystemService(context, NOTIFICATION_SERVICE());
+	if (manager != null) {
+		// The app's settings have a line for it, and it makes no sound.
+		NotificationManager_createNotificationChannel(manager, NotificationChannel_new(CHANNEL, "Playing", IMPORTANCE_LOW()));
+	}
+	NotificationBuilder builder = Notification_Builder_new(context, CHANNEL);
+	Notification_Builder_setSmallIcon(builder, ic_media_play());
+	Notification_Builder_setContentTitle(builder, track.title);
+	Notification_Builder_setContentText(builder, track.artist);
+	Notification_Builder_setVisibility(builder, VISIBILITY_PUBLIC());
+	Notification_Builder_setShowWhen(builder, false);
+	if (picture != null) {
+		Notification_Builder_setLargeIcon(builder, picture);
+	}
+	if (track.canGoBack) {
+		addButton(builder, context, name, PREVIOUS, ic_media_previous(), 1);
+	}
+	addButton(builder, context, name, track.isPlaying ? PAUSE : PLAY, track.isPlaying ? ic_media_pause() : ic_media_play(), track.isPlaying ? 2 : 3);
+	if (track.canGoNext) {
+		addButton(builder, context, name, NEXT, ic_media_next(), 4);
+	}
+	NotificationStyle style = Notification_MediaStyle_new();
+	Notification_MediaStyle_setMediaSession(style, MediaSession_getSessionToken(session));
+	Notification_Builder_setStyle(builder, style);
+	// A tap on it opens the app.
+	PackageManager? packages = Context_getPackageManager(context);
+	Intent? open = packages == null ? null : PackageManager_getLaunchIntentForPackage(packages, Context_getPackageName(context) || "");
+	PendingIntent? tap = open == null ? null : PendingIntent_getActivity(context, 0, open, FLAG_IMMUTABLE());
+	if (tap != null) {
+		Notification_Builder_setContentIntent(builder, tap);
+	}
+	return Notification_Builder_build(builder);
+}
+
+void addButton(NotificationBuilder builder, Context context, string service, string action, i32 icon, i32 number) {
+	PendingIntent? press = PendingIntent_getForegroundService(context, number, serviceIntent(context, service, action), FLAG_IMMUTABLE());
+	NotificationActionBuilder button = Notification_Action_Builder_new(icon, action.sliceFrom("btrc.".length), press);
+	Notification_Builder_addAction(builder, Notification_Action_Builder_build(button));
+}

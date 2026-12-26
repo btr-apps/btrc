@@ -8,9 +8,9 @@ import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Items.{Item, ItemGap, ItemGlides, ItemLayout, ItemLead, ScrollPosition, ShownItem};
-import Library.UI.Layout.ViewLook;
+import Library.UI.Layout.{EdgeRoom, ViewLook};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
+import Library.UI.Tree.{ControlHost, LookParts, NodeHandlers, ViewportScroll};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
@@ -859,11 +859,12 @@ class ItemsView<T> {
 		bool isAcross = places.columns > 1 || places.isSideways;
 		bool isBack = key == MoveKey.Up && !places.isSideways || key == MoveKey.Left && isAcross;
 		bool isOn = key == MoveKey.Down && !places.isSideways || key == MoveKey.Right && isAcross;
-		if (commands == null || selection.isEmpty || !isBack && !isOn || host.handlers[self.node].takers.isEmpty) {
+		NodeHandlers? own = host.handlers[self.node];
+		if (commands == null || own == null || own.takers.isEmpty || selection.isEmpty || !isBack && !isOn) {
 			return false;
 		}
 		Content content = Content.ofItems<T>(selection);
-		string command = host.handlers[self.node].commandFor(ContentOffer.of(content), commands, true);
+		string command = own.commandFor(ContentOffer.of(content), commands, true);
 		if (command.isEmpty) {
 			return false;
 		}

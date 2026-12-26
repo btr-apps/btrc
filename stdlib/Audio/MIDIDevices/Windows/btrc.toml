@@ -1,0 +1,80 @@
+# The MIDI functions that every Windows has (`mmeapi.h`), for `Library.Audio.MIDIDevices`.
+[package]
+name = "Library.Audio.MIDIDevices.Windows"
+stdlib = ["Library.Core"]
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.Audio.MIDIDevices.Windows.RawMIDI", "Library.Audio.MIDIDevices.Windows.RawMIDINames"]
+system = "winmm"
+
+[[native.bindings]]
+module = "Library.Audio.MIDIDevices.Windows.RawMIDI"
+os = ["windows"]
+sdk-header = ["windows.h", "mmsyscom.h", "mmeapi.h"]
+symbols = [
+	"midiInGetNumDevs", "midiInGetDevCapsW", "midiInClose", "midiInStart", "midiInReset", "midiInPrepareHeader", "midiInUnprepareHeader", "midiInAddBuffer",
+	"midiOutGetNumDevs", "midiOutGetDevCapsW", "midiOutOpen", "midiOutClose", "midiOutShortMsg", "midiOutLongMsg", "midiOutPrepareHeader", "midiOutUnprepareHeader", "midiOutReset",
+	"MIDIINCAPSW", "MIDIOUTCAPSW", "MIDIHDR", "CALLBACK_FUNCTION", "CALLBACK_NULL", "MIM_DATA", "MIM_LONGDATA", "MHDR_DONE", "MOD_MIDIPORT",
+	"MMSYSERR_ALLOCATED", "MMSYSERR_NODRIVER", "MMSYSERR_BADDEVICEID",
+]
+
+[native.bindings.resources]
+# The backend's jobs open, use and close a device, one job after the other, and any thread may do so. The connections close them.
+MIDIInDevice = { types = ["HMIDIIN"], ownership = "borrowed", send = true }
+MIDIOutDevice = { types = ["HMIDIOUT"], ownership = "borrowed", send = true }
+
+[native.bindings.overrides]
+midiInGetDevCapsW = { status = "nonZero", parameters = { pmic = "raw_buffer" } }
+midiInOpen = { status = "nonZero", parameters = { phmi = "out" } }
+midiInStart = { status = "nonZero" }
+midiInReset = { status = "nonZero" }
+midiInClose = { status = "nonZero" }
+midiInPrepareHeader = { status = "nonZero" }
+midiInUnprepareHeader = { status = "nonZero" }
+midiInAddBuffer = { status = "nonZero" }
+midiOutGetDevCapsW = { status = "nonZero", parameters = { pmoc = "raw_buffer" } }
+midiOutOpen = { blocking = "io", status = "nonZero", parameters = { phmo = "out" } }
+midiOutShortMsg = { status = "nonZero" }
+midiOutLongMsg = { status = "nonZero" }
+midiOutPrepareHeader = { status = "nonZero" }
+midiOutUnprepareHeader = { status = "nonZero" }
+midiOutReset = { status = "nonZero" }
+midiOutClose = { status = "nonZero" }
+
+[native.bindings.fields]
+"MIDIHDR.lpData" = "bytes:dwBufferLength"
+
+# Windows gives back a number that `midiInOpen` got, and no pointer, so all devices share one function. The last two numbers are the
+# message and its time, or the address of a buffer.
+[[native.bindings.callbacks]]
+name = "MIDIInCallback"
+contextless = true
+thread = "worker"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "device", c-type = "DWORD_PTR", type = "u64" },
+	{ name = "kind", c-type = "UINT", type = "u32" },
+	{ name = "number", c-type = "DWORD_PTR", type = "u64" },
+	{ name = "one", c-type = "DWORD_PTR", type = "u64" },
+	{ name = "two", c-type = "DWORD_PTR", type = "u64" },
+]
+calls = [{ symbol = "midiInOpen", fn = "dwCallback", fn-c-type = "DWORD_PTR" }]
+
+# Both functions also take the number of a device in place of an open one. `mmddk.h` uses types of several headers that `mmsystem.h` brings.
+[[native.bindings]]
+module = "Library.Audio.MIDIDevices.Windows.RawMIDINames"
+os = ["windows"]
+sdk-header = ["windows.h", "mmsystem.h", "mmeapi.h", "mmddk.h"]
+symbols = ["midiInMessage", "midiOutMessage", "LocalAlloc", "LocalFree", "LMEM_FIXED", "DRV_QUERYDEVICEINTERFACE", "DRV_QUERYDEVICEINTERFACESIZE"]
+
+[native.bindings.resources]
+MIDIInNumber = { types = ["HMIDIIN"], ownership = "borrowed" }
+MIDIOutNumber = { types = ["HMIDIOUT"], ownership = "borrowed" }
+LocalMemory = { types = ["HLOCAL"], release = "LocalFree", closes = true, memory = "readOnly" }
+
+[native.bindings.overrides]
+midiInMessage = { status = "nonZero", parameters = { hmi = "as:u64" } }
+midiOutMessage = { status = "nonZero", parameters = { hmo = "as:u64" } }
+LocalAlloc = { status = "nullWin" }

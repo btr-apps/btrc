@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.System.PickedFile;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drop, HeldKeys};
-import Library.UI.Tree.{ControlHost, NodeHandlers, NodeStorage, Session, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, NodeStorage, Session, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -274,7 +274,8 @@ public class Drops {
 
 	/// The command of the view `node` that takes `offer` and can run now, or "" for none.
 	private string commandAt(Handle<View> node, ContentOffer offer, Commands commands) {
-		return self.host.handlers[node].takers.isEmpty ? "" : self.host.handlers[node].commandFor(offer, commands, self.isFrom(node));
+		NodeHandlers? own = self.host.handlers[node];
+		return own != null && !own.takers.isEmpty ? own.commandFor(offer, commands, self.isFrom(node)) : "";
 	}
 
 	/// Whether items are dragged out of the view `node` itself, so that they move in it and aren't copied.

@@ -653,10 +653,12 @@ public class View {
 		self.tag = "";
 		self.caption = "";
 		self.hasRoom = false;
+		// With `self` in the step, the view would keep itself when a mount fails before its steps have run.
+		f64? room = self.room;
 		self.steps = [ViewStep(true, (host, box) => {
 			host.tree.setHorizontal(box, true);
 			host.tree.setAlign(box, LayoutAlign.Stretch);
-			leaveRoom(host, box, self.room);
+			leaveRoom(host, box, room);
 		})];
 		for step in steps {
 			self.steps.push(step);
