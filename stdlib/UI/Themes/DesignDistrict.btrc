@@ -181,7 +181,10 @@ public class DesignDistrict extends DrawnTheme {
 			case Piece.Segment:
 				return Room(40.0, 20.0, gap = 8.0);
 			case Piece.Tab:
-				return Room(56.0, 12.0, gap = 8.0);
+				// Twelve points are between its thing and its words, and also between its thing and the line.
+				return Room(66.0, 0.0, gap = 12.0, between = 35.0);
+			case Piece.TabMark:
+				return Room(3.0, 0.0);
 			case Piece.Divider:
 				// As far from both edges as the content of a card and of a menu.
 				return Room(1.0, 24.0, across = 24.0);
@@ -350,10 +353,15 @@ public class DesignDistrict extends DrawnTheme {
 		return self.held(look, part);
 	}
 
-	/// Its thing moves once when it's chosen, and a black line lies below it.
+	/// Its thing moves once when it's chosen.
 	public override Look tab(Part part) {
-		Look look = Look.bare(self.ink(part, !part.isEnabled ? UNUSABLE : part.isOn || part.isHovered ? TEXT : SECONDARY)).round(Corners.all(8.0));
-		return self.ringed(part.isOn ? look.lined(Edge(self.ink(part, TEXT), 3.0, EdgeSide.Inside, span = EdgeSpan.Bottom)) : look, part);
+		return self.held(Look.bare(self.ink(part, !part.isEnabled ? UNUSABLE : part.isOn || part.isHovered ? TEXT : SECONDARY)).round(Corners.all(8.0)), part);
+	}
+
+	/// A black line below the chosen tab, as wide as its thing and its words. It's round at the top.
+	public override Look tabMark(Part part) {
+		Tone line = part.isEnabled ? TEXT : UNUSABLE;
+		return self.plate(part, line, line, 0.0).round(Corners(3.0, 3.0, 0.0, 0.0));
 	}
 
 	public override Look scrollThumb(Part part) {
