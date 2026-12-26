@@ -77,7 +77,7 @@ public class DrawList {
 		self.changedShapes = ChangedRows(size.shapes);
 		self.changedOrder = ChangedRows(size.instances);
 		self.setGroup(0, DrawnGroup());
-		self.setLook(0, LookRow());
+		self.setLook(0, plainLook());
 	}
 
 	public void setInstance(i64 row, Instance instance) {

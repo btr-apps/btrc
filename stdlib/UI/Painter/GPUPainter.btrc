@@ -48,14 +48,8 @@ public class GPUPainter {
 
 	@closes @noThrow public void close() {
 		self.shaders.clear();
-		GPURenderPipeline? over = self.over;
-		GPURenderPipeline? take = self.take;
-		if (over != null) {
-			over.close();
-		}
-		if (take != null) {
-			take.close();
-		}
+		self.over = null;
+		self.take = null;
 		self.order.close();
 		self.instances.close();
 		self.parts.close();
@@ -73,26 +67,24 @@ public class GPUPainter {
 		if (!self.copyChanges(encoder)) {
 			return false;
 		}
-		GPURenderPipeline over = self.pipelineFor(target.format);
+		self.makePipelines(target.format);
 		f32x4 color = self.list.background;
 		encoder.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(f64(color.x), f64(color.y), f64(color.z), f64(color.w))));
 		if (self.list.orderCount > 0) {
-			encoder.setRenderPipeline(over.id);
 			PaintFrame frame = PaintFrame(f32x2(f32(target.width), f32(target.height)), self.list.pointer, self.list.pixelsPerPoint, f32(self.list.seconds - 3600.0 * Math.floor(self.list.seconds / 3600.0)));
 			self.shaders.bind(encoder, GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), frame));
 			self.shaders.bind(encoder, GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
-			self.drawOrder(encoder, over);
+			self.drawOrder(encoder);
 		}
 		encoder.endRenderPass();
 		return true;
 	}
 
 	/// Draws the whole order at once, or in pieces if some of it takes light away, which is another pipeline.
-	private void drawOrder(GPUCommandEncoder encoder, GPURenderPipeline over) {
+	private void drawOrder(GPUCommandEncoder encoder) {
 		i64 count = self.list.orderCount;
-		GPURenderPipeline? take = self.take;
-		if (take == null || !self.list.takesLight) {
-			encoder.draw(4, i32(count));
+		if (!self.list.takesLight) {
+			self.drawPiece(encoder, self.over, 0, count);
 			return;
 		}
 		i64 from = 0;
@@ -101,12 +93,17 @@ public class GPUPainter {
 			if (place < count && self.list.isTakingAt(place) == isTaking) {
 				continue;
 			}
-			if (place > from) {
-				encoder.setRenderPipeline(isTaking ? take.id : over.id);
-				encoder.draw(4, i32(place - from), 0, i32(from));
-			}
+			self.drawPiece(encoder, isTaking ? self.take : self.over, from, place);
 			from = place;
 			isTaking = !isTaking;
+		}
+	}
+
+	/// Draws the order from `from` to before `end`.
+	private void drawPiece(GPUCommandEncoder encoder, GPURenderPipeline? pipeline, i64 from, i64 end) {
+		if (pipeline != null && end > from) {
+			encoder.setRenderPipeline(pipeline.id);
+			encoder.draw(4, i32(end - from), 0, i32(from));
 		}
 	}
 
@@ -154,21 +151,24 @@ public class GPUPainter {
 		return true;
 	}
 
-	/// The pipeline that puts colors over what's there, for a target of `format`. The one that takes light away is made with it.
-	private GPURenderPipeline pipelineFor(GPUFormat format) {
-		GPURenderPipeline? ready = self.over;
-		if (ready != null && self.format == format) {
-			return ready;
+	/// Makes the two pipelines for a target of `format`, if they aren't there yet: one that puts colors over what's there, and one that
+	/// takes light away from it.
+	private void makePipelines(GPUFormat format) {
+		if (self.over != null && self.take != null && self.format == format) {
+			return;
 		}
-		ShaderModule corner = self.shaders.module(GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), PaintFrame(f32x2(1.0), f32x2(0.0), 1.0, 0.0)));
-		ShaderModule pixel = self.shaders.module(GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
+		self.format = format;
 		ColorTargetState puts = ColorTargetState(format, true, GPUBlendFactor.One, GPUBlendFactor.OneMinusSrcAlpha);
 		ColorTargetState takes = ColorTargetState(format, true, GPUBlendFactor.One, GPUBlendFactor.One, GPUBlendOp.ReverseSubtract, GPUBlendFactor.Zero, GPUBlendFactor.One);
-		GPURenderPipeline over = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [puts], topology = GPUTopology.TriangleStrip, label = "painter"));
-		self.take = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [takes], topology = GPUTopology.TriangleStrip, label = "painter that takes light"));
-		self.over = over;
-		self.format = format;
-		return over;
+		self.over = self.device.createRenderPipeline(self.describe(puts, "painter"));
+		self.take = self.device.createRenderPipeline(self.describe(takes, "painter that takes light"));
+	}
+
+	private RenderPipelineDesc describe(ColorTargetState target, string name) {
+		PaintFrame frame = PaintFrame(f32x2(1.0), f32x2(0.0), 1.0, 0.0);
+		ShaderModule corner = self.shaders.module(GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), frame));
+		ShaderModule pixel = self.shaders.module(GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
+		return RenderPipelineDesc(corner, pixel, [target], topology = GPUTopology.TriangleStrip, label = name);
 	}
 }
 

@@ -94,24 +94,16 @@ f32x4 cornersBeside(f32x4 corners, f32 by) {
 
 /// Which sides of the box a line follows: 1 for the left one, 2 for the upper, 4 for the right and 8 for the lower one, added up.
 u32 sidesOf(u32 span) {
-	switch (span) {
-		case SPAN_TOP:
-			return 2;
-		case SPAN_BOTTOM:
-			return 8;
-		case SPAN_LEFT:
-			return 1;
-		case SPAN_RIGHT:
-			return 4;
-		case SPAN_SIDES:
-			return 5;
-		case SPAN_NO_BOTTOM:
-			return 7;
-		case SPAN_NO_TOP:
-			return 13;
-		default:
-			return 15;
+	if (span == SPAN_LEFT || span == SPAN_RIGHT) {
+		return span == SPAN_LEFT ? 1 : 4;
 	}
+	if (span == SPAN_TOP || span == SPAN_BOTTOM) {
+		return span == SPAN_TOP ? 2 : 8;
+	}
+	if (span == SPAN_NO_BOTTOM || span == SPAN_NO_TOP) {
+		return span == SPAN_NO_BOTTOM ? 7 : 13;
+	}
+	return span == SPAN_SIDES ? 5 : 15;
 }
 
 /// `there` for each side in `sides`, and `missing` for the others: left, upper, right and lower.
