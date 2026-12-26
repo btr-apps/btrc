@@ -220,7 +220,8 @@ def note_files(source: bind_headers.Source, own: list[Path], names: list[str], s
                 seen[1][place] = None
 
 
-def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str], module="", *parts: bytes) -> list[bytes]:
+def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str], module="",
+               *parts: bytes) -> list[bytes]:
     """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
     names, and the types that they need, or the files of a package with this name, each with its text."""
     wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
@@ -233,7 +234,8 @@ def ask_compiler(conv: conventions.Convention, names: list[str], module: str, cc
     """The same for headers of C++. The tool writes a file with questions about their types and functions, and finds the
     answers in the assembly that the C++ compiler makes of it."""
     def compiled(text: bytes, *kind: str) -> bytes:
-        ran = subprocess.run([cc, *conv.syntax["cxx_flags"], *kind, "-x", "c++", "-", "-o", "-"], input=text, capture_output=True)
+        command = [cc, *conv.syntax["cxx_flags"], *kind, "-x", "c++", "-", "-o", "-"]
+        ran = subprocess.run(command, input=text, capture_output=True)
         check_bind(ran.returncode != 0, ran.stderr.decode(errors="replace")[:4000])
         return ran.stdout
     headers = compiled(lines := lines.encode(), "-E", *conv.syntax["cxx_marks"])

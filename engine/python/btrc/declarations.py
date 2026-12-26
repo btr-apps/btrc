@@ -36,10 +36,11 @@ def bind(workspace) -> list[str]:
         read = {}
         try:
             conv = conventions.load_conventions(loaded).get(whole.get("conventions"))
-            if conv and conv.reader != "c":  # the tool writes a package, with the declarations and with classes over them
+            if conv and conv.reader != "c":  # the tool writes a package: the declarations, and classes over them
                 wanted = replace(conv, store=run.store.root), whole.get("symbols", ())
-                [files] = bind_gen.ask_reader(*wanted, [path for *_, path in found], whole["module"]) if "idl" in whole else (
-                    bind_gen.ask_compiler(*wanted, whole["module"], run.inputs.cc, bind_headers.includes(conv, found)))
+                lines = "" if "idl" in whole else bind_headers.includes(conv, found)
+                [files] = bind_gen.ask_compiler(*wanted, whole["module"], run.inputs.cc, lines) if lines else (
+                    bind_gen.ask_reader(*wanted, [path for *_, path in found], whole["module"]))
                 (folder := Path(root, entry["declarations"][0]).parent).mkdir(exist_ok=True)
                 for name, text in bind_headers.Rows(files).items():
                     (folder / name).write_text(text, "utf-8")
