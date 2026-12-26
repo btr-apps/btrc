@@ -1,4 +1,4 @@
-//! Moved from test_app_effects.AppEffects.
+//! The rules are in one package, and the program that uses them in another.
 
 import Library.Testing.Test;
 

@@ -1,4 +1,4 @@
-//! Moved from test_source_location.SourceLocations.
+//! Tests for `@sourceLocation()`: a place in a program, and as a default value the place of the call.
 
 import Library.Testing.Test;
 

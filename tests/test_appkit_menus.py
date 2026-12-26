@@ -26,7 +26,7 @@ symbols = [
 	"NSWindowDidResignKeyNotification",
 	"NSMenu.delegate", "NSMenuDelegate.menuNeedsUpdate:", "NSMenuItem.submenu",
 	"NSMenuItem.isEnabled", "NSMenuItem.state", "NSNumber.numberWithInteger:", "NSNumber.stringValue",
-	"NSApplication.windows", "NSWindow.contentView", "NSView.subviews", "NSView.menuForEvent:", "NSArray.count", "NSArray.objectAtIndex:",
+	"NSApplication.windows", "NSWindow.contentView", "NSWindow.attachedSheet", "NSView.subviews", "NSView.menuForEvent:", "NSArray.count", "NSArray.objectAtIndex:",
 	"NSEvent.mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
 	"NSEvent.keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
 ]
@@ -211,18 +211,10 @@ NSView? windowOf(f64 width) {
 	return null;
 }
 
-/// How many views of AppKit are in `view`.
-i64 viewsIn(NSView? view) {
-	NSArray? views = view != null ? NSView_subviews(view) : null;
-	i64 count = 1;
-	for (u64 at = 0; views != null && at < NSArray_count(views); at += 1) { count += viewsIn(NSArray_objectAtIndex(views, at)); }
-	return count;
-}
-
-/// A dialog adds views to the window that it's in.
-i64 viewsOf(f64 width) {
+/// Whether the window has a question, which is a sheet.
+bool asks(f64 width) {
 	NSView? window = windowOf(width);
-	return window != null ? viewsIn(NSWindow_contentView(window)) : 0;
+	return window != null && NSWindow_attachedSheet(window) != null;
 }
 
 /// Presses and lets go of the mouse on the button of the window that is `width` wide.
@@ -255,8 +247,6 @@ void choose() {
 
 void main() {
 	i64 played = 0;
-	i64 first = 0;
-	i64 second = 0;
 	Vector<Window> windows = [];
 	MainQueue<i64>? steps = null;
 	UI.run((commands) => {
@@ -270,20 +260,18 @@ void main() {
 		MainQueue<i64> values = MainQueue<i64>((step) => {
 			switch (step) {
 				case 0:
-					first = viewsOf(FIRST);
-					second = viewsOf(SECOND);
 					click(SECOND);
 				case 1:
 					Console.print(f"played {played}");
 					choose();
 				case 2:
-					Console.print(f"asks in the first: {viewsOf(FIRST) > first}, in the second: {viewsOf(SECOND) > second}");
+					Console.print(f"asks in the first: {asks(FIRST)}, in the second: {asks(SECOND)}");
 					tell(NSWindowDidResignKeyNotification(), SECOND);
 					tell(NSWindowDidBecomeKeyNotification(), FIRST);
 					Console.print(f"active: {windows[0].isActive} {windows[1].isActive}");
 					choose();
 				case 3:
-					Console.print(f"asks in the first: {viewsOf(FIRST) > first}");
+					Console.print(f"asks in the first: {asks(FIRST)}");
 					windows[0].close();
 				default:
 					windows[1].close();
@@ -333,7 +321,7 @@ class AppKitMenus(unittest.TestCase):
 
     @live_session
     def test_a_command_of_the_menu_asks_in_the_window_that_is_used(self):
-        """That is the one with the last click on a control, or the one that got the keys after it."""
+        """That is the one with the last click on a control, or the one that got the keys after it. A window with an open question closes."""
         self.assertEqual(self.lines(TWO_WINDOWS), [
             "played 1", "asks in the first: false, in the second: true", "active: true false", "asks in the first: true", "ends"])
 
