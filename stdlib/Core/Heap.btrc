@@ -145,7 +145,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 		}
 		return;
 	}
-	// A thread that only frees what others allocated has a heap too, for its batches: else it would need a lock for each block.
+	// A thread that only frees what others allocated has a heap too, for its batches: else it would need a lock for each
+	// block.
 	Address<HeapUnit>? heap = takeHeap();
 	if (heap == null) {
 		setLink(block, 0, null);

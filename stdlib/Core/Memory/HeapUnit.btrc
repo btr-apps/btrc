@@ -74,10 +74,12 @@ const i64 CALL_ABORT = 10;
 
 /// What the target does for the heap: `call`, with up to two addresses in the heap and two numbers. It returns null if
 /// the system refused.
-@noThrow @native Address<HeapUnit>? askSystem(i64 call, Address<HeapUnit>? first, Address<HeapUnit>? second, i64 bytes, i64 more);
+@noThrow @native Address<HeapUnit>? askSystem(i64 call, Address<HeapUnit>? first, Address<HeapUnit>? second, i64 bytes,
+	i64 more);
 
 /// The one place that asks. The target defines the C names of the heap beside it.
-@noThrow Address<HeapUnit>? callSystem(i64 call, Address<HeapUnit>? first = null, Address<HeapUnit>? second = null, i64 bytes = 0, i64 more = 0) {
+@noThrow Address<HeapUnit>? callSystem(i64 call, Address<HeapUnit>? first = null, Address<HeapUnit>? second = null,
+	i64 bytes = 0, i64 more = 0) {
 	return askSystem(call, first, second, bytes, more);
 }
 

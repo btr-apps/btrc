@@ -46,10 +46,10 @@ const i64 BATCH_UNITS = 2;
 const i64 HEAP_LOCKS = LOCKS - 1;
 /// The locked spans that have room again, a list for each of the 40 sizes that blocks have.
 const i64 LOCKED_SPANS = BATCHES + HEAP_LOCKS * BATCH_UNITS;
-/// Blocks of other heaps that the thread has freed and takes first for its next ones, because they are still in the cache
-/// of its processor. Each of the 20 sizes up to `MOST_SPARE` has a list in units like those of a span's header, so a
-/// block is taken from it as from a span. The number at `BLOCKS` is how many blocks it has room for, and the one at
-/// `NEXT` is 1 while it's the first of the spans for its size.
+/// Blocks of other heaps that the thread has freed and takes first for its next ones, because they are still in the
+/// cache of its processor. Each of the 20 sizes up to `MOST_SPARE` has a list in units like those of a span's header,
+/// so a block is taken from it as from a span. The number at `BLOCKS` is how many blocks it has room for, and the one
+/// at `NEXT` is 1 while it's the first of the spans for its size.
 const i64 SPARE = LOCKED_SPANS + 40;
 const i64 SPARE_SIZES = 20;
 /// The spans that blocks are taken from, one for each size in steps of 16 bytes up to 1 KB, and of 256 bytes above.
@@ -648,14 +648,14 @@ const i64 ROOM_CELL = 2;
 	}
 }
 
-/// Whether the thread allocates blocks of `size` bytes, so that it can use one of another heap. A thread that only frees
-/// what others allocated asks this for each block.
+/// Whether the thread allocates blocks of `size` bytes, so that it can use one of another heap. A thread that only
+/// frees what others allocated asks this for each block.
 @inline @noThrow bool wantsSpare(Address<HeapUnit> heap, u64 size) {
 	return size <= MOST_SPARE && linkAt(heap, sharedUnit(size)) != null;
 }
 
-/// Keeps a block of another heap for the thread's next one of `size` bytes, if it hasn't enough such blocks yet. Returns
-/// whether it did.
+/// Keeps a block of another heap for the thread's next one of `size` bytes, if it hasn't enough such blocks yet.
+/// Returns whether it did.
 @noThrow bool keepSpare(Address<HeapUnit> heap, Address<HeapUnit> block, u64 size) {
 	Address<HeapUnit>? first = linkAt(heap, sharedUnit(size));
 	u64 room = numberAt(heap, PENDING);
