@@ -188,6 +188,23 @@ void main() {
 }
 """
 
+TEXTS = """import Library.Core.Reactive.State;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{UI, View};
+
+void main() {
+	State<string> name = State("Studio");
+	UI.run((commands) => {
+		return [UI.window("Texts", 500, 400).body(UI.column([
+			UI.label("Songs").heading(),
+			UI.label("11:11").equalDigits(), UI.label("28:46").equalDigits(), UI.label("28:46 left").equalDigits().family("Own"), UI.label("11:11 plain"),
+			UI.label("in the middle").textAlign(TextAlign.Center).align(LayoutAlign.Stretch),
+			UI.textField(name).textAlign(TextAlign.End),
+			UI.button(commands.action("ok", "OK", () => {})),
+		], align = LayoutAlign.Start))];
+	});
+}
+"""
 
 READ = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
@@ -412,6 +429,22 @@ class UIWebTest(WindowTest):
         self.shows(browser, f"{opener}.ariaExpanded", "true")
         self.says(browser, "Folder 11")
         self.assertEqual(browser.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
+        self.assertEqual(browser.errors, [])
+
+    def test_digits_that_are_equally_wide_headings_and_where_a_text_lies(self):
+        browser = self.window("Texts", TEXTS)
+        self.assertIn(("heading", "Songs"), self.read_out(browser))
+        self.assertEqual(browser.ask(CUT), [])
+        labels = "[...document.querySelectorAll('#n0 .label')]"
+        wide = browser.ask(f"{labels}.filter((each) => /^..:..$/.test(each.textContent)).map((each) => {{ const range = document.createRange(); "
+                          "range.selectNodeContents(each); return range.getBoundingClientRect().width; })")
+        self.assertEqual((len(wide), len(set(wide))), (2, 1), wide)
+        # The layout gives a text at most a pixel more than it has.
+        self.assertEqual(browser.ask(f"{labels}.filter((each) => each.textContent.includes(':')).map((each) => {{ const range = document.createRange(); "
+                                    "range.selectNodeContents(each); return each.getBoundingClientRect().width - range.getBoundingClientRect().width; })"
+                                    ".filter((free) => free < 0 || free > 1.1)"), [])
+        self.assertEqual(browser.ask(f"{labels}.filter((each) => each.textContent == 'in the middle').concat(document.querySelector('#n0 input'))"
+                                    ".map((each) => getComputedStyle(each).textAlign)"), ["center", "end"])
         self.assertEqual(browser.errors, [])
 
     def test_the_look_of_an_app_s_own(self):
