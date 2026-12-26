@@ -300,3 +300,19 @@ f32 shapeDistance(f32x2 at, f32 unit, f32 near, f32 next, f32 between) {
 f32 partOf(f32x4 four, u32 at) {
 	return at == 0 ? four.x : at == 1 ? four.y : at == 2 ? four.z : four.w;
 }
+
+/// A number from 0 to 1 for a pixel of the window, which is another one for each of its neighbors.
+f32 grainAt(f32x2 pixel) {
+	return fract(52.982918 * fract(dot(floor(pixel), f32x2(0.06711056, 0.00583715))));
+}
+
+/// `color` with up to half a step of 8 bits more or less, by pixel. Without it, a color that changes slowly gets stripes when it's rounded.
+/// What isn't opaque gets more or less alpha, because a dark shadow has no color that could get less.
+f32x4 dithered(f32x4 color, f32x2 pixel) {
+	f32 step = (grainAt(pixel) - 0.5) / 255.0;
+	if (color.w >= 1.0) {
+		f32x3 moved = max(color.xyz + f32x3(step), f32x3(0.0));
+		return f32x4(moved.x, moved.y, moved.z, color.w);
+	}
+	return color.w <= 0.0 ? color : color * clamp(1.0 + step / color.w, 0.0, 1.0 / color.w);
+}

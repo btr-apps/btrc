@@ -386,8 +386,21 @@ u32 blendOf(Fill fill) {
 	return fill.kinds.y >> 8 & 255;
 }
 
+/// Whether the color of a fill changes slowly from pixel to pixel, as in a gradient, a shadow or a blur. A flat one is exact and stays so.
+bool changesSlowly(Fill fill) {
+	u32 kind = fill.kinds.x & 255;
+	if (kind == FILLS_GLYPH || kind == FILLS_PICTURE) {
+		return false;
+	}
+	return kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW || kind == FILLS_MATERIAL || fill.turn.z > 0.1 || (fill.kinds.y & 255) != PAINT_FLAT || (fill.kinds.z & 255) != PAINT_FLAT;
+}
+
 /// The same with the clip of the group and the opacity.
 f32x4 colorOf(Fill fill, f32x2 pixel, f32 shaped, f32 casterShaped, f32 inked) {
 	f32 shown = coverageAt(boxDistance(pixel - fill.clip.xy, fill.clip.zw, fill.clipCorners, 0.0));
-	return shown <= 0.0 ? f32x4(0.0) : colorInside(fill, pixel, shaped, casterShaped, inked) * (shown * fill.turn.w);
+	if (shown <= 0.0) {
+		return f32x4(0.0);
+	}
+	f32x4 color = colorInside(fill, pixel, shaped, casterShaped, inked) * (shown * fill.turn.w);
+	return changesSlowly(fill) ? dithered(color, pixel) : color;
 }
