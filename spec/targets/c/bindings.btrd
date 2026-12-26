@@ -263,7 +263,7 @@ irreducible externObjcMsg;
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
 
-@emit("", types = "extern id objc_retain(id);\nextern void objc_release(id);")
+@emit("", types = "extern id objc_retain(id);\nextern void objc_release(id);\nextern id objc_autorelease(id);")
 @include("objc/runtime.h")
 irreducible externObjcRuntime;
 

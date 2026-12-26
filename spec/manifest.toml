@@ -203,6 +203,8 @@ thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 
+# A method gives an object as `result = "handle:{name}"`, or as `nullable_handle:{name}` where it can give none. So does a
+# callback with mode = "objcBlock". The caller gets it as Objective-C has it: a method such as `copy` gives it an owner.
 [[native.bindings.delegates.methods]]
 name = "{name}"
 "selector!" = "{text}"

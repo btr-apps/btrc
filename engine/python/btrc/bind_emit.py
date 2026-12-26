@@ -308,10 +308,12 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in bshare.listed(rule, "symbols")}
     classes = sorted((h for h in mod.handles.values() if not h.is_synthetic), key=lambda x: x.name)
     for h in classes:
-        for sym in (h.retain, "" if h.module else h.release):  # the module with the class ends an object
+        for sym in (h.retain, "" if h.module else h.release, h.lends):  # the module with the class ends an object
             rule = given.get(sym, {})
-            if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
-                                   emitted_hlp, h.explicit_c_type)):
+            lends = bool(sym) and sym == h.lends
+            if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type,
+                                   conv.first_token("objc_id") if lends else h.c_type,
+                                   emitted_hlp, lends or h.explicit_c_type)):
                 blocks.append(bshare.waits(surf, mod.waits.get(sym)) + ln)
                 if rule and rule["role"] not in preludes:
                     preludes.add(rule["role"])
