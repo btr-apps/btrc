@@ -58,7 +58,7 @@ DOES_NOT_WAIT = """
     _ZN11QMetaObject7connectEPK7QObjectiS2_iiPi _ZN11QMetaObject10disconnectEPK7QObjectiS2_i _ZN11QMetaObject10ConnectionD1Ev
     _ZNK11QMetaObject13indexOfSignalEPKc _ZNK11QMetaObject9classNameEv _ZN16QCoreApplication4exitEi
     _ZN16QCoreApplication9postEventEP7QObjectP6QEventi QtSlot_metaObject_call QtSlot_ownEnd_call QtSlot_ownEvent_call
-    QtSlot_ownCast_call _ZN11QAccessible24queryAccessibleInterfaceEP7QObject _ZN8QVariantC1E9QMetaTypePKv
+    QtSlot_ownCast_call _ZN11QAccessible24queryAccessibleInterfaceEP7QObject _ZN8QVariantC1E9QMetaTypePKv _ZN5QFont10setFeatureENS_3TagEj
 
     Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language XMLHttpRequest.open
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
