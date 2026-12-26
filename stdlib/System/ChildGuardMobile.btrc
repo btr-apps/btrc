@@ -1,8 +1,14 @@
 //! iOS and iPadOS let no app start another program, so there is nothing to guard.
 
+import Library.System.ProcessFacts;
+
 class ChildGuard {
 	@inline static i32 begin(i32? output, i32? errors) {
 		return 0;
+	}
+
+	@inline static bool take(ProcessFacts other) {
+		return false;
 	}
 
 	@inline @noThrow static void runs(i32 child, i32 pid) {}

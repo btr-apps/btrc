@@ -18,6 +18,7 @@ import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.Path;
 import Library.System.Process;
+import Library.System.ProcessFacts;
 import Library.System.ProcessMux;
 import Library.System.ProcessRun;
 import Library.System.ProcessSpawn;
@@ -251,6 +252,10 @@ PlatformChildProcess platformSpawnProcess(ChildStart start) {
 	i32 pid = startGuarded(guarded, path, argv, envp, start.cwd, streams, start.keepsRunning ? ChildKind.KeepsRunning : ChildKind.Beside);
 	start.closeChildEnds();
 	return PlatformChildProcess(pid, guarded, start.keepsRunning);
+}
+
+bool platformTakeProcess(ProcessFacts other) {
+	return ChildGuard.take(other);
 }
 
 /// Starts a child that the guard was told of, and tells it whether that worked.

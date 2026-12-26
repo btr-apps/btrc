@@ -2,6 +2,7 @@
 
 import Library.System.ChildPipeBackend;
 import Library.System.Process;
+import Library.System.ProcessFacts;
 import Library.System.ProcessRun;
 import Library.System.Signal;
 
@@ -57,8 +58,12 @@ string? platformFindExecutable(string name) {
 	return null;
 }
 
+bool platformTakeProcess(ProcessFacts other) {
+	return false;
+}
+
 PlatformChildProcess platformSpawnProcess(ChildStart start) {
-	throw noChildren("Process.spawn", program);
+	throw noChildren("Process.spawn", start.program);
 }
 
 ProcessOutput platformRunProcess(ProcessRun run) {

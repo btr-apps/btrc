@@ -80,10 +80,10 @@ class GuardLink {
 		self.start();
 	}
 
-	i32 begin(i64 time, i64 output, i64 errors) {
+	i32 begin(GuardStep step, i64 number, i64 first, i64 second) {
 		self.count += 1;
 		i32 child = self.count;
-		GuardNews news = GuardNews(i32(GuardStep.Begins), child, time, output, errors);
+		GuardNews news = GuardNews(i32(step), child, number, first, second);
 		self.begun[child] = news;
 		self.tell(news);
 		return child;
@@ -118,10 +118,15 @@ class ChildGuard {
 		try {
 			i64 first = output == null ? 0 : pipeNumber(output);
 			i64 second = errors == null ? 0 : pipeNumber(errors);
-			return ChildGuard.link.lock().value.begin(processClock(), first, second);
+			return ChildGuard.link.lock().value.begin(GuardStep.Begins, processClock(), first, second);
 		} catch (PlatformError none) {
 			return 0;
 		}
+	}
+
+	/// `other` ends with this program from now on, as a child does. Returns false if there is no guard.
+	static bool take(ProcessFacts other) {
+		return GuardProgram.isThere() && ChildGuard.link.lock().value.begin(GuardStep.Other, i64(other.pid), other.started, 0) != 0;
 	}
 
 	/// The child has started and has the process id `pid`.

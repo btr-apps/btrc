@@ -624,7 +624,7 @@ symbols = [
 	"CreateProcessW", "GetConsoleCP", "WaitForSingleObject", "WaitForMultipleObjects",
 	"InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "DeleteProcThreadAttributeList",
 	"PROC_THREAD_ATTRIBUTE_HANDLE_LIST", "PROC_THREAD_ATTRIBUTE_JOB_LIST", "EXTENDED_STARTUPINFO_PRESENT",
-	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject",
+	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject", "AssignProcessToJobObject", "IsProcessInJob", "PROCESS_SET_QUOTA",
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
 	"OpenProcess", "PROCESS_QUERY_LIMITED_INFORMATION", "PROCESS_TERMINATE", "SYNCHRONIZE", "GetProcessId", "GetProcessTimes",

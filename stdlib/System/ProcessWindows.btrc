@@ -16,7 +16,9 @@ import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.Path;
 import Library.System.Process;
+import Library.System.ProcessFacts;
 import Library.System.ProcessRun;
+import Library.System.ProcessTable;
 import Library.System.RawWinHandle;
 import Library.System.RawWinProc;
 import Library.System.Signal;
@@ -272,6 +274,23 @@ class ProgramJob {
 		} catch (PlatformError refused) {
 			return null;
 		}
+	}
+}
+
+bool platformTakeProcess(ProcessFacts other) {
+	WinHandle? job = ProgramJob.handle();
+	if (job == null) {
+		return false;
+	}
+	WinOwnedHandle process = openWinProcess(other.pid, u32(PROCESS_TERMINATE() | PROCESS_SET_QUOTA()));
+	try {
+		// A child of a child is in the job already.
+		if (factsOf(process.raw(), other.pid) == other && IsProcessInJob(process.raw(), job) == 0) {
+			AssignProcessToJobObject(job, process.raw());
+		}
+		return true;
+	} finally {
+		process.close();
 	}
 }
 

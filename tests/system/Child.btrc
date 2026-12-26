@@ -47,8 +47,8 @@ void echo(StdioStream stream) {
 public i32 child(string mode, Vector<string> args, string own) {
 	if (mode == "code") {
 		return i32(args[0].parseI64() || 0);
-	} else if (mode == "parentOfTwo") {
-		return parentOfTwo(own, args[0]);
+	} else if (mode == "parentOfThree") {
+		return parentOfThree(own, args[0]);
 	} else if (mode == "signals") {
 		return signalChild(own);
 	} else if (mode == "endRequest") {
