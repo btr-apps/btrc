@@ -361,3 +361,10 @@ on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
 ]
+
+[[cannot]]
+why = "looks at this computer: at its clock"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps",
+]
