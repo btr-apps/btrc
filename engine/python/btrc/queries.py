@@ -332,17 +332,6 @@ class Engine:
         a later build that asks for them checks them first."""
         return [node for node in self.maybe if node not in self.done and node in self.graph]
 
-    def keep(self, root: tuple) -> None:
-        """Deletes all nodes that a root doesn't need, after a build that began with a graph for more than its own."""
-        found, pending = {root: None}, [root]
-        while pending:
-            pending += (new := [each for each in self.graph[pending.pop()][DEPENDENCIES] if each not in found])
-            found.update(dict.fromkeys(new))
-        nodes, self.graph = self.graph, Graph({})
-        for node in found:
-            value, dependencies, dependents, *rest = nodes[node]
-            self.graph[node] = [value, dependencies, {each: None for each in dependents if each in found}, *rest]
-
     def prune(self, roots: set) -> list[tuple]:
         """Deletes nodes nothing reads any more, like the functions of a deleted file, and returns them."""
         removed, pending = [], [node for node in self.touched if node in self.graph]

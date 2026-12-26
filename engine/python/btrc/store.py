@@ -174,7 +174,7 @@ class Store:
             if entry is not None and (path.name == own or (stamp_of(path) or (0, 0))[1] >= cutoff):
                 with suppress(Damaged):
                     live.update(a for part in (kept(entry["graph"], True, self.root)[1] or [{}])[-1].values()
-                                for n, v in opened(part).items() for a in (
+                                if type(part[0]) is not tuple for n, v in opened(part).items() for a in (
                                     *v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",

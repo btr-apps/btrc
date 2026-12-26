@@ -24,9 +24,10 @@ def name(run) -> str:
 
 def begin(run) -> Graph | None:
     """The library's graph for a package that has none, if a store has it: what is about the packages that this one
-    uses. What the build then knows of files is about those of the same packages."""
+    uses. What the build then knows of files is about those of the same packages. The parts stay where they are, and
+    the graph of the package names those that no build of it had to change."""
     for path in places(run.store.root, "graphs", name(run)):
-        record, more = kept(path, True)
+        record, more = kept(path, True, there=True)
         if record is not None:
             used = [root for root in run.roots if root in record["parts"] and root != run.package]
             read = {each for root in used for each in record["reads"].get(root, ())}
@@ -38,8 +39,8 @@ def begin(run) -> Graph | None:
     return None
 
 
-def make(work: str, store: str, target: str = "", profile: str = "") -> list[str]:
-    """Checks a package that uses all packages of the library, with the store `work`. Writes the graph into `store`,
+def make(work: str, store: str, target: str = "", profile: str = "", packages: tuple = ()) -> list[str]:
+    """Checks a package that uses these packages of the library, or all of them, with the store `work`. Writes the graph into `store`,
     with the tables of the language and the parse of each file, which an instance for a program's own type needs.
     Returns the errors."""
     from .program import Program
@@ -51,7 +52,7 @@ def make(work: str, store: str, target: str = "", profile: str = "") -> list[str
 
     with tempfile.TemporaryDirectory(prefix="btrc-") as folder:
         package, language = os.path.realpath(folder), os.path.join(ROOT, "spec")
-        names = ", ".join(f'"{name}"' for name in sorted(stdlib_packages()))
+        names = ", ".join(f'"{name}"' for name in packages or sorted(stdlib_packages()))
         Path(package, MANIFEST).write_text(f'[package]\nname = "All"\nstdlib = [{names}]\n')
         run = Library(package, work, os.cpu_count() or 1, Inputs(package, language, target, profile, True), 0, None)
         made = run.run(time.perf_counter())

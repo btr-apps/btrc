@@ -95,7 +95,7 @@ class Run:
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
-            stale, graph = self.prepare()
+            stale, graph = self.prepare(not turn)
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
@@ -110,7 +110,7 @@ class Run:
                 in_workers = pool.in_workers
         except (Again, Damaged) as changed:
             if isinstance(changed, Damaged):
-                os.unlink(self.state)
+                Path(self.state).unlink(missing_ok=True)
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
@@ -185,14 +185,14 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[list, Graph]:
+    def prepare(self, library: bool = True) -> tuple[list, Graph]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and language are the ones that
         made it. Without one a build begins with the graph of the standard library, if there is that."""
         self.listing = dict(self.inputs.packages)
         if self.last is not None and self.last.get("identity") == self.identity:
             stale, graph = self.graph[0], Graph(self.graph[1])
         else:
-            stale, graph = [], installed.begin(self) or Graph({})
+            stale, graph = [], library and installed.begin(self) or Graph({})
             self.begun = [node for node in graph if not node[1:] and node != ("sdkroot",)]
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
@@ -221,8 +221,6 @@ class Run:
     def save(self, value: dict, steps: list) -> None:
         """Saves the graph and the record, and deletes the outputs of nodes that are gone or that ran
         without writing them, like the target file of a module that now has errors."""
-        if self.begun:
-            self.engine.keep(("build",))
         self.engine.prune({("build",)})
         graph = self.engine.graph
         for path, entry in list(self.outputs.items()):

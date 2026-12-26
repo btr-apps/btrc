@@ -215,35 +215,43 @@ class Damaged(ValueError):
 
 def packed(value, more=None, pieces: dict[str, tuple] | None = None) -> bytes:
     """What `kept` reads: a value, a second one that not every reader needs, and pieces that `opened` reads, each with
-    its hash. In one file they are always of one build, when several run at once."""
+    its hash. In one file they are always of one build, when several run at once. A piece that `kept` left in another
+    file stays there."""
     pieces = pieces or {}
-    first, second = marshal.dumps(value), marshal.dumps((more, [(name, len(data), hash) for name, (
-        data, hash) in pieces.items()]))
-    third = b"".join(data for data, _ in pieces.values())
+    first, second = marshal.dumps(value), marshal.dumps((more, [(name, data if type(data) is tuple else len(
+        data), hash) for name, (data, hash) in pieces.items()]))
+    third = b"".join(data for data, _ in pieces.values() if type(data) is not tuple)
     sizes = (len(each).to_bytes(8) for each in (first, second, third))
     return b"".join((FORM, *sizes, hashlib.sha256(second).digest(), first, second, third))
 
 
-def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike | None = None) -> tuple:
+def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike | None = None,
+         there: bool = False) -> tuple:
     """The value that this version of btrc keeps in a file, and with `whole` the second one with the pieces. Both are
     None if the file isn't there, if another version wrote it, if a part of it is missing or is another one, or if
     `trust` is a store that didn't write it. Nothing in a part is used before the part is checked: the store knows the
     first one, which has the hash of the second, which has that of each piece. The file is read once, here. What is
-    hashed and what is unpacked later are the same bytes in memory, whatever happens to the file."""
+    hashed and what is unpacked later are the same bytes in memory, whatever happens to the file. With `there` the
+    pieces stay in the file, and each is its path, its place and its size, for `opened` to read."""
     try:
         with open(path, "rb") as file:
             head = file.read(HEAD)
             sizes = [int.from_bytes(head[at:at + 8]) for at in range(len(FORM), HEAD - 32, 8)]
             if not head.startswith(FORM) or os.stat(file.fileno()).st_size != HEAD + sum(sizes):
                 return None, None
-            front, rest = head + file.read(sizes[0]), memoryview(file.read() if whole else b"")
+            front, rest = head + file.read(sizes[0]), memoryview(
+                file.read(sizes[1] if there else -1) if whole else b"")
         if (trust is None or os.path.exists(state_key(trust, front))) and (
                 not whole or hashlib.sha256(rest[:sizes[1]]).digest() == head[-32:]):
             if not whole:
                 return marshal.loads(front[HEAD:]), None
             (more, index), pieces, at = marshal.loads(rest[:sizes[1]]), {}, sizes[1]
             for name, size, hash in index:
-                pieces[name], at = (rest[at:at + size], hash), at + size
+                if type(size) is tuple:  # it's in another file already
+                    pieces[name] = size, hash
+                else:
+                    pieces[name] = (str(path), HEAD + sizes[0] + at, size) if there else rest[at:at + size], hash
+                    at += size
             return marshal.loads(front[HEAD:]), (more, pieces)
     except (OSError, EOFError, ValueError, TypeError, MemoryError):
         pass
@@ -252,9 +260,18 @@ def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike 
 
 def opened(piece: tuple):
     """What is in one of the pieces that `kept` returned: the bytes that are hashed here are those that are unpacked."""
-    if hashlib.sha256(piece[0]).digest() != piece[1]:
+    data, hash = piece
+    if type(data) is tuple:
+        path, place, size = data
+        try:
+            with open(path, "rb") as file:
+                file.seek(place)
+                data = file.read(size)
+        except OSError:
+            data = b""
+    if hashlib.sha256(data).digest() != hash:
         raise Damaged("the saved graph is damaged")
-    return marshal.loads(piece[0])
+    return marshal.loads(data)
 
 
 def stamp_of(file: str | int) -> list | None:
