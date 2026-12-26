@@ -256,9 +256,9 @@ class Target:
             return None
         return self.flags_of("compile", profile)
 
-    def flags_of(self, stage: str, profile: str = "") -> list[str]:
-        """What `@flags` says for one stage and one profile, or for the default one."""
-        return [*self.stages.get((stage, "*"), ()), *self.stages.get((stage, profile or "default"), ())]
+    def flags_of(self, stage: str, profile: str = "", processor: str = "") -> list[str]:
+        """What `@flags` says for one stage, for one profile or for the default one, and for a processor."""
+        return [flag for each in ("*", profile or "default", processor) for flag in self.stages.get((stage, each), ())]
 
     def escape(self, text: str) -> str:
         """The UTF-8 bytes of `text`, escaped as the target's @escape says."""

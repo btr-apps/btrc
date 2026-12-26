@@ -298,11 +298,11 @@ def includes(written: Declaration) -> list[str]:
 
 
 def parse_flags(declaration: Declaration) -> tuple[dict[tuple[str, str], list[str]], frozenset[str]]:
-    """A target's `@flags` by stage and profile, with "*" for every profile, and the profiles that name source lines."""
+    """A target's `@flags` by stage and by profile or processor, or "*", and the profiles that name source lines."""
     flags, lines = {}, set()
     for each in declaration.all("flags"):
-        stage, profile = str(each.named.get("stage", "compile")), str(each.named.get("profile", "*"))
-        words, texts = each.words(), each.texts()
+        stage, whose = each.named.get("stage", "compile"), each.named.get("profile", each.named.get("processor", "*"))
+        words, texts, profile = each.words(), each.texts(), str(whose)
         if stage not in FLAG_STAGES:
             raise LanguageError(f"{each.where}: @flags `stage` must be one of {', '.join(FLAG_STAGES)}, not `{stage}`")
         if stage != "compile" and "lines" in words:
