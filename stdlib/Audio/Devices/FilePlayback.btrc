@@ -75,9 +75,7 @@ class PlaybackSignals {
 	}
 
 	/// The last place of the last jump, or `null` while nothing of that was heard. For the main thread, which is the only one that jumps.
-	@send AudioStreamTime? lastPlace {
-		get => self.placeJump.get(MemoryOrder.SequentiallyConsistent) == self.jump.get() ? self.place.get() : null;
-	}
+	@send AudioStreamTime? lastPlace { get => self.placeJump.get(MemoryOrder.SequentiallyConsistent) == self.jump.get() ? self.place.get() : null; }
 }
 
 /// Sound of a file from one frame on. The job that made it goes on writing, and the audio thread reads.
