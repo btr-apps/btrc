@@ -37,17 +37,23 @@ void expectNoBudget(string what, Function<void()> run) {
 
 @test void codeThatNoCompilerMadeIsRefused() {
 	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(5000, 16, 200));
-	expectError("50000 locals", () => { engine.run(forged([(ScriptOpcode.LoadNull, i64(0)), (ScriptOpcode.Return, 0)], 50000)); });
+	expectError("50000 locals", () => {
+		engine.run(forged([(ScriptOpcode.LoadNull, i64(0)), (ScriptOpcode.Return, 0)], 50000));
+	});
 	expectError("a function among the constants", () => {
 		engine.run(forged([(ScriptOpcode.Const, i64(0)), (ScriptOpcode.Call, 0), (ScriptOpcode.Return, 0)], constant = ScriptValue.ofFunc(0)));
 	});
-	expectError("a call with more arguments than a number has room for", () => { forged([(ScriptOpcode.Call, i64(I32_MAX) + 1)]).verify(); });
+	expectError("a call with more arguments than a number has room for", () => {
+		forged([(ScriptOpcode.Call, i64(I32_MAX) + 1)]).verify();
+	});
 }
 
 /// Each `try` that begins has a place in memory until it ends, and this code begins one after the other.
 @test void everyTryCounts() {
 	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(5000, 4, 20));
-	expectNoBudget("5000 of them", () => { engine.run(forged([(ScriptOpcode.PushTry, i64(0)), (ScriptOpcode.Jump, 0)], 1)); });
+	expectNoBudget("5000 of them", () => {
+		engine.run(forged([(ScriptOpcode.PushTry, i64(0)), (ScriptOpcode.Jump, 0)], 1));
+	});
 }
 
 @test void theLocalsOfEveryCallCount() {
@@ -61,7 +67,9 @@ void expectNoBudget(string what, Function<void()> run) {
 	ScriptPermissions permissions = ScriptPermissions.strict(5000, 16, 20);
 	permissions.allowBuiltin("split");
 	ScriptEngine engine = ScriptEngine(permissions);
-	expectNoBudget("36 letters", () => { engine.eval("split(\"abcdefghijklmnopqrstuvwxyz0123456789\", \"\")"); });
+	expectNoBudget("36 letters", () => {
+		engine.eval("split(\"abcdefghijklmnopqrstuvwxyz0123456789\", \"\")");
+	});
 }
 
 /// A text of 4096 letters goes from one engine to another that has room for 16 things.

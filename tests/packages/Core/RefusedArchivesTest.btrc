@@ -32,7 +32,9 @@ void expectRefused(string archive, Function<void(ZipReader)> use) {
 }
 
 @test void aFileOfAnArchiveHasTheSizeThatItsReaderAllowsAtMost() {
-	expectRefused(BIG, (reader) => { reader.readEntry("big.bin", 16383); });
+	expectRefused(BIG, (reader) => {
+		reader.readEntry("big.bin", 16383);
+	});
 	Expect.equal(ZipReader.open(Hex.decode(BIG)).readEntry("big.bin", 16384).length, 16384);
 }
 
