@@ -6,7 +6,7 @@ import Library.Interop.Windows.WideString;
 import Library.System.Process;
 import Library.UI.Backends.{Win32Capture, Win32Constants, Win32Drawing, Win32Look, Win32Palette, Win32Program, Win32Text, Win32Window};
 import Library.UI.IconCatalog;
-import Library.UI.{RawShell, RawWin32};
+import Library.UI.Win32.{RawShell, RawWin32};
 import Library.UI.Services.UIServices;
 
 const u32 NIM_ADD = 0;

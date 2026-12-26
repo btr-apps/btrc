@@ -10,7 +10,7 @@ import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Place
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.{RawReader, RawReaderValues};
+import Library.UI.Win32.{RawReader, RawReaderValues};
 import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
 import Library.UI.View.View;
 

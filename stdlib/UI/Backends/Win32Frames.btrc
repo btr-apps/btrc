@@ -6,7 +6,7 @@
 import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Time.Clock;
 import Library.UI.Backends.Win32Constants;
-import Library.UI.{RawCompositor, RawWin32, RawWin32Events};
+import Library.UI.Win32.{RawCompositor, RawWin32, RawWin32Events};
 
 const f64 NANOS_IN_A_SECOND = 1.0e9;
 const u32 WITHOUT_END = 0xFFFFFFFF;
@@ -94,6 +94,9 @@ class Win32Frames {
 	private const VoidTask thread;
 	private i64 lastSeen = 0;
 	private bool isClosed = false;
+	private bool isWanted = false;
+	/// Whether the window is minimized.
+	bool isPaused { get; private set; } = false;
 
 	/// Posts to `bell`, with `number`. `rate` is that of the display, in refreshes a second.
 	Win32Frames(HWND bell, u64 number, f64 rate) {
@@ -104,12 +107,27 @@ class Win32Frames {
 		});
 	}
 
-	/// Asks for the next refresh, which comes as `WM_APP_FRAME`.
+	/// Asks for the next refresh, which comes as `WM_APP_FRAME`. While the window is minimized, it waits until that ends.
 	@noThrow void ask() {
-		if (!self.isClosed) {
+		self.isWanted = true;
+		if (!self.isClosed && !self.isPaused) {
 			try {
 				self.link.ask();
 			} catch (IError ignored) {}
+		}
+	}
+
+	/// The refresh has come that was asked for.
+	void take() {
+		self.isWanted = false;
+	}
+
+	/// The window is minimized, so nobody sees a picture, or it's shown again.
+	void pause(bool isPaused) {
+		bool isBack = self.isPaused && !isPaused;
+		self.isPaused = isPaused;
+		if (isBack && self.isWanted) {
+			self.ask();
 		}
 	}
 

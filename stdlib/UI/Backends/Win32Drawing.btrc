@@ -3,7 +3,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
 import Library.UI.Backends.{Win32Constants, Win32Palette, Win32Text};
-import Library.UI.RawDirect2D;
+import Library.UI.Win32.RawDirect2D;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
 

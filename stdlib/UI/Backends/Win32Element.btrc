@@ -7,7 +7,7 @@ import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32Peers, Win32Read, Win32Reader};
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
-import Library.UI.{RawReader, RawReaderValues};
+import Library.UI.Win32.{RawReader, RawReaderValues};
 import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
 import Library.UI.View.View;
 

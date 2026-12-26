@@ -8,7 +8,7 @@ import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Palette,
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
-import Library.UI.RawWin32;
+import Library.UI.Win32.RawWin32;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
 

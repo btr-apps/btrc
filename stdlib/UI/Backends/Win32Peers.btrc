@@ -4,7 +4,7 @@ import Library.Geometry.{Point, Rect};
 import Library.UI.Services.Menu;
 import Library.UI.Backends.{Win32Areas, Win32Constants, Win32FieldPrint};
 import Library.UI.ControlCatalog;
-import Library.UI.RawWin32;
+import Library.UI.Win32.RawWin32;
 
 /// One node as the backend keeps it.
 class Win32Peer {
