@@ -138,7 +138,7 @@ def program_for(tree: Path) -> str:
     threads = "list.filteredBy(() => { i64 now = least.value; return (node) => node.rating >= now; })"
     running = "return (rows as Filtered<Node>?).isRunning == true;"
     text = benchmark_runtime.PROGRAM.replace("FILTERED_BY", threads if is_new else "list.filtered((node) => node.rating >= least.value)")
-    return text.replace("RUNNING", running if is_new else "return false;").replace("SHOWN", "rows.soFar" if is_new else "rows")
+    return text.replace("RUNNING", running if is_new else "return false;").replace("SHOWN", "rows.soFar(0, 40)" if is_new else "rows")
 
 
 def main() -> None:
