@@ -157,6 +157,12 @@ class Win32Views {
 
 	// Their windows.
 
+	/// Has Windows draw the line and the shadow around a popover or a dialog in the theme.
+	private void showFrame(HWND window) {
+		setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+		setWindowNumber(window, DWMWA_BORDER_COLOR, self.colors.theme == ThemeMode.HighContrast ? gdiColor(self.colors.of(Ink.Border)) : DWMWA_COLOR_DEFAULT);
+	}
+
 	/// Makes what Windows has for `node`.
 	void create(Handle<View> node, ControlKind kind) {
 		HWND whole = self.window.handle();
@@ -165,7 +171,7 @@ class Win32Views {
 			HWND made = self.program.open("", (isPopup ? WS_POPUP : WS_CHILD) | WS_CLIPSIBLINGS, isPopup ? WS_EX_TOOLWINDOW | WS_EX_LAYERED : WS_EX_TRANSPARENT, whole, self.owner, node.slot);
 			if (isPopup) {
 				setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-				setWindowNumber(made, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+				self.showFrame(made);
 			}
 			Win32Area area = Win32Area(node, made, isPopup, isPopup ? self.program.drawing : null);
 			self.areas.push(area);
@@ -225,7 +231,7 @@ class Win32Views {
 	void dress() {
 		for area in self.areas {
 			if (area.isPopup) {
-				setWindowNumber(area.window, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+				self.showFrame(area.window);
 			}
 		}
 		for node in self.windows {
