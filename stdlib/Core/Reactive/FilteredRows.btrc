@@ -215,12 +215,12 @@ class FilteredRows<T> {
 
 	/// How many rows a view gets that is at `place`, or all.
 	i64 count(FilterPlace<T>? place) {
-		self.update(place == null);
+		self.update(place == null, isOfView = place != null);
 		return place == null ? self.rows.length : place.end - place.begin;
 	}
 
 	Handle<T> keyAt(i64 index, FilterPlace<T>? place) {
-		self.update(place == null);
+		self.update(place == null, isOfView = place != null);
 		if (place == null) {
 			return self.rows.at(index);
 		}
@@ -239,21 +239,21 @@ class FilteredRows<T> {
 	}
 
 	i64 placeOf(Handle<T> key, FilterPlace<T>? place) {
-		self.update(place == null);
+		self.update(place == null, isOfView = place != null);
 		i64 row = self.items.find(key) >= 0 ? self.rows.placeOf(key.slot) : -1;
 		return place == null ? row : (row >= place.begin && row < place.end ? row - place.begin : -1);
 	}
 
 	/// Where the row of this item is, or the next one after it if it has none, among those that a view gets.
 	i64 placeFrom(Handle<T> key, FilterPlace<T> shown) {
-		self.update(false);
+		self.update(false, isOfView = true);
 		i64 place = self.items.find(key);
 		return place < 0 ? -1 : Math.clamp(self.rowsBefore(place) - shown.begin, 0, shown.end - shown.begin);
 	}
 
 	/// Whether a view gets all rows.
 	bool isFilled(FilterPlace<T> place) {
-		self.update(false);
+		self.update(false, isOfView = true);
 		return !self.isPassing || self.hasFilled(place);
 	}
 
@@ -266,12 +266,14 @@ class FilteredRows<T> {
 
 	/// Takes in what has changed since the last read, and if it `isWhole`, looks at all items that are left. A reader that runs again
 	/// follows it, also when this throws. One that gets all rows doesn't have to hear when a view gets more of them. Of the views, only the
-	/// one at `shown` gets more rows now.
-	private void update(bool isWhole, FilterPlace<T>? shown = null) {
+	/// one at `shown` gets more rows now. While a view reads its rows, `isOfView`, no new filter begins, since the number that it has for its
+	/// first row would be that of another one then. It follows the filter, so it asks again.
+	private void update(bool isWhole, FilterPlace<T>? shown = null, bool isOfView = false) {
 		try {
 			bool isLeft = self.isPassing && (self.isDue || self.hasNews || isWhole || shown != null && self.wantsMore(shown));
-			if (isLeft || self.seen != self.changes.count || !self.reads.areCurrent()) {
-				self.catchUp(isWhole, shown);
+			bool isOld = !isOfView && !self.reads.areCurrent();
+			if (isLeft || self.seen != self.changes.count || isOld) {
+				self.catchUp(isWhole, shown, isOld);
 			}
 		} finally {
 			if (Reads.recording != 0) {
@@ -284,10 +286,10 @@ class FilteredRows<T> {
 		}
 	}
 
-	private void catchUp(bool isWhole, FilterPlace<T>? shown) {
+	private void catchUp(bool isWhole, FilterPlace<T>? shown, bool isOld) {
 		self.keepPlaces();
 		self.rows.reserveSlots(self.items.slotCount());
-		if (self.test == null || !self.reads.areCurrent()) {
+		if (self.test == null || isOld) {
 			self.takeFilter();
 		}
 		if (self.seen < 0 || !self.changes.reaches(self.seen)) {

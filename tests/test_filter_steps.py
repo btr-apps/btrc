@@ -39,9 +39,12 @@ public class Steps {
 	/// Called right before the program makes the state that its filter reads.
 	public void beforeFilterState() { self.filterState = Writes.newState() + 1; }
 
-	/// Now and then something else writes a state of its own, whose number ends like that of the filter's state.
-	public void writeAnother() {
-		if (self.next(4) == 0) { Writes.add(self.filterState + WRITE_PLACES * (1 + self.next(8))); }
+	/// Now and then something else writes a state of its own, whose number ends like that of the filter's state, or more states than anybody
+	/// remembers.
+	public void writeOthers() {
+		i64 kind = self.next(8);
+		if (kind == 0) { Writes.add(self.filterState + WRITE_PLACES * (1 + self.next(8))); }
+		for (i64 i = 1; i <= 5000 && kind == 1; i += 1) { Writes.add(self.filterState + i); }
 	}
 
 	/// A number from 0 up to `end`.
@@ -61,6 +64,7 @@ public class Steps {
 
 	/// What comes between two frames. Now and then the views ask again in the same one.
 	public void endFrame() {
+		self.writeOthers();
 		self.time += self.next(8) == 0 ? 0 : 16000000;
 		for (i64 i = self.next(self.next(4) == 0 ? 200 : 12); i > 0 && !self.later.isEmpty; i -= 1) {
 			i64 at = self.next(self.later.length);
@@ -79,7 +83,7 @@ class LaterFrame {
 
 	void run(Function<bool()> _work, @ui Function<void(bool)> done) {
 		self.isBusy = true;
-		self.steps.writeAnother();
+		self.steps.writeOthers();
 		self.steps.later.push(() => {
 			self.isBusy = false;
 			done(true);
@@ -304,6 +308,7 @@ void main() {
 		}
 		for (i64 turn = 0; turn < 40 && steps.wrong.isEmpty; turn += 1) {
 			parts.value = filters[steps.next(filters.length)];
+			steps.writeOthers();
 			steps.longest = [20000, 150000, 1000000][steps.next(3)];
 			i64 settled = 0;
 			for (i64 frame = 0; settled < 2 && steps.wrong.isEmpty; frame += 1) {
