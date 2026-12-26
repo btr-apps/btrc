@@ -1,0 +1,50 @@
+//! HTTP2Stream: what both sides of HTTP/2 do alike with one message (RFC 9113, section 8).
+
+import Library.Core.Bytes.ASCII;
+import Library.Net.HPACK;
+import Library.Net.HTTP;
+
+/// The most bytes of data that go into one frame, so that the streams take turns.
+const i64 H2_SEND_BYTES = 16384;
+
+/// Takes headers that nobody wants, but that change the table of the headers all the same.
+class HTTP2NoReceiver implements IHeaderReceiver {
+	HTTP2NoReceiver() {}
+
+	public void takeHeader(const MemoryRange<u8> name, const MemoryRange<u8> value) {}
+}
+
+/// Whether HTTP/2 has something of its own in place of the header `name`, which is about one connection of HTTP/1.1 (RFC 9113, 8.2.2).
+bool isAboutConnection(const MemoryRange<u8> name) {
+	switch (name.length) {
+		case 7:
+			return isTextIgnoringCase(name, "upgrade");
+		case 10:
+			return isTextIgnoringCase(name, "connection") || isTextIgnoringCase(name, "keep-alive");
+		case 16:
+			return isTextIgnoringCase(name, "proxy-connection");
+		case 17:
+			return isTextIgnoringCase(name, "transfer-encoding");
+		default:
+			return false;
+	}
+}
+
+/// What is wrong with a header by itself (section 8.2), or null.
+string? headerProblem(const MemoryRange<u8> name, const MemoryRange<u8> value) {
+	if (name.isEmpty) {
+		return "a header has no name";
+	}
+	for (i64 i = 0; i < name.length; i += 1) {
+		if (ASCII.toLowerByte(name[i]) != name[i]) {
+			return "a header has capital letters in its name";
+		}
+	}
+	if (isAboutConnection(name) || (isText(name, "te") && !isText(value, "trailers"))) {
+		return "a header is about the connection";
+	}
+	if (!value.isEmpty && (isBlank(value[0]) || isBlank(value[value.length - 1]))) {
+		return "the value of a header begins or ends with a blank";
+	}
+	return null;
+}

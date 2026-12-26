@@ -115,7 +115,7 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 		host.tree.setLocalPosition(node, 0.0, 0.0);
 		placeOnResize(host, node, place);
 	});
-	View view = View(ControlKind.Viewport, [holder]).grow().with((host, node) => {
+	View view = View(ControlKind.Viewport, [holder]).fill().with((host, node) => {
 		scrolled.view = node;
 		host.tree.setViewportMode(node, scrollMode(axis));
 		leaveBars(host.tree, node);

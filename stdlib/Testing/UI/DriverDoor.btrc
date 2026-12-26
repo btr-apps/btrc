@@ -80,13 +80,13 @@ class DriverPeer {
 	@send private void read(MainSender<DriverMessage> messages, i64 maxLineBytes) {
 		DriverAnswers answers = self.answers;
 		try {
-			string? line = self.stream.recvLine(maxLineBytes, -1);
+			string? line = self.stream.recvLine(maxLineBytes, null);
 			while (line != null) {
 				answers.expect();
 				if (!messages.send(DriverMessage(answers, line))) {
 					answers.settle();
 				}
-				line = self.stream.recvLine(maxLineBytes, -1);
+				line = self.stream.recvLine(maxLineBytes, null);
 			}
 		} catch (FormatError wrong) {
 			answers.add(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, wrong.message()));

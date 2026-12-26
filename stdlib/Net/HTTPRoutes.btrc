@@ -1,0 +1,487 @@
+//! HTTPRoutes: which function of the app answers which request, and what goes before it.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Text.UTF8;
+import Library.Net.HTTP;
+import Library.Net.HTTPAnswer;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPUpload;
+import Library.Net.URL;
+import Library.Net.WebSocket;
+import Library.System.Path;
+
+/// The most bytes that an upload has unless its route says otherwise.
+public const i64 HTTP_MAX_UPLOAD_BYTES = 1073741824;
+
+/// What becomes of a request after a function of `HTTPRoutes.before`.
+public enum HTTPCheck {
+	/// The next function has its turn, or the route.
+	GoOn,
+	/// The same, and `request.user` is this name from now on.
+	User(string name),
+	/// This is the answer, and nothing else is called.
+	Answer(HTTPResponse response),
+}
+
+/// What a route does with a request. All of it is closures, texts and numbers, which any thread can use.
+enum HTTPRouteWork {
+	/// There is no route.
+	Missing,
+	/// The same answer for all: a status, the lines of the headers, and the body.
+	Always(i32 statusCode, string headers, string body),
+	Answer(@send Function<HTTPResponse(HTTPRequest)> handler),
+	Upload(@send Function<IHTTPUpload(HTTPRequest)> handler, i64? maxBytes),
+	Later(@send Function<void(HTTPRequest, HTTPAnswer)> handler),
+	Events(@send Function<void(HTTPRequest, HTTPEvents)> handler),
+	/// `allows` says whether pages of an origin may open the socket besides those of the server.
+	Socket(@send Function<WebSocketListener(HTTPRequest, WebSocketSender)> handler, @send Function<bool(string)> allows),
+}
+
+/// The functions that go before a group of routes, and the group that this one is part of.
+class HTTPRouteGroup {
+	const HTTPRouteGroup? outer;
+	const Vector<@send Function<HTTPCheck(HTTPRequest)>> before = Vector<@send Function<HTTPCheck(HTTPRequest)>>();
+
+	HTTPRouteGroup(HTTPRouteGroup? outer) {
+		self.outer = outer;
+	}
+
+	/// All that goes before a route of this group, from the outside in.
+	Vector<@send Function<HTTPCheck(HTTPRequest)>> all() {
+		Vector<@send Function<HTTPCheck(HTTPRequest)>> all = self.outer?.all() || Vector<@send Function<HTTPCheck(HTTPRequest)>>();
+		for each in self.before {
+			all.push(each);
+		}
+		return all;
+	}
+}
+
+/// A route as the app wrote it.
+class HTTPRouteEntry {
+	const HTTPMethod method;
+	const string path;
+	const HTTPRouteWork work;
+	const HTTPRouteGroup group;
+
+	HTTPRouteEntry(HTTPMethod method, string path, HTTPRouteWork work, HTTPRouteGroup group) {
+		self.method = method;
+		self.path = path;
+		self.work = work;
+		self.group = group;
+	}
+}
+
+/// The routes of an `HTTPServer`: for each method and path the function that answers. The functions are called on the threads of the pool,
+/// and by several at once.
+///
+/// `{name}` in a path stands for any one part of it, which `request.part("name")` gives without percent signs. It's never `.` or `..`, and has
+/// no slash or backslash in it. `{name...}` at the end stands for all that follows. A path as it's written goes before one with a name, and
+/// the order of the routes doesn't matter.
+///
+/// A function answers with an `HTTPResponse`, or throws an `HTTPError` with a status such as 404. Any other error gives status 500 and goes to
+/// the `onError` of the server; the client doesn't get its text.
+///
+/// ```btrc
+/// import Library.Net.{HTTP, HTTPRoutes};
+///
+/// void main() {
+/// 	HTTPRoutes routes = HTTPRoutes();
+/// 	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
+/// 	HTTPRoutes admin = routes.group("/admin");
+/// 	admin.before((request) => {
+/// 		string? name = request.headers["X-User"];
+/// 		return name == null ? HTTPCheck.Answer(HTTPResponse(401)) : HTTPCheck.User(name);
+/// 	});
+/// 	admin.get("/name", (request) => HTTPResponse.withText(200, request.user || ""));
+/// }
+/// ```
+public class HTTPRoutes {
+	private string prefix = "";
+	HTTPRouteGroup scope { get; private set; } = HTTPRouteGroup(null);
+	Vector<HTTPRouteEntry> entries { get; private set; } = Vector<HTTPRouteEntry>();
+
+	public HTTPRoutes() {}
+
+	/// Routes whose paths all begin with `prefix`, and which can have a `before` of their own. They belong to the same server.
+	public HTTPRoutes group(string prefix) {
+		HTTPRoutes inner = HTTPRoutes();
+		inner.prefix = f"{self.prefix}{prefix}";
+		inner.scope = HTTPRouteGroup(self.scope);
+		inner.entries = self.entries;
+		return inner;
+	}
+
+	/// Calls `handler` before each route of this group, whichever was added first, and for the group of the whole server also before a
+	/// request that has no route. What it returns says whether the request goes on.
+	public void before(@send Function<HTTPCheck(HTTPRequest)> handler) {
+		self.scope.before.push(handler);
+	}
+
+	private void add(HTTPMethod method, string path, HTTPRouteWork work) {
+		string full = f"{self.prefix}{path}";
+		checkRoutePath(full);
+		self.entries.push(HTTPRouteEntry(method, full, work, self.scope));
+	}
+
+	/// Answers requests of `method` for `path` with what `handler` returns.
+	public void on(HTTPMethod method, string path, @send Function<HTTPResponse(HTTPRequest)> handler) {
+		self.add(method, path, HTTPRouteWork.Answer(handler));
+	}
+
+	/// Answers GET and HEAD with the same `response` each time, whose body is text. Nothing of the app is called for it, and it allocates
+	/// nothing.
+	public void always(string path, HTTPResponse response) {
+		if (!UTF8.isValid(response.body)) {
+			throw InvalidArgumentError("an answer that is always the same has text as its body");
+		}
+		Vector<string> lines = Vector<string>();
+		for header in response.headers.entries() {
+			var (name, value) = header;
+			lines.push(f"\r\n{name}: {value}");
+		}
+		self.add(HTTPMethod.Get, path, HTTPRouteWork.Always(response.statusCode, string.join(lines, ""), response.bodyText()));
+	}
+
+	/// Answers GET, and HEAD without the body.
+	public void get(string path, @send Function<HTTPResponse(HTTPRequest)> handler) {
+		self.on(HTTPMethod.Get, path, handler);
+	}
+
+	public void post(string path, @send Function<HTTPResponse(HTTPRequest)> handler) {
+		self.on(HTTPMethod.Post, path, handler);
+	}
+
+	public void put(string path, @send Function<HTTPResponse(HTTPRequest)> handler) {
+		self.on(HTTPMethod.Put, path, handler);
+	}
+
+	public void patch(string path, @send Function<HTTPResponse(HTTPRequest)> handler) {
+		self.on(HTTPMethod.Patch, path, handler);
+	}
+
+	public void delete(string path, @send Function<HTTPResponse(HTTPRequest)> handler) {
+		self.on(HTTPMethod.Delete, path, handler);
+	}
+
+	/// Hands out the files in `folder` below `path`, with their media types and with parts of them for a client that asks for a part.
+	///
+	/// Nothing outside the folder is ever sent, also not through a link in it, and nothing whose name begins with a dot. For a folder it sends
+	/// the `index.html` in it. Only with `listsFolders` does it show what is in one without such a file.
+	public void files(string path, string folder, bool listsFolders = false) {
+		HTTPFolder files = HTTPFolder(folder, listsFolders);
+		self.get(string.join([path, "{path...}"], path.endsWith("/") ? "" : "/"), (request) => files.answer(request));
+		string name = Path.fileName(f"{self.prefix}{path}", PathStyle.Posix);
+		if (!path.endsWith("/") && !name.isEmpty) {
+			self.get(path, (request) => HTTPFolder.moved(name));
+		}
+	}
+
+	/// Gives the body of each request to what `handler` returns for it, piece by piece as it comes. A body of more than `maxBytes` is refused
+	/// with status 413; null is for no limit.
+	public void upload(HTTPMethod method, string path, @send Function<IHTTPUpload(HTTPRequest)> handler, i64? maxBytes = HTTP_MAX_UPLOAD_BYTES) {
+		self.add(method, path, HTTPRouteWork.Upload(handler, maxBytes));
+	}
+
+	/// Calls `handler`, which gives the `HTTPAnswer` to whatever will have the answer. For work that waits for something, so that it holds no
+	/// thread of the pool meanwhile.
+	public void later(HTTPMethod method, string path, @send Function<void(HTTPRequest, HTTPAnswer)> handler) {
+		self.add(method, path, HTTPRouteWork.Later(handler));
+	}
+
+	/// Opens a stream of events for each GET. It lives as long as the app keeps the `HTTPEvents`.
+	public void events(string path, @send Function<void(HTTPRequest, HTTPEvents)> handler) {
+		self.add(HTTPMethod.Get, path, HTTPRouteWork.Events(handler));
+	}
+
+	/// Opens a web socket for each request that asks for one. `handler` returns what is to be done with the messages.
+	///
+	/// A page of another site can't open it, since a browser sends the cookies of its user along with that. `origins` names the sites that may,
+	/// such as `https://example.org`, and `*` allows all. A client that isn't a browser names no site and is let in.
+	public void webSocket(string path, @send Function<WebSocketListener(HTTPRequest, WebSocketSender)> handler, Vector<string>? origins = null) {
+		const Vector<string> allowed = (origins || Vector<string>()).clone();
+		@send Function<bool(string)> allows = (origin) => allowed.contains("*") || allowed.contains(origin);
+		self.add(HTTPMethod.Get, path, HTTPRouteWork.Socket(handler, allows));
+	}
+}
+
+/// Whether a part of a path of a route is a name for whatever stands there.
+bool isRouteName(string part) {
+	return part.startsWith("{") && part.endsWith("}");
+}
+
+void checkRoutePath(string path) {
+	if (!path.startsWith("/")) {
+		throw InvalidArgumentError(f"the path '{path}' of a route has to begin with '/'");
+	}
+	Vector<string> parts = path.sliceFrom(1).split("/");
+	Vector<string> names = Vector<string>();
+	for (i64 i = 0; i < parts.length; i += 1) {
+		string part = parts[i];
+		bool isName = isRouteName(part);
+		if (!isName && (part.indexOf("{") >= 0 || part.indexOf("}") >= 0 || part.indexOf("?") >= 0 || part.indexOf("#") >= 0)) {
+			throw InvalidArgumentError(f"'{part}' in the path '{path}' of a route is neither a text nor a name in braces");
+		}
+		if (isName) {
+			bool isRest = part.endsWith("...}");
+			string name = part.slice(1, part.length - (isRest ? 4 : 1));
+			if (name.isEmpty || names.contains(name) || (isRest && i < parts.length - 1)) {
+				throw InvalidArgumentError(f"the name '{part}' in the path '{path}' of a route is empty, there twice or followed by more");
+			}
+			names.push(name);
+		}
+	}
+}
+
+/// Which part of a path a route has a name for: the first one has the number 0. The last one can stand for all that follows.
+struct HTTPPart {
+	public const i64 number;
+	public const bool isRest;
+
+	/// The bytes of the part in `target`.
+	const MemoryRange<u8> of(const MemoryRange<u8> target) {
+		i64 length = pathLength(target);
+		i64 start = 1;
+		for (i64 i = 0; i < self.number; i += 1) {
+			start = partEnd(target, start) + 1;
+		}
+		return target.subrange(start, (self.isRest ? length : Math.min(partEnd(target, start), length)) - start);
+	}
+}
+
+/// A route as the connections of a server use it.
+struct HTTPRoute {
+	public const HTTPRouteWork work;
+	/// What goes before the route, or null for nothing.
+	public const @send Function<HTTPCheck(HTTPRequest)>? before;
+	/// Which part of the path has a name, or null for a name that the route doesn't have.
+	public const @send Function<HTTPPart?(string)> partOf;
+}
+
+/// The parts of the path of a route that have names.
+class HTTPPartNames {
+	/// All parts, with the name in place of each that has one, and "" for the others.
+	private const Vector<string> names = Vector<string>();
+	private const bool hasRest;
+
+	HTTPPartNames(string path) {
+		self.hasRest = path.endsWith("...}");
+		for part in path.sliceFrom(1).split("/") {
+			self.names.push(isRouteName(part) ? part.slice(1, part.length - (part.endsWith("...}") ? 4 : 1)) : "");
+		}
+	}
+
+	@send HTTPPart? find(string name) {
+		i64 number = name.isEmpty ? -1 : self.names.indexOf(name);
+		return number < 0 ? null : HTTPPart(number, self.hasRest && number == self.names.length - 1);
+	}
+}
+
+/// The route of an entry, for all threads.
+HTTPRoute routeOf(HTTPRouteEntry entry) {
+	HTTPPartNames names = HTTPPartNames(entry.path);
+	const Vector<@send Function<HTTPCheck(HTTPRequest)>> all = entry.group.all();
+	@send Function<HTTPCheck(HTTPRequest)>? before = all.isEmpty ? null : (request) => {
+		string? user = null;
+		for each in all {
+			switch (each(request)) {
+				case HTTPCheck.GoOn:
+					continue;
+				case HTTPCheck.User(name):
+					user = name;
+				case HTTPCheck.Answer(response):
+					return HTTPCheck.Answer(response);
+			}
+		}
+		return user == null ? HTTPCheck.GoOn : HTTPCheck.User(user);
+	};
+	return HTTPRoute(entry.work, before, (name) => names.find(name));
+}
+
+/// The routes with the same path, one for each method.
+class HTTPRouteLeaf {
+	private const HTTPMethod method;
+	private const HTTPRoute route;
+	private const HTTPRouteLeaf? next;
+
+	HTTPRouteLeaf(HTTPRouteEntry entry, HTTPRouteLeaf? next) {
+		if (next?.has(entry.method) == true) {
+			throw InvalidArgumentError(f"there are two routes for {httpMethodName(entry.method)} {entry.path}");
+		}
+		self.method = entry.method;
+		self.route = routeOf(entry);
+		self.next = next;
+	}
+
+	private bool has(HTTPMethod method) {
+		return self.method == method || self.next?.has(method) == true;
+	}
+
+	/// The route for `method`. HEAD is answered as GET if there's nothing of its own.
+	@send HTTPRoute? of(HTTPMethod method) {
+		if (self.method == method) {
+			return self.route;
+		}
+		HTTPRoute? found = self.next?.of(method);
+		return found == null && method == HTTPMethod.Head && self.method == HTTPMethod.Get ? self.route : found;
+	}
+}
+
+/// One part of the paths of all routes that are the same up to there.
+class HTTPRouteNode {
+	private const string text;
+	/// The next node behind the same one as this.
+	private const HTTPRouteNode? next;
+	/// The first of the nodes behind this one whose part is a text, the one behind `{name}`, and the routes with `{name...}` and those that end
+	/// here.
+	private const HTTPRouteNode? texts;
+	private const HTTPRouteNode? named;
+	private const HTTPRouteLeaf? rest;
+	private const HTTPRouteLeaf? ends;
+
+	/// The node for the entries whose paths are the same in the first `depth` parts, the last of which is `text`.
+	HTTPRouteNode(string text, Vector<HTTPRouteEntry> entries, i64 depth, HTTPRouteNode? next) {
+		HTTPRouteLeaf? ends = null;
+		HTTPRouteLeaf? rest = null;
+		Vector<HTTPRouteEntry> named = Vector<HTTPRouteEntry>();
+		Map<string, Vector<HTTPRouteEntry>> byText = Map<string, Vector<HTTPRouteEntry>>();
+		for entry in entries {
+			Vector<string> parts = entry.path.sliceFrom(1).split("/");
+			if (parts.length == depth) {
+				ends = HTTPRouteLeaf(entry, ends);
+			} else if (!isRouteName(parts[depth])) {
+				Vector<HTTPRouteEntry> same = byText[parts[depth]] || Vector<HTTPRouteEntry>();
+				same.push(entry);
+				byText[parts[depth]] = same;
+			} else if (parts[depth].endsWith("...}")) {
+				rest = HTTPRouteLeaf(entry, rest);
+			} else {
+				named.push(entry);
+			}
+		}
+		HTTPRouteNode? texts = null;
+		for part, same in byText {
+			texts = HTTPRouteNode(part, same, depth + 1, texts);
+		}
+		self.text = text;
+		self.next = next;
+		self.texts = texts;
+		self.named = named.isEmpty ? null : HTTPRouteNode("", named, depth + 1, null);
+		self.ends = ends;
+		self.rest = rest;
+	}
+
+	/// The route for the part of `path` that begins at `at`, behind this node.
+	@send HTTPRoute? find(const MemoryRange<u8> path, i64 at, HTTPMethod method) {
+		if (at > path.length) {
+			return self.ends?.of(method);
+		}
+		i64 end = partEnd(path, at);
+		const MemoryRange<u8> part = path.subrange(at, end - at);
+		HTTPRoute? found = self.texts?.findAmong(path, part, end + 1, method);
+		if (found == null && !part.isEmpty && isPlainPart(part)) {
+			found = self.named?.find(path, end + 1, method);
+		}
+		if (found == null && self.rest != null && arePlainParts(path, at)) {
+			found = self.rest?.of(method);
+		}
+		return found;
+	}
+
+	/// The same for this node and the next ones, of which the one with the text `part` goes on at `at`.
+	@send private HTTPRoute? findAmong(const MemoryRange<u8> path, const MemoryRange<u8> part, i64 at, HTTPMethod method) {
+		return isText(part, self.text) ? self.find(path, at, method) : self.next?.findAmong(path, part, at, method);
+	}
+}
+
+/// The routes of a server that runs. Nothing in it changes, so all threads read it at once.
+class HTTPRouteTable {
+	private const HTTPRouteNode top;
+	/// What a request gets that has no route.
+	private const HTTPRoute missing;
+
+	HTTPRouteTable(HTTPRoutes routes) {
+		self.top = HTTPRouteNode("", routes.entries, 0, null);
+		self.missing = routeOf(HTTPRouteEntry(HTTPMethod.Get, "/", HTTPRouteWork.Missing, routes.scope));
+	}
+
+	/// The route for `method` and `target`. Allocates nothing.
+	@send HTTPRoute find(HTTPMethod method, const MemoryRange<u8> target) {
+		return self.top.find(target.sliceTo(pathLength(target)), 1, method) || self.missing;
+	}
+
+	/// The methods that `target` has a route for, as the header `Allow` lists them. Empty if there is none.
+	@send string allowed(const MemoryRange<u8> target) {
+		const MemoryRange<u8> path = target.sliceTo(pathLength(target));
+		Vector<string> names = Vector<string>();
+		for method in [HTTPMethod.Get, HTTPMethod.Head, HTTPMethod.Post, HTTPMethod.Put, HTTPMethod.Patch, HTTPMethod.Delete, HTTPMethod.Options] {
+			if (self.top.find(path, 1, method) != null) {
+				names.push(httpMethodName(method));
+			}
+		}
+		if (!names.isEmpty && !names.contains("OPTIONS")) {
+			names.push("OPTIONS");
+		}
+		return string.join(names, ", ");
+	}
+}
+
+/// How long the path is in `target`: up to `?`.
+@send i64 pathLength(const MemoryRange<u8> target) {
+	i64 at = 0;
+	while (at < target.length && target[at] != '?') {
+		at += 1;
+	}
+	return at;
+}
+
+/// Where the part of `path` that begins at `at` ends.
+@send i64 partEnd(const MemoryRange<u8> path, i64 at) {
+	i64 end = at;
+	while (end < path.length && path[end] != '/') {
+		end += 1;
+	}
+	return end;
+}
+
+/// Whether all parts from `at` on are plain ones. Only the last one may be empty, as in the path of a folder.
+@send bool arePlainParts(const MemoryRange<u8> path, i64 at) {
+	i64 start = at;
+	while (start <= path.length) {
+		i64 end = partEnd(path, start);
+		if ((end == start && end < path.length) || !isPlainPart(path.subrange(start, end - start))) {
+			return false;
+		}
+		start = end + 1;
+	}
+	return true;
+}
+
+/// Whether a part of a path is one that a function of the app can get: its percent signs make sense, it isn't `.` or `..`, and there's no
+/// slash, backslash or NUL in it. Otherwise it could mean something else to whoever uses it for a file.
+@send bool isPlainPart(const MemoryRange<u8> part) {
+	i64 count = 0;
+	i64 dots = 0;
+	i64 at = 0;
+	while (at < part.length) {
+		u8 ch = part[at];
+		if (ch == '%') {
+			if (at + 2 >= part.length) {
+				return false;
+			}
+			i32 high = ASCII.hexNibble(part[at + 1]);
+			i32 low = ASCII.hexNibble(part[at + 2]);
+			if (high < 0 || low < 0) {
+				return false;
+			}
+			ch = u8(high * 16 + low);
+			at += 2;
+		}
+		if (ch == '/' || ch == '\\' || ch == 0) {
+			return false;
+		}
+		count += 1;
+		dots += ch == '.' ? 1 : 0;
+		at += 1;
+	}
+	return dots == 0 || dots != count || count > 2;
+}

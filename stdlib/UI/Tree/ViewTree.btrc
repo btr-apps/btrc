@@ -859,9 +859,9 @@ public class ViewTree {
 		ViewTree.requireNonNeg(bottom, "padBottom");
 		i64 s = self.requireSlot(handle);
 		self.storage.dropFlags(s, NODE_FLAG_LOOK_PADDING);
-		self.storage.padL[s] = left;
+		self.storage.padL[s] = left + self.storage.sides[s];
 		self.storage.padT[s] = top;
-		self.storage.padR[s] = right;
+		self.storage.padR[s] = right + self.storage.sides[s];
 		self.storage.padB[s] = bottom;
 		self.markDirtySlot(s, PROP_BIT_LAYOUT);
 	}

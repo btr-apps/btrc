@@ -25,6 +25,8 @@ enum Shape { Circle(f64 radius), Label(string text, Point at), Dot }
 
 class Store { public Store() {} }
 
+struct Row { public i32 n = 1; public Function<i32()> call = () => 2; }
+
 class Mouse { public Point at = Point(0.0, 2.0); public Mouse() {} }
 
 class Song implements IFormattable {
@@ -33,6 +35,13 @@ class Song implements IFormattable {
 }
 
 string shown<T>(T value) { return f"{value}"; }
+
+@test void aFunctionHasNoText() {
+	Test.prints(["Function<i32()> Row(n = 1, call = Function<i32()>) null"]);
+	Function<i32()> one = () => 1;
+	Function<i32()>? none = null;
+	Console.print(f"{shown(one)} {Row()} {none}");
+}
 
 @test void aMissingValueIsNull() {
 	Test.prints(["null 7", "null Blue"]);

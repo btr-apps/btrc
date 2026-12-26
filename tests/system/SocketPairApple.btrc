@@ -1,0 +1,10 @@
+//! Two sockets that are connected with each other, on Apple's systems.
+
+import Library.Interop.Posix.FileDescriptor;
+import SystemChecks.RawSocketPair;
+
+public PipePair socketPair() {
+	MemoryRange<i32> both = MemoryRange.allocate<i32>(2);
+	socketpair(i32(AF_UNIX()), i32(SOCK_STREAM()), 0, both);
+	return PipePair(FileDescriptor(both[0]), FileDescriptor(both[1]));
+}

@@ -331,7 +331,7 @@ class X509PathSearch {
 		for index in self.roots.named(current.canonicalIssuer, X509Anchors.keyHash(current.authorityKeyId)) {
 			X509Certificate root = self.roots.certificate(index);
 			if (root.canonicalSubject != current.canonicalIssuer) {
-				continue;  // Another name with the same hash.
+				continue; // Another name with the same hash.
 			}
 			X509VerifyResult? wrong = self.checkIssuer(root, current, nonSelfIssued, true);
 			if (wrong == null) {

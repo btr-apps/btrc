@@ -94,7 +94,11 @@ Handle<View> tellFailure(ControlHost host, Command command, string error) {
 
 /// Shows a dialog with a title, a text and buttons over all that the window has.
 Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons, @ui Function<void()> leave) {
-	Vector<View> parts = [UI.label(title).font(Font.Title)];
+	Vector<View> parts = [UI.label(title).with((_live, node) => {
+		host.bind(node, (live) => {
+			live.tree.setFont(node, TextFont.of(live.look.view.questionFont));
+		});
+	})];
 	if (!text.isEmpty) {
 		parts.push(UI.label(text).color(Ink.TextSecondary));
 	}

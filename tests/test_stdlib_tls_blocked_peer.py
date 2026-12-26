@@ -103,6 +103,8 @@ class Wire implements ITransport {
 		self.tcp.writeAllBefore(data, deadlineNs);
 	}
 
+	public i64? readNow(MemoryRange<u8> buffer) { return self.readBefore(buffer, null); }
+	public (i64, bool) writeNow(const MemoryRange<u8> data) { return self.writeUntilReadable(data, null); }
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		return self.line.stopsAfter >= 0 ? self.line.writePart(data) : self.tcp.writeUntilReadable(data, deadlineNs);
 	}
@@ -312,14 +314,18 @@ string run(string what, bool full, i32 writeTimeoutMs) {
 		Line far = Line();
 		TLSStream stream = TLSStream(Wire(TCPStream.connect(listener.localAddr()), near), null, false);
 		try {
-			TLSRecordEngine peer = TLSRecordEngine(Wire(listener.accept(), far), true);
+			TCPStream? accepted = listener.accept();
+			if (accepted == null) {
+				throw StateError("no client");
+			}
+			TLSRecordEngine peer = TLSRecordEngine(Wire(accepted, far), true);
 			try {
 				near.isFull = full;
 				ready(stream.engine);
 				ready(peer);
 				peer.setReadTimeout(1000);
 				stream.setReadTimeout(1000);
-				stream.setWriteTimeout(writeTimeoutMs);
+				stream.setWriteTimeout(writeTimeoutMs < 0 ? null : writeTimeoutMs);
 				i64 start = Clock.monotonicMillis();
 				string said = act(what, stream, peer, far, near);
 				i64 took = Clock.monotonicMillis() - start;
