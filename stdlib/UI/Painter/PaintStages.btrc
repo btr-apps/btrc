@@ -60,6 +60,8 @@ struct PaintFrame {
 		} else {
 			fill = glyphFill(place, part, group, pixelsPerPoint, pointer, looks[row].contentScale, instance.place, first, instance.second, looks[row].text, looks[row].textLine, looks[row].textPaint, looks[row].softness);
 		}
+	} else if (instance.kind == DRAWS_PICTURE) {
+		fill = shapedAs(pictureFill(place, part, group, pixelsPerPoint, looks[row].contentScale, instance.place, first, instance.second, looks[row].corners, looks[row].smooth), shape);
 	}
 	f32x2 at = cornerOf(fill, more, GPU.vertexIndex());
 	fill.position = f32x4(at.x / frame.size.x * 2.0 - 1.0, 1.0 - at.y / frame.size.y * 2.0, 0.0, 1.0);
@@ -85,9 +87,12 @@ f32x2 cornerOf(Fill fill, f32 more, u32 vertex) {
 ///
 /// Light that is added has an alpha of 0, so the same blend adds it. Light that is taken away has a pipeline of its own, and so has what
 /// needs the color below (`paintBehind`).
-@gpu(pixel) f32x4 paintPixel(Fill fill, ReadBuffer<f32x4> shapes, Texture2DArray<f32> letters) {
+@gpu(pixel) f32x4 paintPixel(Fill fill, ReadBuffer<f32x4> shapes, Texture2DArray<f32> letters, Texture2DArray<f32> pictures) {
 	f32x2 pixel = fill.position.xy;
 	f32x4 shaped = shapesAt(shapes, fill, pixel);
+	if ((fill.kinds.x & 255) == FILLS_PICTURE) {
+		return pictureColor(fill, pixel, shaped.y, texelBetween(pictures, fill, glyphPlace(fill, pixel)));
+	}
 	f32 inked = (fill.kinds.x & 255) == FILLS_GLYPH ? inkOfLetter(letters, fill, pixel) : f32(0.0);
 	f32x4 color = colorOf(fill, pixel, shaped.x, shaped.y, inked);
 	return blendOf(fill) == BLEND_ADD ? f32x4(color.x, color.y, color.z, 0.0) : color;
@@ -101,7 +106,7 @@ f32x4 shapesAt(ReadBuffer<f32x4> shapes, Fill fill, f32x2 pixel) {
 	}
 	u32 kind = fill.kinds.x & 255;
 	f32 own = shapeAt(shapes, shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
-	f32 caster = kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW ? shapeAt(shapes, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw) : f32(0.0);
+	f32 caster = kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW || kind == FILLS_PICTURE ? shapeAt(shapes, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw) : f32(0.0);
 	return f32x4(own, caster, 0.0, 0.0);
 }
 
@@ -138,6 +143,21 @@ f32 inkAround(Texture2DArray<f32> letters, Fill fill, f32x2 at) {
 	f32 above = mix(texelInside(letters, fill, low, size), texelInside(letters, fill, low + f32x2(1.0, 0.0), size), between.x);
 	f32 below = mix(texelInside(letters, fill, low + f32x2(0.0, 1.0), size), texelInside(letters, fill, low + f32x2(1.0, 1.0), size), between.x);
 	return mix(above, below, between.y);
+}
+
+/// The mix of the four pixels of a picture around `at`, counted from its corner. Beyond its edge it goes on as it is there.
+f32x4 texelBetween(Texture2DArray<f32> pictures, Fill fill, f32x2 at) {
+	f32x2 last = floor(fill.box.zw * 2.0 * fill.corners.w + f32x2(0.5)) - f32x2(1.0);
+	f32x2 low = floor(at - f32x2(0.5));
+	f32x2 between = at - f32x2(0.5) - low;
+	f32x4 above = mix(pictureTexel(pictures, fill, low, last), pictureTexel(pictures, fill, low + f32x2(1.0, 0.0), last), between.x);
+	f32x4 below = mix(pictureTexel(pictures, fill, low + f32x2(0.0, 1.0), last), pictureTexel(pictures, fill, low + f32x2(1.0, 1.0), last), between.x);
+	return mix(above, below, between.y);
+}
+
+f32x4 pictureTexel(Texture2DArray<f32> pictures, Fill fill, f32x2 at, f32x2 last) {
+	f32x2 inside = clamp(at, f32x2(0.0), max(last, f32x2(0.0)));
+	return load(pictures, u32x2(u32(fill.corners.x + inside.x), u32(fill.corners.y + inside.y)), u32(fill.corners.z), 0);
 }
 
 f32 texelInside(Texture2DArray<f32> letters, Fill fill, f32x2 at, f32x2 size) {

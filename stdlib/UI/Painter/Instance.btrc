@@ -27,7 +27,8 @@ public const u32 DRAWS_SHADOW = 1;
 public const u32 DRAWS_INNER_SHADOW = 2;
 /// A letter from the glyph texture in the look's text paint, or a symbol in its icon paint if `second` has `GLYPH_IS_ICON`.
 public const u32 DRAWS_GLYPH = 3;
-/// A picture from the texture with all small ones, cut off by the look's corners.
+/// A picture from the texture with colors, cut off by the outline of its part. One that is larger than a layer is several instances beside
+/// each other.
 public const u32 DRAWS_PICTURE = 4;
 /// One of the look's other lines along the outline: the one with the number `first`, a `LINE_` number.
 public const u32 DRAWS_EDGE = 5;
@@ -86,8 +87,10 @@ public struct DrawnGroup {
 	/// The size of all that's in it, from that corner on.
 	public f32 scale = 1.0;
 	public f32 opacity = 1.0;
-	/// 1 if the group is drawn by itself first and then fades as one picture, so that nothing shines through what lies above it.
-	public u32 isOnePicture = 0;
+	/// The row of the group with which this one fades as one picture, so that nothing in it shines through what lies above it: its own row, or
+	/// that of the group around it, whose opacity counts. 0 if each of its pieces fades by itself. The instances of groups that name the same
+	/// row have to follow each other in the order.
+	public u32 fadesWith = 0;
 	/// Keep the row at 64 bytes, as every GPU lays it out.
 	public u32 unused1 = 0;
 	public u32 unused2 = 0;

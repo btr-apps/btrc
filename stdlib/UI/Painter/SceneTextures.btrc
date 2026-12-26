@@ -23,6 +23,9 @@ class SceneTextures {
 	GPUTexture even;
 	private GPURenderPipeline? halves = null;
 	private GPURenderPipeline? shows = null;
+	/// The picture as it was before a group that fades, made when there is one for the first time.
+	private GPUTexture? before = null;
+	private GPURenderPipeline? fades = null;
 	private GPUFormat format = GPUFormat.BGRA8Unorm;
 	private i32 width = 1;
 	private i32 height = 1;
@@ -44,6 +47,8 @@ class SceneTextures {
 	@closes @noThrow void close() {
 		self.halves = null;
 		self.shows = null;
+		self.fades = null;
+		self.before?.close();
 		self.smooth.close();
 		self.picture.close();
 		self.sharp.close();
@@ -66,6 +71,8 @@ class SceneTextures {
 			return;
 		}
 		self.format = target.format;
+		self.before?.close();
+		self.before = null;
 		self.picture = pictureOf(self.device, across, down, target.format, "picture");
 		self.sharp = pictureOf(self.device, across, down, target.format, "sharp");
 		self.odd = levelsOf(self.device, across / 2, down / 2, "odd levels");
@@ -105,6 +112,30 @@ class SceneTextures {
 		}
 	}
 
+	/// Keeps the picture as it is before a group is drawn that fades.
+	void keep(GPUCommandEncoder encoder) {
+		GPUTexture? kept = self.before;
+		if (kept == null) {
+			kept = pictureOf(self.device, self.picture.width, self.picture.height, self.format, "before a group");
+			self.before = kept;
+		}
+		encoder.copyTextureToTexture(TextureRegion(self.picture.id, 0, 0, self.width, self.height), TextureRegion(kept.id, 0, 0, self.width, self.height));
+	}
+
+	/// Takes the group back as far as it isn't `seen`, in the pass that draws the picture.
+	void fade(GPUCommandEncoder encoder, f32 seen) {
+		GPUTexture? kept = self.before;
+		GPURenderPipeline? pipeline = self.fades;
+		if (kept == null || pipeline == null) {
+			return;
+		}
+		encoder.setRenderPipeline(pipeline.id);
+		encoder.setBlendColor(f32x4(clamp(seen, 0.0, 1.0)));
+		self.shaders.bind(encoder, GPU.call(coverAll));
+		self.shaders.bind(encoder, GPU.call(showScene, kept.argument()));
+		encoder.draw(3);
+	}
+
 	/// Shows the finished picture in `target`, which has the window's size.
 	void show(GPUCommandEncoder encoder, GPUTexture target) {
 		GPURenderPipeline? pipeline = self.shows;
@@ -126,6 +157,8 @@ class SceneTextures {
 		ShaderModule all = self.shaders.module(GPU.call(showScene, self.picture.argument()));
 		self.halves = self.device.createRenderPipeline(RenderPipelineDesc(corner, half, [ColorTargetState(GPUFormat.RGBA16Float)], label = "softer levels"));
 		self.shows = self.device.createRenderPipeline(RenderPipelineDesc(corner, all, [ColorTargetState(format)], label = "finished picture"));
+		ColorTargetState mixes = ColorTargetState(format, true, GPUBlendFactor.OneMinusConstantColor, GPUBlendFactor.ConstantColor);
+		self.fades = self.device.createRenderPipeline(RenderPipelineDesc(corner, all, [mixes], label = "group that fades"));
 	}
 }
 

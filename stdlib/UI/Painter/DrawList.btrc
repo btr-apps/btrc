@@ -6,6 +6,7 @@ import Library.UI.Painter.Glass;
 import Library.UI.Painter.GlyphTexture;
 import Library.UI.Painter.Instance;
 import Library.UI.Painter.LookRow;
+import Library.UI.Painter.PictureTexture;
 
 /// How many rows each table has. A list never gets more memory than that.
 public struct DrawListSize {
@@ -17,6 +18,8 @@ public struct DrawListSize {
 	public const i64 glasses = 32;
 	/// How many layers of 1,024 by 1,024 pixels the letters have.
 	public const i64 glyphLayers = 4;
+	/// How many layers of 256 by 256 pixels the pictures have.
+	public const i64 pictureLayers = 16;
 }
 
 /// The tables. Its owner says which row belongs to what, writes a row when it changes, and says in which order the instances are
@@ -45,9 +48,13 @@ public class DrawList {
 
 	/// The letters that the instances draw.
 	public const GlyphTexture glyphs;
+	/// The pictures that the instances draw.
+	public const PictureTexture pictures;
 
 	/// Whether any look so far had something that isn't simply put over what's there. A painter asks `wayOf` only then.
 	bool hasWays = false;
+	/// How many groups fade as a part of one picture now.
+	i64 fadingGroups = 0;
 
 	MemoryRange<Instance> instances;
 	MemoryRange<DrawnPart> parts;
@@ -68,6 +75,7 @@ public class DrawList {
 	public DrawList(DrawListSize size = DrawListSize()) {
 		self.size = size;
 		self.glyphs = GlyphTexture(size.glyphLayers);
+		self.pictures = PictureTexture(size.pictureLayers);
 		self.instances = MemoryRange.allocate<Instance>(size.instances);
 		self.parts = MemoryRange.allocate<DrawnPart>(size.parts);
 		self.groups = MemoryRange.allocate<DrawnGroup>(size.groups);
@@ -116,6 +124,14 @@ public class DrawList {
 		return true;
 	}
 
+	/// Makes the instance in `row` a picture of `part`, with its upper left corner at `(x, y)` in the part. Each of its pixels is one of the
+	/// screen while nothing makes the part larger or smaller.
+	public void setPicture(i64 row, u32 part, f64 x, f64 y, PictureSpot spot) {
+		f64 scale = f64(self.pixelsPerPoint);
+		f32x4 place = f32x4(f32(x), f32(y), f32(f64(spot.width) / scale), f32(f64(spot.height) / scale));
+		self.setInstance(row, Instance(place, part, DRAWS_PICTURE, u32(spot.column + spot.row * 65536), u32(spot.layer)));
+	}
+
 	public void setPart(i64 row, DrawnPart part) {
 		self.parts[row] = part;
 		self.changedParts.add(row);
@@ -126,6 +142,7 @@ public class DrawList {
 	}
 
 	public void setGroup(i64 row, DrawnGroup group) {
+		self.fadingGroups += (group.fadesWith != 0 ? 1 : 0) - (self.groups[row].fadesWith != 0 ? 1 : 0);
 		self.groups[row] = group;
 		self.changedGroups.add(row);
 	}
@@ -151,6 +168,11 @@ public class DrawList {
 	private void lookChanged(i64 row) {
 		self.changedLooks.add(row);
 		self.hasWays = self.hasWays || hasWay(self.looks[row]);
+	}
+
+	/// The group with which the instance at `place` of the order fades as one picture, or 0.
+	u32 fadesWith(i64 place) {
+		return self.groups[i64(self.parts[i64(self.instances[i64(self.order[place])].part)].group)].fadesWith;
 	}
 
 	/// How the instance at `place` of the order is drawn: one of the `WAY_` numbers.

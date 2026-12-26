@@ -10,6 +10,7 @@ import Library.UI.Painter.GlyphTexture;
 import Library.UI.Painter.Instance;
 import Library.UI.Painter.LookRow;
 import Library.UI.Painter.PaintMath;
+import Library.UI.Painter.PictureTexture;
 
 /// Pixels of an image: from `(left, top)` on, up to and without `(right, bottom)`.
 struct PixelArea {
@@ -19,9 +20,10 @@ struct PixelArea {
 	i64 bottom;
 }
 
-/// Draws lists. Between two pictures it keeps only the memory for what's behind the materials.
+/// Draws lists. Between two pictures it keeps only the memory for what's behind the materials and below a group that fades.
 public class SoftwarePainter {
 	private Behind? behind = null;
+	private Image? before = null;
 
 	public SoftwarePainter() {}
 
@@ -33,7 +35,15 @@ public class SoftwarePainter {
 			}
 		}
 		i64 taken = -1;
+		u32 fading = 0;
 		for (i64 place = 0; place < list.orderCount; place += 1) {
+			u32 next = list.fadingGroups > 0 ? list.fadesWith(place) : u32(0);
+			if (next != fading) {
+				self.fade(list, image, fading);
+				self.keep(image, next);
+				fading = next;
+				taken = -1;
+			}
 			Instance instance = list.instances[i64(list.order[place])];
 			Fill fill = fillOf(list, instance);
 			if (!list.hasWays || list.wayOf(place) != WAY_BEHIND) {
@@ -46,6 +56,32 @@ public class SoftwarePainter {
 				taken = place;
 			}
 			self.fillBehind(list, image, behind, fill, moreOf(list, instance));
+		}
+		self.fade(list, image, fading);
+	}
+
+	/// Keeps the picture as it is before the group in the row `fading` is drawn.
+	private void keep(Image image, u32 fading) {
+		if (fading == 0) {
+			return;
+		}
+		Image? there = self.before;
+		Image kept = there != null && there.width == image.width && there.height == image.height ? there : Image.allocate(image.width, image.height, image.format);
+		kept.bytes.copyFrom(image.bytes);
+		self.before = kept;
+	}
+
+	/// Takes the group back as far as it isn't seen.
+	private void fade(DrawList list, Image image, u32 fading) {
+		Image? before = self.before;
+		if (fading == 0 || before == null) {
+			return;
+		}
+		f32 seen = clamp(list.groups[i64(fading)].opacity, 0.0, 1.0);
+		for (i64 y = 0; y < image.height; y += 1) {
+			for (i64 x = 0; x < image.width; x += 1) {
+				image.setPixelAt(x, y, mix(before.pixelAt(x, y), image.pixelAt(x, y), seen));
+			}
 		}
 	}
 
@@ -106,6 +142,9 @@ f32x4 plainColor(DrawList list, Fill fill, f32x2 pixel) {
 	if (shape > 0) {
 		shaped = shapedAt(list, shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
 		casterShaped = shapedAt(list, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw);
+	}
+	if ((fill.kinds.x & 255) == FILLS_PICTURE) {
+		return pictureColor(fill, pixel, casterShaped, texelsBetween(list.pictures, fill, glyphPlace(fill, pixel)));
 	}
 	return colorOf(fill, pixel, shaped, casterShaped, (fill.kinds.x & 255) == FILLS_GLYPH ? inkAt(list.glyphs, fill, pixel) : f32(0.0));
 }
@@ -228,6 +267,21 @@ f32 inkOf(GlyphTexture glyphs, Fill fill, f32x2 at, f32x2 size) {
 	return glyphs.texelAt(i64(fill.corners.x + at.x), i64(fill.corners.y + at.y), i64(fill.corners.z));
 }
 
+/// The mix of the four pixels of a picture around `at`, counted from its corner. Beyond its edge it goes on as it is there.
+f32x4 texelsBetween(PictureTexture pictures, Fill fill, f32x2 at) {
+	f32x2 last = floor(fill.box.zw * 2.0 * fill.corners.w + f32x2(0.5)) - f32x2(1.0);
+	f32x2 low = floor(at - f32x2(0.5));
+	f32x2 between = at - f32x2(0.5) - low;
+	f32x4 above = mix(texelOf(pictures, fill, low, last), texelOf(pictures, fill, low + f32x2(1.0, 0.0), last), between.x);
+	f32x4 below = mix(texelOf(pictures, fill, low + f32x2(0.0, 1.0), last), texelOf(pictures, fill, low + f32x2(1.0, 1.0), last), between.x);
+	return mix(above, below, between.y);
+}
+
+f32x4 texelOf(PictureTexture pictures, Fill fill, f32x2 at, f32x2 last) {
+	f32x2 inside = clamp(at, f32x2(0.0), max(last, f32x2(0.0)));
+	return pictures.texelAt(i64(fill.corners.x + inside.x), i64(fill.corners.y + inside.y), i64(fill.corners.z));
+}
+
 /// The pixels that a fill can touch, in the clip of its group and in the image.
 PixelArea areaOf(Fill fill, f32x2 reach, i64 width, i64 height) {
 	f32x2 turn = abs(fill.turn.xy);
@@ -272,6 +326,9 @@ Fill fillOf(DrawList list, Instance instance) {
 		bool isIcon = (instance.second & GLYPH_IS_ICON) != 0;
 		PaintColors colors = isIcon ? look.icon : look.text;
 		return glyphFill(place, part, group, pixelsPerPoint, pointer, look.contentScale, instance.place, first, instance.second, colors, look.textLine, isIcon ? look.iconPaint : look.textPaint, look.softness);
+	}
+	if (instance.kind == DRAWS_PICTURE) {
+		return shapedAs(pictureFill(place, part, group, pixelsPerPoint, look.contentScale, instance.place, first, instance.second, look.corners, look.smooth), look.shape);
 	}
 	return emptyFill();
 }

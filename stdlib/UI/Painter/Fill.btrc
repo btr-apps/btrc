@@ -18,13 +18,15 @@ public const u32 FILLS_GLYPH = 4;
 public const u32 FILLS_WAVE = 5;
 /// A box on a material. It needs what's behind it, and the row of its part, which the kind has times 65,536.
 public const u32 FILLS_MATERIAL = 6;
+/// A picture with colors. As a shadow has what casts it, this has the box in `line` and `overLine` that cuts it off.
+public const u32 FILLS_PICTURE = 7;
 
 /// All that a pixel needs to know, in pixels of the window. No field is interpolated: a pixel knows where it is.
 public struct Fill {
 	@position public f32x4 position;
 	/// The middle of the shape, and how far it reaches to each side.
 	@flat public f32x4 box;
-	/// For a letter: its column, its row and its layer in the texture, and how many of the texture's pixels one on the screen has.
+	/// For a letter and a picture: its column, its row and its layer in the texture, and how many of the texture's pixels one on the screen has.
 	@flat public f32x4 corners;
 	/// What the group shows, in the same way.
 	@flat public f32x4 clip;
@@ -119,7 +121,9 @@ PartPlace placeOf(DrawnPart part, DrawnGroup group, f32 opacity, f32 size, f32x2
 	f32x2 middle = (group.offset + (part.place.xy + part.place.zw * 0.5 + shift) * group.scale) * pixelsPerPoint;
 	f32 scale = outer * size;
 	f32x2 half = max((part.place.zw + larger) * 0.5 * scale, f32x2(0.0));
-	return PartPlace(middle, half, f32x2(cos(part.turn), sin(part.turn)), scale, clamp(part.opacity * group.opacity * opacity, 0.0, 1.0));
+	// What fades as one picture is drawn as if it were seen fully.
+	f32 seen = group.fadesWith != 0 ? f32(1.0) : group.opacity;
+	return PartPlace(middle, half, f32x2(cos(part.turn), sin(part.turn)), scale, clamp(part.opacity * seen * opacity, 0.0, 1.0));
 }
 
 /// What every fill of a part begins with.
@@ -252,6 +256,28 @@ Fill glyphFill(PartPlace place, DrawnPart part, DrawnGroup group, f32 pixelsPerP
 	fill.turn = f32x4(place.turn.x, place.turn.y, softness * place.scale, place.opacity);
 	fill.kinds = u32x4(fill.kinds.x, paint, 0, 0);
 	return fill;
+}
+
+/// A picture whose upper left corner is at `picture.xy` in the part, in the same way. `corners` are those of the part, which cut it off.
+Fill pictureFill(PartPlace place, DrawnPart part, DrawnGroup group, f32 pixelsPerPoint, f32 contentScale, f32x4 picture, u32 first, u32 layer, f32x4 corners, f32 smooth) {
+	Fill fill = glyphFill(place, part, group, pixelsPerPoint, f32x2(0.0), contentScale, picture, first, layer, PaintColors(), PaintLine(), PAINT_FLAT, 0.0);
+	fill.line = f32x4(place.middle.x, place.middle.y, place.half.x, place.half.y);
+	fill.overLine = fittedCorners(corners * place.scale, place.half);
+	fill.edgeForm = f32x4(0.0, 0.0, 0.0, smooth);
+	fill.kinds = u32x4(picture.z > 0.0 ? FILLS_PICTURE : FILLS_NOTHING, PAINT_FLAT, 0, 0);
+	return fill;
+}
+
+/// The color of a picture at `pixel`, where its own color is `texel`. `cutShaped` is the distance from the outline that cuts it off, for a
+/// part with one from the table. Of pictures beside each other only one has the pixel.
+f32x4 pictureColor(Fill fill, f32x2 pixel, f32 cutShaped, f32x4 texel) {
+	f32x2 at = turnedBack(pixel - fill.box.xy, fill.turn.xy);
+	if (at.x < -fill.box.z || at.y < -fill.box.w || at.x >= fill.box.z || at.y >= fill.box.w) {
+		return f32x4(0.0);
+	}
+	f32 distance = shapeOf(fill) > 0 ? cutShaped : boxDistance(turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw, fill.overLine, fill.edgeForm.w);
+	f32 shown = coverageAt(boxDistance(pixel - fill.clip.xy, fill.clip.zw, fill.clipCorners, 0.0));
+	return texel * (coverageAt(distance) * shown * fill.turn.w);
 }
 
 /// Where a pixel is in the picture of a letter, in the texture's pixels from its upper left corner.
