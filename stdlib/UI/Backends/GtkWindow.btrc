@@ -200,6 +200,10 @@ public class GtkWindow {
 			throw InvalidArgumentError(f"the content of a window is 1 to {UI_MAX_SURFACE_DIM} points wide and high");
 		}
 		self.asked = Size(width, height);
+		if (gtk_widget_get_mapped(self.widget) == 0) {
+			// What it was given for a picture before it's shown.
+			self.given = Size();
+		}
 		Size edges = self.edges;
 		gtk_window_set_default_size(self.widget, i32(Math.round(width + edges.width)), i32(Math.round(height + edges.height)));
 	}

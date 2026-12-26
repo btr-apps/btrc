@@ -21,7 +21,7 @@ import native_sdks
 import test_stdlib_ui
 import test_ui_run
 
-WIDGETS = """import Library.Commands.{Command, Commands, Field, Parameter, Unit};
+WIDGETS = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;
