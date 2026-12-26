@@ -43,6 +43,8 @@ void requireTextureDesc(GPUTextureDesc desc, GPULimits limits, GPUFeatures featu
 	if (desc.sampleCount > 1) {
 		requireSamples(desc, features);
 	}
+	requireClearColor(desc.clearColor);
+	requireClearDepth(desc.clearDepth);
 	bool is3d = desc.dimension == GPUTextureDimension.D3;
 	i32 side = is3d ? limits.maxTextureDimension3D : limits.maxTextureDimension2D;
 	if (desc.width > side || desc.height > side) {
@@ -157,7 +159,10 @@ void requireColorAttachment(ColorAttachmentDesc color) {
 	if (color.textureId.isNone) {
 		throw InvalidArgumentError("a color attachment got an empty ID: give it the `id` of an open texture");
 	}
-	f64x4 clear = color.clearColor;
+	requireClearColor(color.clearColor);
+}
+
+void requireClearColor(f64x4 clear) {
 	requireFiniteColor("clearColor", f32x4(f32(clear.x), f32(clear.y), f32(clear.z), f32(clear.w)));
 }
 
@@ -165,9 +170,13 @@ void requireDepthStencilAttachment(DepthStencilAttachmentDesc depth) {
 	if (depth.textureId.isNone) {
 		throw InvalidArgumentError("a depth attachment got an empty ID: give it the `id` of an open texture");
 	}
+	requireClearDepth(depth.clearDepth);
+}
+
+void requireClearDepth(f32 clear) {
 	// A depth that is no number fails both comparisons.
-	if (!(depth.clearDepth >= 0.0 && depth.clearDepth <= 1.0)) {
-		throw InvalidArgumentError(f"clearDepth is {depth.clearDepth}, and it has to be from 0 to 1");
+	if (!(clear >= 0.0 && clear <= 1.0)) {
+		throw InvalidArgumentError(f"clearDepth is {clear}, and it has to be from 0 to 1");
 	}
 }
 

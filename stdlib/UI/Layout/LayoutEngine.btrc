@@ -13,7 +13,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, TextMeasurer};
+import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, NodeRules, TextMeasurer};
 import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -41,36 +41,6 @@ struct GridCell {
 /// Whether two places are further apart than what can't be seen.
 @inline @ui bool differs(f64 now, f64 before) {
 	return Math.abs(now - before) > LAYOUT_EPS;
-}
-
-/// Whether a node with these `flags` has its label above its control now, or its buttons above each other.
-@inline @ui bool isStackedRow(u32 flags) {
-	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
-}
-
-/// Whether the row at `s` is one of a form, with a label and a control. The other rows that can stack have only buttons.
-@inline @ui bool isFormRow(NodeStorage st, i64 s) {
-	return st.kinds[s] == ControlKind.Row;
-}
-
-/// Whether the node at `s` is a sheet at the lower edge of the window, which takes no room from the views around it.
-@inline @ui bool isSheet(NodeStorage st, i64 s) {
-	return st.hasSheets && st.kinds[s] == ControlKind.Popover;
-}
-
-/// Whether its parent gives the node at `s` a place. One that only fades stays where it was in its parent.
-@inline @ui bool hasPlace(NodeStorage st, i64 s) {
-	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING | NODE_FLAG_OVER_WINDOW)) == NODE_FLAG_VISIBLE && !isSheet(st, s);
-}
-
-/// Whether the node at `s` is a layer as large as the window, which takes no room from the views around it either.
-@inline @ui bool isOverWindow(NodeStorage st, i64 s) {
-	return (st.flags[s] & NODE_FLAG_OVER_WINDOW) != 0;
-}
-
-/// Whether the node at `s` has a place of its own in its parent. It keeps that while it fades, also when its parent is scrolled.
-@inline @ui bool isPutThere(NodeStorage st, i64 s) {
-	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS)) == (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS) && !isSheet(st, s);
 }
 
 /// How far from the start something lies when `free` is left over.
@@ -296,13 +266,14 @@ public class LayoutEngine {
 		return Rect(place.x + covered.left, place.y + covered.top, Math.max(0.0, width), Math.max(0.0, height));
 	}
 
-	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout.
+	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout. The text in a row of
+	/// a list is measured only here, since the row has its size from the list.
 	public Size? textSizeOf(ViewTree tree, Handle<View> label) {
 		i64? slot = tree.slotOf(label);
-		if (slot == null || tree.storage.kinds[slot] != ControlKind.Label || !tree.storage.laidTexts[slot].isKnown) {
+		if (slot == null || tree.storage.kinds[slot] != ControlKind.Label || self.frame.rectOf(tree, label) == null) {
 			return null;
 		}
-		LaidText laid = tree.storage.laidTexts[slot];
+		LaidText laid = self.laidText(tree.storage, slot);
 		i64 most = tree.storage.mostLines[slot];
 		return Size(laid.whole.width, laid.whole.heightOf(most > 0 ? Math.min(most, laid.lines) : laid.lines));
 	}
@@ -329,7 +300,7 @@ public class LayoutEngine {
 			f64 x = fr.relX[s] + (i > 0 && p >= 0 ? fr.currX[p] : 0.0);
 			f64 left = snapToBackingScale(x, scale);
 			fr.currX[s] = left;
-			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0) {
+			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0 || fillsBox(st, s)) {
 				continue;
 			}
 			LaidText laid = self.laidText(st, s);
@@ -372,10 +343,18 @@ public class LayoutEngine {
 		if (self.textScale == 0.0) {
 			self.textScale = self.texts.textScale;
 		}
-		// The size that an app gives to a text is meant for the usual text.
-		f64 larger = controlHasText(k) ? self.textScale : 1.0;
+		// The size that an app gives to a text is meant for the usual text. A list gives its cells the room that they have.
+		f64 larger = controlHasText(k) && (st.flags[s] & NODE_FLAG_EXPLICIT_POS) == 0 ? self.textScale : 1.0;
 		f64 mw = st.prefW[s] * larger;
 		f64 mh = st.prefH[s] * larger;
+		if (fillsBox(st, s)) {
+			// The box has its size already, so no size of the text would change anything.
+			i64 p = st.parentSlots[s];
+			mw = Math.max(0.0, st.prefW[p] - st.padL[p] - st.padR[p]);
+			mh = Math.max(0.0, st.prefH[p] - st.padT[p] - st.padB[p]);
+			self.frame.setMeasured(s, mw, mh, 0.0);
+			return;
+		}
 		// Only a text can be narrower than it likes.
 		f64 least = Math.inf();
 		if (mw <= 0.0 || mh <= 0.0) {

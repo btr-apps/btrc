@@ -154,8 +154,23 @@ class X509PathSearch {
 				return false;
 			}
 		}
-		for otherTag in cert.sanOtherTags {
-			if (nc.constrainedUnsupportedTags.contains(otherTag)) {
+		for tag in cert.sanTags {
+			if (nc.hasUnknown(tag)) {
+				return false;
+			}
+		}
+		if (!cert.otherMailAddresses.isEmpty && nc.hasUnknown(X509_GN_MAIL_TAG)) {
+			return false;
+		}
+		for addresses in [cert.sanMailAddresses, cert.otherMailAddresses] {
+			for address in addresses {
+				if (!nc.allowsMailAddress(address)) {
+					return false;
+				}
+			}
+		}
+		for uri in cert.sanURIs {
+			if (!nc.allowsURI(uri)) {
 				return false;
 			}
 		}
@@ -176,7 +191,7 @@ class X509PathSearch {
 	private bool pathSatisfiesConstraints(X509NameConstraints nc) {
 		i64 names = 0;
 		for cert in self.path {
-			names += 1 + cert.sanDNSNames.length + cert.sanIPAddresses.length + cert.sanDirectoryNames.length;
+			names += 1 + cert.sanDNSNames.length + cert.sanIPAddresses.length + cert.sanDirectoryNames.length + cert.sanMailAddresses.length + cert.otherMailAddresses.length + cert.sanURIs.length;
 		}
 		if (names * nc.length > X509_MAX_NAME_COMPARISONS) {
 			return false;

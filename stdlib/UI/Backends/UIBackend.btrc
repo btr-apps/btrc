@@ -30,7 +30,9 @@
 //!   The backend shows exactly these, since the layout has left the room for them. When a person chooses bars that lie over the content,
 //!   or connects a mouse on a Mac, the number is another one, and the backend calls `session.measureAgain()`.
 //! - Keys: first the input method and the field that is edited, then the shortcuts of the system's menu, then `session.pressKey`,
-//!   and at last the system. What `pressKey` takes, the system doesn't get.
+//!   and at last the system. What `pressKey` takes, the system doesn't get. A key can come before the next picture, and has to find the
+//!   focus and the values as the last one has left them. The session sees to that for each key and press that it gets. After one that a
+//!   control of the system has handled, the backend calls `session.finishInput()`.
 //! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
 //!   field, the backend calls `host.setFocus`, and not for a move that it has made itself. The controls of the system show by themselves
 //!   that they have it. Around a `Viewport` or a `Canvas` the backend shows the system's mark while `tree.showsFocus(node)` is true, which

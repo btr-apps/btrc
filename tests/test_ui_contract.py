@@ -524,6 +524,77 @@ void main() {
 """
 
 # Lists on systems whose selected row goes from side to side, or stays away from them.
+KEYS = RENEWED[:RENEWED.index("void main()")].replace(
+    "public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }", """
+	/// The control that the system gives the keys to, and what each control shows.
+	public Handle<View> keys = Handle();
+	public Map<Handle<View>, f64> values = {};
+	public Map<Handle<View>, string> written = {};
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && tree.isFocused(handle)) { self.keys = handle; }
+		if ((dirtyMask & PROP_BIT_VALUE) != 0) { self.values[handle] = tree.valueOf(handle); }
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) { self.written[handle] = tree.textOf(handle); }
+	}
+""") + """
+/// Presses keys as a system does it: the session gets each one first, and what it doesn't take goes to the control that has the keys.
+void press(Told backend, UISession session, Vector<string> keys) {
+	for key in keys {
+		Handle<View> at = backend.keys;
+		if (session.dispatchEvent(UISyntheticEvent.KeyPress(key))) { continue; }
+		switch (session.tree.kindOf(at)) {
+			case ControlKind.TextField:
+				backend.written[at] = (backend.written[at] || "") + key;
+				session.host.dispatchSetText(at, backend.written[at] || "");
+			case ControlKind.Slider:
+				backend.values[at] = (backend.values[at] || 0.0) + (key == "right" ? 0.125 : 0.0);
+				session.host.dispatchSlider(at, backend.values[at] || 0.0, true);
+			default:
+				Console.print(f"{key} is for nothing");
+		}
+		session.finishInput();
+	}
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 400.0, 60.0);
+	try {
+		State<string> name = State("");
+		State<string> city = State("");
+		State<string> search = State("");
+		State<bool> isOpen = State(false);
+		State<f64> volume = State(0.5);
+		i64 plays = 0;
+		Command play = session.commands.action("play", "Play", () => { plays += 1; });
+		session.commands.action("mute", "Mute", () => { volume.value = 0.25; }, "Primary+M");
+		session.commands.action("find", "Find", () => { isOpen.value = true; }, "Primary+K");
+		View first = UI.textField(name, "Name");
+		View slider = UI.slider(volume);
+		View full = UI.label("Full");
+		View around = UI.layers([UI.column([first, UI.textField(city, "City"), UI.button(play), slider, full]), UI.dialog(UI.textField(search, "Search"), isOpen)]);
+		UI.window("Songs", 200.0, 400.0).body(around).mount(session.host);
+		// A click on a text leaves the focus where it is.
+		session.host.onClick(full.handle, (_node) => { volume.value = 0.75; });
+		session.sync();
+		session.host.setFocus(first.handle);
+		session.sync();
+		press(backend, session, ["a", "tab", "b", "c"]);
+		Console.print(f"name {name.value}, city {city.value}");
+		press(backend, session, ["tab", "space"]);
+		Console.print(f"played {plays}");
+		press(backend, session, ["tab", "right", "right"]);
+		Console.print(f"volume {volume.value}");
+		press(backend, session, ["Primary+M", "right"]);
+		Console.print(f"after a command {volume.value}");
+		session.dispatchEvent(UISyntheticEvent.Click(full.handle));
+		press(backend, session, ["right"]);
+		Console.print(f"after a click {volume.value}");
+		press(backend, session, ["Primary+K", "d"]);
+		Console.print(f"search {search.value}, city {city.value}");
+	} finally { session.close(); }
+}
+"""
+
 FILLED = """import Library.Core.Reactive.StateList;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.Session;
@@ -586,6 +657,55 @@ void main() {
 	show("none", mac, ItemLayout.Rows(24.0), 0.0, text);
 	show("less than the selection", mac, ItemLayout.Rows(24.0), 4.0, text);
 	show("a grid", mac, ItemLayout.Grid(90.0), null, text);
+}
+"""
+
+# Counts how often the layout asks for the size of a text, for a person who has the texts one and a half times as large.
+QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Asked();").replace("class Told", """class Asked implements ITextMeasurer {
+	public i64 questions = 0;
+	const DrawnTextMeasurer drawn = DrawnTextMeasurer();
+	public Asked() {}
+	@ui public f64 textScale { get => 1.5; }
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { self.questions += 1; return self.drawn.sizeOfControl(tree, control); }
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) { self.questions += 1; return self.drawn.measure(label, text, font); }
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) { self.questions += 1; return self.drawn.countLines(label, text, font, width); }
+}
+
+class Told""", 1) + """
+/// Shows 1000 songs and scrolls through 100 of them.
+void show(string name, ItemLayout layout, Selection? selection, @ui Function<View(string)> cell) {
+	Told backend = Told();
+	backend.lookLike(ViewLook(rowMargin = 16.0));
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		StateList<string> songs = StateList<string>();
+		for (i64 i = 0; i < 1000; i += 1) { songs.add(f"Song {i}"); }
+		View list = UI.items<string>(songs, (song) => cell(song.value), layout, selection);
+		UI.window("Songs", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		ViewTree tree = session.tree;
+		Handle<View> row = tree.firstChildOf(list.handle);
+		Handle<View> text = tree.kindOf(row) == ControlKind.Label ? row : tree.firstChildOf(row);
+		Rect place = session.host.layout.frame.rectOf(tree, text) || Rect();
+		i64 nodes = (tree.nodeCount - 2) / tree.childCountOf(list.handle);
+		Asked? asked = backend.texts as Asked?;
+		i64 before = asked != null ? asked.questions : -1;
+		for (i64 i = 0; i < 100; i += 1) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 40.0));
+			session.sync();
+		}
+		i64 after = asked != null ? asked.questions : -1;
+		Console.print(f"{name}: {nodes} a row, the text from {place.x} to {place.right}, {place.height} high, asked {before == 0 ? "never" : "at first"} and {after == before ? "never" : "again"} while it scrolls");
+	} finally { session.close(); }
+}
+
+void main() {
+	ItemLayout rows = ItemLayout.Rows(40.0);
+	show("a list", rows, null, (song) => UI.label(song));
+	show("with a selection", rows, Selection(), (song) => UI.label(song));
+	show("with a color", rows, null, (song) => UI.label(song).background(Ink.Elevated));
+	show("with room around it", rows, null, (song) => UI.label(song).pad(4.0));
+	show("as high as its text", ItemLayout.FittedRows(40.0), null, (song) => UI.label(song));
 }
 """
 
@@ -687,6 +807,22 @@ class Contract(test_stdlib_ui.UiProgram):
             "a row: 10 to 190, 24 to 176; then 0 to 200, 38 to 162", "a row with more room: 10 to 190, 40 to 160; then 0 to 200, 54 to 146",
             "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
             "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
+
+    def test_a_text_in_a_row_is_the_row_and_nobody_measures_it(self):
+        """The list has given the row its size, so the backend isn't asked. A row that a person can press or that has a color stands in a
+        box from side to side. Only a row that is as high as its text needs a measurement."""
+        self.assertEqual(self._run_ui_prog(QUESTIONS), [
+            "a list: 1 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with a selection: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with a color: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with room around it: 2 a row, the text from 20 to 180, 32 high, asked never and never while it scrolls",
+            "as high as its text: 1 a row, the text from 16 to 184, 40 high, asked at first and again while it scrolls"])
+
+    def test_a_key_before_the_next_picture_finds_what_the_last_one_has_left(self):
+        """All of it comes in one frame: letters after Tab, Space on the next button, arrows on a slider that a key and a click have
+        moved, and a letter for a dialog that has just opened."""
+        self.assertEqual(self._run_ui_prog(KEYS), [
+            "name a, city bc", "played 1", "volume 0.75", "after a command 0.375", "after a click 0.875", "search d, city bc"])
 
     def test_a_list_and_a_scrolled_view_fill_the_height_of_a_row(self):
         """They have no height of their own, so in the middle of the row nobody would see them. What the app says counts."""
