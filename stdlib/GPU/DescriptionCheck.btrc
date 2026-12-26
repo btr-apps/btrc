@@ -116,6 +116,9 @@ void requireSamplerDesc(SamplerDesc desc, GPUFeatures features) {
 	if (desc.compareOp != null && !features.comparisonSamplers) {
 		throw InvalidArgumentError("this device has no samplers with a compareOp");
 	}
+	if (!features.borderColors && (desc.addressU == GPUAddressMode.ClampToBorder || desc.addressV == GPUAddressMode.ClampToBorder || desc.addressW == GPUAddressMode.ClampToBorder)) {
+		throw InvalidArgumentError("this device has no samplers with GPUAddressMode.ClampToBorder: use ClampToEdge, and give the texture a border of its own");
+	}
 	if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
 		throw InvalidArgumentError(f"a sampler's maxAnisotropy is 1 to {MAX_SAMPLER_ANISOTROPY}, and not {desc.maxAnisotropy}");
 	}

@@ -300,6 +300,7 @@ void promisedFeatures(GPUDevice dev, Kernels k) {
 	});
 	promised("layers of several samples", can.multisampledArrays, () => makeTexture(dev, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GPUTextureDimension.D2Array, 2, 4));
 	promised("sampled layers of several samples", can.sampledMultisampledArrays, () => makeTexture(dev, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GPUTextureDimension.D2Array, 2, 4));
+	promised("border colors", can.borderColors, () => dev.createSampler(SamplerDesc(addressV = GPUAddressMode.ClampToBorder)).close());
 	promised("specialization constants", can.specializationConstants, () => dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded, vertexLayouts = pulledLayouts(), vertexAttributes = pulledAttributes(), specializationConstants = [ShaderSpecConstant.fromBool(7, true)],
 		label = "special"
 	)).close());

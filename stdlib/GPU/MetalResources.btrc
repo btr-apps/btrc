@@ -133,6 +133,9 @@ struct MetalFacts {
 	/// Whether a texture can have several samples and several layers: "Layered rendering to multisample textures".
 	@inline bool layersSamples { get => self.family >= 7; }
 
+	/// Whether a sampler can have a color around its texture: "Border color".
+	@inline bool hasBorders { get => self.family >= 7; }
+
 	GPUFormatSupport of(GPUFormat format) {
 		var (stores, samples, filters, resolves) = metalFormatFamilies(format);
 		u32 without = self.can(stores) ? 0 : TEXTURE_USAGE_STORAGE;
