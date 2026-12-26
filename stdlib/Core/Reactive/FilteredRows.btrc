@@ -1,11 +1,11 @@
 //! FilteredRows: which items of a list a function picks, worked out a part at a time.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{JobQueue, Parallel};
+import Library.Core.Concurrency.JobQueue;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory.{Memory, Storage};
-import Library.Core.Reactive.{Background, ItemSource, KeyOrder};
+import Library.Core.Reactive.{Background, FilterWave, ItemSource, ItemTable, KeyOrder};
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
 import Library.Core.Time.Clock;
@@ -23,12 +23,12 @@ const i64 LEAST_LOOK = 256;
 /// The most items that are looked at between two looks at the time.
 const i64 MOST_LOOK = 1024;
 
-/// The most items that other threads get at once, how many the first ones are, and how many of those one thread looks at. The main
-/// thread copies each item for them, so there are as many as it can copy in a quarter of a millisecond.
-const i64 WAVE = 16384;
-const i64 FIRST_WAVE = 2048;
-const i64 WAVE_PART = 1024;
+/// How many items other threads get first, and for how long the main thread may copy their keys. The next ones are as many as fit.
+const i64 FIRST_WAVE = 131072;
 const i64 COPY_NANOS = 250000;
+
+/// How many parts the main thread takes in between two looks at the time.
+const i64 MOST_PARTS = 16;
 
 const i64 NO_DEADLINE = I64_MAX;
 
@@ -36,45 +36,6 @@ const i64 NO_DEADLINE = I64_MAX;
 struct FilterTest<T> {
 	@ui Function<bool(T)> onMain;
 	@ui @send Function<bool(T)>? onThreads;
-}
-
-/// Items that other threads look at. The main thread puts them in and reads what was found, but not while they look. So all of
-/// it can say `@send`.
-class FilterWave<T> {
-	private Storage<T> items = Storage.zeroed<T>(WAVE);
-	private Storage<bool> shown = Storage.zeroed<bool>(WAVE);
-	private @ui @send Function<bool(T)> isShown;
-
-	FilterWave(@ui @send Function<bool(T)> isShown) {
-		self.isShown = isShown;
-	}
-
-	@send void put(i64 index, T item) {
-		Memory.replace(self.items, self.items.start, index, item);
-	}
-
-	@send bool isShownAt(i64 index) {
-		return Memory.read(self.shown.start, index);
-	}
-
-	/// Lets go of the first `count` items.
-	@send void clear(i64 count) {
-		Memory.destroy(self.items.start, count);
-	}
-
-	/// Runs the function for the first `count` items.
-	@send @blocking(spawn, threadWait) bool look(i64 count) {
-		Parallel.forRange(0, (count + WAVE_PART - 1) / WAVE_PART, (part) => {
-			self.lookAt(part * WAVE_PART, Math.min(count, (part + 1) * WAVE_PART));
-		});
-		return true;
-	}
-
-	@send private void lookAt(i64 from, i64 end) {
-		for (i64 i = from; i < end; i += 1) {
-			Memory.write(self.shown.start, i, self.isShown(Memory.read(self.items.start, i)));
-		}
-	}
 }
 
 /// The rows of a `Filtered`, for those who need all of them and for a view that shows what there is so far.
@@ -103,7 +64,10 @@ class FilteredRows<T> {
 	/// Where a view is: the key of the first row that it shows, or none at the start of the list, and for how many rows it has room.
 	private Handle<T> top = Handle();
 	private i64 room = 0;
-
+	/// That row, if the view got it, and its number then. When something else reads rows before the view asks again, there can be more or
+	/// fewer above it.
+	private Handle<T> counted = Handle();
+	private i64 countedNumber = 0;
 	/// The rows that a view gets: from number `begin` up to `end`. These are all, unless it would show some of the filter before.
 	private i64 begin = 0;
 	private i64 end = 0;
@@ -113,17 +77,25 @@ class FilteredRows<T> {
 	/// Until when the main thread looks at items in this frame.
 	private i64 deadline = 0;
 
+	/// The keys of the items that are looked at now, and of those that were picked.
+	private Storage<Handle<T>> keys = Storage.withRoom<Handle<T>>(0);
 	private Vector<Handle<T>> found = [];
-	private Background<bool>? threads = null;
+	private Vector<Handle<T>> merged = [];
+	/// What other threads look at, how many of its parts are taken in on each side, and whether it has more of them.
+	private @ui Function<IFilterThreads<T>(@ui Function<void()>)>? newThreads;
+	private IFilterThreads<T>? threads = null;
 	private FilterWave<T>? wave = null;
-	/// The keys of the items that other threads look at, how many of them are above the others, and the last change of the list when
-	/// they got them.
-	private Vector<Handle<T>> sent = [];
-	private i64 sentAbove = 0;
-	private i64 sentRevision = 0;
+	private i64 takenBelow = 0;
+	private i64 takenAbove = 0;
+	private bool hasNews = false;
+	/// Tells the next frame that it can go on.
+	private Background<bool>? next = null;
 	private i64 waveSize = FIRST_WAVE;
 
-	FilteredRows(ItemSource<T> items, @ui Function<FilterTest<T>()> filter) {
+	/// `newThreads` makes the threads that look at items beside the main one. They call the function that it's given when they have found
+	/// something. Without it there are none.
+	FilteredRows(ItemSource<T> items, @ui Function<FilterTest<T>()> filter, @ui Function<IFilterThreads<T>(@ui Function<void()>)>? newThreads) {
+		self.newThreads = newThreads;
 		self.items = items;
 		self.changes = items.recorded();
 		self.filter = filter;
@@ -132,13 +104,23 @@ class FilteredRows<T> {
 	/// Has the rows ready for a view that has room for `count` of them and shows them from the one at `first` on.
 	void show(i64 first, i64 count) {
 		// A new filter changes the rows, so the place is noted before.
-		i64 row = Math.min(self.begin + first, self.rows.length - 1);
+		i64 now = self.rowOf(self.counted);
+		i64 row = Math.min((now < 0 ? self.begin : now - self.countedNumber) + first, self.rows.length - 1);
 		self.top = row <= 0 ? Handle<T>() : self.rows.at(row);
 		self.room = count;
 		self.beginFrame();
 		self.isElsewhere = self.isPassing && self.wantsMore();
 		self.update(false);
 		self.choose();
+		i64 shown = self.rowOf(self.top);
+		self.counted = shown < 0 ? Handle<T>() : self.top;
+		self.countedNumber = shown - self.begin;
+	}
+
+	/// The row that has this key, or -1.
+	private i64 rowOf(Handle<T> key) {
+		i64 row = key.isNone ? -1 : self.rows.placeOf(key.slot);
+		return row >= 0 && self.rows.at(row) == key ? row : -1;
 	}
 
 	/// The first item that the view shows.
@@ -231,7 +213,7 @@ class FilteredRows<T> {
 	/// follows it, also when this throws. One that gets all rows doesn't have to hear when a view gets more of them.
 	private void update(bool isWhole) {
 		try {
-			if (self.seen != self.changes.count || !self.reads.areCurrent() || self.isPassing && (self.isDue || self.isElsewhere || isWhole)) {
+			if (self.seen != self.changes.count || !self.reads.areCurrent() || self.isPassing && (self.isDue || self.hasNews || self.isElsewhere || isWhole)) {
 				self.catchUp(isWhole);
 			}
 		} finally {
@@ -259,7 +241,12 @@ class FilteredRows<T> {
 			if (test != null) {
 				self.takeChanges(test.onMain);
 				// Without the items that say where it has looked it begins anew.
-				self.isDue = self.isDue || self.items.find(self.first) < 0 || self.items.find(self.last) < 0;
+				bool isLost = self.items.find(self.first) < 0 || self.items.find(self.last) < 0;
+				self.isDue = self.isDue || isLost;
+				if (self.hasNews && !isLost) {
+					self.beginFrame();
+					self.takeNews(isWhole ? NO_DEADLINE : self.deadline);
+				}
 				if (self.isPassing && isWhole) {
 					self.finish(test);
 				} else if (self.isPassing && self.isDue) {
@@ -316,8 +303,7 @@ class FilteredRows<T> {
 		self.found.clear();
 		for (i64 place = 0; place < self.items.count() && self.rows.length > 0; place += 1) {
 			Handle<T> key = self.items.at(place);
-			i64 row = self.rows.placeOf(key.slot);
-			if (row >= 0 && self.rows.at(row) == key) {
+			if (self.rowOf(key) >= 0) {
 				self.found.push(key);
 			}
 		}
@@ -380,6 +366,7 @@ class FilteredRows<T> {
 		if (end < 0 || top < from - MOST_LOOK || top > end) {
 			from = Math.min(top, count);
 			end = from;
+			self.stopThreads();
 		}
 		bool isNew = from == end;
 		bool isAlone = deadline == NO_DEADLINE;
@@ -417,8 +404,8 @@ class FilteredRows<T> {
 			self.endPass();
 		} else if (onThreads != null) {
 			self.send(onThreads, from, end);
-		} else if (!isForView) {
-			self.waitForFrame();
+		} else {
+			self.callAgain();
 		}
 	}
 
@@ -426,20 +413,33 @@ class FilteredRows<T> {
 		self.isPassing = false;
 		self.stopThreads();
 		self.threads = null;
+		self.next = null;
 	}
 
-	/// A thread that still looks at a wave keeps that one, so the next one is new.
 	private void stopThreads() {
-		self.threads?.cancel();
+		self.threads?.stop();
 		self.wave = null;
+		self.hasNews = false;
 	}
 
-	/// Looks at the items from one place up to another on this thread.
+	/// Looks at the items from one place up to another on this thread, at most `MOST_LOOK`.
 	private void look(@ui Function<bool(T)> isShown, i64 from, i64 end) {
+		if (self.keys.count == 0) {
+			self.keys = Storage.filled<Handle<T>>(MOST_LOOK, Handle<T>());
+		}
+		Storage<Handle<T>> keys = self.keys;
+		self.items.copyKeys(from, end, keys, 0);
 		self.found.clear();
-		for (i64 place = from; place < end; place += 1) {
-			Handle<T> key = self.items.at(place);
-			if (isShown(self.items.valueOf(key))) {
+		i64 number = -1;
+		ItemBlock<T>? block = null;
+		for (i64 i = 0; i < end - from; i += 1) {
+			Handle<T> key = Memory.read(keys.start, i);
+			if (key.slot / ITEM_BLOCK != number) {
+				number = key.slot / ITEM_BLOCK;
+				block = self.items.table.blockAt(number);
+			}
+			T? item = block?.get(key.slot % ITEM_BLOCK);
+			if (item != null && isShown(item)) {
 				self.found.push(key);
 			}
 		}
@@ -449,114 +449,166 @@ class FilteredRows<T> {
 	/// Shows the items of `found`, and no others, for the places from one up to another.
 	private void putFound(i64 from, i64 end) {
 		i64 first = self.rowsBefore(from);
-		i64 after = first;
-		bool isSame = true;
-		while (after < self.rows.length && self.items.find(self.rows.at(after)) < end) {
-			isSame = isSame && after - first < self.found.length && self.rows.at(after) == self.found[after - first];
-			after += 1;
-		}
-		if (!isSame || after - first != self.found.length) {
+		i64 after = self.rowsBefore(end);
+		if (after - first != self.found.length || !self.rows.hasAt(first, self.found)) {
 			self.rows.replace(first, after, self.found);
 		}
 	}
 
 	/// Goes on in the next frame, which reads this again.
-	private void waitForFrame() {
-		self.background().run(() => true, (_isNext) => {
-			@weak(self)?.goOn();
-		});
-	}
-
-	private Background<bool> background() {
-		Background<bool> threads = self.threads || Background<bool>(false, JobPriority.Visible);
-		self.threads = threads;
-		return threads;
-	}
-
 	private void goOn() {
 		self.isDue = true;
 		self.deadline = 0;
 		self.version.value = self.version.peek() + 1;
 	}
 
-	/// Gives other threads the items around those that were looked at.
+	/// Has the next frame read this again. The main thread can't tell itself, because that could wait for a thread that tells it something.
+	private void callAgain() {
+		Background<bool> next = self.next || Background<bool>(false, JobPriority.Visible);
+		self.next = next;
+		if (!next.isBusy) {
+			next.run(() => true, (_isNext) => {
+				@weak(self)?.hear();
+			});
+		}
+	}
+
+	/// A thread has found something, or it's the next frame.
+	private void hear() {
+		if (self.wave == null) {
+			self.goOn();
+		} else {
+			self.hasNews = true;
+			self.version.value = self.version.peek() + 1;
+		}
+	}
+
+	/// Gives other threads the items around those that were looked at, unless they have some.
 	private void send(@ui @send Function<bool(T)> isShown, i64 from, i64 end) {
-		Background<bool> threads = self.background();
-		if (threads.isBusy) {
+		@ui Function<IFilterThreads<T>(@ui Function<void()>)>? newThreads = self.newThreads;
+		if (self.wave != null || newThreads == null) {
 			return;
 		}
-		FilterWave<T> wave = self.wave || FilterWave<T>(isShown);
-		self.wave = wave;
-		self.sent.clear();
-		i64 began = Clock.monotonicNanos();
+		IFilterThreads<T> threads = self.threads || newThreads(() => {
+			@weak(self)?.hear();
+		});
+		self.threads = threads;
 		i64 below = Math.min(self.items.count() - end, Math.max(self.waveSize / 2, self.waveSize - from));
-		self.sentAbove = Math.min(from, self.waveSize - below);
-		self.sentRevision = self.items.lastRevision();
-		i64 count = self.sentAbove + below;
-		for (i64 i = 0; i < count; i += 1) {
-			Handle<T> key = self.items.at(i < self.sentAbove ? from - self.sentAbove + i : end + i - self.sentAbove);
-			self.sent.push(key);
-			wave.put(i, self.items.valueOf(key));
+		i64 above = Math.min(from, self.waveSize - below);
+		i64 began = Clock.monotonicNanos();
+		self.wave = threads.start(self.items, isShown, from, end, above, below, self.seen);
+		self.takenBelow = 0;
+		self.takenAbove = 0;
+		if (above + below >= self.waveSize) {
+			i64 fitting = Math.satMul(above + below, COPY_NANOS) / Math.max(1, Clock.monotonicNanos() - began);
+			self.waveSize = Math.clamp(fitting, MOST_LOOK, self.waveSize * 2);
 		}
-		if (count == self.waveSize) {
-			i64 fitting = count * COPY_NANOS / Math.max(1, Clock.monotonicNanos() - began);
-			self.waveSize = Math.clamp(fitting / WAVE_PART * WAVE_PART, WAVE_PART, Math.min(WAVE, count * 2));
+	}
+
+	/// Shows what other threads have found beside the items that were looked at, for as long as there is time.
+	private void takeNews(i64 deadline) {
+		FilterWave<T>? wave = self.wave;
+		self.hasNews = false;
+		if (wave == null) {
+			return;
 		}
-		Run run = threads.run(() => wave.look(count), (_isDone) => {
-			@weak(self)?.take(wave);
-		});
-		run.whenDone((ended) => {
-			// The main thread looks at some of the same items next, so the reader gets the error, if there is one.
-			if (ended.error != "" && !ended.isCanceled) {
-				@weak(self)?.goOn();
+		wave.listen();
+		bool isBelow = true;
+		// It's over when neither side has anything.
+		for (i64 empty = 0; empty < 2; isBelow = !isBelow) {
+			empty = self.takeParts(wave, isBelow) ? 0 : empty + 1;
+			if (empty == 0 && Clock.monotonicNanos() >= deadline) {
+				self.callAgain();
+				break;
 			}
-		});
+		}
+		bool isDone = self.takenBelow == wave.partsBelow && self.takenAbove == wave.partsAbove;
+		if (isDone || self.hasFailed(wave, true) || self.hasFailed(wave, false)) {
+			// The main thread looks at the next items itself. If the function has failed, that gives the reader the error.
+			self.stopThreads();
+			self.isDue = true;
+		}
 	}
 
-	/// Shows what other threads have found, up to the first item that has changed or moved meanwhile.
-	private void take(FilterWave<T> wave) {
-		i64 count = self.sent.length;
-		i64 done = self.sentAbove;
-		i64 edge = self.items.find(self.first);
-		i64 above = self.rowsBefore(edge);
-		while (done < count && self.putPart(wave, done, Math.min(count, done + WAVE_PART))) {
-			done += WAVE_PART;
-		}
-		i64 left = self.sentAbove;
-		while (left > 0 && self.putPart(wave, Math.max(0, left - WAVE_PART), left)) {
-			left -= WAVE_PART;
-		}
-		wave.clear(count);
-		// The view asks for its next rows with the numbers that it knows, and those above it are more or fewer now.
-		i64 moved = self.rowsBefore(edge) - above;
-		self.begin += moved;
-		self.end += moved;
-		self.goOn();
+	private bool hasFailed(FilterWave<T> wave, bool isBelow) {
+		i64 part = isBelow ? self.takenBelow : self.takenAbove;
+		return part < (isBelow ? wave.partsBelow : wave.partsAbove) && wave.countOf(isBelow, part) == HAS_FAILED;
 	}
 
-	/// Shows the items of one part, unless they aren't those that are beside the ones that were looked at. They aren't when the view
-	/// has gone to another place meanwhile.
-	private bool putPart(FilterWave<T> wave, i64 from, i64 end) {
-		i64 place = self.items.find(self.sent[from]);
-		i64 after = place + end - from;
-		i64 first = self.items.find(self.first);
-		i64 last = self.items.find(self.last);
-		if (place < 0 || first < 0 || last < 0 || after > self.items.count() || place > last + 1 || after < first) {
+	/// Shows the next parts of one side that are done, at most `MOST_PARTS`. Returns false if there are none.
+	private bool takeParts(FilterWave<T> wave, bool isBelow) {
+		i64 next = isBelow ? self.takenBelow : self.takenAbove;
+		i64 parts = isBelow ? wave.partsBelow : wave.partsAbove;
+		i64 end = next;
+		while (end < Math.min(parts, next + MOST_PARTS) && wave.countOf(isBelow, end) > 0) {
+			end += 1;
+		}
+		if (end == next) {
 			return false;
 		}
 		self.found.clear();
-		for (i64 i = from; i < end; i += 1) {
-			Handle<T> key = self.items.at(place + i - from);
-			if (key != self.sent[i] || self.items.revisionOf(key) > self.sentRevision) {
-				return false;
-			}
-			if (wave.isShownAt(i)) {
-				self.found.push(key);
+		for (i64 i = 0; i < end - next; i += 1) {
+			wave.copyFound(isBelow, isBelow ? next + i : end - 1 - i, self.found);
+		}
+		i64 firstKey = wave.startOf(isBelow, isBelow ? next : end - 1);
+		i64 endKey = wave.endOf(isBelow, isBelow ? end - 1 : next);
+		if (wave.changeCount == self.changes.count) {
+			i64 before = isBelow ? wave.placeBelow - wave.above : wave.placeAbove;
+			self.putPlaces(before + firstKey, before + endKey);
+		} else {
+			self.putAmongChanges(wave, isBelow, firstKey, endKey);
+		}
+		self.takenBelow = isBelow ? end : self.takenBelow;
+		self.takenAbove = isBelow ? self.takenAbove : end;
+		return true;
+	}
+
+	/// Shows `found` for the places from one up to another, which are beside those that were looked at or among them.
+	private void putPlaces(i64 from, i64 end) {
+		self.putFound(from, end);
+		if (from < self.items.find(self.first)) {
+			self.first = self.items.at(from);
+		}
+		if (end - 1 > self.items.find(self.last)) {
+			self.last = self.items.at(end - 1);
+		}
+	}
+
+	/// The same when the list has changed since the threads got their items. The filter has answered for each item that changed, so those
+	/// stay as they are, and `found` is right for the others.
+	private void putAmongChanges(FilterWave<T> wave, bool isBelow, i64 firstKey, i64 endKey) {
+		// Up to the last of these items that is still as it was, or from the first one on.
+		i64 from = isBelow ? self.items.find(self.last) + 1 : self.items.find(self.first);
+		i64 end = from;
+		for (i64 i = 0; i < endKey - firstKey && from == end; i += 1) {
+			Handle<T> key = wave.keyAt(isBelow ? endKey - 1 - i : firstKey + i);
+			if (self.isAsSent(wave, key)) {
+				from = isBelow ? from : Math.min(from, self.items.find(key));
+				end = isBelow ? Math.max(end, self.items.find(key) + 1) : end;
 			}
 		}
-		self.putFound(place, after);
-		self.first = place < first ? self.sent[from] : self.first;
-		self.last = after > last + 1 ? self.sent[end - 1] : self.last;
-		return true;
+		if (from == end) {
+			return;
+		}
+		Vector<Handle<T>> all = self.merged;
+		all.clear();
+		i64 next = 0;
+		for (i64 place = from; place < end; place += 1) {
+			Handle<T> key = self.items.at(place);
+			while (next < self.found.length && (!self.isAsSent(wave, self.found[next]) || self.items.find(self.found[next]) < place)) {
+				next += 1;
+			}
+			if (self.isAsSent(wave, key) ? next < self.found.length && self.found[next] == key : self.rows.placeOf(key.slot) >= 0) {
+				all.push(key);
+			}
+		}
+		self.merged = self.found;
+		self.found = all;
+		self.putPlaces(from, end);
+	}
+
+	/// Whether an item is in the list and hasn't changed or moved since the threads got it.
+	private bool isAsSent(FilterWave<T> wave, Handle<T> key) {
+		return self.items.find(key) >= 0 && self.items.revisionOf(key) <= wave.revision;
 	}
 }
