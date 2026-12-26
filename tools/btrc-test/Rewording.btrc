@@ -1,0 +1,45 @@
+//! Rewording: writes the compiler's words into the comments of wrong programs, after a message has changed.
+
+import BtrcTest.{OwnFiles, WrongPrograms};
+import Library.System.{File, Path};
+
+/// Gives comments the compiler's new words, and returns the places that changed. It changes a line only if the line has as many errors as
+/// comments, with the same codes in the same order, and each comment that names a column has the right one. So an error that is new, that
+/// has gone or that is another one stays a failure, and somebody has to look at it.
+Vector<string> reword(string package, Vector<NamedError> named, Vector<string> reports) {
+	Vector<NamedError> reported = reports.map((text) => NamedError.reported(text)).filter((each) => each.line > 0);
+	Vector<string> changed = [];
+	for each in named {
+		if (each.line == 0 || changed.contains(each.place)) {
+			continue;
+		}
+		Vector<NamedError> comments = named.filter((other) => other.place == each.place);
+		Vector<NamedError> errors = reported.filter((other) => other.place == each.place);
+		errors.sortByKey((error) => error.column);
+		if (!haveOtherWords(comments, errors)) {
+			continue;
+		}
+		string folder = ownFolder(package, Path.parent(each.file).split("/").filter((part) => !part.isEmpty && part != "."));
+		string file = ownFile(folder, Path.fileName(each.file));
+		Vector<string> lines = File.readText(file).split("\n");
+		lines[each.line - 1] = NamedError.reworded(lines[each.line - 1], errors);
+		File.writeText(file, string.join(lines, "\n"));
+		changed.push(each.place);
+	}
+	return changed;
+}
+
+/// Whether a line's comments name the errors that it has, and only the words of one are others.
+bool haveOtherWords(Vector<NamedError> comments, Vector<NamedError> errors) {
+	bool isOther = false;
+	if (comments.length != errors.length) {
+		return false;
+	}
+	for (i64 i = 0; i < comments.length; i += 1) {
+		if (comments[i].code != errors[i].code || comments[i].column != 0 && comments[i].column != errors[i].column) {
+			return false;
+		}
+		isOther = isOther || comments[i].text != errors[i].text;
+	}
+	return isOther;
+}
