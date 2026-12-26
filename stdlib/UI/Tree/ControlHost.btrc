@@ -87,6 +87,7 @@ public class ControlHost {
 		self.sink = HostReconcileSink(backend);
 		self.pixels = State(backingScale);
 		self.look = SystemLook(backend, theme);
+		self.layout.barRoom = self.look.viewNow.barRoom;
 		self.motions.isReduced = backend.reducesMotion;
 	}
 
@@ -117,6 +118,12 @@ public class ControlHost {
 			self.motions.moveAtOnce();
 			self.look.mode = value;
 		}
+	}
+
+	/// Reads again how the system looks, for its colors, its room and its bars.
+	void readLook() {
+		self.look.readAgain();
+		self.layout.barRoom = self.look.viewNow.barRoom;
 	}
 
 	@inline @realtime public bool isQuiet { get => self.quietDepth > 0; }
