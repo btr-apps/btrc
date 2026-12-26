@@ -196,7 +196,8 @@ def c_source(run, root: str, name: str, flags: str):
 def compile_source(job: dict) -> bytes:
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         made, rule = Path(directory, "source.o"), Path(directory, "source.d")
-        done = toolchain.start([job["cc"], *job["flags"], "-MMD", "-MF", str(rule), "-c", job["path"], "-o", str(made)])
+        command = [*job["cc"], *job["flags"], "-MMD", "-MF", str(rule), "-c", job["path"], "-o", str(made)]
+        done = toolchain.start(command)
         if rule.is_file():
             read = re.findall(r"(?:[^\s\\]|\\.)+", rule.read_text().replace("\\\n", " ").partition(": ")[2])
             for each in (os.path.realpath(re.sub(r"\\(.)", r"\1", word)) for word in read):

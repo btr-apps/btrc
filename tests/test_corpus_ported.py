@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
@@ -344,7 +345,8 @@ void main() {
                 "\tConsole.print(r.length);\n"
                 "}\n"
             )
-            r_web = build(pkg, td / "store_web", target="web", jobs=2, check_only=True)
+            with real_headers.system("web", self):
+                r_web = build(pkg, td / "store_web", target="web", jobs=2, check_only=True)
             self.assertEqual(r_web.diagnostics, [], r_web.diagnostics)
             win_sdk = td / "win_sdk"
             (win_sdk / "usr" / "include").mkdir(parents=True)

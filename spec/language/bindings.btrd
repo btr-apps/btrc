@@ -56,11 +56,6 @@ Declaration externLocalHeader(String header);
 @extern @irreducible("@externProcessor(macro);")
 Declaration externProcessor(String macro);
 
-/// Stops the C compiler: only the headers of another `system` were there to read. The program can be checked, and to
-/// build it `$SDKROOT` has to name the SDK of the target.
-@extern @irreducible("@externHeadersOf(system);")
-Declaration externHeadersOf(String system);
-
 /// Declares the C structure `cType` with these `fields`, as an Objective-C header does that no C file can include. A
 /// file that has it from two modules takes the first, by the name `guard`. `limit` is `, 4` for a header that says
 /// `#pragma pack(4)`, and empty for one that says nothing.
@@ -579,7 +574,6 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
 	processor = "@externProcessor(\"{macro}\");",
-	otherSystem = "@externHeadersOf(\"{system}\");",
 	numberCheck = "@externNumberCheck(\"{c_type}\", {type});",
 	valueCheck = "@externValueCheck(\"{symbol}\", \"{value}\");",
 	variableCheck = "@externVariableCheck(\"{symbol}\", \"{c_type}\");",

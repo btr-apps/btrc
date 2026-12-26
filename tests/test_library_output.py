@@ -266,7 +266,7 @@ class LibraryOutput(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertRegex(said, r"^btrc-build: this C compiler makes no program for windows, only the C in .*"
                                r"/build/windows: .*error")
-        self.assertIn("BTRC_CC names another compiler", said)
+        self.assertIn('Zig has a compiler that does: BTRC_CC="zig cc -target x86_64-windows-gnu"', said)
         self.assertTrue(list((self.package / "build" / "windows").glob("*.c")))
 
 

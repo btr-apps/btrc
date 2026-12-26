@@ -57,6 +57,7 @@ class Stages(Annotations, Constants, Run):
         self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
         self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
         self.foreign = self.target.foreign or own != ""  # then `cc` may not make its programs
+        self.advice = self.target.compiler.format(processor=own or "".join(self.target.processors[:1]))
         self.stdlib = manifest.stdlib_packages()
         self.folders = {}  # each folder of a package as another one names it -> which one that is
         self.uses = packages.Graph(self).uses  # and package -> the folders of the packages that it uses

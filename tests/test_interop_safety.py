@@ -27,6 +27,11 @@ from btrc import bind_headers, build, conventions, loader, templates  # noqa: E4
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
     'header = ["box.h"]\n')
+FOR = {system: rf'{who} has a compiler that does: .*BTRC_CC="\S*{command}"' for system, who, command in (  # who has one for it
+    ("web", "Zig", "zig cc -target wasm32-wasi-musl"), ("windows", "Zig", "zig cc -target x86_64-windows-gnu"),
+    ("macos", "Xcode", "env -u DEVELOPER_DIR /usr/bin/xcrun --sdk macosx clang"),
+    ("ios", "Xcode", "env -u DEVELOPER_DIR /usr/bin/xcrun --sdk iphoneos clang"),
+    ("android", "The NDK", f"/prebuilt/{os.uname().sysname.lower()}-x86_64/bin/aarch64-linux-android28-clang"))}
 BOX_RULES = (
     "//! Box rules.\n\n@extends(c) @reader(c)\nconvention box;\n\n"
     '@map(pattern = "^Box\\\\s*\\\\*$", name = "BoxHandle", ownership = "unique", release = "box_close")\n'
@@ -890,29 +895,21 @@ class WhatTheCompilerSees(Interop):
                 self.assertNotIn("the headers were read for", said)
 
     def test_the_headers_of_another_system(self):
-        """Without the target's own SDK a program can be checked with the headers that are there, and isn't built."""
+        """They aren't read for this one, where a type or a number can be another. One error says what is missing, and it
+        comes before any that these headers would give in the program."""
         sdk = self.folder / "sdk" / "include"
         sdk.mkdir(parents=True)
-        (sdk / "features.h").write_text("#ifndef __linux__\n#error only for Linux\n#endif\n#define KIND 7\n")
-        (sdk / "kind.h").write_text("#include <features.h>\nint kind_of(int);\n")
-        entry = 'symbols = []\n[[native.bindings]]\nmodule = "App.Kinds"\nconventions = "posix"\nsdk-header = ["{}"]\nsymbols = ["{}"]\n'
-        program = "import App.Kinds;\n\nvoid main() {\n\tConsole.print(kind_of(1));\n}\n"
-        with mock.patch.dict(os.environ, SDKROOT=str(sdk.parent)):
-            for target in ("macos", "ios", "ipados", "windows", "android", "web"):
-                with self.subTest(target=target):
-                    about = f"(SDKROOT needs the SDK of {target}, and {sdk.parent} has the headers of linux)"
-                    made = self.package(entry.format("kind.h", "kind_of"), "", program, target=target)
-                    if made.executable or made.diagnostics:
-                        self.assertIn("only the headers of linux were there to read: SDKROOT needs the SDK of the target",
-                                      "\n".join(made.diagnostics))
-                    else:  # this computer has no compiler for the target, and another gets the C
-                        self.assertTrue(any("#error \"only the headers of linux" in Path(each).read_text() for each in made.outputs))
-                    self.assertEqual([], self.package(entry.format("kind.h", "kind_of"), "", program, target=target,
-                                                      check_only=True).diagnostics)
-                    for header, symbol, why in (("only_there.h", "one", "cannot locate sdk-header 'only_there.h'"),
-                                                ("kind.h", "kinds", "symbol 'kinds' not found in declared headers/sources")):
-                        said = self.package(entry.format(header, symbol), "", "import App.Kinds;\n\nvoid main() {}\n", target=target)
-                        self.assertIn(f"App.Kinds: {why} {about}", "\n".join(said.diagnostics))
+        (sdk / "features.h").write_text("#define KIND 7\nint kind_of(int);\n")
+        entry = "symbols = []\n" + "".join(f'[[native.bindings]]\nmodule = "App.{name}"\nconventions = "posix"\n'
+                                           'sdk-header = ["features.h"]\nsymbols = ["kind_of"]\n' for name in ("Kinds", "Others"))
+        program = "import App.Kinds;\n\nvoid main() {\n\tstring wrong = kind_of(1);\n}\n"
+        for root in (str(sdk.parent), ""):  # without one there are this computer's
+            for target in FOR.keys() - {"macos" if sys.platform == "darwin" else ""}:
+                with self.subTest(target=target, sdk=root), mock.patch.dict(os.environ, SDKROOT=root):
+                    said = self.package(entry, "", program, target=target, check_only=True).diagnostics
+                    self.assertEqual(1, len(said), said)
+                    self.assertRegex(said[0], rf"^btrc.toml: error E0147: the headers of {target} can't be read, because \S+ makes no programs "
+                                              rf"for it: .+\. {FOR[target]}$")
 
     def test_a_local_header_needs_no_sdk(self):
         """It's read with the macros of the target, also if the headers of another system are there."""

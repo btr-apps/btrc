@@ -101,6 +101,7 @@
 	"__clang_wide_literal_encoding__=\"UTF-32\"", "__gnu_linux__", "__linux", "__linux__", "__unix", "__unix__",
 	processor = "aarch64")
 @probe("#if !defined(__linux__) || defined(__ANDROID__)\n#error not Linux\n#endif\nint main(void) {\n\treturn 0;\n}\n",
+	compiler = "Zig has a compiler that does: BTRC_CC=\"zig cc -target {processor}-linux-gnu\"",
 	processor = "#ifndef __{processor}__\n#error not {processor}\n#endif\n")
 target linux;
 

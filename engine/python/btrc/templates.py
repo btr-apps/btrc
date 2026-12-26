@@ -143,7 +143,9 @@ class Target:
         self.probe, self.probe_ext = ("", "") if probe is None else (probe.text(), probe.named.get("extension") or "")
         if not isinstance(self.probe_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
-        self.processor_probe = str(probe.named.get("processor", "")) if probe is not None else ""
+        self.processor_probe, self.compiler = ("", "") if probe is None else (
+            str(probe.named.get(name, "")) for name in ("processor", "compiler"))
+        self.compiler = self.compiler.replace("{system}", meta.system().lower())
         self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():
