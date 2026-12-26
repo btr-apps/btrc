@@ -242,11 +242,19 @@ MemoryRange<u16>? winChildFolder(string? cwd) {
 	return cwd != null ? utf8ToWideNullTerminated(fullPath(cwd)) : null;
 }
 
+/// A process that isn't a child but ends with this program, and its job. Each has one of its own: a job that has a process already takes
+/// no other whose jobs so far are different ones, such as that of a terminal around this program.
+struct TakenProcess {
+	ProcessFacts process;
+	WinHandle job;
+}
+
 /// The job of the children that `Process.spawn` starts, and of what they start. Only this program has its handle, so Windows ends them all
 /// when this program ends in any way.
 class ProgramJob {
 	private static Mutex<ProgramJob> job = Mutex<ProgramJob>(ProgramJob());
 	@closes private WinOwnedHandle? owned = null;
+	private const Vector<TakenProcess> taken = [];
 
 	ProgramJob() {}
 
@@ -268,6 +276,51 @@ class ProgramJob {
 		return self.owned?.rawIfOpen();
 	}
 
+	/// Closes the jobs of the processes that have ended. What those have started goes on.
+	private void forgetEnded() {
+		for (i64 i = self.taken.length - 1; i >= 0; i -= 1) {
+			TakenProcess each = self.taken[i];
+			ProcessFacts? now = readProcessFacts(each.process.pid);
+			if (now == null || now.hasEnded || !(now == each.process)) {
+				self.taken.removeAt(i);
+				setWinJobEnd(each.job, endsProcesses = false);
+				CloseHandle(each.job);
+			}
+		}
+	}
+
+	private void add(ProcessFacts other) {
+		self.forgetEnded();
+		for each in self.taken {
+			if (each.process == other) {
+				return;
+			}
+		}
+		WinOwnedHandle process = openWinProcess(other.pid, u32(PROCESS_TERMINATE() | PROCESS_SET_QUOTA() | PROCESS_QUERY_INFORMATION()));
+		try {
+			WinHandle? children = self.owned?.rawIfOpen();
+			// What a child has started is in the job of the children already.
+			if (!(factsOf(process.raw(), other.pid) == other) || (children != null && IsProcessInJob(process.raw(), children) != 0)) {
+				return;
+			}
+			WinHandle job = CreateJobObjectW(null, null);
+			try {
+				setWinJobEnd(job, endsProcesses = true);
+				AssignProcessToJobObject(job, process.raw());
+				self.taken.push(TakenProcess(other, job));
+			} catch (PlatformError e) {
+				CloseHandle(job);
+				throw e;
+			}
+		} finally {
+			process.close();
+		}
+	}
+
+	static void take(ProcessFacts other) {
+		ProgramJob.job.lock().value.add(other);
+	}
+
 	static WinHandle? handle() {
 		try {
 			return ProgramJob.job.lock().value.opened();
@@ -278,20 +331,15 @@ class ProgramJob {
 }
 
 bool platformTakeProcess(ProcessFacts other) {
-	WinHandle? job = ProgramJob.handle();
-	if (job == null) {
-		return false;
-	}
-	WinOwnedHandle process = openWinProcess(other.pid, u32(PROCESS_TERMINATE() | PROCESS_SET_QUOTA() | PROCESS_QUERY_INFORMATION()));
 	try {
-		// A child of a child is in the job already.
-		if (factsOf(process.raw(), other.pid) == other && IsProcessInJob(process.raw(), job) == 0) {
-			AssignProcessToJobObject(job, process.raw());
+		ProgramJob.take(other);
+	} catch (PlatformError e) {
+		ProcessFacts? now = readProcessFacts(other.pid);
+		if (now != null && !now.hasEnded && now == other) {
+			throw e;
 		}
-		return true;
-	} finally {
-		process.close();
 	}
+	return true;
 }
 
 PlatformChildProcess platformSpawnProcess(ChildStart start) {

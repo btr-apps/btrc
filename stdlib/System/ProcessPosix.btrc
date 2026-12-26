@@ -255,6 +255,15 @@ PlatformChildProcess platformSpawnProcess(ChildStart start) {
 }
 
 bool platformTakeProcess(ProcessFacts other) {
+	try {
+		// Sends nothing, and only says whether this program may.
+		kill(other.pid, 0);
+	} catch (PlatformError e) {
+		if (e.code == i32(ESRCH())) {
+			return true;
+		}
+		throw e;
+	}
 	return ChildGuard.take(other);
 }
 

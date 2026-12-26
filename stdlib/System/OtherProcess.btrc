@@ -50,7 +50,7 @@ public class OtherProcess {
 	/// child. A debugger asks for this, whose program is the child of another process. Returns false where nothing sees to that: in a
 	/// library that another program has loaded.
 	///
-	/// Throws if the system doesn't let this program see to it, such as on Windows if the process is in a job of another program's.
+	/// Throws `ErrorKind.PermissionDenied` if this program may not end the process, as with most processes of another user.
 	public bool endWithThisProgram() {
 		return platformTakeProcess(self.seen);
 	}
