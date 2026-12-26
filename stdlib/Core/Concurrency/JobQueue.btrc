@@ -1,7 +1,7 @@
 //! JobQueue: jobs that the pool's threads do in the background, the most urgent first.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, JobMark};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
@@ -74,7 +74,8 @@ public class JobGroup {
 	/// How many jobs have ended with an error.
 	@noThrow @realtime @send @range(min = 0) public i64 failedCount { get => Math.max(0, self.counted(FAILED)); }
 
-	/// How many jobs didn't start: they were stale, were taken back, or still waited when their queue was closed.
+	/// How many jobs didn't start or didn't come to their end, because nobody wanted them any more: they were stale, were taken back, or
+	/// still waited when their queue was closed. Those that ended with a `CanceledError` count here, and not as done.
 	@noThrow @realtime @send @range(min = 0) public i64 droppedCount { get => Math.max(0, self.counted(DROPPED)); }
 
 	/// The generation that a lane is in. The first one is 1. A lane that isn't there is in none, which is 0.
@@ -85,8 +86,13 @@ public class JobGroup {
 		return Memory.atomicLoad(Memory.read(self.generations.start, lane), i32(MemoryOrder.Acquire)) + 1;
 	}
 
+	/// Where the generation of a lane that is there is counted, for a `JobMark`.
+	@inline @noThrow @realtime @send Address<AtomicCell<i64>> laneOf(i64 lane) {
+		return Memory.offset(self.generations.start, lane);
+	}
+
 	/// Makes every job stale that a lane has so far, and returns its new generation. A stale job that waits is dropped when
-	/// its turn comes, and one that runs can ask whether it is stale.
+	/// its turn comes, and one that runs ends at its next `Thread.giveWay`.
 	@noThrow @realtime @send public i64 startGeneration(i64 lane) {
 		if (lane < 0 || lane >= self.generations.count) {
 			return 0;
@@ -123,8 +129,8 @@ public struct RunningJob {
 		self.generation = generation;
 	}
 
-	/// Whether its lane has started a newer generation, so that nobody needs the result any more. A long job asks this now
-	/// and then, and ends early.
+	/// Whether its lane has started a newer generation, so that nobody needs the result any more. A long job calls `Thread.giveWay` now
+	/// and then, which ends it in that case.
 	@noThrow @realtime @send public bool isStale { get => self.group.generation(self.lane) != self.generation; }
 }
 
@@ -560,18 +566,25 @@ class JobSlots<T> implements IJobSource {
 	/// The slot is free again before the job runs, so a job can give new ones even if the queue was full.
 	@noThrow @blocking(threadWait) @send private void runSlot(i64 slot) {
 		T job = Memory.take(self.values.start, slot);
-		RunningJob running = RunningJob(self.group, self.cellOf(slot, LANE), self.cellOf(slot, GENERATION) & GENERATION_MASK);
+		i64 lane = self.cellOf(slot, LANE);
+		i64 priority = self.wordOf(slot, HEAP_SCORE) / PRIORITY_DISTANCES;
+		RunningJob running = RunningJob(self.group, lane, self.cellOf(slot, GENERATION) & GENERATION_MASK);
 		self.giveSlot(slot);
 		if (running.isStale) {
 			self.group.count(DROPPED, 1);
 			return;
 		}
+		JobMark before = Pool.ready().beginJob(self.group.laneOf(lane), running.generation - 1, priority);
+		bool isDropped = false;
 		try {
 			self.handler(job, running);
+		} catch (CanceledError unwanted) {
+			isDropped = true;
 		} catch (IError ignored) {
 			self.group.count(FAILED, 1);
 		}
-		self.group.count(DONE, 1);
+		Pool.ready().endJob(before);
+		self.group.count(isDropped ? DROPPED : DONE, 1);
 	}
 
 	/// Takes no more jobs and drops those that wait. This never waits for another thread, so a queue can end anywhere.
@@ -588,10 +601,11 @@ class JobSlots<T> implements IJobSource {
 		Thread.wake(self.state, true);
 	}
 
-	/// Waits until no job of the closed queue runs, unless this thread is in one.
+	/// Waits until no job of the closed queue runs, unless this thread is in one or can't wait.
 	@noThrow @blocking(threadWait) @send void waitForEnd() {
-		while (Memory.atomicLoad(self.state, i32(MemoryOrder.Acquire)) == QUEUE_CLOSING && !Pool.ready().isInJobOf(self.place)) {
-			Thread.wait(self.state, QUEUE_CLOSING, I64_MAX);
+		i64 left = I64_MAX;
+		while (left >= 0 && Memory.atomicLoad(self.state, i32(MemoryOrder.Acquire)) == QUEUE_CLOSING && !Pool.ready().isInJobOf(self.place)) {
+			left = Thread.wait(self.state, QUEUE_CLOSING, I64_MAX);
 		}
 	}
 
@@ -721,8 +735,10 @@ public class JobQueue<T> extends UnstartedJobQueue<T> {
 
 /// Does the most urgent job of all queues on the calling thread, and returns false if there is none.
 ///
-/// On a system without threads nobody else does it, so a program calls this when it has time, such as after a frame.
-/// Elsewhere it is there for a thread that has nothing better to do.
-@blocking(threadWait) @allocates public bool runNextJob() {
-	return Pool.ofProgram().runNext();
+/// In a page with one thread nobody else does it, so a program calls this when it has time, such as after a frame. The job stops at a
+/// `Thread.giveWay` when `deadline` has come, on the clock of `Clock.monotonicNanos`, and a later call lets it go on. It begins only if one
+/// as long as the last ones would stop or end in time. Elsewhere this is there for a thread that has nothing better to do, and the deadline
+/// has no meaning.
+@blocking(spawn, threadWait) @allocates public bool runNextJob(i64 deadline = I64_MAX) {
+	return Pool.ofProgram().runNext(deadline);
 }

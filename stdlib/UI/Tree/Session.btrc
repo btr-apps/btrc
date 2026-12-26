@@ -29,8 +29,6 @@ const f64 KEY_SCROLL = 40.0;
 const f64 NANOS_PER_SECOND = 1.0e9;
 /// How long a window that closes waits for the commands that still work in the background.
 const i64 CLOSING_NANOS = 5000000000;
-/// Each frame takes one part in so many off the length that a job is expected to have.
-const i64 JOB_LENGTH_FADE = 8;
 
 /// Backend-agnostic UI session (`@closes`, `IUIDriverTarget`) wiring `ControlHost`, `Commands`,
 /// `Keymap` and `GestureRecognizer`.
@@ -60,8 +58,6 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Whether it closes or is closed, so that no dialog can tell of an error any more.
 	private bool isClosing = false;
 	bool hasThreads = Runtime.hasThreads();
-	/// How long a job is expected to run on this thread.
-	i64 jobNanos = 0;
 	/// Whether the backend has been asked for a frame that hasn't come, and whether one is made now.
 	private bool isAsked = false;
 	private bool isInFrame = false;
@@ -334,19 +330,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return self.sync();
 	}
 
-	/// Does the jobs that wait until `deadline`. A job only begins if one as long as the last ones would end in time. What is
-	/// known about their length fades with each call, so a long job gets its turn after some. Returns whether jobs are left.
+	/// Does the jobs that wait until `deadline`, as `runNextJob` does. Returns whether jobs are left.
 	///
 	/// Only a system without threads needs it. There the backend calls it after the picture is painted, or while the window rests, with
 	/// the display's next refresh as the deadline.
 	public bool runJobs(i64 deadline) {
-		self.jobNanos -= self.jobNanos / JOB_LENGTH_FADE;
-		i64 now = Clock.monotonicNanos();
-		while (now + self.jobNanos < deadline && runNextJob()) {
-			i64 end = Clock.monotonicNanos();
-			self.jobNanos = Math.max(self.jobNanos, end - now);
-			now = end;
-		}
+		while (runNextJob(deadline)) {}
 		return MainThread.hasJobs();
 	}
 

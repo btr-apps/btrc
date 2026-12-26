@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from tests import web_chrome  # noqa: E402
-from tests.test_web_page import PageTest  # noqa: E402
+from tests.test_web_page import CANNOT_SUSPEND, PageTest  # noqa: E402
 
 SETTINGS = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.UI.View.{UI, View, Window};
@@ -237,6 +237,64 @@ void main() {
 	}, theme = lookOf(look.value));
 }
 """
+
+
+# Jobs that take long, while the page shows pictures and hears of clicks.
+LONG_WORK = """import Library.Commands.Commands;
+import Library.Core.Concurrency.{JobQueue, Parallel, Thread};
+import Library.Core.Time.Clock;
+import Library.UI.View.{UI, Window};
+
+/// Says when a job has let go of all that it had.
+class Ends {
+	private const string line;
+	Ends(string name) { self.line = f"{name} ends"; }
+	~Ends() { Console.print(self.line); }
+}
+
+/// Works for about so many milliseconds, a fifth of one at a time.
+@send void work(i64 millis, bool isLoop) {
+	@send Function<void(i64)> piece = (_number) => {
+		i64 end = Clock.monotonicNanos() + 200000;
+		while (Clock.monotonicNanos() < end) {}
+	};
+	if (isLoop) {
+		Parallel.forRange(0, millis * 5, piece);
+		return;
+	}
+	for (i64 i = 0; i < millis * 5; i += 1) {
+		piece(i);
+		Thread.giveWay();
+	}
+}
+
+void main() {
+	JobGroup group = JobGroup(8, 2);
+	JobQueue<string> jobs = JobQueue<string>(group, 8, (string name, RunningJob running) => {
+		Ends owner = Ends(name);
+		Console.print(f"{name} begins");
+		work(name == "short" ? 1 : 1500, name == "loop");
+		if (name == "bad") { throw StateError("broken"); }
+		Console.print(f"{name} is done");
+	});
+	UI.run((commands) => {
+		return [UI.window("Work", 420, 300).body(UI.column([
+			UI.button(commands.action("long", "Long", () => { jobs.add("long", JobPriority.Background); })),
+			UI.button(commands.action("loop", "Loop", () => { jobs.add("loop", JobPriority.Background); })),
+			UI.button(commands.action("bad", "Bad", () => { jobs.add("bad", JobPriority.Background); })),
+			UI.button(commands.action("visible", "Visible", () => { jobs.add("visible", JobPriority.Visible); })),
+			UI.button(commands.action("short", "Short", () => { jobs.add("short", JobPriority.Critical); })),
+			UI.button(commands.action("unwanted", "Unwanted", () => { jobs.add("unwanted", JobPriority.Background, 0, 1); })),
+			UI.button(commands.action("stop", "Stop", () => { group.startGeneration(1); })),
+			UI.button(commands.action("count", "Count", () => { Console.print(f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}"); })),
+		]))];
+	});
+}
+"""
+
+# Notes how long the page shows no new picture.
+PICTURES = """window.pictures = []; { let last = 0; const next = (time) => { pictures.push(last ? time - last : 0); last = time; requestAnimationFrame(next); };
+    requestAnimationFrame(next); }"""
 
 
 # The controls that aren't as large as the browser makes them, or don't lie in the box of a section.
@@ -634,6 +692,47 @@ class UIWebTest(WindowTest):
         browser.wait(0.5)
         browser.key("h", "KeyH", 72, modifiers=2)
         self.says(browser, "said: hello")
+
+    def lines_with(self, browser: web_chrome.Browser, count: int) -> list[str]:
+        browser.wait_lines(count)
+        lines = list(browser.lines)
+        browser.lines.clear()
+        return lines
+
+    def test_a_page_shows_pictures_and_hears_of_clicks_while_a_long_job_runs(self):
+        """It has one thread, on which the job stops for each picture. A browser that can't suspend it runs it to its end first."""
+        program = self.program("Work", LONG_WORK, "Library.Commands", "Library.UI")
+        for can_suspend in (True, False):
+            with self.subTest(can_suspend=can_suspend):
+                browser = self.open(program, script=PICTURES + ("" if can_suspend else CANNOT_SUSPEND))
+                browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+                for name in ("Long", "Loop"):
+                    browser.ask("pictures.length = 0")
+                    self.press(browser, name)
+                    self.assertEqual(self.lines_with(browser, 3), [f"{name.lower()} {what}" for what in ("begins", "is done", "ends")], browser.told())
+                    seen = browser.ask("pictures.length")
+                    print(f"{name}, {can_suspend}: {seen} pictures, the longest wait {browser.ask('Math.max(...pictures)'):.0f} ms", file=sys.stderr)
+                    if can_suspend:
+                        self.assertGreater(seen, 15)
+        self.assertEqual(browser.errors, [])
+
+    def test_urgent_jobs_begin_while_long_ones_wait_and_a_job_ends_in_the_middle(self):
+        browser = self.window("Work", LONG_WORK)
+        self.press(browser, "Long")
+        self.assertEqual(self.lines_with(browser, 1), ["long begins"])
+        self.press(browser, "Visible")
+        self.assertEqual(self.lines_with(browser, 1), ["visible begins"])
+        self.press(browser, "Short")
+        self.assertEqual(self.lines_with(browser, 7), ["short begins", "short is done", "short ends", "visible is done", "visible ends", "long is done", "long ends"])
+        self.press(browser, "Unwanted")
+        self.assertEqual(self.lines_with(browser, 1), ["unwanted begins"])
+        self.press(browser, "Stop")
+        self.assertEqual(self.lines_with(browser, 1), ["unwanted ends"])
+        self.press(browser, "Bad")
+        self.assertEqual(self.lines_with(browser, 2), ["bad begins", "bad ends"])
+        self.press(browser, "Count")
+        self.assertEqual(self.lines_with(browser, 1), ["done 4, failed 1, dropped 1"])
+        self.assertEqual(browser.errors, [])
 
 
 if __name__ == "__main__":

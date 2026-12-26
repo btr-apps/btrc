@@ -1,0 +1,34 @@
+//! A file that a job writes is whole, also when nobody wants the job any more.
+
+import Library.Core.Concurrency.{JobQueue, Thread};
+import Library.System.{Directory, File, Path};
+import Library.Testing.{Expect, Test};
+
+@test void aFileIsWrittenToItsEnd() {
+	Test.needs(TestNeed.Folders);
+	string root = Directory.makeTempDir("btrc_job_");
+	string path = Path.join(root, "whole");
+	JobGroup group = JobGroup();
+	JobQueue<string> jobs = JobQueue<string>(group, 1, (string path, RunningJob running) => {
+		File file = File.openWrite(path);
+		try {
+			for (i64 part = 0; part < 100; part += 1) {
+				if (part == 10) { group.startGeneration(0); }
+				file.writeAll("0123456789".toBytes());
+				Thread.giveWay();
+			}
+		} finally {
+			file.close();
+		}
+		Expect.isTrue(running.isStale);
+		Thread.giveWay();
+		File.writeText(f"{path}.after", "nobody wanted this");
+	});
+	jobs.add(path);
+	while (group.doneCount + group.droppedCount == 0) { runNextJob(); }
+	jobs.close();
+	Expect.equal(File.readBytes(path).length, 1000);
+	Expect.equal(group.droppedCount, 1);
+	Expect.isFalse(File.exists(f"{path}.after"));
+	Directory.removeAll(root);
+}

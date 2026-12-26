@@ -2,10 +2,10 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Task;
-import Library.Core.Concurrency.{Atomic, JobQueue, Mutex, Parallel};
+import Library.Core.Concurrency.{Atomic, JobMark, JobQueue, Mutex, Parallel, Progress, Thread};
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
-import Library.Testing.Test;
+import Library.Testing.{Expect, Test};
 
 class Ends {
 	Atomic<i64> ends;
@@ -388,4 +388,137 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
             all[500].close();
             all.push(more());
             Console.print(all.length);
+}
+
+/// Does one job of `rows` rows, which nobody wants any more from row `end` on, and returns what the group counts of it then.
+string countsOf(i64 rows, i64 end, @send Function<void(i64)> doRow) {
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		for (i64 row = 0; row < rows; row += 1) {
+			if (row == end) { group.startGeneration(0); }
+			doRow(row);
+			Thread.giveWay();
+		}
+	});
+	jobs.add(1);
+	while (group.doneCount + group.droppedCount == 0) { runNextJob(); }
+	jobs.close();
+	return f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}";
+}
+
+@test void aJobThatNobodyWantsEndsWhereItGivesWay() {
+	Atomic<i64> rows = Atomic<i64>(0);
+	Atomic<i64> ends = Atomic<i64>(0);
+	Expect.equal(countsOf(1000, 3, (_row) => {
+		Ends owner = Ends(ends);
+		rows.add(1);
+	}), "done 0, failed 0, dropped 1");
+	Expect.equal(rows.get(), 4);
+	Expect.equal(ends.get(), 4);
+	Expect.equal(countsOf(5, 9, (_row) => { rows.add(1); }), "done 1, failed 0, dropped 0");
+	Expect.equal(rows.get(), 9);
+	// Outside a job there is nothing to end.
+	Thread.giveWay();
+}
+
+/// What cleans up after the job can give way too.
+@test void aJobIsEndedOnlyOnce() {
+	Atomic<i64> cleaned = Atomic<i64>(0);
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		try {
+			group.startGeneration(0);
+			Thread.giveWay();
+			cleaned.add(1000);
+		} finally {
+			for (i64 i = 0; i < 5; i += 1) {
+				Thread.giveWay();
+				Parallel.forRange(0, 10, (_part) => { cleaned.add(1); });
+			}
+		}
+	});
+	jobs.add(1);
+	while (group.droppedCount == 0) { runNextJob(); }
+	Expect.equal(cleaned.get(), 50);
+}
+
+@test void aLoopOfAJobThatNobodyWantsLeavesItemsOut() {
+	Atomic<i64> begun = Atomic<i64>(0);
+	Atomic<i64> ended = Atomic<i64>(0);
+	Atomic<i64> after = Atomic<i64>(0);
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 count, RunningJob running) => {
+		Parallel.forRange(0, count, (i64 item) => {
+			begun.add(1);
+			if (item == 0) { group.startGeneration(0); }
+			while (!running.isStale && Runtime.hasThreads()) {}
+			Parallel.forRange(0, 3, (_part) => { Thread.giveWay(); });
+			ended.add(1);
+		});
+		after.add(1);
+	});
+	jobs.add(100000);
+	while (group.droppedCount == 0) { runNextJob(); }
+	i64 last = begun.get();
+	Expect.isTrue(last < 100000);
+	Expect.equal(ended.get(), 0);
+	Expect.equal(after.get(), 0);
+	Expect.equal(group.failedCount, 0);
+	// No thread does an item once the job has ended, because the loop's list can be gone.
+	Clock.sleepMillis(5);
+	Expect.equal(begun.get(), last);
+}
+
+@test void theErrorOfAnItemComesBeforeTheEndOfTheJob() {
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		Parallel.forRange(0, 1000, (i64 item) => {
+			if (item == 0) {
+				group.startGeneration(0);
+				throw StateError("broken");
+			}
+			Thread.giveWay();
+		});
+	});
+	jobs.add(1);
+	while (group.doneCount + group.droppedCount == 0) { runNextJob(); }
+	Expect.equal(f"failed {group.failedCount}, dropped {group.droppedCount}", "failed 1, dropped 0");
+}
+
+@test void aJobThatHoldsItselfComesToItsEnd() {
+	Atomic<i64> rows = Atomic<i64>(0);
+	Expect.equal(countsOf(1, 0, (_row) => {
+		JobHold hold = JobHold();
+		Parallel.forRange(0, 1000, (_item) => { Thread.giveWay(); rows.add(1); });
+		Expect.equal(rows.get(), 1000);
+		hold.release();
+		Thread.giveWay();
+		rows.add(1);
+	}), "done 0, failed 0, dropped 1");
+	Expect.equal(rows.get(), 1000);
+}
+
+/// Only its own job is held by a `JobHold`, also when a later one lets go of it.
+@test void aJobHoldOfAnEarlierJobDoesNothing() {
+	Mutex<Vector<JobHold>> kept = Mutex<Vector<JobHold>>([]);
+	Expect.equal(countsOf(1, 9, (_row) => { kept.lock().value.push(JobHold()); }), "done 1, failed 0, dropped 0");
+	Atomic<i64> rows = Atomic<i64>(0);
+	Expect.equal(countsOf(3, 0, (_row) => {
+		JobHold own = JobHold();
+		MutexGuard<Vector<JobHold>> early = kept.lock();
+		for (i64 i = 0; i < early.value.length; i += 1) { early.value[i].release(); }
+		early.unlock();
+		Thread.giveWay();
+		rows.add(1);
+		own.release();
+	}), "done 0, failed 0, dropped 1");
+	Expect.equal(rows.get(), 1);
+}
+
+@test void workThatIsCanceledCountsAsDropped() {
+	Progress progress = Progress((_share) => {});
+	Expect.equal(countsOf(5, 9, (i64 row) => {
+		if (row == 2) { progress.cancel(); }
+		progress.report(0.5);
+	}), "done 0, failed 0, dropped 1");
 }
