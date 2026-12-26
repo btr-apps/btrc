@@ -22,11 +22,10 @@ from btrc.build import packed  # noqa: E402
 from btrc.run import BuildError  # noqa: E402
 from btrc.store import Store, write  # noqa: E402
 
-GREET = """import Library.System.File;
-import Words.Greeting;
+GREET = """import Words.Greeting;
 
 i32 main(Vector<string> args) {
-	File.writeText(args[2], greeting(File.readText(args[1])));
+	Console.print(greeting(args[1]));
 	return 0;
 }
 """
@@ -71,7 +70,7 @@ class Tools(unittest.TestCase):
             os.environ.pop(each, None)
         self.write("words/btrc.toml", '[package]\nname = "Words"\nstdlib = ["Library.Core"]\n')
         self.words("Hello")
-        self.write("greet/btrc.toml", '[package]\nname = "Greet"\nstdlib = ["Library.Core", "Library.System"]\n\n'
+        self.write("greet/btrc.toml", '[package]\nname = "Greet"\nstdlib = ["Library.Core"]\n\n'
                                       '[dependencies]\nWords = { path = "../words" }\n')
         self.write("greet/Main.btrc", GREET)
         changed = mock.patch.object(tools, "FOLDER", str(self.tools))
@@ -88,9 +87,7 @@ class Tools(unittest.TestCase):
 
     def greets(self, expected: str) -> str:
         program = tools.tool(self.store, "greet")
-        (self.root / "in").write_text("Ada")
-        subprocess.run([program, self.root / "in", self.root / "out"], check=True, timeout=60)
-        self.assertEqual((self.root / "out").read_text(), expected)
+        self.assertEqual(subprocess.check_output([program, "Ada"], text=True, timeout=60), expected + "\n")
         return program
 
     def test_a_tool_is_built_once_and_again_when_a_file_of_it_changes(self):
@@ -111,14 +108,17 @@ class Tools(unittest.TestCase):
             self.greets("Hello, Ada")
 
     def test_what_is_wrong_with_a_tool_is_said_with_its_name(self):
-        self.write("greet/Main.btrc", GREET.replace("args[2]", "args.other"))
-        with self.assertRaisesRegex(BuildError, r"(?s)tools/greet can't be built:.*Main\.btrc:5.*'other'"):
+        self.write("greet/Main.btrc", GREET.replace("args[1]", "args.other"))
+        with self.assertRaisesRegex(BuildError, r"(?s)tools/greet can't be built:.*Main\.btrc:4.*'other'"):
             tools.tool(self.store, "greet")
 
-    def test_a_tool_needs_no_tool(self):
-        with mock.patch.dict(os.environ, {"BTRC_TOOL": "greet"}), self.assertRaisesRegex(
-                BuildError, "tools/greet can't be built from a package that needs tools/other"):
-            tools.tool(self.store, "other")
+    def test_a_tool_that_needs_itself_is_an_error(self):
+        """A tool can need others while it's built: one with Library.System has headers, which tools/header-reader reads."""
+        with mock.patch.dict(os.environ, {"BTRC_TOOL": "greet other"}), self.assertRaisesRegex(
+                BuildError, "tools/other can't be built from a package that needs tools/greet"):
+            tools.tool(self.store, "greet")
+        with mock.patch.dict(os.environ, {"BTRC_TOOL": "other"}):
+            self.greets("Hello, Ada")
 
     def test_the_store_keeps_a_tool_that_is_used(self):
         used, day = tools.tool(self.store, "greet"), 86400

@@ -170,8 +170,8 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
             folders += bind_headers.sdk_flags(compiler, job["cc"], system == (other or target))
         try:
             made = bind_headers.read_files(
-                replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted, named, sources, type_ranges,
-                bool_type, statements)
+                replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted, named, sources,
+                type_ranges, bool_type, statements)
             for source in sources if job.get("inside") else ():
                 stays_inside(source, job["inside"])
             return made
@@ -208,7 +208,7 @@ def note_files(source: bind_headers.Source, own: list[Path], names: list[str], s
         seen[0][path] = digest(text)
         asks = bind_headers.NAMED if any(path.is_relative_to(each) for each in own) else bind_headers.ASKED
         asked |= {(path.parent, name.decode(errors="replace")) for name in asks.findall(text)}
-    for near, name in asked:
+    for near, name in sorted(asked, key=str):  # so that a job gives the same bytes each time
         head, _, rest = name.partition("/")
         for folder, framework in [(near, False)] * (near is not None) + folders:
             place = folder / f"{head}.framework" / "Headers" / rest if framework else folder / name
@@ -216,13 +216,18 @@ def note_files(source: bind_headers.Source, own: list[Path], names: list[str], s
                 seen[1][place] = None
 
 
-def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
+def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str], module="") -> list[bind_headers.Rows]:
     """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
-    names, and the types that they need. No package that a tool is built from has a binding of such a file."""
+    names, and the types that they need, or the files of a package with this name, each with its text."""
     wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
-              "threads": conv.rules_of("thread")}
-    return RawUnit(*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", json.dumps(wanted).encode(), *(
-        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))))
+              "threads": conv.rules_of("thread"), "module": module}
+    return [*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", json.dumps(wanted).encode(), *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes()))))]
+
+
+def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
+    """The declarations in such files. No package that a tool is built from has a binding of one."""
+    return RawUnit(*ask_reader(conv, names, paths))
 
 
 def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
@@ -343,7 +348,7 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
         reads = {path: run.stamps.get(path) for path in paths}
-        res = json.loads((yield Job("bind", mod_name, jobs.bind, job, bkey, process=True, reads=reads)))
+        res = json.loads((yield Job("bind", mod_name, jobs.bind, job, bkey, reads=reads)))
         run.stamp([*res["files"], *res["absent"]])
         last, found = found, (yield [("file", p) for p in [*res["files"], *res["absent"]]])
         if found == [*res["files"].values(), *(None for _ in res["absent"])]:

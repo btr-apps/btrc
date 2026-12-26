@@ -1,5 +1,5 @@
-"""What the C and Objective-C headers of a binding declare. The C compiler that builds the program preprocesses them, and
-tools/header-reader reads the text that it gives."""
+"""What the C and Objective-C headers of a binding declare. The C compiler that builds the program preprocesses them,
+and tools/header-reader reads the text that it gives."""
 
 import json
 import os
@@ -121,13 +121,13 @@ def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:
 
 
 class Source:
-    """What the compiler makes of `text`, the start of a C file. `names` are macros whose values are asked for. `folders`
-    are where the compiler looks for a header, each with whether it has frameworks, and `error` is its first one. The
-    tool says what is in `files`, and in `included`: each header as the compiler names it, after the one that includes
-    it."""
+    """What the compiler makes of `text`, the start of a C file. `names` are macros whose values are asked for.
+    `folders` are where the compiler looks for a header, each with whether it has frameworks, and `error` is its first
+    one. The tool says what is in `files`, and in `included`: each header as the compiler names it, after the one that
+    includes it."""
 
     def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c"):
-        ends, self.included, self.files = "".join(f'"{VALUES}:{name}" {name}\n' for name in names), [], set()
+        ends, self.included, self.files = "".join(f'"{VALUES}:{name}" {name}\n' for name in names), [], []
         whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n' + (f'#line 1 "{VALUES}"\n{ends}' if ends else "")
         ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole.encode(),
                              env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/")
@@ -144,7 +144,7 @@ class Source:
 def request(conv: Convention, ranges: dict[str, tuple[int, int]], bool_type: str, **more) -> bytes:
     """What the tool has to know of a convention."""
     return json.dumps({
-        "syntax": conv.syntax, "types": conv.type_maps, "modes": conv.rules_of("mode"), "bool": bool_type,
+        "syntax": conv.syntax, "types": conv.type_maps, "modes": conv.rules_of("mode"), "flag": bool_type,
         "texts": conv.rules_of("const_macro"), "ranges": {
             name: [low < 0, (high - low).bit_length()] for name, (low, high) in ranges.items()}, **more}).encode()
 
@@ -173,7 +173,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
 
     def read(*sources: Source) -> tuple[dict, list]:
         # The tool itself uses functions of C, and it can't read their declarations before it's built.
-        if os.environ.get("BTRC_TOOL") and (known := Path(files[0][2]).with_suffix(".rows")).is_file():
+        if stands_here and os.environ.get("BTRC_TOOL") and (known := Path(files[0][2]).with_suffix(".rows")).is_file():
             macros = re.findall(r"(?m)^#define (\w+)", sources[0].text.decode())
             return {"included": [[]], "macros": macros}, [known.read_bytes()]
         found, *kinds = ask(conv, "header-reader", asked, *(each.text for each in sources))
@@ -181,7 +181,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         for each, included in zip(sources, found["included"]):
             real = {path: Path(path).resolve() for pair in included for path in pair if path}
             each.included = [(real.get(by), os.path.normpath(path)) for by, path in included]
-            each.files = {real[path] for _, path in included}
+            each.files = [*dict.fromkeys(real[path] for _, path in included)]
         return found, kinds
 
     asked = request(conv, ranges, bool_type, header="", stated=statements is not None, divided=not is_c)

@@ -8,15 +8,19 @@ The macros that a system's own headers define, such as WINAPI, have the definiti
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
 from dataclasses import replace
-from functools import cache, partial
+from functools import cache
+from pathlib import Path
 
 import real_headers
+import shared_tools  # noqa: F401
 
-from btrc import bind_c, bind_eval, bind_pp, bind_scan
+from btrc import bind_headers, loader
+from btrc.conventions import Convention, RawUnit
 
 MACROS = {
     "API_AVAILABLE(...)": "__attribute__((availability(macos,introduced=10.15)))",
@@ -61,11 +65,52 @@ OWN = {name: "__attribute__((__deprecated__))" for name in (
 DEFINED = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.MULTILINE)
 
 
-def eval_int(expr: str, known: dict, cast_types=frozenset(), cast_ranges=None, drop_quals=frozenset()) -> int | None:
-    """The value of a constant expression of C, without its type."""
-    found = bind_eval.eval_int_typed(expr, known, cast_types, cast_ranges, drop_quals)
-    return None if found is None else found[0]
+MOST_TOKENS = 1 << 16  # of a macro whose value the tool works out
+# The words by which a header is one of Objective-C.
+OBJC = "objc_interface", "objc_protocol", "objc_class_fwd"
+TOKEN = re.compile(  # C11 6.4, where a number is any run that starts like one, as the `10_15` of `__MAC_##version`
+    r'@[A-Za-z_]\w*|[A-Za-z_]\w*|\.?[0-9](?:[eEpP][+-]|[\w.])*|'
+    r'"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|\'(?:\\[^\n]|[^\'\\\n])*(?:\'|\\?(?:\n|$))|'
+    r'\.\.\.|\#\#|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
+OUTPUT = re.compile(r"(?m)^[ \t]*#.*$\n?")
 
+
+def tokens(source: bind_headers.Source) -> list[str]:
+    """The tokens of C that the compiler gives for a source."""
+    text = source.text.decode(errors="replace").partition(f'# 1 "{bind_headers.VALUES}"')[0]
+    return TOKEN.findall(OUTPUT.sub("", text))
+
+
+def macros(source: bind_headers.Source) -> dict[str, tuple[list[str] | None, str]]:
+    """The macros at the end of a source, each with its parameters and its body."""
+    found: dict[str, tuple[list[str] | None, str]] = {}
+    for change, name, is_call, parameters, body in re.findall(
+            r"(?m)^#(define|undef) (\w+)(\(([^)]*)\))? ?(.*)$", source.text.decode(errors="replace")):
+        found.pop(name, None)
+        if change == "define":
+            found[name] = parameters.split(",") if is_call else None, body
+    return found
+
+
+def ask(convention: Convention, request: bytes, *texts: bytes) -> list[bytes]:
+    return bind_headers.ask(replace(convention, store=os.environ["BTRC_TOOL_STORE"]), "header-reader", request, *texts)
+
+
+def eval_int(convention: Convention, expr: str, type_ranges: dict | None = None, long_bits: int = 0) -> int | None:
+    """The value of a constant expression of C, without its type. `long` has the width that the convention gives it for
+    `type_ranges`, or `long_bits`, or no known one."""
+    if long_bits:
+        of_long = {"unsigned long": {"to": "number"}, "long": {"to": "number"}}
+        convention, type_ranges = replace(convention, type_maps=of_long), {"number": (0, (1 << long_bits) - 1)}
+    text = f'# 1 "{bind_headers.MANIFEST}"\n#define VALUE {expr}\n# 1 "{bind_headers.VALUES}"\n"{bind_headers.VALUES}:VALUE" {expr}\n'
+    unit = answered(convention, type_ranges or {}, "", "", text.encode())
+    return int(unit.consts["VALUE"].value) if "VALUE" in unit.consts and unit.consts["VALUE"].value else None
+
+
+def answered(convention: Convention, ranges: dict, bool_type: str, header: str, text: bytes) -> RawUnit:
+    """What the tool finds in the output of a compiler."""
+    said, *kinds = ask(convention, bind_headers.request(convention, ranges, bool_type, header=header, stated=False, divided=False), text)
+    return RawUnit(*map(bind_headers.Rows, kinds), macros=frozenset(bind_headers.json.loads(said)["macros"]))
 
 
 def with_macros(text: str) -> str:
@@ -93,19 +138,31 @@ def objc_compiler() -> tuple[str, ...]:
     raise RuntimeError("reading an Objective-C header needs an Objective-C compiler")
 
 
-class HeaderReader(bind_c.CReader):
+@cache
+def own_ranges() -> dict[str, tuple[int, int]]:
+    """The limits of btrc's whole numbers."""
+    return {name: (each.lowest, each.highest) for name, each in loader.load(Path(__file__).resolve().parents[1] / "spec").types.items()
+            if type(each.lowest) is int and type(each.highest) is int}
+
+
+class HeaderReader:
     """The binder's reader, for text in place of files."""
+
+    def __init__(self, conv: Convention, type_ranges: dict | None = None, bool_type: str = ""):
+        self.conv, self.ranges, self.bool_type, self.unit = conv, type_ranges or own_ranges(), bool_type, RawUnit()
 
     def read_text(self, text: str, logical: str = "<memory>", names: list[str] | None = None) -> HeaderReader:
         """Reads a header with the values of the macros in `names`, or of all of its own that take no parameters."""
-        is_c = self.conv.syntax_union(*bind_c.OBJC).isdisjoint(bind_eval.C_TOKEN.findall(text))
-        convention = self.conv
+        is_c = self.conv.syntax_union(*OBJC).isdisjoint(TOKEN.findall(text))
+        convention, language = self.conv, "c" if is_c else "objective-c"
         if not is_c and convention.command[0] == "cc":
             convention = replace(convention, command=(*objc_compiler(), *convention.command[1:]))
         if "#include <" in text and "-nostdinc" in convention.command:  # it has the folders of no system yet
-            convention = replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
-        source = partial(bind_pp.Source, convention, language="c" if is_c else "objective-c", logical=logical)
+            convention = replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, "cc")))
         if names is None:
-            names = [name for name, macro in source(text).macros.items()
-                     if macro[0] is None and macro[2] and name in DEFINED.findall(text)]
-        return self.read(source(with_macros(text), names), logical)
+            own = DEFINED.findall(text)
+            names = [name for name, (parameters, _) in macros(bind_headers.Source(convention, text, language=language)).items()
+                     if parameters is None and name in own]
+        self.source = bind_headers.Source(convention, with_macros(text), names, language)
+        self.unit = answered(convention, self.ranges, self.bool_type, logical, self.source.text)
+        return self

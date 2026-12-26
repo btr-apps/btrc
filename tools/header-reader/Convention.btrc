@@ -134,7 +134,7 @@ class Convention {
 		self.syntax = syntax;
 		self.maps = said["types"];
 		self.isCharUnsigned = isCharUnsigned;
-		self.boolType = said["bool"].text;
+		self.boolType = said["flag"].text;
 		self.constWord = wordsOf(syntax, "const_tok").first() || "";
 		self.integers = integers;
 		self.isLongWide = long == null || long.bits == 64;
