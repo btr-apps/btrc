@@ -18,7 +18,7 @@ import Library.UI.Backends.{AppKitDrawing, AppKitForm, AppKitFrames, AppKitInput
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.ThemeCatalog;
@@ -123,6 +123,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	private const FormLook rows = desktopFormLook();
 	public FormLook formLook { get => self.rows; }
+	/// No call of AppKit gives these.
+	private const ViewLook room = ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0);
+	public ViewLook viewLook { get => self.room; }
 
 	public void showWindow() {
 		self.hostWindow?.show();
@@ -505,8 +508,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		NSView v = peer.view;
 		if (k == ControlKind.Button) {
 			host.dispatchClick(handle);
-		} else if (k == ControlKind.Switch) {
-			bool liveOn = NSSwitch_state(v) != 0;
+		} else if (k == ControlKind.Switch || k == ControlKind.Disclosure) {
+			bool liveOn = (k == ControlKind.Switch ? NSSwitch_state(v) : NSButton_state(v)) != 0;
 			if (host.tree.isChecked(handle) == liveOn) {
 				host.withQuiet(() => {
 					host.tree.setChecked(handle, !liveOn);
@@ -790,7 +793,13 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 				hw.setTitle(tree.titleOf(handle));
 			}
 		}
-		syncControlVisualProps(tree, handle, kind, v, dirtyMask);
+		u64 shownBits = dirtyMask;
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && (kind == ControlKind.Viewport || kind == ControlKind.Canvas)) {
+			showFocusRing(v, tree.showsFocus(handle));
+			// The ring took the place of a border.
+			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
+		}
+		syncControlVisualProps(tree, handle, kind, v, shownBits);
 		if (kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.labelTexts.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);

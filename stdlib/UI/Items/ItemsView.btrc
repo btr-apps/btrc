@@ -66,6 +66,8 @@ class ItemsView<T> {
 	/// The heights of fitted rows, and the usual one of them.
 	private VirtualIndex? heights = null;
 	private f64 usualHeight = 0.0;
+	/// How high the system makes a row that a person presses.
+	private f64 rowHeight = 0.0;
 	/// Another number whenever the items get new places without a change of a list or of the size.
 	private State<i64> moved = State(0);
 	/// The item that a person selected last, and the one from which a selection of several goes to it.
@@ -106,6 +108,7 @@ class ItemsView<T> {
 		IItems<T> items = all.soFar(self.viewPlace);
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
+		self.rowHeight = host.look.view.rowHeight;
 		bool followsEnd = self.followsEnd();
 		f64 wanted = self.scrolled.value;
 		i64 _moved = self.moved.value;
@@ -199,7 +202,7 @@ class ItemsView<T> {
 	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
 	/// person has scrolled the bar to. `into` is how far that is into the row where the filter says that `viewPlace` is now.
 	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd, f64? into = null) {
-		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items));
+		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items), self.rowHeight);
 		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		// While a filter runs there can be fewer items than the view has room for. Those that are there stay where they are then, and
 		// the space below them is for the next ones, but nobody can scroll further into it.
@@ -576,7 +579,7 @@ class ItemsView<T> {
 				return true;
 			}
 			ItemLayout layout = self.layout();
-			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items));
+			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items), self.rowHeight);
 			to = self.target(places, pressed.move, self.leadIn(selection, items), items.length - 1);
 		}
 		Handle<T> reached = items.keyAt(to);
