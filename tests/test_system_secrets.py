@@ -18,12 +18,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from btrc.build import build
 from test_build import ROOT
 from test_net_limits import LimitsTestCase
 from test_system_dbus import private_bus
-from tests import devices, real_headers
+from tests import devices, native_sdks, real_headers
 
 import secret_service
 
@@ -205,7 +206,26 @@ class TestSecrets(LimitsTestCase):
         self.check("android-10")
 
     def test_on_windows(self) -> None:
-        self.check("windows")
+        """In Wine, or in the session of the person who has signed in to a Windows guest."""
+        folder = self.tmp / "windows"
+        folder.mkdir()
+        with real_headers.system("windows", self, "x86_64") as sdk:
+            with mock.patch.dict(os.environ, {"BTRC_CC": str(native_sdks._script(folder / "cc", sdk.compiler))}):
+                result = build(PROGRAM, self.tmp / "store-windows", target="windows", processor="x86_64", jobs=4)
+            self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
+            sources = result.outputs or sorted(map(str, (PROGRAM / "build/windows-x86_64").rglob("*.c")))
+            program = sdk.link([*sources, "-ladvapi32", "-lws2_32"], folder, "secrets.exe")
+        if (done := real_headers.run_windows(self, program, folder, 900)) is not None:
+            self.assertEqual((done.stdout.splitlines(), done.returncode), ([f"{CHECKS} passed"], 0), done.stderr)
+
+    def test_a_session_over_the_network_on_windows(self) -> None:
+        """Windows gives it no Credential Manager. The program hears so, and keeps nothing in another place."""
+        if why := devices.device("windows").missing():
+            real_headers.not_tested(f"{self.id()}: no windows here: {why}")
+            self.skipTest(why)
+        self.assertEqual(devices.run_on("windows", PROGRAM, ["isAvailable"]).output.strip(), "false")
+        self.assertRegex(devices.run_on("windows", PROGRAM, ["keep", f"btrc-test-{secrets.token_hex(8)}", "01ff"]).output.strip(),
+                         r"^FAILED Secrets.write: a session over the network has no Credential Manager")
 
 
 @unittest.skipUnless(sys.platform == "linux", "the Secret Service is Linux' own")
@@ -301,7 +321,8 @@ class TestSecretService(LimitsTestCase):
         """GNOME Keyring writes its files in the home of the test. What it has kept is there again when it has started again."""
         keyring = os.environ.get("BTRC_KEYRING")
         if not keyring:
-            self.skipTest(real_headers.not_tested("the store of GNOME: BTRC_KEYRING doesn't name it"))
+            real_headers.not_tested("the store of GNOME: BTRC_KEYRING doesn't name it")
+            self.skipTest("no GNOME Keyring")
         self.start_bus()
         password, secret = secrets.token_hex(16), secrets.token_hex(3000)
         for turn in range(2):
