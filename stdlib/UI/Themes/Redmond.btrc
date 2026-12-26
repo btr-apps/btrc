@@ -167,6 +167,9 @@ public class Redmond extends DrawnTheme {
 				return Room(part.scale == Scale.Small && !part.isTouched ? 32.0 : 40.0, 16.0, gap = part.place == Place.Sidebar ? 16.0 : 12.0);
 			case Piece.Header:
 				return Room(32.0, 16.0);
+			case Piece.Divider:
+				// From one edge of the card to the other, inside its line.
+				return Room(1.0, 1.0, across = 1.0);
 			case Piece.Bar:
 				return Room(48.0, 12.0, gap = 4.0);
 			case Piece.Sidebar:
@@ -486,7 +489,7 @@ public class Redmond extends DrawnTheme {
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		bool isFilled = icon == IconKind.Play || icon == IconKind.Pause || piece == Piece.Message;
 		f64 size = piece == Piece.Checkbox || piece == Piece.Picker ? 12.0 : piece == Piece.Row && part.place == Place.Card ? 20.0 : 16.0;
-		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 1.0);
+		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 1.0, isAtEnd = piece == Piece.SearchField);
 	}
 
 	/// As high as a control is. A finger needs 40 points.

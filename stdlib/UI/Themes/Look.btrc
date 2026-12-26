@@ -7,11 +7,12 @@ import Library.UI.Themes.{Paint, Part, Shape};
 /// it: what a look adds to a surface is drawn over the neighbors.
 public struct Room {
 	public const f64 height;
-	/// Before the first and after the last thing inside.
+	/// Before the first and after the last thing inside. The line between two rows begins that far from the start of the row.
 	public const f64 padding;
 	/// Between the things inside, such as an icon and its words.
 	public const f64 gap;
-	/// Above the first and below the last thing inside, for what has no fixed height, such as a card.
+	/// Above the first and below the last thing inside, for what has no fixed height, such as a card. The line between two
+	/// rows ends that far before the end of the row.
 	public const f64 across;
 	/// The least width, or 0.
 	public const f64 width;
