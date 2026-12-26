@@ -98,7 +98,7 @@ class AnotherSystem(unittest.TestCase):
         asked = ("os(macos)", "os(ios)", "os(linux)", "vendor(apple)", "vendor(pc)", "environment(simulator)")
         text = "".join(f"#if __is_target_{each}\nint yes{n};\n#else\nint no{n};\n#endif\n" for n, each in enumerate(asked))
         for target in ("macos", "ios"):
-            self.assertEqual(bind_scan.C_TOKEN.findall(self.clang(target, text, "-P")), self.source(target, text).toks, target)
+            self.assertEqual(bind_eval.C_TOKEN.findall(self.clang(target, text, "-P")), self.source(target, text).toks, target)
 
     def test_the_headers_that_come_with_a_compiler(self):
         basic = Path(subprocess.run(["cc", "-print-file-name=include"], capture_output=True, text=True).stdout.strip())
