@@ -22,6 +22,7 @@ string refusal(Vector<Signal>? signals) {
 
 /// Asks itself to end, first with a listener, then without one.
 public i32 signalChild(string own) {
+	takeOwnConsole();
 	SignalListener signals = SignalListener();
 	try {
 		Signal sent = askOneselfToEnd();

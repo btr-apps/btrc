@@ -29,7 +29,8 @@ import Library.System.SignalBackend;
 ///
 /// Windows has no signals, but its console tells a program of much the same: Ctrl-C and Ctrl-Break come as `SIGINT`, a closed window as
 /// `SIGHUP`, and the end of the session as `SIGTERM`. After the last two, Windows ends the program when the listener is closed, and after
-/// five seconds at the latest. WebAssembly has nothing of the kind, so there this throws `ErrorKind.Unsupported`.
+/// five seconds at the latest. A program that gets another console, with `AllocConsole` or `AttachConsole`, makes its listener after that,
+/// because Windows then forgets the one before. WebAssembly has nothing of the kind, so there this throws `ErrorKind.Unsupported`.
 public class SignalListener {
 	@closes private const PlatformSignalListener inner;
 	private bool isClosed = false;
