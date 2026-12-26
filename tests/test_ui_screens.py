@@ -594,6 +594,7 @@ void main() {
 		state("after a part failed");
 		commands.undo();
 		state("and undone");
+		commands.unregister("sound.try"); // its function has the commands
 	} finally {
 		session.close();
 	}

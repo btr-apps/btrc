@@ -303,18 +303,18 @@ class Ranges(Case):
         """)
 
     def test_a_proven_index_reads_the_memory_and_nothing_else(self):
-        workspace = self.prints(["10"], "MemoryRange<i64> all = MemoryRange.allocate<i64>(4);", "all.fill(2);",
-                                "all[3] = 4;", "Console.print(sum(all));", before="""
-        i64 sum(MemoryRange<i64> all) {
+        workspace = self.prints(["10"], "MemoryRange<i64> numbers = MemoryRange.allocate<i64>(4);", "numbers.fill(2);",
+                                "numbers[3] = 4;", "Console.print(sum(numbers));", before="""
+        i64 sum(MemoryRange<i64> numbers) {
             i64 sum = 0;
-            for (i64 i = 0; i < all.length; i += 1) { sum += all[i]; }
+            for (i64 i = 0; i < numbers.length; i += 1) { sum += numbers[i]; }
             return sum;
         }
         """)
         text = workspace.c("Gallery.Program")
-        body = text[text.index("Gallery__Program__sum(const Library__Core__MemoryRange__MemoryRange__1__i64__0 *all) {"):]
+        body = text[text.index("Gallery__Program__sum(const Library__Core__MemoryRange__MemoryRange__1__i64__0 *numbers) {"):]
         body = body[:body.index("\n}\n")]
-        self.assertIn("MemoryRange__getUnchecked__1__i64__0(&(*all), i)", body)
+        self.assertIn("MemoryRange__getUnchecked__1__i64__0(&(*numbers), i)", body)
         for each in ("failed", "retain", "release"):
             self.assertNotIn(each, body)
 

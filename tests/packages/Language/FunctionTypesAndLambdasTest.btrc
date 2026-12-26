@@ -1,0 +1,83 @@
+//! Moved from test_functions.FunctionTypesAndLambdas.
+
+import Library.Testing.Test;
+
+@test void anArrowLambdaGivesAnOptionalWhatAReturnStatementGivesIt() {
+	Test.prints(["0", "5", "null"]);
+	Function<Vector<i64>?()> list = () => [];
+	var made = list();
+	if (made != null) { Console.print(made.length); }
+	Function<Function<i64(i64)>?()> next = () => (x) => x + 1;
+	var add = next();
+	if (add != null) { Console.print(add(4)); }
+	Function<Vector<i64>?()> none = () => null;
+	Console.print(none() == null ? "null" : "a list");
+}
+
+@test void blockLambdaReturnInferenceAndConversions() {
+	Test.prints(["5", "0", "9", "yes"]);
+	var clamp = (i64 x) => { if (x > 0) { return x; } return 0; };
+	Console.print(clamp(5));
+	Console.print(clamp(-3));
+	Function<i64()> deferred = () => { return 9; };
+	Console.print(deferred());
+	var widenRet = (bool flag) => { if (flag) { i32 small = 1; return small; } i64 big = 2; return big; };
+	if (widenRet(true) + widenRet(false) == 3) { Console.print("yes"); }
+}
+
+@test void parserDisambiguationAndLambdaForms() {
+	Test.prints(["10", "3", "7", "6", "5", "1", "2", "11", "ok"]);
+	var a = (i64 x) => x * 2;
+	var b = (i64 x, i64 y) => x + y;
+	var c = ((i64, i64) p) => { var (x, y) = p; return x + y; };
+	Console.print(a(5));
+	Console.print(b(1, 2));
+	Console.print(c((3, 4)));
+	Console.print(((i64 x) => x + 1)(5));
+	Console.print(((i64? x) => x || 0)(5));
+	var nested = ((i64(1), i64(2)), (i64(3), i64(4)));
+	var (left, _) = nested;
+	var (x1, x2) = left;
+	Console.print(x1);
+	Console.print(x2);
+	var mkMap = (i64 v) => {"k": v + 1};
+	Console.print(mkMap(10)["k"] || 0);
+	string trick = (") => ");
+	var empty = () => {};
+	empty();
+	if (trick.length > 0) { Console.print("ok"); }
+}
+
+@test void typesSpellingOptionalsAndContainers1() {
+	Test.prints(["10", "7", "9", "42", "5", "6", "ok"]);
+	Function<i64(i64)> dbl = (i64 x) => x * 2;
+	Function<i64()> seven = () => 7;
+	Function<i64(i64 a, i64 b)> sum = (a, b) => a + b;
+	Console.print(dbl(5));
+	Console.print(seven());
+	Console.print(sum(4, 5));
+	Function<Function<i64(i64)>(i64)> curried = (x) => (y) => x + y;
+	Console.print(curried(40)(2));
+	Vector<Function<i64(i64)>> fns = [(x) => x + 1, (x) => x + 2];
+	Console.print(fns[0](4));
+	Console.print(fns[1](4));
+	Function<void(string msg)>? opt = null;
+	if (opt != null) { opt("no"); }
+	opt = (string msg) => { Console.print(msg); };
+	if (opt != null) { opt("ok"); }
+}
+
+enum Action { None, Run(Function<i64(i64)> cb) }
+
+/// Fallback `||` on optional closures, tuple and data enum holding closures.
+@test void typesSpellingOptionalsAndContainers2() {
+	Test.prints(["10", "20", "15"]);
+	Function<i64(i64)>? maybe = null;
+	var fn = maybe || ((i64 x) => x * 2);
+	Console.print(fn(5));
+	var pair = ((i64 x) => x * 4, i64(5));
+	var (f, n) = pair;
+	Console.print(f(n));
+	Action act = Action.Run((x) => x * 3);
+	switch (act) { case Action.None: Console.print(i64(0)); case Action.Run(cb): Console.print(cb(5)); }
+}

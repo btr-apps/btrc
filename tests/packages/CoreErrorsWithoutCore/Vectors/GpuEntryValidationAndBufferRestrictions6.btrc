@@ -1,0 +1,8 @@
+//! Moved from test_vectors.Vectors.
+
+@gpu(pixel) bf16x4 b() { return bf16x4(1.0); } // 13: error E0103: expected a gpucolor, found bf16x4
+
+/// A pixel shader must return a color even when it returns a vector.
+void gpuEntryValidationAndBufferRestrictions6() {
+	
+}

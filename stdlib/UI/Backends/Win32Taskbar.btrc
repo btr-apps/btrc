@@ -1,0 +1,86 @@
+//! Win32Taskbar: "New Window" in the menu of the app's button in the taskbar.
+//!
+//! Windows keeps that menu and shows it also while the app doesn't run. An entry starts the program once more, with an argument. A program
+//! that is started so and finds the app running hands the wish on and ends. Otherwise it's an app that starts as always.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Text.UTF8;
+import Library.Interop.Windows.WideString;
+import Library.System.Process;
+import Library.UI.Backends.{Win32Constants, Win32Program};
+import Library.UI.Win32.{RawShell, RawWin32};
+import Library.UI.Services.Win32FileDialog;
+
+/// What the entry gives the program. Browsers have the same word for it.
+const string NEW_WINDOW_ARGUMENT = "--new-window";
+const string NEW_WINDOW = "New Window";
+/// The longest command line that Windows has.
+const i64 COMMAND_UNITS = 32768;
+/// `VT_LPWSTR`: a value that is the address of a text.
+const u64 VT_LPWSTR = 31;
+/// The number of the title among the properties of an entry.
+const u32 TITLE_PROPERTY = 2;
+
+/// By which another process of the same program finds the hidden window of this one.
+string nameOfApp() {
+	return "btrc app " + Process.executablePath();
+}
+
+/// Has the app that runs already open one more window, if this program was started for that. Returns whether it did.
+bool askRunningApp() {
+	string command = UTF8.decodeUTF16UnitsNullTerminated(GetCommandLineW().asReadOnly().readWideStringAt(0, COMMAND_UNITS));
+	if (!command.trim().endsWith(" " + NEW_WINDOW_ARGUMENT)) {
+		return false;
+	}
+	HWND? running = FindWindowExW(null, null, utf8ToWideNullTerminated(WINDOW_CLASS), utf8ToWideNullTerminated(nameOfApp()));
+	if (running == null) {
+		return false;
+	}
+	MemoryRange<u32> process = MemoryRange.allocate<u32>(1);
+	GetWindowThreadProcessId(running, process);
+	// The person has started this process, so Windows lets it come to the front, and nobody else unless this one says so.
+	AllowSetForegroundWindow(process[0]);
+	try {
+		PostMessageW(running, WM_APP_WINDOW, 0, 0);
+		return true;
+	} catch (PlatformError ended) {
+		return false;
+	}
+}
+
+/// Puts "New Window" into the menu, on another thread since Windows writes it to a file. Without it the command is still in the app.
+void offerWindowInTaskbar() {
+	spawn(() => {
+		CoInitializeEx(COINIT_APARTMENTTHREADED);
+		try {
+			writeTasks();
+		} catch (PlatformError ignored) {
+			// A person can turn these menus off.
+		} finally {
+			CoUninitialize();
+		}
+	}).detach();
+}
+
+void writeTasks() {
+	string program = Process.executablePath();
+	ShellLink entry = makeEntry(guidOf(0x00021401, 0, 0, 0xC000000000000046), COM_IN_PROCESS, guidOf(0x000214F9, 0, 0, 0xC000000000000046));
+	IShellLinkW_SetPath(entry, utf8ToWideNullTerminated(program));
+	IShellLinkW_SetArguments(entry, utf8ToWideNullTerminated(NEW_WINDOW_ARGUMENT));
+	IShellLinkW_SetIconLocation(entry, utf8ToWideNullTerminated(program), 0);
+	IPropertyStore about = IShellLinkW_QueryInterface(entry, guidOf(0x886D8EEB, 0x8CF2, 0x4446, 0x8D02CDBA1DBDCF99));
+	MessageRoom title = MessageRoom();
+	MessageRoom room = MessageRoom();
+	// A `PROPVARIANT` has its kind in the first word and its value in the second.
+	MemoryRange<u64> value = MemoryRange.allocate<u64>(3);
+	value[0] = VT_LPWSTR;
+	value[1] = u64(title.hold(NEW_WINDOW));
+	IPropertyStore_SetValue(about, PROPERTYKEY(guidOf(0xF29F85E0, 0x4FF9, 0x1068, 0xAB9108002B27B3D9), TITLE_PROPERTY), u64(room.holdWords(value)));
+	IPropertyStore_Commit(about);
+	TaskList entries = makeTaskList(guidOf(0x2D3468C1, 0x36A7, 0x43B6, 0xAC24D3F02FD9607A), COM_IN_PROCESS, guidOf(0x5632B1A4, 0xE38A, 0x400A, 0x928AD4CD63230295));
+	IObjectCollection_AddObject(entries, entry);
+	ICustomDestinationList menu = makeTaskMenu(guidOf(0x77F10CF0, 0x3DB5, 0x4966, 0xB520B7C54FD35ED6), COM_IN_PROCESS, guidOf(0x6332DEBF, 0x87B5, 0x4670, 0x90C05E57B408A49E));
+	var (_slots, _removed) = ICustomDestinationList_BeginList(menu, guidOf(0x92CA9DCD, 0x5622, 0x4BBA, 0xA8055E9F541BD8C9));
+	ICustomDestinationList_AddUserTasks(menu, entries);
+	ICustomDestinationList_CommitList(menu);
+}

@@ -1,0 +1,3 @@
+public i32 x_one() {
+	return 1;
+}

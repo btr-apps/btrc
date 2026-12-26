@@ -1,0 +1,571 @@
+//! Win32Backend: shows a window with the controls of Windows, and draws all that is seen with Direct2D and DirectWrite.
+//!
+//! The controls are windows in the window, and so is each scroll view, which cuts off the controls that it holds. They take the pointer and
+//! the keys. What they look like is in the one picture of the window, also what Windows draws itself, the text of a field. So a layer over
+//! them covers them, and all that moves or fades does so in the same picture. A popover and a dialog are windows over it, each with a
+//! picture of its own. Only what has changed is drawn.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.Backends.{UIBackend, Win32Answers, Win32Areas, Win32Capture, Win32Constants, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Reading, Win32Scroll, Win32Text, Win32Views, Win32Window, Win32WindowMenus};
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.Menu;
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Win32.RawWin32;
+
+/// What a session starts with as the rate of a display that Windows says nothing about.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+/// The views of one window of Windows.
+public class Win32Backend implements IUIBackend, IFrameCapture {
+	/// The window that it fills, which it closes at the end.
+	const Win32Window window;
+	private const Win32Program program;
+	private const Win32Palette colors;
+	private const Win32TextMeasurer labelTexts;
+	private const Win32Look look;
+	private const Win32Controls controls;
+	private const Win32Input input;
+	private const Win32Frames frames;
+	private const Win32Views views;
+	private const Win32Picture picture;
+	private const Win32WindowMenus menus;
+	private const Win32Answers answers;
+	private const Win32Reading reading;
+	/// Who gets what a person does in the window.
+	@weak UISession? session = null;
+	public ThemeMode themeMode { get => self.colors.theme; }
+	public bool hasHighContrast { get => self.program.choices.theme == ThemeMode.HighContrast; }
+	private bool isResizing = false;
+	private i64 lastFrame = 0;
+	public bool isClosed { get; private set; } = false;
+	/// How many pictures were made since the window opened, for a test.
+	public i64 drawnCount { get => self.picture.drawnCount; }
+
+	/// Opens a window whose content is `width` by `height` points large. `bell` gets the refreshes of its display, with `number`.
+	Win32Backend(Win32Program program, string title, f64 width, f64 height, ThemeMode theme, HWND bell, u64 number) {
+		self.program = program;
+		Win32Window window = Win32Window.create(program, title, width, height, theme);
+		self.window = window;
+		Win32Frames frames = Win32Frames(bell, number, refreshRateOf(window.handle()) || RATE_WITHOUT_DISPLAY);
+		self.frames = frames;
+		Win32Palette colors = Win32Palette(theme, program.choices);
+		self.colors = colors;
+		Win32TextMeasurer texts = Win32TextMeasurer(program.fonts);
+		self.labelTexts = texts;
+		Win32Look look = Win32Look(texts, program.fonts, colors);
+		self.look = look;
+		Win32Controls controls = Win32Controls(program, texts, colors);
+		self.controls = controls;
+		Win32Input input = Win32Input();
+		self.input = input;
+		Win32Views views = Win32Views(window, program, controls, colors);
+		self.views = views;
+		Win32Picture picture = Win32Picture(views, look, controls, input.scroll, colors, frames);
+		self.picture = picture;
+		Win32WindowMenus menus = Win32WindowMenus(views, program, controls, colors);
+		self.menus = menus;
+		self.answers = Win32Answers(views, picture, controls, colors, frames, menus, input);
+		self.reading = Win32Reading(views);
+		views.owner = program.follow((window, message, first, second, place) => @weak(self)?.handlePart(window, message, first, second, place));
+		window.follower = (window, message, first, second, place) => @weak(self)?.handle(window, message, first, second);
+	}
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("Win32Backend is closed");
+		}
+	}
+
+	private UISession? live {
+		get {
+			UISession? session = self.session;
+			return self.isClosed || session == null || session.isClosed ? null : session;
+		}
+	}
+
+	// What Windows says.
+
+	/// Handles a message of the window, and tells the session of an error, which Windows can't take. Null leaves the message to Windows.
+	private i64? handle(u64 window, u32 message, u64 first, i64 second) {
+		UISession? session = self.live;
+		if (message == WM_MEASUREITEM || message == WM_DRAWITEM) {
+			// The bar is measured before the window has its content.
+			return self.isClosed ? null : self.program.menus.answer(message, second);
+		}
+		if (session == null) {
+			return null;
+		}
+		try {
+			return self.answer(session, window, message, first, second);
+		} catch (IError error) {
+			session.report(error);
+			return null;
+		}
+	}
+
+	private i64? answer(UISession session, u64 window, u32 message, u64 first, i64 second) {
+		switch (message) {
+			case WM_SIZE:
+				self.takeSize(first == SIZE_MINIMIZED);
+				return 0;
+			case WM_DPICHANGED:
+				self.takeScale(session, second);
+				return 0;
+			case WM_MOVE, WM_DISPLAYCHANGE:
+				self.followWindow(false);
+				if (self.views.movePopups()) {
+					self.picture.show(session);
+				}
+				return null;
+			case WM_NCACTIVATE:
+				// The title bar stays as it is while a popover or a dialog of the window has the keys.
+				HWND? front = GetForegroundWindow();
+				bool isOurs = first == 0 && front != null && ownerOf(front.rawAddress()) == window;
+				i64 answer = passToWindow(window, message, isOurs ? 1 : first, second);
+				self.menus.coverBarLine();
+				return answer;
+			case WM_NCPAINT:
+				i64 painted = passToWindow(window, message, first, second);
+				self.menus.coverBarLine();
+				return painted;
+			case WM_GETOBJECT:
+				return self.reading.answer(Handle(), first, second);
+			case WM_ACTIVATE:
+				self.takeActivation(session, first, second);
+				return null;
+			case WM_INITMENU:
+				self.menus.prepareBar();
+				return null;
+			case WM_INITMENUPOPUP:
+				self.menus.refresh(first);
+				return null;
+			case WM_COMMAND:
+				if (second == 0) {
+					self.menus.choose(i64(first & 0xFFFF));
+					return 0;
+				}
+				return self.answers.answerArea(session, self.views.areas[0], message, first, second);
+			case WM_SETFOCUS:
+				HWND? control = self.views.peers[self.views.focusShown].control;
+				if (control != null) {
+					SetFocus(control);
+				}
+				return 0;
+			default:
+				return self.answers.answerArea(session, self.views.areas[0], message, first, second);
+		}
+	}
+
+	/// Hears that this window, or a popover or a dialog of it, has got the keys or lost them. `second` is the other window. While that is
+	/// one of this window's, it stays the active one.
+	private void takeActivation(UISession session, u64 first, i64 second) {
+		bool hasKeys = (first & 0xFFFF) != 0;
+		HWND? front = hasKeys ? null : GetForegroundWindow();
+		bool isOurs = second != 0 && front != null && ownerOf(front.rawAddress()) == self.window.handle().rawAddress();
+		session.setActive(hasKeys || isOurs);
+	}
+
+	/// Handles a message of a control, a scroll view, a popover or a dialog.
+	private i64? handlePart(u64 window, u32 message, u64 first, i64 second, i64 place) {
+		UISession? session = self.live;
+		Handle<View> node = place < self.views.peers.slotCount ? self.views.peers.handleAt(place) : Handle();
+		Win32Peer? peer = node.isNone ? null : self.views.peers[node];
+		if (session == null || peer == null) {
+			return null;
+		}
+		try {
+			if (message == WM_GETOBJECT) {
+				return self.reading.answer(node, first, second);
+			}
+			if (message == WM_ACTIVATE) {
+				self.takeActivation(session, first, second);
+				return null;
+			}
+			return self.answers.answerPart(session, node, peer, window, message, first, second);
+		} catch (IError error) {
+			session.report(error);
+			return null;
+		}
+	}
+
+	// What the program's loop gives before Windows gets it.
+
+	/// Whether `window` is that of this backend, or in it or over it.
+	bool has(u64 window) {
+		return !self.isClosed && !self.window.isClosed && ownerOf(window) == self.window.handle().rawAddress();
+	}
+
+	/// Has the controls and the focus as the last key or press has left them, so that the next one finds them so, however long the next
+	/// picture takes.
+	void takeChanges() {
+		if (self.frames.isWanted) {
+			self.live?.sync();
+		}
+	}
+
+	/// Gives a key for `window` to the session before Windows gets it. True if Windows shouldn't get it.
+	bool takeKey(u64 window, u64 key, i64 about) {
+		UISession? session = self.live;
+		return session != null && self.answers.takeKey(session, window, key, about);
+	}
+
+	/// Takes a press at `at` on a control that something else in the window covers, such as the layer of a dialog. True if it did.
+	bool takePress(u64 window, i64 at) {
+		UISession? session = self.live;
+		return session != null && self.answers.takePress(session, window, at);
+	}
+
+	/// Takes a turn of the wheel at the place `x`, `y` of the desktop. False if Windows' own control needs it, such as an open list.
+	bool takeWheel(u64 window, i32 x, i32 y, i32 turn, bool isAcross) {
+		UISession? session = self.live;
+		return session != null && self.answers.takeWheel(session, window, x, y, turn, isAcross, self.program.choices);
+	}
+
+	/// The person has chosen something else for all apps than `before`.
+	void takeChoices(Win32Choices before) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		Win32Choices now = self.program.choices;
+		self.colors.setChoices(now);
+		if (now.theme != before.theme) {
+			session.dispatchEvent(UISyntheticEvent.SetTheme(now.theme));
+		}
+		if (now.textScale != before.textScale) {
+			session.measureAgain();
+			self.menus.renewBar();
+		}
+		session.readColorsAgain();
+		self.views.markAll();
+		self.frames.ask();
+	}
+
+	/// Shows `menu` as the bar of the window, or none.
+	void showBar(Win32MenuPeer? menu) {
+		if (!self.isClosed) {
+			self.menus.showBar(menu);
+		}
+	}
+
+	// The window and its display.
+
+	public void attachSession(UISession? session) {
+		self.ensureOpen();
+		self.session = session;
+		self.reading.session = session;
+		if (session != null) {
+			session.gestures.doubleClickNanos = i64(GetDoubleClickTime()) * 1000000;
+			session.host.focus.reachesAll = true;
+		}
+		self.views.markAll();
+		self.followWindow(false);
+	}
+
+	/// Tells the session of the window's display, and of its size if Windows has changed that.
+	private void followWindow(bool isResized) {
+		UISession? session = self.live;
+		if (session == null || self.isResizing || self.window.isClosed) {
+			return;
+		}
+		if (isResized && self.views.scale == session.backingScale) {
+			// An edge is dragged. Only a move brings the window to another display.
+			session.followWindow(self.window.contentSize, null, self.views.scale);
+			return;
+		}
+		var (rate, scale) = self.window.display;
+		if (rate != null) {
+			self.frames.setRate(rate);
+		}
+		session.followWindow(isResized ? self.window.contentSize : Size(session.viewportW, session.viewportH), rate, scale);
+	}
+
+	/// Shows the content in the new size of the window at once, since Windows waits while an edge is dragged.
+	private void takeSize(bool isMinimized) {
+		self.frames.pause(isMinimized);
+		UISession? session = self.live;
+		if (session == null || isMinimized || self.isResizing) {
+			return;
+		}
+		self.followWindow(true);
+		self.views.markAll();
+		self.picture.show(session);
+		// The picture has the new size already, so Windows needn't ask for another one.
+		ValidateRect(self.window.handle());
+	}
+
+	/// The window is on a display with another scale. Its content stays as large as it was in points.
+	private void takeScale(UISession session, i64 second) {
+		// The left and the top edge, as the first two words of a `RECT`.
+		MemoryRange<u32> wanted = MemoryRange.allocate<u32>(2);
+		if (readQuestion(second, wanted)) {
+			// Where Windows wants it, so that it stays under the pointer of a person who drags it to another display.
+			SetWindowPos(self.window.handle(), 0, signed(wanted[0]), signed(wanted[1]), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+		self.window.setContentSize(session.viewportW, session.viewportH);
+		self.followWindow(true);
+	}
+
+	@noThrow public void askForFrame() {
+		self.frames.ask();
+	}
+
+	/// Makes the frame that was asked for, when a refresh has come.
+	void showFrame() {
+		self.frames.take();
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		i64 now = self.frames.seenAt();
+		if (self.input.scroll.isMoving) {
+			f64 seconds = self.lastFrame > 0 ? f64(now - self.lastFrame) / NANOS_IN_A_SECOND : 0.0;
+			f64 period = 1.0 / session.displayRefreshHz;
+			self.input.scroll.moveOn(session, seconds > 0.0 && seconds < 4.0 * period ? seconds : period);
+		}
+		self.lastFrame = now;
+		session.showFrame(now);
+		self.picture.show(session);
+		if (self.input.scroll.isMoving) {
+			self.frames.ask();
+		}
+	}
+
+	public void showWindow() {
+		self.window.show();
+	}
+
+	public void closeWindow() {
+		self.window.leave();
+	}
+
+	/// Draws the window as it is now into `into`.
+	public void captureFrame(FrameBuffer into) {
+		self.ensureOpen();
+		UISession? session = self.live;
+		if (session != null) {
+			self.picture.show(session);
+		}
+		captureAreas(self.views.areas, self.views.scale, into);
+	}
+
+	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Win32; }
+	public ITextMeasurer texts { get => self.labelTexts; }
+
+	public Color colorOf(Ink ink) {
+		return self.colors.of(ink);
+	}
+
+	/// The numbers of WinUI: 4 points for the corners of a control and 8 for what lies over the window. A popover is a window for itself
+	/// and can be larger than this one, so it's never a sheet.
+	public ViewLook viewLook {
+		get {
+			f64 line = self.program.fonts.of(TextFont.of(Font.Body)).lineHeight;
+			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3);
+		}
+	}
+
+	/// Whether the person has switched the animations of Windows off.
+	public bool reducesMotion { get => self.program.choices.reducesMotion; }
+
+	/// As in the settings of Windows 11, where each row is a card.
+	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(CARD_INSET, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }
+
+	// The nodes.
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		self.ensureOpen();
+		Handle<View> before = self.views.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
+		self.views.create(handle, kind);
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		self.ensureOpen();
+		self.labelTexts.forget(handle);
+		self.look.forget(handle);
+		self.picture.forget(handle);
+		self.reading.forget(handle);
+		self.views.remove(handle);
+	}
+
+	/// The parents are read from the tree when the windows get their places.
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {
+		self.views.isMoved = true;
+	}
+
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {
+		self.views.markAll();
+	}
+
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		self.ensureOpen();
+		self.menus.setMenu(handle, shown, commands);
+	}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		self.ensureOpen();
+		Win32Peer? peer = self.views.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
+			self.window.setTitle(tree.titleOf(handle));
+		}
+		UISession? session = self.live;
+		Win32Area? own = peer.area;
+		if (own != null && (dirtyMask & ~PROP_BIT_OPACITY) != 0) {
+			own.markAll();
+		}
+		if ((dirtyMask & PROP_BIT_OPACITY) != 0) {
+			// All that is in it is seen as much as it is.
+			self.views.markIn(tree, handle);
+		}
+		// The box of a scroll view is behind it.
+		Win32Area around = self.views.areaOf(tree, own == null ? handle : tree.parentOf(handle));
+		around.mark(peer.rect);
+		HWND? control = peer.control;
+		if (control != null) {
+			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.views.scale);
+			ValidateRect(control);
+			peer.fieldPrint?.renew();
+			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {
+				// Windows has given it another height.
+				peer.place = PixelPlace(0, 0, -1, -1);
+				self.views.isMoved = true;
+			}
+		}
+		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			// What was in it can have reached beyond it.
+			around.markAll();
+			self.views.isMoved = true;
+		}
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
+			self.showFocus(handle, control, tree.isFocused(handle));
+		}
+		if (session != null) {
+			self.reading.tell(session.host, handle, dirtyMask);
+		}
+	}
+
+	/// Gives the keys to the control of `handle` when it has got the focus, and to the window when it has lost it.
+	private void showFocus(Handle<View> handle, HWND? control, bool isFocused) {
+		if (isFocused == (self.views.focusShown == handle)) {
+			return;
+		}
+		self.views.focusShown = isFocused ? handle : Handle();
+		SetFocus(isFocused && control != null ? control : self.window.handle());
+		if (isFocused && self.picture.isByKey && self.live != null) {
+			self.frames.ask();
+		}
+		if (isFocused && control == null) {
+			self.reading.tellFocus(handle);
+		}
+	}
+
+	public void beginBatchArrange() {}
+
+	/// A place is read from the layout when the picture is made, for all nodes at once. The size can be another one while the node moves.
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		self.ensureOpen();
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError("Win32Backend.arrangeNode requires finite non-negative geometry");
+		}
+		self.views.isMoved = true;
+		Win32Peer? peer = self.views.peers[handle];
+		if (peer != null) {
+			peer.size = Size(width, height);
+		}
+	}
+
+	/// All that is in it moves with it when the places are worked out.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		self.views.isMoved = true;
+		Win32Peer? peer = self.views.peers[handle];
+		if (peer != null) {
+			peer.shift = Point(x, y);
+		}
+	}
+
+	public void endBatchArrange() {}
+
+	public void setThemeMode(ThemeMode theme) {
+		self.ensureOpen();
+		self.colors.setTheme(theme);
+		self.window.setThemeMode(theme);
+		self.views.dress();
+		self.paintFrame();
+		self.views.markAll();
+		self.frames.ask();
+	}
+
+	/// Draws all in the colors of the app's theme from now on. The title bar and the menu bar go along with the ground of the window.
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.colors.use(theme);
+		self.paintFrame();
+		self.views.markAll();
+		self.frames.ask();
+	}
+
+	private void paintFrame() {
+		Color? ground = self.colors.ownOf(Ink.Canvas);
+		self.window.paintTitle(ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(ground), ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(self.colors.of(Ink.TextPrimary)));
+		self.menus.renewBar();
+	}
+
+	public void resizeSurface(f64 width, f64 height) {
+		self.ensureOpen();
+		if (self.window.contentSize != Size(width, height)) {
+			self.isResizing = true;
+			try {
+				self.window.setContentSize(width, height);
+			} finally {
+				self.isResizing = false;
+			}
+		}
+		self.views.markAll();
+	}
+
+	public void setBackingScale(f64 scale) {
+		self.ensureOpen();
+		if (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"Win32Backend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
+		}
+		UISession? session = self.live;
+		self.views.setScale(scale, session == null ? null : session.host.tree);
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.frames.close();
+		try {
+			self.reading.end();
+			self.menus.close();
+			self.views.clear();
+		} catch (IError ignored) {}
+		self.program.forget(self.views.owner);
+		// Windows ends the controls and the popovers with their window.
+		self.window.close();
+		self.controls.close();
+	}
+
+	~Win32Backend() {
+		self.close();
+	}
+}

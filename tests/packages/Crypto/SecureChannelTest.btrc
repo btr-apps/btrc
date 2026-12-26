@@ -1,0 +1,303 @@
+//! Moved from test_crypto_vectors.TestSecureChannel.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{Channel, Digest, Ed25519, Ed25519Keys, Errors};
+import Library.Testing.Test;
+
+/// Both sides of one handshake and every message they sent, the first of them the initiator's.
+class Session {
+	Ed25519SigningKey alice = Ed25519SigningKey.generate();
+	Ed25519SigningKey bob = Ed25519SigningKey.generate();
+	Vector<MemoryRange<u8>> wire = Vector<MemoryRange<u8>>();
+
+	TrustedKeys keys() {
+		TrustedKeys both = TrustedKeys();
+		both.add("alice", self.alice.publicKey());
+		both.add("bob", self.bob.publicKey());
+		return both;
+	}
+
+	ChannelHandshake calls() {
+		return ChannelHandshake.initiator(self.alice, self.keys());
+	}
+
+	ChannelHandshake answers() {
+		return ChannelHandshake.responder(self.bob, self.keys());
+	}
+
+	/// Runs the handshake. Message `changed` arrives with the top bit of byte `at` flipped.
+	void run(ChannelHandshake a, ChannelHandshake b, i64 changed = -1, i64 at = 0) {
+		MemoryRange<u8> message = a.start();
+		for (i64 i = 0; i < 4; i += 1) {
+			if (i == changed) {
+				message[at] = message[at] ^ 0x80;
+			}
+			self.wire.push(message);
+			message = i % 2 == 0 ? b.receive(message) : a.receive(message);
+		}
+	}
+}
+
+/// One side after its handshake. It closes the channel when it goes.
+class End {
+	SecureChannel channel;
+
+	End(ChannelHandshake done) {
+		self.channel = done.finish();
+	}
+
+	~End() {
+		self.channel.close();
+	}
+}
+
+string say(SecureChannel channel, MemoryRange<u8> frame) {
+	try {
+		switch (channel.receive(frame)) {
+			case ChannelReceive.Message(p): return string.fromBytes(p, p.length);
+			case ChannelReceive.Rekeyed: return "rekeyed";
+			case ChannelReceive.Closed: return "closed";
+		}
+	} catch (AuthenticationError e) {
+		return "refused";
+	} catch (StateError e) {
+		return "over";
+	}
+}
+
+@test void aPeerOutsideTheTrustedKeysIsRefused() {
+	Test.prints(["4", "3", "4"]);
+	Session s = Session();
+	TrustedKeys alice = TrustedKeys();
+	alice.add("alice", s.alice.publicKey());
+	TrustedKeys bob = TrustedKeys();
+	bob.add("bob", s.bob.publicKey());
+	s.run(ChannelHandshake.initiator(s.alice, bob), ChannelHandshake.responder(s.bob, alice));
+	Console.print(s.wire.length);
+	Session wrongCaller = Session();
+	try {
+		wrongCaller.run(ChannelHandshake.initiator(wrongCaller.alice, bob), ChannelHandshake.responder(s.bob, alice));
+		Console.print("took a stranger");
+	} catch (AuthenticationError e) {
+		Console.print(wrongCaller.wire.length);
+	}
+	Session wrongAnswer = Session();
+	try {
+		wrongAnswer.run(ChannelHandshake.initiator(s.alice, bob), ChannelHandshake.responder(wrongAnswer.bob, alice));
+		Console.print("took a stranger");
+	} catch (AuthenticationError e) {
+		Console.print(wrongAnswer.wire.length);
+	}
+}
+
+@test void aStrangerGetsNothingBeforeTheUserConfirms() {
+	Test.prints(["false holds back", "true sends", "over", "true"]);
+	Session s = Session();
+	ChannelHandshake a = ChannelPairing(s.alice).initiator();
+	ChannelHandshake b = ChannelPairing(s.bob).responder();
+	s.run(a, b);
+	End atAlice = End(a);
+	End atBob = End(b);
+	for (i64 turn = 0; turn < 2; turn += 1) {
+		string said = "";
+		try {
+			atAlice.channel.send("secret".toBytes());
+			said = "sends";
+		} catch (StateError e) {
+			said = "holds back";
+		}
+		Console.print(f"{atAlice.channel.isConfirmed} {said}");
+		atAlice.channel.confirmPairing();
+	}
+	// Bob's user hasn't answered yet, and what arrived waits for them instead of being lost.
+	MemoryRange<u8> first = atAlice.channel.send("hello".toBytes());
+	Console.print(say(atBob.channel, first));
+	atBob.channel.confirmPairing();
+	atAlice.channel.close();
+	try {
+		atAlice.channel.confirmPairing();
+		Console.print("confirmed a closed channel");
+	} catch (StateError e) {}
+	ChannelHandshake known = s.calls();
+	s.run(known, s.answers());
+	End atOnce = End(known);
+	Console.print(atOnce.channel.isConfirmed && atOnce.channel.send("hello".toBytes()).length > 0);
+}
+
+/// Whatever ends an attempt, the same one makes no other handshake: a broken-off one, a failed one, one with codes that differ.
+@test void anAttemptToPairEndsWithItsFirstHandshake() {
+	Test.prints(["broken off true true 0", "failed true true 0", "not confirmed true true 0"]);
+	for (i64 way = 0; way < 3; way += 1) {
+		Session s = Session();
+		ChannelPairing mine = ChannelPairing(s.alice);
+		ChannelPairing theirs = ChannelPairing(s.bob);
+		bool unused = !mine.isUsed && !theirs.isUsed;
+		string end = "";
+		if (way == 0) {
+			mine.initiator().start();
+			theirs.responder();
+			end = "broken off";
+		} else if (way == 1) {
+			try {
+				s.run(mine.initiator(), theirs.responder(), 2, 40);
+			} catch (AuthenticationError e) {
+				end = "failed";
+			}
+		} else {
+			ChannelHandshake a = mine.initiator();
+			s.run(a, theirs.responder());
+			End refused = End(a);
+			refused.channel.close();
+			end = "not confirmed";
+		}
+		i64 again = 0;
+		for (i64 i = 0; i < 4; i += 1) {
+			try {
+				ChannelPairing attempt = i < 2 ? mine : theirs;
+				ChannelHandshake h = i % 2 == 0 ? attempt.initiator() : attempt.responder();
+				again += h.nextLength + 1;
+			} catch (StateError e) {}
+		}
+		Console.print(f"{end} {unused} {mine.isUsed && theirs.isUsed} {again}");
+	}
+}
+
+/// The top bit of the last byte of an X25519 key doesn't change the shared secret, so only the transcript catches it.
+@test void everyChangedByteOfTheHandshakeIsRefused() {
+	Test.prints(["330"]);
+	Vector<i64> lengths = [40, 32, 145, 113];
+	i64 refused = 0;
+	for (i64 m = 0; m < 4; m += 1) {
+		for (i64 at = 0; at < lengths[m]; at += 1) {
+			Session s = Session();
+			try {
+				s.run(s.calls(), s.answers(), m, at);
+				Console.print(f"message {m} opens with byte {at} changed");
+			} catch (AuthenticationError e) {
+				refused += 1;
+			}
+		}
+	}
+	Console.print(refused);
+}
+
+@test void framesOpenOnceInOrderUntilTheLast() {
+	Test.prints(["one rekeyed two closed over false", "one refused over true", "refused over true", "refused over true"]);
+	for (i64 fault = 0; fault < 4; fault += 1) {
+		Session s = Session();
+		ChannelHandshake a = s.calls();
+		ChannelHandshake b = s.answers();
+		s.run(a, b);
+		End from = End(a);
+		End to = End(b);
+		Vector<MemoryRange<u8>> frames = [from.channel.send("one".toBytes()), from.channel.sendRekey(), from.channel.send("two".toBytes()), from.channel.sendClose()];
+		if (fault == 1) {
+			frames = [frames[0], frames[0], frames[1]];
+		} else if (fault == 2) {
+			frames = [frames[1], frames[0]];
+		} else if (fault == 3) {
+			frames = [to.channel.send("mine".toBytes()), frames[0]];
+		} else {
+			frames.push(frames[3]);
+		}
+		Vector<string> said = Vector<string>();
+		for frame in frames {
+			said.push(say(to.channel, frame));
+		}
+		try {
+			from.channel.send("more".toBytes());
+			said.push("sent after the last frame");
+		} catch (StateError e) {}
+		Console.print(f"{string.join(said, " ")} {to.channel.isClosed}");
+	}
+}
+
+@test void recordedSessionDoesNotOpenAgain() {
+	Test.prints(["pay 10", "refused", "responder refused", "initiator refused"]);
+	Session s = Session();
+	ChannelHandshake a = s.calls();
+	ChannelHandshake b = s.answers();
+	s.run(a, b);
+	End from = End(a);
+	MemoryRange<u8> frame = from.channel.send("pay 10".toBytes());
+	End to = End(b);
+	Console.print(say(to.channel, frame));
+	Console.print(say(to.channel, frame));
+	ChannelHandshake again = s.answers();
+	again.receive(s.wire[0]);
+	try {
+		again.receive(s.wire[2]);
+		Console.print("opened again");
+	} catch (AuthenticationError e) {
+		Console.print("responder refused");
+	}
+	ChannelHandshake caller = s.calls();
+	caller.start();
+	caller.receive(s.wire[1]);
+	try {
+		caller.receive(s.wire[3]);
+		Console.print("opened again");
+	} catch (AuthenticationError e) {
+		Console.print("initiator refused");
+	}
+}
+
+@test void someoneInTheMiddleShowsOtherNamesAndCodes() {
+	Test.prints(["false", "true", "true"]);
+	Session left = Session();
+	Session right = Session();
+	Ed25519SigningKey mallory = Ed25519SigningKey.generate();
+	ChannelHandshake a = ChannelPairing(left.alice).initiator();
+	ChannelHandshake toAlice = ChannelPairing(mallory).responder();
+	ChannelHandshake toBob = ChannelPairing(mallory).initiator();
+	ChannelHandshake b = ChannelPairing(right.bob).responder();
+	left.run(a, toAlice);
+	right.run(toBob, b);
+	End atAlice = End(a);
+	End atBob = End(b);
+	Console.print(atAlice.channel.peer == right.bob.publicKey() || atBob.channel.peer == left.alice.publicKey());
+	Console.print(atAlice.channel.peer == mallory.publicKey() && atBob.channel.peer == mallory.publicKey());
+	Console.print(atAlice.channel.pairingCode != atBob.channel.pairingCode);
+}
+
+@test void unusableMessagesEndTheHandshake() {
+	Test.prints(["refused 0 false", "refused 0 false", "refused 0 false", "refused 0 false", "once"]);
+	Session s = Session();
+	Vector<MemoryRange<u8>> bad = [MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(31), MemoryRange.allocate<u8>(33), MemoryRange.allocate<u8>(0)];
+	for message in bad {
+		ChannelHandshake a = s.calls();
+		a.start();
+		try {
+			a.receive(message);
+			Console.print("took a bad message");
+		} catch (AuthenticationError e) {
+			Console.print(f"refused {a.nextLength} {a.isDone}");
+		}
+		try {
+			a.receive(s.answers().receive(s.calls().start()));
+			Console.print("went on after a failure");
+		} catch (StateError e) {}
+		try {
+			a.finish().close();
+			Console.print("made a channel after a failure");
+		} catch (StateError e) {}
+	}
+	ChannelHandshake b = s.answers();
+	try {
+		b.start();
+		Console.print("the responder started");
+	} catch (StateError e) {}
+	ChannelHandshake twice = s.calls();
+	s.run(twice, b);
+	try {
+		twice.start();
+		Console.print("started twice");
+	} catch (StateError e) {}
+	twice.finish().close();
+	try {
+		twice.finish().close();
+		Console.print("made two channels");
+	} catch (StateError e) {
+		Console.print("once");
+	}
+}

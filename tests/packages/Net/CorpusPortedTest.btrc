@@ -1,0 +1,332 @@
+//! Moved from test_corpus_ported.TestCorpusPorted.
+
+import Library.Core.Bytes.{ASCII, Bits};
+import Library.Core.Collections.Deque;
+import Library.Core.Collections.WeightedCache;
+import Library.Core.Compression.Zip;
+import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONTape, TOML};
+import Library.Core.Math;
+import Library.Core.Memory.BufferPool;
+import Library.Core.Text.Regex;
+import Library.Core.Time.DateTime;
+import Library.Crypto.SHA256;
+import Library.Net.HTTP;
+import Library.Net.HTTPStatus;
+import Library.Net.MIMEType;
+import Library.Net.URL;
+import Library.Scripting.Engine;
+import Library.Scripting.{Bytecode, Engine, Error, Opcode, Permissions};
+import Library.System.Path;
+import Library.Testing.Test;
+
+class TreeNode {
+	public i64 value;
+	public TreeNode? left;
+	public TreeNode? right;
+	public TreeNode(i64 value, TreeNode? left = null, TreeNode? right = null) {
+		self.value = value;
+		self.left = left;
+		self.right = right;
+	}
+	public i64 sum() {
+		i64 total = self.value;
+		TreeNode? l = self.left;
+		if (l != null) { total += l.sum(); }
+		TreeNode? r = self.right;
+		if (r != null) { total += r.sum(); }
+		return total;
+	}
+}
+
+void quicksort(Vector<i64> xs, i64 lo, i64 hi) {
+	if (lo >= hi) { return; }
+	i64 pivot = xs[hi];
+	i64 i = lo;
+	for (i64 j = lo; j < hi; j += 1) {
+		if (xs[j] <= pivot) {
+			i64 tmp = xs[i];
+			xs[i] = xs[j];
+			xs[j] = tmp;
+			i += 1;
+		}
+	}
+	i64 tmp2 = xs[i];
+	xs[i] = xs[hi];
+	xs[hi] = tmp2;
+	quicksort(xs, lo, i - 1);
+	quicksort(xs, i + 1, hi);
+}
+
+@test void algorithmsQuicksortTreeAndHashTable() {
+	Test.prints(["1,5,9", "24", "3:2:1"]);
+	Vector<i64> xs = [9, 3, 7, 1, 8, 2, 5, 4, 6];
+	quicksort(xs, 0, xs.length - 1);
+	Console.print(f"{xs[0]},{xs[4]},{xs[8]}");
+	TreeNode root = TreeNode(10, TreeNode(4, TreeNode(1), TreeNode(3)), TreeNode(6));
+	Console.print(root.sum());
+	Map<string, i64> freqs = Map<string, i64>();
+	Vector<string> words = ["a", "b", "a", "c", "a", "b"];
+	for w in words {
+		freqs[w] = (freqs[w] || 0) + 1;
+	}
+	Console.print(f"{freqs["a"] || 0}:{freqs["b"] || 0}:{freqs["c"] || 0}");
+}
+
+interface IScorer {
+	i64 score { get; }
+	i64 bonus(i64 mult = 2);
+}
+
+abstract class BaseEntity implements IScorer {
+	public i64 baseVal;
+	public BaseEntity(i64 baseVal) { self.baseVal = baseVal; }
+	public abstract i64 extra();
+	public i64 score { get => self.baseVal + self.extra(); }
+	public i64 bonus(i64 mult = 2) { return self.score * mult; }
+}
+
+class Hero extends BaseEntity {
+	private i64 boost;
+	public Hero(i64 baseVal, i64 boost = 5) {
+		super(baseVal);
+		self.boost = boost;
+	}
+	public override i64 extra() { return self.boost; }
+}
+
+class Box<T> {
+	public T value;
+	public Box(T value) { self.value = value; }
+	public Box<U> map<U>(Function<U(T)> fn) { return Box<U>(fn(self.value)); }
+}
+
+@test void classesInheritanceGenericsAndFunctions() {
+	Test.prints(["15", "30", "45", "v=21", "22"]);
+	IScorer h = Hero(10);
+	Console.print(h.score);
+	Console.print(h.bonus());
+	Console.print(h.bonus(mult = 3));
+	Box<i64> b = Box<i64>(20);
+	Box<string> s = b.map((x) => f"v={x + 1}");
+	Console.print(s.value);
+	// Closure mutable capture + nested lambda.
+	i64 acc = 0;
+	Function<void(i64)> add = (i64 n) => { acc += n; };
+	add(5);
+	add(17);
+	Console.print(acc);
+}
+
+@test void coreSinEatingHelpers() {
+	Test.prints(["true"]);
+	MemoryRange<u8> a = MemoryRange.allocate<u8>(8);
+	a.fillRange(7, 2, 4);
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	b.copyRange(1, a, 2, 4);
+	// Overlapping self-copy forward (dst > src)
+	b.copyRange(2, b, 1, 4);
+	bool rangeOk = a[1] == 0 && a[2] == 7 && a[5] == 7 && a[6] == 0
+		&& b[1] == 7 && b[2] == 7 && b[5] == 7 && !b.tryCopyRange(6, a, 0, 4);
+	bool ascOk = ASCII.hexNibble('a') == 10 && ASCII.hexNibble('F') == 15 && ASCII.hexNibble('9') == 9
+		&& ASCII.hexNibble('z') == -1 && ASCII.isSpace('\t') && ASCII.toLowerByte('Z') == 'z'
+		&& I64_MAX == 9223372036854775807 && I64_MIN == -9223372036854775808;
+	u16 subH = Bits.f32ToF16Bits(Math.f32FromBits(0x33400000));
+	u16 oneH = Bits.f32ToF16Bits(1.5);
+	u16 bf = Bits.f32ToBf16Bits(-2.5);
+	bool f16Ok = subH == 0x0001 && Math.abs(f64(Bits.f16BitsToF32(oneH)) - 1.5) < 1e-6
+		&& Math.abs(f64(Bits.bf16BitsToF32(bf)) + 2.5) < 1e-6;
+	JSONValue jv = JSON.parse("{\"k\": \"hi\", \"n\": 42}");
+	Map<string, JSONValue>? obj = JSON.asObject(jv);
+	bool jsonOk = obj != null && JSON.asString(obj["k"] || JSONValue.Null) == "hi"
+		&& JSON.asInt(obj["n"] || JSONValue.Null) == 42;
+	Console.print(rangeOk && ascOk && f16Ok && jsonOk);
+}
+
+@test void jsonTapeQueriesAndATomlTree() {
+	Test.prints(["true", "true"]);
+	string raw = "{\"name\":\"btrc\\n\\u0041\\uD83D\\uDE00\",\"nums\":[1,2.5,-42,null,true,false],\"dup\":1,\"dup\":9,\"nested\":{\"k\":\"v\",\"arr\":[{\"x\":7}]}}";
+	JSONTape jt = JSONTape.parse(raw);
+	i64? nameIdx = jt.findField(0, "name");
+	i64? numsIdx = jt.findField(0, "nums");
+	i64? dupIdx = jt.findField(0, "dup");
+	i64? nestIdx = jt.findField(0, "nested");
+	bool jtOk = false;
+	if (nameIdx != null && numsIdx != null && dupIdx != null && nestIdx != null) {
+		i64? kIdx = jt.findField(nestIdx, "k");
+		i64? arrIdx = jt.findField(nestIdx, "arr");
+		i64? arr0 = arrIdx != null ? jt.elementAt(arrIdx, 0) : null;
+		i64? xIdx = arr0 != null ? jt.findField(arr0, "x") : null;
+		i64? n0 = jt.elementAt(numsIdx, 0);
+		i64? n1 = jt.elementAt(numsIdx, 1);
+		i64? n2 = jt.elementAt(numsIdx, 2);
+		i64? n3 = jt.elementAt(numsIdx, 3);
+		i64? n4 = jt.elementAt(numsIdx, 4);
+		i64? n5 = jt.elementAt(numsIdx, 5);
+		string nameStr = jt.textAt(nameIdx);
+		if (kIdx != null && xIdx != null && n0 != null && n1 != null && n2 != null && n3 != null && n4 != null && n5 != null) {
+			jtOk = jt.kindAt(0) == JSONTapeKind.Object && jt.countAt(0) == 5
+				&& nameStr.length == 10 && nameStr.startsWith("btrc\nA")
+				&& nameStr.byteAt(6) == 0xF0 && nameStr.byteAt(7) == 0x9F && nameStr.byteAt(8) == 0x98 && nameStr.byteAt(9) == 0x80
+				&& jt.countAt(numsIdx) == 6 && jt.intAt(n0) == 1
+				&& Math.abs(jt.numberAt(n1) - 2.5) < 1e-12
+				&& jt.intAt(n2) == -42 && jt.kindAt(n3) == JSONTapeKind.Null
+				&& jt.boolAt(n4) && !jt.boolAt(n5)
+				&& jt.intAt(dupIdx) == 9 && jt.textEquals(kIdx, "v") && !jt.textEquals(kIdx, "w")
+				&& jt.intAt(xIdx) == 7 && jt.findField(0, "missing") == null
+				&& jt.elementAt(numsIdx, 99) == null && jt.elementAt(numsIdx, -1) == null
+				&& jt.findPath("") == null && jt.findPath("nested.k") == kIdx;
+		}
+	}
+	string roundTrip = JSON.stringify(jt.toValue(0), true);
+	string treeTrip = JSON.stringify(JSON.parse(raw), true);
+	bool badZero = false;
+	try { JSONTape.parse("01"); } catch (FormatError e) { badZero = true; }
+	bool badSur = false;
+	try { JSONTape.parse("\"\\uD800\""); } catch (FormatError e) { badSur = true; }
+	bool badTrail = false;
+	try { JSONTape.parse("{} 1"); } catch (FormatError e) { badTrail = true; }
+	Console.print(jtOk && roundTrip == treeTrip && badZero && badSur && badTrail);
+
+	string tomlSrc = "[size]\nlines = 18600\nratio = 9.5\nactive = true\n[[items]]\nname = \"alpha\"\n[[items]]\nname = \"beta\"\n";
+	Map<string, TOMLValue> root = TOML.parse(tomlSrc);
+	TOMLValue none = TOMLValue.Bool(false);
+	Map<string, TOMLValue> size = TOML.asTable(root["size"] || none) || root;
+	Vector<TOMLValue> items = TOML.asArray(root["items"] || none) || [];
+	Map<string, TOMLValue> second = items.length == 2 ? TOML.asTable(items[1]) || root : root;
+	Console.print(TOML.asInt(size["lines"] || none) == 18600 && TOML.asFloat(size["ratio"] || none) == 9.5
+		&& TOML.asBool(size["active"] || none) == true && !size.has("nope") && TOML.asString(second["name"] || none) == "beta");
+}
+
+class Node {
+	public string name;
+	public Node? next = null;
+	@weak public Node? back = null;
+	public Node(string name) { self.name = name; }
+}
+
+class PeerNode {
+	public PeerNode? peer = null;
+	public PeerNode() {}
+}
+
+i64 runGuarded(bool fail) {
+	i64 state = 0;
+	try {
+		state = 1;
+		if (fail) {
+			throw InvalidArgumentError("bad");
+		}
+		state = 2;
+	} catch (InvalidArgumentError e) {
+		state = 10;
+	} finally {
+		state += 100;
+	}
+	return state;
+}
+
+@test void memoryArcCyclesWeakAndExceptions() {
+	Test.prints(["a", "true", "102", "110"]);
+	// Weak back-reference avoids leaks and expires cleanly.
+	{
+		Node a = Node("a");
+		Node b = Node("b");
+		a.next = b;
+		b.back = a;
+		Node? check = b.back;
+		Console.print(check != null ? check.name : "gone");
+	}
+	// Two objects that keep each other end once one of them lets go.
+	@weak PeerNode? seen = null;
+	{
+		PeerNode c1 = PeerNode();
+		PeerNode c2 = PeerNode();
+		c1.peer = c2;
+		c2.peer = c1;
+		seen = c2;
+		c1.peer = null;
+	}
+	Console.print(seen == null);
+	Console.print(runGuarded(false));
+	Console.print(runGuarded(true));
+}
+
+@test void stdlibCrossPackageAllFive() {
+	Test.prints([
+		"{\"a\": [2, 3], \"b\": 1}", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+		"hello from zip", "true", "1970-01-01T00:00:00Z", "/a/c/app.json", "example.com:8443:application/json:OK", "30",
+	]);
+	// All five Step 16 stdlib packages linked and running together cleanly.
+	JSONValue doc = JSON.parse("{\"b\":1,\"a\":[2,3]}");
+	Console.print(JSON.stringify(doc, true));
+	Console.print(SHA256.hashHex("abc".toBytes()));
+	ZipWriter zw = ZipWriter();
+	zw.addText("hello.txt", "hello from zip", true);
+	MemoryRange<u8> archive = zw.finish();
+	ZipReader zr = ZipReader.open(archive);
+	Console.print(zr.readText("hello.txt"));
+	Regex re = Regex.compile("^[a-z]+-[0-9]{2,4}$");
+	Console.print(re.isMatch("item-2026") && !re.isMatch("ITEM-1"));
+	DateTime dt = DateTime.fromUnixSeconds(0);
+	Console.print(dt.formatISO8601());
+	Console.print(Path.normalize("/a/b/../c/./app.json"));
+	URL u = URL.parse("https://example.com:8443/api/v1?x=1");
+	Console.print(f"{u.host}:{u.effectivePort || 0}:{MIMEType.fromPath("/c/app.json")}:{HTTPStatus.reasonPhrase(200)}");
+	ScriptEngine eng = ScriptEngine();
+	Console.print(eng.eval("let xs = [1, 2, 3, 4]; let s = 0; for (let x in xs) { s = s + x * x; } s;").toString());
+}
+
+/// BufferPool full-backing check across asBytes/reinterpret slices, Deque 2^62 overflow guard,
+/// WeightedCache overflow-safe eviction, HTTPCodec 3-digit status & CTL reasonPhrase,
+/// ScriptBytecode captures cap + MakeClosure pre-charge.
+@test void step16Round2SafetyRegressions() {
+	Test.prints(["true"]);
+	// 1. BufferPool rejects sliced asBytes() and sliced reinterpret<u8>(), accepts full allocation.
+	BufferPool pool = BufferPool(4096);
+	MemoryRange<u32> big = MemoryRange.allocate<u32>(64);
+	bool rejSliceBytes = !pool.release(big.asBytes().subrange(0, 64));
+	bool rejSliceReint = !pool.release(big.subrange(16, 16).reinterpret<u8>());
+	bool rejReintFullOfSlice = !pool.release(big.subrange(0, 16).asBytes());
+	MemoryRange<u8> full = MemoryRange.allocate<u8>(64);
+	bool accFull = pool.release(full);
+	bool poolOk = rejSliceBytes && rejSliceReint && rejReintFullOfSlice && accFull && pool.length == 1;
+
+	// 2. Deque huge capacity throws OutOfMemory immediately instead of infinite cap *= 2 loop.
+	bool deqCtorOom = false;
+	try { Deque<i64> d = Deque<i64>(4611686018427387905); } catch (OutOfMemory e) { deqCtorOom = true; }
+	bool deqResOom = false;
+	try {
+		Deque<i64> d2 = Deque<i64>();
+		d2.reserve(4611686018427387905);
+	} catch (OutOfMemory e) { deqResOom = true; }
+
+	// 3. WeightedCache evicts before adding weight near i64 max (never overflows negative).
+	WeightedCache<string, i64> wc = WeightedCache<string, i64>(9223372036854775807);
+	wc.put("a", 1, 5000000000000000000);
+	wc.put("b", 2, 5000000000000000000);
+	bool wcOk = wc.length == 1 && wc.totalWeight == 5000000000000000000 && wc.evictions == 1 && !wc.has("a") && wc.has("b");
+
+	// 4. HTTPCodec rejects 4-digit status codes ("0200") and CTL bytes in reasonPhrase.
+	bool badStatus = false;
+	try { HTTPCodec.decodeResponse("HTTP/1.1 0200 OK\r\n\r\n".toBytes()); } catch (FormatError e) { badStatus = true; }
+	bool badReason = false;
+	try {
+		HTTPResponse r = HTTPResponse(200, "OK\r\nInjected: 1");
+		HTTPCodec.encodeResponse(r);
+	} catch (FormatError e) { badReason = true; }
+
+	// 5. ScriptBytecode verifier rejects > 256 captures; Map rehashes after compact to 0.
+	bool capRej = false;
+	try {
+		ScriptEngine vm = ScriptEngine(ScriptPermissions.strict(5000, 16, 100));
+		CompiledFunction f = CompiledFunction("bigcap");
+		for (i64 i = 0; i < 260; i += 1) {
+			f.captures.push((0, true));
+		}
+		f.chunk.emit(ScriptOpcode.Return, 0, 0, 1);
+		Vector<CompiledFunction> fs = [f];
+		vm.run(CompiledScript(fs));
+	} catch (ScriptRuntimeError e) { capRej = true; }
+	Console.print(poolOk && deqCtorOom && deqResOom && wcOk && badStatus && badReason && capRej);
+}

@@ -410,6 +410,7 @@ void main() {
 		&& ScriptValue.ofFunc(3) == ScriptValue.ofFunc(3) && ScriptValue.ofNative("abs") == ScriptValue.ofNative("abs");
 	Console.print(cycHash != u64(0) && vm1 == vm2 && vm1.hashCode() == vm2.hashCode()
 		&& vBig1 == vBig2 && vBig1.hashCode() == vBig2.hashCode() && scalarFastOk);
+	cyc.clear(); // it has itself
 }
 """)
         self.assertEqual(lines, ["true", "true", "true"])

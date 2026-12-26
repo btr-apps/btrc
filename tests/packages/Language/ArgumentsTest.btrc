@@ -1,0 +1,133 @@
+//! Moved from test_arguments.Arguments.
+
+import Library.Testing.Test;
+
+class Note {
+	public i64 value;
+
+	public Note(i64 value) {
+		self.value = value;
+	}
+
+	~Note() {
+		Console.print(0 - self.value);
+	}
+}
+
+const i64 TOP = 100;
+
+i64 clampLevel(i64 value, i64 low = 0, i64 high = TOP) {
+	if (value < low) { return low; }
+	if (value > high) { return high; }
+	return value;
+}
+
+i64 pairSum<T : number>(T first, T second) {
+	return i64(first) * 10 + i64(second);
+}
+
+T withFallback<T>(T primary, T? extra = null) {
+	return extra || primary;
+}
+
+Note wrapNote(Note inner) {
+	return Note(inner.value + 1);
+}
+
+i64 useNote(Note item = wrapNote(Note(10))) {
+	return item.value;
+}
+
+string formatLabel(string tag = f"v{i64(1) + 1}") {
+	return tag;
+}
+
+interface IPlay {
+	i64 play(i64 speed = 1, i64 volume = 10);
+}
+
+abstract class BasePlayer {
+	public i64 gain;
+
+	public BasePlayer(i64 gain = 5) {
+		self.gain = gain;
+	}
+
+	public abstract i64 boost(i64 amount = 2);
+
+	public i64 basePlay(i64 speed = 1, i64 volume = 10) {
+		return self.gain * speed + volume;
+	}
+}
+
+class Player extends BasePlayer implements IPlay {
+	public Player(i64 gain = 5) {
+		super(gain = gain);
+	}
+
+	public override i64 boost(i64 amount) {
+		return self.gain + amount;
+	}
+
+	public i64 play(i64 speed = 1, i64 volume = 10) {
+		return super.basePlay(volume = volume, speed = speed);
+	}
+
+	public static i64 mix(i64 a, i64 b = 2) {
+		return a * 100 + b;
+	}
+}
+
+class DefaultChild extends BasePlayer {
+	public DefaultChild() {}
+	public override i64 boost(i64 amount) {
+		return self.gain * amount;
+	}
+}
+
+Player? maybePlayer(bool present) {
+	return present ? Player(gain = 3) : null;
+}
+
+@test void namedAndDefaultArgumentsAcrossFunctionsMethodsConstructorsAndGenerics() {
+	Test.prints([
+		"100", "150", "120", "10", "50", "12", "7", "9", "50", "-50", "-10", "11", "-11", "v2", "15", "20", "35", "15",
+		"7", "10", "23", "23", "-1", "402", "409", "0", "0", "0",
+	]);
+	Console.print(clampLevel(150));
+	Console.print(clampLevel(150, high = 200));
+	Console.print(clampLevel(high = 120, value = 150));
+	Console.print(clampLevel(5, low = 10));
+	Console.print(clampLevel(50, 10, 60));
+	Console.print(pairSum(second = 2, first = i64(1)));
+	i64 r1 = withFallback(7);
+	Console.print(r1);
+	Console.print(withFallback(i64(7), extra = 9));
+	Console.print(withFallback(Note(50)).value);
+	Console.print(useNote());
+	Console.print(formatLabel());
+	Player p = Player();
+	Console.print(p.play());
+	Console.print(p.play(volume = 15));
+	Console.print(p.play(volume = 20, speed = 3));
+	IPlay ip = p;
+	Console.print(ip.play());
+	BasePlayer bp = p;
+	Console.print(bp.boost());
+	BasePlayer dc = DefaultChild();
+	Console.print(dc.boost());
+	Player? mp = maybePlayer(true);
+	if (mp != null) {
+		Console.print(mp.play(volume = 20));
+	}
+	Console.print(maybePlayer(true)?.play(volume = 20) || -1);
+	Console.print(maybePlayer(false)?.play(volume = 20) || -1);
+	Console.print(Player.mix(4));
+	Console.print(Player.mix(b = 9, a = 4));
+	Vector<i64> v1 = Vector<i64>();
+	Vector<i64> v2 = Vector<i64>(capacity = 16);
+	Map<string, i64> m1 = Map<string, i64>();
+	Console.print(v1.length);
+	Console.print(v2.length);
+	Console.print(m1.length);
+}

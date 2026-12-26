@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+@blocking(io) @gpu(compute) public void badEff() {} // 41: error E0136: effect 'blocks:io' conflicts with restriction 'blocks' on 'badEff'
+
+void gpuEntryValidationAndBufferRestrictions15() {
+	
+}
