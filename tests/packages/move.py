@@ -460,6 +460,7 @@ def main(package: str, files: list[str]) -> None:
     losses.watch()
     files = files or sorted({test.partition(".")[0] for test in (*all_moved[package], *all_left[package])})  # those that it has now
     tests = literal.every(files)
+    seen = {each.name: digest(each) for each in tests}  # now, because `program` adds to what a test uses
     whole = [each for each in tests if not each.why]
     moved, out = {}, {test.name: test.why[0] for test in tests if test.why and test.why[0].startswith(("changes ", "checks something else"))}
     # A test with wrong programs and right ones is in both packages. A package without Library.Core gets errors that one with it doesn't.
@@ -479,7 +480,7 @@ def main(package: str, files: list[str]) -> None:
             out.pop(test, None)
     all_left[package] = {test: " ".join(why.split())[:300] for test, why in out.items()}
     digests = tomllib.loads(DIGESTS.read_text()) if DIGESTS.exists() else {}
-    digests[package] = {each.name: digest(each) for each in tests if each.name in all_moved[package]}
+    digests[package] = {test: seen[test] for test in seen if test in all_moved[package]}
     listed(MOVED, "The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.",
            {"moved": all_moved, "left": all_left})
     listed(DIGESTS, "What each Python test built and expected when it was moved.", {"": digests})
@@ -505,16 +506,16 @@ def listed(file: Path, about: str, tables: dict[str, dict[str, dict[str, object]
 def digest(test: Literal) -> str:
     """The start of a hash of all that a moved test comes from.
 
-    For each program that the Python test builds: its name, its files, the packages of the standard library and of the corpus that
-    it uses, the errors expected of it, the lines expected on its output and on its error output, its exit code, and the data files
-    beside it. Then the test's needs and its limit from notes.toml. The path of the temporary folder is left out, and so is the
-    library's own code, because a moved test runs again anyway when that changes.
+    For each program that the Python test builds: its name, its files and the data files beside it, in the order of their names, the
+    packages of the standard library and of the corpus that it uses, the errors expected of it, the lines expected on its output and
+    on its error output, and its exit code. Then the test's needs and its limit from notes.toml. The path of the temporary folder is
+    left out, and so is the library's own code, because a moved test runs again anyway when that changes.
 
     Whoever changes this list changes every digest. `--changed` then names every test, and either all groups are moved again, or
     the old form is computed once more over today's tests to show which of them are the same.
     """
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
-             each.errors, each.printed, each.warned, each.code, each.data) for each in test.made]
+             each.errors, each.printed, each.warned, each.code, dict(sorted(each.data.items()))) for each in test.made]
     return hashlib.sha256(repr((made, [NOTES[each].get(test.name) for each in ("needs", "limits")])).encode()).hexdigest()[:16]
 
 
