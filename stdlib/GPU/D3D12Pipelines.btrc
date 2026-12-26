@@ -39,9 +39,9 @@ struct D3D12StageSource {
 			throw InvalidArgumentError(f"a Direct3D 12 {what} needs a ShaderFormat.DXIL ShaderModule with a compiled container");
 		}
 		self.code = bytes;
-		self.shader = reflectDXIL(bytes, shader.entryPoint);
+		self.shader = reflectDXIL(bytes, shader.name);
 		if (self.shader.readsStart && shader.stage != GPUShaderStage.Vertex) {
-			throw dxilError(shader.entryPoint, "asks for the first vertex, and only a vertex shader gets it");
+			throw dxilError(shader.name, "asks for the first vertex, and only a vertex shader gets it");
 		}
 	}
 

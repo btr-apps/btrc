@@ -45,7 +45,7 @@ class D3D12CopyEncoder {
 		self.dstTexture = to;
 	}
 
-	/// Lets go of the resources in the records, which a swapchain needs before it can resize.
+	/// Lets go of the resources in the records, so that closed ones end, and a swapchain can resize.
 	void forget() {
 		self.texelsInBuffer.pResource = null;
 		self.srcTexture.pResource = null;
@@ -128,6 +128,7 @@ class D3D12CopyEncoder {
 				ID3D12GraphicsCommandList_CopyTextureRegion(cl, inBuffer, u32(skipped), 0, 0, image, whole ? null : self.boxOf(at.x, at.y + y, z, at.width, rowsAtOnce));
 			}
 		}
+		self.forget();
 	}
 
 	void bufferToTexture(ID3D12GraphicsCommandList cl, D3D12BufferEntry src, BufferRows rows, D3D12TextureEntry dst, TextureRegion at) {
@@ -223,6 +224,7 @@ class D3D12CopyEncoder {
 			self.dstTexture.SubresourceIndex = u32(dst.subresource(to.mipLevel, to.layer) + plane * dst.planeStride);
 			ID3D12GraphicsCommandList_CopyTextureRegion(cl, self.dstTexture, u32(to.x), u32(to.y), u32(dst.depthOf(to.layer)), self.srcTexture, box);
 		}
+		self.forget();
 	}
 }
 

@@ -36,6 +36,18 @@ Declaration structDeclaration<T : value>(@declares TypeName<T> name, TypeParamet
 Member structConstructor<O : struct>(@self O self, @declares Function<O> name, Parameter parameters,
 	@body Statement body);
 
+/// The constructor of a struct that writes none: it has a parameter for each field, in their order. The last fields with
+/// an initial value have that as the default of their parameters. A property is a parameter with its own name, and what
+/// it sets is the field behind it.
+@reducible("@fieldConstructor(name; types, ...; given, ...; lastTypes, ...; lastGiven, ...; values, ...; fields, ...; all, ...)")
+@constructor
+Member fieldConstructor<T, L>(Name name, Type<T> types, Name given, Type<L> lastTypes, Name lastGiven, @retains L values,
+	Name fields, Name all) {
+	name(types given, lastTypes lastGiven = values) {
+		self.fields = all;
+	}
+}
+
 /// Marks a struct method as mutating its `self` receiver in place: `@mut public void scale(f64 k)`. A struct with
 /// such a method isn't immutable, which can cost a check in a loop: see `struct`. A method that returns the changed
 /// struct costs nothing there.

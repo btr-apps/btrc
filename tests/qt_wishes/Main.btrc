@@ -1,0 +1,104 @@
+//! Main: a window that is open while the desktop's wishes for contrast, motion and dark colors change. It prints each change that comes to the
+//! app, and leaves a picture of the window after it.
+
+import Library.Commands.{Commands, Parameter};
+import Library.Core.Concurrency.{MainQueue, Task};
+import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.{Clock, Duration};
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.Backends.{Qt, QtApplication, UIBackend};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+import UILook.LookChecks;
+
+/// How often it looks, and how long it is between two looks.
+const i64 LOOKS = 60;
+const i64 LOOK_MILLISECONDS = 200;
+
+class Wishes {
+	private const Commands commands;
+	private const Window window;
+	private const Vector<Shot> pictures = [];
+	UISession? session = null;
+	private MainQueue<i64>? looks = null;
+	private string known = "";
+	/// A change was seen in the look before, so the window has been drawn since, and its picture is due.
+	private bool isDue = false;
+
+	Wishes() {
+		Commands commands = Commands();
+		self.commands = commands;
+		Parameter volume = commands.number("volume", "Volume", 0.6);
+		self.window = UI.window("Wishes", 420.0, 260.0).body(UI.form([
+			UI.section("Output", [
+				UI.slider(volume).labeled("Volume"),
+				UI.textField(commands.text("name", "Name", "Studio"), "Name").labeled("Name"),
+			]),
+			UI.section("Reset", [UI.button(commands.action("reset", "Reset Sound", () => {
+				volume.reset();
+			}))]),
+		]));
+	}
+
+	void open(IUIApplication system) {
+		OpenedWindow place = system.openWindow(self.window.title, self.window.width, self.window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = self.commands);
+		self.session = session;
+		self.window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		MainQueue<i64> looks = MainQueue<i64>((number) => self.look(session, number));
+		MainSender<i64> sender = looks.sender;
+		self.looks = looks;
+		spawn(() => {
+			for (i64 i = 0; i < LOOKS; i += 1) {
+				Clock.sleep(Duration.fromMillis(LOOK_MILLISECONDS));
+				sender.send(i);
+			}
+		}).detach();
+	}
+
+	private void look(UISession session, i64 number) {
+		string ground = session.backend.colorOf(Ink.Canvas).luminance < 0.5 ? "dark" : "light";
+		string now = f"{session.themeMode}, {ground}, less motion {session.backend.reducesMotion}";
+		if (self.isDue) {
+			self.isDue = false;
+			self.pictures.push(Shot(session, f"wish-{self.pictures.length}"));
+		}
+		if (now != self.known) {
+			self.known = now;
+			self.isDue = true;
+			Console.print(now);
+		}
+		if (number == LOOKS - 1) {
+			session.backend.closeWindow();
+		}
+	}
+
+	void write() {
+		for shot in self.pictures {
+			Image image = Image.allocate(shot.width, shot.height);
+			image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
+			File.writeBytes(f"{shot.name}.png", PNGCodec.encode(image));
+		}
+		Console.print(f"{self.pictures.length} pictures");
+	}
+}
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useQt()) {
+		Console.print("this computer has no Qt 6");
+		return 77;
+	}
+	Wishes made = Wishes();
+	QtApplication system = QtApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+	made.write();
+	return 0;
+}

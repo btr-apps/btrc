@@ -1,0 +1,191 @@
+//! QtApplication: an app of Linux whose windows are made of Qt 6, with the loop of Qt.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Interop.Qt.Qt;
+import Library.System.Env;
+import Library.UI.Backends.{QtBackend, QtKeys, QtLook, QtMenus, QtWindow, QtWords, UIBackend};
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.{QtServices, UIServices};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, Values};
+
+/// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one.
+const f64 QT_RATE_WITHOUT_DISPLAY = 1.0;
+
+/// Whether this session has a display that Qt can show a window on. Without one Qt would end the program.
+bool hasQtDisplay() {
+	Vector<string> names = ["WAYLAND_DISPLAY", "DISPLAY", "QT_QPA_PLATFORM"];
+	for name in names {
+		if (!(Env.get(name) || "").isEmpty) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// A window of the app, which `run` closes.
+class QtPlace {
+	const QtBackend backend;
+
+	@noThrow QtPlace(@closes QtBackend backend) {
+		self.backend = backend;
+	}
+}
+
+/// What `useQt` has an app run on. A test runs it itself, to get the session of a window.
+public class QtApplication implements IUIApplication {
+	private const Vector<QtPlace> places = [];
+	private const QtServices given = QtServices();
+	private Qt? qt = null;
+	private Function<void()>? another = null;
+	/// How many windows the app has asked for, which the loop opens next.
+	private i64 wanted = 0;
+	/// The menu bar of the app, which each window shows.
+	private QtMenuPeer? bar = null;
+
+	public QtApplication() {}
+
+	public bool isApple { get => false; }
+	public IUIServices services { get => self.given; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	public bool keepsKeys(string shortcut) {
+		return plasmaKeeps(shortcut);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		if (!hasQtDisplay()) {
+			throw StateError("this session has no display for a window");
+		}
+		Qt qt = startQt();
+		QApplication application = makeQApplication(qt);
+		QTranslator words = speakForPerson(qt);
+		QGuiApplication.setQuitOnLastWindowClosed(qt, false);
+		self.qt = qt;
+		self.another = another;
+		self.given.begin(qt, (menu) => {
+			@weak(self)?.showBar(menu);
+		});
+		QAccessibilityHints? wishes = QGuiApplication.styleHints(qt)?.accessibility();
+		Vector<QtConnection> heard = wishes == null ? [] : [wishes.onContrastPreferenceChanged((_wish) => self.takeWish()), wishes.onMotionPreferenceChanged((_wish) => self.takeWish())];
+		QtWaker waker = qt.waker;
+		qt.whenWoken(() => self.takeWork());
+		MainThread.wakeWith(() => waker.wake());
+		try {
+			open();
+			if (!self.places.isEmpty) {
+				QApplication.exec(qt);
+			}
+		} finally {
+			MainThread.wakeWith(null);
+			qt.whenWoken(null);
+			for connection in heard {
+				connection.close();
+			}
+			self.end(end);
+			words.end();
+			application.end();
+		}
+		qt.settle();
+	}
+
+	private void end(Function<void()> end) {
+		try {
+			end();
+		} finally {
+			for place in self.places {
+				place.backend.close();
+			}
+			self.places.clear();
+			self.given.end();
+			self.another = null;
+			self.bar = null;
+			self.qt = null;
+		}
+	}
+
+	/// The person wants more or less contrast, or more or less motion, in all apps.
+	private void takeWish() {
+		for place in self.places {
+			place.backend.takeLook(false);
+		}
+	}
+
+	/// Does in the loop what a handler couldn't, and takes what other threads have for the program.
+	private void takeWork() {
+		self.closeLeft();
+		self.openWanted();
+		if (!takeValues()) {
+			self.wake();
+		}
+	}
+
+	@noThrow private void wake() {
+		Qt? qt = self.qt;
+		if (qt == null) {
+			return;
+		}
+		try {
+			qt.waker.wake();
+		} catch (IError error) {
+			qt.fail(error);
+		}
+	}
+
+	/// Ends the windows that a person or the app has closed, and the loop after the last one.
+	private void closeLeft() {
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			QtPlace place = self.places[i];
+			if (place.backend.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
+			}
+		}
+		Qt? qt = self.qt;
+		if (self.places.isEmpty && self.wanted == 0 && qt != null) {
+			QCoreApplication.quit(qt);
+		}
+	}
+
+	private void openWanted() {
+		Function<void()>? another = self.another;
+		while (self.wanted > 0) {
+			self.wanted -= 1;
+			if (another != null) {
+				another();
+			}
+		}
+	}
+
+	@noThrow public void askForWindow() {
+		self.wanted += 1;
+		self.wake();
+	}
+
+	private void showBar(QtMenuPeer menu) {
+		self.bar = menu;
+		for place in self.places {
+			place.backend.window.showBar(menu);
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		Qt? qt = self.qt;
+		if (qt == null) {
+			throw StateError("a window opens while the app runs");
+		}
+		ThemeMode theme = desktopTheme(qt);
+		QtPlace place = QtPlace(QtBackend(qt, title, width, height, theme));
+		self.places.push(place);
+		place.backend.window.onLeft = () => {
+			@weak(self)?.wake();
+		};
+		QtMenuPeer? bar = self.bar;
+		if (bar != null) {
+			place.backend.window.showBar(bar);
+		}
+		return OpenedWindow(place.backend, place.backend.window.contentSize, place.backend.window.refreshRate || QT_RATE_WITHOUT_DISPLAY, place.backend.window.scale, theme, place.backend);
+	}
+}

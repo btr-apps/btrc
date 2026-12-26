@@ -1,0 +1,7 @@
+# A window that follows what a person wishes for all apps, with Qt 6.
+[package]
+name = "QtWishes"
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

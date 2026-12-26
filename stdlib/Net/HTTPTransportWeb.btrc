@@ -25,7 +25,7 @@ class PlatformHTTPTransport {
 	}
 
 	@exclusive @send HTTPCall run(@exclusive HTTPCall call) {
-		string address = call.url.toString();
+		string address = call.url.withoutSecrets();
 		if (!self.leavesCertificates) {
 			throw notInPage(address, "a browser checks certificates itself, and shows none of a page");
 		}
@@ -35,7 +35,7 @@ class PlatformHTTPTransport {
 		HTTPRequest asked = call.request;
 		// 0 would be no limit.
 		u32 timeoutMs = call.deadlineNs == null ? 0 : u32(Math.max(1, SocketDeadline.pollMs(call.deadlineNs)));
-		WebAnswer? answer = waitForAnswer("HTTPClient.send", address, httpMethodName(asked.method), address, asked.headers.entries(), asked.body, timeoutMs);
+		WebAnswer? answer = waitForAnswer("HTTPClient.send", address, httpMethodName(asked.method), call.url.toString(), asked.headers.entries(), asked.body, timeoutMs);
 		if (answer == null) {
 			throw SocketDeadline.isOver(call.deadlineNs) ? SocketDeadline.timeOut("HTTPClient.send", address) : PlatformError("HTTPClient.send", path = address, detail = "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page");
 		}
@@ -46,7 +46,7 @@ class PlatformHTTPTransport {
 	}
 
 	@exclusive @send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
-		throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait until the web socket is open");
+		throw PlatformError("HTTPClient.webSocket", path = call.url.withoutSecrets(), kind = ErrorKind.Unsupported, detail = "a web page can't wait until the web socket is open");
 	}
 
 	@send void stop(i64 graceMillis) {}

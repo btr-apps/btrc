@@ -98,6 +98,11 @@ i32 main() {
 		first.child.wait();
 	} else if (what == "run") {
 		Process.run("sh", ["-c", args[3]]);
+	} else if (what == "beside") {
+		// The guard looks for as long as the first child doesn't listen. The second one ends at once, and its pipe with it.
+		Held deaf = start("sh", ["-c", f"trap '' TERM; exec {sleep} 600"]);
+		Process.run("sh", ["-c", args[3]]);
+		deaf.child.wait();
 	} else if (what == "late") {
 		try {
 			Process.run(sleep, ["600"], timeoutMs = 200);
@@ -118,6 +123,8 @@ i32 main() {
 		return 3;
 	} else if (what == "asked") {
 		// Ends a second after it was asked to, with a file that isn't there otherwise.
+		// The thread that waits for the guard's end is there before the listener.
+		Process.run("sh", ["-c", "exit 0"]);
 		Vector<i64> asked = [];
 		EndRequest.handle(() => { asked.push(Clock.monotonicMillis()); });
 		tell(path, [i64(Process.pid())]);
@@ -189,6 +196,11 @@ class TestProgramEnd(unittest.TestCase):
         return [int(number) for number, state, args in (line.split(None, 2) for line in shown.splitlines() if len(line.split(None, 2)) == 3)
                 if str(self.sleep) in args and not args.startswith(str(self.tool)) and "Z" not in state]
 
+    def guards(self, program: subprocess.Popen) -> list[int]:
+        shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="], capture_output=True, text=True, check=True).stdout
+        return [int(number) for number, parent, state, args in (line.split(None, 3) for line in shown.splitlines() if len(line.split(None, 3)) == 4)
+                if int(parent) == program.pid and args.startswith("btrc-guard") and "Z" not in state]
+
     def runs(self, number: int) -> bool:
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(number)], capture_output=True, text=True).stdout.strip()
         return bool(state) and "Z" not in state
@@ -242,6 +254,26 @@ class TestProgramEnd(unittest.TestCase):
         self.all_end()
         self.assertGreater(time.monotonic() - ended, 1.5, "nobody asked them first")
 
+    def test_what_others_start_meanwhile_goes_on(self):
+        """The number of a pipe is free once the pipe is closed, and macOS gives it to the next one. So while the guard ends the children, others
+        in the same group get pipes with these numbers: programs that this test waits for, and shells that have lost their parent."""
+        for _ in range(3):
+            there = Path(f"{self.path}.there")
+            there.unlink(missing_ok=True)
+            program = self.start("beside", f": > {there}; exec {self.sleep} 601")
+            self.assertTrue(self.soon(lambda: there.exists() and len(self.running()) == 2))
+            program.kill()
+            program.wait()
+            others = []
+            end = time.monotonic() + 2
+            while time.monotonic() < end:
+                for script in ("sleep 0.3 && echo on", "(sleep 0.3 && echo on) &"):
+                    others.append(subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True))
+            said = [(other.communicate()[0], other.returncode) for other in others]
+            wrong = [f"{'orphan' if i % 2 else 'program'} {one}" for i, one in enumerate(said) if one != ("on\n", 0)]
+            self.assertEqual(wrong, [], f"of {len(others)} that others started")
+            self.all_end()
+
     def test_a_child_that_is_just_starting(self):
         for _ in range(40):
             self.path.unlink(missing_ok=True)
@@ -255,18 +287,37 @@ class TestProgramEnd(unittest.TestCase):
     def test_a_guard_that_was_killed_is_replaced(self):
         program = self.start("again")
         first = self.numbers()
-        shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "args="], capture_output=True, text=True, check=True).stdout
-        guards = [int(number) for number, parent, args in (line.split(None, 2) for line in shown.splitlines() if len(line.split(None, 2)) == 3)
-                  if int(parent) == program.pid and args.startswith("btrc-guard")]
-        self.assertEqual(len(guards), 1)
-        os.kill(guards[0], signal.SIGTERM)  # which it doesn't hear
+        [guard] = self.guards(program)
+        os.kill(guard, signal.SIGTERM)  # which it doesn't hear
         time.sleep(0.2)
-        self.assertTrue(self.runs(guards[0]))
-        os.kill(guards[0], signal.SIGKILL)
+        self.assertTrue(self.runs(guard))
+        os.kill(guard, signal.SIGKILL)
         Path(f"{self.path}.go").touch()
         self.assertEqual(sorted(self.running()), sorted(first + self.numbers(".2")))
         program.kill()
         self.all_end()
+
+    def test_a_guard_that_is_killed_between_two_children_is_replaced(self):
+        """Nothing is told after its end, so only that itself can show it. One that is stopped before has the last news unread."""
+        for is_stopped in (False, True):
+            with self.subTest(is_stopped=is_stopped):
+                for file in self.path.parent.glob("numbers*"):
+                    file.unlink()
+                program = self.start("again")
+                self.numbers()
+                ended = self.guards(program)
+                self.assertEqual(len(ended), 1)
+                if is_stopped:
+                    os.kill(ended[0], signal.SIGSTOP)
+                Path(f"{self.path}.go").touch()
+                self.numbers(".2")
+                for _ in range(4):
+                    os.kill(ended[-1], signal.SIGKILL)
+                    self.assertTrue(self.soon(lambda: set(self.guards(program)) - set(ended)), "no guard follows")
+                    ended += set(self.guards(program)) - set(ended)
+                self.assertEqual(len(self.running()), 2)
+                program.kill()
+                self.all_end()
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS alone has this sandbox")
     def test_a_sandboxed_app_may_not_list_the_processes(self):
