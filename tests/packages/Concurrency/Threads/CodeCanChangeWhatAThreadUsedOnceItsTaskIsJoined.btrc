@@ -1,0 +1,40 @@
+//! Moved from test_threads.Threads.
+
+import Library.Core.Concurrency.Task;
+import Library.Testing.Test;
+
+    i64 sum(Vector<i64> v) { i64 all = 0; for each in v { all += each; } return all; }
+
+    class Box { public Vector<i64> items = [1]; public i64 n = 0; public Task<i64>? task = null; }
+
+@test void codeCanChangeWhatAThreadUsedOnceItsTaskIsJoined() {
+	Test.prints(["2", "3", "6", "10", "28", "28", "35", "35", "36"]);
+	Vector<i64> v = [1, 2];
+	Task<i64> t = spawn(() => sum(v));
+	Console.print(v.length);
+	Console.print(t.join());
+	v.push(3);
+	{ Task<i64> u = spawn(() => sum(v)); u.join(); }
+	Console.print(sum(v));
+	v.push(4);
+	Console.print(spawn(() => sum(v)).join());
+	v.push(5);
+	v.push(6);
+	v.push(7);
+	Task<i64>? w = null;
+	try { w = spawn(() => sum(v)); } finally { if (w != null) { Console.print(w.join()); } }
+	Task<i64> x = spawn(() => sum(v));
+	if (v.length > 2) { Console.print(x.join()); } else { x.join(); }
+	v.push(7);
+	parallel for each in v { i64 n = sum(v) + each; }
+	for (i64 i = 0; i < 3; i += 1) { Task<i64> y = spawn(() => sum(v)); if (i == 1) { y.join(); break; } Console.print(y.join()); }
+	Task<i64> a = spawn(() => sum(v));
+	Task<i64> b = spawn(() => sum(v));
+	Vector<i64> own = [1];
+	own.push(2);
+	Console.print(a.join() * 0 + b.join());
+	a = spawn(() => sum(v));
+	try { a.join(); } catch (IError e) { v.push(0); }
+	v.push(1);
+	Console.print(sum(v));
+}

@@ -1,0 +1,28 @@
+//! Moved from test_storage.Containers.
+
+import Library.Testing.Test;
+
+        struct Slip {
+            public i64 n = 0;
+            public i64 size { get => self.n; set { self.n = value; } }
+            public Outer from { get => Outer(); set { value.a = Inner(4); self.n = 14; } }
+            @mut public void change(Outer o, Inner other) { o.a = other; self.n = 7; }
+            public i64 other(Outer o) { o.a = Inner(3); return 5; }
+        }
+
+        class Inner {
+            public i64 id;
+            public Slip slip = Slip();
+            public Inner(i64 id) { self.id = id; }
+            ~Inner() { Console.print(self.slip.n + self.id * 100); }
+        }
+
+        class Outer { public Inner a = Inner(1); }
+
+@test void anObjectLastsWhileAMethodChangesAStructInIt() {
+	Test.prints(["107", "2 0", "205", "500", "3 0", "314", "4 0", "400"]);
+	Outer o = Outer();
+	o.a.slip.change(o, Inner(2)); Console.print(f"{o.a.id} {o.a.slip.n}");
+	o.a.slip.size = Inner(5).slip.other(o); Console.print(f"{o.a.id} {o.a.slip.n}");
+	o.a.slip.from = o; Console.print(f"{o.a.id} {o.a.slip.n}");
+}

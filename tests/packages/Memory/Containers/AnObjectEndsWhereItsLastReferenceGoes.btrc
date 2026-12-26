@@ -1,0 +1,24 @@
+//! Moved from test_storage.Containers.
+
+import Library.Testing.Test;
+
+        class Ring {
+            public Ring? next = null;
+            i64 id;
+            public Ring(i64 id) { self.id = id; }
+            ~Ring() { Console.print(self.id); }
+        }
+
+        void leave(i64 id) { Ring ring = Ring(id); }
+
+@test void anObjectEndsWhereItsLastReferenceGoes() {
+	Test.prints(["2", "released", "1", "made", "4", "true", "3"]);
+	Ring ring = Ring(1);
+	leave(2);
+	Console.print("released");
+	ring = Ring(3);
+	Console.print("made");
+	leave(4);
+	Function<bool()> get = () => ring.next == null;
+	Console.print(get());
+}

@@ -1,0 +1,130 @@
+//! Moved from test_threads.Threads.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.Parallel;
+import Library.Core.Concurrency.Task;
+import Library.Core.Concurrency.{Mutex, Parallel};
+import Library.Testing.Test;
+
+ class Work {
+	i64 n = 0;
+	public void step() { self.n += 1; }
+	public i64 total() { return self.n; }
+}
+
+@test void aClosureWithAnAtomicCanChangeTheObjectsThatItMakes() {
+	Test.prints(["6"]);
+	Atomic<bool> stop = Atomic<bool>(false);
+	Atomic<i64> sum = Atomic<i64>(0);
+	VoidTask task = spawn(() => {
+		Work work = Work();
+		Vector<i64> list = [1];
+		list.push(2);
+		while (!stop.get()) {
+			work.step();
+			stop.set(work.total() > 3);
+		}
+		sum.add(list.length + work.total());
+	});
+	task.join();
+	Console.print(sum.get());
+}
+
+        class Names {
+            Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
+            public Names() {}
+            @send public i64 count() { return self.all.lock().value.length; }
+            public void add() {
+                self.all.lock().value.push("a");
+                MutexGuard<Vector<string>> guard = self.all.lock();
+                guard.value.push("b");
+                guard.value.push("c");
+            }
+        }
+
+@test void aGuardProtectsWhatAThreadKeeps() {
+	Test.prints(["true"]);
+	Names names = Names();
+	spawn(() => names.count());
+	names.add();
+	Console.print(names.count() == 3);
+}
+
+@test void aNumberChangesUnderALockForOneStatement() {
+	Test.prints(["40010"]);
+	Mutex<i64> total = Mutex<i64>(1);
+	total.lock().value *= 10;
+	Parallel.forRange(0, 40000, (i64 i) => { total.lock().value += 1; });
+	Console.print(total.lock().value);
+}
+
+        class Item {
+            public i64 n = 0;
+            public Vector<i64> list = [];
+            public Item? next = null;
+            public Spot spot = Spot();
+            public void step() { self.n += 1; self.list.push(self.n); }
+        }
+
+        struct Spot { public i64 x = 0; @mut public void move() { self.x += 1; } }
+
+        struct Slip { public Item item; public i64 n = 0; }
+
+        class Pair { public Item one; public Item two; public Pair(Item one, Item two) { self.one = one; self.two = two; } }
+
+        class Shelf {
+            public Item first = Item();
+            Item last = Item();
+            i64 count = 0;
+            @send public void put(Item item) { self.last = item; self.count += 1; }
+            @send public Item take() { return self.last; }
+            @send public (Item, i64) both() { return (self.last, self.count); }
+            @send public string text() { return f"{self.count} items"; }
+        }
+
+@test void aSpawnedClosureCanChangeWhatItMakesBesideWhatItWasGiven() {
+	Test.prints(["3 items", "12", "8 7 1"]);
+	Shelf shelf = Shelf();
+	Atomic<i64> sum = Atomic<i64>(0);
+	spawn(() => {
+		for (i64 k = 0; k < 3; k += 1) {
+			Item item = Item();
+			item.n = 5 + k;
+			item.step();
+			Item other = item;
+			other.list[0] -= 1;
+			string text = f"{other.n}:{item.list.length}";
+			sum.add(text.length + 1);
+			shelf.put(item);
+		}
+	}).join();
+	Console.print(shelf.text());
+	Console.print(sum.get());
+	var (last, _) = shelf.both();
+	Console.print(f"{last.n} {last.list[0]} {last.list.length}");
+}
+
+@test void eachCallOfAParallelLoopGetsAPartOfItsOwn() {
+	Test.prints(["0 998001 1100401", "1"]);
+	MemoryRange<i64> squares = MemoryRange.allocate<i64>(1050);
+	Parallel.forParts(squares, 100, (i64 first, MemoryRange<i64> part) => {
+	    for (i64 i = 0; i < part.length; i += 1) { part[i] = (first + i) * (first + i); }
+	});
+	Console.print(f"{squares[0]} {squares[999]} {squares[1049]}");
+	Parallel.forParts(squares.sliceTo(0), 5, (i64 first, MemoryRange<i64> part) => { part.fill(1); });
+	Console.print(squares[1]);
+}
+
+        i64 tables() { HandleAllocator<i64> table = HandleAllocator<i64>(4); table.allocate(); return table.length; }
+
+        i64 numbers() { HandleAllocator<i64> table = HandleAllocator<i64>(4); return table.allocate().table; }
+
+@test void threadsCanCountWithTheSameStaticCell() {
+	Test.prints(["1", "true"]);
+	Task<i64> a = spawn(tables);
+	Task<i64> b = spawn(() => i64(numbers()));
+	Console.print(a.join());
+	Console.print(b.join() > 0);
+}
