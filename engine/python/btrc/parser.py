@@ -300,11 +300,10 @@ class Parser:
         two at one token it is the first, unless the later one is `outer`: it names a whole kind of
         code, which says more than the first thing one of its patterns expected. A `guess` gives
         way to any later one: the program may not have meant the part that it is in."""
-        error, furthest = ParseError(self.position, expected, guess), self.furthest
-        if furthest is None or error.token > furthest.token or (
-                error.token == furthest.token and (outer or furthest.guess)):
-            self.furthest = error
-        raise error
+        token, furthest = self.position, self.furthest
+        if furthest is None or token > furthest.token or token == furthest.token and (outer or furthest.guess):
+            self.furthest = ParseError(token, expected, guess)
+        raise ParseError(token, expected, guess)  # another one: a kept one keeps all that called this
 
     def declarations(self, kind: str) -> list[tuple]:
         """Parses a file: nodes of one kind up to its end. Returns each as the token it starts at
