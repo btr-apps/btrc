@@ -1,4 +1,4 @@
-//! Moved from test_pool.Pools.
+//! The threads that run `parallel for`: the deque they steal from, who takes part, how a loop ends, and what it costs.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.Mutex;

@@ -1,4 +1,5 @@
-//! Moved from test_destructors_inside.DestructorsInside.
+//! Methods of the library that run a function or a destructor of the program's, which changes the same object. And two after which it
+//! changes: a refinery that makes a payload, and a layout that grows.
 
 import Library.Commands.Command;
 import Library.Commands.Commands;
@@ -191,6 +192,7 @@ bool fails(bool destroys, i64 at) {
 	return hasFailed;
 }
 
+/// A backend that fails, moves the nodes or destroys one while the host tells it where they are.
 @test void aBackendThatFailsOrCallsBack() {
 	Test.prints(["wrong 0"]);
 	i64 places = 0;

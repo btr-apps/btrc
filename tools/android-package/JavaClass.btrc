@@ -59,6 +59,9 @@ public class JavaClass {
 
 	public bool isActivity { get => self.isMadeBySystem && self.superclass == "android/app/Activity"; }
 
+	/// Whether it's the service with which the app's sound goes on when a person puts the app away.
+	public bool isSoundService { get => self.isMadeBySystem && self.superclass == "android/app/Service"; }
+
 	/// Reads the text of one class.
 	public JavaClass(string text) {
 		Vector<string> lines = text.split("\n");

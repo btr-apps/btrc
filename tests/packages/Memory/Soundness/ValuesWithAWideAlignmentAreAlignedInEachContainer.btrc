@@ -1,4 +1,5 @@
-//! Moved from test_soundness.Soundness.
+//! What the compiler promises and must keep: a proven index stays in range, a restriction covers what a release runs, and releasing an
+//! object of any size works. Each program here broke one of those.
 
 import Library.Core.Concurrency.Task;
 import Library.Testing.Test;

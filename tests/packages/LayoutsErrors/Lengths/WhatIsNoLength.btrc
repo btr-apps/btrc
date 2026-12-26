@@ -1,0 +1,51 @@
+//! A length is worked out from numbers, constants and the steps between them.
+
+const u8 SMALL = 200;
+
+const u8 WRAPS = SMALL + SMALL;
+
+const f32 GAIN = 2.0;
+
+const i32 LOOP = POOL; // 1: error E0136: 'LOOP' needs itself: POOL > LOOP
+
+const i32 POOL = LOOP; // 1: error E0136: 'POOL' needs itself: LOOP > POOL
+
+i32 four() { return 4; }
+
+class Ring<T, N : Number> { public T[N] items; public Ring(T zero) { self.items = [zero; N]; } }
+
+void a() { i32 count = 3; f32[count] n = [0; 3]; } // 31: error E0102: a length is a whole number, or a constant that is one, not 'count'
+
+void b() { const i32 count = 3; f32[count + 1] n = [0; 4]; }
+
+void c() { f32[GAIN] n = [0; 2]; } // 15: error E0102: a length is a whole number, or a constant that is one, not 'GAIN'
+
+void d() { f32[LOOP] n = [0; 2]; } // 15: error E0102: a length is a whole number, or a constant that is one, not 'LOOP'
+
+void e() { f32[four()] n = [0; 4]; } // 15: error E0102: a length is a whole number, or a constant that is one
+
+void f() { f32[4 / 0] n = [0; 4]; } // 15: error E0102: a length is a whole number from 1, not 4 / 0
+
+void g() { f32[3 - 3] n = [0; 4]; } // 15: error E0102: a length is a whole number from 1, not 0
+
+void h() { f32[-4] n = [0; 4]; } // 15: error E0102: a length is a whole number from 1, not -4
+
+void i() { f32[WRAPS] n = [0; 144]; } // 15: error E0102: a length is a whole number, or a constant that is one, not 'WRAPS'
+
+void j() { f32[Nope.X] n = [0; 4]; } // 15: error E0102: a length is a whole number, or a constant that is one, not 'X'
+
+void k() { i32 n = 4; f32[4] m = [0; n]; } // 38: error E0102: a length is a whole number, or a constant that is one, not 'n'
+
+void l() { f32[8] n = [0; 4]; } // 23: error E0103: 4 elements given, 8 needed
+
+void m() { Ring<i32, 0> n = Ring<i32, 0>(1); } // 12: error E0102: a length is a whole number from 1, not 0
+
+void n() { Ring<i32, 2> n = Ring<i32, 3>(1); } // 29: error E0103: expected Ring<i32, 2>, found Ring<i32, 3>
+
+void o() { Ring<i32, i32> n = Ring<i32, 2>(1); } // 12: error E0102: a length is a whole number, or a constant that is one, not 'i32'
+
+void p() { Vector<4> n = []; } // 12: error E0102: 'Vector<4>' is no type: it takes a type, not 4
+
+T[N * 2 + 1] q<T, N : Number>(T[N] n) { return n; } // 48: error E0103: expected T[(N * 2) + 1], found T[N]
+
+void whatIsNoLength() {}

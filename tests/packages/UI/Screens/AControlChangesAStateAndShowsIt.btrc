@@ -1,4 +1,4 @@
-//! Moved from test_ui_screens.Screens.
+//! Screens made with the functions of `UI`: where their parts are, what a person changes in them, and what is an error.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Concurrency.MainQueue;

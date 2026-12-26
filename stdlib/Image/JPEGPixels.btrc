@@ -6,11 +6,17 @@
 import Library.Image.{InkTable, JPEGFrame, JPEGMarkers, JPEGTransform};
 
 const u8 JPEG_ALPHA_OPAQUE = 255;
-/// How the colors of YCbCr follow from its two differences, times 65536 (ITU-R BT.601).
-const i32 JPEG_RED_OF_CR = 91881;
+/// How many samples of a line are computed together, in local arrays. Every line has room for so many samples after its end.
+const i64 JPEG_LANES = 16;
+/// The highest byte of blue and alpha as one number, for a pixel that nothing shines through.
+const i32 JPEG_OPAQUE_PAIR = 0xFF00;
+/// How the colors of YCbCr follow from its two differences, times 65536 (ITU-R BT.601): red has 91881 of Cr, green -22554 of Cb and
+/// -46802 of Cr, and blue 116130 of Cb. What is more than half of 65536 is added as a whole one, and only the rest is multiplied. So
+/// all factors have 16 bits, and a processor multiplies twice as many at once.
+const i32 JPEG_RED_OF_CR = 26345;
 const i32 JPEG_GREEN_OF_CB = 22554;
-const i32 JPEG_GREEN_OF_CR = 46802;
-const i32 JPEG_BLUE_OF_CB = 116130;
+const i32 JPEG_GREEN_OF_CR = -18734;
+const i32 JPEG_BLUE_OF_CB = -14942;
 const i32 JPEG_COLOR_HALF = 32768;
 
 /// What the components of an image are. The four of a CMYK image are stored inverted.
@@ -40,9 +46,10 @@ class JPEGPlane {
 	bool isSmoothDown;
 	/// The samples of the line of pixels that is being written.
 	MemoryRange<u8> line;
-	/// The line in full width, and the sums of two lines while it is made.
+	/// The line in full width.
 	MemoryRange<u8> wide;
-	MemoryRange<i32> sums;
+	/// What is smoothed across, one line or the sum of two: the first number is there twice, and so is the last one.
+	MemoryRange<i16> sums;
 
 	JPEGPlane(JPEGFrame frame, JPEGComponent component, const MemoryRange<i32> quant, i64 dim) {
 		i64 blockWidth = JPEGPlane.sideOfBlock(frame.maxH, component.hSamp, dim);
@@ -57,7 +64,7 @@ class JPEGPlane {
 		bool isSmoothAcross = imageMCUWidth == mcuWidth * 2 && width > 2 && (isHalfHeight || imageMCUHeight == lines);
 		bool isSmoothDown = isHalfHeight && (isSmoothAcross || imageMCUWidth == mcuWidth);
 		bool isWide = imageMCUWidth == mcuWidth && !isSmoothDown;
-		MemoryRange<u8> samples = MemoryRange.allocate<u8>(stride * (lines + 1));
+		MemoryRange<u8> samples = MemoryRange.allocate<u8>(stride * (lines + 1) + JPEG_LANES);
 		self.component = component;
 		self.transform = JPEGTransform(blockWidth, blockHeight, quant);
 		self.samples = samples;
@@ -71,8 +78,8 @@ class JPEGPlane {
 		self.isSmoothAcross = isSmoothAcross;
 		self.isSmoothDown = isSmoothDown;
 		self.line = samples;
-		self.wide = MemoryRange.allocate<u8>(isWide ? 0 : (frame.mcuColumns * imageMCUWidth + 1));
-		self.sums = MemoryRange.allocate<i32>(isSmoothDown && isSmoothAcross ? width : 0);
+		self.wide = MemoryRange.allocate<u8>(isWide ? 0 : (frame.mcuColumns * imageMCUWidth + JPEG_LANES * 2));
+		self.sums = MemoryRange.allocate<i16>(isSmoothAcross ? (width + JPEG_LANES + 2) : 0);
 	}
 
 	/// How many samples a block gets on a side. A component with fewer samples than others is reduced less, down to the size of
@@ -96,19 +103,21 @@ class JPEGPlane {
 	/// Transforms the row of blocks `y` of the row of MCUs `row`.
 	@send void transformRow(JPEGBlocks blocks, i64 row, i64 y) {
 		JPEGComponent component = self.component;
-		MemoryRange<i16> coeffs = blocks.coeffs[component.index];
-		MemoryRange<u64> used = blocks.used[component.index];
-		i64 first = ((row - blocks.firstRow) * component.vSamp + y) * component.blocksPerRow;
+		MemoryRange<i16> coeffs = blocks.coeffs;
+		MemoryRange<u64> used = blocks.used;
+		i64 first = blocks.starts[component.index] + ((row - blocks.firstRow) * component.vSamp + y) * component.blocksPerRow;
 		i64 to = (1 + y * self.transform.height) * self.stride;
-		for (i64 x = 0; x < component.blocksPerRow; x += 1) {
-			MemoryRange<i16> block = coeffs.subrange((first + x) * JPEG_BLOCK_SIZE, JPEG_BLOCK_SIZE);
-			self.transform.inverse(block, used[first + x] == 0, self.samples.sliceFrom(to + x * self.transform.width), self.stride);
+		JPEGTransform transform = self.transform;
+		MemoryRange<u8> samples = self.samples;
+		i64 count = component.blocksPerRow;
+		for (i64 x = 0; x < count; x += 1) {
+			transform.inverse(coeffs, (first + x) * JPEG_BLOCK_SIZE, used[first + x], samples, to + x * transform.width, self.stride);
 		}
 	}
 
 	/// The line `line` of the component. Lines outside the image are those at its edges.
 	@send private MemoryRange<u8> lineOf(i64 line, i64 row) {
-		return self.samples.subrange((Math.clamp(line, 0, self.height - 1) - row * self.lines + 1) * self.stride, self.stride);
+		return self.samples.subrange((Math.clamp(line, 0, self.height - 1) - row * self.lines + 1) * self.stride, self.stride + JPEG_LANES);
 	}
 
 	/// Makes `line` the samples of the line `y` of the image, in full width, while the row of MCUs `row` is there.
@@ -118,12 +127,14 @@ class JPEGPlane {
 		if (self.isSmoothDown) {
 			MemoryRange<u8> far = self.lineOf(y % 2 == 0 ? (own - 1) : (own + 1), row);
 			if (self.isSmoothAcross) {
-				self.smoothBoth(near, far);
+				self.sum(near, far, 3, self.sums);
+				self.smoothAcross(self.sums, self.wide, 8, 7, 4);
 			} else {
-				self.smoothDown(near, far, y % 2 == 0 ? 1 : 2);
+				self.smoothDown(near, far, self.wide, y % 2 == 0 ? 1 : 2);
 			}
 		} else if (self.isSmoothAcross) {
-			self.smoothAcross(near);
+			self.sum(near, near, 0, self.sums);
+			self.smoothAcross(self.sums, self.wide, 1, 2, 2);
 		} else if (self.imageMCUWidth == self.mcuWidth) {
 			self.line = near;
 			return;
@@ -135,52 +146,47 @@ class JPEGPlane {
 		self.line = self.wide;
 	}
 
-	@send private void smoothDown(const MemoryRange<u8> near, const MemoryRange<u8> far, i32 half) {
-		MemoryRange<u8> wide = self.wide;
-		i64 width = self.width;
-		if (width > near.length || width > far.length || width > wide.length) {
-			throw IndexError(width - 1, Math.min(near.length, Math.min(far.length, wide.length)));
-		}
-		for (i64 x = 0; x < width; x += 1) {
-			wide[x] = u8((i32(near[x]) * 3 + i32(far[x]) + half) >> 2);
+	/// Makes each sample of `wide` three quarters of the one in `near` and one quarter of the one in `far`.
+	@send private void smoothDown(const MemoryRange<u8> near, const MemoryRange<u8> far, MemoryRange<u8> wide, i32 half) {
+		for (i64 at = 0; at < self.width; at += JPEG_LANES) {
+			u8[JPEG_LANES] own = near.getArray<JPEG_LANES>(at);
+			u8[JPEG_LANES] other = far.getArray<JPEG_LANES>(at);
+			for (i64 i = 0; i < JPEG_LANES; i += 1) {
+				own[i] = u8((i32(own[i]) * 3 + i32(other[i]) + half) >> 2);
+			}
+			wide.setArray(at, own);
 		}
 	}
 
-	@send private void smoothAcross(const MemoryRange<u8> near) {
-		MemoryRange<u8> wide = self.wide;
-		i64 last = self.width - 1;
-		if (last < 1 || last > JPEG_MAX_SIDE || last >= near.length || last * 2 + 2 > wide.length) {
-			throw IndexError(last, near.length);
+	/// `parts` times the samples of `near` and once those of `far`, for `smoothAcross`. The first and the last one are there twice.
+	@send private void sum(const MemoryRange<u8> near, const MemoryRange<u8> far, i32 parts, MemoryRange<i16> sums) {
+		for (i64 at = 0; at < self.width; at += JPEG_LANES) {
+			u8[JPEG_LANES] own = near.getArray<JPEG_LANES>(at);
+			u8[JPEG_LANES] other = far.getArray<JPEG_LANES>(at);
+			i16[JPEG_LANES] made = [0; JPEG_LANES];
+			for (i64 i = 0; i < JPEG_LANES; i += 1) {
+				made[i] = i16(i32(own[i]) * parts + i32(other[i]));
+			}
+			sums.setArray(at + 1, made);
 		}
-		wide[0] = near[0];
-		wide[1] = u8((i32(near[0]) * 3 + i32(near[1]) + 2) >> 2);
-		for (i64 x = 1; x < last; x += 1) {
-			i32 own = i32(near[x]) * 3;
-			wide[x * 2] = u8((own + i32(near[x - 1]) + 1) >> 2);
-			wide[x * 2 + 1] = u8((own + i32(near[x + 1]) + 2) >> 2);
-		}
-		wide[last * 2] = u8((i32(near[last]) * 3 + i32(near[last - 1]) + 1) >> 2);
-		wide[last * 2 + 1] = near[last];
+		sums[0] = sums[1];
+		sums[self.width + 1] = sums[self.width];
 	}
 
-	@send private void smoothBoth(const MemoryRange<u8> near, const MemoryRange<u8> far) {
-		MemoryRange<u8> wide = self.wide;
-		MemoryRange<i32> sums = self.sums;
-		i64 last = self.width - 1;
-		if (last < 1 || last > JPEG_MAX_SIDE || last >= near.length || last >= far.length || last >= sums.length || last * 2 + 2 > wide.length) {
-			throw IndexError(last, near.length);
+	/// Makes two samples in `wide` of each number in `sums`: three parts of it and one of the number before, then three parts of it and one
+	/// of the number after. `left` and `right` are added to them before they are divided by 2 to the power of `shift`.
+	@send private void smoothAcross(const MemoryRange<i16> sums, MemoryRange<u8> wide, i32 left, i32 right, i32 shift) {
+		for (i64 at = 0; at < self.width; at += JPEG_LANES) {
+			i16[JPEG_LANES] before = sums.getArray<JPEG_LANES>(at);
+			i16[JPEG_LANES] own = sums.getArray<JPEG_LANES>(at + 1);
+			i16[JPEG_LANES] after = sums.getArray<JPEG_LANES>(at + 2);
+			u8[JPEG_LANES * 2] made = [0; JPEG_LANES * 2];
+			for (i64 i = 0; i < JPEG_LANES; i += 1) {
+				made[i * 2] = u8((i32(own[i]) * 3 + i32(before[i]) + left) >> shift);
+				made[i * 2 + 1] = u8((i32(own[i]) * 3 + i32(after[i]) + right) >> shift);
+			}
+			wide.setArray(at * 2, made);
 		}
-		for (i64 x = 0; x <= last; x += 1) {
-			sums[x] = i32(near[x]) * 3 + i32(far[x]);
-		}
-		wide[0] = u8((sums[0] * 4 + 8) >> 4);
-		wide[1] = u8((sums[0] * 3 + sums[1] + 7) >> 4);
-		for (i64 x = 1; x < last; x += 1) {
-			wide[x * 2] = u8((sums[x] * 3 + sums[x - 1] + 8) >> 4);
-			wide[x * 2 + 1] = u8((sums[x] * 3 + sums[x + 1] + 7) >> 4);
-		}
-		wide[last * 2] = u8((sums[last] * 3 + sums[last - 1] + 8) >> 4);
-		wide[last * 2 + 1] = u8((sums[last] * 4 + 7) >> 4);
 	}
 }
 
@@ -260,53 +266,77 @@ class JPEGPixels {
 		MemoryRange<u8> out = self.out.subrange(y * self.width * 4, self.width * 4);
 		switch (self.colors) {
 			case JPEGColors.Gray:
-				self.writeRGB(out, self.planes[0], self.planes[0], self.planes[0]);
+				self.writeRGB(out, self.planes[0].line, self.planes[0].line, self.planes[0].line);
 			case JPEGColors.RGB:
-				self.writeRGB(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.writeRGB(out, self.planes[0].line, self.planes[1].line, self.planes[2].line);
 			case JPEGColors.YCbCr:
-				self.writeYCbCr(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.writeYCbCr(out, self.planes[0].line, self.planes[1].line, self.planes[2].line);
 			case JPEGColors.CMYK:
-				self.writeRGB(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.writeRGB(out, self.planes[0].line, self.planes[1].line, self.planes[2].line);
 				self.darken(out, self.planes[3]);
 			case JPEGColors.YCCK:
-				self.writeYCbCr(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.writeYCbCr(out, self.planes[0].line, self.planes[1].line, self.planes[2].line);
 				self.invert(out);
 				self.darken(out, self.planes[3]);
 		}
 	}
 
-	@send private void writeRGB(MemoryRange<u8> out, JPEGPlane red, JPEGPlane green, JPEGPlane blue) {
-		MemoryRange<u8> rs = red.line;
-		MemoryRange<u8> gs = green.line;
-		MemoryRange<u8> bs = blue.line;
-		i64 width = self.width;
-		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > rs.length || width > gs.length || width > bs.length) {
-			throw IndexError(width * 4 - 1, out.length);
-		}
-		for (i64 x = 0; x < width; x += 1) {
-			out[x * 4] = rs[x];
-			out[x * 4 + 1] = gs[x];
-			out[x * 4 + 2] = bs[x];
-			out[x * 4 + 3] = JPEG_ALPHA_OPAQUE;
+	@send private void writeRGB(MemoryRange<u8> out, const MemoryRange<u8> red, const MemoryRange<u8> green, const MemoryRange<u8> blue) {
+		MemoryRange<u16> pairs = out.viewAs<u16>();
+		for (i64 at = 0; at < self.width; at += JPEG_LANES) {
+			u8[JPEG_LANES] reds = red.getArray<JPEG_LANES>(at);
+			u8[JPEG_LANES] greens = green.getArray<JPEG_LANES>(at);
+			u8[JPEG_LANES] blues = blue.getArray<JPEG_LANES>(at);
+			u16[JPEG_LANES * 2] made = [0; JPEG_LANES * 2];
+			for (i64 i = 0; i < JPEG_LANES; i += 1) {
+				made[i * 2] = u16(i32(reds[i]) | (i32(greens[i]) << 8));
+				made[i * 2 + 1] = u16(i32(blues[i]) | JPEG_OPAQUE_PAIR);
+			}
+			self.store(pairs, at, made);
 		}
 	}
 
-	@send private void writeYCbCr(MemoryRange<u8> out, JPEGPlane light, JPEGPlane blue, JPEGPlane red) {
-		MemoryRange<u8> ys = light.line;
-		MemoryRange<u8> cbs = blue.line;
-		MemoryRange<u8> crs = red.line;
-		i64 width = self.width;
-		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > ys.length || width > cbs.length || width > crs.length) {
-			throw IndexError(width * 4 - 1, out.length);
+	@send private void writeYCbCr(MemoryRange<u8> out, const MemoryRange<u8> light, const MemoryRange<u8> cbs, const MemoryRange<u8> crs) {
+		MemoryRange<u16> pairs = out.viewAs<u16>();
+		for (i64 at = 0; at < self.width; at += JPEG_LANES) {
+			u8[JPEG_LANES] lights = light.getArray<JPEG_LANES>(at);
+			u8[JPEG_LANES] blues = cbs.getArray<JPEG_LANES>(at);
+			u8[JPEG_LANES] reds = crs.getArray<JPEG_LANES>(at);
+			i16[JPEG_LANES] r = [0; JPEG_LANES];
+			i16[JPEG_LANES] g = [0; JPEG_LANES];
+			i16[JPEG_LANES] b = [0; JPEG_LANES];
+			for (i64 i = 0; i < JPEG_LANES; i += 1) {
+				i16 y = i16(lights[i]);
+				i16 cb = i16(i32(blues[i]) - JPEG_SAMPLE_CENTER);
+				i16 cr = i16(i32(reds[i]) - JPEG_SAMPLE_CENTER);
+				// Twice the products here, so that rounding needs no more than the lowest bit: (n + 1) >> 1 is (n >> 1) + (n & 1).
+				i16 ofRed = i16((i32(i16(i32(cr) * 2)) * JPEG_RED_OF_CR) >> 16);
+				i16 ofBlue = i16((i32(i16(i32(cb) * 2)) * JPEG_BLUE_OF_CB) >> 16);
+				i16 ofGreen = i16((JPEG_COLOR_HALF - i32(cb) * JPEG_GREEN_OF_CB - i32(cr) * JPEG_GREEN_OF_CR) >> 16);
+				r[i] = i16(i32(y) + i32(cr) + (i32(ofRed) >> 1) + (i32(ofRed) & 1));
+				g[i] = i16(i32(y) - i32(cr) + i32(ofGreen));
+				b[i] = i16(i32(y) + i32(cb) * 2 + (i32(ofBlue) >> 1) + (i32(ofBlue) & 1));
+			}
+			u16[JPEG_LANES * 2] made = [0; JPEG_LANES * 2];
+			for (i64 i = 0; i < JPEG_LANES; i += 1) {
+				i16 red = Math.min(Math.max(r[i], 0), 255);
+				i16 green = Math.min(Math.max(g[i], 0), 255);
+				i16 blue = Math.min(Math.max(b[i], 0), 255);
+				made[i * 2] = u16(i32(red) | (i32(green) << 8));
+				made[i * 2 + 1] = u16(i32(blue) | JPEG_OPAQUE_PAIR);
+			}
+			self.store(pairs, at, made);
 		}
-		for (i64 x = 0; x < width; x += 1) {
-			i32 y = i32(ys[x]);
-			i32 cb = i32(cbs[x]) - JPEG_SAMPLE_CENTER;
-			i32 cr = i32(crs[x]) - JPEG_SAMPLE_CENTER;
-			out[x * 4] = jpegClamp(y + ((cr * JPEG_RED_OF_CR + JPEG_COLOR_HALF) >> 16));
-			out[x * 4 + 1] = jpegClamp(y + ((JPEG_COLOR_HALF - cb * JPEG_GREEN_OF_CB - cr * JPEG_GREEN_OF_CR) >> 16));
-			out[x * 4 + 2] = jpegClamp(y + ((cb * JPEG_BLUE_OF_CB + JPEG_COLOR_HALF) >> 16));
-			out[x * 4 + 3] = JPEG_ALPHA_OPAQUE;
+	}
+
+	/// Writes sixteen pixels from `at` on, or as many as the line still has.
+	@inline @send private void store(MemoryRange<u16> pairs, i64 at, u16[JPEG_LANES * 2] made) {
+		if (at * 2 <= pairs.length - JPEG_LANES * 2) {
+			pairs.setArray(at * 2, made);
+			return;
+		}
+		for (i64 i = 0; i < pairs.length - at * 2; i += 1) {
+			pairs[at * 2 + i] = made[i];
 		}
 	}
 

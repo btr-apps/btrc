@@ -1,0 +1,368 @@
+//! The drawn backend: images that it blits, and the pictures of items, zoom and levels of detail.
+
+import Library.Commands.Parameter;
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Math.Curve;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.Testing.Test;
+import Library.UI.BitmapFont;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Input.{Drag, Pointer};
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.MaterialCatalog;
+import Library.UI.Services.Clipboard;
+import Library.UI.Services.FilePicker;
+import Library.UI.Services.Menu;
+import Library.UI.Services.TrayItem;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+import Library.UI.Virtual.LODRefinery;
+import Library.UI.Virtual.ViewportMode;
+
+Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+
+/// DrawnUIBackend blits Images with exact color, rounded-corner clipping, and zero dark alpha fringe.
+@test void gpuSdfImageBlittingAndPremultipliedBilinear() {
+	Test.prints(["true:true:true:255:-1:true:true:true:true:true:true:2:true"]);
+	UISession ses = UISession.headless(240, 180, 120.0, ThemeMode.Light, 1.0);
+	try {
+		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
+		Handle<View> img = ses.host.createNode(ControlKind.Image, "img");
+		Handle<View> fringe = ses.host.createNode(ControlKind.Canvas, "fringe");
+		Handle<View> pk = ses.host.createNode(ControlKind.Picker, "pk");
+		Handle<View> seg = ses.host.createNode(ControlKind.SegmentedControl, "seg");
+		ses.host.appendChild(root, img);
+		ses.host.appendChild(root, fringe);
+		ses.host.appendChild(root, pk);
+		ses.host.appendChild(root, seg);
+
+		ses.tree.setBackground(root, Color.hex(0xFFFFFFFF));
+		ses.tree.setLocalPosition(img, 10.0, 10.0);
+		ses.tree.setPreferredSize(img, 80.0, 80.0);
+		ses.tree.setCornerRadius(img, 20.0);
+
+		Image src = Image.allocate(16, 16);
+		src.fill(Color.hex(0x2080F0FF));
+		ses.tree.setImage(img, src);
+
+		// Premultiplied bilinear fringe test: opaque white next to transparent black (0,0,0,0) over a pure white Surface.
+		Handle<View> whiteBg = ses.host.createNode(ControlKind.Surface, "white_bg");
+		ses.host.appendChild(root, whiteBg);
+		ses.tree.setLocalPosition(whiteBg, 98.0, 8.0);
+		ses.tree.setPreferredSize(whiteBg, 84.0, 44.0);
+		ses.tree.setBackground(whiteBg, Color.hex(0xFFFFFFFF));
+		ses.tree.setBorderColor(whiteBg, Color.hex(0xFFFFFFFF));
+		ses.tree.setZIndex(whiteBg, 1);
+
+		ses.tree.setLocalPosition(fringe, 100.0, 10.0);
+		ses.tree.setPreferredSize(fringe, 80.0, 40.0);
+		ses.tree.setBorderWidth(fringe, 0.0);
+		ses.tree.setZIndex(fringe, 2);
+		Image edge = Image.allocate(2, 1);
+		edge.setColorAt(0, 0, Color.hex(0xFFFFFFFF));
+		edge.setColorAt(1, 0, Color.hex(0x00000000));
+		ses.tree.setImage(fringe, edge);
+
+		Vector<string> opts = ["Alpha", "Beta"];
+		ses.tree.setOptions(pk, opts);
+		ses.tree.setSelectedIndex(pk, 1);
+		ses.tree.setLocalPosition(pk, 10.0, 105.0);
+		ses.tree.setPreferredSize(pk, 110.0, 28.0);
+
+		ses.tree.setOptions(seg, opts);
+		ses.tree.setSelectedIndex(seg, 0);
+		ses.tree.setLocalPosition(seg, 10.0, 140.0);
+		ses.tree.setPreferredSize(seg, 140.0, 28.0);
+
+		ses.sync();
+		Image cap = shot(ses);
+		Color center = cap.colorAt(50, 50);
+		Color corner = cap.colorAt(11, 11);
+		bool centerOk = center.r == 0x20 && center.g == 0x80 && center.b == 0xF0;
+		bool cornerClipped = corner.r > 240 && corner.g > 240 && corner.b > 240;
+
+		bool zeroFringe = true;
+		i64 minChan = 255;
+		i64 badX = -1;
+		for (i64 x = 100; x < 180; x += 1) {
+			Color fp = cap.colorAt(x, 30);
+			i64 cMin = Math.min(i64(fp.r), Math.min(i64(fp.g), i64(fp.b)));
+			if (cMin < minChan) {
+				minChan = cMin;
+				badX = x;
+			}
+			if (cMin < 254) {
+				zeroFringe = false;
+			}
+		}
+
+		// Clearing image removes blitted pixels.
+		ses.tree.setImage(img, null);
+		ses.sync();
+		Image afterClear = shot(ses);
+		Color clearedPx = afterClear.colorAt(50, 50);
+		bool clearedOk = clearedPx.r != 0x20 || clearedPx.b != 0xF0;
+
+		// Blocker #1: Ancestor ControlKind.Viewport clips overflowing child Surfaces and Labels.
+		Handle<View> clipVp = ses.host.createNode(ControlKind.Viewport, "clip_vp");
+		Handle<View> clipChild = ses.host.createNode(ControlKind.Surface, "clip_child");
+		Handle<View> clipLbl = ses.host.createNode(ControlKind.Label, "clip_lbl");
+		ses.host.appendChild(root, clipVp);
+		ses.host.appendChild(clipVp, clipChild);
+		ses.host.appendChild(clipVp, clipLbl);
+		ses.tree.setLocalPosition(clipVp, 10.0, 10.0);
+		ses.tree.setPreferredSize(clipVp, 40.0, 40.0);
+		ses.tree.setLocalPosition(clipChild, 0.0, 0.0);
+		ses.tree.setPreferredSize(clipChild, 90.0, 20.0);
+		ses.tree.setBackground(clipChild, Color.hex(0xFF0000FF));
+		ses.tree.setBorderWidth(clipChild, 0.0);
+		ses.tree.setLocalPosition(clipLbl, 0.0, 24.0);
+		ses.tree.setPreferredSize(clipLbl, 100.0, 14.0);
+		ses.tree.setText(clipLbl, "OVERFLOWWWWW");
+		ses.tree.setForeground(clipLbl, Color.hex(0x000000FF));
+		ses.sync();
+		Image clipCap = shot(ses);
+		Color inVp = clipCap.colorAt(25, 20);
+		Color outVp = clipCap.colorAt(70, 20);
+		Color outLbl = clipCap.colorAt(70, 38);
+		bool vpClipOk = inVp.r == 255 && inVp.g == 0 && outVp.r > 240 && outVp.g > 240 && outLbl.r > 240;
+
+		// Round-2 #2: Huge viewport extent (> i64_max) clamps in f64 before i64 cast without UB or false cull.
+		Handle<View> hugeVp = ses.host.createNode(ControlKind.Viewport, "huge_vp");
+		Handle<View> hugeChild = ses.host.createNode(ControlKind.Surface, "huge_child");
+		ses.host.appendChild(root, hugeVp);
+		ses.host.appendChild(hugeVp, hugeChild);
+		ses.tree.setLocalPosition(hugeVp, 0.0, 0.0);
+		ses.tree.setPreferredSize(hugeVp, 1.0e20, 1.0e20);
+		ses.tree.setLocalPosition(hugeChild, 60.0, 60.0);
+		ses.tree.setPreferredSize(hugeChild, 20.0, 20.0);
+		ses.tree.setBackground(hugeChild, Color.hex(0x00FF00FF));
+		ses.tree.setBorderWidth(hugeChild, 0.0);
+		ses.sync();
+		Image hugeCap = shot(ses);
+		Color hugePx = hugeCap.colorAt(70, 70);
+		bool hugeVpOk = hugePx.r == 0 && hugePx.g == 255 && hugePx.b == 0;
+
+		// Audit #11 + #13: Shared BitmapFont superset glyphs, themeModeWireName/parseThemeMode, and LevelIndicator range parity.
+		Image fontSurf = Image.allocate(80, 16);
+		fontSurf.fill(Color.hex(0x000000FF));
+		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", Color.white, 1, 0, 0, 80, 16);
+		i64 drawn = 0; // The letters of which at least one dot is there.
+		for (i64 letter = 0; letter < 11; letter += 1) {
+			bool hasDot = false;
+			for (i64 dot = 0; dot < 35; dot += 1) {
+				hasDot = hasDot || fontSurf.colorAt(2 + letter * 6 + dot % 5, 2 + dot / 5).r == 255;
+			}
+			drawn += hasDot ? 1 : 0;
+		}
+		bool fontOk = drawn == 11 && fontSurf.colorAt(2, 8).r == 255;
+		bool themeNameOk = themeColor(ThemeMode.Dark, Ink.Accent) == Color(0x4C, 0x9A, 0xFF) && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
+
+		Handle<View> lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
+		ses.host.appendChild(root, lvlRange);
+		ses.tree.setLocalPosition(lvlRange, 10.0, 148.0);
+		ses.tree.setPreferredSize(lvlRange, 100.0, 12.0);
+		ses.tree.setZIndex(lvlRange, 10);
+		ses.tree.setRange(lvlRange, -20.0, 20.0);
+		ses.tree.setValue(lvlRange, 10.0);
+		ses.sync();
+		Image lvlCap = shot(ses);
+		Color lvlAcc = themeColor(ThemeMode.Light, Ink.Accent);
+		Color lvlFilled = lvlCap.colorAt(60, 154);
+		Color lvlEmpty = lvlCap.colorAt(95, 154);
+		bool lvlOk = lvlFilled.r == lvlAcc.r && lvlFilled.g == lvlAcc.g && lvlFilled.b == lvlAcc.b && lvlEmpty != lvlAcc;
+
+		Console.print(f"{centerOk}:{cornerClipped}:{zeroFringe}:{minChan}:{badX}:{clearedOk}:{vpClipOk}:{hugeVpOk}:{fontOk}:{themeNameOk}:{lvlOk}:{ses.tree.optionsOf(pk).length}:{ses.tree.imageOf(img) == null}");
+	} finally {
+		ses.close();
+	}
+}
+
+/// Verifies the pictures of recycled items, a picker of a command, and LODRefinery.
+@test void widgetsImageBindingPickerZoomAndLocalLod() {
+	Test.prints(["true:true:true:true:true:true:true"]);
+	UISession ses = UISession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
+	try {
+		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
+		Handle<View> spot = ses.host.createNode(ControlKind.Canvas, "spot");
+		ses.host.appendChild(root, spot);
+		Image green = Image.allocate(16, 12);
+		green.fill(Color.hex(0x10D040FF));
+		ses.tree.setImage(spot, green);
+		bool imageOk = ses.tree.imageOf(spot) != null;
+
+		// Every second item has a picture. A cell that gets another item in a scroll shows its picture, or none.
+		Vector<i64> twenty = Vector<i64>();
+		for (i64 i = 0; i < 20; i += 1) {
+			twenty.push(i);
+		}
+		State<StateList<i64>> numbers = State<StateList<i64>>(StateList<i64>(twenty));
+		@ui Function<View(Item<i64>)> picture = (number) => UI.image(number.value % 2 == 0 ? green : null).describe(f"{number.value}");
+		ViewTree shownTree = ses.tree;
+		Function<i64(Handle<View>, bool)> count = (items, isRight) => {
+			i64 found = 0;
+			Handle<View> cell = shownTree.firstChildOf(items);
+			while (!cell.isNone) {
+				bool isEven = (shownTree.ariaLabelOf(cell).parseI64() || 1) % 2 == 0;
+				found += shownTree.isVisible(cell) && (shownTree.imageOf(cell) != null == isEven) == isRight ? 1 : 0;
+				cell = shownTree.nextSiblingOf(cell);
+			}
+			return found;
+		};
+		Handle<View> grid = UI.items<i64>(numbers.value, picture, ItemLayout.Grid(80.0), gap = 4.0).size(170.0, 180.0).mount(ses.host, root);
+		ses.sync();
+		bool gridImgBound = count(grid, true) >= 6 && count(grid, false) == 0;
+		ses.dispatchEvent(UISyntheticEvent.Scroll(grid, 0.0, 250.0));
+		ses.sync();
+		gridImgBound = gridImgBound && count(grid, true) >= 6 && count(grid, false) == 0;
+		numbers.value = StateList<i64>([1]);
+		ses.sync();
+		bool gridImgCleared = count(grid, true) == 1 && ses.tree.imageOf(ses.tree.firstChildOf(grid)) == null;
+
+		StateList<i64> three = StateList<i64>([0, 2, 3]);
+		Selection chosen = Selection();
+		Handle<View> strip = UI.items<i64>(three, picture, ItemLayout.Strip(60.0), chosen).size(200.0, 60.0).mount(ses.host, root);
+		ses.sync();
+		bool stripImgBound = count(strip, true) == 3 && count(strip, false) == 0;
+
+		// UI.picker + ControlHost.{onSelected, onDoubleClick, onScroll} + cleanup.
+		Choice codec = ses.commands.choice("codec.select", "Format", ["RAW", "HEIF", "PNG"]);
+		View picker = UI.picker(codec);
+		UI.form([picker]).mount(ses.host, root);
+		Handle<View> pk = picker.handle;
+		ses.host.dispatchSelect(pk, 2);
+		bool oobSelect = ses.host.dispatchSelect(pk, 99);
+		bool pickerOk = codec.value == 2 && !oobSelect && ses.tree.selectedIndexOf(pk) == 2 && ses.tree.optionsOf(pk).length == 3;
+		ses.tree.setOptions(pk, Vector<string>());
+		bool emptyResetOk = ses.tree.selectedIndexOf(pk) == 0;
+
+		// Blocker #2: UISession.dispatchEvent slider drag (PointerDown/Move/Up), double-click via PointerUp, and clamped Scroll.
+		Handle<View> dragSld = ses.host.createNode(ControlKind.Slider, "drag_sld");
+		Handle<View> dblBtn = ses.host.createNode(ControlKind.Button, "dbl_btn");
+		Handle<View> scrollVp = ses.host.createNode(ControlKind.Viewport, "scroll_vp");
+		ses.host.appendChild(root, dragSld);
+		ses.host.appendChild(root, dblBtn);
+		ses.host.appendChild(root, scrollVp);
+		ses.tree.setLocalPosition(dragSld, 10.0, 10.0);
+		ses.tree.setPreferredSize(dragSld, 100.0, 24.0);
+		ses.tree.setRange(dragSld, 0.0, 100.0);
+		ses.tree.setValue(dragSld, 20.0);
+		ses.tree.setLocalPosition(dblBtn, 10.0, 50.0);
+		ses.tree.setPreferredSize(dblBtn, 80.0, 28.0);
+		ses.tree.setLocalPosition(scrollVp, 120.0, 10.0);
+		ses.tree.setPreferredSize(scrollVp, 100.0, 100.0);
+		ses.tree.setViewportMode(scrollVp, ViewportMode.ScrollY);
+		ses.tree.setViewportContentSize(scrollVp, 100.0, 250.0);
+		ses.sync();
+
+		i64 previewCalls = 0;
+		i64 commitCalls = 0;
+		f64 committedVal = 0.0;
+		ses.host.onSliderChanged(dragSld, (_h, v, phase) => {
+			if (phase == DragPhase.End) {
+				commitCalls += 1;
+				committedVal = v;
+			} else {
+				previewCalls += 1;
+			}
+		});
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 1000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(70.0, 20.0), 2000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(70.0, 20.0), 3000000)));
+		bool dragOk = previewCalls == 1 && commitCalls == 1 && Math.abs(committedVal - 70.0) < 0.1;
+
+		// Round-2 #1: Slider click/double-click without drag clears sliderActive so later Escape does not revert; disabled PointerDown does not capture.
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 4000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(20.0, 20.0), 4100000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 4200000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(20.0, 20.0), 4300000)));
+		ses.tree.setValue(dragSld, 42.0);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		bool noStaleEsc = Math.abs(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
+		ses.tree.setEnabled(dragSld, false);
+		bool disDown = ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 5000000)));
+		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
+		ses.tree.setEnabled(dragSld, true);
+
+		i64 ptrDbl = 0;
+		ses.host.onDoubleClick(dblBtn, (Handle<View> _h) => { ptrDbl += 1; });
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, 60.0), 10000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(30.0, 60.0), 11000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, 60.0), 12000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(30.0, 60.0), 13000000)));
+		bool ptrDblOk = ptrDbl == 1;
+
+		bool sc1 = ses.dispatchEvent(UISyntheticEvent.Scroll(scrollVp, 50.0, 500.0));
+		bool scrollClampOk = sc1 && Math.abs(ses.tree.viewportScrollXOf(scrollVp)) < 0.01 && Math.abs(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
+		ses.tree.setEnabled(scrollVp, false);
+		bool scDisabled = ses.dispatchEvent(UISyntheticEvent.Scroll(scrollVp, 0.0, -50.0));
+		bool scrollGateOk = !scDisabled && Math.abs(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
+
+		// Major #14 + Audit #11: 24 by 24 points for the points of a curve, and for the button that opens a node of a tree.
+		State<Curve> tones = State(Curve.through([(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]));
+		Handle<View> curve = UI.curveEditor(tones).size(200.0, 200.0).mount(ses.host, root);
+		StateList<i64> nodes = StateList<i64>([1, 2]);
+		Outline<i64> outline = nodes.outline((number) => number, (number) => number - 1, Selection());
+		Handle<View> rows = UI.items<i64>(outline, (number) => UI.branch<i64>(outline, number, UI.label(f"{number.value}")), ItemLayout.Rows(28.0)).size(300.0, 200.0).mount(ses.host, root);
+		outline.toggle(nodes.keyAt(0));
+		chosen.set<i64>(three.keyAt(1));
+		bool propOk = outline.length == 2 && three.first(chosen) == 2;
+		ses.sync();
+		Rect area = ses.host.layout.frame.rectOf(ses.tree, curve) || Rect();
+		bool pointsOk = true;
+		Vector<(f64, f64)> edges = [(-11.9, 0.0), (11.9, 0.0), (0.0, -11.9), (0.0, 11.9)];
+		for edge in edges {
+			var (x, y) = edge;
+			ses.dispatchEvent(UISyntheticEvent.Drag(curve, area.centerX + x, area.centerY + y, area.centerX, area.centerY, false, true));
+			pointsOk = pointsOk && tones.value.length == 3;
+		}
+		Rect? tvDiscRect = ses.host.layout.frame.rectOf(ses.tree, ses.tree.firstChildOf(ses.tree.firstChildOf(rows)));
+		bool curveHitOk = pointsOk && tvDiscRect != null && tvDiscRect.width >= 24.0 && propOk;
+
+		i64 dblCount = 0;
+		f64 scrollSum = 0.0;
+		ses.host.onDoubleClick(spot, (Handle<View> _h) => { dblCount += 1; });
+		ses.host.onScroll(spot, (Handle<View> _h, f64 dx, f64 dy) => { scrollSum += dx + dy; });
+		ses.host.dispatchDoubleClick(spot);
+		ses.host.dispatchScroll(spot, 3.0, -7.0);
+		ses.host.destroySubtree(spot);
+		ses.host.dispatchDoubleClick(spot);
+		bool eventsOk = dblCount == 1 && Math.abs(scrollSum + 4.0) < 0.001 && dragOk && noStaleEsc && disGateOk && ptrDblOk && scrollClampOk && scrollGateOk && emptyResetOk && curveHitOk;
+
+		// Portable 4-arg LODRefinery inline mode (matches windows/web API).
+		LODRefinery<i64> lod = createLocalLODRefinery<i64>(4, 4, 4, 4);
+		bool lodOk = false;
+		try {
+			lod.setVisibleWindow(0, 10);
+			lod.requestRefine(1, LODStage.Preview, 5, () => 111);
+			lod.requestRefinePhysical(2, LODStage.Viewport, 1, 100.0, 2.0, 2.0, (i64 px) => px);
+			lod.requestRefine(3, LODStage.Full, 0, () => 999);
+			lod.commitDirect(3, LODStage.Full, 777);
+			i64 drained = lod.drainCompleted(8);
+			var (st1, v1) = lod.bestAvailable(1);
+			var (st2, v2) = lod.bestAvailable(2);
+			var (st3, v3) = lod.bestAvailable(3);
+			lod.requestRefine(4, LODStage.Preview, 0, () => 555);
+			lod.cancelStaleWork();
+			i64 staleDrained = lod.drainCompleted(8);
+			lodOk = drained == 2 && staleDrained == 0 && v1 == 111 && v2 == 400 && v3 == 777 && st1 == LODStage.Preview && st2 == LODStage.Viewport && st3 == LODStage.Full && lod.staleDroppedCount == 2;
+		} finally {
+			lod.close();
+		}
+
+		Console.print(f"{imageOk}:{gridImgBound}:{gridImgCleared}:{stripImgBound}:{pickerOk}:{eventsOk}:{lodOk}");
+	} finally {
+		ses.close();
+	}
+}
