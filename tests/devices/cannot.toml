@@ -27,7 +27,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
-on = ["iphone"]
+on = ["iphone", "android", "android-10"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
@@ -175,4 +175,34 @@ why = "looks at this computer: at a file while the program runs, and a phone giv
 on = ["android", "android-10"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
+]
+
+[[cannot]]
+why = "looks at this computer: at a folder that it may not read, so that it isn't copied to the phone"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_folder_that_may_be_written_but_not_read_takes_a_copy",
+]
+
+[[cannot]]
+why = "no file there can be longer than what a program can address"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_file_that_is_too_large_to_map_says_so",
+]
+
+[[cannot]]
+why = "looks at this computer: with `strace` at the command that starts the program"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error",
+	"tests.test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call",
+	"tests.test_system_process.TestSystemProcess.test_a_run_on_a_linux_without_process_descriptors",
+]
+
+[[cannot]]
+why = "looks at this computer: what it says of signals holds for the command that starts the program, and not for the program"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code",
 ]

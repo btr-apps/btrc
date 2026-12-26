@@ -47,11 +47,10 @@ LOOK = """look() {{
 """
 RUN = LOOK + """umask 022
 mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
-while sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
-looking=$!
+while [ -e {0}/command ] && sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
 sh {0}/command
 status=$?
-kill $looking 2> /dev/null
+rm {0}/command
 exit $status"""
 # Lets the phone's firewall lead a connection to 127.0.0.1 to this computer, which the emulator has at 10.0.2.2. The phone hands out port
 # numbers of its own that this computer doesn't, so that no program there gets one that leads here.
@@ -280,7 +279,7 @@ class Emulator(Device):
         for each in self.adb("shell", "ls", "/data/local/tmp").split():
             if (made := re.fullmatch(r"btrc-(\d+)-\w+", each)) and not Path(f"/proc/{made[1]}").exists():
                 self.adb("shell", f"pkill -KILL -f /data/local/tmp/{each}", check=False)  # which ends its own shell too
-                self.adb("shell", "rm", "-rf", f"/data/local/tmp/{each}")
+                self.adb("shell", "rm", "-rf", f"/data/local/tmp/{each}", check=False)
 
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
