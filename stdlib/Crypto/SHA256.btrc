@@ -34,7 +34,7 @@ public class SHA256 implements IDigest {
 	/// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
 	public SHA256() {}
 
-	~SHA256() {
+	@send ~SHA256() {
 		@wipe(self.state);
 		@wipe(self.schedule);
 	}

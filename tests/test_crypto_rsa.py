@@ -24,16 +24,20 @@ public class SigningProbe {
 	/// What two signatures of the same message raise to `d - 1`, the signature by each way, and what comes of a raised number with one wrong bit.
 	public static Vector<string> look(BigInt message, BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
 		RSAPrimes? primes = RSAPrimes.of(n, p, q, dP, dQ, qInv);
-		RSASigning one = RSASigning(message, n, e);
-		RSASigning two = RSASigning(message, n, e);
+		i64 width = n.wideCount;
+		RSASigning one = RSASigning(message.toLimbs(width), n.toLimbs(width), e.toLimbs(width));
+		RSASigning two = RSASigning(message.toLimbs(width), n.toLimbs(width), e.toLimbs(width));
 		if (primes == null) {
 			throw StateError("the primes don't fit");
 		}
-		MemoryRange<u64> exponent = (d - BigInt.one()).toLimbs(n.wideCount);
+		i64 half = p.wideCount;
+		MemoryRange<u64> forP = (dP - BigInt.one()).toLimbs(half);
+		MemoryRange<u64> forQ = (dQ - BigInt.one()).toLimbs(half);
+		MemoryRange<u64> exponent = (d - BigInt.one()).toLimbs(width);
 		Vector<string> out = [SigningProbe.shown(BigInt.fromLimbs(one.hidden)), SigningProbe.shown(BigInt.fromLimbs(two.hidden))];
 		out.push(SigningProbe.shown(one.finish(one.raise(exponent))));
-		out.push(SigningProbe.shown(two.finish(primes.raise(two.hidden))));
-		MemoryRange<u64> wrong = primes.raise(one.hidden);
+		out.push(SigningProbe.shown(two.finish(RSAPrimes.raised(two.hidden, p.toLimbs(half), q.toLimbs(half), forP, forQ, qInv.toLimbs(half)))));
+		MemoryRange<u64> wrong = RSAPrimes.raised(one.hidden, p.toLimbs(half), q.toLimbs(half), forP, forQ, qInv.toLimbs(half));
 		wrong[3] ^= 1 << 17;
 		out.push(SigningProbe.shown(one.finish(wrong)));
 		out.push(SigningProbe.shown(one.finish(two.raise(exponent))));

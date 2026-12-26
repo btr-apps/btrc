@@ -1,0 +1,121 @@
+//! SystemVersion: which version of its system a program runs on.
+//!
+//! Some calls exist only from one version of a system on. A program that has another way asks here first:
+//!
+//! ```btrc
+//! import Library.System.SystemVersion;
+//!
+//! void main() {
+//! 	Version? macOS = SystemVersion.macOS();
+//! 	i64? android = SystemVersion.androidLevel();
+//! 	bool hasNewCall = macOS != null && macOS >= Version(14, 2) || android != null && android >= 34;
+//! 	Console.print(hasNewCall && macOS == null && android == null); // => false
+//! }
+//! ```
+//!
+//! Each system counts in its own way, so each has a function of its own, which returns `null` on all others. The system keeps these numbers
+//! in memory, so asking takes about a microsecond and never waits. Only `linuxDistribution` reads a file.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.String;
+import Library.System.CurrentTarget;
+import Library.System.TargetOS;
+import Library.System.VersionBackend;
+
+/// A version as numbers. The ones that aren't given are 0, so `Version(14)` is 14.0.0.
+public struct Version {
+	public i64 major;
+	public i64 minor;
+	public i64 patch;
+
+	public Version(i64 major, i64 minor = 0, i64 patch = 0) {
+		self.major = major;
+		self.minor = minor;
+		self.patch = patch;
+	}
+
+	/// The version that `text` starts with, as "6.12.3" or "8.1", whatever follows it. `null` if it starts with no number.
+	///
+	/// ```btrc
+	/// import Library.System.SystemVersion;
+	///
+	/// void main() {
+	/// 	Console.print(Version.parse("6.12.3-arch1")?.toString() || "none"); // => 6.12.3
+	/// }
+	/// ```
+	public static Version? parse(string text) {
+		i64[3] numbers = [0, 0, 0];
+		i64 at = 0;
+		for (i64 part = 0; part < 3; part += 1) {
+			i64 end = at;
+			while (end < text.length && ASCII.isDigit(text.byteAt(end))) {
+				end += 1;
+			}
+			i64? number = text.slice(at, end).parseI64();
+			if (number == null) {
+				return part == 0 ? null : Version(numbers[0], numbers[1], numbers[2]);
+			}
+			numbers[part] = number;
+			if (end == text.length || text.byteAt(end) != '.') {
+				break;
+			}
+			at = end + 1;
+		}
+		return Version(numbers[0], numbers[1], numbers[2]);
+	}
+
+	@inline @realtime public bool operator ==(Version other) {
+		return self.major == other.major && self.minor == other.minor && self.patch == other.patch;
+	}
+
+	@inline @realtime public bool operator <(Version other) {
+		if (self.major != other.major) {
+			return self.major < other.major;
+		}
+		return self.minor != other.minor ? self.minor < other.minor : self.patch < other.patch;
+	}
+
+	public string toString() {
+		return f"{self.major}.{self.minor}.{self.patch}";
+	}
+}
+
+/// The version of the system, by its name. All of these are `null` on another system than the one they name, and in a page, which can't
+/// know its system.
+public class SystemVersion {
+	/// The version of macOS, whatever SDK the program was built with.
+	public static Version? macOS() {
+		return currentTargetOS() == TargetOS.MacOS ? platformVersion() : null;
+	}
+
+	/// The version of iOS or iPadOS, which count together.
+	public static Version? iOS() {
+		return currentTargetOS() == TargetOS.IOS || currentTargetOS() == TargetOS.IPadOS ? platformVersion() : null;
+	}
+
+	/// The version of Windows, with the build number as `patch`. Windows 11 starts at 10.0.22000.
+	public static Version? windows() {
+		return currentTargetOS() == TargetOS.Windows ? platformVersion() : null;
+	}
+
+	/// Android's API level, which says what calls there are: 34 for Android 14.
+	public static i64? androidLevel() {
+		return platformAndroidLevel();
+	}
+
+	/// The version of Android that its owner sees, such as 14.0.0. `null` too for one that has only a name yet.
+	public static Version? android() {
+		return currentTargetOS() == TargetOS.Android ? platformVersion() : null;
+	}
+
+	/// The version of the kernel on Linux and Android.
+	public static Version? linuxKernel() {
+		return platformKernel();
+	}
+
+	/// The name and version of the Linux distribution for people to read, such as "Debian GNU/Linux 13 (trixie)". It comes from the file
+	/// `os-release`, so this can wait for the disk. `null` if there is no such file.
+	public static string? linuxDistribution() {
+		return platformDistribution();
+	}
+}

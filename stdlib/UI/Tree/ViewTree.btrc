@@ -10,7 +10,6 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
-import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Layout.LayoutAlign;
@@ -186,9 +185,6 @@ public class ViewTree {
 	}
 
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
-	/// The look of the app's own, if it has one.
-	Theme? theme = null;
-
 	public Handle<View> createNode(ControlKind kind, string tag = "") {
 		Handle<View> handle = self.handles.allocate();
 		i64 slot = handle.slot;
@@ -206,7 +202,7 @@ public class ViewTree {
 		// Nothing fails from here on, so an error loses no slot.
 		self.storage.resetSlot(slot, handle, kind, tag);
 		self.nodeCount += 1;
-		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (self.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
+		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (self.storage.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
 		return handle;
 	}
 
@@ -441,8 +437,7 @@ public class ViewTree {
 	}
 	/// The font of the node's text, with what the app's theme says of it.
 	public TextFont fontOf(Handle<View> handle) {
-		TextFont said = self.storage.fonts[self.requireSlot(handle)];
-		return self.theme?.fontOf(said) || said;
+		return self.storage.fontOf(self.requireSlot(handle));
 	}
 	public i64 selectedIndexOf(Handle<View> handle) {
 		return self.storage.selectedIndices[self.requireSlot(handle)];
@@ -462,6 +457,10 @@ public class ViewTree {
 	/// Whether pressing the button destroys something.
 	public bool isDestructive(Handle<View> handle) {
 		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_DESTRUCTIVE) != 0;
+	}
+	/// Whether the node is a layer as large as the window, also under its bars and beside its safe area, and not in the place of its parent.
+	public bool coversWindow(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_OVER_WINDOW) != 0;
 	}
 	/// Whether a popover is a sheet at the lower edge of the window now. `ViewLook.sheetsBelow` says when.
 	public bool isSheet(Handle<View> handle) {
@@ -657,6 +656,10 @@ public class ViewTree {
 	public void setDestructive(Handle<View> handle, bool destructive) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_DESTRUCTIVE, destructive, PROP_BIT_DESTRUCTIVE);
 	}
+	/// Makes the node a layer as large as the window.
+	void setCoversWindow(Handle<View> handle) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_OVER_WINDOW, true, PROP_BIT_LAYOUT);
+	}
 	public void setHorizontal(Handle<View> handle, bool horizontal) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_HORIZONTAL, horizontal, PROP_BIT_LAYOUT);
 	}
@@ -705,8 +708,7 @@ public class ViewTree {
 
 	public void setFont(Handle<View> handle, TextFont font) {
 		i64 s = self.requireSlot(handle);
-		if (self.storage.fonts[s] != font) {
-			self.storage.fonts[s] = font;
+		if (self.storage.setFont(s, font)) {
 			self.markDirtySlot(s, PROP_BIT_FONT | PROP_BIT_LAYOUT);
 		}
 	}

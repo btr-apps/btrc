@@ -63,7 +63,8 @@ public class Filtered<T> implements IItems<T> {
 	///
 	/// `place.first` is the number of the view's first row as the view knows it, and here it gets the number that this row has now. A new
 	/// filter or a change of the list can give it another one. If the row isn't there any more, it's the next one that is, or the last one.
-	/// A view that is at the start of the list stays there.
+	/// A view that is at the start of the list stays there. The first view of a new filter gets the row with its number, if that is found in
+	/// the time of this frame, or else the last one that is.
 	///
 	/// The rows from `place.first` on that the view has room for are right at once, and if too few follow, so are those above that fill the
 	/// view. All others stay as they were until it's their turn in one of the next frames, and what reads them runs again then. If the

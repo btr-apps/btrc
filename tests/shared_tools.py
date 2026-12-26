@@ -18,6 +18,10 @@ if "BTRC_TOOL_STORE" not in os.environ:
     atexit.register(STORE.cleanup)
     os.environ["BTRC_TOOL_STORE"] = STORE.name
 
+# A sanitizer ends a program that asks for more memory than there is, unless this has it answer as the system does.
+for name in ("ASAN_OPTIONS", "TSAN_OPTIONS"):
+    os.environ[name] = f"allocator_may_return_null=1:{os.environ.get(name, '')}"
+
 
 def own_store(test: unittest.TestCase) -> None:
     """For a test of the store itself: its builds find nothing in a shared store."""
@@ -42,3 +46,16 @@ def thread_sanitizer(test: unittest.TestCase, folder: Path):
                 not subprocess.run([probe], capture_output=True).returncode):
             return mock.patch.dict(os.environ, BTRC_CC=str(wrapper))
     test.skipTest("no compiler here makes a program that runs with ThreadSanitizer")
+
+
+def without_sanitizer(reason: str) -> None:
+    """Skips a test, or a class in its setUpClass, that fails because of the sanitizer alone, if the compiler that BTRC_CC
+    names adds one for addresses or threads."""
+    compiler = os.environ.get("BTRC_CC")
+    if not compiler:
+        return
+    names = " || ".join(f"defined(__SANITIZE_{name.upper()}__) || __has_feature({name}_sanitizer)" for name in ("address", "thread"))
+    asked = f"#ifndef __has_feature\n#define __has_feature(name) 0\n#endif\n#if {names}\nsanitized\n#endif\n"
+    said = subprocess.run([compiler, "-E", "-x", "c", "-"], input=asked, capture_output=True, text=True).stdout
+    if "sanitized" in said.splitlines():
+        raise unittest.SkipTest(f"a sanitizer is on: {reason}")
