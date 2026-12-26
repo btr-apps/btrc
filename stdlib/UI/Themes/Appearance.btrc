@@ -137,9 +137,9 @@ public class Appearance {
 		}
 		Look next = look;
 		next.ground = solid(look.ground);
-		Blend blend = look.over?.blend || Blend.Over;
+		Blend blend = look.over.blend || Blend.Over;
 		// What only changes the colors behind the glass has nothing to change on a solid ground.
-		next.over = look.ground?.material != null && (blend == Blend.Luminosity || blend == Blend.Hue) ? null : solid(look.over);
+		next.over = look.ground.material != null && (blend == Blend.Luminosity || blend == Blend.Hue) ? null : solid(look.over);
 		return next;
 	}
 
@@ -198,7 +198,7 @@ public class Appearance {
 
 /// `paint` without anything that can be seen through a material.
 Paint? solid(Paint? paint) {
-	Material? material = paint?.material;
+	Material? material = paint.material;
 	return material == null ? paint : Paint.flat(material.solid);
 }
 

@@ -231,7 +231,7 @@ public class Legibility {
 		Paint? under = shown.look(Piece.Window, window).ground;
 		Paint? own = piece == Piece.Window ? null : shown.look(piece, holder).ground;
 		Vector<Color> found = [];
-		for at in [0.0, 0.5, 1.0] {
+		for at in [f64(0.0), 0.5, 1.0] {
 			Color below = under == null ? holder.ink(Ink.Canvas) : seen(under, holder.ink(Ink.Canvas), at, true);
 			Color color = own == null ? below : seen(own, below, at, shown.person.lessTransparency);
 			if (!found.contains(color)) {

@@ -44,7 +44,7 @@ string shown(Look look) {
 	Paint? ground = look.ground;
 	Edge? edge = look.edge;
 	Edge? ring = look.ring;
-	return f"{ground?.from || Color.transparent}{ground?.material != null ? " glass" : ""}, text {look.text.from}, line {edge?.paint.from || Color.transparent} {edge?.width || 0.0}, ring {ring?.width || 0.0}, corner {look.corner.topStart}, shadows {look.depth?.length || 0}, {look.opacity} of {look.size} at {look.y}";
+	return f"{ground.from || Color.transparent}{ground.material != null ? " glass" : ""}, text {look.text.from}, line {edge.paint.from || Color.transparent} {edge.width || 0.0}, ring {ring.width || 0.0}, corner {look.corner.topStart}, shadows {look.depth.length || 0}, {look.opacity} of {look.size} at {look.y}";
 }
 
 @test void withMoreContrastEachPieceHasTheColorsOfTheTable() {
@@ -88,7 +88,7 @@ string shown(Look look) {
 	Console.print(f"a button {usual.room(Piece.Button, part).height} and {large.room(Piece.Button, part).height}, a switch {large.room(Piece.SwitchTrack, part).height}, a card {large.room(Piece.Card, part).height}");
 	Console.print(f"a line {usual.text(Piece.Button, Font.Body, TextUse.Control, part).line}, weights {usual.text(Piece.Button, Font.Body, TextUse.Control, part).weight} and {large.text(Piece.Button, Font.Body, TextUse.Control, part).weight}");
 	Appearance calm = Appearance(theme, Person(lessMotion = true));
-	Console.print(f"a form {usual.move(Change.Form, Piece.Button, part, 10.0).seconds} and {calm.move(Change.Form, Piece.Button, part, 10.0).seconds}, a color {calm.move(Change.Color, Piece.Button, part, 0.0).seconds}, a fade {calm.move(Change.FadeIn, Piece.Button, part, 0.0).spring?.bounce || -1.0}");
+	Console.print(f"a form {usual.move(Change.Form, Piece.Button, part, 10.0).seconds} and {calm.move(Change.Form, Piece.Button, part, 10.0).seconds}, a color {calm.move(Change.Color, Piece.Button, part, 0.0).seconds}, a fade {calm.move(Change.FadeIn, Piece.Button, part, 0.0).spring.bounce || -1.0}");
 	Look coming = usual.arriving(Piece.Card, part);
 	Look calmly = calm.arriving(Piece.Card, part);
 	Console.print(f"a card comes from {coming.opacity} {coming.size} {coming.y}, and {calmly.opacity} {calmly.size} {calmly.y}");
