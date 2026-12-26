@@ -69,7 +69,7 @@ class AndroidTextMeasurer implements ITextMeasurer {
 		AndroidFont found = self.look.fontOf(font);
 		MeasuredText made = MeasuredText(text, found);
 		self.texts[label] = made;
-		return TextExtent(made.widest / self.look.density, made.ownLines, found.lineHeight / self.look.density);
+		return TextExtent(made.widest / self.look.density, made.ownLines, found.lineHeight / self.look.density, found.leading / self.look.density);
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {

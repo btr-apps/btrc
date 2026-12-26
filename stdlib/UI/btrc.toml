@@ -28,7 +28,7 @@ file = "Backends/MissingApplication.btrc"
 [[platform.modules]]
 os = ["android"]
 modules = [
-	"Backends/AndroidBackend.btrc", "Backends/AndroidCapture.btrc", "Backends/AndroidControls.btrc", "Backends/AndroidEvents.btrc",
+	"Backends/AndroidAccessibility.btrc", "Backends/AndroidBackend.btrc", "Backends/AndroidCapture.btrc", "Backends/AndroidControls.btrc", "Backends/AndroidEvents.btrc",
 	"Backends/AndroidFrames.btrc", "Backends/AndroidIcons.btrc", "Backends/AndroidInput.btrc", "Backends/AndroidKeyNames.btrc",
 	"Backends/AndroidLook.btrc", "Backends/AndroidMenus.btrc", "Backends/AndroidPainter.btrc", "Backends/AndroidPeers.btrc",
 	"Backends/AndroidSliders.btrc", "Backends/AndroidText.btrc", "Backends/AndroidWindow.btrc",

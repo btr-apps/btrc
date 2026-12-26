@@ -1,0 +1,73 @@
+//! AndroidAccessibility: what TalkBack hears of a node that its view doesn't say itself.
+
+import Library.Core.Collections.Handle;
+import Library.Interop.Android.RawNDK;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidControls, AndroidLook};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// `View.IMPORTANT_FOR_ACCESSIBILITY_YES`. Android would leave a view out that only has others in it.
+const i32 IMPORTANT = 1;
+/// `AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED`: what TalkBack knows of a view is old.
+const i32 CONTENT_CHANGED = 0x800;
+/// The first version of Android in which a view says whether it's open, and how it says that.
+const i32 HAS_OPEN_VIEWS = 36;
+const i32 CLOSED_VIEW = 1;
+const i32 OPEN_VIEW = 3;
+
+/// Makes `view`, which shows an item of a list or another one than before, one thing for TalkBack, with all that is in it.
+void speakAsItem(AndroidView view, AndroidSpeech speech) {
+	View_setAccessibilityDelegate(view, speech);
+	View_setImportantForAccessibility(view, IMPORTANT);
+	View_setScreenReaderFocusable(view, true);
+	View_sendAccessibilityEvent(view, CONTENT_CHANGED);
+}
+
+/// One of the items that the list `handle` shows, or null when it's no list or has none.
+ShownItem? itemIn(ControlHost host, Handle<View> handle) {
+	Handle<View> child = host.tree.firstChildOf(handle);
+	while (host.tree.isValid(child)) {
+		ShownItem? item = shownItemOf(host, child);
+		if (item != null) {
+			return item;
+		}
+		child = host.tree.nextSiblingOf(child);
+	}
+	return null;
+}
+
+/// How Android counts, which has no more than 32 bits for it.
+i32 countOf(i64 many) {
+	return i32(Math.min(many, i64(I32_MAX)));
+}
+
+/// Tells TalkBack of the node `handle`.
+void describe(ControlHost host, Handle<View> handle, ControlKind kind, AccessibilityNodeInfo spoken) {
+	ViewTree tree = host.tree;
+	if (isTextControl(kind)) {
+		string name = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		AccessibilityNodeInfo_setHintText(spoken, name.isEmpty ? tree.placeholderOf(handle) : name);
+	} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
+		AccessibilityNodeInfo_setClassName(spoken, "android.widget.ImageView");
+	} else if (kind == ControlKind.Viewport) {
+		ShownItem? one = itemIn(host, handle);
+		if (one != null) {
+			AccessibilityNodeInfo_setCollectionInfo(spoken, always(AccessibilityNodeInfo_CollectionInfo_obtain(countOf(one.count), 1, one.level != null)));
+		}
+	}
+	ShownItem? item = shownItemOf(host, handle);
+	if (item == null) {
+		return;
+	}
+	bool isSelected = item.isSelected == true;
+	AccessibilityNodeInfo_setSelected(spoken, isSelected);
+	AccessibilityNodeInfo_setCollectionItemInfo(spoken, always(AccessibilityNodeInfo_CollectionItemInfo_obtain(countOf(item.index), 1, countOf(item.level || 0), 1, false, isSelected)));
+	bool? isOpen = item.isOpen;
+	if (isOpen != null && android_get_device_api_level() >= HAS_OPEN_VIEWS) {
+		AccessibilityNodeInfo_setExpandedState(spoken, isOpen ? OPEN_VIEW : CLOSED_VIEW);
+	}
+}

@@ -7,7 +7,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidBackend, AndroidFrames, AndroidWindow, UIBackend};
+import Library.UI.Backends.{AndroidBackend, AndroidFrames, AndroidLook, AndroidWindow, UIBackend};
 import Library.UI.Services.{AndroidServices, UIServices};
 import Library.UI.Tree.{Session, Values};
 
@@ -38,6 +38,17 @@ class AndroidPlace {
 	}
 }
 
+/// How many points the shorter side of the display of `activity` has.
+f64 shorterSideFor(Activity activity) {
+	WindowManager? manager = Activity_getWindowManager(activity);
+	Display? display = manager != null ? WindowManager_getDefaultDisplay(manager) : null;
+	SystemWindow? window = Activity_getWindow(activity);
+	if (display == null || window == null) {
+		return 0.0;
+	}
+	return f64(Math.min(Display_getWidth(display), Display_getHeight(display))) / lengthIn(contextOf(window), UNIT_POINT, 1.0);
+}
+
 /// The number that `activity` was told by `name`, or 0.
 i32 numberIn(Activity activity, string name) {
 	Intent? told = Activity_getIntent(activity);
@@ -48,10 +59,11 @@ class AndroidApplication implements IUIApplication {
 	private const Vector<AndroidPlace> places = [];
 	private const AndroidServices system = AndroidServices();
 	private Function<void()>? open = null;
+	private Function<void()>? another = null;
 	private Function<void()>? end = null;
 	private AndroidActivity? life = null;
 	private AndroidWake? wake = null;
-	/// The first activity and its number, until a window has taken it.
+	/// An activity that has no window yet, until one takes it.
 	private Activity? free = null;
 	/// How many activities and windows there were so far.
 	private i32 activities = 0;
@@ -62,8 +74,17 @@ class AndroidApplication implements IUIApplication {
 	public IUIServices services { get => self.system; }
 	public bool isApple { get => false; }
 
-	public void run(Function<void()> open, Function<void()> end) {
+	/// A tablet or a desktop shows windows beside each other. On a phone a second one would only cover the first.
+	public bool hasManyWindows {
+		get {
+			Activity? activity = self.system.activity;
+			return activity != null && shorterSideFor(activity) >= TABLET_SIDE;
+		}
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		self.open = open;
+		self.another = another;
 		self.end = end;
 		self.wake = AndroidWake();
 		self.life = AndroidActivity((activity, _state) => {
@@ -126,6 +147,11 @@ class AndroidApplication implements IUIApplication {
 			for place in self.places {
 				if (place.number == number) {
 					Activity? before = place.activity;
+					if (before != null && self.another != null && self.hasManyWindows) {
+						// The person has started the app once more, for one more window.
+						number = self.windows;
+						break;
+					}
 					self.give(place, activity);
 					place.backend.moveTo(activity, place.title);
 					if (before != null) {
@@ -135,7 +161,7 @@ class AndroidApplication implements IUIApplication {
 					return;
 				}
 			}
-			Function<void()>? open = self.open;
+			Function<void()>? open = self.open || (number == self.windows ? self.another : null);
 			self.open = null;
 			if (open == null) {
 				// Android remembers it from an earlier run of the program, and the app has no such window now.
@@ -145,6 +171,11 @@ class AndroidApplication implements IUIApplication {
 			self.windows = number;
 			self.free = activity;
 			open();
+			if (self.free != null) {
+				// The window couldn't be made.
+				self.free = null;
+				Activity_finish(activity);
+			}
 		} catch (IError error) {
 			// Nobody is there to catch it, and without a window the app shows nothing.
 			tellOfError(error);
@@ -194,9 +225,21 @@ class AndroidApplication implements IUIApplication {
 		self.windows += 1;
 		self.places.push(place);
 		if (free != null) {
+			Intent? told = Activity_getIntent(free);
+			if (told != null) {
+				Intent_putExtra_3(told, WINDOW_NUMBER, number);
+			}
 			self.give(place, free);
 		}
 		return OpenedWindow(backend, backend.size, backend.rate || RATE_WITHOUT_DISPLAY, backend.density, backend.themeMode, backend);
+	}
+
+	@noThrow public void askForWindow() {
+		try {
+			self.start(self.windows);
+		} catch (IError error) {
+			tellOfError(error);
+		}
 	}
 
 	/// Has Android make an activity for the window `number`. On a phone it covers the one that is there, and going back closes it. A tablet
@@ -212,10 +255,8 @@ class AndroidApplication implements IUIApplication {
 			Intent_setComponent(intent, name);
 		}
 		Intent_putExtra_3(intent, WINDOW_NUMBER, number);
-		for place in self.places {
-			if (place.number == number && place.backend.shorterSideOfDisplay >= TABLET_SIDE) {
-				Intent_addFlags(intent, BESIDE_THE_OTHERS);
-			}
+		if (self.hasManyWindows) {
+			Intent_addFlags(intent, BESIDE_THE_OTHERS);
 		}
 		Activity_startActivity(from, intent);
 	}

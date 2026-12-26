@@ -9,7 +9,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidCapture, AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
+import Library.UI.Backends.{AndroidAccessibility, AndroidCapture, AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -101,8 +101,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	f64? rate { get => self.window.rate; }
 	f64 density { get => self.look.density; }
-	/// How long the shorter side of the display is, in points.
-	f64 shorterSideOfDisplay { get => self.window.shorterSideOfDisplay / self.look.density; }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -359,9 +357,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		AndroidEvents? events = self.events;
 		above.scroll.children?.push(child);
 		ViewGroup_addView_2(above.inside, peer.view, FrameLayout_LayoutParams_new(0, 0, AT_TOP_LEFT));
-		if (above.kind == ControlKind.Section && peer.kind == ControlKind.Label) {
-			View_setAccessibilityHeading(peer.view, true);
-		}
 		if (peer.kind == ControlKind.Dialog && events != null) {
 			dimBelow(above.view, self.look.density);
 			View_setOnTouchListener(above.view, events.touches);
@@ -429,8 +424,14 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
 		}
+		if (peer.kind == ControlKind.Section && (dirtyMask & PROP_BIT_TITLE) != 0) {
+			self.markHeading(tree, handle);
+		}
 		ScrollPeer? scroll = peer.scroll;
 		AndroidEvents? events = self.events;
+		if (events != null && (dirtyMask & PROP_BIT_ITEM) != 0) {
+			speakAsItem(peer.view, events.speech);
+		}
 		if (scroll != null && events != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			ViewportMode mode = tree.viewportModeOf(handle);
 			bool isBoth = mode == ViewportMode.PanZoom2D;
@@ -438,6 +439,15 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+		}
+	}
+
+	/// Lets TalkBack jump to the heading of `section`, a label in the line above it.
+	private void markHeading(ViewTree tree, Handle<View> section) {
+		Handle<View> line = tree.firstChildOf(tree.parentOf(section));
+		NodePeer? heading = line != section && tree.isValid(line) ? self.peers[tree.firstChildOf(line)] : null;
+		if (heading != null && heading.kind == ControlKind.Label) {
+			View_setAccessibilityHeading(heading.view, true);
 		}
 	}
 
@@ -843,7 +853,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			Handle<View> handle = self.nodeOf(view);
 			NodePeer? peer = self.peers[handle];
 			if (peer != null && session.host.tree.isValid(handle)) {
-				describe(session.host.tree, handle, peer.kind, spoken);
+				describe(session.host, handle, peer.kind, spoken);
 			}
 		} catch (IError error) {
 			session.report(error);

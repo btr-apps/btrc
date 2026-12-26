@@ -12,7 +12,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{NodeStorage, ViewTree};
 import Library.UI.View.View;
 
 /// The ids of the buttons in a segmented control. The views of nodes have smaller ones.
@@ -400,16 +400,6 @@ void dimBelow(AndroidView layer, f64 density) {
 	View_setBackground(layer, InsetDrawable_new(shade, i32(-SHADE_BEYOND * density)));
 }
 
-/// Tells TalkBack of the node `handle` what its view doesn't say itself.
-void describe(ViewTree tree, Handle<View> handle, ControlKind kind, AccessibilityNodeInfo spoken) {
-	if (isTextControl(kind)) {
-		string name = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
-		AccessibilityNodeInfo_setHintText(spoken, name.isEmpty ? tree.placeholderOf(handle) : name);
-	} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
-		AccessibilityNodeInfo_setClassName(spoken, "android.widget.ImageView");
-	}
-}
-
 /// Shows the color, the round corners, the border and the shadow of a view.
 void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView view, AndroidLook look) {
 	bool isOver = kind == ControlKind.Popover || kind == ControlKind.Dialog;
@@ -422,8 +412,9 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 	if (radius <= 0.0 && isOver && fill != null) {
 		radius = SHEET_CORNER;
 	}
-	// A control has a ground of its own.
-	if (fill == null && border == null && (radius <= 0.0 || isUsedControl(kind))) {
+	// A control and the parts of a form have a ground of their own, and a node has round corners from the start.
+	bool isPlain = isUsedControl(kind) || kind == ControlKind.Row || kind == ControlKind.Section || radius == DEFAULT_CORNER_RADIUS;
+	if (fill == null && border == null && (radius <= 0.0 || isPlain)) {
 		return;
 	}
 	Drawable box = GradientDrawable_new();

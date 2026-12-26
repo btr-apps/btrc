@@ -69,8 +69,9 @@ class AndroidFont {
 	const i32 style;
 	private const AndroidView sample;
 	const Paint paint;
-	/// In pixels.
+	/// How high one line is in a text view, and the room between two of them, in pixels.
 	const f64 lineHeight;
+	const f64 leading;
 
 	AndroidFont(TextFont font, i32 style, Context context) {
 		self.font = font;
@@ -83,13 +84,22 @@ class AndroidFont {
 			throw PlatformError("TextView.getPaint", -1);
 		}
 		self.paint = paint;
-		self.lineHeight = f64(TextView_getLineHeight(sample));
+		f64 one = heightOfText(sample, "x");
+		self.lineHeight = one;
+		self.leading = heightOfText(sample, "x\nx") - 2.0 * one;
 	}
 
 	/// Gives `text` this font. A style has a color too, which the caller sets again.
 	void dress(AndroidView text) {
 		dressText(text, self.font, self.style);
 	}
+}
+
+/// How high the text view `sample` likes to be when it shows `text`, in pixels.
+f64 heightOfText(AndroidView sample, string text) {
+	TextView_setText(sample, text);
+	View_measure(sample, 0, 0);
+	return f64(View_getMeasuredHeight(sample));
 }
 
 /// How `Typeface` counts `weight`.

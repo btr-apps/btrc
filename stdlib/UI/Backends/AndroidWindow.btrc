@@ -64,6 +64,8 @@ class AndroidWindow {
 		}
 		AndroidView root = FrameLayout_new(contextOf(window));
 		self.root = root;
+		// The shade below a dialog reaches behind the bars of the system.
+		ViewGroup_setClipChildren(root, false);
 		// The app's own state says what a view shows. What Android had kept of the old views would write over it.
 		View_setSaveFromParentEnabled(root, false);
 		// Without a view that takes the focus, Android gives it to the first field, and opens the keyboard.
@@ -182,14 +184,6 @@ class AndroidWindow {
 	void finish() {
 		if (self.start == null) {
 			Activity_finish(self.activity);
-		}
-	}
-
-	/// How many pixels the shorter side of the display has.
-	f64 shorterSideOfDisplay {
-		get {
-			Display? display = self.display;
-			return display != null ? f64(Math.min(Display_getWidth(display), Display_getHeight(display))) : 0.0;
 		}
 	}
 

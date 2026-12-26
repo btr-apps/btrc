@@ -66,7 +66,7 @@ class AndroidEvents {
 	/// Has `view`, which shows a control of this `kind`, tell what a person does with it.
 	void listen(AndroidView view, ControlKind kind) {
 		switch (kind) {
-			case ControlKind.Canvas, ControlKind.Image:
+			case ControlKind.Canvas, ControlKind.Image, ControlKind.Viewport:
 				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Popover, ControlKind.Dialog:
 				// Without it Android gives a touch to what is below.
