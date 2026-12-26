@@ -116,8 +116,6 @@ def extended(kind: str, declared: dict[str, Declaration]) -> list[tuple[str, str
                                 f"{cycle}")
         if name in found or (said := optional_only(declared[name], "extends")) is None:
             return
-        if len(said.values) != 1 or not said.words():
-            raise LanguageError(f"{said.where}: @extends on {kind} '{name}' names one parent {kind}")
         if (parent := str(said.values[0])) not in declared:
             raise LanguageError(f"{said.where}: {kind} '{name}' extends unknown {kind} '{parent}'")
         trail.append(name)
@@ -205,24 +203,19 @@ def escape_byte(pattern: str, byte: int, where: str) -> str:
 
 def byte_escapes(declaration: Declaration, name: str, templates: dict) -> tuple[str, ...] | None:
     """How a target writes each byte value in a `String` parameter. One that writes none needs no `@escape`."""
-    escapes = declaration.all("escape")
-    if len(escapes) > 1:
-        raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
-    if not escapes:
+    if (escape := optional_only(declaration, "escape")) is None:
         if any(parameter.takes == "String" and f"{{{parameter.name}" in text
                for feature, written in templates.values() for parameter in feature.parameters
                for each in written for emit in each.all("emit") for text in (emit.text(), *emit.named.values())):
             raise LanguageError(f"{declaration.where}: {name} needs @escape for `String` parameters")
         return None
-    texts = escapes[0].texts()
-    if len(texts) != 2:
-        raise LanguageError(f"{escapes[0].where}: @escape takes two strings")
+    plain, other = escape.texts()
     try:
-        plain = re.compile(texts[0], re.ASCII)
+        plain = re.compile(plain, re.ASCII)
     except re.error as error:
-        raise LanguageError(f"{escapes[0].where}: @escape regex: {error}") from None
+        raise LanguageError(f"{escape.where}: @escape regex: {error}") from None
     return tuple(chr(byte) if byte < 128 and plain.fullmatch(chr(byte))
-                 else escape_byte(texts[1], byte, escapes[0].where) for byte in range(256))
+                 else escape_byte(other, byte, escape.where) for byte in range(256))
 
 
 class LazyMap(dict):

@@ -11,6 +11,7 @@ from functools import cached_property
 from pathlib import Path
 
 from .bind_shared import C_ABI_RE, BindingError, MissingHeader, check_bind, finalize_flags  # noqa: F401
+from .features import check_declaration
 from .meta import extended, optional_only
 from .reader import Annotation, Declaration, LanguageError, read
 
@@ -369,12 +370,8 @@ def load_surface(language) -> Surface:
     """Extracts `@surface` templates declared on `language`."""
     if language.surface_cache is not None:
         return language.surface_cache
-    out: dict[str, tuple[str, dict[str, str]]] = {}
-    for name, decl in language.surfaces.items():
-        if len(anns := decl.all("surface")) != 1:
-            raise LanguageError(f"{decl.where}: surface '{name}' must have one @surface annotation")
-        out[name] = (anns[0].text(), {k: str(v) for k, v in anns[0].named.items()})
-    return Surface(out, language)
+    return Surface({name: (said.text(), {key: str(value) for key, value in said.named.items()})
+                    for name, each in language.surfaces.items() for said in each.all("surface")}, language)
 
 
 def _group_declarations(declarations: list[Declaration],
@@ -426,21 +423,12 @@ def _extract_raw(surf: Surface, head: Declaration, items: list[Declaration],
     for item in items:
         kw = item.keyword
         if kw == "syntax":
-            if not (anns := item.all("syntax")):
-                raise LanguageError(f"{item.where}: syntax '{item.name}' needs @syntax")
-            bucket = syntax.setdefault(item.name, [])
-            for ann in anns:
-                if len(ann.texts()) != len(ann.values):
-                    raise LanguageError(f"{ann.where}: @syntax values must be strings")
-                for txt in ann.texts():
-                    if item.name in ("objc_id", "objc_sel") and not C_ABI_RE.match(txt):
-                        raise LanguageError(f"{ann.where}: invalid C ABI token '{txt}' for syntax '{item.name}'")
-                    if txt not in bucket:
-                        bucket.append(txt)
-        elif kw in ("typeMap", "handle", "rule"):
-            if len(anns := item.all("map")) != 1:
-                raise LanguageError(f"{item.where}: {kw} '{item.name}' needs one @map")
-            entry = {**{k: str(v) for k, v in anns[0].named.items()}, "_id": item.name, "_where": item.where}
+            for text in (text for each in item.all("syntax") for text in each.texts()):
+                if item.name in ("objc_id", "objc_sel") and not C_ABI_RE.match(text):
+                    raise LanguageError(f"{item.where}: invalid C ABI token '{text}' for syntax '{item.name}'")
+                syntax.setdefault(item.name, {})[text] = None
+        else:
+            entry = {**{k: str(v) for k, v in item.only("map").named.items()}, "_id": item.name, "_where": item.where}
             kind = entry.get("kind", "") if kw == "rule" else kw
             if kind == "runtime_prelude" and id(item) in local_ids:
                 raise LanguageError(f"{item.where}: local convention cannot declare `{kind}`")
@@ -485,7 +473,7 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
     if not extra_files and language.conventions_cache is not None:
         return dict(language.conventions_cache)
     decls, local_ids = list(language.conventions_raw), set()
-    meta = language.meta
+    language.meta.checked = False  # the language's own files were checked before, and these weren't
     for spec in extra_files:
         label, path = spec if isinstance(spec, tuple) else (spec.name, spec)
         for item in read(path, label):
@@ -493,7 +481,8 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
                 raise LanguageError(f"{item.where}: convention files declare no features")
             if item.keyword not in ("convention", "syntax", "typeMap", "handle", "rule"):
                 raise LanguageError(f"{item.where}: unexpected `{item.keyword}` in convention file")
-            meta.check(item.annotations, item.keyword)
+            language.meta.check(item.annotations, item.keyword)
+            check_declaration(item)
             local_ids.add(id(item))
             decls.append(item)
     return resolve_conventions(load_surface(language), decls, frozenset(local_ids))

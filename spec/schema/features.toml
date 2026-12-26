@@ -30,6 +30,8 @@ features = [
      "a feature has one of @public and @private, for what its code declares"],
     ["@public or @private", "() or declares or takes code",
      "a feature has one of @public and @private, for what its code declares"],
+    ["@components", "@irreducible and components Number and memberOf Field",
+     "@components goes on an @irreducible feature with a `@memberOf` `Field` and `@components` `Number` parameters"],
     ["@compileError", "@reducible or @coercion(narrowed) or @forbids",
      "@compileError goes on a feature with @forbids or @coercion(narrowed), or on a @reducible in place of its body"],
     ["@accessor", "takes code or declares Function or memberOf Function",
@@ -218,6 +220,12 @@ values = [
      "@format takes `words`, `bitstream` or `text`"],
     ["target @escape", "text",
      "@escape takes two strings"],
+    ["target @extends", "word",
+     "@extends on a target names one parent target"],
+    ["convention @extends", "word",
+     "@extends on a convention names one parent convention"],
+    ["syntax @syntax", "text",
+     "@syntax values must be strings"],
     ["@coercion or @synthesized or @accessor or @logic or @exits or @exhaustive or @effect or @forbids or @contract or @callable or @bounds or @proven or effect or forbids", "word or nothing",
      "@{name} takes a word"],
     ["memberOf.1", "another parameter or type parameter",
@@ -248,6 +256,8 @@ values = [
      "@{name} names its parameters, and '{value}' isn't one"],
     ["@terminates.all", "code... or nothing",
      "@terminates(all = ...) names a repeating code parameter"],
+    ["@components", "text",
+     "@components takes component alphabets as strings"],
     ["@handles", "word",
      "@handles names an effect and distinct `guarded`, `handlers`, `cleanup`"],
     ["@handles.guarded or @handles.handlers or @handles.cleanup", "another parameter",
@@ -264,9 +274,10 @@ values = [
      "@arity names a repeating parameter and a positive count on @irreducible"],
 ]
 
-# What a type or a target has to be for an annotation on it. The rules are like the first ones, and made of these parts:
+# What any other declaration has to be, and what it has to be for an annotation on it. The rules are like the first ones, and made of
+# these parts:
 #
-#     type, target                     which of them it is
+#     type, target, syntax             which of them it is
 #     @name                            it has this annotation
 #     @name(word), @name.key, @name()  the annotation of the rule has this word, this named value or no value
 #     @name.key(word)                  its named value is this word
@@ -297,6 +308,12 @@ declarations = [
      "@flags needs at least one flag or `replace`"],
     ["@binary", "@binary.precedence",
      "@binary has a precedence"],
+    ["surface", "1 @surface",
+     "a surface has one @surface annotation"],
+    ["syntax", "@syntax",
+     "a syntax needs @syntax"],
+    ["typeMap or handle or rule", "1 @map",
+     "a typeMap, a handle and a rule have one @map each"],
 ]
 
 # Where a program can use a feature that declares something or wraps a declaration. A rule says for which features it is, in the words
@@ -358,4 +375,29 @@ uses = [
      "'{label}' is for a function or a member function that takes nothing and returns nothing"],
     ["@exported", "kind Function and access public and body and 0 generics and 0 inline",
      "'{label}' is for a function that other packages can use, without type parameters and not inline"],
+]
+
+# What the templates of a feature can ask for besides its parameters, by what the feature is in the words of the first table.
+slots = [
+    ["@scope or @constructor", "cleanup"],
+    ["@constructor", "preconditions initStart"],
+    ["0 Expression", "unwind"],
+    ["declares TypeName", "visit"],
+    ["@handles or @effect", "n ret expr"],
+    ["@callable(statements) or @callable(reference) or @callable(bound)", "env"],
+    ["@irreducible and lvalue or @irreducible and declares Variable", "owner"],
+    ["@synthesized(cell)", "cell"],
+    ["@contract", "failed"],
+    ["declares Variable", "enclosing"],
+    ["@workgroup", "kept"],
+    ["Expression", "enclosing result place"],
+    ["declares TypeName or declares Field or memberOf Field", "align stride initStart args fieldIndex fieldOffset fieldSize fieldAlign"],
+]
+
+# The named templates that a target needs for a feature. The one that is for every type has to have them.
+templates = [
+    ["@synthesized(cell)", "makeLocal declareBox makeParam makeOwned deref release envRead envField envParam envInit envDrop plainField plainParam plainInit plainDrop"],
+    ["@callable(statements) and 0 @synthesized(cell)", "staticDef heapDef heapPlainDef heapExpr"],
+    ["@callable(reference) or @callable(bound)", "thunk"],
+    ["@weak and declares Variable", "load store release"],
 ]

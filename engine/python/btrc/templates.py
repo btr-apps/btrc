@@ -73,19 +73,7 @@ class Emit:
                            if (category is None or category in type.categories) and self.takes(generic, type)
                            and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
                  for generic, category in feature.generics.items()}
-        extra_own = (() if not isinstance(feature, Feature) else (
-            ("cleanup",) * bool(feature.scoped or feature.annotation("constructor"))
-            + ("preconditions", "initStart") * bool(feature.annotation("constructor"))
-            + ("unwind",) * bool(language.handler is not None and feature.kind != VALUE)
-            + ("visit",) * ("TypeName" in feature.declares) + ("n", "inside") * self.mutating
-            + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
-            + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
-            + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares) + ("kept",) * bool(feature.annotation("workgroup"))
-            + ("enclosing", "result", "place") * (feature.kind == VALUE)
-            + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
-                                                or any(p.has("memberOf") and p.takes == "Field"
-                                                       for p in feature.parameters))))
+        extra_own = (*feature.slots, *("n", "inside") * self.mutating)
         main_own = (*(own if own == OF_HELPER else own[:1]), *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
@@ -309,16 +297,8 @@ class Target:
                     for key, tpl in made[-1].named.items():
                         if key not in skip:
                             each.named.setdefault(key, tpl)
-        if isinstance(owner, Feature) and not made[-1].when:
-            req = (("makeLocal", "declareBox", "makeParam", "makeOwned", "deref", "release", "envRead", "envField",
-                    "envParam", "envInit", "envDrop", "plainField", "plainParam", "plainInit", "plainDrop")
-                   if owner.generated == "cell" else ("staticDef", "heapDef", "heapPlainDef", "heapExpr")
-                   if owner.callable == "statements"
-                   else ("thunk",) if owner.callable in ("reference", "bound")
-                   else ("load", "store", "release") if owner.weak and "Variable" in owner.declares else ())
-            for key in req:
-                if key not in made[-1].named:
-                    raise LanguageError(f"{written[-1].where}: '{owner.name}' requires named template `{key}`")
+        if missing := not made[-1].when and [key for key in owner.templates if key not in made[-1].named]:
+            raise LanguageError(f"{written[-1].where}: '{owner.name}' requires named template `{missing[0]}`")
         return made
 
     def template(self, text: str, feature: Feature, types: dict[str, list], where: str, more: tuple = ()) -> Template:

@@ -51,6 +51,7 @@ class Type:
     flattens = False  # whether one of itself is itself: see @flattens
     components = 0  # lane count for @components(N) generic vector types
     layout: tuple | None = None  # POD (size, align) or multipliers, and the most bytes and local bytes: @layout
+    slots = templates = ()  # its templates ask for no more than others, and none has to be there: see reader.Feature
     align = 0  # the least alignment of its values, where a program gives one: see @align
     derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields, makes) on a generic type
     category: str | None = None  # the first category it is in, which a message names it by
@@ -197,7 +198,7 @@ class Language(Spelling):
             others.append(declaration)
             return
         self.meta.check(declaration.annotations, keyword)
-        if keyword in ("type", "target") and not self.meta.checked:
+        if not self.meta.checked:
             check_declaration(declaration)
         if keyword == "target":
             self.targets[name].target = declaration

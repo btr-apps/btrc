@@ -22,11 +22,16 @@ UNWRITTEN = frozenset(("self", "virtual", "count", "context", "overload", "defau
 
 
 @cache
+def tables() -> dict[str, list[list[str]]]:
+    return tomllib.loads((META.with_suffix("") / "features.toml").read_text())
+
+
+@cache
 def rules(table: str) -> dict[str, list[tuple[int, str, str, str]]]:
     """A table of spec/schema/features.toml, by the annotations that a rule is for: its place in the table, what the
     rule is for, what that has to be, and the error if it isn't."""
     found: dict[str, list[tuple]] = {}
-    for at, rule in enumerate(tomllib.loads((META.with_suffix("") / "features.toml").read_text())[table]):
+    for at, rule in enumerate(tables()[table]):
         for each in rule[0].split(" or "):
             found.setdefault(re.search(r"(?<=@)\w+|\A\w+(?!.*@)", each)[0], []).append((at, *rule))
     return found
@@ -120,12 +125,14 @@ def check_values(said: Annotation, places: set[str], generics: Iterable[str], wh
 
 
 def check_declaration(declaration: Declaration) -> None:
-    """Refuses an annotation of a type or a target that isn't what spec/schema/features.toml says it has to be."""
+    """Refuses a declaration that isn't a feature, or an annotation of it, that isn't what that file says it has to
+    be."""
     keyword, names = declaration.keyword, Counter(f"@{each.name}" for each in declaration.annotations)
     names.update({keyword: 1, "generics": len(declaration.generics), "annotations": names.total(),
                   "variadic": declaration.variadic is not None})
     for said in declaration.annotations:
         check_values(said, {f"{keyword} @{said.name}"}, declaration.generics, said.where, lambda value: set())
+    for said in (Annotation(keyword, declaration.where), *declaration.annotations):
         found = written([said]) | names | Counter({f"@{said.name}(T)": sum(
             each in declaration.generics for each in (*said.values, *said.named.values()))})
         for _, on, needs, says in rules("declarations").get(said.name, ()):
@@ -135,16 +142,18 @@ def check_declaration(declaration: Declaration) -> None:
 
 def check_needs(feature: Feature, where: str) -> None:
     """Refuses an annotation on a feature that isn't what spec/schema/features.toml says it has to be, and keeps what
-    that says of the declarations that a program can use the feature on."""
+    that says of the declarations that a program can use the feature on, and of its templates."""
     names = {feature.kind, *(each.name for owner in (feature, *feature.parameters) for each in owner.annotations)}
     asked, uses = (sorted({rule for name in names for rule in rules(table).get(name, ())}) for table in (
         "features", "uses"))
-    found = facts(feature) if asked or uses else {}
+    found = facts(feature)
     for _, on, needs, says in asked:
         if holds(found, on) and not holds(found, needs):
             said = feature.annotation(on.lstrip("@").partition(" ")[0])
             raise LanguageError(f"{where}: {says.replace('{word}', next(iter(said.words()), '') if said else '')}")
     feature.asks = [(needs, says) for _, on, needs, says in uses if holds(found, on)]
+    feature.slots, feature.templates = ([name for on, names in tables()[table] if holds(found, on)
+                                         for name in names.split()] for table in ("slots", "templates"))
 
 
 def resolve(language, feature: Feature, split, a) -> None:
@@ -297,16 +306,10 @@ def resolve(language, feature: Feature, split, a) -> None:
         feature.otherwise = prv.named.get("otherwise")
     if (ar := ann("arity")) is not None:
         feature.exact[names.index(ar.values[0])] = ar.values[1]
-    comp_params = [p for p in feature.parameters if p.has("components")]
     if (comp := ann("components")) is not None:
-        texts = comp.texts()
-        has_field = any(p.takes == "Field" and p.has("memberOf") for p in feature.parameters)
-        if (feature.body is not None or not texts or len(texts) != len(comp.values) or not texts[0]
-                or any(len(t) != len(texts[0]) or len(set(t)) != len(t) for t in texts)
-                or not comp_params or not has_field):
-            raise LanguageError(f"{where}: @components takes equal-length component alphabets, a `@memberOf` `Field`, "
-                                f"and `@components` `Number` parameters on @irreducible")
-        feature.components = tuple(texts)
+        feature.components = tuple(comp.texts())
+        if any({len({*each}), len(each)} != {len(comp.text())} for each in feature.components):
+            raise LanguageError(f"{where}: @components takes alphabets of one length, each letter once")
     feature.derives = parse_derives([each for each in feature.annotations if each.name == "derives"])
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:

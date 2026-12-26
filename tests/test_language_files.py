@@ -934,7 +934,7 @@ class LanguageFiles(Case):
         original = c_file.read_text()
         for replacement, expected in (
                 ('@escape("[ -~]", "\\\\{octal}")\n@escape("[ -~]", "\\\\{hex}")\ntarget c;',
-                 "c already has @escape"),
+                 "'c' already has @escape"),
                 ('@escape("[ -~]", "\\\\{bad}")\ntarget c;',
                  "@escape knows `octal`, `hex` and `decimal`, not `bad`"),
                 ('@escape("[", "\\\\{hex}")\ntarget c;', "@escape regex:"),

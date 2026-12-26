@@ -69,7 +69,7 @@ def language(job: dict) -> loader.Language:
         write(Path(*names()), packed((*packs, ((
             loaded.pattern_prelude, loaded.pattern_members, loaded.pattern_named, loaded.pattern_library), [
                 (each.tree, each.trees, each.steps, each.repeated, each.loops, each.literal_fields, each.prelude,
-                 each.sig_prelude, each.asks) for each in loaded.features]), sorted(made.identifiers))))
+                 each.sig_prelude, each.asks, each.slots) for each in loaded.features]), sorted(made.identifiers))))
     loaded.compiled_targets = dict.fromkeys((chosen, job.get("target", "")), made) if made else {}
     _languages[known] = _languages[(*known[:2], chosen)] = loaded
     return loaded
@@ -80,7 +80,7 @@ def prepare(loaded: loader.Language, patterns: tuple, features: list[tuple]) -> 
     loaded.pattern_prelude, loaded.pattern_members, loaded.pattern_named, loaded.pattern_library = patterns
     for each, known in zip(loaded.features, features):
         (each.tree, each.trees, each.steps, each.repeated, each.loops, each.literal_fields, each.prelude,
-         each.sig_prelude, each.asks) = known
+         each.sig_prelude, each.asks, each.slots) = known
 
 
 def overload_heads(loaded: loader.Language) -> list[tuple]:
