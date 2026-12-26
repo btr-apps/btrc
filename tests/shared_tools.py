@@ -41,10 +41,14 @@ def for_one_line(arguments: list[str], together: int = 1) -> Iterator[list[str]]
 
 
 def memory_of(process: subprocess.Popen) -> bytes:
-    """What a program on Linux has in the memory that it can write. tests/devices/suite.py reads it on the phone instead."""
+    """What a program has in the memory that it can write. tests/devices/suite.py asks the device instead."""
+    return memory_on_linux(process.pid)
+
+
+def memory_on_linux(process: int) -> bytes:
     held = b""
-    with open(f"/proc/{process.pid}/mem", "rb") as opened:
-        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
+    with open(f"/proc/{process}/mem", "rb") as opened:
+        for line in Path(f"/proc/{process}/maps").read_text().splitlines():
             start, end = (int(address, 16) for address in line.split()[0].split("-"))
             if "rw" in line.split()[1]:
                 opened.seek(start)

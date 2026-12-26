@@ -218,17 +218,24 @@ def started(here: Device) -> bool:
 def through(command: list, streams: Streams, variables: dict[str, str]):
     """Starts a command that runs a program on the device, and passes its output on. That a signal ended the program isn't
     part of the output, though the command says so in the last line: the exit status tells it."""
-    merged, pieces = streams.errors == subprocess.STDOUT, []
+    merged = streams.errors == subprocess.STDOUT
     with subprocess.Popen(command, stdin=streams.input, stdout=subprocess.PIPE if merged else streams.output,
                           stderr=subprocess.STDOUT if merged else subprocess.PIPE, env=variables) as process:
-        pipe = process.stdout if merged else process.stderr
-        reader = threading.Thread(target=lambda: pieces.extend(iter(lambda: pipe.read1(1 << 16), b"")), daemon=True)
+
+        def pass_on() -> None:
+            held = b""
+            while piece := (process.stdout if merged else process.stderr).read1(1 << 16):
+                held += piece
+                last = SIGNAL.search(held)  # it's the program's own if more comes after it
+                streams.write(held[:last.start()] if last else held, errors=True)
+                held = last[0] if last else b""
+
+        reader = threading.Thread(target=pass_on, daemon=True)
         reader.start()
         try:
             yield process
         finally:
             reader.join(10)
-            streams.write(SIGNAL.sub(b"", b"".join(pieces)), errors=True)
 
 
 def wait(ended: Callable[[], bool], timeout: float, room: Path, picture: Callable[[Path], None]) -> None:
