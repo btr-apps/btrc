@@ -1,0 +1,165 @@
+//! Files at the limits of a system: closed folders, deep trees, old times, and more bytes than there is memory.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.System.{Directory, Env, File, Path, Process, TargetOS};
+import SystemChecks.Checks;
+
+const i32 NAMES = 200;
+const i32 SWAP_ROUNDS = 10;
+const i32 DEPTH = 600;
+
+/// Works in the empty folder `top`.
+public void checkFileLimits(Checks check, string top) {
+	checkNanoseconds(check, top);
+	checkSizeBeyondMemory(check, Path.join(top, "huge"));
+	if (hostPathStyle() == PathStyle.Windows) {
+		return;
+	}
+	checkClosedFolders(check, Path.join(top, "closed"));
+	checkSwappedFolder(check, Path.join(top, "swapped"));
+	TargetOS target = PlatformInfo.current().target;
+	if (target == TargetOS.Linux || target == TargetOS.Android) {
+		// The path of the last folder still fits into one call here, and other systems allow only 1024 bytes.
+		string deep = Path.join(top, "deep");
+		Directory.createAll(deep + "/deep".repeat(DEPTH));
+		Directory.removeAll(deep);
+		check.that(!File.exists(deep), f"{DEPTH} folders inside each other are gone");
+	}
+	if (target == TargetOS.Android || !PlatformInfo.current().isMobile) {
+		string old = Path.join(top, "old");
+		File.writeText(old, "");
+		Process.run("touch", ["-d", "1969-12-31T23:59:58.5Z", old]);
+		FileInfo info = File.info(old);
+		check.that(info.modifiedSec == -2 && info.modifiedNsec == 500000000, f"a time before 1970: {info.modifiedSec} {info.modifiedNsec}");
+	}
+}
+
+/// A single file could have been written at a full second.
+void checkNanoseconds(Checks check, string top) {
+	bool some = false;
+	for (i32 i = 0; i < 5; i += 1) {
+		string path = Path.join(top, f"time {i}");
+		File.writeText(path, "x");
+		some = some || File.info(path).modifiedNsec != 0;
+		File.remove(path);
+	}
+	check.that(some, "times have parts of a second");
+}
+
+/// A system that grants more memory than it has would end the program while it reads, so that one isn't asked.
+void checkSizeBeyondMemory(Checks check, string path) {
+	i64 size = 0;
+	File file = File.create(path);
+	try {
+		// A file system has a largest size of its own.
+		for (i32 exponent = 43; exponent >= 40 && size == 0; exponent -= 1) {
+			try {
+				file.truncate(i64(1) << exponent);
+				size = i64(1) << exponent;
+			} catch (PlatformError e) {}
+		}
+	} finally {
+		file.close();
+	}
+	if (size == 0) {
+		Console.print("NOT TESTED: a file larger than the memory: this file system has none of 1 TB");
+		return;
+	}
+	bool grants = true;
+	try {
+		MemoryRange<u8> all = MemoryRange.allocate<u8>(size);
+	} catch (OutOfMemory e) {
+		grants = false;
+	}
+	if (grants) {
+		Console.print(f"NOT TESTED: a file larger than the memory: this system grants {size >> 40} TB to a program");
+	} else {
+		try {
+			File.readBytes(path);
+			check.that(false, "a file larger than the memory: no error");
+		} catch (OutOfMemory e) {
+			check.that(true, "a file larger than the memory");
+		}
+	}
+	File.remove(path);
+}
+
+void checkClosedFolders(Checks check, string top) {
+	string closed = Path.join(top, "closed");
+	string locked = Path.join(top, "locked");
+	for folder in [closed, locked] {
+		Directory.createAll(folder);
+		File.writeText(Path.join(folder, "file"), "x");
+	}
+	File.setPermissions(closed, 0);
+	File.setPermissions(locked, 0o500);
+	try {
+		check.kind(ErrorKind.PermissionDenied, "a walk into a closed folder", () => {
+			Directory.walk(top);
+		});
+		Vector<string> names = [];
+		for entry in Directory.walk(top, skipUnreadable = true) {
+			names.push(entry.name);
+		}
+		check.that(string.join(names, " ") == "closed locked file", f"a walk that leaves out a closed folder: {string.join(names, " ")}");
+		check.kind(ErrorKind.PermissionDenied, "removeAll of a locked folder", () => {
+			Directory.removeAll(locked);
+		});
+		check.that(File.exists(Path.join(locked, "file")), "the file in the locked folder stays");
+	} finally {
+		File.setPermissions(closed, 0o700);
+		File.setPermissions(locked, 0o700);
+	}
+	Directory.removeAll(top);
+	check.that(!File.exists(top), "opened folders are gone");
+}
+
+/// While `removeAll` works, a task puts a link in the place of a folder again and again. What the link names has to stay.
+void checkSwappedFolder(Checks check, string top) {
+	string outside = Path.join(top, "outside");
+	string tree = Path.join(top, "tree");
+	string folder = Path.join(tree, "folder");
+	string aside = Path.join(top, "aside");
+	string link = Path.join(top, "link");
+	fill(outside);
+	for (i32 round = 0; round < SWAP_ROUNDS; round += 1) {
+		fill(folder);
+		File.symlink(outside, link);
+		Atomic<bool> isOver = Atomic<bool>(false);
+		Task<i32> swapping = spawn(() => {
+			i32 swaps = 0;
+			while (!isOver.get()) {
+				for step in [[folder, aside], [link, folder], [folder, link], [aside, folder]] {
+					try {
+						File.rename(step[0], step[1]);
+						swaps += 1;
+					} catch (PlatformError e) {}
+				}
+			}
+			return swaps;
+		});
+		try {
+			Directory.removeAll(tree);
+		} catch (PlatformError e) {} finally {
+			isOver.set(true);
+			swapping.join();
+		}
+		for path in [tree, aside, link] {
+			if (File.isSymlink(path)) {
+				File.remove(path);
+			} else if (File.exists(path)) {
+				Directory.removeAll(path);
+			}
+		}
+	}
+	i64 left = Directory.list(outside).length;
+	check.that(left == NAMES, f"removeAll follows no link that takes a folder's place: {left} of {NAMES} files left");
+	Directory.removeAll(top);
+}
+
+void fill(string folder) {
+	Directory.createAll(folder);
+	for (i32 i = 0; i < NAMES; i += 1) {
+		File.writeText(Path.join(folder, f"f{i}"), "");
+	}
+}
