@@ -59,6 +59,8 @@ public struct Part {
 	public bool isBusy = false;
 	/// How many beats have passed since `isBusy` began. The theme is asked for another look at each, `DrawnTheme.beat` seconds apart.
 	public i64 beat = 0;
+	/// It's a progress bar or the dot at the end of one, and no slider.
+	public bool isProgress = false;
 	/// Its value is only shown, such as the level of a sound, and nothing works towards its end.
 	public bool isMeter = false;
 	/// Of a button: it has an icon and no words. White on a color of the maker can be enough for an icon and too little for words.

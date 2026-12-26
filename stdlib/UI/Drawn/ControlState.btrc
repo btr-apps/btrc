@@ -3,11 +3,11 @@
 import Library.Core.Collections.Handle;
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog, ThemeCatalog};
-import Library.UI.Drawn.ControlPieces;
+import Library.UI.Drawn.{ButtonGroup, ControlPieces};
 import Library.UI.Items.ShownItem;
 import Library.UI.Person;
-import Library.UI.Themes.{DrawnTheme, Look, Paint, Part};
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
+import Library.UI.Tree.{ControlHost, Siblings, ViewTree};
 import Library.UI.View.View;
 
 /// What an app has asked for by itself for one view, which goes before the theme.
@@ -83,6 +83,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isFocusFromKeys = tree.showsFocus(node);
 	part.isOn = tree.isChecked(node);
 	part.value = shareOf(tree, node);
+	part.isProgress = tree.kindOf(node) == ControlKind.ProgressIndicator;
 	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
 	part.hasOnlyIcon = tree.kindOf(node) == ControlKind.Button && tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && tree.textOf(node).isEmpty;
 	ShownItem? item = shownItemOf(host, node);
@@ -92,7 +93,39 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 		part.index = item.index;
 		part.count = item.count;
 	}
+	if (tree.kindOf(node) == ControlKind.Button) {
+		ButtonGroup group = ButtonGroup.of(host, node);
+		part.index = group.index;
+		part.count = group.count;
+		part.isPressedBefore = !group.before.isNone && touch.pressed == group.before;
+		part.isPressedAfter = !group.after.isNone && touch.pressed == group.after;
+	} else if (tree.kindOf(node) == ControlKind.Row) {
+		part.index = countBeside(tree, node, false);
+		part.count = part.index + 1 + countBeside(tree, node, true);
+	}
 	return part;
+}
+
+/// How many siblings of `node` a person can see after it, or before it.
+i64 countBeside(ViewTree tree, Handle<View> node, bool isAfter) {
+	i64 count = 0;
+	Handle<View> at = siblingOf(tree, node, isAfter);
+	while (!at.isNone) {
+		count += 1;
+		at = siblingOf(tree, at, isAfter);
+	}
+	return count;
+}
+
+/// Whether `node` is a section of a form whose rows are tiles, or one of these rows. Its theme says so with a gap between them.
+bool isTiled(ControlHost host, Handle<View> node, Appearance appearance, Touch touch) {
+	ControlKind kind = host.tree.kindOf(node);
+	if (kind != ControlKind.Section && kind != ControlKind.Row) {
+		return false;
+	}
+	Part row = stateOf(host, node, appearance.theme, appearance.person, touch);
+	row.place = Place.Card;
+	return appearance.room(Piece.Row, row).between > 0.0;
 }
 
 /// Whether a person types into `kind`, so that it always shows that it has the keys.
@@ -174,4 +207,18 @@ Role roleOf(ViewTree tree, Handle<View> node, Place place) {
 		return Role.Main;
 	}
 	return place == Place.Bar || place == Place.Sidebar || tree.kindOf(node) == ControlKind.Disclosure ? Role.Quiet : Role.Plain;
+}
+
+/// Whether `piece` moves to its new place, now that `part` is what `before` was.
+bool isGliding(Piece piece, Part before, Part part) {
+	switch (piece) {
+		case Piece.SwitchThumb, Piece.SliderThumb, Piece.SliderFill, Piece.ProgressFill:
+			return before.isOn != part.isOn || before.value != part.value;
+		case Piece.Button:
+			// One that the layout has made larger is that large at once.
+			bool isOther = before.isPressed != part.isPressed || before.isPressedBefore != part.isPressedBefore || before.isPressedAfter != part.isPressedAfter;
+			return isOther && before.width == part.width && before.height == part.height;
+		default:
+			return false;
+	}
 }
