@@ -3,18 +3,15 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
-import Library.UI.Layout.{TextLines, TextMeasurer};
-import Library.UI.Themes.{Appearance, Look, Part, TextStyle};
+import Library.UI.Drawn.{ControlState, ControlTexts};
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextSetter, TextStyle};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// How wide a field and a slider like to be when nobody says it. They get as long as the place that they have.
 const f64 FIELD_WIDTH = 180.0;
 const f64 SLIDER_WIDTH = 140.0;
-/// How wide a letter of the test font is, for a font size of 1.
-const f64 DRAWN_COLUMN_SHARE = 0.62;
-/// How wide the sign is that says that a picker opens.
-const f64 PICKER_SIGN = 16.0;
 
 /// The style of a text that the view says with `font`: that of the theme for what it's for, or the app's own size and weight in the theme's
 /// family. `scale` is how much larger the person has the texts.
@@ -30,9 +27,13 @@ class DrawnTexts implements ITextMeasurer {
 	Appearance appearance;
 	/// Whether a finger uses the window, which needs larger rooms.
 	bool isTouched = false;
+	/// The tree of the window, once it has one. What a label stands on is read from it.
+	@weak ViewTree? tree = null;
+	private const TextSetter setter;
 
-	DrawnTexts(Appearance appearance) {
+	DrawnTexts(Appearance appearance, TextSetter setter) {
 		self.appearance = appearance;
+		self.setter = setter;
 	}
 
 	@ui public f64 textScale { get => self.appearance.person.textSize; }
@@ -65,7 +66,8 @@ class DrawnTexts implements ITextMeasurer {
 			case ControlKind.TextField:
 				return Size(FIELD_WIDTH, self.appearance.room(Piece.Field, part).height);
 			case ControlKind.SearchField:
-				return Size(FIELD_WIDTH, self.appearance.room(Piece.SearchField, part).height);
+				Room field = self.appearance.room(Piece.SearchField, part);
+				return Size(FIELD_WIDTH + self.appearance.glyph(Piece.SearchField, IconKind.Search, part).size + field.gap, field.height);
 			case ControlKind.Switch:
 				Room track = self.appearance.room(Piece.SwitchTrack, part);
 				return Size(track.width, Math.max(track.height, self.appearance.room(Piece.SwitchThumb, part).height));
@@ -75,7 +77,7 @@ class DrawnTexts implements ITextMeasurer {
 				return Size(SLIDER_WIDTH, self.appearance.room(Piece.ProgressTrack, part).height);
 			case ControlKind.Picker:
 				Room box = self.appearance.room(Piece.Picker, part);
-				return Size(Math.ceil(self.widestOption(tree, control, Piece.Picker, font, part) + 2.0 * box.padding + box.gap + PICKER_SIGN), box.height);
+				return Size(Math.ceil(self.widestOption(tree, control, Piece.Picker, font, part) + 2.0 * box.padding + box.gap + self.appearance.glyph(Piece.Picker, IconKind.ChevronDown, part).size), box.height);
 			case ControlKind.SegmentedControl:
 				Room track = self.appearance.room(Piece.SegmentTrack, part);
 				f64 choices = f64(Math.max(1, tree.optionsOf(control).length));
@@ -96,19 +98,33 @@ class DrawnTexts implements ITextMeasurer {
 
 	private TextExtent extentOf(string text, Piece piece, TextFont font, Part part) {
 		TextStyle style = styleOf(self.appearance, piece, font, part, self.textScale);
-		TextExtent extent = drawnTextExtent(text, style.size);
-		return TextExtent(extent.width, extent.lines, style.line);
+		Size size = self.setter.measure(style, text);
+		return TextExtent(size.width, i64(Math.round(size.height / style.line)), style.line);
 	}
 
-	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) {
+	/// What a theme is told about the text of `label`.
+	private Part under(Handle<View> label) {
 		Part part = Part();
 		part.theme = self.appearance.theme;
-		return self.extentOf(text, Piece.Window, font, part);
+		part.isTouched = self.isTouched;
+		ViewTree? tree = self.tree;
+		if (tree != null) {
+			part.place = placeOf(tree, label);
+		}
+		return part;
 	}
 
-	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
-		Part part = Part();
-		TextStyle style = styleOf(self.appearance, Piece.Window, font, part, self.textScale);
-		return countTextLines(text, i64(Math.floor(width / (style.size * DRAWN_COLUMN_SHARE) + 1.0e-6)));
+	private Piece pieceOf(Handle<View> label) {
+		ViewTree? tree = self.tree;
+		return tree == null ? Piece.Window : pieceUnder(tree, label);
+	}
+
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		return self.extentOf(text, self.pieceOf(label), font, self.under(label));
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
+		TextStyle style = styleOf(self.appearance, self.pieceOf(label), font, self.under(label), self.textScale);
+		return i64(Math.round(self.setter.measure(style, text, width).height / style.line));
 	}
 }
