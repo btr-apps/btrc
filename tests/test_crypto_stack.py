@@ -566,7 +566,7 @@ class TestNothingIsLeftBehind(Operations):
         # optimization the C compiler has it in the caller's variables, so -O0 leaves those two functions out.
         for name, options in self.compilers:
             with self.subTest(compiler=name, options=options):
-                program = self.program(name, f"{options} -DBTRC_BELOW={6144 if options == '-O0' else 1536}")
+                program = self.program(name, f"{options} -DBTRC_BELOW={9216 if options == '-O0' else 1536}")
                 self.assertGreater(len(self.differing(program, "careless", secrets[""])[0]), 8, "the search finds nothing")
                 self.assertTrue(self.differing(program, "copy", secrets[""])[1] or not self.copies_stay(), "the search finds nothing in registers")
                 operations = [each for each in OPERATIONS if options != "-O0" or each not in ("place two", "place four")]

@@ -104,7 +104,8 @@ class TestNothingIsLeftBehindOnARM(test_crypto_stack.TestNothingIsLeftBehind):
                 general = [int.from_bytes(held[at:at + WORD], "little") for at in range(0, (SP + 1) * WORD, WORD)]
                 # It can wait for something else before, but not for so long.
                 sleeps = general[1] & 127 in WAITS and general[3] and int.from_bytes(debugger.memory(general[3], general[3] + WORD), "little") > SECONDS - 5
-            held += b"".join(bytes.fromhex(debugger.ask(f"p{number:x}").decode()) for number in VECTORS)
+            # The last of the general registers has the flags, in half a word.
+            held = b"".join([held.ljust(VECTORS[0] * WORD, b"\0"), *(bytes.fromhex(debugger.ask(f"p{number:x}").decode()) for number in VECTORS)])
             memory = {}
             for place, rights, *rest in debugger.maps():
                 if rights.startswith("rw"):

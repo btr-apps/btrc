@@ -911,7 +911,7 @@ helper clearRegisters;
 // address sanitizer keeps bytes of its own at both ends of the room, and there only what is between them is cleared.
 @emit("btrc__clear_copies__",
 	types = "#if defined(__SANITIZE_ADDRESS__)\n#define btrc__stack_is_checked__ 1\n#elif defined(__has_feature)\n#if __has_feature(address_sanitizer)\n#define btrc__stack_is_checked__ 1\n#endif\n#endif",
-	helpers = "static inline __attribute__((always_inline)) void btrc__clear_copies__(void) {{\n#if defined(BTRC_BELOW)\n\tsize_t size__ = BTRC_BELOW;\n#elif defined(__OPTIMIZE__)\n\tsize_t size__ = 2048U;\n#else\n\tsize_t size__ = 8192U;\n#endif\n\tuintptr_t here__ = {helper.stackPointer}();\n\tif ({helper.steady} < here__) {{\n\t\tsize__ += here__ - {helper.steady};\n\t}}\n\tuint8_t *end__ = __builtin_alloca(size__);\n#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(btrc__stack_is_checked__)\n\tsize__ = here__ - (uintptr_t)end__;\n#endif\n\t{helper.wipe}(end__, size__);\n\t{helper.clearRegisters}();\n}}")
+	helpers = "static inline __attribute__((always_inline)) void btrc__clear_copies__(void) {{\n#if defined(BTRC_BELOW)\n\tsize_t size__ = BTRC_BELOW;\n#elif defined(__OPTIMIZE__)\n\tsize_t size__ = 2048U;\n#else\n\tsize_t size__ = 12288U;\n#endif\n\tuintptr_t here__ = {helper.stackPointer}();\n\tif ({helper.steady} < here__) {{\n\t\tsize__ += here__ - {helper.steady};\n\t}}\n\tuint8_t *end__ = __builtin_alloca(size__);\n#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(btrc__stack_is_checked__)\n\tsize__ = here__ - (uintptr_t)end__;\n#endif\n\t{helper.wipe}(end__, size__);\n\t{helper.clearRegisters}();\n}}")
 @include("stddef.h", "stdint.h")
 helper clearCopies;
 
