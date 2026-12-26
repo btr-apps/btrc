@@ -23,7 +23,7 @@ i64 pipeNumber(i32 reader) {
 	return 0;
 }
 
-bool? holdsPipe(i32 pid, Vector<i64> numbers) {
+bool? holdsPipe(i32 pid, Vector<i64> numbers, bool isReaderGone = false) {
 	return false;
 }
 
