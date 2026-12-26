@@ -8,6 +8,7 @@ import configparser
 import io
 import json
 import plistlib
+import re
 import struct
 import subprocess
 import sys
@@ -354,9 +355,10 @@ class PackedAppTests(unittest.TestCase):
         self.assertTrue(said.endswith("\n"))
         facts = dict(line.split(": ", 1) for line in said.splitlines())
         size = int(facts.pop("Installed-Size"))
+        least = re.search(r"GTK_LEAST_MINOR = (\d+);", (ROOT / "stdlib/UI/Backends/GtkLibrary.btrc").read_text())[1]
         self.assertEqual(facts, {
             "Package": "org.example.songs", "Version": "2.5-7", "Architecture": "amd64", "Maintainer": "Songs & <Sounds>",
-            "Depends": "libc6 (>= 2.38), libstdc++6, zlib1g, libadwaita-1-0 | libgtk-4-1", "Recommends": "libasound2t64 | libasound2",
+            "Depends": f"libc6 (>= 2.38), libstdc++6, zlib1g, libgtk-4-1 (>= 4.{least})", "Recommends": "libadwaita-1-0, libasound2t64 | libasound2",
             "Priority": "optional", "Description": "Songs & <Sounds>"})
         self.assertEqual(self.unknown, "libodd.so.3\n")
         with tarfile.open(fileobj=io.BytesIO(parts["data.tar.gz"])) as archive:
