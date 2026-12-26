@@ -41,7 +41,7 @@ class TypeConstants(Case):
             'Console.print(f"{i64.min} {i64.max} {u64.min} {u64.max}");',
             'Console.print(f"{f32.min} {f32.max} {f64.min} {f64.max} {f64(f16.max)} {f64(f16.min)} {f64(bf16.max)}");',
             'Console.print(f"{i8.zero} {f64.zero} {u64.zero} {f64(f16.zero)}");',
-            'Console.print(f"{f32.size} {i64.size} {Color.size} {Pixel.size} {f32x4.size} {bool.size} {string.size == Box<bool>.size}");',
+            'Console.print(f"{f32.size} {i64.size} {Color.size} {Pixel.size} {f32x4.size} {bool.size} {Box<bool>.size == string.size}");',
             'Console.print(f"{f32.name} {Color.name} {Pixel.name} {f32x4.name} {string.name} {Own.name} {Own.size}");',
             'Console.print(Box(i32(3)).label());',
             # tests/packages/Language/ReferenceTest.btrc knows how many bytes a reference takes on each system.

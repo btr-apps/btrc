@@ -6,6 +6,7 @@ From the repository root:
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -175,6 +176,19 @@ class TestRunner(unittest.TestCase):
     def test_an_error_that_no_comment_names_fails(self):
         self.assertIn("got no error", self.failure("Some.btrc:5"))
         self.assertIn("no comment names", self.failure("Some.btrc:7"))
+
+    def test_a_package_that_does_not_build_is_among_the_results(self):
+        self.package("Broken", {"Main.btrc": MAIN, "Some.btrc": "import Library.Testing.Test;\n\n@test void adds() { return 1; }\n"},
+                     "Library.Core", "Library.Testing")
+        self.addCleanup(shutil.rmtree, self.folder / "Broken")
+        results = self.folder / "results.txt"
+        code, lines = self.run_tests("Broken", "--results", str(results))
+        self.assertEqual(code, 1)
+        [failed] = [line for line in lines if line.startswith("FAILED ")]
+        self.assertTrue(failed.startswith("FAILED Some.btrc:3:") and failed.endswith("Again: btrc-build test Broken"), failed)
+        how, device, test, _, why = results.read_text().rstrip("\n").split("\t")
+        self.assertEqual((how, device, test), ("FAILED", "", "Broken"))
+        self.assertIn("Some.btrc:3:", why)
 
     def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
         self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)

@@ -22,26 +22,43 @@ class Report {
 		self.showsOutput = showsOutput;
 	}
 
-	/// Prints a line for something that failed. `again` are the words that follow `btrc-build test` to repeat it.
-	void fail(string why, Vector<string> again, string output = "") {
+	/// The line of one test, or of a whole package where `name` is empty, in the file with the results. `device` is empty for this computer.
+	private void note(string how, string device, string folder, string name, i64 nanos, string why) {
+		string test = name.isEmpty ? folder : f"{folder} {name}";
+		self.results.append(string.join([how, device, test, f"{nanos / NANOS_PER_MILLI}", oneLine(why).replace("\t", " ")], "\t"));
+		self.results.append("\n");
+	}
+
+	void pass(string device, string folder, string name, i64 nanos, bool ranBefore = false) {
+		self.passed += 1;
+		self.unchanged += ranBefore ? 1 : 0;
+		self.note("passed", device, folder, name, nanos, ranBefore ? "before, with the same program" : "");
+	}
+
+	/// Prints a line with the command that repeats it. `isTest` is whether `name` is a test, which can run again by itself.
+	void fail(string device, string folder, string name, string why, i64 nanos = 0, string output = "", bool isTest = true) {
 		self.failed += 1;
-		string command = string.join(again.map((word) => ShellWords.quote(word)), " ");
+		self.note("FAILED", device, folder, name, nanos, why);
+		Vector<string> again = [folder];
+		if (!device.isEmpty) {
+			again.insert(0, f"--on={device}");
+		}
+		if (isTest && !name.isEmpty) {
+			again.push(name);
+		}
 		if (self.showsOutput && !output.trim().isEmpty) {
 			Console.print(output.trimEnd());
 		}
-		Console.print(f"FAILED {oneLine(why)}. Again: btrc-build test {command}");
+		string what = name.isEmpty ? oneLine(why) : f"{name}: {oneLine(why)}";
+		Console.print(f"FAILED {what}. Again: btrc-build test {string.join(again.map((word) => ShellWords.quote(word)), " ")}");
 	}
 
-	void missNowhere(string why, string test) {
-		Vector<string> tests = self.nowhere[why] || [];
-		tests.push(test);
-		self.nowhere[why] = tests;
-	}
-
-	/// Notes how one test ended, for the file with the results: `device` is where it ran, or empty for this computer.
-	void note(string how, string device, string test, i64 nanos, string why = "") {
-		self.results.append(string.join([how, device, test, f"{nanos / NANOS_PER_MILLI}", oneLine(why).replace("\t", " ")], "\t"));
-		self.results.append("\n");
+	/// Keeps a test, or a package, that ran nowhere for the end. `need` is what was missing, and `why` is that for this device alone.
+	void miss(string device, string folder, string name, string need, string why) {
+		self.note("nowhere", device, folder, name, 0, why);
+		Vector<string> tests = self.nowhere[need] || [];
+		tests.push(name.isEmpty ? folder : f"{folder} {name}");
+		self.nowhere[need] = tests;
 	}
 
 	/// Writes a line for each test into a file: how it ended, where, its package and name, its milliseconds, and why, with tabs between them.

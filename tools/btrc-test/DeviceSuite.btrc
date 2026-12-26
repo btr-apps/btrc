@@ -56,30 +56,23 @@ class DeviceSuite {
 
 	private void takeOutcome(string device, TestOutcome outcome) {
 		string folder = self.packages[outcome.package].folder;
-		string test = f"{folder} {outcome.name}";
 		switch (outcome.result) {
 			case TestResult.Passed:
-				self.report.passed += 1;
-				self.report.note("passed", device, test, outcome.nanos);
+				self.report.pass(device, folder, outcome.name, outcome.nanos);
 			case TestResult.Needs(need):
-				self.report.note("nowhere", device, test, 0, f"needs {need}");
-				self.report.missNowhere(f"needs {need} on {device}", test);
+				self.report.miss(device, folder, outcome.name, f"needs {need} on {device}", f"needs {need}");
 			case TestResult.Failed(why):
-				self.report.note("FAILED", device, test, outcome.nanos, why);
-				self.report.fail(f"{outcome.name}: {why}", [f"--on={device}", folder, outcome.name], outcome.output);
+				self.report.fail(device, folder, outcome.name, why, outcome.nanos, outcome.output);
 			case TestResult.Late(why):
-				self.report.note("FAILED", device, test, outcome.nanos, why);
-				self.report.fail(f"{outcome.name}: {why}", [f"--on={device}", folder, outcome.name], outcome.output);
+				self.report.fail(device, folder, outcome.name, why, outcome.nanos, outcome.output);
 		}
 	}
 
 	private void takeEnd(string device, string folder, string why, bool isMissing) {
 		if (isMissing) {
-			self.report.note("nowhere", device, folder, 0, why);
-			self.report.missNowhere(f"needs {device}: {why}", folder);
+			self.report.miss(device, folder, "", f"needs {device}: {why}", why);
 		} else if (!why.isEmpty) {
-			self.report.note("FAILED", device, folder, 0, why);
-			self.report.fail(f"{folder}: {why}", [f"--on={device}", folder]);
+			self.report.fail(device, folder, "", f"{folder}: {why}");
 		}
 	}
 
@@ -115,8 +108,7 @@ class DeviceSuite {
 				case DeviceAnswer.Ran(device, outcome):
 					self.takeOutcome(device, outcome);
 				case DeviceAnswer.Left(device, package, module, why):
-					self.report.note("FAILED", device, f"{self.packages[package].folder} {module}", 0, why);
-					self.report.fail(f"{module} doesn't compile for {device}: {why}", [f"--on={device}", self.packages[package].folder]);
+					self.report.fail(device, self.packages[package].folder, module, f"it doesn't compile for {device}: {why}", isTest = false);
 				case DeviceAnswer.Done(device, package, why, isMissing):
 					self.takeEnd(device, self.packages[package].folder, why, isMissing);
 					left -= 1;

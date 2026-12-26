@@ -99,11 +99,10 @@ class Suite {
 			if (!self.options.wants(each.place)) {
 				continue;
 			}
-			self.report.note(wrong == null ? "passed" : "FAILED", "", f"{package.source.folder} {each.place}", 0, wrong || "");
 			if (wrong == null) {
-				self.report.passed += 1;
+				self.report.pass("", package.source.folder, each.place, 0);
 			} else {
-				self.report.fail(f"{each.place}: {wrong}", [package.source.folder, each.place]);
+				self.report.fail("", package.source.folder, each.place, wrong);
 			}
 		}
 	}
@@ -198,11 +197,11 @@ class Suite {
 			return;
 		}
 		for error in built.errors.slice(0, Math.min(MOST_ERRORS, built.errors.length)) {
-			self.report.fail(error, [package.source.folder]);
+			self.report.fail("", package.source.folder, "", error);
 		}
 		if (built.program.isEmpty || !built.errors.isEmpty) {
 			if (built.errors.isEmpty) {
-				self.report.fail(f"{package.source.folder} has no program for this computer", [package.source.folder]);
+				self.report.fail("", package.source.folder, "", f"{package.source.folder} has no program for this computer");
 			}
 			return;
 		}
@@ -214,9 +213,7 @@ class Suite {
 				continue;
 			}
 			if (test.hasPassed && !self.options.runsAll && self.options.names.isEmpty) {
-				self.report.passed += 1;
-				self.report.unchanged += 1;
-				self.report.note("passed", "", f"{package.source.folder} {test.name}", test.nanos, "before, with the same program");
+				self.report.pass("", package.source.folder, test.name, test.nanos, ranBefore = true);
 			} else {
 				self.start(built.package, test);
 			}
@@ -234,24 +231,20 @@ class Suite {
 		switch (outcome.result) {
 			case TestResult.Passed:
 				test.hasPassed = outcome.needs.isEmpty;
-				self.report.passed += 1;
-				self.report.note("passed", "", f"{package.source.folder} {outcome.name}", outcome.nanos);
+				self.report.pass("", package.source.folder, outcome.name, outcome.nanos);
 			case TestResult.Failed(why):
-				self.report.note("FAILED", "", f"{package.source.folder} {outcome.name}", outcome.nanos, why);
-				self.report.fail(f"{outcome.name}: {why}", [package.source.folder, outcome.name], outcome.output);
+				self.report.fail("", package.source.folder, outcome.name, why, outcome.nanos, outcome.output);
 			case TestResult.Late(why):
 				if (self.late.add(f"{outcome.package} {outcome.name}") && !test.needs.split(",").contains(ALONE)) {
 					self.start(outcome.package, test, isLate = true);
 				} else {
-					self.report.note("FAILED", "", f"{package.source.folder} {outcome.name}", outcome.nanos, why);
-					self.report.fail(f"{outcome.name}: {why}", [package.source.folder, outcome.name], outcome.output);
+					self.report.fail("", package.source.folder, outcome.name, why, outcome.nanos, outcome.output);
 				}
 			case TestResult.Needs(need):
 				if (need == ALONE) {
 					self.start(outcome.package, test);
 				} else if (!self.send(outcome.package, test, need)) {
-					self.report.note("nowhere", "", f"{package.source.folder} {outcome.name}", 0, f"needs {need}");
-					self.report.missNowhere(f"needs {need}", f"{package.source.folder} {outcome.name}");
+					self.report.miss("", package.source.folder, outcome.name, f"needs {need}", f"needs {need}");
 				}
 		}
 		package.tests[at] = test;

@@ -879,8 +879,8 @@
 "test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"
 
 [left.Net]
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: connect '127.0.0.1:36701': connection refused (code 111)"
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: connect '127.0.0.1:40829': connection refused (code 111)"
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: connect '127.0.0.1:36613': connection refused (code 111)"
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: connect '127.0.0.1:35181': connection refused (code 111)"
 
 [left.Scripting]
 "test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = "a main that isn't a declaration of its own"

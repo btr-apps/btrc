@@ -1,0 +1,89 @@
+//! Moved from test_stdlib_system_net.TestLibrarySystem.
+
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.Core.Time.{Duration, Stopwatch};
+import Library.System.Env;
+import Library.System.File;
+import Library.System.Path;
+import Library.System.Process;
+import Library.System.RawPosix;
+import Library.System.Signal;
+import Library.System.TargetOS;
+import Library.Testing.Test;
+
+@test void tablesErrorPathAndEnvClock() {
+	Test.prints([
+		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+		"true", "true", "true", "true",
+	]);
+	// Typed ErrorPlatform + live host errno classification
+	Console.print(errorFacts(ErrorPlatform.Windows, 2).kind == ErrorKind.NotFound);
+	Console.print(errorFacts(ErrorPlatform.Windows, 10061).kind == ErrorKind.ConnectionRefused);
+	Console.print(errorFacts(ErrorPlatform.Apple, -43).kind == ErrorKind.NotFound);
+	Console.print(errorFacts(ErrorPlatform.Apple, 35).symbol == "EAGAIN" && errorFacts(ErrorPlatform.Apple, 11).symbol == "EDEADLK" && errorFacts(ErrorPlatform.Apple, 61).symbol == "ECONNREFUSED" && errorFacts(ErrorPlatform.Apple, 48).symbol == "EADDRINUSE" && errorFacts(ErrorPlatform.Apple, 54).symbol == "ECONNRESET" && errorFacts(ErrorPlatform.Apple, 62).symbol == "ELOOP");
+	Console.print(errorFacts(ErrorPlatform.Linux, 11).symbol == "EAGAIN" && errorFacts(ErrorPlatform.Linux, 35).symbol == "EDEADLK" && errorFacts(ErrorPlatform.Linux, 111).symbol == "ECONNREFUSED" && errorFacts(ErrorPlatform.Posix, 35).symbol == "UNKNOWN");
+	Console.print(hostErrorFacts(i32(EAGAIN())).kind == ErrorKind.WouldBlock && hostErrorFacts(i32(ECONNREFUSED())).kind == ErrorKind.ConnectionRefused);
+
+	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
+
+	PlatformInfo win = PlatformInfo.forOS(TargetOS.Windows);
+	Console.print(win.pathSep == "\\" && win.exeSuffix == ".exe" && win.lineEnding == "\r\n" && !win.isPosix);
+	PlatformInfo mac = PlatformInfo.forOS(TargetOS.MacOS);
+	Console.print(mac.dylibSuffix == ".dylib" && mac.isPosix && mac.isDesktop && !mac.isMobile);
+	PlatformInfo web = PlatformInfo.forOS(TargetOS.Web);
+	Console.print(web.exeSuffix == ".wasm" && !web.isPosix);
+	PlatformInfo cur = PlatformInfo.current();
+	Console.print(cur.isPosix && !cur.os.isEmpty);
+
+	// Path utilities + edge cases
+	Console.print(Path.normalize("/a/b/../c/./d//e") == "/a/c/d/e");
+	Console.print(Path.normalize("a/../../b") == "../b");
+	Console.print(Path.normalize("") == ".");
+	Console.print(Path.join("/usr/local/", "bin") == "/usr/local/bin");
+	Console.print(Path.join("/usr", "/etc/../etc/hosts") == "/etc/hosts");
+	Console.print(Path.parent("/a/b/c.txt") == "/a/b");
+	Console.print(Path.fileName("/a/b/c.txt") == "c.txt");
+	Console.print(Path.extension("/a/b/archive.tar.gz") == ".gz");
+	Console.print(Path.extension("/home/.bashrc") == "");
+	Console.print(Path.stem("/a/b/hello.btrc") == "hello");
+	Console.print(Path.withExtension("/a/b/hello.btrc", "c") == "/a/b/hello.c" && Path.withExtension("/", "txt") == "/" && Path.withExtension(".", "txt") == ".");
+	Console.print(Path.relativeTo("/a/b/c/d", "/a/b/x") == "../c/d");
+	Console.print(Path.split("/a//b/c").length == 3);
+	Console.print(Path.hasTrailingSeparator("/tmp/") && !Path.hasTrailingSeparator("/tmp"));
+	Console.print(Path.isSafeRelative("sub/dir/file.txt") && !Path.isSafeRelative("../escape") && !Path.isSafeRelative("/abs") && !Path.isSafeRelative("C:foo") && !Path.isSafeRelative("C:/foo"));
+
+	// Env + getBool + Process identity + Clock Duration/Stopwatch/Deadline/BudgetTimer
+	Env.set("BTRC_STEP16_TEST", "ok_val");
+	Console.print(Env.has("BTRC_STEP16_TEST") && Env.getOr("BTRC_STEP16_TEST", "no") == "ok_val");
+	Env.unset("BTRC_STEP16_TEST");
+	Console.print(!Env.has("BTRC_STEP16_TEST") && Env.getOr("BTRC_STEP16_TEST", "fb") == "fb");
+	Env.set("BTRC_BOOL_T", "  TrUe ");
+	Env.set("BTRC_BOOL_F", "off");
+	Env.set("BTRC_BOOL_X", "maybe");
+	bool boolOk = Env.getBool("BTRC_BOOL_T", false) && !Env.getBool("BTRC_BOOL_F", true) && Env.getBool("BTRC_BOOL_X", true) && !Env.getBool("BTRC_BOOL_UNSET_XYZ", false);
+	Env.unset("BTRC_BOOL_T");
+	Env.unset("BTRC_BOOL_F");
+	Env.unset("BTRC_BOOL_X");
+	Console.print(boolOk);
+	Console.print(Process.pid() > 0 && Process.parentPid() > 0 && Env.pageSize() >= 4096 && Runtime.cpuCount() >= 1 && !Env.hostName().isEmpty);
+
+	Stopwatch sw = Stopwatch.startNew();
+	Deadline dl = Deadline.after(Duration.fromMillis(500));
+	BudgetTimer bt = BudgetTimer(Duration.fromMillis(500));
+	Clock.sleep(Duration.fromMillis(15));
+	Console.print(sw.elapsed().totalNanos >= 10000000 && !dl.isExpired && !bt.isExpired && Clock.unixSeconds() > 1700000000);
+
+	// Structured PlatformError from real missing file (portable message format)
+	bool caughtNotFound = false;
+	try {
+		File.readText("/nonexistent_btrc_step16_path_xyz");
+	} catch (PlatformError e) {
+		string msg = e.message();
+		caughtNotFound = e.kind == ErrorKind.NotFound && e.code > 0 && e.path == "/nonexistent_btrc_step16_path_xyz" && msg.contains("(code ") && !msg.contains("(errno ");
+	}
+	Console.print(caughtNotFound);
+}

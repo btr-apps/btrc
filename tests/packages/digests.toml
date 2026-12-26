@@ -226,6 +226,24 @@
 "test_stdlib_media_ml.TestStdlibMedia.test_image_buffer_geometry_resampling_and_mipmaps" = "db9eae72267fc388"
 "test_stdlib_media_ml.TestStdlibMedia.test_qoi_codec_and_typed_exif_le_be_parsing" = "5f0991be51d46fd7"
 
+[Net]
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = "37b4948ed5c58f9d"
+"test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = "20c9b69aa2a7de8d"
+"test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics" = "3fa94d120e272ec8"
+"test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = "43b5d0def4fc60f0"
+"test_stdlib_system_net.TestLibraryNet.test_http_round1_smuggling_and_ctl_hardening" = "a6becccdc8f5e96d"
+"test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_unix_loopback_and_dns" = "a0a09de6642df3ee"
+"test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = "06ba9742a4670da5"
+"test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = "fe5d68b4364f60c5"
+"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = "fac11a548cd69d9d"
+"test_corpus_ported.TestCorpusPorted.test_algorithms_quicksort_tree_and_hash_table" = "f98865774489fed5"
+"test_corpus_ported.TestCorpusPorted.test_classes_inheritance_generics_and_functions" = "89997dfdce8abe29"
+"test_corpus_ported.TestCorpusPorted.test_core_sin_eating_helpers" = "d5ae177a268b113f"
+"test_corpus_ported.TestCorpusPorted.test_json_tape_queries_and_a_toml_tree" = "c7ac1fbfca978468"
+"test_corpus_ported.TestCorpusPorted.test_memory_arc_cycles_weak_and_exceptions" = "a69e46cee671e10f"
+"test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = "be5d63fa54804fc3"
+"test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = "0e99f3a2d114c2f8"
+
 [System]
 "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "ef433f31f8287ba0"
 "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_blake2s_rfc7693_vectors_keyed_streaming_and_errors" = "0dde474d2aa4ce5b"

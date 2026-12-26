@@ -288,7 +288,9 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
                     places.add(f"{file.relative_to(copy / 'tests/packages')}:{number_ + 1}")
                 file.write_text("\n".join(out))
             results, last = run(copy, wrong, [])
-            failed = {f"{Path(each[2].split(' ')[0]).name}/{each[2].split(' ')[1]}" for each in results if each[0] == "FAILED"}
+            rows = [Path(each[2].partition(" ")[0]).name + "/" + each[2].partition(" ")[2] for each in results if each[0] == "FAILED"]
+            # A package that loses its only comment has no wrong programs any more, so its build fails as a whole.
+            failed = {*rows, *(place for place in places if f"{place.partition('/')[0]}/" in rows)}
             changes, passed = changes + len(places & failed), sorted(places - failed)
             unnoticed += [f"{each}: another {way}" for each in passed]
             print(f"error {at + 1} of a line, {way}: {len(places & failed)} noticed, {len(passed)} not ({last})", flush=True)

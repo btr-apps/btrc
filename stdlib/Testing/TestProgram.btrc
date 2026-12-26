@@ -12,10 +12,12 @@ enum TestEnd {
 	Elsewhere(string need),
 }
 
-/// Runs the tests of a package. The package's program is this and nothing else:
+/// Runs the tests of a package. The package's program is this `main` and nothing else, and larger packages have modules for the tests:
 ///
 /// ```btrc
-/// import Library.Testing.TestProgram;
+/// import Library.Testing.{Expect, TestProgram};
+///
+/// @test void adds() { Expect.equal(i64(1) + 1, 2); }
 ///
 /// i32 main(Vector<string> args) { return TestProgram.run(@tests(), args); }
 /// ```
