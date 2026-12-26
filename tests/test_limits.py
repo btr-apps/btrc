@@ -185,6 +185,32 @@ class Limits(unittest.TestCase):
         named = [str(path.relative_to(ROOT)) for path in files if re.search(rb"\b(p|kill)(kill|all)\b", path.read_bytes())]
         self.assertEqual(named, [], "these end processes by a pattern in place of the number that the start gave")
 
+    def test_each_module_of_the_ui_is_only_on_systems_that_have_what_it_imports(self):
+        """A module that imports what one system has, such as a class of WinUI, is in the manifest's list for that system."""
+        systems, listed, files = {}, {}, {}
+        for path in STDLIB.rglob("btrc.toml"):
+            package = tomllib.loads(path.read_text())
+            for entry in package.get("native", {}).get("bindings", []) + package.get("platform", {}).get("modules", []):
+                for file in entry.get("modules", [entry["file"]] if "file" in entry else []):
+                    listed.setdefault(path.parent / file, set()).update(entry["os"])
+                if "module" in entry:
+                    systems.setdefault(entry["module"], set()).update(entry["os"])
+            for file in path.parent.rglob("*.btrc"):
+                if next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
+                    files[file] = ".".join((package["package"]["name"], *file.relative_to(path.parent).with_suffix("").parts))
+        everywhere = set().union(*systems.values())
+        imports = {file: [f"{path}.{name.strip()}".rstrip(".") for path, names in
+                          re.findall(r"^import ([\w.]+?)(?:\.\{([^}]*)\})?;", file.read_text(), re.MULTILINE) for name in names.split(",")]
+                   for file in files}
+        own = {file for file in files if next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == STDLIB / "UI"}
+        systems |= {name: listed.get(file, everywhere) for file, name in files.items()}
+        for _ in range(5):  # a module below, such as the classes of WinUI, needs no list: it is where all that it imports is
+            systems |= {files[file]: systems[files[file]].intersection(*(systems.get(name, everywhere) for name in imports[file]))
+                        for file in files.keys() - own}
+        missing = {f"{file.relative_to(ROOT)} imports {name}": sorted(listed.get(file, everywhere) - systems.get(name, everywhere))
+                   for file in sorted(own) for name in imports[file]}
+        self.assertEqual({each: names for each, names in missing.items() if names}, {}, "stdlib/UI/btrc.toml lists these modules for too many")
+
 
 if __name__ == "__main__":
     today = measured()
