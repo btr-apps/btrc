@@ -42,13 +42,13 @@ Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 
 	}
 	Image before = frame.copy();
 	if (state == FOCUS) {
-		Handle<View> first = Handle();
+		Vector<Handle<View>> seen = [];
 		while (session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"))) {
 			Handle<View> focused = session.host.focusedHandle;
-			if (focused.isNone || focused == first) {
+			if (focused.isNone || seen.contains(focused)) {
 				break;
 			}
-			first = first.isNone ? focused : first;
+			seen.push(focused);
 			take(session, backend, focused, frame, before, all, scale);
 		}
 		return all;
