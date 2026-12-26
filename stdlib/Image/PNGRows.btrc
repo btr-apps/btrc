@@ -135,8 +135,12 @@ class PNGRows {
 					out[i] = u8((i32(stored[i]) + i32(out[i - step])) & 0xFF);
 				}
 			case PNGWireFilter.Up:
-				for (i64 i = 0; i < count; i += 1) {
-					out[i] = u8((i32(stored[i]) + i32(above[i])) & 0xFF);
+				i64 at = 0;
+				for (; at <= count - PNG_WORD_BYTES; at += PNG_WORD_BYTES) {
+					Bytes.writeU64LE(out, at, pngAddBytes(Bytes.readU64LE(stored, at), Bytes.readU64LE(above, at)));
+				}
+				for (; at < count; at += 1) {
+					out[at] = u8((i32(stored[at]) + i32(above[at])) & 0xFF);
 				}
 			case PNGWireFilter.Average:
 				for (i64 i = 0; i < step; i += 1) {
