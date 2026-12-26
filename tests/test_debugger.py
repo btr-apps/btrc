@@ -37,7 +37,7 @@ void main() {
 	Console.print(f"{count(7)} {other.join()}");
 }
 """
-SLEEPY = """//! Main: sleeps two minutes, in parts. Its child sleeps for args[1] seconds, on its own if there is an args[2].
+SLEEPY = """//! Main: sleeps for two minutes. Its child sleeps for args[1] seconds, on its own if there is an args[2].
 
 import Library.Core.Time.Clock;
 import Library.System.Process;
