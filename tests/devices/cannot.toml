@@ -152,3 +152,27 @@ on = ["android-10"]
 tests = [
 	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
 ]
+
+[[cannot]]
+why = "looks at this computer: at a terminal of it"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal",
+	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+]
+
+[[cannot]]
+why = "looks at this computer: starts its Python or a copy of its `sleep`"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_does_not_wait_for_a_neighbour_that_cannot_be_read",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_program_whose_first_thread_has_ended",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone",
+]
+
+[[cannot]]
+why = "looks at this computer: at a file while the program runs, and a phone gives files back at the end"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
+]
