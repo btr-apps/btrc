@@ -13,7 +13,7 @@ UIInspectNode inspected(ControlHost host, Handle<View> handle) {
 	ViewTree tree = host.tree;
 	Rect rect = host.layout.frame.rectOf(tree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 	ControlKind kind = tree.kindOf(handle);
-	return UIInspectNode(handle, tree.parentOf(handle), tree.tagOf(handle), kind, isListOf(host, handle) ? "list" : controlRole(kind), tree.titleOf(handle), tree.textOf(handle), tree.valueOf(handle), tree.isChecked(handle), tree.isEnabled(handle), tree.isVisible(handle), tree.isFocused(handle), rect, visibleChildCount(tree, handle), tree.fontOf(handle).size, foregroundShown(tree, host.backend, handle), backgroundBehind(tree, host.backend, host.look.modeNow, handle), tree.zIndexOf(handle), tree.ariaLabelOf(handle), tree.placeholderOf(handle), tree.chosenOptionOf(handle), host.layout.textSizeOf(tree, handle), valueTextOf(host, handle), opensMenu(tree, handle));
+	return UIInspectNode(handle, tree.parentOf(handle), tree.tagOf(handle), kind, isListOf(host, handle) ? "list" : controlRole(kind), tree.titleOf(handle), tree.textOf(handle), tree.valueOf(handle), tree.isChecked(handle), tree.isEnabled(handle), tree.isVisible(handle), tree.isFocused(handle), rect, visibleChildCount(tree, handle), tree.fontOf(handle).size, foregroundShown(tree, host.backend, handle), backgroundBehind(tree, host.backend, host.look.modeNow, handle), tree.zIndexOf(handle), tree.ariaLabelOf(handle), tree.placeholderOf(handle), tree.chosenOptionOf(handle), host.layout.textSizeOf(tree, handle), valueTextOf(host, handle), opensMenu(tree, handle), isEndless(tree, handle));
 }
 
 i64 visibleChildCount(ViewTree tree, Handle<View> handle) {

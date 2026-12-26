@@ -21,7 +21,7 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.HitTest;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.TextParts;
+import Library.UI.Tree.{TextParts, ValueText};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -242,6 +242,16 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			f64 span = hi - lo;
 			f64 delta = tree.valueOf(handle) - lo;
 			f64 norm = (Math.isFinite(span) && span > 0.0 && Math.isFinite(delta)) ? Math.clamp(delta / span, 0.0, 1.0) : 0.0;
+			if (isKnob(tree, handle)) {
+				f64 radius = Math.max(0.0, Math.min(w, h) * 0.5 - 1.0);
+				Point center = Point(x + w * 0.5, y + h * 0.5);
+				painter.box(Rect(center.x - radius, center.y - radius, 2.0 * radius, 2.0 * radius), radius, elev, borderColor, 1.0, op);
+				// The mark goes from the lower left over the top to the lower right.
+				f64 turn = (0.75 + 1.5 * norm) * Math.pi();
+				Point rim = Point(center.x + Math.cos(turn) * radius * 0.85, center.y + Math.sin(turn) * radius * 0.85);
+				painter.line(Point(center.x + Math.cos(turn) * radius * 0.35, center.y + Math.sin(turn) * radius * 0.35), rim, 2.0, acc, op);
+				return;
+			}
 			f64 trackY = y + h * 0.5 - 3.0;
 			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, w - 8.0), 6.0), 3.0, elev, borderColor, 1.0, op);
 			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0), 3.0, acc, acc, 0.0, op);
@@ -250,7 +260,9 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		} else if (kind == ControlKind.ProgressIndicator) {
 			f64 frac = Math.clamp(tree.progressOf(handle), 0.0, 1.0);
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
-			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
+			// A piece in the middle says that something goes on. A theme moves it.
+			bool isGoingOn = isEndless(tree, handle);
+			painter.box(Rect(isGoingOn ? x + w * 0.35 : x, y, w * (isGoingOn ? 0.3 : frac), h), h * 0.5, acc, acc, 0.0, op);
 		} else if (kind == ControlKind.LevelIndicator) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
