@@ -1,0 +1,12 @@
+//! The version of the kernel on Linux and Android.
+
+import Library.Core.Bytes.Bytes;
+import Library.System.RawKernelVersion;
+import Library.System.SystemVersion;
+
+Version? readKernelVersion() {
+	utsname names = utsname();
+	uname(names);
+	var release = names.release;
+	return Version.parse(string.fromSystemBytes(Bytes.beforeZero(@memoryRange(release))));
+}

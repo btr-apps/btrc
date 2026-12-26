@@ -11,6 +11,7 @@ import Library.System.ProcessFacts;
 import Library.System.RawPidFd;
 import Library.System.RawPosix;
 import Library.System.RawPrctl;
+import Library.System.Signal;
 
 /// Room for `/proc/<pid>/stat`, which has about 50 numbers and a name of up to 64 bytes.
 const i64 STAT_BYTES = 2048;
@@ -171,22 +172,26 @@ bool? holdsPipe(i32 pid, Vector<string> names) {
 	return null;
 }
 
-/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
-bool endProcess(ProcessFacts seen) {
+/// Sends `sig` to the process `seen` if it still runs, and with `inGroup` only if it's also still in its group and session. Throws if
+/// this program may not do that.
+void signalProcess(ProcessFacts seen, Signal sig, bool inGroup = false) {
+	i32 signal = hostSignalNumber(sig);
 	FileDescriptor? process = openProcess(seen.pid);
 	try {
+		// Since the number is that of `seen` after the descriptor was open, the descriptor is that of `seen` too.
 		ProcessFacts? now = readProcessFacts(seen.pid);
-		if (now == null || !seen.isUnchanged(now)) {
-			return true;
+		if (now == null || now.hasEnded || !(inGroup ? seen.isUnchanged(now) : seen == now)) {
+			return;
 		}
 		if (process != null) {
-			syscall(i64(SYS_pidfd_send_signal()), i64(process.raw()), i64(SIGKILL()), 0, 0);
+			syscall(i64(SYS_pidfd_send_signal()), i64(process.raw()), i64(signal), 0, 0);
 		} else {
-			kill(seen.pid, i32(SIGKILL()));
+			kill(seen.pid, signal);
 		}
-		return true;
 	} catch (PlatformError e) {
-		return e.code != i32(EPERM());
+		if (e.code != i32(ESRCH())) {
+			throw PlatformError("kill", e.code);
+		}
 	} finally {
 		process?.close();
 	}

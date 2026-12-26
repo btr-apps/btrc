@@ -27,6 +27,8 @@ modules = [
 	{ module = "Library.System.ChildPipeBackend", os = ["windows"], file = "ChildPipeWindows.btrc" },
 	{ module = "Library.System.ChildPipeBackend", os = ["web"], file = "ChildPipeWeb.btrc" },
 	{ module = "Library.System.WinChildPipe", os = ["windows"], file = "WinChildPipe.btrc" },
+	{ module = "Library.System.WinOwnedHandle", os = ["windows"], file = "WinOwnedHandle.btrc" },
+	{ module = "Library.System.WinProcessEnd", os = ["windows"], file = "WinProcessEnd.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalPosix.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["windows"], file = "TerminalWindows.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["web"], file = "TerminalWeb.btrc" },
@@ -58,6 +60,12 @@ modules = [
 	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["windows"], file = "PowerWindows.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["web"], file = "PowerWeb.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["macos", "ios", "ipados"], file = "VersionApple.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["linux"], file = "VersionLinux.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["android"], file = "VersionAndroid.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["windows"], file = "VersionWindows.btrc" },
+	{ module = "Library.System.VersionBackend", os = ["web"], file = "VersionWeb.btrc" },
+	{ module = "Library.System.KernelVersion", os = ["linux", "android"], file = "KernelVersion.btrc" },
 	{ module = "Library.System.FileTarget", os = ["macos", "ios", "ipados"], file = "FileApple.btrc" },
 	{ module = "Library.System.FileTarget", os = ["linux", "android"], file = "FileLinux.btrc" },
 	{ module = "Library.System.ProcessMux", os = ["macos", "ios", "ipados"], file = "ProcessKqueueMux.btrc" },
@@ -81,6 +89,8 @@ modules = [
 	{ module = "Library.System.ProcessTable", os = ["macos"], file = "ProcessTableMac.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["ios", "ipados"], file = "ProcessTableAppleMobile.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["linux", "android"], file = "ProcessTableLinux.btrc" },
+	{ module = "Library.System.ProcessTable", os = ["windows"], file = "ProcessTableWindows.btrc" },
+	{ module = "Library.System.ProcessTable", os = ["web"], file = "ProcessTableWeb.btrc" },
 ]
 
 [[native.bindings]]
@@ -88,7 +98,7 @@ module = "Library.System.RawAppleEnv"
 os = ["macos", "ios", "ipados"]
 sdk-header = ["Foundation/NSProcessInfo.h", "Foundation/NSDictionary.h", "Foundation/NSArray.h", "Foundation/NSString.h"]
 symbols = [
-	"NSProcessInfo.processInfo", "NSProcessInfo.environment", "NSDictionary.allKeys",
+	"NSProcessInfo.processInfo", "NSProcessInfo.environment", "NSProcessInfo.operatingSystemVersion", "NSDictionary.allKeys",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSString.UTF8String",
 ]
 
@@ -106,6 +116,30 @@ status = "none"
 [native.bindings.overrides.task_info.parameters]
 arg2 = "handle:mach_task_basic_info_data_t"
 arg3 = "inout"
+
+# What names a process and never a later one with the same number. macOS can send a signal by it since 14.2, so a program looks for that
+# function when it runs. `dlopen` without a path opens nothing: it gives what this program has loaded, in which `dlsym` looks.
+[[native.bindings]]
+module = "Library.System.RawProcessToken"
+os = ["macos"]
+sdk-header = ["mach/mach.h", "mach/mach_traps.h", "mach/task_info.h", "libproc.h", "dlfcn.h"]
+symbols = ["task_self_trap", "task_name_for_pid", "task_info", "mach_port_deallocate", "TASK_AUDIT_TOKEN", "dlopen", "RTLD_LAZY"]
+
+[native.bindings.resources]
+OpenProgram = { types = ["void *"], ownership = "borrowed" }
+
+[[native.bindings.tables]]
+name = "NewerProcessCalls"
+owner = "OpenProgram"
+lookup = "dlsym"
+functions = ["proc_signal_with_audittoken"]
+
+[native.bindings.overrides]
+dlopen = { status = "none", blocking = "", parameters = { arg0 = "null" } }
+mach_port_deallocate.status = "none"
+task_name_for_pid = { status = "none", parameters = { arg2 = "out" } }
+task_info = { status = "none", parameters = { arg2 = "handle:audit_token_t", arg3 = "inout" } }
+proc_signal_with_audittoken = { status = "none", parameters = { audittoken = "handle:audit_token_t" } }
 
 # What the system does with a signal. C has a struct `sigaction` too, which keeps the name.
 [[native.bindings]]
@@ -328,11 +362,37 @@ parameters = { arg1 = "out" }
 module = "Library.System.RawAndroidLevel"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["android/api-level.h"]
-symbols = ["android_get_device_api_level"]
+sdk-header = ["android/api-level.h", "sys/system_properties.h"]
+symbols = ["android_get_device_api_level", "readProperty"]
 
 [native.bindings.overrides.android_get_device_api_level]
 status = "none"
+[native.bindings.overrides]
+readProperty = { of = "__system_property_get", status = "none", parameters = { arg1 = "raw_buffer" } }
+
+[[native.bindings]]
+module = "Library.System.RawKernelVersion"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/utsname.h"]
+symbols = ["uname"]
+
+[native.bindings.overrides.uname]
+parameters = { arg0 = "handle:utsname" }
+
+[[native.bindings]]
+module = "Library.System.RawWinVersion"
+os = ["windows"]
+sdk-header = ["ddk/ntddk.h"]
+declarations = ["ntddk.toml"]
+symbols = ["RtlGetVersion"]
+
+[native.bindings.fields]
+"RTL_OSVERSIONINFOW.dwOSVersionInfoSize" = "size"
+
+[native.bindings.overrides.RtlGetVersion]
+status = "nonZero"
+parameters = { arg0 = "handle:RTL_OSVERSIONINFOW" }
 
 [[native.bindings]]
 module = "Library.System.RawSignalMask"
@@ -398,6 +458,16 @@ arg0 = "nullable"
 arg0 = "borrowed"
 
 [[native.bindings]]
+module = "Library.System.RawWinHandle"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = ["CloseHandle"]
+
+[native.bindings.resources]
+# Any thread may use a handle. `WinOwnedHandle` closes it once.
+WinHandle = { types = ["HANDLE"], ownership = "borrowed", send = true }
+
+[[native.bindings]]
 module = "Library.System.RawWinFs"
 os = ["windows"]
 sdk-header = ["windows.h", "winioctl.h", "sddl.h", "aclapi.h", "winternl.h"]
@@ -440,7 +510,7 @@ symbols = [
 "UNICODE_STRING.Buffer" = "bytes:Length"
 
 [native.bindings.resources]
-WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = true }
+WinHandle.module = "Library.System.RawWinHandle"
 WinEnvBlock = { types = ["LPWCH", "PWCH"], release = "FreeEnvironmentStringsW", closes = true, memory = "readOnly" }
 WinSecurityDescriptor = { types = ["PSECURITY_DESCRIPTOR"], release = "LocalFree" }
 WinSecurityId = { types = ["PSID"], ownership = "borrowed" }
@@ -546,7 +616,8 @@ symbols = [
 	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject",
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
-	"GetExitCodeProcess", "TerminateProcess", "CloseHandle", "GetLastError",
+	"OpenProcess", "PROCESS_QUERY_LIMITED_INFORMATION", "PROCESS_TERMINATE", "SYNCHRONIZE", "GetProcessId", "GetProcessTimes",
+	"GetExitCodeProcess", "TerminateProcess", "GetLastError",
 	"GetStdHandle", "STD_INPUT_HANDLE", "STD_ERROR_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
 	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
 	"PIPE_ACCESS_INBOUND", "PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "PIPE_REJECT_REMOTE_CLIENTS",
@@ -561,8 +632,7 @@ symbols = [
 "PROCESSENTRY32W.dwSize" = "size"
 
 [native.bindings.resources]
-# Any thread may use a kernel handle. `ChildPipe` keeps one from being closed while another thread is in a call with it.
-WinProcHandle = { types = ["HANDLE"], ownership = "borrowed", send = true }
+WinHandle.module = "Library.System.RawWinHandle"
 
 [native.bindings.overrides.CreateFileW]
 status = "invalidWin"
@@ -580,6 +650,13 @@ status = "nullWin"
 [native.bindings.overrides.CreateEventW.parameters]
 arg0 = "nullable"
 arg3 = "nullable_wide_text"
+[native.bindings.overrides.OpenProcess]
+status = "nullWin"
+[native.bindings.overrides.GetProcessTimes.parameters]
+arg1 = "out"
+arg2 = "out"
+arg3 = "out"
+arg4 = "out"
 [native.bindings.overrides.CreateJobObjectW]
 status = "nullWin"
 [native.bindings.overrides.CreateJobObjectW.parameters]
@@ -625,20 +702,20 @@ status = "none"
 # A program without a console has no standard streams.
 [native.bindings.overrides.GetStdHandle]
 status = "invalidWin"
-result = "nullable_handle:WinProcHandle"
+result = "nullable_handle:WinHandle"
 [native.bindings.overrides.DuplicateHandle.parameters]
 arg3 = "out"
 
 [[native.bindings.handle-arrays]]
-name = "WinProcHandleArray"
-handle = "WinProcHandle"
+name = "WinHandleArray"
+handle = "WinHandle"
 c-type = "HANDLE"
 handle-pattern = '^PVOID$'
 
 # Windows says at run time how many bytes an attribute list takes. Slots for pointers give it that much, aligned.
 [[native.bindings.handle-arrays]]
 name = "WinAttributeList"
-handle = "WinProcHandle"
+handle = "WinHandle"
 handle-pattern = '^LPPROC_THREAD_ATTRIBUTE_LIST$'
 handle-c-type = "LPPROC_THREAD_ATTRIBUTE_LIST"
 
@@ -665,7 +742,7 @@ sdk-header = ["windows.h"]
 symbols = ["CreateFileMappingW", "MapViewOfFile", "PAGE_READONLY", "FILE_MAP_READ"]
 
 [native.bindings.resources]
-WinHandle.module = "Library.System.RawWinFs"
+WinHandle.module = "Library.System.RawWinHandle"
 WinMappedView = { types = ["void *"], release = "UnmapViewOfFile", closes = true, memory = "readOnly" }
 
 [native.bindings.overrides.CreateFileMappingW]
@@ -699,7 +776,7 @@ symbols = [
 ]
 
 [native.bindings.resources]
-WinPseudoHandle = { types = ["HANDLE"], ownership = "borrowed", send = true }
+WinHandle.module = "Library.System.RawWinHandle"
 WinReadConsoleControl = { types = ["PCONSOLE_READCONSOLE_CONTROL"], ownership = "borrowed", send = true }
 
 [native.bindings.fields]
@@ -716,7 +793,7 @@ arg4 = "out"
 status = "none"
 [native.bindings.overrides.GetStdHandle]
 status = "none"
-result = "nullable_handle:WinPseudoHandle"
+result = "nullable_handle:WinHandle"
 [native.bindings.overrides.GetConsoleMode.parameters]
 arg1 = "out"
 # Both count UTF-16 units, and take the buffer as `void *`.

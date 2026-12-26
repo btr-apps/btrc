@@ -1,0 +1,25 @@
+//! The version of macOS, iOS and iPadOS.
+
+import Library.System.RawAppleEnv;
+import Library.System.SystemVersion;
+
+Version? platformVersion() {
+	NSProcessInfo? info = NSProcessInfo_processInfo();
+	if (info == null) {
+		return null;
+	}
+	NSOperatingSystemVersion now = NSProcessInfo_operatingSystemVersion(info);
+	return Version(now.majorVersion, now.minorVersion, now.patchVersion);
+}
+
+@inline i64? platformAndroidLevel() {
+	return null;
+}
+
+@inline Version? platformKernel() {
+	return null;
+}
+
+@inline string? platformDistribution() {
+	return null;
+}
