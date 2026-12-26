@@ -124,6 +124,7 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_add_BringIntoViewRequested",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_remove_BringIntoViewRequested",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_Measure",
+	"IWinRT_Microsoft_UI_Xaml_IUIElement_Arrange",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_CapturePointer",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_ReleasePointerCapture",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout",

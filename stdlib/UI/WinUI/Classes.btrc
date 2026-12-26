@@ -911,6 +911,11 @@ public class UIElement extends DependencyObject {
 		IWinRT_Microsoft_UI_Xaml_IUIElement_Measure(self.iuiElement(), availableSize);
 	}
 
+	/// `Arrange`.
+	public void arrange(Rect finalRect) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_Arrange(self.iuiElement(), finalRect);
+	}
+
 	/// `DesiredSize`.
 	public Size desiredSize {
 		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_DesiredSize(self.iuiElement());

@@ -229,11 +229,11 @@ def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str],
         part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
 
 
-def ask_compiler(conv: conventions.Convention, names: list[str], module: str, cc: str, lines: str) -> list[bytes]:
+def ask_compiler(conv: conventions.Convention, names: list[str], module: str, cc: list[str], lines: str) -> list[bytes]:
     """The same for headers of C++. The tool writes a file with questions about their types and functions, and finds the
     answers in the assembly that the C++ compiler makes of it."""
     def compiled(text: bytes, *kind: str) -> bytes:
-        command = [cc, *conv.syntax["cxx_flags"], *kind, "-x", "c++", "-", "-o", "-"]
+        command = [*cc, *conv.syntax["cxx_flags"], *kind, "-x", "c++", "-", "-o", "-"]
         ran = subprocess.run(command, input=text, capture_output=True)
         check_bind(ran.returncode != 0, ran.stderr.decode(errors="replace")[:4000])
         return ran.stdout
