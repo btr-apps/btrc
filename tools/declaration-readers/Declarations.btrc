@@ -9,7 +9,7 @@ public class Wanted {
 	public const string reader;
 	/// The foreign types that the convention gives a type of btrc.
 	public const Set<string> types;
-	/// The binding's names, each `Owner.member`.
+	/// The binding's names, each `Owner.member`. A `-` before one asks for a method that a subclass can replace.
 	public const Set<string> names;
 	/// The owners among these names.
 	public const Set<string> owners;
@@ -32,7 +32,7 @@ public class Wanted {
 		Set<string> owners = Set<string>();
 		Set<string> names = textsOf(said["names"]);
 		for name in names {
-			owners.add(name.split(".")[0]);
+			owners.add(name.sliceFrom(name.startsWith("-") ? 1 : 0).split(".")[0]);
 		}
 		self.reader = said["reader"].text;
 		self.types = textsOf(said["types"]);

@@ -13,9 +13,9 @@ from .bind_com import method_rules
 from .bind_params import is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_shared import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
-from .bind_rules import checked, enum_scalar, format_c_abi, function_named, resolve_alias
+from .bind_rules import checked, enum_scalar, format_c_abi, function_named, pascal_handle, resolve_alias
 from .bind_values import emit_value, tag_aliases, register_values
-from .conventions import BindingError, ClassifiedModule, Convention, RawFunc, RawTypeRef, RawUnit, Surface
+from .conventions import BindingError, ClassifiedModule, Convention, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
 
 CLOSED_VAL_RE = re.compile(r"\A(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|0x[0-9A-Fa-f]+|)\Z")
 
@@ -103,7 +103,7 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
         known = conv.type_maps.get(found.raw)
         check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "value" in known,
                    f"{what}: unbindable {place}")
-        return found.raw, known["to"]
+        return known.get("c", found.raw), known["to"]
 
     for at, p in enumerate(fn.params):
         name = p.name or f"arg{at}"
@@ -116,6 +116,8 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
             memory = surf.part("cb", "readViewName" if ref.is_const else "writeViewName")
             params.append({"name": name, "c-type": format_c_abi(ref.raw, ref.c_tag, conv.first_token("const_tok")),
                            **({"role": "handle", "handle": view} if view else {"role": "view", "view": memory})})
+        elif conv.reader == "java" and ref.raw not in conv.type_maps:
+            params.append({"name": name, "c-type": pointer, "role": "handle", "handle": pascal_handle(ref.raw, "")})
         else:
             c_type, kind = number(ref, f"parameter '{name}' ({p.type.raw})")
             params.append({"name": name, "c-type": c_type, "type": kind})
@@ -144,7 +146,8 @@ def _called(surf: Surface, conv: Convention, unit: RawUnit, used_views: set[str]
                                                zero_literal(surf, result) if is_zero else closed)
     fn_type = cp("fnType").format(effects=effects, ret=result, params=", ".join(types))
     c_params = [cp(kind).format(name=each) for kind, each in first.items()] + [
-        cp("cbCtx" if p["role"] == "context" else "cbParam").format(
+        cp("cbCtx" if p["role"] == "context" else "cbJavaObject" if conv.reader == "java" and p["role"] == "handle"
+           else "cbParam").format(
             c_type=p["c_type"], raw_type=p.get("raw_type", p["type"]), name=p["name"]) for p in params]
     return fn_type, [
         cp("dispFn").format(attrs=effects, raw_result=result, name=f"_disp_{name}", ctx_type=holder or fn_type,
@@ -187,7 +190,9 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: Ra
                        f"delegate '{name}' can't have the {what} '{text}'")
 
     parent, protocols = spec.get("super", own_cp("Root")), list(spec.get("protocols", ()))
-    fits("type", parent, *protocols)
+    cls_name = spec.get("objc-name", rule.get("own", "").format(name=name))
+    fits("type", cls_name, parent, *protocols)
+    own_type = f"L{parent};" if "made-by" in spec else ""  # the system's objects tell their methods which one it is
     first = dict(each.split(":") for each in own_cp("First").split(","))
     fields, blocks, methods = {}, [], ""
     for at, method in enumerate(spec.get("methods", ())):
@@ -199,19 +204,24 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: Ra
         if rule and "params" not in method:
             known = next(filter(None, (unit.message(f"-{each}.{selector}") for each in (*protocols, parent))), None)
             check_bind(known is None, f"delegate '{name}' selector '{selector}' not found in headers")
+            code = known.jni_sig
+            known = replace(known, params=[RawParam("own_object", RawTypeRef(own_type, "")), *known.params]
+                            ) if own_type else known
         fields[own], made, result, params = called(what, method, known, f"{name}_{own}", effects, holder,
                                                    f"cb_hold.{own}", first)
         blocks += made
         if rule:
-            code = method.get("encoding", "") or _objc_encoding(surf, result, params)
+            code = code or method.get("encoding", "") or _objc_encoding(surf, result, params)
             fits("encoding", code)
-        methods += ", " + own_cp("Method").format(selector=selector, encoding=code, tramp=f"_tramp_{name}_{own}")
+        methods += ", " + own_cp("Method").format(selector=selector, encoding=code, how=method.get("super", ""),
+                                                  tramp=f"_tramp_{name}_{own}")
     params = ", ".join(f"{fn_type} {own}" for own, fn_type in fields.items())
     blocks.insert(0, cp("holdClass").format(
         name=holder, params=params, assigns="\n".join(cp("holdAssign").format(name=own) for own in fields),
         fields="\n".join(cp("holdField").format(type=fn_type, name=own) for own, fn_type in fields.items())))
     return [*blocks, own_cp("Decl").format(
-        cls_name=spec.get("objc-name", ""), super_name=parent, factory=factory, methods=methods,
+        cls_name=cls_name, super_name=parent, factory=factory, methods=methods, own=own_type,
+        made_by=spec.get("made-by", ""),
         protos="".join(f", {own_cp('Proto').format(name=each)}" for each in protocols),
         iids=", ".join(own_cp("Iid").format(bytes=parse_guid_bytes(each)) for each in spec.get("iids", ()))),
         cp("sinkClass").format(name=name, params=params, holder=holder, args=", ".join(fields), waits=waits,

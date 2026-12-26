@@ -199,8 +199,8 @@ rule apple_fw_qc;
 rule apple_fw_avfaudio;
 
 // What the class of a delegate can have: the names of its superclass and its protocols, the names of its methods, and the
-// types of a method as the runtime of Objective-C writes them.
-@map(kind = "delegate", family = "objc", type = "[A-Za-z_]\\w*", selector = "[A-Za-z_][\\w:]*", encoding = "[vBcCsSiIqQfd@:#^*?\\[\\]0-9]+")
+// types of a method as the runtime of Objective-C writes them. `own` is its name where the manifest has none.
+@map(kind = "delegate", family = "objc", type = "[A-Za-z_]\\w*", selector = "[A-Za-z_][\\w:]*", encoding = "[vBcCsSiIqQfd@:#^*?\\[\\]0-9]+", own = "Btrc{name}")
 rule objc_delegate;
 
 // The functions that can wait, as c.btrd describes them. A method also stands for the ones that replace it in a subclass.

@@ -31,6 +31,9 @@ node ExternObjcMethod;
 /// One COM interface IID byte-list entry inside an `@externComVtbl` declaration.
 node ExternComIid;
 
+/// One method inside an `@externJavaClass` declaration.
+node ExternJavaMethod;
+
 /// One COM vtable method entry inside an `@externComVtbl` declaration.
 node ExternComMethod;
 
@@ -394,9 +397,13 @@ ExternCbParam externCbBlockCtx(@declares Variable<Address<u8>> name);
 @extern @irreducible("@cbObjcSelf name")
 ExternCbParam externCbObjcSelf(@declares Variable<Address<u8>> name);
 
-/// The Objective-C `_cmd` selector parameter ignored when forwarding to the btrc dispatcher.
-@extern @irreducible("@cbObjcCmd name")
-ExternCbParam externCbObjcCmd(@declares Variable<Address<u8>> name);
+/// A parameter that the closure doesn't get: the selector of Objective-C, or the environment of JNI.
+@extern @irreducible("@cbIgnored name")
+ExternCbParam externCbIgnored(@declares Variable<Address<u8>> name);
+
+/// An object of Java that the callback gets a reference of its own to.
+@extern @irreducible("@cbJavaObject name")
+ExternCbParam externCbJavaObject(@declares Variable<Address<u8>> name);
 
 /// The COM `self` pointer parameter whose `btrc__com_obj__` carries a callback slot.
 @extern @irreducible("@cbComSelf name")
@@ -459,6 +466,16 @@ Declaration externObjcDelegate(String clsName, String superName, ExternObjcProto
 /// Releases an Objective-C object owned by a delegate token (`objc_release` under Apple targets).
 @extern @irreducible("@externObjcRelease(obj);")
 Statement externObjcRelease(Address<u8> obj);
+
+/// One method of a Java class, whose code is a trampoline. `how` says when the superclass's own method runs.
+@extern @irreducible("@javaMethod(methodName, descriptor, how, trampoline)")
+ExternJavaMethod externJavaMethod<R>(String methodName, String descriptor, String how, Function<R> trampoline);
+
+/// Declares what makes the objects of a Java class whose methods are trampolines. `superNames` has the superclass and then
+/// the interfaces. Where the system makes the objects, `own` is their type, and the methods get the object first.
+@extern @effect(allocates) @forbids(throws) @irreducible("@externJavaClass(clsName, superNames, madeBy, own) name(slot[[, methods, ...]]);")
+Declaration externJavaClass(String clsName, String superNames, String madeBy, String own,
+	@declares Function<Address<u8>> name, ExternParam slot, ExternJavaMethod methods);
 
 /// One 16-byte COM IID initializer inside `@externComVtbl`.
 @extern @irreducible("@comIid(bytes)")
@@ -839,6 +856,8 @@ surface cbEnd;
 	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
 	objcFirst = "cbObjcSelf:self_obj,cbObjcCmd:cmd_sel",
+	javaRoot = "java/lang/Object",
+	javaFirst = "cbJavaEnv:env,cbJavaSelf:self_obj,cbJavaSlot:self_slot",
 	comRoot = "",
 	comFirst = "cbComSelf:self_obj",
 	textType = "string?",
@@ -855,7 +874,11 @@ surface cbEnd;
 	cbCtx = "@cbCtx(\"{c_type}\") {name}",
 	cbBlockCtx = "@cbBlockCtx {name}",
 	cbObjcSelf = "@cbObjcSelf {name}",
-	cbObjcCmd = "@cbObjcCmd {name}",
+	cbObjcCmd = "@cbIgnored {name}",
+	cbJavaEnv = "@cbIgnored {name}",
+	cbJavaSelf = "@cbIgnored {name}",
+	cbJavaSlot = "@cbCtx(\"int64_t\") {name}",
+	cbJavaObject = "@cbJavaObject {name}",
 	cbComSelf = "@cbComSelf {name}",
 	trampDecl = "@externCbTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
 	staticTrampDecl = "@externCbStaticTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
@@ -871,6 +894,10 @@ surface cbEnd;
 	objcProto = "@objcProto(\"{name}\")",
 	objcMethod = "@objcMethod(\"{selector}\", \"{encoding}\", {tramp})",
 	objcDecl = "@externObjcDelegate(\"{cls_name}\", \"{super_name}\"{protos}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
+	javaProto = "{name}",
+	javaMethod = "@javaMethod(\"{selector}\", \"{encoding}\", \"{how}\", {tramp})",
+	javaDecl = "@externJavaClass(\"{cls_name}\", \"{super_name}{protos}\", \"{made_by}\", \"{own}\") {factory}(@abi(\"void *\") Address<u8> slot{methods});",
+	javaRelease = "@externJniReleaseRef(self.raw);",
 	comIid = "@comIid(\"{bytes}\")",
 	comMethod = "@comMethod({tramp})",
 	comDecl = "@externComVtbl({iids}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
@@ -909,7 +936,7 @@ surface runtime_preludeFields;
 surface handle_macroFields;
 @surface("words word", words = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", word = "[A-Za-z_]\\w*")
 surface spellingFields;
-@surface("family type selector encoding", family = "objc")
+@surface("family type selector encoding own", family = "objc|java")
 surface delegateFields;
 @surface("flags", flags = "(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*)(,(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*))*")
 surface link_flagsFields;

@@ -244,7 +244,10 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
-        return conv, read_foreign(conv, job["store"], job["symbols"], paths) if paths else RawUnit()
+        overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
+                     for owner in (*each.get("protocols", ()), *filter(None, [each.get("super")]))
+                     for method in each.get("methods", ())]
+        return conv, read_foreign(conv, job["store"], [*job["symbols"], *overrides], paths) if paths else RawUnit()
     c_reader = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
     c_reader.unit.declared = [row for name, _, real in job["files"] if real for row in bind_pp.rows(real)]
     return c_reader.conv, c_reader.unit
