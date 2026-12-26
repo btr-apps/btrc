@@ -73,10 +73,10 @@ JobQueue<string> namedJobs(JobGroup group, Atomic<i64> begun, Atomic<i64> ended)
 		jobs.add(name, JobPriority.Background);
 		WebPage.waitUntil("some pictures", () => pictures.count > 15);
 		WebPage.press("Click");
-		Expect.equal(ended.load(), done);
+		Expect.equal(ended.get(), done);
 		Expect.equal(clicks, done + 1);
 		done += 1;
-		WebPage.waitUntil("the end of the job", () => ended.load() == done);
+		WebPage.waitUntil("the end of the job", () => ended.get() == done);
 		pictures.stop();
 	}
 }
@@ -91,17 +91,17 @@ JobQueue<string> namedJobs(JobGroup group, Atomic<i64> begun, Atomic<i64> ended)
 	JobQueue<string> jobs = namedJobs(group, begun, ended);
 	UI.run((_commands) => [UI.window("Work", 420, 300).body(UI.label("Work"))]);
 	jobs.add("long", JobPriority.Background);
-	WebPage.waitUntil("the long job", () => begun.load() == 1);
+	WebPage.waitUntil("the long job", () => begun.get() == 1);
 	jobs.add("visible", JobPriority.Visible);
-	WebPage.waitUntil("the visible one", () => begun.load() == 2);
+	WebPage.waitUntil("the visible one", () => begun.get() == 2);
 	jobs.add("short", JobPriority.Critical);
-	WebPage.waitUntil("the end of all three", () => ended.load() == 3);
+	WebPage.waitUntil("the end of all three", () => ended.get() == 3);
 	jobs.add("unwanted", JobPriority.Background, 0, 1);
-	WebPage.waitUntil("the unwanted one", () => begun.load() == 4);
+	WebPage.waitUntil("the unwanted one", () => begun.get() == 4);
 	group.startGeneration(1);
-	WebPage.waitUntil("its end", () => ended.load() == 4);
+	WebPage.waitUntil("its end", () => ended.get() == 4);
 	jobs.add("bad", JobPriority.Background);
-	WebPage.waitUntil("the end of the bad one", () => ended.load() == 5);
+	WebPage.waitUntil("the end of the bad one", () => ended.get() == 5);
 	Console.print(f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}");
 }
 
@@ -154,11 +154,11 @@ class Questions implements IKeptByProgram {
 	JobQueue<string> jobs = namedJobs(group, begun, ended);
 	UI.run((_commands) => [UI.window("Work", 420, 300).body(UI.label("Work"))]);
 	askers.add("asker", JobPriority.Visible);
-	WebPage.waitUntil("the end of the stubborn job", () => ended.load() == 1);
+	WebPage.waitUntil("the end of the stubborn job", () => ended.get() == 1);
 	WebPictures pictures = WebPictures();
-	WebPage.waitUntil("the end of the asker", () => ended.load() == 2);
-	Expect.isTrue(pictures.count > 5, f"{pictures.count} pictures");
+	WebPage.waitUntil("the end of the asker", () => ended.get() == 2);
+	Expect.greaterThan(pictures.count, 5);
 	pictures.stop();
 	jobs.add("short", JobPriority.Critical);
-	WebPage.waitUntil("the end of the short one", () => ended.load() == 3);
+	WebPage.waitUntil("the end of the short one", () => ended.get() == 3);
 }
