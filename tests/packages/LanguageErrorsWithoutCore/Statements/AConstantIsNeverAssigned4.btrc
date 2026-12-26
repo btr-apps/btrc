@@ -1,4 +1,4 @@
-//! Moved from test_language.Statements.
+//! Loops, the conditional and constants.
 
 const u8 BIG = 25;
 

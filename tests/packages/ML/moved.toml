@@ -16,6 +16,6 @@
 "test_stdlib_ml.TestStdlibML.test_autograd_tied_weights_ilayer_mha_and_identity_optimizers" = { digest = "ad3c4a821b6de7ec", tests = ["ML autogradTiedWeightsIlayerMhaAndIdentityOptimizers"] }
 "test_stdlib_ml.TestStdlibML.test_safetensors_and_gguf_codecs_and_malformed_rejections" = { digest = "4cebe7ba3204ecf2", tests = ["ML safetensorsAndGgufCodecsAndMalformedRejections"] }
 "test_stdlib_ml.TestStdlibML.test_tensor_ops_norms_rope_and_quantization" = { digest = "a7d4d788856fc749", tests = ["ML tensorOpsNormsRopeAndQuantization"] }
-"test_codes.TestCodes.test_every_value_comes_back" = { digest = "d6fcf7b1f0baff5b", tests = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"] }
+"test_codes.TestCodes.test_every_value_comes_back" = { digest = "s5360c2975c0f60a", tests = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"] }
 
 [left]

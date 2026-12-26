@@ -258,6 +258,7 @@ class WinUIControls {
 		if (Math.abs(slider.value - value) > span / SLIDER_PARTS) {
 			slider.value = value;
 		}
+		peer.spoken?.changed();
 	}
 
 	private void tellPicker(ViewTree tree, Handle<View> node, WinUIPeer peer, u64 changed) {

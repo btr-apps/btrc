@@ -1,0 +1,34 @@
+//! Main: the window "Spoken" with WinUI, and what UI Automation says of its slider: the name "Gain" and the value "-6 dB", then the text for
+//! another value, with the change told to whoever listens. The driver is spoken.ps1.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.Background;
+import Library.Core.Text.ConsoleOutput;
+import Library.System.Process;
+import Library.UI.Backends.{WinUI, WinUIApplication};
+import UILook.Spoken;
+
+const string EXPECTED = "slider 'Gain', value '-6 dB', number 0.9\ntold '-3 dB'\nslider 'Gain', value '-3 dB', number 0.95";
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		Console.print("this machine has no WinUI");
+		return 2;
+	}
+	Spoken spoken = Spoken();
+	Background<string> driving = Background("");
+	WinUIApplication system = WinUIApplication();
+	system.run(() => {
+		spoken.open(system);
+		MainThread.startThreads();
+		// The driver closes the window when it's done.
+		driving.run(() => Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "spoken.ps1", f"{Process.pid()}"], timeoutMs = 90000).stdout);
+	}, null, () => {
+		spoken.close();
+	});
+	string said = driving.value.replace("\r\n", "\n").trim();
+	Console.print(f"{said}{driving.error}");
+	Console.print(said == EXPECTED ? "the reader has the words" : "the reader has other words");
+	return said == EXPECTED ? 0 : 1;
+}

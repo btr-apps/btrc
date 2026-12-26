@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_system_win_oracle.TestLibrarySystemWindowsRealSdkAndFormat.
+//! Tests of `WinProcessFormat` and `Path.isRootOnly` of `Library.System`: Windows text rules, run on this machine.
 
 import Library.Interop.Windows.WideString;
 import Library.System.Path;
@@ -26,6 +26,7 @@ bool rejects(string program, string arg) {
 	return false;
 }
 
+/// Runs a live host test exercising `WinProcessFormat` (quoting, env merge/sort, UTF-16LE block) and `Path.isRootOnly`.
 @test void winProcessFormatAndPathRootLiveHost() {
 	Test.prints([
 		"true:true:true:true:true:true:true:true:true:true:true:true:true:true:true:true:true:true:true:true:true:true",
