@@ -286,7 +286,7 @@ class LibraryOutput(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertRegex(said, r"^btrc-build: this C compiler makes no program for windows, only the C in .*"
                                r"/build/windows: .*error")
-        self.assertIn("BTRC_CC names another compiler", said)
+        self.assertIn('Zig has a compiler that does: BTRC_CC="zig cc -target x86_64-windows-gnu"', said)
         self.assertTrue(list((self.package / "build" / "windows").glob("*.c")))
 
     def test_a_compiler_that_somebody_ends_is_asked_again_by_the_next_build(self):
@@ -309,10 +309,10 @@ exec {shutil.which("cc")} "$@"
         slow = self.root / "slow"
         slow.write_text("#!/bin/sh\nexec sleep 20\n")
         slow.chmod(0o755)
-        job = {"cc": str(slow), "flags": [], "program": "int main(void) { return 0; }\n"}
+        job = {"cc": [str(slow)], "flags": [], "program": "int main(void) { return 0; }\n"}
         with mock.patch.object(toolchain, "SECONDS", 0.5):
             for asks in (lambda: toolchain.start([str(slow)]), lambda: toolchain.probe(job),
-                         lambda: toolchain.ask(str(slow), Store(self.root / "store"), None)):
+                         lambda: toolchain.ask([str(slow)], Store(self.root / "store"), None)):
                 with self.assertRaisesRegex(toolchain.Stopped, f"^{slow} took longer than 0.5 seconds"):
                     asks()
 

@@ -1,0 +1,309 @@
+//! FilePlayback: the part of an `AudioPlayer` that runs on the audio thread.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioRing;
+import Library.Audio.Devices.StreamProgress;
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Concurrency.{Atomic, Slot};
+import Library.Core.Time.Clock;
+
+/// Frames that are mixed at a time.
+const i64 PLAYBACK_PART = 256;
+/// How long the old sound and the new one are mixed after a jump.
+const f64 JUMP_SECONDS = 0.005;
+
+/// What the main thread, the job that reads and the audio thread tell each other. Any thread can use it.
+class PlaybackSignals {
+	private const Atomic<i64> jump = Atomic<i64>(0);
+	private const Atomic<bool> over = Atomic<bool>(false);
+	private const Atomic<bool> reading = Atomic<bool>(false);
+	private const Atomic<i64> late = Atomic<i64>(0);
+	/// Whether the window has shown the last place and wants to be told of the next one.
+	private const Atomic<bool> asked = Atomic<bool>(false);
+	/// The frame after the last block, and when it passes the speaker. The audio thread sets it for each block, and only then says
+	/// which jump it belongs to.
+	private const DeviceTime place = DeviceTime();
+	private const Atomic<i64> placeJump = Atomic<i64>(-1);
+
+	PlaybackSignals() {}
+
+	/// The number of the last jump that the app asked for. What was read for an earlier one is of no use.
+	@noThrow @realtime @send i64 lastJump { get => self.jump.get(); }
+
+	/// Counts one more jump. The sound before it goes on until its own is there.
+	@noThrow @realtime @send i64 beginJump() {
+		return self.jump.add(1) + 1;
+	}
+
+	/// Whether the app has let go of the player.
+	@noThrow @realtime @send bool isOver { get => self.over.get(); }
+
+	/// Returns false if that was said before.
+	@noThrow @realtime @send bool end() {
+		return self.over.trySet(false, true);
+	}
+
+	/// Whether a job is to read more, but hasn't begun. One is enough.
+	@noThrow @realtime @send bool tryAskForMore() {
+		return self.reading.trySet(false, true);
+	}
+
+	@noThrow @realtime @send void beginReading() {
+		self.reading.set(false);
+	}
+
+	/// How often the sound was interrupted because the disk was too slow.
+	@noThrow @realtime @send i64 lateCount { get => self.late.get(); }
+
+	@noThrow @realtime @send void noteLate() {
+		self.late.add(1);
+	}
+
+	@noThrow @realtime @send void ask() {
+		self.asked.set(true);
+	}
+
+	/// Whether the window wants to be told. It's told once.
+	@noThrow @realtime @send bool tryAnswer() {
+		return self.asked.trySet(true, false);
+	}
+
+	/// Says that `frame` passes the speaker at `time`, and which jump it belongs to.
+	@dsp @send void setPlace(i64 jump, i64 frame, i64 time) {
+		self.place.set(frame, time);
+		self.placeJump.set(jump, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// The last place of the last jump, or `null` while nothing of that was heard. For the main thread, which is the only one that jumps.
+	@send AudioStreamTime? lastPlace { get => self.placeJump.get(MemoryOrder.SequentiallyConsistent) == self.jump.get() ? self.place.get() : null; }
+}
+
+/// Sound of a file from one frame on. The job that made it goes on writing, and the audio thread reads.
+class FileSound {
+	private const AudioRingReader samples;
+	/// The frame after the last one, once the job knows that no more come.
+	private const Atomic<i64> end;
+	private const i64 room;
+	/// The number of the jump that this is for.
+	const i64 jump;
+	/// The frame that comes next.
+	i64 next;
+	/// The samples of both sides that `take` took last.
+	MemoryRange<f32> left;
+	MemoryRange<f32> right;
+	private const Vector<MemoryRange<f32>> part;
+
+	FileSound(@exclusive AudioRingReader samples, Atomic<i64> end, i64 room, i64 jump, i64 start) {
+		self.samples = samples;
+		self.end = end;
+		self.room = room;
+		self.jump = jump;
+		self.next = start;
+		MemoryRange<f32> left = MemoryRange.allocate<f32>(PLAYBACK_PART);
+		MemoryRange<f32> right = MemoryRange.allocate<f32>(PLAYBACK_PART);
+		self.left = left;
+		self.right = right;
+		self.part = [left, right];
+	}
+
+	@dsp bool isOver { get => self.next >= self.end.get(MemoryOrder.Acquire); }
+
+	/// Whether the job should read on. It does that while there is still a lot of sound.
+	@dsp bool needsMore { get => self.end.get(MemoryOrder.Relaxed) == I64_MAX && self.samples.availableRead < self.room * 3 / 4; }
+
+	/// Puts the next `frames` samples in `left` and `right`, with silence where there is no sound yet or no more. Returns whether
+	/// there was enough.
+	@dsp bool take(i64 frames) {
+		i64 count = self.samples.take(self.part, frames);
+		self.next += count;
+		self.left.tryFillRange(0.0, count, frames - count);
+		self.right.tryFillRange(0.0, count, frames - count);
+		return count == frames || self.isOver;
+	}
+}
+
+/// How loud the ending sound still is when `left` of `all` frames of a fade are left.
+@inline @dsp f32 endingGain(i64 left, i64 all) {
+	return f32(Math.max(left, 0)) / f32(all);
+}
+
+/// Fades `sound` in. It has `left` of `all` frames left until it's as loud as it is.
+@dsp void fadeIn(MemoryRange<f32> sound, i64 left, i64 all, i64 frames) {
+	for (i64 i = 0; i < frames && i < sound.length; i += 1) {
+		sound[i] *= 1.0 - endingGain(left - i, all);
+	}
+}
+
+/// Adds `ending` to `sound` while it fades out.
+@dsp void addEnding(MemoryRange<f32> sound, const MemoryRange<f32> ending, i64 left, i64 all, i64 frames) {
+	for (i64 i = 0; i < frames && i < sound.length && i < ending.length; i += 1) {
+		sound[i] += ending[i] * endingGain(left - i, all);
+	}
+}
+
+/// Puts the mean of both sides in each of them, for a mono output.
+@dsp void keepMean(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+	for (i64 i = 0; i < frames && i < left.length && i < right.length; i += 1) {
+		f32 mean = (left[i] + right[i]) * 0.5;
+		left[i] = mean;
+		right[i] = mean;
+	}
+}
+
+/// What the audio thread asks for. Each one gives a job, and returns false if there was no room for it.
+class PlaybackCalls {
+	/// Reads on in the file.
+	const @dsp @send Function<bool()> readOn;
+	/// Has the main thread read the place in the signals.
+	const @dsp @send Function<bool()> tellPlace;
+	/// Tells the main thread that the last sample of a jump has passed the speaker.
+	const @dsp @send Function<bool(i64)> tellEnd;
+
+	PlaybackCalls(@dsp @send Function<bool()> readOn, @dsp @send Function<bool()> tellPlace, @dsp @send Function<bool(i64)> tellEnd) {
+		self.readOn = readOn;
+		self.tellPlace = tellPlace;
+		self.tellEnd = tellEnd;
+	}
+}
+
+/// Plays the sound of the last jump, and for a moment that of the one before it. Tells where it is, and when the last sample has
+/// passed the speaker.
+class FileCallback implements IAudioCallback {
+	private const PlanReader<FileSound> sounds;
+	private const PlaybackSignals signals;
+	private const PlaybackCalls calls;
+	/// The sound that fades out, or nothing after a silence, and for how many more frames that of the last jump fades in.
+	private const Slot<FileSound> before = Slot<FileSound>();
+	private i64 fadeLeft = 0;
+	/// The first jump whose sound may be heard. The stream was silent after those before it.
+	private i64 firstHeard = 0;
+	private const i64 fadeFrames;
+	/// Whether the last block had less sound than it has room for.
+	private bool isLate = false;
+	/// When the last sample passes the speaker, or 0, and the jump whose end was told.
+	private i64 endTime = 0;
+	private i64 endTold = -1;
+	/// The place that the window knows.
+	private i64 jumpTold = -1;
+	private i64 frameTold = 0;
+
+	FileCallback(@exclusive PlanReader<FileSound> sounds, PlaybackSignals signals, f64 sampleRate, PlaybackCalls calls) {
+		self.sounds = sounds;
+		self.signals = signals;
+		self.calls = calls;
+		self.fadeFrames = Math.max(i64(JUMP_SECONDS * sampleRate), 1);
+	}
+
+	/// Ends the fade of the last jump, and what fades out in it.
+	@dsp private void endFade() {
+		FileSound? ending = self.before.take();
+		if (ending != null) {
+			self.sounds.leave(ending);
+		}
+		self.fadeLeft = 0;
+	}
+
+	/// Goes on with the sound of the last jump, if there is a new one. The one before it fades out, unless the stream was silent
+	/// since the jump.
+	@dsp private void takeNext(bool isAfterSilence) {
+		if (isAfterSilence) {
+			self.firstHeard = self.signals.lastJump;
+			self.endFade();
+		}
+		FileSound? next = self.fadeLeft == 0 ? self.sounds.tryTakeNext() : null;
+		if (next == null) {
+			return;
+		}
+		FileSound? playing = self.sounds.takeKept();
+		if (playing != null) {
+			if (playing.jump < self.firstHeard) {
+				self.sounds.leave(playing);
+			} else {
+				self.before.put(playing);
+			}
+		}
+		// The stream itself fades in after a silence, and a sound that a newer jump has replaced isn't heard at all.
+		self.fadeLeft = isAfterSilence || next.jump < self.firstHeard ? 0 : self.fadeFrames;
+		self.sounds.put(next);
+	}
+
+	@dsp public void process(AudioBlock block) {
+		self.takeNext(block.isAfterSilence);
+		FileSound? playing = self.sounds.takeKept();
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		i64 left = block.stereoLeft;
+		i64 right = block.stereoRight;
+		if (playing == null) {
+			return;
+		}
+		if (playing.jump < self.firstHeard) {
+			self.sounds.put(playing);
+			return;
+		}
+		if (left >= 0 && left < outputs.length && right >= 0 && right < outputs.length) {
+			MemoryRange<f32> outLeft = outputs[left];
+			MemoryRange<f32> outRight = outputs[right];
+			FileSound? ending = self.before.take();
+			bool isLate = false;
+			for (i64 done = 0; done < block.frames; done += PLAYBACK_PART) {
+				i64 count = Math.min(block.frames - done, PLAYBACK_PART);
+				isLate = !playing.take(count) || isLate;
+				if (self.fadeLeft > 0) {
+					fadeIn(playing.left, self.fadeLeft, self.fadeFrames, count);
+					fadeIn(playing.right, self.fadeLeft, self.fadeFrames, count);
+					if (ending != null) {
+						ending.take(count);
+						addEnding(playing.left, ending.left, self.fadeLeft, self.fadeFrames, count);
+						addEnding(playing.right, ending.right, self.fadeLeft, self.fadeFrames, count);
+					}
+					self.fadeLeft = Math.max(self.fadeLeft - count, 0);
+				}
+				if (left == right) {
+					keepMean(playing.left, playing.right, count);
+				}
+				outLeft.tryCopyRange(done, playing.left, 0, count);
+				outRight.tryCopyRange(done, playing.right, 0, count);
+			}
+			if (isLate && !self.isLate) {
+				self.signals.noteLate();
+				self.calls.tellPlace();
+			}
+			self.isLate = isLate;
+			if (ending != null) {
+				if (self.fadeLeft == 0) {
+					self.sounds.leave(ending);
+				} else {
+					self.before.put(ending);
+				}
+			}
+		}
+		if (playing.needsMore && self.signals.tryAskForMore() && !self.calls.readOn()) {
+			self.signals.beginReading();
+		}
+		self.tell(block, playing.jump, playing.next, playing.isOver);
+		self.sounds.put(playing);
+	}
+
+	/// `frame` is the one after this block.
+	@dsp private void tell(AudioBlock block, i64 jump, i64 frame, bool isOver) {
+		i64 now = Clock.monotonicNanos();
+		i64 time = (block.outputTime == 0 ? now : block.outputTime) + i64(f64(block.frames) * 1000000000.0 / block.sampleRate);
+		self.signals.setPlace(jump, frame, time);
+		if ((jump != self.jumpTold || frame != self.frameTold) && self.signals.tryAnswer()) {
+			if (self.calls.tellPlace()) {
+				self.jumpTold = jump;
+				self.frameTold = frame;
+			} else {
+				self.signals.ask();
+			}
+		}
+		if (!isOver || self.endTold == jump) {
+			self.endTime = 0;
+			return;
+		}
+		self.endTime = self.endTime == 0 ? time : self.endTime;
+		if (now >= self.endTime && self.calls.tellEnd(jump)) {
+			self.endTold = jump;
+		}
+	}
+}

@@ -1,0 +1,248 @@
+//! WAVReader: the sound of a WAV file part by part, and what the chunks in front of it say.
+
+import Library.Audio.AudioReader;
+import Library.Audio.ContainerHeaders;
+import Library.Audio.DSP.AudioMath;
+import Library.Audio.SampleFormat;
+import Library.Core.Bytes.Bytes;
+
+const u16 WAV_FORMAT_PCM = 1;
+const u16 WAV_FORMAT_IEEE_FLOAT = 3;
+const u16 WAV_FORMAT_EXTENSIBLE = 0xFFFE;
+
+/// How many bytes a `WAVReader` reads at a time.
+const i64 WAV_PART_BYTES = 65536;
+
+/// Where the samples of a WAV file are, and what they are.
+struct WAVLayout {
+	const i64 sampleRate;
+	const i64 channels;
+	const SampleFormat format;
+	/// The positions of the speakers, or 0 when the file doesn't say.
+	const u32 speakers;
+	/// The first byte of the samples, and how many frames there are.
+	const i64 start;
+	const i64 frames;
+
+	WAVLayout(WAVFmtPCM fmt, i64 formatTag, u32 speakers, i64 start, i64 length) {
+		i64 channels = i64(fmt.numChannels);
+		i64 sampleRate = i64(fmt.sampleRate);
+		if (channels < 1 || channels > 64) {
+			throw FormatError("WAV invalid channel count");
+		}
+		if (sampleRate < 1 || f64(sampleRate) > AUDIO_MAX_SAMPLE_RATE) {
+			throw FormatError("WAV invalid sample rate");
+		}
+		SampleFormat format = WAVLayout.formatOf(formatTag, i64(fmt.bitsPerSample));
+		i64 frameBytes = channels * sampleFormatBytes(format);
+		if (i64(fmt.blockAlign) != frameBytes) {
+			throw FormatError("WAV blockAlign mismatch");
+		}
+		if (i64(fmt.byteRate) != sampleRate * frameBytes) {
+			throw FormatError("WAV byteRate mismatch");
+		}
+		if (length % frameBytes != 0) {
+			throw FormatError("WAV data chunk length is not aligned to frame stride");
+		}
+		self.sampleRate = sampleRate;
+		self.channels = channels;
+		self.format = format;
+		self.speakers = speakers;
+		self.start = start;
+		self.frames = length / frameBytes;
+	}
+
+	i64 frameBytes { get => self.channels * sampleFormatBytes(self.format); }
+
+	/// Whether a file that starts with this name can be a WAV file. RF64 and BW64 are WAV files with room for sizes of 64 bits
+	/// (EBU Tech 3306, ITU-R BS.2088).
+	static bool begins(u32 name) {
+		return name == WAV_RIFF || name == WAV_RF64 || name == WAV_BW64;
+	}
+
+	private static SampleFormat formatOf(i64 tag, i64 bits) {
+		if (tag == i64(WAV_FORMAT_PCM)) {
+			switch (bits) {
+				case 8:
+					return SampleFormat.U8;
+				case 16:
+					return SampleFormat.I16;
+				case 24:
+					return SampleFormat.I24;
+				case 32:
+					return SampleFormat.I32;
+				default:
+					break;
+			}
+		} else if (tag == i64(WAV_FORMAT_IEEE_FLOAT)) {
+			switch (bits) {
+				case 32:
+					return SampleFormat.F32;
+				case 64:
+					return SampleFormat.F64;
+				default:
+					break;
+			}
+		} else {
+			throw FormatError(f"WAV format {tag} is not PCM or floating point");
+		}
+		throw FormatError(f"WAV samples of {bits} bits are not supported");
+	}
+
+	/// Reads all chunks but the samples, and checks their sizes. A program that writes into a pipe can't go back to fill in the
+	/// sizes of the file and its data, and leaves the largest number there: both then reach to the end of the file.
+	static WAVLayout read(IAudioBytes bytes) {
+		i64 riffSize = Bytes.sizeOf<RIFFHeader>();
+		i64 chunkHdrSize = Bytes.sizeOf<WAVChunkHeader>();
+		i64 fmtSize = Bytes.sizeOf<WAVFmtPCM>();
+		i64 minHeaderBytes = riffSize + chunkHdrSize + fmtSize + chunkHdrSize;
+		MemoryRange<u8> record = MemoryRange.allocate<u8>(fmtSize + Bytes.sizeOf<WAVFmtExtension>());
+		if (bytes.length < minHeaderBytes || bytes.readAt(0, record) < record.length) {
+			throw FormatError("WAV buffer too short (minimum 44 bytes)");
+		}
+		RIFFHeader riff = record.read<RIFFHeader>(0);
+		if (!WAVLayout.begins(riff.riff) || riff.wave != WAV_WAVE) {
+			throw FormatError("WAV: the file doesn't start with RIFF and WAVE");
+		}
+		i64 riffPayload = riff.size == U32_MAX ? bytes.length - chunkHdrSize : i64(riff.size);
+		i64 minRIFFPayload = minHeaderBytes - chunkHdrSize;
+		if (riffPayload < minRIFFPayload || riffPayload > bytes.length - chunkHdrSize) {
+			throw FormatError("WAV RIFF chunkSize out of bounds");
+		}
+		i64 riffEnd = chunkHdrSize + riffPayload;
+		WAVFmtPCM? fmt = null;
+		i64 formatTag = 0;
+		u32 speakers = 0;
+		i64 dataStart = -1;
+		i64 dataLength = 0;
+		/// The size of the samples in a file with 64 bits for it.
+		i64 longSize = -1;
+		i64 pos = riffSize;
+		while (pos < riffEnd) {
+			if (riffEnd - pos < chunkHdrSize) {
+				throw FormatError("WAV truncated chunk header");
+			}
+			bytes.readAt(pos, record);
+			WAVChunkHeader hdr = record.read<WAVChunkHeader>(0);
+			i64 cSize = i64(hdr.size);
+			i64 bodyPos = pos + chunkHdrSize;
+			if (hdr.name == WAV_DATA && hdr.size == U32_MAX) {
+				cSize = longSize >= 0 ? longSize : riffEnd - bodyPos;
+			}
+			if (cSize < 0 || cSize > riffEnd - bodyPos) {
+				throw FormatError("WAV chunk payload exceeds container bounds");
+			}
+			if (hdr.name == WAV_FMT) {
+				if (cSize < fmtSize) {
+					throw FormatError("WAV fmt chunk smaller than 16 bytes");
+				}
+				i64 there = bytes.readAt(bodyPos, record);
+				WAVFmtPCM found = record.read<WAVFmtPCM>(0);
+				formatTag = i64(found.audioFormat);
+				if (found.audioFormat == WAV_FORMAT_EXTENSIBLE) {
+					if (cSize < record.length || there < record.length) {
+						throw FormatError("WAV extensible fmt chunk smaller than 40 bytes");
+					}
+					WAVFmtExtension extension = record.read<WAVFmtExtension>(fmtSize);
+					if (!extension.isPlain) {
+						throw FormatError("WAV: the subformat of the fmt chunk isn't one of a plain format tag");
+					}
+					formatTag = i64(extension.audioFormat);
+					speakers = extension.speakers;
+				}
+				fmt = found;
+			} else if (hdr.name == WAV_DATA) {
+				dataStart = bodyPos;
+				dataLength = cSize;
+			} else if (hdr.name == WAV_DS64 && cSize >= Bytes.sizeOf<WAVLongSizes>()) {
+				bytes.readAt(bodyPos, record);
+				longSize = i64(record.read<WAVLongSizes>(0).data);
+			}
+			// A chunk of an odd size has one more byte after it, which some programs leave out at the end.
+			pos = Math.min(bodyPos + cSize + (cSize & 1), riffEnd);
+		}
+		if (fmt == null) {
+			throw FormatError("WAV missing fmt chunk");
+		}
+		if (dataStart < 0) {
+			throw FormatError("WAV missing data chunk");
+		}
+		return WAVLayout(fmt, formatTag, speakers, dataStart, dataLength);
+	}
+
+	/// The sample at a byte.
+	static f32 sampleAt(const MemoryRange<u8> bytes, i64 at, SampleFormat format) {
+		switch (format) {
+			case SampleFormat.U8:
+				return f32(i64(bytes[at]) - 128) / 128.0;
+			case SampleFormat.I16:
+				return f32(Bytes.readI16LE(bytes, at)) / 32768.0;
+			case SampleFormat.I24:
+				return f32(Bytes.readI24LE(bytes, at)) / 8388608.0;
+			case SampleFormat.I32:
+				return f32(f64(Bytes.readI32LE(bytes, at)) / 2147483648.0);
+			case SampleFormat.F32:
+				return Bytes.readF32LE(bytes, at);
+			case SampleFormat.F64:
+				return f32(Bytes.readF64LE(bytes, at));
+		}
+	}
+
+	/// Copies the samples of `frames` frames in `bytes` to `out`, from `offset` on.
+	void unpack(const MemoryRange<u8> bytes, Vector<MemoryRange<f32>> out, i64 offset, i64 frames) {
+		i64 step = sampleFormatBytes(self.format);
+		i64 at = 0;
+		for (i64 f = offset; f < offset + frames; f += 1) {
+			for channel in out {
+				channel[f] = WAVLayout.sampleAt(bytes, at, self.format);
+				at += step;
+			}
+		}
+	}
+}
+
+/// Reads a WAV file part by part. Its samples can be of any kind that `WAVCodec` knows, and it can be longer than 4 GiB when it is an
+/// RF64 or a BW64 file.
+public class WAVReader implements IAudioReader {
+	private const IAudioBytes bytes;
+	private const WAVLayout layout;
+	private MemoryRange<u8> part;
+
+	/// Reads what is in front of the samples. It throws a `FormatError` when that isn't valid.
+	public WAVReader(IAudioBytes bytes) {
+		WAVLayout layout = WAVLayout.read(bytes);
+		self.bytes = bytes;
+		self.layout = layout;
+		self.part = MemoryRange.allocate<u8>(Math.max(WAV_PART_BYTES / layout.frameBytes, 1) * layout.frameBytes);
+	}
+
+	public f64 sampleRate { get => f64(self.layout.sampleRate); }
+	public i64 channels { get => self.layout.channels; }
+	public u32 speakers { get => self.layout.speakers != 0 ? self.layout.speakers : usualSpeakers(self.layout.channels); }
+	public i64 frameCount { get => self.layout.frames; }
+	public i64 position { get; private set; } = 0;
+
+	public void seek(i64 frame) {
+		self.position = Math.clamp(frame, 0, self.layout.frames);
+	}
+
+	public i64 read(Vector<MemoryRange<f32>> out, i64 offset, i64 frames) {
+		i64 frameBytes = self.layout.frameBytes;
+		i64 wanted = Math.clamp(frames, 0, self.layout.frames - self.position);
+		i64 done = 0;
+		while (done < wanted) {
+			i64 count = Math.min(wanted - done, self.part.length / frameBytes);
+			MemoryRange<u8> part = self.part.sliceTo(count * frameBytes);
+			if (self.bytes.readAt(self.layout.start + self.position * frameBytes, part) < part.length) {
+				if (done > 0) {
+					break;
+				}
+				throw FormatError("the WAV file has become shorter");
+			}
+			self.layout.unpack(part, out, offset + done, count);
+			self.position += count;
+			done += count;
+		}
+		return done;
+	}
+}
