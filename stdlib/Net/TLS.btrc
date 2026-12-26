@@ -179,10 +179,10 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// Where `tcp` leads, or null if the peer has already gone.
-	static SocketAddr? addressOf(TCPStream tcp) {
+	@noThrow static SocketAddr? addressOf(TCPStream tcp) {
 		try {
 			return tcp.peerAddr();
-		} catch (PlatformError gone) {
+		} catch (IError gone) {
 			return null;
 		}
 	}

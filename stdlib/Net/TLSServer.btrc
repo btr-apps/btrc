@@ -9,18 +9,37 @@ import Library.Net.TLSTerms;
 import Library.Net.Transport;
 import Library.Net.TrustStore;
 
+/// The socket of a client before its handshake. It is closed unless somebody takes it.
+class PendingSocket {
+	private TCPStream? tcp;
+
+	PendingSocket(@exclusive @closes TCPStream tcp) {
+		self.tcp = tcp;
+	}
+
+	@send ~PendingSocket() {
+		self.tcp?.close();
+	}
+
+	TCPStream? take() {
+		TCPStream? tcp = self.tcp;
+		self.tcp = null;
+		return tcp;
+	}
+}
+
 /// A connection that `TLSServer.accept` has taken and whose client hasn't shown yet that it speaks TLS. Any thread can use it.
 public class TLSPendingConnection {
-	/// The connection, until the handshake or `close` takes it.
-	private const AtomicSlot<TCPStream> tcp = AtomicSlot<TCPStream>();
+	/// It has the socket until the handshake or `close` takes it.
+	private const AtomicSlot<PendingSocket> socket = AtomicSlot<PendingSocket>();
 	private const TLSServerTerms terms;
 	/// The client's address, or null if it has already gone.
 	public const SocketAddr? peerAddress;
 
-	TLSPendingConnection(@closes TCPStream tcp, TLSServerTerms terms) {
+	TLSPendingConnection(@exclusive @closes TCPStream tcp, TLSServerTerms terms) {
 		self.terms = terms;
 		self.peerAddress = TLSStream.addressOf(tcp);
-		self.tcp.tryPut(tcp);
+		self.socket.tryPut(PendingSocket(tcp));
 	}
 
 	@send ~TLSPendingConnection() {
@@ -29,8 +48,8 @@ public class TLSPendingConnection {
 
 	/// Runs the handshake, which waits for the client for up to the configuration's `handshakeTimeoutMs`, and hands on the connection.
 	/// It works once: afterwards, or if it throws, there is nothing left here to close.
-	@exclusive @send public TLSStream handshake() {
-		TCPStream? tcp = self.tcp.tryTake();
+	@send public TLSStream handshake() {
+		TCPStream? tcp = self.socket.tryTake()?.take();
 		if (tcp == null) {
 			throw StateError("the handshake of this connection has already run, or it is closed");
 		}
@@ -45,7 +64,7 @@ public class TLSPendingConnection {
 
 	/// Drops the connection if its handshake hasn't begun. Safe to call more than once.
 	@closes @noThrow @send public void close() {
-		self.tcp.tryTake()?.close();
+		self.socket.tryTake()?.take()?.close();
 	}
 }
 
