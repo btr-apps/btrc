@@ -106,8 +106,8 @@ file = "{path}"
 # - load: the program opens the first of these files that the system has, when it first needs one, and starts without it.
 # - system, framework: the system has it, and the program is linked with it.
 # - pkg-config: the same, and pkg-config says where it and its headers are.
-# - file: a static or a shared library in the package. A shared one is copied beside the program and has to have the name
-#   that it gives itself, on macOS with @rpath/ before it.
+# - file: a static or a shared library in the package. A shared one is copied beside the program, and a packed app has it too. It
+#   has to have the name that it gives itself, on macOS with @rpath/ before it.
 # - sources: C that is compiled with the program. It can include the .h files of its package, with `include-dirs` and
 #   `defines` as the compiler's -I and -D.
 [[native.libraries]]

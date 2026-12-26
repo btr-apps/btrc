@@ -307,7 +307,7 @@ class PackedAppTests(unittest.TestCase):
             help_text = archive.extractfile(f"{name}/share/songs/help/first.txt").read()
             small = archive.extractfile(f"{name}/share/icons/hicolor/48x48/apps/org.example.Songs.png").read()
         sizes = (16, 24, 32, 48, 64, 128, 256, 512)
-        self.assertEqual(modes, {"bin/songs": 0o755, "bin/libtune.so": 0o755, "share/applications/org.example.Songs.desktop": 0o644, "share/songs/help/first.txt": 0o644,
+        self.assertEqual(modes, {"bin/songs": 0o755, "lib/songs/libtune.so": 0o644, "share/applications/org.example.Songs.desktop": 0o644, "share/songs/help/first.txt": 0o644,
                                  **{f"share/icons/hicolor/{size}x{size}/apps/org.example.Songs.png": 0o644 for size in sizes}})
         self.assertIn("Exec=songs\nIcon=org.example.Songs\n", entry)
         self.assertEqual((help_text, struct.unpack_from(">II", small, 16)), (b"how to sing", (48, 48)))

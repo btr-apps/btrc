@@ -5,8 +5,9 @@ import Library.Core.Compression.Gzip;
 import Library.System.{Directory, File, Path};
 import LinuxApp.Tar;
 
-/// Makes the folder `out` from the program in the file `program` and the `libraries` that it loads from beside it, and `out`.tar.gz with the
-/// same in it. The files that the app brings are in `share` under the name of the program.
+/// Makes the folder `out` from the program in the file `program` and the `libraries` that it brings, and `out`.tar.gz with the same in it. The
+/// libraries are in `lib` and the files that the app brings in `share`, each under the name of the program. So the apps of one system can have
+/// different libraries with one name.
 public void writeLinuxApp(AppFacts app, string program, Vector<string> libraries, string out) {
 	AppIcon? icon = app.icon.isEmpty ? null : AppIcon(app.icon);
 	string name = Path.fileName(program);
@@ -18,8 +19,12 @@ public void writeLinuxApp(AppFacts app, string program, Vector<string> libraries
 	}
 	Directory.createAll(Path.join(out, "bin"));
 	File.copy(program, Path.join(out, f"bin/{name}"));
+	string brought = Path.join(out, f"lib/{name}");
+	if (!libraries.isEmpty) {
+		Directory.createAll(brought);
+	}
 	for library in libraries {
-		File.copy(library, Path.join(out, f"bin/{Path.fileName(library)}"));
+		File.copy(library, Path.join(brought, Path.fileName(library)));
 	}
 	string entries = Path.join(out, "share/applications");
 	Directory.createAll(entries);

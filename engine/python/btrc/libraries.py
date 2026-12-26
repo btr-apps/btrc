@@ -88,8 +88,7 @@ def linked_with(run, root: str, way: str, value: str, entry: dict, link: dict, o
             return [f"'{value}' isn't a library for {target(run).name}"]
         if not archive and f"{(name := name.format(name=os.path.basename(path)))}\0".encode() not in data:
             return [f"'{value}' doesn't have the name {name} in it, so a program wouldn't find it"]
-        link["flags"] += [path] if archive else [
-            flag.format(path=path) for flag in target(run).flags_of("beside")]
+        link["flags"] += [path] if archive else [flag.format(path=path) for flag in target(run).flags_of("beside")]
         link["files"].append(path)
         link["beside"] += [path] * (not archive)
     elif way == "sources":
@@ -116,7 +115,8 @@ def linked(run):
     folder = os.path.join(run.output, "bin", joined(run.target_name, run.profile))
     for name, path in beside.items():
         run.write(os.path.join(folder, name), Path(path).read_bytes(), executable=True)
-    return {"objects": objects, "flags": [flag for link in used for flag in link["flags"]],
+    rpath = [flag.format(name=table["packages"][-1]) for flag in target(run).flags_of("rpath") if beside]
+    return {"objects": objects, "flags": [*(flag for link in used for flag in link["flags"]), *rpath],
             "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside]}
 
 
