@@ -373,7 +373,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			place.box?.move(child, frame);
 		}
 		// As large as GTK makes it, which has whole points.
-		Size shown = frame.snapped(1.0).size;
+		Size shown = onPoints(frame).size;
 		peer.drawing?.place(shown, self.backingScale);
 		peer.fillImage(shown);
 		sheet?.resize(shown);
