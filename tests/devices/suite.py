@@ -43,7 +43,7 @@ if __name__ == "__main__" and not __package__:  # a program's script starts this
 
 from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device, preparing, script, started
 
-PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
+PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing", "UI"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free

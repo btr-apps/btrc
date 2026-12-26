@@ -92,6 +92,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"DriveCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, pkg)  # a build with the whole UI has hundreds of megabytes
         (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return pkg
