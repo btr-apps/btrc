@@ -1,7 +1,7 @@
 //! DomApplication: an app in a page of a browser. The browser has the loop, so `run` returns at once.
 
-import Library.UI.Backends.{DomBackend, DomJobs, UIBackend};
-import Library.UI.RawDom;
+import Library.UI.Backends.{DomBackend, DomJobs, DomLook, UIBackend};
+import Library.UI.Services.{UIServices, WebServices};
 
 /// What a session starts with as the rate of the display, until the browser has shown two refreshes and `followWindow` tells the
 /// real one. Nothing moves before that.
@@ -13,12 +13,8 @@ class DomApplication implements IUIApplication {
 
 	DomApplication() {}
 
-	public bool isApple {
-		get {
-			string system = Navigator_platform();
-			return system.startsWith("Mac") || system.startsWith("iP");
-		}
-	}
+	public IUIServices services { get; private set; } = WebServices();
+	public bool isApple { get => isAppleSystem(); }
 
 	/// Nobody calls `end`: a browser ends a page without saying so.
 	public void run(Function<void()> open, Function<void()> _end) {
@@ -33,6 +29,7 @@ class DomApplication implements IUIApplication {
 		DomBackend backend = DomBackend(self.jobs);
 		self.opened = backend;
 		backend.window.setTitle(title);
+		// A page can't take a picture of itself.
 		return OpenedWindow(backend, backend.window.size, RATE_BEFORE_MEASURING, backend.window.scale, backend.themeMode);
 	}
 }

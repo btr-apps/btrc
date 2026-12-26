@@ -50,6 +50,8 @@ class DomPeer {
 	/// What a canvas or an image shows.
 	DomShown? shown = null;
 	KeptMenu? menu = null;
+	/// Whether a row of a form has another one above it.
+	bool isBelow = false;
 
 	DomPeer(ControlKind kind, Element element) {
 		self.kind = kind;

@@ -1,0 +1,230 @@
+//! WebMenu: a menu of the app in a page.
+
+import Library.UI.Backends.DomControls;
+import Library.UI.Input.Keymap;
+import Library.UI.RawDom;
+import Library.UI.Services.{UIServices, WebPromise};
+
+/// The class of the element of an open menu.
+const string MENU_CLASS = "menu";
+
+/// A menu of the page. It's in front of everything while it's open, and closes when a person clicks beside it or presses Escape,
+/// which the browser does. A menu in it stands in its place, below its name.
+class WebMenu implements IMenuPeer {
+	private const string name;
+	private @ui Function<void(string)>? onInvoke;
+	private @ui Function<(bool, bool)(string)>? stateOf;
+	private @ui Function<void()>? onUpdate = null;
+	private Vector<MenuEntry> shown = [];
+	private Element? open = null;
+	private OnEvent? heard = null;
+	private bool isClosed = false;
+
+	WebMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		self.name = title;
+		self.onInvoke = onInvoke;
+		self.stateOf = stateOf;
+	}
+
+	public string title { get => self.name; }
+	public i64 rowCount { get => self.shown.length; }
+
+	public bool isLineAt(i64 index) {
+		return index >= 0 && index < self.shown.length && self.shown[index].isLine;
+	}
+
+	public void beforeOpening(@ui Function<void()> update) {
+		self.onUpdate = update;
+	}
+
+	public void show(Vector<MenuEntry> entries) {
+		self.shown = entries;
+	}
+
+	public bool choose(string name) {
+		for row in self.shown {
+			if (!name.isEmpty && row.name == name) {
+				return self.press(name);
+			}
+		}
+		return false;
+	}
+
+	/// Whether the command `name` can be chosen now, and whether it has a mark.
+	private (bool, bool) stateNow(string name) {
+		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		return stateOf == null ? (false, false) : stateOf(name);
+	}
+
+	private bool press(string name) {
+		@ui Function<void(string)>? invoke = self.onInvoke;
+		var (canRun, _isOn) = self.stateNow(name);
+		if (invoke == null || !canRun) {
+			return false;
+		}
+		invoke(name);
+		return true;
+	}
+
+	/// Presses the command `name` in this menu, or in the one in it that has it.
+	private void pressIn(string name) {
+		for row in self.shown {
+			WebMenu? submenu = row.submenu as WebMenu?;
+			if (submenu != null) {
+				submenu.pressIn(name);
+			} else if (row.name == name) {
+				self.press(name);
+				return;
+			}
+		}
+	}
+
+	private void update() {
+		@ui Function<void()>? onUpdate = self.onUpdate;
+		if (onUpdate != null) {
+			onUpdate();
+		}
+	}
+
+	/// A page has no menu bar: the browser has one of its own.
+	public void installAsMenuBar() {}
+
+	/// Opens the menu in `parent`, at a point of the window, or a little beside it so that all of it can be seen.
+	void showAt(Element parent, f64 x, f64 y) {
+		self.hide();
+		self.update();
+		if (self.isClosed || self.shown.isEmpty) {
+			return;
+		}
+		Element menu = makeBox("div", MENU_CLASS, "menu");
+		Element_setAttribute(menu, "popover", "auto");
+		OnEvent heard = OnEvent((event) => {
+			try {
+				if (event != null) {
+					@weak(self)?.hear(event);
+				}
+			} catch (IError thrown) {
+				tellConsole(thrown);
+			}
+		});
+		self.heard = heard;
+		self.open = menu;
+		for type in ["click", "keydown", "toggle"] {
+			listen(heard, menu, type, false);
+		}
+		self.addRows(menu);
+		Node_appendChild(parent, menu);
+		HTMLElement_showPopover(menu);
+		f64 left = Math.max(0.0, Math.min(x, Window_innerWidth() - f64(HTMLElement_offsetWidth(menu))));
+		f64 top = Math.max(0.0, Math.min(y, Window_innerHeight() - f64(HTMLElement_offsetHeight(menu))));
+		HTMLElement_setStyle(menu, f"left:{left}px;top:{top}px");
+		self.focusNext(menu, 1);
+	}
+
+	/// Adds the rows of this menu to the element of the one that opens.
+	private void addRows(Element menu) {
+		bool isApple = Navigator_platform().startsWith("Mac") || Navigator_platform().startsWith("iP");
+		for row in self.shown {
+			WebMenu? submenu = row.submenu as WebMenu?;
+			if (submenu != null) {
+				Element name = makeBox("div", "name", "presentation");
+				Node_setTextContent(name, row.label);
+				Node_appendChild(menu, name);
+				submenu.update();
+				submenu.addRows(menu);
+				continue;
+			}
+			if (row.isLine) {
+				Node_appendChild(menu, makeElement("hr"));
+				continue;
+			}
+			var (canRun, isOn) = self.stateNow(row.name);
+			Element button = makeBox("button", isOn ? "on" : "", isOn ? "menuitemcheckbox" : "menuitem");
+			if (isOn) {
+				Element_setAttribute(button, "aria-checked", "true");
+			}
+			HTMLInputElement_setType(button, "button");
+			HTMLInputElement_setValue(button, row.name);
+			HTMLInputElement_setDisabled(button, !canRun);
+			Element_append(button, row.label);
+			KeyChord? keys = row.shortcut.isEmpty ? null : KeyChord.parse(row.shortcut);
+			if (keys != null) {
+				Element shortcut = makeElement("kbd");
+				Node_setTextContent(shortcut, keys.format(isApple));
+				Node_appendChild(button, shortcut);
+			}
+			Node_appendChild(menu, button);
+		}
+	}
+
+	private void hear(Event event) {
+		Element? menu = self.open;
+		if (menu == null) {
+			return;
+		}
+		switch (Event_type(event)) {
+			case "click":
+				Element? target = Event_target(event);
+				Element? button = target == null ? null : Element_closest(target, "button");
+				if (button != null) {
+					string chosen = HTMLInputElement_value(button);
+					self.hide();
+					self.pressIn(chosen);
+				}
+			case "keydown":
+				string key = KeyboardEvent_key(event) || "";
+				if (key == "ArrowDown" || key == "ArrowUp") {
+					Event_preventDefault(event);
+					self.focusNext(menu, key == "ArrowDown" ? 1 : -1);
+				}
+			case "toggle":
+				if (ToggleEvent_newState(event) == "closed") {
+					self.hide();
+				}
+			default:
+		}
+	}
+
+	/// Gives the keys to the next row that can be chosen, or to the one before for a `step` of -1.
+	private void focusNext(Element menu, i64 step) {
+		Element? row = Document_activeElement(Window_document());
+		if (row == null || !Element_matches(row, f".{MENU_CLASS} button")) {
+			row = null;
+		}
+		for (i64 tries = 0; tries <= self.shown.length; tries += 1) {
+			if (row != null) {
+				row = step > 0 ? Element_nextElementSibling(row) : Element_previousElementSibling(row);
+			}
+			row = row || (step > 0 ? Element_firstElementChild(menu) : Element_lastElementChild(menu));
+			if (row == null || Element_matches(row, "button:enabled")) {
+				break;
+			}
+		}
+		if (row != null) {
+			HTMLElement_focus(row);
+		}
+	}
+
+	@noThrow private void hide() {
+		Element? menu = self.open;
+		OnEvent? heard = self.heard;
+		self.open = null;
+		self.heard = null;
+		heard?.close();
+		try {
+			if (menu != null) {
+				// The keys go back to where they were.
+				HTMLElement_hidePopover(menu);
+				Element_remove(menu);
+			}
+		} catch (IError ignored) {}
+	}
+
+	@noThrow public void close() {
+		self.isClosed = true;
+		self.hide();
+		self.onInvoke = null;
+		self.stateOf = null;
+		self.onUpdate = null;
+	}
+}

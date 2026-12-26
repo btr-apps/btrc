@@ -9,7 +9,6 @@ import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
 import Library.Core.Text.TextBuffer;
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
-import Library.UI.Backends.PlatformApplication;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition};
@@ -17,11 +16,13 @@ import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Layout.LayoutAlign;
+import Library.UI.Services.UIServices;
 import Library.UI.Tree.{ControlHost, RunningApp};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
 import Library.UI.View.Dialog;
+import Library.UI.View.Form;
 import Library.UI.View.ImageFit;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
@@ -62,8 +63,11 @@ public class UI {
 	/// It's the last line of `main`, since by the system it returns when the last window is closed, at once, or never. The UI keeps
 	/// the windows and what they show, so nothing has to stay in a variable of `main`. What has to happen at the end stands in
 	/// `atEnd`. A phone can end an app without saying so, so save what a person does when they do it.
-	public static void run(@ui Function<Vector<Window>(Commands)> open, @ui Function<void()>? atEnd = null) {
-		startApp(platformApplication(), open, atEnd);
+	///
+	/// Both may read files and start tasks, as `main` may. But nobody sees a window before `open` returns, so let a `Background` do what
+	/// takes its time.
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null) {
+		startApp(applicationOfProgram(), open, atEnd);
 	}
 
 	private static f64 spacing(f64? gap) {
@@ -136,39 +140,21 @@ public class UI {
 		});
 	}
 
-	/// Places each of `children` on a line of its own, with its label before it. All labels share one column. A child
-	/// without a label, such as a button, takes the whole line.
+	/// The settings of something: each of `children` on a row of its own, with its label. The system decides how that looks, such as
+	/// rounded groups on an iPhone, and where a label stands. A child without a label takes the whole row.
+	///
+	/// ```btrc ignore
+	/// UI.form([UI.section("Sound", [UI.slider(volume), UI.toggle(isMuted)]), UI.section("Account", [UI.button(signOut)])])
+	/// ```
 	public static View form(Vector<View> children) {
-		Vector<View> cells = [];
-		i64 lines = UI.addLines(children, cells, 0);
-		return UI.tracks([GridTrack.auto(), GridTrack.fr()], cells, lines, null);
+		return formOf(children);
 	}
 
-	/// A part of a form with a heading. Its labels are in the same column as those of the other parts.
+	/// A part of a form with a heading.
 	public static View section(string title, Vector<View> children) {
 		View part = View(ControlKind.Grid, children).labeled(title);
 		part.isSection = true;
 		return part;
-	}
-
-	/// Adds the cells of `views` from line `first` on, and returns the line after them.
-	private static i64 addLines(Vector<View> views, Vector<View> cells, i64 first) {
-		i64 line = first;
-		for view in views {
-			if (view.isSection) {
-				cells.push(UI.place(UI.heading(view.caption), 0, line, 2));
-				line = UI.addLines(view.children, cells, line + 1);
-				continue;
-			}
-			if (view.caption.isEmpty) {
-				cells.push(UI.place(view, 0, line, 2));
-			} else {
-				cells.push(UI.place(UI.label(view.caption), 0, line, 1));
-				cells.push(UI.place(view, 1, line, 1));
-			}
-			line += 1;
-		}
-		return line;
 	}
 
 	private static View place(View view, i64 column, i64 line, i64 span) {
@@ -195,10 +181,6 @@ public class UI {
 		return View(ControlKind.Label).bindText(text, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
-	}
-
-	private static View heading(string text) {
-		return UI.label(text).font(Font.Headline);
 	}
 
 	/// A button that presses `command` and has its label. It can be used while the command can run.

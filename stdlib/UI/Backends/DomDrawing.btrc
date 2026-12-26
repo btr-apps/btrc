@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Image;
-import Library.UI.Backends.{DomControls, DomPeers, DomStyle};
+import Library.UI.Backends.{DomControls, DomLook, DomPeers, DomStyle};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.RawDom;
@@ -48,21 +48,28 @@ struct DomLetters {
 
 /// Draws what canvases and images show.
 class DomPainter {
-	private ThemeMode theme;
+	private const DomLook look;
 	private Vector<string> inks = [];
 	private Vector<DomLetters?> letters = [];
 
-	DomPainter(ThemeMode theme) {
-		self.theme = theme;
-		self.setTheme(theme);
+	DomPainter(DomLook look) {
+		self.look = look;
 	}
 
-	void setTheme(ThemeMode theme) {
-		self.theme = theme;
+	/// Lets the next drawing read the colors and the fonts again.
+	void forgetLook() {
 		self.inks.clear();
-		for (i64 ink = 0; ink <= i64(Ink.Success); ink += 1) {
-			self.inks.push(cssColor(themeColor(theme, Ink(u8(ink)))));
+		self.letters.clear();
+	}
+
+	/// A canvas knows no names of colors that the sheet of the page has made.
+	private string colorOf(Ink ink) {
+		if (self.inks.isEmpty) {
+			for (i64 each = 0; each < INK_COUNT; each += 1) {
+				self.inks.push(cssColor(self.look.colorOf(Ink(u8(each)))));
+			}
 		}
+		return self.inks[i64(ink)];
 	}
 
 	/// Takes what `node` shows now.
@@ -129,8 +136,8 @@ class DomPainter {
 			}
 			if (inkNow != shape.ink) {
 				inkNow = shape.ink;
-				CanvasRenderingContext2D_setFillStyle(pen, self.inks[i64(shape.ink)]);
-				CanvasRenderingContext2D_setStrokeStyle(pen, self.inks[i64(shape.ink)]);
+				CanvasRenderingContext2D_setFillStyle(pen, self.colorOf(shape.ink));
+				CanvasRenderingContext2D_setStrokeStyle(pen, self.colorOf(shape.ink));
 			}
 			switch (shape.kind) {
 				case ShapeKind.Box:
@@ -195,7 +202,7 @@ class DomPainter {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
-		CanvasRenderingContext2D_setFont(pen, f"{typeScaleSize(font)}px {SYSTEM_FONT}");
+		CanvasRenderingContext2D_setFont(pen, penFont(TextFont.of(font), self.look.sizeOf(TextFont.of(font))));
 		DomLetters letters = self.lettersOf(pen, font);
 		CanvasRenderingContext2D_save(pen);
 		CanvasRenderingContext2D_beginPath(pen);

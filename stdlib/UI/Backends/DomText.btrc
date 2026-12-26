@@ -5,15 +5,17 @@
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
-import Library.UI.Backends.{DomControls, DomStyle};
+import Library.UI.Backends.{DomControls, DomLook, DomStyle};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.RawDom;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
-/// The text size that a browser has unless a person chooses another one.
-const f64 USUAL_TEXT = 16.0;
+/// After so many sizes the old ones are forgotten.
+const i64 MOST_SIZES = 2000;
 
 /// What is known about the text of a label.
 class DomLabelText {
@@ -29,63 +31,69 @@ class DomLabelText {
 	}
 }
 
+/// A copy of a control that is only there to be measured, and the name of its size.
+struct ControlCopy {
+	const string name;
+	const Element element;
+}
+
 class DomTextMeasurer implements ITextMeasurer {
 	private const CanvasRenderingContext2D pen;
-	private f64 penSize = 0.0;
+	private string penFont = "";
 	private const Element ruler;
 	private const Element broken;
 	private HandleMap<View, DomLabelText> texts = HandleMap<View, DomLabelText>();
-	/// The size of a switch, which it also has where the layout gives it more room.
-	Size switchSize { get; private set; } = Size();
-	/// How much larger than usual a person has the text of all pages.
-	f64 zoom { get; private set; } = 1.0;
+	private const DomLook look;
+	private const @ui Function<Element?(Handle<View>)> elementOf;
+	/// The controls that are new in this frame, or show something else.
+	private Vector<Handle<View>> waiting = [];
+	/// How large controls like to be, by what they show.
+	private Map<string, Size> sizes = {};
+	private string switchName = "";
 
-	DomTextMeasurer() {
+	/// `elementOf` gives the element of a control.
+	DomTextMeasurer(DomLook look, Element ruler, @ui Function<Element?(Handle<View>)> elementOf) {
 		CanvasRenderingContext2D? pen = HTMLCanvasElement_getContext(makeElement("canvas"), "2d");
 		if (pen == null) {
 			throw PlatformError("HTMLCanvasElement.getContext", -1);
 		}
+		self.look = look;
+		self.elementOf = elementOf;
 		self.pen = pen;
-		self.ruler = makeElement("div");
+		self.ruler = ruler;
 		self.broken = makeElement("div");
-		Element_setClassName(self.ruler, "ruler");
 		Element_setClassName(self.broken, "label lines");
 		Node_appendChild(self.ruler, self.broken);
-		Node_appendChild(Document_body(Window_document()), self.ruler);
-		self.followZoom();
 	}
 
-	/// Reads how large a person has the text, and returns whether that is another size than before.
-	bool followZoom() {
-		string size = CSSStyleDeclaration_getPropertyValue(Window_getComputedStyle(Document_documentElement(Window_document())), "font-size");
-		f64 zoom = (pixelsIn(size) || USUAL_TEXT) / USUAL_TEXT;
-		if (!(zoom > 0.0) || zoom == self.zoom) {
-			return false;
-		}
-		self.zoom = zoom;
+	@ui public f64 textScale { get => self.look.textScale; }
+
+	/// Forgets all sizes, because the texts are larger or smaller now.
+	void forgetAll() {
 		self.texts.clear();
-		return true;
+		self.sizes.clear();
 	}
 
 	/// How wide `text` is in one line.
-	private f64 widthOf(string text, f64 size) {
-		if (size != self.penSize) {
-			self.penSize = size;
-			CanvasRenderingContext2D_setFont(self.pen, f"{size}px {SYSTEM_FONT}");
+	private f64 widthOf(string text, string font) {
+		if (font != self.penFont) {
+			self.penFont = font;
+			CanvasRenderingContext2D_setFont(self.pen, font);
 		}
 		return TextMetrics_width(CanvasRenderingContext2D_measureText(self.pen, text));
 	}
 
-	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
-		f64 size = fontSize * self.zoom;
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		f64 size = self.look.sizeOf(font);
+		string pen = penFont(font, size);
 		f64 widest = 0.0;
 		i64 lines = 0;
 		if (!text.contains("\n")) {
-			widest = text.isEmpty ? 0.0 : self.widthOf(text, size);
+			widest = text.isEmpty ? 0.0 : self.widthOf(text, pen);
 			lines = 1;
 		} else {
 			for line in text.split("\n") {
-				widest = Math.max(widest, line.isEmpty ? 0.0 : self.widthOf(line, size));
+				widest = Math.max(widest, line.isEmpty ? 0.0 : self.widthOf(line, pen));
 				lines += 1;
 			}
 		}
@@ -95,10 +103,10 @@ class DomTextMeasurer implements ITextMeasurer {
 		return TextExtent(known.width, lines, lineHeightOf(size));
 	}
 
-	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
 		DomLabelText? found = self.texts[label];
 		if (found == null) {
-			self.measure(label, text, fontSize);
+			self.measure(label, text, font);
 			found = self.texts[label];
 		}
 		if (found == null) {
@@ -108,9 +116,9 @@ class DomTextMeasurer implements ITextMeasurer {
 			return found.lines;
 		}
 		if (width != found.countedWidth) {
-			f64 size = fontSize * self.zoom;
+			f64 size = self.look.sizeOf(font);
 			f64 height = lineHeightOf(size);
-			HTMLElement_setStyle(self.broken, f"font-size:{size}px;line-height:{height}px;width:{width + 2.0 * textInsetOf(ControlKind.Label)}px");
+			HTMLElement_setStyle(self.broken, f"{fontStyle(font, size)}width:{width + 2.0 * textInsetOf(ControlKind.Label)}px");
 			Node_setTextContent(self.broken, text);
 			found.countedWidth = width;
 			found.counted = Math.max(1, i64(Math.round(f64(HTMLElement_offsetHeight(self.broken)) / height)));
@@ -118,35 +126,60 @@ class DomTextMeasurer implements ITextMeasurer {
 		return found.counted;
 	}
 
-	/// Asks the browser for the size of a control with one letter in it, and takes the letter off again.
-	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 fontSize) {
-		ControlExtent usual = desktopControlExtent(kind);
-		if (!isDomControl(kind) && kind != ControlKind.ProgressIndicator && kind != ControlKind.LevelIndicator || kind == ControlKind.WebView) {
-			return usual;
-		}
-		f64 size = fontSize * self.zoom;
-		Element made = makeControl(kind);
-		if (kind == ControlKind.Button) {
-			Node_setTextContent(made, "x");
-		} else if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
-			Element option = makeElement(kind == ControlKind.Picker ? "option" : "span");
-			Node_setTextContent(option, "x");
-			Node_appendChild(made, option);
-		}
-		HTMLElement_setStyle(made, f"font-size:{size}px;line-height:{lineHeightOf(size)}px");
-		Node_appendChild(self.ruler, made);
-		f64 width = f64(HTMLElement_offsetWidth(made));
-		f64 height = f64(HTMLElement_offsetHeight(made));
-		Element_remove(made);
-		if (kind == ControlKind.Button) {
-			return ControlExtent(usual.width, height, Math.ceil(width - self.widthOf("x", size)), height - lineHeightOf(size));
-		}
-		if (kind == ControlKind.Switch) {
-			self.switchSize = Size(width, height);
-			return ControlExtent(width, height);
-		}
-		return ControlExtent(usual.width * self.zoom, height);
+	/// Measures the control of `node` when the layout asks for the first size of this frame, with all others that are new.
+	void follow(Handle<View> node) {
+		self.waiting.push(node);
 	}
+
+	/// The frame is laid out, so nobody asks for the size of what was new in it.
+	void endFrame() {
+		self.waiting.clear();
+	}
+
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		string name = sizeName(tree, control);
+		if (self.sizes[name] == null) {
+			self.waiting.push(control);
+			self.measureWaiting(tree);
+		}
+		return self.sizes[name] || Size();
+	}
+
+	/// Puts a copy of each control that waits into the ruler, as large as it likes to be, and then reads the sizes, for which the
+	/// browser lays out once. A control in a closed dialog has no size of its own. Those that show the same are measured once.
+	private void measureWaiting(ViewTree tree) {
+		if (self.sizes.length > MOST_SIZES) {
+			self.sizes.clear();
+		}
+		Vector<ControlCopy> copies = [];
+		for node in self.waiting {
+			Element? element = tree.isValid(node) ? self.elementOf(node) : null;
+			string name = element == null ? "" : sizeName(tree, node);
+			if (element == null || self.sizes[name] != null) {
+				continue;
+			}
+			Element copy = Node_cloneNode(element, true);
+			TextFont font = tree.fontOf(node);
+			Element_setId(copy, "");
+			HTMLElement_setStyle(copy, fontStyle(font, self.look.sizeOf(font)));
+			Node_appendChild(self.ruler, copy);
+			self.sizes[name] = Size();
+			copies.push(ControlCopy(name, copy));
+			if (tree.kindOf(node) == ControlKind.Switch) {
+				self.switchName = name;
+			}
+		}
+		for copy in copies {
+			self.sizes[copy.name] = Size(f64(HTMLElement_offsetWidth(copy.element)), f64(HTMLElement_offsetHeight(copy.element)));
+		}
+		for copy in copies {
+			Element_remove(copy.element);
+		}
+		self.waiting.clear();
+	}
+
+	/// The size of a switch, which it also has where the layout gives it more room.
+	Size? switchSize { get => self.sizes[self.switchName]; }
 
 	/// Forgets `label`, which is gone or has another text.
 	@noThrow void forget(Handle<View> label) {
@@ -154,7 +187,17 @@ class DomTextMeasurer implements ITextMeasurer {
 	}
 }
 
-/// The number in a length such as `12.5px`, or null if there is none.
-f64? pixelsIn(string length) {
-	return length.endsWith("px") ? length.slice(0, length.length - 2).parseF64() : null;
+/// What the size of `control` depends on, as a text.
+string sizeName(ViewTree tree, Handle<View> control) {
+	ControlKind kind = tree.kindOf(control);
+	TextFont font = tree.fontOf(control);
+	string start = f"{i64(kind)} {font.size} {weightNumber(font.weight)}";
+	switch (kind) {
+		case ControlKind.Button:
+			return f"{start} {i64(tree.iconOf(control))} {tree.titleOf(control)}";
+		case ControlKind.Picker, ControlKind.SegmentedControl:
+			return f"{start} {string.join(tree.optionsOf(control), "\n")}";
+		default:
+			return start;
+	}
 }

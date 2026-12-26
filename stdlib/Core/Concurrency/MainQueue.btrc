@@ -189,6 +189,11 @@ public class MainThread {
 		Pool.receivers().letGo(thing);
 	}
 
+	/// The first thing that `keep` has got and that `isWanted` is true for, or null.
+	public static IKeptByProgram? kept(Function<bool(IKeptByProgram)> isWanted) {
+		return Pool.receivers().find(isWanted);
+	}
+
 	/// Says how another thread wakes this one while it sleeps in the event loop of the system. `wake` is called once for all
 	/// values that come until the next `takeAll`. A backend whose window sleeps there gives its function here.
 	public static void wakeWith(@ui @send Function<void()>? wake) {

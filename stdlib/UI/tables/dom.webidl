@@ -188,6 +188,7 @@ interface Node {
   attribute DOMString? textContent;
   Element appendChild(Element node);
   Element insertBefore(Element node, Element? child);
+  Element cloneNode(boolean subtree);
 };
 
 [Exposed=Window]
@@ -245,6 +246,11 @@ interface HTMLInputElement {
 interface HTMLAnchorElement {
   attribute DOMString href;
   attribute DOMString download;
+};
+
+[Exposed=Window]
+interface HTMLLabelElement {
+  attribute DOMString htmlFor;
 };
 
 [Exposed=Window]

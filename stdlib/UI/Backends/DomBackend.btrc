@@ -7,12 +7,13 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomJobs, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
+import Library.Image.Color;
+import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.TextMeasurer;
+import Library.UI.Layout.{FormLook, TextMeasurer};
 import Library.UI.RawDom;
-import Library.UI.Services.Menu;
+import Library.UI.Services.{Menu, WebMenu};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
@@ -25,6 +26,7 @@ const f64 ROUNDED = 1.0;
 class DomBackend implements IUIBackend {
 	private HandleMap<View, DomPeer> peers = HandleMap<View, DomPeer>();
 	const DomWindow window;
+	private const DomLook look;
 	private const DomTextMeasurer measurer;
 	private const DomInput input = DomInput();
 	private const OnEvent failed;
@@ -49,8 +51,15 @@ class DomBackend implements IUIBackend {
 		self.window = DomWindow();
 		self.themeMode = theme;
 		self.systemTheme = theme;
-		self.measurer = DomTextMeasurer();
-		self.painter = DomPainter(theme);
+		Element ruler = makeBox("form", "ruler");
+		Node_appendChild(Document_body(Window_document()), ruler);
+		DomLook look = DomLook(ruler);
+		self.look = look;
+		self.measurer = DomTextMeasurer(look, ruler, (node) => {
+			DomBackend? live = @weak(self);
+			return live == null ? null : live.elementOf(node);
+		});
+		self.painter = DomPainter(look);
 		self.frames = DomFrames((seenAt) => {
 			UISession? session = @weak(self).session;
 			if (session != null) {
@@ -58,7 +67,7 @@ class DomBackend implements IUIBackend {
 			}
 			jobs.goOn();
 		}, (_rate) => {
-			@weak(self)?.followWindow();
+			@weak(self)?.followWindow(true);
 		});
 		self.failed = OnEvent((event) => {
 			try {
@@ -69,15 +78,20 @@ class DomBackend implements IUIBackend {
 		});
 		listen(self.failed, Window_window(), "error", false);
 		self.window.setTheme(theme);
-		self.window.watch(() => {
-			@weak(self)?.followWindow();
+		self.window.watch((isSizeOnly) => {
+			@weak(self)?.followWindow(isSizeOnly);
 		});
 		self.frames.start();
 	}
 
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.WebDom; }
 	public ITextMeasurer texts { get => self.measurer; }
+	public FormLook formLook { get => self.look.form; }
 	Element root { get => self.window.root; }
+
+	public Color colorOf(Ink ink) {
+		return self.look.colorOf(ink);
+	}
 
 	public void attachSession(UISession? session) {
 		self.session = session;
@@ -90,7 +104,7 @@ class DomBackend implements IUIBackend {
 					self.showTouch(session.host, self.peers.handleAt(slot), peer);
 				}
 			}
-			self.followWindow();
+			self.followWindow(true);
 		} else {
 			self.input.close();
 		}
@@ -105,21 +119,29 @@ class DomBackend implements IUIBackend {
 		self.openDialogs();
 	}
 
-	/// Tells the session how large the page is, how often and how finely the display shows it, what covers its edges, and the theme.
-	private void followWindow() {
+	/// A browser doesn't let a page close a window that a person has opened.
+	public void closeWindow() {}
+
+	/// Tells the session how large the page is, how often and how finely the display shows it, what covers its edges, and how it looks.
+	private void followWindow(bool isSizeOnly) {
 		UISession? session = self.session;
 		if (self.isClosed || session == null || session.isClosed) {
 			return;
 		}
 		self.window.watchScale();
-		if (self.measurer.followZoom()) {
-			session.measureAgain();
-		}
 		session.followWindow(self.window.size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, self.window.safeArea);
 		ThemeMode theme = themeOfPage();
 		if (theme != self.systemTheme) {
 			self.systemTheme = theme;
 			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		} else if (!isSizeOnly && self.look.hasOtherColors()) {
+			self.drawAgain();
+			session.readColorsAgain();
+		}
+		if (self.look.follow()) {
+			self.measurer.forgetAll();
+			self.drawAgain();
+			session.measureAgain();
 		}
 	}
 
@@ -129,6 +151,11 @@ class DomBackend implements IUIBackend {
 		string id = element == null ? "" : Element_id(element);
 		i64? slot = id.startsWith("n") ? id.sliceFrom(1).parseI64() : null;
 		return slot != null && slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
+	}
+
+	private Element? elementOf(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		return peer == null ? null : peer.element;
 	}
 
 	ControlKind? kindOf(Handle<View> node) {
@@ -213,16 +240,25 @@ class DomBackend implements IUIBackend {
 			self.window.setTitle(tree.titleOf(handle));
 		}
 		syncDomControl(tree, handle, peer, dirtyMask);
-		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_FONT_SIZE | PROP_BIT_MOST_LINES)) != 0) {
-			peer.lineHeight = lineHeightOf(tree.fontSizeOf(handle) * self.measurer.zoom);
+		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
+			peer.lineHeight = lineHeightOf(self.look.sizeOf(tree.fontOf(handle)));
 			peer.mostLines = tree.mostLinesOf(handle);
 		}
 		if ((dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0 && kind != ControlKind.Window) {
-			string look = styleOf(tree, handle, kind, self.themeMode, self.measurer.zoom);
+			string look = styleOf(tree, handle, kind, self.themeMode, self.look);
 			if (look != peer.look || kind == ControlKind.Label && (dirtyMask & PROP_BIT_MOST_LINES) != 0) {
 				peer.look = look;
 				self.writeStyle(peer);
 			}
+		}
+		if ((dirtyMask & SIZING_BITS) != 0 && controlHasOwnSize(kind)) {
+			self.measurer.follow(handle);
+		}
+		if (kind == ControlKind.Row) {
+			if ((dirtyMask & PROP_BIT_TITLE) != 0) {
+				joinRow(tree, handle, (node) => self.elementOf(node));
+			}
+			self.showLine(tree, handle, peer);
 		}
 		if ((dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
 			self.painter.follow(tree, handle, peer);
@@ -243,6 +279,15 @@ class DomBackend implements IUIBackend {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+		}
+	}
+
+	/// Draws the line above a row of a form, unless it's the first one that is seen in its section.
+	private void showLine(ViewTree tree, Handle<View> row, DomPeer peer) {
+		bool isBelow = !tree.isFirstChild(row);
+		if (isBelow != peer.isBelow) {
+			peer.isBelow = isBelow;
+			Element_setClassName(peer.element, isBelow ? "n row below" : "n row");
 		}
 	}
 
@@ -272,8 +317,8 @@ class DomBackend implements IUIBackend {
 		// A dialog lies over the whole page, wherever it's in the tree.
 		Point origin = peer.kind == ControlKind.Dialog ? Point() : self.originIn(self.peers[peer.parent]);
 		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
-		Size own = self.measurer.switchSize;
-		if (peer.kind == ControlKind.Switch && own.height > 0.0) {
+		Size? own = peer.kind == ControlKind.Switch ? self.measurer.switchSize : null;
+		if (own != null) {
 			frame = Rect(frame.x, frame.y + (frame.height - own.height) * 0.5, own.width, own.height);
 		}
 		peer.rect = rect;
@@ -299,6 +344,9 @@ class DomBackend implements IUIBackend {
 		if (peer.rect == null && session != null) {
 			self.showTouch(session.host, handle, peer);
 		}
+		if (peer.kind == ControlKind.Row && session != null) {
+			self.showLine(session.host.tree, handle, peer);
+		}
 		Size before = peer.rect.size || Size();
 		self.place(peer, Rect(x, y, width, height));
 		if (before != Size(width, height) && (peer.kind == ControlKind.Image || peer.kind == ControlKind.Canvas)) {
@@ -311,6 +359,7 @@ class DomBackend implements IUIBackend {
 	}
 
 	public void endBatchArrange() {
+		self.measurer.endFrame();
 		self.openDialogs();
 	}
 
@@ -496,7 +545,7 @@ class DomBackend implements IUIBackend {
 				Point place = at || Point(asked.x, asked.bottom);
 				self.menuPoint = at;
 				try {
-					menu.peer.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
+					(menu.peer as WebMenu?)?.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
 				} finally {
 					self.menuPoint = null;
 				}
@@ -510,7 +559,13 @@ class DomBackend implements IUIBackend {
 	public void setThemeMode(ThemeMode theme) {
 		self.themeMode = theme;
 		self.window.setTheme(theme);
-		self.painter.setTheme(theme);
+		self.look.hasOtherColors();
+		self.drawAgain();
+	}
+
+	/// Draws the canvases in the colors and fonts that the browser has now.
+	private void drawAgain() {
+		self.painter.forgetLook();
 		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
 			DomPeer? peer = self.peers.valueAt(slot);
 			if (peer != null && peer.kind == ControlKind.Canvas) {

@@ -7,22 +7,7 @@
 name = "Library.UI"
 stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
 
-# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["macos"]
-file = "Services/AppKitServices.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados", "linux", "windows", "android"]
-file = "Services/FallbackServices.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["web"]
-file = "Services/WebServices.btrc"
+# The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
@@ -43,8 +28,9 @@ file = "Backends/DomApplication.btrc"
 os = ["web"]
 modules = [
 	"Backends/DomBackend.btrc", "Backends/DomControls.btrc", "Backends/DomDrawing.btrc", "Backends/DomFrames.btrc",
-	"Backends/DomInput.btrc", "Backends/DomJobs.btrc", "Backends/DomKeys.btrc", "Backends/DomPeers.btrc", "Backends/DomStyle.btrc",
-	"Backends/DomText.btrc", "Backends/DomWindow.btrc",
+	"Backends/DomInput.btrc", "Backends/DomJobs.btrc", "Backends/DomKeys.btrc", "Backends/DomLook.btrc", "Backends/DomPeers.btrc",
+	"Backends/DomStyle.btrc", "Backends/DomText.btrc", "Backends/DomWindow.btrc",
+	"Services/WebFiles.btrc", "Services/WebMenu.btrc", "Services/WebPromise.btrc", "Services/WebServices.btrc",
 ]
 
 [[platform.modules]]
@@ -60,6 +46,7 @@ modules = [
 	"Backends/AppKitWindow.btrc",
 	"Backends/AppKitKeys.btrc",
 	"Backends/AppKitInput.btrc",
+	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
@@ -447,14 +434,15 @@ symbols = [
 	"HTMLInputElement.checked", "HTMLInputElement.files", "HTMLInputElement.setAccept", "HTMLInputElement.setChecked",
 	"HTMLInputElement.setDisabled", "HTMLInputElement.setMax", "HTMLInputElement.setMin", "HTMLInputElement.setMultiple",
 	"HTMLInputElement.setName", "HTMLInputElement.setPlaceholder", "HTMLInputElement.setStep", "HTMLInputElement.setType",
-	"HTMLInputElement.setValue", "HTMLInputElement.value", "HTMLInputElement.valueAsNumber", "HTMLMeterElement.setHigh",
-	"HTMLMeterElement.setMax", "HTMLMeterElement.setMin", "HTMLMeterElement.setValue", "HTMLProgressElement.setMax",
-	"HTMLProgressElement.setValue", "HTMLSelectElement.selectedIndex", "HTMLSelectElement.setSelectedIndex",
-	"ImageData.constructor", "KeyboardEvent.code", "KeyboardEvent.key", "MediaQueryList.matches", "MessageChannel.constructor",
-	"MessageChannel.port1", "MessageChannel.port2", "MessagePort.postMessage", "MessagePort.start", "Navigator.clipboard",
-	"Navigator.platform", "Node.appendChild", "Node.setTextContent", "PointerEvent.altKey", "PointerEvent.button",
-	"PointerEvent.clientX", "PointerEvent.clientY", "PointerEvent.ctrlKey", "PointerEvent.isPrimary", "PointerEvent.metaKey",
-	"PointerEvent.pointerId", "PointerEvent.pointerType", "PointerEvent.shiftKey", "Result.toString", "Result.valueOf",
+	"HTMLInputElement.setValue", "HTMLInputElement.value", "HTMLInputElement.valueAsNumber", "HTMLLabelElement.setHtmlFor",
+	"HTMLMeterElement.setHigh", "HTMLMeterElement.setMax", "HTMLMeterElement.setMin", "HTMLMeterElement.setValue",
+	"HTMLProgressElement.setMax", "HTMLProgressElement.setValue", "HTMLSelectElement.selectedIndex",
+	"HTMLSelectElement.setSelectedIndex", "ImageData.constructor", "KeyboardEvent.code", "KeyboardEvent.key",
+	"MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1", "MessageChannel.port2",
+	"MessagePort.postMessage", "MessagePort.start", "Navigator.clipboard", "Navigator.platform", "Node.appendChild",
+	"Node.cloneNode", "Node.setTextContent", "PointerEvent.altKey", "PointerEvent.button", "PointerEvent.clientX",
+	"PointerEvent.clientY", "PointerEvent.ctrlKey", "PointerEvent.isPrimary", "PointerEvent.metaKey", "PointerEvent.pointerId",
+	"PointerEvent.pointerType", "PointerEvent.shiftKey", "Result.toString", "Result.valueOf",
 	"TextMetrics.fontBoundingBoxAscent", "TextMetrics.fontBoundingBoxDescent", "TextMetrics.width", "ToggleEvent.newState",
 	"URL.createObjectURL", "URL.revokeObjectURL", "VisualViewport.height", "VisualViewport.offsetTop", "VisualViewport.scale",
 	"WheelEvent.deltaY", "Window.devicePixelRatio", "Window.document", "Window.getComputedStyle", "Window.innerHeight",

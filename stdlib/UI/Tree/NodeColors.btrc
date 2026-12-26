@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Image.Color;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -9,7 +10,7 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// The colour that `handle` itself paints behind its content, or `null` when what is behind it shows through.
-Color? paintedBackground(ViewTree tree, ThemeMode theme, Handle<View> handle) {
+Color? paintedBackground(ViewTree tree, IUIBackend system, ThemeMode theme, Handle<View> handle) {
 	Color? own = tree.backgroundOf(handle);
 	if (own != null) {
 		return own;
@@ -17,31 +18,31 @@ Color? paintedBackground(ViewTree tree, ThemeMode theme, Handle<View> handle) {
 	ControlKind kind = tree.kindOf(handle);
 	MaterialKind material = tree.materialOf(handle);
 	if (kind == ControlKind.Window) {
-		return themeColor(theme, Ink.Canvas);
+		return system.colorOf(Ink.Canvas);
 	} else if (kind == ControlKind.Button) {
-		return themeColor(theme, Ink.Accent);
+		return system.colorOf(Ink.Accent);
 	} else if (material != MaterialKind.None && controlIsContainer(kind)) {
 		return materialTint(theme, material);
 	} else if (kind == ControlKind.Surface || kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
-		return themeColor(theme, Ink.Surface);
+		return system.colorOf(Ink.Surface);
 	} else if (kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch) {
-		return themeColor(theme, Ink.Elevated);
+		return system.colorOf(Ink.Elevated);
 	}
 	return null;
 }
 
 /// The colour behind the content of `handle`: what it paints itself, over what its ancestors paint.
-Color backgroundBehind(ViewTree tree, ThemeMode theme, Handle<View> handle) {
+Color backgroundBehind(ViewTree tree, IUIBackend system, ThemeMode theme, Handle<View> handle) {
 	Color shown = Color.transparent;
 	Handle<View> at = handle;
 	while (!at.isNone && shown.a != 255) {
-		shown = shown.over(paintedBackground(tree, theme, at) || Color.transparent);
+		shown = shown.over(paintedBackground(tree, system, theme, at) || Color.transparent);
 		at = tree.parentOf(at);
 	}
-	return shown.over(themeColor(theme, Ink.Canvas));
+	return shown.over(system.colorOf(Ink.Canvas));
 }
 
-Color foregroundShown(ViewTree tree, ThemeMode theme, Handle<View> handle) {
+Color foregroundShown(ViewTree tree, IUIBackend system, Handle<View> handle) {
 	bool button = tree.kindOf(handle) == ControlKind.Button;
-	return tree.foregroundOf(handle) || themeColor(theme, button ? Ink.AccentForeground : Ink.TextPrimary);
+	return tree.foregroundOf(handle) || system.colorOf(button ? Ink.AccentForeground : Ink.TextPrimary);
 }

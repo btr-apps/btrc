@@ -5,6 +5,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Image.Color;
+import Library.UI.Backends.DomLook;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
@@ -16,15 +17,45 @@ import Library.UI.Virtual.ViewportMode;
 /// The font of the system that the browser runs on.
 const string SYSTEM_FONT = "system-ui, sans-serif";
 
+/// How many kinds of `Ink` there are.
+const i64 INK_COUNT = 12;
+
+/// `ink` in the browser's own colors, which follow the person's theme and accent color by themselves.
+string cssInk(Ink ink) {
+	return f"var(--ink{i64(ink)})";
+}
+
+/// What a browser has no name for is made of its colors for a window and for text. Danger, warning and success have none at all.
+string inkRules() {
+	return string.join([
+		":root{--ink0:Canvas;--ink1:light-dark(Canvas,color-mix(in srgb,CanvasText 9%,Canvas));--ink2:color-mix(in srgb,CanvasText 4%,Canvas);--ink3:CanvasText;--ink4:color-mix(in srgb,CanvasText 66%,Canvas);--ink7:color-mix(in srgb,CanvasText 16%,transparent);--ink11:color-mix(in srgb,var(--ink5) 25%,transparent);",
+		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}\}",
+		"@supports (color:AccentColor){:root{--ink5:AccentColor;--ink6:AccentColorText}}",
+		":root[data-contrast]{--ink4:CanvasText;--ink7:CanvasText}",
+		"@media (forced-colors:active){:root{--ink5:Highlight;--ink6:HighlightText;--ink8:CanvasText;--ink9:CanvasText;--ink10:CanvasText;--ink11:color-mix(in srgb,Highlight 40%,Canvas)}}",
+	], "");
+}
+
+string bothOf(Ink ink) {
+	return f"light-dark({cssColor(themeColor(ThemeMode.Light, ink))},{cssColor(themeColor(ThemeMode.Dark, ink))})";
+}
+
 /// The style of the whole page, rule by rule. Colors that a person has forced replace those of the app by themselves.
 string domSheet() {
 	return string.join([
+		inkRules(),
+		"@supports (font:-apple-system-body){@media (pointer:coarse){html{font:-apple-system-body}}}",
+		"html{background:var(--ink0);color:var(--ink3);accent-color:var(--ink5)}",
 		"html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}",
 		"main,main *{box-sizing:border-box}",
 		"main{position:fixed;inset:0;overflow:clip;contain:strict;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}",
 		".n{position:absolute;margin:0;font-family:inherit}",
 		".n:not([style]){display:none}",
 		"input.n,select.n,button.n{-webkit-user-select:auto;user-select:auto}",
+		"form.n{background:var(--ink2)}",
+		"fieldset.n{min-width:0;padding:0;border:0}",
+		".section{background:var(--ink1);border-radius:10px;outline:1px solid var(--ink7);outline-offset:-1px}",
+		".row.below::before{content:'';position:absolute;inset:0 14px auto 14px;height:1px;background:var(--ink7)}",
 		".label{overflow:hidden;padding:0 2px;white-space:pre;text-overflow:ellipsis;align-content:center}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
 		"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
@@ -51,7 +82,6 @@ string domSheet() {
 		"@supports not (selector(::-webkit-switch-track)){input.switch{appearance:none;-webkit-appearance:none;width:40px;max-width:40px;height:22px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:AccentColor}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
 		"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}",
 		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before{transition:none}}",
-		"@media (pointer:coarse){button.n,select.n,input.n:not([type=checkbox]){min-height:44px}}",
 		".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:Canvas;color:CanvasText;box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}",
 		".menu button{display:flex;width:100%;gap:6px;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}",
 		".menu button:is(:hover,:focus):enabled{background:Highlight;color:HighlightText;outline:none}",
@@ -63,21 +93,41 @@ string domSheet() {
 		".menu hr{border:0;border-top:1px solid color-mix(in srgb,CanvasText 20%,transparent);margin:4px 6px}",
 		".edges{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}",
 		".ruler{position:fixed;left:0;top:0;visibility:hidden;contain:layout style;width:0;height:0;overflow:clip}",
-		".ruler>*{position:absolute}",
+		".ruler>*,.ruler .n{position:absolute}",
+		".ruler button.n{min-width:4rem;padding-inline:.875rem}",
+		".ruler :is(button.n,select.n,input[type=text],input[type=search],.segments){min-height:1.75rem}",
+		".ruler :is(input[type=text],input[type=search]){width:11.25rem}",
+		".ruler :is(input[type=range],progress,meter){width:8.75rem}",
+		"@media (pointer:coarse){.ruler :is(button.n,select.n,input.n:not([type=checkbox]),.segments){min-height:2.75rem}}",
 	], "");
 }
 
 /// What `styleOf` depends on.
-const u64 STYLE_BITS = PROP_BIT_VISIBLE | PROP_BIT_OPACITY | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT_SIZE | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX | PROP_BIT_LAYOUT;
+const u64 STYLE_BITS = PROP_BIT_VISIBLE | PROP_BIT_OPACITY | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX | PROP_BIT_LAYOUT;
 
 /// `color` as a style writes it, such as `#1A1E26D8`.
 string cssColor(Color color) {
 	return color.toString();
 }
 
-/// Whether `kind` shows text of its own.
-@inline @realtime bool hasText(ControlKind kind) {
-	return kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
+/// The color of the app, or the browser's own for what it's meant for.
+string cssPaint(Color color, Ink? ink) {
+	return ink != null ? cssInk(ink) : cssColor(color);
+}
+
+/// `font` with a height of `size` pixels, for a style.
+string fontStyle(TextFont font, f64 size) {
+	string weight = font.weight == FontWeight.Regular ? "" : f"font-weight:{weightNumber(font.weight)};";
+	return f"font-size:{size}px;line-height:{lineHeightOf(size)}px;{weight}";
+}
+
+/// `font` with a height of `size` pixels, for a canvas.
+string penFont(TextFont font, f64 size) {
+	return f"{weightNumber(font.weight)} {size}px {SYSTEM_FONT}";
+}
+
+@inline @realtime i64 weightNumber(FontWeight weight) {
+	return 400 + 100 * i64(weight);
 }
 
 /// How far a content goes that the app has made wider or higher than its view.
@@ -94,8 +144,8 @@ string overflowOf(ViewportMode mode) {
 	}
 }
 
-/// How the app wants the view of `node` to look, but not where it is. `textZoom` is how much larger than usual a person has the text.
-string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme, f64 textZoom) {
+/// How the app wants the view of `node` to look, but not where it is.
+string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme, DomLook look) {
 	StringBuilder style = StringBuilder();
 	if (!tree.isVisible(node)) {
 		style.append("visibility:hidden;");
@@ -108,14 +158,15 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	if (level != 0) {
 		style.append(f"z-index:{level};");
 	}
-	if (hasText(kind)) {
-		f64 size = tree.fontSizeOf(node) * textZoom;
-		style.append(f"font-size:{size}px;line-height:{lineHeightOf(size)}px;");
+	if (controlHasText(kind)) {
+		TextFont font = tree.fontOf(node);
+		style.append(fontStyle(font, look.sizeOf(font)));
 	}
 	if (kind == ControlKind.Label || kind == ControlKind.Image) {
 		Color? ink = tree.foregroundOf(node);
-		if (ink != null) {
-			style.append(f"color:{cssColor(ink)};");
+		Ink? role = tree.foregroundInkOf(node);
+		if (ink != null && role != Ink.TextPrimary) {
+			style.append(f"color:{cssPaint(ink, role)};");
 		}
 	}
 	if (kind == ControlKind.Viewport) {
@@ -132,7 +183,9 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 		border = border || materialBorder(theme, material);
 	}
 	if (behind != null) {
-		style.append(f"background:{cssColor(behind)};");
+		Ink? role = tree.backgroundInkOf(node);
+		// The colors that a person has forced leave no background, and nobody would see what is selected.
+		style.append(f"background:{cssPaint(behind, role)};{role == Ink.Selection ? "forced-color-adjust:none;" : ""}");
 	}
 	if (border != null && width > 0.0) {
 		// An outline takes no room, so what is in the view stays where the layout has put it.

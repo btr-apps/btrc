@@ -11,7 +11,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.RawDom;
-import Library.UI.Services.PlatformServices;
+import Library.UI.Services.WebMenu;
 import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.View.View;
 
@@ -93,6 +93,10 @@ class DomInput {
 		self.on(root, "compositionend", (live, session, event) => {
 			self.isComposing = false;
 			live.takeText(session.host, live.nodeOf(Event_target(event)));
+		});
+		self.on(root, "submit", (live, session, event) => {
+			// Return in a field of a form would load the page again.
+			Event_preventDefault(event);
 		});
 		self.on(root, "focusin", (live, session, event) => {
 			live.followFocus(session.host, live.nodeOf(Event_target(event)));

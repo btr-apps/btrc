@@ -21,6 +21,11 @@ const f64 METER_HIGH = 0.75;
 	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 }
 
+/// Whether the browser says how large a control of this `kind` likes to be.
+@inline @realtime bool controlHasOwnSize(ControlKind kind) {
+	return isDomControl(kind) && kind != ControlKind.WebView || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator;
+}
+
 Element makeElement(string name) {
 	return Document_createElement(Window_document(), name);
 }
@@ -52,6 +57,12 @@ Element makeControl(ControlKind kind) {
 			return scroll;
 		case ControlKind.Grid:
 			return makeBox("div", "n");
+		case ControlKind.Form:
+			return makeBox("form", "n");
+		case ControlKind.Section:
+			return makeBox("fieldset", "n section");
+		case ControlKind.Row:
+			return makeBox("div", "n row");
 		case ControlKind.Surface:
 			return makeBox("section", "n");
 		case ControlKind.Toolbar:
@@ -61,7 +72,7 @@ Element makeControl(ControlKind kind) {
 		case ControlKind.Dialog:
 			return makeBox("dialog", "n");
 		case ControlKind.Label:
-			return makeBox("div", "n label");
+			return makeBox("label", "n label");
 		case ControlKind.Button:
 			Element button = makeBox("button", "n");
 			HTMLInputElement_setType(button, "button");
@@ -104,6 +115,30 @@ Element makeControl(ControlKind kind) {
 /// An icon as a picture of lines in the color of the text around it.
 string iconMarkup(IconKind icon) {
 	return f"<svg viewBox='0 0 16 16' aria-hidden='true'><path d='{iconVectorPath(icon)}'/></svg>";
+}
+
+/// Lets a click on the label of a row of a form go to the control of the row, and a screen reader know that they belong together.
+void joinRow(ViewTree tree, Handle<View> row, @ui Function<Element?(Handle<View>)> elementOf) {
+	Handle<View> label = tree.firstChildOf(row);
+	Handle<View> control = label.isNone ? Handle() : controlFrom(tree, tree.nextSiblingOf(label));
+	Element? text = elementOf(label);
+	Element? used = elementOf(control);
+	if (text != null && used != null && tree.kindOf(label) == ControlKind.Label) {
+		HTMLLabelElement_setHtmlFor(text, Element_id(used));
+	}
+}
+
+/// The first control in `view` and the views after it, or none.
+Handle<View> controlFrom(ViewTree tree, Handle<View> view) {
+	Handle<View> at = view;
+	while (!at.isNone) {
+		Handle<View> found = isDomControl(tree.kindOf(at)) ? at : controlFrom(tree, tree.firstChildOf(at));
+		if (!found.isNone) {
+			return found;
+		}
+		at = tree.nextSiblingOf(at);
+	}
+	return Handle();
 }
 
 void showTitle(ViewTree tree, Handle<View> node, Element button) {
@@ -163,7 +198,7 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 	if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && kind == ControlKind.Button) {
 		showTitle(tree, node, element);
 	}
-	if ((changed & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
+	if ((changed & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window && kind != ControlKind.Row) {
 		string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
 		if (spoken.isEmpty) {
 			Element_removeAttribute(element, "aria-label");

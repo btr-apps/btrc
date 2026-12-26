@@ -1,7 +1,7 @@
 //! DomWindow: the page of a browser as the window of an app.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{DomControls, DomStyle, DomText};
+import Library.UI.Backends.{DomControls, DomLook, DomStyle};
 import Library.UI.ControlCatalog;
 import Library.UI.RawDom;
 import Library.UI.ThemeCatalog;
@@ -29,16 +29,16 @@ class DomWindow {
 		self.edges = makeElement("div");
 		Element_setClassName(self.edges, "edges");
 		Node_appendChild(Document_body(page), self.edges);
-		for query in [DARK_QUERY, FORCED_QUERY, CONTRAST_QUERY] {
+		for query in [DARK_QUERY, FORCED_QUERY, CONTRAST_QUERY, TOUCH_QUERY] {
 			self.themes.push(Window_matchMedia(query));
 		}
 	}
 
-	/// Calls `changed` from now on when the browser may have another size, scale or theme.
-	void watch(@ui Function<void()> changed) {
-		OnEvent call = OnEvent((_event) => {
+	/// Calls `changed` from now on when the browser may have another size, scale or look. Only the size is another one if it gets true.
+	void watch(@ui Function<void(bool)> changed) {
+		OnEvent call = OnEvent((event) => {
 			try {
-				changed();
+				changed(event != null && Event_type(event) == "resize");
 			} catch (IError ignored) {}
 		});
 		self.changed = call;
@@ -92,7 +92,13 @@ class DomWindow {
 	/// Shows the browser's own controls and scroll bars as `theme` wants them.
 	void setTheme(ThemeMode theme) {
 		string scheme = theme == ThemeMode.Light ? "light" : theme == ThemeMode.Dark ? "dark" : "light dark";
-		HTMLElement_setStyle(Document_documentElement(Window_document()), f"color-scheme:{scheme};background:{cssColor(themeColor(theme, Ink.Surface))};color:{cssColor(themeColor(theme, Ink.TextPrimary))};accent-color:{cssColor(themeColor(theme, Ink.Accent))}");
+		Element page = Document_documentElement(Window_document());
+		HTMLElement_setStyle(page, f"color-scheme:{scheme}");
+		if (theme == ThemeMode.HighContrast) {
+			Element_setAttribute(page, "data-contrast", "");
+		} else {
+			Element_removeAttribute(page, "data-contrast");
+		}
 	}
 
 	void show() {

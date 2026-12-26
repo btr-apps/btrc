@@ -1,576 +1,67 @@
-//! WebServices: the clipboard, the menus and the files of a page in a browser.
+//! WebServices: what a browser gives an app besides its page.
 //!
-//! A browser answers later, and gives the clipboard and files only to a page that a person has just clicked or pressed a key in.
+//! It answers later, and gives the clipboard and files only to a page that a person has just clicked or pressed a key in.
 
-import Library.Core.Concurrency.{BlockingQueue, MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
-import Library.UI.Backends.{DomControls, DomStyle};
-import Library.UI.Input.Keymap;
 import Library.UI.RawDom;
-import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.Services.{FilePicker, PickedFile, UIServices, WebFiles, WebMenu, WebPromise};
 
 const string NO_NAMED_CLIPBOARD = "a browser has only one clipboard";
 const string NO_CLIPBOARD = "a browser gives the clipboard only to a page from a safe address, such as one with https";
 const string NO_FOLDERS = "a browser gives an app files, but no folders";
-/// The class of the element of an open menu.
-const string MENU_CLASS = "menu";
-/// How many bytes of a file are in the program's memory at once.
-const f64 PART_OF_FILE = 1048576.0;
 
-/// Waits for a promise of the browser, and stays until then.
-class Awaited implements IKeptByProgram {
-	private const OnResult failed;
-	private const OnResult done;
-	private string error = "";
+class WebServices implements IUIServices {
+	WebServices() {}
 
-	/// Gives `take` the result, or null and why there is none.
-	Awaited(Promised promised, @ui Function<void(Result?, string)> take) {
-		self.failed = OnResult((reason) => {
-			try {
-				string said = reason == null ? "" : Result_toString(reason);
-				@weak(self)?.fail(said);
-			} catch (IError ignored) {}
-		});
-		// This one is called in any case, since the first gives nothing on.
-		self.done = OnResult((value) => {
-			try {
-				take(value, @weak(self).error || "");
-			} catch (IError thrown) {
-				tellConsole(thrown);
-			}
-			try {
-				@weak(self)?.end();
-			} catch (IError ignored) {}
-		});
-		hearResult(self.done, hearError(self.failed, promised));
-	}
-
-	private void fail(string reason) {
-		self.error = reason.isEmpty ? "the browser didn't say why it failed" : reason;
-	}
-
-	private void end() {
-		self.failed.close();
-		self.done.close();
-		MainThread.letGo(self);
-	}
-}
-
-@noThrow void tellConsole(IError error) {
-	try {
-		Console.printError(error.message());
-	} catch (IError ignored) {}
-}
-
-void await(Promised promised, @ui Function<void(Result?, string)> take) {
-	MainThread.keep(Awaited(promised, take));
-}
-
-/// Gives `answer` the text of the clipboard, or null and why it couldn't be read.
-void platformReadClipboard(string? name, @ui Function<void(string?, string)> answer) {
-	Clipboard? board = name == null ? Navigator_clipboard() : null;
-	if (board == null) {
-		answer(null, name == null ? NO_CLIPBOARD : NO_NAMED_CLIPBOARD);
-		return;
-	}
-	await(Clipboard_readText(board), (text, error) => {
-		answer(text == null || error != "" ? null : Result_toString(text), error);
-	});
-}
-
-/// Puts `text` on the clipboard, or nothing for null, and gives `answer` the error, or "".
-void platformWriteClipboard(string? text, string? name, @ui Function<void(string)> answer) {
-	Clipboard? board = name == null ? Navigator_clipboard() : null;
-	if (board == null) {
-		answer(name == null ? NO_CLIPBOARD : NO_NAMED_CLIPBOARD);
-		return;
-	}
-	await(Clipboard_writeText(board, text || ""), (_nothing, error) => {
-		answer(error);
-	});
-}
-
-/// A row of a menu: a command, a menu in the menu, or a line if it has no label.
-struct WebMenuRow {
-	const string id;
-	const string label;
-	const string shortcut;
-	const PlatformMenuPeer? submenu;
-}
-
-/// The rows of a menu, which are made before the menu shows them.
-class PlatformMenuItems {
-	Vector<WebMenuRow> rows = [];
-
-	void addSeparator() {
-		self.rows.push(WebMenuRow("", "", "", null));
-	}
-
-	void addItem(string id, string label, string shortcut, PlatformMenuPeer? submenu) {
-		self.rows.push(WebMenuRow(id, label, shortcut, submenu));
-	}
-}
-
-/// A menu of the page. It's in front of everything while it's open, and closes when a person clicks beside it or presses Escape,
-/// which the browser does. A menu in it stands in its place, below its name.
-class PlatformMenuPeer {
-	const string title;
-	private @ui Function<void(string)>? invokeCb;
-	private @ui Function<(bool, bool)(string)>? stateOf;
-	/// What runs before the menu opens, to give it other rows.
-	@ui Function<void()>? onUpdate = null;
-	private PlatformMenuItems shown = PlatformMenuItems();
-	private Element? open = null;
-	private OnEvent? heard = null;
-	private bool isClosed = false;
-
-	/// `onInvoke` runs what a person chooses. `stateOf` says whether a row can be chosen now, and whether it has a mark.
-	PlatformMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
-		self.title = title;
-		self.invokeCb = onInvoke;
-		self.stateOf = stateOf;
-	}
-
-	i64 nativeItemCount { get => self.shown.rows.length; }
-
-	/// Rows for this menu, with none in them yet.
-	PlatformMenuItems newItems() {
-		return PlatformMenuItems();
-	}
-
-	/// Shows `items` in place of the ones that are in the menu.
-	void show(PlatformMenuItems items) {
-		self.shown = items;
-	}
-
-	bool isSeparatorAt(i64 index) {
-		return index >= 0 && index < self.shown.rows.length && self.shown.rows[index].label.isEmpty;
-	}
-
-	bool triggerNativeItem(string id) {
-		if (self.isClosed || id.isEmpty) {
-			return false;
-		}
-		for row in self.shown.rows {
-			if (row.id == id) {
-				self.choose(id);
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private void choose(string id) {
-		@ui Function<void(string)>? invoke = self.invokeCb;
-		if (invoke != null) {
-			invoke(id);
-		}
-	}
-
-	/// A page has no menu bar: the browser has one of its own.
-	void installAsMainMenu() {}
-
-	/// Opens the menu in `parent`, at a point of the window, or a little beside it so that all of it can be seen.
-	void showAt(Element parent, f64 x, f64 y) {
-		self.hide();
-		@ui Function<void()>? onUpdate = self.onUpdate;
-		if (onUpdate != null) {
-			onUpdate();
-		}
-		if (self.isClosed || self.shown.rows.isEmpty) {
+	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
+		Clipboard? board = name == null ? Navigator_clipboard() : null;
+		if (board == null) {
+			answer(null, name == null ? NO_CLIPBOARD : NO_NAMED_CLIPBOARD);
 			return;
 		}
-		Element menu = makeBox("div", MENU_CLASS, "menu");
-		Element_setAttribute(menu, "popover", "auto");
-		OnEvent heard = OnEvent((event) => {
-			try {
-				if (event != null) {
-					@weak(self)?.hear(event);
-				}
-			} catch (IError thrown) {
-				tellConsole(thrown);
-			}
+		await(Clipboard_readText(board), (text, error) => {
+			answer(text == null || error != "" ? null : Result_toString(text), error);
 		});
-		self.heard = heard;
-		self.open = menu;
-		for type in ["click", "keydown", "toggle"] {
-			listen(heard, menu, type, false);
-		}
-		self.addRows(menu, self.shown.rows);
-		Node_appendChild(parent, menu);
-		HTMLElement_showPopover(menu);
-		f64 left = Math.max(0.0, Math.min(x, Window_innerWidth() - f64(HTMLElement_offsetWidth(menu))));
-		f64 top = Math.max(0.0, Math.min(y, Window_innerHeight() - f64(HTMLElement_offsetHeight(menu))));
-		HTMLElement_setStyle(menu, f"left:{left}px;top:{top}px");
-		self.focusNext(menu, 1);
 	}
 
-	private void addRows(Element menu, Vector<WebMenuRow> rows) {
-		bool isApple = Navigator_platform().startsWith("Mac") || Navigator_platform().startsWith("iP");
-		for row in rows {
-			PlatformMenuPeer? submenu = row.submenu;
-			if (submenu != null) {
-				Element name = makeBox("div", "name", "presentation");
-				Node_setTextContent(name, row.label);
-				Node_appendChild(menu, name);
-				self.addRows(menu, submenu.shown.rows);
-				continue;
-			}
-			if (row.label.isEmpty) {
-				Node_appendChild(menu, makeElement("hr"));
-				continue;
-			}
-			@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
-			var (canRun, isOn) = stateOf == null ? (false, false) : stateOf(row.id);
-			Element button = makeBox("button", isOn ? "on" : "", isOn ? "menuitemcheckbox" : "menuitem");
-			if (isOn) {
-				Element_setAttribute(button, "aria-checked", "true");
-			}
-			HTMLInputElement_setType(button, "button");
-			HTMLInputElement_setValue(button, row.id);
-			HTMLInputElement_setDisabled(button, !canRun);
-			Element_append(button, row.label);
-			KeyChord? keys = row.shortcut.isEmpty ? null : KeyChord.parse(row.shortcut);
-			if (keys != null) {
-				Element shortcut = makeElement("kbd");
-				Node_setTextContent(shortcut, keys.format(isApple));
-				Node_appendChild(button, shortcut);
-			}
-			Node_appendChild(menu, button);
-		}
-	}
-
-	private void hear(Event event) {
-		Element? menu = self.open;
-		if (menu == null) {
+	public void writeClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+		Clipboard? board = name == null ? Navigator_clipboard() : null;
+		if (board == null) {
+			answer(name == null ? NO_CLIPBOARD : NO_NAMED_CLIPBOARD);
 			return;
 		}
-		switch (Event_type(event)) {
-			case "click":
-				Element? target = Event_target(event);
-				Element? button = target == null ? null : Element_closest(target, "button");
-				if (button != null) {
-					string id = HTMLInputElement_value(button);
-					self.hide();
-					self.choose(id);
-				}
-			case "keydown":
-				string key = KeyboardEvent_key(event) || "";
-				if (key == "ArrowDown" || key == "ArrowUp") {
-					Event_preventDefault(event);
-					self.focusNext(menu, key == "ArrowDown" ? 1 : -1);
-				}
-			case "toggle":
-				if (ToggleEvent_newState(event) == "closed") {
-					self.hide();
-				}
-			default:
+		await(Clipboard_writeText(board, text || ""), (_nothing, error) => {
+			answer(error);
+		});
+	}
+
+	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		if (!options.canChooseFiles) {
+			throw PlatformError("FilePicker.open", kind = ErrorKind.Unsupported, detail = NO_FOLDERS);
 		}
+		FileQuestion(options, answer).ask();
 	}
 
-	/// Gives the keys to the next row that can be chosen, or to the one before for a `step` of -1.
-	private void focusNext(Element menu, i64 step) {
-		Element? row = Document_activeElement(Window_document());
-		if (row == null || !Element_matches(row, f".{MENU_CLASS} button")) {
-			row = null;
-		}
-		for (i64 tries = 0; tries <= self.shown.rows.length; tries += 1) {
-			if (row != null) {
-				row = step > 0 ? Element_nextElementSibling(row) : Element_previousElementSibling(row);
-			}
-			row = row || (step > 0 ? Element_firstElementChild(menu) : Element_lastElementChild(menu));
-			if (row == null || Element_matches(row, "button:enabled")) {
-				break;
-			}
-		}
-		if (row != null) {
-			HTMLElement_focus(row);
-		}
+	/// The browser downloads what `write` writes. It asks for the place itself, or takes the folder that the person has chosen for all
+	/// downloads, and doesn't tell the page.
+	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+		string name = options.defaultFileName.isEmpty ? "download" : options.defaultFileName;
+		PickedFile file = PickedFile(name, WebDownload(name));
+		write(file).whenDone((run) => {
+			answer(run.error == "" ? file : null, run.error);
+		});
 	}
 
-	@noThrow private void hide() {
-		Element? menu = self.open;
-		OnEvent? heard = self.heard;
-		self.open = null;
-		self.heard = null;
-		heard?.close();
-		try {
-			if (menu != null) {
-				// The keys go back to where they were.
-				HTMLElement_hidePopover(menu);
-				Element_remove(menu);
-			}
-		} catch (IError ignored) {}
+	/// A page can't open a file again without asking.
+	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
+		answer([]);
 	}
 
-	@closes @noThrow void close() {
-		self.isClosed = true;
-		self.hide();
-		self.invokeCb = null;
-		self.stateOf = null;
-		self.onUpdate = null;
-	}
-}
-
-/// The content of a file that a person has chosen in the browser.
-class WebFile implements IPickedContent {
-	private const Blob bytes;
-
-	WebFile(Blob bytes) {
-		self.bytes = bytes;
+	public IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		return WebMenu(title, onInvoke, stateOf);
 	}
 
-	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
-		Run run = Run();
-		f64 size = Blob_size(self.bytes);
-		f64 end = length == null ? size : Math.min(size, f64(offset) + f64(length));
-		BlockingQueue<@send Function<void(const MemoryRange<u8>)>> taker = BlockingQueue<@send Function<void(const MemoryRange<u8>)>>();
-		taker.tryPush(take);
-		readPart(self.bytes, f64(offset), end, taker, run, done);
-		return run;
-	}
-
-	/// A page can't change a file that is there. What it writes is a download.
-	public Run write(@send Function<const MemoryRange<u8>?()> _next, @ui Function<void()> _done) {
-		Run run = Run();
-		run.end("a browser doesn't let a page write into a file that a person has opened");
-		return run;
-	}
-
-	public string? keep() {
+	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
 		return null;
 	}
-}
-
-/// A part of a file to write, or null after the last one, and the function that gives the next.
-class GivenPart {
-	const MemoryRange<u8>? part;
-	const @send Function<const MemoryRange<u8>?()> next;
-
-	GivenPart(const MemoryRange<u8>? part, @send Function<const MemoryRange<u8>?()> next) {
-		self.part = part;
-		self.next = next;
-	}
-}
-
-/// Gives the function in `taker` the bytes from `at` to `end`, one part after the other, and then ends `run`. The function works in a
-/// job, as on every system, and waits in `taker` for the next part.
-void readPart(Blob bytes, f64 at, f64 end, BlockingQueue<@send Function<void(const MemoryRange<u8>)>> taker, Run run, @ui Function<void()> done) {
-	if (run.isDone) {
-		return;
-	}
-	if (at >= end) {
-		run.end(run.use(done));
-		return;
-	}
-	f64 next = Math.min(end, at + PART_OF_FILE);
-	await(Blob_arrayBuffer(Blob_slice(bytes, at, next)), (part, error) => {
-		if (part == null || error != "") {
-			run.end(error);
-			return;
-		}
-		const MemoryRange<u8> got = Result_valueOf(part).toBytes();
-		Run.start<bool>(() => {
-			@send Function<void(const MemoryRange<u8>)>? take = taker.tryPop();
-			if (take != null) {
-				take(got);
-				taker.tryPush(take);
-			}
-			return true;
-		}, (_isTaken) => {
-			readPart(bytes, next, end, taker, run, done);
-		}).whenDone((taken) => {
-			if (taken.error != "") {
-				run.end(taken.error, taken.isCanceled);
-			}
-		});
-	});
-}
-
-/// A file that the browser downloads each time when it's written.
-class WebDownload implements IPickedContent {
-	private const string name;
-	/// What was written last.
-	private Blob? bytes = null;
-	/// The address of the last download, which has the bytes until there is another one.
-	private string address = "";
-
-	WebDownload(string name) {
-		self.name = name;
-	}
-
-	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
-		Blob? bytes = self.bytes;
-		if (bytes == null) {
-			Run none = Run();
-			none.end("nothing was written yet");
-			return none;
-		}
-		return WebFile(bytes).read(offset, length, take, done);
-	}
-
-	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
-		Run run = Run();
-		self.addPart(Array_constructor(), next, run, done);
-		return run;
-	}
-
-	/// Asks `next` for a part in a job and adds it to `parts`, until there is none. Then the browser downloads them.
-	private void addPart(Array parts, @send Function<const MemoryRange<u8>?()> next, Run run, @ui Function<void()> done) {
-		WebDownload file = self;
-		Run.start<GivenPart>(() => {
-			const MemoryRange<u8>? part = next();
-			return GivenPart(part == null ? null : part.clone(), next);
-		}, (given) => {
-			const MemoryRange<u8>? part = given.part;
-			if (part != null) {
-				// A `Blob` is in the browser's memory, not in the program's.
-				Array_push(parts, Blob_constructor(Array_of(part.clone())));
-				file.addPart(parts, given.next, run, done);
-				return;
-			}
-			Blob all = Blob_constructor(parts);
-			file.bytes = all;
-			file.download(all);
-			run.end(run.use(done));
-		}).whenDone((asked) => {
-			if (asked.error != "") {
-				run.end(asked.error, asked.isCanceled);
-			}
-		});
-	}
-
-	private void download(Blob all) {
-		if (!self.address.isEmpty) {
-			URL_revokeObjectURL(self.address);
-		}
-		self.address = URL_createObjectURL(all);
-		Element link = makeElement("a");
-		HTMLAnchorElement_setHref(link, self.address);
-		HTMLAnchorElement_setDownload(link, self.name);
-		HTMLElement_click(link);
-	}
-
-	public string? keep() {
-		return null;
-	}
-}
-
-/// The browser's question which files to open, which stays until the person has answered.
-class FileQuestion implements IKeptByProgram {
-	private const Element input = makeElement("input");
-	private const OnEvent answered;
-
-	FileQuestion(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-		self.answered = OnEvent((_event) => {
-			FileQuestion? asked = @weak(self);
-			try {
-				if (asked != null) {
-					answer(asked.files());
-				}
-			} catch (IError thrown) {
-				tellConsole(thrown);
-			}
-			try {
-				asked?.end();
-			} catch (IError ignored) {}
-		});
-		HTMLInputElement_setType(self.input, "file");
-		HTMLInputElement_setMultiple(self.input, options.allowsMultipleSelection);
-		Vector<string> endings = [];
-		for extension in options.allowedExtensions {
-			endings.push("." + extension);
-		}
-		HTMLInputElement_setAccept(self.input, string.join(endings, ","));
-		for type in ["change", "cancel"] {
-			listen(self.answered, self.input, type, false);
-		}
-	}
-
-	void ask() {
-		MainThread.keep(self);
-		HTMLElement_click(self.input);
-	}
-
-	private Vector<PickedFile> files() {
-		Vector<PickedFile> found = [];
-		FileList? chosen = HTMLInputElement_files(self.input);
-		for (u32 i = 0; chosen != null && i < FileList_length(chosen); i += 1) {
-			Blob? file = FileList_item(chosen, i);
-			if (file != null) {
-				found.push(PickedFile(Blob_name(file) || "", WebFile(file), i64(Blob_size(file))));
-			}
-		}
-		return found;
-	}
-
-	private void end() {
-		self.answered.close();
-		MainThread.letGo(self);
-	}
-}
-
-/// Asks which files to open, and returns. `answer` gets them later, or none if the person didn't choose any.
-void platformAskOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-	if (!options.canChooseFiles) {
-		throw PlatformError("FilePicker.open", kind = ErrorKind.Unsupported, detail = NO_FOLDERS);
-	}
-	FileQuestion(options, answer).ask();
-}
-
-/// Lets `write` write the file, which the browser then downloads: it asks for the place itself, or takes the folder that the person has
-/// chosen for all downloads, and doesn't tell the page. `answer` gets the file, or null and the error.
-void platformAskSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
-	string name = options.defaultFileName.isEmpty ? "download" : options.defaultFileName;
-	PickedFile file = PickedFile(name, WebDownload(name));
-	write(file).whenDone((run) => {
-		answer(run.error == "" ? file : null, run.error);
-	});
-}
-
-/// A page can't open a file again without asking.
-void platformReopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
-	answer([]);
-}
-
-(bool, Vector<string>) platformProbeOpen(FilePickerOptions _options) {
-	return (false, Vector<string>());
-}
-
-(bool, string?) platformProbeSave(FilePickerOptions _options) {
-	return (false, null);
-}
-
-/// A page has no place outside of it, so this only keeps what the app says.
-class PlatformTrayPeer {
-	string nativeTitle;
-	string nativeTooltip;
-	private string icon;
-	bool hasNativeMenu = false;
-
-	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
-		self.nativeTitle = title;
-		self.nativeTooltip = tooltip;
-		self.icon = symbolIcon;
-	}
-
-	bool hasNativeIcon { get => !self.icon.isEmpty; }
-
-	void setTitle(string title) {
-		self.nativeTitle = title;
-	}
-
-	void setTooltip(string tooltip) {
-		self.nativeTooltip = tooltip;
-	}
-
-	void setSymbolIcon(string symbol) {
-		self.icon = symbol;
-	}
-
-	void setMenu(PlatformMenuPeer? menu) {
-		self.hasNativeMenu = menu != null;
-	}
-
-	@closes @noThrow void close() {}
 }

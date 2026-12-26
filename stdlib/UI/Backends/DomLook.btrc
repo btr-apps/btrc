@@ -1,0 +1,146 @@
+//! DomLook: how things look in this browser: its colors, the sizes of its texts, and how a form is laid out.
+//!
+//! A browser has colors of its own, which follow what the person has chosen, but no look for the settings of an app. That is taken
+//! from the system that it runs on.
+
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Backends.{DomControls, DomStyle};
+import Library.UI.Layout.{FormLook, LayoutAlign};
+import Library.UI.RawDom;
+import Library.UI.ThemeCatalog;
+
+/// Whether the person points with a finger.
+const string TOUCH_QUERY = "(pointer:coarse)";
+/// The text size that a browser has unless a person chooses another one, and that of Safari on a phone, whose sheet takes it from there.
+const f64 USUAL_TEXT = 16.0;
+const f64 USUAL_TEXT_OF_PHONE = 17.0;
+
+/// Whether the browser runs on a system of Apple's.
+bool isAppleSystem() {
+	string system = Navigator_platform();
+	return system.startsWith("Mac") || system.startsWith("iP");
+}
+
+class DomLook {
+	const bool isApple = isAppleSystem();
+	bool isTouch { get; private set; } = false;
+	/// How much larger than usual a person has the text of all pages.
+	f64 textScale { get; private set; } = 1.0;
+	/// One element for each `Ink`, which has it as its color.
+	private Vector<Element> samples = [];
+	private Vector<Color> colors = [];
+
+	DomLook(Element hidden) {
+		for (i64 ink = 0; ink < INK_COUNT; ink += 1) {
+			Element sample = makeElement("i");
+			HTMLElement_setStyle(sample, f"color:{cssInk(Ink(u8(ink)))}");
+			Node_appendChild(hidden, sample);
+			self.samples.push(sample);
+		}
+		self.follow();
+	}
+
+	/// Reads how the person points and how large they have the text, and returns whether one of them is another than before.
+	bool follow() {
+		bool isTouch = MediaQueryList_matches(Window_matchMedia(TOUCH_QUERY));
+		f64 usual = isTouch && self.isApple ? USUAL_TEXT_OF_PHONE : USUAL_TEXT;
+		CSSStyleDeclaration style = Window_getComputedStyle(Document_documentElement(Window_document()));
+		f64 scale = (pixelsIn(CSSStyleDeclaration_getPropertyValue(style, "font-size")) || usual) / usual;
+		if (!(scale > 0.0)) {
+			scale = 1.0;
+		}
+		bool isOther = isTouch != self.isTouch || scale != self.textScale;
+		self.isTouch = isTouch;
+		self.textScale = scale;
+		return isOther;
+	}
+
+	/// The browser's color for `ink`.
+	Color colorOf(Ink ink) {
+		if (self.colors.isEmpty) {
+			for sample in self.samples {
+				self.colors.push(colorIn(CSSStyleDeclaration_getPropertyValue(Window_getComputedStyle(sample), "color")));
+			}
+		}
+		return self.colors[i64(ink)];
+	}
+
+	/// Whether the browser has other colors than those that were read. It has them after another theme, and when the person has changed
+	/// the colors of the system.
+	bool hasOtherColors() {
+		if (self.colors.isEmpty) {
+			return false;
+		}
+		Vector<Color> before = self.colors;
+		self.colors = [];
+		for (i64 ink = 0; ink < INK_COUNT; ink += 1) {
+			if (self.colorOf(Ink(u8(ink))) != before[ink]) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// How high `font` is in pixels of the page.
+	f64 sizeOf(TextFont font) {
+		Font? role = font.role;
+		return (role == null ? font.size : self.sizeOfRole(role)) * self.textScale;
+	}
+
+	/// The sizes that the texts of the system have: iOS, Android, macOS, and at last Windows and the desktops of Linux.
+	private f64 sizeOfRole(Font role) {
+		bool isApple = self.isApple;
+		bool isTouch = self.isTouch;
+		switch (role) {
+			case Font.Caption:
+				return isApple && !isTouch ? 11.0 : 12.0;
+			case Font.Body, Font.Headline:
+				return isTouch ? (isApple ? 17.0 : 16.0) : isApple ? 13.0 : 14.0;
+			case Font.Subheadline:
+				return isTouch ? (isApple ? 15.0 : 14.0) : isApple ? 12.0 : 13.0;
+			case Font.Title:
+				return isTouch ? 22.0 : isApple ? 17.0 : 20.0;
+			case Font.LargeTitle:
+				return isTouch ? (isApple ? 34.0 : 32.0) : isApple ? 26.0 : 28.0;
+		}
+	}
+
+	/// Cards on a ground of their own, in the middle of a wide window. With a finger everything is larger, and a button fills its row.
+	FormLook form {
+		get {
+			if (self.isTouch) {
+				return FormLook(Insets.uniform(16.0), self.isApple ? 44.0 : 52.0, Insets.symmetric(16.0, 6.0), headingFont = Font.Subheadline, headingInk = Ink.TextSecondary, headingInset = 16.0, stacksBelow = 480.0);
+			}
+			return FormLook(Insets.uniform(24.0), 40.0, Insets.symmetric(14.0, 6.0), mostWidth = 640.0, sectionGap = 24.0, headingInset = 2.0, controlShare = 0.5, stacksBelow = 400.0, buttonAlign = LayoutAlign.End);
+		}
+	}
+}
+
+/// The color that a browser writes as `rgb(12, 92, 214)`, `rgba(0, 0, 0, 0.5)` or `color(srgb 0.1 0.2 0.3 / 0.5)`.
+Color colorIn(string text) {
+	i64 open = text.indexOf("(");
+	bool isShare = text.startsWith("color(");
+	Vector<f64> parts = [];
+	for word in text.slice(open + 1, Math.max(open + 1, text.length - 1)).replace(",", " ").split(" ") {
+		f64? part = word.parseF64();
+		if (part != null) {
+			parts.push(part);
+		}
+	}
+	if (parts.length < 3) {
+		throw PlatformError("CSSStyleDeclaration.getPropertyValue", kind = ErrorKind.Unsupported, detail = f"a color is written as '{text}'");
+	}
+	f64 whole = isShare ? 255.0 : 1.0;
+	f64 alpha = parts.length > 3 ? parts[3] : 1.0;
+	return Color(byteOf(parts[0] * whole), byteOf(parts[1] * whole), byteOf(parts[2] * whole), byteOf(alpha * 255.0));
+}
+
+u8 byteOf(f64 value) {
+	return u8(Math.round(Math.clamp(value, 0.0, 255.0)));
+}
+
+/// The number in a length such as `12.5px`, or null if there is none.
+f64? pixelsIn(string length) {
+	return length.endsWith("px") ? length.slice(0, length.length - 2).parseF64() : null;
+}

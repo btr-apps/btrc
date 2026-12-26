@@ -69,7 +69,7 @@ void main() {
 					session.tree.setPlaceholder(field, text);
 					session.tree.setOptions(picker, [text]);
 					session.sync();
-					Console.print(f"it shows {shown(be.nativeTextOf(field) || "")}");
+					Console.print(f"it shows {shown(be.shown.textOf(field) || "")}");
 					be.typeText(field, text);
 				}
 			} finally { session.close(); }
