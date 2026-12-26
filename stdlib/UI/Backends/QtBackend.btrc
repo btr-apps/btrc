@@ -54,6 +54,8 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 	/// How much room a scroll bar takes beside the content.
 	private f64 barRoom;
 	private bool isResizing = false;
+	/// What the desktop shows its windows in. A test can ask for another mode here.
+	private ThemeMode desktop;
 	public bool isClosed { get; private set; } = false;
 
 	/// Opens a window whose content is `width` by `height` points large.
@@ -73,6 +75,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		self.filter = QtFilter(qt);
 		self.scale = window.scale;
 		self.barRoom = barRoomOf(window.whole);
+		self.desktop = theme;
 		self.filter.backend = self;
 		self.controls.onSegment = (peer, index) => {
 			@weak(self)?.takeChoice(peer.node, index);
@@ -168,12 +171,13 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		ThemeMode theme = desktopTheme(self.qt);
-		if (theme != self.colors.mode) {
+		if (theme != self.desktop) {
+			self.desktop = theme;
 			self.answer((live) => {
 				live.dispatchEvent(UISyntheticEvent.SetTheme(theme));
 			});
 		}
-		self.colors.change(theme);
+		self.colors.change(self.colors.mode);
 		f64 barRoom = barRoomOf(self.window.whole);
 		if (isFont || barRoom != self.barRoom) {
 			self.barRoom = barRoom;
@@ -365,6 +369,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	/// Plasma's switch for animations is the time that they take, which is 0 without them.
 	public bool reducesMotion { get => animationsAreOff(self.qt, self.window.whole); }
+	public bool hasHighContrast { get => desktopTheme(self.qt) == ThemeMode.HighContrast; }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.of(ink);
@@ -385,6 +390,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		bool isDark = mode == ThemeMode.Dark;
 		if (hints != null && mode != ThemeMode.HighContrast && (hints.colorScheme() == QtColorScheme.Dark) != isDark) {
 			hints.setColorScheme(isDark ? QtColorScheme.Dark : QtColorScheme.Light);
+			self.desktop = desktopTheme(self.qt);
 		}
 		self.dressWindow();
 		self.dressAll();

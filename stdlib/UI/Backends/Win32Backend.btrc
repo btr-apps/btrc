@@ -720,6 +720,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 
 	/// Whether the person has switched the animations of Windows off.
 	public bool reducesMotion { get => self.program.choices.reducesMotion; }
+	public bool hasHighContrast { get => self.program.choices.theme == ThemeMode.HighContrast; }
 
 	/// As in the settings of Windows 11, where each row is a card.
 	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(16.0, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }
