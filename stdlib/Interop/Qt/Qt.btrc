@@ -137,6 +137,8 @@ public class Qt {
 	/// The first error since the last function that the program called.
 	private IError? error = null;
 	private bool isAsked = false;
+	/// The objects that Qt has ended, whose handlers are still there.
+	private const Vector<QtLife> over = [];
 	/// Room for one word.
 	private const u64 spot;
 	/// What `QApplication.make` wants as the arguments of the program: only its name, for the rest of its life.
@@ -244,6 +246,7 @@ public class Qt {
 				return;
 			}
 			self.isAsked = false;
+			self.letGo();
 			self.lives.look();
 			if (self.error != null) {
 				// Nothing of the program has asked for it since, so it's the loop that has to end.
@@ -355,6 +358,17 @@ public class Qt {
 		return self.textIn(self.memory.word(address + 8), i64(self.memory.word(address + 16)));
 	}
 
+	/// The texts in the `QList<QString>` at an address.
+	public Vector<string> textsAt(u64 address) {
+		u64 first = self.memory.word(address + 8);
+		i64 length = i64(self.memory.word(address + 16));
+		Vector<string> found = Vector<string>(length);
+		for (i64 i = 0; i < length; i += 1) {
+			found.push(self.textAt(first + u64(i) * 24));
+		}
+		return found;
+	}
+
 	private string textIn(u64 address, i64 length) {
 		if (length == 0) {
 			return "";
@@ -420,12 +434,22 @@ public class Qt {
 		}
 	}
 
+	/// Qt ends the object. Its other handlers of `destroyed` come after this one, so all of them are let go a little later.
 	private void forget(QtLife life) {
 		life.isEnding = true;
-		for number in life.connections {
-			self.handlers.remove(number);
+		self.over.push(life);
+		self.ask();
+	}
+
+	private void letGo() {
+		Vector<QtLife> over = self.over.slice(0, self.over.length);
+		self.over.clear();
+		for life in over {
+			for number in life.connections {
+				self.handlers.remove(number);
+			}
+			life.connections.clear();
 		}
-		life.connections.clear();
 	}
 
 	/// The address of a function of the program that C++ can call: the one that `name` has, or a new one. `make` gives that with what

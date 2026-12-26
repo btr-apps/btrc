@@ -209,8 +209,15 @@ public class CxxQuestions {
 		string? types = symbol.types;
 		Vector<CxxFunction> open = named.filter((each) => each.access == CxxAccess.Public);
 		Vector<CxxFunction> fitting = types == null ? (open.isEmpty ? named : open) : named.filter((each) => each.signature == types);
-		// Two functions with the same parameters differ in `const`, and the one for a constant object is for every object.
-		Vector<CxxFunction> best = fitting.length > 1 && fitting.filter((each) => each.signature != fitting[0].signature).isEmpty ? fitting.filter((each) => each.isConst) : fitting;
+		Vector<CxxFunction> best = fitting;
+		if (fitting.length > 1 && fitting.filter((each) => each.signature != fitting[0].signature).isEmpty) {
+			// They differ in `const`, and the one for a constant object is for every object. Or one takes the object away from its caller with
+			// `&&`, which nothing in btrc allows.
+			best = fitting.filter((each) => each.isConst);
+			if (best.isEmpty) {
+				best = fitting.filter((each) => each.parameters.filter((one) => one.type.contains("&&")).isEmpty);
+			}
+		}
 		if (best.length != 1) {
 			string all = string.join((open.isEmpty ? named : open).map<string>((each) => f"{each.name}({each.signature})"), ", ");
 			throw FormatError(f"'{symbol.text}' has to say which function it is: {all}");
@@ -394,7 +401,8 @@ public class CxxQuestions {
 			for line in known.lines {
 				lines.push(line);
 			}
-			lines.push(f"virtual void btrcKey();\n\};\nvoid Btrc_{known.number}::btrcKey() \{\}");
+			// Where the library alone may end an object, C++ allows a destructor only as long as nobody writes it.
+			lines.push(f"virtual void btrcKey();\n{known.made.hasPrivateEnd ? f"~Btrc_{known.number}();\n" : ""}\};\nvoid Btrc_{known.number}::btrcKey() \{\}");
 		}
 		lines.push("extern \"C\" {");
 		string version = self.oneOf("cxx_version");

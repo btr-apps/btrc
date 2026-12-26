@@ -13,10 +13,11 @@ syntax include_system;
 @syntax("#include \"{name}\"")
 syntax include_own;
 
-// What the compiler gets beside the file, and what the preprocessor gets too. Qt marks its signals with a macro that a tool may define.
+// What the compiler gets beside the file, and what the preprocessor gets too. Qt marks its signals with a macro that a tool may define. The
+// others say that this is the library itself: a function that has moved into the headers is still in the library then, for older programs.
 @syntax("-std=c++17", "-fPIC", "-O0", "-w")
 syntax cxx_flags;
-@syntax("-DQT_ANNOTATE_ACCESS_SPECIFIER(x)=x")
+@syntax("-DQT_ANNOTATE_ACCESS_SPECIFIER(x)=x", "-DQT_BUILD_CORE_LIB", "-DQT_BUILD_GUI_LIB", "-DQT_BUILD_WIDGETS_LIB")
 syntax cxx_marks;
 
 // How the names of the folders with its headers begin, where a system has them among its own.
@@ -47,6 +48,9 @@ syntax cxx_moved;
 // The class of texts, and the template of sets of values of an enum.
 @syntax("QString")
 syntax cxx_text;
+// The templates of lists. One with texts has the address of the first after 8 bytes and their number after 16.
+@syntax("QList")
+syntax cxx_lists;
 @syntax("QFlags")
 syntax cxx_sets;
 // The templates of classes with one number in them, which is their first type.
@@ -70,7 +74,7 @@ syntax cxx_library;
 syntax cxx_address;
 
 // What the support package relies on. The C++ compiler refuses headers for which it isn't so.
-@syntax("sizeof(QString) == 24", "sizeof(QObject) == 16", "sizeof(QEvent) == 16", "sizeof(QMetaObject::Connection) == 8",
+@syntax("sizeof(QString) == 24", "sizeof(QList<QString>) == 24", "sizeof(QObject) == 16", "sizeof(QEvent) == 16", "sizeof(QMetaObject::Connection) == 8",
 	"[] { struct Seen : QEvent { static constexpr long at() { return offsetof(Seen, t); } }; return Seen::at(); }() == 8",
 	"[] { struct Seen : QObject { static constexpr long at() { return offsetof(Seen, d_ptr); } }; return Seen::at(); }() == 8",
 	"offsetof(QObjectData, parent) == 16", "offsetof(QtSharedPointer::ExternalRefCountData, strongref) == 4",

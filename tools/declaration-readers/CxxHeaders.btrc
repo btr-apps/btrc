@@ -60,6 +60,8 @@ public class CxxClass {
 	public bool hasOtherFields = false;
 	/// Whether no class can have it as its base.
 	public bool isFinal = false;
+	/// Whether only the library may end its objects.
+	public bool hasPrivateEnd = false;
 
 	public CxxClass(string name) {
 		self.name = name;
@@ -418,6 +420,8 @@ public class CxxHeaders {
 		i64 open = self.parametersOf(start, end);
 		if (open > 0 && access != CxxAccess.Private) {
 			self.function(prefix, owner, access, isSignal, start, open, end);
+		} else if (open > 1 && owner != null) {
+			owner.hasPrivateEnd = owner.hasPrivateEnd || self.words[open - 2] == "~";
 		} else if (open == 0 && owner != null) {
 			self.field(owner, start, end);
 		}

@@ -108,7 +108,7 @@ public class CxxPackage {
 		string version = self.answers.word("btrcV0");
 		string support = self.only("cxx_support");
 		string from = f"the headers of version {version}";
-		string start = f"//! The classes of a C++ library that this package uses. `btrc-build bind` wrote this file from {from}.\n\nimport {self.module}.Raw;\nimport {support}.\{Qt, QtMemory, QtObject, QtTables, QtValue\};\n\n/// The version of the library that this package was made with. An older one may lack what it calls.\npublic const string BOUND_VERSION = \"{version}\";\n\n";
+		string start = f"//! The classes of a C++ library that this package uses. `btrc-build bind` wrote this file from {from}.\n\nimport {self.module}.Raw;\nimport {support}.\{Qt, QtMemory, QtObject, QtTables, QtValue\};\n\n/// The version of the library that this package was made with. An older one may lack what it calls.\nconst string BOUND_VERSION = \"{version}\";\n\n/// Opens the libraries of these classes and gets Qt ready for them, before the first one is made. It's an error if this computer has an\n/// older Qt, or not all of it.\npublic Qt startQt() \{\n\tif (Qt.isThere() && !RawLibrary.isLoaded()) \{\n\t\tthrow StateError(\"this computer has Qt 6, but not all of the libraries that this program needs\");\n\t\}\n\treturn Qt.start(BOUND_VERSION);\n\}\n\n";
 		Vector<string> declared = [f"# `btrc-build bind` wrote this file from {from}. Don't edit it."];
 		for name, text in self.forms.records {
 			declared.push(f"{nameOf(name)} = {JSON.stringify(JSONValue.Text(text))}");
@@ -215,6 +215,7 @@ public class CxxPackage {
 			case CxxFormKind.Number: return f"{qt}.memory.at({address}, {self.forms.sizeOf(form.name)}).{form.name}(0)";
 			case CxxFormKind.Enum: return f"{form.btrc}({qt}.memory.number({address}))";
 			case CxxFormKind.Text: return f"{qt}.textAt({address})";
+			case CxxFormKind.Texts: return f"{qt}.textsAt({address})";
 			case CxxFormKind.Object: return self.objectAt(form, qt, f"{qt}.memory.word({address})");
 			case CxxFormKind.Value: return self.objectAt(form, qt, form.canBeNull ? f"{qt}.memory.word({address})" : address);
 			case CxxFormKind.Record:
@@ -393,6 +394,7 @@ public class CxxPackage {
 			case CxxFormKind.Number, CxxFormKind.Flag: return ["return answer;"];
 			case CxxFormKind.Enum: return [f"return {form.btrc}(answer);"];
 			case CxxFormKind.Text: return [form.isAddress ? f"return {qt}.textAt(answer);" : f"return {qt}.takenText(answer.w0, answer.w1, answer.w2);"];
+			case CxxFormKind.Texts: return [f"return {qt}.textsAt(answer);"];
 			case CxxFormKind.Record: return [form.isAddress ? f"return {self.valueAt(form, qt, "answer")};" : "return answer;"];
 			case CxxFormKind.Object: return [f"return {self.objectAt(form, qt, "answer")};"];
 			default:
@@ -437,6 +439,11 @@ public class CxxPackage {
 				if (each.function.isSignal || each.function.isStatic || chosen.function.isStatic || self.typesOf(each) != self.typesOf(chosen)) {
 					throw FormatError(f"'{chosen.symbol.text}' has the name of '{each.symbol.text}', which its class has from '{at}': give it another one with 'as'");
 				}
+				if (!each.symbol.isReplaced) {
+					// btrc would let a class replace the first one too, which C++ would never call.
+					string help = chosen.symbol.isReplaced ? f"write 'override {each.symbol.text}', which is for all classes that extend '{at}'" : (self.answers.place(each.number).slot >= 0 ? f"leave it out, since '{each.symbol.text}' already calls the one of the object's own class" : "give it another name with 'as'");
+					throw FormatError(f"'{chosen.symbol.text}' is the function '{each.symbol.text}' again: {help}");
+				}
 				return true;
 			}
 			at = self.baseOf(at);
@@ -476,7 +483,12 @@ public class CxxPackage {
 		given.extend(call.given);
 		string arguments = string.join(given, ", ");
 		string direct = f"{raw}({arguments})";
-		self.line(f"{indent}/// `{function.name}({string.join(function.parameters.map<string>((each) => f"{each.type} {each.name}".trim().replace(" ::", "::").replace(":: ", "::")), ", ")})`.{chosen.symbol.isReplaced ? " A class that extends this one can have its own." : ""}");
+		string help = chosen.symbol.isReplaced ? " A class that extends this one can have its own." : (isOne && function.isVirtual ? f" For a class with its own, `symbols` has to say `override {chosen.symbol.text}`." : "");
+		self.line(f"{indent}/// `{function.name}({string.join(function.parameters.map<string>((each) => f"{each.type} {each.name}".trim().replace(" ::", "::").replace(":: ", "::")), ", ")})`.{help}");
+		if (isOne && !chosen.symbol.isReplaced) {
+			// C++ would never call one that a class of the program puts in its place, and so btrc refuses that.
+			self.line(f"{indent}@inline");
+		}
 		self.line(f"{indent}public {isOne || owner == null ? "" : "static "}{owner != null && self.isAgain(chosen, name) ? "override " : ""}{self.resultType(form)} {name}({string.join(declared, ", ")}) \{");
 		for each in call.before {
 			self.line(f"{indent}\t{each}");
@@ -503,7 +515,7 @@ public class CxxPackage {
 	private void field(CxxSymbol symbol, CxxUse use) {
 		CxxForm form = self.forms.of(use);
 		string value = self.valueAt(form, "self.qt", f"self.address + {self.answers.field(use.number)}");
-		self.line(f"\t/// The field `{symbol.member}` of C++.\n\tpublic {self.resultType(form)} {symbol.alias == "" ? symbol.member : symbol.alias}() \{\n\t\treturn {value};\n\t\}\n");
+		self.line(f"\t/// The field `{symbol.member}` of C++.\n\t@inline\n\tpublic {self.resultType(form)} {symbol.alias == "" ? symbol.member : symbol.alias}() \{\n\t\treturn {value};\n\t\}\n");
 	}
 
 	private void signal(CxxChosen chosen) {
@@ -683,6 +695,7 @@ public class CxxPackage {
 				if (form.isAddress) {
 					return f"qt.textAt({word})";
 				}
+			case CxxFormKind.Texts: return f"qt.textsAt({word})";
 			case CxxFormKind.Record, CxxFormKind.Object, CxxFormKind.Value:
 				if (form.isAddress) {
 					return form.kind == CxxFormKind.Record ? self.valueAt(form, "qt", word) : self.objectAt(form, "qt", word);

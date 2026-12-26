@@ -5,6 +5,8 @@ import Library.Core.Bytes.ASCII;
 
 public enum CxxFormKind {
 	Nothing, Number, Flag, Enum, Text, Letters,
+	/// A list of texts, which btrc only reads.
+	Texts,
 	/// A pointer or a reference to an object that knows when it ends, such as a QObject.
 	Object,
 	/// Any other class whose objects have an address: a pointer, a reference, or a copy.
@@ -147,6 +149,13 @@ public class CxxForms {
 		}
 		if (self.wanted.words("cxx_text").has(plain)) {
 			return canBeNull ? self.unknown(type) : CxxForm(CxxFormKind.Text, isAddress ? f"const {plain} *" : plain, "string", plain, isAddress, false, type.text);
+		}
+		for list in self.wanted.words("cxx_lists") {
+			for text in self.wanted.words("cxx_text") {
+				if (plain == f"{list}<{text}>" && isAddress && type.isToConst && !canBeNull) {
+					return CxxForm(CxxFormKind.Texts, "uint64_t", "Vector<string>", plain, true, false, type.text);
+				}
+			}
 		}
 		for each in self.wanted.words("cxx_sets") {
 			if (plain.startsWith(f"{each}<") && depth == 0) {
