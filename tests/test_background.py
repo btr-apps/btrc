@@ -10,11 +10,14 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Core.Concurrency.{JobQueue, Task};
 import Library.Core.Reactive.{Background, Bindings};
 import Library.Core.Time.Clock;
-import Library.System.File;
 
 class Model {
 	public Background<string> note = Background("");
 	public Model() {}
+}
+
+string missing() {
+	throw StateError("there is no such note");
 }
 
 void main() {
@@ -43,7 +46,7 @@ void main() {
 	first.whenDone((run) => { Console.print(f"ended '{run.error}'"); });
 	while (!first.isDone) { MainThread.waitForValues(1000000000); }
 	bindings.runChanged();
-	Run second = model.note.run(() => File.readText("/no/such/file"));
+	Run second = model.note.run(() => missing());
 	while (!second.isDone) { MainThread.waitForValues(1000000000); }
 	bindings.runChanged();
 	Run slow = model.note.run(() => { Clock.sleepMillis(50); return "slow"; });
@@ -271,7 +274,7 @@ class BackgroundWork(test_stdlib_ui.UiProgram):
             "done text of x.txt",
             "ended ''",
             "shows 'text of x.txt' false ''",
-            "shows 'text of x.txt' false 'open '/no/such/file': no such file or directory (code 2)'",
+            "shows 'text of x.txt' false 'there is no such note'",
             "true 'newer work has replaced this'",
             "shows 'fast' false ''",
             "true 'nobody needs the result any more'",

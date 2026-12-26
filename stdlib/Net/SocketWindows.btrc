@@ -344,7 +344,8 @@ class PlatformRawSocket {
 	}
 
 	/// Windows asks a port that refuses a connection two more times, which takes two seconds. Nothing gets lost on the way to a port of
-	/// this computer, so one answer is enough there. A Windows from before 2017 doesn't know the option and takes its two seconds.
+	/// this computer, so one answer is enough on the loopback addresses. All others keep Windows' three tries. A Windows from before
+	/// 2017 doesn't know the option and takes its two seconds here too.
 	private void askOnce(SocketAddr addr) {
 		IPv6Addr? ipv6 = addr.ipv6;
 		if (ipv6 == null ? addr.addressBytes()[0] == 127 : ipv6 == IPv6Addr.localhost()) {

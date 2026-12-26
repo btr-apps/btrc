@@ -272,6 +272,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "looks at this computer: at the machine code that its gcc makes of the C, which here is that for Windows"
+on = ["windows"]
+tests = [
+	"tests.test_crypto_machine_code.TestNoJumpOnSecrets",
+]
+
+[[cannot]]
 why = "looks at this computer: starts its ffmpeg"
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
