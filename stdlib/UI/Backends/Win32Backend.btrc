@@ -523,7 +523,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	}
 
 	private void paintFrame() {
-		Color? ground = self.colors.ownOf(Ink.Canvas);
+		Color? ground = self.colors.titleGround;
 		self.window.paintTitle(ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(ground), ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(self.colors.of(Ink.TextPrimary)));
 		self.menus.renewBar();
 	}
