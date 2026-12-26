@@ -16,6 +16,7 @@ from unittest import mock
 from btrc.build import build
 from tests import native_sdks
 from manifests import manifest
+from shared_tools import thread_sanitizer
 
 PROGRAM = """import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioStream, AudioStreamControls, AudioStreamStatus, VirtualAudioBackend};
 import Library.Audio.{MIDI, MIDIMessage, MIDITables};
@@ -80,6 +81,65 @@ i64 at(f64 seconds) { return i64((seconds + 1.0) * 1000000000.0); }
 
 STORE = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(STORE.cleanup)
+
+# Two keyboards that play from threads of their own.
+TWO_KEYBOARDS = """
+void main() {
+	VirtualMIDIBackend devices = VirtualMIDIBackend();
+	devices.plugIn(keyboard("piano"));
+	devices.plugIn(keyboard("organ"));
+	MIDIEngine midi = MIDIEngine(() => devices);
+	i64 wrong = 0;
+	Vector<i64> next = [0, 0];
+	MIDIInput keys = midi.openInput(heard = (message) => {
+		i64 device = i64(message.channel);
+		wrong += i64(message.note) * 128 + i64(message.coarse) == next[device] ? 0 : 1;
+		next[device] = next[device] + 1;
+	});
+	until("two keyboards", () => keys.deviceName == "The piano, The organ");
+	Vector<VoidTask> players = [];
+	Vector<string> names = ["piano", "organ"];
+	for id in names {
+		i32 channel = id == "piano" ? 0 : 1;
+		players.push(spawn(() => {
+			for (i64 i = 0; i < 1500; i += 1) {
+				devices.play(id, MIDIMessage(0x40A00000 | u32(channel) << 16 | u32(i / 128) << 8, u32(i % 128) << 25));
+			}
+		}));
+	}
+	for player in players { player.join(); }
+	until("all of it", () => next[0] == 1500 && next[1] == 1500);
+	Console.print(wrong);
+}
+"""
+
+# A callback that plays a device together with its sound.
+SEQUENCE = """
+/// Plays a note every 0.05 seconds, 100 frames after the first one of a block.
+class Sequence implements IAudioCallback {
+	const MIDIWriter synth;
+	public Sequence(MIDIWriter synth) { self.synth = synth; }
+	@dsp public void process(AudioBlock block) {
+		if (block.firstFrame % 2400 == 0) { self.synth.sendWith(MIDIMessage.noteOn(60), block, 100); }
+	}
+}
+
+void main() {
+	VirtualAudioBackend speakers = VirtualAudioBackend.simple(48000.0, 480);
+	VirtualMIDIBackend devices = VirtualMIDIBackend();
+	devices.plugIn(synth("moog"));
+	AudioEngine audio = AudioEngine(connect = () => speakers);
+	MIDIEngine midi = MIDIEngine(() => devices);
+	MIDIOutput output = midi.openOutput("moog");
+	until("a synthesizer", () => output.state == MIDIState.Connected);
+	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint()), Sequence(output.writer));
+	sound.start();
+	until("a speaker", () => sound.state == AudioStreamState.Running);
+	speakers.run(0.2);
+	until("four notes", () => devices.received("moog").length >= 4);
+	for message in devices.received("moog") { Console.print(message.time); }
+}
+"""
 
 
 class MIDIProgram(unittest.TestCase):
@@ -253,35 +313,13 @@ void main() {
 """), ["control 7 0.5", "off 2", "on 1", "the MIDI input's reader was taken already", "off 1", "the MIDI input is closed"])
 
     def test_two_keyboards_play_from_their_own_threads_and_nothing_is_lost_or_out_of_order(self):
-        self.assertEqual(self.run_lines("""
-void main() {
-	VirtualMIDIBackend devices = VirtualMIDIBackend();
-	devices.plugIn(keyboard("piano"));
-	devices.plugIn(keyboard("organ"));
-	MIDIEngine midi = MIDIEngine(() => devices);
-	i64 wrong = 0;
-	Vector<i64> next = [0, 0];
-	MIDIInput keys = midi.openInput(heard = (message) => {
-		i64 device = i64(message.channel);
-		wrong += i64(message.note) * 128 + i64(message.coarse) == next[device] ? 0 : 1;
-		next[device] = next[device] + 1;
-	});
-	until("two keyboards", () => keys.deviceName == "The piano, The organ");
-	Vector<VoidTask> players = [];
-	Vector<string> names = ["piano", "organ"];
-	for id in names {
-		i32 channel = id == "piano" ? 0 : 1;
-		players.push(spawn(() => {
-			for (i64 i = 0; i < 1500; i += 1) {
-				devices.play(id, MIDIMessage(0x40A00000 | u32(channel) << 16 | u32(i / 128) << 8, u32(i % 128) << 25));
-			}
-		}));
-	}
-	for player in players { player.join(); }
-	until("all of it", () => next[0] == 1500 && next[1] == 1500);
-	Console.print(wrong);
-}
-"""), ["0"])
+        self.assertEqual(self.run_lines(TWO_KEYBOARDS), ["0"])
+
+    def test_no_thread_reads_what_another_one_writes(self):
+        with tempfile.TemporaryDirectory() as raw, thread_sanitizer(self, Path(raw)):
+            for name, program in (("two keyboards", TWO_KEYBOARDS), ("a callback", SEQUENCE)):
+                with self.subTest(name):
+                    self.run_lines(program)
 
     def test_more_than_there_is_room_for_ends_the_notes(self):
         self.assertEqual(self.run_lines("""
@@ -310,32 +348,7 @@ void main() {
 
 class OutputTests(MIDIProgram):
     def test_a_callback_plays_a_device_together_with_its_sound(self):
-        lines = self.run_lines("""
-/// Plays a note every 0.05 seconds, 100 frames after the first one of a block.
-class Sequence implements IAudioCallback {
-	const MIDIWriter synth;
-	public Sequence(MIDIWriter synth) { self.synth = synth; }
-	@dsp public void process(AudioBlock block) {
-		if (block.firstFrame % 2400 == 0) { self.synth.sendWith(MIDIMessage.noteOn(60), block, 100); }
-	}
-}
-
-void main() {
-	VirtualAudioBackend speakers = VirtualAudioBackend.simple(48000.0, 480);
-	VirtualMIDIBackend devices = VirtualMIDIBackend();
-	devices.plugIn(synth("moog"));
-	AudioEngine audio = AudioEngine(connect = () => speakers);
-	MIDIEngine midi = MIDIEngine(() => devices);
-	MIDIOutput output = midi.openOutput("moog");
-	until("a synthesizer", () => output.state == MIDIState.Connected);
-	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint()), Sequence(output.writer));
-	sound.start();
-	until("a speaker", () => sound.state == AudioStreamState.Running);
-	speakers.run(0.2);
-	until("four notes", () => devices.received("moog").length >= 4);
-	for message in devices.received("moog") { Console.print(message.time); }
-}
-""")
+        lines = self.run_lines(SEQUENCE)
         times = [int(line) for line in lines]
         # The first block is asked for after 10 ms and is heard 10 ms later.
         self.assertEqual([round((time - 1e9) / 1e9 * 48000) for time in times[:4]], [960 + 100 + 2400 * i for i in range(4)])
