@@ -22,6 +22,7 @@ import Library.Audio.ContainerHeaders;
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.SampleFormat;
 import Library.Audio.WAVReader;
+import Library.Audio.WAVWriter;
 import Library.Core.Bytes.Bytes;
 
 /// The sound of a WAV file: 1 to 64 channels of samples from -1 to 1.
@@ -59,29 +60,6 @@ public struct WAVAudio {
 
 /// Reads and writes RIFF/WAVE files in memory.
 public class WAVCodec {
-	/// The whole number in `[-scale, scale - 1]` nearest to `sample`; what isn't a number becomes silence.
-	@inline @realtime private static i64 quantize(f32 sample, f64 scale) {
-		f64 x = Math.isFinite(sample) ? f64(sample) : 0.0;
-		return i64(Math.round(Math.clamp(x * scale, -scale, scale - 1.0)));
-	}
-
-	private static void writeSample(MemoryRange<u8> out, i64 at, f32 sample, SampleFormat format) {
-		switch (format) {
-			case SampleFormat.U8:
-				out[at] = u8(WAVCodec.quantize(sample, 128.0) + 128);
-			case SampleFormat.I16:
-				Bytes.writeI16LE(out, at, i16(WAVCodec.quantize(sample, 32768.0)));
-			case SampleFormat.I24:
-				Bytes.writeI24LE(out, at, i32(WAVCodec.quantize(sample, 8388608.0)));
-			case SampleFormat.I32:
-				Bytes.writeI32LE(out, at, i32(WAVCodec.quantize(sample, 2147483648.0)));
-			case SampleFormat.F32:
-				Bytes.writeF32LE(out, at, sample);
-			case SampleFormat.F64:
-				Bytes.writeF64LE(out, at, f64(sample));
-		}
-	}
-
 	/// Encodes `audio` into a valid RIFF/WAVE byte buffer.
 	public static MemoryRange<u8> encode(WAVAudio audio) {
 		SampleFormat format = audio.format;
@@ -112,16 +90,9 @@ public class WAVCodec {
 		out.write(fmtBodyOff, WAVFmtPCM(audioTag, u16(audio.channels), u32(audio.sampleRate), u32(byteRate), u16(blockAlign), u16(sampleFormatBitDepth(format))));
 		out.write(dataHdrOff, WAVChunkHeader(WAV_DATA, u32(dataBytes)));
 
-		i64 pos = headerBytes;
-		Vector<MemoryRange<f32>> channels = audio.channelData;
-		for (i64 f = 0; f < audio.frameCount; f += 1) {
-			for chBuf in channels {
-				WAVCodec.writeSample(out, pos, chBuf[f], format);
-				pos += bytesPerSample;
-			}
-		}
+		packSamples(out, headerBytes, audio.channelData, 0, audio.frameCount, format);
 		if (padByte == 1) {
-			out[pos] = u8(0);
+			out[totalBytes - 1] = u8(0);
 		}
 		return out;
 	}

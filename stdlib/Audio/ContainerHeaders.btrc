@@ -8,6 +8,7 @@ const u32 WAV_DATA = 0x61746164; // "data"
 const u32 WAV_RF64 = 0x34364652; // "RF64"
 const u32 WAV_BW64 = 0x34365742; // "BW64"
 const u32 WAV_DS64 = 0x34367364; // "ds64"
+const u32 WAV_JUNK = 0x4B4E554A; // "JUNK"
 // The names in a Standard MIDI File, whose numbers have their highest byte first.
 const u32 MIDI_MTHD = 0x4D546864; // "MThd"
 const u32 MIDI_MTRK = 0x4D54726B; // "MTrk"
