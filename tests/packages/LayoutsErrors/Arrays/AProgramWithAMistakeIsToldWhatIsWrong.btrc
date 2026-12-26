@@ -1,0 +1,49 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+const i32[64] ZIGZAG = [0, 1, 8, 16, 9, 2]; // 24: error E0103: 6 elements given, 64 needed
+
+const i32[2] PAIR = [1, 2];
+
+const i32[2] SWAPPED = [PAIR[1], PAIR[0]]; // 29: error E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or structs and arrays of them
+
+const i32 FIRST = PAIR[0]; // 23: error E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or structs and arrays of them
+
+const i32[1] INDIRECT = [FIRST];
+
+void a() { PAIR[1] = 5; } // 12: error E0108: 'PAIR' is a constant, so it can't be assigned
+
+void b() { i32 x = PAIR[2]; } // 25: error E0142: index 2 is out of range for length 2
+
+void c() { u8[2] small = [0, 0]; u8[4] big = small; } // 46: error E0103: expected u8[4], found u8[2]
+
+void d() { i32[0] none = []; } // 15: error E0102: a length is a whole number from 1, not 0
+
+void e() { i32[2.5] half = [1, 2]; } // 15: error E0102: a length is a whole number, or a constant that is one
+
+void f() { i32[COUNT] n = [1, 2]; } // 15: error E0102: a length is a whole number, or a constant that is one, not 'COUNT'
+
+void g() { i32[PAIR] n = [1, 2]; } // 15: error E0102: a length is a whole number, or a constant that is one, not 'PAIR'
+
+void h() { i32[2] n = [1, 2]; Console.print(f"{n.size}"); } // 50: error E0101: 'i32[2]' has no member 'size'
+
+void i() { i32[2] n = 3; } // 23: error E0103: expected i32[2], found a number
+
+void j() { Vector<i32> v = [1, 2]; i32[2] n = v; } // 47: error E0103: expected i32[2], found Vector<i32>
+
+void k() { i32[2] n = [1, 2]; Vector<i32> v = n; } // 47: error E0103: expected Vector<i32>, found i32[2]
+
+@realtime i32 l(i64 at) { return PAIR[at]; } // 38: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+
+void m() { i32[i32] n = [1, 2]; } // 15: error E0102: a length is a whole number, or a constant that is one, not 'i32'
+
+struct S { i32[2] v; }
+
+void n() { S x = S([1, 2, 3]); } // 20: error E0103: 3 elements given, 2 needed
+
+void o() { S x = S([1, 2]); x.v[-1] = 1; } // 33: error E0142: index -1 is out of range for length 2
+
+@realtime i32 p<N : Number>(i32[N] values) { return values[1]; } // 59: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+
+void q() { i32[2] n = [1, 2]; Console.print(n.push(4)); } // 47: error E0101: 'i32[2]' has no member 'push'
+
+void aProgramWithAMistakeIsToldWhatIsWrong() {}

@@ -1,0 +1,4 @@
+# Tests of what a program does and says when it ends. Each starts this program again, with one test alone.
+[package]
+name = "ProgramEnds"
+stdlib = ["Library.Core", "Library.System", "Library.Testing"]

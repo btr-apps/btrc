@@ -584,7 +584,7 @@ class GpuXplatTests(unittest.TestCase):
             for tgt in targets:
                 with self.subTest(target=tgt):
                     with real_headers.for_target(tgt, self):
-                        res = build.build(pkg, tmp / f"store_{tgt}", jobs=4, language=LANGUAGE, target=tgt, check_only=True)
+                        res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target=tgt, check_only=True)
                         self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
 
     @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
