@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import random
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,6 +21,9 @@ from pathlib import Path
 
 from btrc import build
 from manifests import manifest
+
+# A process with numbers of its own for what it starts, as the first one of a container has. It needs no rights.
+CONTAINER = ("unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "setsid")
 
 TOOL = r"""import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Memory.Runtime;
@@ -137,6 +141,10 @@ i32 main() {
 	return 0;
 }
 """
+
+
+def can_make_containers() -> bool:
+    return sys.platform == "linux" and shutil.which(CONTAINER[0]) is not None and subprocess.run([*CONTAINER, "true"], capture_output=True).returncode == 0
 
 
 class TestProgramEnd(unittest.TestCase):
@@ -273,6 +281,18 @@ class TestProgramEnd(unittest.TestCase):
             wrong = [f"{'orphan' if i % 2 else 'program'} {one}" for i, one in enumerate(said) if one != ("on\n", 0)]
             self.assertEqual(wrong, [], f"of {len(others)} that others started")
             self.all_end()
+
+    @unittest.skipUnless(can_make_containers(), "only where this user can make a container")
+    def test_in_a_container_what_the_first_script_starts_itself_goes_on(self):
+        """The first process of a container adopts whatever has lost its parent. If that's a script, its own processes look like that too."""
+        script = f"""for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            rm -f {self.path}; {self.tool} restless {self.path} {self.sleep} & program=$!; own=
+            until [ -e {self.path} ]; do sleep 0.01; done
+            for each in 1 2 3 4 5 6 7 8 9 10; do sleep 1 & own="$own $!"; [ $each != 7 ] || kill -9 $program; done
+            for each in $own; do wait $each || echo "round $round: $each ended with $?"; done
+        done; echo done"""
+        ran = subprocess.run([*CONTAINER, "sh", "-c", script], capture_output=True, text=True, timeout=600)
+        self.assertEqual(ran.stdout, "done\n", ran.stderr[-2000:])
 
     def test_a_child_that_is_just_starting(self):
         for _ in range(40):
