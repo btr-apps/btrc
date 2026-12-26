@@ -184,8 +184,21 @@
 "test_stdlib_core.TestStdlibCorePrelude.test_vector_mutations_and_stable_sort" = ["Core vectorMutationsAndStableSort"]
 "test_stdlib_core_extra.TestStdlibCoreExtra.test_collections_all_and_weighted_cache_zero_cycles" = ["Core collectionsAllAndWeightedCacheZeroCycles"]
 "test_stdlib_core_extra.TestStdlibCoreExtra.test_pools_all" = ["Core poolsAll"]
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_reactive_diamond_weak_cycle" = ["Core reactiveDiamondWeakCycle"]
 "test_stdlib_core_extra.TestStdlibCoreExtra.test_text_utf8_unicode_plurals_glob_and_regex_redos" = ["Core textUtf8UnicodePluralsGlobAndRegexRedos"]
 "test_security_core.TestCoreRuntimeAndCPURunSecurity.test_cpurun_stage_uaf_overflow_and_parallel_range_overflow" = ["Core cpurunStageUafOverflowAndParallelRangeOverflow"]
+"test_commands.Commands.test_a_click_a_menu_and_a_shortcut" = ["Core aClickAMenuAndAShortcut"]
+"test_commands.Commands.test_arguments" = ["Core arguments"]
+"test_commands.Commands.test_command_line" = ["Core commandLine"]
+"test_commands.Commands.test_commands_end_with_the_last_that_uses_them" = ["Core commandsEndWithTheLastThatUsesThem"]
+"test_commands.Commands.test_commands_that_work_in_the_background" = ["Core commandsThatWorkInTheBackground"]
+"test_commands.Commands.test_previews" = ["Core previews"]
+"test_commands.Commands.test_running_and_undo" = ["Core runningAndUndo"]
+"test_commands.Commands.test_steps_that_fail" = ["Core stepsThatFail"]
+"test_commands.Commands.test_transactions_and_commands_in_commands" = ["Core transactionsAndCommandsInCommands"]
+"test_state_list.StateLists.test_a_tree_is_rows_and_a_ring_loses_its_oldest" = ["Core aTreeIsRowsAndARingLosesItsOldest"]
+"test_state_list.StateLists.test_items_keep_their_keys_and_changes_are_undone" = ["Core itemsKeepTheirKeysAndChangesAreUndone"]
+"test_state_list.StateLists.test_random_changes_agree_with_a_plain_list" = ["Core randomChangesAgreeWithAPlainList"]
 "test_collections.Collections.test_for_in_errors_and_narrowing_are_reported" = ["CoreErrors forInErrorsAndNarrowingAreReported1", "CoreErrors forInErrorsAndNarrowingAreReported2", "CoreErrors forInErrorsAndNarrowingAreReported3", "CoreErrorsWithoutCore forInErrorsAndNarrowingAreReported"]
 "test_collections.Collections.test_vector_literal_errors_are_reported" = ["CoreErrors vectorLiteralErrorsAreReported1", "CoreErrors vectorLiteralErrorsAreReported2", "CoreErrors vectorLiteralErrorsAreReported3", "CoreErrors vectorLiteralErrorsAreReported4", "CoreErrors vectorLiteralErrorsAreReported5", "CoreErrorsWithoutCore vectorLiteralErrorsAreReported"]
 "test_strings.Strings.test_string_errors_are_reported" = ["CoreErrors stringErrorsAreReported1", "CoreErrors stringErrorsAreReported2", "CoreErrors stringErrorsAreReported3", "CoreErrorsWithoutCore stringErrorsAreReported"]
@@ -753,7 +766,6 @@
 [left.Core]
 "test_core_maps.TheProgramInside.test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand" = "a program that Python makes, too long for a module"
 "test_core_curves.TestCurves.test_smooth_curve_never_leaves_the_values_beside_it" = "no main without arguments"
-"test_stdlib_core_extra.TestStdlibCoreExtra.test_reactive_diamond_weak_cycle" = "reactiveDiamondWeakCycle: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x the function at StdlibCoreExtra/ReactiveDiamondWeakCycle.btrc:44 -> a variable that a function takes -> Computed<i64> -> the function at StdlibCoreExtra/ReactiveDiamondWeakCycl"
 "test_vectors.Vectors.test_a_shader_can_call_a_helper_that_main_cannot" = "an error about main"
 "test_vectors.Vectors.test_dsp_and_gpu_effect_and_stage_checks" = "an error about main"
 "test_vectors.Vectors.test_main_cannot_read_a_compute_id_through_a_callback" = "an error about main"

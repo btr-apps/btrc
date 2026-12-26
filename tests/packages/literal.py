@@ -26,6 +26,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "engine" / "python")]
 
 from btrc import build as engine  # noqa: E402
 
+# What test_limits.py allows only in the files of the targets.
+TARGET_TEXT = re.compile("@(?:%s)\\(" % "|".join(tomllib.loads((ROOT / "limits.toml").read_text())["target_text"]["annotations"]))
 MOST_LINES = 200  # a longer output is no text that somebody reads
 MOST_DATA = 65536  # bytes in all the files that a program reads
 
@@ -226,6 +228,8 @@ def note(package, store=None, jobs=1, language=engine.LANGUAGE, keep_days=30, ta
         if path.suffix != ".btrc" and path.name != "btrc.toml" or path.name == "btrc.toml" and len(inside.parts) > 1:
             refuse("has files beside its modules")
         files[inside.as_posix()] = path.read_text()
+    if any(TARGET_TEXT.search(text) for text in files.values()):
+        refuse("has an annotation that only the files of the targets may have")
     if "btrc.toml" not in files:
         refuse("has no btrc.toml")
     try:

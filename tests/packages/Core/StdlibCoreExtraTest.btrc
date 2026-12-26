@@ -8,6 +8,8 @@ import Library.Core.Bytes.Hex;
 import Library.Core.Collections.RingWindow;
 import Library.Core.Collections.{Array, Deque, FlatIntMap, Handle, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
 import Library.Core.Memory.{ByteArena, BufferPool, SlotPool};
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
 import Library.Core.Text.Glob;
 import Library.Core.Text.Locale;
 import Library.Core.Text.Plurals;
@@ -193,6 +195,49 @@ class Payload {
 	RingWindow<i64> rw = RingWindow<i64>(3);
 	for (i64 i = 1; i <= 5; i += 1) { rw.push(i * 10); }
 	Console.print(f"rw:{rw.length}:{rw.oldest() || 0}:{rw.newest() || 0}:{rw[1]}:{rw.totalPushed}");
+}
+
+class WeakListener { public Vector<i64> log; public WeakListener(Vector<i64> log) { self.log = log; } }
+
+@test void reactiveDiamondWeakCycle() {
+	Test.prints(["reactive:true:true:true"]);
+	State<i64> a = State(2);
+	Computed<i64> b = Computed(() => a.value * 10);
+	Computed<i64> c = Computed(() => a.value + 1);
+	Computed<i64> d = Computed(() => b.value + c.value);
+	bool peekBefore = d.peek() == 23;
+	Bindings bindings = Bindings();
+	Vector<i64> dSeen = Vector<i64>();
+	Binding showsD = bindings.add(() => { dSeen.push(d.value); });
+	a.value = 5;
+	bindings.runChanged();
+	a.value = 6;
+	a.value = 10;
+	bindings.runChanged();
+	showsD.close();
+	bool diamondOk = peekBefore && dSeen.length == 3 && dSeen[0] == 23 && dSeen[1] == 56 && dSeen[2] == 111 && d.peek() == 111;
+
+	Vector<i64> weakLog = Vector<i64>();
+	{
+		WeakListener listener = WeakListener(weakLog);
+		bindings.add(() => {
+			i64 now = a.value;
+			WeakListener? live = @weak(listener);
+			if (live != null) { live.log.push(now); }
+		});
+		a.value = 12;
+		bindings.runChanged();
+	}
+	a.value = 13;
+	bindings.runChanged();
+	bool weakOk = weakLog.length == 2 && weakLog[0] == 10 && weakLog[1] == 12 && a.value == 13 && d.value == (13 * 10 + 13 + 1);
+
+	Computed<i64>? cycle = null;
+	bool cycleCaught = false;
+	cycle = Computed(() => cycle != null ? cycle.value + 1 : a.value);
+	try { cycle.value; } catch (StateError err) { cycleCaught = true; }
+	Console.print(f"reactive:{diamondOk}:{weakOk}:{cycleCaught}");
+	cycle = null; // its function has the variable that has it
 }
 
 @test void textUtf8UnicodePluralsGlobAndRegexRedos() {
