@@ -20,9 +20,10 @@ class HTTPSocket {
 		self.handle = handle;
 	}
 
+	/// The other side hears that this is the end, also of a connection that only goes because nobody keeps it: without that word it would have to
+	/// take it for an attack (RFC 8446, 6.1).
 	@send ~HTTPSocket() {
-		// What has TLS over it is closed by that.
-		self.tcp?.close();
+		self.close(false);
 	}
 
 	/// The protocol that both sides have agreed on, or an empty text.
