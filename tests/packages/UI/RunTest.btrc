@@ -8,6 +8,8 @@ import Library.UI.View.{UI, Window};
 
 /// With the command, which does without the app's own shortcut. The app ends with the last window, and undo knows of none.
 @test void aPersonOpensOneMoreWindow() {
+	Test.needs(TestNeed.MacOS);
+	Test.needs(TestNeed.Window);
 	Test.prints([
 		"New Window in File with Primary+Shift+N, first: window.new", "1 more, on true, 0 steps of undo",
 		"2 more, 0 steps of undo", "ends",

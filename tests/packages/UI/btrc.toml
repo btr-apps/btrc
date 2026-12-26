@@ -2,3 +2,9 @@
 [package]
 name = "UITests"
 stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing", "Library.Testing.UI", "Library.UI"]
+
+[[platform.modules]]
+os = ["macos"]
+modules = [
+	"AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+]
