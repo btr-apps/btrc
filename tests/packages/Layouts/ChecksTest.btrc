@@ -1,0 +1,76 @@
+//! An index that isn't proven to be in range is checked once, before what it is for.
+
+import Library.Core.Error;
+import Library.Testing.Test;
+
+class Ring {
+	public i32[4] slots = [0, 1, 0, 0];
+	public string[2] names = ["a", "b"];
+	public i32 at = 1;
+	public void hit() { self.slots[self.at] += 2; }
+	public void name() { self.names[self.at] += "x"; }
+}
+
+@test void aChangedElementIsCheckedOnce() {
+	Test.prints(["5 bx 15"]);
+	var ring = Ring();
+	ring.hit();
+	ring.hit();
+	ring.name();
+	i32[2][3] rows = [[1, 2, 3], [4, 5, 6]];
+	i32 at = 0;
+	var next = () => { at += 1; };
+	next();
+	rows[at][at] += 10;
+	Console.print(f"{ring.slots[1]} {ring.names[1]} {rows[1][1]}");
+}
+
+void after(i32[4] a) {
+	i32 i = 0;
+	while (a[i] != 9) { i = 50; break; }
+	Console.print(i < 4 ? "less than 4" : f"{i}");
+	a[i] = 77;
+}
+
+void step(i32[4] a, i32 next) {
+	i32 n = 0;
+	for (i32 i = 0; a[i] != 9; a[i] = 9) { i = next; n += 1; if (n > 2) { break; } }
+}
+
+void cleared(Vector<i32> v) {
+	i64 i = 3;
+	while (v[i] != 9) { v.clear(); break; }
+	Console.print(f"{v[i]}");
+}
+
+@test void aCheckInAConditionSaysNothingAboutWhatFollowsALoop() {
+	Test.prints([
+		"50", "index 50 out of range for length 4", "index 5000 out of range for length 4",
+		"index 3 out of range for length 0",
+	]);
+	try { after([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
+	try { step([1, 2, 3, 4], 5000); } catch (IndexError e) { Console.print(e.message()); }
+	try { cleared([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
+}
+
+const i32 TAPS = 1;
+
+T sum<T : number, N : Number>(T[N] values) {
+	T total = values[0];
+	for (i64 i = 1; i < values.length; i += 1) { total += values[i]; }
+	return total;
+}
+
+i32 third<N : Number>(i32[N] a) { return a[2]; }
+
+@test void anIndexThatNeverRunsIsNoError() {
+	Test.prints(["4 3 7 false 3", "index 2 out of range for length 2"]);
+	i32[1] one = [4];
+	i32[2] two = [1, 2];
+	i32[3] three = [1, 2, 3];
+	i32[TAPS] taps = [7];
+	for (i32 i = 1; i < TAPS; i += 1) { taps[i] = 1; }
+	bool equal = two.length > 2 && two[2] == 3;
+	Console.print(f"{sum(one)} {sum(two)} {taps[0]} {equal} {third(three)}");
+	try { Console.print(f"{third(two)}"); } catch (IndexError e) { Console.print(e.message()); }
+}

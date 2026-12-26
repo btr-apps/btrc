@@ -1,0 +1,17 @@
+//! A question about what isn't counted.
+
+import NativeMemoryErrors.UniqueObjects.Shelf;
+
+class Page {
+	public i64 number = 0;
+	public Page() {}
+}
+
+void aQuestionAboutWhatIsNotCountedIsAnError() {
+	Page page = Page();
+	Console.print(@isUnique(page)); // 26: error E0123: '@isUnique' is for a field of an object: a variable can have an object without being counted
+}
+
+void aQuestionFromAnotherFileAboutAFieldThatNeverChangesIsAnError() {
+	Console.print(@isUnique(Shelf().rows)); // 33: error E0123: 'rows' never changes, so only the file of 'Shelf' can use '@isUnique' on it
+}
