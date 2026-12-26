@@ -104,7 +104,11 @@ class ClassReader {
 					self.readProperty(owner);
 				} else if (token == OPEN_BRACE) {
 					grammar.at = grammar.close();
-				} else if (!grammar.takeRegion()) {
+				} else if (grammar.takeRegion()) {
+					continue;
+				} else if (self.names.isName(token)) {
+					grammar.readInside();
+				} else {
 					grammar.at += 1;
 				}
 			} catch (Unreadable error) {
