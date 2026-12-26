@@ -95,6 +95,14 @@ def linux(test: unittest.TestCase, libc: str, folder: Path) -> Sdk:
                         *(part for path in sound for part in ("-idirafter", str(path)))])
 
 
+def musl(test: unittest.TestCase, folder: Path) -> dict[str, str]:
+    """What a build's environment needs to make programs with musl that run on this machine."""
+    machine = os.uname().machine
+    if not sys.platform.startswith("linux"):
+        _missing(test, "Linux, which programs with musl run on")
+    return {"BTRC_CC": _script(folder / "cc-musl", [str(_zig(test)), "cc", "-target", f"{machine}-linux-musl", "-D_GNU_SOURCE"])}
+
+
 def apple(test: unittest.TestCase, platform: str) -> Sdk:
     """The SDK of `platform`, "macosx" or "iphoneos", that this Mac's Xcode has."""
     if sys.platform != "darwin" or not shutil.which("xcrun", path="/usr/bin"):

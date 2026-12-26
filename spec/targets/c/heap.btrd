@@ -1,8 +1,8 @@
 //! The heap of Core as the functions of C, for the systems where a program brings its own: see Library.Core.Heap. A target
 //! whose programs may need it fills `heapPlaces`, `heapNeeded` and `heapSystem`.
 
-// The places from 9 on that `Memory.own` has for the heap: `heapCases` in a target whose programs may need it.
-@emit("\tcase 9: return &btrc__heap__;\n\tcase 10: return btrc__heap_state__;\n\tcase 11: return btrc__heap_locks__;\n",
+// The places from 10 on that `Memory.own` has for the heap: `heapCases` in a target whose programs may need it.
+@emit("\tcase 10: return &btrc__heap__;\n\tcase 11: return btrc__heap_state__;\n\tcase 12: return btrc__heap_locks__;\n",
 	declarations = "extern _Thread_local void *btrc__heap__;\nextern unsigned char btrc__heap_state__[256];\nextern _Atomic int32_t btrc__heap_locks__[272];")
 @include("stdatomic.h", "stdint.h")
 helper heapCases;

@@ -6,11 +6,11 @@ import Library.Core.Memory.Memory;
 import Library.Core.String;
 
 /// Where the calling thread keeps the address of its heap. It is null before the thread's first allocation.
-const i32 OWN_HEAP = 9;
+const i32 OWN_HEAP = 10;
 /// 16 units that all threads share: see HeapSpans.
-const i32 OWN_HEAP_STATE = 10;
+const i32 OWN_HEAP_STATE = 11;
 /// The locks of the heap, cells of `i32`, each with a cache line of its own.
-const i32 OWN_HEAP_LOCKS = 11;
+const i32 OWN_HEAP_LOCKS = 12;
 
 /// 16 bytes, the smallest block that there is and what every block is a multiple of. A free block is linked to the next one
 /// in its first unit.

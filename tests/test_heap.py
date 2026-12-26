@@ -1,0 +1,316 @@
+"""The heap of Core, which a program with musl has instead of the one in zig's C library: what C's functions give, what the memory
+does over many rounds, and blocks that move between threads.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_heap
+"""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import native_sdks
+from btrc.build import build
+from manifests import manifest
+
+# The program has the addresses of the blocks as numbers, so that nothing of btrc owns them.
+HEADER = """#include <errno.h>
+#include <malloc.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* `how` is 0 for malloc, 1 for calloc, 2 for aligned_alloc and 3 for posix_memalign. */
+static inline uint64_t take(int64_t how, uint64_t alignment, uint64_t bytes) {
+	void *made = NULL;
+	switch (how) {
+	case 0: made = malloc(bytes); break;
+	case 1: made = calloc(bytes / 8U + 1U, 8U); break;
+	case 2: made = aligned_alloc(alignment, bytes); break;
+	default: if (posix_memalign(&made, alignment, bytes) != 0) { made = NULL; } break;
+	}
+	return (uint64_t)(uintptr_t)made;
+}
+static inline uint64_t resize(uint64_t block, uint64_t bytes) { return (uint64_t)(uintptr_t)realloc((void *)(uintptr_t)block, bytes); }
+static inline void give(uint64_t block) { free((void *)(uintptr_t)block); }
+static inline uint64_t room(uint64_t block) { return malloc_usable_size((void *)(uintptr_t)block); }
+static inline void mark(uint64_t block, uint64_t bytes, uint64_t seed) {
+	unsigned char *at = (unsigned char *)(uintptr_t)block;
+	for (uint64_t index = 0; index < bytes; index++) { at[index] = (unsigned char)(seed + index * 31U); }
+}
+static inline int64_t is_marked(uint64_t block, uint64_t bytes, uint64_t seed) {
+	unsigned char *at = (unsigned char *)(uintptr_t)block;
+	for (uint64_t index = 0; index < bytes; index++) { if (at[index] != (unsigned char)(seed + index * 31U)) { return 0; } }
+	return 1;
+}
+static inline int64_t is_zero(uint64_t block, uint64_t bytes) {
+	unsigned char *at = (unsigned char *)(uintptr_t)block;
+	for (uint64_t index = 0; index < bytes; index++) { if (at[index] != 0) { return 0; } }
+	return 1;
+}
+/* What errno is after a request that no memory is enough for, and after one with a wrong alignment. */
+static inline int64_t refusal(int64_t which) {
+	volatile size_t much = SIZE_MAX - 4096U;
+	volatile size_t half = (size_t)1 << 33;
+	void *made = NULL;
+	errno = 0;
+	switch (which) {
+	case 0: made = malloc(much); break;
+	case 1: made = calloc(half, half); break;
+	case 2: made = realloc(NULL, much); break;
+	default: made = aligned_alloc(48U, 96U); break;
+	}
+	return made != NULL ? 0 : errno == ENOMEM ? 1 : errno == EINVAL ? 2 : 3;
+}
+static inline int64_t peak(void) {
+	struct rusage used;
+	(void)getrusage(RUSAGE_SELF, &used);
+	return used.ru_maxrss;
+}
+/* Forks. The copy allocates, and ends with 0 if it could. It has 20 seconds. */
+static inline int64_t forked(uint64_t block) {
+	pid_t child = fork();
+	if (child == 0) {
+		(void)alarm(20);
+		give(block);
+		for (uint64_t size = 0; size < 3000U; size++) {
+			uint64_t made = take(0, 16U, size * 30U);
+			mark(made, size * 30U, size);
+			if (is_marked(resize(made, size * 50U), size * 30U, size) == 0) { _exit(1); }
+		}
+		_exit(0);
+	}
+	int state = 1;
+	(void)waitpid(child, &state, 0);
+	return state;
+}
+/* Frees one block a second time in a copy of the process. Returns the signal that ends it. */
+static inline int64_t freed_twice(uint64_t bytes) {
+	pid_t child = fork();
+	if (child == 0) {
+		uint64_t block = take(0, 16U, bytes);
+		give(block);
+		give(block);
+		_exit(0);
+	}
+	int state = 0;
+	(void)waitpid(child, &state, 0);
+	return WIFSIGNALED(state) ? WTERMSIG(state) : 0;
+}
+"""
+
+SYMBOLS = ["take", "resize", "give", "room", "mark", "is_marked", "is_zero", "refusal", "peak", "forked", "freed_twice"]
+
+PROGRAM = """import Library.Core.Concurrency.Task;
+import Heaps.Raw;
+
+/// A block, and what the program knows about it.
+struct Block {
+	public u64 place = 0;
+	public u64 bytes = 0;
+	public u64 seed = 0;
+	public Block(u64 place, u64 bytes, u64 seed) {
+		self.place = place;
+		self.bytes = bytes;
+		self.seed = seed;
+	}
+}
+
+/// The same numbers in every run.
+class Numbers {
+	u64 state;
+	public Numbers(u64 seed) { self.state = seed * 0x9E3779B97F4A7C15 | 1; }
+	public u64 below(u64 limit) {
+		self.state ^= self.state << 13;
+		self.state ^= self.state >> 7;
+		self.state ^= self.state << 17;
+		return (self.state >> 11) % limit;
+	}
+	/// Mostly small, seldom several megabytes.
+	public u64 size() {
+		u64 kind = self.below(100);
+		return self.below(kind < 60 ? 600 : kind < 85 ? 9000 : kind < 95 ? 70000 : kind < 99 ? 600000 : 9000000);
+	}
+}
+
+void check(bool isRight, string what, Block block) {
+	if (!isRight) { throw Error(f"{what}: {block.bytes} bytes at {block.place}"); }
+}
+
+Block make(Numbers numbers) {
+	i64 how = i64(numbers.below(4));
+	u64 alignment = how < 2 ? 16 : u64(16) << numbers.below(numbers.below(20) == 0 ? 20 : 9);
+	Block block = Block(0, numbers.size(), numbers.below(256));
+	block.place = take(how, alignment, block.bytes);
+	check(block.place != 0, "no memory", block);
+	check(block.place % alignment == 0, "a wrong alignment", block);
+	check(room(block.place) >= block.bytes, "no room", block);
+	check(how != 1 || is_zero(block.place, block.bytes) == 1, "calloc gave something else than zeros", block);
+	mark(block.place, block.bytes, block.seed);
+	return block;
+}
+
+void end(Block block) {
+	check(is_marked(block.place, block.bytes, block.seed) == 1, "changed by somebody else", block);
+	give(block.place);
+}
+
+/// Random calls, and afterwards a look at the blocks that are left: each has what was written, and no two overlap.
+Vector<Block> play(u64 seed, i64 steps, Vector<Block> given) {
+	Numbers numbers = Numbers(seed);
+	for block in given { end(block); }
+	Vector<Block> blocks = [];
+	for (i64 step = 0; step < steps; step += 1) {
+		u64 what = numbers.below(10);
+		if (blocks.length < 20 || what < 4 && blocks.length < 600) {
+			blocks.push(make(numbers));
+			continue;
+		}
+		i64 index = i64(numbers.below(u64(blocks.length)));
+		Block block = blocks[index];
+		if (what < 7) {
+			u64 bytes = numbers.below(3) == 0 ? block.bytes + numbers.below(5000) : numbers.size();
+			u64 kept = bytes < block.bytes ? bytes : block.bytes;
+			u64 place = resize(block.place, bytes);
+			check(place != 0 && place % 16 == 0, "realloc", block);
+			check(is_marked(place, kept, block.seed) == 1, "realloc lost something", block);
+			mark(place, bytes, block.seed);
+			blocks[index] = Block(place, bytes, block.seed);
+		} else {
+			end(block);
+			blocks[index] = blocks[blocks.length - 1];
+			blocks.removeAt(blocks.length - 1);
+		}
+	}
+	blocks.sortBy((Block block) => block.place);
+	for (i64 index = 1; index < blocks.length; index += 1) {
+		check(blocks[index - 1].place + blocks[index - 1].bytes <= blocks[index].place, "two blocks overlap", blocks[index]);
+	}
+	return blocks;
+}
+
+/// Tasks that free what other tasks made in the round before. Their threads end between the rounds.
+void playTogether(i64 tasks, i64 rounds, i64 steps) {
+	Vector<Vector<Block>> made = [];
+	for (i64 task = 0; task < tasks; task += 1) { made.push([]); }
+	for (i64 round = 0; round < rounds; round += 1) {
+		Vector<Task<Vector<Block>>> running = [];
+		for (i64 task = 0; task < tasks; task += 1) {
+			Vector<Block> given = made[(task + 1) % tasks];
+			u64 seed = u64(round * 100 + task + 1);
+			running.push(Task.run(() => play(seed, steps, given)));
+		}
+		made = [];
+		for task in running { made.push(task.join()); }
+	}
+	for blocks in made { for block in blocks { end(block); } }
+}
+
+/// Vectors in several tasks at once. Returns how many of them have a wrong value.
+i64 wrongVectors(i64 tasks, i64 count) {
+	Vector<Task<i64>> running = [];
+	for (i64 task = 0; task < tasks; task += 1) {
+		i64 first = task * count;
+		running.push(Task.run(() => {
+			Vector<Vector<i64>> all = [];
+			for (i64 index = 0; index < count; index += 1) { all.push([first + index, index]); }
+			i64 wrong = 0;
+			for (i64 index = 0; index < count; index += 1) {
+				if (all[index][0] != first + index || all[index][1] != index || all[index].length != 2) { wrong += 1; }
+			}
+			return wrong;
+		}));
+	}
+	i64 wrong = 0;
+	for task in running { wrong += task.join(); }
+	return wrong;
+}
+
+/// How many KB more the program holds after `rounds` than after 20: blocks of many sizes, and one that grows.
+i64 growth(i64 rounds) {
+	i64 early = 0;
+	for (i64 round = 0; round < rounds; round += 1) {
+		Vector<u64> blocks = [];
+		for (i64 index = 0; index < 1000; index += 1) {
+			u64 bytes = u64(16 + index % 100 * 16);
+			blocks.push(take(0, 16, bytes));
+			mark(blocks[index], bytes, 1);
+		}
+		u64 grown = 0;
+		for (u64 bytes = 16; bytes <= 262144; bytes *= 2) {
+			grown = resize(grown, bytes);
+			mark(grown, bytes, 1);
+		}
+		give(grown);
+		for block in blocks { give(block); }
+		if (round == 20) { early = peak(); }
+	}
+	return peak() - early;
+}
+
+void main() {
+	for block in play(7, 30000, []) { end(block); }
+	Console.print("one thread");
+	playTogether(8, 6, 4000);
+	Console.print("several threads");
+	Console.print(f"{refusal(0)} {refusal(1)} {refusal(2)} {refusal(3)}");
+	Console.print(f"wrong vectors: {wrongVectors(16, 20000)}");
+	i64 grown = growth(1500);
+	Console.print(grown < 256 ? "no growth" : f"{grown} KB more");
+	Task<void> busy = Task.run(() => playTogether(4, 6, 4000));
+	i64 failed = 0;
+	for (i64 round = 0; round < 30; round += 1) {
+		u64 block = take(0, 16, 100);
+		if (forked(block) != 0) { failed += 1; }
+		give(block);
+	}
+	busy.join();
+	Console.print(f"failed after fork: {failed}");
+	Console.print(f"{freed_twice(100)} {freed_twice(100000)}");
+}
+"""
+
+
+class Heap(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="btrc-heap-")
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.enterContext(mock.patch.dict(os.environ, native_sdks.musl(self, self.folder)))
+
+    def program(self, name: str, text: str, declared: str, profile: str = "") -> Path:
+        package = self.folder / name
+        package.mkdir(exist_ok=True)
+        (package / "Program.btrc").write_text(text)
+        (package / "btrc.toml").write_text(declared)
+        result = build(package, self.folder / "store", jobs=4, profile=profile)
+        self.assertEqual([], result.diagnostics)
+        return result.executable
+
+    def test_the_functions_of_c_that_allocate(self):
+        """In a build with optimization too, where the C compiler could use what it knows about `malloc` and `free`."""
+        (self.folder / "Heaps").mkdir()
+        (self.folder / "Heaps" / "raw.h").write_text(HEADER)
+        declared = manifest("Heaps", "Library.Core", native=True) + (
+            f'\n[[native.bindings]]\nmodule = "Heaps.Raw"\nconventions = "posix"\nheader = ["raw.h"]\nsymbols = {SYMBOLS}\n'
+        ).replace("'", '"')
+        for profile in ("default", "release"):
+            with self.subTest(profile):
+                program = self.program("Heaps", PROGRAM, declared, profile)
+                done = subprocess.run([program], capture_output=True, text=True, timeout=600)
+                self.assertEqual(["one thread", "several threads", "1 1 1 2", "wrong vectors: 0", "no growth",
+                                  "failed after fork: 0", "6 6"], done.stdout.splitlines(), done.stderr[-2000:])
+                self.assertEqual(2, done.stderr.count("a block of memory was freed twice, or it never was one"))
+
+    def test_a_program_without_core_has_the_heap_of_its_c_library(self):
+        program = self.program("Bare", "void main() {}\n", manifest("Bare"))
+        self.assertEqual(0, subprocess.run([program], timeout=60).returncode)
+
+
+if __name__ == "__main__":
+    unittest.main()
