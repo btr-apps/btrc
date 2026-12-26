@@ -1,0 +1,65 @@
+//! Moved from test_codes.TestCodes.
+
+import Library.ML.DType;
+import Library.ML.GGUF;
+import Library.Testing.QATables;
+import Library.Testing.Test;
+
+@test void everyValueComesBack() {
+	Test.prints([
+		"F32 GGUF true", "F16 GGUF true", "BF16 GGUF true", "I8 GGUF true", "I32 GGUF true", "I64 GGUF true",
+		"Q4_0 GGUF true", "Q8_0 GGUF true", "F32 Safetensors true", "F16 Safetensors true", "BF16 Safetensors true",
+		"I8 Safetensors true", "I32 Safetensors true", "I64 Safetensors true", "Q4_0 Safetensors true",
+		"Q8_0 Safetensors true", "no name true", "UInt8 metadata true", "Int8 metadata true", "UInt16 metadata true",
+		"Int16 metadata true", "UInt32 metadata true", "Int32 metadata true", "Float32 metadata true",
+		"Bool metadata true", "String metadata true", "Array metadata true", "UInt64 metadata true",
+		"Int64 metadata true", "Float64 metadata true", "Input number true", "Reconcile number true",
+		"Layout number true", "Paint number true", "Upload number true", "Present number true", "Audio number true",
+		"Input name true", "Reconcile name true", "Layout name true", "Paint name true", "Upload name true",
+		"Present name true", "Audio name true",
+	]);
+	Console.print(f"F32 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.F32)) == DType.F32}");
+	Console.print(f"F16 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.F16)) == DType.F16}");
+	Console.print(f"BF16 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.BF16)) == DType.BF16}");
+	Console.print(f"I8 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.I8)) == DType.I8}");
+	Console.print(f"I32 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.I32)) == DType.I32}");
+	Console.print(f"I64 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.I64)) == DType.I64}");
+	Console.print(f"Q4_0 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.Q4_0)) == DType.Q4_0}");
+	Console.print(f"Q8_0 GGUF {dtypeFromGGUFType(dtypeGGUFType(DType.Q8_0)) == DType.Q8_0}");
+	Console.print(f"F32 Safetensors {dtypeIsQuantized(DType.F32) ? dtypeSafetensorsName(DType.F32).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.F32)) == DType.F32}");
+	Console.print(f"F16 Safetensors {dtypeIsQuantized(DType.F16) ? dtypeSafetensorsName(DType.F16).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.F16)) == DType.F16}");
+	Console.print(f"BF16 Safetensors {dtypeIsQuantized(DType.BF16) ? dtypeSafetensorsName(DType.BF16).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.BF16)) == DType.BF16}");
+	Console.print(f"I8 Safetensors {dtypeIsQuantized(DType.I8) ? dtypeSafetensorsName(DType.I8).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.I8)) == DType.I8}");
+	Console.print(f"I32 Safetensors {dtypeIsQuantized(DType.I32) ? dtypeSafetensorsName(DType.I32).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.I32)) == DType.I32}");
+	Console.print(f"I64 Safetensors {dtypeIsQuantized(DType.I64) ? dtypeSafetensorsName(DType.I64).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.I64)) == DType.I64}");
+	Console.print(f"Q4_0 Safetensors {dtypeIsQuantized(DType.Q4_0) ? dtypeSafetensorsName(DType.Q4_0).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.Q4_0)) == DType.Q4_0}");
+	Console.print(f"Q8_0 Safetensors {dtypeIsQuantized(DType.Q8_0) ? dtypeSafetensorsName(DType.Q8_0).isEmpty : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.Q8_0)) == DType.Q8_0}");
+	Console.print(f"no name {dtypeFromSafetensorsName("") == null}");
+	Console.print(f"UInt8 metadata {GGUFValueType.of(u32(GGUFValueType.UInt8)) == GGUFValueType.UInt8}");
+	Console.print(f"Int8 metadata {GGUFValueType.of(u32(GGUFValueType.Int8)) == GGUFValueType.Int8}");
+	Console.print(f"UInt16 metadata {GGUFValueType.of(u32(GGUFValueType.UInt16)) == GGUFValueType.UInt16}");
+	Console.print(f"Int16 metadata {GGUFValueType.of(u32(GGUFValueType.Int16)) == GGUFValueType.Int16}");
+	Console.print(f"UInt32 metadata {GGUFValueType.of(u32(GGUFValueType.UInt32)) == GGUFValueType.UInt32}");
+	Console.print(f"Int32 metadata {GGUFValueType.of(u32(GGUFValueType.Int32)) == GGUFValueType.Int32}");
+	Console.print(f"Float32 metadata {GGUFValueType.of(u32(GGUFValueType.Float32)) == GGUFValueType.Float32}");
+	Console.print(f"Bool metadata {GGUFValueType.of(u32(GGUFValueType.Bool)) == GGUFValueType.Bool}");
+	Console.print(f"String metadata {GGUFValueType.of(u32(GGUFValueType.String)) == GGUFValueType.String}");
+	Console.print(f"Array metadata {GGUFValueType.of(u32(GGUFValueType.Array)) == GGUFValueType.Array}");
+	Console.print(f"UInt64 metadata {GGUFValueType.of(u32(GGUFValueType.UInt64)) == GGUFValueType.UInt64}");
+	Console.print(f"Int64 metadata {GGUFValueType.of(u32(GGUFValueType.Int64)) == GGUFValueType.Int64}");
+	Console.print(f"Float64 metadata {GGUFValueType.of(u32(GGUFValueType.Float64)) == GGUFValueType.Float64}");
+	Console.print(f"Input number {QAPhase.of(i32(QAPhase.Input)) == QAPhase.Input}");
+	Console.print(f"Reconcile number {QAPhase.of(i32(QAPhase.Reconcile)) == QAPhase.Reconcile}");
+	Console.print(f"Layout number {QAPhase.of(i32(QAPhase.Layout)) == QAPhase.Layout}");
+	Console.print(f"Paint number {QAPhase.of(i32(QAPhase.Paint)) == QAPhase.Paint}");
+	Console.print(f"Upload number {QAPhase.of(i32(QAPhase.Upload)) == QAPhase.Upload}");
+	Console.print(f"Present number {QAPhase.of(i32(QAPhase.Present)) == QAPhase.Present}");
+	Console.print(f"Audio number {QAPhase.of(i32(QAPhase.Audio)) == QAPhase.Audio}");
+	Console.print(f"Input name {qaPhaseName(QAPhase.Input) == "input"}");
+	Console.print(f"Reconcile name {qaPhaseName(QAPhase.Reconcile) == "reconcile"}");
+	Console.print(f"Layout name {qaPhaseName(QAPhase.Layout) == "layout"}");
+	Console.print(f"Paint name {qaPhaseName(QAPhase.Paint) == "paint"}");
+	Console.print(f"Upload name {qaPhaseName(QAPhase.Upload) == "upload"}");
+	Console.print(f"Present name {qaPhaseName(QAPhase.Present) == "present"}");
+	Console.print(f"Audio name {qaPhaseName(QAPhase.Audio) == "audio"}");
+}

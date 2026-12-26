@@ -484,6 +484,23 @@
 "test_optionals.Optionals.test_an_optional_isnt_its_value" = ["LanguageErrorsWithoutCore anOptionalIsntItsValue1", "LanguageErrorsWithoutCore anOptionalIsntItsValue2", "LanguageErrorsWithoutCore anOptionalIsntItsValue3", "LanguageErrorsWithoutCore anOptionalIsntItsValue4", "LanguageErrorsWithoutCore anOptionalIsntItsValue5", "LanguageErrorsWithoutCore anOptionalIsntItsValue6"]
 "test_optionals.Optionals.test_the_error_is_at_the_first_optional_that_has_to_be_checked" = ["LanguageErrorsWithoutCore theErrorIsAtTheFirstOptionalThatHasToBeChecked1", "LanguageErrorsWithoutCore theErrorIsAtTheFirstOptionalThatHasToBeChecked2"]
 
+[moved.ML]
+"test_ml_formats.GgufFiles.test_an_unknown_type_refuses_only_its_own_tensor" = ["ML anUnknownTypeRefusesOnlyItsOwnTensor"]
+"test_ml_formats.GgufFiles.test_no_choice_of_names_makes_a_header_slow_to_read" = ["ML noChoiceOfNamesMakesAHeaderSlowToRead"]
+"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = ["ML quantizedRowsAreLoadedFromAMappedFile"]
+"test_ml_formats.GgufFiles.test_shapes_and_values_of_a_file_built_by_hand" = ["ML shapesAndValuesOfAFileBuiltByHand"]
+"test_ml_formats.SafetensorsFiles.test_a_name_that_is_there_twice_is_refused" = ["ML aNameThatIsThereTwiceIsRefused"]
+"test_ml_formats.SafetensorsFiles.test_bytes_that_belong_to_no_tensor_are_refused" = ["ML bytesThatBelongToNoTensorAreRefused"]
+"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = ["ML typesAndShapesThatATensorCannotHoldRefuseOnlyThemselves"]
+"test_ml_tensors.Tensors.test_products_of_matrices_are_the_sums_of_the_plain_loop" = ["ML productsOfMatricesAreTheSumsOfThePlainLoop"]
+"test_ml_tensors.Tensors.test_the_kernels_give_the_numbers_of_a_tensor" = ["ML theKernelsGiveTheNumbersOfATensor"]
+"test_ml_tensors.Tensors.test_the_layout_of_the_largest_tensors_of_published_models" = ["ML theLayoutOfTheLargestTensorsOfPublishedModels"]
+"test_ml_tensors.Tensors.test_what_is_not_a_number_stays_visible" = ["ML whatIsNotANumberStaysVisible"]
+"test_stdlib_ml.TestStdlibML.test_autograd_tied_weights_ilayer_mha_and_identity_optimizers" = ["ML autogradTiedWeightsIlayerMhaAndIdentityOptimizers"]
+"test_stdlib_ml.TestStdlibML.test_safetensors_and_gguf_codecs_and_malformed_rejections" = ["ML safetensorsAndGgufCodecsAndMalformedRejections"]
+"test_stdlib_ml.TestStdlibML.test_tensor_ops_norms_rope_and_quantization" = ["ML tensorOpsNormsRopeAndQuantization"]
+"test_codes.TestCodes.test_every_value_comes_back" = ["ML everyValueComesBack"]
+
 [moved.Memory]
 "test_soundness.Soundness.test_a_closure_can_be_a_call_that_returns_nothing" = ["Memory aClosureCanBeACallThatReturnsNothing"]
 "test_soundness.Soundness.test_a_closure_that_changes_a_field_leaves_what_is_known_about_its_variable" = ["Memory aClosureThatChangesAFieldLeavesWhatIsKnownAboutItsVariable"]
@@ -785,6 +802,8 @@
 "test_language.Classes.test_an_error_in_a_class_says_where_and_what" = "no main without arguments"
 "test_inheritance.Inheritance.test_a_class_implements_interfaces" = "aClassImplementsInterfaces7: expected 95: error E0101: 'super.' is for a function that is called on an object, got 53: error E0101: 'super.' is for a function that is called on an object"
 "test_packages.Packages.test_a_declaration_says_once_who_can_use_it" = "aDeclarationSaysOnceWhoCanUseIt6: expected 1: error E0122: 'public' is for a declaration with a name, which other code can use, got no error"
+
+[left.ML]
 
 [left.Memory]
 "test_storage.Containers.test_a_container_is_whole_wherever_a_destructor_can_run" = "no main without arguments"
