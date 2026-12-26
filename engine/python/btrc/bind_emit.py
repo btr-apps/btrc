@@ -38,3 +38,20 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         "highest": {name: str(high) for name, (_, high) in surf.ranges.items()}, "floats": surf.floats}
     [text] = ask(conv, "binder", json.dumps(given, default=sorted).encode())
     return text.decode()
+
+
+def made_by_tool(surf: Surface, conv: Convention, job: dict, unit: RawUnit) -> dict:
+    """The module of a binding whose files another reader has read: tools/binder decides on it and writes it."""
+    language = {
+        "surfaces": surf.templates, "ranges": {name: [str(each) for each in both] for name, both in surf.ranges.items()},
+        "highest": {name: str(high) for name, (_, high) in surf.ranges.items()}, "floats": surf.floats,
+        "scalars": surf.scalars, "names": surf.names, "layouts": {
+            name: [str(each) for each in both] for name, both in surf.layouts.items()}}
+    head, text = ask(conv, "binder", json.dumps({
+        "module": job["module"], "symbols": job["symbols"], "overrides": job["overrides"], "entry": job["extras"],
+        "load": job.get("load", []), "headers": [[name, is_sdk] for name, is_sdk, _ in job["files"]],
+        "language": language, "convention": {
+            "name": conv.name, "reader": conv.reader, "syntax": conv.syntax, "types": conv.type_maps,
+            "handles": conv.handles, "rules": conv.rules, "system": conv.system}}, default=sorted).encode(),
+        *(rows.text for rows in (unit.functions, unit.types, unit.tags, unit.consts)))
+    return {**json.loads(head), "classes": {}, "source": text.decode()}

@@ -261,6 +261,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
 
 def module_of(job: dict, surf: conventions.Surface, conv: conventions.Convention, unit: RawUnit) -> dict:
     """The module of a binding, from what its files declare: its text, and what the linker and other bindings need."""
+    if conv.reader in ("java", "idl"):
+        return bind_emit.made_by_tool(surf, conv, job, unit)
     extras, more, tables = job["extras"], [], job["extras"].get("tables", ())
     symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
                              *extras.get("error-text", ())])

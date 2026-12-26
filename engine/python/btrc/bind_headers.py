@@ -45,6 +45,7 @@ class Rows(dict):
     """The declarations of one kind by their names, each as the tool wrote it until something asks for it."""
 
     def __init__(self, text: bytes):
+        self.text = text
         super().__init__(line.split("\t", 1) for line in text.decode().split("\n")[:-1])
 
     def __getitem__(self, name: str):
