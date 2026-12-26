@@ -155,9 +155,12 @@ public class RuntimeTables {
 			return said;
 		}
 		switch (type.kind) {
-			case TypeKind.Class, TypeKind.Interface, TypeKind.Object: return self.wanted.said("Object", 2);
-			case TypeKind.Choice: return self.inC(self.types.find(type.name).fields()[0].type);
-			case TypeKind.Delegate: return f"WinRT_{self.handler(type).name}*";
+			case TypeKind.Class, TypeKind.Interface, TypeKind.Object:
+				return self.wanted.said("Object", 2);
+			case TypeKind.Choice:
+				return self.inC(self.types.find(type.name).fields()[0].type);
+			case TypeKind.Delegate:
+				return f"WinRT_{self.handler(type).name}*";
 			case TypeKind.Record:
 				string name = shortNameOf(type.name);
 				if (!self.declared.has(name)) {
@@ -165,8 +168,10 @@ public class RuntimeTables {
 					self.declared[name] = f"typedef struct {name} \{ {string.join(fields, " ")} \} {name};";
 				}
 				return name;
-			case TypeKind.Nothing: throw FormatError(f"no file has the type {type.name}");
-			case TypeKind.Number, TypeKind.Text, TypeKind.GUID, TypeKind.Argument, TypeKind.List: throw FormatError(f"'{type.name}' has no form in C here");
+			case TypeKind.Nothing:
+				throw FormatError(f"no file has the type {type.name}");
+			case TypeKind.Number, TypeKind.Text, TypeKind.GUID, TypeKind.Argument, TypeKind.List:
+				throw FormatError(f"'{type.name}' has no form in C here");
 		}
 	}
 

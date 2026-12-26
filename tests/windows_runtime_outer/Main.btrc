@@ -18,7 +18,8 @@ ContentControl control(Vector<string> seen, Vector<RuntimeObject> also) {
 		(DataTemplateSelector? old, DataTemplateSelector? now) => {
 			seen.push("selector");
 		},
-		also);
+		also,
+	);
 }
 
 /// The control in the panel has no owner in the program when this returns.

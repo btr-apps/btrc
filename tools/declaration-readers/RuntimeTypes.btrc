@@ -380,25 +380,40 @@ public class RuntimeTypes {
 	RuntimeType typeIn(ByteReader signature, MetadataFile file) {
 		u8 code = signature.readU8();
 		switch (code) {
-			case 0x01: return RuntimeType(TypeKind.Nothing);
-			case 0x02: return RuntimeType(TypeKind.Number, "Boolean");
-			case 0x03: return RuntimeType(TypeKind.Number, "Char16");
-			case 0x04: return RuntimeType(TypeKind.Number, "Int8");
-			case 0x05: return RuntimeType(TypeKind.Number, "UInt8");
-			case 0x06: return RuntimeType(TypeKind.Number, "Int16");
-			case 0x07: return RuntimeType(TypeKind.Number, "UInt16");
-			case 0x08: return RuntimeType(TypeKind.Number, "Int32");
-			case 0x09: return RuntimeType(TypeKind.Number, "UInt32");
-			case 0x0A: return RuntimeType(TypeKind.Number, "Int64");
-			case 0x0B: return RuntimeType(TypeKind.Number, "UInt64");
-			case 0x0C: return RuntimeType(TypeKind.Number, "Single");
-			case 0x0D: return RuntimeType(TypeKind.Number, "Double");
-			case 0x0E: return RuntimeType(TypeKind.Text, "String");
+			case 0x01:
+				return RuntimeType(TypeKind.Nothing);
+			case 0x02:
+				return RuntimeType(TypeKind.Number, "Boolean");
+			case 0x03:
+				return RuntimeType(TypeKind.Number, "Char16");
+			case 0x04:
+				return RuntimeType(TypeKind.Number, "Int8");
+			case 0x05:
+				return RuntimeType(TypeKind.Number, "UInt8");
+			case 0x06:
+				return RuntimeType(TypeKind.Number, "Int16");
+			case 0x07:
+				return RuntimeType(TypeKind.Number, "UInt16");
+			case 0x08:
+				return RuntimeType(TypeKind.Number, "Int32");
+			case 0x09:
+				return RuntimeType(TypeKind.Number, "UInt32");
+			case 0x0A:
+				return RuntimeType(TypeKind.Number, "Int64");
+			case 0x0B:
+				return RuntimeType(TypeKind.Number, "UInt64");
+			case 0x0C:
+				return RuntimeType(TypeKind.Number, "Single");
+			case 0x0D:
+				return RuntimeType(TypeKind.Number, "Double");
+			case 0x0E:
+				return RuntimeType(TypeKind.Text, "String");
 			case 0x10:
 				RuntimeType there = self.typeIn(signature, file);
 				there.isAddress = true;
 				return there;
-			case 0x11, 0x12: return self.typeAt(file.chosen(packed(signature), "t"), file);
+			case 0x11, 0x12:
+				return self.typeAt(file.chosen(packed(signature), "t"), file);
 			case 0x13:
 				RuntimeType argument = RuntimeType(TypeKind.Argument);
 				argument.place = packed(signature);
@@ -410,7 +425,8 @@ public class RuntimeTypes {
 					made.arguments.push(self.typeIn(signature, file));
 				}
 				return made;
-			case 0x1C: return RuntimeType(TypeKind.Object, "Object");
+			case 0x1C:
+				return RuntimeType(TypeKind.Object, "Object");
 			case 0x1D:
 				RuntimeType list = RuntimeType(TypeKind.List, "List");
 				list.arguments.push(self.typeIn(signature, file));
@@ -418,7 +434,8 @@ public class RuntimeTypes {
 			case 0x1F, 0x20:
 				packed(signature); // a note for other compilers, before the type itself
 				return self.typeIn(signature, file);
-			default: throw file.wrong(f"a signature has a type of the unknown kind {code}");
+			default:
+				throw file.wrong(f"a signature has a type of the unknown kind {code}");
 		}
 	}
 
@@ -439,9 +456,12 @@ public class RuntimeTypes {
 	/// How a type is written where a number is made of it.
 	string nameFor(RuntimeType type, Wanted wanted) {
 		switch (type.kind) {
-			case TypeKind.Number, TypeKind.Text, TypeKind.GUID, TypeKind.Object: return wanted.said(type.name, 1);
-			case TypeKind.Class: return f"rc({type.name};{self.nameFor(self.find(type.name).ownInterface(), wanted)})";
-			case TypeKind.Choice: return f"enum({type.name};{self.nameFor(self.find(type.name).fields()[0].type, wanted)})";
+			case TypeKind.Number, TypeKind.Text, TypeKind.GUID, TypeKind.Object:
+				return wanted.said(type.name, 1);
+			case TypeKind.Class:
+				return f"rc({type.name};{self.nameFor(self.find(type.name).ownInterface(), wanted)})";
+			case TypeKind.Choice:
+				return f"enum({type.name};{self.nameFor(self.find(type.name).fields()[0].type, wanted)})";
 			case TypeKind.Record:
 				Vector<string> parts = self.find(type.name).fields().map((RuntimeField each) => self.nameFor(each.type, wanted));
 				return f"struct({type.name};{string.join(parts, ";")})";
@@ -451,7 +471,8 @@ public class RuntimeTypes {
 					return f"pinterface({id};{string.join(type.arguments.map((RuntimeType each) => self.nameFor(each, wanted)), ";")})";
 				}
 				return type.kind == TypeKind.Delegate ? f"delegate({id})" : id;
-			case TypeKind.Nothing, TypeKind.Argument, TypeKind.List: throw FormatError(f"{type.name} can't be the argument of a type");
+			case TypeKind.Nothing, TypeKind.Argument, TypeKind.List:
+				throw FormatError(f"{type.name} can't be the argument of a type");
 		}
 	}
 }
@@ -483,9 +504,13 @@ i64 ownerOf(MetadataFile file, i64 method) {
 
 TypeKind kindOf(string parent, bool isInterface) {
 	switch (parent) {
-		case "System.Enum": return TypeKind.Choice;
-		case "System.ValueType": return TypeKind.Record;
-		case "System.MulticastDelegate": return TypeKind.Delegate;
-		default: return isInterface ? TypeKind.Interface : TypeKind.Class;
+		case "System.Enum":
+			return TypeKind.Choice;
+		case "System.ValueType":
+			return TypeKind.Record;
+		case "System.MulticastDelegate":
+			return TypeKind.Delegate;
+		default:
+			return isInterface ? TypeKind.Interface : TypeKind.Class;
 	}
 }

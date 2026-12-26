@@ -199,9 +199,7 @@ public class CxxPackage {
 		string reader = f"{small(name)}At";
 		if (!self.readers.has(reader)) {
 			CxxFacts facts = self.forms.factsOf(form.name);
-			string text = facts.isObject
-				? f"qt.known(address) as {name}? || {name}(QtMade.found(qt, address))"
-				: f"{name}(QtMade.found(qt, address))";
+			string text = facts.isObject ? f"qt.known(address) as {name}? || {name}(QtMade.found(qt, address))" : f"{name}(QtMade.found(qt, address))";
 			self.readers[reader] = f"/// The object at an address that C++ gave.\npublic {name}? {reader}(Qt qt, u64 address) \{\n\treturn address == 0 ? null : {text};\n\}\n";
 		}
 		string found = f"{reader}({qt}, {address})";
@@ -211,20 +209,28 @@ public class CxxPackage {
 	/// The expression that reads a value of a type out of memory.
 	private string valueAt(CxxForm form, string qt, string address) {
 		switch (form.kind) {
-			case CxxFormKind.Flag: return f"{qt}.memory.at({address}, 1).readByteAt(0) != 0";
-			case CxxFormKind.Number: return f"{qt}.memory.at({address}, {self.forms.sizeOf(form.name)}).{form.name}(0)";
-			case CxxFormKind.Enum: return f"{form.btrc}({qt}.memory.number({address}))";
-			case CxxFormKind.Text: return f"{qt}.textAt({address})";
-			case CxxFormKind.Texts: return f"{qt}.textsAt({address})";
-			case CxxFormKind.Object: return self.objectAt(form, qt, f"{qt}.memory.word({address})");
-			case CxxFormKind.Value: return self.objectAt(form, qt, form.canBeNull ? f"{qt}.memory.word({address})" : address);
+			case CxxFormKind.Flag:
+				return f"{qt}.memory.at({address}, 1).readByteAt(0) != 0";
+			case CxxFormKind.Number:
+				return f"{qt}.memory.at({address}, {self.forms.sizeOf(form.name)}).{form.name}(0)";
+			case CxxFormKind.Enum:
+				return f"{form.btrc}({qt}.memory.number({address}))";
+			case CxxFormKind.Text:
+				return f"{qt}.textAt({address})";
+			case CxxFormKind.Texts:
+				return f"{qt}.textsAt({address})";
+			case CxxFormKind.Object:
+				return self.objectAt(form, qt, f"{qt}.memory.word({address})");
+			case CxxFormKind.Value:
+				return self.objectAt(form, qt, form.canBeNull ? f"{qt}.memory.word({address})" : address);
 			case CxxFormKind.Record:
 				string reader = f"read{form.btrc}";
 				if (!self.readers.has(reader)) {
 					self.readers[reader] = self.recordReader(form.name, reader);
 				}
 				return f"{reader}({qt}, {address})";
-			default: throw FormatError(f"nothing here reads a '{form.text}' out of memory");
+			default:
+				throw FormatError(f"nothing here reads a '{form.text}' out of memory");
 		}
 	}
 
@@ -245,10 +251,14 @@ public class CxxPackage {
 			return "";
 		}
 		switch (form.kind) {
-			case CxxFormKind.Letters: return value == "nullptr" || value == "0" ? "null" : "";
-			case CxxFormKind.Object, CxxFormKind.Value: return form.canBeNull && (value == "nullptr" || value == "0") ? "null" : "";
-			case CxxFormKind.Text: return value == "QString ( )" || value == "{ }" ? "\"\"" : "";
-			case CxxFormKind.Flag: return value == "true" || value == "false" ? value : "";
+			case CxxFormKind.Letters:
+				return value == "nullptr" || value == "0" ? "null" : "";
+			case CxxFormKind.Object, CxxFormKind.Value:
+				return form.canBeNull && (value == "nullptr" || value == "0") ? "null" : "";
+			case CxxFormKind.Text:
+				return value == "QString ( )" || value == "{ }" ? "\"\"" : "";
+			case CxxFormKind.Flag:
+				return value == "true" || value == "false" ? value : "";
 			case CxxFormKind.Enum:
 				if (!use.hasValue) {
 					return "";
@@ -266,7 +276,8 @@ public class CxxPackage {
 					return f"{self.answers.numbers(f"btrcV{use.number}")[0]}";
 				}
 				return value.parseF64() == null ? "" : (form.btrc.startsWith("f") && !value.contains(".") ? f"{value}.0" : value);
-			default: return "";
+			default:
+				return "";
 		}
 	}
 
@@ -298,10 +309,14 @@ public class CxxPackage {
 				call.declared.push(f"{type} {name}{value}");
 			}
 			switch (form.kind) {
-				case CxxFormKind.Number, CxxFormKind.Flag, CxxFormKind.Letters, CxxFormKind.Record: call.given.push(name);
-				case CxxFormKind.Enum: call.given.push(f"i32({name})");
-				case CxxFormKind.Kept: call.given.push(f"{qt}.{form.name}");
-				case CxxFormKind.Object: call.given.push(form.canBeNull ? f"{name} == null ? 0 : {name}.address" : f"{name}.address");
+				case CxxFormKind.Number, CxxFormKind.Flag, CxxFormKind.Letters, CxxFormKind.Record:
+					call.given.push(name);
+				case CxxFormKind.Enum:
+					call.given.push(f"i32({name})");
+				case CxxFormKind.Kept:
+					call.given.push(f"{qt}.{form.name}");
+				case CxxFormKind.Object:
+					call.given.push(form.canBeNull ? f"{name} == null ? 0 : {name}.address" : f"{name}.address");
 				case CxxFormKind.Text:
 					call.before.push(f"u64 {name}Text = {qt}.newText({name});");
 					call.given.push(f"{name}Text");
@@ -365,8 +380,10 @@ public class CxxPackage {
 	/// How C has the result of a function.
 	private string resultInC(CxxChosen chosen, CxxForm form) {
 		switch (form.kind) {
-			case CxxFormKind.Text: return form.isAddress ? "uint64_t" : self.words(24);
-			case CxxFormKind.Record: return form.isAddress ? "uint64_t" : form.c;
+			case CxxFormKind.Text:
+				return form.isAddress ? "uint64_t" : self.words(24);
+			case CxxFormKind.Record:
+				return form.isAddress ? "uint64_t" : form.c;
 			case CxxFormKind.Value:
 				if (form.isAddress) {
 					return "uint64_t";
@@ -378,7 +395,8 @@ public class CxxPackage {
 				return self.words(facts.size);
 			case CxxFormKind.Unknown, CxxFormKind.Letters, CxxFormKind.Kept:
 				throw FormatError(f"'{chosen.symbol.text}' can't be bound yet: its result is a '{form.text}'");
-			default: return form.c;
+			default:
+				return form.c;
 		}
 	}
 
@@ -390,13 +408,20 @@ public class CxxPackage {
 	/// The lines that make of `answer` what the function gives in btrc.
 	private Vector<string> resultLines(CxxForm form, string qt) {
 		switch (form.kind) {
-			case CxxFormKind.Nothing: return [];
-			case CxxFormKind.Number, CxxFormKind.Flag: return ["return answer;"];
-			case CxxFormKind.Enum: return [f"return {form.btrc}(answer);"];
-			case CxxFormKind.Text: return [form.isAddress ? f"return {qt}.textAt(answer);" : f"return {qt}.takenText(answer.w0, answer.w1, answer.w2);"];
-			case CxxFormKind.Texts: return [f"return {qt}.textsAt(answer);"];
-			case CxxFormKind.Record: return [form.isAddress ? f"return {self.valueAt(form, qt, "answer")};" : "return answer;"];
-			case CxxFormKind.Object: return [f"return {self.objectAt(form, qt, "answer")};"];
+			case CxxFormKind.Nothing:
+				return [];
+			case CxxFormKind.Number, CxxFormKind.Flag:
+				return ["return answer;"];
+			case CxxFormKind.Enum:
+				return [f"return {form.btrc}(answer);"];
+			case CxxFormKind.Text:
+				return [form.isAddress ? f"return {qt}.textAt(answer);" : f"return {qt}.takenText(answer.w0, answer.w1, answer.w2);"];
+			case CxxFormKind.Texts:
+				return [f"return {qt}.textsAt(answer);"];
+			case CxxFormKind.Record:
+				return [form.isAddress ? f"return {self.valueAt(form, qt, "answer")};" : "return answer;"];
+			case CxxFormKind.Object:
+				return [f"return {self.objectAt(form, qt, "answer")};"];
 			default:
 				if (form.canBeNull) {
 					return [f"return {self.objectAt(form, qt, "answer")};"];
@@ -682,8 +707,10 @@ public class CxxPackage {
 	/// What a word that C++ gave to a function of the program is in btrc.
 	private string fromWord(CxxChosen chosen, CxxForm form, string word) {
 		switch (form.kind) {
-			case CxxFormKind.Flag: return f"({word} & 0xFF) != 0";
-			case CxxFormKind.Enum: return f"{form.btrc}(numberIn({word}))";
+			case CxxFormKind.Flag:
+				return f"({word} & 0xFF) != 0";
+			case CxxFormKind.Enum:
+				return f"{form.btrc}(numberIn({word}))";
 			case CxxFormKind.Number:
 				if (form.btrc == "i32") {
 					return f"numberIn({word})";
@@ -695,12 +722,14 @@ public class CxxPackage {
 				if (form.isAddress) {
 					return f"qt.textAt({word})";
 				}
-			case CxxFormKind.Texts: return f"qt.textsAt({word})";
+			case CxxFormKind.Texts:
+				return f"qt.textsAt({word})";
 			case CxxFormKind.Record, CxxFormKind.Object, CxxFormKind.Value:
 				if (form.isAddress) {
 					return form.kind == CxxFormKind.Record ? self.valueAt(form, "qt", word) : self.objectAt(form, "qt", word);
 				}
-			default: break;
+			default:
+				break;
 		}
 		throw FormatError(f"'{chosen.symbol.text}' can't be replaced yet: it has a '{form.text}'");
 	}
@@ -708,8 +737,10 @@ public class CxxPackage {
 	/// What C++ gets for the result of a function of the program: all of it is in one word.
 	private string toWord(CxxChosen chosen, CxxForm form, string value) {
 		switch (form.kind) {
-			case CxxFormKind.Flag: return f"{value} ? 1 : 0";
-			case CxxFormKind.Enum: return f"wordOf(i32({value}))";
+			case CxxFormKind.Flag:
+				return f"{value} ? 1 : 0";
+			case CxxFormKind.Enum:
+				return f"wordOf(i32({value}))";
 			case CxxFormKind.Number:
 				if (form.btrc == "i32") {
 					return f"wordOf({value})";
@@ -728,7 +759,8 @@ public class CxxPackage {
 						return string.join(parts, " | ");
 					}
 				}
-			default: break;
+			default:
+				break;
 		}
 		throw FormatError(f"'{chosen.symbol.text}' can't be replaced yet: its result is a '{form.text}'");
 	}

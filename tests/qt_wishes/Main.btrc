@@ -34,11 +34,11 @@ class Wishes {
 		self.window = UI.window("Wishes", 420.0, 260.0).body(UI.form([
 			UI.section("Output", [
 				UI.slider(volume).labeled("Volume"),
-				UI.textField(commands.text("name", "Name", "Studio"), "Name").labeled("Name")
+				UI.textField(commands.text("name", "Name", "Studio"), "Name").labeled("Name"),
 			]),
 			UI.section("Reset", [UI.button(commands.action("reset", "Reset Sound", () => {
 				volume.reset();
-			}))])
+			}))]),
 		]));
 	}
 

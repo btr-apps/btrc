@@ -110,11 +110,17 @@ public class LookWindow {
 		Outline<Folder> outline = folders.outline((folder) => folder.number, (folder) => folder.above, Selection());
 		Parameter level = commands.number("app.level", "Level", 0.4);
 		Field<bool> isOn = commands.flag("app.on", "On", true);
-		Command ask = commands.action("app.ask", "Ask", () => { isAsking.value = true; }, menu = "File");
-		Command yes = commands.action("app.yes", "Yes", () => { isAsking.value = false; });
+		Command ask = commands.action("app.ask", "Ask", () => {
+			isAsking.value = true;
+		}, menu = "File");
+		Command yes = commands.action("app.yes", "Yes", () => {
+			isAsking.value = false;
+		});
 		Command remove = Command("app.remove", "Delete", menu = "File", destructive = true);
 		commands.register(remove, (args) => JSONValue.Null);
-		commands.action("app.louder", "Louder", () => { level.value = 0.9; });
+		commands.action("app.louder", "Louder", () => {
+			level.value = 0.9;
+		});
 		View tree = UI.items<Folder>(outline, (folder) => UI.branch<Folder>(outline, folder, UI.label(folder.value.name)), selection = Selection()).labeled("Folders");
 		View list = UI.items<string>(names, (name) => UI.row([UI.label(name.value)]).pad(8.0), selection = Selection()).labeled("Names");
 		View slider = UI.slider(level);
@@ -125,7 +131,7 @@ public class LookWindow {
 			UI.label("Small").pad().background(Ink.Selection).corner(Corner.Small),
 			UI.label("Medium").pad().background(Ink.Selection).corner(Corner.Medium),
 			UI.surface(UI.label("Surface").pad()),
-			note
+			note,
 		]).animate();
 		View buttons = UI.row([asking, UI.button(remove).icon(IconKind.Trash), UI.label("Less important").color(Ink.TextSecondary)]).animate();
 		self.commands = commands;
@@ -141,9 +147,9 @@ public class LookWindow {
 			UI.column([
 				UI.row([tree, list], align = LayoutAlign.Stretch).grow(), paper,
 				UI.form([UI.section("Form", [slider.labeled("Level"), UI.toggle(isOn)])]).height(150.0),
-				UI.row([UI.label("").width(isWide.value ? 200.0 : 0.0), corners]).animate(), buttons
+				UI.row([UI.label("").width(isWide.value ? 200.0 : 0.0), corners]).animate(), buttons,
 			]).pad(),
-			UI.dialog(UI.column([UI.label("Are you sure?"), UI.button(yes)]), isAsking)
+			UI.dialog(UI.column([UI.label("Are you sure?"), UI.button(yes)]), isAsking),
 		]));
 	}
 

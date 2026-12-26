@@ -243,7 +243,7 @@ class Try {
 		self.window = UI.window("Sound", 480.0, 400.0).body(UI.form([
 			UI.section("Output", [device, volume]),
 			UI.section("Input", [name.visible(!isOpen.value), muted]),
-			reset
+			reset,
 		]));
 	}
 
@@ -472,7 +472,7 @@ class Sizes {
 				UI.picker(view, PickerStyle.Segments).textSize(size),
 				UI.button(commands.action(f"reset{size}", "Reset Sound", () => {})).textSize(size),
 				UI.button(commands.action(f"find{size}", "Search the Library", () => {})).icon(IconKind.Search).textSize(size),
-				UI.textField(commands.text(f"name{size}", "Name", "Studio"), "Name").textSize(size)
+				UI.textField(commands.text(f"name{size}", "Name", "Studio"), "Name").textSize(size),
 			];
 			Vector<string> names = ["picker", "segments", "button", "button with an icon", "field"];
 			for (i64 i = 0; i < made.length; i += 1) {

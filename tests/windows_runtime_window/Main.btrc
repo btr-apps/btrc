@@ -138,7 +138,7 @@ void show(Sample sample) {
 		scroller.scrollToVerticalOffset(scroller.scrollableHeight / 2.0);
 		turn(700);
 		Console.print(f"in the middle: {sample.made > 0 && sample.made < 200}, {sample.last > ROWS / 3 && sample.last < ROWS / 3 * 2}");
-			scroller.scrollToVerticalOffset(0.0);
+		scroller.scrollToVerticalOffset(0.0);
 		turn(500);
 	}
 	sample.made = 0;
@@ -165,7 +165,8 @@ void main() {
 			(FileSavePickerActivatedEventArgs? _event) => {},
 			(CachedFileUpdaterActivatedEventArgs? _event) => {},
 			(WindowCreatedEventArgs? _event) => {},
-			[]);
+			[],
+		);
 		WindowsXamlManager? manager = WindowsXamlManagerStatics().initializeForCurrentThread();
 		show(Sample());
 		manager?.close();

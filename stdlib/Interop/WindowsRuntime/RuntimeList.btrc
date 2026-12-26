@@ -176,7 +176,8 @@ class ListParts implements IKeptHandler {
 			() => E_NOTIMPL,
 			(u32 start, u32 capacity, ForeignWriteView to, ForeignWriteView count) => giveMany(items, i64(start), i64(capacity), to, count),
 			(u32 count, ForeignReadView from) => E_NOTIMPL,
-			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.answer(id, result) || E_NOINTERFACE);
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.answer(id, result) || E_NOINTERFACE,
+		);
 		self.vector = vector;
 		VectorViewSink view = VectorViewSink(
 			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
@@ -186,14 +187,16 @@ class ListParts implements IKeptHandler {
 			(ForeignWriteView result) => giveLength(items, result),
 			(ForeignReadView value, ForeignWriteView index, ForeignWriteView found) => findOne(items, value, index, found),
 			(u32 start, u32 capacity, ForeignWriteView to, ForeignWriteView count) => giveMany(items, i64(start), i64(capacity), to, count),
-			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE);
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE,
+		);
 		self.view = view;
 		IterableSink iterable = IterableSink(
 			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
 			(ForeignWriteView result) => nothingAt(result),
 			(ForeignWriteView result) => noTrust(result),
 			(ForeignWriteView result) => @weak(self)?.begin(result) || E_NOINTERFACE,
-			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE);
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE,
+		);
 		self.iterable = iterable;
 		if (self.observableNumber.length > 0) {
 			self.showChanges();
@@ -208,7 +211,8 @@ class ListParts implements IKeptHandler {
 			(ForeignWriteView result) => noTrust(result),
 			(IInspectable? handler, ForeignWriteView token) => @weak(self)?.listen(handler, token) || E_NOTIMPL,
 			(i64 token) => @weak(self)?.forget(token) || S_OK,
-			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE);
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE,
+		);
 		self.observable = observable;
 		VectorChangeSink change = VectorChangeSink(
 			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
@@ -221,7 +225,8 @@ class ListParts implements IKeptHandler {
 			(ForeignWriteView result) => {
 				result.writeU32At(0, u32(@weak(self).changedAt || 0));
 				return S_OK;
-			});
+			},
+		);
 		self.change = change;
 	}
 
@@ -380,7 +385,8 @@ class ListWalk {
 			(ForeignWriteView there) => @weak(self)?.step(0, there) || E_BOUNDS,
 			(ForeignWriteView there) => @weak(self)?.step(1, there) || E_BOUNDS,
 			(u32 capacity, ForeignWriteView to, ForeignWriteView count) => @weak(self)?.take(i64(capacity), to, count) || E_BOUNDS,
-			(ForeignReadView id, ForeignWriteView other) => @weak(self)?.answer(id, other) || E_NOINTERFACE);
+			(ForeignReadView id, ForeignWriteView other) => @weak(self)?.answer(id, other) || E_NOINTERFACE,
+		);
 		self.iterator = iterator;
 		MemoryRange<u8> own = numberBytes(OWN_NUMBER);
 		return giveInterface(iteratorObject(iterator, own), own, result.rawAddress());

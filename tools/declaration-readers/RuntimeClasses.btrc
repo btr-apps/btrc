@@ -83,9 +83,12 @@ public class RuntimeClasses {
 		i64 open = name.indexOf("<");
 		if (open < 0) {
 			switch (name) {
-				case "String": return RuntimeType(TypeKind.Text, name);
-				case "Object": return RuntimeType(TypeKind.Object, name);
-				default: return self.wanted.said(name, 2) != "" ? RuntimeType(TypeKind.Number, name) : self.types.find(name).type;
+				case "String":
+					return RuntimeType(TypeKind.Text, name);
+				case "Object":
+					return RuntimeType(TypeKind.Object, name);
+				default:
+					return self.wanted.said(name, 2) != "" ? RuntimeType(TypeKind.Number, name) : self.types.find(name).type;
 			}
 		}
 		Vector<string> given = name.slice(open + 1, name.length - 1).split(",");
@@ -432,39 +435,54 @@ public class RuntimeClasses {
 			return said;
 		}
 		switch (type.kind) {
-			case TypeKind.Class, TypeKind.Interface: return f"{self.nameFor(type)}?";
-			case TypeKind.List: return type.isAddress || type.arguments[0].kind == TypeKind.Text ? f"Vector<{self.inBtrc(type.arguments[0])}>" : f"MemoryRange<{self.inBtrc(type.arguments[0])}>";
-			case TypeKind.Choice: return self.nameFor(type);
-			case TypeKind.Record: return self.tables.inC(type);
-			case TypeKind.Delegate: return f"{self.tables.handler(type).name}?";
-			default: throw FormatError(f"'{type.name}' has no form in btrc here");
+			case TypeKind.Class, TypeKind.Interface:
+				return f"{self.nameFor(type)}?";
+			case TypeKind.List:
+				return type.isAddress || type.arguments[0].kind == TypeKind.Text ? f"Vector<{self.inBtrc(type.arguments[0])}>" : f"MemoryRange<{self.inBtrc(type.arguments[0])}>";
+			case TypeKind.Choice:
+				return self.nameFor(type);
+			case TypeKind.Record:
+				return self.tables.inC(type);
+			case TypeKind.Delegate:
+				return f"{self.tables.handler(type).name}?";
+			default:
+				throw FormatError(f"'{type.name}' has no form in btrc here");
 		}
 	}
 
 	/// What a function of C gets for a value of btrc.
 	string taken(RuntimeType type, string value) {
 		switch (type.kind) {
-			case TypeKind.Text: return f"textFor({value})";
-			case TypeKind.Object: return f"{value}.object";
+			case TypeKind.Text:
+				return f"textFor({value})";
+			case TypeKind.Object:
+				return f"{value}.object";
 			case TypeKind.Class, TypeKind.Interface:
 				RuntimeType own = type.kind == TypeKind.Class ? self.types.find(type.name).ownInterface() : type;
 				return f"{value} == null ? null : {self.tables.ask(own)}({value}.object)";
-			case TypeKind.Choice: return f"{self.numberOf(type)}({value})";
-			case TypeKind.List: return type.arguments[0].kind == TypeKind.Text ? f"textsIn({value})" : value;
-			default: return value;
+			case TypeKind.Choice:
+				return f"{self.numberOf(type)}({value})";
+			case TypeKind.List:
+				return type.arguments[0].kind == TypeKind.Text ? f"textsIn({value})" : value;
+			default:
+				return value;
 		}
 	}
 
 	/// What btrc gets for a value that C gave.
 	string given(RuntimeType type, string value) {
 		switch (type.kind) {
-			case TypeKind.Text: return f"textOf({value})";
-			case TypeKind.Object: return f"objectOf({value})";
+			case TypeKind.Text:
+				return f"textOf({value})";
+			case TypeKind.Object:
+				return f"objectOf({value})";
 			case TypeKind.Class, TypeKind.Interface:
 				string name = self.nameFor(type);
 				return f"{beginSmall(name)}Of({value})";
-			case TypeKind.Choice: return f"{self.nameFor(type)}({value})";
-			default: return value;
+			case TypeKind.Choice:
+				return f"{self.nameFor(type)}({value})";
+			default:
+				return value;
 		}
 	}
 

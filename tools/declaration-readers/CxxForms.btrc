@@ -277,9 +277,11 @@ public string small(string name) {
 public string parameterName(string name, i64 place) {
 	string plain = name.endsWith("_") ? name.slice(0, name.length - 1) : name;
 	switch (plain) {
-		case "": return f"value{place}";
+		case "":
+			return f"value{place}";
 		case "in", "default", "string", "self", "case", "class", "enum", "func", "object", "override", "static", "const", "is", "as", "null", "super", "throw", "var", "extends", "import", "qt":
 			return f"{plain}{place}";
-		default: return small(plain);
+		default:
+			return small(plain);
 	}
 }

@@ -26,11 +26,16 @@ public class CxxType {
 			string within = inner == null ? self.name : inner.text;
 			string gap = within.endsWith("*") ? "" : " ";
 			switch (self.kind) {
-				case CxxTypeKind.Named: return within;
-				case CxxTypeKind.Const: return within.endsWith("*") ? f"{within}const" : f"const {within}";
-				case CxxTypeKind.Pointer: return f"{within}{gap}*";
-				case CxxTypeKind.Reference: return f"{within}{gap}&";
-				case CxxTypeKind.Moved: return f"{within}{gap}&&";
+				case CxxTypeKind.Named:
+					return within;
+				case CxxTypeKind.Const:
+					return within.endsWith("*") ? f"{within}const" : f"const {within}";
+				case CxxTypeKind.Pointer:
+					return f"{within}{gap}*";
+				case CxxTypeKind.Reference:
+					return f"{within}{gap}&";
+				case CxxTypeKind.Moved:
+					return f"{within}{gap}&&";
 			}
 		}
 	}
@@ -63,45 +68,78 @@ public class CxxType {
 /// The names of C++'s own types, by their letters.
 string ownType(string letters) {
 	switch (letters) {
-		case "v": return "void";
-		case "b": return "bool";
-		case "w": return "wchar_t";
-		case "c": return "char";
-		case "a": return "signed char";
-		case "h": return "unsigned char";
-		case "s": return "short";
-		case "t": return "unsigned short";
-		case "i": return "int";
-		case "j": return "unsigned int";
-		case "l": return "long";
-		case "m": return "unsigned long";
-		case "x": return "long long";
-		case "y": return "unsigned long long";
-		case "n": return "__int128";
-		case "o": return "unsigned __int128";
-		case "f": return "float";
-		case "d": return "double";
-		case "e": return "long double";
-		case "z": return "...";
-		case "Dn": return "std::nullptr_t";
-		case "Du": return "char8_t";
-		case "Ds": return "char16_t";
-		case "Di": return "char32_t";
-		default: return "";
+		case "v":
+			return "void";
+		case "b":
+			return "bool";
+		case "w":
+			return "wchar_t";
+		case "c":
+			return "char";
+		case "a":
+			return "signed char";
+		case "h":
+			return "unsigned char";
+		case "s":
+			return "short";
+		case "t":
+			return "unsigned short";
+		case "i":
+			return "int";
+		case "j":
+			return "unsigned int";
+		case "l":
+			return "long";
+		case "m":
+			return "unsigned long";
+		case "x":
+			return "long long";
+		case "y":
+			return "unsigned long long";
+		case "n":
+			return "__int128";
+		case "o":
+			return "unsigned __int128";
+		case "f":
+			return "float";
+		case "d":
+			return "double";
+		case "e":
+			return "long double";
+		case "z":
+			return "...";
+		case "Dn":
+			return "std::nullptr_t";
+		case "Du":
+			return "char8_t";
+		case "Ds":
+			return "char16_t";
+		case "Di":
+			return "char32_t";
+		default:
+			return "";
 	}
 }
 
 /// What stands for a name of the standard library, by the letter after `S`, or "".
 string shortName(u8 letter) {
 	switch (letter) {
-		case 't': return "std";
-		case 'a': return "std::allocator";
-		case 'b': return "std::basic_string";
-		case 's': return "std::string";
-		case 'i': return "std::istream";
-		case 'o': return "std::ostream";
-		case 'd': return "std::iostream";
-		default: return "";
+		case 't':
+			return "std";
+		case 'a':
+			return "std::allocator";
+		case 'b':
+			return "std::basic_string";
+		case 's':
+			return "std::string";
+		case 'i':
+			return "std::istream";
+		case 'o':
+			return "std::ostream";
+		case 'd':
+			return "std::iostream";
+		default:
+			return "";
 	}
 }
 
@@ -158,11 +196,16 @@ public class CxxNames {
 		u8 first = self.byte();
 		CxxTypeKind? around = null;
 		switch (first) {
-			case 'P': around = CxxTypeKind.Pointer;
-			case 'R': around = CxxTypeKind.Reference;
-			case 'O': around = CxxTypeKind.Moved;
-			case 'K': around = CxxTypeKind.Const;
-			default: around = null;
+			case 'P':
+				around = CxxTypeKind.Pointer;
+			case 'R':
+				around = CxxTypeKind.Reference;
+			case 'O':
+				around = CxxTypeKind.Moved;
+			case 'K':
+				around = CxxTypeKind.Const;
+			default:
+				around = null;
 		}
 		if (around != null) {
 			self.at += 1;

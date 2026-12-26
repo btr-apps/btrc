@@ -34,9 +34,7 @@ struct AccentSteps {
 		Color black = Color.hex(0x000000FF);
 		Color white = Color.hex(0xFFFFFFFF);
 		Color light = white.withAlpha(77).over(fill);
-		return isDark
-			? AccentSteps(fill, onFill, light, light, black.withAlpha(102).over(fill))
-			: AccentSteps(fill, onFill, black.withAlpha(51).over(fill), black.withAlpha(102).over(fill), fill);
+		return isDark ? AccentSteps(fill, onFill, light, light, black.withAlpha(102).over(fill)) : AccentSteps(fill, onFill, black.withAlpha(51).over(fill), black.withAlpha(102).over(fill), fill);
 	}
 
 	/// The ones that the person has chosen in the settings of Windows, or Windows' own blue.
@@ -127,7 +125,7 @@ class WinUIAccent {
 			("AccentTextFillColorPrimaryBrush", steps.text),
 			("AccentTextFillColorSecondaryBrush", steps.strongText),
 			("AccentTextFillColorTertiaryBrush", steps.fill),
-			("AccentFillColorSelectedTextBackgroundBrush", steps.chosen)
+			("AccentFillColorSelectedTextBackgroundBrush", steps.chosen),
 		];
 		for each in brushes {
 			var (key, color) = each;

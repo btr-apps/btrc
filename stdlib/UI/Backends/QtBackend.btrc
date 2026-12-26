@@ -685,7 +685,9 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		self.controls.update(tree, handle, peer, dirtyMask);
 		Handle<View> opener = peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE)) != 0 ? openerOf(tree, handle) : Handle();
 		QtPeer? arrow = self.peers[opener];
-		if (arrow != null) { self.controls.nameOpener(tree, opener, arrow); }
+		if (arrow != null) {
+			self.controls.nameOpener(tree, opener, arrow);
+		}
 		if ((dirtyMask & (QT_BOX_BITS | (peer.isPicture ? QT_PICTURE_BITS : 0))) != 0) {
 			self.dress(tree, handle, peer);
 		}

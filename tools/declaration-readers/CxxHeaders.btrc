@@ -93,43 +93,52 @@ public string plainType(string type) {
 /// Whether a class can begin with `word`.
 bool isClassWord(string word) {
 	switch (word) {
-		case "class", "struct", "union": return true;
-		default: return false;
+		case "class", "struct", "union":
+			return true;
+		default:
+			return false;
 	}
 }
 
 /// Whether `word` stands before a declaration and says nothing of its type.
 bool isPlainWord(string word) {
 	switch (word) {
-		case "virtual", "static", "inline", "constexpr", "consteval", "constinit", "explicit", "extern", "friend", "mutable", "__inline", "__inline__", "__extension__", "thread_local": return true;
-		default: return false;
+		case "virtual", "static", "inline", "constexpr", "consteval", "constinit", "explicit", "extern", "friend", "mutable", "__inline", "__inline__", "__extension__", "thread_local":
+			return true;
+		default:
+			return false;
 	}
 }
 
 /// Whether a group in round brackets after `word` isn't the parameters of a function.
 bool isGroupWord(string word) {
 	switch (word) {
-		case "__attribute__", "alignas", "decltype", "noexcept", "__declspec", "explicit", "requires": return true;
-		default: return false;
+		case "__attribute__", "alignas", "decltype", "noexcept", "__declspec", "explicit", "requires":
+			return true;
+		default:
+			return false;
 	}
 }
 
 /// Whether `word` is in the name of a type of C++ itself, which can have several.
 bool isTypeWord(string word) {
 	switch (word) {
-		case "void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "wchar_t", "char8_t", "char16_t", "char32_t", "auto", "__int128": return true;
-		default: return false;
+		case "void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "wchar_t", "char8_t", "char16_t", "char32_t", "auto", "__int128":
+			return true;
+		default:
+			return false;
 	}
 }
 
 /// Whether `word` stands before the name of a type.
 bool isTypeMark(string word) {
 	switch (word) {
-		case "const", "volatile", "struct", "class", "enum", "union", "typename": return true;
-		default: return false;
+		case "const", "volatile", "struct", "class", "enum", "union", "typename":
+			return true;
+		default:
+			return false;
 	}
 }
-
 
 public class CxxHeaders {
 	public const Map<string, CxxClass> classes = {};
@@ -619,10 +628,14 @@ public class CxxHeaders {
 
 CxxAccess? accessNamed(string word) {
 	switch (word) {
-		case "public": return CxxAccess.Public;
-		case "protected": return CxxAccess.Protected;
-		case "private": return CxxAccess.Private;
-		default: return null;
+		case "public":
+			return CxxAccess.Public;
+		case "protected":
+			return CxxAccess.Protected;
+		case "private":
+			return CxxAccess.Private;
+		default:
+			return null;
 	}
 }
 

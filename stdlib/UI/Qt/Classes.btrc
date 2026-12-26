@@ -150,8 +150,7 @@ public class QObject extends QtObject {
 	}
 
 	/// `installEventFilter(QObject * filterObj)`.
-	@inline
-	public void installEventFilter(QObject? filterObj) {
+	@inline public void installEventFilter(QObject? filterObj) {
 		QObject_installEventFilter(self.address, filterObj == null ? 0 : filterObj.address);
 		self.qt.settle();
 	}
@@ -185,23 +184,23 @@ public QtMade beginQObject(Qt qt, QObject? parent = null) {
 u64 codeOfQObjectEventFilter(Qt qt) {
 	return qt.codeOf("QObject.eventFilter", () => {
 		QtCodeOf<QObjectEventFilterCall> code = QtCodeOf<QObjectEventFilterCall>(QObjectEventFilterCall((u64 at, u64 first, u64 second, u64 _third, u64 _fourth, u64 _fifth) => {
-		try {
-			QObject? object = qt.extendedAt(at) as QObject?;
-			if (object == null) {
-				bool answer = QObject_eventFilter_own(at, first, second);
-				return answer ? 1 : 0;
-			}
-			QEvent? value1 = qEventAt(qt, second);
 			try {
-				bool answer = object.eventFilter(qObjectAt(qt, first), value1);
-				return answer ? 1 : 0;
-			} finally {
-				value1?.leave();
+				QObject? object = qt.extendedAt(at) as QObject?;
+				if (object == null) {
+					bool answer = QObject_eventFilter_own(at, first, second);
+					return answer ? 1 : 0;
+				}
+				QEvent? value1 = qEventAt(qt, second);
+				try {
+					bool answer = object.eventFilter(qObjectAt(qt, first), value1);
+					return answer ? 1 : 0;
+				} finally {
+					value1?.leave();
+				}
+			} catch (IError error) {
+				qt.fail(error);
 			}
-		} catch (IError error) {
-			qt.fail(error);
-		}
-		return 0;
+			return 0;
 		}));
 		u64 address = addressOfQObjectEventFilterCall(code.call, 0).w1;
 		QtKeptCode kept = code;
@@ -232,110 +231,95 @@ public class QWidget extends QObject {
 	}
 
 	/// `setParent(QWidget * parent)`.
-	@inline
-	public void putInto(QWidget? parent) {
+	@inline public void putInto(QWidget? parent) {
 		QWidget_putInto(self.address, parent == null ? 0 : parent.address);
 		self.qt.settle();
 	}
 
 	/// `show()`.
-	@inline
-	public void show() {
+	@inline public void show() {
 		QWidget_show(self.address);
 		self.qt.settle();
 	}
 
 	/// `setVisible(bool visible)`. For a class with its own, `symbols` has to say `override QWidget.setVisible`.
-	@inline
-	public void setVisible(bool visible) {
+	@inline public void setVisible(bool visible) {
 		QWidget_setVisible(self.address, visible);
 		self.qt.settle();
 	}
 
 	/// `isVisibleTo(const QWidget *)`.
-	@inline
-	public bool isVisibleTo(QWidget? value0) {
+	@inline public bool isVisibleTo(QWidget? value0) {
 		bool answer = QWidget_isVisibleTo(self.address, value0 == null ? 0 : value0.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `setEnabled(bool)`.
-	@inline
-	public void setEnabled(bool value0) {
+	@inline public void setEnabled(bool value0) {
 		QWidget_setEnabled(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `resize(const QSize &)`.
-	@inline
-	public void resize(QSize value0) {
+	@inline public void resize(QSize value0) {
 		QWidget_resize(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `setGeometry(const QRect &)`.
-	@inline
-	public void setGeometry(QRect value0) {
+	@inline public void setGeometry(QRect value0) {
 		QWidget_setGeometry(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `frameGeometry()`.
-	@inline
-	public QRect frameGeometry() {
+	@inline public QRect frameGeometry() {
 		QRect answer = QWidget_frameGeometry(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `sizeHint()`. For a class with its own, `symbols` has to say `override QWidget.sizeHint`.
-	@inline
-	public QSize sizeHint() {
+	@inline public QSize sizeHint() {
 		QSize answer = QWidget_sizeHint(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `heightForWidth(int)`. For a class with its own, `symbols` has to say `override QWidget.heightForWidth`.
-	@inline
-	public i32 heightForWidth(i32 value0) {
+	@inline public i32 heightForWidth(i32 value0) {
 		i32 answer = QWidget_heightForWidth(self.address, value0);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `update()`.
-	@inline
-	public void update() {
+	@inline public void update() {
 		QWidget_update(self.address);
 		self.qt.settle();
 	}
 
 	/// `raise()`.
-	@inline
-	public void raise() {
+	@inline public void raise() {
 		QWidget_raise(self.address);
 		self.qt.settle();
 	}
 
 	/// `lower()`.
-	@inline
-	public void lower() {
+	@inline public void lower() {
 		QWidget_lower(self.address);
 		self.qt.settle();
 	}
 
 	/// `activateWindow()`.
-	@inline
-	public void activateWindow() {
+	@inline public void activateWindow() {
 		QWidget_activateWindow(self.address);
 		self.qt.settle();
 	}
 
 	/// `setWindowTitle(const QString &)`.
-	@inline
-	public void setWindowTitle(string value0) {
+	@inline public void setWindowTitle(string value0) {
 		u64 value0Text = self.qt.newText(value0);
 		QWidget_setWindowTitle(self.address, value0Text);
 		self.qt.endText(value0Text);
@@ -343,61 +327,53 @@ public class QWidget extends QObject {
 	}
 
 	/// `setAttribute(Qt::WidgetAttribute, bool on)`.
-	@inline
-	public void setAttribute(QtWidgetAttribute value0, bool on = true) {
+	@inline public void setAttribute(QtWidgetAttribute value0, bool on = true) {
 		QWidget_setAttribute(self.address, i32(value0), on);
 		self.qt.settle();
 	}
 
 	/// `setFocusPolicy(Qt::FocusPolicy policy)`.
-	@inline
-	public void setFocusPolicy(QtFocusPolicy policy) {
+	@inline public void setFocusPolicy(QtFocusPolicy policy) {
 		QWidget_setFocusPolicy(self.address, i32(policy));
 		self.qt.settle();
 	}
 
 	/// `setFocus(Qt::FocusReason reason)`.
-	@inline
-	public void setFocus(QtFocusReason reason) {
+	@inline public void setFocus(QtFocusReason reason) {
 		QWidget_setFocus(self.address, i32(reason));
 		self.qt.settle();
 	}
 
 	/// `hasFocus()`.
-	@inline
-	public bool hasFocus() {
+	@inline public bool hasFocus() {
 		bool answer = QWidget_hasFocus(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `winId()`.
-	@inline
-	public u64 winId() {
+	@inline public u64 winId() {
 		u64 answer = QWidget_winId(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `windowHandle()`.
-	@inline
-	public QWindow? windowHandle() {
+	@inline public QWindow? windowHandle() {
 		u64 answer = QWidget_windowHandle(self.address);
 		self.qt.settle();
 		return qWindowAt(self.qt, answer);
 	}
 
 	/// `screen()`.
-	@inline
-	public QScreen? screen() {
+	@inline public QScreen? screen() {
 		u64 answer = QWidget_screen(self.address);
 		self.qt.settle();
 		return qScreenAt(self.qt, answer);
 	}
 
 	/// `grab(const QRect & rectangle)`.
-	@inline
-	public QPixmap grab(QRect rectangle) {
+	@inline public QPixmap grab(QRect rectangle) {
 		QtWords3 answer = QWidget_grab(self.address, rectangle);
 		self.qt.settle();
 		u64 place = self.qt.space(24);
@@ -408,45 +384,39 @@ public class QWidget extends QObject {
 	}
 
 	/// `mapToGlobal(const QPoint &)`.
-	@inline
-	public QPoint mapToGlobal(QPoint value0) {
+	@inline public QPoint mapToGlobal(QPoint value0) {
 		QPoint answer = QWidget_mapToGlobal(self.address, value0);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `childAt(const QPoint & p)`.
-	@inline
-	public QWidget? childAt(QPoint p) {
+	@inline public QWidget? childAt(QPoint p) {
 		u64 answer = QWidget_childAt(self.address, p);
 		self.qt.settle();
 		return qWidgetAt(self.qt, answer);
 	}
 
 	/// `setAutoFillBackground(bool enabled)`.
-	@inline
-	public void setAutoFillBackground(bool enabled) {
+	@inline public void setAutoFillBackground(bool enabled) {
 		QWidget_setAutoFillBackground(self.address, enabled);
 		self.qt.settle();
 	}
 
 	/// `setFont(const QFont &)`.
-	@inline
-	public void setFont(QFont value0) {
+	@inline public void setFont(QFont value0) {
 		QWidget_setFont(self.address, value0.address);
 		self.qt.settle();
 	}
 
 	/// `setPalette(const QPalette &)`.
-	@inline
-	public void setPalette(QPalette value0) {
+	@inline public void setPalette(QPalette value0) {
 		QWidget_setPalette(self.address, value0.address);
 		self.qt.settle();
 	}
 
 	/// `setAccessibleName(const QString & name)`.
-	@inline
-	public void setAccessibleName(string name) {
+	@inline public void setAccessibleName(string name) {
 		u64 nameText = self.qt.newText(name);
 		QWidget_setAccessibleName(self.address, nameText);
 		self.qt.endText(nameText);
@@ -454,23 +424,20 @@ public class QWidget extends QObject {
 	}
 
 	/// `setGraphicsEffect(QGraphicsEffect * effect)`.
-	@inline
-	public void setGraphicsEffect(QGraphicsEffect? effect) {
+	@inline public void setGraphicsEffect(QGraphicsEffect? effect) {
 		QWidget_setGraphicsEffect(self.address, effect == null ? 0 : effect.address);
 		self.qt.settle();
 	}
 
 	/// `style()`.
-	@inline
-	public QStyle? style() {
+	@inline public QStyle? style() {
 		u64 answer = QWidget_style(self.address);
 		self.qt.settle();
 		return qStyleAt(self.qt, answer);
 	}
 
 	/// `addAction(const QString & text)`.
-	@inline
-	public QAction? addAction(string text) {
+	@inline public QAction? addAction(string text) {
 		u64 textText = self.qt.newText(text);
 		u64 answer = QWidget_addAction(self.address, textText);
 		self.qt.endText(textText);
@@ -500,22 +467,22 @@ public QtMade beginQWidget(Qt qt, QWidget? parent = null, i32 f = 0) {
 u64 codeOfQWidgetPaintEvent(Qt qt) {
 	return qt.codeOf("QWidget.paintEvent", () => {
 		QtCodeOf<QWidgetPaintEventCall> code = QtCodeOf<QWidgetPaintEventCall>(QWidgetPaintEventCall((u64 at, u64 first, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
-		try {
-			QWidget? object = qt.extendedAt(at) as QWidget?;
-			if (object == null) {
-				QWidget_paintEvent_own(at, first);
-				return 0;
-			}
-			QPaintEvent? value0 = qPaintEventAt(qt, first);
 			try {
-				object.paintEvent(value0);
-			} finally {
-				value0?.leave();
+				QWidget? object = qt.extendedAt(at) as QWidget?;
+				if (object == null) {
+					QWidget_paintEvent_own(at, first);
+					return 0;
+				}
+				QPaintEvent? value0 = qPaintEventAt(qt, first);
+				try {
+					object.paintEvent(value0);
+				} finally {
+					value0?.leave();
+				}
+			} catch (IError error) {
+				qt.fail(error);
 			}
-		} catch (IError error) {
-			qt.fail(error);
-		}
-		return 0;
+			return 0;
 		}));
 		u64 address = addressOfQWidgetPaintEventCall(code.call, 0).w1;
 		QtKeptCode kept = code;
@@ -539,8 +506,7 @@ public class QTranslator extends QObject {
 	}
 
 	/// `load(const QLocale & locale, const QString & filename, const QString & prefix, const QString & directory, const QString & suffix)`.
-	@inline
-	public bool load(QLocale locale, string filename, string prefix = "", string directory = "", string suffix = "") {
+	@inline public bool load(QLocale locale, string filename, string prefix = "", string directory = "", string suffix = "") {
 		u64 filenameText = self.qt.newText(filename);
 		u64 prefixText = self.qt.newText(prefix);
 		u64 directoryText = self.qt.newText(directory);
@@ -614,16 +580,14 @@ public class QClipboard extends QObject {
 	}
 
 	/// `text(Mode mode)`.
-	@inline
-	public string text(QClipboardMode mode = QClipboardMode.Clipboard) {
+	@inline public string text(QClipboardMode mode = QClipboardMode.Clipboard) {
 		QtWords3 answer = QClipboard_text(self.address, i32(mode));
 		self.qt.settle();
 		return self.qt.takenText(answer.w0, answer.w1, answer.w2);
 	}
 
 	/// `setText(const QString &, Mode mode)`.
-	@inline
-	public void setText(string value0, QClipboardMode mode = QClipboardMode.Clipboard) {
+	@inline public void setText(string value0, QClipboardMode mode = QClipboardMode.Clipboard) {
 		u64 value0Text = self.qt.newText(value0);
 		QClipboard_setText(self.address, value0Text, i32(mode));
 		self.qt.endText(value0Text);
@@ -631,8 +595,7 @@ public class QClipboard extends QObject {
 	}
 
 	/// `clear(Mode mode)`.
-	@inline
-	public void clear(QClipboardMode mode = QClipboardMode.Clipboard) {
+	@inline public void clear(QClipboardMode mode = QClipboardMode.Clipboard) {
 		QClipboard_clear(self.address, i32(mode));
 		self.qt.settle();
 	}
@@ -647,8 +610,7 @@ public class QFont extends QtValue {
 	}
 
 	/// `setFamily(const QString &)`.
-	@inline
-	public void setFamily(string value0) {
+	@inline public void setFamily(string value0) {
 		u64 value0Text = self.qt.newText(value0);
 		QFont_setFamily(self.address, value0Text);
 		self.qt.endText(value0Text);
@@ -656,38 +618,33 @@ public class QFont extends QtValue {
 	}
 
 	/// `setPointSizeF(qreal)`.
-	@inline
-	public void setPointSizeF(f64 value0) {
+	@inline public void setPointSizeF(f64 value0) {
 		QFont_setPointSizeF(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `pointSizeF()`.
-	@inline
-	public f64 pointSizeF() {
+	@inline public f64 pointSizeF() {
 		f64 answer = QFont_pointSizeF(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `setPixelSize(int)`.
-	@inline
-	public void setPixelSize(i32 value0) {
+	@inline public void setPixelSize(i32 value0) {
 		QFont_setPixelSize(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `pixelSize()`.
-	@inline
-	public i32 pixelSize() {
+	@inline public i32 pixelSize() {
 		i32 answer = QFont_pixelSize(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `setWeight(Weight weight)`.
-	@inline
-	public void setWeight(QFontWeight weight) {
+	@inline public void setWeight(QFontWeight weight) {
 		QFont_setWeight(self.address, i32(weight));
 		self.qt.settle();
 	}
@@ -702,16 +659,14 @@ public class QPalette extends QtValue {
 	}
 
 	/// `brush(ColorGroup cg, ColorRole cr)`.
-	@inline
-	public QBrush brush(QPaletteColorGroup cg, QPaletteColorRole cr) {
+	@inline public QBrush brush(QPaletteColorGroup cg, QPaletteColorRole cr) {
 		u64 answer = QPalette_brush(self.address, i32(cg), i32(cr));
 		self.qt.settle();
 		return qBrushCopy(self.qt, answer);
 	}
 
 	/// `setBrush(ColorGroup cg, ColorRole cr, const QBrush & brush)`.
-	@inline
-	public void setBrush(QPaletteColorGroup cg, QPaletteColorRole cr, QBrush brush) {
+	@inline public void setBrush(QPaletteColorGroup cg, QPaletteColorRole cr, QBrush brush) {
 		QPalette_setBrush(self.address, i32(cg), i32(cr), brush.address);
 		self.qt.settle();
 	}
@@ -734,31 +689,27 @@ public class QStyleHints extends QObject {
 	}
 
 	/// `mouseDoubleClickInterval()`.
-	@inline
-	public i32 mouseDoubleClickInterval() {
+	@inline public i32 mouseDoubleClickInterval() {
 		i32 answer = QStyleHints_mouseDoubleClickInterval(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `colorScheme()`.
-	@inline
-	public QtColorScheme colorScheme() {
+	@inline public QtColorScheme colorScheme() {
 		i32 answer = QStyleHints_colorScheme(self.address);
 		self.qt.settle();
 		return QtColorScheme(answer);
 	}
 
 	/// `setColorScheme(Qt::ColorScheme scheme)`.
-	@inline
-	public void setColorScheme(QtColorScheme scheme) {
+	@inline public void setColorScheme(QtColorScheme scheme) {
 		QStyleHints_setColorScheme(self.address, i32(scheme));
 		self.qt.settle();
 	}
 
 	/// `accessibility()`.
-	@inline
-	public QAccessibilityHints? accessibility() {
+	@inline public QAccessibilityHints? accessibility() {
 		u64 answer = QStyleHints_accessibility(self.address);
 		self.qt.settle();
 		return qAccessibilityHintsAt(self.qt, answer);
@@ -774,16 +725,14 @@ public class QAccessibilityHints extends QObject {
 	}
 
 	/// `contrastPreference()`.
-	@inline
-	public QtContrastPreference contrastPreference() {
+	@inline public QtContrastPreference contrastPreference() {
 		i32 answer = QAccessibilityHints_contrastPreference(self.address);
 		self.qt.settle();
 		return QtContrastPreference(answer);
 	}
 
 	/// `motionPreference()`.
-	@inline
-	public QtMotionPreference motionPreference() {
+	@inline public QtMotionPreference motionPreference() {
 		i32 answer = QAccessibilityHints_motionPreference(self.address);
 		self.qt.settle();
 		return QtMotionPreference(answer);
@@ -811,16 +760,14 @@ public class QStyle extends QObject {
 	}
 
 	/// `styleHint(StyleHint stylehint, const QStyleOption * opt, const QWidget * widget, QStyleHintReturn * returnData)`. For a class with its own, `symbols` has to say `override QStyle.styleHint`.
-	@inline
-	public i32 styleHint(QStyleStyleHint stylehint, QStyleOption? opt = null, QWidget? widget = null, QStyleHintReturn? returnData = null) {
+	@inline public i32 styleHint(QStyleStyleHint stylehint, QStyleOption? opt = null, QWidget? widget = null, QStyleHintReturn? returnData = null) {
 		i32 answer = QStyle_styleHint(self.address, i32(stylehint), opt == null ? 0 : opt.address, widget == null ? 0 : widget.address, returnData == null ? 0 : returnData.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `pixelMetric(PixelMetric metric, const QStyleOption * option, const QWidget * widget)`. For a class with its own, `symbols` has to say `override QStyle.pixelMetric`.
-	@inline
-	public i32 pixelMetric(QStylePixelMetric metric, QStyleOption? option = null, QWidget? widget = null) {
+	@inline public i32 pixelMetric(QStylePixelMetric metric, QStyleOption? option = null, QWidget? widget = null) {
 		i32 answer = QStyle_pixelMetric(self.address, i32(metric), option == null ? 0 : option.address, widget == null ? 0 : widget.address);
 		self.qt.settle();
 		return answer;
@@ -852,14 +799,12 @@ public class QEvent extends QtValue {
 	}
 
 	/// The field `t` of C++.
-	@inline
-	public u16 type() {
+	@inline public u16 type() {
 		return self.qt.memory.at(self.address + 8, 2).readU16At(0);
 	}
 
 	/// `setAccepted(bool accepted)`. For a class with its own, `symbols` has to say `override QEvent.setAccepted`.
-	@inline
-	public void setAccepted(bool accepted) {
+	@inline public void setAccepted(bool accepted) {
 		QEvent_setAccepted(self.address, accepted);
 		self.qt.settle();
 	}
@@ -887,24 +832,21 @@ public class QWindow extends QObject {
 	}
 
 	/// `geometry()`.
-	@inline
-	public QRect geometry() {
+	@inline public QRect geometry() {
 		QRect answer = QWindow_geometry(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `devicePixelRatio()`.
-	@inline
-	public f64 devicePixelRatio() {
+	@inline public f64 devicePixelRatio() {
 		f64 answer = QWindow_devicePixelRatio(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `requestUpdate()`.
-	@inline
-	public void requestUpdate() {
+	@inline public void requestUpdate() {
 		QWindow_requestUpdate(self.address);
 		self.qt.settle();
 	}
@@ -927,8 +869,7 @@ public class QScreen extends QObject {
 	}
 
 	/// `refreshRate()`.
-	@inline
-	public f64 refreshRate() {
+	@inline public f64 refreshRate() {
 		f64 answer = QScreen_refreshRate(self.address);
 		self.qt.settle();
 		return answer;
@@ -944,8 +885,7 @@ public class QPixmap extends QPaintDevice {
 	}
 
 	/// `toImage()`.
-	@inline
-	public QImage toImage() {
+	@inline public QImage toImage() {
 		QtWords3 answer = QPixmap_toImage(self.address);
 		self.qt.settle();
 		u64 place = self.qt.space(24);
@@ -965,8 +905,7 @@ public class QGraphicsEffect extends QObject {
 	}
 
 	/// `setEnabled(bool enable)`.
-	@inline
-	public void setEnabled(bool enable) {
+	@inline public void setEnabled(bool enable) {
 		QGraphicsEffect_setEnabled(self.address, enable);
 		self.qt.settle();
 	}
@@ -981,22 +920,19 @@ public class QAction extends QObject {
 	}
 
 	/// `setEnabled(bool)`.
-	@inline
-	public void setEnabled(bool value0) {
+	@inline public void setEnabled(bool value0) {
 		QAction_setEnabled(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `setCheckable(bool)`.
-	@inline
-	public void setCheckable(bool value0) {
+	@inline public void setCheckable(bool value0) {
 		QAction_setCheckable(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `setChecked(bool)`.
-	@inline
-	public void setChecked(bool value0) {
+	@inline public void setChecked(bool value0) {
 		QAction_setChecked(self.address, value0);
 		self.qt.settle();
 	}
@@ -1016,14 +952,12 @@ public class QInputEvent extends QEvent {
 	}
 
 	/// The field `m_timeStamp` of C++.
-	@inline
-	public u64 timestamp() {
+	@inline public u64 timestamp() {
 		return self.qt.memory.at(self.address + 24, 8).readU64At(0);
 	}
 
 	/// The field `m_modState` of C++.
-	@inline
-	public i32 modifiers() {
+	@inline public i32 modifiers() {
 		return self.qt.memory.at(self.address + 32, 4).readI32At(0);
 	}
 
@@ -1037,8 +971,7 @@ public class QPointerEvent extends QInputEvent {
 	}
 
 	/// `point(qsizetype i)`.
-	@inline
-	public QEventPoint point(i64 i) {
+	@inline public QEventPoint point(i64 i) {
 		u64 answer = QPointerEvent_point(self.address, i);
 		self.qt.settle();
 		return qEventPointCopy(self.qt, answer);
@@ -1054,8 +987,7 @@ public class QEventPoint extends QtValue {
 	}
 
 	/// `position()`.
-	@inline
-	public QPointF position() {
+	@inline public QPointF position() {
 		QPointF answer = QEventPoint_position(self.address);
 		self.qt.settle();
 		return answer;
@@ -1070,8 +1002,7 @@ public class QSinglePointEvent extends QPointerEvent {
 	}
 
 	/// The field `m_button` of C++.
-	@inline
-	public QtMouseButton button() {
+	@inline public QtMouseButton button() {
 		return QtMouseButton(self.qt.memory.number(self.address + 64));
 	}
 
@@ -1092,8 +1023,7 @@ public class QWheelEvent extends QSinglePointEvent {
 	}
 
 	/// The field `m_angleDelta` of C++.
-	@inline
-	public QPoint angleDelta() {
+	@inline public QPoint angleDelta() {
 		return readQPoint(self.qt, self.address + 88);
 	}
 
@@ -1106,14 +1036,12 @@ public class QNativeGestureEvent extends QSinglePointEvent {
 	}
 
 	/// The field `m_gestureType` of C++.
-	@inline
-	public QtNativeGestureType gesture() {
+	@inline public QtNativeGestureType gesture() {
 		return QtNativeGestureType(self.qt.memory.number(self.address + 104));
 	}
 
 	/// The field `m_realValue` of C++.
-	@inline
-	public f64 amount() {
+	@inline public f64 amount() {
 		return self.qt.memory.at(self.address + 96, 8).readF64At(0);
 	}
 
@@ -1126,8 +1054,7 @@ public class QKeyEvent extends QInputEvent {
 	}
 
 	/// The field `m_key` of C++.
-	@inline
-	public i32 key() {
+	@inline public i32 key() {
 		return self.qt.memory.at(self.address + 64, 4).readI32At(0);
 	}
 
@@ -1141,8 +1068,7 @@ public class QLabel extends QFrame {
 	}
 
 	/// `setText(const QString &)`.
-	@inline
-	public void setText(string value0) {
+	@inline public void setText(string value0) {
 		u64 value0Text = self.qt.newText(value0);
 		QLabel_setText(self.address, value0Text);
 		self.qt.endText(value0Text);
@@ -1150,22 +1076,19 @@ public class QLabel extends QFrame {
 	}
 
 	/// `setTextFormat(Qt::TextFormat)`.
-	@inline
-	public void setTextFormat(QtTextFormat value0) {
+	@inline public void setTextFormat(QtTextFormat value0) {
 		QLabel_setTextFormat(self.address, i32(value0));
 		self.qt.settle();
 	}
 
 	/// `setAlignment(Qt::Alignment)`.
-	@inline
-	public void setAlignment(i32 value0) {
+	@inline public void setAlignment(i32 value0) {
 		QLabel_setAlignment(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `setWordWrap(bool on)`.
-	@inline
-	public void setWordWrap(bool on) {
+	@inline public void setWordWrap(bool on) {
 		QLabel_setWordWrap(self.address, on);
 		self.qt.settle();
 	}
@@ -1196,8 +1119,7 @@ public class QFrame extends QWidget {
 	}
 
 	/// `setFrameShape(Shape)`.
-	@inline
-	public void setFrameShape(QFrameShape value0) {
+	@inline public void setFrameShape(QFrameShape value0) {
 		QFrame_setFrameShape(self.address, i32(value0));
 		self.qt.settle();
 	}
@@ -1212,8 +1134,7 @@ public class QAbstractButton extends QWidget {
 	}
 
 	/// `setText(const QString & text)`.
-	@inline
-	public void setText(string text) {
+	@inline public void setText(string text) {
 		u64 textText = self.qt.newText(text);
 		QAbstractButton_setText(self.address, textText);
 		self.qt.endText(textText);
@@ -1221,37 +1142,32 @@ public class QAbstractButton extends QWidget {
 	}
 
 	/// `setIcon(const QIcon & icon)`.
-	@inline
-	public void setIcon(QIcon icon) {
+	@inline public void setIcon(QIcon icon) {
 		QAbstractButton_setIcon(self.address, icon.address);
 		self.qt.settle();
 	}
 
 	/// `setCheckable(bool)`.
-	@inline
-	public void setCheckable(bool value0) {
+	@inline public void setCheckable(bool value0) {
 		QAbstractButton_setCheckable(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `setChecked(bool)`.
-	@inline
-	public void setChecked(bool value0) {
+	@inline public void setChecked(bool value0) {
 		QAbstractButton_setChecked(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `isChecked()`.
-	@inline
-	public bool isChecked() {
+	@inline public bool isChecked() {
 		bool answer = QAbstractButton_isChecked(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `setAutoExclusive(bool)`.
-	@inline
-	public void setAutoExclusive(bool value0) {
+	@inline public void setAutoExclusive(bool value0) {
 		QAbstractButton_setAutoExclusive(self.address, value0);
 		self.qt.settle();
 	}
@@ -1278,8 +1194,7 @@ public class QIcon extends QtValue {
 	}
 
 	/// `isNull()`.
-	@inline
-	public bool isNull() {
+	@inline public bool isNull() {
 		bool answer = QIcon_isNull(self.address);
 		self.qt.settle();
 		return answer;
@@ -1297,8 +1212,7 @@ public class QIcon extends QtValue {
 	}
 
 	/// `paint(QPainter * painter, const QRect & rect, Qt::Alignment alignment, Mode mode, State state)`.
-	@inline
-	public void paint(QPainter? painter, QRect rect, i32 alignment = 132, QIconMode mode = QIconMode.Normal, QIconState state = QIconState.Off) {
+	@inline public void paint(QPainter? painter, QRect rect, i32 alignment = 132, QIconMode mode = QIconMode.Normal, QIconState state = QIconState.Off) {
 		QIcon_paint(self.address, painter == null ? 0 : painter.address, rect, alignment, i32(mode), i32(state));
 		self.qt.settle();
 	}
@@ -1371,15 +1285,13 @@ public class QToolButton extends QAbstractButton {
 	}
 
 	/// `setAutoRaise(bool enable)`.
-	@inline
-	public void setAutoRaise(bool enable) {
+	@inline public void setAutoRaise(bool enable) {
 		QToolButton_setAutoRaise(self.address, enable);
 		self.qt.settle();
 	}
 
 	/// `setArrowType(Qt::ArrowType type)`.
-	@inline
-	public void setArrowType(QtArrowType type) {
+	@inline public void setArrowType(QtArrowType type) {
 		QToolButton_setArrowType(self.address, i32(type));
 		self.qt.settle();
 	}
@@ -1410,16 +1322,14 @@ public class QLineEdit extends QWidget {
 	}
 
 	/// `text()`.
-	@inline
-	public string text() {
+	@inline public string text() {
 		QtWords3 answer = QLineEdit_text(self.address);
 		self.qt.settle();
 		return self.qt.takenText(answer.w0, answer.w1, answer.w2);
 	}
 
 	/// `setText(const QString &)`.
-	@inline
-	public void setText(string value0) {
+	@inline public void setText(string value0) {
 		u64 value0Text = self.qt.newText(value0);
 		QLineEdit_setText(self.address, value0Text);
 		self.qt.endText(value0Text);
@@ -1427,8 +1337,7 @@ public class QLineEdit extends QWidget {
 	}
 
 	/// `setPlaceholderText(const QString &)`.
-	@inline
-	public void setPlaceholderText(string value0) {
+	@inline public void setPlaceholderText(string value0) {
 		u64 value0Text = self.qt.newText(value0);
 		QLineEdit_setPlaceholderText(self.address, value0Text);
 		self.qt.endText(value0Text);
@@ -1436,8 +1345,7 @@ public class QLineEdit extends QWidget {
 	}
 
 	/// `selectAll()`.
-	@inline
-	public void selectAll() {
+	@inline public void selectAll() {
 		QLineEdit_selectAll(self.address);
 		self.qt.settle();
 	}
@@ -1474,44 +1382,38 @@ public class QAbstractSlider extends QWidget {
 	}
 
 	/// `setRange(int min, int max)`.
-	@inline
-	public void setRange(i32 min, i32 max) {
+	@inline public void setRange(i32 min, i32 max) {
 		QAbstractSlider_setRange(self.address, min, max);
 		self.qt.settle();
 	}
 
 	/// `setValue(int)`.
-	@inline
-	public void setValue(i32 value0) {
+	@inline public void setValue(i32 value0) {
 		QAbstractSlider_setValue(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `value()`.
-	@inline
-	public i32 value() {
+	@inline public i32 value() {
 		i32 answer = QAbstractSlider_value(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `setSingleStep(int)`.
-	@inline
-	public void setSingleStep(i32 value0) {
+	@inline public void setSingleStep(i32 value0) {
 		QAbstractSlider_setSingleStep(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `setPageStep(int)`.
-	@inline
-	public void setPageStep(i32 value0) {
+	@inline public void setPageStep(i32 value0) {
 		QAbstractSlider_setPageStep(self.address, value0);
 		self.qt.settle();
 	}
 
 	/// `isSliderDown()`.
-	@inline
-	public bool isSliderDown() {
+	@inline public bool isSliderDown() {
 		bool answer = QAbstractSlider_isSliderDown(self.address);
 		self.qt.settle();
 		return answer;
@@ -1572,15 +1474,13 @@ public class QComboBox extends QWidget {
 	}
 
 	/// `clear()`.
-	@inline
-	public void clear() {
+	@inline public void clear() {
 		QComboBox_clear(self.address);
 		self.qt.settle();
 	}
 
 	/// `insertItem(int index, const QIcon & icon, const QString & text, const QVariant & userData)`.
-	@inline
-	public void insertItem(i32 index, QIcon icon, string text, QVariant userData) {
+	@inline public void insertItem(i32 index, QIcon icon, string text, QVariant userData) {
 		u64 textText = self.qt.newText(text);
 		QComboBox_insertItem(self.address, index, icon.address, textText, userData.address);
 		self.qt.endText(textText);
@@ -1588,15 +1488,13 @@ public class QComboBox extends QWidget {
 	}
 
 	/// `setCurrentIndex(int index)`.
-	@inline
-	public void setCurrentIndex(i32 index) {
+	@inline public void setCurrentIndex(i32 index) {
 		QComboBox_setCurrentIndex(self.address, index);
 		self.qt.settle();
 	}
 
 	/// `count()`.
-	@inline
-	public i32 count() {
+	@inline public i32 count() {
 		i32 answer = QComboBox_count(self.address);
 		self.qt.settle();
 		return answer;
@@ -1609,8 +1507,7 @@ public class QComboBox extends QWidget {
 	}
 
 	/// `setSizeAdjustPolicy(SizeAdjustPolicy policy)`.
-	@inline
-	public void setSizeAdjustPolicy(QComboBoxSizeAdjustPolicy policy) {
+	@inline public void setSizeAdjustPolicy(QComboBoxSizeAdjustPolicy policy) {
 		QComboBox_setSizeAdjustPolicy(self.address, i32(policy));
 		self.qt.settle();
 	}
@@ -1660,22 +1557,19 @@ public class QProgressBar extends QWidget {
 	}
 
 	/// `setTextVisible(bool visible)`.
-	@inline
-	public void setTextVisible(bool visible) {
+	@inline public void setTextVisible(bool visible) {
 		QProgressBar_setTextVisible(self.address, visible);
 		self.qt.settle();
 	}
 
 	/// `setRange(int minimum, int maximum)`.
-	@inline
-	public void setRange(i32 minimum, i32 maximum) {
+	@inline public void setRange(i32 minimum, i32 maximum) {
 		QProgressBar_setRange(self.address, minimum, maximum);
 		self.qt.settle();
 	}
 
 	/// `setValue(int value)`.
-	@inline
-	public void setValue(i32 value) {
+	@inline public void setValue(i32 value) {
 		QProgressBar_setValue(self.address, value);
 		self.qt.settle();
 	}
@@ -1706,8 +1600,7 @@ public class QScrollArea extends QAbstractScrollArea {
 	}
 
 	/// `setWidget(QWidget * widget)`.
-	@inline
-	public void setWidget(QWidget? widget) {
+	@inline public void setWidget(QWidget? widget) {
 		QScrollArea_setWidget(self.address, widget == null ? 0 : widget.address);
 		self.qt.settle();
 	}
@@ -1738,39 +1631,34 @@ public class QAbstractScrollArea extends QFrame {
 	}
 
 	/// `viewport()`.
-	@inline
-	public QWidget? viewport() {
+	@inline public QWidget? viewport() {
 		u64 answer = QAbstractScrollArea_viewport(self.address);
 		self.qt.settle();
 		return qWidgetAt(self.qt, answer);
 	}
 
 	/// `horizontalScrollBar()`.
-	@inline
-	public QScrollBar? horizontalScrollBar() {
+	@inline public QScrollBar? horizontalScrollBar() {
 		u64 answer = QAbstractScrollArea_horizontalScrollBar(self.address);
 		self.qt.settle();
 		return qScrollBarAt(self.qt, answer);
 	}
 
 	/// `verticalScrollBar()`.
-	@inline
-	public QScrollBar? verticalScrollBar() {
+	@inline public QScrollBar? verticalScrollBar() {
 		u64 answer = QAbstractScrollArea_verticalScrollBar(self.address);
 		self.qt.settle();
 		return qScrollBarAt(self.qt, answer);
 	}
 
 	/// `setHorizontalScrollBarPolicy(Qt::ScrollBarPolicy)`.
-	@inline
-	public void setHorizontalScrollBarPolicy(QtScrollBarPolicy value0) {
+	@inline public void setHorizontalScrollBarPolicy(QtScrollBarPolicy value0) {
 		QAbstractScrollArea_setHorizontalScrollBarPolicy(self.address, i32(value0));
 		self.qt.settle();
 	}
 
 	/// `setVerticalScrollBarPolicy(Qt::ScrollBarPolicy)`.
-	@inline
-	public void setVerticalScrollBarPolicy(QtScrollBarPolicy value0) {
+	@inline public void setVerticalScrollBarPolicy(QtScrollBarPolicy value0) {
 		QAbstractScrollArea_setVerticalScrollBarPolicy(self.address, i32(value0));
 		self.qt.settle();
 	}
@@ -1785,8 +1673,7 @@ public class QGraphicsOpacityEffect extends QGraphicsEffect {
 	}
 
 	/// `setOpacity(qreal opacity)`.
-	@inline
-	public void setOpacity(f64 opacity) {
+	@inline public void setOpacity(f64 opacity) {
 		QGraphicsOpacityEffect_setOpacity(self.address, opacity);
 		self.qt.settle();
 	}
@@ -1817,23 +1704,20 @@ public class QMenu extends QWidget {
 	}
 
 	/// `popup(const QPoint & pos, QAction * at)`.
-	@inline
-	public void popup(QPoint pos, QAction? at = null) {
+	@inline public void popup(QPoint pos, QAction? at = null) {
 		QMenu_popup(self.address, pos, at == null ? 0 : at.address);
 		self.qt.settle();
 	}
 
 	/// `addSeparator()`.
-	@inline
-	public QAction? addSeparator() {
+	@inline public QAction? addSeparator() {
 		u64 answer = QMenu_addSeparator(self.address);
 		self.qt.settle();
 		return qActionAt(self.qt, answer);
 	}
 
 	/// `addMenu(const QString & title)`.
-	@inline
-	public QMenu? addMenu(string title) {
+	@inline public QMenu? addMenu(string title) {
 		u64 titleText = self.qt.newText(title);
 		u64 answer = QMenu_addMenu(self.address, titleText);
 		self.qt.endText(titleText);
@@ -1842,8 +1726,7 @@ public class QMenu extends QWidget {
 	}
 
 	/// `clear()`.
-	@inline
-	public void clear() {
+	@inline public void clear() {
 		QMenu_clear(self.address);
 		self.qt.settle();
 	}
@@ -1880,8 +1763,7 @@ public class QMenuBar extends QWidget {
 	}
 
 	/// `addMenu(const QString & title)`.
-	@inline
-	public QMenu? addMenu(string title) {
+	@inline public QMenu? addMenu(string title) {
 		u64 titleText = self.qt.newText(title);
 		u64 answer = QMenuBar_addMenu(self.address, titleText);
 		self.qt.endText(titleText);
@@ -1915,22 +1797,19 @@ public class QFileDialog extends QDialog {
 	}
 
 	/// `setAcceptMode(AcceptMode mode)`.
-	@inline
-	public void setAcceptMode(QFileDialogAcceptMode mode) {
+	@inline public void setAcceptMode(QFileDialogAcceptMode mode) {
 		QFileDialog_setAcceptMode(self.address, i32(mode));
 		self.qt.settle();
 	}
 
 	/// `setFileMode(FileMode mode)`.
-	@inline
-	public void setFileMode(QFileDialogFileMode mode) {
+	@inline public void setFileMode(QFileDialogFileMode mode) {
 		QFileDialog_setFileMode(self.address, i32(mode));
 		self.qt.settle();
 	}
 
 	/// `setNameFilter(const QString & filter)`.
-	@inline
-	public void setNameFilter(string filter) {
+	@inline public void setNameFilter(string filter) {
 		u64 filterText = self.qt.newText(filter);
 		QFileDialog_setNameFilter(self.address, filterText);
 		self.qt.endText(filterText);
@@ -1938,8 +1817,7 @@ public class QFileDialog extends QDialog {
 	}
 
 	/// `setDefaultSuffix(const QString & suffix)`.
-	@inline
-	public void setDefaultSuffix(string suffix) {
+	@inline public void setDefaultSuffix(string suffix) {
 		u64 suffixText = self.qt.newText(suffix);
 		QFileDialog_setDefaultSuffix(self.address, suffixText);
 		self.qt.endText(suffixText);
@@ -1947,8 +1825,7 @@ public class QFileDialog extends QDialog {
 	}
 
 	/// `selectFile(const QString & filename)`.
-	@inline
-	public void selectFile(string filename) {
+	@inline public void selectFile(string filename) {
 		u64 filenameText = self.qt.newText(filename);
 		QFileDialog_selectFile(self.address, filenameText);
 		self.qt.endText(filenameText);
@@ -1999,8 +1876,7 @@ public class QDialog extends QWidget {
 	}
 
 	/// `open()`. For a class with its own, `symbols` has to say `override QDialog.open`.
-	@inline
-	public void open() {
+	@inline public void open() {
 		QDialog_open(self.address);
 		self.qt.settle();
 	}
@@ -2021,106 +1897,91 @@ public class QPainter extends QtValue {
 	}
 
 	/// `save()`.
-	@inline
-	public void save() {
+	@inline public void save() {
 		QPainter_save(self.address);
 		self.qt.settle();
 	}
 
 	/// `restore()`.
-	@inline
-	public void restore() {
+	@inline public void restore() {
 		QPainter_restore(self.address);
 		self.qt.settle();
 	}
 
 	/// `translate(const QPointF & offset)`.
-	@inline
-	public void translate(QPointF offset) {
+	@inline public void translate(QPointF offset) {
 		QPainter_translate(self.address, offset);
 		self.qt.settle();
 	}
 
 	/// `rotate(qreal a)`.
-	@inline
-	public void rotate(f64 a) {
+	@inline public void rotate(f64 a) {
 		QPainter_rotate(self.address, a);
 		self.qt.settle();
 	}
 
 	/// `setRenderHint(RenderHint hint, bool on)`.
-	@inline
-	public void setRenderHint(QPainterRenderHint hint, bool on = true) {
+	@inline public void setRenderHint(QPainterRenderHint hint, bool on = true) {
 		QPainter_setRenderHint(self.address, i32(hint), on);
 		self.qt.settle();
 	}
 
 	/// `setClipRect(const QRectF &, Qt::ClipOperation op)`.
-	@inline
-	public void setClipRect(QRectF value0, QtClipOperation op = QtClipOperation.ReplaceClip) {
+	@inline public void setClipRect(QRectF value0, QtClipOperation op = QtClipOperation.ReplaceClip) {
 		QPainter_setClipRect(self.address, value0, i32(op));
 		self.qt.settle();
 	}
 
 	/// `setFont(const QFont & f)`.
-	@inline
-	public void setFont(QFont f) {
+	@inline public void setFont(QFont f) {
 		QPainter_setFont(self.address, f.address);
 		self.qt.settle();
 	}
 
 	/// `setPen(const QPen & pen)`.
-	@inline
-	public void setPen(QPen pen) {
+	@inline public void setPen(QPen pen) {
 		QPainter_setPen(self.address, pen.address);
 		self.qt.settle();
 	}
 
 	/// `setPen(Qt::PenStyle style)`.
-	@inline
-	public void setPenStyle(QtPenStyle style) {
+	@inline public void setPenStyle(QtPenStyle style) {
 		QPainter_setPenStyle(self.address, i32(style));
 		self.qt.settle();
 	}
 
 	/// `setBrush(const QBrush & brush)`.
-	@inline
-	public void setBrush(QBrush brush) {
+	@inline public void setBrush(QBrush brush) {
 		QPainter_setBrush(self.address, brush.address);
 		self.qt.settle();
 	}
 
 	/// `setBrush(Qt::BrushStyle style)`.
-	@inline
-	public void setBrushStyle(QtBrushStyle style) {
+	@inline public void setBrushStyle(QtBrushStyle style) {
 		QPainter_setBrushStyle(self.address, i32(style));
 		self.qt.settle();
 	}
 
 	/// `fillRect(const QRectF &, const QBrush &)`.
-	@inline
-	public void fillRect(QRectF value0, QBrush value1) {
+	@inline public void fillRect(QRectF value0, QBrush value1) {
 		QPainter_fillRect(self.address, value0, value1.address);
 		self.qt.settle();
 	}
 
 	/// `drawRoundedRect(const QRectF & rect, qreal xRadius, qreal yRadius, Qt::SizeMode mode)`.
-	@inline
-	public void drawRoundedRect(QRectF rect, f64 xRadius, f64 yRadius, QtSizeMode mode = QtSizeMode.AbsoluteSize) {
+	@inline public void drawRoundedRect(QRectF rect, f64 xRadius, f64 yRadius, QtSizeMode mode = QtSizeMode.AbsoluteSize) {
 		QPainter_drawRoundedRect(self.address, rect, xRadius, yRadius, i32(mode));
 		self.qt.settle();
 	}
 
 	/// `drawImage(const QRectF & targetRect, const QImage & image, const QRectF & sourceRect, Qt::ImageConversionFlags flags)`.
-	@inline
-	public void drawImage(QRectF targetRect, QImage image, QRectF sourceRect, i32 flags = 0) {
+	@inline public void drawImage(QRectF targetRect, QImage image, QRectF sourceRect, i32 flags = 0) {
 		QPainter_drawImage(self.address, targetRect, image.address, sourceRect, flags);
 		self.qt.settle();
 	}
 
 	/// `drawText(const QRectF & r, int flags, const QString & text, QRectF * br)`.
-	@inline
-	public void drawText(QRectF r, i32 flags, string text) {
+	@inline public void drawText(QRectF r, i32 flags, string text) {
 		u64 textText = self.qt.newText(text);
 		QPainter_drawText(self.address, r, flags, textText, 0);
 		self.qt.endText(textText);
@@ -2179,55 +2040,48 @@ public class QImage extends QPaintDevice {
 	}
 
 	/// `bits()`.
-	@inline
-	public u64 bits() {
+	@inline public u64 bits() {
 		u64 answer = QImage_bits(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `width()`.
-	@inline
-	public i32 width() {
+	@inline public i32 width() {
 		i32 answer = QImage_width(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `height()`.
-	@inline
-	public i32 height() {
+	@inline public i32 height() {
 		i32 answer = QImage_height(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `bytesPerLine()`.
-	@inline
-	public i64 bytesPerLine() {
+	@inline public i64 bytesPerLine() {
 		i64 answer = QImage_bytesPerLine(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `fill(uint pixel)`.
-	@inline
-	public void fill(u32 pixel) {
+	@inline public void fill(u32 pixel) {
 		QImage_fill(self.address, pixel);
 		self.qt.settle();
 	}
 
 	/// `pixel(int x, int y)`.
-	@inline
-	public u32 pixel(i32 x, i32 y) {
+	@inline public u32 pixel(i32 x, i32 y) {
 		u32 answer = QImage_pixel(self.address, x, y);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `convertTo(Format f, Qt::ImageConversionFlags flags)`.
-	@inline
-	public void convertTo(QImageFormat f, i32 flags = 0) {
+	@inline public void convertTo(QImageFormat f, i32 flags = 0) {
 		QImage_convertTo(self.address, i32(f), flags);
 		self.qt.settle();
 	}
@@ -2250,8 +2104,7 @@ public class QColor extends QtValue {
 	}
 
 	/// `setRgba(QRgb rgba)`.
-	@inline
-	public void setRgba(u32 rgba) {
+	@inline public void setRgba(u32 rgba) {
 		QColor_setRgba(self.address, rgba);
 		self.qt.settle();
 	}
@@ -2274,32 +2127,28 @@ public class QFontMetrics extends QtValue {
 	}
 
 	/// `height()`.
-	@inline
-	public i32 height() {
+	@inline public i32 height() {
 		i32 answer = QFontMetrics_height(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `leading()`.
-	@inline
-	public i32 leading() {
+	@inline public i32 leading() {
 		i32 answer = QFontMetrics_leading(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `fontDpi()`.
-	@inline
-	public f64 fontDpi() {
+	@inline public f64 fontDpi() {
 		f64 answer = QFontMetrics_fontDpi(self.address);
 		self.qt.settle();
 		return answer;
 	}
 
 	/// `horizontalAdvance(const QString &, int len)`.
-	@inline
-	public i32 horizontalAdvance(string value0, i32 len = -1) {
+	@inline public i32 horizontalAdvance(string value0, i32 len = -1) {
 		u64 value0Text = self.qt.newText(value0);
 		i32 answer = QFontMetrics_horizontalAdvance(self.address, value0Text, len);
 		self.qt.endText(value0Text);
@@ -2308,8 +2157,7 @@ public class QFontMetrics extends QtValue {
 	}
 
 	/// `boundingRect(const QRect & r, int flags, const QString & text, int tabstops, int * tabarray)`.
-	@inline
-	public QRect boundingRect(QRect r, i32 flags, string text, i32 tabstops = 0) {
+	@inline public QRect boundingRect(QRect r, i32 flags, string text, i32 tabstops = 0) {
 		u64 textText = self.qt.newText(text);
 		QRect answer = QFontMetrics_boundingRect(self.address, r, flags, textText, tabstops, 0);
 		self.qt.endText(textText);
@@ -2318,8 +2166,7 @@ public class QFontMetrics extends QtValue {
 	}
 
 	/// `elidedText(const QString & text, Qt::TextElideMode mode, int width, int flags)`.
-	@inline
-	public string elidedText(string text, QtTextElideMode mode, i32 width, i32 flags = 0) {
+	@inline public string elidedText(string text, QtTextElideMode mode, i32 width, i32 flags = 0) {
 		u64 textText = self.qt.newText(text);
 		QtWords3 answer = QFontMetrics_elidedText(self.address, textText, i32(mode), width, flags);
 		self.qt.endText(textText);
@@ -2345,8 +2192,7 @@ public class QFontMetricsF extends QtValue {
 	}
 
 	/// `horizontalAdvance(const QString & string, int length)`.
-	@inline
-	public f64 horizontalAdvance(string string0, i32 length = -1) {
+	@inline public f64 horizontalAdvance(string string0, i32 length = -1) {
 		u64 string0Text = self.qt.newText(string0);
 		f64 answer = QFontMetricsF_horizontalAdvance(self.address, string0Text, length);
 		self.qt.endText(string0Text);
@@ -2564,4 +2410,3 @@ public QScrollBar? qScrollBarAt(Qt qt, u64 address) {
 public QMenu? qMenuAt(Qt qt, u64 address) {
 	return address == 0 ? null : qt.known(address) as QMenu? || QMenu(QtMade.found(qt, address));
 }
-

@@ -177,7 +177,7 @@ class Try {
 		self.window = UI.window("Sound", 480.0, 400.0).body(UI.form([
 			UI.section("Output", [device, volume]),
 			UI.section("Input", [name.visible(!isOpen.value), muted]),
-			reset
+			reset,
 		]));
 	}
 
