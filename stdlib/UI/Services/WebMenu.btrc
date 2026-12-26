@@ -8,8 +8,14 @@ import Library.UI.Services.{UIServices, WebPromise};
 /// The class of the element of an open menu.
 const string MENU_CLASS = "menu";
 
-/// A menu of the page. It's in front of everything while it's open, and closes when a person presses beside it or presses Escape. A menu in
-/// it stands in its place, below its name.
+/// The menu that is open in the page. There's never more than one.
+class OpenMenu {
+	static OpenMenu ofPage = OpenMenu();
+	@weak WebMenu? menu = null;
+}
+
+/// A menu of the page. It's in front of everything while it's open. It closes when a person presses beside it, presses Escape or goes to
+/// another window or frame, and when another menu opens. A menu in it stands in its place, below its name.
 ///
 /// A browser would close a popover of the kind `auto` by itself. But Firefox does so at the end of the press that has opened it, since the
 /// right button opens a menu when it goes down.
@@ -96,7 +102,7 @@ class WebMenu implements IMenuPeer {
 
 	/// Opens the menu in `parent`, at a point of the window, or a little beside it so that all of it can be seen.
 	void showAt(Element parent, f64 x, f64 y) {
-		self.hide();
+		OpenMenu.ofPage.menu?.hide();
 		self.update();
 		if (self.isClosed || self.shown.isEmpty) {
 			return;
@@ -120,6 +126,8 @@ class WebMenu implements IMenuPeer {
 		listen(heard, menu, "click", false);
 		listen(heard, menu, "keydown", false);
 		listen(heard, wholePage(), "pointerdown", true);
+		listen(heard, Window_window(), "blur", false);
+		OpenMenu.ofPage.menu = self;
 		self.addRows(menu);
 		Node_appendChild(parent, menu);
 		HTMLElement_showPopover(menu);
@@ -196,6 +204,8 @@ class WebMenu implements IMenuPeer {
 				if (pressed == null || Element_closest(pressed, "." + MENU_CLASS) == null) {
 					self.hide();
 				}
+			case "blur":
+				self.hide();
 			default:
 		}
 	}
@@ -229,6 +239,7 @@ class WebMenu implements IMenuPeer {
 		try {
 			if (heard != null) {
 				unlisten(heard, wholePage(), "pointerdown", true);
+				unlisten(heard, Window_window(), "blur", false);
 			}
 			if (menu != null) {
 				bool hasKeys = Element_matches(menu, ":focus-within");

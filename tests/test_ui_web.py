@@ -625,11 +625,15 @@ class UIWebTest(WindowTest):
 
         x, y = browser.ask("(() => { const place = [...document.querySelectorAll('#n0 label')].find((each) => each.innerText.startsWith('Here')).getBoundingClientRect(); "
                           "return [place.x + 20, place.y + place.height / 2]; })()")
-        # A press beside it closes the menu, and so does Escape. The keys go back to where they were.
+        # The right button elsewhere moves the menu. A press beside it, Escape, and going to another window close it. The keys go back to
+        # where they were.
         browser.ask("document.querySelector('#n0 input').focus()")
-        for closes in (lambda: browser.click(x + 300, y + 200), lambda: browser.key("Escape", number=27)):
-            browser.click(x, y, button="right")
-            browser.wait_for("document.activeElement.matches('.menu button')")
+        for closes in (lambda: browser.click(x + 700, y), lambda: browser.key("Escape", number=27),
+                       lambda: browser.ask("window.dispatchEvent(new Event('blur')); 1")):
+            for place in (x, x + 300):
+                browser.click(place, y, button="right")
+                self.shows(browser, "[...document.querySelectorAll('.menu')].map((each) => [Math.round(each.getBoundingClientRect().x), "
+                                    "each.contains(document.activeElement)])", [[round(place), True]])
             closes()
             self.shows(browser, "[document.querySelectorAll('.menu').length, document.activeElement.localName]", [0, "input"])
         browser.click(x, y, button="right")
