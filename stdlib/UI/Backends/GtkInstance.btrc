@@ -1,4 +1,7 @@
-//! GtkInstance: an installed app runs once. A second start asks the one that runs, over the desktop's D-Bus.
+//! GtkInstance: an installed app runs once. A second start asks the one that runs, over the desktop's D-Bus, and opens nothing itself.
+//!
+//! The action "New Window" of the desktop entry starts the program with `--new-window`, the same word as on Windows. Every second start
+//! asks for a window, so nothing has to read the word, and a first start with it opens the app as usual.
 
 import Library.System.{Directory, Path, Process};
 import Library.UI.Backends.{GtkLibrary, GtkSignals};
