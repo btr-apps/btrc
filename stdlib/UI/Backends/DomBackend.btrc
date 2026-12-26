@@ -8,7 +8,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
+import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, TextMeasurer};
@@ -40,6 +40,11 @@ class DomBackend implements IUIBackend {
 	/// The node that has the keys in the browser, or none.
 	private Handle<View> focusShown = Handle();
 	private Vector<Handle<View>> dialogs = [];
+	private const DomItems items = DomItems();
+	/// The lists whose cells have other items than before.
+	private Vector<Handle<View>> otherLists = [];
+	/// Whether elements are being moved in the page, which takes the keys away from them for a moment.
+	bool isMoving { get; private set; } = false;
 	ThemeMode themeMode { get; private set; }
 	private ThemeMode systemTheme;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
@@ -66,7 +71,7 @@ class DomBackend implements IUIBackend {
 			if (session != null) {
 				session.showFrame(seenAt);
 				try {
-					@weak(self)?.showDialogs();
+					@weak(self)?.endFrame();
 				} catch (IError error) {
 					session.report(error);
 				}
@@ -128,7 +133,7 @@ class DomBackend implements IUIBackend {
 
 	public void showWindow() {
 		self.window.show();
-		self.showDialogs();
+		self.endFrame();
 	}
 
 	/// A browser doesn't let a page close a window that a person has opened.
@@ -162,8 +167,61 @@ class DomBackend implements IUIBackend {
 	Handle<View> nodeOf(Element? inner) {
 		Element? element = inner == null ? null : Element_closest(inner, "[id]");
 		string id = element == null ? "" : Element_id(element);
-		i64? slot = id.startsWith("n") ? id.sliceFrom(1).parseI64() : null;
-		return slot != null && slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
+		i64 dash = id.indexOf("-");
+		i64? slot = id.startsWith("n") ? id.slice(1, dash < 0 ? id.length : dash).parseI64() : null;
+		if (slot == null || slot < 0 || slot >= self.peers.slotCount) {
+			return Handle();
+		}
+		Handle<View> node = self.peers.handleAt(slot);
+		return dash < 0 ? node : self.cellWith(node, id.sliceFrom(dash + 1).parseU64());
+	}
+
+	/// The cell of `list` that shows the item `key`, or none.
+	private Handle<View> cellWith(Handle<View> list, u64? key) {
+		DomPeer? peer = self.peers[list];
+		DomScroll? scroll = peer.scroll;
+		if (scroll != null && key != null) {
+			for child in scroll.children {
+				if (self.peers[child].cell.key == key) {
+					return child;
+				}
+			}
+		}
+		return Handle();
+	}
+
+	/// Lets `endFrame` put the cells of `list` in order.
+	private void noteItems(Handle<View> list) {
+		DomPeer? peer = self.peers[list];
+		DomScroll? scroll = peer.scroll;
+		if (scroll != null && !scroll.hasOtherItems) {
+			scroll.hasOtherItems = true;
+			self.otherLists.push(list);
+		}
+	}
+
+	/// Does what depends on all that a frame has changed: the order of the cells in lists, and which dialogs are open.
+	private void endFrame() {
+		bool hasMoved = false;
+		self.isMoving = true;
+		try {
+			for list in self.otherLists {
+				DomPeer? peer = self.peers[list];
+				DomScroll? scroll = peer.scroll;
+				if (peer != null && scroll != null) {
+					scroll.hasOtherItems = false;
+					hasMoved = self.items.settle(list, peer, self.peers) || hasMoved;
+				}
+			}
+			self.otherLists.clear();
+			DomPeer? focused = hasMoved ? self.peers[self.focusShown] : null;
+			if (focused != null && self.nodeOf(Document_activeElement(Window_document())) != self.focusShown) {
+				HTMLElement_focus(focused.element, self.keepsPlace);
+			}
+		} finally {
+			self.isMoving = false;
+		}
+		self.showDialogs();
 	}
 
 	private Element? elementOf(Handle<View> node) {
@@ -221,6 +279,7 @@ class DomBackend implements IUIBackend {
 		i64 at = scroll == null ? -1 : scroll.children.indexOf(child);
 		if (scroll != null && at >= 0) {
 			scroll.children.removeAt(at);
+			self.noteItems(parent);
 		}
 	}
 
@@ -287,6 +346,9 @@ class DomBackend implements IUIBackend {
 		}
 		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 			peer.isHidden = !tree.isVisible(handle);
+			if (peer.cell != null) {
+				self.noteItems(peer.parent);
+			}
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
@@ -302,6 +364,9 @@ class DomBackend implements IUIBackend {
 	/// Tells a screen reader which item of a list `cell` shows, if it shows one.
 	private void showPlace(ControlHost host, Handle<View> cell, DomPeer peer) {
 		showItem(host, cell, peer, self.peers[host.tree.parentOf(cell)]);
+		if (peer.cell != null) {
+			self.noteItems(peer.parent);
+		}
 	}
 
 	/// Draws the line above a row of a form, unless it's the first one that is seen in its section.

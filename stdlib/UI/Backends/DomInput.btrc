@@ -36,8 +36,10 @@ class DomInput {
 	/// Whether the session has the press that is going on, and the pointer that presses.
 	private bool hasPress = false;
 	private i32 pressing = 0;
-	/// Whether an input method puts a word together. The app gets it when it's done.
+	/// Whether an input method puts a word together. The app gets it when it's done, but the keyboards of Android do that with each word
+	/// that a person types, so there the app gets every character at once.
 	private bool isComposing = false;
+	private const bool marksEachWord = Navigator_userAgent().contains("Android");
 	/// The finger that came second, where the two were last, and how far apart.
 	private bool isPinching = false;
 	private i32 second = 0;
@@ -104,7 +106,7 @@ class DomInput {
 		self.on(root, "focusout", (live, session, event) => {
 			Handle<View> node = live.nodeOf(Event_target(event));
 			// When the whole page loses the keys, the person goes on in the field later.
-			if (session.host.editedNode == node && !node.isNone && Document_hasFocus(Window_document())) {
+			if (session.host.editedNode == node && !node.isNone && !live.isMoving && Document_hasFocus(Window_document())) {
 				session.host.endTextEditing();
 			}
 		});
@@ -244,7 +246,7 @@ class DomInput {
 			return;
 		}
 		if (isDomField(kind)) {
-			if (!isEnd && !self.isComposing) {
+			if (!isEnd && (!self.isComposing || self.marksEachWord)) {
 				live.takeText(session.host, node);
 			}
 		} else if (kind == ControlKind.Slider) {

@@ -2,9 +2,8 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Backends.DomDrawing;
+import Library.UI.Backends.{DomDrawing, DomItems};
 import Library.UI.ControlCatalog;
-import Library.UI.Items.ShownItem;
 import Library.UI.RawDom;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
@@ -17,12 +16,14 @@ const f64 LONGEST_DOCUMENT = 1000000.0;
 /// The content of a scroll view, and where the browser has scrolled it.
 class DomScroll {
 	const Element document;
-	/// The nodes in it, which stay where they are in the window while it scrolls.
+	/// The nodes in it, as their elements follow each other in the page. They stay where they are in the window while it scrolls.
 	Vector<Handle<View>> children = [];
 	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
 	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
 	/// Whether the next place that the browser tells is one that it got from here.
 	bool isOwn = false;
+	/// Whether cells in it have got other items since `DomItems.settle`.
+	bool hasOtherItems = false;
 
 	DomScroll(Element view) {
 		self.document = Document_createElement(Window_document(), "div");
@@ -54,11 +55,12 @@ class DomPeer {
 	/// Whether the app hides this view itself, and whether the browser has it open as a dialog.
 	bool isHidden = false;
 	bool isOpen = false;
-	/// What a screen reader calls the cell of a list or the list, or "" for any other view, and what it was told last of the item in the
-	/// cell. For a list, `lead` is the cell that was selected last.
+	/// What a screen reader calls the cell of a list or the list, or "" for any other view.
 	string itemRole = "";
-	ShownItem? item = null;
-	Handle<View> lead = Handle();
+	/// What a cell of a list shows.
+	DomCell? cell = null;
+	/// The item of a list that has the keys for a screen reader, or null.
+	u64? lead = null;
 	/// Whether a row of a form has another one above it.
 	bool isBelow = false;
 

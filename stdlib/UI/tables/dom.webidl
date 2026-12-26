@@ -21,6 +21,7 @@ namespace Window {
 [Exposed=Window]
 namespace Navigator {
   readonly attribute DOMString platform;
+  readonly attribute DOMString userAgent;
   readonly attribute Clipboard? clipboard;
 };
 

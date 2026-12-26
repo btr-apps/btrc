@@ -89,11 +89,13 @@ View all(Commands commands) {
 	Command yes = commands.action("yes", "Yes", () => { said.value = "yes"; isOpen.value = false; });
 	Command tab = commands.action("tab", "One More", () => { commands.execute("window.new"); });
 	Command never = commands.action("never", "Never", () => {}, isEnabled = () => false);
+	Command wipe = Command("wipe", "Wipe", shortcut = "Primary+N", destructive = true);
+	commands.register(wipe, (_args) => { said.value = "wiped"; return JSONValue.Null; });
 	return UI.column([
 		UI.label(f"said: {said.value}, name: {name.value}"),
 		UI.textField(name, "Name"),
-		UI.row([UI.button(hello), UI.button(open), UI.button(ask), UI.button(tab)]),
-		UI.label("Here is a menu.").menu([hello, copy, never]).id("menu"),
+		UI.row([UI.button(hello), UI.button(open), UI.button(ask), UI.button(tab), UI.button(wipe)]),
+		UI.label("Here is a menu.").menu([hello, copy, never, wipe]).id("menu"),
 		UI.dialog(UI.column([UI.label("Really?"), UI.button(yes)]).pad(20.0), isOpen),
 	]).pad(12.0);
 }
@@ -146,6 +148,19 @@ class UIWebTest(ChromeTest):
         nodes = chrome.send("Accessibility.getFullAXTree")["nodes"]
         return {(each["role"]["value"], each.get("name", {}).get("value", "")) for each in nodes if not each["ignored"]}
 
+    def options(self, chrome: web_chrome.Chrome) -> list[tuple[str, str]]:
+        """The name of each row that a screen reader finds, in its order, and what the browser calls the thing itself."""
+        nodes = {each["nodeId"]: each for each in chrome.send("Accessibility.getFullAXTree")["nodes"]}
+        found, left = [], [next(iter(nodes))]
+        while left:
+            each = nodes.get(left.pop())
+            if each is None:
+                continue
+            if each.get("role", {}).get("value") == "option":
+                found.append((each["name"]["value"], each["nodeId"]))
+            left.extend(reversed(each.get("childIds", [])))
+        return found
+
     def test_the_window_of_settings(self):
         chrome = self.window("Settings", SETTINGS)
         found = self.read_out(chrome)
@@ -193,6 +208,36 @@ class UIWebTest(ChromeTest):
         self.says(chrome, f"1 of {size} are selected")
         chrome.key("End", number=35)
         self.shows(chrome, "Number(document.querySelector('[aria-selected=true]')?.ariaPosInSet)", size)
+        self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", str(size))
+        chrome.key("Home", number=36)
+        self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", "1")
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):
+        chrome = self.window("Items", ROWS)
+        chrome.send("Accessibility.enable")
+        ids = lambda: dict(chrome.ask("[...document.querySelectorAll('[role=option]')].filter((each) => each.checkVisibility({ visibilityProperty: true })).map((each) => [each.innerText.split('\\n')[0], each.id])"))
+        top = lambda row: chrome.ask(f"document.querySelector('.scroll').scrollTop = {row * 24}")
+        self.shows(chrome, "document.querySelector('[role=option]')?.ariaPosInSet", "1")
+        first_ids, first = ids(), self.options(chrome)
+        self.assertEqual([name.split()[1] for name, _ in first], [str(at) for at in range(len(first))])
+        top(10)
+        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 30'))", True)
+        chrome.wait(0.3)
+        later = self.options(chrome)
+        numbers = [int(name.split()[1]) for name, _ in later]
+        self.assertEqual(numbers, sorted(numbers))
+        before = dict(first)
+        same = {name for name, thing in later if name in before}
+        self.assertGreater(len(same), 5)
+        self.assertEqual({name for name, thing in later if thing == before.get(name)}, same)
+        self.assertFalse({thing for name, thing in later if name not in same} & set(before.values()))
+        top(0)
+        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 0'))", True)
+        chrome.wait(0.3)
+        back = ids()
+        self.assertEqual({name: back[name] for name in first_ids if name in back}, {name: made for name, made in first_ids.items() if name in back})
+        self.assertIn(next(iter(first_ids)), back)
         self.assertEqual(chrome.errors, [])
 
     def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
@@ -205,8 +250,22 @@ class UIWebTest(ChromeTest):
         self.assertNotIn("にほ", self.text())
         chrome.send("Input.insertText", text="日本")
         self.says(chrome, "name: Zoé日本")
+        # The keyboards of Android mark each word until it's done, so there the app gets it at once.
+        chrome.send("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36")
+        chrome.send("Page.reload")
+        chrome.wait(0.5)
+        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 60)
+        chrome.click(*chrome.center("#n0 input"))
+        for word in ("Z", "Zo", "Zoé"):
+            chrome.send("Input.imeSetComposition", text=word, selectionStart=len(word), selectionEnd=len(word))
+            self.shows(chrome, "document.querySelector('#n0 label').innerText.endsWith(" + repr(f"name: {word}") + ")", True)
         self.press(chrome, "Say Hello", "touch")
         self.says(chrome, "said: hello")
+
+        self.press(chrome, "Wipe")
+        self.says(chrome, "said: wiped")
+        color = "getComputedStyle([...document.querySelectorAll('button')].find((each) => each.innerText.startsWith({!r}))).color"
+        self.assertNotEqual(chrome.ask(color.format("Wipe")), chrome.ask(color.format("Ask")))
 
         self.press(chrome, "Ask", "pen")
         self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
@@ -219,8 +278,10 @@ class UIWebTest(ChromeTest):
         x, y = chrome.ask("(() => { const place = [...document.querySelectorAll('#n0 label')].find((each) => each.innerText.startsWith('Here')).getBoundingClientRect(); "
                           "return [place.x + 20, place.y + place.height / 2]; })()")
         chrome.click(x, y, button="right")
-        chrome.wait_for("document.querySelectorAll('.menu button').length === 3")
-        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True])
+        chrome.wait_for("document.querySelectorAll('.menu button').length === 4")
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True, False])
+        # The browser keeps Ctrl+N for itself, so nothing here says that it does something in the app.
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.querySelector('kbd')?.innerText ?? '')"), ["Ctrl+H", "", "", ""])
         chrome.key("ArrowDown", number=40)
         chrome.key("Enter", number=13, text="\r")
         self.says(chrome, "said: copied")
@@ -247,7 +308,8 @@ class UIWebTest(ChromeTest):
         self.assertEqual(tabs, [chrome.ask("location.href")] * 2)
         self.assertEqual(chrome.errors, [])
 
-        # A call of the browser that fails is told, and the program goes on.
+        # A call of the browser that fails is told, and the program goes on. Behind the new tab this one would have no frames.
+        chrome.send("Page.bringToFront")
         chrome.ask("HTMLDialogElement.prototype.showModal = () => { throw new Error('refused here'); }; 1")
         self.press(chrome, "Ask")
         chrome.wait(0.5)

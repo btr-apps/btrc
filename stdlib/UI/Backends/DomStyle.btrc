@@ -61,6 +61,7 @@ string domSheet() {
 		"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
 		"button.n.both svg{margin-inline-end:.4em}",
+		"button.n.danger:enabled{color:var(--ink8)}",
 		"svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}",
 		".scroll{overflow-anchor:none;scrollbar-width:thin}",
 		".document{position:relative;overflow:clip;contain:strict}",
@@ -162,7 +163,8 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 		TextFont font = tree.fontOf(node);
 		style.append(fontStyle(font, look.sizeOf(font)));
 	}
-	if (kind == ControlKind.Label || kind == ControlKind.Image) {
+	// A button without a background of the app is the browser's, whose own color for its words goes with it.
+	if (kind == ControlKind.Label || kind == ControlKind.Image || kind == ControlKind.Button && tree.backgroundOf(node) != null) {
 		Color? ink = tree.foregroundOf(node);
 		Ink? role = tree.foregroundInkOf(node);
 		if (ink != null && role != Ink.TextPrimary) {

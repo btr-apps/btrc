@@ -5,9 +5,8 @@ import Library.UI.Backends.{DomPeers, DomStyle};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
-import Library.UI.Items.ShownItem;
 import Library.UI.RawDom;
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -149,7 +148,6 @@ void showTitle(ViewTree tree, Handle<View> node, Element button) {
 		Node_setTextContent(button, title);
 		return;
 	}
-	Element_setClassName(button, title.isEmpty ? "n" : "n both");
 	Element_setInnerHTML(button, iconMarkup(icon));
 	Element_append(button, title);
 }
@@ -189,65 +187,11 @@ void showSelected(ViewTree tree, Handle<View> node, DomPeer peer) {
 	}
 }
 
-/// Tells a screen reader which item the cell `node` shows, of how many. The page has only the cells that are seen, so it can't count.
-///
-/// Rows that a person selects are the options of a list box, whose keys stay with the list: it names the cell that was selected last.
-/// An option is a single thing for a screen reader, so rows with controls in them are the parts of a plain list instead.
-void showItem(ControlHost host, Handle<View> node, DomPeer cell, DomPeer? list) {
-	ShownItem? shown = shownItemOf(host, node);
-	if (shown == null) {
-		return;
-	}
-	if (cell.itemRole.isEmpty) {
-		string own = shown.level != null ? "treeitem" : shown.isSelected != null && controlFrom(host.tree, host.tree.firstChildOf(node)).isNone ? "option" : "listitem";
-		if (list != null && list.itemRole.isEmpty) {
-			list.itemRole = own;
-			Element_setAttribute(list.element, "role", own == "treeitem" ? "tree" : own == "option" ? "listbox" : "list");
-			if (own != "listitem" && shown.isSelected != null) {
-				Element_setAttribute(list.element, "aria-multiselectable", "true");
-			}
-		}
-		// The first cell decides for all.
-		cell.itemRole = list == null ? own : list.itemRole;
-		Element_setAttribute(cell.element, "role", cell.itemRole);
-	}
-	ShownItem? before = cell.item;
-	cell.item = shown;
-	if (before == null || before.index != shown.index) {
-		Element_setAttribute(cell.element, "aria-posinset", f"{shown.index + 1}");
-	}
-	if (before == null || before.count != shown.count) {
-		Element_setAttribute(cell.element, "aria-setsize", f"{shown.count}");
-	}
-	i64? level = shown.level;
-	if (level != null && (before == null || before.level != level)) {
-		Element_setAttribute(cell.element, "aria-level", f"{level + 1}");
-	}
-	if (before == null || before.isOpen != shown.isOpen) {
-		setState(cell.element, "aria-expanded", shown.isOpen);
-	}
-	if (before == null || before.isSelected != shown.isSelected) {
-		bool isPlain = cell.itemRole == "listitem";
-		setState(cell.element, isPlain ? "aria-current" : "aria-selected", isPlain && shown.isSelected == false ? null : shown.isSelected);
-		if (list != null && !isPlain) {
-			if (shown.isSelected == true) {
-				list.lead = node;
-				Element_setAttribute(list.element, "aria-activedescendant", Element_id(cell.element));
-			} else if (list.lead == node) {
-				list.lead = Handle();
-				Element_removeAttribute(list.element, "aria-activedescendant");
-			}
-		}
-	}
-}
-
-/// Says in the attribute `name` whether something is so, or takes it away where there is nothing to say.
-void setState(Element element, string name, bool? isSo) {
-	if (isSo == null) {
-		Element_removeAttribute(element, name);
-	} else {
-		Element_setAttribute(element, name, f"{isSo}");
-	}
+/// What the sheet has to know of a button: whether it has a picture beside its words, and whether it destroys something. A color of the
+/// app says that in its own way.
+string buttonClass(ViewTree tree, Handle<View> node) {
+	string both = tree.iconOf(node) != IconKind.None && !tree.titleOf(node).isEmpty ? " both" : "";
+	return tree.isDestructive(node) && tree.backgroundOf(node) == null ? f"n{both} danger" : f"n{both}";
 }
 
 /// Shows in the element of `peer` what has changed in `node`, besides its style and its picture.
@@ -259,6 +203,9 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 	}
 	if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && kind == ControlKind.Button) {
 		showTitle(tree, node, element);
+	}
+	if (kind == ControlKind.Button && ((changed & (PROP_BIT_ICON | PROP_BIT_DESTRUCTIVE | PROP_BIT_BACKGROUND)) != 0 || (changed & PROP_BIT_TITLE) != 0 && tree.iconOf(node) != IconKind.None)) {
+		Element_setClassName(element, buttonClass(tree, node));
 	}
 	if ((changed & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window && kind != ControlKind.Row) {
 		string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));

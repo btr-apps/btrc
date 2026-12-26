@@ -1,6 +1,7 @@
 //! DomApplication: an app in a page of a browser. The browser has the loop, so `run` returns at once.
 
 import Library.UI.Backends.{DomBackend, DomControls, DomJobs, DomLook, UIBackend};
+import Library.UI.Input.Keymap;
 import Library.UI.RawDom;
 import Library.UI.Services.{UIServices, WebServices};
 import Library.UI.Tree.Values;
@@ -18,6 +19,14 @@ class DomApplication implements IUIApplication {
 	public IUIServices services { get; private set; } = WebServices();
 	public bool isApple { get => isAppleSystem(); }
 	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What a browser never gives to a page, which are the keys for its windows and tabs, and those that the system around it keeps.
+	public bool keepsKeys(string shortcut) {
+		bool isApple = self.isApple;
+		Vector<string> ofSystem = isApple ? ["Cmd+Q", "Shift+Cmd+Q", "Cmd+H", "Alt+Cmd+H", "Cmd+M", "Cmd+Tab", "Shift+Cmd+Tab", "Cmd+`", "Cmd+Space"] : ["Alt+F4", "Alt+Tab"];
+		return isOneOfKeys(shortcut, ["Primary+N", "Primary+Shift+N", "Primary+T", "Primary+Shift+T", "Primary+W", "Primary+Shift+W", "Ctrl+Tab", "Ctrl+Shift+Tab"], isApple) || isOneOfKeys(shortcut, ofSystem, isApple);
+	}
 
 	/// Nobody calls `end`: a browser ends a page without saying so.
 	public void run(Function<void()> open, Function<void()>? _another, Function<void()> _end) {
