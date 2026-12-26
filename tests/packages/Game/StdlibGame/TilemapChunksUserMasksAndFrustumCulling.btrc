@@ -1,0 +1,51 @@
+//! Moved from test_stdlib_game.TestStdlibGame.
+
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Game.Tilemap;
+import Library.Geometry.{Bounds, Quaternion, Transform};
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Testing.Test;
+
+@test void tilemapChunksUserMasksAndFrustumCulling() {
+	Test.prints(["true", "true"]);
+	const u16 CUSTOM_WATER = 0x8000;
+	Tilemap map = Tilemap(16.0, 16.0);
+	map.setTile(1, 0, 10, TILE_MASK_SOLID);
+	map.setTile(2, 0, 10, TILE_MASK_SOLID);
+	map.setTile(-1, -1, 11, TILE_MASK_SOLID);
+	map.setTile(40, 40, 12, TILE_MASK_SOLID);
+	map.setTile(3, 3, 50, TILE_MASK_ANIMATED | CUSTOM_WATER);
+	// Clearing a tile outside the existing chunks must leave the chunk count unchanged.
+	map.setTile(500, 500, 0);
+
+	TileChunk? negCh = map.findChunk(-1, -1);
+	bool chunkOk = map.chunkCount == 3 && map.tileIdAt(-1, -1) == 11 && map.hasMaskAt(-1, -1, TILE_MASK_SOLID)
+		&& map.hasMaskAt(3, 3, CUSTOM_WATER) && map.hasAllMaskAt(3, 3, TILE_MASK_ANIMATED | CUSTOM_WATER)
+		&& negCh != null && negCh.tileIdAt(15, 15) == 11 && negCh.nonEmptyTileCount == 1;
+
+	Vector<u16> frames = [50, 51, 52];
+	map.registerAnimation(50, frames, 0.25);
+	bool animOk = map.resolvedTileIdAt(3, 3, 0.0) == 50
+		&& map.resolvedTileIdAt(3, 3, 0.30) == 51
+		&& map.resolvedTileIdAt(3, 3, 0.60) == 52
+		&& map.resolvedTileIdAt(3, 3, 0.80) == 50
+		&& map.resolvedTileIdAt(3, 3, Math.nan()) == 50;
+
+	Camera2D cam = Camera2D(256.0, 256.0, 1.0);
+	cam.position = f32x2(0.0, 0.0);
+	MemoryRange<i32> visIdx = MemoryRange.allocate<i32>(16);
+	i64 visCount = map.queryVisibleChunksInto(cam, visIdx);
+	bool sawFar = false;
+	for (i64 i = 0; i < visCount; i += 1) {
+		TileChunk? ch = map.chunkAtIndex(i64(visIdx[i]));
+		if (ch != null && ch.chunkX == 2 && ch.chunkY == 2) { sawFar = true; }
+	}
+	bool cullOk = visCount == 2 && !sawFar;
+
+	bool hugeOverlapOk = map.overlapsMask(Bounds2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)), TILE_MASK_SOLID)
+		&& map.overlapsMask(Bounds2D(f32x2(48.0, 48.0), f32x2(64.0, 64.0)), CUSTOM_WATER);
+
+	Console.print(chunkOk && animOk && cullOk);
+	Console.print(hugeOverlapOk);
+}

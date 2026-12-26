@@ -1,0 +1,76 @@
+//! Moved from test_enums.Enums.
+
+import LanguageTests.Enums.ExhaustiveSwitchOnDataEnumsPlainEnumsAndIntegers.Consts;
+import Library.Testing.Test;
+
+enum Quality { Draft, Full }
+
+enum Offset : i8 { Back = -2, Zero = 0, Forward = 2 }
+
+enum Feature : u64 { Avx512 = 0x8000000000000000, Neon = 1 }
+
+enum Edit { Trim(f64 start, f64 end = 5.0), Gain(f64 decibels), Reverse }
+
+f64 cost(Edit edit) {
+	switch (edit) {
+		case Edit.Trim(start, end):
+			var span = end - start;
+			return span;
+		case Edit.Gain(decibels): return decibels;
+		case Edit.Reverse: return 1;
+	}
+}
+
+i64 rank(Quality q) {
+	switch (q) {
+		case Quality.Draft: return 10;
+		case Quality.Full: return 20;
+	}
+}
+
+i64 offsetCode(Offset o) {
+	switch (o) {
+		case Offset.Back: return -2;
+		default: return 1;
+	}
+}
+
+i64 featureBits(Feature f) {
+	switch (f) {
+		case Feature.Avx512: return 512;
+		case Feature.Neon: return 128;
+	}
+}
+
+i64 classify(i64 n) {
+	switch (n) {
+		case -1: return 100;
+		case 0: return 200;
+		case SPECIAL: return 300;
+		default: return 400;
+	}
+}
+
+@test void exhaustiveSwitchOnDataEnumsPlainEnumsAndIntegers() {
+	Test.prints(["4", "2.5", "1", "10", "20", "-2", "1", "512", "128", "100", "200", "300", "400", "99"]);
+	Console.print(cost(Edit.Trim(1.0)));
+	Console.print(cost(Edit.Gain(2.5)));
+	Console.print(cost(Edit.Reverse));
+	Console.print(rank(Quality.Draft));
+	Console.print(rank(Quality.Full));
+	Console.print(offsetCode(Offset.Back));
+	Console.print(offsetCode(Offset.Forward));
+	Console.print(featureBits(Feature.Avx512));
+	Console.print(featureBits(Feature.Neon));
+	Console.print(classify(-1));
+	Console.print(classify(0));
+	Console.print(classify(10));
+	Console.print(classify(7));
+	i64 out = 99;
+	switch (Quality.Draft) {
+		case Quality.Draft: break;
+		case Quality.Full:
+			out = 1;
+	}
+	Console.print(out);
+}

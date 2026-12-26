@@ -1,8 +1,8 @@
-//! ShownItem: which item of a list a view shows, for a screen reader that says "row 5 of 100,000".
+//! ShownItem: which item of a list a view shows, for a screen reader that says "row 5 of 100,000", and what the arrow of a row is called.
 
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.{ControlHost, NodeHandlers};
+import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
 import Library.UI.View.View;
 
 /// Which item a cell of `UI.items` shows, and where that is among all of them. It's worked out when somebody asks.
@@ -60,6 +60,43 @@ public ShownItem? shownItemOf(ControlHost host, Handle<View> node) {
 		child = host.tree.nextSiblingOf(child);
 	}
 	return null;
+}
+
+/// The texts of the labels in `node` that are shown, in their order, after the ones in `found`. That's what a person reads in a row.
+public Vector<string> textsIn(ViewTree tree, Handle<View> node, Vector<string> found) {
+	if (tree.kindOf(node) == ControlKind.Label && tree.isVisible(node)) {
+		string text = tree.textOf(node);
+		text = text.isEmpty ? tree.titleOf(node) : text;
+		if (!text.isEmpty) {
+			found.push(text);
+		}
+	}
+	Handle<View> child = tree.firstChildOf(node);
+	while (tree.isValid(child)) {
+		textsIn(tree, child, found);
+		child = tree.nextSiblingOf(child);
+	}
+	return found;
+}
+
+/// The arrow of the row of a tree that `node` is or is in, or none. After a text in the row has changed, the arrow has another name.
+public Handle<View> openerOf(ViewTree tree, Handle<View> node) {
+	Handle<View> at = node;
+	while (tree.isValid(at)) {
+		Handle<View> first = tree.firstChildOf(at);
+		if (tree.isValid(first) && tree.kindOf(first) == ControlKind.Disclosure) {
+			return first;
+		}
+		at = tree.parentOf(at);
+	}
+	return Handle();
+}
+
+/// What a screen reader says for the arrow of a row: the name that the app gives it, or what a press does and with what, as in "Open Music".
+/// `open` and `close` are the system's words for the two.
+public string openerNameOf(ViewTree tree, Handle<View> opener, string open, string close) {
+	string own = tree.ariaLabelOf(opener).trim();
+	return !own.isEmpty ? own : f"{tree.isChecked(opener) ? close : open} {string.join(textsIn(tree, tree.parentOf(opener), []), ", ")}".trim();
 }
 
 /// Says that the cell which `node` is in has something else to tell.

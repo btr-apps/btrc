@@ -1,0 +1,63 @@
+//! Moved from test_game_scene.Shapes.
+
+import Library.Geometry.{Bounds, Camera2D};
+import Library.Geometry.{Bounds, Quaternion, Transform};
+import Library.Testing.Test;
+
+const f64 INFINITE = 1.0e300 * 1.0e300;
+
+bool isNear(f32x3 a, f32x3 b) {
+	f32x3 d = a - b;
+	return dot(d, d) < 1.0e-8;
+}
+
+@test void boxesMoveAndGrow() {
+	Test.prints([
+		"true", "true", "Bounds2D((1, 2)..(3, 5))", "Bounds2D((-1, 2)..(3, 9))", "Bounds2D((-1, 2)..(3, 9))", "true",
+	]);
+	Bounds2D box = Bounds2D(f32x2(1.0, 2.0), f32x2(3.0, 5.0));
+	Console.print(box.moved(f32x2(-1.0, 10.0)) == Bounds2D(f32x2(0.0, 12.0), f32x2(2.0, 15.0)));
+	Console.print(box == Bounds2D(f32x2(1.0, 2.0), f32x2(3.0, 5.0)));
+	box.cover(f32x2(2.0, 3.0));
+	Console.print(box.toString());
+	box.cover(f32x2(-1.0, 9.0));
+	Console.print(box.toString());
+	box.cover(f32x2(f32(INFINITE), 0.0));
+	box.cover(f32x2(0.0, f32(INFINITE - INFINITE)));
+	Console.print(box.toString());
+
+	// The box around a turned one: its corners are where the corners of the first go.
+	Bounds3D block = Bounds3D(f32x3(-1.0, 0.0, 2.0), f32x3(3.0, 1.0, 4.0));
+	Transform place = Transform();
+	place.position = f32x3(10.0, -2.0, 0.5);
+	place.rotation = Quaternion.fromAxisAngle(f32x3(0.6, 0.0, 0.8), 0.7);
+	place.scale = f32x3(2.0, 0.5, -3.0);
+	Bounds3D around = block.transformed(place.worldMatrix);
+	f32x3 low = f32x3(1.0e9, 1.0e9, 1.0e9);
+	f32x3 high = f32x3(-1.0e9, -1.0e9, -1.0e9);
+	for (i64 i = 0; i < 8; i += 1) {
+		f32x3 corner = f32x3((i & 1) == 0 ? block.min.x : block.max.x, (i & 2) == 0 ? block.min.y : block.max.y, (i & 4) == 0 ? block.min.z : block.max.z);
+		f32x3 there = (place.worldMatrix * f32x4(corner.x, corner.y, corner.z, 1.0)).xyz;
+		low = f32x3(Math.min(low.x, there.x), Math.min(low.y, there.y), Math.min(low.z, there.z));
+		high = f32x3(Math.max(high.x, there.x), Math.max(high.y, there.y), Math.max(high.z, there.z));
+	}
+	Console.print(isNear(around.min, low) && isNear(around.max, high));
+}
+
+@test void twoCamerasAreTheSameWithTheSameViewAndLimits() {
+	Test.prints(["true false true false true false"]);
+	Camera2D first = Camera2D(800.0, 600.0);
+	Camera2D second = Camera2D(800.0, 600.0);
+	string same = f"{first == second}";
+	second.position = f32x2(1.0, 0.0);
+	same += f" {first == second}";
+	first.pan(f32x2(1.0, 0.0));
+	same += f" {first == second}";
+	second.worldBounds = Bounds2D(f32x2(-5000.0, -5000.0), f32x2(5000.0, 5000.0));
+	same += f" {first == second}";
+	first.worldBounds = Bounds2D(f32x2(-5000.0, -5000.0), f32x2(5000.0, 5000.0));
+	same += f" {first == second}";
+	first.setZoomLimits(0.5, 2.0);
+	same += f" {first == second}";
+	Console.print(same);
+}

@@ -42,6 +42,7 @@ void run(i64 kind, i64 place) {
 	check(name, !hasRun || kind != 4 || shown.source.peek().get(LOG_ROOM - 1).text == "log 30" ? "" : "the entry of the destructor isn't there");
 	shown.set(70);
 	check(f"{name}, then", shown.incomplete());
+	for (i64 at = 0; at < shown.source.peek().length; at += 1) { shown.source.peek().get(at).end = null; } // one that stays has what is shown
 }
 void main() {
 	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
@@ -70,6 +71,7 @@ void change(i64 kind, i64 what) {
 	check(name, shown.count == (what == 2 ? 0 : expected) ? "" : f"{shown.count} items");
 	shown.set(70);
 	check(f"{name}, then", shown.incomplete());
+	shown.inside.call = () => {}; // its function has what is shown
 }
 /// A view is scrolled to item 20. While the text of item 22 is read, `more` items come in at the top, and then it fails if
 /// `throws` is true. What was seen stays in its place.
@@ -112,6 +114,7 @@ void leave(i64 kind, bool atEnd) {
 	try { shown.set(60); } catch (IError thrown) { error = thrown.message(); }
 	check(f"view {kind} goes, atEnd {atEnd}", shown.host.tree.nodeCount == 1 && error.isEmpty ? "" : f"{shown.host.tree.nodeCount} nodes, {error}");
 	shown.show();
+	shown.inside.call = () => {}; // its function has what is shown
 }
 void main() {
 	for (i64 kind = 0; kind < 4; kind += 1) {
@@ -212,9 +215,12 @@ void main() {
 		session.sync();
 		Console.print(rowsOf(session, list));
 		Console.print(rowsOf(session, branches));
+		Handle<View> opener = openerOf(session.tree, session.tree.firstChildOf(branches.handle));
+		string before = openerNameOf(session.tree, opener, "Open", "Close");
 		tree.toggle(folders.keyAt(0));
 		session.sync();
 		Console.print(rowsOf(session, branches));
+		Console.print(f"{before}, {openerNameOf(session.tree, opener, "Open", "Close")}, none in a list {openerOf(session.tree, session.tree.firstChildOf(list.handle)).isNone}");
 		Console.print(shownItemOf(session.host, list.handle) == null);
 		// The first cell shows other items after a scroll, and each has the key of its item. The first item has its own again later.
 		Handle<View> cell = session.tree.firstChildOf(list.handle);
@@ -285,6 +291,7 @@ class Menus implements IUIBackend {
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
@@ -338,8 +345,65 @@ void main() {
 }
 """
 
+PIXELS = HEAD + """
+import Library.Core.Math;
+import Library.UI.Inspection;
+import Library.Core.Reactive.StateList;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// All heights that the rows have while the list is scrolled, in pixels, and whether these are whole ones.
+void show(string name, f64 scale, ItemLayout layout, f64 gap) {
+	Vector<string> names = [];
+	for (i64 i = 0; i < 100000; i += 1) { names.push(f"Song {i}"); }
+	StateList<string> songs = StateList<string>(names);
+	Vector<View> cells = [];
+	Vector<i64> heights = [];
+	bool isWhole = true;
+	UISession session = UISession.headless(400, 600, 120.0, backingScale = scale);
+	try {
+		View list = UI.items<string>(songs, (song) => {
+			View cell = UI.label(song.value);
+			cells.push(cell);
+			return cell;
+		}, layout, gap = gap);
+		UI.window("Songs", 400, 600).body(list).mount(session.host);
+		session.sync();
+		for (i64 i = 0; i < 40; i += 1) {
+			for cell in cells {
+				Rect at = session.host.layout.frame.rectOf(session.tree, cell.handle) || Rect();
+				f64 pixels = at.height * scale;
+				isWhole = isWhole && Math.abs(pixels - Math.round(pixels)) < 0.001;
+				i64 height = i64(Math.round(pixels));
+				// A cell that no row uses now has no place.
+				if (height > 0 && !heights.contains(height)) { heights.push(height); }
+			}
+			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 777.7));
+			session.sync();
+		}
+		Console.print(f"{name}, {scale}: {heights} {isWhole}");
+	} finally { session.close(); }
+}
+
+void main() {
+	Vector<f64> scales = [1.0, 1.25, 2.0, 2.625];
+	for scale in scales {
+		show("rows", scale, ItemLayout.Rows(44.0), 3.0);
+		show("grid", scale, ItemLayout.Grid(90.0), 3.0);
+	}
+	show("less than a pixel", 1.0, ItemLayout.Rows(0.2), 0.0);
+}
+"""
+
 
 class Items(test_stdlib_ui.UiProgram):
+    def test_all_rows_are_equally_high_on_every_display(self):
+        """A display whose pixels don't fit the points would give a cell another height with each row that it shows, and lay it out again."""
+        self.assertEqual(self._run_ui_prog(PIXELS), [
+            "rows, 1: [44] true", "grid, 1: [98] true", "rows, 1.25: [55] true", "grid, 1.25: [122] true", "rows, 2: [88] true", "grid, 2: [196] true",
+            "rows, 2.625: [116] true", "grid, 2.625: [257] true", "less than a pixel, 1: [1] true"])
+
     def test_items_of_different_heights_are_found(self):
         self.assertEqual(self._run_ui_prog(HEIGHTS), ["199 to 206", "0 to 6", "998 to 1000"])
 
@@ -352,7 +416,8 @@ class Items(test_stdlib_ui.UiProgram):
     def test_a_screen_reader_hears_which_row_it_is_of_how_many(self):
         self.assertEqual(self._run_ui_prog(PLACES), [
             "1 of 100000, 2 of 100000, 3 of 100000, 4 of 100000", "1 of 99999, 2 of 99999 selected, 3 of 99999, 4 of 99999",
-            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1", "true",
+            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1",
+            "Open 0, Close 0, none in a list true", "true",
             "true true", "true true"])
 
     def test_a_menu_selects_the_item_under_it_first(self):

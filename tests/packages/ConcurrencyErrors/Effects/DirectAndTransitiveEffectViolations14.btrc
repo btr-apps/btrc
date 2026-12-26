@@ -1,0 +1,15 @@
+//! Moved from test_effects.Effects.
+
+@blocking(io)
+void ioWork() {}
+
+void passOn() { ioWork(); }
+
+@ui
+void bad() {
+	passOn(); // 2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > passOn: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void directAndTransitiveEffectViolations14() {
+	bad();
+}

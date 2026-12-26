@@ -1,0 +1,14 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	public i64 plays { get; set; }
+	public i64 x = 0;
+	public A() {
+		Console.print(self.x); // 17: error E0116: 'self' can't be used until the constructor sets 'plays'
+		self.plays = 1;
+	}
+}
+
+void propertyMisusesReportRealNames6() {
+	Console.print(true);
+}

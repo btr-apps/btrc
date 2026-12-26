@@ -144,6 +144,8 @@ class AndroidAppTests(unittest.TestCase):
                 person.join()
                 adb(phone, "shell", "su 0 cmd uimode night", colors or "no", check=False)
         print(done.output, person.seen, sep="\n")
+        if "\ndone" not in done.output:  # which activities were in front, and when
+            print(adb(phone, "shell", "logcat -d -b events -v time | grep -E ' [IW]/(wm|am_anr|am_crash|am_kill)' | tail -80", check=False))
         # The emulator's own driver of OpenGL writes there too.
         said = [each for each in done.output.splitlines() if not each.startswith("s_gl")]
         outputs = [each for each in said if each.startswith("output ")]

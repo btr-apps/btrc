@@ -1,0 +1,6 @@
+//! Moved from test_enums.Enums.
+
+enum ViaTuple { Wrap((i64, ViaTuple) p), End } // 6: error E0134: 'ViaTuple' contains itself by value
+
+void enumErrors13() {
+}

@@ -1,0 +1,64 @@
+//! App: what a program knows of the app that it is, starting with the files that it brought with it.
+
+import Library.Core.Bytes.ByteStream;
+import Library.System.AppFilesBackend;
+
+/// How many of the app's files an error names.
+const i64 NAMED_FILES = 20;
+
+/// A file that the app brings with it, from `App.file`.
+public struct AppFile {
+	/// Its path in the app's package, with `/` on every system.
+	public const string name;
+
+	AppFile(string name) {
+		self.name = name;
+	}
+
+	/// Where the file is, for what only takes a path. It's `null` on Android, which keeps the file inside the app's package, and on the
+	/// web, where it comes over the network. A program that wants to run everywhere uses `openRead`, `readBytes` and `readText`.
+	/// Nothing should write to this path: the app may not be allowed to, and an update of the app replaces the file.
+	public string? path { get => appFilePath(self.name); }
+
+	/// Opens the file for reading. The caller closes the stream.
+	public IByteStream openRead() {
+		return openAppFile(self.name);
+	}
+
+	/// Reads the whole file into a buffer of its own, which the caller may change.
+	public MemoryRange<u8> readBytes() {
+		return readAppFile(self.name);
+	}
+
+	/// Reads the whole file as text in UTF-8.
+	public string readText() {
+		return string.fromBytes(self.readBytes());
+	}
+}
+
+/// The app that this program is.
+public class App {
+	/// The file `name` that the app brings with it: one that `files` under [app] in its btrc.toml names, or one in a folder that is
+	/// named there. `name` is the path from the folder with btrc.toml, with `/` on every system, as in `App.file("help/start.txt")`.
+	/// Upper and lower case count on most systems, so write it as the file's name is. Throws `ErrorKind.NotFound` if the app has no
+	/// such file, and says which ones it has.
+	///
+	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. Reading one waits for the disk, and
+	/// on the web for the network, so do it in a background job.
+	public static AppFile file(string name) {
+		if (!hasAppFile(name)) {
+			throw PlatformError("App.file", path = name, kind = ErrorKind.NotFound, detail = f"the app brings no such file. {brought()}");
+		}
+		return AppFile(name);
+	}
+}
+
+/// What the app has in place of a file that it doesn't have.
+string brought() {
+	Vector<string> names = appFileNames();
+	if (names.isEmpty) {
+		return "It has none: `files` under [app] in btrc.toml names the files and folders that it brings";
+	}
+	string more = names.length > NAMED_FILES ? f" and {names.length - NAMED_FILES} more" : "";
+	return f"It has {string.join(names.slice(0, Math.min(names.length, NAMED_FILES)), ", ")}{more}";
+}

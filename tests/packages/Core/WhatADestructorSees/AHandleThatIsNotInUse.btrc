@@ -1,0 +1,83 @@
+//! Moved from test_core_containers.WhatADestructorSees.
+
+import Library.Core.Collections.Handle;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+string refusal(HandleAllocator<Item> items, Handle<Item> handle) {
+	try {
+		items.requireSlot(handle, "the item");
+		return "none";
+	} catch (StateError error) {
+		return error.message();
+	}
+}
+
+void run() {
+	HandleAllocator<Item> items = HandleAllocator<Item>();
+	HandleAllocator<Item> others = HandleAllocator<Item>();
+	Handle<Item> first = items.allocate();
+	Handle<Item> other = others.allocate();
+	Console.print(f"{items.release(first)} {items.release(first)} {items.slotOf(first)}");
+	Console.print(refusal(items, first));
+	Console.print(refusal(items, other));
+	Console.print(refusal(items, Handle<Item>()));
+	Console.print(f"{items.length} {items.slotCount} {items.handleAt(0)}");
+	Handle<Item> last = items.allocate();
+	Console.print(f"{last.generation} {Handle<Item>(last.bits) == last && items.handleAt(0) == last}");
+	// After its last use the slot rests, so the next handle is one of another slot.
+	while (last.slot == 0 && last.generation < 1048575) {
+		items.release(last);
+		last = items.allocate();
+	}
+	Console.print(last.generation);
+	items.release(last);
+	last = items.allocate();
+	Console.print(f"{last.slot} {last.generation} {items.length}");
+	items.clear();
+	items.reserve(1000);
+	i64 room = items.capacity;
+	for (i64 i = 0; i < 1000; i += 1) { items.allocate(); }
+	Console.print(items.capacity == room ? i64(2) : 0);
+}
+
+@test void aHandleThatIsNotInUse() {
+	Test.prints([
+		"true false -1", "the item was removed", "the item belongs to another table", "the item is missing", "0 1 none",
+		"2 true", "1048575", "1 1 1", "2", "errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

@@ -1,0 +1,7 @@
+//! Moved from test_language.Generics.
+
+import LanguageErrorsWithoutCore.Generics.ACallThatFitsNoTypeIsAnError3.Geometry;
+
+void aCallThatFitsNoTypeIsAnError3() {
+	Console.print(larger(1, 2)); // 16: error E0104: can't infer which number type this is
+}

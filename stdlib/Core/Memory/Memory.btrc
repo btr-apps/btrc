@@ -88,7 +88,10 @@ class Memory {
 	@realtime @native static void put<O : object, T>(O? owner, Address<T> start, i64 index, T value);
 
 	/// Replaces the value in a full slot of memory that `owner` has. The new one is in place before the old one ends.
-	@realtime @native static void replace<O : object, T>(O? owner, Address<T> start, i64 index, T value);
+	@inline @realtime @noThrow static void replace<O : object, T>(O? owner, Address<T> start, i64 index, T value) {
+		T ended = Memory.moveOut(start, index, false);
+		Memory.put(owner, start, index, value);
+	}
 
 	/// Ends the values in the first `count` slots.
 	@noThrow static void destroy<T>(Address<T> start, i64 count) {

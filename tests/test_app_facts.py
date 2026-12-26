@@ -281,6 +281,25 @@ class PackedAppTests(unittest.TestCase):
         self.assertIn("ProductName\0\0" + "Songs & <Sounds>\0", version.decode("utf-16-le"))
 
 
+SINGER = """\
+import Library.System.App;
+
+void main() {
+	try {
+		Console.print(f"Own.otf is {App.file("Own.otf").readBytes().length} bytes long");
+		Console.print(App.file("help/more/first.txt").readText());
+		App.file("help/none.txt");
+	} catch (PlatformError error) {
+		Console.print(error.message());
+	}
+}
+"""
+
+
+def printed(program: str | Path) -> str:
+    return subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout
+
+
 @unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")
 class AppleAppTests(unittest.TestCase):
     def test_a_bundle_has_the_finished_app_with_its_icon_and_files(self):
@@ -289,12 +308,12 @@ class AppleAppTests(unittest.TestCase):
             room = Path(folder)
             (package := room / "songs").mkdir()
             (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"\nfiles = ["Own.otf", "help/"]').replace(
-                '"Songs"\n', '"Songs"\nstdlib = ["Library.Core"]\n', 1))
+                '"Songs"\n', '"Songs"\nstdlib = ["Library.Core", "Library.System"]\n', 1))
             (package / "songs.png").write_bytes(square(1024))
             (package / "Own.otf").write_text("a font")
             (package / "help/more").mkdir(parents=True)
             (package / "help/more/first.txt").write_text("how to sing")
-            (package / "Main.btrc").write_text('void main() {\n\tConsole.print("a song");\n}\n')
+            (package / "Main.btrc").write_text(SINGER)
             bundle = ["bundle", str(package), "--store", str(room / "store"), "--identity", "-", "--out"]
             self.assertEqual(cli.main([*bundle, str(room / "out")]), 0)
             app = room / "out/Songs & <Sounds>.app"
@@ -306,10 +325,17 @@ class AppleAppTests(unittest.TestCase):
             seen = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", icon], capture_output=True, text=True, check=True).stdout
             self.assertIn("pixelWidth: 1024", seen)
             program = app / "Contents/MacOS" / plist["CFBundleExecutable"]
-            self.assertEqual(subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout, "a song\n")
+            songs = "Own.otf is 6 bytes long\nhow to sing\n"
+            self.assertEqual(printed(program), f"{songs}App.file 'help/none.txt': the app brings no such file. It has Own.otf, help/more/first.txt\n")
             files = {each["name"] for each in json.loads((room / "out/bundle.json").read_text())["outputs"]}
             self.assertEqual(files, {str(each.relative_to(room / "out")) for each in app.rglob("*") if each.is_file()})
             subprocess.run(["/usr/bin/codesign", "--verify", "--strict", app], check=True, timeout=60)
+            built = build(package, room / "store", jobs=2).executable
+            self.assertTrue(printed(built).startswith(songs))
+            (package / "help/more/first.txt").write_text("how to hum")
+            self.assertIn("\nhow to hum\n", printed(built))
+            (package / "btrc.toml").write_text((package / "btrc.toml").read_text().replace('files = ["Own.otf", "help/"]', 'files = ["help/more/"]'))
+            self.assertIn("App.file 'Own.otf': the app brings no such file. It has help/more/first.txt\n", printed(build(package, room / "store", jobs=2).executable))
             (package / "songs.png").write_bytes(square(1023))
             self.assertNotEqual(cli.main([*bundle, str(room / "small")]), 0)
             self.assertFalse([*(room / "small").glob("*.app")])

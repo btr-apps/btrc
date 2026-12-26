@@ -1,0 +1,318 @@
+//! Moved from test_inheritance.Inheritance.
+
+import Library.Testing.Test;
+
+interface IShape {
+	f64 area();
+}
+
+interface INamed {
+	i64 id();
+}
+
+interface ISolid extends IShape {
+	f64 volume();
+}
+
+abstract class Shape implements IShape {
+	public i64 sides;
+
+	public Shape(i64 sides) {
+		self.sides = sides;
+	}
+
+	public abstract f64 scale();
+
+	public i64 corners() {
+		return self.sides;
+	}
+
+	public f64 scaled() {
+		return self.scale() * 2.0;
+	}
+}
+
+class Square extends Shape implements INamed {
+	public f64 side;
+
+	public Square(f64 side) {
+		super(4);
+		self.side = side;
+	}
+
+	public override f64 scale() {
+		return self.side;
+	}
+
+	public f64 area() {
+		return self.side * self.side;
+	}
+
+	public i64 id() {
+		return 7;
+	}
+}
+
+class Cube extends Square implements ISolid {
+	public Cube(f64 side) {
+		super(side);
+	}
+
+	public f64 volume() {
+		return self.side * self.side * self.side;
+	}
+
+	public override f64 area() {
+		return super.area() * 6.0;
+	}
+
+	public override i64 corners() {
+		return 8;
+	}
+}
+
+f64 measure(IShape shape) {
+	return shape.area();
+}
+
+f64 fill(ISolid solid) {
+	return solid.volume() + solid.area();
+}
+
+i64 named(INamed? named) {
+	return named != null ? named.id() : 0;
+}
+
+/// A call through an interface runs the method of the object's class. An interface can extend another,
+/// and a class implements what its parent implements.
+@test void aClassImplementsInterfaces1() {
+	Test.prints(["9", "24", "32", "4", "8", "7", "6", "24", "8"]);
+	Square square = Square(3.0);
+	Cube cube = Cube(2.0);
+	Console.print(measure(square));
+	Console.print(measure(cube));
+	Console.print(fill(cube));
+	Console.print(square.corners());
+	Shape shape = cube;
+	Console.print(shape.corners());
+	Console.print(named(cube));
+	Console.print(square.scaled());
+	IShape other = cube;
+	Console.print(other.area());
+	Shape? maybe = cube;
+	Console.print(maybe?.corners() || 0);
+}
+
+interface IArea {
+	f64 area();
+}
+
+class A implements IShape, IArea {
+	public f64 area() {
+		return 2.0;
+	}
+}
+
+abstract class B implements IShape {
+}
+
+class C extends B {
+	public f64 area() {
+		return 3.0;
+	}
+}
+
+class D {
+	public i64 n = 0;
+
+	public void bump() {
+		self.n = self.n + 1;
+	}
+}
+
+interface IBump {
+	void bump();
+}
+
+class E extends D implements IBump {
+	public override void bump() {
+		super.bump();
+		self.n = self.n + 10;
+	}
+}
+
+f64 a(IArea shape) {
+	return shape.area();
+}
+
+f64 b(IShape shape) {
+	return shape.area();
+}
+
+void twice(IBump bump) {
+	bump.bump();
+	bump.bump();
+}
+
+/// One method can be the code for two interfaces. An abstract class can leave an interface's method to
+/// the classes that extend it. A method that returns nothing is called the same ways.
+@test void aClassImplementsInterfaces2() {
+	Test.prints(["4", "3", "33"]);
+	A a = A();
+	Console.print(a(a) + b(a));
+	Console.print(b(C()));
+	E e = E();
+	twice(e);
+	D d = e;
+	d.bump();
+	Console.print(d.n);
+}
+
+class Base {
+	public i64 seen = 0;
+	public i64 first = 1;
+
+	public Base() {
+		self.seen = self.first;
+	}
+
+	public i64 value() {
+		return self.first;
+	}
+}
+
+class Derived extends Base {
+	public i64 second = 0;
+
+	public Derived() {
+		self.second = self.seen + 4;
+	}
+
+	public override i64 value() {
+		return self.second;
+	}
+}
+
+@test void aConstructorRunsTheParentsFirst1() {
+	Test.prints(["1", "5"]);
+	Derived derived = Derived();
+	Console.print(derived.seen);
+	Console.print(derived.value());
+}
+
+class First {
+	public i64 n = 0;
+
+	public First() {
+		self.n = 7;
+	}
+}
+
+class Middle extends First {
+	public Middle() {
+	}
+}
+
+class Last extends Middle {
+}
+
+class Lone {
+	public i64 n = 3;
+
+	public Lone() {
+		super();
+	}
+}
+
+/// A constructor without `super(...)` calls the parent's with no arguments, and so does the constructor
+/// that a class with none gets.
+@test void aConstructorRunsTheParentsFirst2() {
+	Test.prints(["7", "7", "3"]);
+	Console.print(Middle().n);
+	Console.print(Last().n);
+	Console.print(Lone().n);
+}
+
+class Animal {
+	public i64 legs = 4;
+	private i64 secret = 1;
+
+	public Animal(i64 legs) {
+		self.legs = legs;
+	}
+
+	public ~Animal() {
+		Console.print(1000 + self.legs);
+	}
+
+	public i64 speak(i64 times) {
+		return self.legs * times;
+	}
+
+	public i64 walk() {
+		return self.legs + self.pace();
+	}
+
+	private i64 pace() {
+		return self.secret;
+	}
+}
+
+class Dog extends Animal {
+	public i64 barks = 2;
+
+	public Dog() {
+		super(4);
+	}
+
+	public ~Dog() {
+		Console.print(2000 + self.barks);
+	}
+
+	public override i64 speak(i64 times) {
+		return self.barks * times + super.speak(times);
+	}
+}
+
+class Puppy extends Dog {
+	public override i64 speak(i64 times) {
+		return super.speak(times) + 1;
+	}
+}
+
+i64 heard(Animal animal) {
+	return animal.speak(2);
+}
+
+class Cat extends Animal {
+	public Cat() {
+		super(3);
+	}
+}
+
+Animal pick(bool first, Dog dog, Cat cat) {
+	if (first) {
+		return dog;
+	}
+	return cat;
+}
+
+@test void anObjectOfAChildClassGoesWhereTheParentIsExpected() {
+	Test.prints(["1001", "10", "3", "2002", "1004", "1003", "9", "12", "4", "12", "2002", "1004", "1003", "2002", "1004"]);
+	Animal animal = Animal(1);
+	animal = Dog();
+	Console.print(animal.speak(1) + animal.legs);
+	Console.print(pick(false, Dog(), Cat()).legs);
+	Animal? maybe = null;
+	maybe = Cat();
+	Console.print(maybe?.speak(3) || 0);
+	Dog? dog = Dog();
+	Animal? other = dog;
+	Console.print(other?.speak(2) || 0);
+	if (dog != null) {
+		Animal sure = dog;
+		Console.print(sure.legs);
+	}
+	bool flag = true;
+	Console.print((flag ? dog : animal).speak(2));
+}

@@ -1,0 +1,193 @@
+//! Moved from test_language.Numbers.
+
+import Hello.Geometry;
+import Library.Testing.Test;
+
+@test void aFloatingPointNumberPrintsWithTheFewestDigitsThatReadBack() {
+	Test.prints([
+		"0.1", "0.30000000000000004", "0.1", "0.3", "3", "1e+300", "inf", "-inf", "nan", "0.3333333333333333",
+		"0.33333334", "-2.5",
+	]);
+	f64 a = 0.1;
+	Console.print(a);
+	Console.print(a + 0.2);
+	f32 b = 0.1;
+	Console.print(b);
+	Console.print(b + 0.2);
+	f32 c = 3;
+	Console.print(c);
+	f64 d = 1e300;
+	Console.print(d);
+	Console.print(d * d);
+	Console.print(-d * d);
+	Console.print(d * d - d * d);
+	Console.print(1.0 / (a + 2.9));
+	f32 e = 3.0;
+	Console.print(1.0 / e);
+	Console.print(-2.5 * a / a);
+}
+
+@test void aNumberIsWrittenInDecimalHexadecimalBinaryOrOctal1() {
+	Test.prints(["255", "5", "15", "97", "10", "39", "1500", "0.001", "18446744073709551615"]);
+	i32 a = 0xFF;
+	Console.print(a);
+	i32 b = 0b101;
+	Console.print(b);
+	i32 c = 0o17;
+	Console.print(c);
+	u8 d = 'a';
+	Console.print(d);
+	u8 e = '\n';
+	Console.print(e);
+	u8 f = '\'';
+	Console.print(f);
+	f64 g = 1.5e3;
+	Console.print(g);
+	f64 h = 1e-3;
+	Console.print(h);
+	u64 i = 0xFFFFFFFFFFFFFFFF;
+	Console.print(i);
+}
+
+const i64 FLAGS = 0b1_0;
+
+@test void aNumberIsWrittenInDecimalHexadecimalBinaryOrOctal2() {
+	Test.prints(["2", "1000000", "65535", "15", "1000.25", "1000"]);
+	Console.print(FLAGS);
+	Console.print(i64(1_000_000));
+	Console.print(i32(0xFF_FF));
+	Console.print(i32(0o1_7));
+	f64 a = 1_000.2_5;
+	Console.print(a);
+	f64 b = 1_000;
+	Console.print(b);
+}
+
+@test void aNumberThatDoesntFitItsTypeIsAnError1() {
+	Test.prints(["true"]);
+	u32 a = -0;
+	Console.print(true);
+}
+
+@test void aNumberThatDoesntFitItsTypeIsAnError2() {
+	Test.prints(["true"]);
+	f32 a = 16777216;
+	Console.print(true);
+}
+
+@test void aNumberThatDoesntFitItsTypeIsAnError3() {
+	Test.prints(["true"]);
+	f64 a = 9007199254740992;
+	Console.print(true);
+}
+
+@test void aNumberThatDoesntFitItsTypeIsAnError4() {
+	Test.prints(["true"]);
+	f32 a = 0.1;
+	Console.print(true);
+}
+
+@test void aNumberThatDoesntFitItsTypeIsAnError5() {
+	Test.prints(["true"]);
+	f64 a = -1.7976931348623157e308;
+	Console.print(true);
+}
+
+@test void bitsAndShifts1() {
+	Test.prints(["8", "14", "6", "-13", "48", "3", "-6", "15", "224", "15", "4611686018427387904", "9223372036854775808"]);
+	i32 a = 0b1100;
+	i32 b = 0b1010;
+	Console.print(a & b);
+	Console.print(a | b);
+	Console.print(a ^ b);
+	Console.print(~a);
+	Console.print(a << 2);
+	Console.print(a >> 2);
+	Console.print(-a >> 1);
+	u8 c = 0xF0;
+	Console.print(~c);
+	Console.print(c << 1);
+	Console.print(c >> 4);
+	i64 one = 1;
+	Console.print(one << 62);
+	u64 top = 1;
+	Console.print(top << 63);
+}
+
+/// A shift uses the low bits of its count, so shifting an i32 by 33 shifts it by 1.
+@test void bitsAndShifts2() {
+	Test.prints(["24", "1", "-64"]);
+	i32 a = 12;
+	Console.print(a << 33);
+	i64 one = 1;
+	Console.print(one << 64);
+	i8 low = -128;
+	Console.print(low >> 9);
+}
+
+@test void compoundAssignment() {
+	Test.prints(["13", "2.5"]);
+	i32 a = 12;
+	a <<= 1;
+	a |= 1;
+	a &= 0xFF;
+	a ^= 3;
+	a >>= 1;
+	Console.print(a);
+	f64 b = 10.0;
+	b /= 4.0;
+	Console.print(b);
+}
+
+@test void eachIntegerTypeHoldsItsRangeAndWrapsPastIt1() {
+	Test.prints([
+		"-128", "-128", "0", "-32768", "-32768", "0", "-2147483648", "-2147483648", "0", "-9223372036854775808",
+		"-9223372036854775808", "0",
+	]);
+	i8 a = -128;
+	Console.print(a);
+	i8 b = 127;
+	Console.print(b + 1);
+	u8 c = 255;
+	Console.print(c + 1);
+	i16 d = -32768;
+	Console.print(d);
+	i16 e = 32767;
+	Console.print(e + 1);
+	u16 f = 65535;
+	Console.print(f + 1);
+	i32 g = -2147483648;
+	Console.print(g);
+	i32 h = 2147483647;
+	Console.print(h + 1);
+	u32 i = 4294967295;
+	Console.print(i + 1);
+	i64 j = -9223372036854775808;
+	Console.print(j);
+	i64 k = 9223372036854775807;
+	Console.print(k + 1);
+	u64 l = 18446744073709551615;
+	Console.print(l + 1);
+}
+
+/// Math on a type narrower than C's `int` wraps at the type's own size.
+@test void eachIntegerTypeHoldsItsRangeAndWrapsPastIt2() {
+	Test.prints(["1", "-128", "0", "144"]);
+	u16 a = 65535;
+	Console.print(a * a);
+	i8 b = -128;
+	Console.print(-b);
+	Console.print(b - b);
+	u8 c = 200;
+	u8 d = 156;
+	Console.print(c - d + c + d);
+}
+
+@test void unaryMinusIsForNumbersThatHaveASign() {
+	Test.prints(["-5", "-0.5", "5"]);
+	i32 a = 5;
+	Console.print(-a);
+	f64 b = 0.5;
+	Console.print(-b);
+	Console.print(- -a);
+}

@@ -264,7 +264,8 @@ class AudioTest implements IKeptByProgram {
 				done.after();
 			}
 			if (self.next < self.steps.length && Clock.monotonicNanos() > self.end) {
-				self.fail(null, f"it never came: {self.steps[self.next].what}: {self.states} '{self.answer}'");
+				string place = AndroidApp.activity() == null ? "not in front" : "in front";
+				self.fail(null, f"it never came: {self.steps[self.next].what}: {self.states} '{self.answer}', {self.audio.outputs.length} devices, {place}");
 				return;
 			}
 			Handler? handler = self.handler;
