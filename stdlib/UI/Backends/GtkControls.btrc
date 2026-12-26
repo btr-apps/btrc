@@ -1,0 +1,311 @@
+//! GtkControls: makes GTK's widget for each kind of node, and gives it the properties of the node.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.Backends.{GtkLibrary, GtkText};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.RawGtk;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+const f64 LEVEL_WARNING_RATIO = 0.75;
+const f64 LEVEL_CRITICAL_RATIO = 0.9;
+/// `GtkDropDown` and `AdwToggleGroup` say this when nothing is chosen.
+const u32 NOTHING_CHOSEN = 0xFFFFFFFF;
+/// How many digits a slider rounds its value to: none.
+const i32 NO_ROUNDING = -1;
+/// How far a slider goes with an arrow key, as a part of its range.
+const f64 SLIDER_STEP = 0.01;
+
+/// Whether GTK handles the presses on a control of this `kind`.
+@inline @realtime bool isGtkControl(ControlKind kind) {
+	return kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isGtkField(kind);
+}
+
+/// Whether a person types text into a control of this `kind`.
+@inline @realtime bool isGtkField(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether a control of this `kind` shows text in a font of its own size.
+@inline @realtime bool hasGtkText(ControlKind kind) {
+	return kind == ControlKind.Label || kind == ControlKind.Button;
+}
+
+/// Several choices beside each other: libadwaita's `AdwToggleGroup`, or GTK's own buttons, of which one stays down.
+class SegmentPeer {
+	const GtkObject widget;
+	/// The buttons, when there is no `AdwToggleGroup`.
+	Vector<GtkObject> buttons = [];
+	private const bool hasGroup;
+
+	SegmentPeer() {
+		self.hasGroup = Gtk.hasAdwaita && RawGtkLibrary.has(RawGtkFunction.adw_toggle_group_new);
+		if (self.hasGroup) {
+			self.widget = need(adw_toggle_group_new(), "adw_toggle_group_new");
+			return;
+		}
+		self.widget = need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 0), "gtk_box_new");
+		gtk_box_set_homogeneous(self.widget, 1);
+		gtk_widget_add_css_class(self.widget, "linked");
+	}
+
+	/// The signal of `widget` that says that another choice is taken. The buttons each have their own.
+	string? signal { get => self.hasGroup ? "notify::active" : null; }
+
+	void setOptions(Vector<string> options) {
+		if (self.hasGroup) {
+			adw_toggle_group_remove_all(self.widget);
+			for option in options {
+				GtkObject toggle = need(adw_toggle_new(), "adw_toggle_new");
+				adw_toggle_set_label(toggle, option);
+				adw_toggle_group_add(self.widget, toggle);
+			}
+			return;
+		}
+		for button in self.buttons {
+			gtk_box_remove(self.widget, button);
+		}
+		self.buttons.clear();
+		for option in options {
+			GtkObject button = need(gtk_toggle_button_new(), "gtk_toggle_button_new");
+			gtk_button_set_label(button, option);
+			gtk_widget_set_hexpand(button, 1);
+			gtk_box_append(self.widget, button);
+			if (!self.buttons.isEmpty) {
+				gtk_toggle_button_set_group(button, self.buttons[0]);
+			}
+			self.buttons.push(button);
+		}
+	}
+
+	i64 chosen {
+		get {
+			if (self.hasGroup) {
+				u32 active = adw_toggle_group_get_active(self.widget);
+				return active == NOTHING_CHOSEN ? -1 : i64(active);
+			}
+			for (i64 i = 0; i < self.buttons.length; i += 1) {
+				if (gtk_toggle_button_get_active(self.buttons[i]) != 0) {
+					return i;
+				}
+			}
+			return -1;
+		}
+		set {
+			if (self.hasGroup) {
+				adw_toggle_group_set_active(self.widget, value < 0 ? NOTHING_CHOSEN : u32(value));
+				return;
+			}
+			for (i64 i = 0; i < self.buttons.length; i += 1) {
+				gtk_toggle_button_set_active(self.buttons[i], i == value ? 1 : 0);
+			}
+		}
+	}
+}
+
+/// A label that breaks at words, and at letters where a word has no room.
+GtkObject makeLabel() {
+	GtkObject label = need(gtk_label_new(""), "gtk_label_new");
+	gtk_label_set_xalign(label, 0.0);
+	gtk_label_set_wrap(label, 1);
+	gtk_label_set_wrap_mode(label, code(PANGO_WRAP_WORD_CHAR()));
+	gtk_label_set_ellipsize(label, code(PANGO_ELLIPSIZE_END()));
+	return label;
+}
+
+/// GTK's widget for a node of a `kind` that has only one widget.
+GtkObject makeControl(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Label:
+			return makeLabel();
+		case ControlKind.Button:
+			return need(gtk_button_new(), "gtk_button_new");
+		case ControlKind.TextField:
+			return need(gtk_entry_new(), "gtk_entry_new");
+		case ControlKind.SearchField:
+			return need(gtk_search_entry_new(), "gtk_search_entry_new");
+		case ControlKind.Slider:
+			GtkObject slider = need(gtk_scale_new_with_range(code(GTK_ORIENTATION_HORIZONTAL()), 0.0, 1.0, SLIDER_STEP), "gtk_scale_new_with_range");
+			gtk_scale_set_draw_value(slider, 0);
+			gtk_range_set_round_digits(slider, NO_ROUNDING);
+			return slider;
+		case ControlKind.Switch:
+			return need(gtk_switch_new(), "gtk_switch_new");
+		case ControlKind.Picker:
+			return need(gtk_drop_down_new(), "gtk_drop_down_new");
+		case ControlKind.ProgressIndicator:
+			return need(gtk_progress_bar_new(), "gtk_progress_bar_new");
+		case ControlKind.LevelIndicator:
+			GtkObject level = need(gtk_level_bar_new(), "gtk_level_bar_new");
+			for name in ["low", "high", "full"] {
+				gtk_level_bar_remove_offset_value(level, name);
+			}
+			return level;
+		default:
+			throw InvalidArgumentError(f"{controlKindName(kind)} isn't one control of GTK");
+	}
+}
+
+/// The signal by which GTK says that a person has used a control of this `kind`, or null for one that has several parts.
+string? signalOf(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Button:
+			return "clicked";
+		case ControlKind.Switch:
+			return "notify::active";
+		case ControlKind.Slider:
+			return "value-changed";
+		case ControlKind.Picker:
+			return "notify::selected";
+		case ControlKind.TextField:
+			return "changed";
+		case ControlKind.SearchField:
+			return "changed";
+		default:
+			return null;
+	}
+}
+
+/// Shows `text` and `icon` in `button`.
+void showButton(GtkObject button, string text, IconKind icon, f64 scale) {
+	if (icon == IconKind.None) {
+		gtk_button_set_label(button, text);
+		GtkObject? label = gtk_button_get_child(button);
+		if (label != null) {
+			gtk_label_set_ellipsize(label, code(PANGO_ELLIPSIZE_END()));
+			gtk_label_set_attributes(label, scale == 1.0 ? null : textLooks(scale));
+		}
+		return;
+	}
+	if (text.isEmpty) {
+		gtk_button_set_icon_name(button, symbolicName(icon));
+		return;
+	}
+	GtkObject row = need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 6), "gtk_box_new");
+	gtk_widget_set_halign(row, code(GTK_ALIGN_CENTER()));
+	GtkObject image = need(gtk_image_new(), "gtk_image_new");
+	gtk_image_set_from_icon_name(image, symbolicName(icon));
+	GtkObject label = need(gtk_label_new(text), "gtk_label_new");
+	gtk_label_set_attributes(label, scale == 1.0 ? null : textLooks(scale));
+	gtk_box_append(row, image);
+	gtk_box_append(row, label);
+	gtk_button_set_child(button, row);
+}
+
+/// The name of `icon` in the drawing of one color that GNOME's apps use, which follows the color of the text.
+string symbolicName(IconKind icon) {
+	string name = iconFreedesktop(icon);
+	return name.endsWith("-symbolic") ? name : f"{name}-symbolic";
+}
+
+/// How full a level is, between its least and its largest value.
+void setLevelRange(GtkObject level, f64 least, f64 most) {
+	f64 span = Math.max(0.0, most - least);
+	gtk_level_bar_set_max_value(level, Math.max(0.0, most));
+	gtk_level_bar_set_min_value(level, Math.max(0.0, least));
+	// GTK gives a level the class of the next offset above it.
+	gtk_level_bar_add_offset_value(level, "normal", least + span * LEVEL_WARNING_RATIO);
+	gtk_level_bar_add_offset_value(level, "warning", least + span * LEVEL_CRITICAL_RATIO);
+	gtk_level_bar_add_offset_value(level, "critical", most);
+}
+
+void setChoices(GtkObject picker, Vector<string> options, i64 chosen) {
+	gtk_drop_down_set_model(picker, need(gtk_string_list_new(options), "gtk_string_list_new"));
+	gtk_drop_down_set_selected(picker, chosen >= 0 && chosen < options.length ? u32(chosen) : NOTHING_CHOSEN);
+}
+
+/// Gives the properties in `dirtyMask` to `widget`, which is the one control of a node.
+void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject widget, u64 dirtyMask) {
+	if (kind == ControlKind.Label) {
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) {
+			gtk_label_set_text(widget, tree.textOf(node));
+		}
+		if ((dirtyMask & (PROP_BIT_FONT_SIZE | PROP_BIT_FOREGROUND)) != 0) {
+			gtk_label_set_attributes(widget, labelLooks(fontScale(tree.fontSizeOf(node)), tree.foregroundOf(node)));
+		}
+	} else if (kind == ControlKind.Button) {
+		if ((dirtyMask & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT_SIZE)) != 0) {
+			showButton(widget, tree.titleOf(node), tree.iconOf(node), fontScale(tree.fontSizeOf(node)));
+		}
+	} else if (isGtkField(kind)) {
+		// What a person has typed is there already, and setting it again would move the cursor to the start.
+		if ((dirtyMask & PROP_BIT_TEXT) != 0 && (gtk_editable_get_text(widget) || "") != tree.textOf(node)) {
+			gtk_editable_set_text(widget, tree.textOf(node));
+			gtk_editable_set_position(widget, -1);
+		}
+		if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0) {
+			string hint = tree.placeholderOf(node);
+			if (kind == ControlKind.SearchField) {
+				gtk_search_entry_set_placeholder_text(widget, hint);
+			} else {
+				gtk_entry_set_placeholder_text(widget, hint);
+			}
+		}
+	} else if (kind == ControlKind.Slider) {
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0 && tree.maxValueOf(node) > tree.minValueOf(node)) {
+			f64 span = tree.maxValueOf(node) - tree.minValueOf(node);
+			gtk_range_set_range(widget, tree.minValueOf(node), tree.maxValueOf(node));
+			GtkObject steps = need(gtk_range_get_adjustment(widget), "gtk_range_get_adjustment");
+			gtk_adjustment_set_step_increment(steps, span * SLIDER_STEP);
+			gtk_adjustment_set_page_increment(steps, span * SLIDER_STEP * 10.0);
+		}
+		if ((dirtyMask & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
+			gtk_range_set_value(widget, tree.valueOf(node));
+		}
+	} else if (kind == ControlKind.Switch) {
+		if ((dirtyMask & PROP_BIT_CHECKED) != 0) {
+			gtk_switch_set_active(widget, tree.isChecked(node) ? 1 : 0);
+		}
+	} else if (kind == ControlKind.Picker) {
+		Vector<string> options = tree.optionsOf(node);
+		if ((dirtyMask & (PROP_BIT_OPTIONS | PROP_BIT_TITLE)) != 0) {
+			// Without options, the title says what the picker is for.
+			setChoices(widget, options.isEmpty && !tree.titleOf(node).isEmpty ? [tree.titleOf(node)] : options, options.isEmpty ? 0 : tree.selectedIndexOf(node));
+		} else if ((dirtyMask & PROP_BIT_SELECTED_INDEX) != 0) {
+			i64 chosen = tree.selectedIndexOf(node);
+			gtk_drop_down_set_selected(widget, chosen >= 0 && chosen < options.length ? u32(chosen) : NOTHING_CHOSEN);
+		}
+	} else if (kind == ControlKind.ProgressIndicator) {
+		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
+			gtk_progress_bar_set_fraction(widget, tree.progressOf(node));
+		}
+	} else if (kind == ControlKind.LevelIndicator) {
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
+			setLevelRange(widget, tree.minValueOf(node), tree.maxValueOf(node));
+		}
+		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
+			gtk_level_bar_set_value(widget, tree.progressOf(node));
+		}
+		if ((dirtyMask & PROP_BIT_VALUE) != 0) {
+			gtk_level_bar_set_value(widget, tree.valueOf(node));
+		}
+	}
+}
+
+/// The looks of a label's text, or null for the ones that it has from the theme.
+GtkTextLooks? labelLooks(f64 scale, Color? color) {
+	if (scale == 1.0 && color == null) {
+		return null;
+	}
+	GtkTextLooks looks = textLooks(scale);
+	if (color != null) {
+		// Pango has 16 bits for each channel.
+		GtkTextLook? ink = pango_attr_foreground_new(u16(color.r) * 257, u16(color.g) * 257, u16(color.b) * 257);
+		GtkTextLook? cover = pango_attr_foreground_alpha_new(u16(color.a) * 257);
+		if (ink != null && cover != null) {
+			pango_attr_list_insert(looks, ink);
+			pango_attr_list_insert(looks, cover);
+		}
+	}
+	return looks;
+}
+
+/// Says to a screen reader what `widget` is called.
+void speak(GtkObject widget, string name) {
+	if (!name.isEmpty) {
+		gtk_accessible_say_text(widget, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), name, -1);
+	}
+}

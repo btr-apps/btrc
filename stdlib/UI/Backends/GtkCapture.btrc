@@ -1,0 +1,40 @@
+//! GtkCapture: draws a window of GTK into a `FrameBuffer`, without asking the compositor.
+//!
+//! The window's own renderer draws the widgets into a texture, and its pixels are copied into the frame.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkDrawing, GtkLibrary};
+import Library.UI.FrameBuffer;
+import Library.UI.RawGtk;
+
+/// Draws what `area` of `window` shows into `into`, with `scale` pixels for a point.
+void captureWindow(GtkObject window, Rect area, f64 scale, FrameBuffer into) {
+	if (area.width < 1.0 || area.height < 1.0) {
+		throw StateError("GtkBackend.captureFrame needs a window that has a size");
+	}
+	GtkObject? renderer = gtk_native_get_renderer(window);
+	if (renderer == null) {
+		throw StateError("GtkBackend.captureFrame needs a window that is shown");
+	}
+	f64 windowWidth = f64(gtk_widget_get_width(window));
+	f64 windowHeight = f64(gtk_widget_get_height(window));
+	GtkObject seen = need(gtk_widget_paintable_new(window), "gtk_widget_paintable_new");
+	GtkObject drawn = need(gtk_snapshot_new(), "gtk_snapshot_new");
+	gtk_snapshot_scale(drawn, f32(scale), f32(scale));
+	gdk_paintable_snapshot(seen, drawn, windowWidth, windowHeight);
+	GtkNode? node = gtk_snapshot_free_to_node(drawn);
+	if (node == null) {
+		throw StateError("GtkBackend.captureFrame needs a window that has been drawn");
+	}
+	i64 width = i64(Math.clamp(Math.ceil(area.width * scale), 1.0, UI_MAX_SURFACE_DIM));
+	i64 height = i64(Math.clamp(Math.ceil(area.height * scale), 1.0, UI_MAX_SURFACE_DIM));
+	Rect pixels = Rect(Math.round(area.x * scale), Math.round(area.y * scale), f64(width), f64(height));
+	GtkObject texture = need(gsk_renderer_render_texture(renderer, node, rectOf(pixels)), "gsk_renderer_render_texture");
+	into.resize(width, height, scale);
+	GtkDownloader? copier = gdk_texture_downloader_new(texture);
+	if (copier == null) {
+		throw PlatformError("gdk_texture_downloader_new", detail = "GTK gave none");
+	}
+	gdk_texture_downloader_set_format(copier, code(GDK_MEMORY_R8G8B8A8()));
+	gdk_texture_downloader_download_into(copier, into.surface.bytes, u64(into.surface.strideBytes));
+}

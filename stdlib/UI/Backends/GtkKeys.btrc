@@ -1,0 +1,150 @@
+//! GtkKeys: how GTK names keys and modifier keys, and how a `KeyChord` does.
+
+import Library.UI.Backends.GtkLibrary;
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.RawGtk;
+
+/// X11's numbers of the keys that write nothing, which Wayland uses too. Each key of the number pad has one of its own.
+const u32 KEY_F1 = 0xFFBE;
+const u32 LAST_FUNCTION_KEY = 35;
+
+/// The modifier keys that were held during `event`.
+HeldKeys heldIn(GtkEvent event) {
+	i32 state = gdk_event_get_modifier_state(event);
+	bool isMeta = (state & code(GDK_SUPER_MASK() | GDK_META_MASK())) != 0;
+	return HeldKeys((state & code(GDK_SHIFT_MASK())) != 0, (state & code(GDK_CONTROL_MASK())) != 0, (state & code(GDK_ALT_MASK())) != 0, isMeta);
+}
+
+/// The name of the key with the number `value`, or "" for one that types a character.
+string nameOf(u32 value) {
+	switch (value) {
+		case 0xFF08:
+			return "backspace";
+		case 0xFF09:
+			return "tab";
+		case 0xFE20: // with Shift
+			return "tab";
+		case 0xFF0D:
+			return "return";
+		case 0xFF8D:
+			return "enter";
+		case 0xFF1B:
+			return "escape";
+		case 0x20:
+			return "space";
+		case 0xFF80:
+			return "space";
+		case 0xFFFF:
+			return "delete";
+		case 0xFF9F:
+			return "delete";
+		case 0xFF50:
+			return "home";
+		case 0xFF95:
+			return "home";
+		case 0xFF51:
+			return "left";
+		case 0xFF96:
+			return "left";
+		case 0xFF52:
+			return "up";
+		case 0xFF97:
+			return "up";
+		case 0xFF53:
+			return "right";
+		case 0xFF98:
+			return "right";
+		case 0xFF54:
+			return "down";
+		case 0xFF99:
+			return "down";
+		case 0xFF55:
+			return "pageup";
+		case 0xFF9A:
+			return "pageup";
+		case 0xFF56:
+			return "pagedown";
+		case 0xFF9B:
+			return "pagedown";
+		case 0xFF57:
+			return "end";
+		case 0xFF9C:
+			return "end";
+		default:
+			return "";
+	}
+}
+
+/// The key that `event` presses with its modifier keys, or null for one that writes nothing by itself, such as Shift.
+KeyChord? chordOf(GtkEvent event) {
+	u32 value = gdk_key_event_get_keyval(event);
+	HeldKeys held = heldIn(event);
+	string name = nameOf(value);
+	if (!name.isEmpty) {
+		return KeyChord(KeyName.of(name), false, held.ctrl, held.alt, held.shift, held.meta);
+	}
+	if (value >= KEY_F1 && value < KEY_F1 + LAST_FUNCTION_KEY) {
+		return KeyChord(KeyName.of(f"f{value - KEY_F1 + 1}"), false, held.ctrl, held.alt, held.shift, held.meta);
+	}
+	u32 character = gdk_keyval_to_unicode(gdk_keyval_to_lower(value));
+	return character == 0 ? null : KeyChord(KeyName.ofCharacter(i32(character)), false, held.ctrl, held.alt, held.shift, held.meta);
+}
+
+/// The key called `name`, as GTK writes it next to a menu item: `Return`, or a character as it is.
+string gtkKeyName(string name) {
+	switch (name) {
+		case "backspace":
+			return "BackSpace";
+		case "tab":
+			return "Tab";
+		case "return":
+			return "Return";
+		case "enter":
+			return "KP_Enter";
+		case "escape":
+			return "Escape";
+		case "delete":
+			return "Delete";
+		case "home":
+			return "Home";
+		case "end":
+			return "End";
+		case "left":
+			return "Left";
+		case "right":
+			return "Right";
+		case "up":
+			return "Up";
+		case "down":
+			return "Down";
+		case "pageup":
+			return "Page_Up";
+		case "pagedown":
+			return "Page_Down";
+		case ",":
+			return "comma";
+		case ".":
+			return "period";
+		case "+":
+			return "plus";
+		case "-":
+			return "minus";
+		case "/":
+			return "slash";
+		default:
+			return name.length > 1 && name.byteAt(0) == 'f' ? name.toUpper() : name;
+	}
+}
+
+/// `shortcut` as GTK writes it, such as `<Control><Shift>s`, or "" for one that is none.
+string gtkShortcut(string shortcut) {
+	KeyChord? chord = shortcut.isEmpty ? null : KeyChord.parse(shortcut);
+	if (chord == null) {
+		return "";
+	}
+	string held = chord.primary || chord.ctrl ? "<Control>" : "";
+	held = chord.shift ? f"{held}<Shift>" : held;
+	held = chord.alt ? f"{held}<Alt>" : held;
+	held = chord.meta ? f"{held}<Super>" : held;
+	return f"{held}{gtkKeyName(chord.key)}";
+}

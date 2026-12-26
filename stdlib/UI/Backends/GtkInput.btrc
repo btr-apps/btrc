@@ -1,0 +1,186 @@
+//! GtkInput: what a person does in a window of GTK, as events for its `UISession`.
+//!
+//! GTK's own controls, menus and scroll views work by themselves, and the backend hears from them what has changed. The session gets
+//! what they don't take: presses and drags on other views, two fingers on a view that zooms, and keys. Each event comes here first.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{GtkBackend, GtkKeys, GtkLibrary, GtkSignals, GtkWindow};
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Inspection;
+import Library.UI.RawGtk;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.View;
+
+const u32 LEFT_BUTTON = 1;
+/// GDK counts the time of events in milliseconds.
+const i64 NANOS_IN_A_MILLI = 1000000;
+/// How far a finger moves on a screen before it scrolls and no longer presses.
+const f64 FINGER_SLACK = 8.0;
+
+class GtkInput {
+	private const GtkObject controller;
+	private GtkHandler? handler = null;
+	private const GtkWindow window;
+	private const @weak GtkBackend? backend;
+	/// Whether the session has the press that is going on.
+	private bool hasPress = false;
+	/// Whether the pointer's left button is down.
+	bool isPressed { get; private set; } = false;
+	/// How large two fingers have made the content since they touched the pad.
+	private f64 pinched = 1.0;
+	/// Where a finger touched the screen, or null once it scrolls.
+	private Point? touched = null;
+
+	GtkInput(GtkBackend backend, GtkWindow window) {
+		self.backend = backend;
+		self.window = window;
+		self.controller = need(gtk_event_controller_legacy_new(), "gtk_event_controller_legacy_new");
+		gtk_event_controller_set_propagation_phase(self.controller, code(GTK_PHASE_CAPTURE()));
+		self.handler = GtkHandler.on(self.controller, "event", () => {
+			return @weak(self)?.handle() == true;
+		});
+		gtk_widget_add_controller(window.widget, self.controller);
+	}
+
+	/// Handles the event that GTK has now. True if a key was for the session, so that GTK doesn't get it.
+	private bool handle() {
+		GtkEvent? event = gtk_event_controller_get_current_event(self.controller);
+		GtkBackend? backend = self.backend;
+		UISession? session = backend.session;
+		if (event == null || backend == null || session == null || session.isClosed) {
+			return false;
+		}
+		i32 kind = gdk_event_get_event_type(event);
+		if (kind == code(GDK_KEY_PRESS())) {
+			bool isTaken = self.key(backend, session, event);
+			backend.askFrame();
+			return isTaken;
+		}
+		// A menu over the window has a surface of its own.
+		if (gdk_event_get_surface(event).rawAddress() != self.window.surfaceNumber) {
+			return false;
+		}
+		if (kind == code(GDK_MOTION_NOTIFY()) && !self.hasPress) {
+			return false;
+		}
+		var (hasPlace, x, y) = gdk_event_get_position(event);
+		if (hasPlace == 0) {
+			return false;
+		}
+		Point at = self.window.pointOf(x, y);
+		session.host.held = heldIn(event);
+		if (kind == code(GDK_BUTTON_PRESS()) || kind == code(GDK_MOTION_NOTIFY()) || kind == code(GDK_BUTTON_RELEASE())) {
+			self.pointer(backend, session, event, kind, at);
+		} else if (kind == code(GDK_TOUCHPAD_PINCH())) {
+			self.pinch(session, event, at);
+		} else if (kind == code(GDK_TOUCH_BEGIN()) || kind == code(GDK_TOUCH_UPDATE()) || kind == code(GDK_TOUCH_END()) || kind == code(GDK_TOUCH_CANCEL())) {
+			self.touch(backend, session, event, kind, at);
+		} else {
+			return false;
+		}
+		backend.askFrame();
+		return false;
+	}
+
+	private void pointer(GtkBackend backend, UISession session, GtkEvent event, i32 kind, Point at) {
+		HeldKeys held = heldIn(event);
+		i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
+		if (kind == code(GDK_BUTTON_PRESS())) {
+			if (gdk_event_triggers_context_menu(event) != 0) {
+				backend.openMenuAt(at);
+				return;
+			}
+			if (gdk_button_event_get_button(event) != LEFT_BUTTON) {
+				return;
+			}
+			self.isPressed = true;
+			bool isTheirs = !self.isContent(at) || backend.isControl(session.host.hitTest(at.x, at.y));
+			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+		} else if (kind == code(GDK_MOTION_NOTIFY())) {
+			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+		} else if (gdk_button_event_get_button(event) == LEFT_BUTTON) {
+			self.isPressed = false;
+			if (self.hasPress) {
+				self.hasPress = false;
+				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+			} else {
+				session.host.commitSlider();
+			}
+		}
+	}
+
+	/// Whether the content is at the point `at`, and no scroll bar is over it.
+	private bool isContent(Point at) {
+		if (at.y < 0.0) {
+			return false;
+		}
+		GtkObject? there = gtk_widget_pick(self.window.root.widget, at.x, at.y, code(GTK_PICK_DEFAULT()));
+		while (there != null && there.rawAddress() != self.window.root.widget.rawAddress()) {
+			if (gtk_widget_get_css_name(there) == "scrollbar") {
+				return false;
+			}
+			there = gtk_widget_get_parent(there);
+		}
+		return true;
+	}
+
+	/// A finger that lifts where it touched clicks. One that moves scrolls, which GTK does itself.
+	private void touch(GtkBackend backend, UISession session, GtkEvent event, i32 kind, Point at) {
+		Point? from = self.touched;
+		if (kind == code(GDK_TOUCH_BEGIN())) {
+			self.touched = self.isContent(at) && !backend.isControl(session.host.hitTest(at.x, at.y)) ? at : null;
+		} else if (kind == code(GDK_TOUCH_CANCEL()) || from != null && Math.hypot(at.x - from.x, at.y - from.y) > FINGER_SLACK) {
+			self.touched = null;
+		} else if (kind == code(GDK_TOUCH_END()) && from != null) {
+			i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
+			self.touched = null;
+			session.dispatchEvent(UISyntheticEvent.PointerDown(from.x, from.y, time, heldIn(event)));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(from.x, from.y, time, heldIn(event)));
+		}
+	}
+
+	private void pinch(UISession session, GtkEvent event, Point at) {
+		f64 now = gdk_touchpad_event_get_pinch_scale(event);
+		if (gdk_touchpad_event_get_gesture_phase(event) == code(GDK_TOUCHPAD_GESTURE_PHASE_BEGIN())) {
+			self.pinched = 1.0;
+		}
+		if (now > 0.0 && now != self.pinched) {
+			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, now / self.pinched));
+			self.pinched = now;
+		}
+	}
+
+	/// Gives a key to the session, unless a person types it into a field or edits the field's text with it. True if the session
+	/// has used it.
+	private bool key(GtkBackend backend, UISession session, GtkEvent event) {
+		KeyChord? pressed = chordOf(event);
+		if (pressed == null) {
+			return false;
+		}
+		string name = pressed.key;
+		if (backend.isTyping) {
+			bool isPlain = !pressed.ctrl && !pressed.meta && !pressed.alt;
+			bool isTyped = isPlain && name != "escape" && name != "tab" && name != "return" && name != "enter";
+			bool isEdit = pressed.ctrl && !pressed.alt && !pressed.meta && (name == "x" || name == "c" || name == "v" || name == "a");
+			if (isTyped || isEdit) {
+				return false;
+			}
+		}
+		bool opensMenu = name == "f10" && pressed.shift;
+		if (opensMenu && backend.openMenuOf(session.host.focusedHandle)) {
+			return true;
+		}
+		return session.pressKey(pressed);
+	}
+
+	@closes @noThrow void close() {
+		self.handler?.close();
+		self.handler = null;
+		if (!self.window.isClosed) {
+			try {
+				gtk_widget_remove_controller(self.window.widget, self.controller);
+			} catch (IError ignored) {}
+		}
+	}
+}

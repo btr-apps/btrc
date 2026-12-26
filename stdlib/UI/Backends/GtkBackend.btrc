@@ -1,0 +1,992 @@
+//! GtkBackend: shows a user interface with the widgets of GTK 4, in the look of libadwaita where the computer has it.
+//!
+//! ```btrc
+//! import Library.UI.Backends.{Gtk, GtkBackend, GtkWindow};
+//! import Library.UI.Tree.Session;
+//! import Library.UI.View.UI;
+//!
+//! void main() {
+//! 	string? missing = Gtk.whyNot();
+//! 	if (missing != null) {
+//! 		Console.printError(missing);
+//! 		return;
+//! 	}
+//! 	GtkWindow window = GtkWindow("Hello");
+//! 	GtkBackend backend = GtkBackend();
+//! 	try {
+//! 		window.setContentSize(320.0, 200.0);
+//! 		backend.attachWindow(window);
+//! 		UISession session = backend.newSession(320.0, 200.0);
+//! 		try {
+//! 			UI.window("Hello", 320, 200).body(UI.label("Hello")).mount(session.host);
+//! 			window.show();
+//! 			backend.run();
+//! 		} finally { session.close(); }
+//! 	} finally { backend.close(); window.close(); }
+//! }
+//! ```
+//!
+//! The layout places GTK's widgets, and GTK draws them, scrolls them and handles their input. The display asks for each frame:
+//! its `GdkFrameClock` runs a frame of the session as long as something changes, and rests otherwise.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Concurrency.MainQueue;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkSignals, GtkText, GtkWindow, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.MaterialCatalog;
+import Library.UI.RawGtk;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
+
+/// Closer places in a content are the same one.
+const f64 SAME_PLACE = 0.01;
+const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
+const f64 MICROS_IN_A_SECOND = 1000000.0;
+/// What a session of a display that doesn't say its rate starts with. Nothing waits for it: the frame clock of GTK runs the frames.
+const f64 UNKNOWN_RATE = 60.0;
+const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR;
+
+/// Shows the nodes of a session as GTK's widgets, in the `GtkWindow` that is attached.
+public class GtkBackend implements IUIBackend, IFrameCapture {
+	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
+	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
+	/// The node of each control's widget, by the widget's address.
+	private const Map<u64, Handle<View>> nodes = Map<u64, Handle<View>>();
+	private GtkWindow? window = null;
+	private GtkInput? input = null;
+	private GtkHandler? focusHandler = null;
+	/// Who gets what a person does in the window.
+	@weak UISession? session = null;
+	/// The scroll views, in no order.
+	private Vector<Handle<View>> scrollers = [];
+	/// The node that has the keys in GTK's window, or none.
+	private Handle<View> focusShown = Handle();
+	private Handle<View> windowNode = Handle();
+	private const GtkLooks looks;
+	private const GtkTextMeasurer labelTexts;
+	public ThemeMode themeMode { get; private set; }
+	private f64? scaleOverride = null;
+	/// Whether the window gets a size from the session now.
+	private bool isResizing = false;
+	/// How many calls give GTK new properties now. What GTK's widgets say meanwhile comes from the program and from no person.
+	private i64 syncing = 0;
+	/// When the last frame was, in microseconds, or 0 if the clock has rested since.
+	private i64 lastFrame = 0;
+	/// The first error of a frame, which `run` and `pumpEvents` throw.
+	private IError? failed = null;
+	public bool isClosed { get; private set; } = false;
+
+	/// Opens GTK, and throws where it or a display is missing. `Gtk.whyNot` says that before.
+	public GtkBackend(ThemeMode theme = ThemeMode.Dark) {
+		Gtk.open();
+		self.themeMode = theme;
+		self.looks = GtkLooks();
+		self.looks.setTheme(theme);
+		self.labelTexts = GtkTextMeasurer();
+		MainThread.wakeWith(() => {
+			Gtk.wake();
+		});
+	}
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("GtkBackend is closed");
+		}
+	}
+
+	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Gtk4Adw; }
+
+	public ITextMeasurer texts { get => self.labelTexts; }
+
+	/// Attaches a window, or detaches it. Whoever made the window closes it.
+	public void attachWindow(GtkWindow? window) {
+		self.ensureOpen();
+		self.detachWindow();
+		self.window = window;
+		if (window == null || window.isClosed) {
+			return;
+		}
+		window.follow(() => {
+			@weak(self)?.followWindow(true);
+		});
+		window.followFrames((micros) => {
+			@weak(self)?.frame(micros);
+		});
+		self.input = GtkInput(self, window);
+		self.focusHandler = GtkHandler.tell(window.widget, "notify::focus-widget", () => {
+			@weak(self)?.followFocus();
+		});
+		self.followWindow(false);
+	}
+
+	@noThrow private void detachWindow() {
+		self.input?.close();
+		self.input = null;
+		self.focusHandler?.close();
+		self.focusHandler = null;
+		GtkWindow? window = self.window;
+		self.window = null;
+		if (window != null) {
+			try {
+				window.follow(null);
+				window.followFrames(null);
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Sends what a person does in the window to `session`: clicks, drags, keys, scrolling, typing and the use of controls.
+	/// Null detaches it.
+	public void attachSession(UISession? session) {
+		self.ensureOpen();
+		self.session = session;
+		self.followWindow(false);
+	}
+
+	/// A session for the attached window, whose content is `width` by `height` points large, on the display that it's on.
+	public UISession newSession(f64 width, f64 height) {
+		self.ensureOpen();
+		GtkWindow? window = self.window;
+		var (rate, scale) = window != null ? window.display : (null, null);
+		UISession made = UISession.withBackend(self, width, height, rate || UNKNOWN_RATE, self, self.themeMode, scale || 1.0);
+		self.attachSession(made);
+		return made;
+	}
+
+	/// Shows the window's content for its display now, and in its size if GTK `isAsking`: before that, the session says how large the
+	/// window is. A scale that somebody has set stays.
+	private void followWindow(bool isAsking) {
+		GtkWindow? window = self.window;
+		UISession? session = self.session;
+		if (self.isClosed || session == null || session.isClosed || window == null || window.isClosed || self.isResizing) {
+			return;
+		}
+		var (rate, scale) = window.display;
+		session.followWindow(isAsking ? window.contentSize : Size(session.viewportW, session.viewportH), rate, self.scaleOverride == null ? scale : null);
+	}
+
+	private ControlHost? eventHost {
+		get {
+			UISession? session = self.session;
+			return self.isClosed || session == null || session.isClosed ? null : session.host;
+		}
+	}
+
+	/// Asks the display for one more frame, since something may have changed.
+	void askFrame() {
+		self.window?.askFrame();
+	}
+
+	/// Runs a frame of the session when the display begins a new refresh. `micros` is GTK's time of it.
+	private void frame(i64 micros) {
+		UISession? session = self.session;
+		if (self.isClosed || session == null || session.isClosed) {
+			return;
+		}
+		// After a rest, a motion begins with this frame.
+		f64 passed = self.lastFrame == 0 ? 0.0 : f64(micros - self.lastFrame) / MICROS_IN_A_SECOND;
+		self.lastFrame = 0;
+		try {
+			self.followScrolls();
+			session.frame(passed, () => {});
+		} catch (IError error) {
+			self.failed = self.failed || error;
+		}
+		if (!session.isClosed && session.animator.activeCount > 0) {
+			self.lastFrame = micros;
+			self.askFrame();
+		}
+	}
+
+	private void throwFailed() {
+		IError? failed = self.failed;
+		self.failed = null;
+		if (failed != null) {
+			throw failed;
+		}
+	}
+
+	/// Shows the window until a person closes it, and sleeps while there is nothing to do. An error of a command or of a frame
+	/// ends it.
+	public void run() {
+		self.ensureOpen();
+		self.askFrame();
+		while (true) {
+			GtkWindow? window = self.window;
+			UISession? session = self.session;
+			if (self.isClosed || window == null || window.isClosed || window.isClosing || session == null || session.isClosed) {
+				return;
+			}
+			if (!Gtk.turn(true)) {
+				// Another thread has something for the main thread, which a frame takes.
+				self.askFrame();
+			}
+			self.throwFailed();
+		}
+	}
+
+	/// Handles up to `maxEvents` things that have come, such as events and frames, and returns how many there were. If there is none,
+	/// it sleeps up to `waitSeconds` until one comes, or until another thread hands a value to the main thread.
+	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT, f64 waitSeconds = 0.0) {
+		self.ensureOpen();
+		i64 count = Gtk.handle(maxEvents, waitSeconds);
+		self.followScrolls();
+		self.throwFailed();
+		return count;
+	}
+
+	/// Tells the session where GTK has scrolled its scroll views since the last time.
+	private void followScrolls() {
+		for (i64 i = 0; i < self.scrollers.length; i += 1) {
+			ControlHost? host = self.eventHost;
+			if (host == null) {
+				return;
+			}
+			Handle<View> node = self.scrollers[i];
+			ScrollPeer? scroll = self.scrollOf(node);
+			if (scroll == null || !host.tree.isValid(node)) {
+				continue;
+			}
+			f64 x = gtk_adjustment_get_value(scroll.acrossPlace);
+			f64 y = gtk_adjustment_get_value(scroll.downPlace);
+			if (x == scroll.across.document && y == scroll.down.document) {
+				continue;
+			}
+			f64 fromX = scroll.across.shown;
+			f64 fromY = scroll.down.shown;
+			f64 startX = scroll.across.start;
+			f64 startY = scroll.down.start;
+			f64 toX = scroll.across.follow(x);
+			f64 toY = scroll.down.follow(y);
+			if (scroll.across.start != startX || scroll.down.start != startY) {
+				self.moveDocument(node, scroll);
+			}
+			if (toX != fromX || toY != fromY) {
+				f64 zoom = host.tree.viewportZoomOf(node);
+				host.tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+				host.dispatchScroll(node, toX - fromX, toY - fromY);
+			}
+		}
+	}
+
+	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
+	private void moveDocument(Handle<View> node, ScrollPeer scroll) {
+		scroll.scroll();
+		for (i64 slot = 0; slot < self.places.slotCount; slot += 1) {
+			Handle<View> child = self.places.handleAt(slot);
+			if (!child.isNone && self.places[child].parent == node) {
+				self.placeAgain(child);
+			}
+		}
+	}
+
+	/// The point of the window at which the places of the children of `parent` begin, for the child `node`.
+	private Point originIn(Handle<View> parent, Handle<View> node) {
+		Rect rect = self.rectOf(parent) || Rect();
+		NodePeer? peer = self.peers[parent];
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null) {
+			return Point(rect.x - (scroll.across.shown - scroll.across.document), rect.y - (scroll.down.shown - scroll.down.document));
+		}
+		SidebarPeer? sidebar = peer.sidebar;
+		return Point(sidebar == null || sidebar.sidebar == node ? rect.x : rect.x + sidebar.shownWidth, rect.y);
+	}
+
+	/// Puts the widget of `node` where the layout has it, in the box around it.
+	private void placeAgain(Handle<View> node) {
+		NodePeer? peer = self.peers[node];
+		NodePlace? place = self.places[node];
+		Rect? rect = place.rect;
+		if (peer == null || place == null || rect == null) {
+			return;
+		}
+		Point origin = self.originIn(place.parent, node);
+		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		PlacedChild? child = place.child;
+		if (child != null) {
+			place.box?.move(child, frame);
+		}
+		// As large as GTK makes it, which has whole points.
+		Size shown = Size(Math.round(frame.right) - Math.round(frame.x), Math.round(frame.bottom) - Math.round(frame.y));
+		peer.drawing?.place(shown, self.backingScale);
+		peer.fillImage(shown);
+		SidebarPeer? sidebar = peer.sidebar;
+		if (sidebar != null) {
+			peer.box?.move(sidebar.place, Rect(0.0, 0.0, shown.width, shown.height));
+		}
+		if (peer.kind == ControlKind.Label) {
+			self.limitLines(node, peer);
+		}
+	}
+
+	/// Shows as many lines of a label as it may have, and as have room.
+	private void limitLines(Handle<View> node, NodePeer peer) {
+		Rect? rect = self.rectOf(node);
+		if (rect == null) {
+			return;
+		}
+		i64 room = self.labelTexts.linesFor(node, rect.height - LABEL_MARGIN);
+		peer.showLines(room == 0 ? peer.mostLines : peer.mostLines == 0 ? room : Math.min(room, peer.mostLines));
+	}
+
+	/// Whether GTK has a control for `handle`, which handles its presses itself.
+	bool isControl(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null && isGtkControl(peer.kind);
+	}
+
+	/// Whether the keys go to a field in which a person types.
+	bool isTyping {
+		get {
+			NodePeer? peer = self.peers[self.focusedNode()];
+			return peer != null && isGtkField(peer.kind);
+		}
+	}
+
+	/// The node of the control that has the keys in GTK's window, or none.
+	private Handle<View> focusedNode() {
+		GtkWindow? window = self.window;
+		GtkObject? at = window == null || window.isClosed ? null : gtk_window_get_focus(window.widget);
+		while (at != null) {
+			// A field has the keys in a widget of its own.
+			Handle<View>? node = self.nodes[at.rawAddress()];
+			if (node != null) {
+				return node;
+			}
+			at = gtk_widget_get_parent(at);
+		}
+		return Handle();
+	}
+
+	/// Gives the focus to the control that GTK has given the keys to, such as after a click on it.
+	private void followFocus() {
+		ControlHost? host = self.eventHost;
+		Handle<View> node = self.focusedNode();
+		if (host != null && self.syncing == 0 && !node.isNone && node != host.focusedHandle && host.tree.isValid(node)) {
+			self.focusShown = node;
+			host.setFocus(node);
+			self.askFrame();
+		}
+	}
+
+	/// Opens the menu of the nearest node from `at` outwards that has one. False if there is none.
+	bool openMenuAt(Point at) {
+		ControlHost? host = self.eventHost;
+		Handle<View> node = host != null ? host.hitTest(at.x, at.y) : Handle();
+		while (host != null && !node.isNone) {
+			if (self.peers[node].menu != null) {
+				return self.openMenu(node, Rect(at.x, at.y, 1.0, 1.0));
+			}
+			node = host.tree.parentOf(node);
+		}
+		return false;
+	}
+
+	/// Opens the menu of `node` below it, as the key for menus does.
+	bool openMenuOf(Handle<View> node) {
+		Rect? rect = self.rectOf(node);
+		return rect != null && self.peers[node].menu != null && self.openMenu(node, rect);
+	}
+
+	private bool openMenu(Handle<View> node, Rect at) {
+		GtkWindow? window = self.window;
+		KeptMenu? kept = self.peers[node].menu;
+		if (window == null || window.isClosed || kept == null) {
+			return false;
+		}
+		return kept.menu.peer.openAt(window.root.widget, at);
+	}
+
+	/// Shows light, dark, or dark with a high contrast.
+	public void setThemeMode(ThemeMode theme) {
+		self.ensureOpen();
+		self.themeMode = theme;
+		self.looks.setTheme(theme);
+		for peer in self.peers.slots {
+			peer.drawing?.setTheme(theme);
+		}
+	}
+
+	/// Makes the content of the attached window `width` by `height` points large.
+	public void resizeSurface(f64 width, f64 height) {
+		self.ensureOpen();
+		GtkWindow? window = self.window;
+		if (window != null && !window.isClosed && window.contentSize != Size(width, height)) {
+			self.isResizing = true;
+			try {
+				window.setContentSize(width, height);
+			} finally {
+				self.isResizing = false;
+			}
+		}
+		NodePlace? known = self.places[self.windowNode];
+		if (known != null) {
+			self.places[self.windowNode] = NodePlace(known.parent, Rect(0.0, 0.0, width, height), known.child, known.box);
+		}
+	}
+
+	/// How many pixels are as wide as a point: what somebody has set, or what the window's display has.
+	public f64 backingScale {
+		get {
+			f64? set = self.scaleOverride;
+			GtkWindow? window = self.window;
+			return set != null ? set : window != null && !window.isClosed ? window.backingScaleFactor : 1.0;
+		}
+	}
+
+	/// Shows and captures the window's content for `scale` pixels a point. Unless it's the scale of the window's display, it stays when
+	/// the window moves to another one.
+	public void setBackingScale(f64 scale) {
+		self.ensureOpen();
+		if (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"a display has more than 0 and at most {UI_MAX_BACKING_SCALE} pixels for each point");
+		}
+		self.scaleOverride = null;
+		self.scaleOverride = scale == self.backingScale ? null : scale;
+		// GTK draws its own widgets for the scale of the display. Only what is drawn here knows about pixels.
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			Handle<View> node = self.peers.handleAt(slot);
+			if (!node.isNone && self.peers[node].drawing != null) {
+				self.placeAgain(node);
+			}
+		}
+	}
+
+	private ScrollPeer? scrollOf(Handle<View> handle) {
+		return self.peers[handle].scroll;
+	}
+
+	private Rect? rectOf(Handle<View> handle) {
+		return self.places[handle].rect;
+	}
+
+	/// Does for `handle` what a person did with its control.
+	private void use(Handle<View> handle) {
+		ControlHost? host = self.eventHost;
+		NodePeer? peer = self.peers[handle];
+		if (host == null || peer == null || self.syncing > 0 || !host.tree.isValid(handle)) {
+			return;
+		}
+		ControlKind kind = peer.kind;
+		if (kind == ControlKind.Button) {
+			host.dispatchClick(handle);
+		} else if (kind == ControlKind.Switch) {
+			bool isOn = gtk_switch_get_active(peer.widget) != 0;
+			if (host.tree.isChecked(handle) == isOn) {
+				host.withQuiet(() => {
+					host.tree.setChecked(handle, !isOn);
+				});
+			}
+			host.dispatchToggle(handle);
+		} else if (kind == ControlKind.Slider) {
+			host.dispatchSlider(handle, gtk_range_get_value(peer.widget), self.input?.isPressed != true);
+		} else if (kind == ControlKind.Picker) {
+			u32 chosen = gtk_drop_down_get_selected(peer.widget);
+			if (chosen != NOTHING_CHOSEN) {
+				host.dispatchSelect(handle, i64(chosen));
+			}
+		} else if (kind == ControlKind.SegmentedControl) {
+			SegmentPeer? segments = peer.segments;
+			i64 chosen = segments == null ? -1 : segments.chosen;
+			if (chosen >= 0 && chosen != host.tree.selectedIndexOf(handle)) {
+				host.dispatchSelect(handle, chosen);
+			}
+		} else if (isGtkField(kind)) {
+			string text = gtk_editable_get_text(peer.widget) || "";
+			if (text != host.tree.textOf(handle)) {
+				host.dispatchSetText(handle, text);
+			}
+		}
+		self.askFrame();
+	}
+
+	/// Ends the change of a text when a person leaves its field.
+	private void leaveField(Handle<View> handle) {
+		ControlHost? host = self.eventHost;
+		if (host != null && host.editedNode == handle) {
+			host.endTextEditing();
+			self.askFrame();
+		}
+	}
+
+	private GtkHandler using(Handle<View> handle, GtkObject widget, string signal) {
+		return GtkHandler.tell(widget, signal, () => {
+			@weak(self)?.use(handle);
+		});
+	}
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		self.ensureOpen();
+		// A widget that is still in the slot belongs to a node that ended.
+		Handle<View> before = self.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
+		GtkWindow? window = self.window;
+		NodePeer peer = NodePeer.of(kind, window != null && !window.isClosed ? window.root : null, self.themeMode);
+		self.peers[handle] = peer;
+		self.places[handle] = NodePlace(Handle(), null, null, null);
+		if (kind == ControlKind.Window) {
+			self.windowNode = handle;
+		} else if (kind == ControlKind.Viewport) {
+			self.scrollers.push(handle);
+			self.hearScroll(peer);
+		} else {
+			gtk_widget_add_css_class(peer.widget, "btrc");
+		}
+		if (hasGtkText(kind)) {
+			self.labelTexts.add(handle, peer.widget);
+		}
+		if (!isGtkControl(kind)) {
+			return;
+		}
+		self.nodes[peer.widget.rawAddress()] = handle;
+		string? signal = peer.segments != null ? peer.segments.signal : signalOf(kind);
+		if (signal != null) {
+			peer.hear(self.using(handle, peer.widget, signal));
+		}
+		if (isGtkField(kind)) {
+			GtkObject leaving = need(gtk_event_controller_focus_new(), "gtk_event_controller_focus_new");
+			peer.hear(GtkHandler.tell(leaving, "leave", () => {
+				@weak(self)?.leaveField(handle);
+			}));
+			gtk_widget_add_controller(peer.widget, leaving);
+		}
+	}
+
+	/// Asks for a frame when GTK has scrolled. The frame tells the session, and GTK draws the new rows with it.
+	private void hearScroll(NodePeer peer) {
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll == null) {
+			return;
+		}
+		for place in [scroll.acrossPlace, scroll.downPlace] {
+			peer.hear(GtkHandler.tell(place, "value-changed", () => {
+				@weak(self)?.askFrame();
+			}));
+		}
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers.remove(handle);
+		NodePlace? place = self.places.remove(handle);
+		self.labelTexts.forget(handle);
+		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
+		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
+		if (peer == null) {
+			return;
+		}
+		if (peer.scroll != null) {
+			for (i64 i = self.scrollers.length - 1; i >= 0; i -= 1) {
+				if (self.scrollers[i] == handle) {
+					self.scrollers.removeAt(i);
+				}
+			}
+		}
+		self.nodes.remove(peer.widget.rawAddress());
+		peer.end(self.looks);
+		PlacedChild? child = place.child;
+		if (child != null) {
+			place.box?.remove(child);
+		}
+	}
+
+	/// Gives `handle`'s peer a menu. A right click there, or Shift and F10, opens it.
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, Commands commands) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		KeptMenu? before = peer.menu;
+		peer.menu = shown != null ? KeptMenu(Menu("", [], commands, shown)) : null;
+		before.menu?.close();
+	}
+
+	public void attachChild(Handle<View> parent, Handle<View> child) {
+		self.ensureOpen();
+		self.putInto(self.peers[parent].inner, parent, child);
+	}
+
+	/// Moves the widget of `child` into `box`, which belongs to `parent`.
+	private void putInto(PlacedBox? box, Handle<View> parent, Handle<View> child) {
+		NodePeer? peer = self.peers[child];
+		NodePlace? before = self.places[child];
+		if (box == null || peer == null || before == null || peer.kind == ControlKind.Window) {
+			return;
+		}
+		PlacedChild? held = before.child;
+		if (held != null) {
+			before.box?.remove(held);
+		}
+		self.places[child] = NodePlace(parent, before.rect, box.add(peer.widget), box);
+		self.placeAgain(child);
+	}
+
+	public void detachChild(Handle<View> parent, Handle<View> child) {
+		self.ensureOpen();
+		NodePlace? place = self.places[child];
+		PlacedChild? held = place.child;
+		if (place != null && held != null) {
+			place.box?.remove(held);
+			self.places[child] = NodePlace(Handle(), place.rect, null, null);
+		}
+	}
+
+	/// Shows `node`, which looks like a sidebar and is at the left edge of its parent from top to bottom, as the sidebar of an
+	/// `AdwOverlaySplitView`, with all else of its parent beside it.
+	private void showSidebar(Handle<View> node, Handle<View> parent, Rect rect) {
+		NodePeer? above = self.peers[parent];
+		Rect? around = self.rectOf(parent);
+		PlacedBox? box = above.box;
+		if (above == null || around == null || box == null || above.kind != ControlKind.Grid) {
+			return;
+		}
+		SidebarPeer? known = above.sidebar;
+		if (known != null) {
+			if (known.sidebar == node && known.setWidth(rect.width)) {
+				self.placeChildren(parent);
+			}
+			return;
+		}
+		bool isSide = rect.x == around.x && rect.y == around.y && rect.height == around.height && rect.width < around.width;
+		if (!isSide) {
+			return;
+		}
+		Vector<Handle<View>> children = self.childrenOf(parent);
+		SidebarPeer made = SidebarPeer(node, box);
+		above.sidebar = made;
+		made.setWidth(rect.width);
+		for child in children {
+			self.putInto(child == node ? made.side : made.rest, parent, child);
+		}
+		self.placeAgain(parent);
+	}
+
+	private Vector<Handle<View>> childrenOf(Handle<View> parent) {
+		Vector<Handle<View>> children = [];
+		ControlHost? host = self.eventHost;
+		if (host != null && host.tree.isValid(parent)) {
+			// In their order, which says what is in front.
+			Handle<View> child = host.tree.firstChildOf(parent);
+			while (!child.isNone) {
+				children.push(child);
+				child = host.tree.nextSiblingOf(child);
+			}
+		}
+		return children;
+	}
+
+	private void placeChildren(Handle<View> parent) {
+		for child in self.childrenOf(parent) {
+			self.placeAgain(child);
+		}
+	}
+
+	/// Shows a content of the size `content` from `at` on in the scroll view `handle`, all in points. Where GTK has scrolled there
+	/// itself, it isn't told, so it goes on with the momentum of the fingers.
+	private void showContent(Handle<View> handle, ScrollPeer scroll, Size content, Point at) {
+		Rect seen = self.rectOf(handle) || Rect();
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+		if (isWider || isLonger) {
+			scroll.document.setLeast(Size(scroll.across.content > seen.width ? scroll.across.length : 0.0, scroll.down.content > seen.height ? scroll.down.length : 0.0));
+		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
+			return;
+		}
+		scroll.across.show(at.x);
+		scroll.down.show(at.y);
+		self.moveDocument(handle, scroll);
+	}
+
+	/// Gives the keys to the widget of `handle` when it has got the focus, and to the window when it has lost it.
+	private void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
+		GtkWindow? window = self.window;
+		if (window == null || window.isClosed || isFocused == (self.focusShown == handle)) {
+			return;
+		}
+		self.focusShown = isFocused ? handle : Handle();
+		window.focus(isFocused && isGtkControl(peer.kind) ? peer.widget : null);
+	}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		self.syncing += 1;
+		try {
+			self.sync(tree, handle, peer, dirtyMask);
+		} finally {
+			self.syncing -= 1;
+		}
+	}
+
+	private void sync(ViewTree tree, Handle<View> handle, NodePeer peer, u64 dirtyMask) {
+		ControlKind kind = peer.kind;
+		GtkWindow? window = self.window;
+		if (kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0 && window != null && !window.isClosed) {
+			window.setTitle(tree.titleOf(handle));
+		}
+		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			self.showNode(handle, peer, tree.isVisible(handle));
+		}
+		if ((dirtyMask & PROP_BIT_OPACITY) != 0) {
+			gtk_widget_set_opacity(peer.widget, tree.opacityOf(handle));
+		}
+		if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
+			gtk_widget_set_sensitive(peer.widget, tree.isEnabled(handle) ? 1 : 0);
+		}
+		if ((dirtyMask & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
+			speak(peer.widget, spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle)));
+		}
+		syncControl(tree, handle, kind, peer.widget, dirtyMask);
+		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_MOST_LINES | PROP_BIT_TEXT | PROP_BIT_FONT_SIZE)) != 0) {
+			peer.mostLines = tree.mostLinesOf(handle);
+			self.limitLines(handle, peer);
+		}
+		if (kind == ControlKind.SegmentedControl && (dirtyMask & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
+			self.syncSegments(tree, handle, peer, (dirtyMask & PROP_BIT_OPTIONS) != 0);
+		}
+		if ((dirtyMask & (LOOK_BITS | PROP_BIT_FOREGROUND)) != 0 && kind != ControlKind.Window) {
+			// A label has its color with its text, so that a color of its own needs no style sheet.
+			Look look = Look(tree.backgroundOf(handle), tree.borderColorOf(handle), tree.borderWidthOf(handle), tree.cornerRadiusOf(handle), kind == ControlKind.Label ? null : tree.foregroundOf(handle));
+			peer.setLook(self.looks, self.looks.take(look));
+		}
+		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && controlIsContainer(kind) && kind != ControlKind.Window && kind != ControlKind.Viewport) {
+			peer.setMaterial(materialClass(kind, tree.materialOf(handle)));
+		}
+		GtkDrawing? drawing = peer.drawing;
+		if (drawing != null && (dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0) {
+			drawing.show(tree.imageOf(handle), tree.imageFitOf(handle), kind == ControlKind.Canvas ? tree.drawingOf(handle) : null);
+			peer.showIcon(tree.imageOf(handle) == null ? tree.iconOf(handle) : IconKind.None);
+			self.placeAgain(handle);
+		}
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
+			self.showFocus(handle, peer, tree.isFocused(handle));
+		}
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			self.syncScroll(tree, handle, peer, scroll);
+		}
+	}
+
+	private void syncScroll(ViewTree tree, Handle<View> handle, NodePeer peer, ScrollPeer scroll) {
+		ViewportMode mode = tree.viewportModeOf(handle);
+		bool isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
+		bool isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
+		// EXTERNAL shows no bar, and still lets the program scroll. NEVER would make the view as wide as its content.
+		gtk_scrolled_window_set_policy(peer.widget, code(isAcross ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()), code(isDown ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()));
+		f64 zoom = tree.viewportZoomOf(handle);
+		Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+		self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+	}
+
+	private void showNode(Handle<View> handle, NodePeer peer, bool isShown) {
+		Handle<View> parent = self.places[handle].parent || Handle();
+		SidebarPeer? sidebar = self.peers[parent].sidebar;
+		if (sidebar != null && sidebar.sidebar == handle) {
+			// The sidebar slides in and out.
+			sidebar.show(isShown);
+			self.placeChildren(parent);
+			return;
+		}
+		if (peer.kind != ControlKind.Window) {
+			gtk_widget_set_visible(peer.widget, isShown ? 1 : 0);
+		}
+	}
+
+	private void syncSegments(ViewTree tree, Handle<View> handle, NodePeer peer, bool hasOptions) {
+		SegmentPeer? segments = peer.segments;
+		if (segments == null) {
+			return;
+		}
+		if (hasOptions) {
+			segments.setOptions(tree.optionsOf(handle));
+			if (segments.signal == null) {
+				peer.hearNothing();
+				for button in segments.buttons {
+					peer.hear(self.using(handle, button, "toggled"));
+				}
+			}
+		}
+		segments.chosen = tree.selectedIndexOf(handle);
+	}
+
+	/// GTK places everything at once with the next frame, so there is nothing to begin or to end.
+	public void beginBatchArrange() {
+		self.ensureOpen();
+	}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		self.ensureOpen();
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError("GtkBackend.arrangeNode needs a place with finite numbers and a size that isn't negative");
+		}
+		NodePeer? peer = self.peers[handle];
+		NodePlace? known = self.places[handle];
+		if (peer == null || known == null) {
+			return;
+		}
+		Rect rect = Rect(x, y, width, height);
+		self.places[handle] = NodePlace(known.parent, rect, known.child, known.box);
+		if (Gtk.hasAdwaita && peer.kind == ControlKind.Surface && peer.material == materialClass(ControlKind.Surface, MaterialKind.Sidebar)) {
+			self.showSidebar(handle, known.parent, rect);
+		}
+		self.placeAgain(handle);
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null) {
+			self.showContent(handle, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	public void endBatchArrange() {
+		self.ensureOpen();
+	}
+
+	/// Draws the content of the window into `into`, without asking the compositor. The window has to be shown.
+	public void captureFrame(FrameBuffer into) {
+		self.ensureOpen();
+		GtkWindow? window = self.window;
+		if (window == null || window.isClosed) {
+			throw StateError("GtkBackend.captureFrame needs an attached window");
+		}
+		// What has changed is placed with the next frame.
+		self.askFrame();
+		for (i64 i = 0; i < DEFAULT_PUMP_EVENT_LIMIT && Gtk.turn(false); i += 1) {}
+		Point origin = window.contentOrigin;
+		Size size = window.contentSize;
+		captureWindow(window.widget, Rect(origin.x, origin.y, size.width, size.height), self.backingScale, into);
+	}
+
+	/// The text that GTK shows in a label, a button or a field, or null for another view.
+	public string? nativeTextOf(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return null;
+		}
+		if (peer.kind == ControlKind.Label) {
+			return gtk_label_get_text(peer.widget);
+		}
+		return peer.kind == ControlKind.Button ? gtk_button_get_label(peer.widget) : isGtkField(peer.kind) ? gtk_editable_get_text(peer.widget) : null;
+	}
+
+	/// Whether GTK's switch for `handle` is on, or null for another view.
+	public bool? nativeSwitchStateOf(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		return peer == null || peer.kind != ControlKind.Switch ? null : gtk_switch_get_active(peer.widget) != 0;
+	}
+
+	/// The number of the choice that GTK shows in a picker or a segmented control, or null for another view.
+	public i64? nativeSelectedIndexOf(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer != null && peer.kind == ControlKind.Picker) {
+			u32 chosen = gtk_drop_down_get_selected(peer.widget);
+			return chosen == NOTHING_CHOSEN ? -1 : i64(chosen);
+		}
+		SegmentPeer? segments = peer.segments;
+		return segments == null ? null : segments.chosen;
+	}
+
+	/// The value of GTK's slider, progress bar or level bar for `handle`, or null for another view.
+	public f64? nativeProgressOf(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return null;
+		}
+		if (peer.kind == ControlKind.ProgressIndicator) {
+			return gtk_progress_bar_get_fraction(peer.widget);
+		}
+		return peer.kind == ControlKind.LevelIndicator ? gtk_level_bar_get_value(peer.widget) : peer.kind == ControlKind.Slider ? gtk_range_get_value(peer.widget) : null;
+	}
+
+	/// Where the widget of `handle` is in the content of the window, as GTK has placed it, or null if it isn't shown.
+	public Rect? nativeFrameOf(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		GtkWindow? window = self.window;
+		if (peer == null || window == null || window.isClosed) {
+			return null;
+		}
+		var (isFound, at) = gtk_widget_compute_point(peer.widget, window.root.widget, graphene_point_t(0.0, 0.0));
+		return isFound == 0 ? null : Rect(f64(at.x), f64(at.y), f64(gtk_widget_get_width(peer.widget)), f64(gtk_widget_get_height(peer.widget)));
+	}
+
+	/// Whether a screen reader says `name` for the widget of `handle`.
+	public bool nativeSpeaks(Handle<View> handle, string name) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		return peer != null && gtk_test_accessible_check_text(peer.widget, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), name) == null;
+	}
+
+	/// Clicks the control `handle` through GTK, as Space does. False if it's no control.
+	public bool triggerNativeClick(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		return peer != null && isGtkControl(peer.kind) && gtk_widget_activate(peer.widget) != 0;
+	}
+
+	/// Types `text` into the field `handle` in place of its text. False if it's no field.
+	public bool typeText(Handle<View> handle, string text) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null || !isGtkField(peer.kind)) {
+			return false;
+		}
+		gtk_widget_grab_focus(peer.widget);
+		gtk_editable_set_text(peer.widget, text);
+		return true;
+	}
+
+	/// Scrolls the scroll view `handle` as a person does, with the point `(x, y)` of its document at the top left. The session
+	/// hears of it with the next frame, or with `pumpEvents`.
+	public bool scrollViewportTo(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		ScrollPeer? scroll = self.scrollOf(handle);
+		if (scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
+			return false;
+		}
+		gtk_adjustment_set_value(scroll.acrossPlace, x);
+		gtk_adjustment_set_value(scroll.downPlace, y);
+		return true;
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.detachWindow();
+		self.isClosed = true;
+		for peer in self.peers.slots {
+			try {
+				peer?.end(self.looks);
+			} catch (IError ignored) {}
+		}
+		try {
+			self.peers.clear();
+			self.places.clear();
+			self.nodes.clear();
+			self.scrollers.clear();
+		} catch (IError ignored) {}
+		self.session = null;
+		self.windowNode = Handle();
+	}
+
+	~GtkBackend() {
+		self.close();
+	}
+}

@@ -1,0 +1,265 @@
+//! GtkPeers: what `GtkBackend` keeps for each node.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSignals};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.RawGtk;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+
+/// What the style sheet leaves free above and below the text of a label, together.
+const f64 LABEL_MARGIN = 4.0;
+/// How long a document of a scroll view is at most. GTK draws what is in it with 32-bit numbers, which are exact to a
+/// sixteenth of a point up to here.
+const f64 LONGEST_DOCUMENT = 1000000.0;
+
+/// What a scroll view has besides itself.
+class ScrollPeer {
+	/// What scrolls. The nodes in the scroll view are in it.
+	const PlacedBox document = PlacedBox();
+	const GtkObject acrossPlace;
+	const GtkObject downPlace;
+	/// How the document, which has a limit, shows the content in both directions.
+	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+
+	ScrollPeer(GtkObject view) {
+		gtk_scrolled_window_set_child(view, self.document.widget);
+		self.acrossPlace = need(gtk_scrolled_window_get_hadjustment(view), "gtk_scrolled_window_get_hadjustment");
+		self.downPlace = need(gtk_scrolled_window_get_vadjustment(view), "gtk_scrolled_window_get_vadjustment");
+	}
+
+	/// Scrolls the document to where its axes say it is.
+	void scroll() {
+		setPlace(self.acrossPlace, self.across);
+		setPlace(self.downPlace, self.down);
+	}
+}
+
+/// Scrolls the document in the direction of `place` to where `axis` says. GTK learns the length of a document only when it places it,
+/// and would hold a later place back until then.
+void setPlace(GtkObject place, ScrollAxis axis) {
+	if (gtk_adjustment_get_upper(place) < axis.length) {
+		gtk_adjustment_set_upper(place, axis.length);
+	}
+	if (gtk_adjustment_get_value(place) != axis.document) {
+		gtk_adjustment_set_value(place, axis.document);
+	}
+}
+
+/// A sidebar beside the rest of its parent, as `AdwOverlaySplitView` shows it.
+class SidebarPeer {
+	const GtkObject widget;
+	/// Where the split is in the parent's own box, and the boxes on both sides of its edge.
+	const PlacedChild place;
+	const PlacedBox side = PlacedBox();
+	const PlacedBox rest = PlacedBox();
+	const Handle<View> sidebar;
+	private f64 width = 0.0;
+	private bool isShown = true;
+
+	SidebarPeer(Handle<View> sidebar, PlacedBox parent) {
+		self.sidebar = sidebar;
+		self.widget = need(adw_overlay_split_view_new(), "adw_overlay_split_view_new");
+		adw_overlay_split_view_set_sidebar_width_unit(self.widget, code(ADW_LENGTH_UNIT_PX()));
+		adw_overlay_split_view_set_sidebar(self.widget, self.side.widget);
+		adw_overlay_split_view_set_content(self.widget, self.rest.widget);
+		self.place = parent.add(self.widget);
+	}
+
+	/// How much of the parent it takes now.
+	f64 shownWidth { get => self.isShown ? self.width : 0.0; }
+
+	/// Slides the sidebar in or out.
+	void show(bool isShown) {
+		self.isShown = isShown;
+		adw_overlay_split_view_set_show_sidebar(self.widget, isShown ? 1 : 0);
+	}
+
+	/// Makes the sidebar `width` wide, as the layout has it. False if it is already.
+	bool setWidth(f64 width) {
+		if (width == self.width) {
+			return false;
+		}
+		self.width = width;
+		// GTK wants the least never above the most.
+		adw_overlay_split_view_set_min_sidebar_width(self.widget, 0.0);
+		adw_overlay_split_view_set_max_sidebar_width(self.widget, width);
+		adw_overlay_split_view_set_min_sidebar_width(self.widget, width);
+		return true;
+	}
+
+	@noThrow void close() {
+		self.side.close();
+		self.rest.close();
+	}
+}
+
+/// What the backend keeps for a node as long as it exists.
+class NodePeer {
+	const ControlKind kind;
+	const GtkObject widget;
+	/// The box of a node that has children, and where they are in a scroll view.
+	const PlacedBox? box;
+	const ScrollPeer? scroll;
+	/// What a canvas or an image shows.
+	const GtkDrawing? drawing;
+	const SegmentPeer? segments;
+	/// The widget of an icon in an image, once there is one.
+	PlacedChild? icon = null;
+	/// The sidebar among its children, once there is one.
+	SidebarPeer? sidebar = null;
+	/// The most lines that a label may show, or 0 without a limit, and how many it shows now.
+	i64 mostLines = 0;
+	private i64 lines = -1;
+	/// What a right click on it opens.
+	KeptMenu? menu = null;
+	SharedLook? look = null;
+	string material = "";
+	/// What GTK calls when a person uses the control.
+	private Vector<GtkHandler> handlers = [];
+
+	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
+		self.kind = kind;
+		self.widget = widget;
+		self.box = box;
+		self.scroll = scroll;
+		self.drawing = drawing;
+		self.segments = segments;
+	}
+
+	/// Makes GTK's widgets for a node of `kind`. The node of a window takes the window's box `root`.
+	static NodePeer of(ControlKind kind, PlacedBox? root, ThemeMode theme) {
+		if (kind == ControlKind.Viewport) {
+			GtkObject view = need(gtk_scrolled_window_new(), "gtk_scrolled_window_new");
+			return NodePeer(kind, view, null, ScrollPeer(view), null, null);
+		}
+		if (kind == ControlKind.Canvas) {
+			GtkDrawing drawing = GtkDrawing(theme);
+			return NodePeer(kind, drawing.widget, null, null, drawing, null);
+		}
+		if (kind == ControlKind.Image) {
+			PlacedBox box = PlacedBox();
+			GtkDrawing drawing = GtkDrawing(theme);
+			box.add(drawing.widget);
+			return NodePeer(kind, box.widget, box, null, drawing, null);
+		}
+		if (kind == ControlKind.SegmentedControl) {
+			SegmentPeer segments = SegmentPeer();
+			return NodePeer(kind, segments.widget, null, null, null, segments);
+		}
+		if (controlIsContainer(kind) || kind == ControlKind.WebView) {
+			PlacedBox box = kind == ControlKind.Window && root != null ? root : PlacedBox();
+			return NodePeer(kind, box.widget, box, null, null, null);
+		}
+		return NodePeer(kind, makeControl(kind), null, null, null, null);
+	}
+
+	/// The box in which children are that aren't in a sidebar.
+	PlacedBox? inner { get => self.sidebar != null ? self.sidebar.rest : self.scroll != null ? self.scroll.document : self.box; }
+
+	/// Shows at most `lines` lines of a label, or all of them for 0.
+	void showLines(i64 lines) {
+		if (lines != self.lines) {
+			self.lines = lines;
+			gtk_label_set_lines(self.widget, lines == 0 ? -1 : i32(lines));
+		}
+	}
+
+	/// Shows `icon` in an image, or nothing for `None`.
+	void showIcon(IconKind icon) {
+		PlacedBox? box = self.box;
+		PlacedChild? known = self.icon;
+		if (box == null || known == null && icon == IconKind.None) {
+			return;
+		}
+		PlacedChild shown = known || box.add(need(gtk_image_new(), "gtk_image_new"));
+		self.icon = shown;
+		if (icon != IconKind.None) {
+			gtk_image_set_from_icon_name(shown.widget, symbolicName(icon));
+		}
+		gtk_widget_set_visible(shown.widget, icon == IconKind.None ? 0 : 1);
+	}
+
+	/// Makes the picture and the icon of an image as large as the image, which is `size` large.
+	void fillImage(Size size) {
+		PlacedBox? box = self.box;
+		if (box == null || self.kind != ControlKind.Image) {
+			return;
+		}
+		box.fill(Rect(0.0, 0.0, size.width, size.height));
+		PlacedChild? icon = self.icon;
+		if (icon != null && !size.isEmpty) {
+			gtk_image_set_pixel_size(icon.widget, i32(Math.min(size.width, size.height)));
+		}
+	}
+
+	void hear(@closes GtkHandler handler) {
+		self.handlers.push(handler);
+	}
+
+	/// Ends the handlers of the buttons of a segmented control, which are other ones now.
+	void hearNothing() {
+		for handler in self.handlers {
+			handler.close();
+		}
+		self.handlers.clear();
+	}
+
+	/// Gives the widget the class `name` in place of `before`.
+	void setMaterial(string name) {
+		if (name == self.material) {
+			return;
+		}
+		if (!self.material.isEmpty) {
+			gtk_widget_remove_css_class(self.widget, self.material);
+		}
+		if (!name.isEmpty) {
+			gtk_widget_add_css_class(self.widget, name);
+		}
+		self.material = name;
+	}
+
+	void setLook(GtkLooks looks, SharedLook? look) {
+		SharedLook? before = self.look;
+		self.look = look;
+		if (before !== look) {
+			if (before != null) {
+				gtk_widget_remove_css_class(self.widget, before.name);
+			}
+			if (look != null) {
+				gtk_widget_add_css_class(self.widget, look.name);
+			}
+		}
+		if (before != null) {
+			looks.drop(before);
+		}
+	}
+
+	/// Closes what GTK calls for the node, and its menu.
+	void end(GtkLooks looks) {
+		self.hearNothing();
+		self.menu.menu?.close();
+		self.menu = null;
+		self.sidebar?.close();
+		self.scroll.document?.close();
+		if (self.kind != ControlKind.Window) {
+			self.box?.close();
+		}
+		self.setLook(looks, null);
+	}
+}
+
+/// Where a node is. Each arrange writes it.
+struct NodePlace {
+	const Handle<View> parent;
+	/// In the window, or null until it is arranged.
+	const Rect? rect;
+	/// Its widget in the box around it, or null while it's in none.
+	const PlacedChild? child;
+	const PlacedBox? box;
+}

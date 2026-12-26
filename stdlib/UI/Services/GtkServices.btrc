@@ -1,0 +1,455 @@
+//! GtkServices: the clipboard, menus and file dialogs of GTK, for programs that show a window with it.
+//!
+//! A program that hasn't opened GTK gets no clipboard and no file dialog, so one that shows its windows otherwise, or none, never
+//! loads GTK because of this. An icon in the panel needs the desktop's own protocol, which isn't here yet.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkSignals, GtkWindow};
+import Library.UI.RawGtk;
+
+/// How long reading the clipboard waits for the program that has the text.
+const f64 CLIPBOARD_SECONDS = 1.0;
+/// The most bytes of a text or a path that is read.
+const i64 MOST_TEXT = 1 << 30;
+/// The clipboard that a middle click pastes.
+const string PRIMARY_BOARD = "primary";
+const string NO_FILE_DIALOG = "a file dialog needs a window of GTK";
+
+/// What waits for an answer of GTK, and is kept until then.
+class PendingAnswers {
+	private static Vector<GtkAnswer> waiting = [];
+
+	/// Hands the first answer to `take`.
+	static GtkAnswer add(@ui Function<void(GtkObject)> take) {
+		GtkAnswer? made = null;
+		made = GtkAnswer((_source, result) => {
+			try {
+				if (result != null) {
+					take(result);
+				}
+			} catch (IError ignored) {}
+			PendingAnswers.end(@weak(made));
+		});
+		PendingAnswers.waiting.push(made);
+		return made;
+	}
+
+	@noThrow private static void end(GtkAnswer? answer) {
+		for (i64 i = 0; i < PendingAnswers.waiting.length; i += 1) {
+			if (PendingAnswers.waiting[i] === answer) {
+				PendingAnswers.waiting.removeAt(i);
+				return;
+			}
+		}
+	}
+}
+
+/// What the program has on clipboards that only it knows, by their names.
+class OwnClipboards {
+	static const Map<string, string> texts = Map<string, string>();
+}
+
+/// The system's clipboard `boardName`, or null for a name that it doesn't have.
+GtkObject? systemClipboard(string? boardName) {
+	if (!Gtk.isOpen) {
+		return null;
+	}
+	if (boardName == null) {
+		return gdk_display_get_clipboard(Gtk.display());
+	}
+	return boardName == PRIMARY_BOARD ? gdk_display_get_primary_clipboard(Gtk.display()) : null;
+}
+
+string? platformClipboardReadText(string? boardName) {
+	GtkObject? board = systemClipboard(boardName);
+	if (board == null) {
+		return boardName == null || boardName == PRIMARY_BOARD ? null : OwnClipboards.texts[boardName];
+	}
+	string? text = null;
+	bool isDone = false;
+	gdk_clipboard_read_text_async(PendingAnswers.add((result) => {
+		isDone = true;
+		GtkText? read = gdk_clipboard_read_text_finish(board, result);
+		text = read == null ? null : read.readCStringAt(0, MOST_TEXT);
+	}), board);
+	// The text is in another program, or in this one, which has to answer for itself.
+	i64 end = Clock.monotonicNanos() + i64(CLIPBOARD_SECONDS * 1.0e9);
+	while (!isDone && Clock.monotonicNanos() < end) {
+		Gtk.handle(1, CLIPBOARD_SECONDS);
+	}
+	return text;
+}
+
+bool platformClipboardWriteText(string text, string? boardName) {
+	GtkObject? board = systemClipboard(boardName);
+	if (board != null) {
+		gdk_clipboard_set_text(board, text);
+		return true;
+	}
+	if (boardName == null || boardName == PRIMARY_BOARD) {
+		return false;
+	}
+	OwnClipboards.texts[boardName] = text;
+	return true;
+}
+
+void platformClipboardClear(string? boardName) {
+	GtkObject? board = systemClipboard(boardName);
+	if (board != null) {
+		gdk_clipboard_set_content(board, null);
+	} else if (boardName != null) {
+		OwnClipboards.texts.remove(boardName);
+	}
+}
+
+/// A row of a menu: a line, a menu in it, or an item that chooses `id`.
+struct MenuFacts {
+	const string id;
+	const string label;
+	const string shortcut;
+	const PlatformMenuPeer? submenu;
+	const bool isSeparator;
+}
+
+/// The rows for a menu, which are made before the menu shows them.
+class PlatformMenuItems {
+	const Vector<MenuFacts> rows = [];
+
+	void addSeparator() {
+		self.rows.push(MenuFacts("", "", "", null, true));
+	}
+
+	void addItem(string id, string label, string shortcut, PlatformMenuPeer? submenu) {
+		self.rows.push(MenuFacts(id, label, gtkShortcut(shortcut), submenu, false));
+	}
+}
+
+/// A menu as GTK shows it now: its rows, and an action for each that can be chosen.
+class ShownMenu {
+	const GtkObject model;
+	const GtkObject actions;
+	private Vector<GtkHandler> handlers = [];
+	/// The name of the action that chooses an id.
+	const Map<string, string> names = Map<string, string>();
+	private GtkObject? popover = null;
+
+	ShownMenu(PlatformMenuPeer menu) {
+		self.model = need(g_menu_new(), "g_menu_new");
+		self.actions = need(g_simple_action_group_new(), "g_simple_action_group_new");
+		self.add(menu, self.model);
+	}
+
+	/// Adds the rows of `menu` to `model`, with a section for the rows between two lines.
+	private void add(PlatformMenuPeer menu, GtkObject model) {
+		GtkObject section = need(g_menu_new(), "g_menu_new");
+		for row in menu.shown.rows {
+			PlatformMenuPeer? submenu = row.submenu;
+			if (row.isSeparator) {
+				g_menu_append_section(model, section);
+				section = need(g_menu_new(), "g_menu_new");
+			} else if (submenu != null) {
+				GtkObject inner = need(g_menu_new(), "g_menu_new");
+				self.add(submenu, inner);
+				g_menu_append_submenu(section, ShownMenu.escaped(row.label), inner);
+			} else {
+				g_menu_append_item(section, self.itemOf(menu, row));
+			}
+		}
+		g_menu_append_section(model, section);
+	}
+
+	/// GTK takes a single line below for the mark of a key.
+	private static string escaped(string label) {
+		return label.replaceAll("_", "__");
+	}
+
+	private GtkObject itemOf(PlatformMenuPeer menu, MenuFacts row) {
+		string name = f"row{self.names.length}";
+		self.names[row.id] = name;
+		var (canRun, isOn) = menu.stateOf(row.id);
+		// Only a row that is on has a state, or GTK would draw an empty box beside every other one.
+		GtkVariant? state = isOn ? g_variant_new_boolean(1) : null;
+		GtkObject action = need(state != null ? g_simple_action_new_stateful(name, state) : g_simple_action_new(name), "g_simple_action_new");
+		g_simple_action_set_enabled(action, canRun ? 1 : 0);
+		string id = row.id;
+		self.handlers.push(GtkHandler.tell(action, "activate", () => {
+			@weak(menu)?.choose(id);
+		}));
+		g_action_map_add_action(self.actions, action);
+		GtkObject item = need(g_menu_item_new(ShownMenu.escaped(row.label), f"menu.{name}"), "g_menu_item_new");
+		GtkVariant? keys = row.shortcut.isEmpty ? null : g_variant_new_string(row.shortcut);
+		if (keys != null) {
+			g_menu_item_set_attribute_value(item, "accel", keys);
+		}
+		return item;
+	}
+
+	/// Opens over `parent`, at the place `at` in it.
+	void open(GtkObject parent, Rect at) {
+		GtkObject popover = need(gtk_popover_menu_new_from_model(self.model), "gtk_popover_menu_new_from_model");
+		self.popover = popover;
+		gtk_widget_insert_action_group(popover, "menu", self.actions);
+		gtk_widget_set_parent(popover, parent);
+		gtk_popover_set_pointing_to(popover, GdkRectangle(i32(at.x), i32(at.y), i32(Math.max(1.0, at.width)), i32(Math.max(1.0, at.height))));
+		gtk_popover_popup(popover);
+	}
+
+	@closes @noThrow void close() {
+		for handler in self.handlers {
+			handler.close();
+		}
+		self.handlers.clear();
+		GtkObject? popover = self.popover;
+		self.popover = null;
+		if (popover != null) {
+			try {
+				gtk_popover_popdown(popover);
+				gtk_widget_unparent(popover);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// A menu of GTK.
+class PlatformMenuPeer {
+	string title;
+	private @ui Function<void(string)>? invoke;
+	private @ui Function<(bool, bool)(string)>? states;
+	/// What runs before the menu opens, and can give it other rows.
+	@ui Function<void()>? onUpdate = null;
+	PlatformMenuItems shown = PlatformMenuItems();
+	/// What GTK showed the last time. It stays until the menu opens again, since GTK runs an action after its menu has closed.
+	private ShownMenu? last = null;
+
+	PlatformMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		self.title = title;
+		self.invoke = onInvoke;
+		self.states = stateOf;
+	}
+
+	i64 nativeItemCount { get => self.shown.rows.length; }
+
+	/// Rows for this menu, with none in them yet.
+	PlatformMenuItems newItems() {
+		return PlatformMenuItems();
+	}
+
+	/// Shows `items` in place of the ones that are in the menu, the next time it opens.
+	void show(PlatformMenuItems items) {
+		self.shown = items;
+	}
+
+	bool isSeparatorAt(i64 index) {
+		return index >= 0 && index < self.shown.rows.length && self.shown.rows[index].isSeparator;
+	}
+
+	/// Whether the row `id` can be chosen now, and whether it's on.
+	(bool, bool) stateOf(string id) {
+		@ui Function<(bool, bool)(string)>? states = self.states;
+		return states == null ? (false, false) : states(id);
+	}
+
+	void choose(string id) {
+		@ui Function<void(string)>? invoke = self.invoke;
+		if (invoke != null) {
+			invoke(id);
+		}
+	}
+
+	private ShownMenu make() {
+		ShownMenu made = ShownMenu(self);
+		self.last?.close();
+		self.last = made;
+		return made;
+	}
+
+	/// Opens the menu over `parent`, at the place `at` in it. False for a menu without rows.
+	bool openAt(GtkObject parent, Rect at) {
+		@ui Function<void()>? update = self.onUpdate;
+		if (update != null) {
+			update();
+		}
+		if (self.shown.rows.isEmpty) {
+			return false;
+		}
+		self.make().open(parent, at);
+		return true;
+	}
+
+	bool triggerNativeItem(string id) {
+		bool isHere = false;
+		for row in self.shown.rows {
+			isHere = isHere || !id.isEmpty && row.submenu == null && row.id == id;
+		}
+		if (!isHere || self.invoke == null) {
+			return false;
+		}
+		if (!Gtk.isOpen) {
+			self.choose(id);
+			return true;
+		}
+		ShownMenu made = self.make();
+		string? name = made.names[id];
+		if (name != null) {
+			g_action_group_activate_action(made.actions, name);
+		}
+		return name != null;
+	}
+
+	/// Shows this menu behind a button in the header bar of the window, where GNOME's apps have theirs.
+	void installAsMainMenu() {
+		if (Gtk.isOpen) {
+			GtkWindow.setMainMenu((button) => {
+				@weak(self)?.openAt(button, Rect(0.0, 0.0, f64(gtk_widget_get_width(button)), f64(gtk_widget_get_height(button))));
+			});
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.invoke = null;
+		self.states = null;
+		self.onUpdate = null;
+		self.last?.close();
+		self.last = null;
+	}
+}
+
+/// A file dialog with these settings, which isn't shown yet. GTK shows the one of the desktop's portal where there is one.
+GtkObject makeFileDialog(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+	GtkObject dialog = need(gtk_file_dialog_new(), "gtk_file_dialog_new");
+	if (!title.isEmpty) {
+		gtk_file_dialog_set_title(dialog, title);
+	}
+	if (!defaultFileName.isEmpty) {
+		gtk_file_dialog_set_initial_name(dialog, defaultFileName);
+	}
+	if (!initialDir.isEmpty) {
+		gtk_file_dialog_set_initial_folder(dialog, need(g_file_new_for_path(initialDir), "g_file_new_for_path"));
+	}
+	if (!allowedExtensions.isEmpty) {
+		GtkObject filter = need(gtk_file_filter_new(), "gtk_file_filter_new");
+		Vector<string> names = [];
+		for extension in allowedExtensions {
+			gtk_file_filter_add_suffix(filter, extension);
+			names.push(f"*.{extension}");
+		}
+		gtk_file_filter_set_name(filter, names.join(", "));
+		GtkObject filters = need(g_list_store_new(gtk_file_filter_get_type()), "g_list_store_new");
+		g_list_store_append(filters, filter);
+		gtk_file_dialog_set_filters(dialog, filters);
+	}
+	return dialog;
+}
+
+/// The path of a file that a dialog gave, or nothing for one that this computer can't open by a path.
+void addPath(Vector<string> paths, GtkObject? file) {
+	GtkText? path = file == null ? null : g_file_get_path(file);
+	if (path != null) {
+		paths.push(path.readCStringAt(0, MOST_TEXT));
+	}
+}
+
+Vector<string> pathsOf(GtkObject? files) {
+	Vector<string> paths = [];
+	if (files != null) {
+		for (u32 i = 0; i < g_list_model_get_n_items(files); i += 1) {
+			addPath(paths, g_list_model_get_object(files, i));
+		}
+	}
+	return paths;
+}
+
+Vector<string> pathOf(GtkObject? file) {
+	Vector<string> paths = [];
+	addPath(paths, file);
+	return paths;
+}
+
+void needGtk() {
+	if (!Gtk.isOpen) {
+		throw PlatformError(NO_FILE_DIALOG, -1);
+	}
+}
+
+/// GTK asks for files or for folders, and not for both at once. Then files can be chosen.
+void platformAskOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
+	needGtk();
+	GtkObject dialog = makeFileDialog(title, canChooseFiles ? allowedExtensions : [], defaultFileName, initialDir);
+	GtkObject? parent = GtkWindow.front;
+	if (canChooseFiles && allowsMultiple) {
+		gtk_file_dialog_open_multiple(PendingAnswers.add((result) => {
+			answer(pathsOf(gtk_file_dialog_open_multiple_finish(dialog, result)));
+		}), dialog, parent);
+	} else if (canChooseFiles) {
+		gtk_file_dialog_open(PendingAnswers.add((result) => {
+			answer(pathOf(gtk_file_dialog_open_finish(dialog, result)));
+		}), dialog, parent);
+	} else if (allowsMultiple) {
+		gtk_file_dialog_select_multiple_folders(PendingAnswers.add((result) => {
+			answer(pathsOf(gtk_file_dialog_select_multiple_folders_finish(dialog, result)));
+		}), dialog, parent);
+	} else {
+		gtk_file_dialog_select_folder(PendingAnswers.add((result) => {
+			answer(pathOf(gtk_file_dialog_select_folder_finish(dialog, result)));
+		}), dialog, parent);
+	}
+}
+
+void platformAskSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
+	needGtk();
+	GtkObject dialog = makeFileDialog(title, allowedExtensions, defaultFileName, initialDir);
+	gtk_file_dialog_save(PendingAnswers.add((result) => {
+		answer(pathOf(gtk_file_dialog_save_finish(dialog, result)));
+	}), dialog, GtkWindow.front);
+}
+
+/// Makes a dialog without showing it. GTK has nothing to read its settings back with but its title.
+(bool, Vector<string>) platformProbeOpen(string title, bool canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+	if (!Gtk.isOpen) {
+		return (false, Vector<string>());
+	}
+	GtkObject dialog = makeFileDialog(title, canChooseFiles ? allowedExtensions : [], defaultFileName, initialDir);
+	return (true, [gtk_file_dialog_get_title(dialog) || ""]);
+}
+
+(bool, string?) platformProbeSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+	if (!Gtk.isOpen) {
+		return (false, null);
+	}
+	string? name = gtk_file_dialog_get_initial_name(makeFileDialog(title, allowedExtensions, defaultFileName, initialDir));
+	return ((name || "") == defaultFileName, name);
+}
+
+/// An icon in the panel, which keeps its settings and shows nothing: GNOME has none, and other desktops speak D-Bus for it.
+class PlatformTrayPeer {
+	string nativeTitle;
+	string nativeTooltip;
+	private string icon;
+	bool hasNativeMenu = false;
+
+	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
+		self.nativeTitle = title;
+		self.nativeTooltip = tooltip;
+		self.icon = symbolIcon;
+	}
+
+	bool hasNativeIcon { get => !self.icon.isEmpty; }
+
+	void setTitle(string title) {
+		self.nativeTitle = title;
+	}
+
+	void setTooltip(string tooltip) {
+		self.nativeTooltip = tooltip;
+	}
+
+	void setSymbolIcon(string name) {
+		self.icon = name;
+	}
+
+	void setMenu(PlatformMenuPeer? menu) {
+		self.hasNativeMenu = menu != null;
+	}
+
+	@closes @noThrow void close() {}
+}

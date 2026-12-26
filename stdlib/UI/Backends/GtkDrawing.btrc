@@ -1,0 +1,308 @@
+//! GtkDrawing: shows the shapes of a canvas, and pictures, in the widgets of GTK.
+//!
+//! The shapes become a `GtkSnapshot`, a list of what to draw, which GTK's renderer draws with the GPU for the pixels of the display.
+//! It's made again only when the shapes, the size or the colors change, and not when the view moves.
+
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image, PixelFormat};
+import Library.UI.Backends.{GtkLibrary, GtkText};
+import Library.UI.RawGtk;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{Canvas, ImageFit};
+
+/// `color` as GTK takes it.
+GdkRGBA rgbaOf(Color color) {
+	return GdkRGBA(f32(color.r) / 255.0, f32(color.g) / 255.0, f32(color.b) / 255.0, f32(color.a) / 255.0);
+}
+
+graphene_rect_t rectOf(Rect area) {
+	return graphene_rect_t(graphene_point_t(f32(area.x), f32(area.y)), graphene_size_t(f32(area.width), f32(area.height)));
+}
+
+GskRoundedRect roundedOf(Rect area, f64 radius) {
+	f32 round = f32(Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5));
+	return GskRoundedRect(rectOf(area), [graphene_size_t(round, round); 4]);
+}
+
+/// A copy of `image` for the GPU.
+GtkObject textureOf(Image image) {
+	Image pixels = image.format == PixelFormat.RGBA8 ? image : image.toFormat(PixelFormat.RGBA8);
+	GtkBytes? bytes = g_bytes_new(pixels.bytes);
+	if (bytes == null) {
+		throw PlatformError("g_bytes_new", detail = "GLib gave none");
+	}
+	return need(gdk_memory_texture_new(i32(pixels.width), i32(pixels.height), code(GDK_MEMORY_R8G8B8A8()), bytes, u64(pixels.strideBytes)), "gdk_memory_texture_new");
+}
+
+/// A text of a canvas that Pango has set.
+struct CanvasText {
+	const string text;
+	const Font font;
+	const GtkObject layout;
+	const f64 height;
+}
+
+/// A picture of a canvas that the GPU has.
+struct CanvasTexture {
+	const Image picture;
+	const GtkObject texture;
+}
+
+/// How far ahead `KeptShapes` looks for something that was there the last time.
+const i64 MOST_SKIPPED = 8;
+
+/// What the last drawing made, in the order of its shapes, so that the next one makes only what is new. A drawing that starts a
+/// few shapes later or earlier than the last, as one that scrolls does, still finds the others.
+class KeptShapes<T> {
+	private Vector<T> last = [];
+	private Vector<T> now = [];
+	private i64 place = 0;
+
+	/// What the last drawing has for which `isSame` is true, or null.
+	T? find(@ui Function<bool(T)> isSame) {
+		i64 end = Math.min(self.last.length, self.place + MOST_SKIPPED);
+		for (i64 i = self.place; i < end; i += 1) {
+			T kept = self.last[i];
+			if (isSame(kept)) {
+				self.place = i + 1;
+				self.now.push(kept);
+				return kept;
+			}
+		}
+		return null;
+	}
+
+	T add(T made) {
+		self.now.push(made);
+		return made;
+	}
+
+	/// Ends a drawing, and lets go of what it didn't use.
+	void finish() {
+		Vector<T> before = self.last;
+		self.last = self.now;
+		self.now = before;
+		self.now.clear();
+		self.place = 0;
+	}
+}
+
+/// What a canvas or an image shows, in a `GtkPicture` that is as large as the node.
+class GtkDrawing {
+	const GtkObject widget;
+	private Canvas? canvas = null;
+	private Image? image = null;
+	private GtkObject? texture = null;
+	private ImageFit fit = ImageFit.Stretch;
+	private const KeptShapes<CanvasText> texts = KeptShapes<CanvasText>();
+	private const KeptShapes<CanvasTexture> textures = KeptShapes<CanvasTexture>();
+	private Size size = Size();
+	private f64 scale = 1.0;
+	private ThemeMode theme;
+	/// Whether what is shown is older than what it has to show.
+	private bool isOld = false;
+
+	GtkDrawing(ThemeMode theme) {
+		self.theme = theme;
+		self.widget = need(gtk_picture_new(), "gtk_picture_new");
+		gtk_picture_set_content_fit(self.widget, code(GTK_CONTENT_FIT_FILL()));
+		gtk_picture_set_can_shrink(self.widget, 1);
+		// Else a picture with fractions of a point would be drawn over the edge.
+		gtk_widget_set_overflow(self.widget, code(GTK_OVERFLOW_HIDDEN()));
+	}
+
+	bool hasPicture { get => self.texture != null; }
+
+	/// Shows `image` behind the shapes of `canvas`. Either can be null.
+	void show(Image? image, ImageFit fit, Canvas? canvas) {
+		if (image !== self.image) {
+			self.image = image;
+			self.texture = image != null ? textureOf(image) : null;
+		}
+		self.fit = fit;
+		self.canvas = canvas;
+		self.isOld = true;
+		self.draw();
+	}
+
+	void place(Size size, f64 scale) {
+		if (size != self.size || scale != self.scale) {
+			self.size = size;
+			self.scale = scale;
+			self.isOld = true;
+		}
+		self.draw();
+	}
+
+	void setTheme(ThemeMode theme) {
+		self.theme = theme;
+		self.isOld = self.isOld || self.canvas != null;
+		self.draw();
+	}
+
+	private void draw() {
+		if (!self.isOld || self.size.isEmpty) {
+			return;
+		}
+		self.isOld = false;
+		GtkObject into = need(gtk_snapshot_new(), "gtk_snapshot_new");
+		graphene_size_t size = graphene_size_t(f32(self.size.width), f32(self.size.height));
+		gtk_snapshot_push_clip(into, rectOf(Rect(0.0, 0.0, self.size.width, self.size.height)));
+		GtkObject? texture = self.texture;
+		Image? image = self.image;
+		if (texture != null && image != null) {
+			Rect at = placeImage(Size(f64(image.width), f64(image.height)), self.size, self.fit, self.scale);
+			if (!at.isEmpty) {
+				gtk_snapshot_append_scaled_texture(into, texture, code(self.fit == ImageFit.Pixels ? GSK_SCALING_FILTER_NEAREST() : GSK_SCALING_FILTER_TRILINEAR()), rectOf(at));
+			}
+		}
+		Canvas? canvas = self.canvas;
+		if (canvas != null) {
+			try {
+				self.drawShapes(into, canvas);
+			} finally {
+				self.texts.finish();
+				self.textures.finish();
+			}
+		}
+		gtk_snapshot_pop(into);
+		gtk_picture_set_paintable(self.widget, gtk_snapshot_free_to_paintable(into, size));
+	}
+
+	private void drawShapes(GtkObject into, Canvas canvas) {
+		for shape in canvas.shapes {
+			Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+			if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+				continue;
+			}
+			GdkRGBA ink = rgbaOf(themeColor(self.theme, shape.ink));
+			switch (shape.kind) {
+				case ShapeKind.Box:
+					GtkDrawing.box(into, area, shape.radius, ink);
+				case ShapeKind.Outline:
+					GtkDrawing.outline(into, area, shape.radius, shape.width, ink);
+				case ShapeKind.Line:
+					GtkDrawing.line(into, shape.from, shape.to, shape.width, ink);
+				case ShapeKind.Text:
+					self.text(into, canvas.texts[shape.content], shape.font, area, ink);
+				case ShapeKind.Picture:
+					self.picture(into, canvas.pictures[shape.content], area);
+				case ShapeKind.Wave:
+					self.wave(into, canvas.waves[shape.content], area, ink);
+			}
+		}
+	}
+
+	private static void box(GtkObject into, Rect area, f64 radius, GdkRGBA ink) {
+		if (area.isEmpty) {
+			return;
+		}
+		if (radius > 0.0) {
+			gtk_snapshot_push_rounded_clip(into, roundedOf(area, radius));
+		}
+		gtk_snapshot_append_color(into, ink, rectOf(area));
+		if (radius > 0.0) {
+			gtk_snapshot_pop(into);
+		}
+	}
+
+	private static void stroke(GtkObject into, GtkPathBuilder builder, f64 width, GdkRGBA ink) {
+		GtkPath? path = gsk_path_builder_to_path(builder);
+		GtkStroke? stroke = gsk_stroke_new(f32(width));
+		if (path != null && stroke != null) {
+			gtk_snapshot_append_stroke(into, path, stroke, ink);
+		}
+	}
+
+	private static GtkPathBuilder newPath() {
+		GtkPathBuilder? builder = gsk_path_builder_new();
+		if (builder == null) {
+			throw PlatformError("gsk_path_builder_new", detail = "GTK gave none");
+		}
+		return builder;
+	}
+
+	/// Draws the outline of a box inside of it. GTK draws half of a line on each side of the path.
+	private static void outline(GtkObject into, Rect area, f64 radius, f64 width, GdkRGBA ink) {
+		if (!(width > 0.0) || area.isEmpty) {
+			return;
+		}
+		if (width * 2.0 >= Math.min(area.width, area.height)) {
+			GtkDrawing.box(into, area, radius, ink);
+			return;
+		}
+		if (radius <= 0.0) {
+			// Four boxes, which the GPU fills without a path.
+			gtk_snapshot_append_color(into, ink, rectOf(Rect(area.x, area.y, area.width, width)));
+			gtk_snapshot_append_color(into, ink, rectOf(Rect(area.x, area.bottom - width, area.width, width)));
+			gtk_snapshot_append_color(into, ink, rectOf(Rect(area.x, area.y + width, width, area.height - 2.0 * width)));
+			gtk_snapshot_append_color(into, ink, rectOf(Rect(area.right - width, area.y + width, width, area.height - 2.0 * width)));
+			return;
+		}
+		GtkPathBuilder builder = GtkDrawing.newPath();
+		Rect middle = Rect(area.x + width * 0.5, area.y + width * 0.5, area.width - width, area.height - width);
+		gsk_path_builder_add_rounded_rect(builder, roundedOf(middle, radius - width * 0.5));
+		GtkDrawing.stroke(into, builder, width, ink);
+	}
+
+	private static void line(GtkObject into, Point from, Point to, f64 width, GdkRGBA ink) {
+		if (!(width > 0.0)) {
+			return;
+		}
+		if (from.x == to.x || from.y == to.y) {
+			f64 half = width * 0.5;
+			bool isDown = from.x == to.x;
+			Rect area = isDown ? Rect(from.x - half, Math.min(from.y, to.y), width, Math.abs(to.y - from.y)) : Rect(Math.min(from.x, to.x), from.y - half, Math.abs(to.x - from.x), width);
+			gtk_snapshot_append_color(into, ink, rectOf(area));
+			return;
+		}
+		GtkPathBuilder builder = GtkDrawing.newPath();
+		gsk_path_builder_move_to(builder, f32(from.x), f32(from.y));
+		gsk_path_builder_line_to(builder, f32(to.x), f32(to.y));
+		GtkDrawing.stroke(into, builder, width, ink);
+	}
+
+	/// Writes `text` in the middle of the height of `area`, which cuts it off.
+	private void text(GtkObject into, string text, Font font, Rect area, GdkRGBA ink) {
+		if (area.isEmpty || text.isEmpty) {
+			return;
+		}
+		CanvasText? known = self.texts.find((kept) => kept.font == font && kept.text == text);
+		CanvasText line = known || self.texts.add(self.setLine(text, font));
+		gtk_snapshot_save(into);
+		gtk_snapshot_push_clip(into, rectOf(area));
+		gtk_snapshot_translate(into, graphene_point_t(f32(area.x), f32(area.y + (area.height - line.height) * 0.5)));
+		gtk_snapshot_append_layout(into, line.layout, ink);
+		gtk_snapshot_pop(into);
+		gtk_snapshot_restore(into);
+	}
+
+	private CanvasText setLine(string text, Font font) {
+		GtkObject layout = setText(self.widget, text, fontScale(typeScaleSize(font)));
+		pango_layout_set_single_paragraph_mode(layout, 1);
+		var (_width, height) = sizeOf(layout);
+		return CanvasText(text, font, layout, height);
+	}
+
+	private void picture(GtkObject into, Image picture, Rect area) {
+		if (area.isEmpty) {
+			return;
+		}
+		CanvasTexture? known = self.textures.find((kept) => kept.picture === picture);
+		CanvasTexture shown = known || self.textures.add(CanvasTexture(picture, textureOf(picture)));
+		gtk_snapshot_append_scaled_texture(into, shown.texture, code(GSK_SCALING_FILTER_TRILINEAR()), rectOf(area));
+	}
+
+	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`.
+	private void wave(GtkObject into, const MemoryRange<f32> peaks, Rect area, GdkRGBA ink) {
+		f64 pixel = 1.0 / Math.max(1.0, self.scale);
+		f64 middle = area.y + area.height * 0.5;
+		i64 first = i64(Math.floor(Math.max(0.0, area.x) / pixel));
+		i64 end = i64(Math.ceil(Math.min(self.size.width, area.right) / pixel));
+		for (i64 column = first; column < end; column += 1) {
+			f64 x = f64(column) * pixel;
+			f64 height = waveHeight(peaks, area, x, pixel);
+			gtk_snapshot_append_color(into, ink, rectOf(Rect(x, middle - height * 0.5, pixel, height)));
+		}
+	}
+}

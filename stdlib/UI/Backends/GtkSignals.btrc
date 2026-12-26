@@ -1,0 +1,71 @@
+//! GtkSignals: calls a function of the program when an object of GTK sends a signal.
+
+import Library.UI.RawGtk;
+
+/// How large a `GClosure` is that has no data of its own.
+const u32 CLOSURE_SIZE = 32;
+
+/// What runs when `sender` sends one of its signals. Whoever keeps it closes it.
+///
+/// GObject has one kind of function that can stand in for the handler of every signal. The backend uses only that one, and so
+/// never calls a function as one of another type.
+class GtkHandler {
+	private const GtkObject sender;
+	private const GtkSignal called;
+	private u64 number = 0;
+
+	private GtkHandler(GtkObject sender, @closes GtkSignal called) {
+		self.sender = sender;
+		self.called = called;
+	}
+
+	/// Calls `handle` for each `signal` of `sender`, after GTK's own handler if it `isAfter`. For a signal that asks something,
+	/// such as whether a window may close, true stops what GTK would do.
+	static GtkHandler on(GtkObject sender, string signal, @ui Function<bool()> handle, bool isAfter = false) {
+		GtkSignal called = GtkSignal((_closure, answer, _count, _values, _hint) => {
+			bool isDone = false;
+			try {
+				isDone = handle();
+			} catch (IError ignored) {}
+			try {
+				if (!answer.isNull()) {
+					g_value_set_boolean(answer, isDone ? 1 : 0);
+				}
+			} catch (IError ignored) {}
+		});
+		GtkHandler made = GtkHandler(sender, called);
+		GtkClosure? closure = g_closure_new_simple(CLOSURE_SIZE);
+		if (closure == null) {
+			throw PlatformError("g_closure_new_simple", detail = "GObject gave none");
+		}
+		answerClosure(called, closure);
+		made.number = g_signal_connect_closure(sender, signal, closure, isAfter ? 1 : 0);
+		if (made.number == 0) {
+			throw PlatformError("g_signal_connect_closure", detail = f"there is no signal '{signal}'");
+		}
+		return made;
+	}
+
+	/// Calls `handle` for each `signal` that asks nothing.
+	static GtkHandler tell(GtkObject sender, string signal, @ui Function<void()> handle, bool isAfter = false) {
+		return GtkHandler.on(sender, signal, () => {
+			handle();
+			return false;
+		}, isAfter);
+	}
+
+	@closes @noThrow void close() {
+		u64 number = self.number;
+		self.number = 0;
+		if (number != 0) {
+			try {
+				g_signal_handler_disconnect(self.sender, number);
+			} catch (IError ignored) {}
+		}
+		self.called.close();
+	}
+
+	~GtkHandler() {
+		self.close();
+	}
+}

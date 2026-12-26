@@ -1,0 +1,191 @@
+//! GtkLooks: the style sheets that the backend adds to GTK's or libadwaita's own.
+//!
+//! One sheet makes the controls as high as the layout has them, and gives containers the colors of their material. A node with a
+//! color, a border or round corners of its own gets a class, which all nodes that look the same share.
+
+import Library.Image.Color;
+import Library.UI.Backends.GtkLibrary;
+import Library.UI.ControlCatalog;
+import Library.UI.MaterialCatalog;
+import Library.UI.RawGtk;
+import Library.UI.ThemeCatalog;
+
+/// GTK's priority for the style sheet of an app.
+const u32 APP_PRIORITY = 600;
+
+/// The names of the colors, which libadwaita has itself.
+const string PLAIN_COLORS = """
+@define-color sidebar_bg_color shade(@theme_bg_color, 0.96);
+@define-color headerbar_bg_color @theme_bg_color;
+@define-color popover_bg_color @theme_base_color;
+@define-color popover_fg_color @theme_text_color;
+@define-color dialog_bg_color @theme_bg_color;
+@define-color dialog_fg_color @theme_fg_color;
+@define-color warning_bg_color #cd9309;
+@define-color error_bg_color #c01c28;
+""";
+
+/// The layout gives a control 28 points of height, where GTK's own controls take 34.
+const string CONTROL_SHEET = """
+label.btrc { padding: 2px 4px; }
+button.btrc { min-height: 0; min-width: 0; padding: 0 9px; }
+entry.btrc { min-height: 0; padding-top: 0; padding-bottom: 0; }
+dropdown.btrc > button { min-height: 0; padding-top: 0; padding-bottom: 0; }
+scale.btrc { min-height: 0; padding: 4px 8px; }
+switch.btrc { min-height: 0; }
+toggle-group.btrc { min-height: 0; padding: 0; }
+toggle-group.btrc > toggle { min-height: 0; padding-top: 2px; padding-bottom: 2px; }
+.linked.btrc > button { min-height: 0; padding-top: 0; padding-bottom: 0; }
+levelbar.btrc block.normal { background-color: @accent_bg_color; }
+levelbar.btrc block.warning { background-color: @warning_bg_color; }
+levelbar.btrc block.critical { background-color: @error_bg_color; }
+.btrc-sidebar { background-color: @sidebar_bg_color; }
+.btrc-toolbar { background-color: @headerbar_bg_color; }
+.btrc-popover { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05), 0 0 0 1px alpha(black, 0.05); }
+.btrc-sheet { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 15px; box-shadow: 0 3px 9px 1px alpha(black, 0.5), 0 0 0 1px alpha(black, 0.15); }
+.btrc-osd { background-color: alpha(@popover_bg_color, 0.92); color: @popover_fg_color; border-radius: 12px; }
+""";
+
+/// What high contrast adds where GTK has no setting for it: edges around all that a person can use.
+const string CONTRAST_SHEET = """
+button.btrc, entry.btrc, dropdown.btrc > button, toggle-group.btrc, scale.btrc > trough, switch.btrc { box-shadow: inset 0 0 0 1px currentColor; }
+.btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }
+""";
+
+/// The class of a container with `material`, or "" for none.
+string materialClass(ControlKind kind, MaterialKind material) {
+	switch (material) {
+		case MaterialKind.None:
+			return kind == ControlKind.Toolbar ? "btrc-toolbar" : kind == ControlKind.Popover ? "btrc-popover" : kind == ControlKind.Dialog ? "btrc-sheet" : "";
+		case MaterialKind.Sidebar:
+			return "btrc-sidebar";
+		case MaterialKind.Toolbar:
+			return "btrc-toolbar";
+		case MaterialKind.Popover:
+			return "btrc-popover";
+		case MaterialKind.Sheet:
+			return "btrc-sheet";
+		case MaterialKind.HUD:
+			return "btrc-osd";
+		case MaterialKind.Overlay:
+			return "btrc-osd";
+	}
+}
+
+/// `color` as a style sheet writes it.
+string cssColor(Color color) {
+	return f"rgba({color.r},{color.g},{color.b},{f64(color.a) / 255.0})";
+}
+
+/// What a node has besides the look of its kind.
+struct Look {
+	const Color? background = null;
+	const Color? border = null;
+	const f64 borderWidth = 0.0;
+	const f64 radius = 0.0;
+	const Color? text = null;
+
+	bool isPlain { get => self.background == null && self.border == null && self.text == null && self.radius <= 0.0; }
+
+	/// The rules of the look, which also name it.
+	string rules() {
+		string rules = "";
+		Color? background = self.background;
+		if (background != null) {
+			rules = f"background: {cssColor(background)};";
+		}
+		Color? border = self.border;
+		if (border != null && self.borderWidth > 0.0) {
+			rules = f"{rules}border: {self.borderWidth}px solid {cssColor(border)};";
+		}
+		Color? text = self.text;
+		if (text != null) {
+			rules = f"{rules}color: {cssColor(text)};";
+		}
+		return self.radius > 0.0 ? f"{rules}border-radius: {self.radius}px;" : rules;
+	}
+}
+
+/// A look that nodes have now, and how many.
+class SharedLook {
+	const string name;
+	const string rules;
+	const GtkObject sheet;
+	i64 users = 0;
+
+	SharedLook(string name, string rules, GtkObject sheet) {
+		self.name = name;
+		self.rules = rules;
+		self.sheet = sheet;
+	}
+}
+
+/// The style sheets of the program's windows.
+class GtkLooks {
+	private const Map<string, SharedLook> looks = Map<string, SharedLook>();
+	private i64 made = 0;
+	private GtkObject? contrast = null;
+
+	GtkLooks() {
+		if (!Gtk.hasAdwaita) {
+			GtkLooks.add(PLAIN_COLORS);
+		}
+		GtkLooks.add(CONTROL_SHEET);
+	}
+
+	private static GtkObject add(string rules) {
+		GtkObject sheet = need(gtk_css_provider_new(), "gtk_css_provider_new");
+		gtk_css_provider_load_from_string(sheet, rules);
+		gtk_style_context_add_provider_for_display(Gtk.display(), sheet, APP_PRIORITY);
+		return sheet;
+	}
+
+	/// The class of `look`, for one more node. Null for a look that has nothing of its own.
+	SharedLook? take(Look look) {
+		if (look.isPlain) {
+			return null;
+		}
+		string rules = look.rules();
+		SharedLook? known = self.looks[rules];
+		if (known == null) {
+			self.made += 1;
+			string name = f"btrc-look-{self.made}";
+			known = SharedLook(name, rules, GtkLooks.add(f".{name}, .{name}:hover, .{name}:active \{ {rules} \}"));
+			self.looks[rules] = known;
+		}
+		known.users += 1;
+		return known;
+	}
+
+	/// One node less has `look`. A look without any goes, so that colors that change all the time don't add up.
+	void drop(SharedLook look) {
+		look.users -= 1;
+		if (look.users == 0) {
+			self.looks.remove(look.rules);
+			gtk_style_context_remove_provider_for_display(Gtk.display(), look.sheet);
+		}
+	}
+
+	/// Shows the program light, dark or with a high contrast, whatever the system's own setting is.
+	void setTheme(ThemeMode mode) {
+		bool isDark = mode != ThemeMode.Light;
+		bool isStrong = mode == ThemeMode.HighContrast;
+		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
+		if (Gtk.isAtLeast(GTK_CONTRAST_MINOR)) {
+			g_object_set_number(settings, "gtk-interface-contrast", code(isStrong ? GTK_INTERFACE_CONTRAST_MORE() : GTK_INTERFACE_CONTRAST_NO_PREFERENCE()));
+		}
+		if (Gtk.hasAdwaita) {
+			GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
+			adw_style_manager_set_color_scheme(manager, code(isDark ? ADW_COLOR_SCHEME_FORCE_DARK() : ADW_COLOR_SCHEME_FORCE_LIGHT()));
+		} else if (Gtk.isAtLeast(GTK_CONTRAST_MINOR)) {
+			g_object_set_number(settings, "gtk-interface-color-scheme", code(isDark ? GTK_INTERFACE_COLOR_SCHEME_DARK() : GTK_INTERFACE_COLOR_SCHEME_LIGHT()));
+		} else {
+			g_object_set_flag(settings, "gtk-application-prefer-dark-theme", isDark ? 1 : 0);
+		}
+		GtkObject? before = self.contrast;
+		self.contrast = isStrong ? before || GtkLooks.add(CONTRAST_SHEET) : null;
+		if (before != null && !isStrong) {
+			gtk_style_context_remove_provider_for_display(Gtk.display(), before);
+		}
+	}
+}
