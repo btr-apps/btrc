@@ -8,18 +8,30 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 from btrc.build import build
-from tests.test_audio_graph import manifest
+
+from tests.test_audio_graph import ROOT, manifest
 from tests.test_system_dbus import private_bus
 
 STORE = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(STORE.cleanup)
+
+
+def png(width: int, height: int) -> bytes:
+    """A red picture."""
+    def part(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + part(
+        b"IDAT", zlib.compress((b"\0" + b"\xff\0\0" * width) * height)) + part(b"IEND", b"")
+
 
 APP = """import Library.Audio.NowPlaying.{NowPlaying, NowPlayingSystem, Track};
 import Library.Audio.Playback;
@@ -229,6 +241,49 @@ void main() {
 """, {"DBUS_SESSION_BUS_ADDRESS": address, "XDG_RUNTIME_DIR": raw})
         self.assertEqual(lines, ["false", "So What Paused at 0 next true back false", "as Kind of Blue 562000000",
                                  "Blue in Green Paused at 0 next false back true", "true"])
+
+
+
+@unittest.skipUnless(sys.platform == "darwin", "MediaPlayer.framework is Apple's")
+class CoverTests(unittest.TestCase):
+    def test_the_system_gets_the_picture_of_a_track_as_often_as_it_asks(self):
+        """Nothing goes to Control Center: the program asks the object that the system would get."""
+        with tempfile.TemporaryDirectory() as raw:
+            package = Path(raw) / "Audio" / "NowPlaying"
+            shutil.copytree(ROOT / "stdlib" / "Audio", package.parent, ignore=shutil.ignore_patterns("build"))
+            for file, old, new in (
+                    (package / "btrc.toml", ', "Library.Audio.NowPlaying.Apple"', ""),
+                    (package / "Apple" / "btrc.toml", '"MPMediaItemArtwork.alloc", ', '"MPMediaItemArtwork.alloc", "MPMediaItemArtwork.imageWithSize:", ')):
+                text = file.read_text()
+                self.assertEqual(text.count(old), 1, old)
+                file.write_text(text.replace(old, new))
+            with open(package / "btrc.toml", "a") as own:
+                own.write('\n[dependencies]\n"Library.Audio.NowPlaying.Apple" = { path = "Apple" }\n')
+            (Path(raw) / "cover.png").write_bytes(png(60, 40))
+            (package / "Main.btrc").write_text("""import Library.Audio.NowPlaying.Apple.RawMediaPlayer;
+import Library.Audio.NowPlaying.{AppleCover, PlatformPicture};
+import Library.System.File;
+
+string shown(AppleCover cover) {
+	MediaRef? picture = MPMediaItemArtwork_imageWithSize(cover.artwork, CGSize(30.0, 20.0));
+	return picture == null ? "nothing" : f"{widthOf(picture)} by {heightOf(picture)}";
+}
+
+void main(Vector<string> args) {
+	AppleCover? cover = AppleCover.of(File.readBytes(args[1]));
+	if (cover != null) {
+		Console.print(shown(cover));
+		Console.print(shown(cover));
+	}
+	Console.print(AppleCover.of(null) == null);
+	Console.print(AppleCover.of(File.readBytes(args[2])) == null);
+}
+""")
+            built = build(package, Path(STORE.name), jobs=2)
+            self.assertEqual(built.diagnostics, [], built.diagnostics)
+            done = subprocess.run([built.executable, Path(raw) / "cover.png", package / "btrc.toml"], capture_output=True, text=True, timeout=120)
+            self.assertEqual((done.returncode, done.stderr, done.stdout.splitlines()),
+                             (0, "", ["60.0 by 40.0", "60.0 by 40.0", "true", "true"]))
 
 
 if __name__ == "__main__":

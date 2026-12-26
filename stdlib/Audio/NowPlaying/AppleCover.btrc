@@ -1,0 +1,36 @@
+//! AppleCover: the picture of a track for Control Center, the lock screen and a watch.
+
+import Library.Audio.NowPlaying.Apple.RawMediaPlayer;
+import Library.Audio.NowPlaying.PlatformPicture;
+
+/// The picture of a track. The system asks for it in each size that it shows, on any thread and until it has another track.
+class AppleCover {
+	private const CoverBlock block;
+	const MediaRef artwork;
+
+	private AppleCover(CoverBlock block, MediaRef artwork) {
+		self.block = block;
+		self.artwork = artwork;
+	}
+
+	/// Null for bytes that the system can't read as a picture.
+	static AppleCover? of(const MemoryRange<u8>? bytes) {
+		MediaRef? picture = bytes == null || bytes.isEmpty ? null : pictureOf(bytes);
+		MediaRef? empty = picture == null ? null : MPMediaItemArtwork_alloc();
+		if (picture == null || empty == null) {
+			return null;
+		}
+		// The system makes the picture smaller itself.
+		CoverBlock block = CoverBlock((_size) => picture);
+		MediaRef? artwork = MPMediaItemArtwork_initWithBoundsSize_requestHandler(empty, CGSize(widthOf(picture), heightOf(picture)), block);
+		if (artwork == null) {
+			block.close();
+			return null;
+		}
+		return AppleCover(block, artwork);
+	}
+
+	~AppleCover() {
+		self.block.close();
+	}
+}

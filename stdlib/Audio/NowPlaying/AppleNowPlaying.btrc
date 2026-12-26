@@ -1,7 +1,7 @@
 //! AppleNowPlaying: what plays, in Control Center, on the lock screen and on a watch, and the media keys, through MediaPlayer.framework.
 
 import Library.Audio.NowPlaying.Apple.RawMediaPlayer;
-import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
+import Library.Audio.NowPlaying.{AppleCover, BackgroundPlace, NowPlayingSystem};
 import Library.Core.Concurrency.MainQueue;
 
 /// The keys of the system with what each is for. The system has one center for the whole program.
@@ -83,6 +83,8 @@ class AppleMediaKey {
 class AppleNowPlaying implements IPlayingPlace {
 	private const MediaRef center = here(MPNowPlayingInfoCenter_defaultCenter());
 	private AppleMediaKeys? keys = null;
+	/// The picture of the track that is shown, or null.
+	private AppleCover? cover = null;
 
 	AppleNowPlaying() {}
 
@@ -102,6 +104,8 @@ class AppleNowPlaying implements IPlayingPlace {
 		put(info, MPMediaItemPropertyTitle(), textRef(track.title));
 		put(info, MPMediaItemPropertyArtist(), textRef(track.artist));
 		put(info, MPMediaItemPropertyAlbumTitle(), textRef(track.album));
+		AppleCover? shown = before == null || before.number != track.number ? AppleCover.of(cover) : self.cover;
+		put(info, MPMediaItemPropertyArtwork(), shown == null ? null : shown.artwork);
 		put(info, MPNowPlayingInfoPropertyElapsedPlaybackTime(), NSNumber_numberWithDouble(track.now));
 		put(info, MPNowPlayingInfoPropertyPlaybackRate(), NSNumber_numberWithDouble(track.isPlaying ? 1.0 : 0.0));
 		if (track.duration > 0.0) {
@@ -110,6 +114,7 @@ class AppleNowPlaying implements IPlayingPlace {
 			put(info, MPNowPlayingInfoPropertyIsLiveStream(), NSNumber_numberWithDouble(1.0));
 		}
 		MPNowPlayingInfoCenter_setNowPlayingInfo(self.center, info);
+		self.cover = shown; // Only now, since the system could ask for the one before until then.
 		// iOS knows this from the app's sound. macOS doesn't, and gives the media keys to the app that says that it plays.
 		MPNowPlayingInfoCenter_setPlaybackState(self.center, track.isPlaying ? MPNowPlayingPlaybackStatePlaying() : MPNowPlayingPlaybackStatePaused());
 	}
