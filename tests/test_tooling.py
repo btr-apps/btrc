@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import unittest
@@ -18,6 +19,20 @@ from test_build import HELLO, Workspace  # noqa: E402
 
 
 class ToolingTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "a test can't press Ctrl-C there without a console of its own")
+    def test_a_program_ends_by_itself_after_ctrl_c(self):
+        """Where a program can't take the place of btrc-build, both get the signal, and the status is the program's."""
+        program = ("import sys, time\ntry:\n    print('runs', flush=True)\n    time.sleep(60)\n"
+                   "except KeyboardInterrupt:\n    time.sleep(0.6)\n    sys.exit(7)")
+        # A program in the background ignores the signal, and so does each one that it starts. These don't.
+        starts = ("import signal, sys\nfrom btrc import cli\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
+                  "sys.exit(cli.start([sys.executable, '-c', sys.argv[1]], False))")
+        with subprocess.Popen([sys.executable, "-B", "-c", starts, program], stdout=subprocess.PIPE, start_new_session=True,
+                              env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")}) as started:
+            self.assertEqual(started.stdout.readline(), b"runs\n")
+            os.killpg(started.pid, signal.SIGINT)
+            self.assertEqual(started.wait(20), 7)
+
     def test_check_test_fmt_docs_bundle_watch_and_debug_cli(self):
         import shutil
         ws = Workspace(self)

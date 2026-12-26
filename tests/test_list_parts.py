@@ -9,7 +9,17 @@ from unittest import mock
 
 import test_stdlib_ui
 
-from tests.test_audio_graph import _thread_sanitizer
+from shared_tools import thread_sanitizer
+
+# Makes a thread wait at random items, for up to 2 ms, so that the parts of a list are done in any order.
+PAUSE = """
+@send void pauseAtRandom(i64 number, i64 salt) {
+	u64 mixed = (u64(number) ^ u64(salt)) * 0x9E3779B97F4A7C15;
+	if (mixed >> 52 != 0) { return; }
+	i64 until = Clock.monotonicNanos() + i64((mixed >> 20) % 2000000);
+	while (Clock.monotonicNanos() < until) {}
+}
+"""
 
 FILTERED = """
 import Library.Core.Collections.Handle;
@@ -299,9 +309,10 @@ import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Math.Random;
 import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList};
+import Library.Core.Time.Clock;
 
 const i64 ROOM = 40;
-
+""" + PAUSE + """
 /// Shows rows as UI.items does: it asks for those at its place, and again as long as that is another one.
 class View {
 	public Vector<Handle<i64>> keys = [];
@@ -360,7 +371,8 @@ void main() {
 	Filtered<i64> plain = list.filtered((each) => each % parts.value == 0);
 	Filtered<i64> threads = list.filteredBy(() => {
 		i64 now = parts.value;
-		return (each) => each % now == 0;
+		i64 salt = Clock.monotonicNanos();
+		return (each) => { pauseAtRandom(each, salt); return each % now == 0; };
 	});
 	i64 frames = 0;
 	i64 partial = 0;
@@ -484,9 +496,10 @@ Track makeTrack(Counts counts, i64 number) {
 
 @send i64 numberOfTrack(Track item) { return item.name.length > 20 ? -1 : item.cover.size; }
 
+""" + PAUSE + """
 /// Takes long enough that threads are still in the middle of the list when it changes.
-@send bool isAtLeast(Atomic<i64> looks, i64 number, i64 least) {
-	looks.add(1, MemoryOrder.Relaxed);
+@send bool isAtLeast(Atomic<i64> looks, i64 salt, i64 number, i64 least) {
+	pauseAtRandom(number + looks.add(1, MemoryOrder.Relaxed) * 1000, salt);
 	i64 left = number;
 	for (i64 i = 0; i < 200; i += 1) { left = (left * 7 + i) % 1000003; }
 	return left >= 0 && number % 10 >= least;
@@ -525,16 +538,24 @@ void once(Random random, Counts counts, i64 length) {
 	Atomic<i64> looks = counts.looks;
 	Filtered<KIND> shown = list.filteredBy(() => {
 		i64 now = least.value;
-		return (each) => isAtLeast(looks, numberOfKIND(each), now);
+		i64 salt = Clock.monotonicNanos();
+		return (each) => isAtLeast(looks, salt, numberOfKIND(each), now);
 	});
-	i64 first = 0;
+	// The items that the first one leaves out, so that two filters have the same blocks.
+	Filtered<KIND> others = list.filteredBy(() => {
+		i64 now = least.value;
+		i64 salt = Clock.monotonicNanos();
+		return (each) => !isAtLeast(looks, salt, numberOfKIND(each), now);
+	});
 	Bindings view = Bindings();
-	view.add(() => {
-		IItems<KIND> rows = shown.soFar(first, 40);
-		for (i64 i = first; i < Math.min(rows.length, first + 40); i += 1) {
-			if (numberOfKIND(rows.get(i)) < 0) { throw StateError("no number"); }
-		}
-	});
+	for filter in [shown, others] {
+		view.add(() => {
+			IItems<KIND> rows = filter.soFar(0, 40);
+			for (i64 i = 0; i < Math.min(rows.length, 40); i += 1) {
+				if (numberOfKIND(rows.get(i)) < 0) { throw StateError("no number"); }
+			}
+		});
+	}
 	for (i64 step = random.nextRange(5, 40); step > 0; step -= 1) {
 		bool isRunning = shown.isRunning;
 		if (random.nextRange(0, 4) == 0) {
@@ -554,18 +575,22 @@ void once(Random random, Counts counts, i64 length) {
 		counts.waitForThreads();
 		return;
 	}
-	for (i64 wait = 0; wait < 2000 && shown.isRunning; wait += 1) {
+	for (i64 wait = 0; wait < 2000 && (shown.isRunning || others.isRunning); wait += 1) {
 		MainThread.waitForValues(10000000);
 		view.runChanged();
 	}
 	i64 row = 0;
+	i64 other = 0;
 	for (i64 i = 0; i < list.length; i += 1) {
 		if (numberOfKIND(list[i]) % 10 >= least.value) {
 			if (shown.keyAt(row) != list.keyAt(i)) { throw StateError(f"row {row} is wrong"); }
 			row += 1;
+		} else {
+			if (others.keyAt(other) != list.keyAt(i)) { throw StateError(f"row {other} of the others is wrong"); }
+			other += 1;
 		}
 	}
-	if (row != shown.length) { throw StateError(f"{shown.length} rows, not {row}"); }
+	if (row != shown.length || other != others.length) { throw StateError(f"{shown.length} and {others.length} rows, not {row} and {other}"); }
 	counts.settled += 1;
 }
 
@@ -783,12 +808,9 @@ class ListParts(test_stdlib_ui.UiProgram):
     def test_the_thread_sanitizer_finds_nothing_while_a_list_changes_that_threads_read(self):
         # Linux is what counts here: in an unoptimized program Apple's clang doesn't see that a thread copies a slot of 16 bytes.
         with tempfile.TemporaryDirectory() as raw:
-            compiler = _thread_sanitizer(Path(raw))
-            if compiler is None:
-                self.skipTest("a program with ThreadSanitizer does not build or run here")
             for kind in ("i64", "Track"):
                 code = STRESS.replace("KIND", kind).replace("ROUNDS", "12").replace("LENGTH", "100000")
-                with self.subTest(kind), mock.patch.dict(os.environ, BTRC_CC=compiler), \
+                with self.subTest(kind), thread_sanitizer(self, Path(raw)), \
                         mock.patch.object(type(self), "_store", Path(raw) / "store"):
                     folder, result = self._build_ui_prog(code)
                     with folder:

@@ -11,6 +11,9 @@ const i32 WIN_FIONBIO = -2147195266;
 const i32 WIN_UDP_CONNRESET = -1744830452;
 const i32 WIN_CONNECT_CHECK_MS = 250;
 const i32 WIN_SO_ERROR_BYTES = 4;
+/// The most that one `send` gets. A socket with any room at all takes everything that a call gives it, however much that is and
+/// whether or not the peer reads, so a time limit and an early answer of the peer would come too late.
+const i64 WIN_SEND_BYTES = 262144;
 
 /// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port.
 SOCKADDR_IN6 encodeWinSockAddr(SocketAddr addr) {
@@ -288,7 +291,7 @@ class PlatformRawSocket {
 		if (data.length == 0) {
 			return 0;
 		}
-		const MemoryRange<u8> chunk = data.sliceTo(winSockBytes(data.length));
+		const MemoryRange<u8> chunk = data.sliceTo(Math.min(data.length, WIN_SEND_BYTES));
 		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
 			throw SocketDeadline.timeOut("TCPStream.write");
 		}

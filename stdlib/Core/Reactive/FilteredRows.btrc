@@ -202,6 +202,12 @@ class FilteredRows<T> {
 		return place < 0 ? -1 : Math.clamp(self.rowsBefore(place) - self.begin, 0, self.end - self.begin);
 	}
 
+	/// Whether a view gets all rows.
+	bool isFilled() {
+		self.update(false);
+		return !self.isShort;
+	}
+
 	bool isRunning() {
 		if (Reads.recording != 0) {
 			self.update(false);

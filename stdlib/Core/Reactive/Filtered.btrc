@@ -82,6 +82,9 @@ public interface IFilteredItems<T> {
 	/// Whether there are items left that the newest filter hasn't looked at.
 	bool isRunning { get; }
 
+	/// Whether the view has rows for all of its room, or all that there are. While it hasn't, more of them can come below the last one.
+	bool isFilled { get; }
+
 	/// Where the item with this key is, or the next row after it if the filter has taken it away. Behind the last row that's their
 	/// number, and -1 if the list doesn't have the item any more.
 	i64 placeFrom(Handle<T> key);
@@ -114,6 +117,8 @@ class RowsSoFar<T> implements IItems<T>, IFilteredItems<T> {
 	}
 
 	public bool isRunning { get => self.rows.isRunning(); }
+
+	public bool isFilled { get => self.rows.isFilled(); }
 
 	public i64 placeFrom(Handle<T> key) {
 		return self.rows.placeFrom(key);
