@@ -1,0 +1,168 @@
+//! Moved from test_storage.Containers.
+
+import Library.Core.Memory.SlotPool;
+import Library.Testing.Test;
+
+        class Item { public i64 n; public Item(i64 n) { self.n = n; } }
+
+        struct Holder { public Item item; }
+
+        Item make(i64 n) { return Item(n); }
+
+        i64 use(Item item) { return item.n; }
+
+@test void aConstantCanBeAnObject() {
+	Test.prints(["5", "6", "6!", "6", "2", "7"]);
+	const Item one = make(5);
+	Console.print(one.n);
+	one.n = 6;
+	Console.print(use(one));
+	const string text = f"{one.n}!";
+	Console.print(text);
+	const Holder holder = Holder(one);
+	Console.print(holder.item.n);
+	const Vector<i64> list = [1, 2];
+	Console.print(list.length);
+	const Item? other = make(7);
+	if (other != null) { Console.print(other.n); }
+}
+
+        class Count { public static i64 found = 0; public static bool right = true; public static i64 left = 0; }
+
+        class Node {
+            public SlotPool<Node> peers = SlotPool<Node>(2);
+            i64 id;
+            public Node(i64 id) { self.id = id; Count.left += 1; }
+            ~Node() {
+                Count.left -= 1;
+                try {
+                    Node? taken = self.peers.payloadOf(0); self.peers.releaseSlot(0);
+                    if (taken != null) { Count.found += 1; Count.right = Count.right && taken.id == 3 - self.id; }
+                } catch (IError error) {}
+            }
+        }
+
+        void pair() { Node one = Node(1); Node two = Node(2); { var (slot, turn) = one.peers.acquireSlot(7); one.peers.commit(slot, turn, two); } }
+
+@test void aDestructorFindsWhatItsContainerHas1() {
+	Test.prints(["10 true", "0"]);
+	for (i64 i = 0; i < 10; i += 1) { pair(); }
+	Console.print(f"{Count.found} {Count.right}");
+	Console.print(Count.left);
+}
+
+@test void aListCanBeAddedToItself() {
+	Test.prints(["1 2 3 1 2 3", "0"]);
+	Vector<i64> list = [1, 2, 3];
+	list.extend(list);
+	Console.print(f"{list[0]} {list[1]} {list[2]} {list[3]} {list[4]} {list[5]}");
+	Vector<i64> none = [];
+	none.extend(none);
+	Console.print(none.length);
+}
+
+        struct Spot { public i64 x = 0; }
+
+        class Point {
+            public i64 id;
+            public Spot spot = Spot();
+            public Point? next = null;
+            public Function<i64()>? run = null;
+            public Vector<i64> items = [0];
+            public i64 size { get => self.id; set { self.id = value; } }
+            public Point(i64 id) { self.id = id; }
+            public string text() {
+                return f"{self.id} {self.spot.x + self.items[0]} {self.next != null} {self.run != null}";
+            }
+            ~Point() { try { if (self.id != 5) { Console.print(f"ends {self.text()}"); } } catch (IError error) { } }
+        }
+
+        class Two { public Point a = Point(1); public Point b = Point(2); }
+
+        /// Puts another object in the place of the first one when it ends.
+        class Last {
+            Two two;
+            public Last(Two two) { self.two = two; }
+            ~Last() { self.two.a = self.two.b; }
+        }
+
+        class Swap {
+            public Swap(string name, Function<void(Two)> store) {
+                Two two = Two();
+                Console.print(name);
+                store(two);
+            }
+        }
+
+        Point swapped(Two two) { Last last = Last(two); return Point(5); }
+
+        Function<i64()> runs(Two two) { Last last = Last(two); return () => 5; }
+
+        i64 fails(Two two) { Last last = Last(two); throw Error("no"); }
+
+@test void aStoreGoesToTheObjectThatWasThereBeforeTheValue() {
+	Test.prints([
+		"next", "ends 1 0 true false", "ends 2 0 false false", "run", "ends 1 0 false true", "ends 2 0 false false",
+		"add", "ends 6 0 false false", "ends 2 0 false false", "spot", "ends 1 5 false false", "ends 2 0 false false",
+		"property", "ends 6 0 false false", "ends 2 0 false false", "item", "ends 1 0 false false",
+		"ends 2 0 false false", "throws", "ends 1 0 false false", "ends 2 0 false false", "ends 1 0 true false",
+		"variable: 2 0 false false", "ends 2 0 false false",
+	]);
+	Swap("next", (o) => { o.a.next = swapped(o); });
+	Swap("run", (o) => { o.a.run = runs(o); });
+	Swap("add", (o) => { o.a.id += swapped(o).id; });
+	Swap("spot", (o) => { o.a.spot.x += swapped(o).id; });
+	Swap("property", (o) => { o.a.size += swapped(o).id; });
+	Swap("item", (o) => { o.a.items[0] += swapped(o).id; });
+	Swap("throws", (o) => { try { o.a.id += fails(o); } catch (Error e) { } });
+	Point one = Point(1);
+	Function<Point()> change = () => { one = Point(2); return Point(5); };
+	one.next = change();
+	Console.print(f"variable: {one.text()}");
+}
+
+        class Ring {
+            public Ring? next = null;
+            i64 id;
+            public Ring(i64 id) { self.id = id; }
+            ~Ring() { Console.print(self.id); }
+        }
+
+        void leave(i64 id) { Ring ring = Ring(id); }
+
+@test void anObjectEndsWhereItsLastReferenceGoes() {
+	Test.prints(["2", "released", "1", "made", "4", "true", "3"]);
+	Ring ring = Ring(1);
+	leave(2);
+	Console.print("released");
+	ring = Ring(3);
+	Console.print("made");
+	leave(4);
+	Function<bool()> get = () => ring.next == null;
+	Console.print(get());
+}
+
+        struct Slip {
+            public i64 n = 0;
+            public i64 size { get => self.n; set { self.n = value; } }
+            public Outer from { get => Outer(); set { value.a = Inner(4); self.n = 14; } }
+            @mut public void change(Outer o, Inner other) { o.a = other; self.n = 7; }
+            public i64 other(Outer o) { o.a = Inner(3); return 5; }
+        }
+
+        class Inner {
+            public i64 id;
+            public Slip slip = Slip();
+            public Inner(i64 id) { self.id = id; }
+            ~Inner() { Console.print(self.slip.n + self.id * 100); }
+        }
+
+        class Outer { public Inner a = Inner(1); }
+
+@test void anObjectLastsWhileAMethodChangesAStructInIt() {
+	Test.prints(["107", "2 0", "205", "500", "3 0", "314", "4 0", "400"]);
+	Outer o = Outer();
+	o.a.slip.change(o, Inner(2)); Console.print(f"{o.a.id} {o.a.slip.n}");
+	o.a.slip.size = Inner(5).slip.other(o); Console.print(f"{o.a.id} {o.a.slip.n}");
+	o.a.slip.from = o; Console.print(f"{o.a.id} {o.a.slip.n}");
+}

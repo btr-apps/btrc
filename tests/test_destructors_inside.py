@@ -335,6 +335,7 @@ bool moves(i64 what, i64 at) {
 		Places.wrong += 1;
 		Console.print(f"frame, change {what} at {at}: wrong");
 	}
+	window.backend.inside = () => {}; // its function has the window
 	return wasCalled;
 }
 /// Adds or destroys nodes, and fails at one of the calls.

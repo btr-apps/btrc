@@ -1,0 +1,10 @@
+//! Moved from test_tuples.Tuples.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+/// Deferred variadic tuple mismatch reports "a tuple", not internal pack variable names.
+void tupleErrors9() {
+	i64 x = (i64(1), 2, 3); // 10: error E0103: expected i64, found a tuple
+}

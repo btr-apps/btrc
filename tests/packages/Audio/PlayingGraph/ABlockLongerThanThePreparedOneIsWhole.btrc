@@ -1,0 +1,143 @@
+//! Moved from test_audio_graph.PlayingGraphTests.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.SignalGraph;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+@test void aBlockLongerThanThePreparedOneIsWhole() {
+	Test.prints(["true", "true"]);
+	SignalGraph graph = SignalGraph(48000.0);
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> out = graph.addOutput();
+	graph.connect(sine, out);
+	graph.prepare(64);
+	var (want, _) = graph.renderOffline(200, 64);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(200);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(200);
+	left.fill(9.0);
+	graph.takePlayer().processBlock(left, right, 200);
+	bool whole = true;
+	for (i64 i = 0; i < 200; i += 1) {
+		whole = whole && left[i] == want[i];
+	}
+	Console.print(whole);
+
+	// The same for a chain, which works in place, and a mixer.
+	EffectChain chain = EffectChain();
+	chain.add(GainProcessor(-6.0206));
+	chain.prepare(48000.0, 64);
+	left.fill(1.0);
+	right.fill(1.0);
+	chain.takePlayer().processBlock(left, right, 200);
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	MemoryRange<f32> mixed = MemoryRange.allocate<f32>(200);
+	mixed.fill(9.0);
+	mixer.takePlayer().processBlock(mixed, mixed, 200);
+	bool halved = true;
+	bool silent = true;
+	for (i64 i = 0; i < 200; i += 1) {
+		halved = halved && Math.abs(f64(left[i]) - 0.5) < 1e-4 && left[i] == right[i];
+		silent = silent && mixed[i] == 0.0;
+	}
+	Console.print(halved && silent);
+}
+
+class PrepareProbe extends AudioProcessorBase {
+	public i64 states = 0;
+	public f64 lastRate = 0.0;
+
+	public PrepareProbe() {
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
+	}
+
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		self.states += 1;
+		self.lastRate = sampleRate;
+		return PassesOn();
+	}
+}
+
+class PassesOn implements IAudioProcessorState {
+	PassesOn() {}
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
+}
+
+f32 peakAfter(EffectChainPlayer player, i64 blocks) {
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	f32 peak = 0.0;
+	for (i64 block = 0; block < blocks; block += 1) {
+		left.fill(0.0);
+		right.fill(0.0);
+		player.processBlock(left, right, 64);
+		for (i64 i = 0; i < 64; i += 1) {
+			peak = Math.max(peak, Math.abs(left[i]));
+		}
+	}
+	return peak;
+}
+
+@test void aChainKeepsStateUntilTheRateChanges() {
+	Test.prints(["true", "true", "true", "true"]);
+	DelayProcessor delay = DelayProcessor(100.0);
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.9;
+	PrepareProbe probe = PrepareProbe();
+	EffectChain chain = EffectChain();
+	Handle<IAudioProcessor> delayStage = chain.add(delay);
+	chain.add(probe);
+	chain.prepare(48000.0, 64);
+	EffectChainPlayer player = chain.takePlayer();
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	left[0] = 1.0;
+	player.processBlock(left, right, 64);
+
+	// Another stage and another call with the same rate leave the echoes ringing.
+	chain.add(GainProcessor(0.0));
+	chain.prepare(48000.0, 256);
+	Console.print(peakAfter(player, 4) > 0.3 && probe.states == 1);
+
+	// A processor that was taken out and put back starts over, and so does the whole chain after a reset.
+	chain.remove(delayStage);
+	chain.add(delay);
+	Console.print(peakAfter(player, 4) == 0.0 && probe.states == 1);
+	left[0] = 1.0;
+	player.processBlock(left, right, 64);
+	chain.reset();
+	Console.print(peakAfter(player, 4) == 0.0);
+	chain.prepare(96000.0, 64);
+	Console.print(probe.states == 2 && probe.lastRate == 96000.0);
+}
+
+@test void aFilterTakesAParameterUpWithItsNextBlock() {
+	Test.prints(["true"]);
+	BiquadProcessor filter = BiquadProcessor(BiquadType.LowPass, 100.0);
+	IAudioProcessorState state = filter.newState(48000.0, 64);
+	filter.parameters[BIQUAD_PARAM_FREQ_HZ] = 200.0;
+	filter.kind = BiquadType.HighPass;
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	BiquadFilter want = BiquadFilter();
+	want.configure(BiquadType.HighPass, 200.0, f64(filter.parameters[BIQUAD_PARAM_Q]), 0.0, 48000.0);
+	bool same = true;
+	for (i64 block = 0; block < 4; block += 1) {
+		left.fill(0.5);
+		right.fill(0.5);
+		state.processBlock(left, right, 64);
+		for (i64 i = 0; i < 64; i += 1) {
+			same = same && Math.abs(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
+		}
+	}
+	Console.print(same && filter.parameters[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
+}

@@ -1,0 +1,163 @@
+//! Moved from test_language.Numbers.
+
+import Hello.Geometry;
+
+void aNumberIsNeverNarrowedByItself1() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	small = big; // 8: error E0106: no '=' takes (i32, i64)
+}
+
+void aNumberIsNeverNarrowedByItself2() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	i32 x = big; // 10: error E0103: expected i32, found i64
+}
+
+void aNumberIsNeverNarrowedByItself3() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	single = double; // 9: error E0106: no '=' takes (f32, f64)
+}
+
+void aNumberIsNeverNarrowedByItself4() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	double = big; // 9: error E0106: no '=' takes (f64, i64)
+}
+
+void aNumberIsNeverNarrowedByItself5() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	single = small; // 9: error E0106: no '=' takes (f32, i32)
+}
+
+void aNumberIsNeverNarrowedByItself6() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	Console.print(big + double); // 20: error E0106: no '+' takes (i64, f64)
+}
+
+void aNumberIsNeverNarrowedByItself7() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	Console.print(small + positive); // 22: error E0106: no '+' takes (i32, u32)
+}
+
+void aNumberIsNeverNarrowedByItself8() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	Console.print(small < positive); // 22: error E0106: no '<' takes (i32, u32)
+}
+
+void aNumberIsNeverNarrowedByItself9() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	small += big; // 8: error E0106: no '+=' takes (i32, i64)
+}
+
+void aNumberIsNeverNarrowedByItself10() {
+	i32 small = 1;
+	i64 big = 2;
+	u32 positive = 3;
+	f32 single = 0.5;
+	f64 double = 0.5;
+	Console.print(square(big)); // 23: error E0103: expected i32, found i64
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError1() {
+	i8 a = 128; // 9: error E0105: 128 doesn't fit in i8
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError2() {
+	i8 a = -129; // 10: error E0105: -129 doesn't fit in i8
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError3() {
+	u8 a = -1; // 10: error E0105: -1 doesn't fit in u8
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError4() {
+	u64 a = 18446744073709551616; // 10: error E0105: 18446744073709551616 doesn't fit in u64
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError5() {
+	i32 a = 0x80000000; // 10: error E0105: 0x80000000 doesn't fit in i32
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError6() {
+	i32 a = 1.5; // 10: error E0105: 1.5 doesn't fit in i32
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError7() {
+	i32 a = 1e3; // 10: error E0105: 1e3 doesn't fit in i32
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError8() {
+	f32 a = 1e39; // 10: error E0105: 1e39 doesn't fit in f32
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError9() {
+	f32 a = 16777217; // 10: error E0105: 16777217 doesn't fit in f32
+}
+
+void aNumberThatDoesntFitItsTypeIsAnError10() {
+	f64 a = 9007199254740993; // 10: error E0105: 9007199254740993 doesn't fit in f64
+}
+
+void bitsAndShifts1() {
+	f64 a = 1.5;
+	Console.print(~a); // 16: error E0106: no '~' takes (f64)
+}
+
+void bitsAndShifts2() {
+	i32 a = 1;
+	f64 b = 1.0;
+	Console.print(a << b); // 18: error E0106: no '<<' takes (i32, f64)
+}
+
+void bitsAndShifts3() {
+	f64 a = (1 + 2) & 3; // 18: error E0103: expected f64, found an integer
+}
+
+void unaryMinusIsForNumbersThatHaveASign1() {
+	u32 a = 1;
+	Console.print(-a); // 16: error E0106: no '-' takes (u32)
+}
+
+void unaryMinusIsForNumbersThatHaveASign2() {
+	bool a = true;
+	Console.print(a / a); // 18: error E0106: no '/' takes (bool, bool)
+}
+
+void unaryMinusIsForNumbersThatHaveASign3() {
+	i32 a = 1;
+	Console.print(a / a); // 18: error E0133: 'ArithmeticError' is needed here, and no prelude of this package declares it: Library.Core does
+}

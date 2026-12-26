@@ -37,7 +37,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
-on = ["iphone", "android", "android-10"]
+on = ["iphone", "android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
@@ -65,9 +65,8 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["windows"]
+on = ["windows", "linux-arm64"]
 tests = [
-	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
 ]
 
@@ -76,7 +75,27 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
 	"tests.test_memory_range.Ranges.test_a_proven_index_reads_the_memory_and_nothing_else",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_counts.Counts.test_what_a_round_counts",
+]
+
+[[cannot]]
+why = "looks at this computer: at the bindings that it writes for it"
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_bindings.BindingGeneratorTests.test_windows_android_and_web_generated_modules_compile_end_to_end",
 ]
 
 [[cannot]]
@@ -102,7 +121,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 ]
@@ -151,8 +170,8 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at its numbers for the errors of a name, and Android has others"
-on = ["android", "android-10"]
+why = "looks at this computer: at its numbers for the errors of a name, and each system has its own"
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestNames.test_a_name_without_addresses_is_not_found",
 ]
@@ -163,6 +182,41 @@ on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
 	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
+]
+
+[[cannot]]
+why = "looks at this computer: at a server of it whose queue is full, and `ssh` takes the connection in its place"
+on = ["windows"]
+tests = [
+	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+]
+
+[[cannot]]
+why = "Windows throws away what has arrived when the server then resets the connection"
+on = ["windows"]
+tests = [
+	"tests.test_net_uploads.TestUploads.test_an_answer_is_read_after_the_write_has_failed",
+]
+
+[[cannot]]
+why = "a new Windows has few roots, and gets another one when a certificate needs it"
+on = ["windows"]
+tests = [
+	"tests.test_net_trust.TestTrust.test_the_systems_own_roots_load",
+]
+
+[[cannot]]
+why = "looks at this computer: starts its ffmpeg"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_formats.FormatTests.test_ffmpeg_reads_the_same_samples_and_the_other_way_round",
+]
+
+[[cannot]]
+why = "looks at this computer: kills the command that starts the program, which then brings back no files"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_recording.LastWriteTests.test_a_file_is_whole_up_to_the_last_part_after_a_crash",
 ]
 
 [[cannot]]
@@ -219,7 +273,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: with `strace` at the command that starts the program"
-on = ["android", "android-10"]
+on = ["android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error",
 	"tests.test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call",
@@ -228,7 +282,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: what it says of signals holds for the command that starts the program, and not for the program"
-on = ["android", "android-10"]
+on = ["android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code",
 ]
@@ -429,6 +483,22 @@ why = "the test's own C includes sys/resource.h, which Windows doesn't have"
 on = ["windows"]
 tests = [
 	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
+]
+
+[[cannot]]
+why = "iOS shows one app at a time, and this test runs btrc-drive beside the app that it drives"
+on = ["iphone"]
+tests = [
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+]
+
+[[cannot]]
+why = "PipeWire and ALSA are of Linux alone"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_linux.AlsaTests",
+	"tests.test_audio_linux.PipeWireHeaderTests",
+	"tests.test_audio_linux.PipeWireTests",
 ]
 
 [[cannot]]

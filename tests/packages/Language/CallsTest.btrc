@@ -1,0 +1,111 @@
+//! Moved from test_call_checks.Calls.
+
+import Library.Testing.Test;
+
+class Block {
+    public MemoryRange<i32> data;
+    public Vector<i32> items = [];
+    public i64 at = 0;
+    public Block? next = null;
+    public Block(MemoryRange<i32> data) { self.data = data; }
+    public i64 shorten() { while (self.items.length > 1) { self.items.pop(); } return 1; }
+    public i64 half { get { self.at = 100; return 1; } }
+}
+
+struct Cursor {
+    i64 x = 0;
+    @mut void follow(Holder other) {
+        if (self.x < 0 || self.x >= other.data.length) { return; }
+        other.cursor = Cursor(100);
+        other.seen = other.data[self.x];
+    }
+    @mut void lead(Holder other) {
+        if (other.cursor.x < 0 || other.cursor.x >= other.data.length) { return; }
+        self.x = 100;
+        other.seen = other.data[other.cursor.x];
+    }
+}
+
+class Holder {
+    public MemoryRange<i32> data;
+    public Cursor cursor = Cursor(0);
+    public i32 seen = 0;
+    public Holder(MemoryRange<i32> data) { self.data = data; }
+}
+
+MemoryRange<i32> range(i64 length) {
+    var r = MemoryRange.allocate<i32>(length);
+    for (i64 i = 0; i < r.length; i += 1) { r[i] = i32(i); }
+    return r;
+}
+
+@range(min = 0) i64 drop(Vector<i32> v, i64 count) {
+    for (i64 i = 0; i < count; i += 1) { v.pop(); }
+    return 1;
+}
+
+@range(min = 100) i64 emptied(Vector<i32> v) { v.clear(); return 100; }
+
+@inline i32 clampSample(i32 v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+i32 twice(i32 v) { return v * 2; }
+
+i32 notNegative(i32 v) { if (v < 0) { throw FormatError("negative"); } return v; }
+
+@inline i32 small(i32 v) { if (v > 9) { throw FormatError("large"); } return v; }
+
+@inline i32 smaller(i32 v) { return small(v) + small(v * 2); }
+
+@inline void need(i32 v) { if (v > 9) { throw FormatError("large"); } }
+
+class Gain {
+    i32 by = 3;
+    public i32 seen = 0;
+    @inline public i32 of(i32 v) { return v * self.by; }
+    public i32 plain(i32 v) { return v * self.by; }
+    @inline public void add(i32 v) { need(v); self.seen += v; }
+    @inline public i32 top {
+        get { need(self.seen); return self.seen; }
+        set { need(value); self.seen = value; }
+    }
+    @inline public static i32 low(i32 v) { need(v); return v; }
+}
+
+interface IGain {
+    i32 of(i32 v);
+    @noThrow i32 sure(i32 v);
+}
+
+class Loud implements IGain {
+    public i32 of(i32 v) { return notNegative(v); }
+    @noThrow public i32 sure(i32 v) { return v; }
+}
+
+struct Count {
+    i32 n = 0;
+    @inline @mut void add(i32 v) { need(v); self.n += v; }
+    @inline i32 over(i32 v) { need(v); return self.n / v; }
+}
+
+struct Small {
+    i32 n = 0;
+    @inline public Small(i32 v) { need(v); self.n = v; }
+}
+
+@inline i32 cleaned(i32 v) { try { need(v); return 1; } finally { Console.print("cleaned"); } }
+
+@inline i32 handled(i32 v) { try { need(v); return 1; } catch (IError e) { Console.print("handled"); } return 3; }
+
+@test void nothingAfterAnInlineCallThatThrewRuns() {
+	Test.prints(["9", "caught", "9", "cleaned", "caught", "handled", "3", "caught", "0"]);
+	Gain g = Gain();
+	g.add(9);
+	Console.print(g.seen);
+	try { g.add(10); } catch (IError e) { Console.print("caught"); }
+	Console.print(g.seen);
+	try { cleaned(10); } catch (IError e) { Console.print("caught"); }
+	Console.print(handled(10));
+	MemoryRange<i32> r = range(4);
+	try { r[1] = r[4]; } catch (IError e) { Console.print("caught"); }
+	Console.print(r[1] - 1);
+}

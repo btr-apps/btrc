@@ -1,0 +1,54 @@
+//! Moved from test_arc_shared.RealtimeCode.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Thread;
+import Library.Testing.Test;
+
+class Count { public i64 gone = 0; public i64 inside = 0; public bool found = false; }
+
+class Part { Count count; public Part(Count count) { self.count = count; } ~Part() { self.count.gone += 1; } }
+
+class Holder { public Part? held = null; @weak public Part? weak = null; }
+
+void make(Holder a, Count count) { a.held = Part(count); }
+
+void share(Holder a, Count count) { Part part = Part(count); a.held = part; }
+
+@realtime void f(Holder a) { a.held = null; }
+
+@realtime void look(Holder a, Count count) { f(a); count.inside = count.gone; count.found = a.weak != null; }
+
+/// The object waits to end, and a weak reference no longer finds it.
+@test void aWeakReferenceToWhatItDrops() {
+	Test.prints(["true", "false 0 1"]);
+	Count count = Count();
+	Holder a = Holder();
+	make(a, count);
+	a.weak = a.held;
+	Console.print(a.weak != null);
+	look(a, count);
+	Console.print(f"{count.found} {count.inside} {count.gone}");
+}
+
+@test void itEndsNothing() {
+	Test.prints(["0", "1"]);
+	Count count = Count();
+	Holder a = Holder();
+	make(a, count);
+	look(a, count);
+	Console.print(count.inside);
+	Console.print(count.gone);
+}
+
+@test void whatItDropsEndsBesideAnotherThread() {
+	Test.prints(["0"]);
+	Count count = Count();
+	Holder a = Holder();
+	Atomic<bool> stop = Atomic<bool>(false);
+	var other = spawn(() => { while (!stop.get()) { i64 cores = Thread.cpuCount(); } });
+	for (i64 n = 0; n < 1000; n += 1) { share(a, count); f(a); }
+	i64 left = 1000 - count.gone;
+	stop.set(true);
+	other.join();
+	Console.print(left);
+}

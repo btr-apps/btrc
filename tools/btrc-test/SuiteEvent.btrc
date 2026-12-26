@@ -1,0 +1,6 @@
+//! SuiteEvent: what the threads of a suite tell the one that keeps its books.
+
+import BtrcTest.{Builder, TestRun};
+
+/// A package was built, or a test has ended.
+enum SuiteEvent { Built(BuiltPackage package), Ended(TestOutcome outcome) }

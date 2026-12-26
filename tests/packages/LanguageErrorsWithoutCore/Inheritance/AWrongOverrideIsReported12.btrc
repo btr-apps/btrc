@@ -1,0 +1,18 @@
+//! Moved from test_inheritance.Inheritance.
+
+interface IShape { f64 area(); }
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) { self.plays = plays; }
+	public abstract f64 seconds();
+	public i64 twice() { return self.plays * 2; }
+	private i64 hidden() { return 1; }
+	public T same<T>(T value) { return value; }
+}
+
+class A extends Clip { public A() { super(1); } public override f64 seconds() { return 1.0; } public i64 plays() { return 1; } } // 106: error E0127: 'plays' is already a member of 'Clip'
+
+void aWrongOverrideIsReported12() {
+	Console.print(true);
+}

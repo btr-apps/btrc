@@ -31,14 +31,18 @@ public class EngineClient {
 	private i64 lastId = 0;
 
 	/// `package` is the folder of the package that an editor's questions are about, and `target` the system that it's checked for,
-	/// or an empty text for the one that it runs on. The other questions need neither.
-	public EngineClient(string? package = null, string target = "") {
+	/// or an empty text for the one that it runs on. The other questions need neither. `jobs` is how many workers its builds have, or 0
+	/// for as many as the command says.
+	public EngineClient(string? package = null, string target = "", i64 jobs = 0) {
 		Vector<string> command = builderCommand(["queries"]);
 		if (package != null) {
 			command.push(package);
 		}
 		if (!target.isEmpty) {
 			command.extend(["--target", target]);
+		}
+		if (jobs > 0) {
+			command.extend(["--jobs", f"{jobs}"]);
 		}
 		self.child = Process.spawn(command[0], command.sliceFrom(1), pipes = true);
 	}

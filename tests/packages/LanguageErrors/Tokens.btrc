@@ -1,0 +1,5 @@
+//! What isn't a number. The parser stops at the first mistake of a declaration, and the rest of its module isn't checked.
+
+void isNoNumber() {
+	i64 a = 1__0; // 10: error E0001: '1__0' isn't a number
+}

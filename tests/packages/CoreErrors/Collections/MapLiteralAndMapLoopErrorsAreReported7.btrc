@@ -1,0 +1,5 @@
+//! Moved from test_collections.Collections.
+
+void mapLiteralAndMapLoopErrorsAreReported7() {
+	var m = {"a": i64(1),, }; // 23: error E0001: expected an expression, found ','
+}

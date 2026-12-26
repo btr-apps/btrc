@@ -1,0 +1,244 @@
+//! Moved from test_properties.Properties.
+
+import Library.Testing.Test;
+
+abstract class Base {
+	public abstract i64 size { get; set; }
+}
+
+class Child extends Base {
+	public override i64 size { get; set; }
+	public Child(i64 w) { self.size = w * 10; }
+}
+
+class Plain {
+	public i64 size { get; set; }
+	public Plain(i64 w) { self.size = w; }
+}
+
+class Wide extends Plain {
+	public const i64 before;
+	public override i64 size { get; set; }
+	public Wide(i64 w) {
+		super(w);
+		self.before = w;
+		self.size = w + 1;
+	}
+}
+
+class Named<T> extends Plain {
+	public T name { get; private set; }
+	public override i64 size { get; set; }
+	public string text { get => f"{self.size} {self.name}"; }
+	public Named(i64 w, T name) {
+		super(0);
+		self.size = w;
+		self.name = name;
+	}
+}
+
+/// The object isn't one of the class before its last field is set, so a call of the setter would run the parent's.
+@test void aConstructorSetsThePropertyOfItsOwnClass() {
+	Test.prints(["70", "3 4", "3 yes", "7"]);
+	Base base = Child(7);
+	Console.print(base.size);
+	Wide wide = Wide(3);
+	Console.print(f"{wide.before} {wide.size}");
+	Console.print(Named<string>(3, "yes").text);
+	Plain last = Named<string>(5, "no");
+	last.size += 2;
+	Console.print(last.size);
+}
+
+interface IPlayer {
+	@dsp i64 rate { get; }
+	@send i64 name { get; }
+	@realtime i64 place { get; set; }
+}
+
+class Player implements IPlayer {
+	public const i64 rate = 48;
+	public const i64 name = 7;
+	public i64 place = 3;
+
+	public Player() {}
+}
+
+@realtime void move(IPlayer player) { player.place = player.place + 1; }
+
+@dsp i64 rate(IPlayer player) { return player.rate; }
+
+@test void aPublicFieldKeepsTheRestrictionsOfAPropertyOfAnInterface() {
+	Test.prints(["48", "4", "7"]);
+	IPlayer player = Player();
+	move(player);
+	Console.print(rate(player));
+	Console.print(player.place);
+	Console.print(player.name);
+}
+
+class Inner {
+	public i64 v { get; set; } = 0;
+	public i64 plain = 0;
+}
+
+class Outer {
+	Inner inner = Inner();
+	public i64 reads = 0;
+	public Inner box { get { self.reads += 1; return self.inner; } }
+}
+
+@test void compoundAssignmentReadsTheObjectOfAPropertyOnce() {
+	Test.prints(["5 2 5"]);
+	Outer o = Outer();
+	o.box.v += 1;
+	o.box.v *= 5;
+	o.box.plain++;
+	o.box.plain += 1;
+	Inner inner = o.box;
+	Console.print(f"{inner.v} {inner.plain} {o.reads}");
+}
+
+class Note {
+	public i64 value;
+
+	public Note(i64 value) {
+		self.value = value;
+	}
+
+	~Note() {
+		Console.print(0 - self.value);
+	}
+}
+
+class Track {
+	private i64 raw = 0;
+	private i64 hidden { get; set; } = 7;
+	public i64 plays { get; set; } = 0;
+	public i64 locked { get; private set; }
+	public Note item { get; set; }
+	public Note? extra { get; set; } = null;
+
+	public Track(i64 locked, Note item) {
+		self.locked = locked;
+		self.item = item;
+	}
+
+	public i64 doubled { get => self.plays * 2; }
+
+	public i64 level {
+		get { return self.raw; }
+		set {
+			if (value < 0) {
+				self.raw = 0;
+				return;
+			}
+			self.raw = value;
+		}
+	}
+
+	public i64 clamped {
+		get => self.raw + 1;
+		set { self.raw = value; }
+	}
+
+	public i64 guarded {
+		get { return self.raw * 3; }
+		private set { self.raw = value; }
+	}
+
+	public i64 arrowGuarded {
+		get => self.raw + 100;
+		private set { self.raw = value; }
+	}
+
+	public string summary { get => f"p={self.plays}"; }
+
+	public void bump() {
+		self.locked += 1;
+		self.hidden += 3;
+		self.guarded = 2;
+		self.arrowGuarded = 4;
+	}
+
+	public i64 secretTotal() {
+		return self.hidden;
+	}
+}
+
+class Holder<T> {
+	public T item { get; set; }
+	public T copy { get => self.item; }
+
+	public Holder(T item) {
+		self.item = item;
+	}
+}
+
+Track? maybeTrack(bool ok, Track t) {
+	return ok ? t : null;
+}
+
+@test void computedAndAutoPropertiesWithRefcountingAndOptionalReads() {
+	Test.prints([
+		"0", "4", "8", "10", "11", "10", "0", "6", "7", "p=4", "10", "-10", "20", "4", "-1", "false", "18", "106", "6",
+		"99", "30", "1", "2", "-30", "-20",
+	]);
+	Track t = Track(10, Note(10));
+	Console.print(t.plays);
+	t.plays = 3;
+	t.plays++;
+	Console.print(t.plays);
+	Console.print(t.doubled);
+	Console.print(t.locked);
+	t.bump();
+	Console.print(t.locked);
+	Console.print(t.secretTotal());
+	t.level = -5;
+	Console.print(t.level);
+	t.clamped = 6;
+	Console.print(t.level);
+	Console.print(t.clamped);
+	Console.print(t.summary);
+	Console.print(t.item.value);
+	t.item = t.item;
+	t.item = Note(20);
+	Console.print(t.item.value);
+	Track? present = maybeTrack(true, t);
+	Track? missing = maybeTrack(false, t);
+	Console.print(present.plays || -1);
+	Console.print(missing.plays || -1);
+	Console.print(present.extra != null);
+	Console.print(t.guarded);
+	Console.print(t.arrowGuarded);
+	if (present != null) {
+		present.plays += 2;
+		Console.print(present.plays);
+	}
+	Holder<i64> hi = Holder<i64>(99);
+	Console.print(hi.copy);
+	Holder<Note> hn = Holder<Note>(Note(30));
+	Console.print(hn.copy.value);
+	i64 get = 1;
+	i64 set = 2;
+	Console.print(get);
+	Console.print(set);
+}
+
+class Size {
+	i64 kept = 2;
+	@range(min = 1) public i64 width {
+		get { return self.kept > 0 ? self.kept : 1; }
+		set { self.kept = value; }
+	}
+}
+
+i64 below(@range(min = 1) i64 value) { return value - 1; }
+
+@test void theRangeOfAPropertyIsThatOfWhatItGives() {
+	Test.prints(["1", "0"]);
+	Size size = Size();
+	Console.print(below(size.width));
+	size.width = -4;
+	Console.print(below(size.width));
+}
