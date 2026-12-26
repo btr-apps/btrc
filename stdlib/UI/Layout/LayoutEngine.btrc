@@ -46,17 +46,17 @@ struct GridCell {
 	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
 }
 
-/// How far from the start something lies when `free` is left over.
 /// Whether the node at `s` is a sheet at the lower edge of the window, which takes no room from the views around it.
 @inline @ui bool isSheet(NodeStorage st, i64 s) {
 	return st.hasSheets && st.kinds[s] == ControlKind.Popover;
 }
 
-/// Whether its parent gives the node at `s` a place.
+/// Whether its parent gives the node at `s` a place. One that only fades stays where it was in its parent.
 @inline @ui bool hasPlace(NodeStorage st, i64 s) {
-	return (st.flags[s] & NODE_FLAG_VISIBLE) != 0 && !isSheet(st, s);
+	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING)) == NODE_FLAG_VISIBLE && !isSheet(st, s);
 }
 
+/// How far from the start something lies when `free` is left over.
 @inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
 	return align == LayoutAlign.Center ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
 }
@@ -150,7 +150,7 @@ public class LayoutEngine {
 		i64 kids = 0;
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+			if (hasPlace(st, ch)) {
 				f64 share = st.flexGrows[ch];
 				bool isText = st.kinds[ch] == ControlKind.Label && st.prefW[ch] <= 0.0;
 				f64 least = isText ? self.wordWidth(st, ch) : self.frame.leastW[ch] * (share > 0.0 ? LONG_CONTROL_LEAST : 1.0);

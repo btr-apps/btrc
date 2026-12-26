@@ -1,7 +1,7 @@
 # Mount-once reactive retained cross-platform native UI foundation:
 # catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
 # `ThemeCatalog`, `IconCatalog`), `UI.items` for lists of any length in cells that are used
-# again, unified Z-layered `Grid`, physical-pixel `LODRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
+# again, unified Z-layered `Grid`, physical-pixel `LODRefinery`, springs for what moves (`Motion`), nanosecond `GestureRecognizer` + `Keymap`,
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
@@ -75,7 +75,7 @@ sdk-header = [
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
-	"AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSLayoutConstraint.h", "AppKit/NSCell.h", "AppKit/NSControl.h", "AppKit/NSButton.h", "AppKit/NSButtonCell.h",
+	"AppKit/NSWorkspace.h", "AppKit/NSAccessibility.h", "AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSLayoutConstraint.h", "AppKit/NSCell.h", "AppKit/NSControl.h", "AppKit/NSButton.h", "AppKit/NSButtonCell.h",
 	"AppKit/NSTextField.h", "AppKit/NSSearchField.h", "AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h", "AppKit/NSPopUpButton.h", "AppKit/NSSegmentedControl.h",
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
@@ -179,6 +179,8 @@ symbols = [
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.minimumRefreshInterval", "NSWindow.screen", "NSWindow.setDelegate:",
 	"NSNotificationCenter.defaultCenter", "NSNotificationCenter.addObserver:selector:name:object:",
 	"NSNotificationCenter.removeObserver:", "NSApplicationDidChangeScreenParametersNotification",
+	"NSWorkspace.sharedWorkspace", "NSWorkspace.notificationCenter", "NSWorkspace.accessibilityDisplayShouldReduceMotion",
+	"NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification",
 	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
 	"CALayer.layer", "CALayer.setDelegate:", "CALayer.setActions:", "CALayer.setNeedsDisplay", "CALayer.setNeedsDisplayOnBoundsChange:",
 	"CALayer.setContents:", "CALayer.setContentsScale:", "CALayer.contentsScale", "CALayer.contentsAreFlipped", "CALayer.bounds",

@@ -77,6 +77,20 @@
 //!   the `Form`, and it's there too where the content ends or bounces. The layout puts a label above its control when the row is too
 //!   narrow for both. `FormLook.stacks` does that in every row, for a system that wants it for very large texts.
 //!
+//! **Motion.** `View.animate` lets a view and what is in it take their time. The window counts that, with one spring for each view that
+//! moves, and tells the backend in each frame what a person sees then. A backend starts no animation of its own for these calls, and
+//! switches off the one that a system makes by itself for a change of a view's place, size, color or opacity.
+//! - A place: `arrangeNode` has given the last one, and `shiftNode` says how far from there the view is seen, with (0, 0) at the end.
+//!   It moves the view with all that is in it, as a transform does, so it's one call for a whole panel, and no layout.
+//! - A size: `arrangeNode` with the one that is seen now. The views in it have their last places already. A label has its last size at
+//!   once, or its lines would break again in every frame.
+//! - Opacity and colors: `updateProps`, with the values of this frame in the tree. A color on its way has no `Ink`.
+//! - Coming and going: a view that goes stays visible until it has faded, and `isVisible` is false after that. It takes no room, no
+//!   press and no focus as soon as it goes, and `ViewTree.isLeaving` says so to a screen reader, for which it's gone.
+//! - Scrolling to something that isn't in view: the tree gets the place of each frame, as after a scroll of the app.
+//! `reducesMotion` is what the person has chosen in the system. Then nothing moves, and all of it is at its end at once. When they
+//! change that, the backend calls `session.readColorsAgain()`.
+//!
 //! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. A cell of a list also tells which item it shows:
 //! `shownItemOf(host, node)` gives its place, the count of all items, and whether it's selected. In a tree it also gives the level and
 //! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
@@ -145,6 +159,9 @@ public interface IUIBackend {
 	/// The room, the corners and the sizes that the system gives a view that says nothing. It's read again whenever `formLook` is.
 	ViewLook viewLook { get; }
 
+	/// Whether the person has asked the system for less motion. It's read again after `session.readColorsAgain()`.
+	bool reducesMotion { get; }
+
 	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
 	void attachSession(UISession? session);
 
@@ -189,6 +206,11 @@ public interface IUIBackend {
 	/// Updates one node's solved frame inside an open batch arrange transaction. The place is that in the window, not in the parent.
 	/// It's what the person sees of the control or of the text, without a shadow or a margin that the system's view has around it.
 	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
+
+	/// Shows `handle`'s peer, and all that is in it, `x` points to the right of the place that `arrangeNode` has given it and `y` points
+	/// below, as "Motion" above says. That stays so until the next call, also when `arrangeNode` gives another place meanwhile. It comes
+	/// inside of an open batch, in each frame for each node that moves, so it allocates nothing.
+	void shiftNode(Handle<View> handle, f64 x, f64 y);
 
 	/// Commits the open batched geometry transaction.
 	void endBatchArrange();

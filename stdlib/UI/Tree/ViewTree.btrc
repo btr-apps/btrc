@@ -659,6 +659,14 @@ public class ViewTree {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_STACKS, stacks, PROP_BIT_LAYOUT);
 	}
 
+	/// Whether the view goes, and is only seen until it has faded.
+	public bool isLeaving(Handle<View> handle) {
+		return (self.storage.flags[self.requireSlot(handle)] & NODE_FLAG_LEAVING) != 0;
+	}
+	void setLeaving(Handle<View> handle, bool isLeaving) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_LEAVING, isLeaving, PROP_BIT_LAYOUT);
+	}
+
 	public void setOpacity(Handle<View> handle, f64 opacity) {
 		ViewTree.requireFinite(opacity, "opacity");
 		i64 s = self.requireSlot(handle);

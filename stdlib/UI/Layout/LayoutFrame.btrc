@@ -153,7 +153,12 @@ public class LayoutFrame {
 		}
 	}
 
-	/// The place of the node in `slot` in the window.
+	/// The place of the node in `slot` in its parent.
+	@inline @ui Rect placeInParent(i64 slot) {
+		return Rect(self.relX[slot], self.relY[slot], self.currW[slot], self.currH[slot]);
+	}
+
+	/// The same in the window.
 	@inline @ui public Rect rectAtSlot(i64 slot) {
 		return Rect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
 	}
