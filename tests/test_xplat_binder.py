@@ -307,12 +307,12 @@ class XplatBinderTests(unittest.TestCase):
             )
             # JNI_OnLoad records the owning thread. Take its storage from the emitted runtime too.
             own_thread = next(line for source in res.outputs for line in Path(source).read_text().splitlines(keepends=True)
-                              if line.startswith("_Thread_local bool btrc__own_thread__ ="))
+                              if line.startswith("_Thread_local int32_t btrc__own_thread__ ="))
             idx = ctext.index("static _Atomic(JavaVM *) btrc__jni_vm__")
             end = ctext.index("#if defined(BTRC_APP)", idx)
             jni_tu = tmp / "jni_rt.c"
             jni_tu.write_text(
-                "#include <jni.h>\n#include <pthread.h>\n#include <stdatomic.h>\n#include <stddef.h>\n"
+                "#include <jni.h>\n#include <pthread.h>\n#include <stdatomic.h>\n#include <stddef.h>\n#include <stdint.h>\n"
                 + own_thread + ctext[idx:end] + "\n"
             )
             exe = tmp / "jni_test"

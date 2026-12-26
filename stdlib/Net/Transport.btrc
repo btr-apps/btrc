@@ -1,7 +1,6 @@
 //! Transport: what a protocol needs of the connection it runs over (`ITransport`), and a connection in memory.
 
-import Library.Core.Bytes.ByteStream;
-import Library.Net.ReceiveBuffer;
+import Library.Core.Bytes.{ByteQueue, ByteStream};
 
 /// How long connecting takes at most unless the caller says otherwise, in milliseconds.
 public const i32 DEFAULT_CONNECT_TIMEOUT_MS = 10000;
@@ -18,6 +17,8 @@ const i64 MEMORY_TRANSPORT_BYTES = 1024;
 
 /// A stream that a protocol runs over: a connection, whose reads and writes can be told when to end. Implemented by `TCPStream`, `TLSStream`
 /// and `MemoryTransport`.
+///
+/// The destructor of a class that implements it is `@send`, if there is one: the connections of a server and of a client end on any thread.
 public interface ITransport extends IByteStream {
 	/// When a read that starts now has to have something, as a time of the monotonic clock in nanoseconds, or null for no limit.
 	i64? readDeadline();
@@ -36,23 +37,30 @@ public interface ITransport extends IByteStream {
 	/// are taken but not sent go out before anything written later; without more data, call it again with none. A transport that never waits
 	/// takes and sends all.
 	(i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs);
+
+	/// Reads what has come, without waiting: null if that's nothing yet, and 0 at the end. Whoever has a `Poller` reads until null before it
+	/// waits for more.
+	i64? readNow(MemoryRange<u8> buffer);
+
+	/// Like `writeUntilReadable`, but takes and sends only what there is room for now.
+	(i64, bool) writeNow(const MemoryRange<u8> data);
 }
 
 /// A connection in memory, to try a protocol without the system's sockets. It never waits: a read of nothing returns 0.
 public class MemoryTransport extends ByteStream implements ITransport {
-	private ReceiveBuffer incoming;
-	private ReceiveBuffer outgoing;
+	private ByteQueue incoming;
+	private ByteQueue outgoing;
 	private bool failWrites = false;
 	private i64 maxChunkSize = 0;
 
-	MemoryTransport(ReceiveBuffer incoming, ReceiveBuffer outgoing) {
+	MemoryTransport(ByteQueue incoming, ByteQueue outgoing) {
 		self.incoming = incoming;
 		self.outgoing = outgoing;
 	}
 
 	/// One end of a connection. The caller plays the peer with `injectIncoming` and `drainOutgoing`, or makes one with `makePeer`.
 	public static MemoryTransport create() {
-		return MemoryTransport(ReceiveBuffer(MEMORY_TRANSPORT_BYTES), ReceiveBuffer(MEMORY_TRANSPORT_BYTES));
+		return MemoryTransport(ByteQueue(MEMORY_TRANSPORT_BYTES), ByteQueue(MEMORY_TRANSPORT_BYTES));
 	}
 
 	/// The other end: it reads what this one writes, and the other way round.
@@ -127,6 +135,16 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
 		return (data.length, true);
+	}
+
+	/// Reads up to `buffer.length` bytes, or returns null if there are none, and 0 once this end is closed.
+	public i64? readNow(MemoryRange<u8> buffer) {
+		return self.incoming.isEmpty && !self.isClosed ? null : self.read(buffer);
+	}
+
+	/// The same as `writeAll`, which never waits.
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		return self.writeUntilReadable(data, null);
 	}
 
 	/// Whether this transport has been closed.
