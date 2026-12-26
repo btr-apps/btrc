@@ -3,6 +3,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
+import Library.UI.Layout.TextMeasurer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
@@ -11,6 +12,9 @@ import Library.UI.View.View;
 public interface IUIBackend {
 	/// Identifies this backend family.
 	UIBackendKind backendKind { get; }
+
+	/// Says how large the text of a label is in this backend's font.
+	ITextMeasurer texts { get; }
 
 	/// Allocates the backend peer for retained node `handle`.
 	void createNativeNode(Handle<View> handle, ControlKind kind);

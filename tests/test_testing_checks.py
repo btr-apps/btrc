@@ -547,7 +547,7 @@ void main() {
 """, UI), ["in one popover: sibling_overlap", "in one dialog: sibling_overlap", "in two: passes"])
 
     def test_text_that_a_control_cuts_off_fails(self):
-        self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.LayoutEngine;
+        self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.TextMeasurer;
 import Library.Core.Collections.Handle;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Layout.LayoutAlign;
@@ -561,7 +561,7 @@ void main() {
 			audit(f"{controlKindName(kind)} {more}", (UISession session, Handle<View> root) => {
 				session.tree.setAlign(root, LayoutAlign.Start);
 				string text = "Built-in microphone";
-				f64 wide = TextMeasureCache().measure(text, 13.0).width;
+				f64 wide = drawnTextExtent(text, 13.0).width;
 				Handle<View> made = node(session, root, kind, "made", more == 40.0 ? more : wide + more, 28.0);
 				session.tree.setARIALabel(made, "Input");
 				session.tree.setTitle(made, text);

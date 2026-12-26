@@ -24,6 +24,7 @@ const u64 APPKIT_IMAGE_POS_LEADING = 7;
 const u32 CG_IMAGE_ALPHA_LAST = 3;
 const i32 CG_RENDERING_INTENT_DEFAULT = 0;
 const f64 RGBA_CHANNEL_MAX = 255.0;
+const u64 APPKIT_BREAK_AT_WORDS = 0;
 const i64 RGBA_BITS_PER_COMPONENT = 8;
 const i64 RGBA_BITS_PER_PIXEL = 32;
 const f64 LEVEL_WARNING_RATIO = 0.75;
@@ -188,6 +189,21 @@ CGImage? cgImageOf(Image image) {
 	return CGImageCreate(image.width, image.height, RGBA_BITS_PER_COMPONENT, RGBA_BITS_PER_PIXEL, image.strideBytes, cs, CG_IMAGE_ALPHA_LAST, provider, null, true, CG_RENDERING_INTENT_DEFAULT);
 }
 
+/// A label that breaks at words, and ends in an ellipsis where its frame or its limit of lines has no room for the rest. It clips
+/// its text: without that, AppKit draws it again each time when it moves, or a view around it.
+NSView? makeLabel() {
+	NSView? label = NSTextField_labelWithString(makeAppKitString(""));
+	if (label != null) {
+		NSView_setClipsToBounds(label, true);
+		NSControl_setLineBreakMode(label, APPKIT_BREAK_AT_WORDS);
+		NSCell? cell = NSControl_cell(label);
+		if (cell != null) {
+			NSCell_setTruncatesLastVisibleLine(cell, true);
+		}
+	}
+	return label;
+}
+
 /// Creates the real native macOS AppKit peer view for `kind`.
 NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 	switch (kind) {
@@ -213,7 +229,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 		case ControlKind.Dialog:
 			return makeFlippedView("BtrcUiFlippedVisualEffectView");
 		case ControlKind.Label:
-			return NSTextField_labelWithString(makeAppKitString(""));
+			return makeLabel();
 		case ControlKind.Button:
 			return NSButton_buttonWithTitle_target_action(makeAppKitString(""), null, null);
 		case ControlKind.TextField:
@@ -372,6 +388,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		if (font != null) {
 			NSControl_setFont(v, font);
 		}
+	}
+	if ((dirtyMask & PROP_BIT_MOST_LINES) != 0 && kind == ControlKind.Label) {
+		NSTextField_setMaximumNumberOfLines(v, tree.mostLinesOf(handle));
 	}
 	if ((dirtyMask & PROP_BIT_FOREGROUND) != 0 && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
 		Color? fg = tree.foregroundOf(handle);

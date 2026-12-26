@@ -4,7 +4,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.Image;
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitControls, AppKitText};
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
@@ -48,16 +48,11 @@ class CanvasLine {
 	const f64 descent;
 
 	CanvasLine(string text, Font font) {
-		NSMutableDictionary? looks = NSMutableDictionary_dictionaryWithCapacity(2);
 		NSFont? face = NSFont_systemFontOfSize(typeScaleSize(font));
-		if (looks == null || face == null) {
+		if (face == null) {
 			throw PlatformError("NSFont.systemFontOfSize:", -1);
 		}
-		NSMutableDictionary_setObject_forKey(looks, face, kCTFontAttributeName());
-		NSMutableDictionary_setValue_forKey(looks, NSNumber_numberWithBool(true), kCTForegroundColorFromContextAttributeName());
-		NSAttributedString? made = NSAttributedString_alloc();
-		NSAttributedString? whole = made != null ? NSAttributedString_initWithString_attributes(made, makeAppKitString(text), looks) : null;
-		CTLine? line = whole != null ? CTLineCreateWithAttributedString(whole) : null;
+		CTLine? line = CTLineCreateWithAttributedString(textInSystemFont(text, face, true));
 		if (line == null) {
 			throw PlatformError("CTLineCreateWithAttributedString", -1);
 		}

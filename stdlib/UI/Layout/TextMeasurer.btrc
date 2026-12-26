@@ -1,0 +1,62 @@
+//! TextMeasurer: how much room the text of a label needs, which only the backend knows that shows it.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Layout.TextLines;
+import Library.UI.View.View;
+
+/// How wide a column of the drawn font is, and how far its lines are apart, for a font size of 1.
+const f64 DRAWN_COLUMN = 0.62;
+const f64 DRAWN_LINE = 1.35;
+/// A width that ends in a rounding error still has its last column.
+const f64 COLUMN_EPS = 1e-6;
+
+/// How large the text of a label is.
+public struct TextExtent {
+	/// The widest line, when only the breaks count that the text has itself.
+	public const f64 width;
+	/// How many lines these are.
+	public const i64 lines;
+	public const f64 lineHeight;
+}
+
+/// Measures texts as a backend shows them. The layout asks once when the text of a label or its font changes, and once for each
+/// width that is too small for it.
+public interface ITextMeasurer {
+	/// Takes the text of `label`, and measures it.
+	@ui TextExtent measure(Handle<View> label, string text, f64 fontSize);
+
+	/// How many lines the text of `label` has that was measured last, when none is wider than `width`, which is more than 0.
+	@ui i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width);
+}
+
+/// How many columns of the drawn font fit into `width`.
+@inline @ui i64 drawnColumns(f64 width, f64 fontSize) {
+	return i64(Math.floor(Math.clamp(width / (fontSize * DRAWN_COLUMN) + COLUMN_EPS, 0.0, 1e9)));
+}
+
+/// How large `text` is in the font of the drawn backend, whose columns are all equally wide.
+@ui public TextExtent drawnTextExtent(string text, f64 fontSize) {
+	i64 widest = 0;
+	i64 lines = 0;
+	i64 at = 0;
+	while (at >= 0) {
+		TextLine line = textLineAt(text, at, I64_MAX);
+		widest = Math.max(widest, line.columns);
+		lines += 1;
+		at = line.next;
+	}
+	return TextExtent(f64(widest) * fontSize * DRAWN_COLUMN, lines, fontSize * DRAWN_LINE);
+}
+
+/// Measures texts as the drawn backend shows them.
+public class DrawnTextMeasurer implements ITextMeasurer {
+	public DrawnTextMeasurer() {}
+
+	@ui public TextExtent measure(Handle<View> _label, string text, f64 fontSize) {
+		return drawnTextExtent(text, fontSize);
+	}
+
+	@ui public i64 countLines(Handle<View> _label, string text, f64 fontSize, f64 width) {
+		return countTextLines(text, drawnColumns(width, fontSize));
+	}
+}

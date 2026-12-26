@@ -187,6 +187,14 @@ public class View {
 		});
 	}
 
+	/// Shows at most `most` lines of a label's text, and three dots where there is more of it. Without this a label breaks at
+	/// words into as many lines as its width needs. With less height than that, it shows the lines that fit.
+	public View lines(@range(min = 1) i64 most) {
+		return self.with((host, node) => {
+			host.tree.setMostLines(node, most);
+		});
+	}
+
 	/// The color of the view's text.
 	public View color(@lazy @ui Function<Ink()> ink) {
 		return self.with((host, node) => {

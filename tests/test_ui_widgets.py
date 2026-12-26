@@ -24,6 +24,7 @@ import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.TextMeasurer;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.UI;
@@ -40,6 +41,7 @@ class Failing implements IUIBackend {
 		if (self.calls == self.at) { throw StateError("no more views"); }
 	}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
 	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
 		self.count();
 		self.nodes.add(handle);
@@ -125,6 +127,7 @@ import Library.UI.Layout.GridTrack;
 import Library.UI.Motion.Animator;
 import Library.UI.ThemeCatalog;
 import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.TextMeasurer;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -196,6 +199,7 @@ void inHost(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make, Ve
 class Quiet implements IUIBackend {
 	public Quiet() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}

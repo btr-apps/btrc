@@ -176,6 +176,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Items.ItemLayout;
 import Library.UI.ThemeCatalog;
 import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.TextMeasurer;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.UI;
@@ -187,6 +188,7 @@ class Menus implements IUIBackend {
 	public i64 updates = 0;
 	public Menus() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}

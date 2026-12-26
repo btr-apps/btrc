@@ -6,6 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
+import Library.UI.Layout.{TextLines, TextMeasurer};
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
 
@@ -176,8 +177,33 @@ class SoftwarePainter {
 		}
 	}
 
-	/// Writes `text` from `(x, y)` on, and at most `width` wide.
-	void text(string text, f64 x, f64 y, f64 width, Color ink, f64 opacity) {
+	/// Writes `text` into `area`, in lines as wide as that and in the middle from top to bottom. The last line
+	/// ends in three dots when there is more text than `most` lines, or than the area has room for. 0 is no limit.
+	void paragraph(string text, f64 fontSize, i64 most, Rect area, Color ink, f64 opacity) {
+		f64 step = fontSize * DRAWN_LINE;
+		i64 columns = drawnColumns(area.width, fontSize);
+		i64 room = Math.max(1, i64(Math.floor((area.height + COLUMN_EPS) / step)));
+		i64 lines = area.width > 0.0 ? Math.min(countTextLines(text, columns), most > 0 ? Math.min(most, room) : room) : 1;
+		f64 high = f64(lines - 1) * step + f64(BITMAP_FONT_HEIGHT);
+		f64 top = area.y + Math.max(1.0, (area.height - high) * 0.5);
+		i64 at = 0;
+		for (i64 i = 0; i < lines && at >= 0; i += 1) {
+			TextLine line = textLineAt(text, at, columns);
+			bool isCut = i == lines - 1 && line.next >= 0;
+			if (isCut) {
+				line = cutTextLineAt(text, at, columns);
+			}
+			f64 y = top + f64(i) * step;
+			self.text(text, area.x, y, area.width, ink, opacity, line.start, line.end);
+			if (isCut) {
+				self.text("...", area.x + f64(line.columns * BITMAP_FONT_ADVANCE), y, Math.max(0.0, area.width - f64(line.columns * BITMAP_FONT_ADVANCE)), ink, opacity);
+			}
+			at = line.next;
+		}
+	}
+
+	/// Writes `text` from `(x, y)` on, and at most `width` wide: its bytes from `from` to before `to`.
+	void text(string text, f64 x, f64 y, f64 width, Color ink, f64 opacity, i64 from = 0, i64 to = I64_MAX) {
 		if (text.isEmpty || !Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(opacity) || width <= MIN_TEXT_MAX_WIDTH || opacity <= ALPHA_EPS) {
 			return;
 		}
@@ -192,7 +218,7 @@ class SoftwarePainter {
 		f64 alpha = Math.clamp(f64(ink.a) / 255.0 * opacity, 0.0, 1.0);
 		Color shown = ink.withAlpha(u8(Math.clamp(i64(Math.round(alpha * 255.0)), 0, 255)));
 		i64 right = Math.min(self.clip.right, i64(Math.floor(Math.clamp(end, 0.0, across))));
-		BitmapFont.drawText5x7(self.surface, i64(Math.round(left)), i64(Math.round(top)), text, shown, times, self.clip.left, self.clip.top, right, self.clip.bottom);
+		BitmapFont.drawText5x7(self.surface, i64(Math.round(left)), i64(Math.round(top)), text, shown, times, self.clip.left, self.clip.top, right, self.clip.bottom, from, to);
 	}
 
 	/// Draws the shapes of a canvas in the view at `view`, which cuts them off.

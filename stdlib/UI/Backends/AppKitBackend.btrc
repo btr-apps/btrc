@@ -13,10 +13,11 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrawing, AppKitInput, AppKitPeers, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrawing, AppKitInput, AppKitPeers, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
@@ -121,6 +122,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.AppKit; }
 
+	private const AppKitTextMeasurer labelTexts = AppKitTextMeasurer();
+	public ITextMeasurer texts { get => self.labelTexts; }
+
 	/// Active backing scale factor (`scaleOverride` when set, else the attached window's scale or `1.0`).
 	public f64 backingScale {
 		get {
@@ -213,11 +217,17 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. AppKit isn't told what it knows.
 	private void placeView(Handle<View> handle, NSView view, Handle<View> parent, Rect rect) {
 		Point origin = self.originIn(parent);
-		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		f64 width = self.isLabel(handle) ? self.labelTexts.widthFor(handle, rect.width, rect.height) : rect.width;
+		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, width, rect.height);
 		if (self.places[handle].frame != frame) {
 			self.applyFrame(view, frame.x, frame.y, frame.width, frame.height);
 		}
 		self.places[handle] = NodePlace(parent, rect, frame);
+	}
+
+	private bool isLabel(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null && peer.kind == ControlKind.Label;
 	}
 
 	/// Whether AppKit has a control for `handle`, which handles its presses itself.
@@ -659,6 +669,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 		NodePeer? peer = self.peers.remove(handle);
 		NodePlace? place = self.places.remove(handle);
+		self.labelTexts.forget(handle);
 		self.windowNodeHandle = self.windowNodeHandle == handle ? Handle() : self.windowNodeHandle;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		if (peer.scroll != null) {
@@ -705,6 +716,20 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 		NSView_setMenu(peer.view, made.menu.peer.nativeMenu);
 		peer.menu.menu?.close();
+		if (peer.kind == ControlKind.Label) {
+			self.labelTexts.setHasMenu(handle, shown != null);
+			self.placeAgain(handle);
+		}
+	}
+
+	/// Places the view of `handle` where it is, after a change of how much of its place it takes.
+	private void placeAgain(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		NodePlace? place = self.places[handle];
+		Rect? rect = place.rect;
+		if (peer != null && place != null && rect != null) {
+			self.placeView(handle, peer.view, place.parent, rect);
+		}
 	}
 
 	public void attachChild(Handle<View> parent, Handle<View> child) {
@@ -779,6 +804,10 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			}
 		}
 		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.themeMode);
+		if (kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
+			self.labelTexts.follow(tree, handle, dirtyMask);
+			self.placeAgain(handle);
+		}
 		PictureLayer? picture = peer.picture;
 		if (picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
 			CATransaction_begin();

@@ -130,6 +130,9 @@ public class ViewTree {
 	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
 		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
+		if ((mask & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE)) != 0) {
+			self.storage.laidTexts[slot] = LaidText();
+		}
 		if (self.storage.inDirty[slot] == 0) {
 			self.storage.inDirty[slot] = 1;
 			self.storage.dirtyQueue[self.dirtyNodeCount] = slot;
@@ -451,6 +454,10 @@ public class ViewTree {
 	public f64 cornerRadiusOf(Handle<View> handle) {
 		return self.storage.cornerRadii[self.requireSlot(handle)];
 	}
+	/// The most lines that a label shows, or 0 without a limit.
+	public i64 mostLinesOf(Handle<View> handle) {
+		return self.storage.mostLines[self.requireSlot(handle)];
+	}
 	public f64 fontSizeOf(Handle<View> handle) {
 		return self.storage.fontSizes[self.requireSlot(handle)];
 	}
@@ -675,6 +682,18 @@ public class ViewTree {
 			throw InvalidArgumentError("fontSize must be >= 1.0");
 		}
 		self.setNonNegProp(handle, self.storage.fontSizes, sizePt, "fontSize", PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
+	}
+
+	/// Lets a label show at most `most` lines, or any number of them with 0.
+	public void setMostLines(Handle<View> handle, i64 most) {
+		if (most < 0) {
+			throw InvalidArgumentError("a label can't have less than no lines");
+		}
+		i64 s = self.requireSlot(handle);
+		if (self.storage.mostLines[s] != most) {
+			self.storage.mostLines[s] = most;
+			self.markDirtySlot(s, PROP_BIT_MOST_LINES | PROP_BIT_LAYOUT);
+		}
 	}
 
 	public void setMaterial(Handle<View> handle, MaterialKind material) {

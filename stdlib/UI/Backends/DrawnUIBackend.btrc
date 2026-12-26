@@ -10,7 +10,7 @@ import Library.UI.BitmapFont;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.LayoutEngine;
+import Library.UI.Layout.{LayoutEngine, TextMeasurer};
 import Library.UI.MaterialCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
@@ -64,6 +64,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public const ITextMeasurer texts = DrawnTextMeasurer();
 
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
@@ -219,7 +220,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			if (txt.isEmpty) {
 				txt = tree.titleOf(handle);
 			}
-			painter.text(txt, x + inset, y + Math.max(1.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, fgColor, op);
+			painter.paragraph(txt, tree.fontSizeOf(handle), tree.mostLinesOf(handle), Rect(x + inset, y, w - 2.0 * inset, h), fgColor, op);
 		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
 			Canvas? drawing = kind == ControlKind.Canvas ? tree.drawingOf(handle) : null;
 			Image? attachedImg = tree.imageOf(handle);
