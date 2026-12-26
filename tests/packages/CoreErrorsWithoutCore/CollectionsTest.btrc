@@ -1,0 +1,24 @@
+//! Moved from test_collections.Collections.
+
+import Hello.Geometry;
+
+void forInErrorsAndNarrowingAreReported() {
+	i64 n = 5;
+	for x in n { // 2: error E0133: 'IIterable' is needed here, and no prelude of this package declares it: Library.Core does
+	}
+}
+
+void mapLiteralAndMapLoopErrorsAreReported1() {
+	var m = {i64(1): i64(2)}; // 10: error E0133: 'Map' is needed here, and no prelude of this package declares it: Library.Core does
+}
+
+void mapLiteralAndMapLoopErrorsAreReported2() {
+	i64 n = 5;
+	for k, v in n { // 2: error E0133: 'Map' is needed here, and no prelude of this package declares it: Library.Core does
+	}
+}
+
+/// A package with no prelude reports E0133.
+void vectorLiteralErrorsAreReported() {
+	var xs = [i64(1)]; // 11: error E0133: 'Vector' is needed here, and no prelude of this package declares it: Library.Core does
+}

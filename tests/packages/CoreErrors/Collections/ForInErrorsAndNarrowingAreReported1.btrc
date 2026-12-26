@@ -1,0 +1,80 @@
+//! Moved from test_collections.Collections.
+
+/// Non-iterable value, optional iterable, missing prelude, and narrowing inside loop body.
+void forInErrorsAndNarrowingAreReported1() {
+	i64 n = 5;
+	for x in n { // 11: error E0103: expected an object, found i64
+		Console.print(x);
+	}
+}
+
+void forInErrorsAndNarrowingAreReported2() {
+	Vector<i64>? xs = null;
+	for x in xs { // 11: error E0119: this may have no value: check it with `!= null` first
+		Console.print(x);
+	}
+}
+
+void forInErrorsAndNarrowingAreReported3() {
+	i64? a = 5;
+	if (a != null) {
+		for x in [i64(1), 2] {
+			Console.print(a); // 18: error E0119: this may have no value: check it with `!= null` first
+			a = null;
+		}
+	}
+}
+
+void mapLiteralAndMapLoopErrorsAreReported1() {
+	var m = {}; // 10: error E0104: can't infer which type this is
+}
+
+void mapLiteralAndMapLoopErrorsAreReported2() {
+	var m = {"a": 1}; // 10: error E0104: can't infer which type this is: write out its type, such as Map<string, i64>, or a number's, such as i64(1)
+}
+
+void mapLiteralAndMapLoopErrorsAreReported3() {
+	var m = {"a": -0.5}; // 10: error E0104: can't infer which type this is: write out its type, such as Map<string, f64>, or a number's, such as f64(-0.5)
+}
+
+void mapLiteralAndMapLoopErrorsAreReported4() {
+	var m = {"a": [1, 2]}; // 10: error E0104: can't infer which type this is: write out its type, such as Map<string, Vector<i64>>, or a number's, such as i64(1)
+}
+
+void mapLiteralAndMapLoopErrorsAreReported5() {
+	var m = {"a": i64(1), "b": true}; // 10: error E0106: no '{' takes (string, string, i64, bool)
+}
+
+void mapLiteralAndMapLoopErrorsAreReported8() {
+	i64 n = 5;
+	for k, v in n { // 14: error E0103: expected an object, found i64
+	}
+}
+
+void mapLiteralAndMapLoopErrorsAreReported9() {
+	Map<string, i64>? m = null;
+	for k, v in m { // 14: error E0119: this may have no value: check it with `!= null` first
+	}
+}
+
+/// Empty or untyped literals with no expected type report E0104.
+void vectorLiteralErrorsAreReported1() {
+	var xs = []; // 11: error E0104: can't infer which type this is
+}
+
+void vectorLiteralErrorsAreReported2() {
+	var xs = [1, 2]; // 11: error E0104: can't infer which type this is: write out its type, such as Vector<i64>, or a number's, such as i64(1)
+}
+
+/// Mixed incompatible element types report E0106 / E0103.
+void vectorLiteralErrorsAreReported3() {
+	var xs = ["a", 1]; // 11: error E0106: no '[' takes (string, a number)
+}
+
+void vectorLiteralErrorsAreReported4() {
+	Vector<i64> xs = [1, true]; // 19: error E0106: no '[' takes (a number, bool)
+}
+
+void vectorLiteralErrorsAreReported5() {
+	i64 x = [1, 2]; // 10: error E0103: expected i64, found Vector<T>
+}

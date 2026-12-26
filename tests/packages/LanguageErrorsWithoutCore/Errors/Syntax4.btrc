@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+import Hello.Geometry;
+
+void syntax4() {
+	i32 while = 1; // 6: error E0001: expected a name, found 'while'
+}

@@ -553,7 +553,7 @@ public class MLKEM768 {
 			for (i64 i = 0; i < MLKEM768_CT_BYTES; i += 1) {
 				diff |= ct[i] ^ ctPrime[i];
 			}
-			u8 mask = 0 - u8(ConstantTime.isZeroU64(u64(diff)));
+			u8 mask = u8(ConstantTime.mask(ConstantTime.isZeroU64(u64(diff))) & 0xFF);
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(MLKEM768_SS_BYTES);
 			for (i64 i = 0; i < MLKEM768_SS_BYTES; i += 1) {
 				out[i] = (krPrime[i] & mask) | (kBar[i] & ~mask);

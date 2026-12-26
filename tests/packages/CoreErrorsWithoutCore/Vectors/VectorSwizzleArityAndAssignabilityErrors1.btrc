@@ -1,0 +1,8 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+void vectorSwizzleArityAndAssignabilityErrors1() {
+	f32x2 v = f32x2(1.0, 2.0);
+	f32 bad = v.z; // 14: error E0101: 'f32x2' has no component 'z'
+}

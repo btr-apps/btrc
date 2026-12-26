@@ -1,0 +1,83 @@
+//! TestPackage: a package that `btrc-build test` was given, or found in a folder, and what is tested in it.
+
+import BtrcTest.WrongPrograms;
+import Library.System.{Directory, File, Path};
+
+const string MANIFEST = "btrc.toml";
+const string SOURCE = ".btrc";
+/// What a module of a test program has in it: the list of the package's tests.
+const string LISTS_TESTS = "@tests()";
+/// The folder of a package with files that its tests read.
+const string DATA = "data";
+
+/// What is tested in a package.
+enum PackageKind {
+	/// The tests that its program lists.
+	Tests,
+	/// Whether the compiler reports the errors that comments name.
+	WrongPrograms,
+	/// Its program, which ends with exit code 0 if all is well, and the samples in its doc comments.
+	Program,
+}
+
+/// A package with something to test.
+class TestPackage {
+	/// The folder as the command line had it, or below a folder that it had.
+	const string folder;
+	const PackageKind kind;
+	/// The errors that comments name.
+	const Vector<NamedError> named;
+
+	TestPackage(string folder) {
+		self.folder = folder;
+		Vector<NamedError> named = NamedError.find(File.readText(Path.join(folder, MANIFEST)), MANIFEST);
+		bool listsTests = false;
+		for file in TestPackage.sources(folder, folder) {
+			string text = File.readText(file);
+			named.extend(NamedError.find(text, Path.relativeTo(file, folder)));
+			listsTests = listsTests || text.contains(LISTS_TESTS);
+		}
+		self.named = named;
+		self.kind = !named.isEmpty ? PackageKind.WrongPrograms : listsTests ? PackageKind.Tests : PackageKind.Program;
+	}
+
+	/// The source files of the package in `root` that are in `folder`. A folder with a manifest of its own is another package.
+	private static Vector<string> sources(string root, string folder) {
+		Vector<string> found = [];
+		for each in Directory.list(folder) {
+			if (each.isFile && each.name.endsWith(SOURCE)) {
+				found.push(each.path);
+			} else if (each.isDirectory && !(folder == root && each.name == "build") && !File.exists(Path.join(each.path, MANIFEST))) {
+				found.extend(TestPackage.sources(root, each.path));
+			}
+		}
+		return found;
+	}
+
+	/// The package in `folder`, or if that is none, those in the folders below it that have tests or name errors.
+	static Vector<TestPackage> find(string folder) {
+		if (File.exists(Path.join(folder, MANIFEST))) {
+			return [TestPackage(folder)];
+		}
+		Vector<TestPackage> found = [];
+		for each in Directory.list(folder) {
+			if (each.isDirectory && !each.name.startsWith(".")) {
+				found.extend(TestPackage.find(each.path).filter((package) => package.kind != PackageKind.Program));
+			}
+		}
+		return found;
+	}
+
+	/// The files that the tests read, in the order of their names.
+	Vector<string> data {
+		get {
+			string folder = Path.join(self.folder, DATA);
+			if (!File.exists(folder)) {
+				return [];
+			}
+			Vector<string> files = Directory.walk(folder).filter((each) => each.isFile).map((each) => each.path);
+			files.sort();
+			return files;
+		}
+	}
+}

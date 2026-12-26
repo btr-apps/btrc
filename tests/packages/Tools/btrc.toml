@@ -1,0 +1,7 @@
+# Tests of btrc's own tools.
+[package]
+name = "ToolsTests"
+stdlib = ["Library.Core", "Library.System", "Library.Testing"]
+
+[dependencies]
+BtrcTest = { path = "../../../tools/btrc-test" }

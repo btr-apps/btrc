@@ -1,0 +1,161 @@
+//! Moved from test_optionals.Optionals.
+
+import Hello.Geometry;
+import Library.Core.Concurrency.Task;
+import Library.Testing.Test;
+import Objects.Counters;
+
+class Node {
+	public i64 value = 0;
+	public Node? next = null;
+
+	public Node(i64 value) {
+		self.value = value;
+	}
+}
+
+i64 valueOf(Node? node) {
+	if (node == null) {
+		return -1;
+	}
+	return node.value;
+}
+
+/// The test narrows `n` for the body and for the step. A variable that was narrowed before a loop stays
+/// narrowed in it if the loop doesn't assign it.
+@test void aLoopNarrowsWhatItDoesntAssign() {
+	Test.prints(["6", "6", "10"]);
+	Node head = Node(1);
+	head.next = Node(2);
+	Node? last = head.next;
+	if (last != null) {
+		last.next = Node(3);
+	}
+	i64 total = 0;
+	for (Node? n = head; n != null; n = n.next) {
+		total += n.value;
+	}
+	Console.print(total);
+	Node? m = head;
+	total = 0;
+	while (m != null) {
+		total += m.value;
+		m = m.next;
+	}
+	Console.print(total);
+	i64? a = 5;
+	i64 count = 0;
+	while (count < 2) {
+		count += a;
+	}
+	Console.print(count + a);
+}
+
+@test void aShorthandCannotInvalidateALocalDeclaredInsideItsArgument() {
+	Test.prints(["7"]);
+	spawn(() => {
+		i64? value = 6;
+		if (value == null) { return; }
+		Console.print(value + 1);
+	}).join();
+}
+
+i64? pick(bool some) {
+	if (some) {
+		return 5;
+	}
+	return null;
+}
+
+/// After an `if` a variable is narrowed if it is at the end of each path that goes on.
+@test void aVariableIsNarrowedAfterATestThatLeavesOtherwise() {
+	Test.prints(["7", "9", "3"]);
+	i64? a = pick(true);
+	i64? b = pick(false);
+	if (a == null) {
+		return;
+	}
+	Console.print(a + 2);
+	if (b == null) {
+		b = 4;
+	} else {
+		Console.print(b);
+	}
+	Console.print(a + b);
+	i64? c = pick(true);
+	i64? d = pick(true);
+	if (c == null || d == null) {
+		return;
+	}
+	Console.print(c - d + 3);
+}
+
+/// The read of `next` in the parentheses is narrowed by the test beside it, not by anything before it.
+@test void anExpressionInParenthesesCanTestAVariableItself() {
+	Test.prints(["5", "3", "false"]);
+	i64? next = 5;
+	if (next != null) {
+		Console.print(next);
+	}
+	next = null;
+	i64 other = (next != null ? next : 3);
+	Console.print(other);
+	Console.print((next != null && (next > 3)));
+}
+
+class Slot {
+	public Counter? item = null;
+}
+
+bool full(Counter? item) {
+	return item != null;
+}
+
+@test void anOptionalFieldIsReleasedWithItsObject() {
+	Test.prints(["false", "true", "9", "true", "true", "true", "6", "false", "4"]);
+	Slot slot = Slot();
+	Console.print(slot.item != null);
+	slot.item = Counter(9);
+	Console.print(slot.item != null);
+	Counter other = Counter(4);
+	slot.item = other;
+	Console.print(full(slot.item));
+	Console.print(full(other));
+	Console.print(full(Counter(6)));
+	Console.print(full(null));
+}
+
+@test void anOptionalOfAnOptionalIsThatOptional() {
+	Test.prints(["true", "false"]);
+	i64?? a = 5;
+	i64? b = a;
+	Console.print(b != null);
+	a = null;
+	b = a;
+	Console.print(b != null);
+}
+
+@test void nullAsOneValueOfAConditionalMakesItAnOptional() {
+	Test.prints(["true", "false", "true", "false"]);
+	bool flag = true;
+	i64 count = 3;
+	i64? a = flag ? count : null;
+	Console.print(a != null);
+	var b = flag ? null : count;
+	Console.print(b != null);
+	i64? c = flag ? 3 : null;
+	Console.print(c != null);
+	c = flag ? null : 4;
+	Console.print(c != null);
+}
+
+/// A call can change a field, so a test of one tells nothing about the next read of it.
+@test void onlyAVariableIsNarrowed() {
+	Test.prints(["7"]);
+	Node head = Node(1);
+	head.next = Node(7);
+	Node? next = head.next;
+	if (next != null) {
+		Console.print(next.value);
+	}
+}

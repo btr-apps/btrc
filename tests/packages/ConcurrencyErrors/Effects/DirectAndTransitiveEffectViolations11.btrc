@@ -1,0 +1,14 @@
+//! Moved from test_effects.Effects.
+
+@arenaAllocates
+void scratch() {}
+
+@alloc(none)
+void bad() {
+	scratch(); // 2: error E0136: 'scratch' has effect 'arena', forbidden here (arena)
+}
+
+/// @alloc(none) vs @alloc(arena).
+void directAndTransitiveEffectViolations11() {
+	bad();
+}

@@ -1,0 +1,121 @@
+//! Moved from test_value_text.ValueText.
+
+import Library.Core.Memory.Runtime;
+import Library.Core.Text.TextBuffer;
+import Library.Testing.Test;
+
+public struct Note { public string title; public bool done = false; }
+
+public struct Point { public f64 x; public f64 y; }
+
+public struct Nothing {}
+
+public struct Tree { public string name; public Vector<Tree> children = []; }
+
+public struct Account {
+    public string name;
+    private string key = "secret";
+    i64 hint = 7;
+    public static Account of(string name) { return Account(name); }
+}
+
+enum Status { Waiting, Failed = 7 }
+
+enum Shape { Circle(f64 radius), Label(string text, Point at), Dot }
+
+class Store { public Store() {} }
+
+struct Row { public i32 n = 1; public Function<i32()> call = () => 2; }
+
+class Mouse { public Point at = Point(0.0, 2.0); public Mouse() {} }
+
+class Song implements IFormattable {
+    public Song() {}
+    public string toString() { return "Blue"; }
+}
+
+string shown<T>(T value) { return f"{value}"; }
+
+@test void aFunctionHasNoText() {
+	Test.prints(["Function<i32()> Row(n = 1, call = Function<i32()>) null"]);
+	Function<i32()> one = () => 1;
+	Function<i32()>? none = null;
+	Console.print(f"{shown(one)} {Row()} {none}");
+}
+
+@test void aMissingValueIsNull() {
+	Test.prints(["null 7", "null Blue"]);
+	Map<string, i64> ages = {"Ann": 7};
+	Console.print(f"{ages["Bob"]} {ages["Ann"]}");
+	Map<string, Song> songs = {"Ann": Song()};
+	Console.print(f"{songs["Bob"]} {shown(songs["Ann"])}");
+}
+
+@test void aStructShowsItsPublicFields() {
+	Test.prints([
+		"Note(title = \"Milk\", done = false)", "Point(x = 1.5, y = 2)", "Nothing()", "Account(name = \"Ann\", ...)",
+	]);
+	Console.print(f"{Note("Milk")}");
+	Console.print(shown(Point(1.5, 2.0)));
+	Console.print(shown(Nothing()));
+	Console.print(shown(Account.of("Ann")));
+}
+
+@test void anEnumShowsItsCaseAndAClassItsName() {
+	Test.prints(["Status.Failed Status.Waiting", "Store", "Blue [Blue]"]);
+	Console.print(f"{Status.Failed} {shown(Status.Waiting)}");
+	Console.print(shown(Store()));
+	Console.print(f"{Song()} {[Song()]}");
+}
+
+@test void anEnumShowsTheValuesOfItsCase() {
+	Test.prints(["Shape.Circle(radius = 2.5)", "Shape.Label(text = \"a\", at = Point(x = 1, y = 2)) [Shape.Dot]"]);
+	Console.print(shown(Shape.Circle(2.5)));
+	Console.print(f"{Shape.Label("a", Point(1.0, 2.0))} {[Shape.Dot]}");
+}
+
+@test void collectionsAndTuplesShowWhatIsInThem() {
+	Test.prints(["[1, 2, 3] []", "{\"b\": 1, \"a\": 2}", "(\"a\", 1) (1, true, \"x\")"]);
+	Vector<i64> numbers = [1, 2, 3];
+	Vector<i64> none = [];
+	Console.print(f"{numbers} {none}");
+	Map<string, i64> ages = {"b": 1, "a": 2};
+	Console.print(shown(ages));
+	(string, i64) pair = ("a", 1);
+	(i64, bool, string) triple = (1, true, "x");
+	Console.print(f"{pair} {triple}");
+}
+
+@test void itCanGoIntoMemoryThatIsThere() {
+	Test.prints(["0 Point(x = 103, y = 2)"]);
+	Mouse mouse = Mouse();
+	TextBuffer buffer = TextBuffer();
+	Function<string(TextBuffer)> label = (into) => f"{mouse.at}";
+	i64 before = 0;
+	string text = "";
+	for (i64 i = 0; i < 104; i += 1) {
+	    if (i == 4) { before = Runtime.allocationCount(); }
+	    mouse.at.x = f64(i);
+	    text = buffer.write(label);
+	}
+	Console.print(f"{Runtime.allocationCount() - before} {text}");
+}
+
+@test void textIsInQuotesOnlyInsideAnotherValue() {
+	Test.prints(["say \"hi\"", "[\"say \\\"hi\\\"\\n\"]"]);
+	Console.print(shown("say \"hi\""));
+	Console.print(shown(["say \"hi\"\n"]));
+}
+
+@test void whatIsShownHasALimit() {
+	Test.prints([
+		"18, 19, ... 980 more]", "300 407",
+		"Tree(name = \"a\", children = [Tree(name = \"b\", children = [Tree(...)])])",
+	]);
+	Vector<i64> many = [];
+	for (i64 i = 0; i < 1000; i += 1) { many.push(i); }
+	string text = shown(many);
+	Console.print(text.sliceFrom(text.length - 21));
+	Console.print(f"{shown("x".repeat(300)).length} {shown(["é".repeat(300)]).length}");
+	Console.print(shown(Tree("a", [Tree("b", [Tree("c")])])));
+}

@@ -89,6 +89,7 @@ class BoundFunc:
     length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
     method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
     table: str = ""  # the class that has this function as a method and calls it through a pointer
+    runs: list[str] = field(default_factory=list)  # the callbacks that C has kept and calls in this function
 
     @property
     def raw_name(self) -> str:
@@ -308,12 +309,6 @@ class Convention:
         return replace(self, syntax={**self.syntax, "predefined": tuple(given), "sdk_folders": folders},
                        command=("cc", "-std=c11", "-w", "-nostdinc", sign, *(
                            f"-U{name}" for name in other), *(f"-D{each}" for each in given)))
-
-    def with_macros(self, macros: list[str]) -> Convention:
-        """The convention with the types that a compiler has: one with this macro in `when` is `then` there."""
-        maps = {name: {**each, "to": each["then"]} if each.get("when") in macros else each
-                for name, each in self.type_maps.items()}
-        return replace(self, type_maps=maps)
 
     def element_type(self, base: str) -> str:
         """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""

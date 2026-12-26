@@ -1,0 +1,79 @@
+//! Moved from test_ui_scrolling.Scrolling.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Testing.Test;
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// Does `step` and a frame, and says how many layouts that solved and how many nodes it moved.
+void count(string what, UISession session, @ui Function<void()> step) {
+	LayoutFrame places = session.host.layout.frame;
+	i64 before = places.solveCount;
+	step();
+	i64 moved = session.sync();
+	i64 solved = places.solveCount - before;
+	Console.print(f"{what}: {solved > 0} {moved > 0} {session.sync()} {places.solveCount - before - solved}");
+}
+
+@test void aFrameSolvesTheLayoutOnlyAfterSomethingCouldHaveMoved() {
+	Test.prints([
+		"nothing: false false 0 0", "a selection: false false 0 0", "another theme: false false 0 0",
+		"the same camera: false false 0 0", "an item that isn't seen: false false 0 0", "a longer text: true false 0 0",
+		"a scroll: true false 0 0", "a hidden view: true true 0 0", "another size: true false 0 0",
+		"another scale: true false 0 0", "a node that is told again: true true 0 0",
+	]);
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		StateList<string> songs = StateList<string>();
+		for (i64 i = 0; i < 1000; i += 1) {
+			songs.add(f"Song {i}");
+		}
+		Selection selection = Selection();
+		State<bool> isShown = State(true);
+		View list = UI.items<string>(songs, (song) => UI.label(song.value), ItemLayout.Rows(20.0), selection);
+		View title = UI.label("Songs").visible(isShown.value);
+		UI.window("Songs", 320, 200).body(UI.column([title, list.grow()])).mount(session.host);
+		session.sync();
+		count("nothing", session, () => {});
+		count("a selection", session, () => { selection.set(songs.keyAt(2)); });
+		count("another theme", session, () => { session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light)); });
+		count("the same camera", session, () => { session.tree.setViewportCamera(list.handle, 0.0, 0.0); });
+		count("an item that isn't seen", session, () => { songs.changeItem(songs.keyAt(900), (_old) => "Other"); });
+		count("a longer text", session, () => { session.tree.setText(title.handle, "All the songs"); });
+		count("a scroll", session, () => { session.tree.setViewportCamera(list.handle, 0.0, 30.0); });
+		count("a hidden view", session, () => { isShown.value = false; });
+		count("another size", session, () => { session.dispatchEvent(UISyntheticEvent.Resize(300.0, 180.0)); });
+		count("another scale", session, () => { session.dispatchEvent(UISyntheticEvent.SetScale(2.0)); });
+		count("a node that is told again", session, () => { session.host.layout.frame.invalidateSlot(session.tree.slotOf(list.handle) || -1); });
+	} finally {
+		session.close();
+	}
+}
+
+@test void aQuietScrollMovesTheContentWithoutCallingTheApp() {
+	Test.prints(["second", "notified", "first"]);
+	UISession session = UISession.headless(200, 100, 120.0);
+	try {
+		ControlHost host = session.host;
+		View page = UI.scroll(UI.column([UI.label("first").height(100), UI.label("second").height(100)], gap = 0.0));
+		UI.window("Pages", 200, 100).body(page).mount(host);
+		session.sync();
+		host.onScroll(page.handle, (_node, _x, _y) => { Console.print("notified"); });
+		host.withQuiet(() => {
+			host.tree.setViewportCamera(page.handle, 0.0, 100.0);
+			host.dispatchScroll(page.handle, 0.0, 100.0);
+		});
+		session.sync();
+		Console.print(host.tree.textOf(host.hitTest(20.0, 50.0)));
+		session.dispatchEvent(UISyntheticEvent.Scroll(page.handle, 0.0, -100.0));
+		Console.print(host.tree.textOf(host.hitTest(20.0, 50.0)));
+	} finally {
+		session.close();
+	}
+}

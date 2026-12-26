@@ -1,0 +1,374 @@
+//! Moved from test_ui_screens.Screens.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.Geometry.{PanZoom, Point, Rect};
+import Library.Image.Color;
+import Library.Image.Image;
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Input.Drag;
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.Axis;
+import Library.UI.View.Canvas;
+import Library.UI.View.ImageFit;
+import Library.UI.View.Pane;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+import Library.UI.View.Window;
+
+void show(UISession session, string name, View view) {
+	Rect? at = session.host.layout.frame.rectOf(session.tree, view.handle);
+	Console.print(at != null ? f"{name}: {i64(at.x)} {i64(at.y)} {i64(at.width)} {i64(at.height)}" : f"{name}: none");
+}
+
+void refused(string name, Function<void()> run) {
+	try {
+		run();
+		Console.print(f"{name}: accepted");
+	} catch (InvalidArgumentError _error) {
+		Console.print(f"{name}: refused");
+	} catch (StateError _error) {
+		Console.print(f"{name}: too late");
+	}
+}
+
+struct Photo {
+	public const string name;
+	public const i64 stars;
+
+	public Photo(string name, i64 stars) {
+		self.name = name;
+		self.stars = stars;
+	}
+}
+
+@test void with100000ItemsNeedOnlyTheCellsThatAreSeen() {
+	Test.prints([
+		"at first: photo 0, 0 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+		"scrolled by 250: photo 12, 0 stars, number 12 at 0 50 100 100, selected false, 32 cells, 66 nodes",
+		"at the end: photo 99988, 4 stars, number 99988 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+		"clicked: photo 0, 0 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+		"one added before it: new, 5 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+		"rated: photo 0, 9 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+		"removed: photo 1, 1 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+		"undone: photo 0, 9 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+		"larger: photo 0, 9 stars, number 0 at 0 0 200 200, selected true, 32 cells, 66 nodes",
+	]);
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		Commands commands = session.commands;
+		Vector<Photo> many = [];
+		for (i64 i = 0; i < 100000; i += 1) {
+			many.push(Photo(f"photo {i}", i % 6));
+		}
+		StateList<Photo> photos = commands.list<Photo>(many);
+		Selection selection = Selection();
+		State<f64> tile = State(100.0);
+		i64 cells = 0;
+		View grid = UI.items<Photo>(photos, (photo) => {
+			cells += 1;
+			return UI.column([UI.label(f"{photo.value.name}, {photo.value.stars} stars, number {photo.index}")]);
+		}, ItemLayout.Grid(tile.value), selection);
+		UI.window("Photos", 400, 300).body(grid).mount(session.host);
+		ControlHost host = session.host;
+		// The cell whose label is at (10, y).
+		Function<void(string, f64)> say = (what, y) => {
+			host.syncFrame(400.0, 300.0);
+			string first = "none";
+			ViewTree tree = host.tree;
+			Handle<View> hit = host.hitTest(10.0, y);
+			Handle<View> cell = tree.parentOf(hit);
+			Rect? place = host.layout.frame.rectOf(tree, cell);
+			if (place != null) {
+				first = f"{tree.textOf(hit)} at {place.x} {place.y} {place.width} {place.height}, selected {(tree.backgroundOf(cell) || Color.transparent) != Color.transparent}";
+			}
+			Console.print(f"{what}: {first}, {cells} cells, {tree.nodeCount} nodes");
+		};
+		say("at first", 5.0);
+		session.dispatchEvent(UISyntheticEvent.Scroll(grid.handle, 0.0, 250.0));
+		say("scrolled by 250", 55.0);
+		session.dispatchEvent(UISyntheticEvent.Scroll(grid.handle, 0.0, 1.0e9));
+		say("at the end", 5.0);
+		session.dispatchEvent(UISyntheticEvent.Scroll(grid.handle, 0.0, -1.0e9));
+		session.dispatchEvent(UISyntheticEvent.Click(host.hitTest(10.0, 5.0)));
+		say("clicked", 5.0);
+		commands.action("photo.remove", "Remove", () => { photos.remove(selection); });
+		commands.action("photo.add", "Add", () => { photos.insert(0, Photo("new", 5)); });
+		commands.action("photo.rate", "Rate", () => { photos.change(selection, (photo) => Photo(photo.name, 9)); });
+		commands.execute("photo.add");
+		say("one added before it", 5.0);
+		commands.undo();
+		commands.execute("photo.rate");
+		say("rated", 5.0);
+		commands.execute("photo.remove");
+		say("removed", 5.0);
+		commands.undo();
+		say("undone", 5.0);
+		tile.value = 200.0;
+		say("larger", 5.0);
+	} finally {
+		session.close();
+	}
+}
+
+/// The labels that can be seen in the window, from the top down.
+string shown(UISession session) {
+	session.sync();
+	// A reused cell keeps its place in the tree even when it shows another row.
+	Vector<UIInspectNode> labels = session.inspectTree().filter((node) => node.kind == ControlKind.Label && !node.text.isEmpty);
+	labels.sortBy((a, b) => {
+		f64 distance = a.parentHandle == b.parentHandle ? a.frame.x - b.frame.x : a.frame.y - b.frame.y;
+		return distance < 0.0 ? -1 : (distance > 0.0 ? 1 : 0);
+	});
+	string text = "";
+	for node in labels {
+		text = f"{text} [{node.text}]";
+	}
+	return text;
+}
+
+@test void aCommandIsFoundByAPartOfItsName() {
+	Test.prints([
+		"closed: [Song]", "open: [Song] [Export Song] [Writes a WAV file] [Ctrl+E] [Play]", "has the focus: true",
+		"typed: [Song] [Export Song] [Writes a WAV file] [Ctrl+E]", "exported", "after a click: [Song]",
+		"open again: [Song] [Export Song] [Writes a WAV file] [Ctrl+E] [Play] [Stop]",
+	]);
+	UISession session = UISession.headless(800, 600, 120.0);
+	try {
+		Commands commands = session.commands;
+		State<bool> isOpen = State(false);
+		commands.register(Command("song.export", "Export Song", "Writes a WAV file", "Primary+E"), (_arguments) => {
+			Console.print("exported");
+			return JSONValue.Null;
+		});
+		commands.action("song.play", "Play", () => { Console.print("played"); });
+		UI.window("Song", 800, 600).body(UI.layers([UI.label("Song"), UI.commandPalette(commands, isOpen)])).mount(session.host);
+		Console.print(f"closed:{shown(session)}");
+		isOpen.value = true;
+		Console.print(f"open:{shown(session)}");
+		Handle<View> field = session.host.focusedHandle;
+		Console.print(f"has the focus: {session.tree.kindOf(field) == ControlKind.SearchField}");
+		session.host.dispatchSetText(field, "WAV");
+		Console.print(f"typed:{shown(session)}");
+		for node in session.inspectTree() {
+			if (node.text == "Export Song") {
+				session.dispatchEvent(UISyntheticEvent.Click(node.handle));
+			}
+		}
+		Console.print(f"after a click:{shown(session)}");
+		commands.action("song.stop", "Stop", () => {});
+		isOpen.value = true;
+		Console.print(f"open again:{shown(session)}");
+	} finally {
+		session.close();
+	}
+}
+
+/// The button in the window with this title, or none.
+Handle<View> button(UISession session, string title) {
+	session.sync();
+	for node in session.inspectTree() {
+		if (node.kind == ControlKind.Button && node.title == title) {
+			return node.handle;
+		}
+	}
+	return Handle();
+}
+
+void state(UISession session, i64 cleared, string what) {
+	Console.print(f"{what}: asks {!button(session, "Cancel").isNone}, cleared {cleared}");
+}
+
+@test void aCommandThatNeedsAConfirmationAsksFirst() {
+	Test.prints([
+		"at first: asks false, cleared 0", "clicked: asks true, cleared 0", "Cancel has the focus: true",
+		"cancelled: asks false, cleared 0", "by its keys: asks true, cleared 0", "Escape: asks false, cleared 0",
+		"asked twice: asks true, cleared 0", "confirmed: asks false, cleared 1",
+	]);
+	UISession session = UISession.headless(800, 600, 120.0);
+	try {
+		i64 cleared = 0;
+		Command clear = Command("song.clear", "Clear Song", "Removes all tracks", "Primary+K", destructive = true, needsConfirmation = true);
+		session.commands.register(clear, (_arguments) => {
+			cleared += 1;
+			return JSONValue.Null;
+		});
+		View start = UI.button(clear).id("start");
+		UI.window("Song", 800, 600).body(UI.column([start])).mount(session.host);
+		state(session, cleared, "at first");
+		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
+		state(session, cleared, "clicked");
+		Console.print(f"Cancel has the focus: {session.host.focusedHandle == button(session, "Cancel")}");
+		session.dispatchEvent(UISyntheticEvent.Click(button(session, "Cancel")));
+		state(session, cleared, "cancelled");
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
+		state(session, cleared, "by its keys");
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		state(session, cleared, "Escape");
+		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
+		state(session, cleared, "asked twice");
+		for node in session.inspectTree() {
+			if (node.handle != start.handle && node.kind == ControlKind.Button && node.title == "Clear Song") {
+				session.dispatchEvent(UISyntheticEvent.Click(node.handle));
+			}
+		}
+		state(session, cleared, "confirmed");
+	} finally {
+		session.close();
+	}
+}
+
+@test void contentMovesAsFarAsItGoes() {
+	Test.prints([
+		"first: 0 0 200 500", "second: 0 500 200 400", "plan: 180 -40 800 600", "scrolled true",
+		"first: 0 -100 200 500", "second at the end: 0 -100 200 400", "plan at zoom 1: 200 0 400 300",
+		"plan scrolled: 195 0 400 300", "camera 5 0 1", "no size: refused",
+	]);
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		View first = UI.label("First").height(500);
+		View second = UI.label("Second").height(400);
+		View list = UI.scroll(UI.column([first, second], gap = 0.0));
+		State<PanZoom> camera = State(PanZoom(10.0, 20.0, 2.0));
+		View plan = UI.canvas((canvas) => { canvas.fill(canvas.bounds, Ink.Accent); });
+		View map = UI.zoomable(plan, Size(400.0, 300.0), camera);
+		UI.window("Scrolling", 400, 300).body(UI.row([list, map], gap = 0.0, align = LayoutAlign.Stretch)).mount(session.host);
+		session.sync();
+		show(session, "first", first);
+		show(session, "second", second);
+		show(session, "plan", plan);
+		Console.print(f"scrolled {session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 100.0))}");
+		session.sync();
+		show(session, "first", first);
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 9000.0));
+		session.sync();
+		show(session, "second at the end", second);
+		camera.value = PanZoom(0.0, 0.0, 1.0);
+		session.sync();
+		show(session, "plan at zoom 1", plan);
+		session.dispatchEvent(UISyntheticEvent.Scroll(map.handle, 5.0, 0.0));
+		session.sync();
+		show(session, "plan scrolled", plan);
+		Console.print(f"camera {camera.peek().x} {camera.peek().y} {camera.peek().zoom}");
+	} finally {
+		session.close();
+	}
+	refused("no size", () => { UI.zoomable(UI.label("a"), Size(), State(PanZoom())); });
+}
+
+void drag(UISession session, DragPhase phase, f64 distance) {
+	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Point(242.0 + distance, 90.0)));
+	session.sync();
+}
+
+@test void panesOpenCloseAndFollowTheirDivider() {
+	Test.prints([
+		"list: 0 0 240 400", "stage: 245 0 470 400", "facts: 720 0 280 400", "stage alone: 0 0 1000 400",
+		"stage again: 245 0 470 400", "wider: 0 0 340 400", "as wide as the stage allows: 0 0 410 400",
+		"least stage: 415 0 300 400", "taken back: 0 0 240 400", "kept 300", "narrowest: 0 0 160 400",
+		"no pane: refused", "nothing fills the rest: refused", "two directions: refused", "size below min: refused",
+	]);
+	UISession session = UISession.headless(1000, 400, 120.0);
+	try {
+		State<bool> listOpen = State(true);
+		State<bool> factsOpen = State(true);
+		View list = UI.label("List").id("list");
+		View stage = UI.label("Stage");
+		View facts = UI.label("Facts");
+		Pane side = UI.pane(list, PaneRole.Sidebar, open = listOpen);
+		View split = UI.split([side, UI.pane(stage, min = 300.0), UI.pane(facts, PaneRole.Inspector, size = 280.0, open = factsOpen)]);
+		UI.window("Panes", 1000, 400).body(split).mount(session.host);
+		session.sync();
+		show(session, "list", list);
+		show(session, "stage", stage);
+		show(session, "facts", facts);
+		listOpen.value = false;
+		factsOpen.value = false;
+		session.sync();
+		show(session, "stage alone", stage);
+		listOpen.value = true;
+		factsOpen.value = true;
+		session.sync();
+		show(session, "stage again", stage);
+		drag(session, DragPhase.Move, 100.0);
+		show(session, "wider", list);
+		drag(session, DragPhase.Move, 900.0);
+		show(session, "as wide as the stage allows", list);
+		show(session, "least stage", stage);
+		drag(session, DragPhase.Cancel, 900.0);
+		show(session, "taken back", list);
+		drag(session, DragPhase.Move, 60.0);
+		drag(session, DragPhase.End, 60.0);
+		Console.print(f"kept {side.size.peek()}");
+		drag(session, DragPhase.End, -900.0);
+		show(session, "narrowest", list);
+	} finally {
+		session.close();
+	}
+	refused("no pane", () => { UI.split([]); });
+	refused("nothing fills the rest", () => { UI.split([UI.pane(UI.label("a"), PaneRole.Sidebar)]); });
+	refused("two directions", () => { UI.split([UI.pane(UI.label("a"))], Axis.Both); });
+	refused("size below min", () => { UI.pane(UI.label("a"), size = 10.0, min = 20.0); });
+}
+
+void tell(UISession session, string what, Parameter drums, Parameter voice, Flag muted) {
+	session.sync();
+	Console.print(f"{what}: {drums.value} {voice.value} {muted.value}, {session.commands.undoCount} steps");
+}
+
+@test void twoFingersDragTwoSliders() {
+	Test.prints([
+		"two fingers: 0.7 0.2 false, 0 steps", "one has left: 0.7 0.3 false, 1 steps",
+		"a command: 0.8 0.3 true, 4 steps", "the fingers leave after it: 0.8 0.3 true, 4 steps",
+		"undone: 0.8 0.3 false, 3 steps", "undone: 0.7 0.3 false, 2 steps", "undone: 0.7 0.5 false, 1 steps",
+		"undone: 0.5 0.5 false, 0 steps", "one taken back: 0.5 0.9 false, 0 steps", "both: 0.5 0.5 false, 0 steps",
+	]);
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		Commands commands = session.commands;
+		Parameter drums = commands.number("drums", "Drums", 0.5);
+		Parameter voice = commands.number("voice", "Voice", 0.5);
+		Flag muted = commands.flag("mute", "Mute");
+		ControlHost host = session.host;
+		View left = UI.slider(drums);
+		View right = UI.slider(voice);
+		UI.window("Mixer", 400, 300).body(UI.column([left, right])).mount(host);
+		session.sync();
+		host.dispatchSlider(left.handle, 0.6, false);
+		host.dispatchSlider(right.handle, 0.2, false);
+		host.dispatchSlider(left.handle, 0.7, false);
+		tell(session, "two fingers", drums, voice, muted);
+		host.commitSlider(left.handle);
+		host.dispatchSlider(right.handle, 0.3, false);
+		tell(session, "one has left", drums, voice, muted);
+		host.dispatchSlider(left.handle, 0.8, false);
+		commands.press("mute");
+		tell(session, "a command", drums, voice, muted);
+		host.commitSlider(right.handle);
+		host.dispatchSlider(left.handle, 0.8, true);
+		tell(session, "the fingers leave after it", drums, voice, muted);
+		while (commands.undo()) { tell(session, "undone", drums, voice, muted); }
+		host.dispatchSlider(left.handle, 0.9, false);
+		host.dispatchSlider(right.handle, 0.9, false);
+		host.cancelSliderGesture(left.handle);
+		tell(session, "one taken back", drums, voice, muted);
+		host.cancelSliderGesture();
+		tell(session, "both", drums, voice, muted);
+	} finally {
+		session.close();
+	}
+}

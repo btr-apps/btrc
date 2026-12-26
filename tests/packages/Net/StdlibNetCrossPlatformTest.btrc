@@ -1,0 +1,75 @@
+//! Moved from test_stdlib_net_xplat.TestStdlibNetCrossPlatform.
+
+import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, Transport, UDP};
+import Library.Testing.Test;
+
+@test void livePosixGetaddrinfoSoErrorIpv6UdpAndHttpLimits() {
+	Test.prints(["true:true:true:true"]);
+	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDNS` / `HostResolverPosix`, no NSHost).
+	Vector<IPAddr> addrs = DNS.resolveAddrs("localhost");
+	bool hasLoop = false;
+	for a in addrs {
+		switch (a) {
+			case IPAddr.V4(v4):
+				if (v4 == IPv4Addr.localhost()) {
+					hasLoop = true;
+				}
+			case IPAddr.V6(v6):
+				if (v6 == IPv6Addr.localhost()) {
+					hasLoop = true;
+				}
+		}
+	}
+
+	// 2. Non-blocking TCP connect refusal surfaced accurately via getsockopt(SOL_SOCKET, SO_ERROR).
+	TCPListener tmpL = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	u16 closedPort = 0;
+	try {
+		closedPort = tmpL.localAddr().port;
+	} finally {
+		tmpL.close();
+	}
+	bool refusedOk = false;
+	try {
+		TCPStream s = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 10000);
+		s.close();
+	} catch (PlatformError e) {
+		refusedOk = e.kind == ErrorKind.ConnectionRefused;
+	}
+
+	// 3. Live IPv6 UDP loopback using single-syscall inout socklen_t & SockAddrIn6.byteSize().
+	UDPSocket uRecv = UDPSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
+	bool udp6Ok = false;
+	try {
+		UDPSocket uSend = UDPSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
+		try {
+			SocketAddr dst = uRecv.localAddr();
+			uSend.sendTo("ipv6-inout-ok".toBytes(), dst);
+			if (uRecv.pollReadable(2000)) {
+				UDPDatagram dg = uRecv.recvFrom(256);
+				udp6Ok = dg.bodyText() == "ipv6-inout-ok" && dg.sender == uSend.localAddr();
+			}
+		} finally {
+			uSend.close();
+		}
+	} finally {
+		uRecv.close();
+	}
+
+	// 4. Audit #35: HTTPClientConfig.limits() enforces maxBodyBytes cleanly on sendOverTransport.
+	HTTPClientConfig cfg = HTTPClientConfig();
+	cfg.maxBodyBytes = 8;
+	HTTPClient hc = HTTPClient(cfg);
+	MemoryTransport mt = MemoryTransport.create();
+	bool bodyCapOk = false;
+	try {
+		mt.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n0123456789abcdef".toBytes());
+		hc.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/big");
+	} catch (FormatError e) {
+		bodyCapOk = true;
+	} finally {
+		mt.close();
+	}
+
+	Console.print(f"{hasLoop}:{refusedOk}:{udp6Ok}:{bodyCapOk}");
+}

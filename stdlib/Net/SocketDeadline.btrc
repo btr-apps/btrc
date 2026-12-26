@@ -4,9 +4,18 @@ import Library.Core.Time.{Clock, Duration};
 
 /// Deadlines of operations that may take many system calls.
 class SocketDeadline {
-	/// The time `timeoutMs` from now, or null for a negative time-out.
-	@send static i64? after(i32 timeoutMs) {
-		return timeoutMs < 0 ? null : Clock.monotonicNanos() + i64(timeoutMs) * NANOS_PER_MILLI;
+	/// `timeoutMs` itself, or an `InvalidArgumentError` if it's less than nothing. Null is for no limit.
+	@send static i32? checked(i32? timeoutMs) {
+		if (timeoutMs != null && timeoutMs < 0) {
+			throw InvalidArgumentError(f"a time limit of {timeoutMs} ms is less than nothing; null is for no limit");
+		}
+		return timeoutMs;
+	}
+
+	/// The time `timeoutMs` from now, or null for no limit.
+	@send static i64? after(i32? timeoutMs) {
+		i32? limit = SocketDeadline.checked(timeoutMs);
+		return limit == null ? null : Clock.monotonicNanos() + i64(limit) * NANOS_PER_MILLI;
 	}
 
 	/// Whichever comes first; null counts as never.

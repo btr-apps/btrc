@@ -241,6 +241,8 @@ class Target:
         self.escaped = byte_escapes(declaration, name, raw_emits)
         self.sized = [name for name, (_, written) in raw_emits.items() if any(
             isinstance(each.values[1], int) for one in written for each in one.all("when"))]
+        self.kept = [name for name, (_, written) in raw_emits.items() if any(
+            "init" in each.named for one in written for each in one.all("emit"))]
 
     def helper(self, helper: str, written: list[Declaration]) -> list[Emit]:
         generics = written[0].generics
@@ -372,6 +374,12 @@ class Target:
     def large(self) -> list[Emit]:
         """The templates of a parameter whose address a function gets."""
         return [each for name in self.sized for each in self.emits[name] if each.least and "address" in each.named]
+
+    @cached_property
+    def stored(self) -> list[Emit]:
+        """The templates for a value of one kind of type that have a form for data."""
+        return [each for name in self.kept for each in self.emits[name] if not each.partial and "init" in each.named
+                and [*each.when] == [self.language.by_name[name].result]]
 
     def by_address(self, types: dict[str, Type], type: str) -> Emit | None:
         """The template of a parameter of this type, if a function gets the address of its value."""

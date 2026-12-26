@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from .lexer import lex, location
 from .loader import split
 from .places import Name, Places, last_of
-from .recovery import offset_of
+from .recovery import offset_of, tok_span
 
 
 def meaning(place: tuple) -> tuple[str, str | int, str]:
@@ -36,8 +36,8 @@ class Uses(Places):
         table = self.query(("table",))
         for path in self.sources(member):
             for word, shape in self.types(table["modules"][path]).items():
-                if member not in {*shape["functions"], *shape.get("static_fields", ()), *(
-                        each[0] for each in shape["fields"])}:
+                if member not in {*shape["functions"], *(
+                        each[0] for each in [*shape["fields"], *shape.get("static_fields", ())])}:
                     continue
                 found = [(table["modules"][path], word)]
                 for module, type in found:  # which grows
@@ -66,6 +66,15 @@ class Uses(Places):
         return sorted(path for path in table["modules"] if path not in table["generated"]
                       and any(word in self.prog.read(path) for word in words))
 
+    def users(self, declaring: Iterable[str]) -> set[str]:
+        """The files that can come to what some files declare: those, and each that imports one that can. For a value
+        needs no import of its type."""
+        seen, found = {path: {*(self.query(("scope", path)) or {"visible": ()})["visible"]}
+                       for path in self.query(("table",))["modules"]}, {*declaring}
+        while more := {path for path in seen.keys() - found if not found.isdisjoint(seen[path])}:
+            found |= more
+        return found
+
     def having(self, paths: Iterable[str], *words: str) -> Iterator[tuple[str, dict, int]]:
         """The declarations in some files that have all of some words, and how often each has the first one."""
         for path in paths:
@@ -79,15 +88,19 @@ class Uses(Places):
 
     def places(self, name: Name, path: str, declared: dict) -> tuple[list[tuple], list[tuple]]:
         """Where a program names something: the file, the start, and whether it's declared there. And the declarations
-        that have the word where the check says nothing about it, as where a call names an argument."""
+        that do, or have the word where the check says nothing about it, as where a call names an argument."""
         means = meaning(name.place)
-        family, word, places, open = self.family(means), last_of(means[2]), set(), []
-        for each, one, count in self.having(self.sources(word) if means[0] == "global" else [path], word):
+        family, word, places, having = self.family(means), last_of(means[2]), set(), []
+        names, files = self.query(("table",))["names"], [path]
+        if means[0] == "global":
+            files = {*self.sources(word)}.intersection(self.users({names[module] for _, module, _ in family}))
+        for each, one, count in self.having(sorted(files), word):
             if means[0] == "global" or (one["label"], one["n"]) == (declared["label"], declared["n"]):
                 found = [use for use in self.names(each, one) if use.written and last_of(use.place[2]) == word]
-                places |= {(each, use.start, use.declares) for use in found if meaning(use.place) in family}
-                open += [(each, one)] if len({use.start for use in found}) < count else []
-        return sorted(places), open
+                uses = {(each, use.start, use.declares) for use in found if meaning(use.place) in family}
+                places |= uses
+                having += [(each, one)] if uses or len({use.start for use in found}) < count else []
+        return sorted(places), having
 
     def uses(self, path: str, line: int, column: int) -> list[dict]:
         found = self.meant(path, line, column)
@@ -101,7 +114,7 @@ class Uses(Places):
             return {"why": "there is no name to change here"}
         old, table, family = last_of(found[0].place[2]), self.query(("table",)), self.family(meaning(found[0].place))
         declaring = [table["names"][module] for scope, module, _ in family if scope == "global"]
-        places, open = self.places(*found) if all(map(self.can_change, declaring)) else ([], [])
+        places, having = self.places(*found) if all(map(self.can_change, declaring)) else ([], [])
         for each in [*declaring, *(each for each, *_ in places)]:
             if not self.can_change(each):
                 return {"why": f"'{old}' is also in {self.prog.display(each)}, which isn't yours to change"}
@@ -109,7 +122,7 @@ class Uses(Places):
             return {"old": old, **self.place(found[1], found[0].start, old)}
         if not name.isidentifier() or name in self.prog.language.keywords:
             return {"why": f"'{name}' can't be a name"}
-        if why := self.taken(family, declaring, old, name) or self.differs(found, family, places, open, name):
+        if why := self.differs(family, places, having, old, name):
             return {"why": why}
         return {"old": old, "places": [self.place(each, start, old) | {"declares": declares}
                                        for each, start, declares in places],
@@ -118,71 +131,57 @@ class Uses(Places):
                             if each not in table["modules"] and old in (text := self.prog.read(each))
                             and old in lex(text, self.prog.language.symbols).words]}
 
-    def taken(self, family: set[tuple], declaring: list[str], old: str, name: str) -> str:
-        """What already has a name where something else would get it: a member of the same type, of one that it
-        inherits from or of one that inherits from it, or what a file can name that can name this."""
-        table, own = self.query(("table",)), {(module, label.rpartition(".")[0]) for _, module, label in family}
-        if any(type for _, type in own):
-            above = set().union(*(line for each, line in self.lines(old) if each in own))
-            return next((f"{type} in {module} has a '{name}' already" for (module, type), line in self.lines(name)
-                         if line & own or (module, type) in above), "")
-        for path in self.sources(old, name) if declaring else ():
-            scope = self.query(("scope", path))
-            if not {path, *scope["visible"]}.intersection(declaring):
-                continue
-            package, module = table["packages"][table["owner"][path]], table["modules"][path]
-            found = [each["module"] for each in self.query(("names", path, name)) if (
-                each["access"] == "public" or each["package"] == package)] + [
-                f"{module}.{name}"] * (name in scope["inside"])
-            found += [each["module"] for each in [self.query(("variables", path)).get(name)] if each]
-            found += [each[1] for each in [self.query(("types", path)).get(name)] if each]
-            if found:
-                return f"there is another '{name}' already in {found[0]}"
-        return ""
-
-    def differs(self, found: tuple, family: set[tuple], places: list[tuple], open: list[tuple], name: str) -> str:
-        """What a new name breaks. Only a declaration that has this name already can mean something else by it, and only
-        one where a check says nothing about the old name can still need that."""
-        old, path, declared = last_of(found[0].place[2]), *found[1:]
-        doubtful = [*open, *self.having(dict.fromkeys(each for each, *_ in places), old, name)]
-        if found[0].place[0] == "local" and old in declared["declares"].get("labels", ()):  # which calls can name
-            doubtful += self.having(self.sources(old), old, last_of(declared["label"]))
-        before = {}
-        for each, one, *_ in doubtful:
+    def differs(self, family: set[tuple], places: list[tuple], having: list[tuple], old: str, name: str) -> str:
+        """What a new name breaks: the first error that the program gets, wherever it is, or else the first place that
+        means something else then. That can be one that gets the name, or one that has had it before."""
+        before, texts, errors, other = {}, {}, [], ""
+        if any(scope == "global" for scope, *_ in family):
+            files = self.users(each for each, *_ in places).intersection(self.sources(name))
+            having = [*having, *(found[:2] for found in self.having(files, name))]
+        for each, one in having:
             number = self.query(("parse", each))["declarations"].index(one)
             before[each, number] = [(*of, label[:-len(old)] + name if (*of, label) in family else label)
-                                    for *of, label in self.said(each, one, old, name)]
-        if not before:
-            return ""
-        names = self.query(("table",))["names"]
-        needed = {names.get(module, path) for _, module, _ in family}.union(each for each, _ in before)
-        texts = {each: self.prog.read(each) for each, *_ in places if each in needed}
+                                    for *of, label in map(meaning, self.said(each, one, old, name).values())]
         for each, start, _ in reversed(places):
-            if each in texts:
-                texts[each] = texts[each][:start] + name + texts[each][start + len(old):]
+            text = texts.get(each) or self.prog.read(each)
+            texts[each] = text[:start] + name + text[start + len(old):]
+        signatures = {each: self.query(("signatures", each)) for each in texts}
         opened, readings = {each: self.overlays.get(each) for each in texts}, {**self.prog.readings}
         try:
             for each, text in texts.items():
                 self.set_buffer(each, text)
-            for (each, number), meant in before.items():
-                parsed = self.query(("parse", each))
-                one = parsed["declarations"][number]
-                checked = self.query(("check", each, one["label"], one["n"])) or {"diagnostics": ()}
-                for error in self.prog.format_diags(each, parsed, [
-                        (one["label"], one["n"], *report) for report in checked["diagnostics"]]):
-                    return "{0}:{1}: {4}".format(*error)
-                if self.said(each, one, old, name) != meant:
-                    return f"{self.prog.display(each)} would mean something else by '{name}'"
+            changed = {each for each in texts if self.query(("signatures", each)) != signatures[each]}
+            for each in sorted(self.users(changed).union(texts), key=lambda each: (each not in texts, each)):
+                errors += [(each, *error) for error in self.query(("diagnostics", each))]
+            for (each, number), meant in sorted(before.items(), reverse=True):
+                declared = self.query(("parse", each))["declarations"][number]
+                said = self.said(each, declared, old, name)
+                for (start, place), was in zip(reversed(said.items()), reversed(meant)):
+                    if (now := meaning(place)) != was:
+                        at = self.place(each, start, name)
+                        one, two = (self.whose(each, declared, place) for place in (now, was))
+                        other = f"{at['path']}:{at['line']}: '{name}' would mean {one} and not {two}"
         finally:
             for each, text in opened.items():
                 self.set_buffer(each, text)
             self.prog.readings.update({each: readings[each] for each in opened if each in readings})
-        return ""
+        was = {(file, line, code) for each in {each for each, *_ in errors}
+               for file, line, _, code, _ in self.query(("diagnostics", each))}
+        return next((f"{file}:{line}: {message}" for _, file, line, _, code, message in errors
+                     if (file, line, code) not in was), other)
 
-    def said(self, path: str, declared: dict, *words: str) -> list[tuple]:
-        """What a declaration means by some words, in their order."""
-        return [meaning(each.place) for each in sorted(self.names(path, declared))
-                if each.written and last_of(each.place[2]) in words]
+    def said(self, path: str, declared: dict, *words: str) -> dict[int, tuple]:
+        """What a declaration means by some words, by where they start."""
+        return {each.start: each.place for each in sorted(self.names(path, declared))
+                if each.written and last_of(each.place[2]) in words}
+
+    def whose(self, path: str, declared: dict, place: tuple) -> str:
+        """What a message calls something that a declaration names."""
+        scope, of, label = place
+        if scope == "global":
+            return f"{of}.{label}"
+        start, _ = tok_span(declared, self.prog.tokens(path), of)
+        return f"the '{label}' of line {location(self.prog.read(path), start)[0]}"
 
     def kinds(self, path: str, first: int, last: int) -> list[tuple]:
         """Each name between two lines: its line, its column, how long it is, and its kind."""

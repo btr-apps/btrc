@@ -1,0 +1,301 @@
+//! GtkWindow: a window that a `GtkBackend` fills, with libadwaita's header bar, and what its display can do.
+
+import Library.Geometry.{Point, Rect};
+import Library.System.Env;
+import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSheet, GtkSignals};
+import Library.UI.FrameBuffer;
+import Library.UI.Gtk.RawGtk;
+import Library.UI.Tree.Values;
+
+/// GTK counts pictures in a thousand seconds.
+const f64 MILLIHERTZ = 1000.0;
+const f64 MICROS_IN_A_SECOND = 1000000.0;
+/// A content that is larger than what the title and the buttons need.
+const f64 LARGE_CONTENT = 2000.0;
+/// How often GTK places what has changed for one picture at most: a new size of one widget can change what another one needs.
+const i64 PLACING_TURNS = 5;
+
+/// A window of GTK. Whoever makes it closes it.
+public class GtkWindow {
+	const GtkObject widget;
+	/// Everything that the layout places is in here, below the header bar.
+	const PlacedBox root;
+	/// All that the window shows. The window itself cuts its round corners out of it.
+	const GtkObject inside;
+	/// What lies over it with the header bar, or null where libadwaita is missing.
+	const WindowCover? cover;
+	const GtkObject surface;
+	/// Opens the app's own menu. It's hidden as long as the app has none.
+	private const GtkObject menuButton;
+	private const Vector<KeptHandler> handlers = [];
+	private const GtkProgram program;
+	/// What tells of the display that the window is on.
+	private GtkHandler? monitorHandler = null;
+	private @ui Function<void()>? changed = null;
+	private const bool isBackground;
+	/// The size of the content that was asked for, until GTK has given the window one.
+	private Size asked = Size(640.0, 480.0);
+	private Size given = Size();
+	/// Whether a person has asked to close it. The program does that.
+	public bool isLeft { get; private set; } = false;
+	public bool isClosed { get; private set; } = false;
+
+	/// Makes a window, and opens GTK if this is the first use of it. It throws where GTK or a display is missing; `Gtk.whyNot`
+	/// says that before.
+	public GtkWindow(string title) {
+		Gtk.open();
+		GtkProgram program = GtkProgram.shared();
+		PlacedBox root = PlacedBox(program.placing());
+		GtkObject button = need(gtk_button_new(), "gtk_button_new");
+		gtk_button_set_icon_name(button, "open-menu-symbolic");
+		gtk_widget_set_visible(button, program.mainMenu == null ? 0 : 1);
+		self.program = program;
+		self.isBackground = Env.getBool("BTRC_GUI_BACKGROUND", false);
+		self.root = root;
+		self.menuButton = button;
+		bool hasAdwaita = Gtk.hasAdwaita();
+		GtkObject widget = need(hasAdwaita ? adw_window_new() : gtk_window_new(), "gtk_window_new");
+		GtkObject header = need(hasAdwaita ? adw_header_bar_new() : gtk_header_bar_new(), "gtk_header_bar_new");
+		if (hasAdwaita) {
+			GtkObject bars = need(adw_toolbar_view_new(), "adw_toolbar_view_new");
+			adw_header_bar_pack_end(header, button);
+			adw_toolbar_view_add_top_bar(bars, header);
+			adw_toolbar_view_set_content(bars, root.widget);
+			GtkObject over = need(gtk_overlay_new(), "gtk_overlay_new");
+			gtk_overlay_set_child(over, bars);
+			adw_window_set_content(widget, over);
+			self.cover = WindowCover(over, header);
+			self.inside = over;
+		} else {
+			gtk_header_bar_pack_end(header, button);
+			gtk_window_set_titlebar(widget, header);
+			gtk_window_set_child(widget, root.widget);
+			self.cover = null;
+			self.inside = root.widget;
+		}
+		gtk_window_set_title(widget, title);
+		gtk_widget_add_css_class(widget, "btrc-ground");
+		self.widget = widget;
+		// Its surface knows the display, its scale and its frames.
+		gtk_widget_realize(widget);
+		self.surface = need(gtk_native_get_surface(widget), "gtk_native_get_surface");
+		self.connect();
+		program.add(self);
+	}
+
+	/// Asks the program to close the window, as the person does with its button. The loop does it with its next turn.
+	void leave() {
+		self.isLeft = true;
+		Gtk.wake();
+	}
+
+	private void connect() {
+		self.handlers.push(KeptHandler(GtkHandler.on(self.widget, "close-request", () => {
+			GtkWindow? window = @weak(self);
+			window?.leave();
+			return true;
+		})));
+		self.handlers.push(KeptHandler(GtkHandler.tell(self.menuButton, "clicked", () => {
+			GtkWindow? window = @weak(self);
+			@ui Function<void(GtkObject)>? open = window.program.mainMenu;
+			if (window != null && open != null) {
+				open(window.menuButton);
+			}
+		})));
+		for signal in ["notify::scale", "enter-monitor", "leave-monitor"] {
+			self.handlers.push(KeptHandler(GtkHandler.tell(self.surface, signal, () => {
+				GtkWindow? window = @weak(self);
+				window?.followMonitor();
+				window?.tell();
+			})));
+		}
+		self.root.sized = (size) => {
+			GtkWindow? window = @weak(self);
+			if (window != null && window.given != size && !size.isEmpty) {
+				window.given = size;
+				window.tell();
+			}
+		};
+	}
+
+	@noThrow private void tell() {
+		@ui Function<void()>? changed = self.changed;
+		if (changed != null) {
+			try {
+				changed();
+			} catch (IError error) {
+				tellOfError(error);
+			}
+		}
+	}
+
+	/// Calls `changed` when the window has another size, or its display another scale or rate. Null ends that.
+	void follow(@ui Function<void()>? changed) {
+		self.changed = changed;
+	}
+
+	private GtkObject? monitor { get => gdk_display_get_monitor_at_surface(Gtk.display(), self.surface); }
+
+	private void followMonitor() {
+		GtkObject? monitor = self.monitor;
+		self.monitorHandler?.close();
+		self.monitorHandler = monitor == null ? null : GtkHandler.tell(monitor, "notify::refresh-rate", () => {
+			@weak(self)?.tell();
+		});
+	}
+
+	/// The refresh rate and the scale of the display that the window is on. The rate is null while it's on none.
+	public (f64?, f64?) display { get => (self.isClosed ? null : self.rate, self.isClosed ? null : self.backingScaleFactor); }
+
+	/// The refresh rate of the display, or the one that GTK's clock counts with if the display doesn't say it.
+	private f64? rate {
+		get {
+			GtkObject? monitor = self.monitor;
+			if (monitor == null) {
+				return null;
+			}
+			i32 told = gdk_monitor_get_refresh_rate(monitor);
+			if (told > 0) {
+				return f64(told) / MILLIHERTZ;
+			}
+			GtkObject clock = need(gdk_surface_get_frame_clock(self.surface), "gdk_surface_get_frame_clock");
+			var (micros, _shown) = gdk_frame_clock_get_refresh_info(clock, gdk_frame_clock_get_frame_time(clock));
+			return micros > 0 ? MICROS_IN_A_SECOND / f64(micros) : null;
+		}
+	}
+
+	/// How many pixels of the display are as wide as a point. It can be a fraction, such as 1.25.
+	public f64 backingScaleFactor {
+		get {
+			self.ensureOpen();
+			f64 scale = gdk_surface_get_scale(self.surface);
+			return Math.isFinite(scale) && scale > 0.0 ? scale : 1.0;
+		}
+	}
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("GtkWindow is closed");
+		}
+	}
+
+	/// The size of its content, without the header bar.
+	Size contentSize { get => self.given.isEmpty ? self.asked : self.given; }
+
+	/// How much the window needs around its content: the header bar, and a frame on a display that can't show shadows.
+	private Size edges {
+		get {
+			self.root.setLeast(Size(LARGE_CONTENT, LARGE_CONTENT));
+			var (_leastWidth, width) = gtk_widget_measure(self.widget, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+			var (_leastHeight, height) = gtk_widget_measure(self.widget, code(GTK_ORIENTATION_VERTICAL()), -1);
+			self.root.setLeast(Size());
+			return Size(f64(width) - LARGE_CONTENT, f64(height) - LARGE_CONTENT);
+		}
+	}
+
+	/// Makes the content `width` by `height` points large. A window that is shown gets there when the compositor agrees.
+	public void setContentSize(f64 width, f64 height) {
+		self.ensureOpen();
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"the content of a window is 1 to {UI_MAX_SURFACE_DIM} points wide and high");
+		}
+		self.asked = Size(width, height);
+		Size edges = self.edges;
+		gtk_window_set_default_size(self.widget, i32(Math.round(width + edges.width)), i32(Math.round(height + edges.height)));
+	}
+
+	public void setTitle(string title) {
+		self.ensureOpen();
+		gtk_window_set_title(self.widget, title);
+	}
+
+	/// Shows the window, and gives it the keys unless the program works in the background (`BTRC_GUI_BACKGROUND=1`).
+	public void show() {
+		self.ensureOpen();
+		if (self.isBackground) {
+			gtk_widget_set_visible(self.widget, 1);
+		} else {
+			gtk_window_present(self.widget);
+		}
+	}
+
+	/// Whether it's the window that gets the keys.
+	bool isActive { get => !self.isClosed && gtk_window_is_active(self.widget) != 0; }
+
+	/// Whether GTK has shown it and given it a size.
+	public bool isShown { get => !self.isClosed && !self.given.isEmpty && gtk_widget_get_mapped(self.widget) != 0; }
+
+	/// The number that tells the window's own events from those of a menu that is open over it.
+	u64 surfaceNumber { get => self.surface.rawAddress(); }
+
+	/// Where the point `(x, y)` of the window's surface is in the content. A surface also has the window's shadow.
+	Point pointOf(f64 x, f64 y) {
+		var (left, top) = gtk_native_get_surface_transform(self.widget);
+		Point origin = self.contentOrigin;
+		return Point(x - left - origin.x, y - top - origin.y);
+	}
+
+	/// Where the content begins in the window.
+	Point contentOrigin {
+		get {
+			var (isFound, at) = gtk_widget_compute_point(self.root.widget, self.widget, graphene_point_t(0.0, 0.0));
+			return isFound == 0 ? Point(0.0, 0.0) : Point(f64(at.x), f64(at.y));
+		}
+	}
+
+	/// Gives all that has changed its look and its place at once, as GTK does before it draws the next picture. Nothing waits for that one.
+	void placeAll() {
+		self.ensureOpen();
+		GtkObject clock = need(gdk_surface_get_frame_clock(self.surface), "gdk_surface_get_frame_clock");
+		for (i64 i = 0; i < PLACING_TURNS; i += 1) {
+			g_signal_send(clock, "layout");
+		}
+	}
+
+	/// Sends the keys to `target`, or to none of the widgets.
+	void focus(GtkObject? target) {
+		if (self.isClosed) {
+			return;
+		}
+		// A label takes no focus by itself unless a person can select its text, but a row of a list can be one.
+		if (target == null) {
+			gtk_window_set_focus(self.widget, null);
+		} else if (gtk_widget_grab_focus(target) == 0) {
+			gtk_root_set_focus(self.widget, target);
+		}
+	}
+
+	/// Shows a mark around the control with the keys, as GTK does after a Tab that it has seen itself, or none.
+	void markFocus(bool isShown) {
+		gtk_window_set_focus_visible(self.widget, isShown ? 1 : 0);
+	}
+
+	void showMenuButton(bool isShown) {
+		if (!self.isClosed) {
+			gtk_widget_set_visible(self.menuButton, isShown ? 1 : 0);
+		}
+	}
+
+	/// Does what a click on the button of the app's menu does. False while the button is hidden.
+	bool pressMenuButton() {
+		return !self.isClosed && gtk_widget_get_visible(self.menuButton) != 0 && gtk_widget_activate(self.menuButton) != 0;
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.changed = null;
+		self.root.end();
+		self.monitorHandler?.close();
+		closeAll(self.handlers);
+		try {
+			gtk_window_destroy(self.widget);
+		} catch (IError ignored) {}
+	}
+
+	~GtkWindow() {
+		self.close();
+	}
+}
