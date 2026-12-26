@@ -326,9 +326,10 @@ class UIWebTest(WindowTest):
             self.press(browser, "Ten Times More")
             self.shows(browser, f"Number({first}.ariaSetSize)", size)
         self.assertLess(browser.ask("document.querySelectorAll('main *').length"), few * 1.2)
-        # The rows end where the scroll bar begins, and nothing of the list lies below it.
+        # The rows end 8 points before the scroll bar, what they show 8 points before that, and nothing of the list lies below the bar.
         self.assertEqual(browser.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
-                                    "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, list.scrollWidth - list.clientWidth]; })()"), [True, 0, 0])
+                                    "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, "
+                                    "document.querySelector('[role=option] label').getBoundingClientRect().left - box.left, list.scrollWidth - list.clientWidth]; })()"), [True, -8, 16, 0])
         browser.ask("document.querySelector('.scroll').scrollTop = 1e9")
         self.shows(browser, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
         # The rows that the list has above what it shows lie behind the button, and take none of its presses.
