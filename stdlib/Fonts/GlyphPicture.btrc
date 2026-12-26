@@ -19,8 +19,7 @@ public struct GlyphBounds {
 }
 
 /// Draws letters and symbols in gray. Each pixel says how much of it the outline covers, from 0 to 255, by its exact area and without any
-/// curve for the eye. It asks for no memory once `space` has been used for a letter of that size, and several threads can draw at once, each with
-/// a space of its own.
+/// curve for the eye. It asks for no memory once `space` has been used for a letter of that size.
 public class GlyphPicture {
 	/// The pixels that `glyph` needs if the text's size is `pixels`, and its origin is `shift` of a pixel, from 0 to 1, to the right.
 	public static GlyphBounds boundsOf(IGlyphShapes shapes, i64 glyph, f64 pixels, f64 shift, GlyphSpace space) {
