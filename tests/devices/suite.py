@@ -32,7 +32,7 @@ from unittest import mock
 if __name__ == "__main__" and not __package__:  # a program's script starts this file by its path
     sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parents[1])]
 
-from tests.devices import HOME, ROOT, Missing, Streams, device, script, started
+from tests.devices import HOME, ROOT, Missing, Streams, alone, device, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
@@ -41,18 +41,22 @@ FREE = 82e9  # bytes of the disk that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 
 
-def listening() -> set[int]:
-    """The ports on which the test listens, which started this process."""
-    own, process = set(), os.getppid()
-    while process > 1:
-        with contextlib.suppress(OSError):
-            own |= {os.readlink(file) for file in Path(f"/proc/{process}/fd").iterdir()}
-        words = Path(f"/proc/{process}/cmdline").read_bytes().split(b"\0")
-        if b"tests.devices.suite" in words:
-            break
-        process = int(Path(f"/proc/{process}/stat").read_text().rpartition(")")[2].split()[1])
-    lines = [line.split() for file in ("/proc/net/tcp", "/proc/net/tcp6") if Path(file).exists() for line in Path(file).read_text().splitlines()[1:]]
-    return {int(line[1].rpartition(":")[2], 16) for line in lines if line[3] == "0A" and f"socket:[{line[9]}]" in own}
+def listening() -> set[tuple[str, int]]:
+    """The ports, of "tcp" or "udp", on which the test that started this process listens, or a program that it started."""
+    test = os.getppid()
+    while test > 1 and b"tests.devices.suite" not in Path(f"/proc/{test}/cmdline").read_bytes().split(b"\0"):
+        test = int(Path(f"/proc/{test}/stat").read_text().rpartition(")")[2].split()[1])
+    own, family = set(), [test]
+    for each in family:
+        with contextlib.suppress(OSError):  # one that has just ended
+            own |= {os.readlink(file) for file in Path(f"/proc/{each}/fd").iterdir()}
+            family += [int(child) for file in Path(f"/proc/{each}/task").glob("*/children") for child in file.read_text().split()]
+    found = set()
+    for kind, waits in (("tcp", "0A"), ("udp", "07")):
+        for file in (Path(f"/proc/net/{kind}"), Path(f"/proc/net/{kind}6")):
+            lines = [line.split() for line in file.read_text().splitlines()[1:]] if file.exists() else []
+            found |= {(kind, int(line[1].rpartition(":")[2], 16)) for line in lines if line[3] == waits and f"socket:[{line[9]}]" in own}
+    return found
 
 
 def entries(folder: Path) -> dict[str, tuple]:
@@ -110,6 +114,30 @@ def translated(to: int, words: list[tuple[re.Pattern, bytes]]):
         os.close(source)
 
 
+def awaited(here) -> None:
+    """Waits until the device is there. One that ends while the tests run is started again by the process that runs them all: a test can have
+    a limit that the device would inherit, and can be ended before the device is ready."""
+    end = time.monotonic() + 600
+    while time.monotonic() < end:
+        with alone(here.home / "starting"):
+            if here.running():
+                return
+        time.sleep(2)
+    raise RuntimeError(f"{here.name} has ended, and nobody has started it again for 10 minutes")
+
+
+def kept(here) -> None:
+    """Starts the device again each time it has ended, and tidies it."""
+    while True:
+        time.sleep(10)
+        try:
+            if started(here):
+                print(f"# {here.name} had ended and was started again at {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
+            here.tidy()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"# {here.name} at {time.strftime('%H:%M:%S')}: {error}", file=sys.stderr, flush=True)
+
+
 def program(name: str, environment: str, executable: str, arguments: list[str]) -> int:
     """What a test starts in place of its program. The file `environment` has the variables that the test itself got."""
     here, before = device(name), json.loads(Path(environment).read_text())
@@ -138,7 +166,10 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
                 with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
                     subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
         for file in room.rglob("*"):
-            if file.is_symlink() and (leads := os.readlink(file)).startswith(f"{temporary}/"):
+            leads = os.readlink(file) if file.is_symlink() else ""
+            if leads.startswith("/nix/store/"):  # what this computer built with, and too long for the `tar` of Android 10
+                file.unlink()
+            elif leads.startswith(f"{temporary}/"):
                 file.unlink()
                 file.symlink_to(os.path.relpath(leads, temporary + "/" + str(file.parent.relative_to(room))))
         given, runs = entries(room), Path(executable)
@@ -146,7 +177,7 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
             runs = room.parent / "changed"  # `..///` is as long as `/tmp/`, and leads from the first folder to the others
             runs.write_bytes(named.sub(b"..".ljust(len(temporary) + 1, b"/"), Path(executable).read_bytes()))
             runs.chmod(0o755)
-        started(here)  # a phone can end while the tests run
+        awaited(here)
         on_phone = here.folder()
         names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
         # What the program says of a path is what the test would read of its own program.
@@ -269,12 +300,14 @@ def main(words: list[str]) -> int:
     if words[0] == "tests":
         replace_build(words[1])
         be_patient(words[2:])
+        started(device(words[1]))
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
     name, jobs, names = words[0], int(words[1]), words[2:]
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
     started(here)
+    threading.Thread(target=kept, args=[here], daemon=True).start()
     logs = HOME / "logs" / name
     logs.mkdir(parents=True, exist_ok=True)
     os.environ.pop("BTRC_SHARED_STORE", None)

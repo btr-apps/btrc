@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki  # noqa: E402
+from first_line import first_line  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
@@ -58,16 +59,6 @@ class TestStdlibTls13Interop(unittest.TestCase):
             raise AssertionError("\n".join(res.diagnostics))
         assert res.executable is not None
         return res.executable
-
-    def _wait_port(self, proc: subprocess.Popen[str], port_file: Path, label: str, timeout: float = 10.0) -> str:
-        deadline = time.monotonic() + timeout
-        while not port_file.exists() and time.monotonic() < deadline:
-            if proc.poll() is not None:
-                so, se = proc.communicate(timeout=5)
-                self.fail(f"{label} exited early: out={so!r} err={se!r}")
-            time.sleep(0.02)
-        self.assertTrue(port_file.exists(), f"{label} did not publish port within {timeout:.0f}s")
-        return port_file.read_text().strip()
 
     def test_live_openssl3_interop_p384_mtls_https_redirects_gzip_and_s_server(self):
         assert self._openssl_bin is not None
@@ -286,17 +277,15 @@ void main() {
                 s_srv.terminate()
             s_srv.communicate(timeout=5)
 
-        # Part D: Real OpenSSL 3.6.5 client -> pure-btrc `TLSServer` (P-384 cert + P-384 key exchange + mTLS)!
-        port_file = Path(self._tmp.name) / "ossl_cli_srv.port"
-        if port_file.exists():
-            port_file.unlink()
+    def test_an_openssl_client_with_p384_and_a_certificate_of_its_own(self):
+        p = self._pki
         btrc_srv_exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Memory.Runtime;
 import Library.Crypto.X509Certificate;
 import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig, TLSServer, TLSWireTable, TrustStore};
-import Library.System.File;
+import Library.System.{File, Terminal};
 
 void main() {
 	TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
@@ -306,7 +295,7 @@ void main() {
 	cfg.requireClientCert = true;
 	TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 	try {
-		File.atomicWriteText(Runtime.arg(4), f"{srv.localAddr().port}");
+		Stdio.writeStdout(f"{srv.localAddr().port}\\n");
 		TLSStream s = srv.acceptAndHandshake();
 		try {
 			MemoryRange<u8> got = s.readExact(19);
@@ -323,10 +312,10 @@ void main() {
 }
 """,
         )
-        serving = [btrc_srv_exe, str(p["leaf_p384"]), str(p["leaf_p384_key"]), str(p["root_ec"]), str(port_file)]
+        serving = [btrc_srv_exe, str(p["leaf_p384"]), str(p["leaf_p384_key"]), str(p["root_ec"])]
         srv_proc = subprocess.Popen(serving, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            btrc_port = int(self._wait_port(srv_proc, port_file, "btrc P384 mTLS server"))
+            btrc_port = int(first_line(srv_proc))
             cli_ctx = ssl.create_default_context(cafile=str(p["root_p384"]))
             cli_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             cli_ctx.maximum_version = ssl.TLSVersion.TLSv1_3
@@ -349,10 +338,9 @@ void main() {
 
         # The same without a client certificate. The client is done with its handshake before the server can refuse, so the alert comes under
         # the application keys: OpenSSL can read it only if both sides have changed keys at the same place.
-        port_file.unlink()
         srv_proc = subprocess.Popen(serving, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            btrc_port = int(self._wait_port(srv_proc, port_file, "btrc P384 mTLS server"))
+            btrc_port = int(first_line(srv_proc))
             nobody = ssl.create_default_context(cafile=str(p["root_p384"]))
             nobody.minimum_version = ssl.TLSVersion.TLSv1_3
             nobody.set_alpn_protocols(["btrc-tls13"])
