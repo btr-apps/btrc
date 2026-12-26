@@ -65,13 +65,13 @@ class UiProgram(unittest.TestCase):
             kw["target"] = target
         return td, build(pkg, self._store, **kw)
 
-    def _run_ui_prog(self, code: str, target: str = "", env_extra: dict[str, str] | None = None) -> list[str]:
+    def _run_ui_prog(self, code: str, target: str = "", env_extra: dict[str, str] | None = None, arguments: tuple[str, ...] = ()) -> list[str]:
         td, res = self._build_ui_prog(code, target=target)
         try:
             if res.diagnostics:
                 raise AssertionError("\n".join(res.diagnostics))
             env = {**os.environ, **(env_extra or {})}
-            proc = subprocess.run([res.executable], cwd=td.name, capture_output=True, text=True, timeout=30, env=env)
+            proc = subprocess.run([res.executable, *arguments], cwd=td.name, capture_output=True, text=True, timeout=30, env=env)
             if proc.returncode != 0:
                 raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
             return proc.stdout.splitlines()
@@ -393,7 +393,7 @@ void main() {
 		session.sync();
 		Function<Rect?(string)> placeOf = (name) => {
 			Handle<View> cell = host.tree.firstChildOf(list.handle);
-			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(cell) != name)) {
+			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(host.tree.firstChildOf(cell)) != name)) {
 				cell = host.tree.nextSiblingOf(cell);
 			}
 			return cell.isNone ? null : host.layout.frame.rectOf(host.tree, cell);
@@ -402,10 +402,10 @@ void main() {
 		Rect? top = placeOf("#999500");
 		// The row that a person types in is kept when it's scrolled away, above the others, and never over them.
 		Handle<View> cell = host.tree.firstChildOf(list.handle);
-		while (host.tree.ariaLabelOf(cell) != "#999500") {
+		while (host.tree.ariaLabelOf(host.tree.firstChildOf(cell)) != "#999500") {
 			cell = host.tree.nextSiblingOf(cell);
 		}
-		host.setFocus(cell);
+		host.setFocus(host.tree.firstChildOf(cell));
 		scrollTo(session, list, 999520, 32.0);
 		Rect? kept = placeOf("#999500");
 		millionOk = built <= 25 && top != null && Math.abs(top.y) < 1.0 && top.height == 32.0 && kept != null && kept.y < -100.0;
