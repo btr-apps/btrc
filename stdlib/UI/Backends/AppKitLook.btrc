@@ -211,11 +211,33 @@ NSFont? appKitFontOf(TextFont wanted) {
 	NSFont? system = systemFontOf(wanted);
 	string? family = wanted.family;
 	NSFontManager? fonts = family != null ? NSFontManager_sharedFontManager() : null;
-	if (system == null || family == null || fonts == null) {
-		return system;
+	NSFont? own = null;
+	if (system != null && family != null && fonts != null) {
+		own = NSFontManager_fontWithFamily_traits_weight_size(fonts, makeAppKitString(family), 0, NSFontManager_weightOfFont(fonts, system), NSFont_pointSize(system));
 	}
-	NSFont? own = NSFontManager_fontWithFamily_traits_weight_size(fonts, makeAppKitString(family), 0, NSFontManager_weightOfFont(fonts, system), NSFont_pointSize(system));
-	return own || system;
+	NSFont? font = own || system;
+	return font != null && wanted.hasEqualDigits ? withEqualDigits(font) : font;
+}
+
+/// `font` with digits that are equally wide, or as it is when it has none.
+NSFont withEqualDigits(NSFont font) {
+	NSFontDescriptor? usual = NSFont_fontDescriptor(font);
+	NSNumber? feature = NSNumber_numberWithInt(i32(kNumberSpacingType()));
+	NSNumber? choice = NSNumber_numberWithInt(i32(kMonospacedNumbersSelector()));
+	if (usual == null || feature == null || choice == null) {
+		return font;
+	}
+	NSFontDescriptor? equal = CTFontDescriptorCreateCopyWithFeature(usual, feature, choice);
+	return equal != null ? NSFont_fontWithDescriptor_size(equal, NSFont_pointSize(font)) || font : font;
+}
+
+/// Where AppKit puts the lines of a text in `view`, which may be read from the right.
+i64 appKitAlignment(NSView view, TextAlign align) {
+	if (align == TextAlign.Center) {
+		return NSTextAlignmentCenter();
+	}
+	bool isFromRight = NSView_userInterfaceLayoutDirection(view) == NSUserInterfaceLayoutDirectionRightToLeft();
+	return isFromRight == (align == TextAlign.Start) ? NSTextAlignmentRight() : NSTextAlignmentLeft();
 }
 
 NSFont? systemFontOf(TextFont wanted) {

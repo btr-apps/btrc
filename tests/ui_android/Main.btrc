@@ -1,8 +1,8 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
 //! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a
-//! file, "touches" has a button that fades and a sheet, "keys" has two fields and gets keys that come at once, "questions" has commands
-//! that ask before they run, "driver" answers a question from the program, "back" has an open dialog, and "contract" breaks a contract
-//! in its window.
+//! file, "title" scrolls a list under the title, "touches" has a button that fades and a sheet, "keys" has two fields and gets keys
+//! that come at once, "questions" has commands that ask before they run, "driver" answers a question from the program, "back" has an
+//! open dialog, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
@@ -424,6 +424,41 @@ Window touches(Commands commands) {
 	]));
 }
 
+/// A list below the title of its window, which has another name once the list is scrolled.
+Window titled() {
+	State<string> name = State("Songs");
+	Vector<string> names = [];
+	for (i64 i = 0; i < 1000; i += 1) {
+		names.push(f"Row {i + 1}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	@ui Function<void(Activity, string)> say = (activity, done) => {
+		Finger finger = Finger(activity);
+		string title = name.peek();
+		string seen = string.join(finger.opacitiesOf(title).map((opacity) => f"{opacity}"), " and ");
+		string place = finger.textsWith("Row")[0].top > finger.bottomOf(title) ? "below" : "behind";
+		Console.print(f"> {done}: '{title}' {seen}, the first row begins {place} it, {finger.spoken()[0]} is read first");
+	};
+	MainThread.keep(Steps([
+		(activity) => {
+			say(activity, "at rest");
+			Finger(activity).scroll("Row", 0.5);
+		},
+		(activity) => {
+			say(activity, "scrolled");
+			name.value = "Albums";
+		},
+		(activity) => {
+			say(activity, "renamed");
+			Finger(activity).scroll("Row", 0.0);
+		},
+		(activity) => {
+			say(activity, "back at the top");
+		},
+	]));
+	return UI.window(name.value, 390.0, 800.0).body(UI.column([UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0)).grow()]));
+}
+
 /// Two buttons, for a person who uses the system's list of files.
 Window files(Commands commands) {
 	State<string> said = State("nothing yet");
@@ -556,6 +591,9 @@ void main() {
 		}
 		if (part == "keys") {
 			return [keys(commands)];
+		}
+		if (part == "title") {
+			return [titled()];
 		}
 		if (part == "texts") {
 			return [texts()];

@@ -36,6 +36,10 @@ const i32 AS_LARGE_AS_PARENT = -1;
 const i32 AT_TOP_LEFT = 0x33;
 /// `ViewGroup.LayoutParams.WRAP_CONTENT`.
 const i32 AS_LARGE_AS_CONTENT = -2;
+/// How high over the content of a window what covers all of it lies, in points, so also over the bar with the title.
+const f64 OVER_BARS = 6.0;
+/// How high the bar at the top of a window is, by Material, in points.
+const f64 USUAL_BAR = 56.0;
 /// How large a switch is, by Material 3, in points.
 const f64 SWITCH_WIDTH = 52.0;
 const f64 SWITCH_HEIGHT = 32.0;
@@ -168,6 +172,8 @@ void dressText(AndroidView text, TextFont font, i32 style) {
 		TextView_setTypeface(text, Typeface_create(null, weightOf(font.weight), false));
 	}
 	dressFamily(text, font);
+	// The feature of a font that makes its digits equally wide.
+	TextView_setFontFeatureSettings(text, font.hasEqualDigits ? "tnum" : "");
 }
 
 /// Gives `text` the family that `font` has of the app's own, in the weight that it shows now. Android takes its own for one that it hasn't
@@ -299,6 +305,22 @@ class AndroidLook {
 		return self.own?.colorOf(ink, self.mode);
 	}
 
+	/// How high the bar at the top of a window is, in points.
+	f64 barHeight { get => self.length(actionBarSize(), USUAL_BAR); }
+
+	/// The color of that bar while content lies under it, or null where Android shows that by a shadow.
+	Color? raisedBar {
+		get {
+			Color ground = self.colorOf(Ink.Canvas);
+			if (self.mode == ThemeMode.HighContrast) {
+				return ground;
+			}
+			Color? raised = self.ownOf(Ink.Elevated) || self.palette(system_surface_container_light(), system_surface_container_dark());
+			// From Android 16 on the window has this color itself, so its bar has the next one.
+			return raised != ground ? raised : self.palette(system_surface_container_high_light(), system_surface_container_high_dark());
+		}
+	}
+
 	private Color colorFor(Ink ink) {
 		switch (ink) {
 			case Ink.Surface:
@@ -333,7 +355,7 @@ class AndroidLook {
 	AndroidFont fontOf(TextFont font) {
 		Font? role = font.role;
 		for known in self.fonts {
-			if (known.font.role == role && known.font.family == font.family && (role != null || known.font.size == font.size && known.font.weight == font.weight)) {
+			if (known.font.role == role && known.font.family == font.family && known.font.hasEqualDigits == font.hasEqualDigits && (role != null || known.font.size == font.size && known.font.weight == font.weight)) {
 				return known;
 			}
 		}

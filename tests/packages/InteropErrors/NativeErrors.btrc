@@ -1,0 +1,6 @@
+//! What only a package that says `native = true` can use.
+//! Written by hand.
+
+u64 theBitsOfANumberAreForNativePackages() {
+	return @f64Bits(1.0); // 9: error E0123: only a package with `native = true` can use '@f64Bits'
+}

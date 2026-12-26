@@ -9,7 +9,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, LookParts, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
@@ -310,6 +310,30 @@ public class View {
 		});
 	}
 
+	/// Where the lines of a label or a field lie. Without this they begin at the start, and in a form a field's text ends where the row ends,
+	/// if the system does that.
+	public View textAlign(TextAlign align) {
+		return self.with((host, node) => {
+			setTextAlign(host.tree, node, align);
+		});
+	}
+
+	/// Makes all digits of the view's text equally wide, so that a number that changes keeps its place, as a time or a level does. It goes
+	/// with every font: `UI.label(volume.text).textAlign(TextAlign.End).equalDigits()`.
+	public View equalDigits() {
+		return self.with((host, node) => {
+			setEqualDigits(host.tree, node);
+		});
+	}
+
+	/// Says that a label is the heading of what follows it, so that a person with a screen reader can go from one heading to the next. It
+	/// looks the same. The titles of a form's sections are headings already.
+	public View heading() {
+		return self.with((host, node) => {
+			setHeading(host.tree, node);
+		});
+	}
+
 	/// Shows at most `most` lines of a label's text, and three dots where there is more of it. Without this a label breaks at
 	/// words into as many lines as its width needs. With less height than that, it shows the lines that fit.
 	public View lines(@range(min = 1) i64 most) {
@@ -370,6 +394,9 @@ public class View {
 	/// A change on the way goes on from where the view is, with the speed that it has. The state has its new value at once, and only
 	/// what is seen takes time. The view is there at once for a person who wants less motion, while the edge of the window or a divider
 	/// is dragged, and when the theme changes. An app needs no other way to move something, so it never counts frames.
+	///
+	/// A list from `UI.items` takes this for its rows: one that comes fades in, one that goes fades out, and the others go to their new
+	/// places. The list needs an `animate` of its own for that, and what a person scrolls or types into a filter is there at once.
 	public View animate(Spring spring = Spring.Quick) {
 		return self.withAll((host, node) => {
 			host.motions.add(host, node, spring);

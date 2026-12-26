@@ -49,7 +49,7 @@ struct FormPart {
 		return FormPart(line, kind);
 	}
 
-	/// Shows a control of a row as the settings of macOS do: a small switch, a field without a frame whose text ends where the row ends,
+	/// Shows a control of a row as the settings of macOS do: a small switch, a field without a frame,
 	/// and a picker that has a frame only while the pointer is over it. Returns what the control has around it then.
 	static FormPart? inRow(NSView view, ControlKind kind) {
 		if (kind == ControlKind.Switch) {
@@ -57,7 +57,6 @@ struct FormPart {
 		} else if (kind == ControlKind.TextField) {
 			NSTextField_setBezeled(view, false);
 			NSTextField_setDrawsBackground(view, false);
-			NSControl_setAlignment(view, NSTextAlignmentRight());
 			NSView_setFocusRingType(view, NSFocusRingTypeNone());
 		} else if (kind == ControlKind.Picker) {
 			PickerArrows arrows = PickerArrows(view);
@@ -105,7 +104,7 @@ class PickerArrows {
 	PickerArrows(NSView picker) {
 		NSButton_setShowsBorderOnlyWhileMouseInside(picker, true);
 		// It's as wide as its widest option, and another one stands beside the arrows too.
-		NSControl_setAlignment(picker, NSTextAlignmentRight());
+		NSControl_setAlignment(picker, appKitAlignment(picker, TextAlign.End));
 		CALayer button = makeStillLayer();
 		CALayer_setCornerRadius(button, PICKER_BUTTON / 2.0);
 		CALayer arrows = makeStillLayer();

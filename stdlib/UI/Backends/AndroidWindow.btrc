@@ -2,12 +2,14 @@
 //!
 //! A window can also wait for its activity. Its views are made with another one then, and made again when its own comes.
 
+import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidContrast, AndroidLook};
+import Library.UI.Backends.{AndroidContrast, AndroidLook, AndroidTitleBar};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Values;
+import Library.UI.Tree.{TextParts, Values, ViewTree};
+import Library.UI.View.View;
 
 /// `View.SYSTEM_UI_FLAG_...`: the content is behind the bars of the system, which show dark symbols on a light window.
 const i32 BEHIND_BARS = 0x100 | 0x200 | 0x400;
@@ -36,6 +38,8 @@ class AndroidWindow {
 	private const SystemWindow window;
 	/// The view that has all others.
 	const AndroidView root;
+	/// The title at its top, once the window has its look.
+	AndroidTitleBar? title { get; private set; } = null;
 	private const AndroidLayouts layouts;
 	private const AndroidInsets insets;
 	private const AndroidContrast contrast;
@@ -44,6 +48,8 @@ class AndroidWindow {
 	bool isKnown = false;
 	/// Whether the views are in their places. Android draws nothing before, and leaves its own first picture of the app where it is.
 	private bool isArranged = false;
+	/// What Android calls the window.
+	private string named;
 	AndroidWindowEvents? events = null;
 	/// In pixels, or 0 before the first layout.
 	private i64 width = 0;
@@ -56,6 +62,7 @@ class AndroidWindow {
 	AndroidWindow(Activity activity, string title, @ui Function<void()>? start = null) {
 		self.activity = activity;
 		self.start = start;
+		self.named = title;
 		SystemWindow? window = Activity_getWindow(activity);
 		if (window == null) {
 			throw PlatformError("Activity.getWindow", -1);
@@ -161,6 +168,29 @@ class AndroidWindow {
 	void setLook(AndroidLook look) {
 		View_setBackgroundColor(self.root, argbOf(look.colorOf(Ink.Canvas)));
 		View_setSystemUiVisibility(self.root, look.isLight ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
+		AndroidTitleBar? title = self.title;
+		if (title != null) {
+			title.setLook(look);
+		} else {
+			self.title = AndroidTitleBar(self.root, look);
+		}
+	}
+
+	/// Shows the title that `tree` has for the window, whose top node is `node`, below what the system covers. Returns how many pixels it
+	/// takes there.
+	f64 showTitle(ViewTree tree, Handle<View> node, Insets covered) {
+		AndroidTitleBar? title = self.title;
+		if (title == null) {
+			return 0.0;
+		}
+		string text = tree.titleOf(node);
+		title.show(text, titleBarOf(tree, node), self.pixels, covered);
+		if (self.start == null && text != self.named) {
+			// The list of the last apps shows it too.
+			self.named = text;
+			Activity_setTitle(self.activity, text);
+		}
+		return title.room;
 	}
 
 	Context context { get => contextOf(self.window); }
