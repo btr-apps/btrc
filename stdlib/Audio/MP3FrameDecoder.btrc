@@ -372,34 +372,36 @@ class MP3FrameDecoder {
 		MP3Part part = self.parts[2 * granule + 1];
 		MP3Bands bands = self.bandsOf(part);
 		i64 count = bands.widths.length;
-		i64 blocks = part.block == MP3Block.Short ? 3 : 1;
-		// The last band of the right channel that has a value, for each short block.
+		i64 longCount = bands.longCount;
+		// The last band of the right channel that has a value: among the long ones, and for each short block.
+		i64 longTop = -1;
 		i64[3] tops = [-1, -1, -1];
 		i64 start = 0;
 		for (i64 band = 0; band < count; band += 1) {
 			i64 width = i64(bands.widths[band]);
 			for (i64 i = start; i < start + width; i += 1) {
 				if (self.values[MP3_GRANULE + i] != 0.0) {
-					tops[blocks == 1 ? 0 : band % 3] = band;
+					if (band < longCount) {
+						longTop = band;
+					} else {
+						tops[(band - longCount) % 3] = band;
+						longTop = longCount;
+					}
 					break;
 				}
 			}
 			start += width;
 		}
-		if (blocks == 1 || bands.longCount > 0) {
-			i64 top = Math.max(tops[0], Math.max(tops[1], tops[2]));
-			tops = [top, top, top];
-		}
-		// The highest bands have no place of their own. It's that of the band below, unless that has values.
-		for (i64 i = 0; i < blocks; i += 1) {
-			i64 last = count - blocks + i;
-			self.places[last] = tops[i] >= last - blocks ? (header.isFull ? 3 : 0) : self.places[last - blocks];
+		// The highest bands have no place of their own. It's what the band below has, as in ffmpeg and mpg123.
+		i64 blocks = longCount == count ? 1 : 3;
+		for (i64 band = count - blocks; band < count; band += 1) {
+			self.places[band] = self.places[band - blocks];
 		}
 		start = 0;
 		for (i64 band = 0; band < count; band += 1) {
 			i64 width = i64(bands.widths[band]);
 			i64 place = i64(self.places[band]);
-			if (band > tops[blocks == 1 ? 0 : band % 3] && place >= 0) {
+			if (band > (band < longCount ? longTop : tops[(band - longCount) % 3]) && place >= 0) {
 				f32 left = 1.0;
 				f32 right = 1.0;
 				if (header.isFull) {

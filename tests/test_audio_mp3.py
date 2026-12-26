@@ -7,8 +7,10 @@ From the repository root:
 from __future__ import annotations
 
 import glob
+import random
 import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -116,6 +118,89 @@ void run(string program, Vector<string> args) {
 """
 
 
+# How many bands have a loudness of each length at the lower rates (ISO/IEC 13818-3, 2.4.3.2): a row for each way to share the bits, with
+# the counts for long, short and mixed blocks.
+SLOW_COUNTS = (((6, 5, 5, 5), (9, 9, 9, 9), (6, 9, 9, 9)), ((6, 5, 7, 3), (9, 9, 12, 6), (6, 9, 12, 6)), ((11, 10, 0, 0), (18, 18, 0, 0), (15, 18, 0, 0)),
+               ((7, 7, 7, 0), (12, 12, 12, 0), (6, 15, 12, 0)), ((6, 6, 6, 3), (12, 9, 9, 6), (6, 12, 9, 6)), ((8, 8, 5, 0), (15, 12, 9, 0), (6, 18, 9, 0)))
+FULL_LENGTHS = ((0, 0), (0, 1), (0, 2), (0, 3), (3, 0), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3), (4, 2), (4, 3))
+LONG, SHORT = 0, 2
+
+
+def scale_groups(kind: int, is_full: bool, has_places: bool, shape: int) -> list[tuple[int, int]]:
+    """How many bands have a loudness of how many bits, for a long, a short or a mixed block."""
+    if is_full:
+        low, high = FULL_LENGTHS[kind]
+        return [(count, low if at < 2 else high) for at, count in enumerate(((6, 5, 5, 5), (9, 9, 9, 9), (8, 9, 9, 9))[shape])]
+    if has_places:
+        half = kind // 2
+        row, sizes = ((3, (half // 36, half % 36 // 6, half % 6, 0)) if half < 180 else (4, ((half - 180) // 16, (half - 180) // 4 % 4, (half - 180) % 4, 0))
+                      if half < 244 else (5, ((half - 244) // 3, (half - 244) % 3, 0, 0)))
+    else:
+        row, sizes = ((0, (kind // 80, kind // 16 % 5, kind // 4 % 4, kind % 4)) if kind < 400 else (1, ((kind - 400) // 20, (kind - 400) // 4 % 5, (kind - 400) % 4, 0))
+                      if kind < 500 else (2, ((kind - 500) // 3, (kind - 500) % 3, 0, 0)))
+    return list(zip(SLOW_COUNTS[row][shape], sizes, strict=True))
+
+
+def random_frame(chance: random.Random, rate: int, blocks: tuple[int, ...], mixed: bool, extension: int) -> bytes:
+    """A frame that no encoder here writes: its values are only 0, 1 and -1, which have a code without a table, and all else is by chance."""
+    rates = (44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000)
+    is_full, at = rate >= 32000, rates.index(rate)
+    side, main, kinds = [], [], []
+
+    def put(to: list[str], value: int, bits: int) -> None:
+        if bits:
+            to.append(f"{value:0{bits}b}")
+
+    put(side, 0, 9 if is_full else 8)
+    put(side, 0, 3 if is_full else 2)
+    kinds = [chance.choice(blocks) for _ in range(2 if is_full else 1)]
+    shared = [chance.getrandbits(4) if is_full and SHORT not in kinds else 0 for _ in range(2)]
+    for each in shared if is_full else ():
+        put(side, each, 4)
+    for granule, block in enumerate(kinds):
+        is_mixed = mixed and block != LONG
+        shape = 0 if block != SHORT else 2 if is_mixed else 1
+        for channel in range(2):
+            own: list[str] = []
+            has_places = channel == 1 and extension & 1 == 1
+            kind = chance.randrange(16 if is_full else 488 if has_places else 512)
+            for group, (count, bits) in enumerate(scale_groups(kind, is_full, has_places, shape)):
+                if granule == 1 and shared[channel] >> (3 - group) & 1:
+                    continue
+                for _ in range(count):
+                    # At the lower rates the two programs don't take the highest number as "no place", as the standard says, and one takes 7 for it.
+                    allowed = [each for each in range(1 << bits) if not has_places or is_full or bits == 0 or each not in (7, (1 << bits) - 1)]
+                    put(own, chance.choice(allowed), bits)
+            for _ in range(chance.randrange(100, 145) if channel == 0 else chance.choice((0, chance.randrange(94)))):
+                values = [chance.choice((0, 0, 1, -1)) for _ in range(4)]
+                put(own, sum(1 << 3 - i for i, value in enumerate(values) if value == 0), 4)
+                own += ["1" if value < 0 else "0" for value in values if value]
+            whole = "".join(own)
+            main.append(whole)
+            put(side, len(whole), 12)
+            put(side, 0, 9)
+            put(side, chance.randrange(140, 166), 8)
+            put(side, kind, 4 if is_full else 9)
+            put(side, int(block != LONG), 1)
+            if block == LONG:
+                put(side, 0, 15 + 7)
+            else:
+                put(side, block, 2)
+                put(side, int(is_mixed), 1)
+                put(side, 0, 10)
+                put(side, chance.getrandbits(9), 9)
+            if is_full:
+                put(side, chance.getrandbits(1), 1)
+            put(side, chance.getrandbits(1), 1)
+            put(side, 1, 1)
+    header = f"{0xFFF if rate >= 16000 else 0xFFE:012b}{int(is_full)}011{14:04b}{at % 3:02b}0001{extension:02b}0000"
+    size = 144 * 320000 // rate if is_full else 72 * 160000 // rate
+    bits = header + "".join(side) + "".join(main)
+    if len(bits) > size * 8:
+        raise ValueError(f"{len(bits)} bits don't fit into {size} bytes")
+    return int(bits.ljust(size * 8, "0"), 2).to_bytes(size, "big")
+
+
 class OtherProgramsTests(EngineProgram):
     @unittest.skipUnless(ffmpeg(), "needs ffmpeg")
     def test_the_reader_hears_the_same_as_ffmpeg_in_files_of_lame(self):
@@ -173,6 +258,37 @@ void main() {{
 }}
 """)
         self.assertEqual([line[:14] for line in lines], ["true true true"] * len(kinds), lines)
+
+    @unittest.skipUnless(ffmpeg() and mpg123(), "needs ffmpeg and mpg123")
+    def test_kinds_of_frames_that_few_encoders_write_sound_as_in_ffmpeg_and_mpg123(self):
+        """Mixed blocks, and one sound with a place for both channels, in every block and beside a middle and a side."""
+        kinds = {"long": ((0, 1, 3), False), "short": ((2,), False), "mixed": ((2,), True), "all": ((0, 1, 2, 3), False), "all, mixed": ((0, 1, 2, 3), True)}
+        with tempfile.TemporaryDirectory() as raw:
+            names = []
+            for rate in (44100, 48000, 32000, 24000, 22050, 16000, 12000, 8000):
+                for name, (blocks, mixed) in kinds.items():
+                    if mixed and rate == 8000:
+                        continue  # No two programs agree how wide the long part is there.
+                    for extension in range(4):
+                        chance = random.Random(f"{rate} {name} {extension}")
+                        file = Path(raw) / f"{rate}, {name}, {extension}.mp3"
+                        file.write_bytes(b"".join(random_frame(chance, rate, blocks, mixed, extension) for _ in range(30)))
+                        names.append(file.name)
+            lines = self.run_lines(MUSIC + f"""
+void main() {{
+	string flat = "{raw}/flat";
+	for file in {str(names).replace("'", '"')} {{
+		run("{ffmpeg()}", ["-v", "error", "-y", "-i", f"{raw}/{{file}}", "-f", "f32le", flat]);
+		Vector<MemoryRange<f32>> first = soundOf(File.readBytes(flat), 2);
+		run("{mpg123()}", ["-q", "-e", "f32", "-O", flat, f"{raw}/{{file}}"]);
+		Vector<MemoryRange<f32>> second = soundOf(File.readBytes(flat), 2);
+		Vector<MemoryRange<f32>> ours = readAll(openAudio(AudioFileBytes(f"{raw}/{{file}}")));
+		Console.print(f"{{file}}: {{i64(clearness(first, ours))}} {{i64(clearness(second, ours))}} {{i64(clearness(first, second))}} {{ours[0].length}} {{first[0].length}} {{second[0].length}}");
+	}}
+}}
+""")
+        self.assertEqual(len(lines), len(names))
+        self.assertEqual([line for line in sorted(lines) if min(map(int, line.partition(": ")[2].split()[:2])) < 90], [])
 
 
 class FileTests(EngineProgram):
@@ -335,8 +451,8 @@ void main() {
             "an MP3 file can have 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 or 48000 samples a second, and not 96000",
             "an MP3 file can have 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 or 48000 samples a second, and not 47000",
             "an MP3 file can have 1 to 2 channels, and not 6",
-            "an MP3 file with 24000 samples a second can have 8000, 16000, 24000, 32000, 40000, 48000, 56000, 64000, 80000, 96000, 112000, "
-            "128000, 144000, 160000 bits a second, and not 100000"])
+            ("an MP3 file with 24000 samples a second can have 8000, 16000, 24000, 32000, 40000, 48000, 56000, 64000, 80000, 96000, 112000, "
+             "128000, 144000, 160000 bits a second, and not 100000")])
 
 
 if __name__ == "__main__":
