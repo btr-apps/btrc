@@ -17,12 +17,44 @@ import Library.UI.Models.{Finish, Mesh, Model, ModelLight, ModelMotion, Shading}
 const u32 DRAWN_AND_READ = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED;
 const i32 SAMPLES = 4;
 
-/// The triangles and parts of one model in the memory of the GPU. All tiles that show the model share them.
+/// Bytes of a model in the memory of the GPU, for as long as this object lives.
+class ModelBytes {
+	@closes const GPUBuffer buffer;
+
+	ModelBytes(GPUDevice device, MemoryRange<u8> bytes, string label) {
+		self.buffer = device.createBuffer(bytes.length, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, label = label);
+		try {
+			self.buffer.writeBytes(0, bytes);
+		} catch (IError e) {
+			self.buffer.close();
+			throw e;
+		}
+	}
+
+	~ModelBytes() {
+		self.buffer.close();
+	}
+}
+
+/// A texture that all tiles draw into on their way, for as long as this object lives.
+class ModelTarget {
+	@closes const GPUTexture texture;
+
+	ModelTarget(GPUDevice device, GPUTextureDesc desc) {
+		self.texture = device.createTextureWithDesc(desc);
+	}
+
+	~ModelTarget() {
+		self.texture.close();
+	}
+}
+
+/// The triangles and parts of one model. All tiles that show the model share them.
 class LoadedModel {
 	const Model model;
-	@closes const GPUBuffer corners;
-	@closes const GPUBuffer points;
-	@closes const GPUBuffer parts;
+	const ModelBytes corners;
+	const ModelBytes points;
+	const ModelBytes parts;
 	const i32 cornerCount;
 
 	LoadedModel(GPUDevice device, Model model) {
@@ -35,22 +67,10 @@ class LoadedModel {
 		}
 		self.model = model;
 		self.cornerCount = i32(model.mesh.corners.length);
-		self.corners = uploaded(device, model.mesh.corners.memoryRange().asBytes(), "model corners");
-		self.points = uploaded(device, model.mesh.points.memoryRange().asBytes(), "model points");
-		self.parts = uploaded(device, parts.memoryRange().asBytes(), "model parts");
+		self.corners = ModelBytes(device, model.mesh.corners.memoryRange().asBytes(), "model corners");
+		self.points = ModelBytes(device, model.mesh.points.memoryRange().asBytes(), "model points");
+		self.parts = ModelBytes(device, parts.memoryRange().asBytes(), "model parts");
 	}
-
-	~LoadedModel() {
-		self.corners.close();
-		self.points.close();
-		self.parts.close();
-	}
-}
-
-GPUBuffer uploaded(GPUDevice device, MemoryRange<u8> bytes, string label) {
-	GPUBuffer made = device.createBuffer(bytes.length, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, label = label);
-	made.writeBytes(0, bytes);
-	return made;
 }
 
 PartData partData(ModelPart part) {
@@ -111,11 +131,11 @@ public class ModelTiles {
 	const HandleAllocator<ModelTile> handles = HandleAllocator<ModelTile>();
 	const Vector<LoadedModel> loaded = Vector<LoadedModel>();
 	// What the lamp and the sky see, the picture in twice its size with four samples for each pixel, and the same with one.
-	@closes const GPUTexture lit;
-	@closes const GPUTexture litDepth;
-	@closes const GPUTexture samples;
-	@closes const GPUTexture depths;
-	@closes const GPUTexture large;
+	const ModelTarget lit;
+	const ModelTarget litDepth;
+	const ModelTarget samples;
+	const ModelTarget depths;
+	const ModelTarget large;
 	const RenderPassDesc litPass;
 	const RenderPassDesc largePass;
 
@@ -126,7 +146,8 @@ public class ModelTiles {
 		}
 		self.device = device;
 		self.shaders = ShaderCalls(device);
-		self.side = Math.min(texture.width, texture.height);
+		i32 side = Math.min(texture.width, texture.height);
+		self.side = side;
 		Vector<ModelTile> tiles = Vector<ModelTile>(layers.length);
 		for layer in layers {
 			if (layer < 0 || layer >= texture.arrayLayers) {
@@ -135,26 +156,26 @@ public class ModelTiles {
 			tiles.push(ModelTile(layer, texture.id));
 		}
 		self.tiles = tiles;
-		self.handles.reserve(layers.length);
-		i32 twice = self.side * 2;
-		self.lit = device.createTextureWithDesc(GPUTextureDesc(LIT_SIDE * 2, LIT_SIDE, GPUFormat.R32Float, DRAWN_AND_READ, label = "model light", clearColor = f64x4(1.0, 1.0, 1.0, 1.0)));
-		self.litDepth = device.createTextureWithDesc(GPUTextureDesc(LIT_SIDE * 2, LIT_SIDE, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, label = "model light depth"));
-		self.samples = device.createTextureWithDesc(GPUTextureDesc(twice, twice, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = SAMPLES, label = "model samples", clearColor = f64x4(0.0, 0.0, 0.0, 0.0)));
-		self.depths = device.createTextureWithDesc(GPUTextureDesc(twice, twice, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, sampleCount = SAMPLES, label = "model depth"));
-		self.large = device.createTextureWithDesc(GPUTextureDesc(twice, twice, GPUFormat.RGBA8Unorm, DRAWN_AND_READ, label = "model picture"));
-		self.litPass = RenderPassDesc([ColorAttachmentDesc(self.lit.id, clearColor = f64x4(1.0, 1.0, 1.0, 1.0))], DepthStencilAttachmentDesc(self.litDepth.id, depthStoreOp = GPUStoreOp.DontCare));
+		i32 twice = side * 2;
+		ModelTarget lit = ModelTarget(device, GPUTextureDesc(LIT_SIDE * 2, LIT_SIDE, GPUFormat.R32Float, DRAWN_AND_READ, label = "model light", clearColor = f64x4(1.0, 1.0, 1.0, 1.0)));
+		ModelTarget litDepth = ModelTarget(device, GPUTextureDesc(LIT_SIDE * 2, LIT_SIDE, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, label = "model light depth"));
+		ModelTarget samples = ModelTarget(device, GPUTextureDesc(twice, twice, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = SAMPLES, label = "model samples", clearColor = f64x4(0.0, 0.0, 0.0, 0.0)));
+		ModelTarget depths = ModelTarget(device, GPUTextureDesc(twice, twice, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, sampleCount = SAMPLES, label = "model depth"));
+		ModelTarget large = ModelTarget(device, GPUTextureDesc(twice, twice, GPUFormat.RGBA8Unorm, DRAWN_AND_READ, label = "model picture"));
+		self.litPass = RenderPassDesc([ColorAttachmentDesc(lit.texture.id, clearColor = f64x4(1.0, 1.0, 1.0, 1.0))], DepthStencilAttachmentDesc(litDepth.texture.id, depthStoreOp = GPUStoreOp.DontCare));
 		self.largePass = RenderPassDesc(
-			[ColorAttachmentDesc(self.samples.id, storeOp = GPUStoreOp.DontCare, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = self.large.id)],
-			DepthStencilAttachmentDesc(self.depths.id, depthStoreOp = GPUStoreOp.DontCare));
+			[ColorAttachmentDesc(samples.texture.id, storeOp = GPUStoreOp.DontCare, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = large.texture.id)],
+			DepthStencilAttachmentDesc(depths.texture.id, depthStoreOp = GPUStoreOp.DontCare));
+		self.lit = lit;
+		self.litDepth = litDepth;
+		self.samples = samples;
+		self.depths = depths;
+		self.large = large;
+		self.handles.reserve(layers.length);
 	}
 
 	~ModelTiles() {
 		self.shaders.clear();
-		self.lit.close();
-		self.litDepth.close();
-		self.samples.close();
-		self.depths.close();
-		self.large.close();
 	}
 
 	/// Shows `model` as an icon whose square is `size` points wide, on a display with `pixels` pixels for each point. Null when every layer is
@@ -168,14 +189,18 @@ public class ModelTiles {
 		if (self.handles.length >= self.tiles.length) {
 			return null;
 		}
-		LoadedModel shown = self.load(model);
+		LoadedModel shown = self.loadedOf(model);
 		Handle<ModelTile> handle = self.handles.allocate();
 		self.tiles[handle.slot].show(shown, width, height, light);
 		return handle;
 	}
 
 	/// Puts `model` into the memory of the GPU, unless it's there. `open` does it too, and this does it earlier.
-	public LoadedModel load(Model model) {
+	public void load(Model model) {
+		self.loadedOf(model);
+	}
+
+	private LoadedModel loadedOf(Model model) {
 		for each in self.loaded {
 			if (each.model === model) {
 				return each;
@@ -247,19 +272,19 @@ public class ModelTiles {
 		encoder.beginRenderPassWithDesc(self.litPass);
 		for (u32 isSky = 0; isSky < 2; isSky += 1) {
 			encoder.setViewport(Rect(f64(isSky) * f64(LIT_SIDE), 0.0, f64(LIT_SIDE), f64(LIT_SIDE)));
-			self.shaders.draw(encoder, GPU.call(depthPlace, shown.corners.argument(), shown.points.argument(), shown.parts.argument(), scene, isSky), depth, shown.cornerCount);
+			self.shaders.draw(encoder, GPU.call(depthPlace, shown.corners.buffer.argument(), shown.points.buffer.argument(), shown.parts.buffer.argument(), scene, isSky), depth, shown.cornerCount);
 		}
 		encoder.endRenderPass();
 
 		encoder.beginRenderPassWithDesc(self.largePass);
 		encoder.setViewport(Rect(0.0, 0.0, f64(tile.width * 2), f64(tile.height * 2)));
-		self.shaders.draw(encoder, GPU.call(modelPlace, shown.corners.argument(), shown.points.argument(), shown.parts.argument(), scene), GPU.call(modelColor, shown.parts.argument(), self.lit.argument(), scene), shown.cornerCount);
-		self.shaders.draw(encoder, GPU.call(floorPlace, scene), GPU.call(floorColor, self.lit.argument(), scene), 6);
+		self.shaders.draw(encoder, GPU.call(modelPlace, shown.corners.buffer.argument(), shown.points.buffer.argument(), shown.parts.buffer.argument(), scene), GPU.call(modelColor, shown.parts.buffer.argument(), self.lit.texture.argument(), scene), shown.cornerCount);
+		self.shaders.draw(encoder, GPU.call(floorPlace, scene), GPU.call(floorColor, self.lit.texture.argument(), scene), 6);
 		encoder.endRenderPass();
 
 		encoder.beginRenderPassWithDesc(tile.pass);
 		encoder.setViewport(Rect(0.0, 0.0, f64(tile.width), f64(tile.height)));
-		self.shaders.draw(encoder, GPU.call(tilePlace), GPU.call(tileColor, self.large.argument()), 3);
+		self.shaders.draw(encoder, GPU.call(tilePlace), GPU.call(tileColor, self.large.texture.argument()), 3);
 		encoder.endRenderPass();
 	}
 }
