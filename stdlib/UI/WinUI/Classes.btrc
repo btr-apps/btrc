@@ -807,6 +807,27 @@ public class UIElement extends DependencyObject {
 		self.drop("ContextRequested", token);
 	}
 
+	/// Calls `handler` at each `BringIntoViewRequested`, until `offBringIntoViewRequested` gets the number that this gives.
+	public i64 onBringIntoViewRequested(@ui Function<void(UIElement? sender, BringIntoViewRequestedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(uiElementOf(value0), bringIntoViewRequestedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_BringIntoViewRequested(self.iuiElement(), kept.handler);
+		self.keep("BringIntoViewRequested", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `BringIntoViewRequested` away.
+	public void offBringIntoViewRequested(i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_BringIntoViewRequested(self.iuiElement(), token);
+		self.drop("BringIntoViewRequested", token);
+	}
+
 	/// Calls `handler` at each `DoubleTapped`, until `offDoubleTapped` gets the number that this gives.
 	public i64 onDoubleTapped(@ui Function<void(RuntimeObject? sender, DoubleTappedRoutedEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
@@ -1111,6 +1132,34 @@ public ContextRequestedEventArgs? contextRequestedEventArgsOf(IInspectable? obje
 	return object == null ? null : ContextRequestedEventArgs(object);
 }
 
+/// `Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs`.
+public class BringIntoViewRequestedEventArgs extends RoutedEventArgs {
+	private IInspectable? iBringIntoViewRequestedEventArgsKept = null;
+
+	public BringIntoViewRequestedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iBringIntoViewRequestedEventArgs() {
+		IInspectable part = self.iBringIntoViewRequestedEventArgsKept || asMicrosoft_UI_Xaml_IBringIntoViewRequestedEventArgs(self.object);
+		self.iBringIntoViewRequestedEventArgsKept = part;
+		return part;
+	}
+
+	/// `Handled`.
+	public bool handled {
+		get => IWinRT_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs_get_Handled(self.iBringIntoViewRequestedEventArgs());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs_put_Handled(self.iBringIntoViewRequestedEventArgs(), value);
+		}
+	}
+}
+
+/// The object as a `BringIntoViewRequestedEventArgs`. Using it is an error if it isn't one.
+public BringIntoViewRequestedEventArgs? bringIntoViewRequestedEventArgsOf(IInspectable? object) {
+	return object == null ? null : BringIntoViewRequestedEventArgs(object);
+}
+
 /// `Microsoft.UI.Input.PointerPoint`.
 public class PointerPoint extends RuntimeObject {
 	private IInspectable? iPointerPointKept = null;
@@ -1239,6 +1288,21 @@ public class AutomationPropertiesStatics extends RuntimeObject {
 	/// `SetName`.
 	public void setName(DependencyObject? element, string value) {
 		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetName(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), textFor(value));
+	}
+
+	/// `SetPositionInSet`.
+	public void setPositionInSet(DependencyObject? element, i32 value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetPositionInSet(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), value);
+	}
+
+	/// `SetSizeOfSet`.
+	public void setSizeOfSet(DependencyObject? element, i32 value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetSizeOfSet(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), value);
+	}
+
+	/// `SetLevel`.
+	public void setLevel(DependencyObject? element, i32 value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetLevel(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), value);
 	}
 }
 

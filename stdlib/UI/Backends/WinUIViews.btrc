@@ -140,6 +140,12 @@ class WinUIViews {
 		document.verticalAlignment = VerticalAlignment.Top;
 		made.isTabStop = false;
 		made.content = document;
+		// The view tree scrolls to what has the keys. WinUI would do it a second time, and to another place.
+		document.onBringIntoViewRequested((UIElement? _sender, BringIntoViewRequestedEventArgs? event) => {
+			if (event != null) {
+				event.handled = true;
+			}
+		});
 		return made;
 	}
 
@@ -249,6 +255,13 @@ class WinUIViews {
 
 	void setName(UIElement view, string name) {
 		self.names.setName(view, name);
+	}
+
+	/// Says to a screen reader which item of a list or a tree `view` shows. All numbers begin at 1, and 0 is none.
+	void setItem(UIElement view, i32 place, i32 count, i32 level) {
+		self.names.setPositionInSet(view, place);
+		self.names.setSizeOfSet(view, count);
+		self.names.setLevel(view, level);
 	}
 
 	void setPadding(Control control, f64 left, f64 top, f64 right, f64 bottom) {

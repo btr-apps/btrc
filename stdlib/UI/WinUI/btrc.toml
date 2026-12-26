@@ -83,6 +83,8 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_remove_ContextRequested",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_add_PreviewKeyDown",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PreviewKeyDown",
+	"IWinRT_Microsoft_UI_Xaml_IUIElement_add_BringIntoViewRequested",
+	"IWinRT_Microsoft_UI_Xaml_IUIElement_remove_BringIntoViewRequested",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_CapturePointer",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_ReleasePointerCapture",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout",
@@ -91,6 +93,8 @@ symbols = [
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_GetAt",
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_get_Size",
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_IndexOf",
+	"IWinRT_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs_get_Handled",
+	"IWinRT_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs_put_Handled",
 	"IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_get_Pointer",
 	"IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_get_Handled",
 	"IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_put_Handled",
@@ -118,6 +122,9 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_RequestedTheme",
 	"IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_RequestedTheme",
 	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetName",
+	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetPositionInSet",
+	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetSizeOfSet",
+	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetLevel",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontSize",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontSize",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontFamily",
@@ -363,6 +370,7 @@ symbols = [
 	"asMicrosoft_UI_Xaml_IRoutedEventArgs",
 	"asMicrosoft_UI_Xaml_Input_IKeyRoutedEventArgs",
 	"asMicrosoft_UI_Xaml_Input_IContextRequestedEventArgs",
+	"asMicrosoft_UI_Xaml_IBringIntoViewRequestedEventArgs",
 	"asMicrosoft_UI_Input_IPointerPoint",
 	"asMicrosoft_UI_Xaml_IFrameworkElement",
 	"asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics",
@@ -457,6 +465,7 @@ asMicrosoft_UI_Xaml_Input_IPointerRoutedEventArgs = { of = "IWinRT_Object_QueryI
 asMicrosoft_UI_Xaml_IRoutedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IRoutedEventArgs", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Input_IKeyRoutedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Input_IContextRequestedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Input_IContextRequestedEventArgs", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_IBringIntoViewRequestedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Input_IPointerPoint = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Input_IPointerPoint", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IFrameworkElement = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IFrameworkElement", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics", result = "out_handle:IInspectable" } }
@@ -529,7 +538,7 @@ name = "ObjectObjectHandler"
 thread = "ui"
 handle-pattern = '^WinRT_ObjectObjectHandler\s*\*$'
 handle-c-type = "WinRT_ObjectObjectHandler *"
-iids = ["94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "3427c1b6-5eca-5631-84b8-5bae732fb67f", "2a954d28-7f8b-5479-8ce9-900424a0409f", "5ac3fe68-1312-5598-b097-5c789fe72fba", "a48a71e1-8bb4-5597-9e31-903a3f6a04fb", "db68e7cc-9a2b-527d-9989-25284daccc03", "dae23d85-69ca-5bdf-805b-6161a3a215cc", "0c81075c-3bd9-5c90-bd8a-2a89bc154f35", "5d8ddcff-45d8-5e7c-9b8b-c41d2893c6a1", "bcc3cc9b-1608-5871-b582-e5c2247ba142", "bcc52f19-43de-5469-8a77-a274dd3ae14e", "23f0e209-9455-54cb-b8bc-0b49553c7dcc", "a232390d-0e34-595e-8931-fa928a9909f4", "058bfd44-ae51-5b80-b228-6bce60901268", "d792e426-9f8e-544a-9a21-9836aabe896b", "f7a501b9-e277-5611-87b0-0e0607622183", "cda07756-1584-5049-9ad1-cca782242d34"]
+iids = ["94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "3427c1b6-5eca-5631-84b8-5bae732fb67f", "2a954d28-7f8b-5479-8ce9-900424a0409f", "5ac3fe68-1312-5598-b097-5c789fe72fba", "a48a71e1-8bb4-5597-9e31-903a3f6a04fb", "db68e7cc-9a2b-527d-9989-25284daccc03", "dae23d85-69ca-5bdf-805b-6161a3a215cc", "0c81075c-3bd9-5c90-bd8a-2a89bc154f35", "239588e3-453a-5e9a-bc37-a08803f53f22", "5d8ddcff-45d8-5e7c-9b8b-c41d2893c6a1", "bcc3cc9b-1608-5871-b582-e5c2247ba142", "bcc52f19-43de-5469-8a77-a274dd3ae14e", "23f0e209-9455-54cb-b8bc-0b49553c7dcc", "a232390d-0e34-595e-8931-fa928a9909f4", "058bfd44-ae51-5b80-b228-6bce60901268", "d792e426-9f8e-544a-9a21-9836aabe896b", "f7a501b9-e277-5611-87b0-0e0607622183", "cda07756-1584-5049-9ad1-cca782242d34"]
 methods = [{ name = "invoke", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "value0", role = "handle", handle = "IInspectable", c-type = "void *" }, { name = "value1", role = "handle", handle = "IInspectable", c-type = "void *" }] }]
 
 [[native.bindings.com-sinks]]

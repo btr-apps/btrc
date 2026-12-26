@@ -14,6 +14,7 @@ import Library.UI.Backends.{UIBackend, Win32Backend, Win32Frames, Win32Look, Win
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer};
 import Library.UI.RawWin32;
 import Library.UI.Services.Menu;
@@ -27,6 +28,11 @@ const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORD
 const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND;
 /// Two places in a content that are closer than this are the same.
 const f64 SAME_SPOT = 0.01;
+
+/// `number` as WinUI takes it. Above two billion it says two billion.
+i32 spokenNumber(i64 number) {
+	return i32(Math.min(number, 0x7FFFFFFF));
+}
 
 /// The views of one window of WinUI.
 class WinUIBackend implements IUIBackend, IFrameCapture {
@@ -673,6 +679,9 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & PICTURE_BITS) != 0) {
 			self.markPicture(handle, peer);
 		}
+		if ((dirtyMask & PROP_BIT_ITEM) != 0) {
+			self.tellItem(handle, peer);
+		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, tree.isFocused(handle));
 		}
@@ -684,6 +693,18 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
+	}
+
+	/// Tells a screen reader which item of a list `node` shows now.
+	private void tellItem(Handle<View> node, WinUIPeer peer) {
+		UISession? session = self.live;
+		ShownItem? item = session == null ? null : shownItemOf(session.host, node);
+		if (item == null) {
+			self.views.setItem(peer.core, 0, 0, 0);
+			return;
+		}
+		i64? level = item.level;
+		self.views.setItem(peer.core, spokenNumber(item.index + 1), spokenNumber(item.count), level == null ? 0 : spokenNumber(level + 1));
 	}
 
 	/// Shows the box behind `node`, or none.

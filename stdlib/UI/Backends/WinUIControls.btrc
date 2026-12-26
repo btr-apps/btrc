@@ -12,7 +12,7 @@ import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
 /// How much room WinUI leaves above and below the switch that a person sees.
-const f64 SWITCH_ROOM = 6.0;
+const f64 SWITCH_ROOM = 10.0;
 /// How much wider than its letters a text may be. WinUI rounds its places to the pixels, and would cut off a letter.
 const f64 TEXT_ROOM = 1.0;
 /// How many steps a slider has, and how far a key moves it.
