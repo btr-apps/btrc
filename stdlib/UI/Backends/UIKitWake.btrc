@@ -2,21 +2,21 @@
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.MainQueue;
+import Library.UI.Tree.Values;
 import Library.UI.UIKit.RawUIKit;
 
-/// Calls `woken` on the main thread each time that another thread has something for it. The loop belongs to UIKit, so this looks
-/// before each of its sleeps and after it.
+/// Takes the values of other threads whenever one wakes the loop. The loop belongs to UIKit, so this looks before each of its sleeps
+/// and after it, also while UIKit follows a finger or has a menu open.
 class UIKitWake {
 	private const UIKitLoopObserver watcher;
-	private const Atomic<bool> isWaiting;
 
-	UIKitWake(Function<void()> woken) {
+	UIKitWake() {
 		Atomic<bool> isWaiting = Atomic<bool>(false);
-		self.isWaiting = isWaiting;
 		UIKitLoopObserver watcher = UIKitLoopObserver((_observer, _activity) => {
-			if (isWaiting.trySet(true, false)) {
+			if (isWaiting.trySet(true, false) && !takeValues()) {
+				isWaiting.set(true);
 				try {
-					woken();
+					wakeUIKit();
 				} catch (IError ignored) {}
 			}
 		});
@@ -33,12 +33,6 @@ class UIKitWake {
 			isWaiting.set(true);
 			wakeUIKit();
 		});
-	}
-
-	/// Calls `woken` once more, after what the loop does now.
-	void again() {
-		self.isWaiting.set(true);
-		wakeUIKit();
 	}
 
 	@closes @noThrow void close() {

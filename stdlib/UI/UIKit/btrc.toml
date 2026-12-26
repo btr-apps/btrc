@@ -437,6 +437,13 @@ methods = [
 	{ name = "onEnded", selector = "textFieldDidEndEditing:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "field", c-type = "uintptr_t", type = "u64" },
 	] },
+	# An `NSRange` is passed like its two numbers.
+	{ name = "onTyped", selector = "textField:shouldChangeCharactersInRange:replacementString:", c-result = "BOOL", result = "bool", closed-value = "true", encoding = "B@:@QQ@", params = [
+		{ name = "field", c-type = "uintptr_t", type = "u64" },
+		{ name = "start", c-type = "NSUInteger", type = "u64" },
+		{ name = "length", c-type = "NSUInteger", type = "u64" },
+		{ name = "typed", c-type = "id", role = "handle", handle = "NSString" },
+	] },
 ]
 
 [[native.bindings.delegates]]

@@ -20,7 +20,8 @@ symbols = [
 	"exit", "object_getClass", "class_getName",
 	"NSString.stringWithCharacters:length:", "NSString.dataUsingEncoding:allowLossyConversion:", "NSData.length", "NSData.getBytes:length:",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSArray.objectAtIndexedSubscript:",
-	"UIApplication.sharedApplication", "UIApplication.keyWindow",
+	"UIApplication.sharedApplication", "UIApplication.keyWindow", "UIApplication.connectedScenes", "NSSet.allObjects",
+	"NSArray.valueForKey:", "NSArray.componentsJoinedByString:",
 	"UIView.subviews", "UIView.bounds", "UIView.isHidden", "UIView.isUserInteractionEnabled", "UIView.accessibilityLabel",
 	"UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
 	"UIControl.sendActionsForControlEvents:", "UISwitch.isOn", "UISwitch.setOn:animated:", "UISlider.value", "UISlider.setValue:animated:",
@@ -41,6 +42,7 @@ UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
 UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf"] }
 NSArray = { types = ["NSArray"] }
+NSSet = { types = ["NSSet"] }
 NSString = { types = ["NSString"] }
 NSData = { types = ["NSData"] }
 
@@ -50,5 +52,6 @@ object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
+"NSArray.valueForKey:" = { result = "handle:NSArray" }
 "UITextField.delegate" = { result = "nullable_handle:UITextFieldDelegate" }
 "UIMenuLeaf.performWithSender:target:" = { parameters = { sender = "nullable_handle:UIView", target = "nullable_handle:UIView" } }

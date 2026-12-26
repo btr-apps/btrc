@@ -6,7 +6,7 @@
 import Library.Geometry.Rect;
 import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitControls, UIKitWake, UIKitWindow};
 import Library.UI.Services.{UIKitServices, UIServices};
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{Session, Values};
 import Library.UI.UIKit.RawUIKit;
 
 /// What a session starts with as the rate of a window that is on no display yet, until `followWindow` tells the real one.
@@ -36,7 +36,6 @@ class UIKitApplication implements IUIApplication {
 	private Function<void()>? open = null;
 	private Function<void()>? end = null;
 	private UIKitSceneRefused? refused = null;
-	private UIKitWake? wake = null;
 
 	public IUIServices services { get; private set; } = UIKitServices();
 
@@ -47,10 +46,15 @@ class UIKitApplication implements IUIApplication {
 	public void run(Function<void()> open, Function<void()> end) {
 		self.open = open;
 		self.end = end;
-		UIKitWake wake = UIKitWake(() => {
-			self.takeValues();
-		});
-		self.wake = wake;
+		UIKitWake wake = UIKitWake();
+		try {
+			self.runLoop();
+		} finally {
+			wake.close();
+		}
+	}
+
+	private void runLoop() {
 		UIKitLife life = UIKitLife((note) => {
 			UIWindowScene? scene = note != null ? sceneOf(note) : null;
 			if (scene != null) {
@@ -83,7 +87,6 @@ class UIKitApplication implements IUIApplication {
 			UIApplicationMain(0, null, null, null);
 		} finally {
 			life.close();
-			wake.close();
 		}
 	}
 
@@ -130,25 +133,11 @@ class UIKitApplication implements IUIApplication {
 			}
 		} catch (IError error) {
 			// Nobody is there to catch it, and without a window the app shows only black.
-			quietly(() => {
-				Console.printError(error.message());
-			});
+			tellOfError(error);
 			if (self.places.isEmpty) {
 				quietly(() => {
 					exit(1);
 				});
-			}
-		}
-	}
-
-	private void takeValues() {
-		for place in self.places {
-			UISession? session = place.backend.session;
-			if (session != null && !session.isClosed) {
-				if (!session.takeValues()) {
-					self.wake?.again();
-				}
-				return;
 			}
 		}
 	}

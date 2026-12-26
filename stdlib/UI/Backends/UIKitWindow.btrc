@@ -5,6 +5,7 @@
 import Library.Geometry.Rect;
 import Library.UI.Backends.{UIKitColors, UIKitControls};
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Values;
 import Library.UI.UIKit.RawUIKit;
 
 /// `UIViewLayoutRegionAdaptivityAxisVertical`: what the system has in a corner of the window makes room above the content.
@@ -14,7 +15,9 @@ const u64 BELOW_CORNERS = 2;
 @noThrow void quietly(@ui Function<void()> changed) {
 	try {
 		changed();
-	} catch (IError ignored) {}
+	} catch (IError error) {
+		tellOfError(error);
+	}
 }
 
 /// What a window tells whoever fills it.

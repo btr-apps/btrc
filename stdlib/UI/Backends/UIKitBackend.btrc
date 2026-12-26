@@ -207,7 +207,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (isTyped) {
 			return false;
 		}
-		self.stopSliders(session);
 		return session.pressKey(pressed);
 	}
 
@@ -318,7 +317,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			@weak(self)?.followFocus(handle, true);
 		}, (_field) => {
 			@weak(self)?.followFocus(handle, false);
-		}) : null, kind == ControlKind.Picker ? UIKitMenuChoice((entry) => {
+		}, (_field, _start, _length, typed) => @weak(self)?.takesTab(typed) != true) : null, kind == ControlKind.Picker ? UIKitMenuChoice((entry) => {
 			@weak(self)?.choose(handle, entry);
 		}) : null);
 	}
@@ -666,7 +665,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		try {
 			ControlHost host = session.host;
 			UIView view = peer.view;
-			self.stopSliders(session, peer.kind == ControlKind.Slider ? handle : Handle());
 			switch (peer.kind) {
 				case ControlKind.Button:
 					host.dispatchClick(handle);
@@ -698,12 +696,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Ends the drags of all sliders but `next`, before a person does something else.
-	private void stopSliders(UISession session, Handle<View> next = Handle()) {
-		self.sliders.stop(session.host, next);
-		self.askForFrame();
-	}
-
 	/// Selects the option of the picker `handle` whose entry a person has tapped.
 	@noThrow private void choose(Handle<View> handle, UIMenuElement? entry) {
 		UISession? session = self.live;
@@ -712,7 +704,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		try {
 			i64? number = textOf(UIAction_identifier(entry)).parseI64();
-			self.stopSliders(session);
 			if (number != null) {
 				session.host.dispatchSelect(handle, number);
 			}
@@ -734,6 +725,25 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// Goes to the next control if a field is about to get a tab. The keyboard on the screen of an iPad has a key for it, and types it
+	/// without a press of a key. Returns whether it was one.
+	@noThrow private bool takesTab(NSString? typed) {
+		UISession? session = self.live;
+		if (session == null || typed == null) {
+			return false;
+		}
+		try {
+			bool isTab = NSString_length(typed) == 1 && i32(NSString_characterAtIndex(typed, 0)) == '\t';
+			if (isTab) {
+				session.pressKey(KeyChord(KeyName.of("tab")));
+			}
+			return isTab;
+		} catch (IError error) {
+			session.report(error);
+			return false;
+		}
+	}
+
 	/// Does what Return is for in the field `handle`, and puts the keyboard away if the field still has it.
 	@noThrow private void endTyping(Handle<View> handle) {
 		UISession? session = self.live;
@@ -741,7 +751,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		try {
-			self.stopSliders(session);
 			session.pressKey(KeyChord(KeyName.of("return")));
 			if (!session.isClosed && session.host.focusedHandle == handle) {
 				session.host.setFocus(Handle());

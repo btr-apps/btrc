@@ -150,22 +150,24 @@ class UIKitTextMeasurer implements ITextMeasurer {
 	}
 
 	/// Where the view of `label` is in its place `room`: as wide as its longest line. UIKit draws a label again for each new width,
-	/// and this one stays the same until the text breaks at other places.
+	/// and this one stays the same until the text breaks at other places. It's as high as its lines: UIKit leaves out a line that misses
+	/// a part of a pixel.
 	Rect placeOf(Handle<View> label, Rect room) {
 		SetText? set = self.texts[label];
 		LabelLook look = self.looks[label] || LabelLook();
 		if (look.isFilled) {
 			return room;
 		}
-		f64 width = room.width;
-		if (set != null && !self.isMirrored) {
-			i64 lines = set.linesIn(width);
-			i64 fit = i64(Math.floor((room.height + PLACE_ROUNDING) / set.lineHeight));
-			// What is seen of a text that's cut depends on the width.
-			bool isCut = lines > (look.most > 0 ? Math.min(look.most, fit) : fit);
-			width = isCut ? width : Math.min(width, set.longestIn(width));
+		if (set == null) {
+			return room;
 		}
-		return Rect(room.x, room.y, width, room.height);
+		i64 lines = set.linesIn(room.width);
+		i64 fit = i64(Math.floor((room.height + PLACE_ROUNDING) / set.lineHeight));
+		i64 most = look.most > 0 ? Math.min(look.most, fit) : fit;
+		// What is seen of a text that's cut depends on the width.
+		bool isWhole = lines > most || self.isMirrored;
+		f64 width = isWhole ? room.width : Math.min(room.width, set.longestIn(room.width));
+		return Rect(room.x, room.y, width, Math.max(room.height, Math.ceil(f64(Math.min(lines, most)) * set.lineHeight)));
 	}
 
 	/// Takes the look of `label` after a change of `dirty`, and lets go of a text that is another one now.

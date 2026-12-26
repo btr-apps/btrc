@@ -1,4 +1,5 @@
-"""One app on an iPhone in the simulator: what its controls, its undo and its list do when a person uses them.
+"""One app on an iPhone in the simulator: what its controls, its undo and its list do when a person uses them. And its two windows on
+an iPad.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_ui_ios
 """
@@ -7,7 +8,7 @@ import re
 import unittest
 from pathlib import Path
 
-from tests.devices import device, run_on
+from tests.devices import DEVICES, device, run_on
 
 APP = Path(__file__).parent / "ui_ios"
 ROWS = 100_000
@@ -44,6 +45,19 @@ class TestPhone(unittest.TestCase):
 
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
+
+
+class TestPad(unittest.TestCase):
+    def test_each_window_has_one_scene_with_its_title(self):
+        if "ipad" not in DEVICES:
+            raise unittest.SkipTest("tests/devices has no iPad, and an iPhone shows only one window of an app")
+        if why := device("ipad").missing():
+            raise unittest.SkipTest(why)
+        done = run_on("ipad", APP, [ROWS, "windows"])
+        self.assertEqual(done.exit, 0, done.output)
+        titles = re.search(r"^> scenes: (.*)$", done.output, re.MULTILINE)
+        self.assertIsNotNone(titles, done.output)
+        self.assertEqual(sorted(titles[1].split(", ")), ["Phone", "Second"])
 
 
 if __name__ == "__main__":

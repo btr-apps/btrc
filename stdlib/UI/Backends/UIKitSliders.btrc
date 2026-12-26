@@ -14,8 +14,6 @@ class MovingSlider {
 	const UIView view;
 	/// Whether it has moved since the last frame.
 	bool hasMoved = true;
-	/// Whether its drag has ended already, although UIKit still moves the knob.
-	bool isOver = false;
 
 	MovingSlider(Handle<View> node, UIView view) {
 		self.node = node;
@@ -24,17 +22,19 @@ class MovingSlider {
 }
 
 class UIKitSliders {
+	/// Those that move now, one for each finger and those that glide.
 	private const Vector<MovingSlider> moving = [];
 
-	/// Shows how far the slider `node` has moved.
+	/// Shows how far the slider `node` has moved. If a command has ended its drag, nothing stops the glide of UIKit, and so this puts the
+	/// knob back until it rests. A finger that is still on it begins a new drag.
 	void move(ControlHost host, Handle<View> node, UIView view) {
 		MovingSlider? known = self.find(node);
-		MovingSlider slider = known || MovingSlider(node, view);
 		if (known == null) {
-			self.moving.push(slider);
+			self.moving.push(MovingSlider(node, view));
+		} else {
+			known.hasMoved = true;
 		}
-		slider.hasMoved = true;
-		if (slider.isOver) {
+		if (known != null && host.sliders.of(node) == null && !UIControl_isTracking(view)) {
 			UISlider_setValue_animated(view, f32(host.tree.valueOf(node)), false);
 		} else {
 			host.dispatchSlider(node, f64(UISlider_value(view)), false);
@@ -43,24 +43,8 @@ class UIKitSliders {
 
 	/// Begins a new drag of the slider `node`, on which a finger is now. It can still glide from the last one.
 	void begin(ControlHost host, Handle<View> node) {
-		MovingSlider? known = self.find(node);
-		if (known != null) {
-			if (!known.isOver) {
-				host.commitSlider();
-			}
-			known.isOver = false;
-		}
-	}
-
-	/// Ends the drag of each slider but `next` where it is now, because a person goes on with something else. Nothing stops the glide of
-	/// UIKit, so `move` puts the knob back until it rests.
-	void stop(ControlHost host, Handle<View> next = Handle()) {
-		for slider in self.moving {
-			if (slider.node != next && !slider.isOver) {
-				slider.isOver = true;
-				slider.hasMoved = true;
-				host.commitSlider();
-			}
+		if (self.find(node) != null) {
+			host.commitSlider(node);
 		}
 	}
 
@@ -74,9 +58,7 @@ class UIKitSliders {
 				isMoving = true;
 			} else if (!UIControl_isTracking(slider.view)) {
 				self.moving.removeAt(i);
-				if (!slider.isOver) {
-					host.commitSlider();
-				}
+				host.commitSlider(slider.node);
 			}
 		}
 		return isMoving;
