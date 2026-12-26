@@ -181,6 +181,7 @@ interface Document {
   attribute DOMString title;
   readonly attribute boolean hidden;
   Element createElement(DOMString localName);
+  Element? getElementById(DOMString elementId);
   boolean hasFocus();
 };
 
@@ -190,6 +191,7 @@ interface Node {
   Element appendChild(Element node);
   Element insertBefore(Element node, Element? child);
   Element cloneNode(boolean subtree);
+  Element replaceChild(Element node, Element child);
 };
 
 [Exposed=Window]

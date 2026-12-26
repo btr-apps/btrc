@@ -187,7 +187,8 @@ class DomBackend implements IUIBackend {
 		DomScroll? scroll = peer.scroll;
 		if (scroll != null && key != null) {
 			for child in scroll.children {
-				if (self.peers[child].cell.key == key) {
+				DomCell? cell = self.peers[child].cell;
+				if (cell != null && cell.hasId && cell.key == key) {
 					return child;
 				}
 			}
@@ -210,12 +211,13 @@ class DomBackend implements IUIBackend {
 		bool hasMoved = false;
 		self.isMoving = true;
 		try {
+			ViewTree? tree = self.session.host.tree;
 			for list in self.otherLists {
 				DomPeer? peer = self.peers[list];
 				DomScroll? scroll = peer.scroll;
-				if (peer != null && scroll != null) {
+				if (tree != null && peer != null && scroll != null) {
 					scroll.hasOtherItems = false;
-					hasMoved = self.items.settle(list, peer, self.peers) || hasMoved;
+					hasMoved = self.items.settle(tree, list, peer, self.peers) || hasMoved;
 				}
 			}
 			self.otherLists.clear();

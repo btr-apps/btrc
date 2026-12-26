@@ -1,30 +1,31 @@
 //! DomItems: the lists of a page as a screen reader finds them.
 //!
-//! A cell that a scroll takes out of view shows another item then, in the same element. To a browser that is still the same thing with
-//! another text, and a screen reader that had reached it would jump along with it. So such an element leaves the page and comes in
-//! again at the place of its new item: that makes it another thing for the reader, which also reads the rows from the first to the
-//! last. The id of the element is that of the item, whatever cell shows it.
+//! A cell that a scroll takes out of view shows another item then. To a browser its elements would still be the same things with another
+//! text, and a screen reader that had reached them would jump along. So a cell gets new elements with a new item, which are copies of
+//! those that it had, and the reader finds that the old ones have left the page. They come in at the place of the item, so the reader
+//! also reads the rows from the first to the last. The id of the element is that of the item, whatever cell shows it.
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.UI.Backends.{DomControls, DomPeers};
+import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
 import Library.UI.RawDom;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
 
-/// The cell of a list, and what the browser was told of the item in it.
+/// What the browser was told of the item in a cell of a list.
 class DomCell {
 	const Handle<View> node;
-	const Element element;
 	ShownItem item;
-	/// The item that the id of the element names, or null while nobody sees the cell.
+	/// The last item that a person has seen in the elements of the cell, or null before the first one.
 	u64? key = null;
+	/// Whether the id of the element is that of the item, which it isn't while nobody sees the cell.
+	bool hasId = false;
 	/// Whether the item was selected while the cell showed it, and `DomItems` doesn't know yet.
 	bool isPicked = false;
 
-	DomCell(Handle<View> node, Element element, ShownItem item) {
+	DomCell(Handle<View> node, ShownItem item) {
 		self.node = node;
-		self.element = element;
 		self.item = item;
 	}
 }
@@ -53,7 +54,7 @@ void showItem(ControlHost host, Handle<View> node, DomPeer peer, DomPeer? list) 
 		Element_setAttribute(element, "role", peer.itemRole);
 	}
 	ShownItem? before = peer.cell.item;
-	DomCell cell = peer.cell || DomCell(node, element, shown);
+	DomCell cell = peer.cell || DomCell(node, shown);
 	peer.cell = cell;
 	cell.item = shown;
 	if (before == null || before.index != shown.index) {
@@ -88,15 +89,15 @@ void setState(Element element, string name, bool? isSo) {
 /// Puts the cells of a list in order after a frame has given them other items.
 class DomItems {
 	/// The cells that are seen, by the places of their items.
-	private Vector<DomCell> shown = [];
+	private Vector<DomPeer> shown = [];
 	/// Those of them whose elements stay where they are in the page.
-	private Vector<DomCell> kept = [];
+	private Vector<DomPeer> kept = [];
 
 	DomItems() {}
 
-	/// Gives the cells of `list` the ids of their items and the order that these have, and returns whether that has moved the element
-	/// of an item that was there before. A browser takes the keys away from what it moves.
-	bool settle(Handle<View> node, DomPeer list, HandleMap<View, DomPeer> peers) {
+	/// Gives the cells of `list` the ids of their items and the order that these have, and new elements to those with another item.
+	/// Returns whether that has moved the element of an item that was there before: a browser takes the keys away from what it moves.
+	bool settle(ViewTree tree, Handle<View> node, DomPeer list, HandleMap<View, DomPeer> peers) {
 		DomScroll? scroll = list.scroll;
 		if (scroll == null) {
 			return false;
@@ -108,36 +109,50 @@ class DomItems {
 				continue;
 			}
 			if (peer.isHidden) {
-				if (cell.key != null) {
-					cell.key = null;
-					Element_setId(cell.element, f"n{child.slot}");
+				if (cell.hasId) {
+					cell.hasId = false;
+					Element_setId(peer.element, f"n{child.slot}");
 				}
 				continue;
 			}
-			self.keep(cell);
+			self.keep(peer, cell);
 			i64 at = self.shown.length;
-			while (at > 0 && self.shown[at - 1].item.index > cell.item.index) {
+			while (at > 0 && indexIn(self.shown[at - 1]) > cell.item.index) {
 				at -= 1;
 			}
-			self.shown.insert(at, cell);
+			self.shown.insert(at, peer);
 		}
 		bool hasMoved = false;
-		DomCell? next = null;
+		DomPeer? next = null;
 		for (i64 i = self.shown.length - 1; i >= 0; i -= 1) {
-			DomCell cell = self.shown[i];
-			if (self.kept.last().node == cell.node) {
+			DomPeer peer = self.shown[i];
+			DomCell? cell = peer.cell;
+			if (cell == null) {
+				continue;
+			}
+			bool isOther = cell.key != null && cell.key != cell.item.key;
+			if (self.kept.last().cell.node == cell.node) {
 				self.kept.pop();
 			} else {
-				hasMoved = hasMoved || cell.key == cell.item.key;
+				Element before = peer.element;
+				if (isOther) {
+					peer.element = Node_cloneNode(before, true);
+				}
 				scroll.children.removeAt(scroll.children.indexOf(cell.node));
-				scroll.children.insert(next == null ? scroll.children.length : scroll.children.indexOf(next.node), cell.node);
-				Node_insertBefore(scroll.document, cell.element, next.element);
+				scroll.children.insert(next == null ? scroll.children.length : scroll.children.indexOf(next.cell.node || cell.node), cell.node);
+				Node_insertBefore(scroll.document, peer.element, next.element);
+				if (isOther) {
+					Element_remove(before);
+					takeCopies(tree, cell.node, peers);
+				}
+				hasMoved = hasMoved || !isOther;
 			}
-			if (cell.key != cell.item.key) {
+			if (isOther || !cell.hasId) {
 				cell.key = cell.item.key;
-				Element_setId(cell.element, f"n{node.slot}-{cell.item.key}");
+				cell.hasId = true;
+				Element_setId(peer.element, f"n{node.slot}-{cell.item.key}");
 			}
-			next = cell;
+			next = peer;
 		}
 		self.nameLead(node, list);
 		self.shown.clear();
@@ -145,17 +160,17 @@ class DomItems {
 		return hasMoved;
 	}
 
-	/// Keeps the element of `cell` where it is if it still shows its item, and comes after those that are kept already. One that nobody
+	/// Keeps the element of `peer` where it is if it still shows its item, and comes after those that are kept already. One that nobody
 	/// has seen before gives way to them.
-	private void keep(DomCell cell) {
+	private void keep(DomPeer peer, DomCell cell) {
 		if (cell.key != null && cell.key != cell.item.key) {
 			return;
 		}
-		while (cell.key != null && self.kept.last().key == null && !self.kept.isEmpty && self.kept[self.kept.length - 1].item.index > cell.item.index) {
+		while (!self.kept.isEmpty && cell.key != null && self.kept.last().cell.key == null && indexIn(self.kept[self.kept.length - 1]) > cell.item.index) {
 			self.kept.pop();
 		}
-		if (self.kept.isEmpty || self.kept[self.kept.length - 1].item.index < cell.item.index) {
-			self.kept.push(cell);
+		if (self.kept.isEmpty || indexIn(self.kept[self.kept.length - 1]) < cell.item.index) {
+			self.kept.push(peer);
 		}
 	}
 
@@ -166,8 +181,12 @@ class DomItems {
 		}
 		u64? lead = null;
 		i64 best = 0;
-		for cell in self.shown {
-			i64 rank = cell.item.isSelected != true ? 0 : cell.isPicked ? 3 : list.lead == cell.item.key ? 2 : 1;
+		for peer in self.shown {
+			DomCell? cell = peer.cell;
+			if (cell == null || cell.item.isSelected != true) {
+				continue;
+			}
+			i64 rank = cell.isPicked ? 3 : list.lead == cell.item.key ? 2 : 1;
 			cell.isPicked = false;
 			if (rank > best) {
 				best = rank;
@@ -183,5 +202,33 @@ class DomItems {
 		} else {
 			Element_setAttribute(list.element, "aria-activedescendant", f"n{node.slot}-{lead}");
 		}
+	}
+}
+
+/// The place of the item in a cell, which every peer in `DomItems` has.
+@inline i64 indexIn(DomPeer peer) {
+	return peer.cell.item.index || 0;
+}
+
+/// Gives the views in `parent` the elements that are in the page now: the copies of theirs. A copy has no picture, no page and no
+/// scrolled place, so a view with one of these keeps its own element in the place of the copy.
+void takeCopies(ViewTree tree, Handle<View> parent, HandleMap<View, DomPeer> peers) {
+	Handle<View> node = tree.firstChildOf(parent);
+	while (!node.isNone) {
+		DomPeer? peer = peers[node];
+		Element? copy = Document_getElementById(Window_document(), f"n{node.slot}");
+		if (peer != null && copy != null) {
+			ControlKind kind = peer.kind;
+			if (kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView || kind == ControlKind.Viewport || kind == ControlKind.Dialog) {
+				Node_replaceChild(peers[parent].element || copy, peer.element, copy);
+			} else {
+				peer.element = copy;
+				if (kind == ControlKind.Picker) {
+					showSelected(tree, node, peer);
+				}
+				takeCopies(tree, node, peers);
+			}
+		}
+		node = tree.nextSiblingOf(node);
 	}
 }

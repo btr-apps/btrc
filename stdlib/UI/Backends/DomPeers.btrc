@@ -35,7 +35,8 @@ class DomScroll {
 /// What the backend keeps for a node as long as it exists.
 class DomPeer {
 	const ControlKind kind;
-	const Element element;
+	/// Another one when the cell of a list that it's in gets another item.
+	Element element;
 	const DomScroll? scroll;
 	Handle<View> parent = Handle();
 	/// Where it is in the window, or null until it is arranged.
