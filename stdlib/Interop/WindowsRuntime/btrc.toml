@@ -72,8 +72,7 @@ os = ["windows"]
 sdk-header = ["windows.h", "inspectable.h", "activation.h", "roapi.h"]
 symbols = [
 	"RoInitialize", "RoUninitialize", "RO_INIT_SINGLETHREADED", "RO_INIT_MULTITHREADED", "RoGetActivationFactory",
-	"IInspectable_GetRuntimeClassName", "nameInto", "IActivationFactory_ActivateInstance", "askInto", "askOther", "vectorObject", "vectorViewObject",
-	"iterableObject", "iteratorObject",
+	"IInspectable_GetRuntimeClassName", "nameInto", "IActivationFactory_ActivateInstance", "askInto", 
 ]
 
 [native.bindings.resources]
@@ -91,23 +90,43 @@ RoGetActivationFactory = { parameters = { activatableClassId = "nullable", facto
 IActivationFactory_ActivateInstance = { parameters = { instance = "out" } }
 IInspectable_GetRuntimeClassName = { parameters = { arg1 = "out" } }
 nameInto = { of = "IInspectable_GetRuntimeClassName", status = "none", parameters = { arg1 = "as:u64" } }
-# These two answer a QueryInterface of somebody else, whose addresses they pass on.
+# It answers a QueryInterface of somebody else, whose address for the result it passes on.
 askInto = { of = "IInspectable_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
-askOther = { of = "IInspectable_QueryInterface", status = "none", parameters = { riid = "view:ForeignReadView", ppvObject = "as:u64" } }
-vectorObject = { of = "IUnknown_QueryInterface", parameters = { ppvObject = "out_handle:IInspectable" } }
-vectorViewObject = { of = "IAgileObject_QueryInterface", parameters = { ppvObject = "out_handle:IInspectable" } }
-iterableObject = { of = "INoMarshal_QueryInterface", parameters = { ppvObject = "out_handle:IInspectable" } }
-iteratorObject = { of = "IFastRundown_QueryInterface", parameters = { ppvObject = "out_handle:IInspectable" } }
 
-# The four interfaces of a list that a program makes: IVector, IVectorView, IIterable and the IIterator of one walk. Which
-# numbers they have depends on what is in the list, so `ask` compares those. Each needs a C type of its own, and has one of those
-# with IUnknown's functions alone. The number before the zeros is btrc's own, and
-# with it each interface gives itself. The first interface is the object: only it has the numbers of IUnknown and IInspectable.
+# The interfaces of a list that a program makes: IVector, IVectorView, IIterable, the IIterator of one walk, and IObservableVector
+# with what it tells of a change. Which numbers they have depends on what is in the list, so `ask` compares those. The number
+# before the zeros is btrc's own, and with it each interface gives itself. The first interface is the object: only it has the
+# numbers of IUnknown and IInspectable.
+[[native.bindings]]
+module = "Library.Interop.WindowsRuntime.RawLists"
+os = ["windows"]
+declarations = ["runtimelists.toml"]
+symbols = [
+	"giveInterface", "passInterface", "vectorObject", "vectorViewObject", "iterableObject", "iteratorObject", "observableObject", "changeObject",
+	"IWinRT_ChangeHandler_Invoke",
+]
+
+[native.bindings.resources]
+IInspectable.module = "Library.Interop.WindowsRuntime.Raw"
+# Where C wants an object written, which only its address says.
+ObjectResult = { types = ["void **"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+giveInterface = { of = "IWinRT_Object_QueryInterface", status = "none", parameters = { id = "raw_buffer", result = "as:u64" } }
+passInterface = { of = "IWinRT_Object_QueryInterface", status = "none", parameters = { id = "view:ForeignReadView", result = "as:u64" } }
+IWinRT_ChangeHandler_Invoke = { status = "none", parameters = { list = "handle:IInspectable", change = "handle:IInspectable" } }
+vectorObject = { of = "WinRT_Vector_QueryInterface", parameters = { id = "raw_buffer", result = "out_handle:IInspectable" } }
+vectorViewObject = { of = "WinRT_VectorView_QueryInterface", parameters = { id = "raw_buffer", result = "out_handle:IInspectable" } }
+iterableObject = { of = "WinRT_Iterable_QueryInterface", parameters = { id = "raw_buffer", result = "out_handle:IInspectable" } }
+iteratorObject = { of = "WinRT_Iterator_QueryInterface", parameters = { id = "raw_buffer", result = "out_handle:IInspectable" } }
+observableObject = { of = "WinRT_ObservableVector_QueryInterface", parameters = { id = "raw_buffer", result = "out_handle:IInspectable" } }
+changeObject = { of = "WinRT_VectorChange_QueryInterface", parameters = { id = "raw_buffer", result = "out_handle:IInspectable" } }
+
 [[native.bindings.com-sinks]]
 name = "VectorSink"
 thread = "ui"
-handle-pattern = '^IUnknown\s*\*$'
-handle-c-type = "IUnknown *"
+handle-pattern = '^WinRT_Vector\s*\*$'
+handle-c-type = "WinRT_Vector *"
 iids = ["00000000-0000-0000-c000-000000000046", "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90", "94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "efc57513-94dd-4b12-8222-ad22a4912d19", "00000000-0000-0000-0000-000000000000"]
 methods = [
 	{ name = "getIids", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "count", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }, { name = "ids", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
@@ -132,8 +151,8 @@ methods = [
 [[native.bindings.com-sinks]]
 name = "VectorViewSink"
 thread = "ui"
-handle-pattern = '^IAgileObject\s*\*$'
-handle-c-type = "IAgileObject *"
+handle-pattern = '^WinRT_VectorView\s*\*$'
+handle-c-type = "WinRT_VectorView *"
 iids = ["efc57513-94dd-4b12-8222-ad22a4912d19", "00000000-0000-0000-0000-000000000000"]
 methods = [
 	{ name = "getIids", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "count", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }, { name = "ids", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
@@ -150,8 +169,8 @@ methods = [
 [[native.bindings.com-sinks]]
 name = "IterableSink"
 thread = "ui"
-handle-pattern = '^INoMarshal\s*\*$'
-handle-c-type = "INoMarshal *"
+handle-pattern = '^WinRT_Iterable\s*\*$'
+handle-c-type = "WinRT_Iterable *"
 iids = ["efc57513-94dd-4b12-8222-ad22a4912d19", "00000000-0000-0000-0000-000000000000"]
 methods = [
 	{ name = "getIids", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "count", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }, { name = "ids", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
@@ -165,8 +184,8 @@ methods = [
 [[native.bindings.com-sinks]]
 name = "IteratorSink"
 thread = "ui"
-handle-pattern = '^IFastRundown\s*\*$'
-handle-c-type = "IFastRundown *"
+handle-pattern = '^WinRT_Iterator\s*\*$'
+handle-c-type = "WinRT_Iterator *"
 iids = ["00000000-0000-0000-c000-000000000046", "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90", "94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "efc57513-94dd-4b12-8222-ad22a4912d19", "00000000-0000-0000-0000-000000000000"]
 methods = [
 	{ name = "getIids", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "count", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }, { name = "ids", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
@@ -177,6 +196,37 @@ methods = [
 	{ name = "moveNext", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "uint8_t *" }] },
 	{ name = "getMany", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "capacity", c-type = "uint32_t", type = "u32" }, { name = "items", role = "view", view = "ForeignWriteView", c-type = "void *" }, { name = "count", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }] },
 	{ name = "ask", c-result = "HRESULT", result = "i32", closed-value = "-2147467262", params = [{ name = "id", role = "view", view = "ForeignReadView", c-type = "const void *" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+# IObservableVector, by which a control hears that the program has changed the list
+[[native.bindings.com-sinks]]
+name = "ObservableVectorSink"
+thread = "ui"
+handle-pattern = '^WinRT_ObservableVector\s*\*$'
+handle-c-type = "WinRT_ObservableVector *"
+iids = ["efc57513-94dd-4b12-8222-ad22a4912d19", "00000000-0000-0000-0000-000000000000"]
+methods = [
+	{ name = "getIids", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "count", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }, { name = "ids", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "getName", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "getTrust", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "int32_t *" }] },
+	{ name = "addChanged", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "handler", role = "handle", handle = "IInspectable", c-type = "void *" }, { name = "token", role = "view", view = "ForeignWriteView", c-type = "int64_t *" }] },
+	{ name = "removeChanged", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "token", c-type = "int64_t", type = "i64" }] },
+	{ name = "ask", c-result = "HRESULT", result = "i32", closed-value = "-2147467262", params = [{ name = "id", role = "view", view = "ForeignReadView", c-type = "const void *" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+# IVectorChangedEventArgs, which says what the change was
+[[native.bindings.com-sinks]]
+name = "VectorChangeSink"
+thread = "ui"
+handle-pattern = '^WinRT_VectorChange\s*\*$'
+handle-c-type = "WinRT_VectorChange *"
+iids = ["00000000-0000-0000-c000-000000000046", "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90", "575933df-34fe-4480-af15-07691f3d5d9b", "efc57513-94dd-4b12-8222-ad22a4912d19"]
+methods = [
+	{ name = "getIids", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "count", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }, { name = "ids", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "getName", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "getTrust", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "int32_t *" }] },
+	{ name = "getChange", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "int32_t *" }] },
+	{ name = "getIndex", c-result = "HRESULT", result = "i32", closed-value = "-2147483629", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "uint32_t *" }] },
 ]
 
 # Windows finds these functions when the program first needs them, because Windows before 11 doesn't have them.

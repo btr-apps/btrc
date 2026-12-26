@@ -11,8 +11,8 @@ import Library.Interop.WindowsRuntime.RawPackages;
 /// Windows finds the classes that the package has.
 /// It gives `false` if Windows is older than 11 with 22H2, or if the machine doesn't have such a package.
 ///
-/// @param family the package's name and its publisher's, such as `Microsoft.WindowsAppRuntime.1.8_8wekyb3d8bbwe`
-/// @param least the four parts of the version, such as `[8000, 616, 304, 0]`
+/// @param family the package's name and its publisher's, such as `Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe`
+/// @param least the four parts of the version, such as `[2, 7, 2, 0]`
 public bool addPackage(string family, Vector<u16> least) {
 	u64 version = 0;
 	for part in least {

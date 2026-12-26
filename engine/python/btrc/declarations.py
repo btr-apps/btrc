@@ -26,7 +26,7 @@ def bind(workspace) -> list[str]:
     here = [each for each in manifest["data"].get("native", {}).get("bindings", ()) if system in (
         each.get("os") or [system])]
     for entry, whole in zip(here, active):
-        if "declarations" not in whole:
+        if "declarations" not in whole or not whole.keys() & {"header", "sdk-header", "idl"}:  # written by hand
             continue
         del whole["declarations"]
         whole["include-dirs"] = [*whole.get("include-dirs", ()), *libraries["includes"].get(entry["module"], ())]

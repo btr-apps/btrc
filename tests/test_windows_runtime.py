@@ -40,11 +40,19 @@ of the object that was added
 ["nothing to one", "one to two"]
 left
 """
+WINDOW = """\
+few rows are made: true
+1 clicks, slider at 7
+in the middle: true, true
+after a row was added: 100001, true
+Windows.UI.Xaml.Application
+left
+"""
 
 
 def metadata(folder: Path) -> None:
     """Copies Windows' own files with the metadata that a program's manifest names into its folder."""
-    [binding] = tomllib.loads((folder / "btrc.toml").read_text())["native"]["bindings"]
+    [binding, *_] = tomllib.loads((folder / "btrc.toml").read_text())["native"]["bindings"]
     if sys.platform == "win32":
         for name in binding["idl"]:
             shutil.copy(Path(os.environ["windir"], "System32", "WinMetadata", name), folder)
@@ -75,7 +83,7 @@ class TestWindowsRuntime(unittest.TestCase):
                     result = build.build(folder, store, target="windows", processor=sdk.processor, jobs=4)
                 self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
                 sources = result.outputs or sorted(map(str, (folder / "build").rglob("*.c")))
-                sdk.libraries += ("-lapi-ms-win-core-winrt-l1-1-0", "-lapi-ms-win-core-winrt-string-l1-1-0", "-lole32")
+                sdk.libraries += ("-lapi-ms-win-core-winrt-l1-1-0", "-lapi-ms-win-core-winrt-string-l1-1-0", "-lole32", "-luser32")
                 program = sdk.link(sources, place, "runtime.exe")
             for each in folder.glob("*.manifest"):  # Windows reads it beside a program that has none inside
                 shutil.copy(each, place / f"{program.name}.manifest")
@@ -92,6 +100,9 @@ class TestWindowsRuntime(unittest.TestCase):
 
     def test_an_object_around_one_of_windows(self) -> None:
         self.run_program("windows_runtime_outer", OUTER)
+
+    def test_a_window_with_a_list_that_changes(self) -> None:
+        self.run_program("windows_runtime_window", WINDOW)
 
 
 if __name__ == "__main__":
