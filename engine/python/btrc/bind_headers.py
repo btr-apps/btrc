@@ -53,6 +53,9 @@ class Rows(dict):
     def get(self, name: str, other=None):
         return self[name] if name in self else other
 
+    def values(self) -> list:
+        return [self[name] for name in self]
+
     def items(self) -> list[tuple]:
         return [(name, self[name]) for name in self]
 
