@@ -275,10 +275,11 @@ class Fields:
             self.item(node)) else found
 
     def item(self, node: Core) -> bool:
-        """Whether a node gives an item of a list or a map: a method without other objects returns its type's `T`."""
+        """Whether a node gives an item of a list or a map: a method that gets no object but texts returns a `T`."""
         function = releases.called(node)
-        return bool(function.get("object")) and (function.get("result") or "")[:1] == "$" and not any(
-            releases.counted(self.types, each.type) for each in releases.gets(node))
+        return bool(function.get("object")) and (function.get("result") or "")[:1] == "$" and all(
+            each in self.checker.language.texts for one in releases.gets(node) if releases.counted(
+                self.types, one.type) for each in releases.objects(self.types, one.type))
 
     def gets(self, node: Core, values: Iterable) -> list[set[tuple]]:
         """What the values of a node come from, as the function that it calls gets them."""

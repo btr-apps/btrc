@@ -202,6 +202,23 @@ class Branch {
 	}
 }
 
+/// Finds the branches of a tree by their names.
+class NamedBranches {
+	private const Map<string, Branch> all;
+
+	NamedBranches(@exclusive Map<string, Branch> all) {
+		self.all = all;
+	}
+
+	@send Branch? named(string name) {
+		return self.all[name];
+	}
+}
+
+Task<i64> sumOfNamed(NamedBranches it, string name) {
+	return spawn(() => it.named(name)?.sum() || 0);
+}
+
 /// Puts a branch that other code can have into a new one.
 Branch around(Branch inside) {
 	return Branch(1, [inside]);
@@ -285,4 +302,7 @@ Task<string> askLater(CopiedLists it) {
 	Expect.equal(tree.part(0).part(0).sum() + leaf.sum(), 10);
 	Expect.isTrue(tree.find(1) != null);
 	Expect.equal(task.join(), 7);
+	NamedBranches named = NamedBranches({"leaf": Branch(4), "tree": around(Branch(6))});
+	Task<i64> other = sumOfNamed(named, "tree");
+	Expect.equal((named.named("leaf")?.sum() || 0) + other.join(), 11);
 }
