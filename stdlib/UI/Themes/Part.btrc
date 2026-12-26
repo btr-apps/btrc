@@ -61,6 +61,8 @@ public struct Part {
 	public i64 beat = 0;
 	/// Its value is only shown, such as the level of a sound, and nothing works towards its end.
 	public bool isMeter = false;
+	/// Of a button: it has an icon and no words. White on a color of the maker can be enough for an icon and too little for words.
+	public bool hasOnlyIcon = false;
 	/// What it holds can't be used as it is.
 	public bool isWrong = false;
 	/// From 0 to 1: how far a slider or a progress bar is.
