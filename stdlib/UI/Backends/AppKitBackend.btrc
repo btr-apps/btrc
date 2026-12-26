@@ -513,10 +513,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Gives the host the text of the field `handle`, unless it has it.
+	/// Gives the host the text of the field `handle`, unless it has it. AppKit shows a broken character as another one, and that alone
+	/// changes nothing.
 	private void takeText(ControlHost host, Handle<View> handle, NSView field) {
 		string text = appKitText(NSControl_stringValue(field));
-		if (host.tree.textOf(handle) != text) {
+		string known = host.tree.textOf(handle);
+		if (known != text && appKitText(makeAppKitString(known)) != text) {
 			host.dispatchSetText(handle, text);
 		}
 	}
