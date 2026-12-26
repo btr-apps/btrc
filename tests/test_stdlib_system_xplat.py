@@ -341,11 +341,11 @@ void main() {
 
             joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
             for marker in (
-                'import_module("Navigator"), import_name("battery")',
-                'import_module("BatteryManager"), import_name("charging")',
-                'import_module("Storage"), import_name("getItem")',
+                '"static Navigator.battery()BatteryManager?"',
+                '"get BatteryManager.charging(u32)boolean"',
+                '" Storage.getItem(u32,DOMString)DOMString?"',
             ):
-                self.assertIn(marker, joined_c, f"Expected W3C WebIDL WASM import `{marker}` in emitted C")
+                self.assertIn(marker, joined_c, f"Expected the call `{marker}` of the browser in emitted C")
             self.assertIn("__wasi_clock_time_get(", joined_c)
             # What a page keeps in localStorage is not an environment variable.
             env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvBackend.c"))

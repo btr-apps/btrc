@@ -92,8 +92,8 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     return surf.part("module", bridge).format(
         **_where(fn),
         owner=_check_lit(fn.owner, "owner"), symbol=sym_s, sig=_check_lit(fn.jni_sig, "sig"),
-        c_result=chk_abi(fn.c_result), raw_result=fn.raw_result, raw_name=fn.raw_name,
-        raw_params=", ".join(raw_params),
+        c_result=chk_abi(fn.c_result) + "?" * (fn.kind == "idl_fn" and fn.ret_nullable),
+        raw_result=fn.raw_result, raw_name=fn.raw_name, raw_params=", ".join(raw_params),
     )
 
 
