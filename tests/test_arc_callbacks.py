@@ -292,15 +292,20 @@ class CallbackCounts(unittest.TestCase):
                     Frame? frame = held.frame;
                     if (frame != null) { frame_here(frame, round); }
                     var closes = spawn(() => stop(held));
-                    var last = drop(show(ended));
+                    Atomic<i64> alone = Atomic<i64>(0);
+                    Task<i64>? ends = null;
+                    {
+                        Held last = show(ended);
+                        ends = spawn(() => { while (alone.get() == 0) {} return last.frame == null ? 0 : 1; });
+                    }
+                    alone.set(1);
                     closes.join();
-                    last.join();
+                    ends?.join();
                     frame_here(other, round);
                 }
             } finally { other.close(); }
             Console.print(ended.get());
         }
-        Task<i64> drop(Held held) { return spawn(() => held.frame == null ? 0 : 1); }
         """)
 
     def test_a_weak_reference_of_a_thread_is_empty_once_the_destructor_runs(self):
