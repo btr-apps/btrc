@@ -147,16 +147,6 @@ class VulkanFailureTests(unittest.TestCase):
         self.assertEqual(self.said, "")
 
 
-SOFTWARE_STAGE = """
-/// A stage of the software device, with the shaders of the rules.
-class SoftwareStage extends OffscreenStage {
-	SoftwareStage() {
-		super(openSoftware());
-	}
-}
-"""
-
-
 @unittest.skipUnless(sys.platform.startswith("linux"), "links the program again as Linux does")
 class SoftwareMemoryTests(unittest.TestCase):
     def test_a_closed_texture_is_gone_after_the_next_frame(self):
@@ -164,7 +154,7 @@ class SoftwareMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             with library_for_tests(tmp, headless=False):
-                app = make_gpu_app(tmp, "ClosedSoftware", failing_source(SOFTWARE_MAIN, "SoftwareStage()", "", SOFTWARE_STAGE))
+                app = make_gpu_app(tmp, "ClosedSoftware", failing_source(SOFTWARE_MAIN, "OffscreenStage(GPUBackendKind.Software)", ""))
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual([*map(str, built.diagnostics)], [])
             lines = {"SoftwareTextureData__start__": "gpu_test_live(1);", "SoftwareTextureData__drop__": "gpu_test_live(-1);"}
@@ -225,7 +215,7 @@ class D3d12FailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
-            source = failing_source(D3D12_MAIN, "OffscreenStage(createForBackend(GPUBackendKind.D3D12))",
+            source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)",
                                     "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)

@@ -66,8 +66,8 @@ interface IStage {
 class OffscreenStage implements IStage {
 	GPUDevice dev;
 
-	OffscreenStage(GPUDevice dev) {
-		self.dev = dev;
+	OffscreenStage(GPUBackendKind kind) {
+		self.dev = kind == GPUBackendKind.Software ? openSoftware() : createForBackend(kind);
 	}
 
 	public GPUDevice device() {
