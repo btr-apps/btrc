@@ -57,7 +57,8 @@ class IdeWorkspace(Uses):
         p = str(path)
         return os.path.realpath(p if os.path.isabs(p) else os.path.join(self.package, p))
 
-    def set_buffer(self, path: str | Path, text: str | None) -> str:
+    def set_buffer(self, path: str | Path, text: str | None = None) -> str:
+        """Takes a new text for a file, or again the one on the disk."""
         real, engine = self.norm(path), self.prog.engine
         engine.begin()
         if text is None:
@@ -78,15 +79,6 @@ class IdeWorkspace(Uses):
         self.prog.digests[real] = d
         engine.change(("file", real), d)
         return real
-
-    def close(self, path: str | Path, text: str | None = None) -> bool:
-        """Takes the text on the disk again, or a new one without a check."""
-        self.set_buffer(path, text)
-        return True
-
-    def open(self, path: str | Path, text: str) -> list[dict]:
-        self.set_buffer(path, text)
-        return self.diagnostics(path)
 
     def shutdown(self) -> bool:
         if "prog" in self.__dict__:
@@ -130,10 +122,6 @@ class IdeWorkspace(Uses):
                 os.unlink(self.prog.state)
                 del self.prog
         return self.prog.engine.run(node)
-
-    def keep(self) -> None:
-        """Saves what is known, for the next start."""
-        self.prog.keep()
 
     def can_change(self, path: str) -> bool:
         """Whether a file is the user's own: of this package or one in another folder, not the stdlib's or fetched."""
@@ -203,13 +191,6 @@ class IdeWorkspace(Uses):
         return [{"name": ".".join(filter(None, [suite, owner, name])), "line": line} for each, owner, name, _, line in
                 self.query(("tests", table["owner"][real])) if each == module]
 
-    def symbols(self, path: str | Path) -> list[dict]:
-        real = self.norm(path)
-        if self.query(("parse", real)) is None:
-            return []
-        reading = self.prog.reading(real)
-        return outline.symbols(self.prog.language, reading.source, reading.declarations, reading.tokens)
-
 
 class Lines:
     """The lines on this process's input, and whether another one is there already."""
@@ -233,15 +214,15 @@ class Lines:
 
 
 QUERIES = {
-    "shutdown": IdeWorkspace.shutdown, "keep": IdeWorkspace.keep, "rest": IdeWorkspace.rest, "open": IdeWorkspace.open,
-    "change": IdeWorkspace.open, "text": IdeWorkspace.close, "close": IdeWorkspace.close, "files": IdeWorkspace.files,
-    "syntax": lambda ws: grammar_of(ws.prog.language, ws.prog.store.root),  # the file for the formatter
-    "diagnostics": IdeWorkspace.diagnostics, "symbols": IdeWorkspace.symbols, "hover": IdeWorkspace.hover,
-    "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions,
+    "shutdown": IdeWorkspace.shutdown, "rest": IdeWorkspace.rest, "files": IdeWorkspace.files,
+    "text": IdeWorkspace.set_buffer, "close": IdeWorkspace.set_buffer, "diagnostics": IdeWorkspace.diagnostics,
+    "hover": IdeWorkspace.hover, "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions,
     "arguments": IdeWorkspace.arguments, "doc": IdeWorkspace.doc, "build": IdeWorkspace.build,
     "uses": IdeWorkspace.uses, "rename": IdeWorkspace.rename, "kinds": IdeWorkspace.kinds,
     "variables": IdeWorkspace.variables, "cases": IdeWorkspace.cases, "tests": IdeWorkspace.tests,
     "dependencies": IdeWorkspace.dependencies, "live": IdeWorkspace.live, "patch": IdeWorkspace.patch,
+    "keep": lambda ws: ws.prog.keep(),  # saves what is known, for the next start
+    "syntax": lambda ws: grammar_of(ws.prog.language, ws.prog.store.root),  # the file for the formatter
     "language": lambda ws: outline.entry(ws.language),
     "outline": lambda ws, **given: outline.outline(ws.language, **given)}
 

@@ -91,6 +91,7 @@ class BoundFunc:
     method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
     table: str = ""  # the class that has this function as a method and calls it through a pointer
     newer: str = ""  # the system that it needs, if a program can run on an older one
+    runs: list[str] = field(default_factory=list)  # the callbacks that C has kept and calls in this function
 
     @property
     def raw_name(self) -> str:

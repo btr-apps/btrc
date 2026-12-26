@@ -262,7 +262,7 @@ class Reader:
     def annotations(self) -> list[Annotation]:
         found = []
         while self.skip("@"):
-            annotation = Annotation(self.take(NAME, "an annotation's name"), self.where())
+            annotation = Annotation(where=self.where(), name=self.take(NAME, "an annotation's name"))
             found.append(annotation)
             if not self.skip("("):
                 continue

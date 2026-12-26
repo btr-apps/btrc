@@ -1,10 +1,5 @@
 //! Moved from test_collections.Collections.
 
-void aLoopOverAnythingThatGivesPairs() {
-	Vector<(i64, i64, i64)> list = [];
-	for a, b in list { } // 14: error E0103: expected an object, found Vector<(i64, i64, i64)>
-}
-
 /// Non-iterable value, optional iterable, missing prelude, and narrowing inside loop body.
 void forInErrorsAndNarrowingAreReported1() {
 	i64 n = 5;

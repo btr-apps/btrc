@@ -88,7 +88,7 @@ typeMap w_i32array;
 
 // Everything in a page is a node, and what a node can do is spread over many interfaces that inherit from each other. They
 // have one class here, so that a button can be moved, watched and clicked without a cast.
-@map(pattern = "^(EventTarget|Node|Element|Document|HTML[A-Za-z]*Element)$", name = "Element", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", unify = "true")
+@map(pattern = "^([A-Za-z]*EventTarget|Node|Element|Document|HTML[A-Za-z]*Element)$", name = "Element", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", unify = "true")
 handle web_node;
 // An event says what it is by the listener that gets it.
 @map(pattern = "^([A-Z][A-Za-z]*)?Event$", name = "Event", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", unify = "true")

@@ -398,18 +398,22 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 /// that calls a `realtime` callback never releases its closure: if it is the last to leave a dropped one, the next `@externCbNew` or
 /// `@externCbClose` that isn't in realtime code does. A program that makes and closes no more callbacks keeps that closure until it ends.
 ///
+/// `thread` is 1 for such a callback, and 2 for one that C calls only on the thread that `main` runs on. If that thread also makes it, no
+/// other thread can reach what the closure has, so nothing there is counted for more than one thread. Another thread that closes such a
+/// callback, or lets go of it last, leaves the closure to that one, which ends it after the next call from C or before it waits.
+///
 /// If C can call the closure on a thread of its own while the program runs, the manifest says `thread = "worker"` or `realtime = true`, and
 /// the closure is `@send`: it can't change an object that other code reads. It can set an `Atomic` or hand its work to the program's own
 /// thread. A loop reads a length once and leaves out the checks that it proves, so a list that gets shorter meanwhile would be read outside
 /// its memory.
-@extern @effect(allocates) @irreducible("@externCbNew(owner, closure, extRefs, realtime)")
-Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
+@extern @effect(allocates) @irreducible("@externCbNew(owner, closure, extRefs, thread)")
+Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, i64 thread);
 
-/// Closes a callback slot, draining concurrent in-flight callers (self-close safe) and dropping its closure;
-/// returns `true` to at most one caller to claim single release of any associated foreign object. It waits only for another
-/// thread that is in the callback, and the callback's class says so where the manifest names such a thread (`surface cbEnd`).
-@extern @irreducible("@externCbClose(slot)")
-bool externCbClose(Address<u8> slot);
+/// Closes a callback slot: C calls its closure no more. The result is `true` for one caller only, who then releases the foreign
+/// object that belongs to it. If another thread is in the callback, a call that `waits` returns when that one has left, and the
+/// callback's class says so (`surface cbEnd`). The others return at once, and the last thread to leave drops the closure.
+@extern @irreducible("@externCbClose(slot, waits)")
+bool externCbClose(Address<u8> slot, bool waits);
 
 /// Counts what ends with a callback's closure for who drops or closes it. The runtime itself lets go of that, in `@externCbClose`.
 @extern @irreducible("@externCbEnds(type);")
@@ -477,6 +481,10 @@ bool externCbStaticSet(Function<void> slotAt, Address<u8> slot);
 /// Atomically takes `slot` out of the place of a contextless trampoline if it is there.
 @extern @irreducible("@externCbStaticClear(slotAt, slot);")
 Statement externCbStaticClear(Function<void> slotAt, Address<u8> slot);
+
+/// Says that a C function calls what C has kept of a callback, so that the closure counts for whoever calls that function.
+@extern @irreducible("@externCbRuns(trampoline);")
+Statement externCbRuns<R>(Function<R> trampoline);
 
 /// Returns the C11 `ForeignFn` address of an `@externCbTrampoline` declaration.
 @extern @irreducible("@externCbFn(trampoline)")
@@ -908,6 +916,5 @@ surface wrapper;
 	constRetain = "\t{retain_fn}(raw_c);\n")
 surface value_const;
 
-@surface("public enum {name} : {underlying} {{\n{variants}\n}}",
-	variant = "\t{name} = {value}")
+@surface("public enum {name} : {underlying} {{\n{variants}\n}}", variant = "\t{name} = {value}")
 surface choice_set;

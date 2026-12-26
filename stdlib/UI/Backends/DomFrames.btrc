@@ -45,7 +45,7 @@ class DomFrames {
 		self.each = OnFrame((time) => {
 			@weak(self)?.come(time);
 		});
-		self.shown = OnTask((_event) => {
+		self.shown = OnTask(() => {
 			i64? seenAt = @weak(self).seenAt;
 			if (seenAt != null) {
 				try {

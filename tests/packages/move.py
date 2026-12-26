@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -32,12 +31,14 @@ from pathlib import Path
 import literal
 import losses
 from literal import NOTES, ROOT, Literal, Made
+from own import Own
 
 from btrc import jobs
 from btrc.build import LANGUAGE
 from btrc.lexer import END, NAME, LexError, Tokens, lex
 
 PACKAGES = ROOT / "tests" / "packages"
+OWN = Own(PACKAGES)
 MOVED = PACKAGES / "moved.toml"
 DIGESTS = PACKAGES / "digests.toml"
 SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
@@ -358,25 +359,21 @@ def clear(folder: Path) -> None:
     """Removes the modules that this tool wrote, and their data. If nobody has written one by hand, the folder goes too."""
     for name in re.findall(r"data/(\w+)", "".join(path.read_text() for path in folder.rglob("*.btrc")
                                                  if path.read_text().startswith(OURS))):
-        shutil.rmtree(folder / "data" / name, ignore_errors=True)
+        OWN.remove(folder / "data" / name)
     for path in list(folder.rglob("*.btrc")):
         if path.exists() and path.read_text().startswith(OURS):
-            if path.name == "Program.btrc":
-                shutil.rmtree(path.parent)
-            else:
-                path.unlink()
+            OWN.remove(path.parent if path.name == "Program.btrc" else path)
     for path in sorted(folder.rglob("*"), reverse=True):
         if path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
+            OWN.remove(path)
     if not [path for path in folder.rglob("*.btrc") if path.name != "Main.btrc" and "build" not in path.parts]:
-        shutil.rmtree(folder, ignore_errors=True)
+        OWN.remove(folder)
 
 
 def write(package: str, programs: list[Program], errors: bool) -> dict[str, Module]:
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
     clear(folder)
-    folder.mkdir(parents=True, exist_ok=True)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
     stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set())
@@ -390,20 +387,17 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
     lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}"]
     if corpus:
         lines += ["", "[dependencies]", *(f'{each} = {{ path = "../../corpus/{each}" }}' for each in sorted(corpus))]
-    (folder / "btrc.toml").write_text("\n".join(lines) + "\n")
+    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n")
     if not errors:
-        (folder / "Main.btrc").write_text("//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
-                                          "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
+        OWN.write(folder / "Main.btrc", "//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
+                                        "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
     for path, module in found.items():
-        (folder / path).parent.mkdir(parents=True, exist_ok=True)
-        (folder / path).write_text(module.text(errors, f"{name}.{path.removesuffix('.btrc').replace('/', '.')}"))
+        OWN.write(folder / path, module.text(errors, f"{name}.{path.removesuffix('.btrc').replace('/', '.')}"))
         for new in module.programs:
             for file, text in new.others.items():
-                (folder / Path(path).parent / file).parent.mkdir(parents=True, exist_ok=True)
-                (folder / Path(path).parent / file).write_text(text)
+                OWN.write(folder / Path(path).parent / file, text)
             for file, data in new.made.data.items():
-                (folder / new.data / file).parent.mkdir(parents=True, exist_ok=True)
-                (folder / new.data / file).write_bytes(data)
+                OWN.write(folder / new.data / file, data)
     return found
 
 
@@ -465,7 +459,16 @@ def at(file: Path, new: Program, line: int) -> bool:
     return start >= 0 and text.count("\n", 0, start) < line <= text.count("\n", 0, start + len(new.function)) + 1
 
 
+def nameless() -> list[str]:
+    """The tests that notes.toml names and tests/ hasn't got. What the notes said of one that has another name now would be lost."""
+    texts = {file: path.read_text() if (path := ROOT / "tests" / f"{file}.py").exists() else ""
+             for file in {test.split(".")[0] for table in NOTES.values() for test in table}}
+    return sorted({test for table in NOTES.values() for test in table if f"def {test.split('.')[2]}(" not in texts[test.split(".")[0]]})
+
+
 def main(package: str, files: list[str]) -> None:
+    if lost := nameless():
+        raise SystemExit(f"notes.toml names tests that tests/ no longer has: {', '.join(lost)}")
     known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
     all_moved, all_left = known.get("moved", {}), known.get("left", {})
     losses.watch()
@@ -517,7 +520,7 @@ def listed(file: Path, about: str, tables: dict[str, dict[str, dict[str, object]
         for name, tests in sorted(packages.items()):
             text.append(f"\n[{table}{'.' * bool(table)}{name}]\n")
             text += [f"{json.dumps(test)} = {json.dumps(value, ensure_ascii=False)}\n" for test, value in tests.items()]
-    file.write_text("".join(text))
+    OWN.write(file, "".join(text))
 
 
 def digest(test: Literal) -> str:
