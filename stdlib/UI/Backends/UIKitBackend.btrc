@@ -16,7 +16,7 @@ import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer};
 import Library.UI.Services.{Menu, UIKitServices};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, RunningApp, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -69,7 +69,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			@weak(self)?.followWindow();
 		}, () => {
 			@weak(self)?.followTheme();
-		}, (key) => @weak(self)?.pressKey(key) == true);
+		}, (key) => @weak(self)?.pressKey(key) == true, () => {
+			@weak(self)?.takeCommands();
+		});
 		self.input = UIKitInput(self, window.root);
 		self.menus = UIKitMenus(window.root, (at) => @weak(self)?.menuAt(at));
 		self.frames = UIKitFrames((seenAt) => {
@@ -143,6 +145,15 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			}
 		} catch (IError error) {
 			session.report(error);
+		}
+	}
+
+	/// Says that a person uses this window now, so that the app asks its questions and tells its errors here.
+	void takeCommands() {
+		UISession? session = self.live;
+		RunningApp? app = session != null ? session.app : null;
+		if (session != null && app != null) {
+			app.use(session);
 		}
 	}
 

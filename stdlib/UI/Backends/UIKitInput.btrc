@@ -92,7 +92,8 @@ class UIKitInput {
 		UIView_addGestureRecognizer(root, pinch);
 	}
 
-	/// Whether `touch` is for the session: on a view that isn't a control of UIKit, which handles its touches itself.
+	/// Whether `touch` is for the session: on a view that isn't a control of UIKit, which handles its touches itself. UIKit asks at each
+	/// touch, before a control has it.
 	@noThrow private bool takes(UITouch? touch) {
 		try {
 			UIKitBackend? backend = self.backend;
@@ -100,6 +101,7 @@ class UIKitInput {
 			if (touch == null || backend == null || session == null || session.isClosed) {
 				return false;
 			}
+			backend.takeCommands();
 			CGPoint at = UITouch_locationInView(touch, self.root);
 			return !backend.isControl(session.host.hitTest(at.x, at.y));
 		} catch (IError ignored) {

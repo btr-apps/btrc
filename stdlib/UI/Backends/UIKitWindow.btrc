@@ -29,11 +29,14 @@ class UIKitWindowEvents {
 	const @ui Function<void()> themeChosen;
 	/// A key was pressed that no field took. Returns whether it was for something.
 	const @ui Function<bool(UIKey)> keyPressed;
+	/// The menu bar is opened or used while this is the window in front.
+	const @ui Function<void()> menuUsed;
 
-	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> themeChosen, @ui Function<bool(UIKey)> keyPressed) {
+	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> themeChosen, @ui Function<bool(UIKey)> keyPressed, @ui Function<void()> menuUsed) {
 		self.changed = changed;
 		self.themeChosen = themeChosen;
 		self.keyPressed = keyPressed;
+		self.menuUsed = menuUsed;
 	}
 }
 
@@ -81,8 +84,10 @@ class UIKitWindow {
 		}, () => true, (presses, event) => {
 			@weak(self)?.press(presses, event);
 		}, (row) => {
+			@weak(self)?.tellMenuUsed();
 			tellMenuBar(row, (bar, chosen) => { bar.choose(chosen); });
 		}, (row) => {
+			@weak(self)?.tellMenuUsed();
 			tellMenuBar(row, (bar, asked) => { bar.validate(asked); });
 		});
 		self.host = host;
@@ -95,6 +100,13 @@ class UIKitWindow {
 		} catch (IError error) {
 			host.close();
 			throw error;
+		}
+	}
+
+	@noThrow private void tellMenuUsed() {
+		UIKitWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.menuUsed);
 		}
 	}
 
