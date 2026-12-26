@@ -69,14 +69,14 @@ class TrackTest {
 BEAT = """/// How many beats there are.
 ///
 /// ```btrc
-/// void main() { Console.print(1 + 1); } // => 2
+/// void main() { Console.print(f"{1 + 1}"); } // => 2
 /// ```
 public i64 count() {
 	return 2;
 }
 
 /// ```btrc
-/// void main() { Console.print(1 + 1); } // => 3
+/// void main() { Console.print(f"{1 + 1}"); } // => 3
 /// ```
 public i64 other() {
 	return 2;
