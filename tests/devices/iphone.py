@@ -3,6 +3,8 @@ shares these three.
 
 Its programs are processes of this Mac, so their folder is an ordinary one. A program that uses UIKit is installed and
 launched as an app, one at a time, because only one is on the screen. `tools/apple-app` makes the app, and one that it has made runs as it is.
+While a test has an app on the screen, its other programs are plain ones, also btrc-drive, which uses UIKit but shows nothing: launched
+as an app it would send the one that it drives to the background.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import ROOT, Device, Streams, Unsettled, alone, app_of, end_each, made, preparing, through, wait
+from . import ROOT, Device, Streams, Unsettled, alone, app_of, end_each, made, preparing, taken, through, wait
 
 PHONE, KIND = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType"
 MODELS = {  # `iphone` has iOS 26 and `iphone27` has iOS 27, which draws some controls in another way
@@ -99,6 +101,13 @@ def has_windows(program: Path) -> bool:
     return b"/UIKit.framework/UIKit" in program.read_bytes()
 
 
+def held_by_other(lock: Path) -> bool:
+    if not lock.exists():
+        return False
+    with lock.open() as file:
+        return not taken(file)
+
+
 def packed(package: Path, program: Path, app: Path) -> Path:
     """The app `app` of a program, by what the package says about it."""
     subprocess.run([made(ROOT / "tools/apple-app"), "app", package, program, "--out", app], check=True, timeout=60)
@@ -159,8 +168,10 @@ class Simulator(Device):
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         variables = {f"SIMCTL_CHILD_{name}": value for name, value in variables.items()} | {
             "SIMCTL_CHILD_BTRC_ROOM": str(room), "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": str(self.entering())}
-        if program.suffix == ".app" or has_windows(program):
-            return self.run_app(program, arguments, timeout, room, streams, variables)
+        # Without the runner a test has one program at a time.
+        shown = Path(f"{os.environ.get('BTRC_DEVICES_STARTED', room)}.app")
+        if program.suffix == ".app" or has_windows(program) and not held_by_other(shown):
+            return self.run_app(program, arguments, timeout, room, streams, variables, shown)
         with through(["/usr/bin/xcrun", "simctl", "spawn", self.known, program, *arguments], streams, environment(**variables)) as process:
             try:
                 wait(lambda: process.poll() is not None, timeout, room, self.picture)
@@ -182,7 +193,10 @@ class Simulator(Device):
         except subprocess.TimeoutExpired:
             raise Unsettled(f"simctl {command} gave no answer in 5 minutes, twice") from None
 
-    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict) -> int:
+    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict, shown: Path) -> int:
+        """The app holds the lock `shown` as long as it has the screen."""
+        if held_by_other(shown):
+            raise RuntimeError(f"another app of the same test has the screen, so {program.name} would wait for ever")
         with contextlib.ExitStack() as held:
             with preparing():
                 # `room` can be any folder, also one that has nothing to do with the tests.
@@ -197,6 +211,8 @@ class Simulator(Device):
                 if "SIMCTL_CHILD_TMPDIR" in variables:
                     variables["SIMCTL_CHILD_BTRC_TMPDIR"] = variables["SIMCTL_CHILD_TMPDIR"]
                 held.enter_context(alone(self.home / "screen"))
+                self.end_last()
+                held.enter_context(alone(shown))
                 for file in {output, errors}:
                     held.callback(lambda file=file: streams.write(file.read_bytes(), errors=file is not output) if file.exists() else None)
                 self.answered("install", self.known, program)
@@ -206,6 +222,7 @@ class Simulator(Device):
                 output.touch()
                 variables |= {"SIMCTL_CHILD_BTRC_OUTPUT": str(output), "SIMCTL_CHILD_BTRC_ERRORS": str(errors), "SIMCTL_CHILD_BTRC_GO": str(go)}
                 pid = int(self.answered("launch", "--terminate-running-process", self.known, name, *arguments, **variables).rpartition(" ")[2])
+                (self.home / "last").write_text(str(pid))
             with contextlib.closing(select.kqueue()) as queue:
                 queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD,
                                              select.KQ_NOTE_EXIT | NOTE_EXITSTATUS)], 0)
@@ -218,6 +235,14 @@ class Simulator(Device):
                     raise
             status = os.waitstatus_to_exitcode(ended[0].data)
             return status if status >= 0 else 128 - status
+
+    def end_last(self) -> None:
+        """Ends the last app if it still runs: a test that kills its program ends only the process here. Who has the screen calls it."""
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            pid = (self.home / "last").read_text()
+            running = subprocess.run(["/bin/ps", "-p", pid, "-o", "command="], capture_output=True, text=True).stdout
+            if f"/{self.found()['udid']}/data/Containers/Bundle/Application/" in running:
+                os.kill(int(pid), signal.SIGKILL)
 
     def picture(self, file: Path) -> None:
         xcrun("simctl", "io", self.known, "screenshot", "--type=png", file)

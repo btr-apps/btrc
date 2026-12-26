@@ -1,0 +1,12 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_packages.Packages.test_another_package_sees_only_what_is_public" = { digest = "s449dfd19cbe2878", tests = ["Packages anotherPackageUsesWhatIsPublic", "PackagesErrors hidden"] }
+"test_packages.Packages.test_a_declaration_says_once_who_can_use_it" = { digest = "s0a04d9f7fb0ef80", tests = ["PackagesErrors whoCanUseIt", "PackagesErrors publicImport", "PackagesErrors publicMain"] }
+"test_packages.Packages.test_a_module_imports_from_its_package_and_from_the_packages_it_depends_on" = { digest = "sac2be1bca4f1224", tests = ["Packages aPackageUsesOneThatTheProgramDoesNotName", "PackagesErrors imports"] }
+"test_packages.Packages.test_an_import_can_name_several_modules_that_start_the_same_way" = { digest = "s9a6548f1bf2654a", tests = ["Packages anImportNamesSeveralModulesThatStartTheSameWay", "PackagesErrors imports", "PackagesErrors import1", "PackagesErrors import2", "PackagesErrors import3"] }
+"test_packages.Packages.test_a_folder_with_a_package_file_of_its_own_is_another_package" = { digest = "s116b7ebbbf0fc3b", tests = ["Packages aFolderWithAPackageFileIsAnotherPackage", "PackagesErrors imports"] }
+"test_packages.Packages.test_two_packages_can_depend_on_each_other" = { digest = "s95b11ac7fd2e349", tests = ["Packages twoPackagesDependOnEachOther"] }
+
+[left]

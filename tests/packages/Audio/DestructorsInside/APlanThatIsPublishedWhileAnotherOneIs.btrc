@@ -1,4 +1,4 @@
-//! Moved from test_audio_destructors.DestructorsInside.
+//! Edits of an `AudioBusMixer`, an `EffectChain` and a `SignalGraph` in which the program's own code edits the same one.
 
 import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.AudioParameters;

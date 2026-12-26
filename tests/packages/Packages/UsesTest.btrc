@@ -1,0 +1,32 @@
+//! What a package can use of the packages that it depends on.
+
+import Library.Testing.{Expect, Test};
+import Lids.{Lids, Solids.Cubes, Stacks,};
+import Parts.Rooms.Rooms;
+import Shapes.{};
+import Shapes.{Boxes};
+
+/// Inside its package, a module uses what another declares without `public`.
+@test void anotherPackageUsesWhatIsPublic() {
+	Expect.equal(weigh(Lid.light()), 9);
+	Expect.equal(stack(), 14);
+	Expect.equal(Lid.light().total() + WIDTH + Lid.light().size, 14);
+}
+
+@test void anImportNamesSeveralModulesThatStartTheSameWay() {
+	Expect.equal(area(Box(2)) + weigh(Lid.light()) + volume(3), 40);
+}
+
+/// `Parts.Rooms` is in a folder of this package, and has a package file of its own.
+@test void aFolderWithAPackageFileIsAnotherPackage() {
+	Expect.equal(chairs(), 3);
+}
+
+@test void twoPackagesDependOnEachOther() {
+	Expect.equal(room(), 20);
+}
+
+/// This package doesn't depend on `Deep`, and `Parts.Rooms` does.
+@test void aPackageUsesOneThatTheProgramDoesNotName() {
+	Expect.equal(sum(), 3);
+}

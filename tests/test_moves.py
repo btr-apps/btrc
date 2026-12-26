@@ -42,6 +42,20 @@ class Moves(unittest.TestCase):
         with mock.patch.object(move, "PACKAGES", self.folder), mock.patch.object(move, "ROOT", self.folder):
             self.assertEqual(move.strangers("Net", known), ["  Net/CodesTest.btrc: new was written by hand. Put it into a module of its own"])
 
+    def test_a_program_that_runs_again_is_a_function_that_the_test_calls(self):
+        """Each start has its arguments and its exit code, and the output of all is compared in one piece."""
+        source = "i32 main(Vector<string> args) {\n\tConsole.print(args[0]);\n\treturn 0;\n}\n"
+        made = literal.Made("App", {"Main.btrc": source}, ["Library.Core"], [], 1, errors=[], owner="TestNumbersOfTen")
+        made.runs = [literal.Run(made, ["one", "2"], ["one"], [], 0), literal.Run(made, ["other"], ["other"], ["why"], 3)]
+        new = move.program(literal.Literal("test_a.TestNumbersOfTen.test_b"), made, "b")
+        self.assertEqual(new.items[-1].text, source.replace("main", "numbersOfTenProgram").strip("\n"))
+        self.assertEqual(new.function, """@test void b() {
+	Test.prints(["one", "other"]);
+	Test.printsErrors(["why"]);
+	Expect.equal(numbersOfTenProgram(["one", "2"]), i32(0));
+	Expect.equal(numbersOfTenProgram(["other"]), i32(3));
+}""")
+
     def test_each_package_has_notes_of_its_own(self):
         own_notes = self.folder / "Net" / "notes.toml"
         own_notes.write_text('[written]\n"test_a.B.test_c" = ["Net c"]\n')

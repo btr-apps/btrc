@@ -1,0 +1,8 @@
+//! HeapRest for the systems that have a heap of their own, and for pages, whose memory never gets smaller.
+
+/// Whether the calling thread has a heap of its own that can give something back.
+@inline @noThrow @realtime @send bool hasHeap() {
+	return false;
+}
+
+@inline @noThrow @send void restHeap() {}
