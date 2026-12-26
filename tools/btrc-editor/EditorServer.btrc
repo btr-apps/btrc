@@ -1,6 +1,6 @@
 //! EditorServer: answers an editor with the language server protocol, from what the engines of the open packages say.
 
-import BtrcEditor.{Answers, Document, Engine, LiveRun, OpenFile, Package, TestRun};
+import BtrcEditor.{Answers, Document, Engine, LiveRun, MarkRun, OpenFile, Package};
 import Formatter.{Formatter, Grammar};
 import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode, JSONRPC};
@@ -40,7 +40,7 @@ class EditorServer {
 	/// The files that aren't open and show errors, with the number of the engine that found them.
 	private Map<string, i64> withErrors = Map<string, i64>();
 	/// The tests that run now, by the numbers of their messages, and the program that runs while its files are edited.
-	private Map<i64, TestRun> tests = Map<i64, TestRun>();
+	private Map<i64, MarkRun> tests = Map<i64, MarkRun>();
 	private LiveRun? live = null;
 	/// What the status said of the last patch.
 	private string reloaded = "";
@@ -376,7 +376,7 @@ class EditorServer {
 				throw RPCFailure(RPCError.InvalidArguments, "this file is in no package");
 			}
 			self.started += 1;
-			TestRun run = TestRun(id, self.started, package, path, test["name"].textOr(""), test["line"].integer, self.arrivals);
+			MarkRun run = MarkRun(id, self.started, package, path, test["name"].textOr(""), test["line"].integer, self.arrivals);
 			self.tests[self.started] = run;
 			// The first build of a package can take long, and nobody should take that for a test that hangs.
 			self.begin(f"{OWN_ID}test-{self.started}", run.name, test["name"].textOr("").isEmpty ? "builds and runs" : f"builds {Path.fileName(package)}");
@@ -399,10 +399,11 @@ class EditorServer {
 		self.send(JSONRPC.result(id, JSONValue.Null));
 	}
 
-	/// Answers the request that a test ran for, and marks where it failed.
-	private void testEnded(TestRun run, TestEnd end) {
+	/// Answers the request that a test ran for, and marks where it failed. One that needs something else than this computer has neither passed
+	/// nor failed.
+	private void testEnded(MarkRun run, TestEnd end) {
 		OpenFile? file = self.files[run.path];
-		if (file != null) {
+		if (file != null && end.needs.isEmpty) {
 			file.ended(run.name, end.passed ? null : ShownError(end.line == 0 ? run.line : end.line, end.output.isEmpty ? "the test failed" : end.output));
 			self.publish(file.document.uri, file.shown(Clock.monotonicMillis()), file.document.numberInEditor);
 		}
@@ -688,14 +689,14 @@ class EditorServer {
 	// What the engines answer.
 
 	private void takeAnswer(i64 from, string? text) {
-		TestRun? run = self.tests[from];
+		MarkRun? run = self.tests[from];
 		if (run != null) {
 			TestEnd? end = text == null ? null : TestEnd.read(text);
 			if (end == null) {
 				self.report(f"{OWN_ID}test-{from}", "runs");
 			} else {
 				self.tests.remove(from);
-				self.finish(f"{OWN_ID}test-{from}", end.passed ? "passed" : "failed");
+				self.finish(f"{OWN_ID}test-{from}", !end.needs.isEmpty ? f"didn't run: it needs {end.needs}" : end.passed ? "passed" : "failed");
 				self.testEnded(run, end);
 			}
 			return;
