@@ -37,7 +37,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
-on = ["iphone", "android", "android-10"]
+on = ["iphone", "android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
@@ -65,9 +65,8 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["windows"]
+on = ["windows", "linux-arm64"]
 tests = [
-	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
 ]
 
@@ -76,6 +75,12 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
 	"tests.test_memory_range.Ranges.test_a_proven_index_reads_the_memory_and_nothing_else",
 ]
 
@@ -116,7 +121,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 ]
@@ -254,7 +259,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: with `strace` at the command that starts the program"
-on = ["android", "android-10"]
+on = ["android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error",
 	"tests.test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call",
@@ -263,7 +268,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: what it says of signals holds for the command that starts the program, and not for the program"
-on = ["android", "android-10"]
+on = ["android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code",
 ]
