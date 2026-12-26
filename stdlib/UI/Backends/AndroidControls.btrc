@@ -156,7 +156,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 }
 
 /// How much room Android leaves behind what it draws in a control of this `kind`, in points.
-/// Android 10's picture of a switch has room of its own, so a switch ends about 3 points before the other values when it's on, and 11 when off.
+/// Android 10's picture of a switch has room of its own: it ends about 3 points before the other values when it's on, and 11 when off.
 @noThrow f64 roomInRow(ControlKind kind) {
 	return kind == ControlKind.Picker ? ARROW_ROOM : isTextControl(kind) ? FIELD_ROOM : 0.0;
 }
