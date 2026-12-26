@@ -108,6 +108,7 @@ MemoryRange<u8> swapped(MemoryRange<u8> file) {
 	return out;
 }
 
+/// Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
 @test(timeoutMs = 120000) void severalThreadsGiveTheSamePixelsAndErrors() {
 	i64 errors = 0;
 	for shape in [i64(11), 21, 12, 22] {

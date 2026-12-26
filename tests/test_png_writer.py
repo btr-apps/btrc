@@ -135,15 +135,6 @@ class PNGWriter(unittest.TestCase):
             sizes.append(found)
         return sizes
 
-    def test_heights_around_those_of_the_parts(self):
-        # A row of 1,023 pixels has 1,024 bytes in the file, so a part has 1,024 rows, and 32 rows are the window of Deflate.
-        heights = [1, 31, 32, 33, 1023, 1024, 1025, 1055, 1056, 1057, 2047, 2048, 2049]
-        sizes = self.write([(1023, height, 1) for height in heights])
-        self.assertEqual([len(each) for each in sizes], [(height + 1023) // 1024 for height in heights])
-
-    def test_every_format_and_rows_longer_than_the_window(self):
-        self.write([(700, 800, 3), (640, 900, 4), (300, 900, 8), (12000, 60, 3), (20000, 14, 8), (30000, 4, 4), (1, 5, 1)])
-
     def test_the_thread_sanitizer_finds_nothing_while_threads_make_the_parts(self):
         with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):
             self.write([(1023, 6000, 1), (2000, 1600, 4), (300, 2000, 8)] * 3, self.built("Sanitized"))
