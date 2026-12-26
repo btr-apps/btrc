@@ -126,7 +126,7 @@ public class GPUCommandBuffer implements IIterable<GPUCommand> {
 
 	/// Takes what an encoder has recorded, and gives it what this one had.
 	void take(CommandList recorded, string label) {
-		self.list.exchange(recorded);
+		self.list.exchangeWith(recorded);
 		self.label = label;
 		self.submittedTicket = 0;
 		self.submissionCount = 0;

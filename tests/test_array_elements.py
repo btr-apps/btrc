@@ -357,8 +357,8 @@ void main() {
 	tell("reserve", (all) => { all.reserve(90); });
 	tell("resize", (all) => { all.resize(1, Slot(9)); });
 	tell("sortBy", (all) => { all.sortBy((a, b) => a.n - b.n); });
-	tell("exchange", (all) => { all.exchange([Slot(9)]); });
-	tell("exchange with", (all) => { Vector<Slot> other = [Slot(9)]; other.exchange(all); });
+	tell("exchange", (all) => { all.exchangeWith([Slot(9)]); });
+	tell("exchange with", (all) => { Vector<Slot> other = [Slot(9)]; other.exchangeWith(all); });
 	tell("reverse", (all) => { all.reverse(); });
 	tell("set", (all) => { all[0] = Slot(9); });
 }
@@ -370,14 +370,14 @@ void main() {
 	Vector<string> one = ["a", "b", "c"];
 	Vector<string> two = Vector<string>(100);
 	two.push("d");
-	one.exchange(two);
+	one.exchangeWith(two);
 	two.push("e");
 	one.push("f");
 	Console.print(f"{one[0]}{one[1]} {one.length}, {two[0]}{two[1]}{two[2]}{two[3]} {two.length}");
-	one.exchange(one);
+	one.exchangeWith(one);
 	Console.print(f"{one[0]}{one[1]} {one.length}");
 	MemoryRange<string> held = one.memoryRange();
-	try { two.exchange(one); } catch (RangeOpenError error) { Console.print(f"refused {two.length} {held[0]}"); }
+	try { two.exchangeWith(one); } catch (RangeOpenError error) { Console.print(f"refused {two.length} {held[0]}"); }
 }
 """, ["df 2, abce 4", "df 2", "refused 4 d"])
 
