@@ -14,6 +14,7 @@ i32 main() {
 		return 2;
 	}
 	LookWindow made = LookWindow();
+	made.weakLines = [];
 	Vector<(string, FrameBuffer)> whole = [];
 	made.also = (session, name) => {
 		WinUIBackend? backend = session.backend as WinUIBackend?;

@@ -83,6 +83,10 @@ public class LookWindow {
 	public UISession? session { get; private set; } = null;
 	/// Whether the system has the rows of a form on cards. Android has none before 16. The program of each system says it before `open`.
 	public bool hasCards = true;
+	/// The kinds of controls whose lines the system draws with less than 3 to 1 by itself, so that `Checks.places` leaves them out where the person
+	/// has no high contrast. Null where nobody has looked at the system's pictures by that rule yet, and then it isn't checked: those are AppKit,
+	/// UIKit and Android.
+	public Vector<ControlKind>? weakLines = null;
 	/// How much room the bars of the system take at the edges of the window, which the program of each system says as well.
 	public Insets bars = Insets();
 	private MainQueue<i64>? numbers = null;
@@ -252,7 +256,7 @@ public class LookWindow {
 				Checks seen = self.shoot(session, "contrast");
 				seen.margin(null);
 				seen.texts(HIGH_CONTRAST);
-				seen.places();
+				self.places(seen, true);
 				seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
 				seen.expect(!isNear(seen.ground, Color.hex(0x0E1F1CFF), 9) && !isNear(seen.ground, Color.hex(0xE9F5F3FF), 9), "the theme's ground is there in high contrast");
 				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
@@ -303,7 +307,7 @@ public class LookWindow {
 			case 11:
 				Checks seen = self.shoot(session, "moved");
 				seen.texts();
-				seen.places();
+				self.places(seen);
 				self.hasMoved(session, seen);
 				self.commands.press("app.louder");
 				self.tell(seen);
@@ -325,6 +329,13 @@ public class LookWindow {
 		}
 	}
 
+	private void places(Checks seen, bool isHighContrast = false) {
+		Vector<ControlKind>? weak = self.weakLines;
+		if (weak != null) {
+			seen.places(isHighContrast ? [] : weak);
+		}
+	}
+
 	/// A window in one of the app's looks has its ground, its cards and its accent, and texts that can be read. A high contrast that the person
 	/// has on for all apps goes before all of that, whatever the app has asked for.
 	private void looks(UISession session, Checks seen, bool isDark, Color? ground = null, Color? accent = null) {
@@ -332,7 +343,7 @@ public class LookWindow {
 			seen.expect(session.themeMode == ThemeMode.HighContrast, f"the mode is {session.themeMode} in the person's high contrast");
 			seen.margin(null, session.backend.colorOf(Ink.Canvas));
 			seen.texts(HIGH_CONTRAST);
-			seen.places();
+			self.places(seen, true);
 			seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
 			return;
 		}
@@ -341,7 +352,7 @@ public class LookWindow {
 			seen.card(isDark);
 		}
 		seen.texts();
-		seen.places();
+		self.places(seen);
 		if (accent != null) {
 			seen.accent(self.slider, accent);
 		}

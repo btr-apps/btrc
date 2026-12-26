@@ -311,33 +311,37 @@ public class Checks {
 	}
 
 	/// It can be seen where each field, switch and slider is, and whether a switch is on: a pixel of its edge, its rail or its mark has at
-	/// least this contrast with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text.
-	public void places(f64 least = PLACE_CONTRAST) {
+	/// least PLACE_CONTRAST with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text. The kinds in `weak` have
+	/// lines that the system draws weaker by itself, and aren't looked at.
+	public void places(Vector<ControlKind> weak = []) {
 		for each in self.wholeNodes() {
 			var (node, seen) = each;
+			if (weak.contains(node.kind)) {
+				continue;
+			}
 			switch (node.kind) {
 				case ControlKind.TextField, ControlKind.SearchField:
 					// The middle of its lower edge, below its text.
-					self.place(node, "lower edge", Rect(seen.x + seen.width / 2.0 - 2.0, seen.bottom - 4.0, 4.0, 8.0), least);
+					self.place(node, "lower edge", Rect(seen.x + seen.width / 2.0 - 2.0, seen.bottom - 4.0, 4.0, 8.0));
 				case ControlKind.Switch:
-					self.place(node, "edge", seen, least);
+					self.place(node, "edge", seen);
 					if (node.checked) {
-						self.place(node, "mark", seen.insetBy(Insets.uniform(4.0)), least);
+						self.place(node, "mark", seen.insetBy(Insets.uniform(4.0)));
 					}
 				case ControlKind.Slider:
 					// Both ends of the rail. No test has the knob there.
 					f64 end = Math.max(10.0, seen.width * 0.1);
-					self.place(node, "rail at its left", Rect(seen.x + 2.0, seen.y, end - 4.0, seen.height), least);
-					self.place(node, "rail at its right", Rect(seen.right - end + 2.0, seen.y, end - 4.0, seen.height), least);
+					self.place(node, "rail at its left", Rect(seen.x + 2.0, seen.y, end - 4.0, seen.height));
+					self.place(node, "rail at its right", Rect(seen.right - end + 2.0, seen.y, end - 4.0, seen.height));
 				default:
 					continue;
 			}
 		}
 	}
 
-	private void place(UIInspectNode node, string part, Rect area, f64 least) {
+	private void place(UIInspectNode node, string part, Rect area) {
 		f64 found = self.shot.contrast(area);
-		self.expect(found >= least, f"the {part} of a {node.kind} at {node.frame} has a contrast of {Math.round(found * 100.0) / 100.0} on {written(self.shot.ground(area))}");
+		self.expect(found >= PLACE_CONTRAST, f"the {part} of a {node.kind} at {node.frame} has a contrast of {Math.round(found * 100.0) / 100.0} on {written(self.shot.ground(area))}");
 	}
 
 	/// A row that was chosen after the picture `before` has another ground than it had, and its texts can still be read there.

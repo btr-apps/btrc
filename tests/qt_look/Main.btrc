@@ -11,6 +11,7 @@ i32 main() {
 		return 77;
 	}
 	LookWindow made = LookWindow();
+	made.weakLines = [];
 	QtApplication system = QtApplication();
 	system.run(() => made.open(system), null, () => {
 		made.session?.closeAtOnce();
