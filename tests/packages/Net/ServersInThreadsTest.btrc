@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.ByteStream;
 import Library.Core.Concurrency.Task;
+import Library.Core.Text.UTF8;
 import Library.Crypto.X509Identity;
 import Library.Net.{SocketAddr, TCP, TLS, TLSConfig, TLSServer, UnixSocket};
 import Library.Testing.{Expect, Test};
@@ -9,32 +10,37 @@ import Library.Testing.{Expect, Test};
 /// How long one step may take. The computer can be busy with other tests.
 const i32 LIMIT_MS = 60000;
 const i64 WORD_BYTES = 5;
-/// A certificate for "localhost" that signs itself, and its key, made for these tests alone.
-const string CERTIFICATE =
-	"-----BEGIN CERTIFICATE-----\n" +
-	"MIIBlDCCATugAwIBAgIUQhYZMB376aFVnkxsRsUDw7DAf5AwCgYIKoZIzj0EAwIw\n" +
-	"FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjIyNDUyN1oYDzIxMjYxMjAy\n" +
-	"MjI0NTI3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO\n" +
-	"PQMBBwNCAASLPyvhqfFI/ZrMG8i3Bp9y1jql0IXYuXF1jEZt1+T2OVdDOGEoJjgZ\n" +
-	"xBiI3lIjFPnXawYO8iGHw4FkrPTJccW1o2kwZzAdBgNVHQ4EFgQUJz6mRU3IvmCp\n" +
-	"o+1v7d2bqK/rE4YwHwYDVR0jBBgwFoAUJz6mRU3IvmCpo+1v7d2bqK/rE4YwDwYD\n" +
-	"VR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2NhbGhvc3QwCgYIKoZIzj0EAwID\n" +
-	"RwAwRAIgfDf8J5WA6QGIjHY/Q+bCxAlD7YbMY3YTt15YyCN9REwCIGU8J7QEUWtb\n" +
-	"B+t+brFfGyjlA2vwHsdosykero+nW9iW\n" +
-	"-----END CERTIFICATE-----\n";
-const string KEY =
-	"-----BEGIN PRIVATE KEY-----\n" +
-	"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgV1EvsHVHvKbSfU9x\n" +
-	"/FvuFwRWJ6EgpaqvzkbVlZmoGY2hRANCAASLPyvhqfFI/ZrMG8i3Bp9y1jql0IXY\n" +
-	"uXF1jEZt1+T2OVdDOGEoJjgZxBiI3lIjFPnXawYO8iGHw4FkrPTJccW1\n" +
-	"-----END PRIVATE KEY-----\n";
+
+/// A certificate for "localhost" that signs itself, made for these tests alone.
+string certificate() {
+	return "-----BEGIN CERTIFICATE-----\n" +
+		"MIIBlDCCATugAwIBAgIUQhYZMB376aFVnkxsRsUDw7DAf5AwCgYIKoZIzj0EAwIw\n" +
+		"FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjIyNDUyN1oYDzIxMjYxMjAy\n" +
+		"MjI0NTI3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO\n" +
+		"PQMBBwNCAASLPyvhqfFI/ZrMG8i3Bp9y1jql0IXYuXF1jEZt1+T2OVdDOGEoJjgZ\n" +
+		"xBiI3lIjFPnXawYO8iGHw4FkrPTJccW1o2kwZzAdBgNVHQ4EFgQUJz6mRU3IvmCp\n" +
+		"o+1v7d2bqK/rE4YwHwYDVR0jBBgwFoAUJz6mRU3IvmCpo+1v7d2bqK/rE4YwDwYD\n" +
+		"VR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2NhbGhvc3QwCgYIKoZIzj0EAwID\n" +
+		"RwAwRAIgfDf8J5WA6QGIjHY/Q+bCxAlD7YbMY3YTt15YyCN9REwCIGU8J7QEUWtb\n" +
+		"B+t+brFfGyjlA2vwHsdosykero+nW9iW\n" +
+		"-----END CERTIFICATE-----\n";
+}
+
+/// Its private key.
+string key() {
+	return "-----BEGIN PRIVATE KEY-----\n" +
+		"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgV1EvsHVHvKbSfU9x\n" +
+		"/FvuFwRWJ6EgpaqvzkbVlZmoGY2hRANCAASLPyvhqfFI/ZrMG8i3Bp9y1jql0IXY\n" +
+		"uXF1jEZt1+T2OVdDOGEoJjgZxBiI3lIjFPnXawYO8iGHw4FkrPTJccW1\n" +
+		"-----END PRIVATE KEY-----\n";
+}
 
 /// Has a TLS server for as long as it lives.
 class SecureHolder {
 	const TLSServer server;
 
 	SecureHolder() {
-		self.server = TLSServer.bind(SocketAddr.parse("127.0.0.1:0"), TLSServerConfig(X509Identity.fromPEM(CERTIFICATE, KEY.toBytes())));
+		self.server = TLSServer.bind(SocketAddr.parse("127.0.0.1:0"), TLSServerConfig(X509Identity.fromPEM(certificate(), key().toBytes())));
 	}
 
 	@send ~SecureHolder() {
@@ -95,7 +101,7 @@ string wordFrom(ByteStream client) {
 
 /// Connects to `server` and says `word`.
 void tell(TLSServer server, string word) {
-	TLSStream client = TLSStream.connect(server.localAddr(), TLSConfig.withPinnedRootPEM("localhost", CERTIFICATE));
+	TLSStream client = TLSStream.connect(server.localAddr(), TLSConfig.withPinnedRootPEM("localhost", certificate()));
 	try {
 		client.writeAll(word.toBytes());
 	} finally {
@@ -126,19 +132,19 @@ void tell(TLSServer server, string word) {
 	TCPStream client = TCPStream.connect(holder.server.localAddr());
 	try {
 		TLSPendingConnection? pending = holder.server.accept(LIMIT_MS);
-		if (pending == null) {
-			Expect.fail("no client came");
-			return;
+		try {
+			VoidTask closing = spawn(() => {
+				pending?.close();
+			});
+			closing.join();
+			client.setReadTimeout(LIMIT_MS);
+			Expect.equal(client.read(MemoryRange.allocate<u8>(1)), 0);
+			Expect.throws(() => {
+				pending?.handshake()?.close();
+			});
+		} finally {
+			pending?.close();
 		}
-		VoidTask closing = spawn(() => {
-			pending.close();
-		});
-		closing.join();
-		client.setReadTimeout(LIMIT_MS);
-		Expect.equal(client.read(MemoryRange.allocate<u8>(1)), 0);
-		Expect.throws(() => {
-			pending.handshake().close();
-		});
 	} finally {
 		client.close();
 	}
