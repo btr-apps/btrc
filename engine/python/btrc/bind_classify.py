@@ -355,7 +355,7 @@ class Classifier:
                 funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
                 raise BindingError(f"symbol '{sym}' not found in declared headers/sources")
-        funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]
+        bcom.classify_calls(self, funcs)
         bmem.resolve_lengths(self.surf, self.conv, funcs, self.handles)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise BindingError(f"handle '{collide[0]}' collides with another symbol in module")

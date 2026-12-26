@@ -617,7 +617,7 @@ irreducible externCstrLenAt;
 @include("stdint.h")
 irreducible externCbNew;
 
-@emit("{helper.cbSlot}__close__((uintptr_t)({slot}))")
+@emit("{helper.cbSlot}__close__((uintptr_t)({slot}), {waits})")
 @include("stdbool.h", "stdint.h")
 irreducible externCbClose;
 
@@ -698,6 +698,9 @@ irreducible externCbStaticSet;
 @emit("(void){helper.cbSlot}__swap__(&{slotAt}__st__, (uintptr_t)({slot}), 0U);")
 @include("stdint.h")
 irreducible externCbStaticClear;
+
+@emit("/* C can call {trampoline}__tramp__ here */")
+irreducible externCbRuns;
 
 @emit("((btrc__fn_ptr__){{ .fn = (void (*)(void)){trampoline}__tramp__ }})")
 irreducible externCbFn;

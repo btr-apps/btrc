@@ -175,7 +175,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
     if rt_guards:
         zr = bshare.rt_zero_return(surf, fn, outs, struct_types)
         body_lines.extend(wp("rtGuard").format(missing=each, ret_zero=zr) for each in rt_guards)
-    body_lines.extend(commits)
+    body_lines.extend([*commits, *(surf.part("cb", "runs").format(name=each) for each in fn.runs)])
     if fn.status.get("check") == "endErrno":
         body_lines.append(wp("clearErrno"))
     if fn.raw_result == surf.part("module", "rawVoid"):

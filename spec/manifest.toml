@@ -202,6 +202,9 @@ c-type = "{c-type}"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 
+# A closure of the program that C calls. Each entry of `calls` is a C function that takes it: `fn` names the parameter for the
+# function, and `ctx` the one for the context. An entry with nothing but a `symbol` is one of the module's `symbols` that
+# calls what an earlier function kept, as a run loop does, so the closure counts for whoever calls that function too.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
 sig-type = "{text}"
