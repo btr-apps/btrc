@@ -165,35 +165,35 @@ public class Shot {
 }
 
 public Size sizeOf(UISession session) {
-	public for node in session.inspectTree() {
+	for node in session.inspectTree() {
 		if (node.kind == ControlKind.Window) {
 			return node.frame.size;
 		}
 	}
-	public throw StateError("the session has no window");
+	throw StateError("the session has no window");
 }
 
 public bool isNear(Color one, Color other, i64 most) {
-	public return Math.abs(i64(one.r) - i64(other.r)) + Math.abs(i64(one.g) - i64(other.g)) + Math.abs(i64(one.b) - i64(other.b)) <= most;
+	return Math.abs(i64(one.r) - i64(other.r)) + Math.abs(i64(one.g) - i64(other.g)) + Math.abs(i64(one.b) - i64(other.b)) <= most;
 }
 
 /// How far the parts of a color are from the grey that is as bright.
 (f64, f64, f64) partsBesideGrey(Color color) {
-	public f64 grey = f64(i64(color.r) + i64(color.g) + i64(color.b)) / 3.0;
-	public return (f64(color.r) - grey, f64(color.g) - grey, f64(color.b) - grey);
+	f64 grey = f64(i64(color.r) + i64(color.g) + i64(color.b)) / 3.0;
+	return (f64(color.r) - grey, f64(color.g) - grey, f64(color.b) - grey);
 }
 
 /// Whether both have clearly the same hue. A grey has none.
 public bool hasHue(Color one, Color other) {
-	public var (red, green, blue) = partsBesideGrey(one);
-	public var (otherRed, otherGreen, otherBlue) = partsBesideGrey(other);
-	public f64 length = Math.sqrt(red * red + green * green + blue * blue);
-	public f64 otherLength = Math.sqrt(otherRed * otherRed + otherGreen * otherGreen + otherBlue * otherBlue);
-	public return length > 24.0 && red * otherRed + green * otherGreen + blue * otherBlue > 0.95 * length * otherLength;
+	var (red, green, blue) = partsBesideGrey(one);
+	var (otherRed, otherGreen, otherBlue) = partsBesideGrey(other);
+	f64 length = Math.sqrt(red * red + green * green + blue * blue);
+	f64 otherLength = Math.sqrt(otherRed * otherRed + otherGreen * otherGreen + otherBlue * otherBlue);
+	return length > 24.0 && red * otherRed + green * otherGreen + blue * otherBlue > 0.95 * length * otherLength;
 }
 
 public string written(Color color) {
-	public return f"{color.r} {color.g} {color.b}";
+	return f"{color.r} {color.g} {color.b}";
 }
 
 /// Finds what is wrong in one picture.

@@ -81,6 +81,8 @@ public class LookWindow {
 	private const MenuBar bar;
 	private const Vector<Shot> pictures = [];
 	public UISession? session { get; private set; } = null;
+	/// Whether the system has the rows of a form on cards. Android has none before 16. The program of each system says it before `open`.
+	public bool hasCards = true;
 	private MainQueue<i64>? numbers = null;
 	/// How many steps are over, and how many milliseconds the longest one took.
 	private const Atomic<i64> ended = Atomic<i64>(0);
@@ -264,7 +266,9 @@ public class LookWindow {
 					Color corner = seen.shot.color(at.x, at.y);
 					seen.expect(corner.luminance < before.luminance * 0.9, f"the window isn't darker at {at.x} {at.y}: {written(corner)}");
 				}
-				seen.expect(Math.abs(dialog.centerX - seen.size.width * 0.5) < 2.0 && Math.abs(dialog.centerY - seen.size.height * 0.5) < 2.0, f"the dialog isn't in the middle: {dialog}");
+				// The middle is that of the part which the bars of the system leave free.
+				Rect free = Rect(0.0, 0.0, seen.size.width, seen.size.height).insetBy(session.host.safeArea);
+				seen.expect(Math.abs(dialog.centerX - free.centerX) < 2.0 && Math.abs(dialog.centerY - free.centerY) < 2.0, f"the dialog isn't in the middle of {free}: {dialog}");
 				Color ground = seen.shot.ground(dialog);
 				seen.expect(session.backend.hasHighContrast ? isNear(ground, session.backend.colorOf(Ink.Elevated), 9) : ground.luminance > 0.7, f"the dialog is {written(ground)}");
 				seen.expect(seen.shot.contrast(dialog) > TEXT_CONTRAST, "the dialog has no text that can be read");
@@ -321,7 +325,9 @@ public class LookWindow {
 			return;
 		}
 		seen.margin(isDark, ground);
-		seen.card(isDark);
+		if (self.hasCards) {
+			seen.card(isDark);
+		}
 		seen.texts();
 		if (accent != null) {
 			seen.accent(self.slider, accent);
