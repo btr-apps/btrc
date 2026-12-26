@@ -122,6 +122,32 @@ class More extends Secret { public More? me = null; }
 }
 """)
 
+    def test_a_thread_has_nothing_of_the_program_once_its_task_is_over(self):
+        """Each thread pauses where the program could go on without it: before it lets go of its closure, and after it has said
+        that it is over. So a program that ends meanwhile finds what the thread still has, every time."""
+        for name, printed, lines in (
+                ("joined", ["5"], ("i64 n = 4;", "Task<i64> t = spawn(() => n + 1);", "Console.print(t.join());")),
+                ("waited", ["1"], ("Vector<i64> n = [4];", "VoidTask t = spawn(() => { Console.print(n.length); });",
+                                   "t.waitFor(5000000000);")),
+                ("dropped", ["1", "true"], ("Vector<i64> n = [4];", "i64 from = Clock.monotonicNanos();",
+                                            "spawn(() => { Console.print(n.length); });", "Clock.sleepMillis(200);",
+                                            "Console.print(Clock.monotonicNanos() > from);")),
+                ("detached", ["end"], ("Vector<i64> n = [4];", "spawn(() => { Clock.sleepMillis(20000 * n.length); }).detach();",
+                                       "Clock.sleepMillis(100);", 'Console.print("end");'))):
+            with self.subTest(name):
+                workspace = self.program(lines, "import Library.Core.Time.Clock;\n", "Gallery", {})
+                runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
+                text = runtime.read_text()
+                pause = "(void)nanosleep(&(struct timespec){{ .tv_nsec = 400000000 }}, NULL);"
+                for place in ("{helper.release}(thread__.entry__);", "{helper.wake}(thread__.over__, true);"):
+                    self.assertEqual(text.count(place), 1)
+                    text = text.replace(place, f"{pause} {place} {pause}")
+                runtime.write_text(text)
+                result = workspace.build(profile="debug")
+                self.assertEqual(result.diagnostics, [])
+                ran = run_program(result.executable, env={**os.environ, "BTRC_REPORT": "fail"})
+                self.assertEqual((ran.stdout.splitlines(), ran.stderr, ran.returncode), (printed, "", 0))
+
     def test_no_other_build_lists_anything(self):
         workspace = self.program(("Node a = Node(1);", "a.next = a;"), NODE, "Gallery", {})
         result = workspace.build()

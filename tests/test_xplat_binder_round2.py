@@ -339,7 +339,7 @@ void main() {
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             gen_btrc = next(p for p in (pkg / "build").rglob("DxApp.Raw.btrc")).read_text()
             for needle in ("@externComRuntime;", "btrc__com_addref_call__", "btrc__com_release_call__",
-                           "public class ID3D12Resource", "public class HWND"):
+                           "public class ID3D12Resource", "public struct HWND"):
                 self.assertIn(needle, gen_btrc)
             self.assertNotIn("IUnknown_AddRef", gen_btrc)
 
@@ -477,11 +477,11 @@ void main() {
                     start = src.index(f"static inline ")
                     idx = src.index(name, start)
                     line_start = src.rindex("\n", 0, idx) + 1
-                    end = src.index("#endif\n}", idx) + len("#endif\n}")
+                    end = src.index("\n}\n", idx) + len("\n}\n")
                     return src[line_start:end].replace("btrc__jni_env_impl__", "mock_jni_env")
 
                 fns = "\n".join(_extract_fn(raw_c, fn) for fn in (
-                    "btrc__jni_str_new__(", "btrc__jni_str_len__(", "btrc__jni_copy_str__("))
+                    "btrc__utf16_units__(", "btrc__jni_str_new__(", "btrc__jni_str_len__(", "btrc__jni_copy_str__("))
                 drv = tmp / "jni_utf16_drv.c"
                 drv.write_text(
                     "#include <jni.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n"
