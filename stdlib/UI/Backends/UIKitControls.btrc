@@ -201,6 +201,11 @@ NSAttributedString textInFont(string text, SystemFont font, bool followsInk) {
 	return NSAttributedString_initWithString_attributes(made, makeNSString(text), looks);
 }
 
+/// How large a switch is with its whole shape. Its intrinsic size is two points narrower than what it draws.
+CGSize sizeOfSwitch(UIView view) {
+	return UIView_sizeThatFits(view, CGSize(0.0, 0.0));
+}
+
 /// How large a control of UIKit likes to be with text in `font`. UIKit says it for those whose size it fixes.
 ControlExtent extentOfControl(ControlKind kind, SystemFont font) {
 	switch (kind) {
@@ -214,7 +219,7 @@ ControlExtent extentOfControl(ControlKind kind, SystemFont font) {
 			return ControlExtent(140.0, FINGER);
 		case ControlKind.Switch:
 			UIView? shown = UISwitch_new();
-			CGSize own = shown != null ? UIView_intrinsicContentSize(shown) : CGSize(FINGER, FINGER);
+			CGSize own = shown != null ? sizeOfSwitch(shown) : CGSize(FINGER, FINGER);
 			return ControlExtent(own.width, Math.max(FINGER, own.height));
 		case ControlKind.SegmentedControl:
 			return ControlExtent(180.0, Math.max(FINGER, font.lineHeight * 1.5));
@@ -226,14 +231,15 @@ ControlExtent extentOfControl(ControlKind kind, SystemFont font) {
 }
 
 /// The place that the view of a control of this `kind` gets in `room`. A switch and a bar have a height of their own, and are in
-/// the middle.
+/// the middle of it. A switch stands at the end of its line, as in the settings of iOS.
 Rect placeInRoom(ControlKind kind, UIView view, Rect room) {
 	if (kind != ControlKind.Switch && kind != ControlKind.ProgressIndicator && kind != ControlKind.LevelIndicator) {
 		return room;
 	}
-	CGSize own = UIView_intrinsicContentSize(view);
-	f64 width = kind == ControlKind.Switch ? own.width : room.width;
-	f64 left = room.x + (room.width - width) * 0.5;
+	bool isSwitch = kind == ControlKind.Switch;
+	CGSize own = isSwitch ? sizeOfSwitch(view) : UIView_intrinsicContentSize(view);
+	f64 width = isSwitch ? own.width : room.width;
+	f64 left = room.x + room.width - width;
 	return Rect(left, room.y + (room.height - own.height) * 0.5, width, own.height);
 }
 
@@ -321,6 +327,9 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 		UIButtonConfiguration_setBaseForegroundColor(look, uiColorOf(ink));
 	}
 	UIButton_setConfiguration(view, look);
+	if (isPicker) {
+		UIView_setAccessibilityValue(view, makeNSString(title));
+	}
 }
 
 /// Makes the menu of a picker, in which the chosen option has a mark. UIKit gives `chosen` the entry that a person taps.

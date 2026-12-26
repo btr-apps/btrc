@@ -34,6 +34,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private bool isFrameWanted = false;
 	/// The field that has the keyboard, or none.
 	private Handle<View> focusShown = Handle();
+	/// The slider that moves, or none.
+	private Handle<View> sliding = Handle();
+	/// Whether it has moved since the last frame.
+	private bool hasSlid = false;
 	private Handle<View> windowNode = Handle();
 	public ThemeMode themeMode { get; private set; }
 	/// The colors that canvases draw with.
@@ -98,8 +102,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Makes the frame for one refresh of the display, and rests if it's the last one for now.
 	private void showFrame(i64 seenAt) {
+		UISession? session = self.live;
 		self.isFrameWanted = false;
-		self.live?.showFrame(seenAt);
+		if (session != null) {
+			self.endSlide(session);
+			session.showFrame(seenAt);
+		}
 		if (!self.isFrameWanted) {
 			self.frames?.stop();
 		}
@@ -267,6 +275,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.measurer.forget(handle);
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
+		self.sliding = self.sliding == handle ? Handle() : self.sliding;
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
 		}
@@ -409,6 +418,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		// UIKit gives the window's own view its frame.
 		if (peer.kind != ControlKind.Window && self.places[handle].frame != frame) {
 			UIView_setFrame(peer.view, CGRect(CGPoint(frame.x, frame.y), CGSize(frame.width, frame.height)));
+			// While the display turns, a button keeps its title where it was, unless it's told to place it again.
+			if (peer.kind == ControlKind.Button || peer.kind == ControlKind.Picker) {
+				UIView_setNeedsLayout(peer.view);
+			}
 		}
 		self.places[handle] = NodePlace(parent, rect, frame);
 	}
@@ -568,7 +581,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 					}
 					host.dispatchToggle(handle);
 				case ControlKind.Slider:
-					host.dispatchSlider(handle, f64(UISlider_value(view)), isEnd || !UIControl_isTracking(view));
+					self.useSlider(host, handle, view, isEnd);
 				case ControlKind.SegmentedControl:
 					i64 selected = UISegmentedControl_selectedSegmentIndex(view);
 					if (selected >= 0) {
@@ -579,6 +592,36 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			}
 		} catch (IError error) {
 			session.report(error);
+		}
+	}
+
+	/// Shows how far a slider has moved. `endSlide` finds out when it rests, and only that is a step for undo.
+	private void useSlider(ControlHost host, Handle<View> handle, UIView view, bool isEnd) {
+		if (!isEnd) {
+			self.sliding = handle;
+			self.hasSlid = true;
+			host.dispatchSlider(handle, f64(UISlider_value(view)), false);
+		}
+		self.askForFrame();
+	}
+
+	/// Ends the way of a slider in the first frame in which it hasn't moved and no finger is on it. A slider glides on after the finger
+	/// has left, and moves without one for VoiceOver, so what UIKit calls doesn't say when it rests.
+	private void endSlide(UISession session) {
+		UIView? view = self.viewOf(self.sliding);
+		if (view == null) {
+			return;
+		}
+		if (self.hasSlid) {
+			self.hasSlid = false;
+			self.askForFrame();
+		} else if (!UIControl_isTracking(view)) {
+			self.sliding = Handle();
+			try {
+				session.host.commitSlider();
+			} catch (IError error) {
+				session.report(error);
+			}
 		}
 	}
 
