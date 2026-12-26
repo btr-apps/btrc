@@ -149,9 +149,10 @@ void errors(Qt qt) {
 }
 
 i32 main() {
-	if (!Qt.isThere()) {
+	if (!hasQt()) {
 		return NO_QT;
 	}
+	Console.print(f"new enough for 6.0, 6.999 and 7.0: {Qt.isNewEnough("6.0.0")} {Qt.isNewEnough("6.999.0")} {Qt.isNewEnough("7.0.0")}");
 	Qt qt = startQt();
 	QApplication application = makeQApplication(qt);
 	QGuiApplication.setQuitOnLastWindowClosed(qt, false);
@@ -168,6 +169,7 @@ i32 main() {
 }
 """.replace("NO_QT", str(NO_QT))
 PRINTED = """\
+new enough for 6.0, 6.999 and 7.0: true false false
 one reference is left: false
 one alone has ended
 the parent is still there

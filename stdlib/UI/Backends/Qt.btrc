@@ -10,14 +10,14 @@
 //! }
 //! ```
 
-import Library.Interop.Qt.Qt;
 import Library.UI.Backends.QtApplication;
+import Library.UI.Qt.Classes;
 import Library.UI.Services.UIServices;
 
-/// Has the app run on Qt 6 from now on. It gives `false` on a machine without Qt 6, and on every system but Linux. Then the app has the
-/// windows that it has without this.
+/// Has the app run on Qt 6 from now on. It gives `false` on a machine without Qt 6 or with one that is too old for the app, and on every
+/// system but Linux. Then the app has the windows that it has without this.
 public bool useQt() {
-	if (!Qt.isThere()) {
+	if (!hasQt()) {
 		return false;
 	}
 	useApplication(QtApplication());
