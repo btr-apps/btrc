@@ -16,9 +16,6 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
-/// A text that is wider than the least width of any control.
-const string WIDE_TEXT = "How much room is around this text?";
-
 class WinUIMeasures implements ITextMeasurer {
 	private const WinUIViews views;
 	private const Win32TextMeasurer texts;
@@ -34,9 +31,6 @@ class WinUIMeasures implements ITextMeasurer {
 	private bool isLoaded = false;
 	/// How many pixels a point has.
 	private f64 scale;
-	/// How much wider a button and a picker have to be than what is in them, at `scale`, once it was tried out.
-	private f64? aroundButton = null;
-	private f64? aroundPicker = null;
 
 	WinUIMeasures(WinUIViews views, Win32TextMeasurer texts, SystemFonts fonts, Canvas content, f64 scale) {
 		self.scale = scale;
@@ -53,12 +47,15 @@ class WinUIMeasures implements ITextMeasurer {
 
 	/// The window is on a display with another scale now, where WinUI rounds to other pixels.
 	void setScale(f64 scale) {
-		if (scale != self.scale) {
-			self.scale = scale;
-			self.aroundButton = null;
-			self.aroundPicker = null;
-		}
+		self.scale = scale;
 	}
+
+	/// How much wider than WinUI says a control has to be, so that nothing of its text is cut off.
+	///
+	/// At 125% the paddings of a control aren't whole pixels. WinUI rounds the sum of them and of the text to the nearest pixel, and then
+	/// rounds what is left for the text down. When the first loses half a pixel, the text lacks a whole one, and its last letters aren't
+	/// seen. Which texts that happens to depends on their widths.
+	private f64 lost { get => self.scale == Math.round(self.scale) ? 0.0 : 1.0 / self.scale; }
 
 	@ui public f64 textScale { get => self.texts.textScale; }
 
@@ -98,17 +95,10 @@ class WinUIMeasures implements ITextMeasurer {
 		}
 		self.views.setControlFont(asked, font.family, font.size, font.weight);
 		string symbols = self.fonts.symbolsOf(font.size + 2.0).family;
-		f64? known = self.aroundButton;
-		if (known == null) {
-			self.views.setContent(asked, WIDE_TEXT, "", symbols, font.size);
-			known = self.views.roomAround(asked, WIDE_TEXT, 1.0 / self.scale);
-			self.aroundButton = known;
-		}
-		UIElement? content = self.views.setContent(asked, title, title.isEmpty || icon == IconKind.None ? "" : symbolOf(icon), symbols, font.size);
+		self.views.setContent(asked, title, title.isEmpty || icon == IconKind.None ? "" : symbolOf(icon), symbols, font.size);
 		var (width, height) = self.views.wantedSize(asked);
 		// One with only an icon is as wide as it's high.
-		f64 inside = content == null ? self.views.widthOfText(asked, title) || 0.0 : widthOf(content);
-		return Size(title.isEmpty ? height : Math.max(width, inside + known), height);
+		return Size(title.isEmpty ? height : width + self.lost, height);
 	}
 
 	private f64 heightOfField(SystemFont font) {
@@ -129,21 +119,11 @@ class WinUIMeasures implements ITextMeasurer {
 			self.picker = asked;
 		}
 		self.views.setControlFont(asked, font.family, font.size, font.weight);
-		f64? known = self.aroundPicker;
-		if (known == null) {
-			self.choose(asked, WIDE_TEXT);
-			known = self.views.roomAround(asked, WIDE_TEXT, 1.0 / self.scale);
-			self.aroundPicker = known;
-		}
-		self.choose(asked, option);
+		asked.items?.clear();
+		self.views.addOption(asked, option);
+		asked.selectedIndex = 0;
 		var (width, height) = self.views.wantedSize(asked);
-		return Size(Math.max(width, (self.views.widthOfText(asked, option) || 0.0) + known), height);
-	}
-
-	private void choose(ComboBox picker, string option) {
-		picker.items?.clear();
-		self.views.addOption(picker, option);
-		picker.selectedIndex = 0;
+		return Size(width + self.lost, height);
 	}
 
 	/// Each segment is as wide as its text wants, and the control around them takes only height.

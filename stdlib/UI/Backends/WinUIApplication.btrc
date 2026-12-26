@@ -4,7 +4,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
 import Library.Interop.WindowsRuntime.{Raw, RuntimeObject};
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, Win32Taskbar, WinUIBackend, WinUIMenus, WinUIViews};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, Win32Taskbar, WinUIAccent, WinUIBackend, WinUIMenus, WinUIViews};
 import Library.UI.Input.Keymap;
 import Library.UI.{RawCommonControls, RawWin32};
 import Library.UI.Services.{UIServices, Win32Services};
@@ -39,6 +39,9 @@ public class WinUIApplication implements IUIApplication {
 	private Application? application = null;
 	private const RuntimeHandlers handlers = RuntimeHandlers();
 	private WinUIViews? views = null;
+	private WinUIAccent? accent = null;
+	/// What the person has chosen before the app began.
+	private PersonAccent? person = null;
 	private WinUIMenus? menus = null;
 	private Function<void()>? opening = null;
 	/// Opens one more window, if the app has such windows.
@@ -69,6 +72,7 @@ public class WinUIApplication implements IUIApplication {
 			try {
 				Win32Program program = Win32Program();
 				self.program = program;
+				self.person = PersonAccent.read();
 				self.opening = open;
 				self.another = another;
 				self.runWith(program, calls, end);
@@ -117,6 +121,7 @@ public class WinUIApplication implements IUIApplication {
 			self.places.clear();
 			self.views?.forget();
 			self.views = null;
+			self.accent = null;
 			self.menus = null;
 			self.application = null;
 			self.opening = null;
@@ -133,8 +138,11 @@ public class WinUIApplication implements IUIApplication {
 		Application application = ApplicationStatics().makeWith((LaunchActivatedEventArgs? _event) => {
 			try {
 				VectorOfResourceDictionary? shared = self.application.resources.mergedDictionaries;
-				shared?.append(resources.make());
-				self.views = WinUIViews(shared);
+				XamlControlsResources own = resources.make();
+				shared?.append(own);
+				PersonAccent? person = self.person;
+				self.accent = person == null ? null : WinUIAccent(own, person);
+				self.views = WinUIViews();
 				self.menus = WinUIMenus();
 				self.post(WM_APP_READY);
 			} catch (IError error) {
@@ -286,13 +294,14 @@ public class WinUIApplication implements IUIApplication {
 		Win32Program? program = self.program;
 		HWND? bell = self.bell;
 		WinUIViews? views = self.views;
+		WinUIAccent? accent = self.accent;
 		WinUIMenus? menus = self.menus;
-		if (program == null || bell == null || views == null || menus == null) {
+		if (program == null || bell == null || views == null || accent == null || menus == null) {
 			throw StateError("a window opens while the app runs");
 		}
 		ThemeMode theme = program.choices.theme;
 		self.made += 1;
-		WinUIPlace place = WinUIPlace(self.made, WinUIBackend(program, views, menus, title, width, height, theme, bell, self.made));
+		WinUIPlace place = WinUIPlace(self.made, WinUIBackend(program, views, accent, menus, title, width, height, theme, bell, self.made));
 		self.places.push(place);
 		place.backend.window.onLeft = () => self.post(WM_APP_LEFT);
 		place.backend.showBar(self.given.bar);

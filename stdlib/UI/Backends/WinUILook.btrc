@@ -27,27 +27,6 @@ struct BoxLook {
 	bool isSeen { get => self.fill != null || self.line != null && self.width > 0.0; }
 }
 
-/// The accent of an app's own under the names by which WinUI's controls find that of the person, or nothing if `theme` has none. What
-/// stands out in a light window is `Dark1`, and in a dark one `Light2`. The other steps, which some texts have, stand out more.
-Vector<(string, u32)> accentColors(Theme theme) {
-	Color? inLight = theme.colorOf(Ink.Accent, ThemeMode.Light);
-	Color? inDark = theme.colorOf(Ink.Accent, ThemeMode.Dark);
-	if (inLight == null || inDark == null) {
-		return [];
-	}
-	Color black = Color.hex(0x000000FF);
-	Color white = Color.hex(0xFFFFFFFF);
-	return [
-		("SystemAccentColor", packedColor(inLight)),
-		("SystemAccentColorDark1", packedColor(inLight)),
-		("SystemAccentColorDark2", packedColor(black.withAlpha(51).over(inLight))),
-		("SystemAccentColorDark3", packedColor(black.withAlpha(102).over(inLight))),
-		("SystemAccentColorLight1", packedColor(black.withAlpha(51).over(inDark))),
-		("SystemAccentColorLight2", packedColor(inDark)),
-		("SystemAccentColorLight3", packedColor(white.withAlpha(77).over(inDark)))
-	];
-}
-
 /// The numbers of WinUI for views that say none: 4 points for the corners of a control, and 8 for a card and for what lies over the window.
 /// `line` is how high a line of text is. A popover can be larger than its window, so it's never a sheet.
 ViewLook winUIViewLook(f64 line) {
@@ -59,6 +38,24 @@ ViewLook winUIViewLook(f64 line) {
 	return color == null ? 0 : u32(color.a) << 24 | u32(color.r) << 16 | u32(color.g) << 8 | u32(color.b);
 }
 
+/// The color of what lies on the window's ground and holds other views, for `ink`, which is one of `Surface` and `Elevated`. An app's theme
+/// can have a color for it. If it has only one for the ground, that shows through as WinUI's own layers let it.
+Color layerColor(Win32Palette colors, Ink ink) {
+	Color? own = colors.ownOf(ink) || colors.ownOf(Ink.Surface);
+	if (own != null || colors.ownOf(Ink.Canvas) == null) {
+		return own || colors.of(ink);
+	}
+	return Color.hex(colors.isDark ? 0xFFFFFF0D : 0xFFFFFFB3).over(colors.of(Ink.Canvas));
+}
+
+/// The color of the line around such a layer.
+Color layerLine(Win32Palette colors) {
+	if (colors.ownOf(Ink.Border) != null || colors.ownOf(Ink.Canvas) == null) {
+		return colors.of(Ink.Border);
+	}
+	return Color.hex(colors.isDark ? 0xFFFFFF1A : 0x0000000F).over(colors.of(Ink.Canvas));
+}
+
 /// The box of `node`, from what the app has said of it and what it is.
 BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette colors) {
 	Color? fill = tree.backgroundOf(node);
@@ -67,23 +64,24 @@ BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette c
 	f64 radius = tree.cornerRadiusOf(node);
 	MaterialKind material = tree.materialOf(node);
 	if (material != MaterialKind.None) {
-		fill = fill || materialTint(colors.theme, material);
-		line = line || materialBorder(colors.theme, material);
+		// The solid color that WinUI has for its acrylic where nothing may show through.
+		fill = fill || layerColor(colors, Ink.Elevated);
+		line = line || layerLine(colors);
 		width = Math.max(1.0, width);
 	}
 	if (kind == ControlKind.Surface) {
-		fill = fill || colors.of(Ink.Surface);
+		fill = fill || layerColor(colors, Ink.Surface);
 	} else if (kind == ControlKind.Toolbar) {
-		fill = fill || colors.of(Ink.Elevated);
+		fill = fill || layerColor(colors, Ink.Elevated);
 	} else if (kind == ControlKind.Popover || kind == ControlKind.Dialog) {
-		fill = fill || colors.of(Ink.Elevated);
-		line = line || colors.of(Ink.Border);
+		fill = fill || layerColor(colors, Ink.Elevated);
+		line = line || layerLine(colors);
 		width = Math.max(1.0, width);
 		radius = radius > 0.0 ? radius : LAYER_RADIUS;
 	} else if (kind == ControlKind.Row && !isLoneButton(tree, node)) {
 		// Each row of a form is a card, as in the settings of Windows. A button there without a text beside it stands by itself.
-		fill = fill || colors.of(Ink.Elevated);
-		line = line || colors.of(Ink.Border);
+		fill = fill || layerColor(colors, Ink.Elevated);
+		line = line || layerLine(colors);
 		width = Math.max(1.0, width);
 		radius = CARD_RADIUS;
 	}

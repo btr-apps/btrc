@@ -136,6 +136,7 @@ public class ApplicationStatics extends RuntimeObject {
 /// `Microsoft.UI.Xaml.ResourceDictionary`.
 public class ResourceDictionary extends DependencyObject {
 	private IInspectable? iResourceDictionaryKept = null;
+	private IInspectable? iMapKept = null;
 
 	public ResourceDictionary(IInspectable object) {
 		super(object);
@@ -147,9 +148,25 @@ public class ResourceDictionary extends DependencyObject {
 		return part;
 	}
 
+	private IInspectable iMap() {
+		IInspectable part = self.iMapKept || asWindows_Foundation_Collections_IMap_Object_Object(self.object);
+		self.iMapKept = part;
+		return part;
+	}
+
 	/// `MergedDictionaries`.
 	public VectorOfResourceDictionary? mergedDictionaries {
 		get => vectorOfResourceDictionaryOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_MergedDictionaries(self.iResourceDictionary()));
+	}
+
+	/// `ThemeDictionaries`.
+	public MapOfObjectAndObject? themeDictionaries {
+		get => mapOfObjectAndObjectOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_ThemeDictionaries(self.iResourceDictionary()));
+	}
+
+	/// `Lookup`.
+	public RuntimeObject? lookup(RuntimeObject? key) {
+		return objectOf(IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Lookup(self.iMap(), key.object));
 	}
 }
 
@@ -308,6 +325,225 @@ public class VectorViewOfResourceDictionary extends RuntimeObject {
 /// The object as a `VectorViewOfResourceDictionary`. Using it is an error if it isn't one.
 public VectorViewOfResourceDictionary? vectorViewOfResourceDictionaryOf(IInspectable? object) {
 	return object == null ? null : VectorViewOfResourceDictionary(object);
+}
+
+/// `Windows.Foundation.Collections.IMap`2`.
+public class MapOfObjectAndObject extends RuntimeObject {
+	private IInspectable? iMapKept = null;
+
+	public MapOfObjectAndObject(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMap() {
+		IInspectable part = self.iMapKept || asWindows_Foundation_Collections_IMap_Object_Object(self.object);
+		self.iMapKept = part;
+		return part;
+	}
+
+	/// `Lookup`.
+	public RuntimeObject? lookup(RuntimeObject? key) {
+		return objectOf(IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Lookup(self.iMap(), key.object));
+	}
+
+	/// `Size`.
+	public u32 size {
+		get => IWinRT_Windows_Foundation_Collections_IMap_Object_Object_get_Size(self.iMap());
+	}
+
+	/// `HasKey`.
+	public bool hasKey(RuntimeObject? key) {
+		return IWinRT_Windows_Foundation_Collections_IMap_Object_Object_HasKey(self.iMap(), key.object);
+	}
+
+	/// `GetView`.
+	public MapViewOfObjectAndObject? getView() {
+		return mapViewOfObjectAndObjectOf(IWinRT_Windows_Foundation_Collections_IMap_Object_Object_GetView(self.iMap()));
+	}
+
+	/// `Insert`.
+	public bool insert(RuntimeObject? key, RuntimeObject? value) {
+		return IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Insert(self.iMap(), key.object, value.object);
+	}
+
+	/// `Remove`.
+	public void remove(RuntimeObject? key) {
+		IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Remove(self.iMap(), key.object);
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Clear(self.iMap());
+	}
+}
+
+/// The object as a `MapOfObjectAndObject`. Using it is an error if it isn't one.
+public MapOfObjectAndObject? mapOfObjectAndObjectOf(IInspectable? object) {
+	return object == null ? null : MapOfObjectAndObject(object);
+}
+
+/// `Windows.Foundation.Collections.IMapView`2`.
+public class MapViewOfObjectAndObject extends RuntimeObject {
+	private IInspectable? iMapViewKept = null;
+
+	public MapViewOfObjectAndObject(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMapView() {
+		IInspectable part = self.iMapViewKept || asWindows_Foundation_Collections_IMapView_Object_Object(self.object);
+		self.iMapViewKept = part;
+		return part;
+	}
+
+	/// `Lookup`.
+	public RuntimeObject? lookup(RuntimeObject? key) {
+		return objectOf(IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_Lookup(self.iMapView(), key.object));
+	}
+
+	/// `Size`.
+	public u32 size {
+		get => IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_get_Size(self.iMapView());
+	}
+
+	/// `HasKey`.
+	public bool hasKey(RuntimeObject? key) {
+		return IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_HasKey(self.iMapView(), key.object);
+	}
+
+	/// `Split`.
+	public (MapViewOfObjectAndObject?, MapViewOfObjectAndObject?) split() {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_Split(self.iMapView());
+		return (mapViewOfObjectAndObjectOf(given0), mapViewOfObjectAndObjectOf(given1));
+	}
+}
+
+/// The object as a `MapViewOfObjectAndObject`. Using it is an error if it isn't one.
+public MapViewOfObjectAndObject? mapViewOfObjectAndObjectOf(IInspectable? object) {
+	return object == null ? null : MapViewOfObjectAndObject(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.LinearGradientBrush`.
+public class LinearGradientBrush extends GradientBrush {
+	public LinearGradientBrush(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `LinearGradientBrush`. Using it is an error if it isn't one.
+public LinearGradientBrush? linearGradientBrushOf(IInspectable? object) {
+	return object == null ? null : LinearGradientBrush(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.GradientBrush`.
+public class GradientBrush extends Brush {
+	private IInspectable? iGradientBrushKept = null;
+
+	public GradientBrush(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iGradientBrush() {
+		IInspectable part = self.iGradientBrushKept || asMicrosoft_UI_Xaml_Media_IGradientBrush(self.object);
+		self.iGradientBrushKept = part;
+		return part;
+	}
+
+	/// `GradientStops`.
+	public GradientStopCollection? gradientStops {
+		get => gradientStopCollectionOf(IWinRT_Microsoft_UI_Xaml_Media_IGradientBrush_get_GradientStops(self.iGradientBrush()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Media_IGradientBrush_put_GradientStops(self.iGradientBrush(), value == null ? null : asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop(value.object));
+		}
+	}
+}
+
+/// The object as a `GradientBrush`. Using it is an error if it isn't one.
+public GradientBrush? gradientBrushOf(IInspectable? object) {
+	return object == null ? null : GradientBrush(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.Brush`.
+public class Brush extends DependencyObject {
+	public Brush(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `Brush`. Using it is an error if it isn't one.
+public Brush? brushOf(IInspectable? object) {
+	return object == null ? null : Brush(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Media.LinearGradientBrush` has for all of its objects, and what makes them.
+public class LinearGradientBrushStatics extends RuntimeObject {
+	public LinearGradientBrushStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Media.LinearGradientBrush"));
+	}
+
+	/// Makes an object.
+	public LinearGradientBrush make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Media.LinearGradientBrush");
+		return LinearGradientBrush(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Media.GradientStopCollection`.
+public class GradientStopCollection extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public GradientStopCollection(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public GradientStop? getAt(u32 index) {
+		return gradientStopOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size {
+		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop_get_Size(self.iVector());
+	}
+}
+
+/// The object as a `GradientStopCollection`. Using it is an error if it isn't one.
+public GradientStopCollection? gradientStopCollectionOf(IInspectable? object) {
+	return object == null ? null : GradientStopCollection(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.GradientStop`.
+public class GradientStop extends DependencyObject {
+	private IInspectable? iGradientStopKept = null;
+
+	public GradientStop(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iGradientStop() {
+		IInspectable part = self.iGradientStopKept || asMicrosoft_UI_Xaml_Media_IGradientStop(self.object);
+		self.iGradientStopKept = part;
+		return part;
+	}
+
+	/// `Color`.
+	public Color color {
+		get => IWinRT_Microsoft_UI_Xaml_Media_IGradientStop_get_Color(self.iGradientStop());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Media_IGradientStop_put_Color(self.iGradientStop(), value);
+		}
+	}
+}
+
+/// The object as a `GradientStop`. Using it is an error if it isn't one.
+public GradientStop? gradientStopOf(IInspectable? object) {
+	return object == null ? null : GradientStop(object);
 }
 
 /// `Microsoft.UI.Xaml.Controls.XamlControlsResources`.
@@ -1974,18 +2210,6 @@ public class FontFamily extends RuntimeObject {
 /// The object as a `FontFamily`. Using it is an error if it isn't one.
 public FontFamily? fontFamilyOf(IInspectable? object) {
 	return object == null ? null : FontFamily(object);
-}
-
-/// `Microsoft.UI.Xaml.Media.Brush`.
-public class Brush extends DependencyObject {
-	public Brush(IInspectable object) {
-		super(object);
-	}
-}
-
-/// The object as a `Brush`. Using it is an error if it isn't one.
-public Brush? brushOf(IInspectable? object) {
-	return object == null ? null : Brush(object);
 }
 
 /// `Microsoft.UI.Xaml.Controls.Panel`.

@@ -211,11 +211,10 @@ class WinUIWindow {
 		}
 	}
 
-	/// Shows the title bar and the controls of WinUI for `theme`. In a high contrast WinUI takes the person's own colors.
-	void setThemeMode(ThemeMode theme) {
-		bool isLight = theme == ThemeMode.Light;
-		bool isOfPerson = theme == ThemeMode.HighContrast;
-		ElementTheme wanted = isOfPerson ? ElementTheme.Default : (isLight ? ElementTheme.Light : ElementTheme.Dark);
+	/// Shows the title bar and the controls of WinUI in dark or in light colors, or for null in those that the person has chosen for a high
+	/// contrast.
+	void setTheme(bool? isDark) {
+		ElementTheme wanted = isDark == null ? ElementTheme.Default : (isDark ? ElementTheme.Dark : ElementTheme.Light);
 		self.root.requestedTheme = wanted;
 		Canvas? whole = self.whole;
 		if (whole != null) {
@@ -223,14 +222,8 @@ class WinUIWindow {
 		}
 		AppWindowTitleBar? bar = self.native.appWindow.titleBar;
 		if (bar != null) {
-			bar.preferredTheme = isOfPerson ? TitleBarTheme.UseDefaultAppMode : (isLight ? TitleBarTheme.Light : TitleBarTheme.Dark);
+			bar.preferredTheme = isDark == null ? TitleBarTheme.UseDefaultAppMode : (isDark ? TitleBarTheme.Dark : TitleBarTheme.Light);
 		}
-	}
-
-	/// Has the controls look for their colors again, which WinUI does when a window gets another theme.
-	void readColorsAgain(ThemeMode theme) {
-		self.setThemeMode(theme == ThemeMode.Light ? ThemeMode.Dark : ThemeMode.Light);
-		self.setThemeMode(theme);
 	}
 
 	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for null.
@@ -253,6 +246,23 @@ class WinUIWindow {
 				throw PlatformError("PrintWindow", -1);
 			}
 			sheet.copyTo(into, 0, -above);
+		} finally {
+			sheet.end();
+		}
+	}
+
+	/// Draws the whole window into `into`, with its frame.
+	void captureWhole(FrameBuffer into) {
+		RECT place = GetWindowRect(self.handle);
+		i64 width = i64(place.right) - i64(place.left);
+		i64 height = i64(place.bottom) - i64(place.top);
+		into.resize(width, height, self.scale);
+		Win32Sheet sheet = Win32Sheet(width, height);
+		try {
+			if (PrintWindow(self.handle, sheet.context, PW_RENDERFULLCONTENT) == 0) {
+				throw PlatformError("PrintWindow", -1);
+			}
+			sheet.copyTo(into, 0, 0);
 		} finally {
 			sheet.end();
 		}

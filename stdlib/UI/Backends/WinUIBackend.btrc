@@ -10,7 +10,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIViews, WinUIWindow};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -43,6 +43,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	const WinUIWindow window;
 	private const Win32Program program;
 	private const WinUIViews views;
+	private const WinUIAccent accent;
 	private const WinUIMenus menus;
 	private const HandleMap<View, WinUIPeer> peers = HandleMap<View, WinUIPeer>();
 	/// The sliders that a pointer moves now.
@@ -75,13 +76,14 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	public bool isClosed { get; private set; } = false;
 
 	/// Opens a window whose content is `width` by `height` points large. `bell` gets the refreshes of its display, with `number`.
-	WinUIBackend(Win32Program program, WinUIViews views, WinUIMenus menus, string title, f64 width, f64 height, ThemeMode theme, HWND bell, u64 number) {
+	WinUIBackend(Win32Program program, WinUIViews views, WinUIAccent accent, WinUIMenus menus, string title, f64 width, f64 height, ThemeMode theme, HWND bell, u64 number) {
 		WinUIWindow window = WinUIWindow(views, title, width, height);
 		Win32TextMeasurer texts = Win32TextMeasurer(program.fonts);
 		Win32Palette colors = Win32Palette(theme, program.choices);
 		self.program = program;
 		self.window = window;
 		self.views = views;
+		self.accent = accent;
 		self.menus = menus;
 		self.labelTexts = texts;
 		self.sizes = WinUIMeasures(views, texts, program.fonts, window.root, window.scale);
@@ -409,6 +411,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		}
 		Win32Choices now = self.program.choices;
 		self.colors.setChoices(now);
+		self.accent.followPerson();
 		if (now.theme != before.theme) {
 			session.dispatchEvent(UISyntheticEvent.SetTheme(now.theme));
 		}
@@ -452,6 +455,13 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.window.capture(into);
 	}
 
+	/// Draws the whole window into `into`, with its title and its menu bar, for a test.
+	public void captureWindow(FrameBuffer into) {
+		self.ensureOpen();
+		self.settle();
+		self.window.captureWhole(into);
+	}
+
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.WinUI3; }
 	public ITextMeasurer texts { get => self.sizes; }
 
@@ -480,16 +490,15 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	public void useTheme(Theme? theme) {
 		self.ensureOpen();
 		self.colors.use(theme);
-		if (self.views.setAccent(theme == null ? [] : accentColors(theme))) {
-			self.window.readColorsAgain(self.colors.theme);
-		}
+		self.accent.use(theme);
 		self.showTheme(self.colors.theme);
 		self.dressAll();
 		self.askForFrame();
 	}
 
 	private void showTheme(ThemeMode theme) {
-		self.window.setThemeMode(theme);
+		bool isOfPerson = theme == ThemeMode.HighContrast && self.program.choices.theme == ThemeMode.HighContrast;
+		self.window.setTheme(isOfPerson ? null : self.colors.of(Ink.Canvas).luminance < 0.3);
 		Color? ground = self.colors.ownOf(Ink.Canvas);
 		self.window.paintTitle(ground == null ? null : gdiColor(ground), ground == null ? null : gdiColor(self.colors.of(Ink.TextPrimary)));
 		self.window.root.background = self.views.brushOf(packedColor(self.colors.of(Ink.Canvas)));

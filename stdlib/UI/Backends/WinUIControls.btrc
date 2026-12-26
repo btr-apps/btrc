@@ -134,7 +134,8 @@ class WinUIControls {
 		if (sign != null) {
 			sign.foreground = self.views.brushOf(packedColor(tree.foregroundOf(node) || self.colors.of(Ink.TextSecondary)));
 		}
-		bool isRed = peer.kind == ControlKind.Button && tree.isDestructive(node);
+		// In a high contrast only the person's own colors are shown.
+		bool isRed = peer.kind == ControlKind.Button && tree.isDestructive(node) && self.colors.theme != ThemeMode.HighContrast;
 		if (tree.foregroundOf(node) != null || isRed || peer.hasOwnColor) {
 			peer.hasOwnColor = tree.foregroundOf(node) != null || isRed;
 			u32 color = packedColor(tree.foregroundOf(node) || self.colors.of(isRed ? Ink.Danger : Ink.TextPrimary));
