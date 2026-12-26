@@ -1,0 +1,45 @@
+//! ViewRebuilds: how often a view was destroyed and then built again, though it could have been updated.
+
+import Library.Core.Bytes.Hash;
+import Library.Core.Collections.Handle;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// How many destroyed views are remembered.
+const i64 DESTROYED_VIEWS_REMEMBERED = 1024;
+
+class ViewRebuilds {
+	/// A rebuilt subtree counts once.
+	i64 total = 0;
+	/// How many views were destroyed at each `placeOf`. Its room is made at the start, so destroying one needs no memory.
+	private Map<u64, i64> destroyed = Map<u64, i64>(DESTROYED_VIEWS_REMEMBERED);
+
+	ViewRebuilds() {}
+
+	/// A number for the parent, kind and tag of a view, which takes no memory to make.
+	private static u64 placeOf(ViewTree tree, Handle<View> parent, Handle<View> node) {
+		return Hash.combine(Hash.combine(parent.bits, u64(tree.kindOf(node))), Hash.of(tree.tagOf(node)));
+	}
+
+	/// Hears that `node` was built in `parent`.
+	void count(ViewTree tree, Handle<View> parent, Handle<View> node) {
+		if (self.destroyed.isEmpty) {
+			return;
+		}
+		u64 place = ViewRebuilds.placeOf(tree, parent, node);
+		i64 gone = self.destroyed[place] || 0;
+		if (gone > 0) {
+			self.total += 1;
+			self.destroyed[place] = gone - 1;
+		}
+	}
+
+	/// Hears that `node` in `parent` is destroyed.
+	void remember(ViewTree tree, Handle<View> parent, Handle<View> node) {
+		if (self.destroyed.length >= DESTROYED_VIEWS_REMEMBERED) {
+			self.destroyed.clear();
+		}
+		u64 place = ViewRebuilds.placeOf(tree, parent, node);
+		self.destroyed[place] = (self.destroyed[place] || 0) + 1;
+	}
+}

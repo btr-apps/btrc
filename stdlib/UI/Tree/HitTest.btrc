@@ -1,0 +1,38 @@
+//! HitTest: which node a person sees at a point, and which view cuts a node off.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeStorage};
+import Library.UI.View.View;
+
+/// The slot of the nearest view around the one in `slot` that scrolls, and so cuts off what is beyond its edges, or -1. What opens over
+/// the window, such as a popover or a dialog, isn't cut off by the view that it belongs to.
+i64 cutterOf(NodeStorage nodes, i64 slot) {
+	i64 at = slot;
+	while (at >= 0 && !isLayer(nodes.kinds[at]) && (nodes.flags[at] & NODE_FLAG_OVER_WINDOW) == 0) {
+		at = nodes.parentSlots[at];
+		if (at >= 0 && nodes.kinds[at] == ControlKind.Viewport) {
+			return at;
+		}
+	}
+	return -1;
+}
+
+/// The node in front that a person sees at `at`, or none.
+Handle<View> nodeAt(ControlHost host, Point at) {
+	LayoutFrame frame = host.layout.frame;
+	for (i64 i = frame.visibleNodeCount - 1; i >= 0; i -= 1) {
+		i64 slot = frame.topoSlotAt(i);
+		i64 cutter = slot;
+		while (cutter >= 0 && frame.rectAtSlot(cutter).contains(at)) {
+			cutter = cutterOf(host.tree.storage, cutter);
+		}
+		Handle<View> node = host.tree.handleAtSlot(slot);
+		if (cutter < 0 && host.isShown(node)) {
+			return node;
+		}
+	}
+	return Handle();
+}
