@@ -251,8 +251,8 @@ class LiveReload(unittest.TestCase):
         ws = Workspace(self, "Gallery")
         text = "public i64 first() { return 1; }\npublic i64 often() { return 1; }\npublic i64 late() { return 1; }\n"
         ws.write("LiveMod.btrc", text)
-        ws.main("Console.print(first());", "i64 last = 0;", "while (often() < 3) {",
-                "\tif (often() != last) { last = often(); Console.print(last); }", "}", "Console.print(late());",
+        ws.main("Console.print(first());", "i64 last = 0;", "i64 now = often();", "while (now < 3) {",
+                "\tif (now != last) { Console.print(now); }", "\tlast = now;", "\tnow = often();", "}", "Console.print(late());",
                 before="import Gallery.LiveMod;\n\n")
         run = LiveRun(self, ws.package, ws.language)
         run.until(lambda: run.output.read_text() == "1\n1\n")
