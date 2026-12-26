@@ -1,6 +1,6 @@
 //! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says. With "windows" as its
-//! second one it opens a second window, with "closing" it closes one of them while that asks something, with "question" it answers what
-//! its window asks, with "keys" it goes from control to control with Tab, with "reader" it asks for the rows as VoiceOver does, with
+//! second one it opens a second window, with "question" it answers what its window asks, with "closing" it closes one of two while that
+//! asks something, with "keys" it goes from control to control with Tab, with "reader" it asks for the rows as VoiceOver does, with
 //! "form" it measures the settings in a picture of the display, and with "contrast" it looks at the colors of texts.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
@@ -91,6 +91,7 @@ void main() {
 	State<i64> added = State(0);
 	Steps? steps = null;
 	Vector<Window> opened = [];
+	State<bool> isMoreOpen = State(false);
 	UI.run((commands) => {
 		Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
 		Parameter volume = hasReader ? commands.number("sound.volume", "Volume", -6.0, min = -60.0, max = 0.0, unit = Unit.Decibels) : commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
@@ -120,7 +121,7 @@ void main() {
 			() => {
 				Console.print(f"> scenes: {titlesOfScenes()}");
 			},
-		]) : words.contains("question") ? Steps(questionSteps(commands, () => opened[0])) : words.contains("closing") ? Steps(closingSteps(commands, () => opened)) : hasColors ? Steps([
+		]) : words.contains("question") ? Steps(questionSteps(commands, isMoreOpen, () => opened[0])) : words.contains("closing") ? Steps(closingSteps(() => opened), goesOn = true) : hasColors ? Steps([
 			() => {},
 			() => {
 				Console.print(f"> as usual: {sayColors()}");
@@ -251,10 +252,14 @@ void main() {
 				sayRows("end");
 			},
 		]);
-		Window phone = UI.window("Phone", 390.0, 800.0).body(UI.column([
+		Vector<View> parts = [
 			UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
 			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), Selection()).grow(),
-		]));
+		];
+		if (words.contains("question")) {
+			parts.push(UI.popover(UI.textField(State("More"), "More"), isMoreOpen));
+		}
+		Window phone = UI.window("Phone", 390.0, 800.0).body(UI.column(parts));
 		if (hasColors) {
 			return [UI.window("Colors", 390.0, 800.0).body(textsInColors())];
 		}

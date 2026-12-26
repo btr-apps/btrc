@@ -2,6 +2,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
 import Library.Testing.UI.QuestionCheck;
 import Library.UI.Question;
 import Library.UI.View.Window;
@@ -75,7 +76,7 @@ Question askIn(Window window, Counts counts) {
 }
 
 /// The steps of a person and of a driver with the questions of the first of the windows, with room after each for what UIKit moves.
-Vector<@ui Function<void()>> questionSteps(Commands commands, @ui Function<Window()> window) {
+Vector<@ui Function<void()>> questionSteps(Commands commands, State<bool> isMoreOpen, @ui Function<Window()> window) {
 	Counts counts = Counts();
 	commands.register(Command("songs.clear", "Delete All Songs", "This can't be undone.", destructive = true, needsConfirmation = true), (_args) => {
 		counts.cleared += 1;
@@ -148,6 +149,14 @@ Vector<@ui Function<void()>> questionSteps(Commands commands, @ui Function<Windo
 		},
 		() => {
 			say("read");
+			isMoreOpen.value = true;
+		},
+		() => {
+			Console.print(f"> a sheet over the field: types in {Finger().typing}");
+			isMoreOpen.value = false;
+		},
+		() => {
+			Console.print(f"> the sheet has gone: types in {Finger().typing}");
 		},
 	];
 	for (i64 i = 0; i < 6; i += 1) {
@@ -170,33 +179,33 @@ Vector<@ui Function<void()>> withRoom(Vector<@ui Function<void()>> steps) {
 	return all;
 }
 
-/// The steps of a program that closes the window which has just asked something, and asks in the one that stays.
-Vector<@ui Function<void()>> closingSteps(Commands commands, @ui Function<Vector<Window>()> windows) {
-	Counts counts = Counts();
-	Question? kept = null;
-	@ui Function<void(string)> say = (done) => {
-		Console.print(f"> {done}: {alertText()}, open {kept.isOpen == true}, answers {counts.answers}, scenes {titlesOfScenes()}");
-	};
+/// Belongs to the function that a question calls with its answer. It says what was answered when the question lets go of that, and ends the
+/// app.
+class LastWord {
+	Vector<i64> answers = [];
+
+	~LastWord() {
+		try {
+			Console.print(f"> the question has gone: answers {self.answers}, windows {titlesOfScenes().split(", ").length}");
+			exit(0);
+		} catch (IError ignored) {}
+	}
+}
+
+/// The steps of a program that closes the window in front while that asks something. iPadOS shows no window of the app then, so there are no
+/// more frames and steps, and it soon ends the app.
+Vector<@ui Function<void()>> closingSteps(@ui Function<Vector<Window>()> windows) {
 	return withRoom([
 		() => {},
 		() => {
-			kept = askIn(windows()[0], counts);
+			LastWord last = LastWord();
+			windows()[windows()[0].isActive ? 0 : 1].ask(Question("Save the changes?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (place) => {
+				last.answers.push(place);
+			}));
 		},
 		() => {
-			say("asked");
-			windows()[0].close();
-		},
-		() => {
-			say("closed");
-			kept?.answer(1);
-			askIn(windows()[1], counts);
-		},
-		() => {
-			say("asked in the other");
-			pressAnswer("Löschen");
-		},
-		() => {
-			say("answered");
+			Console.print(f"> asked: {alertText()}, windows {titlesOfScenes().split(", ").length}");
+			windows()[windows()[0].isActive ? 0 : 1].close();
 		},
 	]);
 }

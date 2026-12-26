@@ -46,7 +46,7 @@ public class Window {
 	public bool isActive { get => self.session.isActive == true; }
 
 	/// Closes the window that `UI.run` has opened, as a click on its button does. The app ends with its last window. A phone and a
-	/// browser don't let an app do that, and there nothing happens.
+	/// browser don't let an app do that, and there nothing happens. iPadOS closes only a window in front, and one behind stays open.
 	public void close() {
 		self.session.backend?.closeWindow();
 	}

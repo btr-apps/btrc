@@ -66,6 +66,8 @@ class UIKitWindow {
 	string sceneName { get; private set; } = "";
 	/// Whether the system has taken the scene away.
 	private bool isLeft = false;
+	/// Whether the app has asked the system to take the scene away.
+	private bool isClosing = false;
 	/// What an iPad calls if it keeps a window that should close.
 	private UIKitSceneRefused? refused = null;
 	/// Where the keyboard ends up on the display, or null before the first one.
@@ -178,11 +180,12 @@ class UIKitWindow {
 		self.tellChanged();
 	}
 
-	/// Whether the system still has the scene, or keeps it to bring it back.
+	/// Whether the system still has the scene, or keeps it to bring it back. It counts a scene that the app has closed until it has told
+	/// everyone that it's gone.
 	bool isKept {
 		get {
 			UISceneSession? kept = self.kept;
-			return kept == null || NSSet_containsObject(UIApplication_openSessions(UIApplication_sharedApplication()), kept);
+			return kept == null || !self.isClosing && NSSet_containsObject(UIApplication_openSessions(UIApplication_sharedApplication()), kept);
 		}
 	}
 
@@ -281,8 +284,14 @@ class UIKitWindow {
 		UIApplication app = UIApplication_sharedApplication();
 		UIWindowScene? scene = self.scene;
 		if (scene != null && UIApplication_supportsMultipleScenes(app)) {
-			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
+			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {
+				UIKitWindow? live = @weak(self);
+				if (live != null) {
+					live.isClosing = false;
+				}
+			});
 			self.refused = refused;
+			self.isClosing = true;
 			UIApplication_requestSceneSessionDestruction_options_errorHandler(app, UIScene_session(scene), null, refused);
 		}
 	}
