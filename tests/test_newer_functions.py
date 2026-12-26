@@ -113,7 +113,7 @@ class NewerFunctions(unittest.TestCase):
 
     def test_the_rules_for_c_know_the_systems_too(self):
         for target, version, least in (("macos", "macOS 99.1", "14.0"), ("ipados", "iOS 98.2", "17.0"),
-                                       ("android", "Android API level 97", "28")):
+                                       ("android", "Android API level 97", "29")):
             with self.subTest(target=target):
                 [said] = self.said(self.package(["late"], conventions="posix"), target)
                 self.assertIn(f"'late' needs {version}, and a program can run on a system from {least} on", said)
@@ -154,7 +154,7 @@ class NewerFunctions(unittest.TestCase):
             for name, version in (("echoBytes", 97), ("getAction", 98)):
                 with self.subTest(name):
                     [error] = said("new", name)
-                    self.assertIn(f"'Intent.{name}' needs Android API level {version}, and a program can run on a system from 28 on",
+                    self.assertIn(f"'Intent.{name}' needs Android API level {version}, and a program can run on a system from 29 on",
                                   error)
             self.assertEqual([], said("new", "echoBytes", more='\n[native.bindings.overrides."Intent.echoBytes"]\nnewer = true\n'))
 

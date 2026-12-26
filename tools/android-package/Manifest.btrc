@@ -4,8 +4,7 @@ import AndroidPackage.{BinaryXML, JavaClass};
 import AppFacts.AppFacts;
 import Library.Interop.Android.AndroidPermissions;
 
-/// The oldest Android that these apps run on, and the one whose behaviour they are written for.
-const i64 OLDEST = 29;
+/// The Android whose behaviour these apps are written for.
 const i64 NEWEST = 36;
 /// `@android:style/Theme.DeviceDefault.DayNight`: the look of the phone's maker, light and dark.
 const u32 THEME = 0x010302E3;
@@ -52,11 +51,11 @@ Vector<Element> permissionsOf(AppFacts app, bool usesNetwork) {
 	return found;
 }
 
-/// The manifest of an app that begins with `activity`.
-public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool usesNetwork, bool isDebuggable) {
+/// The manifest of an app that begins with `activity`. `oldest` is the first version of Android that it runs on.
+public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, i64 oldest, bool usesNetwork, bool isDebuggable) {
 	Vector<Element> parts = [
 		Element("uses-sdk", [
-			Attribute.ofNumber("minSdkVersion", 0x0101020C, OLDEST), Attribute.ofNumber("targetSdkVersion", 0x01010270, NEWEST),
+			Attribute.ofNumber("minSdkVersion", 0x0101020C, oldest), Attribute.ofNumber("targetSdkVersion", 0x01010270, NEWEST),
 		]),
 	];
 	parts.extend(permissionsOf(app, usesNetwork));

@@ -26,7 +26,7 @@ from manifests import manifest  # noqa: E402
 
 # A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
 # `getrandom` and `posix_spawn`.
-CROSS_TRIPLES = {"windows": "x86_64-pc-windows-gnu", "glibc": "x86_64-linux-gnu", "musl": "x86_64-linux-musl", "android": "aarch64-linux-android28"}
+CROSS_TRIPLES = {"windows": "x86_64-pc-windows-gnu", "glibc": "x86_64-linux-gnu", "musl": "x86_64-linux-musl", "android": "aarch64-linux-android29"}
 
 
 def native_sysroot(platform: str, out: Path) -> Path | None:
