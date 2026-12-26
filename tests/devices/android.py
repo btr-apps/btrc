@@ -50,7 +50,7 @@ mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
 while [ -e {0}/command ] && sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
 sh {0}/command
 status=$?
-rm {0}/command
+rm -f {0}/command
 exit $status"""
 # Lets the phone's firewall lead a connection to 127.0.0.1 to this computer, which the emulator has at 10.0.2.2. The phone hands out port
 # numbers of its own that this computer doesn't, so that no program there gets one that leads here. And it doesn't ask the emulator for
