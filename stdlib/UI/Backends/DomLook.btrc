@@ -16,6 +16,9 @@ const string TOUCH_QUERY = "(pointer:coarse)";
 const f64 USUAL_TEXT = 16.0;
 const f64 USUAL_TEXT_OF_PHONE = 17.0;
 
+/// From this size of the texts an iPhone puts each label of a form above its control.
+const f64 STACKING_SCALE = 1.6;
+
 /// Whether the browser runs on a system of Apple's.
 bool isAppleSystem() {
 	string system = Navigator_platform();
@@ -113,9 +116,9 @@ class DomLook {
 	FormLook form {
 		get {
 			if (self.isTouch) {
-				return FormLook(Insets.uniform(16.0), self.isApple ? 44.0 : 52.0, Insets.symmetric(16.0, 6.0), headingFont = Font.Subheadline, headingInk = Ink.TextSecondary, headingInset = 16.0, stacksBelow = 480.0);
+				return FormLook(Insets.uniform(16.0), self.isApple ? 44.0 : 52.0, Insets.symmetric(16.0, 6.0), headingFont = Font.Subheadline, headingInk = Ink.TextSecondary, headingInset = 16.0, stacks = self.isApple && self.textScale >= STACKING_SCALE);
 			}
-			return FormLook(Insets.uniform(24.0), 40.0, Insets.symmetric(14.0, 6.0), mostWidth = 640.0, sectionGap = 24.0, headingInset = 2.0, controlShare = 0.5, stacksBelow = 400.0, buttonAlign = LayoutAlign.End);
+			return FormLook(Insets.uniform(24.0), 40.0, Insets.symmetric(14.0, 6.0), mostWidth = 640.0, sectionGap = 24.0, headingInset = 2.0, controlShare = 0.5, buttonAlign = LayoutAlign.End);
 		}
 	}
 }

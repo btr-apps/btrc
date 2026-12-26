@@ -5,7 +5,7 @@ import Library.Core.Concurrency.{Atomic, MainQueue, MainReceivers};
 import Library.Core.Time.Clock;
 import Library.UI.Backends.DomFrames;
 import Library.UI.RawDom;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{Session, Values};
 
 /// How long a page that nobody sees works at a time before it looks for events.
 const i64 UNSEEN_NANOS = 10000000;
@@ -75,12 +75,15 @@ class DomJobs {
 
 	private void work() {
 		self.isRung.set(false);
+		bool isLeft = !takeValues();
 		UISession? session = self.session;
 		DomFrames? frames = self.frames;
 		if (session == null || frames == null) {
+			if (isLeft) {
+				self.ring();
+			}
 			return;
 		}
-		bool isLeft = !session.takeValues();
 		i64 now = Clock.monotonicNanos();
 		i64? next = frames.nextAfter(now);
 		// A page that nobody sees shows no pictures, so nothing waits for one.

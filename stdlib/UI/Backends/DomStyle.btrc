@@ -56,7 +56,7 @@ string domSheet() {
 		"fieldset.n{min-width:0;padding:0;border:0}",
 		".section{background:var(--ink1);border-radius:10px;outline:1px solid var(--ink7);outline-offset:-1px}",
 		".row.below::before{content:'';position:absolute;inset:0 14px auto 14px;height:1px;background:var(--ink7)}",
-		".label{overflow:hidden;padding:0 2px;white-space:pre;text-overflow:ellipsis;align-content:center}",
+		".label{overflow:hidden;white-space:pre;text-overflow:ellipsis;align-content:center}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
 		"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",

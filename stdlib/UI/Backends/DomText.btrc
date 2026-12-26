@@ -118,7 +118,7 @@ class DomTextMeasurer implements ITextMeasurer {
 		if (width != found.countedWidth) {
 			f64 size = self.look.sizeOf(font);
 			f64 height = lineHeightOf(size);
-			HTMLElement_setStyle(self.broken, f"{fontStyle(font, size)}width:{width + 2.0 * textInsetOf(ControlKind.Label)}px");
+			HTMLElement_setStyle(self.broken, f"{fontStyle(font, size)}width:{width}px");
 			Node_setTextContent(self.broken, text);
 			found.countedWidth = width;
 			found.counted = Math.max(1, i64(Math.round(f64(HTMLElement_offsetHeight(self.broken)) / height)));
