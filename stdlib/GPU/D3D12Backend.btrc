@@ -48,9 +48,7 @@ public class D3D12Backend implements IGPUBackend {
 		self.limits = gpu.limits;
 		GPUResourceTable table = GPUResourceTable();
 		table.loss.reader = gpu;
-		// Filtering one mip level into the next takes a shader, and Direct3D compiles constants into a shader. A view of
-		// a multisampled array would need another kind of table.
-		table.features.mipmaps = false;
+		// Direct3D compiles constants into a shader. A view of a multisampled array would need another kind of table.
 		table.features.stencilReferencePerFace = false;
 		table.features.sampledMultisampledArrays = false;
 		table.features.specializationConstants = false;

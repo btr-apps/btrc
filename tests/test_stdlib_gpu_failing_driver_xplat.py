@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
-from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, rebuild, run_tool, runs_of
+from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, not_told_of_the_loss, rebuild, run_tool, runs_of
 from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
@@ -127,6 +127,9 @@ class VulkanFailureTests(unittest.TestCase):
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
 
+    def test_a_lost_device_is_one_error(self):
+        self.assertEqual(not_told_of_the_loss(self.runs), [])
+
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertIn("unasked: ok\n", self.output)
 
@@ -199,7 +202,6 @@ class D3d12FailureTests(unittest.TestCase):
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
             source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)",
                                     "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE")
-            source = source.replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
             tables(app, HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
@@ -229,6 +231,9 @@ class D3d12FailureTests(unittest.TestCase):
 
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
+
+    def test_a_lost_device_is_one_error(self):
+        self.assertEqual(not_told_of_the_loss(self.runs), [])
 
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertEqual([output.splitlines()[0] for output in self.outputs], ["unasked: ok"] * 2)

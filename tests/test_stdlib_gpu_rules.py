@@ -306,10 +306,10 @@ EXPECTED = [
 ]
 
 # Direct3D 12 doesn't tell a shader from which vertex and instance a draw starts, so such a draw is an error for a shader
-# that doesn't ask for the two numbers as the ones do that btrc compiles. It has no mipmaps of its own either.
-D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError", "mipmaps": "mipmaps: InvalidArgumentError"}
+# that doesn't ask for the two numbers as the ones do that btrc compiles.
+D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError"}
 D3D12_EXPECTED = [
-    D3D12_MISSING.get(line.partition(":")[0], line) for line in EXPECTED if not line.startswith((f"first numbers: {eight('000cc000')}", "mipmaps: 0"))
+    D3D12_MISSING.get(line.partition(":")[0], line) for line in EXPECTED if not line.startswith(f"first numbers: {eight('000cc000')}")
 ] + [STRIDE_EXPECTED, STARTS_EXPECTED, "the start in another register: InvalidArgumentError", "push constants of 16 bytes: InvalidArgumentError", f"part of a row of push constants: {eight('00600000')}", *DAMAGED_EXPECTED]
 # Wine copies a texture's depth to a buffer, but leaves its stencil out. Direct3D 12 of Windows 11 copies both.
 WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPECTED]

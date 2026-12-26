@@ -187,6 +187,8 @@ class D3D12TextureEntry {
 	i32 sampleCount;
 	GPUTextureDimension dimension;
 	GPUFormat format;
+	// Whether passes can draw to it.
+	bool isTarget;
 	Vector<MipLevelLayout> mips;
 	D3D12Track sync;
 	// A format with depth and stencil has two planes, each with subresources of its own.
@@ -208,6 +210,7 @@ class D3D12TextureEntry {
 		self.sampleCount = desc.sampleCount;
 		self.dimension = desc.dimension;
 		self.format = desc.format;
+		self.isTarget = (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0;
 		self.mips = mips;
 		i64 layers = desc.dimension == GPUTextureDimension.D3 ? 1 : i64(desc.depthOrArrayLayers);
 		i64 perPlane = i64(desc.mipLevels) * layers;

@@ -415,8 +415,8 @@ void clearSoftwareDepthStencil(SoftwareTextureData tex, i32 mip, i32 layer, f32?
 ///
 /// Each texel is a linear sample of the level above at its own center, which is what `vkCmdBlitImage` with a linear
 /// filter does: the average of 2 x 2 texels where a side is even. Where a side is odd, the four texels nearest to the
-/// center count by their distance. sRGB colors are averaged as linear ones. Direct3D 12 has no such command, and Metal
-/// doesn't say how `generateMipmaps` weighs the texels of an odd side.
+/// center count by their distance. sRGB colors are averaged as linear ones. Direct3D 12 draws its
+/// levels the same way. Metal doesn't say how `generateMipmaps` weighs the texels of an odd side.
 void generateSoftwareMipmaps(SoftwareTextureData tex) {
 	i32 layers = tex.dimension == GPUTextureDimension.D3 ? 1 : tex.arrayLayers;
 	for (i32 m = 1; m < tex.mipLevels; m += 1) {

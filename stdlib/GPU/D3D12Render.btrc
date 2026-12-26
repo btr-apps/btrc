@@ -9,6 +9,7 @@ import Library.GPU.Command;
 import Library.GPU.D3D12Copies;
 import Library.GPU.D3D12Frames;
 import Library.GPU.D3D12Helpers;
+import Library.GPU.D3D12Mipmaps;
 import Library.GPU.D3D12Pipelines;
 import Library.GPU.D3D12Resources;
 import Library.GPU.D3D12Sync;
@@ -54,6 +55,7 @@ class D3D12Encoder {
 	D3D12SubmitQueue submits;
 	D3D12SyncRecorder sync;
 	D3D12CopyEncoder copy;
+	D3D12Mipmaps mipmaps;
 	GPUPassUses uses;
 	// The number of the next render pass or dispatch in `uses`.
 	i64 pass = 0;
@@ -108,7 +110,9 @@ class D3D12Encoder {
 		self.entries = entries;
 		self.submits = submits;
 		self.sync = submits.sync;
-		self.copy = D3D12CopyEncoder(device, submits);
+		D3D12CopyEncoder copies = D3D12CopyEncoder(device, submits);
+		self.copy = copies;
+		self.mipmaps = D3D12Mipmaps(device, heaps, submits, copies);
 		self.first = GPUStageBinds();
 		self.pixel = GPUStageBinds();
 		self.views = D3D12ShaderHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_FIRST_VIEWS, D3D12_MOST_VIEWS);
@@ -228,15 +232,35 @@ class D3D12Encoder {
 				self.countCopy();
 				self.copy.textureToTexture(cl, self.entries.texture(source.texture), source, self.entries.texture(target.texture), target);
 			case GPUCommand.GenerateMipmaps(textureId):
-				self.countCopy();
-				// The device says that it has no command for this, so only a texture without a use gets here.
-				self.entries.texture(textureId);
+				self.counts.copies += 1;
+				self.generateMipmaps(cl, textureId);
 		}
 	}
 
 	private void countCopy() {
 		self.sync.nextCommand();
 		self.counts.copies += 1;
+	}
+
+	/// Draws every mip level after the first from the one above it.
+	private void generateMipmaps(ID3D12GraphicsCommandList cl, Handle<GPUTexture> id) {
+		D3D12TextureEntry tex = self.entries.texture(id);
+		if (tex.mipLevels <= 1) {
+			return;
+		}
+		bool isD3 = tex.dimension == GPUTextureDimension.D3;
+		D3D12MipPipeline drawing = self.mipmaps.pipelineFor(tex.format, isD3);
+		ID3D12GraphicsCommandList_SetGraphicsRootSignature(cl, drawing.layout.signature);
+		ID3D12GraphicsCommandList_SetPipelineState(cl, drawing.pipeline);
+		ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, d3d12Topology(GPUTopology.TriangleList));
+		for (i32 mipLevel = 1; mipLevel < tex.mipLevels; mipLevel += 1) {
+			self.makeRoom(cl, drawing.layout);
+			self.mipmaps.prepareLevel(cl, drawing.layout, self.views, self.samplers, id, tex, mipLevel);
+			i32 slices = isD3 ? textureMipExtent(tex.arrayLayers, mipLevel) : tex.arrayLayers;
+			for (i32 slice = 0; slice < slices; slice += 1) {
+				self.mipmaps.drawSlice(cl, drawing.layout, tex, mipLevel, slice);
+			}
+		}
 	}
 
 	private void resetBindings() {

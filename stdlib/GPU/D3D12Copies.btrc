@@ -224,13 +224,6 @@ class D3D12CopyEncoder {
 			ID3D12GraphicsCommandList_CopyTextureRegion(cl, self.dstTexture, u32(to.x), u32(to.y), u32(dst.depthOf(to.layer)), self.srcTexture, box);
 		}
 	}
-
-	/// Direct3D 12 has no command that filters one mip level into the next: that takes a shader.
-	void generateMipmaps(D3D12TextureEntry tex) {
-		if (tex.mipLevels > 1) {
-			throw StateError("the Direct3D 12 backend can't generate mipmaps: upload every mip level instead");
-		}
-	}
 }
 
 /// Rows from byte `offset` on in a buffer of the backend itself, which has no ID.
