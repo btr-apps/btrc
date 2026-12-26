@@ -351,6 +351,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		NSTextField_setPlaceholderString(v, makeAppKitString(tree.placeholderOf(handle)));
 	}
 	if (kind == ControlKind.Slider) {
+		if ((dirtyMask & PROP_BIT_ROUND) != 0) {
+			NSSlider_setSliderType(v, isKnob(tree, handle) ? NSSliderTypeCircular() : NSSliderTypeLinear());
+		}
 		if ((dirtyMask & PROP_BIT_MIN_VALUE) != 0) {
 			NSSlider_setMinValue(v, tree.minValueOf(handle));
 		}
@@ -362,6 +365,15 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		}
 	} else if (kind == ControlKind.ProgressIndicator) {
 		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
+			bool isMoving = isEndless(tree, handle);
+			if (isMoving != NSProgressIndicator_isIndeterminate(v)) {
+				NSProgressIndicator_setIndeterminate(v, isMoving);
+				if (isMoving) {
+					NSProgressIndicator_startAnimation(v, null);
+				} else {
+					NSProgressIndicator_stopAnimation(v, null);
+				}
+			}
 			NSProgressIndicator_setDoubleValue(v, tree.progressOf(handle));
 		}
 	} else if (kind == ControlKind.LevelIndicator) {

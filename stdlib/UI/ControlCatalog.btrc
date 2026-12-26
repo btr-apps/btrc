@@ -68,6 +68,8 @@ public const u64 PROP_BIT_DESTRUCTIVE = u64(1) << 29;
 public const u64 PROP_BIT_TEXT_ALIGN = u64(1) << 30;
 /// Whether a label is the heading of what follows it, which `isHeading` says.
 public const u64 PROP_BIT_HEADING = u64(1) << 31;
+/// Whether a slider is a round knob, which `isKnob` says. 32 to 36 are kept for what comes with drags, fields, menus and `busy`.
+public const u64 PROP_BIT_ROUND = u64(1) << 37;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 

@@ -63,9 +63,11 @@ public class UIInspectNode {
 	public const string choice;
 	/// The value as a person reads it, such as "-6 dB", or empty when `value` says it all.
 	public const string valueText;
+	/// Whether a progress bar shows that nobody knows how long it takes.
+	public const bool isEndless;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "") {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool isEndless = false) {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -88,6 +90,7 @@ public class UIInspectNode {
 		self.placeholder = placeholder;
 		self.choice = choice;
 		self.valueText = valueText;
+		self.isEndless = isEndless;
 		self.measured = textSize;
 	}
 
@@ -150,6 +153,9 @@ public class UIInspectNode {
 		obj["placeholder"] = JSONValue.Text(self.placeholder);
 		obj["choice"] = JSONValue.Text(self.choice);
 		obj["valueText"] = JSONValue.Text(self.valueText);
+		if (self.isEndless) {
+			obj["isEndless"] = JSONValue.Bool(true);
+		}
 		return JSONValue.Object(obj);
 	}
 }

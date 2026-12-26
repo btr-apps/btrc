@@ -5,7 +5,7 @@ import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
-import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -67,7 +67,7 @@ class PointerInput {
 			f64 low = host.tree.minValueOf(hit);
 			f64 high = host.tree.maxValueOf(hit);
 			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
-			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 sweep = solved != null && solved.width > 0.0 && !isKnob(host.tree, hit) ? solved.width : DEFAULT_DRAG_SWEEP_PX;
 			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
 			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel);
 			return host.beginSliderGesture(hit);
