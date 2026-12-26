@@ -331,6 +331,16 @@ public interface IUIQuestions {
 	@noThrow void closeQuestion();
 }
 
+/// What the menu "Edit" and a driver do with the text of the field in which a person types.
+public enum TextEdit : u8 { Cut, Copy, Paste, SelectAll }
+
+/// A backend whose system can be told to cut, copy, paste and select in its own fields. The keys for that need nothing from a backend, since a
+/// field of the system has them already.
+public interface IUITextEditing {
+	/// Does `edit` in the field that has the keyboard, as its keys do. False when there is none.
+	bool editText(TextEdit edit);
+}
+
 /// A window that a system has made, which isn't shown yet.
 public struct OpenedWindow {
 	public const IUIBackend backend;

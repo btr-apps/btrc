@@ -194,7 +194,7 @@ class AppKitInput {
 
 	/// Cuts, copies, pastes or selects in the field that `editor` edits, for a shortcut that every Mac app has. An app needs no
 	/// menu for them.
-	private static bool edit(NSView editor, string key) {
+	static bool edit(NSView editor, string key) {
 		switch (key) {
 			case "x":
 				NSText_cut(editor, null);

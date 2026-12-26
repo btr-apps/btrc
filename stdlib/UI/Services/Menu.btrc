@@ -26,6 +26,13 @@ import Library.UI.Services.{FallbackServices, UIServices};
 const string UNDO = "undo";
 const string REDO = "redo";
 const string EDIT_MENU = "Edit";
+/// The rows below them, which `CopyPaste` adds as commands. An app that has a command of one of these names keeps its own.
+const string CUT = "edit.cut";
+const string COPY = "edit.copy";
+const string PASTE = "edit.paste";
+const string SELECT_ALL = "edit.selectAll";
+/// The section of these commands.
+const string CLIPBOARD_SECTION = "clipboard";
 
 /// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
 struct MenuRow {
@@ -116,14 +123,23 @@ Command? historyRow(Commands commands, string name, string label, string shortcu
 	return commands.find(name) != null ? null : Command(name, step == null ? label : f"{label} {step}", shortcut = shortcut, menu = EDIT_MENU, section = UNDO);
 }
 
-/// All commands of a menu bar: those of the app, with Undo and Redo first in the menu "Edit". Without such a menu there is one after
-/// "File".
+/// Whether `command` is one of those that `CopyPaste` adds.
+bool isClipboardRow(Command command) {
+	return command.section == CLIPBOARD_SECTION && command.menu == EDIT_MENU;
+}
+
+/// All commands of a menu bar: those of the app, with Undo, Redo, Cut, Copy, Paste and Select All first in the menu "Edit". Without such a menu
+/// there is one after "File".
 Vector<Command> commandsOfBar(Commands commands) {
-	Vector<Command> all = commands.all();
+	Vector<Command> all = commands.all().filter((each) => !isClipboardRow(each));
+	Vector<Command> clipboard = commands.all().filter((each) => isClipboardRow(each));
 	i64 place = 0;
 	for (i64 i = all.length - 1; i >= 0; i -= 1) {
 		string menu = all[i].menu.split("/")[0];
 		place = menu == EDIT_MENU ? i : place == 0 && menu == "File" ? i + 1 : place;
+	}
+	for (i64 i = clipboard.length - 1; i >= 0; i -= 1) {
+		all.insert(place, clipboard[i]);
 	}
 	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", commands.redoLabel);
 	if (redo != null) {

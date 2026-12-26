@@ -467,6 +467,7 @@ public class UI {
 				return live != null ? shown.gapAt(live, at) : -1;
 			};
 			if (selection != null) {
+				host.handlersFor(node).lead = (shows) => shown.leadNow(shows);
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);
 					return live != null && shown.press(live, pressed);

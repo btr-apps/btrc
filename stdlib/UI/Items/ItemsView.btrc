@@ -7,7 +7,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
-import Library.UI.Items.{Item, ItemGap, ItemGlides, ItemLayout, ScrollPosition, ShownItem};
+import Library.UI.Items.{Item, ItemGap, ItemGlides, ItemLayout, ItemLead, ScrollPosition, ShownItem};
 import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
@@ -882,6 +882,18 @@ class ItemsView<T> {
 			self.reveal(self.lead);
 		}
 		return true;
+	}
+
+	/// The item that the keys act on. With `shows` the list scrolls to it if it isn't in view.
+	ItemLead leadNow(bool shows) {
+		Selection? selection = self.selection;
+		IItems<T> items = self.items();
+		i64 now = selection != null ? self.leadIn(selection, items) : -1;
+		i64 slot = now >= 0 ? self.slotOf[now] || -1 : -1;
+		if (shows && now >= 0 && slot < 0) {
+			self.reveal(items.keyAt(now));
+		}
+		return ItemLead(slot >= 0 ? self.slots[slot].view.handle : Handle(), selection.isEmpty == false, selection != null ? endOf<T>(selection, items) : items.length);
 	}
 
 	/// Whether a person sees the item at this place, or has it right below the view.

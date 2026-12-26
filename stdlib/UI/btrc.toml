@@ -283,13 +283,14 @@ symbols = [
 	"kCAFilterNearest", "kCAFilterLinear", "NSView.setLayer:",
 	"CALayer.renderInContext:", "CATransaction.begin", "CATransaction.commit", "CATransaction.setDisableActions:",
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
+	"NSPasteboard.changeCount", "NSPasteboard.writeObjects:", "NSMutableArray.insertObject:atIndex:", "NSURL.absoluteString",
 	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:", "NSPasteboard.readObjectsForClasses:options:",
 	"NSPasteboardURLReadingFileURLsOnlyKey", "NSArray.arrayWithObject:", "NSArray.arrayByAddingObject:",
 	"NSPasteboardItem.alloc", "NSPasteboardItem.init", "NSPasteboardItem.setString:forType:",
 	"NSDraggingItem.alloc", "NSDraggingItem.initWithPasteboardWriter:", "NSDraggingItem.setDraggingFrame:contents:",
 	"NSView.beginDraggingSessionWithItems:event:source:", "NSWindow.registerForDraggedTypes:",
 	"NSDraggingInfo.draggingPasteboard", "NSDraggingInfo.draggingLocation", "NSDraggingInfo.draggingSequenceNumber",
-	"NSDraggingInfo.draggingSourceOperationMask",
+	"NSDraggingInfo.draggingSourceOperationMask", "NSDraggingInfo.setNumberOfValidItemsForDrop:",
 	"NSView.bitmapImageRepForCachingDisplayInRect:", "NSView.cacheDisplayInRect:toBitmapImageRep:",
 	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.addRepresentation:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
@@ -381,6 +382,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSMutableDictionary.setValue:forKey:" = { parameters = { value = "nullable_handle:NSNumber" } }
 "NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:NSNull", key = "handle:NSString" } }
 "NSArray.arrayWithObject:" = { parameters = { anObject = "handle:ObjcClass" } }
+"NSMutableArray.insertObject:atIndex:" = { parameters = { anObject = "handle:NSPasteboardItem" } }
 "NSArray.arrayByAddingObject:" = { parameters = { anObject = "handle:NSDraggingItem" } }
 "NSDraggingItem.initWithPasteboardWriter:" = { parameters = { pasteboardWriter = "handle:NSPasteboardItem" } }
 "NSDraggingItem.setDraggingFrame:contents:" = { parameters = { contents = "nullable_handle:NSImage" } }

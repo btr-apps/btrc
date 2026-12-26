@@ -20,6 +20,8 @@ class PointerInput {
 	const GestureRecognizer gestures = GestureRecognizer();
 	/// The mouse, finger or pen as the system has told of it last.
 	Pointer last { get; private set; } = Pointer();
+	/// Where the primary button or a finger was pressed last, or null before that.
+	Point? pressedAt { get; private set; } = null;
 	/// The pointer that presses, as it was last.
 	private Pointer pressing = Pointer();
 	/// The view that a press was on or in and that takes a drag, and where the press was.
@@ -70,6 +72,7 @@ class PointerInput {
 		}
 		f64 x = pointer.at.x;
 		f64 y = pointer.at.y;
+		self.pressedAt = pointer.at;
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
 			return isHeard;

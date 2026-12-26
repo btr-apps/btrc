@@ -293,6 +293,9 @@ public class View {
 	/// another one goes first. Items that are dragged in the view itself move, and what comes from elsewhere is copied. While the person holds
 	/// Option on Apple systems and Ctrl elsewhere, items of the view are copied too.
 	///
+	/// Paste runs the same command, in a list with a selection for the place after the last selected item. The view needn't have the focus for that if
+	/// it's the only one in the window that takes what is on the clipboard.
+	///
 	/// With `DropSource.Here` the items of a list can only change their order: those of another list aren't taken.
 	///
 	/// ```btrc ignore
@@ -310,6 +313,9 @@ public class View {
 	/// Lets a person drag something out of the view: items for a view that takes them, a file and a text for other apps, or all of that in one.
 	/// `what` is asked when a drag begins, and a file is only made where it's dropped. On a cell of `UI.items` the item is selected first, so
 	/// `what` can give all that are selected.
+	///
+	/// Copy asks the same, for the view with the focus or the selected item of a list. Cut does it too where the items can move, that is where the
+	/// list also `takes` them.
 	///
 	/// ```btrc ignore
 	/// Photo(photo).gives(() => Content.ofItem(photo.key).withFile(photo.name + ".png", (file) => file.write(photo.png())));

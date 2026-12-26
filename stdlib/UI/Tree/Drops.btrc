@@ -87,6 +87,9 @@ public class Drops {
 	/// The view that something is dragged out of since the last `begin`. A backend carries its picture at the pointer.
 	public Handle<View> draggedView { get => self.own.view; }
 
+	/// How many things are dragged out of this app now, for a system that shows that at the pointer, or 0.
+	public i64 count { get => self.own.what.count || 0; }
+
 	/// Says that the drag that began here has ended, wherever it was dropped or if it wasn't.
 	public void end() {
 		self.own.close();

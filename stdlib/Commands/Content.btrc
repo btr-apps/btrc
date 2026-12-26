@@ -117,6 +117,9 @@ public class Content {
 		return items != null ? items.keys : Selection();
 	}
 
+	/// Whether items of the app are in it, of any kind.
+	public bool hasAnyItems { get => self.items != null; }
+
 	/// Whether items with keys of `T` are in it.
 	public bool hasItems<T>() {
 		return (self.items as ItemsOf<T>?) != null;

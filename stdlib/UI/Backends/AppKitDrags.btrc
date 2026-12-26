@@ -6,28 +6,18 @@
 import Library.Commands.Content;
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.System.PickedFile;
 import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWindow};
 import Library.UI.Input.{Drop, HeldKeys};
 import Library.UI.RawAppKit;
-import Library.UI.Services.ChosenPaths;
+import Library.UI.Services.AppKitPasteboard;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
-
-/// What a window takes from AppKit's pasteboard: files, a text, and items of this app, which are not on the pasteboard themselves.
-const string DRAGGED_FILE = "public.file-url";
-const string DRAGGED_TEXT = "public.utf8-plain-text";
-const string DRAGGED_ITEMS = "org.btrc.ui.items";
 
 /// What AppKit calls a copy and a move.
 const u64 DRAG_COPY = 1;
 const u64 DRAG_MOVE = 16;
 /// AppKit's number for a drag that is over a window of this app.
 const i64 WITHIN_APP = 1;
-
-/// Of how many files the endings are looked at when a drag comes into the window. With more, a view that wants some endings takes the drag, and
-/// gets those that fit when it's dropped.
-const i64 MOST_ENDINGS = 256;
 
 class AppKitDrags {
 	@weak private AppKitBackend? backend;
@@ -52,9 +42,9 @@ class AppKitDrags {
 	/// Tells AppKit what `window` takes.
 	static void register(NSView window) {
 		NSArray kinds = NSMutableArray_arrayWithCapacity(3);
-		NSMutableArray_addObject(kinds, makeAppKitString(DRAGGED_FILE));
-		NSMutableArray_addObject(kinds, makeAppKitString(DRAGGED_TEXT));
-		NSMutableArray_addObject(kinds, makeAppKitString(DRAGGED_ITEMS));
+		NSMutableArray_addObject(kinds, makeAppKitString(BOARD_FILE));
+		NSMutableArray_addObject(kinds, makeAppKitString(BOARD_TEXT));
+		NSMutableArray_addObject(kinds, makeAppKitString(BOARD_ITEMS));
 		NSWindow_registerForDraggedTypes(window, kinds);
 	}
 
@@ -70,6 +60,10 @@ class AppKitDrags {
 			if (number != self.number) {
 				self.offer = offerOn(NSDraggingInfo_draggingPasteboard(drag));
 				self.number = number;
+			}
+			i64 count = session.drops.count;
+			if (count > 1) {
+				NSDraggingInfo_setNumberOfValidItemsForDrop(drag, count);
 			}
 			u64 allowed = NSDraggingInfo_draggingSourceOperationMask(drag);
 			switch (session.drops.over(window.placeOf(NSDraggingInfo_draggingLocation(drag)), self.offer, heldFor(allowed))) {
@@ -111,19 +105,12 @@ class AppKitDrags {
 			HeldKeys held = heldFor(NSDraggingInfo_draggingSourceOperationMask(drag));
 			NSPasteboard? board = NSDraggingInfo_draggingPasteboard(drag);
 			if (offer.fileCount == 0) {
-				string text = offer.hasText && board != null ? appKitText(NSPasteboard_stringForType(board, makeAppKitString(DRAGGED_TEXT))) : "";
-				return session.drops.drop(at, text.isEmpty ? Content.ofFiles([]) : Content.ofText(text), held);
+				return session.drops.drop(at, textOn(board) || Content.ofFiles([]), held);
 			}
-			Vector<string> paths = [];
-			NSArray? files = filesOn(board);
-			for (u64 i = 0; files != null && i < NSArray_count(files); i += 1) {
-				NSURL? file = NSArray_objectAtIndex(files, i);
-				paths.push(file != null ? appKitText(NSURL_path(file)) : "");
-			}
-			answerPaths(paths, true, (found) => {
+			filesFrom(board, (found) => {
 				UISession? open = @weak(self).open;
 				if (open != null) {
-					open.drops.drop(at, Content.ofFiles(found), held);
+					open.drops.drop(at, found, held);
 				}
 			});
 			return true;
@@ -139,16 +126,18 @@ class AppKitDrags {
 		if (root == null || what == null) {
 			return false;
 		}
-		NSPasteboardItem? data = NSPasteboardItem_init(NSPasteboardItem_alloc());
-		NSPasteboardItem_setString_forType(data, makeAppKitString(""), makeAppKitString(DRAGGED_ITEMS));
-		string text = what.text;
-		if (!text.isEmpty) {
-			NSPasteboardItem_setString_forType(data, makeAppKitString(text), makeAppKitString(DRAGGED_TEXT));
-		}
 		Rect place = session.host.layout.frame.rectOf(session.tree, session.drops.draggedView) || Rect();
 		CGRect frame = CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height));
-		NSDraggingItem? item = NSDraggingItem_initWithPasteboardWriter(NSDraggingItem_alloc(), data);
-		NSDraggingItem_setDraggingFrame_contents(item, frame, pictureOf(root, frame));
+		NSArray dragged = NSArray_array();
+		// The first carries the picture, and the others are only counted.
+		for (i64 i = 0; i < boardCountOf(what); i += 1) {
+			NSDraggingItem? item = NSDraggingItem_initWithPasteboardWriter(NSDraggingItem_alloc(), boardItemOf(what, i));
+			if (item == null) {
+				return false;
+			}
+			NSDraggingItem_setDraggingFrame_contents(item, frame, i == 0 ? pictureOf(root, frame) : null);
+			dragged = NSArray_arrayByAddingObject(dragged, item);
+		}
 		self.source?.close();
 		bool isForOthers = what.isForOthers;
 		UIDragSource source = UIDragSource((_drag, place) => {
@@ -160,7 +149,7 @@ class AppKitDrags {
 			}
 		});
 		self.source = source;
-		NSView_beginDraggingSessionWithItems_event_source(root, NSArray_arrayByAddingObject(NSArray_array(), item), event, source);
+		NSView_beginDraggingSessionWithItems_event_source(root, dragged, event, source);
 		return true;
 	}
 
@@ -172,33 +161,6 @@ class AppKitDrags {
 /// The keys that a person holds, as AppKit's `allowed` operations say it: with Option only a copy is left of them.
 @noThrow HeldKeys heldFor(u64 allowed) {
 	return HeldKeys(alt = (allowed & DRAG_COPY) != 0 && (allowed & DRAG_MOVE) == 0);
-}
-
-/// The files on `board`, or null for none. A link of a web page is no file.
-NSArray? filesOn(NSPasteboard? board) {
-	ObjcClass? links = objc_lookUpClass("NSURL");
-	if (board == null || links == null) {
-		return null;
-	}
-	NSMutableDictionary options = NSMutableDictionary_dictionaryWithCapacity(1);
-	NSMutableDictionary_setValue_forKey(options, NSNumber_numberWithBool(true), NSPasteboardURLReadingFileURLsOnlyKey());
-	return NSPasteboard_readObjectsForClasses_options(board, NSArray_arrayWithObject(links), options);
-}
-
-/// What is on `board`. A file has a text there as well, its name, and counts as a file alone.
-ContentOffer offerOn(NSPasteboard? board) {
-	NSArray? files = filesOn(board);
-	i64 count = files != null ? i64(NSArray_count(files)) : 0;
-	Vector<string> endings = [];
-	for (i64 i = 0; files != null && count <= MOST_ENDINGS && i < count; i += 1) {
-		NSURL? file = NSArray_objectAtIndex(files, u64(i));
-		string ending = file != null ? endingOf(appKitText(NSURL_path(file))) : "";
-		if (!endings.contains(ending)) {
-			endings.push(ending);
-		}
-	}
-	bool hasText = count == 0 && board != null && NSPasteboard_stringForType(board, makeAppKitString(DRAGGED_TEXT)) != null;
-	return ContentOffer(count, endings, hasText);
 }
 
 /// What `view` shows in `frame`, for the pointer to carry.

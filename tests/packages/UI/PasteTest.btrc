@@ -1,0 +1,219 @@
+//! Cut, Copy and Paste in the lists of an app, and with what another app has copied.
+
+import Library.Commands.{Commands, Content};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.Size;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.Inspection;
+import Library.UI.Services.{FallbackServices, UIServices};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// The clipboard of a system. Another app has it too.
+class Board extends FallbackServices implements IContentClipboard {
+	private i64 changes = 0;
+	private Content? what = null;
+
+	Board() {
+		super();
+	}
+
+	public i64 clipboardChanges { get => self.changes; }
+
+	public ContentOffer clipboardOffer { get => ContentOffer(hasText = self.what.hasText == true); }
+
+	public void readContent(@ui Function<void(Content?, string)> answer) {
+		answer(self.what, "");
+	}
+
+	public void writeContent(Content content, @ui Function<void(string)> answer) {
+		self.put(content.hasText ? Content.ofText(content.text) : null);
+		answer("");
+	}
+
+	/// Does what another app does when a person copies `what` there.
+	void put(Content? what) {
+		self.what = what;
+		self.changes += 1;
+	}
+
+	string text { get => self.what.text || "nothing"; }
+}
+
+/// A window that nobody sees.
+class Unseen extends DrawnUIBackend {
+	@weak UISession? session = null;
+
+	Unseen() {
+		super(400, 400, ThemeMode.Dark, 1.0);
+	}
+
+	override public void attachSession(UISession? session) {
+		self.session = session;
+	}
+}
+
+/// A system that opens a window, lets `person` use it, and closes the app.
+class Desk implements IUIApplication {
+	const Board board = Board();
+	private const Unseen window = Unseen();
+	private const Function<void(UISession)> person;
+
+	Desk(Function<void(UISession)> person) {
+		self.person = person;
+	}
+
+	public IUIServices services { get => self.board; }
+	public bool isApple { get => false; }
+	public bool hasManyWindows { get => false; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	public bool keepsKeys(string _shortcut) {
+		return false;
+	}
+
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		try {
+			open();
+			UISession? session = self.window.session;
+			if (session != null) {
+				self.person(session);
+			}
+		} finally {
+			end();
+		}
+	}
+
+	@noThrow public void askForWindow() {}
+
+	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
+		return OpenedWindow(self.window, Size(width, height), 60.0, 1.0, ThemeMode.Dark);
+	}
+}
+
+string namesOf(StateList<string> songs) {
+	Vector<string> names = [];
+	for (i64 index = 0; index < songs.length; index += 1) {
+		names.push(songs[index]);
+	}
+	return string.join(names, " ");
+}
+
+/// Two lists of songs whose order a person can change, and a place for a note.
+class Shelf {
+	const StateList<string> songs = StateList<string>(["Lake", "River", "Sea", "Rain"]);
+	const Selection chosen = Selection();
+	const StateList<string> later = StateList<string>(["Snow"]);
+	const Selection chosenLater = Selection();
+	Handle<View> songList = Handle();
+	Handle<View> laterList = Handle();
+	Handle<View> field = Handle();
+
+	Shelf() {}
+
+	/// A list that takes songs. Those that come out of it move, and others are copied.
+	private View list(Commands commands, string name, StateList<string> songs, Selection chosen) {
+		StateList<string> all = self.songs;
+		return UI.items<string>(songs, (song) => UI.label(song.value).gives(() => {
+			return Content.ofItems<string>(chosen).withText(() => songs.first(chosen) || "");
+		}), selection = chosen).takes(commands.receive(f"{name}.move", "Move Songs", [ContentType.items<string>()], (given) => {
+			i64 at = given.index || songs.length;
+			if (given.isCopy) {
+				songs.insert(at, all.first(given.items<string>()) || "?");
+			} else {
+				songs.move(given.items<string>(), at);
+			}
+			Console.print(f"{name}: {namesOf(songs)}, copy {given.isCopy}");
+		}));
+	}
+
+	View body(Commands commands) {
+		View songs = self.list(commands, "songs", self.songs, self.chosen).height(150.0);
+		View later = self.list(commands, "later", self.later, self.chosenLater).height(100.0);
+		View field = UI.textField(State("title"));
+		View note = UI.label("Notes").takes(commands.receive("note.add", "Add a Note", [ContentType.text()], (given) => {
+			Console.print(f"notes {given.text}");
+		}));
+		return UI.column([songs, later, field, note]).with((_host, _node) => {
+			self.songList = songs.handle;
+			self.laterList = later.handle;
+			self.field = field.handle;
+		});
+	}
+}
+
+/// Which of the four a person can choose now.
+string offered(UISession session) {
+	Vector<string> names = ["cut", "copy", "paste", "selectAll"];
+	return string.join(names.filter((name) => session.commands.isEnabled(f"edit.{name}")), " ");
+}
+
+void press(UISession session, string keys) {
+	session.dispatchEvent(UISyntheticEvent.KeyPress(keys));
+	session.sync();
+}
+
+/// Runs an app with a `Shelf`, and lets `person` use it.
+void use(Function<void(UISession, Shelf, Board)> person) {
+	Shelf shelf = Shelf();
+	Desk? made = null;
+	Desk desk = Desk((session) => {
+		Desk? now = made;
+		if (now != null) {
+			person(session, shelf, now.board);
+		}
+	});
+	made = desk;
+	useApplication(desk);
+	UI.run((commands) => [UI.window("Songs", 400, 400).body(shelf.body(commands))]);
+	made = null;
+}
+
+@test void songsAreCutAndCopiedWithinAListAndIntoAnother() {
+	Test.prints([
+		"nothing selected: selectAll", "one selected: cut copy selectAll", "on the clipboard: Lake",
+		"songs: Lake Lake River Sea Rain, copy true", "songs: Lake Lake Sea Rain River, copy false", "songs: Lake Lake Sea Rain River River, copy true",
+		"later: Snow River, copy true",
+	]);
+	use((session, shelf, board) => {
+		session.host.setFocus(shelf.songList);
+		session.sync();
+		Console.print(f"nothing selected: {offered(session)}");
+		shelf.chosen.set<string>(shelf.songs.keyAt(0));
+		session.sync();
+		Console.print(f"one selected: {offered(session)}");
+		press(session, "Ctrl+C");
+		Console.print(f"on the clipboard: {board.text}");
+		press(session, "Ctrl+V");
+		shelf.chosen.set<string>(shelf.songs.keyAt(2));
+		session.sync();
+		press(session, "Ctrl+X");
+		shelf.chosen.set<string>(shelf.songs.keyAt(4));
+		session.sync();
+		press(session, "Ctrl+V");
+		press(session, "Ctrl+V");
+		session.host.setFocus(shelf.laterList);
+		press(session, "Ctrl+V");
+	});
+}
+
+@test void aTextOfAnotherAppGoesToTheOnlyViewThatTakesOne() {
+	Test.prints(["empty: selectAll", "with a text: paste selectAll", "notes hello", "in a field: ", "all: 4"]);
+	use((session, shelf, board) => {
+		session.host.setFocus(shelf.songList);
+		session.sync();
+		Console.print(f"empty: {offered(session)}");
+		board.put(Content.ofText("hello"));
+		Console.print(f"with a text: {offered(session)}");
+		press(session, "Ctrl+V");
+		session.host.setFocus(shelf.field);
+		// The drawn window has no fields of a system that could do it.
+		Console.print(f"in a field: {offered(session)}");
+		session.host.setFocus(shelf.songList);
+		session.commands.press("edit.selectAll");
+		Console.print(f"all: {shelf.chosen.length}");
+	});
+}

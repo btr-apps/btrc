@@ -19,7 +19,7 @@ import Library.UI.FrameBuffer;
 import Library.UI.Services.FilePicker;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, Drops, FieldParts, FocusScopes, LookParts, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.Tree.{ControlHost, CopyPaste, Display, Drops, FieldParts, FocusScopes, LookParts, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -81,6 +81,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private const State<bool> active = State(false);
 	/// What is dragged over the window and out of it.
 	public const Drops drops;
+	/// What it copies and pastes.
+	public const CopyPaste copyPaste;
 	/// With which code of the app the window was built.
 	private i64 patches = Runtime.patchCount();
 	/// The mode that the system, the app or a test has asked for last.
@@ -102,6 +104,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.frameCapture = capture;
 		self.host = host;
 		self.drops = Drops(host);
+		self.copyPaste = CopyPaste(host);
 		self.commands = commands;
 		self.keymap = Keymap();
 		self.pointing = PointerInput(host);
@@ -121,6 +124,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		};
 		self.host.bindings.watchWrites(self);
 		self.drops.session = self;
+		self.copyPaste.session = self;
 		self.followContrast();
 	}
 
