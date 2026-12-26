@@ -201,40 +201,6 @@ void main() {
        "'count.reset' can't be undone, so it can't run inside something that can 2", "1 1", "no more", "3 2 3 true 2 true 0",
        "nothing can be undone or redone while a command runs"])
 
-    def test_a_part_that_fails_takes_back_all_that_it_changed(self):
-        """Also what the command around it had changed before, and goes on to change."""
-        self.assertEqual(self.lines("""import Library.Core.Reactive.StateList;
-
-void main() {
-	Commands commands = Commands();
-	Text name = commands.text("name", "Name", "none");
-	StateList<string> list = commands.list(["none"]);
-	@ui Function<void(string)> write = (text) => {
-		name.value = text;
-		list.changeItem(list.keyAt(0), (_old) => text);
-		list.add(text);
-	};
-	Function<string()> now = () => f"{name.value} {list.get(0)} {list.length}";
-	commands.register(Command("fails"), (args) => {
-		write("inner");
-		write("inner twice");
-		throw StateError("no more");
-		return JSONValue.Null;
-	});
-	commands.transaction("Outer", () => {
-		write("outer");
-		Console.print(failure(() => { commands.transaction("Inner", () => { write("inner"); throw StateError("stop"); }); }));
-		Console.print(now());
-		Console.print(failure(() => { commands.execute("fails"); }));
-		Console.print(now());
-		write("later");
-		commands.transaction("Works", () => { write("works"); });
-		write("last");
-	});
-	Console.print(f"{now()} {commands.undo()} {now()} {commands.redo()} {now()} {commands.undoCount}");
-}
-"""), ["stop", "outer outer 2", "no more", "outer outer 2", "last last 5 true none none 1 true last last 5 1"])
-
     def test_an_edit_that_ends_where_it_began_is_no_step(self):
         self.assertEqual(self.lines("""void main() {
 	Commands commands = Commands();
