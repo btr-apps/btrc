@@ -66,19 +66,14 @@ class Uses(Places):
         return sorted(path for path in table["modules"] if path not in table["generated"]
                       and any(word in self.prog.read(path) for word in words))
 
-    def users(self, declaring: Iterable[str]) -> list[str]:
+    def users(self, declaring: Iterable[str]) -> set[str]:
         """The files that can come to what some files declare: those, and each that imports one that can. For a value
         needs no import of its type."""
-        importers, found = {}, dict.fromkeys(declaring)
-        for path in self.query(("table",))["modules"]:
-            for each in (self.query(("scope", path)) or {"visible": ()})["visible"]:
-                importers.setdefault(each, []).append(path)
-        todo = [*found]
-        for each in todo:  # which grows
-            more = [path for path in importers.get(each, ()) if path not in found]
-            todo += more
-            found.update(dict.fromkeys(more))
-        return todo
+        seen, found = {path: {*(self.query(("scope", path)) or {"visible": ()})["visible"]}
+                       for path in self.query(("table",))["modules"]}, {*declaring}
+        while more := {path for path in seen.keys() - found if not found.isdisjoint(seen[path])}:
+            found |= more
+        return found
 
     def having(self, paths: Iterable[str], *words: str) -> Iterator[tuple[str, dict, int]]:
         """The declarations in some files that have all of some words, and how often each has the first one."""
@@ -126,7 +121,7 @@ class Uses(Places):
             return {"old": old, **self.place(found[1], found[0].start, old)}
         if not name.isidentifier() or name in self.prog.language.keywords:
             return {"why": f"'{name}' can't be a name"}
-        if why := self.taken(family, declaring, old, name) or self.differs(found, family, places, open, name):
+        if why := self.differs(family, places, open, old, name):
             return {"why": why}
         return {"old": old, "places": [self.place(each, start, old) | {"declares": declares}
                                        for each, start, declares in places],
@@ -135,33 +130,15 @@ class Uses(Places):
                             if each not in table["modules"] and old in (text := self.prog.read(each))
                             and old in lex(text, self.prog.language.symbols).words]}
 
-    def taken(self, family: set[tuple], declaring: list[str], old: str, name: str) -> str:
-        """What already has a name where something else would get it: a member of the same type, of one that it
-        inherits from or of one that inherits from it, or what a file can name that can name this."""
-        table, own = self.query(("table",)), {(module, label.rpartition(".")[0]) for _, module, label in family}
-        if any(type for _, type in own):
-            above = set().union(*(line for each, line in self.lines(old) if each in own))
-            return next((f"{type} in {module} has a '{name}' already" for (module, type), line in self.lines(name)
-                         if line & own or (module, type) in above), "")
-        for path in self.sources(old, name) if declaring else ():
-            scope = self.query(("scope", path))
-            if not {path, *scope["visible"]}.intersection(declaring):
-                continue
-            package, module = table["packages"][table["owner"][path]], table["modules"][path]
-            found = [each["module"] for each in self.query(("names", path, name)) if (
-                each["access"] == "public" or each["package"] == package)] + [
-                f"{module}.{name}"] * (name in scope["inside"])
-            found += [each["module"] for each in [self.query(("variables", path)).get(name)] if each]
-            found += [each[1] for each in [self.query(("types", path)).get(name)] if each]
-            if found:
-                return f"there is another '{name}' already in {found[0]}"
-        return ""
-
-    def differs(self, found: tuple, family: set[tuple], places: list[tuple], open: list[tuple], name: str) -> str:
+    def differs(self, family: set[tuple], places: list[tuple], open: list[tuple], old: str, name: str) -> str:
         """What a new name breaks: the first error that the program gets, wherever it is, or a declaration that means
-        something else by the name. Only one that has this name already can do that."""
-        old, before, texts, errors, other = last_of(found[0].place[2]), {}, {}, [], ""
-        for each, one, *_ in [*open, *self.having(dict.fromkeys(each for each, *_ in places), old, name)]:
+        something else by the name. One that has this name already can do that, as where a module gets a type whose name
+        another module has too."""
+        before, texts, errors, other = {}, {}, [], ""
+        files, words = {each for each, *_ in places}, (old, name)
+        if any(scope == "global" and "." not in label for scope, _, label in family):
+            files, words = self.users(files), (name,)
+        for each, one, *_ in [*open, *self.having(files, *words)]:
             number = self.query(("parse", each))["declarations"].index(one)
             before[each, number] = [(*of, label[:-len(old)] + name if (*of, label) in family else label)
                                     for *of, label in self.said(each, one, old, name)]
@@ -173,8 +150,8 @@ class Uses(Places):
         try:
             for each, text in texts.items():
                 self.set_buffer(each, text)
-            for each in dict.fromkeys([*texts, *self.users(
-                    each for each in texts if self.query(("signatures", each)) != signatures[each])]):
+            changed = {each for each in texts if self.query(("signatures", each)) != signatures[each]}
+            for each in sorted(self.users(changed).union(texts), key=lambda each: (each not in texts, each)):
                 errors += [(each, *error) for error in self.query(("diagnostics", each))]
             for (each, number), meant in before.items():
                 if self.said(each, self.query(("parse", each))["declarations"][number], old, name) != meant:

@@ -437,7 +437,7 @@ class EditorServer(unittest.TestCase):
                     lines[start["line"]] = row[:start["character"]] + each["newText"] + row[end["character"]:]
                 self.assertEqual("\n".join(lines), re.sub(rf"\b(?:{pattern})\b", name, text), (name, file))
         refused = editor.ask("textDocument/rename", {**at("Play", "left.isLoudest", "isLoudest"), "newName": "most"})["error"]
-        self.assertIn("Meter in Drums.Kit has a 'most' already", refused["message"])
+        self.assertIn("Kit.btrc:12: 'Meter.most' is already declared", refused["message"])
 
     def test_tests_and_a_program_that_runs(self):
         """A mark at each test and sample, which runs it, and a program that gets each edit while it runs."""

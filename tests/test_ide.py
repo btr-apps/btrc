@@ -11,9 +11,15 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import ide  # noqa: E402
+from btrc import ide, outline  # noqa: E402
 from manifests import tables  # noqa: E402
 from test_build import Workspace  # noqa: E402
+
+
+def symbols(server: ide.IdeWorkspace, path: str) -> list[dict]:
+    """What the text that is being edited declares, as the pages of the documentation have it."""
+    reading = server.prog.reading(server.norm(path))
+    return outline.symbols(server.prog.language, reading.source, reading.declarations, reading.tokens)
 
 
 class IdeTests(unittest.TestCase):
@@ -36,7 +42,7 @@ class IdeTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         diags = server.diagnostics("Broken.btrc")
         self.assertTrue(any(d["code"] == "E0001" and d["line"] == 7 for d in diags), diags)
-        syms = [s["name"] for s in server.symbols("Broken.btrc")]
+        syms = [s["name"] for s in symbols(server, "Broken.btrc")]
         self.assertIn("goodFirst", syms)
         self.assertIn("hasBadStmt", syms)
         self.assertIn("goodLast", syms)
@@ -84,7 +90,7 @@ class IdeTests(unittest.TestCase):
             server.set_buffer("Broken.btrc", f"{before}\t\t{typed}\n{after}")
             found = [(d["line"], d["column"], d["code"], d["message"]) for d in server.diagnostics("Broken.btrc")]
             self.assertEqual(found, [(5, column, "E0001", message)], typed)
-            self.assertEqual([each["name"] for each in server.symbols("Broken.btrc")], labels, typed)
+            self.assertEqual([each["name"] for each in symbols(server, "Broken.btrc")], labels, typed)
             self.assertEqual(server.hover("Broken.btrc", 9, 15)["type"], "i64", typed)  # behind the broken line
         # What only lacks a symbol is checked, so its variable is known in the lines behind it.
         server.set_buffer("Broken.btrc", f"{before}\t\ti64 more = seen\n{after}".replace("+= seen", "+= more"))
@@ -97,7 +103,7 @@ class IdeTests(unittest.TestCase):
         # A member that isn't finished is left out, and those around it stay.
         server.set_buffer("Broken.btrc", f"{before}{after}".replace("\tpublic i64 last", "\tpublic i64\n\tpublic i64 last"))
         self.assertEqual([d["line"] for d in server.diagnostics("Broken.btrc")], [10])
-        self.assertEqual([each["name"] for each in server.symbols("Broken.btrc")], labels)
+        self.assertEqual([each["name"] for each in symbols(server, "Broken.btrc")], labels)
 
     def test_contracts_and_a_file_for_another_system(self):
         ws = Workspace(self)
@@ -147,7 +153,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(server.diagnostics("Program.btrc"), [])
         self.assertEqual(server.diagnostics("Shapes.btrc"), [])
         # Symbols include doc comments.
-        syms = {s["name"]: s for s in server.symbols("Shapes.btrc")}
+        syms = {s["name"]: s for s in symbols(server, "Shapes.btrc")}
         self.assertIn("Rect", syms)
         self.assertIn("rectangle", syms["Rect"]["doc"])
         self.assertIn("Doubles", syms["twice"]["doc"])
@@ -173,7 +179,7 @@ class IdeTests(unittest.TestCase):
         self.assertIn("height", comps)
         self.assertIn("area", comps)
         # Closing overlay restores clean diagnostics from disk.
-        server.close("Program.btrc")
+        server.set_buffer("Program.btrc")
         self.assertEqual(server.diagnostics("Program.btrc"), [])
 
     def test_stdio_server(self):
@@ -182,7 +188,7 @@ class IdeTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         reqs = [
             {"id": 1, "query": "diagnostics", "params": {"path": "Program.btrc"}},
-            {"id": 2, "query": "symbols", "params": {"path": "Geometry.btrc"}},
+            {"id": 2, "query": "uses", "params": {"path": "Program.btrc", "line": 1, "column": 1}},
             {"id": 3, "query": "shutdown"},
         ]
         out = io.StringIO()
@@ -191,7 +197,7 @@ class IdeTests(unittest.TestCase):
         resps = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
         self.assertEqual([r["id"] for r in resps], [1, 2, 3])
         self.assertEqual(resps[0]["result"], [])
-        self.assertIn("square", [s["name"] for s in resps[1]["result"]])
+        self.assertEqual(resps[1]["result"], [])
 
     def test_dropped_questions_leave_nothing_wrong(self):
         """Edits, files that come and go, and questions that end at any step because another one is there. In the end
@@ -242,11 +248,11 @@ class IdeTests(unittest.TestCase):
                        "\tpublic Dog(i64 weight) {\n\t\tself.weight = weight;\n\t}\n\n"
                        "\tpublic i64 sound(i64 times) {\n\t\treturn times * self.weight;\n\t}\n}\n"),
             "Radio": ("public class Radio {\n\tpublic i64 sound(i64 times) {\n\t\treturn times;\n\t}\n\n"
-                      "\tpublic static i64 bark = 5;\n}\n"),
+                      "\tpublic static i64 bark = 5;\n}\n\npublic i64 hum() {\n\treturn 1;\n}\n"),
             "Yard": ("import Hello.Animal;\nimport Hello.Radio;\n\npublic i64 noise(Loud one) {\n\treturn one.sound(2);\n}\n\n"
                      "public i64 yard() {\n\tDog dog = Dog(3); // makes a sound\n\tRadio radio = Radio();\n"
                      "\treturn dog.sound(1) + radio.sound(1) + noise(dog);\n}\n\n"
-                     "i64 heavy() {\n\ti64 times = 2;\n\treturn Dog(weight = 4).sound(times);\n}\n"),
+                     "i64 heavy() {\n\ti64 times = 2;\n\treturn Dog(weight = 4).sound(times) + hum();\n}\n"),
         }
         for name, text in texts.items():
             ws.write(f"{name}.btrc", text)
@@ -299,9 +305,10 @@ class IdeTests(unittest.TestCase):
         # What stands in the way: an error, another meaning, a word of the language, no name, a file of somebody else.
         for place, name, why in (
                 (at("Yard", "Dog dog", "dog"), "radio", "Yard.btrc:10:"), (at("Yard", "noise(dog)", "noise"), "yard", "yard"),
-                (at("Animal", "public i64 sound", "sound"), "weight", "Dog in Hello.Animal has a 'weight' already"),
-                (at("Radio", "i64 sound", "sound"), "bark", "Radio in Hello.Radio has a 'bark' already"),
-                (at("Animal", "class Dog", "Dog"), "Radio", "another 'Radio' already in Hello.Radio"),
+                (at("Animal", "public i64 sound", "sound"), "weight", "Animal.btrc:7: 'Dog' needs code for 'weight' of 'Loud'"),
+                (at("Radio", "i64 sound", "sound"), "bark", "Radio.btrc:2: 'Radio.bark' is already declared"),
+                (at("Animal", "class Dog", "Dog"), "Radio", "Yard.btrc:9: expected Hello.Radio.Radio"),
+                (at("Yard", "i64 yard", "yard"), "hum", "Yard.btrc would mean something else by 'hum'"),
                 (at("Animal", "Dog(i64 weight)", "weight"), "kilos", "Yard.btrc:16: 'Dog.Dog' has no parameter 'weight'"),
                 (at("Yard", "Dog dog", "dog"), "class", "can't be a name"), (at("Yard", "Dog dog", "dog"), "a b", "can't be a name"),
                 (at("Yard", "makes a", "makes"), "x", "no name")):
@@ -333,7 +340,7 @@ class IdeTests(unittest.TestCase):
             for name in ("Held.btrc", "Program.btrc"):
                 self.assertEqual(server.diagnostics(name), [])
             self.assertEqual(any(node[0] == "check" for node in server.prog.engine.ran), checked)
-            server.keep()
+            server.prog.keep()
 
     def test_a_text_read_after_another_is_what_it_is_alone(self):
         """Only what changed is read again. The type has what a member alone can lack: a parameter, fields that the
@@ -389,11 +396,11 @@ class IdeTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         # Only so many places of one declaration are repaired. The next one that starts with a word of the language is read.
         server.set_buffer("Two.btrc", "i64 one() {\n" + "\ti64 x = ;\n" * 40 + "}\n\nclass Later {\n\tpublic i64 n = 1;\n}\n")
-        self.assertIn("Later", [each["name"] for each in server.symbols("Two.btrc")])
+        self.assertIn("Later", [each["name"] for each in symbols(server, "Two.btrc")])
         self.assertEqual({each["message"] for each in server.diagnostics("Two.btrc")}, {"expected an expression, found ';'"})
         # Two mistakes on a line are one error, and the declaration stays.
         server.set_buffer("Two.btrc", "i64 one() {\n\ti64 x = (1 + ; i64 y = [3 ;\n\treturn 1;\n}\n")
-        self.assertEqual([each["name"] for each in server.symbols("Two.btrc")], ["one"])
+        self.assertEqual([each["name"] for each in symbols(server, "Two.btrc")], ["one"])
         self.assertEqual([(each["line"], each["column"]) for each in server.diagnostics("Two.btrc")], [(2, 15)])
         # Each wrong statement has its error, but not one that only uses what a wrong one declares. The first comes at once.
         server.set_buffer("Two.btrc", "i64 one(i64 a) {\n\ti64 x = one(\"a\");\n\tstring s = 5;\n\tif (x > 1) {\n\t\tnone();\n\t}\n"
@@ -465,7 +472,7 @@ class IdeTests(unittest.TestCase):
         ws = Workspace(self)
         server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
         self.addCleanup(server.shutdown)
-        req1 = json.dumps({"id": 1, "query": "open", "params": {
+        req1 = json.dumps({"id": 1, "query": "text", "params": {
             "path": "Geometry.btrc", "text": "/// café\npublic i32 square(i32 x) { return x * x; }\n",
         }}, ensure_ascii=False)
         req2 = json.dumps({"id": 2, "query": "shutdown"})
