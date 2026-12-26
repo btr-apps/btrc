@@ -213,7 +213,7 @@ class Header {
 			}
 			string symbol = self.functions[name].textOr("");
 			string real = symbol.isEmpty ? name : symbol;
-			Statement? statement = self.stated[real];
+			Statement? statement = self.statementOf(real);
 			if (statement != null) {
 				todo.push(statement);
 			} else if (!self.constants[name].exists || self.sized.has(name)) {
@@ -224,6 +224,15 @@ class Header {
 			}
 		}
 		return todo;
+	}
+
+	/// The declaration of a name, which can be the tag of a struct that has no other name.
+	private Statement? statementOf(string name) {
+		Statement? found = self.stated[name];
+		for tag in self.tags {
+			found = found || self.stated[f"{tag} {name}"];
+		}
+		return found;
 	}
 
 	/// The type of an object and that of its table, if a name is `<type>_<method>` and the table has the method. None otherwise.

@@ -59,8 +59,8 @@ class ItemBlock<T> {
 	///
 	/// Release, because the reader's last looks at the items have to come before what is done to the block afterwards. This pairs with the
 	/// acquire in `isLent`, after which the main thread changes an item here, in `leave`, after which it empties the block, and in the
-	/// `giveBack` of the last reader, which empties it too. That holds for every reader and not only for the last one: each step in
-	/// between only adds to `state`, so whoever reads the number that the last one left comes after all of them.
+	/// `giveBack` of the last reader, which empties it too. That holds for every reader, also if others gave the block back or got it since:
+	/// all of these are atomic additions to `state`, and whoever acquires the number after them comes after every release before it.
 	///
 	/// Only one of all empties it. After `leave` nobody lends the block any more, so its number of readers only falls: one `giveBack` finds
 	/// `REPLACED + 1`, or `leave` finds that there is no reader. Both can't be, since the two change the same number in one order.

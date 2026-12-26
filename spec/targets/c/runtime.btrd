@@ -450,18 +450,19 @@ irreducible catchClause;
 @include("stddef.h")
 irreducible tryStatement;
 
-// A constructor that stops with an error gives up its own reference. The object was never finished, so its destructor
-// doesn't run, but something the constructor gave it to can still have it.
-@emit("btrc__drop_partial__",
-	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ != NULL) {{\n\t\tatomic_fetch_or_explicit(&object__->references__, {helper.ended}, memory_order_relaxed);\n\t\t{helper.release}(object__);\n\t}}\n}}")
-@include("stdatomic.h", "stddef.h")
-helper dropPartial;
-
 // Whether an object has one reference, is this thread's own and has no weak reference: its count is then 1 and the rest 0.
 @emit("btrc__is_unique__",
 	helpers = "static inline bool btrc__is_unique__(const void *asked__) {{\n\tconst {helper.object} *object = asked__;\n\treturn atomic_load_explicit(&object->references__, memory_order_relaxed) == INT64_C(1) << 32;\n}}")
 @include("stdatomic.h", "stdbool.h", "stdint.h")
 helper isUnique;
+
+// A constructor that stops with an error gives up its own reference. The object was never finished, so its destructor
+// doesn't run, but something the constructor gave it to can still have it. That keeps an object of the parent class, and the
+// fields of its own class end here.
+@emit("btrc__drop_partial__",
+	helpers = "static inline void btrc__drop_partial__(void *partial__, const {helper.slot} *class__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ != NULL) {{\n\t\tif (object__->class__ == NULL || {helper.isUnique}(object__)) {{\n\t\t\tobject__->class__ = class__;\n\t\t}} else if (object__->class__ != class__) {{\n\t\t\t((void (*)(void *))class__[1].function)(object__);\n\t\t}}\n\t\tatomic_fetch_or_explicit(&object__->references__, {helper.ended}, memory_order_relaxed);\n\t\t{helper.release}(object__);\n\t}}\n}}")
+@include("stdatomic.h", "stddef.h")
+helper dropPartial;
 
 // Ownership irreducible templates.
 @emit("{helper.isUnique}({target})")

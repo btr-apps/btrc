@@ -9,6 +9,7 @@ irreducible feature. The compiler's phases read those files and know no language
     reader.py          reads one btrd file into its declarations and features
     restrictions.py    what the restrictions of a function say of an effect and of each other
     loader.py          a language's files to its tables, and refuses what schema.btrd doesn't declare
+    languages.py       a language and its targets, loaded once for all jobs, from tables that the store keeps
     lexer.py           source text to tokens, with the symbols that the patterns use
     parser.py          tokens to a syntax tree, by a grammar built from the patterns
     type_names.py      the name of a type as text, from the tree of what a program writes
@@ -51,6 +52,7 @@ The build, which knows no language either:
                        queries for files, modules, the C compiler and the linker
     queries.py         the build as queries over a saved graph, so a build reruns only what an edit reaches
     scheduler.py       runs jobs on this thread and on workers it starts when they pay off
+    workers.py         those workers: copies of the process, or new ones
     store.py           the content-addressed cache, shared by every package and branch
     toolchain.py       runs the C compiler and linker directly, once a probe shows that gives the same bytes
     packages.py        the packages that a package uses, from folders, the stdlib and git repositories, which

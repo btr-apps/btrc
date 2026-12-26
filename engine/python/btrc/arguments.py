@@ -11,14 +11,6 @@ from .type_names import unknown
 from .type_text import plural
 
 
-def kept(checker, word: Word, name: str, types: list[str], category: str) -> list[int]:
-    """Which parameters of a function get something from a call that leaves out the one whose type is in a category."""
-    found = [n for n, each in enumerate(types) if category not in checker.types[each].categories]
-    if len(types) - len(found) > 1:
-        raise CheckError(word, "E0103", f"'{name}' has more than one parameter that a call leaves out")
-    return found
-
-
 def check(checker, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
     """Checks call arguments, reordering named arguments by parameter label and inserting
     @synthesized(defaultArgument) nodes for omitted parameters with default values."""
@@ -29,8 +21,8 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
                                                      f"type, so nothing takes these")
         return
     if without := core.feature.parameters[index].annotation("without"):
-        takes = kept(checker, core.word, function["name"], expected, str(without.values[0]))
-        function = {**function, **{key: [function[key][n] for n in takes] for key in ("parameters", "labels")
+        kept = [n for n, each in enumerate(expected) if str(without.values[0]) not in checker.types[each].categories]
+        function = {**function, **{key: [function[key][n] for n in kept] for key in ("parameters", "labels")
                                    if key in function}}
         expected = function["parameters"]
     labels, defaults, again = function.get("labels", []), set(function.get("defaults", [])), function.get("lazy", ())

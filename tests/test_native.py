@@ -137,6 +137,7 @@ import Library.Core.Memory.Storage;
 public class Gate {
 	private AtomicCell<i32> state = @cell(i32(0));
 	private Storage<AtomicCell<i32>> many = Storage.zeroed<AtomicCell<i32>>(4);
+	private AtomicCell<i32>[2] pair = [@cell(i32(200)), @cell(i32(300))];
 	private i64 asked = 0;
 
 	private i64 next() {
@@ -151,22 +152,27 @@ public class Gate {
 		Memory.atomicStore(Memory.read(self.many.start, self.next()), i32(self.next()), i32(MemoryOrder.Release));
 		i32 first = Memory.atomicLoad(Memory.read(self.many.start, 0), i32(MemoryOrder.Acquire));
 		i32 second = Memory.atomicLoad(Memory.read(self.many.start, 1), i32(MemoryOrder.Acquire));
+		Memory.atomicStore(self.pair[self.next() - 2], i32(2000), 0);
+		first += Memory.atomicLoad(self.pair[0], 0) + Memory.atomicLoad(self.pair[1], 0);
 		return first + second + Memory.atomicLoad(self.state, i32(MemoryOrder.Acquire)) + Memory.atomicLoad(own, 0);
 	}
 """
         workspace = self.gallery("Console.print(Gate().sum());", before="import Library.Core.Gate;\n\n", Gate=gate + "}\n")
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["113"])
+        self.assertEqual(workspace.output(result), ["2313"])
         line, copied = gate.count("\n") + 1, "'AtomicCell<i32>' can't be copied, because the copy would be another cell"
         for method in ("AtomicCell<i32> given() { return self.state; }",
                        "AtomicCell<i32> given() { return Memory.read(self.many.start, 0); }",
                        "void given() { AtomicCell<i32> other = self.state; }",
+                       "AtomicCell<i32> given() { return self.pair[0]; }",
+                       "void given(Gate other) { self.pair = other.pair; }",
                        "void given(Gate other) { self.state = other.state; }",
                        "static void take(AtomicCell<i32> cell) { }\n\tvoid given() { Gate.take(self.state); }"):
             result = self.gallery("Console.print(true);", Gate=f"{gate}\t{method}\n}}\n").build()
             self.assertEqual(len(result.diagnostics), 1, (method, result.diagnostics))
-            self.assertRegex(result.diagnostics[0], rf"Gate.btrc:({line}|{line + 1}):\d+: error E0108: {copied}")
+            self.assertRegex(result.diagnostics[0], (
+                rf"Gate.btrc:({line}|{line + 1}):\d+: error E0108: 'AtomicCell<i32>(\[2\])?'{copied[17:]}"))
         # A generic function that copies its `T` can't have one either, and the error is where it gets it.
         two = f"{gate}\tstatic void same<T>(Storage<T> all) {{ T first = Memory.read(all.start, 0); }}\n\tMETHOD\n}}\n"
         for method, errors in (("void given(Storage<i32> all) { Gate.same(all); }", []),

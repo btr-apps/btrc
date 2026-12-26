@@ -9,7 +9,7 @@ from unittest import mock
 
 import test_stdlib_ui
 
-from tests.test_audio_graph import _thread_sanitizer
+from shared_tools import thread_sanitizer
 
 # Makes a thread wait at random items, for up to 2 ms, so that the parts of a list are done in any order.
 PAUSE = """
@@ -808,12 +808,9 @@ class ListParts(test_stdlib_ui.UiProgram):
     def test_the_thread_sanitizer_finds_nothing_while_a_list_changes_that_threads_read(self):
         # Linux is what counts here: in an unoptimized program Apple's clang doesn't see that a thread copies a slot of 16 bytes.
         with tempfile.TemporaryDirectory() as raw:
-            compiler = _thread_sanitizer(Path(raw))
-            if compiler is None:
-                self.skipTest("a program with ThreadSanitizer does not build or run here")
             for kind in ("i64", "Track"):
                 code = STRESS.replace("KIND", kind).replace("ROUNDS", "12").replace("LENGTH", "100000")
-                with self.subTest(kind), mock.patch.dict(os.environ, BTRC_CC=compiler), \
+                with self.subTest(kind), thread_sanitizer(self, Path(raw)), \
                         mock.patch.object(type(self), "_store", Path(raw) / "store"):
                     folder, result = self._build_ui_prog(code)
                     with folder:

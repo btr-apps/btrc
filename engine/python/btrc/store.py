@@ -4,7 +4,10 @@
                         bytes and the bytes themselves when they're small, or "@" and the name of a blob
     blobs/ab/abcd...    larger outputs, named by their SHA-256, so equal ones are kept once
     lang/<id>           marshal-packed parsed .btrd tables, keyed by raw .btrd, reader.py and lexer.py digests
-    costs               what the scheduler has measured on this machine, and when the store was last swept
+    compilers/<id>      the hash of each file that a C compiler runs or reads, with the file's stamp at that time
+    states/<id>         an empty file: this store wrote the state of a package that has this hash, see build.py
+    packages/, tools/   the packages that came from a repository, and the programs of tools/
+    swept               when the store was last swept
     live/<id>           a package whose build graph says which actions it still uses
 
 BTRC_SHARED_STORE can name a second store, which a build looks into for what its own doesn't have and never writes.
@@ -13,8 +16,8 @@ So a build whose own store is empty makes only what is new, as each test does wi
 Entries are written under a temporary name and renamed into place, and one key always names the
 same bytes, so builds running at the same time can share a store without a lock. Bytes that
 don't have the hash that the entry says, as after a full disk, count as not there and are made and
-written again. A build writes entries on a separate thread, so the thread that runs the build never
-waits on the disk, and it reads its own entries back from memory.
+written again. What runs a job writes its entry, so the thread that runs the build seldom waits on the
+disk, and it reads its own entries back from memory.
 
 The store caches results across packages, branches and clean checkouts. Within one package,
 the build graph (queries.py) does better still: a result whose inputs haven't changed is never
@@ -24,9 +27,7 @@ looked up at all.
 import hashlib
 import json
 import os
-import queue
 import tempfile
-import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -34,7 +35,6 @@ from pathlib import Path
 from .build import kept, packed, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
-WRITERS = 4  # background store writer threads, started on demand as the queue grows
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
 
 
@@ -71,6 +71,27 @@ def changed(path: str, known: list | None) -> bool:
         return True
 
 
+def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | None:
+    """Writes a file under a temporary name and renames it. Returns the stamp of the file it wrote, which can
+    already be another build's when this returns."""
+    path = os.fspath(path)
+    if not replace:
+        with suppress(OSError):
+            return os.utime(path)  # it's there already, and now a sweep beside this build doesn't delete it
+    directory, name = os.path.split(path)
+    os.makedirs(directory, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(descriptor, view):]
+        stamp = stamp_of(descriptor)
+    finally:
+        os.close(descriptor)
+    os.replace(temporary, path)
+    return stamp
+
+
 def keep(place: str, files: dict[str, bytes]) -> None:
     """Writes a folder of files. It has its name only when it's complete."""
     os.makedirs(os.path.dirname(place), exist_ok=True)
@@ -90,11 +111,7 @@ class Store:
     def __init__(self, root: Path):
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
-        saved = kept(root / "costs")[0] or {}
-        self.costs, self.swept = saved.get("costs", {}), saved.get("swept", time.time_ns())
         self.lookups, self.used, self.recent, self.damaged = 0, set(), {}, set()
-        self.writes, self.writers, self.write_error = queue.SimpleQueue(), [], None
-        self.directories, self.dir_lock = set(), threading.Lock()
 
     def find(self, action: str) -> bytes | None:
         self.lookups += 1
@@ -119,49 +136,17 @@ class Store:
             self.damaged.add(action)
         return None
 
-    def put(self, action: str, data: bytes) -> None:
+    def keep(self, action: str, data: bytes) -> None:
+        """An entry that is written stays here too, for the rest of this build."""
         self.used.add(action)
-        if action in self.recent:
-            return
         self.recent[action] = data
-        self.writes.put((action, data))
-        if not self.writers or (len(self.writers) < WRITERS and self.writes.qsize() > len(self.writers) * 8):
-            worker = threading.Thread(target=self.write_entries, name=f"btrc store {len(self.writers) + 1}",
-                                      daemon=True)
-            self.writers.append(worker)
-            worker.start()
 
-    def write_entries(self) -> None:
-        while (entry := self.writes.get()) is not None:
-            action, data = entry
-            try:
-                blob, again = digest(data), action in self.damaged
-                if len(data) > INLINE:
-                    self.write(os.path.join(self.root, "blobs", blob[:2], blob), data, replace=again)
-                wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
-                self.write(os.path.join(self.root, "actions", action[:2], action), wire, replace=again)
-            except Exception as err:
-                self.write_error = err
-
-    def flush(self) -> None:
-        """Waits until everything written so far is on disk."""
-        if self.writers:
-            for _ in self.writers:
-                self.writes.put(None)
-            for worker in self.writers:
-                worker.join()
-            self.writers.clear()
-        if self.write_error is not None:
-            err, self.write_error = self.write_error, None
-            raise err
-
-    def save(self) -> None:
-        self.flush()
-        self.write(self.root / "costs", packed({"costs": self.costs, "swept": self.swept}), replace=True)
-
-    def save_live(self, package: str, graph: str) -> None:
-        """Records where a package's build graph is, so a sweep doesn't delete the actions it uses."""
-        self.write(self.root / "live" / key(package), packed({"package": package, "graph": graph}), replace=True)
+    def write_entry(self, action: str, data: bytes, again: bool = False) -> None:
+        blob = digest(data)
+        if len(data) > INLINE:
+            write(os.path.join(self.root, "blobs", blob[:2], blob), data, again)
+        wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
+        write(os.path.join(self.root, "actions", action[:2], action), wire, again)
 
     def sweep(self, keep_seconds: float, using: set[str]) -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
@@ -170,11 +155,12 @@ class Store:
         it deleted. Other packages not built within that time stop protecting theirs. Builds beside it can go on
         writing: it passes over what they rename or delete, and over their temporary files."""
         now = time.time_ns()
-        age = int(keep_seconds * 1e9)
-        if now - self.swept < age:
+        age, swept = int(keep_seconds * 1e9), kept(self.root / "swept")[0]
+        if swept is None or now - swept >= age:
+            write(self.root / "swept", packed(now))
+        if now - (swept or now) < age:
             return 0
-        self.flush()
-        self.swept, cutoff = now, now - age
+        cutoff = now - age
         live = self.used | using
         for path in (self.root / "live").glob("*"):
             entry, _ = kept(path)
@@ -198,28 +184,4 @@ class Store:
                         entry = file.read(65)
                     if entry[:1] == b"@":
                         live.add(entry[1:].decode("ascii", "replace"))  # its blob, and blobs come after actions
-        self.save()
         return deleted
-
-    def write(self, path: Path | str, data: bytes, replace: bool) -> list | None:
-        """Writes a file under a temporary name and renames it. Returns the stamp of the file it wrote, which can
-        already be another build's when this returns."""
-        path = os.fspath(path)
-        if not replace:
-            with suppress(OSError):
-                return os.utime(path)  # it's there already, and now a sweep beside this build doesn't delete it
-        directory, name = os.path.split(path)
-        with self.dir_lock:
-            if directory not in self.directories:
-                os.makedirs(directory, exist_ok=True)
-                self.directories.add(directory)
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(descriptor, view):]
-            stamp = stamp_of(descriptor)
-        finally:
-            os.close(descriptor)
-        os.replace(temporary, path)
-        return stamp

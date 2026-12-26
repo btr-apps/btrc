@@ -7,6 +7,8 @@ program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loo
 """
 
 
+from functools import cache
+
 from .loader import Language, split
 from .parser import LEAF, MANY, NODE
 
@@ -15,6 +17,7 @@ PLAIN = {"value", "code", "Type", "TypeName", "TypeArguments", "Variable", "Func
          "Number", "Character"}
 
 
+@cache
 def asked(language: Language, pattern: int) -> tuple:
     """What `uses` asks about a pattern, the same at each of its nodes: the name of its `self`, whether it is a closure
     or a constructor, whether it runs more than its template, and what each of its children is."""
@@ -39,9 +42,7 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
     assigned, read = found.setdefault("Assigned", set()), found.setdefault("Self", set())
 
     def visit(node: list, me: str, member: bool, place: str | None, inside: str) -> None:
-        if node[1] not in language.field_asks:
-            language.field_asks[node[1]] = asked(language, node[1])
-        own, closure, constructor, other, parameters = language.field_asks[node[1]]
+        own, closure, constructor, other, parameters = asked(language, node[1])
         inside = closure or inside or constructor
         children = [(parameter, each) for parameter, child in zip(parameters, node[4])
                     for each in (child[1] if child[0] == MANY else [child])]
