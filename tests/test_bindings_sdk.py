@@ -756,13 +756,14 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             # Direct `sysHeader` `>` breakout guard + Round-24 reader/evaluator/declarator regression checks.
             from header_text import HeaderReader, eval_int
             from bound import bound
-            from btrc import bind_shared, conventions, jobs as bjobs
+            from btrc import conventions, jobs as bjobs
+            from declared import RawUnit
             loaded_l = bjobs.language({"language": str(ROOT / "spec"), "identity": "sdk-hdr-test"})
             surf_l, convs_l = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)
             tr_l = {n: (t.lowest, t.highest) for n, t in loaded_l.types.items()
                     if t.lowest is not None and t.highest is not None and t.mantissa is None}
             with self.assertRaises(conventions.BindingError):
-                bound(convs_l["c"], conventions.RawUnit(), [], [("stdio.h>\n#include <x.h", True)])
+                bound(convs_l["c"], RawUnit(), [], [("stdio.h>\n#include <x.h", True)])
             # Round-24/25 #1: bare `transparent_union` & non-`__attribute__` macros (`CF_SWIFT_NAME`/`__declspec`) rejected.
             for tu_hdr in (
                 "typedef union transparent_union { void *p; } dispatch_object_t;\nvoid f1(dispatch_object_t o);\nint transparent_union(int x);\n",
@@ -786,7 +787,6 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertIsNone(re.fullmatch(of_type, "a" + "*" * 40 + "!", re.ASCII))
             self.assertLess(_time.process_time() - t0, 0.05)
             self.assertIsNone(re.fullmatch(of_number, "-1\u0662", re.ASCII))
-            self.assertIsNone(bind_shared.whole("-1\u0662"))
             self.assertIsNone(eval_int(convs_l["c"], "1\u0662 + 0\u0667"))
             r_ud = HeaderReader(convs_l["c"], type_ranges=tr_l)
             r_ud.read_text("#define BAD_U 1\u0662\nenum EU { EVU = 1\u0662 };\n")

@@ -16,9 +16,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from header_text import MOST_TOKENS, TOKEN, HeaderReader, macros, own_ranges, tokens  # noqa: E402
+from header_text import MOST_TOKENS, TOKEN, HeaderReader, macros, tokens  # noqa: E402
 from test_interop_safety import Interop  # noqa: E402
 
+import declared  # noqa: E402
+from bound import language  # noqa: E402
 from btrc import bind_headers, conventions, loader  # noqa: E402
 
 CLANG = shutil.which("clang") or ""
@@ -45,7 +47,7 @@ def find_header(name: str, convention: conventions.Convention) -> Path:
     return Path(re.search(r'(?m)^# \d+ "(/[^"]*)" 1\b', text)[1]).resolve()
 
 
-def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type_ranges=None, symbols=()) -> conventions.RawUnit:
+def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type_ranges=None, symbols=()) -> declared.RawUnit:
     """What the binder's reader makes of headers, each with whether it is one of the SDK."""
     convention, files = in_folders(convention, folders), [(name, is_sdk, "") for name, is_sdk in headers]
     if "-nostdinc" in convention.command:  # it's for another system than this one
@@ -54,8 +56,8 @@ def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type
     # Probe the macro values without asking to link any function that has the same name.
     own = source.text.decode(errors="replace").partition(f'# 1 "{bind_headers.MANIFEST}"')[2]
     named = {name for name, (parameters, _) in macros(source).items() if parameters is None and f"#define {name}" in own}
-    return bind_headers.read_files(dataclasses.replace(convention, store=os.environ["BTRC_TOOL_STORE"]), files, set(symbols), named, [],
-                                   type_ranges or own_ranges(), "bool")[1]
+    return declared.read(*bind_headers.read_files(dataclasses.replace(convention, store=os.environ["BTRC_TOOL_STORE"]), conventions.load_surface(
+        language()), files, set(symbols), named, seen := []), seen)
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,
@@ -202,7 +204,7 @@ class ThisSystem(unittest.TestCase):
             (Path(folder).resolve() / "own.h").write_text(header)
             convention = in_folders(self.conventions["posix"], [Path(folder).resolve()])
             with self.assertRaises(conventions.BindingError) as caught:
-                bind_headers.read_files(convention, [("own.h", True, "")], {"a"}, set(), [], {}, "bool")
+                bind_headers.read_files(convention, conventions.load_surface(language()), [("own.h", True, "")], {"a"}, set(), [])
             return str(caught.exception)
 
     def test_a_condition_that_the_compiler_refuses(self):

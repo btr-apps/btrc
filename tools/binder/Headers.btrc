@@ -1,6 +1,6 @@
 //! Headers: what the headers of a binding declare, from the text that a C compiler makes of them.
 
-import Binder.{Convention, Names, Reader, Rows, Source};
+import Binder.{Convention, Names, Reader, Rows, Rules, Source, Types};
 import Library.Core.Data.{JSON, JSONNode};
 
 /// One text of the headers, and what was read in it.
@@ -122,7 +122,18 @@ JSONValue includedIn(Source source) {
 	return JSONValue.Array(all);
 }
 
-/// Reads the text of the headers as C, and the one as Objective-C if there is one.
+/// Whether the headers declare all of these names. A method of a class isn't declared by itself.
+bool hasAll(Declarations found, Vector<string> names) {
+	for name in names {
+		if (!found.functions.has(name) && !found.types.has(name) && !found.tags.has(name) && !found.constants.has(name) && !found.sized.has(name)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Reads the text of the headers as C, and the one as Objective-C if there is one. A text that the compiler has found an error in is
+/// `broken`, and only its headers count.
 HeadersRead readHeaders(JSONNode said, Vector<MemoryRange<u8>> texts) {
 	Names names = Names();
 	for role in said["syntax"].fields { // so these words have the lowest numbers, and a set of them is small
@@ -141,9 +152,19 @@ HeadersRead readHeaders(JSONNode said, Vector<MemoryRange<u8>> texts) {
 			return read;
 		}
 	}
+	if (said["broken"].booleanOr(false)) {
+		return read;
+	}
 	Reader plain = readText(names, said, source);
+	Vector<string> wanted = listOf(said["wanted"]);
 	if (texts.length > 1) {
 		merge(read, plain.found, readText(names, said, sources[1]));
+		Vector<string> hidden = read.hidden.filter((string name) => wanted.contains(name));
+		hidden.sort();
+		refuse(!hidden.isEmpty, () => f"'{hidden[0]}' is local to an Objective-C header");
+	} else if (said["divided"].boolean && (said["others"].items.length > 0 || !hasAll(plain.found, wanted))) {
+		read.answer.set("more", JSONValue.Bool(true));
+		return read;
 	}
 	read.plain = plain;
 	return read;

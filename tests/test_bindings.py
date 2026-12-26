@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import declared  # noqa: E402
 from bound import bound  # noqa: E402
 from btrc import build, conventions, jobs  # noqa: E402
 from header_text import HeaderReader, eval_int, macros, with_macros  # noqa: E402
@@ -552,8 +553,8 @@ class BindingGeneratorTests(unittest.TestCase):
             bound(self.convs["web"], uw_bad, ["BadW.send"], [("bad.idl", False)],
                                 {"BadW.send": {"parameters": {"data": "consumed"}}})
         # JVM ConstantValue range/tag mismatch (`CONSTANT_Long` on `I` field) -> E0144.
-        bad_j_unit = conventions.RawUnit()
-        bad_j_unit.consts["X.BIG"] = conventions.RawConst("BIG", str(1 << 40), "I", "x.class", False, True, "long")
+        bad_j_unit = declared.RawUnit()
+        bad_j_unit.consts["X.BIG"] = declared.RawConst("BIG", str(1 << 40), "I", "x.class", False, True, "long")
         with self.assertRaises(conventions.BindingError):
             bound(self.convs["android"], bad_j_unit, ["X.BIG"], [("x.jar", False)])
         # Verify status = "nullErrno" and `status = "errno"` preserve return values (respecting `consumes`).

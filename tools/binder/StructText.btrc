@@ -369,14 +369,14 @@ class ViewWriter {
 	}
 }
 
-/// The number of the enumerator with the name of each struct: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO for a VkBufferCreateInfo.
-Map<string, string> tagsOf(Unit unit, Facts facts) {
-	Map<string, string> made = {};
+/// The enumerator with the name of each struct: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO for a VkBufferCreateInfo.
+Map<string, Variant> tagsOf(Unit unit, Facts facts) {
+	Map<string, Variant> made = {};
 	bool isAsked = false;
 	for each in facts.sayings {
 		isAsked = isAsked || each.said == "own name";
 	}
-	Map<string, Map<string, string>> endings = {};
+	Map<string, Map<string, Variant>> endings = {};
 	for owner in isAsked ? unit.types.names() : [] {
 		CType? known = unit.types[owner];
 		Vector<Parameter> fields = known == null ? [] : known.fields;
@@ -391,21 +391,21 @@ Map<string, string> tagsOf(Unit unit, Facts facts) {
 			}
 			string kind = plainName(each.type.base);
 			string own = plainName(owner);
-			Map<string, string> ends = endings[kind] || {};
+			Map<string, Variant> ends = endings[kind] || {};
 			CType? choice = unit.types[each.type.base];
 			if (!endings.has(kind) && choice != null) {
 				for one in choice.variants {
 					string name = plainName(one.name);
 					if (name.startsWith(kind)) {
-						ends[name.sliceFrom(kind.length)] = one.value;
+						ends[name.sliceFrom(kind.length)] = one;
 					}
 				}
 				endings[kind] = ends;
 			}
 			for (i64 at = 1; at < own.length && kind.startsWith(own.slice(0, at)); at += 1) {
-				string? value = ends[own.sliceFrom(at)];
-				if (value != null) {
-					made[owner] = value;
+				Variant? found = ends[own.sliceFrom(at)];
+				if (found != null) {
+					made[owner] = found;
 					break;
 				}
 			}
@@ -437,7 +437,10 @@ Vector<string> textsOfStructs(Vector<StructClass> structs, Structs types, Calls 
 			classes[each.cType] = each.name;
 		}
 	}
-	Map<string, string> tags = tagsOf(types.matcher.unit, types.facts);
+	Map<string, string> tags = {};
+	for owner, each in tagsOf(types.matcher.unit, types.facts) {
+		tags[owner] = each.value;
+	}
 	Vector<string> made = [];
 	Vector<string> shown = [];
 	for each in structs {

@@ -580,7 +580,7 @@ class Grammar {
 			self.take(SEMICOLON);
 			CType? made = base.made;
 			if (made != null && made.kind != CTypeKind.Enum && names.isEmpty) {
-				names.push(Named.none(said)); // `union { int a; };`, whose fields bind_rules.fields_of has
+				names.push(Named.none(said)); // `union { int a; };`, whose fields are the outer one's
 			}
 			for each in names {
 				fields.push(Parameter(each.name, self.typeOf(base, each), each.bits));

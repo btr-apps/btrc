@@ -18,7 +18,7 @@ class Round {
 
 	Round(JSONNode said, Unit unit, Language language, Set<string> held, Vector<StructClass> structs, Vector<ValueStruct> values) {
 		const JSONNode binding = said["binding"];
-		Rules rules = Rules(binding["convention"]);
+		Rules rules = Rules(said);
 		if (rules.isC) {
 			rules.know(unit.macros.toVector(), held);
 		}
@@ -201,21 +201,21 @@ Vector<string> flagsOf(BoundModule module, Rules rules) {
 }
 
 /// What the headers of a binding declare, as the binder asks for it.
-Unit unitOf(HeadersRead read, Reader plain, JSONNode binding) {
+Unit unitOf(HeadersRead read, Reader plain, JSONNode said) {
 	Unit unit = Unit(plain.found);
 	for each in read.source.included {
 		unit.included.add(each.path);
 	}
 	unit.macros = setFrom(read.source.macros.keys());
-	unit.hasOwn = binding["stands"].boolean;
-	unit.declared = listOf(binding["declared"]);
+	unit.hasOwn = said["stands"].booleanOr(false);
+	unit.declared = listOf(said["binding"]["declared"]);
 	unit.foreignTypes = setFrom(read.foreignTypes);
 	unit.classes = setFrom(read.classes);
-	for each in binding["others"].items {
+	for each in said["others"].items {
 		string name = each.items[0].text;
 		unit.objectiveC.add(each.items[1].boolean ? f"<{name}>" : name);
 	}
-	for name in listOf(binding["wanted"]) {
+	for name in listOf(said["wanted"]) {
 		CFunction? method = name.contains(".") ? unit.message(name) : null;
 		if (method != null) {
 			unit.functions[name] = method;
@@ -224,21 +224,10 @@ Unit unitOf(HeadersRead read, Reader plain, JSONNode binding) {
 	return unit;
 }
 
-/// Whether the headers as C declare all that a binding wants.
-bool hasAll(Declarations found, Vector<string> wanted) {
-	for name in wanted {
-		if (!found.functions.has(name) && !found.types.has(name) && !found.tags.has(name) && !found.constants.has(name) && !found.sized.has(name)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 /// The answer to a request for a module: what the linker and other bindings need, and its text. For headers it can also be the lines that
 /// include Objective-C, or that the text as Objective-C is needed too.
-Vector<MemoryRange<u8>> moduleOf(JSONNode said, Vector<MemoryRange<u8>> parts) {
-	const JSONNode binding = said["binding"];
-	if (binding["convention"]["reader"].text != "c") {
+public Vector<MemoryRange<u8>> moduleOf(JSONNode said, Vector<MemoryRange<u8>> parts) {
+	if (said["reader"].text != "c") {
 		Answer head = Answer();
 		MemoryRange<u8> text = Binding(said, Unit(Declarations(), parts)).write(head);
 		return [head.toBytes(), text];
@@ -248,15 +237,66 @@ Vector<MemoryRange<u8>> moduleOf(JSONNode said, Vector<MemoryRange<u8>> parts) {
 	if (plain == null) {
 		return [read.answer.toBytes()];
 	}
-	Vector<string> wanted = listOf(binding["wanted"]);
-	if (parts.length == 1 && said["divided"].boolean && (binding["others"].items.length > 0 || !hasAll(plain.found, wanted))) {
-		read.answer.set("more", JSONValue.Bool(true));
-		return [read.answer.toBytes()];
-	}
-	Vector<string> hidden = read.hidden.filter((string name) => wanted.contains(name));
-	hidden.sort();
-	refuse(!hidden.isEmpty, () => f"'{hidden[0]}' is local to an Objective-C header");
-	Binding made = Binding(said, unitOf(read, plain, binding), plain.convention.held);
+	Binding made = Binding(said, unitOf(read, plain, said), plain.convention.held);
 	MemoryRange<u8> text = made.write(read.answer);
 	return [read.answer.toBytes(), text];
+}
+
+/// The answer to a request of `btrc-build bind`: what the headers have of a binding, for the file with its declarations. `bound` has the
+/// entry in btrc.toml for all systems, and then the one with what the system adds.
+Vector<MemoryRange<u8>> declaredOf(JSONNode said, Vector<MemoryRange<u8>> texts) {
+	HeadersRead read = readHeaders(said, texts);
+	const Reader? plain = read.plain;
+	if (plain == null) {
+		return [read.answer.toBytes()];
+	}
+	const Declarations found = plain.found;
+	const Names names = plain.convention.names;
+	Answer all = Answer();
+	all.texts("types", found.types.keys());
+	all.texts("sized", found.sized.keys());
+	Map<string, JSONValue> functions = {};
+	for name, each in found.functions {
+		functions[name] = JSONValue.Text(each.symbol);
+	}
+	all.set("functions", JSONValue.Object(functions));
+	Map<string, JSONValue> constants = {};
+	for name, each in found.constants {
+		constants[name] = JSONValue.Text(each.value);
+	}
+	all.set("constants", JSONValue.Object(constants));
+	Map<string, JSONValue> stated = {};
+	Map<string, Vector<i64>>? statements = found.statements;
+	if (statements != null) {
+		for name, tokens in statements {
+			stated[name] = JSONValue.Array(tokens.map((i64 token) => JSONValue.Text(names[token])));
+		}
+	}
+	all.set("stated", JSONValue.Object(stated));
+	Map<string, JSONValue> own = {};
+	for owner, each in tagsOf(Unit(found), Facts(textsOf(said["bound"].items[0]["fields"]), [], [])) {
+		own[owner] = JSONValue.Text(each.name);
+	}
+	all.set("own", JSONValue.Object(own));
+	all.set("methods", JSONValue.Array(said["bound"].items.map((JSONNode entry) => JSONValue.Array(methodsOf(entry)))));
+	return [read.answer.toBytes(), all.toBytes()];
+}
+
+/// The types of a binding whose functions are in the object, each with the pattern of their names.
+Vector<JSONValue> methodsOf(JSONNode entry) {
+	Vector<JSONValue> made = [];
+	if (!entry["resources"].exists) {
+		return made;
+	}
+	for each in entry["resources"].fields {
+		string functions = each.value["methods"]["functions"].textOr("");
+		if (functions.isEmpty) {
+			continue;
+		}
+		for type in each.value["types"].exists ? listOf(each.value["types"]) : [each.key] {
+			string name = lastPart(type.replace("*", " ").trimEnd(), " ");
+			made.push(JSONValue.Array([JSONValue.Text(name), JSONValue.Text(functions.replace("{type}", name))]));
+		}
+	}
+	return made;
 }

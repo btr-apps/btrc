@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import declared
 from bound import bound
 from native_macos import live_macos
 import manifests
@@ -21,12 +22,13 @@ HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "mac
 
 def read(files: list[tuple[str, bool, str]], symbols: list[str], target: str, rules: str = "c", folder: str = "") -> tuple:
     """What the reader has of some headers, and the words of each declaration."""
-    language, texts = loader.load(ROOT / "spec"), {}
+    language = loader.load(ROOT / "spec")
     job = {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
            "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": ["cc"], "files": files, "symbols": symbols,
            "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": [],
            "store": os.environ["BTRC_TOOL_STORE"]}
-    return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1], texts
+    said, kinds = bind_gen.read_c(job, bind_gen.convention_of(job, language), conventions.load_surface(language), ({}, {}), stated=True)
+    return declared.read(said, kinds), dict(declared.Rows(kinds[5]).items())
 
 
 def read_text(header: str, symbols: list[str], rules: str = "c", target: str = "linux") -> tuple:
