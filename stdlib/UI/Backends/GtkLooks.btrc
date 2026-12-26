@@ -3,9 +3,11 @@
 //! They name the theme's own colors, so all follows by itself when the person chooses light, dark, another accent color or more
 //! contrast. A node with a color, a border or round corners of the app's own gets a class, which all nodes that look the same share.
 
+import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Backends.GtkLibrary;
 import Library.UI.ControlCatalog;
+import Library.UI.Layout.FormLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawGtk;
 import Library.UI.ThemeCatalog;
@@ -18,6 +20,12 @@ const f64 SECOND_TEXT = 0.55;
 const f64 SECOND_TEXT_STRONG = 0.9;
 const f64 BORDER = 0.15;
 const f64 BORDER_STRONG = 0.5;
+/// What libadwaita gives a page of settings: the room around it and between its groups, and how high a row is.
+const f64 PAGE_ACROSS = 12.0;
+const f64 PAGE_DOWN = 24.0;
+const f64 ROW_HEIGHT = 50.0;
+const f64 ROW_ACROSS = 12.0;
+const f64 ROW_DOWN = 6.0;
 
 /// The names of the colors, and the group of a form, which libadwaita has itself.
 string plainColors() {
@@ -367,4 +375,9 @@ class GtkLooks {
 			gtk_style_context_remove_provider_for_display(Gtk.display(), before);
 		}
 	}
+}
+
+/// As `AdwPreferencesPage` lays out its groups, also where there is no libadwaita.
+FormLook pageLook() {
+	return FormLook(Insets.symmetric(PAGE_ACROSS, PAGE_DOWN), ROW_HEIGHT, Insets.symmetric(ROW_ACROSS, ROW_DOWN), sectionGap = PAGE_DOWN, headingGap = PAGE_ACROSS);
 }

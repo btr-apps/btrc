@@ -28,12 +28,6 @@ const f64 SAME_PLACE = 0.01;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 const i64 NANOS_IN_A_MILLISECOND = 1000000;
 const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_FONT | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_DESTRUCTIVE;
-/// What libadwaita gives a page of settings: the room around it and between its groups, and how high a row is.
-const f64 PAGE_ACROSS = 12.0;
-const f64 PAGE_DOWN = 24.0;
-const f64 ROW_HEIGHT = 50.0;
-const f64 ROW_ACROSS = 12.0;
-const f64 ROW_DOWN = 6.0;
 
 /// Shows the nodes of a session as GTK's widgets, in the `GtkWindow` that is attached.
 public class GtkBackend implements IUIBackend, IFrameCapture {
@@ -99,10 +93,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		return self.looks.colorOf(ink);
 	}
 
-	/// As `AdwPreferencesPage` lays out its groups, also where there is no libadwaita.
-	public FormLook formLook {
-		get => FormLook(Insets.symmetric(PAGE_ACROSS, PAGE_DOWN), ROW_HEIGHT, Insets.symmetric(ROW_ACROSS, ROW_DOWN), sectionGap = PAGE_DOWN, headingGap = PAGE_ACROSS);
-	}
+	public FormLook formLook { get => pageLook(); }
 
 	/// Reads and uses the widgets, for a test.
 	public GtkReader shown { get => GtkReader(self); }
@@ -129,6 +120,9 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.input = GtkInput(self, window);
 		self.hear(window.widget, "notify::focus-widget", (backend) => {
 			backend.followFocus();
+		});
+		self.hear(window.widget, "notify::is-active", (backend) => {
+			backend.followWindow(false);
 		});
 		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
 		for name in ["gtk-font-name", "gtk-xft-dpi", "gtk-theme-name"] {
@@ -267,8 +261,8 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Shows the window's content for its display now, and in its size if GTK `isAsking`: before that, the session says how large the
-	/// window is. A scale that somebody has set stays.
+	/// Tells the session whether the window has the keys, and shows its content for its display now, in the window's size if GTK
+	/// `isAsking`: before that, the session says how large the window is. A scale that somebody has set stays.
 	private void followWindow(bool isAsking) {
 		GtkWindow? window = self.window;
 		UISession? session = self.session;
@@ -276,6 +270,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		var (rate, scale) = window.display;
+		session.setActive(window.isActive);
 		session.followWindow(isAsking ? window.contentSize : Size(session.viewportW, session.viewportH), rate, self.scaleOverride == null ? scale : null);
 	}
 

@@ -206,6 +206,9 @@ public class GtkWindow {
 		}
 	}
 
+	/// Whether it's the window that gets the keys.
+	bool isActive { get => !self.isClosed && gtk_window_is_active(self.widget) != 0; }
+
 	/// Whether GTK has shown it and given it a size.
 	public bool isShown { get => !self.isClosed && !self.given.isEmpty && gtk_widget_get_mapped(self.widget) != 0; }
 
