@@ -1,0 +1,73 @@
+//! FormPicture: how the first group of a form looks in a picture of the display. UIKit says where a view is, and only a picture says
+//! whether its corners are round.
+
+import Library.Core.Time.Clock;
+import Library.Image.{Color, Image};
+import Library.System.File;
+
+const string PICTURE = "form.png";
+/// Below this two colors look the same. The ground of a form and its groups are 13 steps apart in the light.
+const i64 SAME_SHADE = 6;
+
+/// Lengths in points.
+struct FormPicture {
+	/// Beside the group.
+	const f64 left;
+	const f64 right;
+	/// From the edges of the group to what is in its first row.
+	const f64 before;
+	const f64 after;
+	/// How far the corner has moved the top edge in, a pixel below the top. For a square group it's 0.
+	const f64 corner;
+
+	string text { get => f"margins {Math.round(self.left)} and {Math.round(self.right)}, room {Math.round(self.before)} and {Math.round(self.after)}, corner {Math.round(self.corner)}"; }
+}
+
+bool isSameShade(Color a, Color b) {
+	return Math.abs(i64(a.r) - i64(b.r)) < SAME_SHADE && Math.abs(i64(a.g) - i64(b.g)) < SAME_SHADE && Math.abs(i64(a.b) - i64(b.b)) < SAME_SHADE;
+}
+
+/// Asks for a picture of the display, and waits until it's there.
+Image takePicture() {
+	File.writeText(PICTURE, "");
+	while (File.info(PICTURE).size == 0) {
+		Clock.sleepMillis(10);
+	}
+	return Image.decode(File.readBytes(PICTURE));
+}
+
+/// Measures the group whose first row has its middle `middle` points below the top, in a window that is `width` points wide and fills the
+/// display.
+FormPicture measureForm(Image picture, f64 width, f64 middle) {
+	f64 scale = f64(picture.width) / width;
+	i64 y = i64(Math.round(middle * scale));
+	Color ground = picture.colorAt(0, y);
+	i64 left = 0;
+	while (isSameShade(picture.colorAt(left, y), ground)) {
+		left += 1;
+	}
+	i64 right = picture.width - 1;
+	while (isSameShade(picture.colorAt(right, y), ground)) {
+		right -= 1;
+	}
+	// The edge itself is a mix of both colors.
+	Color inside = picture.colorAt(left + 2, y);
+	i64 first = left + 2;
+	while (isSameShade(picture.colorAt(first, y), inside)) {
+		first += 1;
+	}
+	i64 last = right - 2;
+	while (isSameShade(picture.colorAt(last, y), inside)) {
+		last -= 1;
+	}
+	i64 top = y;
+	i64 center = (left + right) / 2;
+	while (!isSameShade(picture.colorAt(center, top - 1), ground)) {
+		top -= 1;
+	}
+	i64 start = left;
+	while (isSameShade(picture.colorAt(start, top + 1), ground)) {
+		start += 1;
+	}
+	return FormPicture(f64(left) / scale, f64(picture.width - 1 - right) / scale, f64(first - left) / scale, f64(right - last) / scale, f64(start - left) / scale);
+}

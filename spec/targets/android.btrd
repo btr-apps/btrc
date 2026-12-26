@@ -108,6 +108,7 @@
 	"__seg_gs=__attribute__((address_space(256)))", "__tune_k8__", "__unix", "__unix__", "__x86_64", "__x86_64__",
 	processor = "x86_64")
 @probe("#if !defined(__ANDROID__)\n#error not Android\n#elif __ANDROID_API__ < 28\n#error the compiler is for a system that is older than API level 28\n#endif\nint main(void) {\n\treturn 0;\n}\n",
+	compiler = "The NDK has a compiler that does: SDKROOT=\"$ANDROID_HOME\" BTRC_CC=\"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/{system}-x86_64/bin/{processor}-linux-android28-clang\"",
 	processor = "#ifndef __{processor}__\n#error not {processor}\n#endif\n")
 target android;
 

@@ -1,0 +1,3 @@
+[package]
+name = "AudioPhone"
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"]

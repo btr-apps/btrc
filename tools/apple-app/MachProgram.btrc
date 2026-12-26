@@ -1,0 +1,66 @@
+//! MachProgram: what the head of a program for one of Apple's systems says about it.
+
+import Library.Core.Bytes.Bytes;
+import Library.System.File;
+
+const u32 MACH_64 = 0xFEEDFACF;
+/// The place with the kind of the file, and the kind of a program. A library has another one.
+const i64 FILE_KIND = 12;
+const u32 EXECUTABLE = 2;
+const i64 HEADER_BYTES = 32;
+const i64 COMMAND_COUNT = 16;
+/// The command that names the system. Its numbers are the system and the oldest version of it.
+const u32 BUILD_VERSION = 0x32;
+const i64 BUILD_BYTES = 16;
+
+public struct MachProgram {
+	/// The system as Info.plist calls it: `MacOSX`, `iPhoneOS` or `iPhoneSimulator`.
+	public const string platform;
+	/// The oldest version that it runs on, such as "17.0".
+	public const string oldest;
+
+	public bool isOnMac { get => self.platform == "MacOSX"; }
+	/// Whether it's for an iPhone or an iPad itself, which only take an app that is signed, and not for the simulator.
+	public bool isOnDevice { get => self.platform == "iPhoneOS"; }
+}
+
+/// Whether a file with this content is a program for one of Apple's systems.
+public bool isMachProgram(const MemoryRange<u8> data) {
+	return data.length >= HEADER_BYTES && Bytes.readU32LE(data, 0) == MACH_64 && Bytes.readU32LE(data, FILE_KIND) == EXECUTABLE;
+}
+
+/// Reads the head of the program in the file `path`.
+public MachProgram readProgram(string path) {
+	MemoryRange<u8> data = File.readBytes(path);
+	if (!isMachProgram(data)) {
+		throw FormatError(f"{path} is no program for one of Apple's systems");
+	}
+	i64 at = HEADER_BYTES;
+	i64 left = i64(Bytes.readU32LE(data, COMMAND_COUNT));
+	while (left > 0 && at + BUILD_BYTES <= data.length) {
+		if (Bytes.readU32LE(data, at) == BUILD_VERSION) {
+			u32 version = Bytes.readU32LE(data, at + 12);
+			return MachProgram(platformOf(Bytes.readU32LE(data, at + 8), path), f"{version >> 16}.{version >> 8 & 0xFF}");
+		}
+		i64 length = i64(Bytes.readU32LE(data, at + 4));
+		if (length <= 0) {
+			throw FormatError(f"{path} is damaged: a part of its head has no length");
+		}
+		at += length;
+		left -= 1;
+	}
+	throw FormatError(f"{path} doesn't say which system it's for");
+}
+
+string platformOf(u32 number, string path) {
+	switch (number) {
+		case 1:
+			return "MacOSX";
+		case 2:
+			return "iPhoneOS";
+		case 7:
+			return "iPhoneSimulator";
+		default:
+			throw FormatError(f"{path} is for a system that this tool makes no apps for: number {number}");
+	}
+}

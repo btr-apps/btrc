@@ -159,6 +159,36 @@ class Tuples(Case):
             Helper=helper,
         )
 
+    def test_each_value_of_a_written_tuple_converts_by_itself(self):
+        before = TRACKED + (
+            "interface IShape { i64 sides(); }\n"
+            "class Square implements IShape { public Square() {} public i64 sides() { return 4; } }\n"
+            "(i32, i32?) pair(i32 x) { return (x, 2); }\n"
+            "(i64, string?) named() { return (1, \"x\"); }\n"
+            "i64 sidesOf((string, IShape) named) { var (_, shape) = named; return shape.sides(); }\n"
+            "(i64, Tracked?) tracked() { return (1, Tracked(7)); }\n"
+        )
+        self.prints(
+            ["(4, 2)", "(1, \"x\")", "(null, 2, 3)", "4", "[(\"a\", 1), (\"b\", null)]", "7", "-7"],
+            "Console.print(f\"{pair(4)}\");",
+            "Console.print(f\"{named()}\");",
+            "(i32?, f32, u8?) three = (null, 2, 3);",
+            "Console.print(f\"{three}\");",
+            "Console.print(sidesOf((\"a\", Square())));",
+            "Vector<(string, i64?)> all = [(\"a\", 1), (\"b\", null)];",
+            "Console.print(f\"{all}\");",
+            "var (_, last) = tracked();",
+            "if (last != null) { Console.print(last.id); }",
+            before=before,
+            corpus="Gallery",
+        )
+        self.reports(
+            "Program.btrc:6:26: error E0103: expected (i32, i32?), found (i32, i32)",
+            "(i32, i32?) converted = plain;",
+            before="const (i32, i32) plain = (1, 2);\n\n\n\n",
+            corpus="Gallery",
+        )
+
     def test_shadowing_destructure_reads_outer_tuple_first(self):
         before = "(i64, string) pair() {\n\treturn (11, \"ok\");\n}\n\n"
         self.prints(
