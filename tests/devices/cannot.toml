@@ -187,6 +187,20 @@ tests = [
 ]
 
 [[cannot]]
+why = "Windows throws away what has arrived when the server then resets the connection"
+on = ["windows"]
+tests = [
+	"tests.test_net_uploads.TestUploads.test_an_answer_is_read_after_the_write_has_failed",
+]
+
+[[cannot]]
+why = "a new Windows has few roots, and gets another one when a certificate needs it"
+on = ["windows"]
+tests = [
+	"tests.test_net_trust.TestTrust.test_the_systems_own_roots_load",
+]
+
+[[cannot]]
 why = "looks at this computer: at its link-local addresses"
 on = ["android", "android-10", "windows"]
 tests = [
