@@ -44,7 +44,7 @@ void sendsLarge(HTTPServer server, HTTPClient client, string url, i64 length) {
 	server.stop(LIMIT_MS);
 }
 
-/// Runs `work` with the routes for large bodies. The file that they send has `length` bytes.
+/// Runs `work` with the routes for large bodies. The large one of the two files that they send has `length` bytes.
 void withLarge(i64 length, Function<void(HTTPRoutes)> work) {
 	string folder = Directory.makeTempDir("net_large_");
 	try {
@@ -58,6 +58,7 @@ void withLarge(i64 length, Function<void(HTTPRoutes)> work) {
 		} finally {
 			file.close();
 		}
+		File.writeText(Path.join(folder, "small"), "small");
 		HTTPRoutes routes = HTTPRoutes();
 		routes.files("/files", folder);
 		routes.upload(HTTPMethod.Post, "/look", (request) => {

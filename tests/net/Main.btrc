@@ -2,7 +2,7 @@
 //! `tests/test_net_windows.py` builds it for Windows, for this machine and for phones. An argument says how many megabytes a large body has.
 
 import Library.Core.Memory.Runtime;
-import NetChecks.{HTTPChecks, LoadChecks, NameChecks, Report, ServerChecks, TCPChecks, UDPChecks, UnixChecks};
+import NetChecks.{HTTPChecks, LoadChecks, NameChecks, Report, ServerChecks, StreamChecks, TCPChecks, UDPChecks, UnixChecks};
 
 const i64 LARGE_MEGABYTES = 8;
 
@@ -17,7 +17,9 @@ i32 main() {
 	checkNames(report);
 	checkHTTP(report);
 	checkServer(report);
-	checkLoad(report, args.length > 1 ? args[1].parseI64() || LARGE_MEGABYTES : LARGE_MEGABYTES);
+	i64 megabytes = args.length > 1 ? args[1].parseI64() || LARGE_MEGABYTES : LARGE_MEGABYTES;
+	checkLoad(report, megabytes);
+	checkStreams(report, megabytes);
 	checkUnixSockets(report);
 	return report.end();
 }
