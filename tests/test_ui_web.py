@@ -403,10 +403,9 @@ class UIWebTest(ChromeTest):
     def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):
         chrome = self.window("Items", ROWS)
         chrome.send("Accessibility.enable")
-        ids = lambda: dict(chrome.ask("[...document.querySelectorAll('[role=option]')].filter((each) => each.checkVisibility({ visibilityProperty: true })).map((each) => [each.innerText.split('\\n')[0], each.id])"))
         top = lambda row: chrome.ask(f"document.querySelector('.scroll').scrollTop = {row * 24}")
         self.shows(chrome, "document.querySelector('[role=option]')?.ariaPosInSet", "1")
-        first_ids, first = ids(), self.options(chrome)
+        first = self.options(chrome)
         self.assertEqual([name.split()[1] for name, _ in first], [str(at) for at in range(len(first))])
         top(10)
         self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 30'))", True)
@@ -422,9 +421,9 @@ class UIWebTest(ChromeTest):
         top(0)
         self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 0'))", True)
         chrome.wait(0.3)
-        back = ids()
-        self.assertEqual({name: back[name] for name in first_ids if name in back}, {name: made for name, made in first_ids.items() if name in back})
-        self.assertIn(next(iter(first_ids)), back)
+        back = self.options(chrome)
+        self.assertEqual([name for name, _ in back], [name for name, _ in first])
+        self.assertFalse({thing for name, thing in back if name not in same} & {thing for _, thing in first + later})
         self.assertEqual(chrome.errors, [])
 
     def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
