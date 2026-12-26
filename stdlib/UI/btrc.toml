@@ -43,7 +43,7 @@ file = "Backends/GtkApplication.btrc"
 os = ["linux"]
 modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
-	"Backends/GtkInput.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
+	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
 	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkSignals.btrc", "Backends/GtkText.btrc",
 	"Backends/GtkWindow.btrc",
 ]
@@ -445,7 +445,7 @@ symbols = [
 	"gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version", "gtk_get_micro_version",
 	"g_main_context_iteration", "g_main_context_wakeup", "g_source_remove", "g_set_prgname",
 	"g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect", "g_value_set_boolean",
-	"g_object_set_flag", "g_object_set_number", "g_object_set_text",
+	"g_object_set_flag", "g_object_set_number", "g_object_set_text", "g_object_get_number",
 	"g_bytes_new", "g_list_model_get_n_items", "g_list_model_get_object", "g_list_store_new", "g_list_store_append",
 	"g_file_new_for_path", "g_file_get_path",
 	"g_menu_new", "g_menu_append_section", "g_menu_append_submenu", "g_menu_append_item", "g_menu_item_new",
@@ -454,7 +454,7 @@ symbols = [
 	"g_action_map_add_action", "g_action_group_activate_action",
 	"gdk_display_get_default", "gdk_display_get_clipboard", "gdk_display_get_primary_clipboard", "gdk_display_get_monitor_at_surface",
 	"gdk_display_get_name", "gdk_monitor_get_refresh_rate", "gdk_surface_get_scale", "gdk_surface_get_frame_clock",
-	"gdk_frame_clock_get_frame_time", "gdk_frame_clock_request_phase", "GDK_FRAME_CLOCK_PHASE_UPDATE",
+	"gdk_frame_clock_get_frame_time", "gdk_frame_clock_get_refresh_info", "gtk_widget_remove_tick_callback",
 	"gdk_clipboard_set_text", "gdk_clipboard_set_content", "gdk_clipboard_read_text_finish",
 	"gdk_memory_texture_new", "GDK_MEMORY_R8G8B8A8", "GDK_MEMORY_R8G8B8A8_PREMULTIPLIED",
 	"gdk_texture_downloader_new", "gdk_texture_downloader_set_format", "gdk_texture_downloader_download_into",
@@ -577,6 +577,7 @@ g_value_set_boolean = { parameters = { value = "view:ForeignWriteView" } }
 g_object_set_flag = { of = "g_object_set", variadic = ["gboolean", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
 g_object_set_number = { of = "g_object_set", variadic = ["int", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
 g_object_set_text = { of = "g_object_set", variadic = ["const char *", "void *"], parameters = { object = "handle:GtkObject", arg3 = "null" } }
+g_object_get_number = { of = "g_object_get", variadic = ["int *", "void *"], parameters = { object = "handle:GtkObject", arg2 = "out", arg3 = "null" } }
 g_list_model_get_object = { result = "owned" }
 g_list_store_new = { result = "owned" }
 g_list_store_append = { parameters = { item = "handle:GtkObject" } }
@@ -593,6 +594,8 @@ gdk_clipboard_read_text_async = { parameters = { cancellable = "null" } }
 gdk_clipboard_read_text_finish = { parameters = { error = "null" } }
 gdk_memory_texture_new = { result = "owned" }
 gdk_texture_downloader_download_into = { parameters = { data = "raw_buffer" } }
+gdk_frame_clock_get_refresh_info = { parameters = { refresh_interval_return = "out", presentation_time_return = "out" } }
+gtk_widget_add_tick_callback = { parameters = { notify = "null" } }
 gdk_event_get_position = { parameters = { x = "out", y = "out" } }
 gtk_snapshot_new = { result = "owned" }
 gtk_snapshot_free_to_paintable = { result = "owned", parameters = { snapshot = "consumed" } }
@@ -682,6 +685,19 @@ params = [
 	{ name = "baseline", c-type = "int", type = "i32" },
 ]
 calls = [{ name = "newPlacing", symbol = "gtk_custom_layout_new", fn = "allocate" }]
+
+# The display has a refresh. The picture takes the values of other threads, whose functions may use a lock.
+[[native.bindings.callbacks]]
+name = "GtkTick"
+thread = "caller"
+c-result = "gboolean"
+result = "i32"
+params = [
+	{ name = "widget", role = "view", view = "ForeignReadView", c-type = "GtkWidget *" },
+	{ name = "frame_clock", role = "view", view = "ForeignReadView", c-type = "GdkFrameClock *" },
+	{ name = "user_data", role = "context", c-type = "void *" },
+]
+calls = [{ name = "gtk_widget_add_tick_callback", symbol = "gtk_widget_add_tick_callback", fn = "callback", ctx = "user_data" }]
 
 # What a wait of the program's own ends with.
 [[native.bindings.callbacks]]

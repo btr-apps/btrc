@@ -4,7 +4,10 @@
 //! larger too. A text is set once, when it changes. After that it's only broken anew for each other width.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.UI.Backends.GtkLibrary;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkControls, GtkLibrary};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.RawGtk;
 import Library.UI.ThemeCatalog;
@@ -48,6 +51,17 @@ GtkObject setText(GtkObject widget, string text, f64 scale) {
 	return (f64(width) / PANGO_UNITS, f64(height) / PANGO_UNITS);
 }
 
+/// Texts that are larger than the least room for one.
+const string SAMPLE_TEXT = "Microphone";
+const string SAMPLE_LINES = "Built-in\nMicrophone\nInput";
+
+/// How large `widget` likes to be.
+Size naturalSize(GtkObject widget) {
+	var (_leastWidth, width) = gtk_widget_measure(widget, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+	var (_leastHeight, height) = gtk_widget_measure(widget, code(GTK_ORIENTATION_VERTICAL()), -1);
+	return Size(f64(width), f64(height));
+}
+
 /// The text of one control, and how it was broken last.
 struct SetLabel {
 	const GtkObject layout;
@@ -75,6 +89,37 @@ class GtkTextMeasurer implements ITextMeasurer {
 	@noThrow void forget(Handle<View> node) {
 		self.widgets.remove(node);
 		self.texts.remove(node);
+	}
+
+	/// GTK's own controls, measured with the style sheet and the font that they have now. How wide a control is that a person drags
+	/// or fills in, GTK leaves to the app.
+	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 fontSize) {
+		ControlExtent usual = desktopControlExtent(kind);
+		if (kind == ControlKind.Button) {
+			return self.sizeOfButton(fontSize);
+		}
+		if (kind == ControlKind.SegmentedControl) {
+			SegmentPeer segments = SegmentPeer();
+			segments.setOptions([SAMPLE_TEXT]);
+			return ControlExtent(usual.width, naturalSize(segments.widget).height);
+		}
+		if (!isGtkControl(kind) && kind != ControlKind.ProgressIndicator && kind != ControlKind.LevelIndicator) {
+			return usual;
+		}
+		Size size = naturalSize(makeControl(kind));
+		return ControlExtent(kind == ControlKind.Switch ? size.width : Math.max(usual.width, size.width), size.height);
+	}
+
+	private ControlExtent sizeOfButton(f64 fontSize) {
+		GtkObject button = makeControl(ControlKind.Button);
+		f64 scale = fontScale(fontSize);
+		showButton(button, SAMPLE_TEXT, IconKind.None, scale);
+		Size one = naturalSize(button);
+		var (width, _height) = sizeOf(setText(self.plain, SAMPLE_TEXT, scale));
+		// With one line, a button is higher than its text and its edge.
+		showButton(button, SAMPLE_LINES, IconKind.None, scale);
+		var (_width, height) = sizeOf(setText(self.plain, SAMPLE_LINES, scale));
+		return ControlExtent(one.height, one.height, one.width - width, naturalSize(button).height - height);
 	}
 
 	private SetLabel set(Handle<View> label, string text, f64 fontSize) {

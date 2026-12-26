@@ -1,5 +1,7 @@
 //! GtkLibrary: opens GTK 4 and libadwaita, which the program isn't linked with, and says what this computer has of them.
 
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Error;
 import Library.UI.RawGtk;
 
 /// The oldest GTK that has all that the backend calls: 4.12, which computers have since 2023.
@@ -27,6 +29,8 @@ public class Gtk {
 	public static bool isOpen { get; private set; } = false;
 	/// Whether libadwaita is there too, which gives the look of GNOME's own apps. Without it, GTK's own look is shown.
 	public static bool hasAdwaita { get; private set; } = false;
+	/// Whether another thread has ended the wait since `takeWake`.
+	private static Atomic<bool> isWoken = Atomic<bool>(false);
 	/// Why GTK can't be used, once that is known.
 	private static string? problem = null;
 
@@ -120,6 +124,12 @@ public class Gtk {
 
 	/// Ends a wait in `turn`. Any thread can call it.
 	@send static void wake() {
+		Gtk.isWoken.set(true, MemoryOrder.SequentiallyConsistent);
 		g_main_context_wakeup();
+	}
+
+	/// Whether `wake` was called since the last time. A turn in which GTK also had something to do doesn't show it otherwise.
+	static bool takeWake() {
+		return Gtk.isWoken.exchange(false);
 	}
 }

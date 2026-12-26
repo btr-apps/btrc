@@ -1,6 +1,6 @@
 //! GtkLooks: the style sheets that the backend adds to GTK's or libadwaita's own.
 //!
-//! One sheet makes the controls as high as the layout has them, and gives containers the colors of their material. A node with a
+//! One sheet gives containers the colors of their material. A node with a
 //! color, a border or round corners of its own gets a class, which all nodes that look the same share.
 
 import Library.Image.Color;
@@ -25,17 +25,9 @@ const string PLAIN_COLORS = """
 @define-color error_bg_color #c01c28;
 """;
 
-/// The layout gives a control 28 points of height, where GTK's own controls take 34.
+/// The room beside and above the text of a label is the layout's.
 const string CONTROL_SHEET = """
 label.btrc { padding: 2px 4px; }
-button.btrc { min-height: 0; min-width: 0; padding: 0 9px; }
-entry.btrc { min-height: 0; padding-top: 0; padding-bottom: 0; }
-dropdown.btrc > button { min-height: 0; padding-top: 0; padding-bottom: 0; }
-scale.btrc { min-height: 0; padding: 4px 8px; }
-switch.btrc { min-height: 0; }
-toggle-group.btrc { min-height: 0; padding: 0; }
-toggle-group.btrc > toggle { min-height: 0; padding-top: 2px; padding-bottom: 2px; }
-.linked.btrc > button { min-height: 0; padding-top: 0; padding-bottom: 0; }
 levelbar.btrc block.normal { background-color: @accent_bg_color; }
 levelbar.btrc block.warning { background-color: @warning_bg_color; }
 levelbar.btrc block.critical { background-color: @error_bg_color; }
@@ -166,7 +158,19 @@ class GtkLooks {
 		}
 	}
 
-	/// Shows the program light, dark or with a high contrast, whatever the system's own setting is.
+	/// How the person has set the system: light, dark, or with a high contrast. GTK alone doesn't say it, and is light.
+	static ThemeMode systemTheme() {
+		if (!Gtk.hasAdwaita) {
+			return ThemeMode.Light;
+		}
+		GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
+		if (adw_style_manager_get_high_contrast(manager) != 0) {
+			return ThemeMode.HighContrast;
+		}
+		return adw_style_manager_get_dark(manager) != 0 ? ThemeMode.Dark : ThemeMode.Light;
+	}
+
+	/// Shows the program light, dark or with a high contrast. As long as that is the system's own setting, it follows the system.
 	void setTheme(ThemeMode mode) {
 		bool isDark = mode != ThemeMode.Light;
 		bool isStrong = mode == ThemeMode.HighContrast;
@@ -176,7 +180,9 @@ class GtkLooks {
 		}
 		if (Gtk.hasAdwaita) {
 			GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
-			adw_style_manager_set_color_scheme(manager, code(isDark ? ADW_COLOR_SCHEME_FORCE_DARK() : ADW_COLOR_SCHEME_FORCE_LIGHT()));
+			if (mode != GtkLooks.systemTheme()) {
+				adw_style_manager_set_color_scheme(manager, code(isDark ? ADW_COLOR_SCHEME_FORCE_DARK() : ADW_COLOR_SCHEME_FORCE_LIGHT()));
+			}
 		} else if (Gtk.isAtLeast(GTK_CONTRAST_MINOR)) {
 			g_object_set_number(settings, "gtk-interface-color-scheme", code(isDark ? GTK_INTERFACE_COLOR_SCHEME_DARK() : GTK_INTERFACE_COLOR_SCHEME_LIGHT()));
 		} else {

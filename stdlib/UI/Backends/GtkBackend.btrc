@@ -1,39 +1,14 @@
 //! GtkBackend: shows a user interface with the widgets of GTK 4, in the look of libadwaita where the computer has it.
 //!
-//! ```btrc
-//! import Library.UI.Backends.{Gtk, GtkBackend, GtkWindow};
-//! import Library.UI.Tree.Session;
-//! import Library.UI.View.UI;
-//!
-//! void main() {
-//! 	string? missing = Gtk.whyNot();
-//! 	if (missing != null) {
-//! 		Console.printError(missing);
-//! 		return;
-//! 	}
-//! 	GtkWindow window = GtkWindow("Hello");
-//! 	GtkBackend backend = GtkBackend();
-//! 	try {
-//! 		window.setContentSize(320.0, 200.0);
-//! 		backend.attachWindow(window);
-//! 		UISession session = backend.newSession(320.0, 200.0);
-//! 		try {
-//! 			UI.window("Hello", 320, 200).body(UI.label("Hello")).mount(session.host);
-//! 			window.show();
-//! 			backend.run();
-//! 		} finally { session.close(); }
-//! 	} finally { backend.close(); window.close(); }
-//! }
-//! ```
+//! `UI.run` uses it on Linux. A test makes one itself, as `UIBackend` says.
 //!
 //! The layout places GTK's widgets, and GTK draws them, scrolls them and handles their input. The display asks for each frame:
-//! its `GdkFrameClock` runs a frame of the session as long as something changes, and rests otherwise.
+//! `GtkFrames` hands the refreshes of the window's display to the session as long as it asks for them.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkSignals, GtkText, GtkWindow, UIBackend};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkSignals, GtkText, GtkWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -50,9 +25,7 @@ import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 /// Closer places in a content are the same one.
 const f64 SAME_PLACE = 0.01;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
-const f64 MICROS_IN_A_SECOND = 1000000.0;
-/// What a session of a display that doesn't say its rate starts with. Nothing waits for it: the frame clock of GTK runs the frames.
-const f64 UNKNOWN_RATE = 60.0;
+const i64 NANOS_IN_A_MILLISECOND = 1000000;
 const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR;
 
 /// Shows the nodes of a session as GTK's widgets, in the `GtkWindow` that is attached.
@@ -63,7 +36,11 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	private const Map<u64, Handle<View>> nodes = Map<u64, Handle<View>>();
 	private GtkWindow? window = null;
 	private GtkInput? input = null;
-	private GtkHandler? focusHandler = null;
+	private GtkFrames? frames = null;
+	/// Whether the session waits for a frame.
+	private bool isFrameWanted = false;
+	/// What tells of the focus of the window, and of the settings of the system.
+	private Vector<GtkHandler> handlers = [];
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	/// The scroll views, in no order.
@@ -79,10 +56,11 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	private bool isResizing = false;
 	/// How many calls give GTK new properties now. What GTK's widgets say meanwhile comes from the program and from no person.
 	private i64 syncing = 0;
-	/// When the last frame was, in microseconds, or 0 if the clock has rested since.
-	private i64 lastFrame = 0;
-	/// The first error of a frame, which `run` and `pumpEvents` throw.
-	private IError? failed = null;
+	/// Whether a scroll view gets its place from the session now, and whether the nodes get theirs.
+	private bool isMovingDocument = false;
+	private bool isArranging = false;
+	/// Where in the window the menu that opens now was asked for, or null for one that a key opens.
+	private Point? menuPoint = null;
 	public bool isClosed { get; private set; } = false;
 
 	/// Opens GTK, and throws where it or a display is missing. `Gtk.whyNot` says that before.
@@ -92,9 +70,6 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.looks = GtkLooks();
 		self.looks.setTheme(theme);
 		self.labelTexts = GtkTextMeasurer();
-		MainThread.wakeWith(() => {
-			Gtk.wake();
-		});
 	}
 
 	private void ensureOpen() {
@@ -118,27 +93,56 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		window.follow(() => {
 			@weak(self)?.followWindow(true);
 		});
-		window.followFrames((micros) => {
-			@weak(self)?.frame(micros);
+		self.frames = GtkFrames(window.widget, window.surface, (seenAt) => {
+			@weak(self)?.showFrame(seenAt);
 		});
 		self.input = GtkInput(self, window);
-		self.focusHandler = GtkHandler.tell(window.widget, "notify::focus-widget", () => {
-			@weak(self)?.followFocus();
+		self.hear(window.widget, "notify::focus-widget", (backend) => {
+			backend.followFocus();
 		});
+		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
+		for name in ["gtk-font-name", "gtk-xft-dpi", "gtk-theme-name"] {
+			self.hear(settings, f"notify::{name}", (backend) => {
+				backend.measureAgain();
+			});
+		}
+		if (Gtk.hasAdwaita) {
+			GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
+			for name in ["dark", "high-contrast"] {
+				self.hear(manager, f"notify::{name}", (backend) => {
+					backend.followTheme();
+				});
+			}
+		}
+		if (self.isFrameWanted) {
+			self.frames?.ask();
+		}
 		self.followWindow(false);
+	}
+
+	private void hear(GtkObject sender, string signal, @ui Function<void(GtkBackend)> handle) {
+		self.handlers.push(GtkHandler.tell(sender, signal, () => {
+			GtkBackend? backend = @weak(self);
+			if (backend != null && !backend.isClosed) {
+				handle(backend);
+			}
+		}));
 	}
 
 	@noThrow private void detachWindow() {
 		self.input?.close();
 		self.input = null;
-		self.focusHandler?.close();
-		self.focusHandler = null;
+		self.frames?.close();
+		self.frames = null;
+		for handler in self.handlers {
+			handler.close();
+		}
+		self.handlers.clear();
 		GtkWindow? window = self.window;
 		self.window = null;
 		if (window != null) {
 			try {
 				window.follow(null);
-				window.followFrames(null);
 			} catch (IError ignored) {}
 		}
 	}
@@ -148,17 +152,63 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	public void attachSession(UISession? session) {
 		self.ensureOpen();
 		self.session = session;
+		if (session != null) {
+			GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
+			session.gestures.doubleClickNanos = i64(g_object_get_number(settings, "gtk-double-click-time")) * NANOS_IN_A_MILLISECOND;
+		}
 		self.followWindow(false);
 	}
 
-	/// A session for the attached window, whose content is `width` by `height` points large, on the display that it's on.
-	public UISession newSession(f64 width, f64 height) {
+	@noThrow public void askForFrame() {
+		self.isFrameWanted = true;
+		self.frames?.ask();
+	}
+
+	public void showWindow() {
 		self.ensureOpen();
-		GtkWindow? window = self.window;
-		var (rate, scale) = window != null ? window.display : (null, null);
-		UISession made = UISession.withBackend(self, width, height, rate || UNKNOWN_RATE, self, self.themeMode, scale || 1.0);
-		self.attachSession(made);
-		return made;
+		self.window?.show();
+	}
+
+	/// Makes the picture for one refresh of the display.
+	private void showFrame(i64 seenAt) {
+		self.isFrameWanted = false;
+		UISession? session = self.session;
+		if (!self.isClosed && session != null && !session.isClosed) {
+			self.followScrolls();
+			session.showFrame(seenAt);
+		}
+	}
+
+	/// Shows what a scroll view shows now, in the same picture as its new place: GTK scrolls before it places the widgets of a
+	/// picture. It tells also of places that it got from here.
+	private void takeScroll() {
+		if (self.isMovingDocument || self.isArranging) {
+			return;
+		}
+		self.input?.loseTouch();
+		self.followScrolls();
+		UISession? session = self.session;
+		if (session != null && !session.isClosed) {
+			session.sync();
+		}
+	}
+
+	/// The person has another font in the system, or a larger one.
+	private void measureAgain() {
+		UISession? session = self.session;
+		self.labelTexts.clear();
+		if (session != null && !session.isClosed) {
+			session.measureAgain();
+		}
+	}
+
+	/// The person has switched the system between light and dark.
+	private void followTheme() {
+		UISession? session = self.session;
+		ThemeMode theme = GtkLooks.systemTheme();
+		if (session != null && !session.isClosed && theme != self.themeMode) {
+			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		}
 	}
 
 	/// Shows the window's content for its display now, and in its size if GTK `isAsking`: before that, the session says how large the
@@ -180,66 +230,11 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Asks the display for one more frame, since something may have changed.
-	void askFrame() {
-		self.window?.askFrame();
-	}
-
-	/// Runs a frame of the session when the display begins a new refresh. `micros` is GTK's time of it.
-	private void frame(i64 micros) {
-		UISession? session = self.session;
-		if (self.isClosed || session == null || session.isClosed) {
-			return;
-		}
-		// After a rest, a motion begins with this frame.
-		f64 passed = self.lastFrame == 0 ? 0.0 : f64(micros - self.lastFrame) / MICROS_IN_A_SECOND;
-		self.lastFrame = 0;
-		try {
-			self.followScrolls();
-			session.frame(passed, () => {});
-		} catch (IError error) {
-			self.failed = self.failed || error;
-		}
-		if (!session.isClosed && session.animator.activeCount > 0) {
-			self.lastFrame = micros;
-			self.askFrame();
-		}
-	}
-
-	private void throwFailed() {
-		IError? failed = self.failed;
-		self.failed = null;
-		if (failed != null) {
-			throw failed;
-		}
-	}
-
-	/// Shows the window until a person closes it, and sleeps while there is nothing to do. An error of a command or of a frame
-	/// ends it.
-	public void run() {
-		self.ensureOpen();
-		self.askFrame();
-		while (true) {
-			GtkWindow? window = self.window;
-			UISession? session = self.session;
-			if (self.isClosed || window == null || window.isClosed || window.isClosing || session == null || session.isClosed) {
-				return;
-			}
-			if (!Gtk.turn(true)) {
-				// Another thread has something for the main thread, which a frame takes.
-				self.askFrame();
-			}
-			self.throwFailed();
-		}
-	}
-
 	/// Handles up to `maxEvents` things that have come, such as events and frames, and returns how many there were. If there is none,
 	/// it sleeps up to `waitSeconds` until one comes, or until another thread hands a value to the main thread.
 	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT, f64 waitSeconds = 0.0) {
 		self.ensureOpen();
 		i64 count = Gtk.handle(maxEvents, waitSeconds);
-		self.followScrolls();
-		self.throwFailed();
 		return count;
 	}
 
@@ -279,7 +274,12 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 
 	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
 	private void moveDocument(Handle<View> node, ScrollPeer scroll) {
-		scroll.scroll();
+		self.isMovingDocument = true;
+		try {
+			scroll.scroll();
+		} finally {
+			self.isMovingDocument = false;
+		}
 		for (i64 slot = 0; slot < self.places.slotCount; slot += 1) {
 			Handle<View> child = self.places.handleAt(slot);
 			if (!child.isNone && self.places[child].parent == node) {
@@ -373,7 +373,6 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (host != null && self.syncing == 0 && !node.isNone && node != host.focusedHandle && host.tree.isValid(node)) {
 			self.focusShown = node;
 			host.setFocus(node);
-			self.askFrame();
 		}
 	}
 
@@ -383,7 +382,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		Handle<View> node = host != null ? host.hitTest(at.x, at.y) : Handle();
 		while (host != null && !node.isNone) {
 			if (self.peers[node].menu != null) {
-				return self.openMenu(node, Rect(at.x, at.y, 1.0, 1.0));
+				return self.openMenu(node, Rect(at.x, at.y, 1.0, 1.0), at);
 			}
 			node = host.tree.parentOf(node);
 		}
@@ -393,15 +392,16 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// Opens the menu of `node` below it, as the key for menus does.
 	bool openMenuOf(Handle<View> node) {
 		Rect? rect = self.rectOf(node);
-		return rect != null && self.peers[node].menu != null && self.openMenu(node, rect);
+		return rect != null && self.peers[node].menu != null && self.openMenu(node, rect, null);
 	}
 
-	private bool openMenu(Handle<View> node, Rect at) {
+	private bool openMenu(Handle<View> node, Rect at, Point? clicked) {
 		GtkWindow? window = self.window;
 		KeptMenu? kept = self.peers[node].menu;
 		if (window == null || window.isClosed || kept == null) {
 			return false;
 		}
+		self.menuPoint = clicked;
 		return kept.menu.peer.openAt(window.root.widget, at);
 	}
 
@@ -505,7 +505,6 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 				host.dispatchSetText(handle, text);
 			}
 		}
-		self.askFrame();
 	}
 
 	/// Ends the change of a text when a person leaves its field.
@@ -513,7 +512,6 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		ControlHost? host = self.eventHost;
 		if (host != null && host.editedNode == handle) {
 			host.endTextEditing();
-			self.askFrame();
 		}
 	}
 
@@ -562,7 +560,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Asks for a frame when GTK has scrolled. The frame tells the session, and GTK draws the new rows with it.
+	/// Tells the session at once when GTK has scrolled.
 	private void hearScroll(NodePeer peer) {
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll == null) {
@@ -570,7 +568,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 		for place in [scroll.acrossPlace, scroll.downPlace] {
 			peer.hear(GtkHandler.tell(place, "value-changed", () => {
-				@weak(self)?.askFrame();
+				@weak(self)?.takeScroll();
 			}));
 		}
 	}
@@ -601,14 +599,18 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// Gives `handle`'s peer a menu. A right click there, or Shift and F10, opens it.
-	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, Commands commands) {
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
 		self.ensureOpen();
 		NodePeer? peer = self.peers[handle];
 		if (peer == null) {
 			return;
 		}
 		KeptMenu? before = peer.menu;
-		peer.menu = shown != null ? KeptMenu(Menu("", [], commands, shown)) : null;
+		peer.menu = null;
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			peer.menu = KeptMenu(Menu("", [], commands, () => asked(@weak(self).menuPoint)));
+		}
 		before.menu?.close();
 	}
 
@@ -823,9 +825,10 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		segments.chosen = tree.selectedIndexOf(handle);
 	}
 
-	/// GTK places everything at once with the next frame, so there is nothing to begin or to end.
+	/// GTK places everything at once, right before it draws the picture.
 	public void beginBatchArrange() {
 		self.ensureOpen();
+		self.isArranging = true;
 	}
 
 	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
@@ -851,6 +854,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public void endBatchArrange() {
+		self.isArranging = false;
 		self.ensureOpen();
 	}
 
@@ -861,8 +865,8 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (window == null || window.isClosed) {
 			throw StateError("GtkBackend.captureFrame needs an attached window");
 		}
-		// What has changed is placed with the next frame.
-		self.askFrame();
+		// What has changed is placed with the next picture.
+		self.askForFrame();
 		for (i64 i = 0; i < DEFAULT_PUMP_EVENT_LIMIT && Gtk.turn(false); i += 1) {}
 		Point origin = window.contentOrigin;
 		Size size = window.contentSize;
@@ -953,7 +957,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// Scrolls the scroll view `handle` as a person does, with the point `(x, y)` of its document at the top left. The session
-	/// hears of it with the next frame, or with `pumpEvents`.
+	/// hears of it at once.
 	public bool scrollViewportTo(Handle<View> handle, f64 x, f64 y) {
 		self.ensureOpen();
 		ScrollPeer? scroll = self.scrollOf(handle);

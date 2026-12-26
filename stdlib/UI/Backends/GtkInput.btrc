@@ -15,22 +15,20 @@ import Library.UI.View.View;
 const u32 LEFT_BUTTON = 1;
 /// GDK counts the time of events in milliseconds.
 const i64 NANOS_IN_A_MILLI = 1000000;
-/// How far a finger moves on a screen before it scrolls and no longer presses.
-const f64 FINGER_SLACK = 8.0;
 
 class GtkInput {
 	private const GtkObject controller;
 	private GtkHandler? handler = null;
 	private const GtkWindow window;
-	private const @weak GtkBackend? backend;
+	@weak private GtkBackend? backend;
 	/// Whether the session has the press that is going on.
 	private bool hasPress = false;
 	/// Whether the pointer's left button is down.
 	bool isPressed { get; private set; } = false;
 	/// How large two fingers have made the content since they touched the pad.
 	private f64 pinched = 1.0;
-	/// Where a finger touched the screen, or null once it scrolls.
-	private Point? touched = null;
+	/// Whether the session has the press of a finger on the screen.
+	private bool isTouched = false;
 
 	GtkInput(GtkBackend backend, GtkWindow window) {
 		self.backend = backend;
@@ -53,9 +51,7 @@ class GtkInput {
 		}
 		i32 kind = gdk_event_get_event_type(event);
 		if (kind == code(GDK_KEY_PRESS())) {
-			bool isTaken = self.key(backend, session, event);
-			backend.askFrame();
-			return isTaken;
+			return self.key(backend, session, event);
 		}
 		// A menu over the window has a surface of its own.
 		if (gdk_event_get_surface(event).rawAddress() != self.window.surfaceNumber) {
@@ -79,7 +75,6 @@ class GtkInput {
 		} else {
 			return false;
 		}
-		backend.askFrame();
 		return false;
 	}
 
@@ -125,18 +120,30 @@ class GtkInput {
 		return true;
 	}
 
-	/// A finger that lifts where it touched clicks. One that moves scrolls, which GTK does itself.
+	/// A finger presses as a pointer does, until GTK scrolls with it.
 	private void touch(GtkBackend backend, UISession session, GtkEvent event, i32 kind, Point at) {
-		Point? from = self.touched;
+		HeldKeys held = heldIn(event);
+		i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
 		if (kind == code(GDK_TOUCH_BEGIN())) {
-			self.touched = self.isContent(at) && !backend.isControl(session.host.hitTest(at.x, at.y)) ? at : null;
-		} else if (kind == code(GDK_TOUCH_CANCEL()) || from != null && Math.hypot(at.x - from.x, at.y - from.y) > FINGER_SLACK) {
-			self.touched = null;
-		} else if (kind == code(GDK_TOUCH_END()) && from != null) {
-			i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
-			self.touched = null;
-			session.dispatchEvent(UISyntheticEvent.PointerDown(from.x, from.y, time, heldIn(event)));
-			session.dispatchEvent(UISyntheticEvent.PointerUp(from.x, from.y, time, heldIn(event)));
+			if (!self.isTouched && self.isContent(at) && !backend.isControl(session.host.hitTest(at.x, at.y))) {
+				self.isTouched = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+			}
+		} else if (!self.isTouched) {
+			return;
+		} else if (kind == code(GDK_TOUCH_UPDATE())) {
+			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+		} else {
+			self.isTouched = false;
+			session.dispatchEvent(kind == code(GDK_TOUCH_END()) ? UISyntheticEvent.PointerUp(at.x, at.y, time, held) : UISyntheticEvent.PointerCancel(time));
+		}
+	}
+
+	/// GTK scrolls with the finger that is on the screen, so it presses nothing any more.
+	void loseTouch() {
+		UISession? session = self.backend.session;
+		if (self.isTouched && session != null && !session.isClosed) {
+			self.isTouched = false;
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(Clock.monotonicNanos()));
 		}
 	}
 

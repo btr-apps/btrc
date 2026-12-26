@@ -15,23 +15,22 @@ public class GtkWindow {
 	/// Everything that the layout places is in here, below the header bar.
 	const PlacedBox root;
 	private const GtkObject header;
-	private const GtkObject surface;
+	const GtkObject surface;
 	/// Opens the app's own menu. It's hidden as long as the app has none.
 	private const GtkObject menuButton;
 	private Vector<GtkHandler> handlers = [];
 	/// What tells of the display that the window is on.
 	private GtkHandler? monitorHandler = null;
-	private GtkHandler? frameHandler = null;
 	private @ui Function<void()>? changed = null;
 	private const bool isBackground;
 	/// The size of the content that was asked for, until GTK has given the window one.
 	private Size asked = Size(640.0, 480.0);
 	private Size given = Size();
 	/// Whether a person has asked to close it. The program does that.
-	public bool isClosing { get; private set; } = false;
+	public bool isLeft { get; private set; } = false;
 	public bool isClosed { get; private set; } = false;
 	/// The window that was made last, for a file dialog and the app's menu.
-	private static @weak GtkWindow? latest = null;
+	@weak private static GtkWindow? latest = null;
 	/// Opens the app's menu at a widget. Null while it has none.
 	private static @ui Function<void(GtkObject)>? mainMenu = null;
 
@@ -74,7 +73,8 @@ public class GtkWindow {
 		self.handlers.push(GtkHandler.on(self.widget, "close-request", () => {
 			GtkWindow? window = @weak(self);
 			if (window != null) {
-				window.isClosing = true;
+				window.isLeft = true;
+				Gtk.wake();
 			}
 			return true;
 		}));
@@ -147,27 +147,6 @@ public class GtkWindow {
 	private void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("GtkWindow is closed");
-		}
-	}
-
-	/// Calls `drawn` with the time in microseconds each time the display begins a new refresh, as long as somebody asks for
-	/// frames. It runs after GTK has moved what scrolls or fades. Null ends that.
-	void followFrames(@ui Function<void(i64)>? drawn) {
-		self.frameHandler?.close();
-		self.frameHandler = null;
-		GtkObject? clock = drawn == null || self.isClosed ? null : gdk_surface_get_frame_clock(self.surface);
-		if (drawn != null && clock != null) {
-			self.frameHandler = GtkHandler.tell(clock, "update", () => {
-				drawn(gdk_frame_clock_get_frame_time(clock));
-			}, true);
-		}
-	}
-
-	/// Asks the display for one more frame.
-	void askFrame() {
-		GtkObject? clock = self.isClosed ? null : gdk_surface_get_frame_clock(self.surface);
-		if (clock != null) {
-			gdk_frame_clock_request_phase(clock, code(GDK_FRAME_CLOCK_PHASE_UPDATE()));
 		}
 	}
 
@@ -259,7 +238,6 @@ public class GtkWindow {
 		self.isClosed = true;
 		self.changed = null;
 		self.root.close();
-		self.frameHandler?.close();
 		self.monitorHandler?.close();
 		for handler in self.handlers {
 			handler.close();

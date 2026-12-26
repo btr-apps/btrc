@@ -1,0 +1,90 @@
+//! GtkApplication: an app of Linux with windows of GTK 4, and its event loop.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.UI.Backends.{GtkBackend, GtkLibrary, GtkLooks, GtkWindow, UIBackend};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+
+/// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
+/// shown until then.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+struct GtkPlace {
+	const GtkWindow window;
+	const GtkBackend backend;
+
+	@noThrow GtkPlace(@closes GtkWindow window, @closes GtkBackend backend) {
+		self.window = window;
+		self.backend = backend;
+	}
+}
+
+class GtkApplication implements IUIApplication {
+	private Vector<GtkPlace> places = [];
+
+	GtkApplication() {}
+
+	public bool isApple { get => false; }
+
+	/// Throws where GTK or a display is missing, and says which.
+	public void run(Function<void()> open, Function<void()> end) {
+		Gtk.open();
+		MainThread.wakeWith(() => {
+			Gtk.wake();
+		});
+		try {
+			open();
+			while (!self.places.isEmpty) {
+				Gtk.turn(true);
+				self.takeValues();
+				self.closeLeft();
+			}
+		} finally {
+			end();
+			for place in self.places {
+				place.backend.close();
+				place.window.close();
+			}
+			self.places.clear();
+		}
+	}
+
+	/// Gives the app what other threads have for it, if one of them has woken the loop. What GTK did in that turn doesn't say so.
+	private void takeValues() {
+		if (!Gtk.takeWake()) {
+			return;
+		}
+		UISession? session = self.places[0].backend.session;
+		if (session != null && !session.isClosed && !session.takeValues()) {
+			Gtk.wake();
+		}
+	}
+
+	/// Ends the windows that a person has closed.
+	private void closeLeft() {
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			GtkPlace place = self.places[i];
+			if (place.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.close();
+				place.backend.close();
+				place.window.close();
+			}
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		ThemeMode theme = GtkLooks.systemTheme();
+		GtkPlace place = GtkPlace(GtkWindow(title), GtkBackend(theme));
+		GtkWindow window = place.window;
+		self.places.push(place);
+		window.setContentSize(width, height);
+		place.backend.attachWindow(window);
+		var (rate, scale) = window.display;
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, theme);
+	}
+}
+
+IUIApplication platformApplication() {
+	return GtkApplication();
+}
