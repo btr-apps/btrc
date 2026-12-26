@@ -1,0 +1,59 @@
+//! WinUILook: how the views look on Windows 11 that aren't controls: the cards of a form, popovers, and the boxes of the app.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.Backends.{Win32Look, Win32Palette};
+import Library.UI.ControlCatalog;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// How round a popover and a dialog are. A card is as round as `CARD_RADIUS`.
+const f64 LAYER_RADIUS = 8.0;
+
+/// The box behind a view.
+struct BoxLook {
+	const Color? fill;
+	const Color? line;
+	const f64 width;
+	const f64 radius;
+
+	bool isSeen { get => self.fill != null || self.line != null && self.width > 0.0; }
+}
+
+/// A color as WinUI's brushes have it, with the alpha in the highest byte. Without one nothing is seen.
+@realtime u32 packedColor(Color? color) {
+	return color == null ? 0 : u32(color.a) << 24 | u32(color.r) << 16 | u32(color.g) << 8 | u32(color.b);
+}
+
+/// The box of `node`, from what the app has said of it and what it is.
+BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette colors) {
+	Color? fill = tree.backgroundOf(node);
+	Color? line = tree.borderColorOf(node);
+	f64 width = tree.borderWidthOf(node);
+	f64 radius = tree.cornerRadiusOf(node);
+	MaterialKind material = tree.materialOf(node);
+	if (material != MaterialKind.None) {
+		fill = fill || materialTint(colors.theme, material);
+		line = line || materialBorder(colors.theme, material);
+		width = Math.max(1.0, width);
+	}
+	if (kind == ControlKind.Surface) {
+		fill = fill || colors.of(Ink.Surface);
+	} else if (kind == ControlKind.Toolbar) {
+		fill = fill || colors.of(Ink.Elevated);
+	} else if (kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+		fill = fill || colors.of(Ink.Elevated);
+		line = line || colors.of(Ink.Border);
+		width = Math.max(1.0, width);
+		radius = radius > 0.0 ? radius : LAYER_RADIUS;
+	} else if (kind == ControlKind.Row && !isLoneButton(tree, node)) {
+		// Each row of a form is a card, as in the settings of Windows. A button there without a text beside it stands by itself.
+		fill = fill || colors.of(Ink.Elevated);
+		line = line || colors.of(Ink.Border);
+		width = Math.max(1.0, width);
+		radius = CARD_RADIUS;
+	}
+	return BoxLook(fill, line, line == null ? 0.0 : width, radius);
+}

@@ -1,0 +1,340 @@
+//! WinUIViews: makes the elements of WinUI 3 and sets what they have in common: their places, colors and fonts.
+//!
+//! It knows nothing of the view tree. WinUI gives some types the names that the standard library has for its own, such as `Color`, `Image`
+//! and `Point`, so those are used only here, and the modules of the backend pass numbers.
+
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.{RawWin32, RawWinUI};
+import Library.UI.WinUI.{Classes, Raw};
+
+const string XAML_NAMES = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+/// How many colors keep a brush. An animation can go through many more.
+const i64 MOST_BRUSHES = 256;
+/// How far a popover stands above the window, for its shadow.
+const f32 POPOVER_HEIGHT = 32.0;
+
+/// What makes elements. The library of a class is loaded with its first factory, so an app makes one of these before its first window.
+class WinUIViews {
+	private const CanvasStatics canvases = CanvasStatics();
+	private const BorderStatics borders = BorderStatics();
+	private const StackPanelStatics stacks = StackPanelStatics();
+	private const TextBlockStatics texts = TextBlockStatics();
+	private const ButtonStatics buttons = ButtonStatics();
+	private const ToggleSwitchStatics switches = ToggleSwitchStatics();
+	private const TextBoxStatics fields = TextBoxStatics();
+	private const SliderStatics sliders = SliderStatics();
+	private const ComboBoxStatics pickers = ComboBoxStatics();
+	private const SelectorBarStatics segments = SelectorBarStatics();
+	private const SelectorBarItemStatics segmentItems = SelectorBarItemStatics();
+	private const ProgressBarStatics levels = ProgressBarStatics();
+	private const ScrollViewerStatics scrollers = ScrollViewerStatics();
+	private const ImageStatics images = ImageStatics();
+	private const WriteableBitmapStatics bitmaps = WriteableBitmapStatics();
+	private const FontIconStatics icons = FontIconStatics();
+	private const SolidColorBrushStatics colors = SolidColorBrushStatics();
+	private const ThemeShadowStatics shadows = ThemeShadowStatics();
+	private const WindowStatics windows = WindowStatics();
+	private const XamlReaderStatics reader = XamlReaderStatics();
+	private const PropertyValueStatics values = PropertyValueStatics();
+	private const AutomationPropertiesStatics names = AutomationPropertiesStatics();
+	private const VisualTreeHelperStatics parts = VisualTreeHelperStatics();
+	private const Map<u32, SolidColorBrush> brushes = {};
+	private const Map<string, FontFamily> families = {};
+
+	WinUIViews() {}
+
+	/// Lets go of what it keeps, before WinUI ends.
+	@noThrow void forget() {
+		try {
+			self.brushes.clear();
+			self.families.clear();
+		} catch (IError ignored) {}
+	}
+
+	Window window() {
+		return self.windows.make();
+	}
+
+	/// A view that puts each view in it where that wants to be, and cuts none of them off.
+	Canvas canvas() {
+		return self.canvases.make();
+	}
+
+	Border border() {
+		Border made = self.borders.make();
+		made.isHitTestVisible = false;
+		return made;
+	}
+
+	TextBlock text() {
+		TextBlock made = self.texts.make();
+		made.isTextScaleFactorEnabled = false;
+		made.lineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+		return made;
+	}
+
+	Button button() {
+		Button made = self.buttons.make();
+		self.fit(made);
+		return made;
+	}
+
+	ToggleSwitch toggle() {
+		ToggleSwitch made = self.switches.make();
+		self.fit(made);
+		// The label is beside it already.
+		made.onContent = null;
+		made.offContent = null;
+		return made;
+	}
+
+	TextBox field() {
+		TextBox made = self.fields.make();
+		self.fit(made);
+		return made;
+	}
+
+	Slider slider() {
+		Slider made = self.sliders.make();
+		self.fit(made);
+		// It would show the number without its unit.
+		made.isThumbToolTipEnabled = false;
+		return made;
+	}
+
+	ComboBox picker() {
+		ComboBox made = self.pickers.make();
+		self.fit(made);
+		return made;
+	}
+
+	SelectorBar segmentBar() {
+		SelectorBar made = self.segments.make();
+		self.fit(made);
+		return made;
+	}
+
+	SelectorBarItem segment(string name) {
+		SelectorBarItem made = self.segmentItems.make();
+		made.text = name;
+		return made;
+	}
+
+	ProgressBar level() {
+		ProgressBar made = self.levels.make();
+		self.fit(made);
+		return made;
+	}
+
+	/// Makes a control as large as it's told, with texts as large as the backend gives them.
+	private void fit(Control control) {
+		control.minWidth = 0.0;
+		control.minHeight = 0.0;
+		control.isTextScaleFactorEnabled = false;
+	}
+
+	/// A scroll view with `document` in it.
+	ScrollViewer scroller(Canvas document) {
+		ScrollViewer made = self.scrollers.make();
+		document.horizontalAlignment = HorizontalAlignment.Left;
+		document.verticalAlignment = VerticalAlignment.Top;
+		made.isTabStop = false;
+		made.content = document;
+		return made;
+	}
+
+	Image image() {
+		Image made = self.images.make();
+		made.stretch = Stretch.Fill;
+		return made;
+	}
+
+	/// Says in which directions `view` scrolls.
+	void setDirections(ScrollViewer view, bool isAcross, bool isDown) {
+		view.horizontalScrollMode = isAcross ? ScrollMode.Enabled : ScrollMode.Disabled;
+		view.verticalScrollMode = isDown ? ScrollMode.Enabled : ScrollMode.Disabled;
+		view.horizontalScrollBarVisibility = isAcross ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+		view.verticalScrollBarVisibility = isDown ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+	}
+
+	/// Shows `pixels` in `image`: `width` by `height` of them, each as blue, green, red and an alpha that they are multiplied by.
+	void setPixels(Image image, i64 width, i64 height, const MemoryRange<u8> pixels) {
+		WriteableBitmap? shown = writeableBitmapOf(self.bitmaps.createInstanceWithDimensions(i32(width), i32(height))?.object);
+		BufferInterface? buffer = shown == null ? null : shown.pixelBuffer;
+		if (shown == null || buffer == null) {
+			throw StateError("WinUI made no picture");
+		}
+		IWinRT_BufferByteAccess_Buffer(asBufferByteAccess(buffer.object)).writeBytesAt(0, pixels);
+		shown.invalidate();
+		image.source = shown;
+	}
+
+	/// The brush for a color, which has its alpha in the highest byte and then red, green and blue.
+	Brush brushOf(u32 color) {
+		SolidColorBrush? known = self.brushes[color];
+		if (known != null) {
+			return known;
+		}
+		if (self.brushes.size >= MOST_BRUSHES) {
+			self.brushes.clear();
+		}
+		SolidColorBrush made = self.colors.make();
+		made.color = Color(u8(color >> 24), u8(color >> 16 & 0xFF), u8(color >> 8 & 0xFF), u8(color & 0xFF));
+		self.brushes[color] = made;
+		return made;
+	}
+
+	/// A font by its name. WinUI makes one from a text only for a program that extends the class, or for the reader of XAML.
+	private FontFamily? familyOf(string name) {
+		FontFamily? known = self.families[name];
+		if (known != null) {
+			return known;
+		}
+		TextBlock? sample = textBlockOf(self.reader.load(f"<TextBlock xmlns='{XAML_NAMES}' FontFamily='{name}'/>")?.object);
+		FontFamily? made = sample == null ? null : sample.fontFamily;
+		if (made != null) {
+			self.families[name] = made;
+		}
+		return made;
+	}
+
+	void setFont(TextBlock text, string family, f64 size, i32 weight, f64 lineHeight) {
+		text.fontFamily = self.familyOf(family);
+		text.fontSize = size;
+		text.fontWeight = FontWeight(u16(weight));
+		text.lineHeight = lineHeight;
+	}
+
+	void setControlFont(Control control, string family, f64 size, i32 weight) {
+		control.fontFamily = self.familyOf(family);
+		control.fontSize = size;
+		control.fontWeight = FontWeight(u16(weight));
+	}
+
+	/// Gives a button its text, its symbol, or both.
+	void setContent(Button button, string text, string symbol, string symbolFont, f64 size) {
+		if (symbol.isEmpty) {
+			button.content = self.values.createString(text);
+			return;
+		}
+		FontIcon icon = self.icon(symbol, symbolFont, size + 2.0);
+		if (text.isEmpty) {
+			button.content = icon;
+			return;
+		}
+		StackPanel both = self.stacks.make();
+		both.orientation = Orientation.Horizontal;
+		both.spacing = 8.0;
+		TextBlock beside = self.texts.make();
+		beside.text = text;
+		beside.isTextScaleFactorEnabled = false;
+		both.children?.append(icon);
+		both.children?.append(beside);
+		button.content = both;
+	}
+
+	/// A character of a font for symbols.
+	FontIcon icon(string symbol, string symbolFont, f64 size) {
+		FontIcon made = self.icons.make();
+		made.fontFamily = self.familyOf(symbolFont);
+		made.glyph = symbol;
+		made.fontSize = size;
+		made.isHitTestVisible = false;
+		return made;
+	}
+
+	void addOption(ComboBox picker, string name) {
+		picker.items?.append(self.values.createString(name));
+	}
+
+	void setName(UIElement view, string name) {
+		self.names.setName(view, name);
+	}
+
+	void setPadding(Control control, f64 left, f64 top, f64 right, f64 bottom) {
+		control.padding = Thickness(left, top, right, bottom);
+	}
+
+	/// Puts `view` at a point of the canvas that it is in.
+	void move(UIElement view, f64 x, f64 y) {
+		self.canvases.setLeft(view, x);
+		self.canvases.setTop(view, y);
+	}
+
+	void setOrder(UIElement view, i32 order) {
+		self.canvases.setZIndex(view, order);
+	}
+
+	/// Colors a box. A color without an alpha isn't seen.
+	void dress(Border box, u32 fill, u32 line, f64 width, f64 radius) {
+		box.background = fill >> 24 == 0 ? null : self.brushOf(fill);
+		box.borderBrush = line >> 24 == 0 ? null : self.brushOf(line);
+		box.borderThickness = Thickness(width, width, width, width);
+		box.cornerRadius = CornerRadius(radius, radius, radius, radius);
+	}
+
+	/// Has `view` throw a shadow on what is below it.
+	void raise(UIElement view) {
+		view.shadow = self.shadows.make();
+		view.translation = Vector3(0.0, 0.0, POPOVER_HEIGHT);
+	}
+
+	/// The knobs of a slider, one for each direction in which it can lie.
+	Vector<Thumb> knobsOf(DependencyObject view) {
+		Vector<Thumb> found = [];
+		self.addKnobs(view, found);
+		return found;
+	}
+
+	private void addKnobs(DependencyObject view, Vector<Thumb> found) {
+		for (i32 i = 0; i < self.parts.getChildrenCount(view); i += 1) {
+			DependencyObject? part = self.parts.getChild(view, i);
+			if (part == null) {
+				continue;
+			}
+			Thumb? knob = part.runtimeClass == "Microsoft.UI.Xaml.Controls.Primitives.Thumb" ? thumbOf(part.object) : null;
+			if (knob != null) {
+				found.push(knob);
+			} else {
+				self.addKnobs(part, found);
+			}
+		}
+	}
+}
+
+/// Whether an element has a pointer that is pressed.
+bool hasPointer(UIElement view) {
+	return (view.pointerCaptures.size || 0) > 0;
+}
+
+/// The window of Windows that has the content of `window`.
+HWND handleOf(Window window) {
+	return IWinRT_WindowNative_get_WindowHandle(asWindowNative(window.object));
+}
+
+/// Makes the content of `window` so many pixels large.
+void resizeContent(AppWindow window, i32 width, i32 height) {
+	window.resizeClient(SizeInt32(width, height));
+}
+
+/// Where the pointer is in `root`, and when the event came, in millionths of a second.
+(f64, f64, i64) placeOfPointer(PointerPoint point) {
+	Point at = point.position;
+	return (f64(at.X), f64(at.Y), i64(point.timestamp));
+}
+
+/// Where a menu was asked for in `root`. The last value is false when a key has asked.
+(f64, f64, bool) placeOfRequest(ContextRequestedEventArgs request, UIElement root) {
+	var (at, isKnown) = request.tryGetPosition(root);
+	return (f64(at.X), f64(at.Y), isKnown);
+}
+
+/// Opens `menu` at a point of `root`.
+void openAt(MenuFlyout menu, UIElement root, f64 x, f64 y) {
+	menu.showAt(root, Point(f32(x), f32(y)));
+}
+
+/// The number of a key as Windows has it, and whether it isn't in the main block.
+(u64, bool) numberOfKey(KeyRoutedEventArgs event) {
+	return (u64(i32(event.key)), event.keyStatus.IsExtendedKey);
+}

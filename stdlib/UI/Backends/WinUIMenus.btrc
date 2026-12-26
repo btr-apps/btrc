@@ -1,0 +1,71 @@
+//! WinUIMenus: shows the menus of the app as WinUI does.
+
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.{Win32Menus, WinUIViews};
+import Library.UI.Input.Keymap;
+import Library.UI.Services.UIServices;
+import Library.UI.WinUI.Classes;
+
+/// Makes the menus that open at a view.
+class WinUIMenus {
+	private const MenuFlyoutStatics menus = MenuFlyoutStatics();
+	private const MenuFlyoutItemStatics rows = MenuFlyoutItemStatics();
+	private const ToggleMenuFlyoutItemStatics markedRows = ToggleMenuFlyoutItemStatics();
+	private const MenuFlyoutSubItemStatics submenus = MenuFlyoutSubItemStatics();
+	private const MenuFlyoutSeparatorStatics lines = MenuFlyoutSeparatorStatics();
+
+	WinUIMenus() {}
+
+	/// Opens `menu` at a point of `root`. False if it has no rows now.
+	bool open(Win32MenuPeer menu, UIElement root, f64 x, f64 y, @ui Function<void(IError)> onError) {
+		MenuFlyout shown = self.menus.make();
+		VectorOfMenuFlyoutItemBase? rows = shown.items;
+		if (rows == null || !self.fill(rows, menu, onError)) {
+			return false;
+		}
+		openAt(shown, root, x, y);
+		return true;
+	}
+
+	private bool fill(VectorOfMenuFlyoutItemBase into, Win32MenuPeer menu, @ui Function<void(IError)> onError) {
+		menu.prepare();
+		for entry in menu.entries {
+			Win32MenuPeer? inner = entry.submenu as Win32MenuPeer?;
+			if (entry.isLine) {
+				into.append(self.lines.make());
+			} else if (inner != null) {
+				MenuFlyoutSubItem row = self.submenus.make();
+				row.text = entry.label;
+				VectorOfMenuFlyoutItemBase? rows = row.items;
+				row.isEnabled = rows != null && self.fill(rows, inner, onError);
+				into.append(row);
+			} else {
+				into.append(self.rowFor(menu, entry, onError));
+			}
+		}
+		return !menu.entries.isEmpty;
+	}
+
+	private MenuFlyoutItem rowFor(Win32MenuPeer menu, MenuEntry entry, @ui Function<void(IError)> onError) {
+		var (canRun, isOn) = menu.stateOfRow(entry.name);
+		MenuFlyoutItem row = self.rows.make();
+		if (isOn) {
+			ToggleMenuFlyoutItem marked = self.markedRows.make();
+			marked.isChecked = true;
+			row = marked;
+		}
+		KeyChord? keys = entry.shortcut.isEmpty ? null : KeyChord.parse(entry.shortcut);
+		string name = entry.name;
+		row.text = entry.label;
+		row.isEnabled = canRun;
+		row.keyboardAcceleratorTextOverride = keys == null ? "" : keys.format(false);
+		row.onClick((RuntimeObject? _sender, RoutedEventArgs? _event) => {
+			try {
+				menu.choose(name);
+			} catch (IError error) {
+				onError(error);
+			}
+		});
+		return row;
+	}
+}

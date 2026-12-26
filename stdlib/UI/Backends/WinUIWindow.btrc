@@ -1,0 +1,175 @@
+//! WinUIWindow: a window of WinUI 3 that a `WinUIBackend` fills, and what the display can do that it is on.
+
+import Library.Geometry.{Point, Rect};
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.{Win32Capture, Win32Constants, Win32Window, WinUIViews};
+import Library.UI.FrameBuffer;
+import Library.UI.RawWin32;
+import Library.UI.ThemeCatalog;
+import Library.UI.WinUI.Classes;
+
+/// Whoever makes it closes it.
+class WinUIWindow {
+	private Window? native;
+	private Canvas? content;
+	/// The window as Windows knows it.
+	private const HWND handle;
+	private const bool isInBackground = worksInBackground();
+	/// The window has another size, another display or another place.
+	@ui Function<void(bool)>? onChanged = null;
+	/// The person or the app has closed it.
+	@ui Function<void()>? onLeft = null;
+	/// Whether the window is gone, or is asked to go, so that only `close` is left to do.
+	bool isLeft { get; private set; } = false;
+	/// Whether WinUI has ended it.
+	bool isClosed { get; private set; } = false;
+
+	/// Makes a window whose content is `width` by `height` points large. `show` puts it on the display.
+	WinUIWindow(WinUIViews views, string title, f64 width, f64 height) {
+		Window native = views.window();
+		Canvas content = views.canvas();
+		// So that the keys have a place to go when no control has them.
+		content.isTabStop = true;
+		content.useSystemFocusVisuals = false;
+		native.title = title.replace("\0", "");
+		native.content = content;
+		self.native = native;
+		self.content = content;
+		self.handle = handleOf(native);
+		AppWindow? frame = native.appWindow;
+		AppWindowTitleBar? bar = frame.titleBar;
+		if (bar != null) {
+			// A program has no sign of its own yet, and WinUI would show that of any program.
+			bar.iconShowOptions = IconShowOptions.HideIconAndSystemMenu;
+		}
+		native.onSizeChanged((RuntimeObject? _sender, WindowSizeChangedEventArgs? _event) => {
+			@weak(self)?.tell(true);
+		});
+		frame?.onChanged((AppWindow? _sender, AppWindowChangedEventArgs? _event) => {
+			@weak(self)?.tell(false);
+		});
+		native.onClosed((RuntimeObject? _sender, WindowEventArgs? _event) => {
+			@weak(self)?.end();
+		});
+		self.setContentSize(width, height);
+	}
+
+	private void tell(bool isResized) {
+		@ui Function<void(bool)>? onChanged = self.onChanged;
+		if (onChanged != null && !self.isClosed) {
+			onChanged(isResized);
+		}
+	}
+
+	private void end() {
+		self.isClosed = true;
+		self.leave();
+	}
+
+	/// Has the app close the window once it's done with what it does now.
+	void leave() {
+		bool isNew = !self.isLeft;
+		self.isLeft = true;
+		@ui Function<void()>? onLeft = self.onLeft;
+		if (isNew && onLeft != null) {
+			onLeft();
+		}
+	}
+
+	/// The view that has all others of the window in it.
+	Canvas root {
+		get {
+			Canvas? content = self.content;
+			if (content == null) {
+				throw StateError("WinUIWindow is closed");
+			}
+			return content;
+		}
+	}
+
+	f64 scale { get => scaleOf(self.handle); }
+
+	/// How many pictures a second its display shows, or null if Windows doesn't say.
+	f64? refreshRate { get => refreshRateOf(self.handle); }
+
+	bool isMinimized { get => !self.isClosed && IsIconic(self.handle) != 0; }
+
+	/// The size of its content, in points.
+	Size contentSize {
+		get {
+			RECT size = GetClientRect(self.handle);
+			f64 scale = self.scale;
+			return Size(f64(size.right) / scale, f64(size.bottom) / scale);
+		}
+	}
+
+	void setContentSize(f64 width, f64 height) {
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"the content of a window has to be 1 to {UI_MAX_SURFACE_DIM} points large");
+		}
+		AppWindow? frame = self.native.appWindow;
+		if (frame != null) {
+			resizeContent(frame, i32(Math.round(width * self.scale)), i32(Math.round(height * self.scale)));
+		}
+	}
+
+	/// Shows the window in front and gives it the keys. With `BTRC_GUI_BACKGROUND=1` it goes behind the others.
+	void show() {
+		self.native?.activate();
+		if (self.isInBackground) {
+			SetWindowPos(self.handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+		}
+	}
+
+	void setTitle(string title) {
+		Window? native = self.native;
+		if (native != null) {
+			native.title = title.replace("\0", "");
+		}
+	}
+
+	/// Shows the title bar and the controls of WinUI for `theme`. In a high contrast WinUI takes the person's own colors.
+	void setThemeMode(ThemeMode theme) {
+		bool isLight = theme == ThemeMode.Light;
+		bool isOfPerson = theme == ThemeMode.HighContrast;
+		self.root.requestedTheme = isOfPerson ? ElementTheme.Default : (isLight ? ElementTheme.Light : ElementTheme.Dark);
+		AppWindowTitleBar? bar = self.native.appWindow.titleBar;
+		if (bar != null) {
+			bar.preferredTheme = isOfPerson ? TitleBarTheme.UseDefaultAppMode : (isLight ? TitleBarTheme.Light : TitleBarTheme.Dark);
+		}
+	}
+
+	/// Draws the content as it is on the display into `into`, also when other windows are over it.
+	void capture(FrameBuffer into) {
+		RECT size = GetClientRect(self.handle);
+		if (size.right < 1 || size.bottom < 1) {
+			throw StateError("a window that is as small as possible has nothing to capture");
+		}
+		into.resize(i64(size.right), i64(size.bottom), self.scale);
+		Win32Sheet sheet = Win32Sheet(i64(size.right), i64(size.bottom));
+		try {
+			if (PrintWindow(self.handle, sheet.context, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0) {
+				throw PlatformError("PrintWindow", -1);
+			}
+			sheet.copyTo(into, 0, 0);
+		} finally {
+			sheet.end();
+		}
+	}
+
+	/// Ends the window and lets go of its views.
+	@noThrow void close() {
+		Window? native = self.native;
+		self.native = null;
+		self.onChanged = null;
+		self.onLeft = null;
+		self.isLeft = true;
+		try {
+			if (native != null && !self.isClosed) {
+				native.close();
+			}
+		} catch (IError ignored) {}
+		self.isClosed = true;
+		self.content = null;
+	}
+}

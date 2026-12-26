@@ -1,0 +1,52 @@
+//! WinUIPictures: draws the pictures, symbols and canvases of a window with Direct2D, for WinUI to show.
+//!
+//! WinUI has no element that a program draws into with a painter. So each is drawn into memory, over the color that is behind it, by the same
+//! code that draws it for the Win32 controls.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{Win32Capture, Win32Drawing, Win32Look, Win32Palette, Win32Program, Win32Text};
+import Library.UI.FrameBuffer;
+import Library.UI.RawWin32;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+class WinUIPictures {
+	private const Win32Look look;
+	private const Win32ControlCanvas canvas;
+	private const FrameBuffer drawn = FrameBuffer();
+
+	WinUIPictures(Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
+		self.look = Win32Look(texts, program.fonts, colors);
+		self.canvas = Win32ControlCanvas(program.drawing);
+	}
+
+	@noThrow void forget(Handle<View> node) {
+		self.look.forget(node);
+	}
+
+	/// The pixels of `node`, which is `width` by `height` of them large: blue, green, red and an alpha that hides what is behind.
+	MemoryRange<u8> draw(ViewTree tree, Handle<View> node, i64 width, i64 height, f64 scale) {
+		Win32Sheet sheet = Win32Sheet(width, height);
+		try {
+			Win32Painter painter = self.canvas.begin(sheet.context.rawAddress(), i32(width), i32(height), scale);
+			try {
+				painter.clear(self.look.groundOf(tree, node));
+				self.look.drawNode(painter, tree, node, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale));
+			} finally {
+				self.canvas.end();
+			}
+			self.drawn.resize(width, height, scale);
+			sheet.copyTo(self.drawn, 0, 0);
+		} finally {
+			sheet.end();
+		}
+		MemoryRange<u8> pixels = self.drawn.pixels();
+		for (i64 at = 0; at < pixels.length; at += 4) {
+			u8 red = pixels[at];
+			pixels[at] = pixels[at + 2];
+			pixels[at + 2] = red;
+		}
+		return pixels;
+	}
+}

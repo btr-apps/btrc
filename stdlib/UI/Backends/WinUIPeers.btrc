@@ -1,0 +1,143 @@
+//! WinUIPeers: what the WinUI backend keeps for each node: its element, and where that is.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.WinUIViews;
+import Library.UI.ControlCatalog;
+import Library.UI.Services.Menu;
+import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+import Library.UI.WinUI.Classes;
+
+/// How long the content of a scroll view of WinUI is at most. XAML has places as numbers with 24 bits.
+const f64 LONGEST_CONTENT = 500000.0;
+
+/// The scroll view of a node, and what it shows.
+class WinUIScroll {
+	const ScrollViewer view;
+	const Canvas document;
+	const ScrollAxis across = ScrollAxis(LONGEST_CONTENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_CONTENT);
+	/// Where WinUI had it last, or where it goes.
+	f64 knownX = 0.0;
+	f64 knownY = 0.0;
+	/// The nodes in it, which stay at their places in the document while it scrolls.
+	const Vector<Handle<View>> children = [];
+
+	WinUIScroll(ScrollViewer view, Canvas document) {
+		self.view = view;
+		self.document = document;
+	}
+}
+
+class WinUIPeer {
+	const ControlKind kind;
+	/// The control, the text or the picture of the node, or the canvas with the views in it.
+	const FrameworkElement core;
+	/// What stands for the node in the view around it: `core`, or a canvas with it and what belongs to it.
+	FrameworkElement view;
+	/// Where the views of other nodes in it are. A control has none.
+	const UIElementCollection? inside;
+	const WinUIScroll? scroll;
+	/// The box behind it, once it has a color or a border.
+	Border? box = null;
+	/// The sign in front of a search field.
+	FontIcon? sign = null;
+	/// What is behind a dialog and takes the presses there.
+	Canvas? shield = null;
+	/// The knobs of a slider, once WinUI has made them.
+	Vector<Thumb> knobs = [];
+	/// What a click with the right button opens.
+	KeptMenu? menu = null;
+	Handle<View> parent = Handle();
+	/// Where the layout has put it, in points of the window.
+	Rect rect = Rect();
+	/// Where WinUI has it, in the view around it.
+	Rect frame = Rect(0.0, 0.0, -1.0, -1.0);
+	/// The size of its picture in pixels, once it's drawn.
+	i64 drawnWidth = 0;
+	i64 drawnHeight = 0;
+
+	WinUIPeer(ControlKind kind, FrameworkElement core, UIElementCollection? inside = null, WinUIScroll? scroll = null) {
+		self.kind = kind;
+		self.core = core;
+		self.view = core;
+		self.inside = inside;
+		self.scroll = scroll;
+	}
+
+	/// Whether it's a popover or a dialog, which is over all other views of the window.
+	bool isLayer { get => self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
+
+	/// Whether it's drawn by the program, pixel by pixel.
+	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
+
+	/// Puts a canvas around it, so that a box or a sign can stand beside it. Its place among the other views stays.
+	Canvas wrap(WinUIViews views, UIElementCollection? around) {
+		Canvas? known = self.view === self.core ? null : self.view as Canvas?;
+		if (known != null) {
+			return known;
+		}
+		Canvas made = views.canvas();
+		if (around != null) {
+			var (index, isThere) = around.indexOf(self.core);
+			if (isThere) {
+				around.removeAt(index);
+				around.insertAt(index, made);
+			}
+		}
+		made.children?.append(self.core);
+		made.opacity = self.core.opacity;
+		made.visibility = self.core.visibility;
+		self.core.opacity = 1.0;
+		self.core.visibility = Visibility.Visible;
+		self.view = made;
+		self.frame = Rect(0.0, 0.0, -1.0, -1.0);
+		return made;
+	}
+}
+
+@realtime bool isWinUIField(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether WinUI has a control for `kind` that a person uses.
+@realtime bool isWinUIControl(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Button, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Makes the element for a node.
+WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Label:
+			return WinUIPeer(kind, views.text());
+		case ControlKind.Button:
+			return WinUIPeer(kind, views.button());
+		case ControlKind.Switch:
+			return WinUIPeer(kind, views.toggle());
+		case ControlKind.TextField, ControlKind.SearchField:
+			return WinUIPeer(kind, views.field());
+		case ControlKind.Slider:
+			return WinUIPeer(kind, views.slider());
+		case ControlKind.Picker:
+			return WinUIPeer(kind, views.picker());
+		case ControlKind.SegmentedControl:
+			return WinUIPeer(kind, views.segmentBar());
+		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			return WinUIPeer(kind, views.level());
+		case ControlKind.Image, ControlKind.Canvas:
+			return WinUIPeer(kind, views.image());
+		case ControlKind.Viewport:
+			Canvas document = views.canvas();
+			ScrollViewer view = views.scroller(document);
+			return WinUIPeer(kind, view, document.children, WinUIScroll(view, document));
+		default:
+			Canvas canvas = views.canvas();
+			return WinUIPeer(kind, canvas, canvas.children);
+	}
+}
