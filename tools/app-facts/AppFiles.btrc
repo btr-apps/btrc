@@ -38,7 +38,7 @@ Vector<AppFile> filesOf(string package, Vector<string> named) {
 			continue;
 		}
 		for entry in Directory.walk(source) {
-			if (entry.isFile) {
+			if (entry.isFile || entry.isSymlink && File.exists(entry.path) && File.info(entry.path).isFile) {
 				files.push(AppFile(Path.relativeTo(entry.path, package).replace("\\", "/"), entry.path));
 			}
 		}

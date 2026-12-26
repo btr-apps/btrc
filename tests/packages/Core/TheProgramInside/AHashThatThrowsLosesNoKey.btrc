@@ -1,0 +1,102 @@
+//! Moved from test_core_maps.TheProgramInside.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+/// Which call of `hashCode` throws, counted from 1.
+class Hash { public static i64 calls = 0; public static i64 throwsAt = 0; public static i64 thrown = 0; }
+
+class Key implements IHashable {
+	public i64 id;
+	public i64 salt = 0;
+	public Key(i64 id) { self.id = id; }
+	public u64 hashCode() {
+		Hash.calls += 1;
+		if (Hash.calls == Hash.throwsAt) { throw StateError("no hash"); }
+		return u64(self.id + self.salt);
+	}
+	public bool operator ==(Key other) { return self.id == other.id; }
+}
+
+/// Adds a key to `count` others while the hash throws at each call in turn. Then all of them are there.
+i64 play(i64 count, Function<(Function<void(Key)>, Function<bool(Key)>)()> make) {
+	i64 wrong = 0;
+	for (i64 at = 1; at < 40; at += 1) {
+		var (add, has) = make();
+		for (i64 id = 0; id < count; id += 1) { add(Key(id)); }
+		Hash.calls = 0;
+		Hash.throwsAt = at;
+		bool hasThrown = false;
+		try {
+			add(Key(count));
+		} catch (StateError error) {
+			hasThrown = true;
+		}
+		Hash.throwsAt = 0;
+		for (i64 id = 0; id < count; id += 1) { if (!has(Key(id))) { wrong += 1; } }
+		if (has(Key(count)) == hasThrown) { wrong += 1; }
+		add(Key(count));
+		for (i64 id = 0; id <= count; id += 1) { if (!has(Key(id))) { wrong += 1; } }
+		if (!hasThrown) { break; }
+		Hash.thrown += 1;
+	}
+	return wrong;
+}
+
+void run() {
+	i64 wrong = 0;
+	for (i64 count = 0; count < 30; count += 1) {
+		wrong += play(count, () => {
+			Map<Key, i64> map = {};
+			return ((Key key) => { map[key] = key.id; }, (Key key) => map[key] == key.id);
+		});
+		wrong += play(count, () => {
+			Set<Key> set = Set<Key>();
+			return ((Key key) => { set.add(key); }, (Key key) => set.has(key));
+		});
+		wrong += play(count, () => {
+			WeightedCache<Key, i64> cache = WeightedCache<Key, i64>(100);
+			return ((Key key) => { cache.put(key, key.id); }, (Key key) => cache.peek(key) == key.id);
+		});
+	}
+	Console.print(f"thrown {Hash.thrown > 90}, wrong {wrong}");
+}
+
+@test void aHashThatThrowsLosesNoKey() {
+	Test.prints(["thrown true, wrong 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

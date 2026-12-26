@@ -1,0 +1,4 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "AudioTests"
+stdlib = ["Library.Audio", "Library.Audio.Devices", "Library.Core", "Library.System", "Library.Testing"]

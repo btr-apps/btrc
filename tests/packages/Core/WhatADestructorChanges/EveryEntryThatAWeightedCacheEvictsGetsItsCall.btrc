@@ -1,0 +1,69 @@
+//! Moved from test_core_containers.WhatADestructorChanges.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void run() {
+	WeightedCache<string, i64> cache = WeightedCache<string, i64>(3, (string key, i64 value) => {
+		Console.print(f"evict {key}");
+		if (value > 0) {
+			throw StateError(key);
+		}
+	});
+	cache.put("a", 1);
+	cache.put("b", 0);
+	cache.put("c", 1);
+	try {
+		cache.put("d", 0, 3);
+	} catch (StateError error) {
+		Console.print(f"error {error.message()}");
+	}
+	Console.print(f"{cache.length} {cache.totalWeight}");
+	cache.onEvict = (string key, i64 value) => {
+		Console.print(f"evict {key}");
+		cache.clear();
+	};
+	cache.put("e", 0, 3);
+	Console.print(f"{cache.length} {cache.totalWeight}");
+	cache.onEvict = null;
+}
+
+/// An owner frees a slot in that call, so an error in one call may not cost the others theirs.
+@test void everyEntryThatAWeightedCacheEvictsGetsItsCall() {
+	Test.prints(["evict a", "evict b", "evict c", "error a", "1 3", "evict d", "0 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

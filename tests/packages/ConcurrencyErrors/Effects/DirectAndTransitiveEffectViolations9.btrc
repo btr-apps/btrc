@@ -1,0 +1,11 @@
+//! Moved from test_effects.Effects.
+
+@dsp
+void bad() {
+	throw Error("x"); // 2: error E0136: '@raise' has effect 'throws', forbidden here (throws)
+}
+
+/// @dsp: direct throw, constructor (allocates).
+void directAndTransitiveEffectViolations9() {
+	bad();
+}

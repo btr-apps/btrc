@@ -1,0 +1,127 @@
+//! Moved from test_scripting_memory.ScriptMemory.
+
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	} catch (ScriptSandboxError e) {
+		return f"denied: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+/// Default permissions with every host function in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+string ringSource() { return "fn ring(n) { let first = {name: 0}; let last = first; for (let i = 1; i < n; i += 1) { let m = {name: i, back: last}; last.next = m; last = m; } last.next = first; first.back = last; return first; } fn churn(n) { for (let i = 0; i < n; i += 1) { ring(4); } return n; } "; }
+
+ScriptEngine engineOf(i64 items) {
+	ScriptPermissions permissions = granting(["keep", "close"]);
+	permissions.maxInstructions = 100000000;
+	permissions.maxMemoryItems = items;
+	return ScriptEngine(permissions);
+}
+
+void closeEmpty(ScriptEngine engine) {
+	engine.close();
+	if (engine.memoryItemsUsed != 0) {
+		throw StateError(f"close left {engine.memoryItemsUsed} memory items in use");
+	}
+}
+
+/// Let the script read a text so the collector has a slot to look for in the host's list.
+void keepForSearch(ScriptEngine engine, Vector<ScriptValue> list) {
+	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	if (!list.isEmpty) {
+		list[0] = ScriptValue.ofText("first");
+		engine.eval("numbers[0]");
+	}
+}
+
+/// The names of a ring of maps from `first` on, until it comes back to it.
+string around(ScriptValue first) {
+	StringBuilder names = StringBuilder();
+	ScriptValue at = first;
+	for (i64 i = 0; i < 20; i += 1) {
+		names.append((at.asMap()["name"] || ScriptValue.ofNull()).toString());
+		at = at.asMap()["next"] || ScriptValue.ofNull();
+		if (at.asMap() === first.asMap()) {
+			return names.toString();
+		}
+	}
+	return names.toString() + " and no end";
+}
+
+ScriptPermissions limits(i64 instructions, i64 items) {
+	ScriptPermissions permissions = ScriptPermissions();
+	permissions.maxInstructions = instructions;
+	permissions.maxMemoryItems = items;
+	return permissions;
+}
+
+/// Calls `frame` many times, and says how many worked, or which was the first that didn't.
+string calls(ScriptEngine engine, i64 count, i64 expected) {
+	for (i64 i = 0; i < count; i += 1) {
+		try {
+			i64 result = engine.call("frame", [ScriptValue.ofInt(i)]).asInt();
+			if (result != expected) { return f"call {i} gave {result}"; }
+		} catch (ScriptError e) {
+			return f"{i} calls, then {e.message()}";
+		}
+	}
+	return f"all {count} calls";
+}
+
+void test() {
+	// Everything stays in use, and there is room for it.
+	ScriptEngine growing = ScriptEngine(limits(1000, 1000000));
+	growing.eval("let world = []; fn frame(t) { for (let i = 0; i < 10; i += 1) { push(world, {id: i}); } return 1; }");
+	Console.print(calls(growing, 1500, 1));
+
+	// A scan would cost more than a call may use. The host's numbers have no script references.
+	Vector<ScriptValue> numbers = [];
+	for (i64 i = 0; i < 400000; i += 1) { numbers.push(ScriptValue.ofInt(i)); }
+	ScriptEngine reading = ScriptEngine(limits(20000, 10000));
+	reading.setGlobal("numbers", ScriptValue.ofList(numbers));
+	reading.eval("fn frame(t) { return len(range(4200)); }");
+	Console.print(calls(reading, 100, 4200));
+
+	// Each call leaves a ring behind. When there is no more room a call has to end the search, or gets on with it at least.
+	ScriptEngine rings = ScriptEngine(limits(1000, 3000));
+	keepForSearch(rings, numbers);
+	rings.eval(ringSource());
+	rings.eval("fn frame(t) { ring(10); return 1; }");
+	i64 worked = 0;
+	i64 stopped = 0;
+	i64 most = 0;
+	for (i64 i = 0; i < 1500; i += 1) {
+		try {
+			rings.call("frame", [ScriptValue.ofInt(i)]);
+			worked += 1;
+			stopped = 0;
+		} catch (ScriptBudgetError e) {
+			stopped += 1;
+			most = Math.max(most, stopped);
+		}
+	}
+	Console.print(worked > 500 && most < 100 ? "goes on" : f"{worked} calls, and {most} in a row stopped");
+}
+
+@test void aSearchThatCostsMoreThanACallMayUseGoesOnInTheNextOne() {
+	Test.prints(["all 1500 calls", "all 100 calls", "goes on"]);
+	spawn(() => { test(); }).join();
+}

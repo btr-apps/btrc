@@ -1,0 +1,15 @@
+//! Vectors.
+
+import Library.Testing.{Expect, Test};
+
+@test void pushesAtTheEnd() {
+	Vector<i64> list = [1, 2];
+	list.push(3);
+	Expect.equalItems(list, [1, 2, 3]);
+}
+
+@test void printsItsItems() {
+	Test.prints(["[1, 2]"]);
+	Vector<i64> list = [1, 2];
+	Console.print(f"{list}");
+}

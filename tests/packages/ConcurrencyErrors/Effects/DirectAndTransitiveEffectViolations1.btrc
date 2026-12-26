@@ -1,0 +1,54 @@
+//! Moved from test_effects.Effects.
+
+@noThrow
+void bad() {
+	throw Error("x"); // 2: error E0136: '@raise' has effect 'throws', forbidden here (throws)
+}
+
+/// @noThrow: direct throw, checked /, narrower catch, throwing field init, destructor throwing.
+void directAndTransitiveEffectViolations1() {
+	bad();
+}
+
+class D {
+	~D() {
+		throw Error("dtor"); // 3: error E0136: '@raise' has effect 'throws', forbidden here (throws)
+	}
+}
+
+void directAndTransitiveEffectViolations5() {
+	D d = D();
+}
+
+interface IRun { i64 go(); }
+
+class Good implements IRun { public i64 go() { return 7; } }
+
+class Bad implements IRun { public i64 go() { throw StateError("no"); } }
+
+@noThrow
+i64 run(IRun r) {
+	return r.go(); // 9: error E0136: 'run' forbids 'throws', reached 'throws' via run > IRun.go > Bad.go
+}
+
+void directAndTransitiveEffectViolations18() {
+	Console.print(run(Good()));
+}
+
+class Base { @noThrow public i64 f() { return 1; } }
+
+class Sub extends Base { public override i64 f() { return 2; } } // 46: error E0137: 'f' must keep effect restriction 'throws' from 'Base'
+
+/// E0137: dropping @noThrow on override.
+void overrideAndInterfaceEffectSubtyping1() {
+	Console.print(i64(1));
+}
+
+interface IFast { @realtime i64 f(); }
+
+class Slow implements IFast { public i64 f() { return 1; } } // 7: error E0137: 'f' must keep effect restriction 'throws' from 'IFast'
+
+/// E0137: class missing interface's @realtime, including via inherited method.
+void overrideAndInterfaceEffectSubtyping3() {
+	Console.print(i64(1));
+}

@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+@inline @gpu(compute) public void badInl() {} // 1: error E0122: '@inline' is for a function or property with a body
+
+void gpuEntryValidationAndBufferRestrictions17() {
+	
+}

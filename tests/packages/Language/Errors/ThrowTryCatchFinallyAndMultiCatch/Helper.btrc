@@ -1,0 +1,23 @@
+public class FileError implements IError {
+	public string path;
+	public FileError(string path) {
+		self.path = path;
+	}
+	@send public string message() {
+		return f"file:{self.path}";
+	}
+}
+
+public i64 failWith(i64 kind) {
+	if (kind == 1) {
+		throw ArithmeticError("bad math");
+	}
+	if (kind == 2) {
+		throw FileError("a.txt");
+	}
+	if (kind == 3) {
+		IError inner = ArithmeticError("root");
+		throw Error("wrapped", inner);
+	}
+	return 42;
+}

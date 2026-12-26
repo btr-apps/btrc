@@ -1,0 +1,6 @@
+//! Moved from test_enums.Enums.
+
+enum ViaOpt { Wrap(ViaOpt? x), End } // 6: error E0134: 'ViaOpt' contains itself by value
+
+void enumErrors14() {
+}
