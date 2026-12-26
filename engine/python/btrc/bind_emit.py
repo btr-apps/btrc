@@ -215,7 +215,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
         lines.extend(body_lines)
     attrs = ((wp("attrRealtime") if fn.realtime else "")
              + (wp("attrUi") if fn.thread == "ui" else "")
-             + (wp("attrBlocking").format(kind=fn.blocking) if fn.blocking else ""))
+             + bshare.waits(surf, fn.blocking))
     body = ("\n".join(lines) + "\n") if lines else ""
     return surf.main("wrapper").format(attrs=attrs, ret_type=ret_type, name=fn.safe_name,
                                        params=", ".join(safe_params), body=body)
@@ -312,14 +312,13 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
             rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
-                waits = surf.part("wrapper", "attrBlocking").format(kind=mod.waits[sym]) if mod.waits.get(sym) else ""
-                blocks.append(waits + ln)
+                blocks.append(bshare.waits(surf, mod.waits.get(sym)) + ln)
                 if rule and rule["role"] not in preludes:
                     preludes.add(rule["role"])
                     hdrs.append(surf.part("module", rule["role"]))
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
-    blocks.extend(bmem.emit_handle_class(surf, h) for h in classes if not h.module)
+    blocks.extend(bmem.emit_handle_class(surf, h, mod.waits.get(h.release)) for h in classes if not h.module)
     blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)

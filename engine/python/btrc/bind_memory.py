@@ -121,8 +121,9 @@ def emit_foreign_views(surf: Surface, used_views: set[str]) -> list[str]:
                                                  bytes=hp("memoryBytes")) for name, methods in views.items()]
 
 
-def emit_handle_class(surf: Surface, h: HandleSpec) -> str:
-    """Emits the safe class of a handle, with the methods that read and write its memory if it has any."""
+def emit_handle_class(surf: Surface, h: HandleSpec, waits: str | None) -> str:
+    """Emits the safe class of a handle, with the methods that read and write its memory if it has any. `waits` is the
+    kind of work that the function which ends it waits for."""
     is_ptr = h.raw_type == surf.part("module", "rawPtr")
     body = surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(
         release_fn=bshare.hlp_name(h.release)) if h.release else ""
@@ -137,7 +138,9 @@ def emit_handle_class(surf: Surface, h: HandleSpec) -> str:
         extra += surf.part("handle", "consumeClosesMethod" if h.closes else "consumeMethod").format(
             raw_type=h.raw_type, name=h.name)
     if h.closes:
-        extra += surf.part("handle", "closeMethod").format(close_body=body or surf.part("handle", "noopRelease"))
+        extra += surf.part("handle", "closeMethod").format(
+            waits=bshare.waits(surf, waits) or surf.part("wrapper", "attrUi"),
+            close_body=body or surf.part("handle", "noopRelease"))
     count, size = (surf.part("handle", k) if h.memory else "" for k in ("memoryCount", "memoryBytes"))
     return surf.main("handle").format(name=h.name, raw_type=h.raw_type, dtor_body=body, extra=extra, count=count,
                                       bytes=size)

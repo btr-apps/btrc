@@ -26,7 +26,7 @@ import os
 import time
 from pathlib import Path
 
-from . import reader, toolchain
+from . import languages, reader, toolchain
 from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
 from .queries import Engine, Peek
@@ -71,6 +71,7 @@ class Run:
                 self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
             self.identify()
             in_a_worker = self.setup()
+            languages.share(self.base)
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
@@ -83,7 +84,7 @@ class Run:
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
-            saved, self.graph = kept(self.state, True, state_key(self.store.root, self.state))
+            saved, self.graph = kept(self.state, True, self.store.root)
             here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
             self.last = saved if here else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
@@ -161,11 +162,9 @@ class Run:
         self.stamps, self.digests, self.canon = {}, {}, {}
         btrds = {path for path in self.inputs.engine if path.endswith(".btrd")}
         self.stamp(self.inputs.engine, btrds)
-        self.identity = key("engine", [[self.inputs.labels[p], self.canon.get(p, self.digests[p])]
-                                       for p in self.inputs.engine])
-        raw = key("btrd", marshal.version,
-                  [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine
-                   if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py", "meta.py")])
+        names = self.inputs.labels()
+        self.identity = key("engine", [[names[p], self.canon.get(p, self.digests[p])] for p in self.inputs.engine])
+        raw = key("btrd", marshal.version, [[names[p], self.digests[p]] for p in self.inputs.engine])
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
                      "store": str(self.store.root), "target": self.target_name, "processor": self.inputs.processor}
 
@@ -239,7 +238,7 @@ class Run:
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
         data = packed(record, (self.engine.graph, self.engine.stale()))
         self.store.write(self.state, data, replace=True)
-        self.store.write(state_key(self.store.root, self.state), digest(data).encode(), replace=True)
+        self.store.write(state_key(self.store.root, data), b"", replace=True)
         if not self.inputs.target:
             self.store.write(os.path.join(self.output, "default-target"), self.target.name.encode(), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)

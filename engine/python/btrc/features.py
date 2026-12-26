@@ -15,6 +15,8 @@ from .reader import LENGTH, Bare, Feature, LanguageError, parse_pattern, part_li
 ACCESS = ("public", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
+UNWRITTEN = frozenset(("self", "virtual", "count", "context", "overload", "defaultValue", "components", "place",
+                       "typeName", "parts", "tests"))  # the annotations of a parameter that no program writes
 
 
 @cache
@@ -121,8 +123,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.precedence = syntax.number("precedence") if syntax else None
     feature.right = syntax is not None and "right" in syntax.words()
     feature.language = language
-    generics = {**language.generic, **language.prelude_generic}
-    if feature.result in generics and feature.of:  # an expression of a generic type: `Optional<T>`
+    if feature.of and (feature.result in language.generic or feature.result in language.prelude_generic):
+        # an expression of a generic type: `Optional<T>`
         feature.result, feature.of = f"{feature.result}<{feature.of}>", None
     if feature.result == "Function":
         if overload is None or syntax is shorthand or feature.parameters:
@@ -181,7 +183,7 @@ def resolve(language, feature: Feature, split, a) -> None:
                                                   len(written) - (1 if feature.variadic else 0))
     names = [parameter.name for parameter in feature.parameters]
     for parameter in feature.parameters:
-        if parameter.kind in generics and parameter.of:
+        if parameter.of and (parameter.kind in language.generic or parameter.kind in language.prelude_generic):
             parameter.kind, parameter.of = f"{parameter.kind}<{parameter.of}>", None
         typed = language.typed(parameter.kind, feature.generics)
         parameter.takes = "code" if parameter.kind in language.kinds else "value" if typed else parameter.kind
@@ -195,8 +197,9 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
     parse_pattern(feature, syntax, names, where)
     feature.repeats |= {index for index, p in enumerate(feature.parameters) if p.has("parts") or p.has("tests")}
-    check_values(language, feature, split, where)
-    check_needs(feature, where)
+    if not language.meta.checked:
+        check_values(language, feature, split, where)
+        check_needs(feature, where)
     if (contextual := feature.annotation("contextual")) is not None:
         feature.contextual = frozenset(contextual.values)
     feature.default_argument, feature.default_value = generated == "defaultArgument", ann("defaultValue") is not None
@@ -207,8 +210,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         feature.setter_for = str(setter.values[0])
         feature.part, feature.part_call = setter.named.get("part"), setter.named.get("around")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
-                         if any(p.has(a) for a in ("self", "virtual", "count", "context", "overload", "defaultValue",
-                                                   "components", "place", "typeName", "parts", "tests"))
+                         if any(each.name in UNWRITTEN for each in p.annotations)
                          or (p.has("binds") and p.takes == "Number")
                          or (p.has("variant") and p.takes == "Number")
                          or (p.has("result") and p.takes == "Variable")
@@ -221,6 +223,9 @@ def resolve(language, feature: Feature, split, a) -> None:
                 raise LanguageError(f"{where}: variadic parameter '{p.name}' must repeat in the pattern")
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
+    # A parameter with a default value names the function that it is a parameter of.
+    feature.calls = tuple(index for index, each in enumerate(feature.parameters) if each.takes == "Function"
+                          and not each.has("declares") and not each.has("defaultValue"))
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), generated == "virtualTable"
     ends = ann("terminates")
     feature.exits = (ends is not None and not ends.values and not ends.named) or ann("exits") is not None

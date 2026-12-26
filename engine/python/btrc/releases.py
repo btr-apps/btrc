@@ -11,21 +11,16 @@ from . import layout
 from .flow_analysis import every, operands, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
-from .reader import PLACE, Feature, Parameter
+from .reader import PLACE, Feature
 from .symbol_table import Local, TypeParameter, Types, UserType, Word, value_parts
-
-
-def calls(parameter: Parameter) -> bool:
-    """Whether a parameter names a function that its feature calls. A parameter with a default value names the
-    function that it is a parameter of."""
-    return parameter.takes == "Function" and not parameter.has("declares") and not parameter.has("defaultValue")
 
 
 def owns(feature: Feature) -> bool:
     """Whether the value of a feature has a reference of its own, as a new object has: the feature
     calls a function for it, has @retains, or keeps the reference that it retains in it."""
     return feature.owns_result or any(
-        each.has("retains") or (calls(each) and each.of == feature.result) for each in feature.parameters)
+        each.has("retains") or (at in feature.calls and each.of == feature.result)
+        for at, each in enumerate(feature.parameters))
 
 
 def counted(types: Types, name: str | None) -> bool:
@@ -126,8 +121,10 @@ def is_place(types: Types, core: Core) -> bool:
 
 def called(core: Core) -> dict:
     """The function that a node calls, if it names one."""
-    return next((value for parameter, value in zip(core.feature.parameters, core.values)
-                 if calls(parameter) and isinstance(value, dict)), {})
+    for index in core.feature.calls:
+        if isinstance(function := core.values[index], dict):
+            return function
+    return {}
 
 
 def applied(node: Core) -> Core:
@@ -178,7 +175,7 @@ def fresh(types: Types, core) -> list[Core]:
     if not isinstance(core, Core) or not counted(types, core.type):
         return []
     core = source(types, core)
-    made = [core] if core.feature.callable == "apply" or any(map(calls, core.feature.parameters)) else []
+    made = [core] if core.feature.callable == "apply" or core.feature.calls else []
     every_value = called(core).get("constructor") and not types[core.type].heap
     return made + [call for parameter, value in zip(core.feature.parameters, core.values)
                    if every_value or (not made and parameter.has("retains"))
@@ -347,7 +344,7 @@ def runs_functions(node: Core) -> bool:
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
     """Whether running `body` can release anything, in it or in what it calls."""
     def one(node: Core) -> bool:
-        ends = any(map(calls, node.feature.parameters)) and (node.type is None or types[node.type].void) and any(
+        ends = node.feature.calls and (node.type is None or types[node.type].void) and any(
             counted(types, each) for each in node.types.values() if isinstance(each, str))
         return ends or runs_functions(node) or is_weak_expr(types, node) or any(
             counted(types, each.type) or (isinstance(each, Local) and each.boxed)

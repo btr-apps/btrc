@@ -211,6 +211,7 @@ def read_fields(checker, declaration: Core) -> None:
             made.types = {read.parameters[0].kind: node.values[0].type, read.result: node.type}
             made.type = node.type
             node.become(made)
+            checker.types.facts.clear()
 
 
 def borrowed_locals(checker, declaration: Core, taken: set[Core] = frozenset()) -> frozenset[Local]:
@@ -219,7 +220,7 @@ def borrowed_locals(checker, declaration: Core, taken: set[Core] = frozenset()) 
     if not checker.table.has_rc:
         return frozenset()
     nodes, types = every(declaration), checker.types
-    assigned = layout.mutated_locals(types, declaration, every) | {*map(variable, taken)}
+    assigned = layout.mutated_locals(types, every(declaration)) | {*map(variable, taken)}
     captured = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
     after = {id(each): block[at + 1:] for node in nodes for block in node.values if isinstance(block, list)
              for at, each in enumerate(block) if isinstance(each, Core) and each.values
@@ -339,7 +340,7 @@ def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None
         static = layout.static_field(writer.types, value) if isinstance(value, Core) else None
         kept = static.constant if static else root is not None and not (
             root.boxed or root.weak or root.by_ref or root in writer.env_map
-            or root in layout.mutated_locals(writer.types, core, every))
+            or root in layout.mutated_locals(writer.types, every(core)))
     if not kept and isinstance(value, Core) and (stays := writer.stays(core, value)):
         return writer.addressed(large, "either", value.type, place or text, check=stays, ret=text)
     return writer.addressed(large, "address" if kept else "made", value.type, text)
@@ -437,6 +438,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
         if each in found and each not in writer.held:
             if parameter.takes == "Variable":
                 core.values[feature.parameters.index(parameter)] = each
+                types.facts.clear()
             return parameter.name, each
     return None
 

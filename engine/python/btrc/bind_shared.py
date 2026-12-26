@@ -33,6 +33,11 @@ def check_bind(bad: bool, msg: str) -> None:
         raise BindingError(msg)
 
 
+def waits(surf: Surface, kind: str | None) -> str:
+    """What a declaration says of work that its caller waits for, if there is any."""
+    return surf.part("wrapper", "attrBlocking").format(kind=kind) if kind else ""
+
+
 def hlp_name(sym: str) -> str:
     clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", sym)).strip("_") or "fn"
     return f"hlp_{clean}"

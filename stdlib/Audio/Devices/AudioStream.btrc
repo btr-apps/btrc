@@ -144,6 +144,9 @@ class StreamRoute {
 
 /// An open stream. It belongs to the thread that opened it, which starts, stops and closes it.
 ///
+/// Its calls wait for the device and its thread, and so does the end of a stream that nobody has any more, even a closed one. None of
+/// that is for the main thread of an app with a window, so the compiler refuses it in `@ui` code: another thread has the stream.
+///
 /// The callback runs on the device's own thread, so `AudioDeviceHost.open` takes it over: nothing else can use it from then on,
 /// and the compiler refuses a program that tries. What the app wants to change or read while the sound plays is an object of
 /// its own that any thread can use, and that both have. For a knob that is an `Atomic`:
@@ -342,6 +345,7 @@ public class AudioStream {
 		}
 	}
 
+	/// Fades the sound out, and waits until the device's thread has left the callback for good.
 	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.disconnect();

@@ -125,7 +125,7 @@ def changed(checker, value: Core, code: list) -> bool:
            or any(isinstance(each, dict) for each in node.values) for node in inside):
         return True
     locals = {variable(node) for node in inside} - {None}
-    if not locals.isdisjoint(layout.mutated_locals(types, code, every)):
+    if not locals.isdisjoint(layout.mutated_locals(types, every(code))):
         return True
     root = layout.root(types, value)
     if root is not None and not (root.boxed or root.by_ref) or (

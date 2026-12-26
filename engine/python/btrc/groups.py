@@ -1,6 +1,7 @@
 """Which nodes of some code have something that other threads could change, or that a thread uses which it started."""
 
 from collections.abc import Callable, Iterable, Iterator
+from functools import cache
 
 from . import exclusive, layout, sharing
 from .closes import Tasks
@@ -39,7 +40,7 @@ class Groups:
                  alone: Iterable[Local] = (), gives: bool = False, suppose: Iterable[Core | str] = ()):
         self.types, self.language, self.tasks = checker.types, checker.language, Tasks(checker)
         self.send = self.language.spell_forbids(self.language.box_effects)
-        self.shares = lambda type: shares(type) or self.tasks.has(type)
+        self.shares = cache(lambda type: shares(type) or self.tasks.has(type))
         self.unsafe = lambda type: unsafe(type) or self.language.present(type) in self.suppose
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = {*alone}

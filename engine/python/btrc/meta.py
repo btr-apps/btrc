@@ -12,7 +12,8 @@ from .reader import LENGTH, Annotation, Bare, Declaration, LanguageError, Reader
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"  # the folder spec/schema/ has more of it
 ANY = "any"
 # A target's declaration, which isn't in a comment or a string.
-TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;', re.MULTILINE)
+TARGET_DECL = re.compile(r"target(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;")
+BEFORE_DECL = re.compile(r'(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*(?<!\w)')  # what can be before it in its line: no comment
 FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "library", "archive", "name")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
@@ -24,9 +25,10 @@ def schema() -> list:
 
 class Meta:
     """What schema.btrd declares: where each annotation may be written, the values it takes, and the
-    built-in kinds of parameter."""
+    built-in kinds of parameter. A language that this engine has `checked` before isn't checked again."""
 
-    def __init__(self, parsed: list | None = None) -> None:
+    def __init__(self, parsed: list | None = None, checked: bool = False) -> None:
+        self.checked = checked
         declared = [each for each in (schema() if parsed is None else parsed)
                     if isinstance(each, Declaration)]
         self.kinds = {declaration.name for declaration in declared if declaration.keyword == "node"}
@@ -44,7 +46,7 @@ class Meta:
     def check(self, annotations: list[Annotation], on: str) -> None:
         """Reports an annotation that isn't declared, is written where it may not be, or has the
         wrong values. `on` is what the annotations are written on."""
-        for annotation in annotations:
+        for annotation in () if self.checked else annotations:
             name, where, count = annotation.name, annotation.where, len(annotation.values)
             if name not in self.rules:
                 raise LanguageError(f"{where}: there's no annotation @{name}")
@@ -183,7 +185,8 @@ def default_of(target: Declaration) -> str | None:
 def targets_of(path: Path, file: str) -> list[Declaration]:
     """The targets that a file declares, without reading what comes after the last one."""
     text = path.read_text()
-    end = max((found.end() for found in TARGET_DECL.finditer(text)), default=0)
+    end = max((found.end() for found in TARGET_DECL.finditer(text) if BEFORE_DECL.fullmatch(
+        text, text.rfind("\n", 0, found.start()) + 1, found.start())), default=0)
     try:
         declared = Reader(text[:end], file).declarations()
     except LanguageError:  # what looks like the last one is in the body of a feature
@@ -256,14 +259,14 @@ class LazyMap(dict):
 
     def __init__(self, pending: dict[str, tuple], build):
         super().__init__()
-        self._pending, self._build = pending, build
+        self.pending, self.build = pending, build
 
     def __contains__(self, key: object) -> bool:
-        return super().__contains__(key) or key in self._pending
+        return super().__contains__(key) or key in self.pending
 
     def __missing__(self, key: str):
-        if key in self._pending:
-            val = self._build(*self._pending.pop(key))
+        if key in self.pending:
+            val = self.build(*self.pending.pop(key))
             self[key] = val
             return val
         raise KeyError(key)
