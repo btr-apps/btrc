@@ -1,0 +1,53 @@
+//! QtLetters: what a program says of a text that the classes of Qt don't: that all digits are equally wide, and that a label is a heading.
+
+import Library.Interop.Qt.{Qt, QtMemory, QtObject, QtSpeech, QtTables, QtValue, RawFonts, RawSpeech};
+
+/// The feature `tnum` of a font as Qt has it in a number, its first letter highest.
+const u32 EQUAL_DIGITS = 0x746E756D;
+/// Where an interface for screen readers has the function that says what an object is, and `QAccessible::Heading`.
+const i64 ROLE_SLOT = 15;
+const u64 HEADING = 0x414;
+
+/// Has the font of C++ at `font` show all digits equally wide. A Qt before 6.7 can't, and shows them as the font has them.
+public void setEqualDigits(QtValue font) {
+	if (RawFontsLibrary.isLoaded()) {
+		QFont_setFeature(font.address, EQUAL_DIGITS, 1);
+		font.qt.settle();
+	}
+}
+
+/// Has a screen reader take `label` for the heading of what follows it, or for a text again. Where this Qt can't say it, it stays a text.
+public void setHeading(QtObject label, bool isHeading) {
+	label.qt.headings.set(label, isHeading);
+}
+
+/// The labels that are headings, for the functions that Qt calls.
+class QtHeadings {
+	/// The table that an interface had before, by the one that it has as a heading.
+	private const Map<u64, u64> before = {};
+
+	void set(QtObject label, bool isHeading) {
+		Qt qt = label.qt;
+		u64 reader = qt.speech.isThere ? QAccessible_of(label.address) : 0;
+		if (reader == 0) {
+			return;
+		}
+		u64 table = qt.memory.word(reader);
+		u64? own = self.before[table];
+		if (isHeading && own == null) {
+			qt.tables.replace(reader, f"the heading {table}", INTERFACE_SLOTS, [(ROLE_SLOT, self.roleCode(qt))]);
+			self.before[qt.memory.word(reader)] = table;
+		} else if (!isHeading && own != null) {
+			qt.memory.write(reader, own);
+		}
+	}
+
+	private u64 roleCode(Qt qt) {
+		return qt.codeOf("a heading", () => {
+			QtCodeOf<QtCastCall> code = QtCodeOf<QtCastCall>(QtCastCall((u64 _at, u64 _first, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => HEADING));
+			u64 address = addressOfQtCastCall(code.call, 0).w1;
+			QtKeptCode kept = code;
+			return (kept, address);
+		});
+	}
+}

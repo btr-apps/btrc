@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.Interop.Qt.Qt;
+import Library.Interop.Qt.{Qt, QtLetters};
 import Library.UI.Backends.{QtLook, QtPeers, QtPictures, QtText, QtWords};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -96,6 +96,9 @@ class QtControls {
 				if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
 					QLabel? label = peer.core as QLabel?;
 					label?.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignTop));
+				}
+				if ((changed & PROP_BIT_HEADING) != 0) {
+					setHeading(peer.core, isHeading(tree, node));
 				}
 			case ControlKind.Button:
 				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {

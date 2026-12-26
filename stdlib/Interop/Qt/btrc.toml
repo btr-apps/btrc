@@ -15,6 +15,22 @@ os = ["linux"]
 modules = ["Library.Interop.Qt.RawSpeech"]
 load = ["libQt6Gui.so.6"]
 
+# The features of a font, which a Qt before 6.7 hasn't got.
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.Interop.Qt.RawFonts"]
+load = ["libQt6Gui.so.6"]
+
+[[native.bindings]]
+module = "Library.Interop.Qt.RawFonts"
+os = ["linux"]
+declarations = ["qt.toml"]
+thread = "ui"
+symbols = ["QFont_setFeature"]
+
+[native.bindings.overrides]
+QFont_setFeature = { of = "_ZN5QFont10setFeatureENS_3TagEj" }
+
 [[native.bindings]]
 module = "Library.Interop.Qt.Raw"
 os = ["linux"]

@@ -34,6 +34,7 @@ _ZN16QCoreApplication9postEventEP7QObjectP6QEventi = "void _ZN16QCoreApplication
 _ZN6QEventC1ENS_4TypeE = "void _ZN6QEventC1ENS_4TypeE(uint64_t self, int32_t type);"
 _ZN11QMetaObject10ConnectionD1Ev = "void _ZN11QMetaObject10ConnectionD1Ev(uint64_t self);"
 _ZN11QAccessible24queryAccessibleInterfaceEP7QObject = "uint64_t _ZN11QAccessible24queryAccessibleInterfaceEP7QObject(uint64_t object);"
+_ZN5QFont10setFeatureENS_3TagEj = "void _ZN5QFont10setFeatureENS_3TagEj(uint64_t self, uint32_t tag, uint32_t value);"
 _ZN8QVariantC1E9QMetaTypePKv = "void _ZN8QVariantC1E9QMetaTypePKv(uint64_t self, uint64_t type, uint64_t copy);"
 _ZN9QtPrivate8qustrchrE11QStringViewDs = "uint64_t _ZN9QtPrivate8qustrchrE11QStringViewDs(int64_t length, QtKeysCode address, uint16_t letter);"
 _ZN9QtPrivate12qustrcasechrE11QStringViewDs = "uint64_t _ZN9QtPrivate12qustrcasechrE11QStringViewDs(int64_t length, QtAnswerCode address, uint16_t letter);"

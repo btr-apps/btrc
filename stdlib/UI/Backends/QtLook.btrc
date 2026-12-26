@@ -4,7 +4,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.Interop.Qt.Qt;
+import Library.Interop.Qt.{Qt, QtLetters};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, ViewLook};
@@ -537,6 +537,9 @@ class QtFonts {
 			if (role == Font.Headline) {
 				font.setWeight(QFontWeight.DemiBold);
 			}
+		}
+		if (asked.hasEqualDigits) {
+			setEqualDigits(font);
 		}
 		QtTextFont found = QtTextFont(asked, font, makeQFontMetrics(self.qt, font), makeQFontMetricsF(self.qt, font));
 		self.made.push(found);
