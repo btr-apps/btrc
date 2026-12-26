@@ -47,7 +47,7 @@ DOES_NOT_WAIT = """
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy
 
-    Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language
+    Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language XMLHttpRequest.open
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
 """
 

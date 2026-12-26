@@ -33,11 +33,11 @@ class ChaCha20Blocks {
 	/// The number of the block in lane 0, negative while there is none.
 	private i64 first = -1;
 
-	~ChaCha20Blocks() {
+	@send ~ChaCha20Blocks() {
 		self.wipe();
 	}
 
-	@noThrow void wipe() {
+	@dsp void wipe() {
 		@wipe(self.state);
 		@wipe(self.rows);
 		self.first = -1;
@@ -269,8 +269,8 @@ public class ChaCha20Poly1305Scratch {
 	/// Allocates a reusable ChaCha20-Poly1305 scratch workspace.
 	public ChaCha20Poly1305Scratch() {}
 
-	/// Wipes what the last text left here. The workspace does that by itself when it ends.
-	@noThrow public void wipe() {
+	/// Wipes what the last text left here. The workspace does that by itself when it ends. Any thread can call it, one at a time.
+	@dsp public void wipe() {
 		self.blocks.wipe();
 		self.poly.wipe();
 	}

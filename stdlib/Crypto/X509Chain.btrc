@@ -1,5 +1,6 @@
 //! X509Chain: bounded DFS backtracking X.509 v3 chain builder and RFC 5280 path verifier.
 
+import Library.Crypto.X509Anchors;
 import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Name;
 import Library.Crypto.X509Policies;
@@ -71,6 +72,15 @@ public class X509Chain {
 
 	/// Verifies `chain` (`chain[0]` = leaf, `chain[1..]` = untrusted intermediates) against `trustedRoots` for `host` at `nowUnixSeconds`.
 	public static X509VerifyResult verify(Vector<X509Certificate> chain, Vector<X509Certificate> trustedRoots, X509Host? host, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
+		X509AnchorList roots = X509AnchorList();
+		for root in trustedRoots {
+			roots.add(root);
+		}
+		return X509Chain.verifyWith(roots.finish(), chain, host, nowUnixSeconds, requireServerAuth, requireClientAuth);
+	}
+
+	/// Does the same with roots that were prepared once.
+	public static X509VerifyResult verifyWith(X509Anchors roots, Vector<X509Certificate> chain, X509Host? host, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
 		if (chain.isEmpty) {
 			return X509VerifyResult(X509VerifyStatus.EmptyChain, "certificate chain is empty");
 		}
@@ -82,22 +92,18 @@ public class X509Chain {
 		if (leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
 			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "leaf certificate KeyUsage missing digitalSignature");
 		}
-		X509PathSearch search = X509PathSearch(leaf, chain.sliceFrom(1), trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth);
-		if (search.isDistrusted(leaf)) {
+		X509PathSearch search = X509PathSearch(leaf, chain.sliceFrom(1), roots, nowUnixSeconds, requireServerAuth, requireClientAuth);
+		if (roots.rejects(leaf.canonicalSubject, leaf.tbsRaw, requireServerAuth, requireClientAuth)) {
 			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "leaf certificate is explicitly distrusted for requested purpose");
 		}
-		// Self-signed leaf directly pinned in trustedRoots (still enforcing anchor EKU/trust and critical extensions).
-		for root in trustedRoots {
-			if (root.rawDER == leaf.rawDER) {
-				if (!root.unsupportedCriticalOID.isEmpty) {
-					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOID}'");
-				}
-				X509VerifyResult? pinEKUErr = X509Chain.checkPurposeEKU(root, requireServerAuth, requireClientAuth);
-				if (pinEKUErr != null) {
-					return pinEKUErr;
-				}
-				return X509VerifyResult.ok();
+		// The leaf itself can be one of the roots. What the root is trusted for counts then as well.
+		i64? pinned = roots.indexOf(leaf.canonicalSubject, leaf.rawDER);
+		if (pinned != null) {
+			X509Certificate root = roots.certificate(pinned);
+			if (!root.unsupportedCriticalOID.isEmpty) {
+				return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOID}'");
 			}
+			return X509Chain.checkPurposeEKU(root, requireServerAuth, requireClientAuth) || X509VerifyResult.ok();
 		}
 		return search.verifyFrom(leaf);
 	}
@@ -106,7 +112,7 @@ public class X509Chain {
 /// The search for a path from one certificate over `intermediates`, which nobody vouches for, up to one of the roots.
 class X509PathSearch {
 	private const Vector<X509Certificate> intermediates;
-	private const Vector<X509Certificate> roots;
+	private const X509Anchors roots;
 	private const i64 nowUnixSeconds;
 	private const bool requireServerAuth;
 	private const bool requireClientAuth;
@@ -114,31 +120,13 @@ class X509PathSearch {
 	private Vector<X509Certificate> path;
 	private i64 signaturesLeft = X509_MAX_SIG_VERIFIES;
 
-	X509PathSearch(X509Certificate leaf, Vector<X509Certificate> intermediates, Vector<X509Certificate> roots, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
+	X509PathSearch(X509Certificate leaf, Vector<X509Certificate> intermediates, X509Anchors roots, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
 		self.intermediates = intermediates;
 		self.roots = roots;
 		self.nowUnixSeconds = nowUnixSeconds;
 		self.requireServerAuth = requireServerAuth;
 		self.requireClientAuth = requireClientAuth;
 		self.path = [leaf];
-	}
-
-	/// Whether the roots say that `cert` isn't to be trusted for this purpose.
-	bool isDistrusted(X509Certificate cert) {
-		for anchor in self.roots {
-			if (anchor.rawDER == cert.rawDER || anchor.tbsRaw == cert.tbsRaw) {
-				if (anchor.isUniversallyDistrusted()) {
-					return true;
-				}
-				if (self.requireServerAuth && anchor.isDistrustedForServerAuth()) {
-					return true;
-				}
-				if (self.requireClientAuth && anchor.isDistrustedForClientAuth()) {
-					return true;
-				}
-			}
-		}
-		return false;
 	}
 
 	private static bool keyIdMatches(X509Certificate child, X509Certificate issuer) {
@@ -317,7 +305,7 @@ class X509PathSearch {
 	/// What forbids `issuer` to be the one of `current`, the last certificate of the path, or null.
 	private X509VerifyResult? checkIssuer(X509Certificate issuer, X509Certificate current, i64 nonSelfIssued, bool isRoot) {
 		string what = isRoot ? "trust anchor" : "intermediate CA";
-		if (self.isDistrusted(issuer)) {
+		if (self.roots.rejects(issuer.canonicalSubject, issuer.tbsRaw, self.requireServerAuth, self.requireClientAuth)) {
 			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, f"{what} is explicitly distrusted for requested purpose");
 		}
 		if (self.signaturesLeft <= 0) {
@@ -340,7 +328,11 @@ class X509PathSearch {
 			return X509VerifyResult(X509VerifyStatus.ChainTooLong, "X.509 certificate chain exceeds maximum depth");
 		}
 		X509VerifyResult? bestErr = null;
-		for root in X509PathSearch.candidateIssuers(current, self.roots) {
+		for index in self.roots.named(current.canonicalIssuer, X509Anchors.keyHash(current.authorityKeyId)) {
+			X509Certificate root = self.roots.certificate(index);
+			if (root.canonicalSubject != current.canonicalIssuer) {
+				continue;  // Another name with the same hash.
+			}
 			X509VerifyResult? wrong = self.checkIssuer(root, current, nonSelfIssued, true);
 			if (wrong == null) {
 				return X509VerifyResult.ok();

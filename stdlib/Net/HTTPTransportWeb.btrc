@@ -1,15 +1,71 @@
-//! HTTPTransportWeb: why `HTTPClient` can't open connections on the web.
+//! HTTPTransportWeb: HTTP in a page, whose browser sends the request itself.
 
+import Library.Core.Memory.Runtime;
 import Library.Net.HTTP;
 import Library.Net.HTTPFraming;
+import Library.Net.RawHTTPWeb;
+import Library.Net.SocketDeadline;
 import Library.Net.URL;
 
-/// A web page has no sockets, only `fetch`, whose answer arrives after the code that asked has returned to the browser. `HTTPClient.send`
-/// returns the answer itself, so there it is an error. `HTTPClient.sendOverTransport` works as everywhere, over any `ITransport`.
+/// The request of a browser, for a program with threads, which can wait for the answer.
+///
+/// The browser does here what it does for every page. It asks a server of another origin whether the page may read the answer. It follows
+/// redirects, checks certificates and decompresses the body in its own way, and names itself in `User-Agent`. So what `HTTPClientConfig`
+/// says about certificates can't work, nor can it turn redirects off, and each of that is an error before anything is sent.
 class PlatformHTTPTransportSession {
 	PlatformHTTPTransportSession() {}
 
-	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
-		throw PlatformError("HTTPClient.send", path = url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
+	HTTPResponse exchange(URL url, u16 _port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool _showsIdentity, i64? deadlineNs) {
+		string address = url.toString();
+		if (!Runtime.hasThreads()) {
+			throw notInPage(address, "a page without threads can't wait for an answer");
+		}
+		if (!config.verifyCertificates || config.certificateVerifier != null || config.pinnedRootsDER != null || config.verificationTimeUnix != null || config.identity != null) {
+			throw notInPage(address, "a browser checks certificates itself, and shows none of a page");
+		}
+		if (!config.followRedirects) {
+			throw notInPage(address, "a browser follows redirects itself");
+		}
+		XMLHttpRequest request = XMLHttpRequest_constructor();
+		XMLHttpRequest_open(request, httpMethodName(method), address, false);
+		XMLHttpRequest_setResponseType(request, "arraybuffer");
+		if (deadlineNs != null) {
+			// 0 would be no limit.
+			XMLHttpRequest_setTimeout(request, u32(Math.max(1, SocketDeadline.pollMs(deadlineNs))));
+		}
+		for entry in headers.entries() {
+			var (name, value) = entry;
+			XMLHttpRequest_setRequestHeader(request, name, value);
+		}
+		XMLHttpRequest_send(request, body || MemoryRange.allocate<u8>(0));
+		i32 status = i32(XMLHttpRequest_status(request));
+		if (status == 0) {
+			throw SocketDeadline.isOver(deadlineNs) ? SocketDeadline.timeOut("HTTPClient.send", address) : PlatformError("HTTPClient.send", path = address, detail = "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page");
+		}
+		MemoryRange<u8> answer = XMLHttpRequest_response(request).toBytes();
+		if (answer.length > config.maxBodyBytes) {
+			throw FormatError(f"HTTP body exceeds the limit of {config.maxBodyBytes} bytes");
+		}
+		return HTTPResponse(status, XMLHttpRequest_statusText(request), headersIn(XMLHttpRequest_getAllResponseHeaders(request)), answer);
 	}
+}
+
+PlatformError notInPage(string address, string why) {
+	return PlatformError("HTTPClient.send", path = address, kind = ErrorKind.Unsupported, detail = why);
+}
+
+/// The headers that a browser lists in lines, without those of a body that it has decompressed.
+HTTPHeaders headersIn(string lines) {
+	HTTPHeaders headers = HTTPHeaders();
+	for line in lines.split("\r\n") {
+		i64 colon = line.indexOf(": ");
+		if (colon > 0) {
+			headers.add(line.slice(0, colon), line.sliceFrom(colon + 2));
+		}
+	}
+	if (headers.has("Content-Encoding")) {
+		headers.remove("Content-Encoding");
+		headers.remove("Content-Length");
+	}
+	return headers;
 }
